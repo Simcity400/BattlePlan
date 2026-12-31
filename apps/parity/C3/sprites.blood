@@ -339,8 +339,7 @@ fn sprites(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { cont
     let some: Vec<content.gui.native.sprites.SpriteFacts> = []
     let at: u64 = 0
     while at * 401 < names.len() {
-        if all.sprite(names[at * 401]) is .Some(facts) {
-            let own = facts.to_owned()
+        if all.sprite(names[at * 401]) is .Some(own) {
             if at % 2 == 0 { own.name = own_bytes("GFX_over${at / 4}") }
             own.load_type = 9
             some.push(own)

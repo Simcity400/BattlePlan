@@ -1,0 +1,72 @@
+/// The card: what puts the sheets of a page into one picture and gives its pixels back.
+namespace parity_page_looks
+
+linear struct Light { card: wgpu.Card, ring: wgpu.Ring, frame: draw.Frame, store: draw.card.Store, picture: draw.card.Picture, with: draw.card.Drawing, width: u32, height: u32 }
+fn Light.open(look: Look, height: u32) -> Light needs { Drawn, std.sys.Env, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Failed } {
+    let made = try light_of(look, height)
+    match move made { .Ok(own) => own, .Err(wgpu.CardFault { why, .. }) => fail failed(why) }
+}
+fn light_of(look: Look, height: u32) -> Light needs { Drawn, std.sys.Env, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    let card = if std.sys.Env.var("PAPER") is .Some(_) { wgpu.Card.on_paper() } else { wgpu.Card.open(wgpu.CardAsk { adapter: std.sys.Env.var("WGPU_ADAPTER_NAME") ?? "" })? }
+    errdefer card.close()
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    errdefer store.close()
+    let picture = draw.card.Picture.open(card, store, WIDTH, height)?
+    let ground = draw.card.GroundLook.plain(draw.marks.Rgba.from_colour(look.tokens.colour.get(.SurfaceCanvas)))
+    errdefer picture.close()
+    let ring = wgpu.Ring.new()
+    let frame = draw.Frame.new()
+    for kind in [draw.style.RampKind.Sequential, .Diverging] {
+        let set = try store.set_ramp(card, mut ring, mut frame, widget.core.ramp_of(kind), look.tokens.ramp(kind))
+        if set is .Err(why) { frame.close(mut ring); ring.close(); fail why }
+    }
+    Light { card: move card, ring: move ring, frame: move frame, store: move store, picture: move picture, with: draw.card.Drawing { ground, glass: true, clock: 0.0 }, width: WIDTH, height }
+}
+fn Light.close(move light: Light) needs { Drawn } {
+    let Light { card, ring, frame, store, picture, .. } = move light
+    frame.close(mut ring)
+    picture.close()
+    store.close()
+    ring.close()
+    card.close()
+}
+/// Shows these pages in one picture and takes `gone` from the card. The milliseconds until it was sent, and until the card had it.
+fn Light.show(mut light: Light, mut pages: Vec<dash.page.Page>, mut gone: Vec<dash.page.Page>, text: glyph.Text) -> (u64, u64) needs { Drawn, std.sys.Clock, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Failed } {
+    let clock = std.time.Timer.start()
+    let done: Result<(u64, u64), wgpu.CardFault> = try {
+        for page in mut gone { page.clear(); let _ = page.send(mut light.store, light.card, mut light.ring, mut light.frame, text)? }
+        let steps: Vec<draw.card.Step> = []
+        for page in mut pages {
+            let refused = page.send(mut light.store, light.card, mut light.ring, mut light.frame, text)?
+            if !refused.is_empty() { fail wgpu.CardFault { why: std.text.join(refused, "; "), lost: false } }
+            page.steps(1, mut steps)
+        }
+        let _ = light.picture.draw(light.card, mut light.ring, mut light.frame, mut light.store, light.with, steps, [], { _, _, _, _ => {} })?
+        let sent = light.frame.send(mut light.card, mut light.ring)?
+        let away = clock.elapsed_ns()
+        if sent is .Some(own) { light.card.wait(own)? }
+        (away, clock.elapsed_ns())
+    }
+    match done { .Ok(took) => took, .Err(wgpu.CardFault { why, .. }) => fail failed(why) }
+}
+fn Light.pixels(mut light: Light) -> Vec<u8> needs { Drawn } fails { Failed } {
+    light.card.read_texture(light.picture.target().texture, .Bgra8Unorm, light.width, light.height) catch { wgpu.CardFault { why, .. } => fail failed(why) }
+}
+/// How many pixels of a box are others, and how many it has.
+fn unlike(one: [u8], other: [u8], width: u32, box: draw.Area) -> (u64, u64) {
+    let differ: u64 = 0
+    for y in box.y0..box.y1 {
+        let row = (y.to_u64() * width.to_u64() + box.x0.to_u64()) * 4
+        let len = box.width().to_u64() * 4
+        if one[row..row + len] == other[row..row + len] { continue }
+        for x in 0..box.width().to_u64() { if one[row + x * 4..row + x * 4 + 4] != other[row + x * 4..row + x * 4 + 4] { differ += 1 } }
+    }
+    (differ, box.width().to_u64() * box.height().to_u64())
+}
+fn keep_picture(pixels: [u8], width: u32, height: u32, name: str) needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    let .Some(folder) = std.sys.Env.var("OUT") else { return }
+    let rgba: Vec<u8> = Vec.with_capacity(pixels.len())
+    for at in 0..pixels.len() / 4 { for part in [pixels[at * 4 + 2], pixels[at * 4 + 1], pixels[at * 4], 255u8] { rgba.push(part) } }
+    let png = codec.png.write(width, height, .Rgba, rgba, .Fast, false) catch { why => fail failed(why.why) }
+    std.sys.Fs.write("$folder/$name.png", png) catch { std.sys.IoError { .. } => fail failed("$folder/$name.png can't be written") }
+}

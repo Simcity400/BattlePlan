@@ -1,0 +1,109 @@
+/// The installed persistent_design_popups windows, layered above the designer and its pickers.
+namespace map.windows.equipment
+
+priv fn popup(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: str, fill: (mut map.windows.host.Form) -> ()) needs { sys.maths.C, sys.maths.C64 } {
+    let .Some(around) = form.holder("") else { return }
+    let .Some(size) = form.size_of(given, window) else { return form.fail_with(.Refused("Missing preset window $window")) }
+    let place = [(around.content[0].wrapping_sub(size[0]) / 2).wrapping_sub(around.logical[0]), (around.content[1].wrapping_sub(size[1]) / 2).wrapping_sub(around.logical[1])]
+    form.cover("")
+    form.row(given, "", map.windows.host.RowAsk { name: window.clone(), of: .Window(window.clone()), place: .At(place), is_over: true, room: .Some(size) }) { mut row =>
+        fill(mut row)
+    }
+}
+priv fn folder_label(texts: content.texts.localisation.Localisation, name: str) -> str {
+    if name.is_empty() { text_or_key(texts, "NO_FOLDER") } else { name.clone() }
+}
+priv fn Site.choose_folder(site: Site, mut row: map.windows.host.Form, kind: game.presets.Kind, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
+    let given = site.given.given
+    let names: Vec<str> = [""]
+    for folder in site.given.folders {
+        if folder.kind == kind && !folder.name.is_empty() { names.push(folder.name.clone()) }
+    }
+    names.sort()
+    let choices: Vec<Choice> = [Choice { name: folder_label(given.texts, name), does: .Press(preset_act(.Choose(name.clone()))) } for name in names]
+    show_drop_down(mut row, given, "folder_dropdown", "folder_grid", "design_folder_list_item", choices, mut portraits) { _, mut _entry => () }
+}
+fn Site.preset_dialog(site: Site, mut form: map.windows.host.Form, view_: map.windows.host.WindowView, kind: game.presets.Kind, dialog: game.presets.Dialog, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
+    let (given, texts) = (site.given.given, site.given.given.texts)
+    let (window, title, body) = match dialog.task {
+        .Save(_) => ("save_to_file_popup", "SAVE_DESIGN_POPUP_TITLE", "SAVE_DESIGN_POPUP_BODY")
+        .Rename(_) => ("delete_or_rename_folder_popup", "RENAME_FOLDER_POPUP_TITLE", "RENAME_FOLDER_POPUP_BODY")
+        .Move(_) => ("change_design_folder_popup", "CHANGE_DESIGN_FOLDER_POPUP_TITLE", "CHANGE_DESIGN_FOLDER_POPUP_BODY")
+        .Note(_) => ("edit_designer_note", "EDIT_DESIGNER_NOTE_TITLE", "EDIT_DESIGNER_NOTE_BODY")
+        .Delete(_) => ("delete_design_popup", "DELETE_DESIGN_POPUP_TITLE", "DELETE_DESIGN_POPUP_BODY")
+    }
+    popup(mut form, given, window) { mut row =>
+        row.text(given, "title", text_or_key(texts, title))
+        row.text(given, "description", text_or_key(texts, body))
+        preset_button(mut row, texts, "decline_button", .Back, "")
+        preset_button(mut row, texts, "accept_button", .Confirm, "")
+        if dialog.task is .Save(_) {
+            if dialog.overwrite is .Some(_) {
+                row.frame("overwrite_button", if dialog.replaces { 2 } else { 1 })
+                preset_button(mut row, texts, "overwrite_button", .Overwrite, "OVERWRITE_EXISTING_DESIGN_DESC")
+            } else {
+                row.hide("overwrite_existing")
+                row.hide("overwrite_button")
+            }
+        }
+        if dialog.task is .Move(_) | .Save(_) {
+            row.text(given, "folder_dropdown/text", folder_label(texts, dialog.choice))
+            preset_button(mut row, texts, "folder_dropdown/expand_button", .Expand, "")
+            preset_button(mut row, texts, "folder_dropdown/text", .Expand, "")
+        }
+        if !(dialog.task is .Delete(_)) {
+            row.text(given, "name", dialog.text)
+            row.change("name") { mut own => own.caret = view_.name_caret; own.anchor = view_.name_anchor }
+            row.lay(given)
+            let buttons = map.windows.host.DesignButtons { is_choosing: false, is_edited: false, is_draft: false }
+            buttons.name_field(mut row, given, "name", dialog.text)
+            if dialog.is_open { site.choose_folder(mut row, kind, mut portraits) }
+        }
+    }
+}
+
+/// The game lists each group of at most ten names and summarises longer groups.
+priv fn import_group(texts: content.texts.localisation.Localisation, category: str, designer: str, entries: [str]) -> str {
+    let args: Vec<(str, content.texts.localisation.Argument)> = []
+    if category == "WRONG_DESIGNER" { args.push(("DESIGNER", .Text(designer.clone()))) }
+    let key = "IMPORT_EQUIPMENT_DESIGN_$category"
+    if entries.len() > 10 {
+        args.push(("NUM", .Int32(entries.len().to_i32())))
+        return said(texts, "${key}_MANY_DESC", args)
+    }
+    let lines: Vec<str> = [said(texts, "${key}_DESC", args)]
+    for line in entries { lines.push(line.clone()) }
+    std.text.join(lines, "\n")
+}
+fn Site.import_report(site: Site, mut form: map.windows.host.Form, report: game.presets.Imported) needs { sys.maths.C, sys.maths.C64 } {
+    let (given, texts) = (site.given.given, site.given.given.texts)
+    let success: Vec<str> = []
+    let incompatible: Vec<str> = []
+    let other: Vec<str> = []
+    for name in report.incompatible { incompatible.push(said(texts, "IMPORT_EQUIPMENT_DESIGN_INCOMPATIBLE_ENTRY", [("DESIGN", .Text(name.clone()))])) }
+    for (name, equipment) in report.accepted {
+        if site.database.get(equipment) is .Some(at) {
+            if site.same_chassis(at) {
+                success.push(said(texts, "IMPORT_EQUIPMENT_DESIGN_SUCCESS_ENTRY", [("DESIGN", .Text(name.clone()))]))
+            } else {
+                success.push(said(texts, "IMPORT_EQUIPMENT_DESIGN_WRONG_CHASSIS_ENTRY", [("DESIGN", .Text(name.clone())), ("CHASSIS", .Text(site.speaker().equipment_name(equipment)))]))
+            }
+        } else { incompatible.push(said(texts, "IMPORT_EQUIPMENT_DESIGN_INCOMPATIBLE_ENTRY", [("DESIGN", .Text(name.clone()))])) }
+    }
+    for name in report.other { other.push(said(texts, "IMPORT_EQUIPMENT_DESIGN_WRONG_DESIGNER_ENTRY", [("DESIGN", .Text(name.clone()))])) }
+    let state = if !report.valid { "BAD_STRING" } else if success.is_empty() { "FAILURE" }
+        else if !incompatible.is_empty() || !other.is_empty() || report.excess > 0 { "PARTIAL_SUCCESS" } else { "SUCCESS" }
+    let groups: Vec<str> = []
+    if !report.valid { groups.push(text_or_key(texts, "IMPORT_EQUIPMENT_DESIGN_BAD_STRING_DESC")) }
+    if !success.is_empty() { groups.push(import_group(texts, "SUCCESS", "", success)) }
+    if !incompatible.is_empty() { groups.push(import_group(texts, "INCOMPATIBLE", "", incompatible)) }
+    if !other.is_empty() { groups.push(import_group(texts, "WRONG_DESIGNER", text_or_key(texts, site.hour.kind.title_key()), other)) }
+    if report.excess > 0 {
+        groups.push(said(texts, "IMPORT_EQUIPMENT_DESIGN_REJECTED_LIMIT_DESC", [("NUM", .Int32(report.excess.to_i32())), ("MAX", .Int32(game.presets.LIMIT.to_i32()))]))
+    }
+    popup(mut form, given, "default_info_popup_window") { mut row =>
+        row.text(given, "title", text_or_key(texts, "IMPORT_EQUIPMENT_DESIGN_${state}_TITLE"))
+        row.text(given, "description", std.text.join(groups, "\n\n"))
+        preset_button(mut row, texts, "ok_button", .Back, "")
+    }
+}

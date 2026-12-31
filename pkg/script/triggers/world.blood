@@ -78,6 +78,8 @@ pub fn World.look_at(world: World, table: record.tables.Table) {
 }
 /// At the columns of a table that move every day (`MOVING`), beside `look_at`: how many follow a party, and who is left to be called up.
 fn World.look_at_moving(world: World, table: record.tables.Table) { if moving_place(table) is .Some(place) { mark(world.looks.second, 1u64 << (place - 64)) } }
+/// Whether somebody looked at the table since `begin_looks`. False for one that no world has.
+pub fn World.has_looked_at(world: World, table: record.tables.Table) -> bool { is_in_world(table) && world.has_looked(place_of(table)) }
 /// Whether somebody looked at the table that stands there in `TABLES`.
 fn World.has_looked(world: World, place: u64) -> bool { (if place < 64 { world.looks.first.load(.Relaxed) >> place } else { world.looks.second.load(.Relaxed) >> (place - 64) }) & 1 == 1 }
 fn World.look_at_hour(world: World) { mark(world.looks.second, HOUR_LOOKED) }
@@ -158,6 +160,10 @@ fn Rows.hold(mut rows: Rows, held: record.derive.Held) {
     }
 }
 
+fn Rows.stand_as(mut rows: Rows, held: record.derive.Held) {
+    let table = held.table
+    rows.set_state(table, match held.stand { .Complete => .Complete, .Truncated { missing } => .Truncated { missing }, .Unavailable { reason } => .Unavailable { reason: reason.clone() }, .NotRecorded { capture } => .NotRecorded { capture } })
+}
 /// Takes over how a held table stands. False: none of its rows can be taken, for there are none, or it lacks a column that scripts ask for.
 fn Rows.take_stand(mut rows: Rows, held: record.derive.Held) -> bool {
     let table = held.table
@@ -166,7 +172,7 @@ fn Rows.take_stand(mut rows: Rows, held: record.derive.Held) -> bool {
         rows.set_state(table, .Unavailable { reason: "its column ${table.columns()[column.to_u64()].name} was not selected" })
         return false
     }
-    rows.set_state(table, match held.stand { .Complete => .Complete, .Truncated { missing } => .Truncated { missing }, .Unavailable { reason } => .Unavailable { reason: reason.clone() }, .NotRecorded { capture } => .NotRecorded { capture } })
+    rows.stand_as(held)
     // They were read with the others.
     if moving_place(table) is .Some(place) { rows.moving[place - TABLES.len()] = .Complete }
     if table == .StateResistance { rows.resistance_read = held.sampled }
@@ -203,6 +209,25 @@ pub fn World.on_demand(move before: World, on: record.file.Recording, kept: reco
 /// both, and only one holds them.
 pub fn World.hand_on(mut world: World, mut next: World) { std.mem.swap(mut world.following, mut next.following) }
 
+/// The words behind the tokens, which hardly change from hour to hour, and the list of them.
+pub const WORDS: TableSet = TableSet.of([.LexicalTokens])
+/// Takes the words of another world before this one goes on to an hour that wants them: then only those are read into the list that came since. A list of all takes longer to make than most texts to tell.
+/// `lender` is without them from now on, and says so to whoever asks it.
+pub fn World.take_words(mut world: World, mut lender: World) {
+    if world.rows.source is .Some(_) && world.has_read(WORDS) || lender.rows.source is .None || !lender.has_read(WORDS) { return }
+    std.mem.swap(mut world.rows.lexical_tokens, mut lender.rows.lexical_tokens)
+    std.mem.swap(mut world.lists.tokens, mut lender.lists.tokens)
+    world.lose_words()
+    lender.lose_words()
+}
+/// What was made of the words goes, and they count as not read.
+priv fn World.lose_words(mut world: World) {
+    let place = place_of(.LexicalTokens)
+    world.rows.read = world.rows.read.without(WORDS)
+    world.rows.held[place] = record.hour.Held.NEVER
+    world.rows.standings[place] = .Unavailable { reason: record.derive.NOT_SELECTED }
+    world.lists.forget_words(world.rows.characters.len())
+}
 pub fn World.hour(world: World) -> i32 {
     world.look_at_hour()
     world.rows.hour
@@ -243,8 +268,10 @@ fn World.fresh(world: World, mut notes: Notes, table: record.tables.Table) fails
 }
 
 /// The first of the tables without which nothing can be placed.
+/// From now on it counts as no look at these tables that a script makes sure that they are whole. Whoever keeps answers asks `core_gap` at each hour before he takes one over.
+pub fn World.know_core(mut world: World) { world.rows.is_core_known = true }
 pub fn World.core_gap(world: World, mut notes: Notes) -> Option<Failure> {
-    for table in CORE { world.look_at(table) }
+    if !world.rows.is_core_known { for table in CORE { world.look_at(table) } }
     if world.gaps.is_empty() { return .None }
     notes.reach(world.gaps[0].1)
     .Some(world.gaps[0].1.clone())

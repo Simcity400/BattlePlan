@@ -137,6 +137,10 @@ priv fn open_book(cache_dir: str, beside: str, mut memory: Memory) -> HashBook n
     if book.waiting.len() > 0 { book.open() }
     book
 }
+/// One that knows these rows and is never saved.
+fn HashBook.lent(move rows: Map<str, Known>, doubted: Set<str>) -> HashBook {
+    HashBook { path: "", beside: "", is_open: true, kept: Map.new(), asked: [], held: rows, waiting: Map.new(), doubted: doubted.clone(), fresh: Map.new(), changed: false, stats: HashStats {} }
+}
 fn HashBook.open(mut book: HashBook) needs { std.sys.Fs } {
     if book.is_open { return }
     book.is_open = true
@@ -164,14 +168,14 @@ fn HashBook.knows_most(mut book: HashBook, layers: [Layer]) -> bool needs { std.
         }
         let place = layer.path()
         let name = book_name(place)
-        for at in 0..own.members.len() {
-            if !own.members[at].covered { continue }
+        for at in 0..own.count() {
+            if !own.is_covered(at) { continue }
             let (key, stamp) = match layer.source {
-                .Folder(_) => (book_name(joined(place, std.text.from_utf8_lossy(own.path(at)))), own.members[at].stamp)
+                .Folder(_) => (book_name(joined(place, std.text.from_utf8_lossy(own.path(at)))), own.member(at).stamp)
                 .Archive(_) => (record_key(name, own.path(at)), own.stamp)
             }
             let is_known = if stamp is .Some(listed) { book_known(book, key, listed) is .Some(_) } else { false }
-            if is_known { known += own.members[at].size } else { unknown += own.members[at].size }
+            if is_known { known += own.member(at).size } else { unknown += own.member(at).size }
         }
     }
     known >= unknown

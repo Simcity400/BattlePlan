@@ -417,17 +417,17 @@ fn ShownOverlay.build(layers: content.layers.Layers, shown: content.layers.Layer
         }
         at += 1
     }
-    let set = content.graphics.gfx.SpriteSet.of(content.gui.native.resources.Registry.from_files(move files))
     // If a visual mod replaced a recorded `.gfx` file and removed any sprite from it, fall back to a full compact table (~1.2 MiB).
     for idx in 0..mod_paths.len() {
         let name = std.text.from_utf8_lossy(mod_paths[idx])
         if !recorded_set.contains(name) { continue }
         let there: Set<Vec<u8>> = Set.new()
-        for file in set.registry.files { if file.0 == name { for sprite in file.1.sprites { let _ = there.insert(sprite.name.clone()) } } }
+        for file in files { if file.0 == name { for sprite in file.1.sprites { let _ = there.insert(sprite.name.clone()) } } }
         let rec_file = content.gui.native.sprites.read_one(recorded_layers, mod_paths[idx], dynamic)?
         shown.check_stop()?
         for sprite in rec_file.sprites { if !there.contains(sprite.name) { return .None } }
     }
+    let set = content.graphics.gfx.SpriteSet.of(content.gui.native.resources.Registry.from_files(move files))
     shown.check_stop()?
     for refusal in move fallbacks { shown.note_overlay_refusal(refusal) }
     .Some(ShownOverlay { sprites: set, ranks, replaced })
@@ -873,6 +873,12 @@ priv fn flag_cells(files: campaign.content.Files, own: campaign.content.Content)
 }
 priv fn cells_in(defines: content.defines_values.Defines) -> [[u32; 2]; 3] fails { content.Failure } {
     [content.gui.flags.FlagSet.Normal.cell(defines)?, content.gui.flags.FlagSet.Medium.cell(defines)?, content.gui.flags.FlagSet.Small.cell(defines)?]
+}
+/// The installed bookmark has a mount of its own, which may differ from
+/// every campaign. Use the same lookup and image decoder as a recorded flag.
+pub fn bookmark_flag(layers: content.layers.Layers, defines: content.defines_values.Defines, tag: str, candidates: [str]) -> Option<Image> needs { campaign.content.Reading } {
+    let cells = (try cells_in(defines)).ok()?
+    flag_image(layers, cells, tag, candidates, [0, 1, 2]).ok()
 }
 /// A name that stays inside the folder of the flags.
 fn is_flag_key(key: str) -> bool {

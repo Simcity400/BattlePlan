@@ -309,9 +309,9 @@ fn made_path(mut rng: u64) -> str {
 /// As the join was before it went through both in one walk.
 fn sorted_together(installed: Inventory, carried: Vec<Carried>) -> Inventory {
     let (names, files): (Vec<u8>, Vec<Member>) = ([], [])
-    for at in 0..installed.members.len() {
-        if installed.members[at].covered && !is_art(installed.lower(at)) { continue }
-        let own = installed.members[at]
+    for at in 0..installed.count() {
+        if installed.is_covered(at) && !is_art(installed.lower(at)) { continue }
+        let own = installed.member(at)
         own.from = names.len()
         names.push_bytes(installed.path(at))
         files.push(own)
@@ -321,28 +321,28 @@ fn sorted_together(installed: Inventory, carried: Vec<Carried>) -> Inventory {
         names.push_bytes(own.path)
         let (is_own, is_extra) = if find_member(installed, content.parser.lower(own.path)) is .Some(at) {
             let is_named = installed.path(at) == own.path.view_of()
-            (!is_named || installed.members[at].size != own.length, !is_named)
+            (!is_named || installed.member(at).size != own.length, !is_named)
         } else { (true, true) }
         files.push(Member { from, length: own.path.len().to_u32(), fact: .Some(own.file), beaten: own.beaten, is_own, is_extra })
     }
     let out = arranged(names, files)
-    for at in 0..installed.members.len() {
+    for at in 0..installed.count() {
         let lower = installed.lower(at)
-        if installed.members[at].covered && !is_art(lower) && !carried.any({ own => content.parser.lower(own.path).view_of() == lower }) { out.left_out.push(lower.to_vec()) }
+        if installed.is_covered(at) && !is_art(lower) && !carried.any({ own => content.parser.lower(own.path).view_of() == lower }) { out.left_out.push(lower.to_vec()) }
     }
     out
 }
 fn told_inventory(own: Inventory) -> str {
     let out: str = "${own.covers} ${own.covered_bytes} ${content.kept.tag(own.dated)}"
-    for at in 0..own.members.len() {
-        let one: view Member = own.members[at]
+    for at in 0..own.count() {
+        let one = own.member(at)
         out.push("\n${std.text.from_utf8_lossy(own.path(at))} ${std.text.from_utf8_lossy(own.lower(at))} ${one.covered} ${one.is_own} ${one.is_extra} ${if one.fact is .Some(file) { "$file" } else { "-" }} ${one.size}")
     }
     let left = own.left_out.clone()
     left.sort()
     left.dedup()
     for lower in left { out.push("\nleft ${std.text.from_utf8_lossy(lower)}") }
-    out.push("\n${std.text.join(["$place" for place in own.by_lower], " ")}")
+    out.push("\n${std.text.join(["${own.place(place)}" for place in 0..own.count()], " ")}")
     out
 }
 test "files read in turn from many chunks unpack each hardly more than once, though nobody has said that he loads" {

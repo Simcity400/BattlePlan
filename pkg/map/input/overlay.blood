@@ -88,7 +88,7 @@ struct LayGiven {
     under: map.counters.base.UnderPointer
     ui_scale: f32
     seconds: f32
-    /// Whether buttons, windows and tooltips are shown, and whether somebody may point at an icon. The icons themselves always are.
+    /// Whether buttons, windows and tooltips are shown, and whether somebody may point at an icon: not while the mouse steers a flight. The icons themselves always are.
     has_windows: bool
     wants_hits: bool
     details: Option<view map.raids.RaidDetails>
@@ -133,7 +133,7 @@ fn Overlay.lay(mut own: Overlay, now: LayGiven, seen: map.view.Shown, mut glides
     own.painters[0].batch.done()
     own.laps.lap(.Panes)
     let head = map.gui.sprites.Head { hour: seen.hour.hour() ?? 0, fraction: 0.0f32 }
-    own.looks.present(mut own.painters[0].batch, map.gui.sprites.Seen { camera: seen.camera, viewport: seen.size, ui_scale: now.ui_scale, ground: seen.ground, head })
+    own.looks.present(mut own.painters[0].batch, map.gui.sprites.Seen { camera: seen.camera, viewport: seen.size, ui_scale: now.ui_scale, world: now.given.world.version(), ground: seen.ground, head })
     own.is_free = seen.camera.is_free()
     own.at = .Some(LaidFor { size: seen.size, ui_scale: now.ui_scale })
     own.laid += 1

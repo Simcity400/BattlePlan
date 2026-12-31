@@ -1,0 +1,227 @@
+/// usage: ram_flat GAMEDIR WORKDIR, or ram_flat cold WORKDIR behind it. All English texts of the game: kept as today, then as flat tables in a mapped file. What both hold, and what a question costs.
+namespace parity_ram_flat
+
+priv const ROUNDS: u64 = 3
+priv const QUESTIONS: u64 = 1_000_000
+
+/// The tables of the file.
+priv const PLACES: u64 = 0
+priv const KEY_ENDS: u64 = 1
+priv const VALUE_ENDS: u64 = 2
+priv const KEYS: u64 = 3
+priv const VALUES: u64 = 4
+
+@derive(Copy)
+priv struct FlatTexts { places: content.kept.Numbers, key_ends: content.kept.Numbers, value_ends: content.kept.Numbers, keys: [u8], values: [u8] }
+priv fn FlatTexts.of(tables: content.kept.Flat) -> FlatTexts from { tables } {
+    FlatTexts { places: tables.numbers(PLACES), key_ends: tables.numbers(KEY_ENDS), value_ends: tables.numbers(VALUE_ENDS), keys: tables.bytes(KEYS), values: tables.bytes(VALUES) }
+}
+@inline
+priv fn span(ends: content.kept.Numbers, at: u64) -> (u64, u64) { (if at == 0 { 0u64 } else { ends.at(at - 1).to_u64() }, ends.at(at).to_u64()) }
+priv fn FlatTexts.get(texts: FlatTexts, key: [u8]) -> Option<[u8]> from { texts } {
+    let mask = texts.places.len() - 1
+    let slot = std.hash.xxh64(key, 0) & mask
+    loop {
+        let place = texts.places.at(slot)
+        if place == 0 { return .None }
+        let at = place.to_u64() - 1
+        let (from, to) = span(texts.key_ends, at)
+        if texts.keys[from..to] == key {
+            let (begin, end) = span(texts.value_ends, at)
+            return .Some(texts.values[begin..end])
+        }
+        slot = (slot + 1) & mask
+    }
+}
+priv fn flat_file(pairs: Vec<(str, str)>) -> Vec<u8> {
+    let (keys, values): (Vec<u8>, Vec<u8>) = ([], [])
+    let (key_ends, value_ends): (Vec<u32>, Vec<u32>) = ([], [])
+    let size: u64 = 16
+    while size < pairs.len() * 2 { size *= 2 }
+    let places: Vec<u32> = Vec.filled(size, 0u32)
+    for at in 0..pairs.len() {
+        let slot = std.hash.xxh64(std.bytes.of_str(pairs[at].0), 0) & (size - 1)
+        while places[slot] != 0 { slot = (slot + 1) & (size - 1) }
+        places[slot] = at.to_u32() + 1
+        keys.push_str(pairs[at].0)
+        values.push_str(pairs[at].1)
+        key_ends.push(keys.len().to_u32())
+        value_ends.push(values.len().to_u32())
+    }
+    let file = content.kept.FlatBuilder.new()
+    let _ = file.numbers(places)
+    let _ = file.numbers(key_ends)
+    let _ = file.numbers(value_ends)
+    let _ = file.bytes(keys)
+    let _ = file.bytes(values)
+    file.finish()
+}
+
+priv fn told(what: str) needs { std.sys.Stdio, sys.process.Native, sys.heap.Native } {
+    sys.heap.return_freed()
+    let now = sys.process.memory()
+    std.sys.Stdio.eprintln("$what: private ${now.private / 100_000} working ${now.working_set / 100_000} private working ${now.private_working_set / 100_000} (tenths of a MB)")
+}
+priv fn since(from: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() - from }
+
+priv fn run(game: str, work: str) needs { std.sys.Fs, sys.files.Native, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, sys.process.Native, sys.heap.Native } fails { std.sys.IoError, content.Failure } {
+    told("empty")
+    let known: Map<str, u64> = Map.new()
+    let pairs: Vec<(str, str)> = []
+    for entry in std.sys.Fs.list("$game/localisation/english")? {
+        if !entry.name.ends_with(".yml") { continue }
+        let content.texts.localisation.ParsedFile { entries, .. } = content.texts.localisation.parse_file(std.sys.Fs.read("$game/localisation/english/${entry.name}")?, "english")
+        for (key, value) in move entries {
+            if known.contains(key) { continue }
+            known.insert(key.clone(), pairs.len())
+            pairs.push((key, value))
+        }
+    }
+    known = Map.new()
+    let bytes: u64 = 0
+    for pair in pairs { bytes += pair.0.len() + pair.1.len() }
+    std.sys.Stdio.eprintln("${pairs.len()} texts, $bytes bytes")
+    let path = "$work/texts.flat"
+    let from = std.sys.Clock.now()
+    let file = flat_file(pairs)
+    std.sys.Stdio.eprintln("made in ${since(from) / 1000} us, ${file.len()} bytes")
+    std.sys.Fs.write_atomic(path, file)?
+    file = []
+    // The questions: every 7,919th text, so that no two that follow lie together.
+    let asked: Vec<str> = [pairs[at * 7_919 % pairs.len()].0.clone() for at in 0..20_000u64]
+    let list = std.bytes.Bytes.new()
+    for at in 0..400u64 {
+        list.push_str(asked[at])
+        list.push_byte('\n')
+    }
+    std.sys.Fs.write_atomic("$work/asked.txt", std.bytes.Bytes.into_vec(move list))?
+    let texts = content.texts.localisation.Localisation.from_pairs("l_english", pairs)?
+    pairs = []
+    told("texts in memory, as today")
+    for round in 0..ROUNDS {
+        let (sum, begun): (u64, u64) = (0, std.sys.Clock.now())
+        for at in 0..QUESTIONS { if texts.get(asked[at % asked.len()]) is .Some(text) { sum += text.len() } }
+        std.sys.Stdio.eprintln("in memory, round $round: ${since(begun) * 10 / QUESTIONS} tenths of ns a question ($sum)")
+    }
+    texts = content.texts.localisation.Localisation.from_pairs("l_english", [])?
+    told("texts let go of")
+    ask_in_place(path, asked)?
+    let opened = std.sys.Clock.now()
+    let mapped = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+    ask_mapped(mapped, path, asked, opened)
+    mapped.close() catch { _ => fail content.Failure.invalid("could not close the mapping of $path") }
+    told("closed")
+}
+/// `cold`: what single questions cost of a file that Windows has none of in memory (the caller sees to that), each asked once.
+priv fn ask_cold(work: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, sys.files.Native } fails { std.sys.IoError } {
+    let asked: Vec<str> = []
+    let list = std.sys.Fs.read("$work/asked.txt")?
+    let from: u64 = 0
+    while from < list.len() {
+        let to = std.bytes.find_byte(list, from, list.len(), '\n')
+        asked.push(std.text.from_utf8_lossy(list[from..to]))
+        from = to + 1
+    }
+    let begun = std.sys.Clock.now()
+    let opened = sys.files.open_dated("$work/texts.flat")?
+    let read = try opened.in_place()
+    opened.shut()
+    let held = read?
+    std.sys.Stdio.eprintln("in place in ${since(begun) / 1000} us")
+    let .Some(tables) = content.kept.Flat.open(held[sys.files.FRONT..]) else { return }
+    let flat = FlatTexts.of(tables)
+    for round in 0..2u64 {
+        let (costs, letters): (Vec<u64>, u64) = ([], 0)
+        for key in asked {
+            let at = std.sys.Clock.now()
+            if flat.get(std.bytes.of_str(key)) is .Some(text) { for byte in text { letters += byte.to_u64() } }
+            costs.push(since(at))
+        }
+        let all: u64 = 0
+        for cost in costs { all += cost }
+        let first = costs[0]
+        costs.sort()
+        std.sys.Stdio.eprintln("round $round, ${costs.len()} questions, us: first ${first / 1000}, middle ${costs[costs.len() / 2] / 1000}, nine of ten ${costs[costs.len() * 9 / 10] / 1000}, 99 of 100 ${costs[costs.len() * 99 / 100] / 1000}, dearest ${costs[costs.len() - 1] / 1000}, all ${all / 1000} ($letters)")
+    }
+}
+/// The same file as an ordinary vector whose pages are the file's.
+priv fn ask_in_place(path: str, asked: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, sys.files.Native, sys.process.Native, sys.heap.Native } fails { std.sys.IoError } {
+    told("before the block")
+    let begun = std.sys.Clock.now()
+    let opened = sys.files.open_dated(path)?
+    let read = try opened.in_place()
+    opened.shut()
+    let held = read?
+    std.sys.Stdio.eprintln("a block in place in ${since(begun) / 1000} us")
+    told("a block in place")
+    let sum_of_all = std.hash.xxh64(held[sys.files.FRONT..], 0)
+    std.sys.Stdio.eprintln("as the file: ${sum_of_all == std.hash.xxh64(std.sys.Fs.read(path)?, 0)}")
+    let .Some(tables) = content.kept.Flat.open(held[sys.files.FRONT..]) else { std.sys.Stdio.eprintln("no tables"); return }
+    let flat = FlatTexts.of(tables)
+    for round in 0..ROUNDS {
+        let (sum, from): (u64, u64) = (0, std.sys.Clock.now())
+        for at in 0..QUESTIONS { if flat.get(std.bytes.of_str(asked[at % asked.len()])) is .Some(text) { sum += text.len() } }
+        std.sys.Stdio.eprintln("in place, round $round: ${since(from) * 10 / QUESTIONS} tenths of ns a question ($sum)")
+    }
+    let twin = sys.files.twin(held)
+    told("a twin of it")
+    let small = sys.files.twin([1u8, 2, 3])
+    std.sys.Stdio.eprintln("twins say the same: ${twin == held && small == [1u8, 2, 3]}")
+    let grand = sys.files.twin(twin)
+    twin = []
+    std.sys.Stdio.eprintln("the twin of a twin that is gone: ${std.hash.xxh64(grand[sys.files.FRONT..], 0) == sum_of_all}")
+    grand = []
+    let copy = held.clone()
+    copy[100] = 7
+    copy.push(1)
+    std.sys.Stdio.eprintln("a copy can be written: ${copy.len() == held.len() + 1}")
+    told("a copy in memory beside it")
+    copy = []
+    let again: Vec<Vec<u8>> = []
+    for _ in 0u64..200 {
+        let one = sys.files.open_dated(path)?
+        let bytes = try one.in_place()
+        one.shut()
+        again.push(bytes?)
+    }
+    told("two hundred more in place")
+    again = []
+    held = []
+    told("all let go of")
+}
+priv fn ask_mapped(mapped: std.ReadMap, path: str, asked: Vec<str>, opened: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, sys.process.Native, sys.heap.Native } {
+    let .Some(tables) = content.kept.Flat.open(mapped.view_of()) else { std.sys.Stdio.eprintln("no tables"); return }
+    let flat = FlatTexts.of(tables)
+    let first = flat.get(std.bytes.of_str(asked[0])) is .Some(_)
+    std.sys.Stdio.eprintln("mapped and first asked in ${since(opened)} ns ($first)")
+    told("mapped, one asked")
+    let summed = std.sys.Clock.now()
+    let sum_of_all = std.hash.xxh64(mapped.view_of(), 0)
+    std.sys.Stdio.eprintln("checksum of all in ${since(summed) / 1000} us ($sum_of_all)")
+    told("mapped, every page seen")
+    for round in 0..ROUNDS {
+        let (sum, begun): (u64, u64) = (0, std.sys.Clock.now())
+        for at in 0..QUESTIONS { if flat.get(std.bytes.of_str(asked[at % asked.len()])) is .Some(text) { sum += text.len() } }
+        std.sys.Stdio.eprintln("mapped, round $round: ${since(begun) * 10 / QUESTIONS} tenths of ns a question ($sum)")
+    }
+    told("mapped, a million asked")
+    // What an update of the game does while the app runs.
+    let whole = mapped.view_of().to_vec()
+    std.sys.Stdio.eprintln("replaced while mapped: ${(try std.sys.Fs.write_atomic(path, b"new")) is .Ok(_)}")
+    std.sys.Stdio.eprintln("still says the same: ${std.hash.xxh64(mapped.view_of(), 0) == sum_of_all}")
+    std.sys.Stdio.eprintln("and back: ${(try std.sys.Fs.write_atomic(path, whole)) is .Ok(_)}")
+}
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let given = std.os.args()
+    if given.len() != 2 { return 2 }
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.files.Native, sys.process.Native, sys.heap.Native } {
+        try {
+            if given[0] == "cold" { ask_cold(given[1])? } else { run(given[0], given[1])? }
+            return 0
+        } catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("a file can't be read or written")
+            content.Failure { why, .. } => std.sys.Stdio.eprintln(why)
+        }
+    }
+    1
+}

@@ -96,7 +96,7 @@ priv fn are_some_of<T>(asked: [T], held: [T], is_same: (T, T) -> bool) -> bool {
 }
 /// The settings with these values, and what is changed about the map, which has events of its own.
 struct Wanted { settings: settings.choices.Settings, maps: Vec<settings.choices.MapChange> }
-fn changed_settings(now: settings.app.App, asked: [(str, str)]) -> Wanted needs { std.sys.Fs } fails { agent.Failure } {
+fn changed_settings(now: settings.app.App, asked: [(str, str)]) -> Wanted needs { content.Files } fails { agent.Failure } {
     let current: view settings.choices.Settings = now.settings().value()
     let listed = current.listed()
     let plain = listed.find_index({ own => is_document(own.name) }) ?? 0
@@ -140,6 +140,7 @@ priv fn shape_of(listed: [settings.choices.Listed], name: str) -> str {
 }
 priv fn check_documents(now: settings.app.App, current: settings.choices.Settings, next: settings.choices.Settings, listed: [settings.choices.Listed]) fails { agent.Failure } {
     let places: Vec<str> = [settings.look.MAP_ICON.clone(), settings.look.ANALYTICS_ICON.clone(), settings.look.LIBRARY_ICON.clone()]
+    if next.enabled(settings.choices.NAVAL_SIMULATOR) { places.push(settings.look.SIMULATOR_ICON.clone()) }
     for page in now.pages().document().pages { places.push(settings.choices.page_icon(page.id)) }
     let kinds = std.BTreeSet.new<str>()
     for entry in now.pages().catalogue().views { let _ = kinds.insert(entry.view.kind.clone()) }
@@ -154,10 +155,22 @@ priv fn check_documents(now: settings.app.App, current: settings.choices.Setting
 
 priv fn after(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some("${text[start.len()..]}") } else { .None } }
 /// Sets one that is no part of the document under its name.
-priv fn Wanted.set(mut wanted: Wanted, current: settings.choices.Settings, known: settings.choices.Listed, text: str) needs { std.sys.Fs } fails { agent.Failure } {
+priv fn Wanted.set(mut wanted: Wanted, current: settings.choices.Settings, known: settings.choices.Listed, text: str) needs { content.Files } fails { agent.Failure } {
     let (name, choices) = (known.name.clone(), known.choices.view_of())
     match name {
         "map.overlay" => { wanted.settings.map.overlay = if text == UNSET { .None } else { .Some(overlay_of(text) ?? fail bad_setting(name, text, choices)) }; return }
+        "map.mod_folders" => {
+            if text.starts_with("add:") {
+                let folder = content.layers.choose_mod_folder(text[4..]) catch { content.Failure { why, .. } => fail agent.Failure.usage("setting.value", why) }
+                wanted.settings.map.choices.add_folder(app.base.mod_folder(folder), .None)
+            } else if text.starts_with("remove:") {
+                let path = "${text[7..]}"
+                let at = wanted.settings.map.choices.mod_folders.find_index({ folder => settings.paths.Path.of(folder.path) == settings.paths.Path.of(path) }) ?? fail agent.Failure.usage("setting.value", "Unknown mod folder: $path")
+                let saved = wanted.settings.map.choices.mod_folders[at].path.clone()
+                wanted.settings.map.choices.remove_folder(saved)
+            } else { fail bad_setting(name, text, choices) }
+            return
+        }
         "map.visual_mods" => { wanted.maps.push(.VisualMods(if text == BY_GAME { .None } else { .Some(visual_mods(text) ?? fail bad_setting(name, text, choices)) })); return }
         "map.fog" => { wanted.maps.push(.Fog(value_within(name, text, choices)?.as_bool() == .Some(true))); return }
         "map.samples" => { wanted.maps.push(.Samples(if text == BY_GAME { .None } else { .Some(samples_of(text) ?? fail bad_setting(name, text, choices)) })); return }

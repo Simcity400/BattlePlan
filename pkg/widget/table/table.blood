@@ -16,7 +16,7 @@ pub struct Source { pub model: Model, pub next: Option<Model> = .None, pub aroun
 pub fn Source.nothing() -> Source { Source { model: Model.empty() } }
 /// `shown`: what is on the sheet. `coming`: what the next build puts there, if `has_other`. `number` counts the sources; at 0 there is none
 /// yet. `shown_number` is that of the one on the sheet. `is_next_other`: only what `shown` says of the next hour is another thing than on the sheet. `foot`: what was said last below it, and for which stamp.
-pub struct Table { pub widget: widget.core.Widget, pub laid: Option<Laid>, pub state: TableState, priv shown: Source, priv coming: Source, priv has_other: bool, priv is_next_other: bool, priv number: u64, priv shown_number: u64, priv serial: u64, priv foot: Option<(draw.marks.Stamp, widget.core.Foot)> }
+pub struct Table { pub role: u16 = 0, pub widget: widget.core.Widget, pub laid: Option<Laid>, pub state: TableState, priv shown: Source, priv coming: Source, priv has_other: bool, priv is_next_other: bool, priv number: u64, priv shown_number: u64, priv serial: u64, priv foot: Option<(draw.marks.Stamp, widget.core.Foot)> }
 pub fn Table.new() -> Table { Table { widget: widget.core.Widget.new(), laid: .None, state: TableState {}, shown: Source.nothing(), coming: Source.nothing(), has_other: false, is_next_other: false, number: 0, shown_number: 0, serial: 0, foot: .None } }
 
 /// Lets go of the rows, layout and sheet while keeping what the user scrolled, sorted or filtered (`state`).
@@ -36,13 +36,15 @@ pub fn Table.let_go(mut table: Table) {
 pub fn Table.show(mut table: Table, move source: Source) {
     table.number += 1
     table.coming = move source
+    table.coming.list_designs(table.role)
     table.has_other = true
 }
 /// The same rows with others at the hour after them, or with none. Nothing is copied.
 pub fn Table.show_next(mut table: Table, move next: Option<Model>) {
     table.number += 1
-    if table.has_other { table.coming.next = move next; return }
+    if table.has_other { table.coming.next = move next; table.coming.list_next_designs(table.role); return }
     table.shown.next = move next
+    table.shown.list_next_designs(table.role)
     table.is_next_other = true
 }
 /// The hour that stood behind the one that is shown has come. Answers whether there was one.
@@ -55,13 +57,15 @@ pub fn Table.step_on(mut table: Table) -> bool {
     }
 }
 /// Other things are known beside the rows.
-pub fn Table.set_around(mut table: Table, around: widget.family.Around) {
+pub fn Table.set_around(mut table: Table, around: widget.family.Around, role: u16 = 0) {
     // The rows are taken from where they stand; what is on the sheet is told of as gone.
     if !table.has_other {
         table.coming = Source { model: table.shown.model.clone(), next: table.shown.next.clone() }
         table.has_other = true
     }
+    table.role = role
     table.coming.around = around.clone()
+    table.coming.list_designs(role)
     table.number += 1
 }
 /// The newest source, whether it is on the sheet yet or not.
@@ -138,6 +142,11 @@ pub fn Table.build(mut table: Table, given: widget.core.WidgetGiven, fades: draw
     table.serial = serial
     table.state = state
     table.shown = source
+    // Return just the factual rows to the next hour's builder.
+    if !step.was.around.designs.is_empty() {
+        step.was.around.designs.clear()
+        step.was.list_designs(table.role)
+    }
     step.was
 }
 /// Lays out, and once more where the first time has moved the list or changed what the table remembers. The widget does it itself for the
@@ -160,16 +169,11 @@ priv fn laid_out(source: Source, step: Step, number: u64, state: TableState, roo
 }
 /// With the letters that all tables have.
 priv fn in_tables(cx: widget.core.Cx) -> widget.core.Cx { widget.core.Cx { family: .Some(.Tables), ..cx } }
-/// Takes over what the layout has decided: how figures are written, and which row of a log stays where it is. Answers whether that is
-/// something else than before.
+/// Whether the layout changed the selected column, the anchor of a log or the first row of a paged table.
 pub fn TableState.settle(mut state: TableState, model: Model, laid: Laid, at: f32) -> bool {
     let has_changed = false
     if state.cell is .Some(own) { if !laid.fit().cols.any({ col => model.columns[col.column].key == own }) { has_changed = true } }
     if has_changed { state.cell = .None }
-    if !are_forms_of(state.forms, model, laid) {
-        state.forms = [(model.columns[col.column].key.clone(), col.form) for col in laid.fit().cols if model.columns[col.column].kind is .Figure]
-        has_changed = true
-    }
     if model.is_log() {
         let anchor = anchor_of(state.anchor, model, laid, at)
         if anchor != state.anchor { state.anchor = anchor; has_changed = true }
@@ -177,17 +181,6 @@ pub fn TableState.settle(mut state: TableState, model: Model, laid: Laid, at: f3
     let seen: Option<u64> = if model.spec.paged is .Some(_) && !laid.panes.is_empty() { .Some((at.max(0.0) / laid.panes[0].base.max(1.0)).to_u64()) } else { .None }
     if seen != state.seen { state.seen = seen; has_changed = true }
     has_changed
-}
-/// Whether these are the forms in which the table writes its figures.
-priv fn are_forms_of(forms: [(str, value.format.Shared)], model: Model, laid: Laid) -> bool {
-    let at: u64 = 0
-    for col in laid.fit().cols {
-        if !(model.columns[col.column].kind is .Figure) { continue }
-        if at == forms.len() { return false }
-        if forms[at].0 != model.columns[col.column].key || forms[at].1 != col.form { return false }
-        at += 1
-    }
-    at == forms.len()
 }
 priv fn anchor_of(before: Option<Anchor>, model: Model, laid: Laid, at: f32) -> Option<Anchor> {
     if !(at > 0.0) { return .None }

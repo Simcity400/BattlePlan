@@ -63,6 +63,11 @@ pub enum Work {
     Forget { image: str }
     /// `unchecked`: the folder of the recordings when it lies on another computer.
     Edit { run: settings.library.RunJob, unchecked: Option<str> }
+    /// It may run for minutes, and closing the app ends it: until the last step the old file is untouched.
+    /// `places`: the game's files, for what is told behind it.
+    Upgrade { run: settings.library.RunUpgrade, places: content.layers.ResolveOptions }
+    /// What the past of upgraded recordings tells (telling.blood). It takes longer than the upgrade and nobody waits for it, so it counts as nothing that runs.
+    TellPasts
     /// `folders`: those that are others than before, each once; none stands for one that is not set any more.
     CheckFolders { token: settings.machine.Token, folders: Vec<Option<settings.paths.Path>> }
     /// Opens a recording and stays with it as long as it is open (opening.blood). It counts neither as running nor as saving.
@@ -121,6 +126,9 @@ pub enum Work {
     Update { effect: settings.app.UpdateEffect, reopen: Option<(str, str)> }
     /// Battles, searches, recorded fleets, the hours of the battle window.
     Simulator(Box<app.simulator.host.Job>)
+    ReadBattles(settings.machine.Token)
+    /// The aircraft that can be flown over the map (aircraft.blood).
+    Aircraft(Box<HangarAsk>)
 }
 /// For whoever measures (`sys.marks`).
 priv fn Work.label(work: Work) -> str {
@@ -140,11 +148,15 @@ priv fn Work.label(work: Work) -> str {
         .Detect => "find the game"
         .CheckFolders { .. } => "check folders"
         .Simulator(_) => "simulator"
+        .Aircraft(_) => "aircraft"
         _ => "other"
     }
 }
 /// Whether closing waits for it.
-fn Work.is_saved(work: Work) -> bool { work is .Save { .. } | .Export { .. } | .Store { .. } | .Forget { .. } | .Edit { .. } | .CheckFolders { .. } | .FilmJob }
+fn Work.is_saved(work: Work) -> bool {
+    if work is .Edit { run, .. } { return !(run.job is .Check(_)) }
+    work is .Save { .. } | .Export { .. } | .Store { .. } | .Forget { .. } | .CheckFolders { .. } | .FilmJob
+}
 /// Whether it is one of the jobs that a script lets fail (`fail-jobs`). As in the Rust app none that saves something, and none that comes by itself or belongs to the library: those would use up the count that was
 /// meant for another one.
 fn Work.counts_for_scripts(work: Work) -> bool {
@@ -191,9 +203,11 @@ fn Work.file_key(work: Work) -> Option<(str, settings.machine.Token)> {
         .Import { token, .. } => .Some(("Files", token))
         .Export { token, .. } => .Some(("Files", token))
         .Store { token, .. } => .Some(("Files", token))
+        .Upgrade { run, .. } => .Some((UPGRADES, run.token))
         _ => .None
     }
 }
+const UPGRADES: str = "Upgrades"
 /// Does it, and puts what comes of it into the inbox. Never in a frame. What it can't do it says in its answer; a job never ends the program. A file that waits for its drive gives the
 /// task's place in the pool to others meanwhile, for the standard library tells the pool so.
 pub fn Work.run(move work: Work, given: WorkGiven, findings: campaign.open.SessionFindings, stop: record.write.Stop, inbox: Inbox, beside: Option<view Beside> = .None) needs { Working } {
@@ -229,17 +243,31 @@ priv fn Work.run_with_stop(move work: Work, given: WorkGiven, findings: campaign
             })
         }
         .Forget { image } => if (try app.pages.forget_image(given.places.data, image)) is .Err(refused) { inbox.put(.Failed { about: .Fact(app.bars.ABOUT_BACKDROP), why: refused.why.clone() }) }
-        .Edit { run, unchecked } => inbox.put(.Events([.Edits(.Done(settings.library.DoneJob { token: run.token, result: edit(run.job, given.places, unchecked, given.exit) }))]))
+        .Edit { run, unchecked } => {
+            let result = edit(run.job, given.places, unchecked, given.exit, { => !stop.is_asked() })
+            inbox.put(.Events([.Edits(.Done(settings.library.DoneJob { token: run.token, result }))]))
+        }
+        .Upgrade { run, places } => {
+            if beside is .Some(owner) { owner.comes_first() }
+            let done = provide { publish.Outside } { upgrade_one(run, stop, is_stopped, inbox) }
+            if beside is .Some(owner) { owner.is_through(if done is .Some(file) { .Some(Untold { path: run.path.text.clone(), places, most: file.most, revision: file.revision }) } else { .None }) }
+        }
+        .TellPasts => if beside is .Some(owner) { owner.tell_pasts(given.shades.store) }
         .CheckFolders { token, folders } => check_folders(token, folders, given.places.roots, stop, inbox)
         .Campaign(ask) => if beside is .Some(owner) {
-            let (id, stops) = owner.begin_campaign()
+            owner.comes_first()
+            let (id, stops) = owner.begin_stoppable(.None)
             tend_campaign_with(ask.view(), move stops, given.shades, findings, given.simulator, inbox)
-            owner.end_campaign(id)
+            owner.end_stoppable(id)
+            owner.is_through(.None)
         } else { tend_campaign(ask.view(), given.shades, findings, given.simulator, inbox) }
         .Library(effect) => read_library(move effect, given.places.shared.default_recordings, stop, inbox)
-        .Flags => match (try flags(given.places.recorder)) {
-            .Ok(held) => inbox.put(.Events([.Edits(.Loaded(held.clone()))]))
-            .Err(refused) => inbox.put(.Failed { about: .Fact(app.bars.ABOUT_CAMPAIGN_FLAGS), why: refused.why.clone() })
+        .Flags => {
+            inbox.put(.Events([.Upgrades(.Guess(guessed_speed(std.tasks.Tasks.width())))]))
+            match (try flags(given.places.recorder)) {
+                .Ok(held) => inbox.put(.Events([.Edits(.Loaded(held.clone()))]))
+                .Err(refused) => inbox.put(.Failed { about: .Fact(app.bars.ABOUT_CAMPAIGN_FLAGS), why: refused.why.clone() })
+            }
         }
         .AskFolder(folder) => {
             let reach = reach_of(given.places.roots, folder, stop, { => inbox.put(.FolderAnswered { reach: .Silent, folder: folder.clone() }) })
@@ -314,6 +342,12 @@ priv fn Work.run_with_stop(move work: Work, given: WorkGiven, findings: campaign
         .DevTell(line) => std.sys.Stdio.eprintln("battleplan: $line")
         .Update { effect, reopen } => if update_event(effect, reopen, given.places.lasting) is .Some(event) { inbox.put(.Events([.Update(event)])) }
         .Simulator(job) => job.view().run(given.simulator, inbox)
+        .ReadBattles(token) => {
+            let revision = settings.files.Revision.none()
+            let read = settings.files.load_at<settings.simulator.Shelf>(given.places.documents.simulator, mut revision)
+            inbox.put(.Battles { token, revision, read: Box.new(move read) })
+        }
+        .Aircraft(ask) => if beside is .Some(owner) { owner.read_aircraft(ask.view(), inbox) }
     }
 }
 /// Not a folder in which the app keeps its own data: as at the start, one like that counts as not found.
@@ -325,6 +359,8 @@ priv fn not_filed(at: settings.paths.Path, token: settings.machine.Token, why: s
 /// What a job says that wasn't done at all.
 priv fn refused(move work: Work, why: str, inbox: Inbox, host: app.simulator.host.Host) needs { std.sys.Fs } {
     match move work {
+        .Edit { run, .. } => inbox.put(.Events([.Edits(.Done(settings.library.DoneJob { token: run.token, result: .Err(why.clone()) }))]))
+        .Upgrade { run, .. } => inbox.put(.Events([.Upgrades(.Done(settings.library.UpgradeDone { token: run.token, result: .Failed(why.clone()) }))]))
         .Import { token, from } => inbox.put(not_filed(from, token, why))
         .Find { role, token, .. } => inbox.put(.Events([.Campaign(role, .NotRepointed(settings.campaigns.Failed { token, why: why.clone() }))]))
         .Look { of, .. } => inbox.put(.Looked { of, news: .Away { why: why.clone() } })
@@ -336,6 +372,8 @@ priv fn refused(move work: Work, why: str, inbox: Inbox, host: app.simulator.hos
         .Film(errand) => inbox.put(.Found((move errand).undone(why)))
         .Campaign(ask) => ask.view().say_now(.NotStarted { why: why.clone(), is_gone: false }, inbox)
         .Simulator(job) => inbox.put(.Simulated(job.view().cancelled(host, why)))
+        .ReadBattles(token) => inbox.put(.Battles { token, revision: settings.files.Revision.none(), read: Box.new(settings.machine.Restored.Unreadable(.Unavailable(why.clone()))) })
+        .Aircraft(ask) => inbox.put(.Aircraft { number: ask.view().number, result: .Err(why.clone()) })
         .MeasureCache { visit, .. } => inbox.put(.CacheSize { visit, result: .Err(why.clone()) })
         _ => inbox.put(.Failed { about: .Fact(app.bars.ABOUT_JOB), why: why.clone() })
     }
@@ -589,8 +627,8 @@ priv fn note_of(notes: update.feed.ReleaseNotes) -> settings.app.ReleaseNote {
     settings.app.ReleaseNote { version: notes.version.clone(), date: notes.date.clone(), changes: notes.changes, more: notes.more, highlights, pulls: [(pull.number, pull.title.clone()) for pull in notes.pulls] }
 }
 
-/// What is thrown away beside the frames, because giving memory back or closing a file takes longer than a turn has: `Beside.throw_away`. `Freed`: nothing but the memory that turns and jobs have freed.
-pub linear enum Old { Traveller(Traveller), Freed, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Pipelines { card: wgpu.Card, data: str }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>), Left(Box<campaign.open.Left>) }
+/// What is thrown away beside the frames, because giving memory back or closing a file takes longer than a turn has: `Beside.throw_away`. `Freed`: nothing but the memory that turns and jobs have freed. `Remembered`: what was worked out of recordings that are closed by now.
+pub linear enum Old { Traveller(Traveller), Freed, Remembered, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Pipelines { card: wgpu.Card, data: str }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>), Left(Box<campaign.open.Left>) }
 /// The same, and what had to be worked out of a recording stays for the session.
 fn Old.close_keeping(move old: Old, findings: campaign.open.SessionFindings) needs { std.sys.Fs, wgpu.Gpu, sys.process.Native } {
     match move old {
@@ -610,13 +648,14 @@ fn Old.close_keeping(move old: Old, findings: campaign.open.SessionFindings) nee
             findings.keep(mut traveller.companion, sys.process.available_memory())
             traveller.close()
         }
+        .Remembered => findings.forget()
         other => other.close()
     }
 }
 fn Old.close(move old: Old) needs { std.sys.Fs, wgpu.Gpu } {
     match move old {
         .Traveller(own) => own.close()
-        .Freed => {}
+        .Freed | .Remembered => {}
         .Campaign(own) => own.close()
         .Held(own) => own.close()
         .Content(own) => own.close()
@@ -691,7 +730,9 @@ pub linear enum Made {
     /// The player's own keys in the game. With the buttons of the interface that is shown they make `settings.keys.GameKeys` (`app.base.game_keys`).
     GameKeys(Result<content.settings.keybinds.Keybinds, str>)
     /// The mods that are installed, for the page about them.
-    Mods(Result<Vec<content.layers.visual.InstalledMod>, str>)
+    Mods(u64, Result<Vec<content.layers.visual.InstalledMod>, str>)
+    ModRead(ModRead)
+    Thumbnails(Vec<campaign.art.Loaded>)
     /// Pictures without a recording.
     Pictures(Vec<campaign.art.Loaded>)
     /// For a film (`App.lend_out`).
@@ -702,6 +743,8 @@ pub linear enum Made {
     Film { number: u64, token: Option<settings.machine.Token>, end: app.film.FilmEnd, bytes: Option<u64> }
     /// What the export dialog wanted to know.
     Found(app.film.Found)
+    /// The aircraft that can be flown (`AircraftHeld.take`), or why none can be listed.
+    Aircraft { number: u64, result: Result<content.aircraft.model.CatalogueIndex, str> }
     /// Something about the whole app that failed, for a notice.
     Failed { about: settings.machine.About, why: str }
     /// The picture that a window of the system was asked for (`App.pick`).
@@ -710,6 +753,7 @@ pub linear enum Made {
     Controls(ControlsDone)
     /// For `App.take_news`.
     Simulated(app.simulator.host.News)
+    Battles { token: settings.machine.Token, revision: settings.files.Revision, read: Box<settings.machine.Restored<settings.simulator.Shelf>> }
     /// For `App.take_stage_work`.
     BattleWindow(app.simulator.host.WindowDone)
     /// For `App.has_played`.
@@ -730,19 +774,19 @@ pub fn Made.discard(move made: Made) needs { std.sys.Fs, wgpu.Gpu } {
         .Simulated(news) => news.discard()
         .BattleWindow(done) => done.close()
         .Played(done) => done.close()
-        .Laid(_) | .PlayedInPart(_) | .AskedInPart(_) => {}
+        .Laid(_) | .PlayedInPart(_) | .AskedInPart(_) | .Battles { .. } => {}
         .Hand { opened, .. } => match move opened { .Ok(hand) => hand.close(), .Err(_) => {} }
         .Film { end, .. } => end.drop()
         .Events(_) | .Found(_) | .Library(_) | .Saved { .. } | .Filed { .. } | .FolderAnswered { .. } | .Shared(_) | .Detected(_) | .IsGame { .. } | .Looked { .. } | .Changed { .. } | .WatchBegan(_) | .Unwatched { .. } | .Ground { .. } => {}
-        .Fonts(_) | .Encoders { .. } | .CacheSize { .. } | .GameSettings(_) | .GameKeys(_) | .Mods(_) | .Pictures(_) | .Dev(_) | .Failed { .. } | .Picked { .. } | .Controls(_) => {}
+        .Fonts(_) | .Encoders { .. } | .CacheSize { .. } | .GameSettings(_) | .GameKeys(_) | .Mods(_, _) | .ModRead(_) | .Thumbnails(_) | .Pictures(_) | .Dev(_) | .Aircraft { .. } | .Failed { .. } | .Picked { .. } | .Controls(_) => {}
     }
 }
 
 /// Which jobs don't begin now, for scripts.
 @derive(Copy, Eq)
 priv struct HeldBack { saves: bool = false, others: bool = false, vanished: bool = false }
-/// One live campaign task, stopped once the app commits to leaving.
-priv linear struct CampaignStop { id: u64, stops: std.sync.Shared<Stops> }
+/// A task that lasts, stopped once the app commits to leaving: that of a campaign, or whoever reads the aircraft. `cancels`: the token by which that one is stopped before (`Beside.cancel_file`).
+priv linear struct TaskStop { id: u64, cancels: Option<settings.machine.Token>, stops: std.sync.Shared<Stops> }
 /// Where jobs are sent, and the task that begins one for each. Lent to everybody. `.None` in `jobs`: look again at what waits.
 pub struct Beside {
     priv jobs: std.sync.Channel<Option<Work>>
@@ -756,9 +800,11 @@ pub struct Beside {
     priv holds: Mutex<HeldBack>
     priv cancelled: Mutex<Vec<(str, settings.machine.Token)>>
     priv is_shut: Atomic<bool>
-    /// Active campaign openings, stopped on committed exit.
-    priv campaigns: Mutex<Vec<CampaignStop>>
-    priv next_campaign: Atomic<u64>
+    priv stoppable: Mutex<Vec<TaskStop>>
+    priv next_stoppable: Atomic<u64>
+    priv untold: Mutex<Untolds>
+    /// What was read last of the aircraft of a recording, one or none, for whoever reads them next.
+    priv aircraft: Mutex<Vec<content.aircraft.RecordingIndex>>
     /// What the recordings that were open before had lacked. `clear` puts it there, the maker of the next campaign takes it.
     priv findings: campaign.open.SessionFindings
     /// For whatever runs and is no save.
@@ -769,17 +815,19 @@ pub struct Beside {
 pub fn Beside.new() -> Beside {
     Beside {
         jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), lays: sys.called.Called.new<(LayTask, glyph.Text)>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
-        cancelled: Mutex.new<Vec<(str, settings.machine.Token)>>([]), is_shut: Atomic.new(false), campaigns: Mutex.new<Vec<CampaignStop>>(Vec.new_linear()), next_campaign: Atomic.new(0u64), findings: campaign.open.SessionFindings.nothing(), stop: record.write.Stop.new(), shut_stop: record.write.Stop.new()
+        cancelled: Mutex.new<Vec<(str, settings.machine.Token)>>([]), is_shut: Atomic.new(false), stoppable: Mutex.new<Vec<TaskStop>>(Vec.new_linear()), next_stoppable: Atomic.new(0u64), untold: Mutex.new<Untolds>(Untolds.none()), aircraft: Mutex.new<Vec<content.aircraft.RecordingIndex>>([]), findings: campaign.open.SessionFindings.nothing(), stop: record.write.Stop.new(), shut_stop: record.write.Stop.new()
     }
 }
 /// After `run` has returned.
 pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
-    let Beside { jobs, old, films, reads, plays, lays, holds, cancelled, campaigns, findings, .. } = move beside
+    let Beside { jobs, old, films, reads, plays, lays, holds, cancelled, stoppable, untold, aircraft, findings, .. } = move beside
     findings.close()
     let _ = Mutex.into_inner(move holds)
     let _ = Mutex.into_inner(move cancelled)
-    for one in move Mutex.into_inner(move campaigns) {
-        let CampaignStop { stops, .. } = move one
+    let _ = Mutex.into_inner(move untold)
+    let _ = Mutex.into_inner(move aircraft)
+    for one in move Mutex.into_inner(move stoppable) {
+        let TaskStop { stops, .. } = move one
         stops.release()
     }
     jobs.release()
@@ -810,7 +858,7 @@ pub fn Beside.play(beside: Beside, move task: PlayTask) needs { std.sys.Fs } { m
 pub fn Beside.lay(beside: Beside, move task: LayTask, move text: glyph.Text) needs { glyph.shape.HarfBuzz } { if move beside.lays.send((move task, move text)) is .Some(left) { let (one, t) = move left; one.close(); t.close() } }
 /// How much it adds to what runs and to what is saved. The look at the shared folders comes every other second for as long as the app is there, and nobody waits for it: as in the Rust app (`run_apart`)
 /// an app at rest has nothing running.
-fn Work.counts(work: Work) -> (u64, u64) { (if work is .Campaign(_) | .DevFollow(_) | .ClearOldFiles | .ReadShared { .. } { 0 } else { 1 }, if work.is_saved() { 1 } else { 0 }) }
+fn Work.counts(work: Work) -> (u64, u64) { (if work is .Campaign(_) | .TellPasts | .DevFollow(_) | .ClearOldFiles | .ReadShared { .. } { 0 } else { 1 }, if work.is_saved() { 1 } else { 0 }) }
 priv fn Beside.has_ended(beside: Beside, counts: (u64, u64)) {
     let _ = beside.running.fetch_sub(counts.0, std.sync.Ordering.AcqRel)
     let _ = beside.saving.fetch_sub(counts.1, std.sync.Ordering.AcqRel)
@@ -879,29 +927,43 @@ fn Beside.hand_out(beside: Beside, handing: app.base.Handing<Work>, take: u64 ->
         }
     }
 }
-fn Beside.begin_campaign(beside: Beside) -> (u64, std.sync.Shared<Stops>) {
-    let id = beside.next_campaign.fetch_add(1, std.sync.Ordering.AcqRel)
+fn Beside.begin_stoppable(beside: Beside, cancels: Option<settings.machine.Token>) -> (u64, std.sync.Shared<Stops>) {
+    let id = beside.next_stoppable.fetch_add(1, std.sync.Ordering.AcqRel)
     let stops = std.sync.Shared.new(Stops.new())
     let one = std.sync.Channel.unbounded<std.sync.Shared<Stops>>()
     match move one.send(stops.share()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.release() }
-    beside.campaigns.with { mut held => if move one.try_recv() is .Ok(own) { held.push_linear(CampaignStop { id, stops: move own }) } }
+    beside.stoppable.with { mut held => if move one.try_recv() is .Ok(own) { held.push_linear(TaskStop { id, cancels, stops: move own }) } }
     one.close_drain { move own => own.release() }
     if beside.stop.is_asked() { stops.with { own => own.ask() } }
     (id, move stops)
 }
-fn Beside.end_campaign(beside: Beside, id: u64) {
-    beside.campaigns.with { mut held =>
+fn Beside.end_stoppable(beside: Beside, id: u64) {
+    beside.stoppable.with { mut held =>
         let all = std.mem.replace(mut held, Vec.new_linear())
         for own in move all {
             if own.id == id {
-                let CampaignStop { stops, .. } = move own
+                let TaskStop { stops, .. } = move own
                 stops.release()
             } else { held.push_linear(move own) }
         }
     }
 }
-priv fn Beside.stop_campaigns(beside: Beside) {
-    beside.campaigns.with { mut held => for one in held { one.stops.with { own => own.ask() } } }
+priv fn Beside.stop_tasks(beside: Beside) {
+    beside.stoppable.with { mut held => for one in held { one.stops.with { own => own.ask() } } }
+}
+/// Reads the aircraft, unless nobody wants them any more: then nobody waits for an answer either.
+priv fn Beside.read_aircraft(beside: Beside, ask: HangarAsk, inbox: Inbox) needs { Working } {
+    let token = settings.machine.Token { number: ask.number }
+    let (id, stops) = beside.begin_stoppable(.Some(token))
+    if !beside.is_file_cancelled(HANGAR, token) {
+        let known = beside.aircraft.with { mut held => std.mem.replace(mut held, []) }
+        let result = stops.with { own => read_hangar(ask, own, mut known) }
+        beside.aircraft.with { mut held => std.mem.swap(mut held, mut known) }
+        inbox.put(.Aircraft { number: ask.number, result: move result })
+    }
+    beside.forget_cancelled(HANGAR, token)
+    beside.end_stoppable(id)
+    stops.release()
 }
 priv fn Beside.do_one(beside: Beside, move work: Work, inbox: Inbox, given: WorkGiven) needs { Working } {
     let counts = work.counts()
@@ -929,10 +991,68 @@ priv fn Beside.clear(beside: Beside) needs { std.sys.Fs, wgpu.Gpu, sys.heap.Nati
     let is_asked = false
     loop {
         let .Some(old) = move (try beside.old.recv()).ok() else { return }
-        match move old { .Freed => { is_asked = true }, other => other.close_keeping(beside.findings) }
+        match move old {
+            .Freed => { is_asked = true }
+            .Remembered => {
+                is_asked = is_asked || beside.findings.bytes() > 0
+                beside.findings.forget()
+            }
+            other => other.close_keeping(beside.findings)
+        }
         if !is_asked || beside.old.len() != 0 { continue }
         sys.heap.return_freed()
         is_asked = false
+    }
+}
+/// An upgrade begins, or a campaign is opened: what is told behind upgrades ends at once and goes on when none of them is left.
+fn Beside.comes_first(beside: Beside) {
+    beside.untold.with { mut held => held.ahead += 1 }
+    beside.stop_of(TELLS)
+}
+/// `next`: a recording that has just been upgraded.
+fn Beside.is_through(beside: Beside, next: Option<Untold>) {
+    let begins = beside.untold.with { mut held => held.one_less(next) }
+    if begins { beside.send(.TellPasts) }
+}
+priv fn Beside.tell_pasts(beside: Beside, shades: shade.Store) needs { Working } {
+    while beside.may_tell() {
+        // It can be stopped before it is taken, so nobody who comes first misses it.
+        let (id, stops) = beside.begin_stoppable(.Some(TELLS))
+        let next = beside.untold.with { mut held => held.take() }
+        let goes_on = if next is .Some(own) {
+            let left = stops.with { asked => told_until_game(own, shades, asked) }
+            beside.untold.with { mut held => held.has_ended(left) }
+        } else { false }
+        beside.end_stoppable(id)
+        stops.release()
+        if !goes_on { return }
+    }
+}
+/// Waits as long as somebody plays. False when there is nothing to do any more, or somebody else comes first: he starts it again.
+priv fn Beside.may_tell(beside: Beside) -> bool needs { Working } {
+    loop {
+        if beside.stop.is_asked() || !beside.untold.with({ mut held => held.ahead == 0 && !held.waiting.is_empty() }) { return false }
+        if !does_game_run() { return true }
+        std.sys.Clock.sleep(std.time.millis(GAME_LOOK))
+    }
+}
+priv const GAME_LOOK: i64 = 1_000
+/// Ends it when the game is started meanwhile.
+priv fn told_until_game(own: Untold, shades: shade.Store, asked: Stops) -> Option<Untold> needs { Working } {
+    let is_over = std.sync.Atomic<bool>.new(false)
+    scope {
+        let looking = fork {
+            let looks: u64 = 0
+            while !is_over.load(std.sync.Ordering.Acquire) {
+                if looks % 10 == 9 && does_game_run() { asked.ask(); break }
+                looks += 1
+                std.sys.Clock.sleep(std.time.millis(GAME_LOOK / 10))
+            }
+        }
+        let left = provide { publish.Outside } { own.told(shades, asked) }
+        is_over.store(true, std.sync.Ordering.Release)
+        std.tasks.Task.join_ok(move looking)
+        left
     }
 }
 /// How many run or wait, and how many of them closing waits for.
@@ -945,7 +1065,9 @@ pub fn Beside.hold(beside: Beside, saves: bool, on: bool) {
 /// Marks a dispatched file job as cancelled so it does not write if it runs later.
 pub fn Beside.cancel_file(beside: Beside, request: str, token: settings.machine.Token) {
     beside.cancelled.with { mut held => if !held.contains((request.clone(), token)) { held.push((request.clone(), token)) } }
+    if request == HANGAR { beside.stop_of(token) }
 }
+priv fn Beside.stop_of(beside: Beside, token: settings.machine.Token) { beside.stoppable.with { mut held => for one in held { if one.cancels == .Some(token) { one.stops.with { own => own.ask() } } } } }
 fn Beside.is_file_cancelled(beside: Beside, request: str, token: settings.machine.Token) -> bool {
     beside.cancelled.with { held => held.contains((request.clone(), token)) }
 }
@@ -963,7 +1085,7 @@ pub fn Beside.resume(beside: Beside) {
 /// After App.go_away there is no way back. A save may still be checking a folder.
 pub fn Beside.stop_reads(beside: Beside) {
     beside.stop.ask()
-    beside.stop_campaigns()
+    beside.stop_tasks()
 }
 /// Nothing more is taken. What runs and is no save hears that it is to stop.
 pub fn Beside.shut(beside: Beside) {
@@ -977,7 +1099,11 @@ pub fn Beside.shut(beside: Beside) {
 pub enum InstalledWork {
     /// Other folders are used now.
     Follow(settings.choices.Folders)
-    Mods
+    /// The folders of all live recordings now open in the app.
+    Showing(Vec<str>)
+    Mods(u64, content.layers.ResolveOptions)
+    ReadMod { path: str, pick: app.bars.ModPick, dropped: bool }
+    Thumbnails(Vec<(campaign.art.Want, str)>)
     /// `data`: as in `KeeperWork.Pictures`.
     Pictures { wants: Vec<campaign.art.Want>, data: str }
     Simulator(app.simulator.host.FilesJob)
@@ -985,6 +1111,20 @@ pub enum InstalledWork {
     BattleWindow(u64)
     Stop
 }
+linear struct LiveFolder { folder: str, shown: recorder.session.HoursShown }
+
+/// Change the locks beside the drawing thread. A lock is shared by all open copies in its folder.
+fn show_hours(mut held: Vec<LiveFolder>, folders: [str]) needs { recorder.session.Files } {
+    for one in move std.mem.replace(mut held, Vec.new_linear()) {
+        let LiveFolder { folder, shown } = move one
+        if folders.any({ next => next == folder }) { held.push_linear(LiveFolder { folder, shown: move shown }) } else { shown.end() }
+    }
+    for folder in folders {
+        if held.any({ one => one.folder == folder }) { continue }
+        if move recorder.session.show_hours(folder) is .Some(shown) { held.push_linear(LiveFolder { folder: folder.clone(), shown: move shown }) }
+    }
+}
+
 /// That task: belongs into `main`'s scope, mounts at the first question and ends with `Stop`.
 ///
 ///     fork { keep_installed(orders, inbox, app.base.Installed.new(places, version), shades, given.simulator, stop) }
@@ -993,13 +1133,24 @@ pub enum InstalledWork {
 pub fn keep_installed(orders: std.sync.Channel<InstalledWork>, inbox: Inbox, move installed: app.base.Installed, shades: Shades, simulator_host: app.simulator.host.Host, stop: content.layers.Stop) needs { Outside } {
     let pictures = campaign.art.Pictures.new()
     let own = Vec.new_linear<campaign.content.Content>()
+    let live = Vec.new_linear<LiveFolder>()
     let edition = installed.edition()
     loop {
         let .Ok(work) = try orders.recv() else { break }
         if work is .Stop || stop.requested() { break }
         match work {
+            .Showing(folders) => { show_hours(mut live, folders); continue }
             .Follow(folders) => { let _ = installed.follow(folders) }
-            .Mods => inbox.put(.Mods(installed_mods(installed, stop)))
+            .Mods(scan, places) => inbox.put(.Mods(scan, installed_mods(places, stop)))
+            .ReadMod { path, pick, dropped } => inbox.put(.ModRead(read_mod_folder(path, pick, dropped, stop)))
+            .Thumbnails(wants) => {
+                let loaded: Vec<campaign.art.Loaded> = []
+                for (want, path) in wants {
+                    let image = mod_thumbnail(path, want)
+                    loaded.push(campaign.art.Loaded { want: want.clone(), image })
+                }
+                inbox.put(.Thumbnails(loaded))
+            }
             .Pictures { wants, data } => {
                 let (loaded, others) = app.film.stored_pictures(data, wants)
                 if !loaded.is_empty() { inbox.put(.Pictures(loaded)) }
@@ -1017,7 +1168,9 @@ pub fn keep_installed(orders: std.sync.Channel<InstalledWork>, inbox: Inbox, mov
             let before = std.mem.replace(mut own, Vec.new_linear())
             for one in move before { one.close() }
         }
+        if orders.len() == 0 { let _ = std.mem.trim_heap() }
     }
+    for one in move live { let LiveFolder { shown, .. } = move one; shown.end() }
     pictures.rest(shades.store, shades.artwork)
     for one in move own { one.close() }
     installed.close()
@@ -1043,8 +1196,7 @@ priv fn game_settings(folders: settings.choices.Folders, screens: [window.Screen
     out.map_scale_note = note
     out
 }
-priv fn installed_mods(installed: app.base.Installed, stop: content.layers.Stop) -> Result<Vec<content.layers.visual.InstalledMod>, str> needs { content.Reading } {
-    let .Some(places) = installed.places() else { return .Err(app.base.NO_INSTALLED_GAME) }
+priv fn installed_mods(places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Result<Vec<content.layers.visual.InstalledMod>, str> needs { content.Reading } {
     match (try content.layers.visual.installed(places, stop)) { .Ok(found) => .Ok(found.clone()), .Err(refused) => .Err(refused.why.clone()) }
 }
 /// Every want is answered, also when there is no installed game: with the reason, so that nobody goes on waiting.

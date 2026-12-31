@@ -188,16 +188,20 @@ fn slot_of(frame: record.derive.Frame, link: u32) -> Option<u32> {
     let links: record.derive.Links = record.derive.Links.read(frame) catch { _ => return .None }
     links.slot(link)
 }
-priv fn links_of(frame: record.derive.Frame, link: u32) -> Vec<u32> fails { content.Refused } {
+/// All country links for the recorded country of this design, including its own.
+pub fn links_of(frame: record.derive.Frame, link: u32) -> Vec<u32> fails { content.Refused } {
     let rows: Vec<record.tables.domains.world.CountryLinkRow> = all_rows(frame)?
     let .Some(at) = std.slice.find_index(rows, { row => row.id == link }) else { fail refused("The design's country (link $link) is not in CountryLinks at this hour") }
     let slot = rows[at].canonical_slot
     [row.id for row in rows if row.canonical_slot == slot]
 }
 priv fn tag_of(frame: record.derive.Frame, design: record.tables.domains.economy.VariantDefinitionRow, countries: [record.derive.names.ModelCountry]) -> str {
-    let link = if design.origin_link != 0 { design.origin_link } else { design.creator_link }
+    let link = if has_origin(design.origin_link) { design.origin_link } else { design.creator_link }
     if link == 0 || !frame.is_complete(.CountryLinks) { return "" }
     let .Some(slot) = slot_of(frame, link) else { return "" }
+    tag_at(frame, countries, slot)
+}
+fn tag_at(frame: record.derive.Frame, countries: [record.derive.names.ModelCountry], slot: u32) -> str {
     for own in countries {
         if own.slot != slot { continue }
         if own.original_tag is .Some(original) && !original.is_empty() { return original.clone() }
@@ -207,7 +211,8 @@ priv fn tag_of(frame: record.derive.Frame, design: record.tables.domains.economy
     if rows is .Ok(all) { for own in all { if own.canonical_slot == slot { return (try std.text.from_utf8_slice(content.parser.c_string(own.tag))).ok() ?? "" } } }
     ""
 }
-priv fn researched_by(frame: record.derive.Frame, link: u32) -> std.BTreeSet<str> fails { content.Refused } {
+/// The technologies researched by this country at the shown hour, in lower case.
+pub fn researched_by(frame: record.derive.Frame, link: u32) -> std.BTreeSet<str> fails { content.Refused } {
     let numbers = links_of(frame, link)?
     let known: std.BTreeSet<i32> = std.BTreeSet.new()
     for number in numbers {

@@ -33,7 +33,8 @@ priv fn Facts.show_level(facts: Facts, mut out: map.windows.land_combat.host.Bin
     let values = map.windows.land_combat.host.Values.new()
     values.set_frame("progress", std.num.max(share, 1).to_u32() - 1)
     values.set_text("progress_text", game.values.fixed5.fixed5_percent(share.to_i64() * 100_000, 0, false))
-    if Sheet.of(facts.desk.world.interface(), template) is .Some(entry) {
+    if declared(facts.desk.world.interface(), template) is .Some(window) {
+        let entry = Sheet.of(window)
         let markers = [name.clone() for name in ["modifier_container", "resistance_target"] if !entry.named(name).is_empty()]
         if !markers.is_empty() { out.withhold_in(mut values, markers, "state view $template markers: the occupation modifier threshold markers and the suppression target are not ported to the state view") }
     }

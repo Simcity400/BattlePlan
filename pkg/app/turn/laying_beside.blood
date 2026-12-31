@@ -9,14 +9,33 @@ namespace app.turn
 
 pub struct LayKit { seen: campaign.art.ShelfSeen, look: dash.page.LayLook }
 ///
-/// `of`: the recording whose page it is, also for what comes back when another one is shown.
-pub linear struct LayTask { job: dash.page.LayJob, of: Option<str>, choice: glyph.Choice, kit: Shared<LayKit> }
+/// `of`: the open campaign whose page it is, also for what comes back when another one is shown.
+/// `has_waited`: it was laid out before, without some of its pictures.
+pub linear struct LayTask { job: dash.page.LayJob, of: Option<LaidOf>, choice: glyph.Choice, kit: Shared<LayKit>, has_waited: bool = false }
 fn LayTask.close(move task: LayTask) {
     let LayTask { kit, .. } = move task
     kit.release()
 }
 /// `look`, `redrawn`: of the kit that it was laid out with. `wants`: the pictures that it asked for in vain. `unheld`: what the recording was found not to hold.
-pub struct LayDone { job: dash.page.LayJob, of: Option<str>, look: u64, redrawn: u64, wants: Vec<campaign.art.Want>, unheld: game.values.unheld.Unheld }
+pub struct LayDone { job: dash.page.LayJob, of: Option<LaidOf>, look: u64, redrawn: u64, wants: Vec<campaign.art.Want>, unheld: game.values.unheld.Unheld, has_waited: bool = false }
+/// A widget that was laid out while time plays, and some of whose pictures are still being read: a country that is new in a list would be seen without its flag for some pictures. What stood there stands until they have come, or until `ends`.
+struct Undressed { done: LayDone, since: f64, ends: f64, seen: Watched }
+/// What only a hand changes: how often the hour was set, and which page was turned to. Pictures wait for what they lack only for somebody who watches; whoever has done something since gets them as they are.
+@derive(Copy, Eq)
+struct Watched { jumps: u64, visit: u64 }
+fn App.watched(a: App) -> Watched { Watched { jumps: if a.state.sample() is .Some(sample) { sample.generation } else { 0 }, visit: a.page.visits() } }
+/// Whether time plays and nobody has done anything since then, nor to a widget that is away.
+fn App.only_watches(a: App, since: Watched) -> bool { a.is_playing() && a.watched() == since && a.ui.late.is_empty() }
+/// `Again`: its pictures are there, or can't be had, and it is laid out with that. `AsItIs`: it is shown without them.
+@derive(Copy, Eq)
+enum Dress { Waits, Again, AsItIs }
+/// `is_watched`: nobody has done anything since. `is_awaited`: one of its pictures is still being read. In the turn that took it in none has been ordered yet.
+fn Undressed.next(own: Undressed, now: f64, is_awaited: bool, is_watched: bool) -> Dress { dress_of(own.since, own.ends, now, is_awaited, is_watched) }
+priv fn dress_of(since: f64, ends: f64, now: f64, is_awaited: bool, is_watched: bool) -> Dress { if !is_watched || now >= ends && is_awaited { .AsItIs } else if now > since && !is_awaited { .Again } else { .Waits } }
+/// Reading a flag takes 1 to 13 ms. Nobody waits longer than this for one.
+priv const UNDRESSED_FOR: f64 = 0.1
+/// An open campaign, by its place and by the recording that is open there. Two copies of one recording have the same id, and a place can come to hold another one.
+pub struct LaidOf { role: settings.campaigns.Role, recording: str }
 /// Something the user did to a widget that was away. `visit`: `Page.visits` then.
 struct LateInput { visit: u64, placement: settings.pages.PlacementId, what: LateDeed }
 enum LateDeed { Told(ui.route.Inner), Clicked(draw.marks.Key) }
@@ -33,7 +52,7 @@ priv fn lay_widgets(lays: sys.called.Called<(LayTask, glyph.Text)>, inbox: Inbox
 }
 fn lay_widget(move task: LayTask, move text: glyph.Text, inbox: Inbox) needs { Working } {
     let from = inbox.marks.begin()
-    let LayTask { job, of, choice, kit } = move task
+    let LayTask { job, of, choice, kit, has_waited } = move task
     let (own, wishes, unheld) = (job, campaign.art.Wishes.new(), game.values.unheld.Unheld.new())
     provide { value.missing.Met.Gathering } {
         provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { kit.with { lent => lay_with(mut own, text, choice, lent, wishes) } }
@@ -43,8 +62,8 @@ fn lay_widget(move task: LayTask, move text: glyph.Text, inbox: Inbox) needs { W
     let (look, redrawn) = kit.with { lent => (lent.look.look, lent.seen.redrawn()) }
     kit.release()
     text.close()
-    inbox.marks.end(from, { => "widget ${own.placement().number} laid out beside the turns" })
-    inbox.put_now(.Laid(LayDone { job: own, of, look, redrawn, wants, unheld }))
+    inbox.marks.end(from, { => "widget ${own.placement().number} laid out beside the turns ${if has_waited { ", again" } else { "" }}, ${wants.len()} pictures to come" })
+    inbox.put_now(.Laid(LayDone { job: own, of, look, redrawn, wants, unheld, has_waited }))
 }
 priv fn lay_with(mut job: dash.page.LayJob, text: glyph.Text, choice: glyph.Choice, kit: LayKit, wishes: campaign.art.Wishes) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, glyph.shape.HarfBuzz, glyph.fonts.Folders, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     provide { draw.text.Plain.Glyphs(text, choice) } { provide { campaign.art.ShelvedThen(kit.seen, wishes) } { job.run(kit.look) } }
@@ -58,7 +77,7 @@ fn App.send_lays(mut a: App) needs { Drawing } {
     let jobs = a.page.take_lays()
     if jobs.is_empty() { return }
     a.renew_kit()
-    let of: Option<str> = if a.state.campaigns().shown() is .Some(shown) { .Some(shown.recording.id.text.clone()) } else { .None }
+    let of = a.laid_of()
     for job in move jobs { Errands.lay(LayTask { job: move job, of: of.clone(), choice: a.choice, kit: a.own.kit[0].share() }, a.own.text.again()) }
 }
 priv fn App.renew_kit(mut a: App) needs { Drawing } {
@@ -74,12 +93,49 @@ priv fn App.renew_kit(mut a: App) needs { Drawing } {
 struct LayKitFor { look: u64, revision: u64, source: u64 }
 fn App.drop_kit(mut a: App) { for one in move std.mem.replace(mut a.own.kit, Vec.new_linear()) { one.release() } }
 
-/// A widget is back.
+/// Whose page is laid out now.
+fn App.laid_of(a: App) -> Option<LaidOf> {
+    let role = a.state.campaigns().shown_role()?
+    let shown = a.state.campaigns().shown_in(role)?
+    .Some(LaidOf { role, recording: shown.recording.id.text.clone() })
+}
+/// Where that campaign is held, if it is still the one that is open there.
+fn App.place_laid(a: App, of: LaidOf) -> Option<u64> {
+    let shown = a.state.campaigns().shown_in(of.role)?
+    if shown.recording.id.text == of.recording { a.place_of(of.role) } else { .None }
+}
+/// A widget is back. While time plays it waits for the pictures that it lacks, once.
 fn App.has_laid(mut a: App, move done: LayDone) needs { Drawing } {
-    let LayDone { job, of, look, redrawn, wants, unheld } = move done
+    if !done.wants.is_empty() && !done.has_waited && a.only_watches(a.watched()) && a.page.has_picture(done.job.placement()) {
+        a.own.art.want_all(done.wants.clone())
+        a.own.undressed.push(Undressed { done: move done, since: a.clock.now, ends: a.clock.now + UNDRESSED_FOR, seen: a.watched() })
+        return
+    }
+    a.takes_laid(move done)
+}
+/// Those whose pictures are there are laid out once more with them; nobody who does something is kept waiting.
+fn App.dress(mut a: App) needs { Drawing } {
+    if a.own.undressed.is_empty() { return }
+    for one in move std.mem.replace(mut a.own.undressed, []) {
+        let next = one.next(a.clock.now, a.own.art.awaits(one.done.wants), a.only_watches(one.seen))
+        if next is .Again {
+            let LayDone { job, of, .. } = move one.done
+            a.renew_kit()
+            Errands.lay(LayTask { job: move job, of: of.clone(), choice: a.choice, kit: a.own.kit[0].share(), has_waited: true }, a.own.text.again())
+        } else if next is .AsItIs { a.takes_laid(move one.done) } else { a.own.undressed.push(move one) }
+    }
+}
+/// In how many seconds the first of them is shown as it is.
+fn App.dressed_in(a: App) -> Option<f64> {
+    let first: Option<f64> = .None
+    for one in a.own.undressed { first = sooner(first, .Some((one.ends - a.clock.now).max(0.0))) }
+    first
+}
+priv fn App.takes_laid(mut a: App, move done: LayDone) needs { Drawing } {
+    let LayDone { job, of, look, redrawn, wants, unheld, .. } = move done
     let is_past = look != a.dress.look || redrawn != a.own.art.redrawn()
     a.own.art.want_all(wants)
-    for at in 0..a.own.held.len() { if a.state.campaigns().shown_in(a.own.held[at].role) is .Some(own) && of == .Some(own.recording.id.text.clone()) { a.join_unheld(at, unheld); break } }
+    if of is .Some(from) && a.place_laid(from) is .Some(at) { a.join_unheld(at, unheld) }
     let _ = a.page.take_laid(move job, is_past, a.state.pages().catalogue())
 }
 

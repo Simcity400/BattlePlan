@@ -73,14 +73,19 @@ priv fn interrupted(path: str) -> publish.Failed { failure(path, "the save was i
 priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.live.Lent, destination: str -> Destination, go_on: () -> bool, enough: () -> bool, decide: Load -> Result<(), publish.Failed>, reports_immediately: bool, may_wait: bool) -> Finalized needs { publish.Outside } fails { publish.Failed } {
     if !go_on() { fail interrupted(places.session) }
     std.sys.Fs.make_dir_all(places.recordings) catch { error => fail refused(places.recordings, error) }
-    reconcile_session(places)?
+    let discard_errors = reconcile_session_each(places)?
     let brought = live.bring_spools(places)?
     let admissions = session_admissions(places.session)?
     let witness = session_witness(places.session)?
     let campaigns = written_campaigns(places.session)?
     let has_ended = is_file(sys.files.join(places.session, SessionEnd.file_name(.Completed))) || is_file(sys.files.join(places.session, SessionEnd.file_name(.Waiting)))
-    if campaigns.is_empty() && admissions.is_none() && !has_ended { fail failure(places.session, "no campaign journal found") }
+    let has_spools = !spools_apart(places.session)?.is_empty()
+    if campaigns.is_empty() && admissions.is_none() && !has_ended && !has_spools && discard_errors.is_empty() { fail failure(places.session, "no campaign journal found") }
     let finalized = Finalized.nothing()
+    for (campaign, why) in discard_errors {
+        finalized.failed_campaigns.insert(campaign.clone())
+        finalized.errors.push("Campaign $campaign: $why")
+    }
     finalized.concerns = brought.told.clone()
     for (campaign, why) in brought.owed {
         if destination(campaign) == .Neither { continue }
@@ -88,6 +93,8 @@ priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.l
         finalized.errors.push("Campaign $campaign: hours that only the spool has could not be brought in: $why; spool retained")
     }
     for campaign in campaigns {
+        // One whose spool couldn't be brought in goes on: its journal still has whole hours.
+        if discard_errors.any({ refused => refused.0 == campaign }) { continue }
         let to = destination(campaign)
         if to == .Neither { continue }
         let began = std.sys.Clock.now()
@@ -156,8 +163,12 @@ priv fn without_journal(session: str, recordings: Option<str>) -> Vec<(str, bool
     left
 }
 
-/// What the session's record says of such a campaign.
-pub fn apart_words(places: Places, campaign: str) -> str { "campaign $campaign has hours that are not in its recording; they are kept in ${places.campaign(campaign)}" }
+/// A spool can replace all the hours with less detail. A damaged journal's readable prefix cannot tell whether it did.
+pub fn apart_words(places: Places, campaign: str) -> str needs { publish.Outside } {
+    let folder = places.campaign(campaign)
+    if has_kept(folder) { return "campaign $campaign has a journal set apart in $folder; hours may be missing from the recording or some tables may be incomplete" }
+    "campaign $campaign has hours that are not in its recording; they are kept in $folder"
+}
 
 /// Only a failure pays for reading the surviving journal again, and what the recording has of it. The file which failed can have an arbitrary name.
 fn retained(places: Places, campaign: str, why: str) -> str needs { publish.Outside } {
@@ -284,7 +295,7 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
     if placed is .Ok(_) && held.wrote is .Some(wrote) && !(own is .Some(path) && wrote.confirm_at(path)) {
         placed = .Err(failure(wrote.path, "the recording's current name could not be confirmed on disk"))
     }
-    let named: Named = .Ended { through: held.game_saved, heard: held.heard_whole(), renames: held.is_early }
+    let named: Named = .Ended { through: held.game_saved, heard: held.heard_whole(), renames: held.named_early }
     let (deferred, gave_up) = (std.mem.take(mut held.deferred), held.gave_up)
     let closed = gave_up && held.fault == .Recording
     held.close()

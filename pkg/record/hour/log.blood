@@ -102,6 +102,24 @@ priv fn LogAt.without_rows(move standing: Standing) -> LogAt { LogAt { standing,
 @derive(Copy)
 priv struct LogPart { block: u64, since: i32, until: i32 }
 
+/// The blocks side by side, those of one pack by one thread.
+priv fn read_parts(on: record.file.Recording, table: record.file.TableDirectory, parts: Vec<LogPart>) -> Vec<Result<record.file.LogRows, record.file.Refused>> needs { record.file.Reading, std.tasks.Tasks } {
+    let jobs: Vec<Vec<LogPart>> = []
+    for at in 0..parts.len() {
+        if at == 0 || !table.log_blocks[parts[at].block].lies_with(table.log_blocks[parts[at - 1].block]) { jobs.push([]) }
+        let last = jobs.len() - 1
+        jobs[last].push(parts[at])
+    }
+    let read = std.tasks.par_map_dynamic(jobs, 1) { job =>
+        let unpacker = on.container.unpacker()
+        defer unpacker.close()
+        [try on.container.log_rows_born(table, table.log_blocks[part.block], part.since, part.until, mut unpacker) for part in job]
+    }
+    let out: Vec<Result<record.file.LogRows, record.file.Refused>> = Vec.with_capacity(parts.len())
+    for own in move read { out.append_move(own) }
+    out
+}
+
 priv fn read_log(on: record.file.Recording, table: record.file.TableDirectory, wanted: Wanted, standing: Standing, held: Option<view HeldLog>) -> LogAt needs { record.file.Reading, std.tasks.Tasks } fails { Damage } {
     let parts: Vec<LogPart> = []
     for at in 0..table.log_blocks.len() {
@@ -109,11 +127,7 @@ priv fn read_log(on: record.file.Recording, table: record.file.TableDirectory, w
         if wanted is .Numbers { from, to, .. } && (block.first_row >= to || block.first_row.saturating_add(block.rows.to_u64()) <= from) { continue }
         if wanted.within(block.first, block.last) is .Some((since, until)) { parts.push(LogPart { block: at, since, until }) }
     }
-    let read = if held is .Some(kept) { [kept.rows[part.block].clone() for part in parts] } else { std.tasks.par_map_dynamic(parts, 1) { part =>
-        let unpacker = on.container.unpacker()
-        defer unpacker.close()
-        try on.container.log_rows_born(table, table.log_blocks[part.block], part.since, part.until, mut unpacker)
-    } }
+    let read = if held is .Some(kept) { [kept.rows[part.block].clone() for part in parts] } else { read_parts(on, table, parts) }
     let log = LogAt { standing: standing.clone(), rows: [], keys: [], born: [], columns: [record.file.Plane.with_capacity(column.kind, 0) for column in table.columns] }
     let next: u64 = 0
     for result in move read {

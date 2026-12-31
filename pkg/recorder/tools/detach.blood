@@ -31,7 +31,18 @@ priv fn Signs.of(session: str, recorder_process: publish.games.Process) -> Signs
     if !is_finalizing { collector = later(written(session, "status.json"), written(session, recorder.session.COLLECTOR_PROGRESS)) }
     Signs { collector, finalization, work, passes: length(session, "finalization-pass-work"), activity: if is_finalizing { recorder.session.activity_of(recorder_process) } else { .None } }
 }
+priv fn Signs.of_adding(session: str) -> Signs needs { std.sys.Fs } {
+    Signs { collector: .None, finalization: written(session, "finalization-progress.json"), work: length(session, "finalization-work"), passes: length(session, "finalization-pass-work"), activity: .None }
+}
 priv fn written(session: str, name: str) -> Option<i64> needs { std.sys.Fs } { if recorder.session.stamp_of(recorder.session.path_in(session, name)) is .Some(stamp) { .Some(stamp.modified) } else { .None } }
+/// Waits while the helper adds remaining hours, failing if progress stalls instead of waiting forever.
+fn wait_for_adding(is_adding: () -> bool, now: () -> u64, signs: () -> Signs, sleep: () -> ()) fails { publish.Failed } {
+    let watch = EndWatch.new(now())
+    while is_adding() {
+        if watch.is_stalled(now(), signs()) { fail failed("recording completion is partial: adding the remaining hours stopped making progress; spool retained") }
+        sleep()
+    }
+}
 priv fn length(session: str, name: str) -> Option<u64> needs { std.sys.Fs } { if recorder.session.stamp_of(recorder.session.path_in(session, name)) is .Some(stamp) { .Some(stamp.length) } else { .None } }
 priv fn later(one: Option<i64>, other: Option<i64>) -> Option<i64> {
     let .Some(first) = one else { return other }
@@ -103,7 +114,7 @@ fn detach(output: str, mut told: Vec<(str, std.json.Value)>) needs { recorder.se
     if recorder.session.is_unfinished(completed) {
         // It is saved and opens, and the hours that waited come behind it.
         say("Saved. The hours that still waited are being added.")
-        while recorder.session.is_being_added(session) { std.sys.Clock.sleep(std.time.millis(100)) }
+        wait_for_adding({ => recorder.session.is_being_added(session) }, { => std.sys.Clock.now() }, { => Signs.of_adding(session) }, { => std.sys.Clock.sleep(std.time.millis(100)) })?
         let .Some(settled) = recorder.session.read_status(completed_path) else { fail failed("saved session has no readable completion record") }
         completed = settled
         if recorder.session.is_unfinished(completed) { fail failed("recording completion is partial: its last hours were not added; the recorder adds them when it looks after its sessions next") }

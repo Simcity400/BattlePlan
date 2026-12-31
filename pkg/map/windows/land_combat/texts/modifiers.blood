@@ -9,7 +9,7 @@ pub struct Definitions {
     names: std.BTreeMap<Vec<u8>, Option<u32>>
     /// Which additions to the game are switched on, as bits. None where the recording does not say.
     features: Option<u32>
-    /// Why there are none.
+    /// Why the definitions or their names are unavailable.
     gap: Option<str>
 }
 
@@ -35,7 +35,8 @@ pub fn Definitions.listed(move rows: Vec<record.tables.domains.politics.Modifier
     for (name, index) in names { by_name.insert(content.parser.lower(name), .Some(index)) }
     Definitions { rows, names: by_name, features: .Some(std.u32.MAX), gap: .None }
 }
-/// Those of a recording. Where one of its tables is not whole there are none: `gap` says why, and every question about them is refused with that reason.
+/// A breakdown keyed by number needs the definition rows alone. A scripted name
+/// needs the complete dictionary as well, including any conflicting spellings.
 pub fn Definitions.read(frame: record.derive.Frame) -> Definitions {
     definitions_of(frame) catch {
         content.Refused { why } => Definitions { rows: [], names: std.BTreeMap.new(), features: .None, gap: .Some(why) }
@@ -44,8 +45,16 @@ pub fn Definitions.read(frame: record.derive.Frame) -> Definitions {
 }
 priv fn definitions_of(frame: record.derive.Frame) -> Definitions fails { content.Refused, record.Invalid } {
     if !frame.is_complete(.ModifierDefinitions) { fail content.Refused { why: "the recorded modifier definition table is incomplete" } }
-    if !frame.is_complete(.LexicalTokens) { fail content.Refused { why: "the recorded lexical dictionary is incomplete" } }
     let rows: Vec<record.tables.domains.politics.ModifierDefinitionRow> = frame.complete()?
+    let features = recorded_features(frame)?
+    let names = definition_names(frame, rows) catch {
+        content.Refused { why } => return Definitions { rows, names: std.BTreeMap.new(), features, gap: .Some(why) }
+        record.Invalid { why } => return Definitions { rows, names: std.BTreeMap.new(), features, gap: .Some(why) }
+    }
+    Definitions { rows, names, features, gap: .None }
+}
+priv fn definition_names(frame: record.derive.Frame, rows: [record.tables.domains.politics.ModifierDefinitionRow]) -> std.BTreeMap<Vec<u8>, Option<u32>> fails { content.Refused, record.Invalid } {
+    if !frame.is_complete(.LexicalTokens) { fail content.Refused { why: "the recorded lexical dictionary is incomplete" } }
     let literals = frame.loose_column(.LexicalTokens, "literal")?
     // Of several definitions with one name the last counts.
     let last: Map<u32, u32> = Map.new()
@@ -58,7 +67,7 @@ priv fn definitions_of(frame: record.derive.Frame) -> Definitions fails { conten
         let index: Option<u32> = if names.contains(name) { .None } else { .Some(row.index) }
         names.insert(name, index)
     }
-    Definitions { rows, names, features: recorded_features(frame)?, gap: .None }
+    names
 }
 /// The additions to the game that the recording says are switched on.
 priv fn recorded_features(frame: record.derive.Frame) -> Option<u32> fails { record.Invalid } {
@@ -81,7 +90,7 @@ pub fn Definitions.index(definitions: Definitions, name: str) -> Option<u32> fai
 }
 /// The definition with a number.
 pub fn Definitions.row(definitions: Definitions, index: u32) -> view record.tables.domains.politics.ModifierDefinitionRow from { definitions } fails { content.Refused } {
-    definitions.check()?
+    if definitions.rows.is_empty() { definitions.check()? }
     let at = definitions.rows.view_of().partition_point({ row => row.index < index })
     if at >= definitions.rows.len() || definitions.rows[at].index != index { fail content.Refused { why: "modifier definition $index has no recorded definition row" } }
     definitions.rows[at]

@@ -38,7 +38,7 @@ fn equipment_by_type(options: views.shared.Options, on: views.shared.Ground, mut
     let short = amount_column("short", "Divisions Short", .Some("Div. Short"), absent, mut table)
     table.columns[short.at].tone = .Negative
     table.sort(missing, .Descending)
-    warn_of(answer.population, "country", "are not listed", mut table)
+    warn_of(answer.population, "country", "countries", "listed", mut table)
     if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NO_DIVISIONS.clone() }) }
     let tag = chosen_tag(options)
     let designs = RowsBelow.of(names, TYPE_ABOVE)
@@ -167,7 +167,7 @@ fn equipment_by_template(options: views.shared.Options, on: views.shared.Ground,
     let short = amount_column("short", "Types Short", .None, absent, mut table)
     table.columns[short.at].tone = .Negative
     table.sort(fill, .Ascending)
-    warn_of(answer.population, "template", "are not listed", mut table)
+    warn_of(answer.population, "template", "templates", "listed", mut table)
     if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NO_DIVISIONS.clone() }) }
     let tag = chosen_tag(options)
     for place in 0..rows.len() {

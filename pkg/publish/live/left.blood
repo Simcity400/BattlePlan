@@ -89,7 +89,11 @@ fn LiveWriter.prove(mut writer: LiveWriter, container: record.file.Container, se
     }
     // The journal has nothing of what other sessions wrote, so whatever is wrong with it changes nothing here.
     if writer.is_finished || notes.any({ note => note.reason.starts_with(EARLIER) }) { return }
-    let elsewhere = damage_of(try container.verify_rest({ run => own.contains(run) }, session.is_some(), mut unpacker))?
+    let elsewhere: Option<str> = match (try container.verify_rest({ run => own.contains(run) }, session.is_some(), mut unpacker)) {
+        .Ok(_) => .None
+        // A localized unreadable sector in an older session's run must not block finishing this session while the file itself is still intact.
+        .Err(why) => if why.is_damage() || (why is .Unreadable { .. } && container.still_holds()) { .Some(why.text()) } else { fail .Recording(.Held(why.clone())) }
+    }
     if elsewhere is .Some(why) { writer.note_once(EARLIER, why, notes, .Earlier) }
 }
 
@@ -196,8 +200,28 @@ fn LiveWriter.resume_later(mut writer: LiveWriter, mut journal: record.journal.J
     let branches: Vec<u64> = [start.id for start in writer.known.branches if writer.session_id == .Some(start.session)]
     // Admitted branches already have their starts above. The rest still follow this capture's admission decisions.
     for own in writer.branches { if own.is_admitted != .Some(true) { branches.push(own.id) } }
-    let found = journal.next_run({ told => writer.number_of(told) is .Some(own) && branches.contains(own) }) catch { why => fail .Journal(why) }
-    let .Some(next) = found else { return false }
+    let found: Option<(u32, Option<record.records.BranchStart>)> = .None
+    for (candidate, told) in journal.later_runs() catch { why => fail .Journal(why) } {
+        if writer.number_of(told) is .Some(own) && branches.contains(own) {
+            found = .Some((candidate, .None))
+            break
+        }
+        let controls = journal.controls_behind(candidate) catch { why => fail .Journal(why) }
+        let matched: Option<record.records.BranchStart> = .None
+        let conflicted = false
+        for raw in controls {
+            if (try record.spool.SpoolRecord.decode(raw)) is .Ok(.BranchStart(start)) && start.id == told && writer.session_id == .Some(start.session) && (try start.check()).is_ok() {
+                if matched is .Some(prev) && prev != start { conflicted = true } else { matched = .Some(start) }
+            }
+        }
+        if !conflicted && matched is .Some(start) {
+            if writer.numbers.any({ own => own.told.id == start.id && own.told != start }) { continue }
+            if writer.number_of(told) is .Some(own) && writer.known.start_of(own) is .Some(held) && held.session == start.session && held != start { continue }
+            found = .Some((candidate, .Some(start)))
+            break
+        }
+    }
+    let .Some((next, recovered_start)) = found else { return false }
     let here = if broken.is_some() { record.journal.Behind.Unread } else { journal.behind_here() catch { why => fail .Journal(why) } }
     let first = if here == .Unread { segment } else { segment.saturating_add(1) }
     let (last, missed) = (writer.last_place(), writer.next_wanted())
@@ -212,6 +236,11 @@ fn LiveWriter.resume_later(mut writer: LiveWriter, mut journal: record.journal.J
     writer.segments = next
     writer.read = 0
     journal.seek(next)
+    if recovered_start is .Some(start) {
+        let read: Vec<record.spool.SpoolRecord> = [.BranchStart(start)]
+        let _ = writer.foresee(read, mut journal, orders.is_over)?
+        writer.told(.BranchStart(start), orders, mut heard)?
+    }
     true
 }
 
@@ -292,7 +321,7 @@ fn LiveWriter.end_here(mut writer: LiveWriter, mut journal: record.journal.Journ
         let done = try writer.end_stopped(through, damage, shorter, stop, broken, orders, mut heard, lent)
         writer.tell_compactions(mut heard)
         done?
-        if !writer.is_doubted { writer.prove_again(journal)? }
+        if !writer.is_doubted && writer.wrote.has_file() { writer.prove_again(journal)? }
     }
     if concern is .Some(own) { heard.concerns.push(own.clone()) }
     writer.tell_concerns(journal, mut heard)

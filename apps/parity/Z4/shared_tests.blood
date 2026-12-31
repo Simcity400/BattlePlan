@@ -448,10 +448,12 @@ test "T095: unobserved fresh values stay OPEN or fail at both clocks, never cert
     let _ = due.slices.insert(slice_key(.SupplyNodes, 7), 100)
     assert judged_shared(.SupplyNodes, [node.clone()], [node.clone()], [planted.clone()], [planted], due)? == (1, 0, 0)
 
-    // 2. Removed ProductionLines row in starting: off-slot (slot != 8) is OPEN, daily slot (slot == 8) is WRONG.
+    // 2. Removed PurchaseContracts row in starting: off-slot (slot != 17) is OPEN, daily slot (slot == 17) is WRONG. One of ProductionLines, read in every hour, is WRONG at any.
+    let contract: record.tables.domains.economy.PurchaseContractRow = blank(0, 1)?
+    assert judged_shared(.PurchaseContracts, [contract], [contract], [], [], shared_ctx(100, false, false, false))? == (0, 1, 0)
+    assert judged_shared(.PurchaseContracts, [contract], [contract], [], [], shared_ctx(113, false, false, false))? == (1, 0, 0)
     let line: record.tables.domains.economy.ProductionLineRow = blank(0, 1)?
-    assert judged_shared(.ProductionLines, [line.clone()], [line.clone()], [], [], shared_ctx(100, false, false, false))? == (0, 1, 0)
-    assert judged_shared(.ProductionLines, [line.clone()], [line], [], [], shared_ctx(104, false, false, false))? == (1, 0, 0)
+    assert judged_shared(.ProductionLines, [line.clone()], [line], [], [], shared_ctx(100, false, false, false))? == (1, 0, 0)
 
     // 3. SliceReads and first rows without next hour stay OPEN (not WRONG), and fail when altered in next hour.
     let slice = record.tables.domains.politics.SliceReadRow { table: record.tables.Table.TrainInventory.id().to_u32(), owner: 7, sample_hour: 100 }

@@ -90,7 +90,7 @@ fn RaidDesk.victory_point(own: RaidDesk, mut pen: RaidPen, province: u32) -> Opt
     let keys = map.base.victory_point_keys(.Some(tag), province)
     for at in 0..keys.len() {
         // The country's own wording counts also where it may not be told.
-        let is_there = if at + 1 < keys.len() { texts.defines(keys[at]) } else { texts.get(keys[at]) is .Some(_) }
+        let is_there = texts.defines(keys[at])
         if !is_there { continue }
         let name = own.plain(keys[at])?
         return if name.is_empty() { .None } else { .Some(name) }
@@ -114,7 +114,7 @@ fn RaidDesk.target_name(own: RaidDesk, mut pen: RaidPen, scope: record.tables.do
     let location = own.location(mut pen, scope)?
     if kind is .Some(raid) {
         if raid.tooltip.refused is .Some(why) { fail refused(why) }
-        if !raid.tooltip.target_loc_key.is_empty() && own.desk.texts().get(raid.tooltip.target_loc_key) is .Some(_) { return own.say(raid.tooltip.target_loc_key, [("LOCATION", .Text(location.clone()))])? }
+        if !raid.tooltip.target_loc_key.is_empty() && own.desk.texts().defines(raid.tooltip.target_loc_key) { return own.say(raid.tooltip.target_loc_key, [("LOCATION", .Text(location.clone()))])? }
     }
     if scope.building_type != 0 {
         let what = own.plain(own.hour.name_of_building(mut pen.e, scope.building_type)?)?

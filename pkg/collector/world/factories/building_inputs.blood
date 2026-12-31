@@ -28,25 +28,35 @@ pub fn BuildingInputs.is_due(_inputs: BuildingInputs, at: collector.projection.A
 
 /// So many states are read as one job.
 priv const TOGETHER: u64 = 128
+/// A share, with the countries of the hour, so that no job looks them up again.
+struct ShareJob { share: engine.world.StateBuildingInputsShare, known: engine.intel.CountryMemory }
 /// What a job has brought.
 struct Brought { rows: Vec<engine.world.StateBuildingInputsRow>, failure: Option<str>, withheld: collector.memory.Withheld }
 
+/// One for each thread that reads: whoever comes behind the first round is what the game waits for.
+fn share_cap(helpers: u64) -> u64 { helpers + 1 }
+
 /// Behind the closed gate, in the hours in which it `is_due`. Every state's building, resource and population modifiers are walked, and those of its owner and its controller once for each share.
-pub fn BuildingInputs.read(mut inputs: BuildingInputs, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn BuildingInputs.read(mut inputs: BuildingInputs, at: collector.projection.At, known: engine.intel.CountryMemory, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
     inputs.hour = at.hour
     times.timed(INPUTS) { mut _inner =>
         let keys = std.mem.replace(mut inputs.keys, engine.world.StateBuildingInputsKeys.new())
-        let together = if collector.workers.Crew.Readers.report().threads > 0 { TOGETHER } else { std.u64.MAX }
-        let shares = inputs.withheld.reading(INPUTS, { => try engine.world.StateBuildingInputs.shares(at.game, mut keys, together) })
+        let helpers = collector.workers.Crew.Readers.report().threads
+        let together = if helpers > 0 { TOGETHER } else { std.u64.MAX }
+        let shares = inputs.withheld.reading(INPUTS, { => try engine.world.StateBuildingInputs.shares(at.game, mut keys, together, share_cap(helpers)) })
         inputs.keys = move keys
         inputs.found = .Some(match move shares {
-            .Ok(shares) => inputs.read_shares(move shares)
+            .Ok(shares) => inputs.read_shares(move shares, known)
             .Err(refused) => .Err(refused)
         })
     }
 }
-priv fn BuildingInputs.read_shares(mut inputs: BuildingInputs, move shares: Vec<engine.world.StateBuildingInputsShare>) -> Result<Vec<Vec<engine.world.StateBuildingInputsRow>>, engine.memory.Refused> needs { engine.memory.Game, collector.workers.Crews } {
-    if shares.len() > 1 { return inputs.join(collector.workers.Crew.Readers.map<engine.world.StateBuildingInputsShare, Brought>(collector.workers.Crews.building_inputs_part(), move shares)) }
+priv fn BuildingInputs.read_shares(mut inputs: BuildingInputs, move shares: Vec<engine.world.StateBuildingInputsShare>, known: engine.intel.CountryMemory) -> Result<Vec<Vec<engine.world.StateBuildingInputsRow>>, engine.memory.Refused> needs { engine.memory.Game, collector.workers.Crews } {
+    if shares.len() > 1 {
+        let jobs: Vec<ShareJob> = Vec.with_capacity(shares.len())
+        for share in move shares { jobs.push(ShareJob { share: move share, known: known.clone() }) }
+        return inputs.join(collector.workers.Crew.Readers.map<ShareJob, Brought>(collector.workers.Crews.building_inputs_part(), move jobs))
+    }
     inputs.join(.Some([bring(share) for share in shares]))
 }
 /// The table fails as a whole, for the first share that failed. Without memory for the jobs it fails too, and is asked for again in the next hour.
@@ -65,8 +75,8 @@ fn BuildingInputs.join(mut inputs: BuildingInputs, move done: Option<Vec<Brought
 @c_fn("collector_building_inputs_part")
 fn read_building_inputs(job: u64) -> u32 {
     provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
-        collector.workers.work<engine.world.StateBuildingInputsShare, Brought>(job, { move share =>
-            collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { bring(share) } }
+        collector.workers.work<ShareJob, Brought>(job, { move own =>
+            collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { provide { engine.memory.Known.Countries(own.known) } { bring(own.share) } } }
                 ?? Brought { rows: [], failure: .Some("the executable has not been located yet"), withheld: collector.memory.Withheld.nothing() }
         })
     }

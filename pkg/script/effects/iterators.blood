@@ -23,7 +23,7 @@ fn Telling.context_header(telling: Telling, mut w: Work, item: content.parser.It
             telling.localised(mut w, "EFFECT_CONTEXT_MIO", [("ORGANISATION", .Text(name)), ("FLAG", .Text(flag))], selected, false)?
         }
         .Project { owner, id } => {
-            if telling.texts.localisation.get("EFFECT_CONTEXT_SPECIAL_PROJECT") is .None { fail refused("carrier localisation key EFFECT_CONTEXT_SPECIAL_PROJECT is not defined") }
+            if !telling.texts.localisation.defines("EFFECT_CONTEXT_SPECIAL_PROJECT") { fail refused("carrier localisation key EFFECT_CONTEXT_SPECIAL_PROJECT is not defined") }
             let .Some(country) = telling.slot(mut w, owner) else { fail refused("country links lacks project owner") }
             let name = telling.project_name(mut w, owner, id)?
             let flag = "\u{12}${telling.tag(mut w, country)?}"

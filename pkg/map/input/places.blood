@@ -204,7 +204,7 @@ priv fn links_of(graph: content.map.province_graph.ProvinceGraph, geometry: cont
     let out: Vec<LandLink> = []
     let .Some(edges) = graph.edges.get_view(id) else { return out }
     for at in 0..edges.len() {
-        let edge = edges[at]
+        let edge = edges.at(at)
         if !geometry.land.contains(edge.0) { continue }
         let kind: Option<u8> = if graph.crossing(id, edge.0) is .Some(own) { .Some(own.kind) } else { .None }
         if kind == .Some(content.map.adjacencies.IMPASSABLE) { continue }

@@ -81,12 +81,7 @@ fn Ground.torn(ground: Ground, hole: u64, length: u64) -> engine.memory.Image {
 fn at(hour: i32) -> collector.projection.At { collector.projection.At { game: WORLD, world: 1, hour, look: 1, is_forced: false } }
 const SITES: exe.sites.Synthetic = exe.sites.Synthetic {}
 
-test "work is shared out by its weight, the most first, and each thing once" {
-    assert shared_out([], 10).is_empty()
-    assert shared_out([1u64, 1, 1], 10) == [[0u32, 1, 2]]
-    assert shared_out([10u64, 50, 30, 20, 40], 50) == [[1u32], [0, 4], [2, 3]]
-    assert shared_out([10u64, 90, 30, 20, 40], 90) == [[0u32, 1], [2, 3, 4]]
-    assert shared_out([std.u64.MAX, 5], 1).len() == 2
+test "short tail of a job stays with the last full stretch" {
     assert stretches_of([1u32, 2, 3, 4, 5, 6, 7], 3) == [[1u32, 2, 3], [4, 5, 6, 7]] && stretches_of([1u32, 2, 3, 4, 5], 2) == [[1u32, 2], [3, 4, 5]]
 }
 
@@ -97,10 +92,10 @@ test "the countries are found again over the copy, also behind a slot that belon
     ground.half(LINKED + 3 * 4, 2)
     ground.word(LISTED + 4 * 8, 0)
     provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
-        let logs: Vec<collector.raw.Log> = [collector.raw.Log.new()]
-        let found = copy_countries(WORLD, mut logs[0])
+        let log = collector.raw.Log.new()
+        let found = copy_countries(WORLD, mut log)
         assert [country.id for country in found] == [1u32, 2]
-        let log = joined(move logs)
+        log.prepare()
         provide { engine.memory.Memory.Kept(log) } { assert countries_of(WORLD) == found }
     }
 }

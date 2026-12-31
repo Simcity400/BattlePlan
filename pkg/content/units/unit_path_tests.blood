@@ -128,13 +128,12 @@ test "a search goes on where it stopped, and belongs to one army and one kind of
     assert told(try graph.army_reaches_resumed(world, leaving, 3, false, mut search, mut joined)) == "the provinces were joined for armies that exfiltrate otherwise"
     // A province without a table of neighbours may lead anywhere.
     let ways = made_ways([])
-    let _ = ways.edges.remove(2)
+    ways.edges.change({ mut lists => let _ = lists.remove(2) })
     let open = MoveGraph.new(ways, made_geometry())
     let search = open.search(army)
     let joined: Option<Reachable> = .None
     assert told(try open.army_reaches_resumed(made(""), army, 3, false, mut search, mut joined)) == "province 2 has no neighbour table"
-    let _ = ways.edges.remove(1)
-    ways.edges.insert(1, [(2, .None)])
+    ways.edges.change({ mut lists => lists.insert(1, [(2, .None)]) })
     ways.unavailable.insert((1, 2), "no terrain")
     let unmeasured = MoveGraph.new(ways, made_geometry())
     let search = unmeasured.search(army)

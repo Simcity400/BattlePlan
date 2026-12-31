@@ -49,6 +49,21 @@ test "an event shows its picture and its choices, those that nobody made paler" 
     }
 }
 
+test "an event tells only the choices with a place in the installed grid" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let files = made_windows("").replace("max_slots_horizontal = 1", "max_slots_horizontal = 1 max_slots_vertical = 1")
+        let bench = map.windows.host.Bench.of(files)?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let window = EventWindow.new()
+        let _ = window.show(given, made_event(), map.windows.host.WindowView {})?
+        let .Some(own) = window.form.composition() else { assert false }
+        assert closing(own) == 1
+        assert said_at(own, "option:0", "Chosen option") == .Some(.Ok("Good."))
+        assert said_at(own, "option:1", "Option") is .None
+    }
+}
+
 test "news tell who saw them, a picture that is not installed has a stand-in, and an event without choices has the game's own" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = map.windows.host.Bench.of(made_windows(""))?

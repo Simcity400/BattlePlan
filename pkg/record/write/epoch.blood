@@ -48,16 +48,20 @@ pub fn encode_epoch(kind: record.file.ColumnKind, opening: Opening, snapshot: [u
 
 /// What stands before and behind the snapshot in that section.
 fn epoch_parts(kind: record.file.ColumnKind, opening: Opening, snapshot: [u8], run: ChangeRun) -> (Vec<u8>, Vec<u8>) {
+    let head = epoch_head(kind, opening, snapshot.len(), run.len())
+    let changes = std.bytes.Bytes.new()
+    run.encode(kind, opened(kind, snapshot, opening.rows, run), mut changes)
+    (head.into_vec(), changes.into_vec())
+}
+fn epoch_head(kind: record.file.ColumnKind, opening: Opening, snapshot: u64, changes: u64) -> std.bytes.Bytes {
     let head = section(.Epoch)
     head.push_byte(kind_tag(kind))
     push_hour(mut head, opening.first)
     push_span(mut head, opening.first, opening.through)
     record.codec.push_varint_u64(mut head, opening.rows.to_u64())
-    record.codec.push_varint_u64(mut head, run.len())
-    record.codec.push_varint_u64(mut head, snapshot.len())
-    let changes = std.bytes.Bytes.new()
-    run.encode(kind, opened(kind, snapshot, opening.rows, run), mut changes)
-    (head.into_vec(), changes.into_vec())
+    record.codec.push_varint_u64(mut head, changes)
+    record.codec.push_varint_u64(mut head, snapshot)
+    head
 }
 
 /// The cells of a snapshot that this package wrote, where the changes behind it can refer to them.

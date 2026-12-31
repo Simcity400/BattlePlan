@@ -13,15 +13,15 @@
 /// two milliseconds: one of them may wait for the very thread that wants to read, so a later boundary reads the hour then. On a full computer a writer
 /// has often only lost its processor. So whoever is inside is raised two steps until he is out (`core_help_out`), and Windows' scheduler says whether he sleeps in a system
 /// call (`core_sleeps`). One that doesn't gets two ticks of the clock, counted in his own processor time, for he may also run in circles for a lock that the waiting thread
-/// holds; after sixteen times as long by the wall nobody waits for him any more. The reader sleeps meanwhile, and the last step out of a hook wakes it (`stirs`). Beside the
+/// holds. Where the scheduler can't answer, those two ticks count by the wall. On a machine that reports starvation the limit is sixteen times as long by the wall. The reader sleeps meanwhile, and the last step out of a hook wakes it (`stirs`). Beside the
 /// game that time begins when somebody comes to the gate, for until then nobody is kept waiting. The
 /// hour is taken only once every writer is out, because until then a thread that was already in its batch may go through the
 /// next update, and then that hour is the one to read. `HALFWAY` in `inside` says that one of the writers is neither the
 /// batch nor the hourly update: the thread may be in the middle of a change, and not even a capture on this same thread may read.
 ///
-/// **No hour is lost while the game runs.** An update, or the load of a save, never writes over an hour that ended and wasn't read (`read_in_time`, `last`). It waits for the
+/// **At the last chance:** an update, or the load of a save, asks for an hour that ended and wasn't read (`read_in_time`, `last`). It waits for the
 /// writers as above. If one still doesn't come out, he waits for what this thread holds, and never would: then the hour is read past him (`PAST_THEM`). Whoever comes to another
-/// hook in the middle of his change stops there until that is over; his notes stay for the next hour. What he was changing may be half done, so `Capture.late` is 2, and
+/// hook in the middle of his change stops there until that is over; his notes stay for the next hour. If the writer is in the collector's own callback, that call must finish first or the reading is cut short. What he was changing may be half done, so `Capture.late` is 2, and
 /// everything counts as touched before and after, so the next hour is read whole. What remains as a reason for a lost hour: the recording or the game ends, a trap, no memory,
 /// or a reader that refuses what it finds.
 ///

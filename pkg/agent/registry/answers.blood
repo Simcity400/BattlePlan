@@ -110,7 +110,7 @@ fn simulator_catalogue_answer() -> std.json.Value {
     for name in ["countries?", "hulls?", "planes?", "designers?", "technologies?", "grandDoctrines?", "tracks?", "subdoctrines?", "spirits?", "traits?", "terrains?", "parts?", "medals?", "aces?", "enemies?"] { fields.push((name.clone(), list(anything()))) }
     object(move fields)
 }
-fn library_list_answer() -> std.json.Value { object([("folder", text()), ("recordings", list(object([("path", text()), ("name", text()), ("id", text()), ("bytes", whole()), ("modified", maybe(text())), ("unread?", text())]))), ("truncated", truth()), ("next?", text())]) }
+fn library_list_answer() -> std.json.Value { object([("folder", text()), ("recordings", list(object([("path", text()), ("name", text()), ("id", text()), ("bytes", whole()), ("modified", maybe(text())), ("format", one_of(["current", "older", "upgradable", "tooOld", "newer", "unknown"])), ("unread?", text())]))), ("truncated", truth()), ("next?", text())]) }
 fn recording_info_answer() -> std.json.Value {
     object([
         ("path?", text()), ("bytes?", whole()), ("format?", whole()), ("revision?", whole()), ("campaign?", object([("id", text())])),
@@ -131,6 +131,7 @@ fn recording_branches_answer() -> std.json.Value {
     ])
 }
 fn recording_edit_answer() -> std.json.Value { object([("path", text()), ("name", maybe(text())), ("flag", maybe(text()))]) }
+fn recording_upgrade_answer() -> std.json.Value { object([("path", text()), ("upgraded", truth()), ("bytesBefore", whole()), ("bytes", whole()), ("seconds", of_type("number"))]) }
 fn data_datasets_answer() -> std.json.Value { object([("datasets", list(object([("name", text()), ("title", text()), ("kind", text()), ("version", whole()), ("cadence", text()), ("parameters", whole())])))]) }
 fn data_describe_answer() -> std.json.Value {
     object([
@@ -239,6 +240,7 @@ pub fn Command.result(command: Command) -> std.json.Value {
         "recording info" => recording_info_answer()
         "recording branches" => recording_branches_answer()
         "recording edit" => recording_edit_answer()
+        "recording upgrade" => recording_upgrade_answer()
         "data datasets" => data_datasets_answer()
         "data describe" => data_describe_answer()
         "data read" => data_read_answer()

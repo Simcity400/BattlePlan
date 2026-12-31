@@ -268,12 +268,27 @@ pub fn nested_of<T: Value>(stored: [u8]) -> T from {} fails { record.Invalid } {
     value
 }
 
-/// Whether a column holds the bytes of a value of any shape. `scratch` takes them for the look.
-pub fn nested_is_held<T: Value>(x: T, held: record.columnar.table.Column, slot: u64, mut scratch: std.bytes.Bytes) -> bool fails { record.Invalid } {
-    scratch.clear()
+/// Cells of any shape that a look had to pack and that say something else than before. Whoever writes them takes the bytes from here.
+pub struct Packed { bytes: std.bytes.Bytes, cells: Vec<PackedCell> }
+@derive(Copy)
+struct PackedCell { column: u64, from: u64, to: u64 }
+pub fn Packed.new() -> Packed { Packed { bytes: std.bytes.Bytes.new(), cells: [] } }
+fn Packed.clear(mut packed: Packed) {
+    packed.bytes.clear()
+    packed.cells.clear()
+}
+
+/// Whether a column holds the bytes of a value of any shape. If not, `packed` keeps those of the value.
+pub fn nested_is_held<T: Value>(x: T, held: record.columnar.table.Column, slot: u64, column: u64, mut packed: Packed) -> bool fails { record.Invalid } {
     if Value.is_lacking(x) { return if Value.is_restored<T>() { held.is_recorded(slot) && held.list(slot).is_empty() } else { !held.is_recorded(slot) } }
-    Value.put(x, mut scratch)?
-    held.is_recorded(slot) && held.list(slot) == scratch.view_of()
+    let from = packed.bytes.len()
+    Value.put(x, mut packed.bytes)?
+    if held.is_recorded(slot) && held.list(slot) == packed.bytes.view_of()[from..] {
+        packed.bytes.truncate(from)
+        return true
+    }
+    packed.cells.push(PackedCell { column, from, to: packed.bytes.len() })
+    false
 }
 
 @inline

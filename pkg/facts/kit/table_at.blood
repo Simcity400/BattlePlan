@@ -46,8 +46,43 @@ pub struct TableAt {
     came: Option<(u32, u32)> = .None
     /// The rows that somebody said to look at, if not all. The others never show, so asking for one stops the program.
     only: Vec<KeyRange> = []
+    /// How its columns came to where they are, the last step last (`rows_since`).
+    went: Vec<Went> = []
 }
 const NOWHERE: u16 = 65_535
+/// A step of a column, or with `ROWS_ONLY` of the rows that are there: for which hours its cells are right behind it, and which rows it has touched; nothing where it was read as a whole.
+struct Went { column: u16, since: i32, until: i32, rows: Option<Vec<u32>> }
+/// The rows whose cell in this column is another one now than at an earlier or a later hour, and perhaps some that are not. Nothing where nobody can say. With `ROWS_ONLY`: those that came or went.
+///
+/// What a cell holds follows from the hour alone. So whoever kept something that was right at an hour asks with that hour, and makes anew only what rests on these rows.
+pub fn TableAt.rows_since(table: TableAt, column: u16, hour: i32) -> Option<Vec<u32>> {
+    let rows: Vec<u32> = []
+    let at = table.went.len()
+    while at > 0 {
+        at -= 1
+        let own: view Went = table.went[at]
+        if own.column != column { continue }
+        if own.since <= hour && hour < own.until { return .Some(rows) }
+        let .Some(touched) = own.rows else { return .None }
+        rows.append_copy(touched)
+    }
+    .None
+}
+/// From here on nobody can say which rows were others before.
+fn TableAt.forget_steps(mut table: TableAt) { table.went = [] }
+/// Every step of a column has to be noted, or `rows_since` says of a row that changed that it did not. Of all steps no more rows are kept than the table has: behind that a look at each is as short.
+fn TableAt.note_hours(mut table: TableAt, column: u16, since: i32, until: i32, move rows: Option<Vec<u32>>) {
+    if rows is .None { table.went.retain { own => own.column != column } }
+    table.went.push(Went { column, since, until, rows })
+    let count: u64 = 0
+    for own in table.went { if own.rows is .Some(touched) { count += touched.len() + 1 } }
+    let gone: u64 = 0
+    while count > table.keys.len() + table.went.len() && gone < table.went.len() {
+        if table.went[gone].rows is .Some(touched) { count -= touched.len() + 1 }
+        gone += 1
+    }
+    if gone > 0 { table.went = table.went.view_of()[gone..].to_vec() }
+}
 
 /// `start`: when the campaign began, as the run said it last, if its table does not say it at this hour. `lost`: what could not be
 /// read. A damaged column costs only whoever reads it: for him its table stands as not available, for everybody else as it is.

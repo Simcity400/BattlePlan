@@ -1,0 +1,32 @@
+/// How a page is arranged and drawn.
+namespace parity_page_looks
+
+/// How all of them are drawn.
+struct Look { tokens: draw.style.Tokens, styles: std.Box<draw.style.FamilyStyles>, drawings: draw.icons.Drawings, design: draw.style.Design }
+fn Look.dark() -> Look needs { sys.maths.C, sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = std.Box.new(tokens.styles(design))
+    Look { tokens, styles, drawings: draw.icons.Drawings.new(), design }
+}
+fn Look.cx(look: Look) -> widget.core.Cx from { look } { widget.core.Cx { tokens: look.tokens, styles: look.styles.view(), drawings: look.drawings, look: 1 } }
+
+/// Where the widgets of a page lie, all of it as high as it is.
+struct Arranged { name: str, id: settings.pages.PageId, placements: Vec<settings.pages.Placement>, rects: Vec<draw.marks.Rect>, height: f32 }
+fn arranged(catalogue: settings.pages.Catalogue, page: settings.pages.DefaultPage, design: draw.style.Design) -> Arranged {
+    let placements = page.placements.to_vec()
+    let grid = settings.pages.GridMetrics { row: design.grid.row, gap: design.grid.gap, least: design.grid.least }
+    let gap = design.grid.gap
+    let laid = settings.pages.arranged(placements, (WIDTH.to_f32() - gap * 2.0).to_u32(), grid, { own => catalogue.least_rows(own.view) })
+    let boxes = dash.page.boxes(laid, draw.marks.Point { x: gap, y: 0.0 }, 1.0)
+    let rects: Vec<draw.marks.Rect> = []
+    for own in placements { rects.push(if laid.widgets.find_index({ held => held.id == own.id }) is .Some(at) { boxes[at] } else { draw.marks.Rect {} }) }
+    Arranged { name: page.id.text.clone(), id: page.id.clone(), placements, rects, height: laid.height }
+}
+/// What `Page.show` borrows beside that.
+struct Lent { icons: std.BTreeMap<str, settings.look.IconStyle>, around: widget.family.Around }
+/// Shows these of its widgets, at their places in the whole page.
+fn show(mut page: dash.page.Page, own: Arranged, from: u64, to: u64, given: Given, lent: Lent, look: Look) {
+    let place = settings.pages.ShownPage { page: own.id.clone(), layout: settings.pages.LayoutId { number: 1 }, era: 0 }
+    page.show(dash.page.Shown { kinds: given.kinds, place, catalogue: given.catalogue, role: ROLE, placements: own.placements[from..to], rects: own.rects[from..to], area: draw.marks.Rect.of(0.0, 0.0, WIDTH.to_f32(), own.height), height: own.height, icons: lent.icons, around: lent.around, previews: [] }, look.cx())
+}

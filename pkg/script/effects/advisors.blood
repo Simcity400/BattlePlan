@@ -2,7 +2,7 @@
 namespace script.effects
 
 /// The characters of the game's files, for one of them or for an advisor's idea: only if that is the campaign's. `Facts` reads them with the ideas.
-fn Telling.templates(telling: Telling, mut w: Work, wanted: str) -> view content.names.characters.Characters from { telling } fails { content.Refused } {
+fn Telling.templates(telling: Telling, mut w: Work, wanted: str) -> view content.names.characters.Cast from { telling } fails { content.Refused } {
     telling.proven(mut w, "characters", wanted)?
     let own = telling.texts.given.facts.characters.part(telling.texts.given.world)
     let .Some(all) = lent(own.value) else { fail refused(own.why.clone() ?? "it was not read") }
@@ -178,7 +178,7 @@ fn Telling.add_advisor_role(telling: Telling, mut w: Work, item: content.parser.
     let modifiers = telling.modifier_lines(mut w, all, "", Listing.every())?
     telling.native(mut w, if says_yes(children(item) ?? [], "activate") { "EFFECT_ADD_ADVISOR_ROLE_APPOINT" } else { "EFFECT_ADD_ADVISOR_ROLE" }, [("NAME", .Text(name)), ("SLOT", .Text(slot)), ("MODIFIER", .Text(modifiers))], scopes, true)?
 }
-priv fn Telling.known_trait(telling: Telling, token: str) -> view content.military.leader_traits.LeaderTrait from { telling } fails { content.Refused } {
+priv fn Telling.known_trait(telling: Telling, token: str) -> content.military.leader_traits.LeaderTrait fails { content.Refused } {
     let known = telling.country_traits()?
     let found = known.get(token) catch { gap => fail from_gap(gap) }
     let .Some(own) = found else { fail refused("country-leader trait $token is absent from recorded content") }

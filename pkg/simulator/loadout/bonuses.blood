@@ -152,7 +152,7 @@ priv fn Bonuses.add_idea(mut bonuses: Bonuses, own: Content, token: str) {
 }
 /// What a spirit gives to equipment and against single countries.
 priv fn Bonuses.aim_at(mut bonuses: Bonuses, spirit: Spirit) {
-    for bonus in spirit.equipment { bonuses.equipment.push(bonus.to_owned()) }
+    for bonus in spirit.equipment { bonuses.equipment.push(bonus.clone()) }
     for targeted in spirit.targeted { bonuses.rivals.push((target_of(targeted), aimed(targeted.modifiers))) }
 }
 

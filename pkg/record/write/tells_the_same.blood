@@ -5,16 +5,20 @@ namespace record.write
 /// What the names of the sections begin with that hold what the map shows of a run (`record.looks.section_of`). They are worked out
 /// from the tables.
 priv const LOOKS: str = "map-looks."
+/// And those that hold what the hours before tell of a run (`map.view.told_section_of`).
+priv const TOLD: str = "map-told."
 
 /// Fails unless both recordings hold the same facts, records, runs, words, rows and logs, the same state of the recorder, the same
 /// other sections, and every cell the same at every hour. What may be
 /// missing: tables that are worked out from the others, tables that only a recorder needs that goes on, the recorder's places of rows,
 /// and the marks of which rows were read in a table that was always read whole. Tables of the kind `FoundTable` may be new, and one
 /// that is damaged in the first recording may be another. What the map shows of a run may be missing or another. Its threads look
-/// often whether to `stop`. It holds about `ROOM` bytes of cells at a time.
-pub fn tells_the_same(container: record.file.Container, treated: record.file.Container, stop: Stop) needs { Writing } fails { NotWritten } {
+/// often whether to `stop`. In the background, so on at most `MAX_BACKGROUND_SHARES` threads.
+pub fn tells_the_same(container: record.file.Container, treated: record.file.Container, stop: Stop) needs { Writing } fails { NotWritten } { tells_a_share(container, treated, [], 0, 1, Progress.new(), stop, MAX_BACKGROUND_SHARES)? }
+/// The same, and says how far it is. The sections beside the runs that are named in `anew` may be new or other ones; no others may be. One share of `of` of it: every `of`th column and table from the one at `share` on. All shares together compare everything. On at most `beside` threads: all there are for somebody who waits for it.
+pub fn tells_a_share(container: record.file.Container, treated: record.file.Container, anew: [str], share: u64, of: u64, progress: Progress, stop: Stop, beside: u64) needs { Writing } fails { NotWritten } {
     let unpacker = record.file.Unpacker.open()
-    let done = try tells(container, treated, false, mut unpacker, stop)
+    let done = try tells(container, treated, false, anew, share, of, progress, mut unpacker, stop, beside)
     unpacker.close()
     done?
 }
@@ -22,7 +26,7 @@ pub fn tells_the_same(container: record.file.Container, treated: record.file.Con
 /// records among it (`record.session.read_records`), and so are the findings: they come in parts, and where one ends depends on when somebody asked.
 pub fn tells_the_same_hours(container: record.file.Container, other: record.file.Container, stop: Stop) needs { Writing } fails { NotWritten } {
     let unpacker = record.file.Unpacker.open()
-    let done = try tells(container, other, true, mut unpacker, stop)
+    let done = try tells(container, other, true, [], 0, 1, Progress.new(), mut unpacker, stop, MAX_BACKGROUND_SHARES)
     unpacker.close()
     done?
 }
@@ -44,72 +48,163 @@ priv enum PairPart {
     Column { at: u64, other: u64 }
 }
 
-/// How much is compared side by side.
-priv const ROOM: u64 = 67_108_864
-/// What a change takes while its epoch is told, and a row.
-priv const CHANGE_COSTS: u64 = 100
-priv const ROW_COSTS: u64 = 64
-
-priv fn tells(container: record.file.Container, treated: record.file.Container, only_hours: bool, mut unpacker: record.file.Unpacker, stop: Stop) needs { Writing } fails { NotWritten } {
+priv fn tells(container: record.file.Container, treated: record.file.Container, only_hours: bool, anew: [str], share: u64, of: u64, progress: Progress, mut unpacker: record.file.Unpacker, stop: Stop, beside: u64) needs { Writing } fails { NotWritten } {
+    let hours = hours_of(container.runs) + container.runs.len()
     if container.runs.len() != treated.runs.len() { fail differs("its runs") }
     if !same_facts(container, treated, mut unpacker, stop)? { fail differs("its facts") }
     if !only_hours && records_of(container, mut unpacker)? != records_of(treated, mut unpacker)? { fail differs("the recorder's records") }
     if !only_hours && caller_state(container, mut unpacker)? != caller_state(treated, mut unpacker)? { fail differs("the recorder's own state") }
     for held in container.root.named {
         if only_hours { break }
-        if held.name == LAYOUT_NAME || held.name.starts_with(LOOKS) || APP_NAMES.any({ name => held.name == name }) { continue }
+        if is_made_again(held.name) || anew.any({ name => held.name == name }) { continue }
         stop.check()?
         let .Some(at) = treated.root.named.find_index({ other => other.name == held.name }) else { fail differs("section ${held.name}") }
         if !same_section(container, held.extent, treated, treated.root.named[at].extent, mut unpacker)? { fail differs("section ${held.name}") }
     }
+    if !only_hours {
+        for held in treated.root.named {
+            // Packing notes how far it came and what has no room.
+            if is_made_again(held.name) || held.name == PACKED_NAME || held.name == MISSING_NAME || anew.any({ name => held.name == name }) || container.root.named.any({ own => own.name == held.name }) { continue }
+            fail differs("section ${held.name}")
+        }
+    }
     for at in 0..container.runs.len() {
         stop.check()?
         let run = container.runs[at].run
-        // A directory names its sections with their checks, so the same one means the same run.
-        if container.runs[at].directory is .Some(own) && treated.runs[at].directory == .Some(own) && container.runs[at] == treated.runs[at] { continue }
+        // A directory names its sections with their checks, so the same one means the same run. In another file these may still lie there damaged.
+        if container.runs[at].directory is .Some(own) && treated.runs[at].directory == .Some(own) && container.runs[at] == treated.runs[at] {
+            if !is_one_file(container, treated) { same_run(container, treated, at, share, of, mut unpacker, stop, beside)? }
+            continue
+        }
         let one = container.run_directory(container.runs[at], mut unpacker) catch { why => fail .Held(why) }
         let other = treated.run_directory(treated.runs[at], mut unpacker) catch { why => fail .Held(why) }
         if one.run != other.run || one.first != other.first || one.through != other.through || !same_start(one.start, other.start) { fail differs("the hours of run $run") }
         let words = container.lexicon(one, mut unpacker) catch { why => fail .Held(why) }
         let others = treated.lexicon(other, mut unpacker) catch { why => fail .Held(why) }
         if words != others { fail differs("the words of run $run") }
-        let pairs = pairs_of(container, one, treated, other, only_hours, mut unpacker, stop)?
-        let from: u64 = 0
-        while from < pairs.len() {
-            let (to, bytes) = (from, 0u64)
-            while to < pairs.len() && (to == from || bytes + pairs[to].bytes <= ROOM) {
-                bytes += pairs[to].bytes
-                to += 1
+        let pairs = pairs_of(container, one, treated, other, only_hours, share, of, mut unpacker, stop)?
+        let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+        // The columns that were copied first: how long the others take is known by then, and the largest of them begin.
+        let looked = std.tasks.par_map_dynamic(hands_of(beside, pairs.len()), 1) { _ =>
+            let (own_unpacker, second) = (container.unpacker(), treated.unpacker())
+            defer own_unpacker.close()
+            defer second.close()
+            let own: Vec<(u64, Result<Look, NotWritten>)> = []
+            loop {
+                let place = next.fetch_add(1, .Relaxed)
+                if place >= pairs.len() { break }
+                own.push((place, try look_at(container, one, treated, other, pairs[place], mut own_unpacker, mut second, stop)))
             }
-            let round = pairs.view_of()[from..to]
-            let count = std.num.min(round.len(), MAX_BACKGROUND_SHARES)
-            let shares: Vec<Share> = [Share { from: part * round.len() / count, to: (part + 1) * round.len() / count } for part in 0..count]
-            let told = std.tasks.par_map_dynamic(shares, 1) { share =>
-                let one_unpacker = container.unpacker()
-                let two_unpacker = treated.unpacker()
-                defer one_unpacker.close()
-                defer two_unpacker.close()
-                let results: Vec<Result<bool, NotWritten>> = Vec.with_capacity(share.to - share.from)
-                for i in share.from..share.to {
-                    let pair = round[i]
-                    results.push(try same_pair_with(container, one.tables[pair.table], treated, other.tables[pair.other], pair.part, mut one_unpacker, mut two_unpacker, stop))
-                }
-                results
-            }
-            let at_round: u64 = 0
-            for group in move told {
-                for result in move group {
-                    if !(result?) { fail differs("${table_text(container, one.tables[round[at_round].table].table)} of run $run") }
-                    at_round += 1
+            own
+        }
+        let sections: Vec<(record.file.Extent, record.file.Extent)> = []
+        let (seen, order): (Set<(u64, u64)>, Vec<(u64, u64, u64)>) = (Set.new(), [])
+        for hand in move looked {
+            for (place, look) in move hand {
+                match (move look)? {
+                    .Copied(own) => for (from, to) in own { if seen.insert((from.offset, to.offset)) { sections.push((from, to)) } }
+                    .Costs { weight, takes } => order.push((std.u64.MAX - weight, place, takes))
                 }
             }
-            from = to
+        }
+        order.sort()
+        same_copies(container, treated, sections, run, stop, beside)?
+        let takes: Vec<u64> = [held.2 for held in order]
+        let gate = Gate.new(order.len())
+        let whole: u64 = 1
+        for held in order { whole += std.u64.MAX - held.0 }
+        let own_hours = (container.runs[at].through.to_i64() - container.runs[at].first.to_i64() + 1).to_u64()
+        let told = std.tasks.par_map_dynamic(hands_of(beside, order.len()), 1) { _ =>
+            let walks = Pairs.on(container, treated)
+            defer walks.close()
+            let own: Vec<(u64, Result<bool, NotWritten>)> = []
+            loop {
+                let .Some((at, taken)) = gate.next(takes) else { break }
+                let pair = pairs[order[at].1]
+                own.push((order[at].1, try same_pair(container, one.tables[pair.table], treated, other.tables[pair.other], pair.part, mut walks, stop)))
+                progress.step(COMPARING, (std.u64.MAX - order[at].0) * (own_hours + 1) / whole, hours)
+                if takes[at] > WORTH_GIVING_BACK { walks.rest() }
+                gate.leave(taken)
+            }
+            own
+        }
+        for hand in move told {
+            for (place, result) in move hand {
+                if !result? { fail differs("${table_text(container, one.tables[pairs[place].table].table)} of run $run${column_text(pairs[place].part)}") }
+            }
         }
     }
 }
 
+/// How a pair is held against each other.
+priv enum Look {
+    /// Byte by byte: these sections of the one are those of the other.
+    Copied(Vec<(record.file.Extent, record.file.Extent)>)
+    /// Cell by cell. Roughly how much there is, and the memory it takes.
+    Costs { weight: u64, takes: u64 }
+}
+
+priv fn look_at(container: record.file.Container, one: record.file.RunDirectory, treated: record.file.Container, other: record.file.RunDirectory, pair: Pair, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker, stop: Stop) -> Look needs { record.file.Reading } fails { NotWritten } {
+    stop.check()?
+    let (at, there) = match pair.part {
+        .Rows => return .Costs { weight: pair.bytes, takes: pair.bytes }
+        .Column { at, other: there } => (at, there)
+    }
+    let column: view record.file.ColumnDirectory = one.tables[pair.table].columns[at]
+    let copied = copied_sections(container, column, treated, other.tables[pair.other].columns[there], mut unpacker, mut second) catch { why => fail .Held(why) }
+    if move copied is .Some(sections) { return .Copied(sections) }
+    let own = all_epochs(container, column, mut unpacker) catch { why => fail .Held(why) }
+    let others = all_epochs(treated, other.tables[pair.other].columns[there], mut second) catch { why => fail .Held(why) }
+    // Reading takes a third of what writing does.
+    .Costs { weight: weight_of(own) + weight_of(others), takes: (most_taken(own) + most_taken(others)) / 3 }
+}
+
+/// What is worked out from the runs or marks how the file is laid out.
+priv fn is_made_again(name: str) -> bool { name == LAYOUT_NAME || name.starts_with(LOOKS) || name.starts_with(TOLD) || APP_NAMES.any({ own => own == name }) }
+
+/// Whether both are states of one open file. What lies at the same place is the same then.
+priv fn is_one_file(container: record.file.Container, other: record.file.Container) -> bool needs { std.sys.Fs } {
+    let (one, two) = (try std.sys.Fs.stat_fd(container.file()), try std.sys.Fs.stat_fd(other.file()))
+    if one is .Ok(own) && two is .Ok(there) { own.file_id().is_some() && own.file_id() == there.file_id() } else { false }
+}
+
+/// Holds a run against the one with the same directory in another file: its pages, and byte by byte every section that they name.
+priv fn same_run(container: record.file.Container, treated: record.file.Container, at: u64, share: u64, of: u64, mut unpacker: record.file.Unpacker, stop: Stop, beside: u64) needs { Writing } fails { NotWritten } {
+    let run = container.runs[at].run
+    let (told, extents) = run_sections(container, at, mut unpacker) catch { why => fail .Held(why) }
+    let (others, there) = run_sections(treated, at, mut unpacker) catch { why => fail .Held(why) }
+    if told != others || extents != there { fail differs("the directory of run $run") }
+    let seen: Set<u64> = Set.new()
+    let sections: Vec<(record.file.Extent, record.file.Extent)> = [(extent, extent) for extent in extents if seen.insert(extent.offset)]
+    let own: Vec<(record.file.Extent, record.file.Extent)> = [sections[place] for place in 0..sections.len() if place % of == share]
+    same_copies(container, treated, own, run, stop, beside)?
+}
+
+/// Holds the sections that were taken over against those they were taken from, as both files are read back.
+priv fn same_copies(container: record.file.Container, treated: record.file.Container, sections: [(record.file.Extent, record.file.Extent)], run: u32, stop: Stop, beside: u64) needs { Writing } fails { NotWritten } {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let told = std.tasks.par_map_dynamic(hands_of(beside, sections.len()), 1) { _ =>
+        let answer: Result<bool, NotWritten> = .Ok(true)
+        loop {
+            let at = next.fetch_add(1, .Relaxed)
+            if at >= sections.len() || !(answer is .Ok(true)) { break }
+            if stop.is_asked() {
+                answer = .Err(.Stopped)
+                break
+            }
+            let same = try same_bytes(container, sections[at].0, treated, sections[at].1)
+            answer = match move same {
+                .Ok(held) => .Ok(held)
+                .Err(why) => .Err(.Held(why))
+            }
+        }
+        answer
+    }
+    for answer in move told { if !(move answer)? { fail differs("a section of run $run that was taken over") } }
+}
+
 /// Everything of a run that has to be compared, in its order. Fails when something is missing that nobody can make again.
-priv fn pairs_of(container: record.file.Container, one: record.file.RunDirectory, treated: record.file.Container, other: record.file.RunDirectory, only_hours: bool, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<Pair> needs { Writing } fails { NotWritten } {
+priv fn pairs_of(container: record.file.Container, one: record.file.RunDirectory, treated: record.file.Container, other: record.file.RunDirectory, only_hours: bool, share: u64, of: u64, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<Pair> needs { Writing } fails { NotWritten } {
     let pairs: Vec<Pair> = []
     let matched: Vec<bool> = Vec.filled(other.tables.len(), false)
     for table in 0..one.tables.len() {
@@ -131,20 +226,7 @@ priv fn pairs_of(container: record.file.Container, one: record.file.RunDirectory
         if matched[place] || (finding_name(treated.root.forms, other.tables[place].table).is_some() && !is_twice(treated, other, place)) { continue }
         fail differs("${table_text(treated, other.tables[place].table)} of run ${one.run}")
     }
-    let count = std.num.min(pairs.len(), MAX_BACKGROUND_SHARES)
-    if count > 0 {
-        let shares: Vec<Share> = [Share { from: part * pairs.len() / count, to: (part + 1) * pairs.len() / count } for part in 0..count]
-        let costs = std.tasks.par_map_dynamic(shares, 1) { share =>
-            [try pair_cost(container, one, treated, other, pairs[i], stop) for i in share.from..share.to]
-        }
-        let at: u64 = 0
-        for group in move costs {
-            for cost in move group {
-                pairs[at].bytes = cost?
-                at += 1
-            }
-        }
-    }
+    pairs = [pairs[at] for at in 0..pairs.len() if at % of == share]
     pairs
 }
 
@@ -199,34 +281,7 @@ priv fn rows_cost(table: record.file.TableDirectory) -> u64 {
     keys + block * 8 + changes * 16
 }
 
-/// Of rows it is known already.
-priv fn pair_cost(container: record.file.Container, one: record.file.RunDirectory, treated: record.file.Container, other: record.file.RunDirectory, pair: Pair, stop: Stop) -> u64 needs { record.file.Reading } fails { NotWritten } {
-    stop.check()?
-    let (at, there) = match pair.part {
-        .Rows => return pair.bytes
-        .Column { at, other: there } => (at, there)
-    }
-    column_cost(container, one.tables[pair.table].columns[at])? + column_cost(treated, other.tables[pair.other].columns[there])?
-}
-
-/// The epoch of a column that takes the most.
-priv fn column_cost(container: record.file.Container, column: record.file.ColumnDirectory) -> u64 needs { record.file.Reading } fails { NotWritten } {
-    let unpacker = container.unpacker()
-    let read = try all_epochs(container, column, mut unpacker)
-    unpacker.close()
-    let epochs = match move read {
-        .Ok(held) => held
-        .Err(why) => fail .Held(why)
-    }
-    let most: u64 = 0
-    for epoch in epochs {
-        let raw: u64 = 0
-        // A section that many epochs share counts for each of them, but no more than what a change can take.
-        for part in epoch.parts { raw += if part.section.slot is .Some(_) { 0 } else { part.section.extent.raw.to_u64() } }
-        most = std.num.max(most, epoch.entry.changes.to_u64() * CHANGE_COSTS + epoch.entry.keys.to_u64() * ROW_COSTS + raw * 3)
-    }
-    most
-}
+priv fn column_text(part: PairPart) -> str { match part { .Rows => ", its rows", .Column { at, .. } => ", column $at" } }
 
 priv fn table_text(container: record.file.Container, table: record.file.TableId) -> str {
     match table {
@@ -284,10 +339,10 @@ priv fn encoded_start(start: record.file.RunStart) -> Vec<u8> {
     encode_run_directory(nothing)
 }
 
-priv fn same_pair_with(container: record.file.Container, table: record.file.TableDirectory, treated: record.file.Container, other: record.file.TableDirectory, part: PairPart, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
+priv fn same_pair(container: record.file.Container, table: record.file.TableDirectory, treated: record.file.Container, other: record.file.TableDirectory, part: PairPart, mut walks: Pairs, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
     match part {
-        .Rows => same_rows(container, table, treated, other, mut unpacker, mut second, stop)?
-        .Column { at, other: there } => same_column(container, table.columns[at], treated, other.columns[there], mut unpacker, mut second, stop)?
+        .Rows => same_rows(container, table, treated, other, mut walks.one.walker.unpacker, mut walks.two.walker.unpacker, stop)?
+        .Column { at, other: there } => walks.are_same(container, table.columns[at], treated, other.columns[there], stop)?
     }
 }
 
@@ -303,126 +358,6 @@ priv fn same_rows(container: record.file.Container, table: record.file.TableDire
 priv fn table_keys(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> Vec<record.file.Key> needs { record.file.Reading } fails { record.file.Refused } {
     let sections = container.sections([block.section.extent for block in table.key_blocks], mut unpacker)
     sections.keys(table.key_blocks)?
-}
-
-/// A column that is told hour by hour, from epoch to epoch.
-priv struct Following {
-    epochs: Vec<SourceEpoch>
-    at: u64
-    replay: Replay
-    /// The next of the epoch's hours with changes.
-    next: u64
-    /// Whether every epoch opened with the cells that the one before it ended with.
-    is_even: bool
-}
-
-/// Whether two columns hold the same cells in the same hours.
-priv fn same_column(container: record.file.Container, column: record.file.ColumnDirectory, treated: record.file.Container, other: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
-    let one = stretches_of(all_epochs(container, column, mut unpacker) catch { why => fail .Held(why) })
-    let two = stretches_of(all_epochs(treated, other, mut second) catch { why => fail .Held(why) })
-    if one.len() != two.len() { return false }
-    for at in 0..one.len() {
-        stop.check()?
-        if one[at][0].entry.first != two[at][0].entry.first || one[at][one[at].len() - 1].entry.last != two[at][two[at].len() - 1].entry.last { return false }
-        let a = follow_stretch(container, one[at], column.kind, mut unpacker, stop)?
-        let b = follow_stretch(treated, two[at], other.kind, mut second, stop)?
-        if !(same_opening(mut a, mut b) catch { why => fail .Held(why) }) { return false }
-        loop {
-            stop.check()?
-            let step = next_step(container, mut a, treated, mut b, mut unpacker, mut second, stop)?
-            match step {
-                .Same => ()
-                .Another => return false
-                .End => break
-            }
-        }
-    }
-    true
-}
-
-priv fn same_opening(mut a: Following, mut b: Following) -> bool fails { record.file.Refused } {
-    for row in 0..std.num.max(a.replay.column.rows, b.replay.column.rows) { if !a.same_cell(mut b, row.to_u32())? { return false } }
-    true
-}
-
-@derive(Copy)
-priv enum Step { Same, Another, End }
-
-/// Goes on to the next hour in which one of the two changes.
-priv fn next_step(container: record.file.Container, mut a: Following, treated: record.file.Container, mut b: Following, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker, stop: Stop) -> Step needs { record.file.Reading } fails { NotWritten } {
-    let here = a.next_hour(container, mut unpacker, stop)?
-    let there = b.next_hour(treated, mut second, stop)?
-    if !a.is_even || !b.is_even { return .Another }
-    if here is .None && there is .None { return .End }
-    let hour = std.num.min(here ?? std.i32.MAX, there ?? std.i32.MAX)
-    let same = same_hour(mut a, here == .Some(hour), mut b, there == .Some(hour)) catch { why => fail .Held(why) }
-    if same { .Same } else { .Another }
-}
-
-priv fn same_hour(mut a: Following, moves: bool, mut b: Following, other_moves: bool) -> bool fails { record.file.Refused } {
-    let (first, other) = (a.replay.next, b.replay.next)
-    if moves { a.apply()? }
-    if other_moves { b.apply()? }
-    // Ordinarily both runs change exactly the same rows. Use the two runs' own lists and
-    // compare each changed cell once. A different list still needs both sides checked.
-    let together = a.replay.run.rows.view_of()[first..a.replay.next] == b.replay.run.rows.view_of()[other..b.replay.next]
-    for at in first..a.replay.next {
-        let row = a.replay.run.rows[at]
-        if !a.same_cell(mut b, row)? { return false }
-    }
-    if !together {
-        for at in other..b.replay.next {
-            let row = b.replay.run.rows[at]
-            if !a.same_cell(mut b, row)? { return false }
-        }
-    }
-    true
-}
-
-/// Epochs that follow each other without a gap, together.
-fn stretches_of(epochs: [SourceEpoch]) -> Vec<Vec<SourceEpoch>> {
-    let stretches: Vec<Vec<SourceEpoch>> = []
-    for at in 0..epochs.len() {
-        if at == 0 || epochs[at].entry.first != epochs[at - 1].entry.last { stretches.push([]) }
-        stretches[stretches.len() - 1].push(SourceEpoch { entry: epochs[at].entry, parts: epochs[at].parts.clone() })
-    }
-    stretches
-}
-
-priv fn follow_stretch(container: record.file.Container, epochs: Vec<SourceEpoch>, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker, stop: Stop) -> Following needs { record.file.Reading } fails { NotWritten } {
-    let replay = Replay.of(container, epochs[0], kind, LIVE_RULES.rare, mut unpacker, stop)?
-    replay.column.follows = true
-    Following { epochs: epochs.clone(), at: 0, replay, next: 0, is_even: true }
-}
-
-/// The next hour with changes. The epochs in between are opened, each with a look at whether it opens as the last one ended.
-priv fn Following.next_hour(mut following: Following, container: record.file.Container, mut unpacker: record.file.Unpacker, stop: Stop) -> Option<i32> needs { record.file.Reading } fails { NotWritten } {
-    while following.next == following.replay.run.hours.len() {
-        if following.at + 1 == following.epochs.len() { return .None }
-        following.at += 1
-        following.next = 0
-        let opening = following.replay.follow(container, following.epochs[following.at], mut unpacker, stop)?
-        following.check_opening(opening) catch { why => fail .Held(why) }
-    }
-    .Some(following.replay.run.hours[following.next])
-}
-
-/// Notes whether an epoch opens with the cells as they are.
-priv fn Following.check_opening(mut following: Following, opening: record.file.Plane) fails { record.file.Refused } {
-    for row in 0..std.num.max(following.replay.column.rows, opening.len()) {
-        if !following.replay.column.cell(row.to_u32())?.same(Cell.in_plane(opening, row)) { following.is_even = false }
-    }
-}
-
-/// Changes the cells of the next hour. The two values of `replay.next` delimit the changed rows.
-priv fn Following.apply(mut following: Following) fails { record.file.Refused } {
-    let _ = following.replay.hour(following.next)?
-    following.next += 1
-}
-
-priv fn Following.same_cell(mut following: Following, mut other: Following, row: u32) -> bool fails { record.file.Refused } {
-    let (cell, there) = (following.replay.column.cell(row)?, other.replay.column.cell(row)?)
-    cell.same(there)
 }
 
 /// The rows of a log one after the other. Only the block at hand is held.

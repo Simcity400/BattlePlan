@@ -10,6 +10,16 @@
 /// No call fails. The first reason why the window can't be shown is kept, the calls behind it do nothing, and `finish` tells it.
 namespace map.windows.host
 
+/// A copy the user saved for this recording and history. The app resolves the key on selection.
+@derive(Eq)
+pub struct SavedDesign {
+    pub key: u64
+    pub source: str
+    pub name: Option<str>
+    /// The symbol on a saved division, if it differs from the source.
+    pub symbol: Option<i32> = .None
+}
+
 /// How somebody looks at a window. The app keeps one for each.
 @derive(Eq)
 pub struct WindowView {
@@ -23,7 +33,11 @@ pub struct WindowView {
     pub is_draft: bool = false
     pub design_name: Option<str> = .None
     pub name_caret: Option<u64> = .None
+    pub name_anchor: Option<u64> = .None
     pub saved_edit: Option<str> = .None
+    pub saved_name: Option<str> = .None
+    pub copies: Vec<SavedDesign> = []
+    pub presets: game.presets.Panel = game.presets.Panel {}
 }
 
 /// One window, or a row in one, as it stands once all its movements are over. Make it once and keep it as long as the window is open. It belongs
@@ -227,6 +241,16 @@ priv fn Form.state_at(mut form: Form, spot: map.gui.files.Spot) -> u64 {
 // The elements. Written before `lay`; in a row at any time. Each is a search for the name and a comparison. Budget: 0.1 us, and no memory when equal.
 
 pub fn Form.text(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, words: str) {
+    if given.texts.withholds_any() && words.contains(content.texts.localisation.WITHHELD_TEXT) {
+        let lost = false
+        let text = translated_lines(.Some(words.clone()), mut lost) ?? ""
+        form.kit.want_text(given, text)
+        if form.spot_of(path) is .Some(spot) {
+            form.warn("Localisation is unavailable for $path.")
+            form.write(spot, .Text, text)
+        }
+        return
+    }
     form.kit.want_text(given, words)
     if form.spot_of(path) is .Some(spot) { form.write(spot, .Text, words) }
 }
@@ -294,6 +318,51 @@ pub fn Form.change(mut form: Form, path: str, change: (mut map.gui.files.Control
     let at = form.state_at(spot)
     change(mut form.states[at].1)
 }
+priv fn shield_size(form: Form, art: map.gui.sprites.Art, path: str) -> Option<bool> {
+    let element = form.element(path)?
+    let sprite = if element.icon() is .Some(icon) { art.find(icon.sprite) } else { art.find(element.button()?.sprite) }
+    let .MaskedShield { small, .. } = art.sprite(sprite?)?.kind else { return .None }
+    .Some(small)
+}
+/// A recorded country in a masked shield. Before the host has a flag index, ask for the whole choice of names.
+pub fn Form.shield(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, slot: u32) {
+    if form.spot_of(path) is .None { return }
+    let .Some(slots) = given.pictures.shields else {
+        form.hide(path)
+        form.warn("No recorded countries for the flag of country $slot.")
+        return
+    }
+    let .Some(at) = slots.by_slot.get_cloned(slot) else {
+        form.hide(path)
+        form.warn(slots.refusal.clone() ?? "No recorded flag for country $slot.")
+        return
+    }
+    let .Some(country) = slots.countries.slots[at] else { return form.hide(path) }
+    if country.keys.is_empty() {
+        form.hide(path)
+        form.warn(country.refusal.clone() ?? "No recorded flag for country $slot.")
+        return
+    }
+    if given.pictures.flags is .Some(flags) {
+        if !flags.ask_country(country.keys, mut form.kit.wanted) {
+            // A cosmetic flag can be known while the original tag for its fallback is missing.
+            // Keep the rest of the designer usable if the installed size lacks every known candidate.
+            if country.refusal is .Some(why) && shield_size(form, given.pictures.art, path) is .Some(small) {
+                let atlas = if small { flags.small } else { flags.large }
+                if atlas.texture(country.keys) is .None {
+                    form.hide(path)
+                    form.warn(why)
+                    return
+                }
+            }
+            form.change(path) { mut flag => flag.shield = .Some(at.to_i32()) }
+            return
+        }
+    } else { form.kit.wanted.country(country.keys) }
+    form.hide(path)
+    form.wait()
+}
+
 /// Puts an element somewhere else in what is around it.
 @overflow(wrap)
 pub fn Form.move_to(mut form: Form, path: str, at: [i32; 2]) {
@@ -442,6 +511,13 @@ priv fn Form.lay_once(mut form: Form, given: map.gui.files.Given<map.gui.sprites
     let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
     let _ = form.instance[0].lay(given, window, map.gui.files.LayFor { regions: true, stamp: form.stamp.art, flag_stamp: .Some(form.stamp.flags) }, mut form.kit.walk)
     if !form.instance[0].laid.drawn {
+        // A row can be laid out before the window collects its new inline
+        // pictures. Keep the previous composition until those pictures arrive.
+        if form.kit.wants() && std.slice.any(form.instance[0].refused(), { one => one.kind == .MissingResource }) {
+            form.is_laid = false
+            form.wait()
+            return
+        }
         let refused = refusals_text(form.instance[0].refused())
         form.refuse(if refused.is_empty() { Unshown.Refused("Game window '${form.name}' did not produce a layout.") } else { Unshown.Failed(refused) })
         return

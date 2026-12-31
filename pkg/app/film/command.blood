@@ -73,15 +73,27 @@ priv fn saved_app(film: app.agent.Film, places: Data) -> settings.app.App needs 
 priv fn path_if(text: str) -> Option<settings.paths.Path> { if text.is_empty() { .None } else { .Some(settings.paths.Path.of(text)) } }
 priv fn metrics_of(design: draw.style.Design) -> settings.pages.GridMetrics { settings.pages.GridMetrics { row: design.grid.row, gap: design.grid.gap, least: design.grid.least } }
 
+priv fn claim_not_filmed(refused: dash.files.NotClaimed) -> app.agent.NotFilmed {
+    match refused.fault {
+        .Exists => fail_as(.Exists, refused.why)
+        .FullDisk => fail_as(.WriteFailed, app.film.encoder.explain_disk_full(refused.why))
+        _ => fail_as(.Export, refused.why)
+    }
+}
 /// The same with an app.
 priv fn export_with(film: app.agent.Film, own: settings.app.App, places: Data, version: str, asker: app.agent.Asker) -> app.agent.Filmed needs { PaintingAlone } fails { app.agent.NotFilmed } {
     let program = std.sys.Process.self_path() catch { refused => fail unfilmed(refused.kind.message()) }
+    let protection = dash.files.Protection.of([film.recording.clone()], own.folders_in_use(), own.session())
+    for folder in film.guarded { protection.folders.push(folder.clone()) }
+    let overwrite: dash.files.Overwrite = if film.overwrites { .Confirmed } else { .CreateOnly }
+    let claim = dash.files.Claim.take(protection, film.out, overwrite) catch { refused => fail claim_not_filmed(refused) }
     let stops = app.turn.Stops.new()
     let shades = shade.Store.open(.Some(game.text.join_path(places.cache, SHADERS)))
     let opened_all = open_beside(film, own, places, version, shades, stops, asker)
     match move opened_all {
         .Refused(why) => {
             shades.close()
+            claim.release()
             fail why
         }
         .There(opened) => {
@@ -89,6 +101,7 @@ priv fn export_with(film: app.agent.Film, own: settings.app.App, places: Data, v
             let made = try roll(mut ready, move held, move card, move stills, files, program, shades, stops, asker)
             close_mounts(move files)
             shades.close()
+            claim.release()
             finished(made?, ready, film)
         }
     }
@@ -260,7 +273,7 @@ priv fn export_held(film: app.agent.Film, own: settings.app.App, places: Data, r
     for notice in recording.notices { if notice is .Damaged(own_part) { warnings.push(own_part.detail.clone()) } }
     let shown = app.base.map_settings(game_of(resolve), own.settings().value().map.choices)
     let lent = AppLent { app: own, tools, system: app.pages.SystemLook { is_dark: film.is_dark }, grounds, settings: shown, keymap: own.keymap() }
-    let recipe = Recipe.frozen(job, lent, .Command, Writes { overwrite: if film.overwrites { .Confirmed } else { .CreateOnly }, protection }, whom)?
+    let recipe = Recipe.frozen(job, lent, .Command, Writes { overwrite: if film.overwrites { .Confirmed } else { .CreateOnly }, protection, is_claimed: true }, whom)?
     recipe.check_room()?
     if film.media is .Video { fps, .. } { recipe.asks.fps = fps }
     if job.target is .Page(page) {
@@ -347,11 +360,28 @@ pub fn FilmBeside.run(
     move own: FilmBeside, program: str, data: str, shades: shade.Store, stops: app.turn.Stops, exit: record.settings.Exit, inbox: app.turn.Inbox, token: settings.machine.Token,
 ) -> FilmEnd needs { PaintingAlone } {
     let FilmBeside { recipe, held, card, design, places } = move own
+    let claims = Vec.new_linear<dash.files.Claim>()
+    if !recipe.is_measure && !recipe.writes.is_claimed && recipe.job.destination is .Some(dest) {
+        let taken = try dash.files.Claim.take(recipe.writes.protection, dest.text, recipe.writes.overwrite)
+        match move taken {
+            .Ok(claim) => {
+                claims.push_linear(move claim)
+                recipe.writes.is_claimed = true
+            }
+            .Err(refused) => {
+                Vec.drain_with(move claims) { move own => own.release() }
+                held.close()
+                card.close()
+                return not_begun(claim_not_filmed(refused), stops)
+            }
+        }
+    }
     let files = open_mounts(held, places, stops)
     let read = try read_for(mut held, files, recipe, places, stops)
     let ready = Ready { recipe: move recipe, design, drawings: draw.icons.Drawings.new(), left_out: [], warnings: [], pictures: data.clone() }
     if read is .Err(refused) {
         close_mounts(move files)
+        Vec.drain_with(move claims) { move own => own.release() }
         held.close()
         card.close()
         return not_begun(refused, stops)
@@ -361,10 +391,12 @@ pub fn FilmBeside.run(
         .Ok(stills) => {
             let end = roll_out(mut ready, move held, move card, move stills, files, program, shades, stops, exit, Hears { asker: app.agent.Asker {}, window: .Some((inbox, token)) })
             close_mounts(move files)
+            Vec.drain_with(move claims) { move own => own.release() }
             move end
         }
         .Err(refused) => {
             close_mounts(move files)
+            Vec.drain_with(move claims) { move own => own.release() }
             held.close()
             card.close()
             not_begun(refused, stops)

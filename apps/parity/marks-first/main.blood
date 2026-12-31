@@ -116,6 +116,7 @@ fn Known.moves(known: Known) -> map.reads.moves.MoveContent fails { Broken } {
 priv fn asked(bench: Bench, known: Known) needs { All } fails { Broken } {
     match bench.args[0] {
         "alone" => alone(bench, known)?
+        "store" => store(bench, known)?
         "play" => play(bench, known)?
         _ => fail Broken { why: "${bench.args[0]} is no command" }
     }

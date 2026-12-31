@@ -56,20 +56,6 @@ fn SourceEpoch.told(epoch: SourceEpoch, container: record.file.Container, kind: 
     told
 }
 
-/// Goes on with the epoch that begins where the last one ends. Its state, which is returned, is what the cells are already.
-fn Replay.follow(mut replay: Replay, container: record.file.Container, epoch: SourceEpoch, mut unpacker: record.file.Unpacker, stop: Stop) -> record.file.Plane needs { record.file.Reading } fails { NotWritten } {
-    // The changes of the last epoch are not needed any more, and those of the next one take as much.
-    replay.run = ChangeRun.after(epoch.entry.first)
-    let told = epoch.told(container, replay.column.kind, mut unpacker, stop)?
-    replay.run = told.run(epoch.entry.first) catch { why => fail .Held(why) }
-    stop.check()?
-    replay.steps = replay.run.steps.all()
-    replay.next = 0
-    replay.edit = 0
-    replay.column.rows = std.num.max(replay.column.rows, epoch.entry.keys.to_u64())
-    told.opening
-}
-
 /// Changes the cells of the `i`th hour with changes. Returns what the changes take in the file, unpacked, roughly.
 fn Replay.hour(mut replay: Replay, i: u64) -> u64 fails { record.file.Refused } {
     let bytes: u64 = 0
@@ -162,7 +148,7 @@ priv fn Laying.split_pieces(mut laying: Laying, container: record.file.Container
         let ColumnPiece { first, through, rows, changes, raw, .. } = piece.clone()
         let extent = laying.work(.Final, .Raw(raw))
         let part = record.file.EpochPart { after: first, through, changes, section: record.file.SectionRef { extent, slot: .None }, coding: .Compact }
-        cut.push(LaidEpoch { entry: new_entry(first, through, true, rows, changes), parts: [part], is_done: true, sources: [], raw: 0 })
+        cut.push(LaidEpoch { entry: new_entry(first, through, true, rows, changes), parts: [part], is_done: true, raw: 0 })
     }
     cut
 }

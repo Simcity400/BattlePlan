@@ -15,6 +15,8 @@ pub struct MarksFold {
     steady: u8
     /// Something damaged hid a table in an hour that needed it, so a mark may be missing.
     has_lost: bool = false
+    /// Why one of those tables couldn't be read just now, though nothing is known to be damaged: another time it may.
+    unread: Option<record.file.Refused> = .None
     /// Up to some hour only these battles are followed (`MarksFold.back_from`). One, or none.
     asked: Vec<AskedBattles> = []
 }
@@ -87,6 +89,8 @@ pub fn MarksFold.next(own: MarksFold) -> i32 { own.next }
 /// Whether everything could be read that the marks so far rest on. Marks of a run that is not whole are worked out at each opening and belong
 /// into no recording.
 pub fn MarksFold.is_whole(own: MarksFold) -> bool { !own.has_lost }
+/// Why it is not whole, where that may pass. Nothing of a run may be noted as impossible for it.
+pub fn MarksFold.unread(own: MarksFold) -> Option<record.file.Refused> { own.unread.clone() }
 
 /// Goes on up to `through` and gives the marks of the hours that it passed, from hour `told_from` on. `goes_on` is asked after every
 /// `HOURS_AT_ONCE` hours, and sooner where damage has tables read hour by hour; whoever says no goes on another time. Each call gets further by
@@ -120,16 +124,18 @@ pub fn MarksFold.follow_unless(mut own: MarksFold, on: record.file.Recording, th
 priv fn MarksFold.asked_until(own: MarksFold) -> i32 { if own.asked.is_empty() { std.i32.MIN } else { own.asked[0].until } }
 
 /// The keys of all rows that a run ever has in each table of `NEEDS`, or why nobody can tell its rows.
-priv fn keys_of(on: record.file.Recording, run: u32) -> Vec<(Vec<record.file.Key>, Option<str>)> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn keys_of(on: record.file.Recording, run: u32) -> Vec<TableKeys> needs { record.file.Reading, std.tasks.Tasks } {
     let kept = record.hour.Kept.nothing()
-    std.tasks.par_map_dynamic(NEEDS, 1) { wanted => match move (try record.derive.table_keys(on, kept, wanted, run)) {
-        .Ok(found) => (found, Option<str>.None)
-        .Err(record.Invalid { why }) => ([], .Some(why))
+    std.tasks.par_map_dynamic(NEEDS, 1) { wanted => match move record.derive.keys_or_why(on, kept, wanted, run) {
+        .Ok(keys) => TableKeys { keys, refused: .None, unread: .None }
+        .Err(record.derive.NoKeys { why, unread }) => TableKeys { keys: [], refused: .Some(why), unread }
     } }
 }
+/// `unread`: why they couldn't be read just now, though nothing is known to be damaged.
+priv struct TableKeys { keys: Vec<record.file.Key>, refused: Option<str>, unread: Option<record.file.Refused> }
 /// What is read of the hours from `first` to `until`, for a fold that comes there.
 priv struct Way { until: i32, wishes: Vec<record.hour.Wish>, steps: Vec<record.hour.Steps> }
-priv fn Way.read(on: record.file.Recording, keys: Vec<(Vec<record.file.Key>, Option<str>)>, run: u32, first: i32, until: i32, only: [AskedBattles], left: std.sync.Atomic<bool>) -> Way needs { record.file.Reading, std.tasks.Tasks } {
+priv fn Way.read(on: record.file.Recording, keys: Vec<TableKeys>, run: u32, first: i32, until: i32, only: [AskedBattles], left: std.sync.Atomic<bool>) -> Way needs { record.file.Reading, std.tasks.Tasks } {
     let kept = record.hour.Kept.nothing()
     let wishes = wishes_between(on, kept, run, first, until, only, keys)
     // Nobody passes a way without steps: whoever has left never comes back.
@@ -138,7 +144,7 @@ priv fn Way.read(on: record.file.Recording, keys: Vec<(Vec<record.file.Key>, Opt
 }
 
 /// A table on its way through the hours.
-priv struct Walk {
+struct Walk {
     wanted: record.derive.Wanted
     wish: record.hour.Wish
     /// Why nobody can tell its rows.
@@ -146,6 +152,11 @@ priv struct Walk {
     planes: record.hour.Planes
     /// The hour's rules do not look at it, so it stands still.
     is_left: bool
+    /// The table as it was before hours that have no values: the steps lead over them. The game's looks at battles were not recorded in 128 of the 600 hours before one of a long war, two in every eight, and
+    /// have to be read anew behind each such gap otherwise.
+    aside: Option<record.hour.Planes> = .None
+    /// The steps from the first hour with values on, where the stretch begins with one that has none: from there nobody can step.
+    later: Option<record.hour.Steps> = .None
 }
 
 /// Which table a rule asks only when there is a battle of its kind.
@@ -161,14 +172,14 @@ priv fn needs_battle(table: record.tables.Table) -> Option<CombatKind> {
 priv fn is_of_countries(table: record.tables.Table) -> bool { table is .CountryLinks | .Players | .HumanControllers | .FactionMembers | .WarRelations | .Subjects | .CountryCounterInputs | .ReservedCountryNaming }
 
 /// The hours that were read, from `own.next` on, or fewer when many tables have to be read anew and `goes_on` says no.
-priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<(Vec<record.file.Key>, Option<str>)>, way: Way, told_from: i32, goes_on: () -> bool, left: std.sync.Atomic<bool>, mut writer: MarksWriter) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<TableKeys>, way: Way, told_from: i32, goes_on: () -> bool, left: std.sync.Atomic<bool>, mut writer: MarksWriter) needs { record.file.Reading, std.tasks.Tasks } {
     if left.load(.Acquire) { return }
     let kept = record.hour.Kept.nothing()
     let (first, until) = (own.next, way.until)
     let steps: view Vec<record.hour.Steps> = way.steps
     let walks: Vec<Walk> = Vec.with_capacity(NEEDS.len())
     for at in 0..NEEDS.len() {
-        walks.push(Walk { wanted: NEEDS[at], wish: way.wishes[at].clone(), refused: keys[at].1.clone(), planes: steps[at].start.clone(), is_left: true })
+        walks.push(Walk { wanted: NEEDS[at], wish: way.wishes[at].clone(), refused: keys[at].refused.clone(), planes: steps[at].start.clone(), is_left: true })
         // Damage anywhere among these hours refuses all steps of the table, but only some of its hours.
         if steps[at].start.standing is .Unreadable(_) { walks[at].read_at(on, kept, first) }
     }
@@ -194,8 +205,15 @@ priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<
             changed = true
             if is_of_countries(table) { countries_changed = true }
             if walks[at].go_to(on, kept, steps[at], hour) { reads += 1 }
-            if walks[at].refused is .Some(_) || walks[at].planes.standing is .Unreadable(_) { own.has_lost = true }
-            frame.put(record.derive.held_at(walks[at].wanted, keys[at].0, walks[at].refused, walks[at].planes))
+            if walks[at].refused is .Some(_) {
+                if own.unread.is_none() { own.unread = keys[at].unread.clone() }
+                own.has_lost = true
+            }
+            if walks[at].planes.standing is .Unreadable(damage) {
+                own.has_lost = true
+                if damage.why is .Some(why) && !why.is_damage() && own.unread.is_none() { own.unread = .Some(why.clone()) }
+            }
+            frame.put(record.derive.held_at(walks[at].wanted, keys[at].keys, walks[at].refused, walks[at].planes))
         }
         own.next = hour + 1
         let is_told = hour >= told_from
@@ -227,7 +245,7 @@ priv fn AskedBattles.has_row(asked: AskedBattles, table: record.tables.Table, ke
 }
 
 /// What to read of each table: of all rows that a run ever has only those that are there in one of the hours, and of battles only those that are asked for.
-priv fn wishes_between(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, until: i32, only: [AskedBattles], keys: Vec<(Vec<record.file.Key>, Option<str>)>) -> Vec<record.hour.Wish> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn wishes_between(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, until: i32, only: [AskedBattles], keys: Vec<TableKeys>) -> Vec<record.hour.Wish> needs { record.file.Reading, std.tasks.Tasks } {
     let wishes: Vec<record.hour.Wish> = [wanted.wish() for wanted in NEEDS]
     let bare: Vec<record.hour.Wish> = []
     for wish in wishes { bare.push(record.hour.Wish { table: wish.table, fields: [], rows: .All }) }
@@ -240,20 +258,50 @@ priv fn wishes_between(on: record.file.Recording, kept: record.hour.Kept, run: u
             while seen.len() <= step.place.to_u64() { seen.push(false) }
             seen[step.place.to_u64()] = true
         }
-        if !only.is_empty() && !keys[at].0.is_empty() && only[0].has_row(NEEDS[at].table, keys[at].0[0]) is .Some(_) { for place in 0..seen.len() { seen[place] = seen[place] && place < keys[at].0.len() && only[0].has_row(NEEDS[at].table, keys[at].0[place]) == .Some(true) } }
+        if !only.is_empty() && !keys[at].keys.is_empty() && only[0].has_row(NEEDS[at].table, keys[at].keys[0]) is .Some(_) { for place in 0..seen.len() { seen[place] = seen[place] && place < keys[at].keys.len() && only[0].has_row(NEEDS[at].table, keys[at].keys[place]) == .Some(true) } }
         wishes[at].rows = .Rows([place.to_u32() for place in 0..seen.len() if seen[place]])
     }
     wishes
 }
 
 /// Takes a table to another hour: by its steps, or read anew where they do not lead there. Whether it had to be read.
-priv fn Walk.go_to(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept, steps: record.hour.Steps, hour: i32) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+fn Walk.go_to(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept, steps: record.hour.Steps, hour: i32) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     walk.is_left = false
-    if walk.planes.at.hour == hour { return false }
-    let moved = record.hour.Moved.nothing()
-    if walk.planes.step(steps, hour, mut moved) { return false }
+    if walk.planes.at.hour == hour || walk.steps_to(steps, hour) { return false }
+    if std.mem.replace(mut walk.later, .None) is .Some(own) {
+        let is_there = walk.steps_to(own, hour)
+        walk.later = .Some(own)
+        if is_there { return false }
+    } else if hour < steps.through && !steps.start.standing.has_values() && steps.has_values_at(hour) {
+        let made = record.hour.steps(on, kept, [walk.wish.clone()], walk.planes.at.run, hour, steps.through)
+        if (try made.pop()) is .Ok(own) {
+            let is_there = own.start.standing.has_values()
+            if is_there { walk.planes = own.start.clone() }
+            // Kept also where damage refuses it, or it would be asked for again in every hour.
+            walk.later = .Some(own)
+            if is_there { return true }
+        }
+    }
+    let run = walk.planes.at.run
+    if walk.aside is .None && walk.planes.standing.has_values() { walk.aside = .Some(std.mem.replace(mut walk.planes, record.hour.Planes.nothing())) }
+    walk.planes.at.run = run
     walk.read_at(on, kept, hour)
     true
+}
+/// By these steps alone, from where the table is or from where it was before a gap.
+priv fn Walk.steps_to(mut walk: Walk, steps: record.hour.Steps, hour: i32) -> bool {
+    let moved = record.hour.Moved.nothing()
+    if walk.planes.step(steps, hour, mut moved) { return true }
+    if std.mem.replace(mut walk.aside, .None) is .Some(before) {
+        let own = before
+        if own.step(steps, hour, mut moved) {
+            walk.planes = own
+            return true
+        }
+        // Still in the gap, or for another one to try.
+        if own.standing.has_values() { walk.aside = .Some(own) }
+    }
+    false
 }
 
 priv fn Walk.read_at(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {

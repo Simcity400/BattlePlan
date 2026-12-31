@@ -23,7 +23,8 @@ priv fn View.untie(mut view_: View) needs { wgpu.Gpu } {
     view_.cast_held.lost()
     view_.is_lit = false
     view_.is_drawn = false
-    view_.asked.clear()
+    // What was asked for stays: the hour of the next picture is begun with it, beside the new targets and not behind them.
+    view_.is_due_anew = true
 }
 
 /// New targets (`Targets.open`, beside the pictures): of the same shape after `leave`, or of another one when the window has another size. The next picture

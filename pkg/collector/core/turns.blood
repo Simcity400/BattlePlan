@@ -52,8 +52,8 @@ pub fn calls_by_family() -> Vec<(collector.timing.Family, u64)> needs { Core } {
 ///     collector.spool.History.read(session, { campaign => collector.core.prepares(session, campaign) })?
 pub fn prepares(session: Session, campaign: str) -> bool needs { Win, Core, collector.slots.Native, std.sys.Fs } {
     if is_cancelled(session.config) { return false }
-    let build = KNOWN.look { known => known.build.clone() } ?? unchecked_build(session)
+    let build_json = KNOWN.look { known => known.build_json.clone() } ?? unchecked_build_json(session)
     // A line in `progress` is a sign of life as well, so a status that somebody holds is no reason to give up.
-    if !write_early(session, "preparing campaign history", .Some(campaign.clone()), move build) { step("the status can't be written: ${last_refusal()}", .None) }
+    if !write_early(session, "preparing campaign history", .Some(campaign.clone()), build_json) { step("the status can't be written: ${last_refusal()}", .None) }
     true
 }

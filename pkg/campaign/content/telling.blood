@@ -56,25 +56,25 @@ fn PageTexts.note(mut page: PageTexts, named: str, answer: Result<str, str>) -> 
 }
 fn PageTexts.stood(page: PageTexts, named: str) -> Option<Result<str, str>> { if page.last.get_cloned(named) is .Some(own) { .Some(own) } else { page.before.get_cloned(named) } }
 /// Which hour the page shows from now on. For the task that draws, before it asks for names, and for who makes the page in its place.
-pub fn Telling.stand_at(telling: Telling, hour: i32) { telling.kept.with { mut kept => kept.page.hour = .Some(hour) } }
+pub fn Telling.stand_at(telling: Telling, hour: i32) { std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.page.hour = .Some(hour) } }
 /// What the page showed while somebody else told its names stands for the one that tells them from now on, so that none of them goes when the campaign stops. `other`: of `Telling.apart`, with `stand_at` before each page.
 pub fn Telling.learn(telling: Telling, other: Telling) {
-    let (revision, news): (record.file.RevisionPlace, Vec<(str, Result<str, str>)>) = other.kept.with { mut kept => (kept.revision, std.mem.replace(mut kept.page.news, [])) }
+    let (revision, news): (record.file.RevisionPlace, Vec<(str, Result<str, str>)>) = std.sync.Shared.with_mutex(other.kept) { mut kept => (kept.revision, std.mem.replace(mut kept.page.news, [])) }
     if news.is_empty() { return }
     // What was told of another state of the recording may read otherwise in this one.
-    telling.kept.with { mut kept => if kept.revision == revision { for (named, answer) in news { let _ = kept.page.note(named, answer) } } }
+    std.sync.Shared.with_mutex(telling.kept) { mut kept => if kept.revision == revision { for (named, answer) in news { let _ = kept.page.note(named, answer) } } }
 }
 /// Whether some text of the task that draws is still to come. In a frame: a look.
 pub fn Telling.awaits(telling: Telling) -> bool { telling.is_beside && telling.has_waiting() }
-fn Telling.has_waiting(telling: Telling) -> bool { telling.kept.with({ mut kept => !kept.waiting.is_empty() }) }
+fn Telling.has_waiting(telling: Telling) -> bool { std.sync.Shared.with_mutex(telling.kept, { mut kept => !kept.waiting.is_empty() }) }
 /// Nobody wants these texts now, whoever does asks again. What was told of others stays.
-fn Telling.forget_waiting(telling: Telling) { telling.kept.with { mut kept => kept.waiting = std.BTreeMap.new() } }
+fn Telling.forget_waiting(telling: Telling) { std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.waiting = std.BTreeMap.new() } }
 /// What was read since the beginning: `worlds` of so many hours, and in them together so many `tables`, the others being those of a world before.
 @derive(Copy, Eq, Default)
 pub struct TellingDid { pub worlds: u64 = 0, pub tables: u64 = 0 }
 /// The tables that the texts of the last hours looked at, for `campaign.open.Campaign.hold_for_texts`. They are those of the kept worlds.
-pub fn Telling.tables(telling: Telling) -> script.triggers.TableSet { telling.kept.with { mut kept => kept.lately } }
-pub fn Telling.did(telling: Telling) -> TellingDid { telling.kept.with { mut kept => kept.did } }
+pub fn Telling.tables(telling: Telling) -> script.triggers.TableSet { std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.lately } }
+pub fn Telling.did(telling: Telling) -> TellingDid { std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.did } }
 /// `is_sent`: somebody beside the frames is telling it (`Telling.due`). `is_shown`: it was asked for at the hour that the page showed.
 struct Waiting { at: record.file.RunHour, floor: i32, name: str, asked: Asked, key: str, text: str, tables: script.triggers.TableSet, is_sent: bool = false, is_shown: bool = false }
 
@@ -96,14 +96,15 @@ struct Waiting { at: record.file.RunHour, floor: i32, name: str, asked: Asked, k
 ///
 /// An order names everything that is still waited for, so the worker forgets the ones before it. `take` in every case, also when the worker failed: what was sent is asked for again only then. Whoever has a telling that is not beside says
 /// `campaign.hold_for_texts(telling.tables())`. Searches in logs have a worker of their own (`campaign/open/searching.blood`).
-pub linear struct Telling {
+pub struct Telling {
     /// How many worlds are kept. A world holds the rows of all tables that its texts look at, so there are few: one for the hour that is shown, one
     /// for what lists ask of other hours. While many hours are waited for there are as many as are read side by side.
     pub worlds: u64
     is_beside: bool
     pub mount: u64
     told: std.sync.Shared<std.sync.Mutex<SharedTold>>
-    kept: std.sync.Mutex<KeptTelling>
+    /// Shared as `Content.asked` is.
+    kept: std.sync.Shared<std.sync.Mutex<KeptTelling>>
 }
 pub fn Telling.new() -> Telling { Telling.made(false, 0) }
 pub fn Telling.beside() -> Telling { Telling.for_mount(0) }
@@ -113,8 +114,8 @@ pub fn Telling.for_mount(mount: u64) -> Telling { Telling.made(true, mount) }
 pub fn Telling.share(telling: Telling, is_beside: bool) -> Telling { telling.share_for_mount(telling.mount, is_beside) }
 /// The same with a given mount number, for the task that draws.
 pub fn Telling.share_for_mount(telling: Telling, mount: u64, is_beside: bool) -> Telling {
-    let revision = telling.kept.with { mut kept => kept.revision }
-    Telling { worlds: 2, is_beside, mount, told: telling.told.share(), kept: std.sync.Mutex.new(KeptTelling.nothing(revision)) }
+    let revision = std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.revision }
+    Telling { worlds: 2, is_beside, mount, told: telling.told.share(), kept: std.sync.Shared.new_mutex(KeptTelling.nothing(revision)) }
 }
 /// An export reads its own texts, sharing what was already told for these files.
 pub fn Telling.apart(telling: Telling) -> Telling { telling.share(false) }
@@ -122,7 +123,7 @@ pub fn Telling.apart(telling: Telling) -> Telling { telling.share(false) }
 pub fn Telling.forget_told(telling: Telling) { std.sync.Shared.with_mutex(telling.told, { mut all => all.clear() }) }
 priv fn Telling.made(is_beside: bool, mount: u64) -> Telling {
     let empty = record.file.RevisionPlace { number: 0, length: 0, digest: (0, 0) }
-    Telling { worlds: 2, is_beside, mount, told: std.sync.Shared.new_mutex(SharedTold.nothing(empty)), kept: std.sync.Mutex.new(KeptTelling.nothing(empty)) }
+    Telling { worlds: 2, is_beside, mount, told: std.sync.Shared.new_mutex(SharedTold.nothing(empty)), kept: std.sync.Shared.new_mutex(KeptTelling.nothing(empty)) }
 }
 fn KeptTelling.nothing(revision: record.file.RevisionPlace) -> KeptTelling {
     KeptTelling { worlds: [], revision, expander: script.texts.Expander.new(), waiting: std.BTreeMap.new(), has_told: false, going_on: [], looked: Map.new(), lately: script.triggers.TableSet {}, did: TellingDid {}, page: PageTexts.nothing() }
@@ -149,7 +150,7 @@ pub fn TextsTold.count(told: TextsTold) -> u64 { told.texts.len() }
 /// All that is waited for, once more of it is than the last order asked for. In a frame: nothing where nobody waits.
 pub fn Telling.due(telling: Telling) -> Option<TextsDue> {
     if !telling.is_beside { return .None }
-    telling.kept.with { mut kept =>
+    std.sync.Shared.with_mutex(telling.kept) { mut kept =>
         if !kept.has_unsent() { return .None }
         let texts: Vec<Waiting> = []
         kept.page.order += 1
@@ -205,7 +206,7 @@ pub fn Content.tell_due_with(own: Content, telling: Telling, countries: Option<v
         for one in due.texts { if all.find(revision, one.name, one.at.hour) is .None { out.push(one.clone()) } }
         out
     })
-    telling.kept.with { mut held =>
+    std.sync.Shared.with_mutex(telling.kept) { mut held =>
         held.is_newest_first = true
         for one in missing { held.wait_for(one) }
     }
@@ -214,7 +215,7 @@ pub fn Content.tell_due_with(own: Content, telling: Telling, countries: Option<v
         let wanted = telling.wanted(std.tasks.Tasks.width())
         if wanted.worlds.is_empty() { break }
         for read in move reader.read(on, kept, move wanted) { let at = read.at; let _ = own.take_world(telling, oracle, revision, at, move read.world) }
-        let (is_done, is_stopped) = (telling.kept.with({ mut held => held.waiting.is_empty() }), !goes_on())
+        let (is_done, is_stopped) = (std.sync.Shared.with_mutex(telling.kept, { mut held => held.waiting.is_empty() }), !goes_on())
         turns += 1
         if is_done || (turns < says_at && !is_stopped) { continue }
         let texts = telling.told_among(revision, mut left)
@@ -223,7 +224,7 @@ pub fn Content.tell_due_with(own: Content, telling: Telling, countries: Option<v
             says_at = turns * 2
         }
         if is_stopped {
-            telling.kept.with { mut held => held.waiting = std.BTreeMap.new() }
+            std.sync.Shared.with_mutex(telling.kept) { mut held => held.waiting = std.BTreeMap.new() }
             return .Some(TextsDue { mount: due.mount, revision, order: due.order, texts: left })
         }
     }
@@ -242,7 +243,7 @@ priv fn Telling.told_among(telling: Telling, revision: record.file.RevisionPlace
 /// Whether some name reads otherwise now: then all names are asked for again, and with them whatever is still waited for. None for a different save or mount, whose reply leaves the current order in flight.
 pub fn Telling.take(telling: Telling, told: TextsTold) -> Option<bool> {
     if telling.mount != told.mount { return .None }
-    let matched = telling.kept.with { mut kept =>
+    let matched = std.sync.Shared.with_mutex(telling.kept) { mut kept =>
         if kept.revision != told.revision { return false }
         let is_over = told.is_last && told.order == kept.page.order
         if is_over { kept.page.ordered = Set.new() }
@@ -263,7 +264,7 @@ pub fn Telling.take(telling: Telling, told: TextsTold) -> Option<bool> {
 pub fn Telling.close(move telling: Telling) {
     let Telling { told, kept, .. } = move telling
     std.sync.Shared.release_mutex(move told)
-    let _ = kept.into_inner()
+    std.sync.Shared.release_mutex(move kept)
 }
 
 /// The run that answers for the hour, and the first hour whose values it read.
@@ -336,7 +337,7 @@ fn Content.tell_with(own: Content, telling: Telling, countries: Option<view Coun
     let oracle: Option<view script.texts.CountryOracle> = if countries is .Some(held) { .Some(held.oracle) } else { .None }
     let answer: Result<str, str> = if own.told(telling, oracle, on, at, floor, name, asked, key, text) is .Some(stood) { stood.answer } else { .Err("localisation $key: $NOT_YET") }
     if !asked.may_carry() { return answer }
-    telling.kept.with { mut kept =>
+    std.sync.Shared.with_mutex(telling.kept) { mut kept =>
         if kept.page.hour != .Some(hour) { return answer.clone() }
         if answer is .Err(why) && facts.rules.is_not_yet(why) {
             if telling.is_beside && kept.page.stood(name) is .Some(before) { return before.clone() }
@@ -374,7 +375,7 @@ fn Telling.probe_minimal(telling: Telling, language: str, limit: i32, texts: con
     let given = script.triggers.Given { world, facts, words, battle: .None, code, texts: .Some(texts), no_texts: .None }
     let told = script.texts.Texts { given, content: minimal, names, key_names, localisation: texts, country: 0, viewer: .None, oracle, oracle_run: .Some(at.run), states }
     let choices = content.script.scripted_keys.ScriptedKey { cases: [] }
-    telling.kept.with { mut kept =>
+    std.sync.Shared.with_mutex(telling.kept) { mut kept =>
         kept.expander.begin_oracle()
         let done = try shown_as(told, mut kept.expander, asked, key, text, choices)
         let unread_texts = std.mem.replace(mut kept.expander.unread, [])
@@ -408,7 +409,7 @@ fn Content.told(own: Content, telling: Telling, oracle: Option<view script.texts
 
 /// Drops kept worlds and pending texts when the recording revision changes.
 fn Telling.sync_revision(telling: Telling, revision: record.file.RevisionPlace) {
-    telling.kept.with { mut kept =>
+    std.sync.Shared.with_mutex(telling.kept) { mut kept =>
         if kept.revision != revision {
             kept.revision = revision
             kept.worlds.clear()
@@ -427,7 +428,7 @@ fn Telling.keep_told(telling: Telling, revision: record.file.RevisionPlace, name
     std.sync.Shared.with_mutex(telling.told, { mut all => all.keep(revision, name, held, answer) })
 }
 /// Answers where the world of the hour is there or no table is needed, and lets the text wait for only the tables it looked at where not.
-priv fn Telling.ask(telling: Telling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, asking: Waiting) -> Option<Stood> { telling.kept.with { mut kept => kept.ask(own, oracle, means, asking) } }
+priv fn Telling.ask(telling: Telling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, asking: Waiting) -> Option<Stood> { std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.ask(own, oracle, means, asking) } }
 priv fn KeptTelling.ask(mut kept: KeptTelling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, asking: Waiting) -> Option<Stood> {
     let waiting = asking.clone()
     waiting.is_shown = kept.page.hour == .Some(asking.at.hour)
@@ -470,7 +471,7 @@ fn KeptTelling.wait_for(mut kept: KeptTelling, asking: Waiting) {
 }
 
 /// The first of the hours whose worlds texts wait for, at most so many, each with a kept world to go on from.
-fn Telling.wanted(telling: Telling, most: u64) -> facts.kit.WorldsWanted { if telling.is_beside { return facts.kit.WorldsWanted.nothing() }; telling.kept.with { mut kept => kept.wanted(telling.worlds, most) } }
+fn Telling.wanted(telling: Telling, most: u64) -> facts.kit.WorldsWanted { if telling.is_beside { return facts.kit.WorldsWanted.nothing() }; std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.wanted(telling.worlds, most) } }
 fn KeptTelling.wanted(mut kept: KeptTelling, worlds: u64, most: u64) -> facts.kit.WorldsWanted {
     let wanted = facts.kit.WorldsWanted { worlds: [], waiting: kept.waiting.len() }
     if kept.waiting.is_empty() {
@@ -500,6 +501,7 @@ fn KeptTelling.wanted(mut kept: KeptTelling, worlds: u64, most: u64) -> facts.ki
                 }
             }
         }
+        if read.without(script.triggers.WORDS) != read { kept.lend_words(mut own) }
         kept.did.worlds += 1
         lately = lately.and(tables)
         kept.did.tables += read.count()
@@ -507,6 +509,19 @@ fn KeptTelling.wanted(mut kept: KeptTelling, worlds: u64, most: u64) -> facts.ki
     }
     kept.lately = lately
     wanted
+}
+/// Gives a world that will be read with the words behind the tokens those of a kept one whose hour no text waits for.
+fn KeptTelling.lend_words(mut kept: KeptTelling, mut wanted: facts.kit.WorldWanted) {
+    let lender: Option<u64> = .None
+    for place in 0..kept.worlds.len() {
+        let at = kept.worlds[place].at
+        if kept.worlds[place].world.has_read(script.triggers.WORDS) && kept.waiting.get_cloned((at.run, at.hour)) is .None { lender = .Some(place) }
+    }
+    let .Some(place) = lender else { return }
+    let before = std.mem.replace(mut wanted.before, .None)
+    let world = move before ?? script.triggers.World.nothing(wanted.at.hour)
+    world.take_words(mut kept.worlds[place].world)
+    wanted.before = .Some(move world)
 }
 /// The first of the hours that are waited for, or the last ones (`is_newest_first`), with the tables that their texts look at.
 fn KeptTelling.first_waiting(kept: KeptTelling, most: u64) -> Vec<(record.file.RunHour, i32, script.triggers.TableSet)> {
@@ -526,7 +541,7 @@ fn KeptTelling.first_waiting(kept: KeptTelling, most: u64) -> Vec<(record.file.R
 }
 /// Takes in the world of this hour and tells everything that waited for it. Whether something can be told now that could not be before.
 fn Content.take_world(own: Content, telling: Telling, oracle: Option<view script.texts.CountryOracle>, revision: record.file.RevisionPlace, at: record.file.RunHour, move world: script.triggers.World) -> bool {
-    let waited: Vec<Waiting> = telling.kept.with { mut kept => kept.waiting.remove((at.run, at.hour)) ?? [] }
+    let waited: Vec<Waiting> = std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.waiting.remove((at.run, at.hour)) ?? [] }
     let coming: Vec<script.triggers.World> = [move world]
     let resolved: Result<Vec<(Waiting, Stood)>, content.Refused> = try own.with_means({ means => .Ok(telling.settle(own, oracle, means, at, mut coming, waited)) })
     if resolved is .Ok(told) && !told.is_empty() {
@@ -536,7 +551,7 @@ fn Content.take_world(own: Content, telling: Telling, oracle: Option<view script
         true
     } else { false }
 }
-priv fn Telling.settle(telling: Telling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, at: record.file.RunHour, mut coming: Vec<script.triggers.World>, waited: [Waiting]) -> Vec<(Waiting, Stood)> { telling.kept.with { mut kept => kept.settle(own, oracle, means, at, mut coming, waited) } }
+priv fn Telling.settle(telling: Telling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, at: record.file.RunHour, mut coming: Vec<script.triggers.World>, waited: [Waiting]) -> Vec<(Waiting, Stood)> { std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.settle(own, oracle, means, at, mut coming, waited) } }
 priv fn KeptTelling.settle(mut kept: KeptTelling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, at: record.file.RunHour, mut coming: Vec<script.triggers.World>, waited: [Waiting]) -> Vec<(Waiting, Stood)> {
     let .Some(world) = coming.try_remove(0) else { return [] }
     let _ = world.learn(means.roles)
@@ -545,6 +560,7 @@ priv fn KeptTelling.settle(mut kept: KeptTelling, own: Content, oracle: Option<v
     kept.worlds.push(Standing { at, world, names })
     let (standing, resolved): (u64, Vec<(Waiting, Stood)>) = (kept.worlds.len() - 1, [])
     for held in waited {
+        if kept.waits_on(held, kept.worlds[standing].world) { continue }
         match kept.answer(own, oracle, means, standing, held) {
             .Ok(stood) => {
                 if stood.held.holds(held.at.hour) {
@@ -556,6 +572,14 @@ priv fn KeptTelling.settle(mut kept: KeptTelling, own: Content, oracle: Option<v
         }
     }
     resolved
+}
+/// Whether a text looks at tables that this world was read without, as far as one with the same words has shown: then it waits on for them and isn't worked out in vain. News are told to a hundred countries at once,
+/// and what their text looks at shows table by table.
+fn KeptTelling.waits_on(mut kept: KeptTelling, asking: Waiting, world: script.triggers.World) -> bool {
+    let .Some(looked) = kept.looked.get_cloned(asking.key) else { return false }
+    if world.has_read(looked) { return false }
+    kept.wait_for(Waiting { tables: asking.tables.and(looked), ..asking.clone() })
+    true
 }
 /// Reads what the texts asked for so far wait for. For whoever reads names beside the frames; `Recorded` has `facts.kit.bring_worlds`.
 fn Content.bring(own: Content, telling: Telling, oracle: Option<view script.texts.CountryOracle>, on: record.file.Recording, kept: record.hour.Kept) needs { record.file.Reading, std.tasks.Tasks } {
@@ -572,7 +596,7 @@ fn Content.bring(own: Content, telling: Telling, oracle: Option<view script.text
 priv fn KeptTelling.answer(mut kept: KeptTelling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, standing: u64, asking: Waiting) -> Result<Stood, script.triggers.TableSet> {
     // The scripts in which characters were made while the game ran and that nobody read yet.
     let missing = kept.worlds[standing].world.learn(means.roles)
-    if !missing.is_empty() { own.asked.with { mut lacked => for file in missing { if !lacked.scripts.contains(file) { lacked.scripts.push(file.clone()) } } } }
+    if !missing.is_empty() { std.sync.Shared.with_mutex(own.asked) { mut lacked => for file in missing { if !lacked.scripts.contains(file) { lacked.scripts.push(file.clone()) } } } }
     let world = std.mem.replace(mut kept.worlds[standing].world, script.triggers.World.nothing(0))
     let names = std.mem.replace(mut kept.worlds[standing].names, script.texts.Names.nothing())
     let answered = kept.answer_world(own, oracle, means, world, names, asking, !missing.is_empty())
@@ -601,7 +625,7 @@ priv fn KeptTelling.answer_world(mut kept: KeptTelling, own: Content, oracle: Op
     let dear = world.looked_for()
     let texts = std.mem.replace(mut kept.expander.unread, [])
     if dear != 0 || !texts.is_empty() {
-        own.asked.with { mut lacked =>
+        std.sync.Shared.with_mutex(own.asked) { mut lacked =>
             lacked.dear = lacked.dear | dear
             for name in texts { if !lacked.texts.contains(name) { lacked.texts.push(name.clone()) } }
         }
@@ -614,7 +638,7 @@ priv fn KeptTelling.answer_world(mut kept: KeptTelling, own: Content, oracle: Op
     let hour = asking.at.hour
     .Ok(Stood { answer, held: if held.holds(hour) { held } else { record.hour.Held.at(hour) } })
 }
-priv fn KeptTelling.note_looks(mut kept: KeptTelling, key: str, looked: script.triggers.TableSet) {
+fn KeptTelling.note_looks(mut kept: KeptTelling, key: str, looked: script.triggers.TableSet) {
     let before = kept.looked.get_cloned(key) ?? script.triggers.TableSet {}
     let all = before.and(looked)
     if all == before { return }

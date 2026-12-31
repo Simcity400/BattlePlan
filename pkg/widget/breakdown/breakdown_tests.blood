@@ -169,6 +169,8 @@ test "a part is opened, saved, held and left again" {
     }
 }
 priv fn Page.tell(mut page: Page, input: widget.core.Input) { if page.laid is .Some(l) { let _ = obey_breakdown(mut page.w, mut page.opened, page.own, l, input) } }
+priv fn Page.form(page: Page) -> Form { if page.laid is .Some(l) { l.laid.form } else { .Ring } }
+priv fn Page.dial(page: Page) -> Option<draw.marks.Rect> { if page.laid is .Some(l) { l.laid.dial } else { .None } }
 priv fn Page.is_lit(page: Page) -> bool { if page.laid is .Some(l) { l.laid.centre is .Some(_) } else { false } }
 test "a partially scrolled breakdown speaks the same rows after a fresh layout and follows End and Home" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
@@ -191,6 +193,133 @@ test "a partially scrolled breakdown speaks the same rows after a fresh layout a
         page.tell(.Key { nav: .Home, mods: widget.core.Mods {}, time_ms: 0 })
         page.rest(kit)
         assert page.w.list.scroll.at() == 0.0 && page.w.list.focus != last
+    }
+}
+test "the sectors of a ring keep their order through play, however many hours lie between two pictures, and are in order again where a hand has set the hour" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for (is_hand, first) in [(false, "a"), (true, "b")] {
+            let page = Page.of(losses(.Ring, [a_part("a", .None, 60), a_part("b", .None, 40)]))
+            page.opened.time.is_playing = true
+            page.show(kit)
+            page.own.now = losses(.Ring, [a_part("a", .None, 40), a_part("b", .None, 60)])
+            page.own.now.hour = HOUR + 700
+            page.own.stamp = draw.marks.Stamp { bits: 2 }
+            if is_hand { page.opened.time.jumps = 1 }
+            page.show(kit)
+            let foremost: str = if page.laid is .Some(l) { l.level.parts[0].piece.id() } else { "" }
+            assert foremost == first
+        }
+    }
+}
+priv fn many(form: Form, small: u64) -> Breakdown {
+    let parts: Vec<Part> = [a_part("a", .None, 60), a_part("b", .None, 40)]
+    for i in 0..small { parts.push(a_part("small $i", .None, 5)) }
+    losses(form, move parts)
+}
+test "while time plays a mosaic stays a mosaic and a list a list, whatever the parts of the hour are, and a hand that sets the hour gives it its own form" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for is_first_many in [false, true] {
+            let page = Page.of(many(.Mosaic, if is_first_many { 90 } else { 0 }))
+            page.opened.time.is_playing = true
+            page.show(kit)
+            let first = page.form()
+            assert (first is .Parts) == is_first_many
+            for (hour, jumps) in [(1i32, 0u64), (2, 1)] {
+                page.own.now = many(.Mosaic, if is_first_many { 0 } else { 90 })
+                page.own.now.hour = HOUR + hour
+                page.own.stamp = draw.marks.Stamp { bits: 2 + jumps }
+                page.opened.time.jumps = jumps
+                page.opened.time.is_playing = jumps == 0
+                page.show(kit)
+                assert (page.form() == first) == (jumps == 0)
+            }
+        }
+    }
+}
+test "a mosaic that a play left behind takes its own form and names again when a hand makes the widget lower or higher" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for is_first_many in [false, true] {
+            let page = Page.of(many(.Mosaic, if is_first_many { 90 } else { 0 }))
+            page.opened.time.is_playing = true
+            page.show(kit)
+            let first = page.form()
+            page.own.now = many(.Mosaic, if is_first_many { 0 } else { 90 })
+            page.own.now.hour = HOUR + 1
+            page.own.stamp = draw.marks.Stamp { bits: 2 }
+            page.show(kit)
+            page.opened.time.is_playing = false
+            page.show(kit)
+            assert page.form() == first
+            page.given.height += 1.0
+            page.show(kit)
+            assert page.form() != first
+        }
+    }
+}
+test "a mosaic names as many parts through play as it did, and gathers none of them for some hours" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let counts: Vec<u64> = []
+        for is_playing in [true, false] {
+            let page = Page.of(losses(.Mosaic, [a_part("p$i", .None, 20) for i in 0..9u64]))
+            page.opened.time.is_playing = is_playing
+            page.show(kit)
+            for hour in [1i32, 2] {
+                // For one hour one part is so large that the others hardly have a tile.
+                page.own.now = losses(.Mosaic, [a_part("p$i", .None, if i == 0 && hour == 1 { 200000 } else { 20 }) for i in 0..9u64])
+                page.own.now.hour = HOUR + hour
+                page.own.stamp = draw.marks.Stamp { bits: 2 + hour.to_u64() }
+                page.show(kit)
+                if page.laid is .Some(l) { let named: u64 = 0; for s in l.level.parts { if s.piece is .Part(_) { named += 1 } }; counts.push(if l.laid.form is .Mosaic { named } else { 0 }) }
+            }
+        }
+        assert counts[0] == 9 && counts[1] == 9
+        assert counts[2] < 9
+    }
+}
+test "a ring neither grows nor shrinks with the names of the hour while time plays" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(losses(.Ring, [a_part("with a rather long name for a part", .None, 60), a_part("b", .None, 40)]))
+        page.own.now.spec.has_legend = true
+        page.opened.time.is_playing = true
+        page.show(kit)
+        let dials: Vec<Option<draw.marks.Rect>> = [page.dial()]
+        for (hour, jumps) in [(1i32, 0u64), (2, 1)] {
+            page.own.now = losses(.Ring, [a_part("a", .None, 60), a_part("b", .None, 40)])
+            page.own.now.spec.has_legend = true
+            page.own.now.hour = HOUR + hour
+            page.own.stamp = draw.marks.Stamp { bits: 2 + jumps }
+            page.opened.time = widget.core.Played { is_playing: jumps == 0, jumps }
+            // A picture that comes throws the layout away.
+            page.laid = .None
+            page.show(kit)
+            dials.push(page.dial())
+        }
+        assert dials[0] is .Some(_) && dials[1] == dials[0] && dials[2] != dials[0]
+    }
+}
+test "the words of a tile are where its box is, also on the way to its new shape" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(losses(.Mosaic, [a_part("a", .None, 60), a_part("b", .None, 40)]))
+        page.show(kit)
+        page.rest(kit)
+        page.own.now = losses(.Mosaic, [a_part("a", .None, 80), a_part("b", .None, 40)])
+        page.own.now.hour = HOUR + 1
+        page.own.stamp = draw.marks.Stamp { bits: 2 }
+        page.show(kit)
+        let _ = page.w.step(page.given, widget.core.FrameTime { dt: 0.016, ..REST }, kit.cx())
+        let second = Piece.Part(value.RowKey.of("b"))
+        let .Some(now) = page.w.kept.sheet.transform(piece_key("words", second)) else { assert false; return }
+        // It is on its way from the smaller share of the first to the right.
+        assert now.translate.x < -1.0
+        page.rest(kit)
+        let .Some(then) = page.w.kept.sheet.transform(piece_key("words", second)) else { assert false; return }
+        assert then.translate.x == 0.0
     }
 }
 test "on a ring a part that the keyboard was on is left when the pointer moves" {

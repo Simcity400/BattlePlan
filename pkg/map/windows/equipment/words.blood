@@ -9,7 +9,7 @@ priv const DEEPEST: u64 = 4
 pub fn text_or_key(texts: content.texts.localisation.Localisation, key: str) -> str { written(texts, key) ?? key.clone() }
 /// The same, or none if the game has none of that name or an empty one.
 fn written(texts: content.texts.localisation.Localisation, key: str) -> Option<str> {
-    let raw = texts.get(key)?.to_owned()
+    let raw = texts.get(key)?
     if !raw.contains("$") { return if raw.is_empty() { .None } else { .Some(raw) } }
     let whole: Option<str> = if texts.reaches_withheld(key) { .None } else { filled(texts, raw, DEEPEST) }
     let shown = whole ?? content.texts.localisation.WITHHELD_TEXT
@@ -30,7 +30,7 @@ priv fn filled(texts: content.texts.localisation.Localisation, text: str, depth:
         let name = parts[at].split("|")[0].clone()
         if is_closed && !name.is_empty() && texts.get(name) is .Some(own) {
             if texts.withheld(name) is .Some(_) { return .None }
-            out.push(filled(texts, own.to_owned(), depth - 1)?)
+            out.push(filled(texts, own, depth - 1)?)
             continue
         }
         out.push("$")
@@ -44,7 +44,7 @@ priv fn filled(texts: content.texts.localisation.Localisation, text: str, depth:
 ///
 ///     stat_text(texts, "STAT_COMMON_ARMOR_DIFF", .Some(150_000))        // +1.5, in the game's colour
 pub fn stat_text(texts: content.texts.localisation.Localisation, key: str, value: Option<i64>) -> Option<str> {
-    if texts.get(key) is .None { return .None }
+    if !texts.defines(key) { return .None }
     let arguments: Vec<(str, content.texts.localisation.Argument)> = if value is .Some(own) { [("VALUE", .Fixed5(own))] } else { [] }
     told(texts, key, arguments)
 }
@@ -56,7 +56,7 @@ fn told(texts: content.texts.localisation.Localisation, key: str, arguments: [(s
 /// The same as the designers' modules read it: none for a key without a text and for an empty one, and what is withheld says so.
 fn module_text(texts: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> Option<str> {
     if texts.withheld(key) is .Some(_) { return .Some(content.texts.localisation.WITHHELD_TEXT) }
-    if texts.get(key) is .None { return .None }
+    if !texts.defines(key) { return .None }
     let (made, _) = texts.localise_with_fallbacks(key, arguments)
     match made {
         .Ok(text) => if text.is_empty() { .None } else { .Some(text) }
@@ -73,7 +73,7 @@ fn own_text(texts: content.texts.localisation.Localisation, tag: str, key: str) 
 }
 
 /// The game's marks in a text: a colour until `!`, and a picture until the next blank.
-fn coloured(colour: str, text: str) -> str { "\u{11}$colour$text\u{11}!" }
+pub fn coloured(colour: str, text: str) -> str { "\u{11}$colour$text\u{11}!" }
 fn picture_mark(name: str) -> str { "\u{13}$name " }
 
 /// The arrow behind a value that has changed, ready to be put at the end of a text, or nothing for a change of a thousandth or less. `is_good`:

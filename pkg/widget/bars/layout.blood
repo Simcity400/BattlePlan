@@ -22,6 +22,9 @@ pub struct Layout {
     pub body: draw.marks.Rect
     priv deal: Deal
     priv g: Geo
+    /// What its columns might not go below, and what they leave to the next ones.
+    priv floor: widget.core.HeldColumns
+    held: widget.core.HeldColumns
     /// Where each place of the list begins, and how high it is.
     priv tops: Vec<(f32, f32)>
     priv starts: Vec<f32>
@@ -364,8 +367,9 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     let bars = given.now
     let spec = bars.spec
     for warning in spec.warnings { value.missing.met_here(warning, .None, .Some(bars.hour)) }
+    let floor = given.held.going_on(given.time, room.rect.width(), cx)
     let held = held_layout(move earlier)
-    if held.len() > 0 { if is_resting(held[0], given, room) { if held.try_pop() is .Some(l) {
+    if held.len() > 0 { if held[0].floor == floor && is_resting(held[0], given, room) { if held.try_pop() is .Some(l) {
         l.stamp = given.stamp
         let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })), is_same: true, hour: .Some(given.now.hour), ..l.said.clone() }
         return (laid, l)
@@ -407,9 +411,9 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     let plot_w = plot_body.width() + if is_side { 0.0 } else { pad }
     let plot = (plot_body, plot_w)
     let opens = [opens_something(given, i) for i in 0..bars.rows.len()]
-    let is_measured = old.is_steady && old.now.all_same && (is_like || !held[0].g.short) && held[0].plot == plot && (is_dealt || held[0].deal == deal) && opens == held[0].opens
+    let is_measured = held.len() > 0 && held[0].floor == floor && old.is_steady && old.now.all_same && (is_like || !held[0].g.short) && held[0].plot == plot && (is_dealt || held[0].deal == deal) && opens == held[0].opens
     let geos: Vec<HeldGeo> = []
-    let g = columns_for(given, deal, drawn, opens, plot, was_short, held, is_measured, old, mut geos, cx)
+    let g = columns_for(given, deal, drawn, opens, plot, was_short, held, is_measured, old, mut geos, floor, cx)
 
     let headed = is_headed(spec)
     let has_caption = !headed && spec.caption is .Some(_)
@@ -463,7 +467,7 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     } }
     if grown is .Some(n) {
         drawn = listed_rows(bars.rows, .Some(n), spec.followed)
-        g = columns_for(given, deal, drawn, opens, plot, was_short, held, is_measured, old, mut geos, cx)
+        g = columns_for(given, deal, drawn, opens, plot, was_short, held, is_measured, old, mut geos, floor, cx)
     }
     let bar_h = match form { .Net => st.net_bar_height, .Paired => st.paired_bar_height, .Shares => st.share_bar_height, .Stacked => st.stacked_bar_height, .StackedPair => st.stacked_pair_bar_height, .Race | .Split => st.bar_height }
 
@@ -525,11 +529,13 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
         if !held.is_empty() { was = std.mem.replace(mut held[0].next_spec, .None) }
         next_spec = .Some(if was is .Some(_) && old.is_next_steady { renewed_spec(was ?? next.spec.clone(), next.spec, true) } else { next.spec.clone() })
     }
+    let widest = if geos.is_empty() { floor.names } else { geos[geos.len() - 1].names.widest.max(floor.names) }
+    let columns = widget.core.HeldColumns.of(widest, if form is .Race { if g.show_readout { g.readout_w } else { g.gutter_right } } else { 0.0 }, if cx.names { .Some(g.names is .Named) } else { .None }, floor, given.time, room.rect.width(), cx)
     let l = Layout {
         stamp: given.stamp, spec: if held.is_empty() { spec.clone() } else { renewed_spec(std.mem.replace(mut held[0].spec, Spec { form }), spec, old.is_steady) }, drill: spec.drill.clone(), sort: given.sort, is_legend_open: given.is_legend_open, is_expanded: given.is_expanded, list: room.list.clone(), body, deal, g, tops, starts, order: sorted_rows(given, drawn), drawn, grown
         rows_top, viewport, window, extent: stacked.extent, scroll, axes, ticks, axis_unit
         caption: if has_caption { .Some(draw.marks.Rect.of(g.left, caption_top, g.right, legend_top)) } else { .None }, caption_lines: caption, legend, entries, legend_at, legend_note: if is_side && legend_h > 0.0 { .Some(band_rect) } else { .None }, heads, head_rect, visible: [], row_h, bar_h, made
-        rows: [], next_rows: [], next_spec, later_deal, geos, plot, opens
+        rows: [], next_rows: [], next_spec, later_deal, geos, plot, opens, floor, held: columns
         foot: room.foot.clone(), around: given.around.clone(), history: given.history.clone(), said: widget.core.BodyLaid { natural: .None }
     }
     let is_kept = is_later_dealt && before.into is .None && before.out_of is .None && held[0].g == l.g && held[0].bar_h == bar_h && held[0].body == body && are_placed_alike(held[0].axes, l.axes)
@@ -652,7 +658,7 @@ priv fn are_placed_alike(a: [AxisPlace], b: [AxisPlace]) -> bool {
     true
 }
 /// The columns for these rows, those of the last layout if nothing in them changed. `geos` gets what is worth keeping.
-priv fn columns_for(given: Given, deal: Deal, rows: [u64], opens: [bool], plot: (draw.marks.Rect, f32), was_short: Option<bool>, held: [Layout], is_measured: bool, old: Old, mut geos: Vec<HeldGeo>, cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+priv fn columns_for(given: Given, deal: Deal, rows: [u64], opens: [bool], plot: (draw.marks.Rect, f32), was_short: Option<bool>, held: [Layout], is_measured: bool, old: Old, mut geos: Vec<HeldGeo>, floor: widget.core.HeldColumns, cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let measured: Option<NameWidths> = .None
     if old.is_steady && old.names { for own in held[0].geos { if own.drawn.view_of() == rows {
         if is_measured {
@@ -663,7 +669,7 @@ priv fn columns_for(given: Given, deal: Deal, rows: [u64], opens: [bool], plot: 
     } } }
     let is_open = false
     for i in rows { if opens[i] { is_open = true } }
-    let (g, names) = geo_of(given, deal, rows, is_open, plot.0, plot.1, was_short, measured, cx)
+    let (g, names) = geo_of(given, deal, rows, is_open, plot.0, plot.1, was_short, measured, floor, cx)
     geos.push(HeldGeo { drawn: rows.to_vec(), g: g.clone(), names })
     g
 }

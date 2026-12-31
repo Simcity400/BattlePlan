@@ -69,14 +69,23 @@ pub struct Simulator {
     priv editions: Editions
 }
 
-pub fn Simulator.new(move shelf: Shelf) -> Simulator {
-    let opening: Vec<naval.setup.Setup> = if shelf.held.is_empty() { [naval.setup.Setup.usual()] } else { [] }
+pub fn Simulator.new(move shelf: Shelf, mint: settings.machine.Mint = settings.machine.Mint {}) -> Simulator {
+    Simulator.from_shelf(settings.machine.Persisted.loaded(move shelf), mint)
+}
+pub fn Simulator.from_shelf(move shelf: settings.machine.Persisted<Shelf>, mint: settings.machine.Mint) -> Simulator {
+    let opening: Vec<naval.setup.Setup> = if shelf.value().held.is_empty() { [naval.setup.Setup.usual()] } else { [] }
     Simulator {
         content: .Unread, catalogue: [], source: .None, opening, revision: 0, undo: [], redo: [], step: .None, sailing: [], listing: .None, recorded: [], view: View.usual(), run: Run.none(), reports: []
-        hunt: Hunt.usual(), limited: false, searching: Searching.none(), compared: [], shelf: settings.machine.Persisted.loaded(move shelf), mint: settings.machine.Mint.new()
+        hunt: Hunt.usual(), limited: false, searching: Searching.none(), compared: [], shelf: move shelf, mint
         editions: Editions { any: 0, catalogue: 0, setup: 0, report: 0, progress: 0, recorded: 0, compared: 0, saved: 0 }
     }
 }
+/// Jobs already in the inbox must never match a token issued after the next opt-in.
+pub fn Simulator.retire(move simulator: Simulator) -> (settings.machine.Mint, settings.machine.Persisted<Shelf>) {
+    let Simulator { mint, shelf, .. } = move simulator
+    (mint, move shelf)
+}
+pub fn Simulator.awaiting_read(simulator: Simulator, token: settings.machine.Token) -> bool { simulator.content == .Reading(token) }
 
 /// A copy for `App.light`. It has the battle, the view and the saved battles, but nothing large: not the game's ships, what came of battles and
 /// searches, recorded fleets or the steps back. So an event of the simulator itself is tried on a whole copy.

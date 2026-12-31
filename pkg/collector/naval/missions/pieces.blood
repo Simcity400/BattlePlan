@@ -129,6 +129,11 @@ fn MissionPieces.walk(mut pieces: MissionPieces, mut census: Census, game: u64, 
         pieces.forget()
         pieces.last_game = game
     }
+    if pieces.weather.len() == 0 { pieces.kept_weather.clear() }
+    if pieces.extra.len() == 0 {
+        pieces.kept_companions.clear()
+        pieces.kept_patrols.clear()
+    }
     let fleets_moved = pieces.look_at_fleets(game)?
     if pieces.last_countries != pieces.navies.countries() {
         pieces.extra.forget()
@@ -193,7 +198,13 @@ fn MissionPieces.walk(mut pieces: MissionPieces, mut census: Census, game: u64, 
 }
 
 priv fn MissionPieces.look_at_fleets(mut pieces: MissionPieces, game: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let was_empty = pieces.picture.len() == 0
     let is_moved = pieces.navies.look(mut pieces.picture, game)?
+    if was_empty || pieces.navies.was_reset() {
+        pieces.kept_fleets.clear()
+        pieces.kept_tasks.clear()
+        pieces.changed_structure = true
+    }
     for i in 0..pieces.navies.countries().len() {
         for place in 0..pieces.navies.fleets(i).len() {
             let fleet = pieces.navies.fleets(i)[place]

@@ -37,13 +37,15 @@ struct Overview {
     goals: Vec<engine.country.WarRelationGoalsRelationRow>
     countries: Vec<engine.country.WarRelationOverviewCountryRow>
     ends: [engine.memory.Outcome; 3]
+    /// How strong a country is may be another one than in the last hour.
+    are_strengths_new: bool
     /// Who has a war in his list, each once.
     owners: Vec<u32>
     /// The words that every war's name begins with. They stand in the program, so they are read once.
     prefix: Vec<u8>
     rule: Result<u32, engine.memory.Refused>
 }
-fn Overview.new() -> Overview { Overview { cache: engine.country.DiscoveryCache.new(), owned: [], goals: [], countries: [], ends: [.Rows(0), .Rows(0), .Rows(0)], owners: [], prefix: [], rule: .Ok(0) } }
+fn Overview.new() -> Overview { Overview { cache: engine.country.DiscoveryCache.new(), owned: [], goals: [], countries: [], ends: [.Rows(0), .Rows(0), .Rows(0)], are_strengths_new: true, owners: [], prefix: [], rule: .Ok(0) } }
 
 pub struct Wars {
     priv looked: collector.economy.Looked
@@ -62,21 +64,21 @@ priv struct WarsHeld {
     claims: collector.projection.Rows<record.tables.domains.wars.CountryWargoalRow>
     claimed: collector.projection.Rows<record.tables.domains.wars.WargoalTargetRow>
     justifications: collector.projection.Rows<record.tables.domains.wars.WargoalJustificationRow>
-    participation: collector.projection.Rows<record.tables.domains.wars.WarParticipationRow>
+    participation: collector.projection.Keys
     captured_provinces: collector.projection.Keys
-    lend_lease: collector.projection.Rows<record.tables.domains.wars.WarLendLeaseHistoryRow>
+    lend_lease: collector.projection.Keys
 }
 priv fn WarsHeld.new() -> WarsHeld {
     WarsHeld {
         relations: collector.projection.Rows.new(), goals: collector.projection.Rows.new(), countries: collector.projection.Rows.new(), naming: collector.projection.Rows.new(), claims: collector.projection.Rows.new(), claimed: collector.projection.Rows.new()
-        justifications: collector.projection.Rows.new(), participation: collector.projection.Rows.new(), captured_provinces: collector.projection.Keys.new(), lend_lease: collector.projection.Rows.new()
+        justifications: collector.projection.Rows.new(), participation: collector.projection.Keys.new(), captured_provinces: collector.projection.Keys.new(), lend_lease: collector.projection.Keys.new()
     }
 }
 pub fn Wars.new() -> Wars { Wars { looked: collector.economy.Looked.never(), overview: Overview.new(), claims: Claims.new(), strengths: Strengths.new(), done: Done.new(), held: WarsHeld.new(), withheld: collector.memory.Withheld.nothing() } }
 
 pub fn Wars.each_picture(mut wars: Wars, visit: (mut collector.raw.Picture) -> ()) { visit(mut wars.strengths.picture) }
 
-/// Behind the closed gate. `hour` is about the family `war_participation`. **An hour in which no war and no claim changed** reads the list of countries, looks at the strength of those that are at war, and reads the ten scores of each ledger that a hook has
+/// Behind the closed gate. `hour` is about the family `war_participation`. **An hour in which no war began or ended** compares the strength of those that are at war, reads the claims of the countries that a hook has touched, and the ten scores of each ledger that a hook has
 /// touched. When a war begins or ends the relations of all countries are walked again, and the ledgers of the wars that are new are read as a whole.
 pub fn Wars.read(mut wars: Wars, at: collector.projection.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     wars.looked.begin(at)
@@ -93,6 +95,9 @@ priv fn read_overview(mut overview: Overview, mut claims: Claims, mut strengths:
     times.timed(.WarOwnedRelations) { mut _inner => withheld.reading(.WarOwnedRelations, { => walk_overview(mut overview, mut claims, mut strengths, at, since) }) }
 }
 priv fn walk_overview(mut overview: Overview, mut claims: Claims, mut strengths: Strengths, at: collector.projection.At, since: u32) needs { engine.memory.Game, collector.timing.Marking } {
+    strengths.begin(at.game)
+    if !at.is_forced && strengths.goes_on && go_on(mut overview, mut claims, mut strengths, at, since) { return }
+    overview.are_strengths_new = true
     overview.owned.clear()
     overview.goals.clear()
     overview.countries.clear()
@@ -103,12 +108,29 @@ priv fn walk_overview(mut overview: Overview, mut claims: Claims, mut strengths:
     overview.owners.clear()
     for row in overview.owned { if overview.owners.is_empty() || overview.owners[overview.owners.len() - 1] != row.owner { overview.owners.push(row.owner) } }
 }
+/// The hour in which the countries are the same, no war began or ended and nobody in one got or lost a goal: everything stands but the claims that a hook has touched, and the strength of the countries. False when that can't be said, and then nothing was done
+/// that a walk over all of them doesn't do again.
+priv fn go_on(mut overview: Overview, mut claims: Claims, mut strengths: Strengths, at: collector.projection.At, since: u32) -> bool needs { engine.memory.Game, collector.timing.Marking } {
+    for end in overview.ends { if !(end is .Rows(_)) { return false } }
+    if !claims.has_all() || !collector.observe.changes.relations.WARS.is_quiet(since) { return false }
+    let touched: Vec<u64> = []
+    if !collector.observe.changes.war_goals.WAR_GOALS.touched(since, mut touched) { return false }
+    for owner in overview.owners { if touched.any({ key => key == owner.to_u64() }) { return false } }
+    if !collector.observe.changes.war_goals.JUSTIFICATIONS.touched(since, mut touched) { return false }
+    let .Ok(countries) = (try engine.country.CountryReader.new(at.game)) else { return false }
+    if !overview.cache.stands(at.game, countries) { return false }
+    let .Some(are_new) = strengths.again(countries, mut overview.countries[..]) else { return false }
+    overview.are_strengths_new = are_new
+    claims.follow(touched, at.look)
+    claims.finish(.None)
+    true
+}
 priv fn walk_wars(
     mut owned: Vec<engine.country.OwnedRow>, mut goals: Vec<engine.country.WarRelationGoalsRelationRow>, mut countries: Vec<engine.country.WarRelationOverviewCountryRow>, mut cache: engine.country.DiscoveryCache, mut claims: Claims
     mut strengths: Strengths, owners: [u32], at: collector.projection.At, since: u32
 ) -> [engine.memory.Outcome; 3] needs { engine.memory.Game, collector.timing.Marking } {
     engine.country.WarRelationOverview.walk_rated_by(at.game, mut owned, mut goals, mut countries, mut cache, { country, diplomacy => claims.visit(country, diplomacy, at.look) }, { => are_wars_quiet(owners, since) }) { reader, view_of, is_seen, mut rows =>
-        try strengths.rate(at.game, reader, view_of, is_seen, mut rows)
+        try strengths.rate(reader, view_of, is_seen, mut rows)
     }
 }
 /// Whether no war began or ended, and nobody in one got or lost a war goal.
@@ -162,14 +184,14 @@ priv fn tell_all(mut held: WarsHeld, overview: Overview, claims: Claims, done: D
     WarTables {
         relations: collector.economy.tell_read(mut held.relations, stretch.at(.WarOwnedRelations, hour), is_new, overview.ends[0], { => [relation_row(one) for one in overview.owned] })
         goals: collector.economy.tell_read(mut held.goals, stretch.at(.WarRelationGoals, hour), is_new, overview.ends[1], { => [goal_row(one) for one in overview.goals] })
-        countries: held.countries.tell(stretch.at(.WarOverviewCountries, hour), overview.ends[2], [country_row(one) for one in overview.countries])
+        countries: collector.economy.tell_read(mut held.countries, stretch.at(.WarOverviewCountries, hour), overview.are_strengths_new, overview.ends[2], { => [country_row(one) for one in overview.countries] })
         naming: held.naming.tell(stretch.at(.WarNameRules, hour), rule, rule_rows(overview))
         claims: collector.economy.tell_read(mut held.claims, stretch.at(.CountryWargoals, hour), claims.is_new, claims_end, { => claims.goals() })
         claimed: collector.economy.tell_read(mut held.claimed, stretch.at(.WargoalTargets, hour), claims.is_new, claims_end, { => claims.targets() })
         justifications: collector.economy.tell_read(mut held.justifications, stretch.at(.WargoalJustifications, hour), claims.is_new, claims_end, { => claims.justifications() })
-        participation: collector.economy.tell_read(mut held.participation, stretch.at(.WarParticipation, hour), done.are_scores_new || is_lost, done_end, { => done.scores() })
+        participation: done.tell_scores(mut held.participation, stretch.at(.WarParticipation, hour), done_end)
         captured_provinces: done.tell_provinces(mut held.captured_provinces, stretch.at(.WarCapturedProvinces, hour), is_forced)
-        lend_lease: collector.economy.tell_read(mut held.lend_lease, stretch.at(.WarLendLeaseHistories, hour), done.are_deliveries_new || balances is .Unavailable(_), balances, { => done.deliveries() })
+        lend_lease: done.tell_deliveries(mut held.lend_lease, stretch.at(.WarLendLeaseHistories, hour), balances)
     }
 }
 priv fn relation_row(one: engine.country.OwnedRow) -> record.tables.domains.wars.WarOwnedRelationRow {

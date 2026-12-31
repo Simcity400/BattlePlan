@@ -121,19 +121,25 @@ struct Areas {
     sea_of: Vec<u32>
 }
 
-fn Areas.of(land: content.map.MapData, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>) -> Areas {
+fn Areas.of(land: content.map.MapData, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>) -> Areas fails { content.Failure } {
     let count: u64 = 1
     land.definitions.for_each { id, _ => count = std.num.max(count, id.to_u64() + 1) }
     let areas = Areas { regions: [], region_of: Vec.filled(count, 0u32), sea_of: Vec.filled(count, 0u32) }
+    let invalid = false
     regions.for_each { id, own =>
-        areas.regions.push(id)
-        let place = areas.regions.len().to_u32()
-        for province in own.provinces {
-            let .Some(definition) = land.definitions.get_view(province) else { continue }
-            areas.region_of[province.to_u64()] = place
-            if definition.kind == .Sea { areas.sea_of[province.to_u64()] = place }
+        if id == std.u32.MAX {
+            invalid = true
+        } else {
+            areas.regions.push(id)
+            let place = areas.regions.len().to_u32()
+            for province in own.provinces {
+                let .Some(definition) = land.definitions.get_view(province) else { continue }
+                areas.region_of[province.to_u64()] = place
+                if definition.kind == .Sea { areas.sea_of[province.to_u64()] = place }
+            }
         }
     }
+    if invalid { fail content.Failure.invalid("strategic region id exceeds the region key range") }
     areas
 }
 
@@ -156,7 +162,7 @@ struct InfrastructureKind {
 pub fn Modes.read(basis: map.world.Basis, mut notes: Vec<str>) -> Modes needs { map.world.Loading } fails { content.Failure } {
     let layers = basis.layers()
     let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
-    let ((scripted_read, looks_read), ((ideologies_read, templates), (categories_read, (stripes, (areas, ground))))) = map.world.beside(
+    let ((scripted_read, looks_read), ((ideologies_read, templates), (categories_read, (stripes, (areas_read, ground))))) = map.world.beside(
         { => map.world.beside({ => try content.map.scripted_map_modes.read(layers) }, { => layers.graphics_define("map modes", shown, basis.drawing_rules(), { rules => try ModeLooks.load(rules) }) }) }
         { => map.world.beside(
             { => map.world.beside(
@@ -171,7 +177,7 @@ pub fn Modes.read(basis: map.world.Basis, mut notes: Vec<str>) -> Modes needs { 
                 { => map.world.beside(
                     { => StripeRules.read(basis) }
                     { =>
-                        let areas = Areas.of(basis.provinces, basis.regions)
+                        let areas = try Areas.of(basis.provinces, basis.regions)
                         let ground = Ground.nothing()
                         ground.follow(basis.provinces)
                         (areas, ground)
@@ -183,6 +189,7 @@ pub fn Modes.read(basis: map.world.Basis, mut notes: Vec<str>) -> Modes needs { 
     let scripted = (move scripted_read)?
     for refused in scripted.refusal_counts() { notes.push("Scripted map modes: ${refused.1} unread entries ${refused.0}") }
     let looks = (move looks_read)?
+    let areas = (move areas_read)?
     let ideologies = (move ideologies_read)?.0
     let categories = categories_of((move categories_read)?)
     let terrain = terrain_of(basis, areas, looks)

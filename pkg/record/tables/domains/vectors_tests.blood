@@ -112,13 +112,47 @@ test "every table has the columns and bytes of the Rust app" {
         let own = table ?? .Clock
         match own {
             .WarLendLeaseHistories => check_transfers(file, mut at)?
+            .IndustrialOrganisationHistory => check_prefix<record.tables.domains.economy.IndustrialOrganisationHistoryRow>(file, mut at, ["traversal_ordinal"])?
+            .CountryTemplateState => {
+                let previous = check_hours<record.tables.domains.land.CountryTemplateStateRow>(file, mut at, ["garrison_fallback"])?
+                for prior in previous {
+                    let cells = record.rows.Cells.new()
+                    record.rows.Row.put_cells(prior, 0b11111, mut cells)?
+                    cells.push(.Unrecorded, 0)
+                    let row: record.tables.domains.land.CountryTemplateStateRow = record.rows.row_from_cells(record.rows.Row.key(prior), 0b111111, cells)?
+                    assert row.garrisons == prior.garrisons && row.garrison_priority == prior.garrison_priority && row.garrison_fallback is .NotRecorded
+                }
+            }
             .MarketContractTerms => check_prefix<record.tables.domains.economy.MarketContractTermsRow>(file, mut at, ["delivered"])?
             .StateBuildingInputs => check_prefix<record.tables.domains.economy.StateBuildingInputRow>(file, mut at, ["energy_sources", "slot_sources", "slot_category", "resource_sources", "population_sources"])?
             .NuclearStrikes => check_prefix<record.tables.domains.events.NuclearStrikeRow>(file, mut at, ["impact_order"])?
             .MapEvents => check_prefix<record.tables.domains.events.MapEventsRow>(file, mut at, ["bombardment_order"])?
             .IntelligenceAgencies => check_prefix<record.tables.domains.intelligence.IntelligenceAgencyRow>(file, mut at, ["completed_operations"])?
+            .LandCombatSides => {
+                let sides = check_hours<record.tables.domains.land.LandCombatSideRow>(file, mut at, ["engaged"])?
+                for prior in sides {
+                    let cells = record.rows.Cells.new()
+                    record.rows.Row.put_cells(prior, 0b111111, mut cells)?
+                    cells.push(.Unrecorded, 0)
+                    let row: record.tables.domains.land.LandCombatSideRow = record.rows.row_from_cells(record.rows.Row.key(prior), 0b1111111, cells)?
+                    assert row.engaged is .NotRecorded && row.flags == prior.flags && row.defender_secondary == prior.defender_secondary
+                }
+            }
             .Divisions => check_prefix<record.tables.domains.land.DivisionRow>(file, mut at, ["standing_turn", "figure_clock"])?
             .RailwayGunCounterInputs => check_prefix<record.tables.domains.presentation.RailwayGunCounterInputRow>(file, mut at, ["range_index"])?
+            .IndustrialOrganisationPolicies => {
+                let policies = check_hours<record.tables.domains.economy.IndustrialOrganisationPoliciesRow>(file, mut at, ["size_cost_modifier_raw", "funds_gain_modifier_raw", "cooldown_modifier_raw"])?
+                for prior in policies {
+                    let cells = record.rows.Cells.new()
+                    record.rows.Row.put_cells(prior, 0b11, mut cells)?
+                    cells.push(.Unrecorded, 0)
+                    cells.push(.Unrecorded, 0)
+                    cells.push(.Unrecorded, 0)
+                    let row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow = record.rows.row_from_cells(record.rows.Row.key(prior), 0b11111, cells)?
+                    assert row.policies == prior.policies && row.cost_modifier_raw == prior.cost_modifier_raw
+                    assert row.size_cost_modifier_raw is .NotRecorded && row.funds_gain_modifier_raw is .NotRecorded && row.cooldown_modifier_raw is .NotRecorded
+                }
+            }
             .Raids => check_prefix<record.tables.domains.projects.RaidRow>(file, mut at, ["risk", "auto_launch", "launch_threshold"])?
             .States => check_prefix<record.tables.domains.world.StateRow>(file, mut at, ["controller_weights", "building_limits", "province_limits", "slot_queues"])?
             _ => {

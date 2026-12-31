@@ -149,7 +149,7 @@ priv fn lit_line(from: TableGiven, laid: Laid, lights: Lights, pane: PaneGeo, at
         return Lit { is_hot: is_hovered || is_focused, is_focused: is_focused && lights.is_on_row, date, hour: .Some(model.rows[row].info.hour ?? model.hour) }
     }
     let is_new_day = at.line == at.first_line || laid.rules.fit.is_stacked || !is_same_day(model, laid.order, at)
-    let has_button = laid.rules.has_buttons || model.rows[row].info.collect is .Some(_)
+    let has_button = laid.rules.has_buttons || model.rows[row].info.has_button()
     Lit { is_hot: is_hovered && has_button, is_on_button: is_hovered && lights.is_on_button, is_focused, cell: if is_focused { lights.cell } else { .None }, is_new_day }
 }
 /// Whether the row above in the pane has the same day already, where a date is written once for all events of a day.
@@ -232,7 +232,8 @@ priv fn give_row(mut given: LineGiven, from: TableGiven, laid: Laid, mut familie
         }
     }
     if laid.rules.tree is .Some(_) { given.depth = model.depth(row) }
-    if info.collect is .Some(collect) { given.collects = .Some(from.source.around.collects(collect.into, collect.option, key)) }
+    if info.saved_design is .Some(_) { given.button = .Some(.Delete) }
+    if info.collect is .Some(collect) { given.button = .Some(if from.source.around.collects(collect.into, collect.option, key) { .Compared } else { .Compare }) }
     given.acts = row_acts(model, row, from.source.around)
     if laid.rules.fit.cols.any({ col => col.has_ends }) { given.least = [if col.has_ends { laid.measures.end_of(col.column, row) } else { Option<u64>.None } for col in laid.rules.fit.cols] }
     for col in laid.rules.fit.cols { if own_format(model.rows[row].cells[col.column]) is .Some(format) { given.forms.push(own_form(model, row, col.column, format)) } }

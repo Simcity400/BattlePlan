@@ -107,10 +107,11 @@ pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     let whys = Whys.none()
     let shown: Vec<u32> = []
+    let numbers = desk.countries(tables)
     for slot in asked_slots(desk, which) {
         let (gap, split, any) = (0u16, false, false)
         let sums: std.BTreeMap<u64, game.number.Wide> = std.BTreeMap.new()
-        for country in desk.ids_of(tables, slot) {
+        for country in numbers.of(slot) {
             if !repairers.contains(country) { continue }
             any = true
             shown.push(country)

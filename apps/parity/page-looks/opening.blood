@@ -1,0 +1,82 @@
+/// Opening a recording: the same steps as the app takes, without a window.
+namespace parity_page_looks
+
+struct Failed { message: str }
+fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+/// What a page is read with.
+/// What the card is reached by.
+bundle Drawn = { wgpu.Gpu, std.Unsafe }
+/// Letters are laid out and drawn with these.
+bundle Letters = { glyph.shape.HarfBuzz, glyph.fonts.Folders, glyph.fill.Processor }
+bundle Reads = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native, sys.heap.Native, sys.maths.C, sys.maths.C64 }
+
+fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+fn cpu_ms() -> u64 needs { sys.process.Native } { sys.process.process_ns() / 1_000_000 }
+
+/// What stays from page to page.
+@derive(Copy)
+struct Given { kinds: view dash.kinds.Kinds, catalogue: view settings.pages.Catalogue, files: view campaign.content.Files, stop: view content.layers.Stop, line: u64, branch: view settings.campaigns.Branch, player: view Option<str> }
+const ROLE: settings.campaigns.Role = settings.campaigns.Role { number: 1 }
+/// Everything that is missing for these datasets, made as the app's maker does. The milliseconds.
+fn made(mut own: campaign.open.Campaign, known: campaign.content.Content, countries: campaign.content.Countries, telling: campaign.content.Telling, on: record.file.Recording, line: u64, name: str, shown: [facts.all.Dataset], others: [facts.all.Dataset]) -> u64 needs { Reads } fails { Failed } {
+    let clock = std.time.Timer.start()
+    own.want(shown, others)
+    let missing = own.missing()
+    let of_line = own.lines[line].clone()
+    provide { campaign.content.Recorded(known, countries, telling, on, of_line, false) } {
+        loop {
+            let piece = campaign.open.make(on, mut missing, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+            let .Some(one) = move piece else { break }
+            let _ = own.take(move one)
+            let ready: u64 = 0
+            for dataset in shown { if !(own.readiness(dataset) is .Making) { ready += 1 } }
+            say("MADE|$name|${clock.elapsed_ms()}|$ready|${shown.len()}|${missing.left()}")?
+        }
+    }
+    clock.elapsed_ms()
+}
+fn told(us: u64) -> str { "${us / 1000}.${us / 100 % 10}" }
+fn opened(path: str, places: content.layers.ResolveOptions, said_hours: str, asked: [str]) needs { Reads, Letters, Drawn } fails { Failed } {
+    let clock = std.time.Timer.start()
+    let cpu = cpu_ms()
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    say("OPEN|${clock.elapsed_ms()}|${cpu_ms() - cpu}")?
+    for run in own.recording.runs { say("RUN|${run.directory.run}|${run.directory.first}|${run.directory.through - run.directory.first + 1}")? }
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("$path holds no history") }
+    own.show_line(line)
+    let about = own.about(campaign.open.ToldByContent {})
+    let id = own.lines[line].branch.id
+    let .Some(branch) = about.branch(record.hour.BranchId { number: id }) else { fail failed("no history $id") }
+    let hours: Vec<i32> = []
+    for part in said_hours.split(",") { hours.push(if part == "-" { branch.extent.last } else { std.num.parse_i32(part) catch { _ => fail failed("$part is no hour") } }) }
+    let hour = hours[0]
+    // A hand of its own on the file, as the keeper has it.
+    let beside = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer beside.close()
+    let unpacker = beside.recording.container.unpacker()
+    defer unpacker.close()
+    let .Some(told) = own.records() else { fail failed("$path does not say what it was recorded with") }
+    let (records, stop, memory, book) = (told.to_owned(), content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    let mounting = std.time.Timer.start()
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, [facts.kit.ContentPart.Texts].to_vec(), stop) catch { failure => fail failed(failure.why) }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, record.hour.Kept.nothing(), own.lines[line], stop) catch { failure => fail failed(failure.why) }
+    say("NAMES|${mounting.elapsed_ms()}")?
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    let world = views.shared.World.nobody()
+    let tables = facts.kit.Tables.none()
+    let .At(at_hour) = own.lines[line].place(hour) else { fail failed("hour $hour is not in the recording") }
+    let first_line = own.lines[line].clone()
+    provide { campaign.content.Recorded(known, countries, telling, beside.recording, first_line, false) } { world.go_to(own.recording, own.held_columns(), mut tables, at_hour) catch { why => fail failed(why.text()) } }
+    let player: Option<str> = .None
+    if branch.player_slot is .Some(slot) && world.tag(slot) is .Some(tag) { player = .Some(tag.to_owned()) }
+    let given = Given { kinds, catalogue, files, stop, line, branch, player }
+    looked_at(mut own, mut known, countries, beside.recording, given, hours, asked)?
+}

@@ -36,7 +36,7 @@ pub fn label_name(localisation: content.texts.localisation.Localisation, recorde
     let keys = victory_point_keys(tag, province)
     let last = keys.len() - 1
     for at in 0..last { if localisation.defines(keys[at]) { return .Some(localisation.localise(keys[at])?) } }
-    if localisation.get(keys[last]) is .None { return .None }
+    if !localisation.defines(keys[last]) { return .None }
     .Some(localisation.localise(keys[last])?)
 }
 
@@ -73,7 +73,18 @@ struct LabelIndex { by_text: Vec<(str, str)> }
 
 fn LabelIndex.new(recorded: content.texts.localisation.Localisation) -> LabelIndex {
     let by_text: Vec<(str, str)> = []
-    recorded.for_each { key, _ => if (try recorded.localise(key)) is .Ok(text) && !text.is_empty() { by_text.push((text, key.to_owned())) } }
+    let plain_ok = !recorded.withholds_any()
+    recorded.for_each { key, value =>
+        let fast = false
+        if plain_ok && !key.is_empty() && std.bytes.find_byte(key, 0, key.len(), 0) == key.len() && std.bytes.find_byte(value, 0, value.len(), '$') == value.len() {
+            let own = content.parser.c_string(value)
+            if own.len() <= 0x1800 && std.bytes.is_valid_utf8(own) {
+                if !own.is_empty() { by_text.push((std.text.from_utf8_lossy(own), key.to_owned())) }
+                fast = true
+            }
+        }
+        if !fast && (try recorded.localise(key)) is .Ok(text) && !text.is_empty() { by_text.push((text, key.to_owned())) }
+    }
     by_text.sort()
     LabelIndex { by_text }
 }

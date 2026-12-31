@@ -7,8 +7,11 @@ pub struct BundledColumn {
     /// The last hour that its changes cover.
     through: i32
     snapshot: Vec<u8>
-    run: ChangeRun
+    sorted: ByRow
 }
+
+/// Of changes that lie by hour.
+pub fn BundledColumn.by_hour(through: i32, move snapshot: Vec<u8>, run: ChangeRun) -> BundledColumn { BundledColumn { through, snapshot: move snapshot, sorted: run.by_row() } }
 
 /// A change of some columns in one row and hour.
 @derive(Copy)
@@ -29,16 +32,13 @@ priv fn law_tag(law: record.file.NumberLaw) -> u8 {
 }
 
 pub fn encode_bundle(first: i32, rows: u32, columns: [BundledColumn]) -> Vec<u8> {
-    let sorted: Vec<ByRow> = Vec.with_capacity(columns.len())
     let laws: Vec<record.file.NumberLaw> = Vec.with_capacity(columns.len())
     let chunks: u64 = 0
     let through = first
     for column in columns {
-        let by_row = column.run.by_row()
-        laws.push(by_row.law())
-        chunks = std.num.max(chunks, by_row.chunks())
+        laws.push(column.sorted.law())
+        chunks = std.num.max(chunks, column.sorted.chunks())
         through = std.num.max(through, column.through)
-        sorted.push(move by_row)
     }
     let out = section(.Bundle)
     push_hour(mut out, first)
@@ -47,7 +47,7 @@ pub fn encode_bundle(first: i32, rows: u32, columns: [BundledColumn]) -> Vec<u8>
     record.codec.push_varint_u64(mut out, columns.len())
     for i in 0..columns.len() {
         push_span(mut out, first, columns[i].through)
-        record.codec.push_varint_u64(mut out, columns[i].run.len())
+        record.codec.push_varint_u64(mut out, columns[i].sorted.hours.len())
         record.codec.push_varint_u64(mut out, columns[i].snapshot.len())
         out.push_byte(law_tag(laws[i]))
         if laws[i].scale > 1 { record.codec.push_varint_u64(mut out, laws[i].scale) }
@@ -55,7 +55,7 @@ pub fn encode_bundle(first: i32, rows: u32, columns: [BundledColumn]) -> Vec<u8>
     let bodies: Vec<ChunkBody> = Vec.with_capacity(chunks)
     // The first run of each column that no chunk before had.
     let next: Vec<u64> = Vec.filled(columns.len(), 0)
-    for chunk in 0..chunks { bodies.push(bundle_chunk(sorted, laws, chunk, first, mut next)) }
+    for chunk in 0..chunks { bodies.push(bundle_chunk(columns, laws, chunk, first, mut next)) }
     record.codec.push_varint_u64(mut out, chunks)
     push_body_sizes(mut out, bodies)
     for column in columns { out.push_bytes(column.snapshot) }
@@ -63,14 +63,14 @@ pub fn encode_bundle(first: i32, rows: u32, columns: [BundledColumn]) -> Vec<u8>
     out.into_vec()
 }
 
-priv fn bundle_chunk(sorted: [ByRow], laws: [record.file.NumberLaw], chunk: u64, first: i32, mut next: [u64]) -> ChunkBody {
+priv fn bundle_chunk(columns: [BundledColumn], laws: [record.file.NumberLaw], chunk: u64, first: i32, mut next: [u64]) -> ChunkBody {
     let changes: Vec<SharedChange> = []
-    let spans: Vec<(u64, u64)> = Vec.with_capacity(sorted.len())
-    for column in 0..sorted.len() {
+    let spans: Vec<(u64, u64)> = Vec.with_capacity(columns.len())
+    for column in 0..columns.len() {
         let from = next[column]
-        let runs = sorted[column].runs_in(chunk, mut next[column])
+        let runs = columns[column].sorted.runs_in(chunk, mut next[column])
         for run in runs {
-            for at in run.from..run.from + run.count { changes.push(SharedChange { row: run.row, hour: sorted[column].hours[at], columns: 1u64 << column }) }
+            for at in run.from..run.from + run.count { changes.push(SharedChange { row: run.row, hour: columns[column].sorted.hours[at], columns: 1u64 << column }) }
         }
         spans.push((from, next[column]))
     }
@@ -88,14 +88,14 @@ priv fn bundle_chunk(sorted: [ByRow], laws: [record.file.NumberLaw], chunk: u64,
     for change in shared { record.codec.push_varint_u64(mut out, change.columns) }
     let (states, numbers) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
     let both = std.bytes.Bytes.new()
-    for column in 0..sorted.len() {
+    for column in 0..columns.len() {
         let (from, to) = spans[column]
         if from == to { continue }
-        let own = sorted[column].runs[from..to]
+        let own = columns[column].sorted.runs[from..to]
         states.clear()
         numbers.clear()
-        push_flagged_marks(mut states, sorted[column].states_of(own))
-        sorted[column].push_numbers(mut numbers, own, laws[column])
+        push_flagged_marks(mut states, columns[column].sorted.states_of(own))
+        columns[column].sorted.push_numbers(mut numbers, own, laws[column])
         record.codec.push_varint_u64(mut out, states.len())
         record.codec.push_varint_u64(mut out, numbers.len())
         both.push_bytes(states)

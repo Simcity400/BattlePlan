@@ -21,6 +21,96 @@ fn installation(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     put("$root/player/dlc_load.json", "{\"enabled_mods\":[\"mod/mine.mod\"],\"disabled_dlcs\":[]}")?
     put("$root/player/mod/mine.mod", "name=\"Mine\"\npath=\"$root/steamapps/workshop/content/394360/111\"\nremote_file_id=\"111\"\n")?
 }
+/// A one-layer manifest made independently of the writer. The old form has
+/// exactly the same layout until the end of the layer's file list.
+priv fn sample_folders(version: u16, paths: [str]) -> Pack needs { content.Reading } fails { content.Failure } {
+    let list = std.bytes.Bytes.new()
+    list.push_u32_le(2)
+    list.push_bytes([0u8; 64])
+    push_framed(mut list, "l_english")
+    list.push_u32_le(1)
+    list.push_byte(0)
+    push_framed(mut list, "game")
+    list.push_byte(0)
+    list.push_bytes([0u8; 32])
+    list.push_u32_le(0)
+    list.push_byte(0)
+    list.push_byte(0)
+    list.push_u32_le(0)
+    if version == 2 {
+        list.push_u32_le(paths.len().to_u32())
+        for path in paths {
+            push_framed(mut list, path)
+            list.push_bytes(std.crypto.sha256(path))
+        }
+    }
+    list.push_u32_le(0)
+    list.push_u32_le(0)
+    for why in ["no tables", "no equipment"] {
+        list.push_byte(1)
+        push_framed(mut list, why)
+    }
+    let packed = packed_list(list)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("H4FP")
+    out.push_u16_le(version)
+    out.push_u32_le(packed.len().to_u32())
+    out.push_u32_le(list.len().to_u32())
+    out.push_bytes(packed)
+    let length = out.len()
+    Pack.open(.Held(out.into_vec()), length)?
+}
+test "a nested folder has its own digest and the flags have none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folder-hashes")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        put("$root/steamapps/common/Game/common/ideas/b/middle.txt", "nested")?
+        put("$root/steamapps/common/Game/common/ideas/c.txt", "last")?
+        let (mount, _) = gather(options_of(root))?
+        let held = try mount.layers[0].folder_digests()
+        let _ = mount.close()
+        let folders = held?
+        let hash = std.crypto.Sha256.new()
+        push_layer_entry(mut hash, "common/ideas/a.txt", std.crypto.sha256("ideas = { a = 1 }"))
+        push_layer_entry(mut hash, "common/ideas/c.txt", std.crypto.sha256("last"))
+        assert folders.len() == 2 && folders[0] == (std.bytes.of_str("common/ideas"), hash.finish())
+        assert folders[1].0 == std.bytes.of_str("common/ideas/b")
+        let (identity, bytes) = recorded_in(root)?
+        let pack = Pack.open(.Held(bytes.clone()), bytes.len())?
+        assert pack.layers[0].folder_digests == .Some(folders)
+        pack.close()
+        let (again, found) = gather(options_of(root))?
+        let held_back = try write_pack(again, identity, found.language, [(0, "changed during play")], .Err("no tables"), "no equipment")
+        let _ = again.close()
+        let raw = held_back?
+        let other = Pack.open(.Held(raw.clone()), raw.len())?
+        assert other.layers[0].folder_digests.is_none() && other.layers[0].withheld == .Some("changed during play")
+        assert other.layers.len() > 1 && other.layers[1].folder_digests.is_some()
+        other.close()
+    }
+}
+test "a pack accepts folder digests once each in increasing relative path order" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let old = sample_folders(1, [])?
+        assert old.layers[0].folder_digests is .None
+        old.close()
+        let empty = sample_folders(2, [])?
+        assert empty.layers[0].folder_digests == .Some([])
+        empty.close()
+        let fresh = sample_folders(2, ["", "common", "common/ideas"])?
+        assert fresh.layers[0].folder_digests is .Some(known) && known.len() == 3 && known[2] == (std.bytes.of_str("common/ideas"), std.crypto.sha256("common/ideas"))
+        fresh.close()
+        for paths in [["a", "a"], ["b", "a"], ["", "/absolute"], ["", "a/../b"], ["", "a\\b"], ["", "a/"]] {
+            match (try sample_folders(2, paths)) {
+                .Ok(bad) => { bad.close(); assert false }
+                .Err(_) => {}
+            }
+        }
+    }
+}
+
 /// What a recording of the installation would say of it, and the pack that it would carry.
 fn recorded_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading } fails { content.Failure } {
     let (mount, found) = gather(options_of(root))?
@@ -323,7 +413,7 @@ fn answers_of(mount: Mount) -> [u8; 32] needs { content.Reading } {
     for path in mount.layers().art_paths() { all.push_bytes(path) }
     std.hash.blake3(all)
 }
-fn kept_layers(mount: Mount) -> u64 { [at for at in 0..mount.layers.len() if mount.layers[at].inventory.is_kept && !mount.layers[at].inventory.members.is_empty()].len() }
+fn kept_layers(mount: Mount) -> u64 { [at for at in 0..mount.layers.len() if mount.layers[at].inventory.is_kept && mount.layers[at].inventory.count() != 0].len() }
 test "a later mount takes what was kept, and never what is no longer so" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-kept")?
@@ -584,8 +674,8 @@ test "a file that another program holds open and writes is mounted as it is now"
         std.sys.Fs.close_quiet(move file)
         assert answers == ["flag", "FLAG", "Flag"]
         let own = listed?
-        let member = member_of(own, b"gfx/flags/GER.tga") ?? own.members.len()
-        assert own.members[member].stamp == .Some(now?)
+        let member = member_of(own, b"gfx/flags/GER.tga") ?? own.count()
+        assert own.member(member).stamp == .Some(now?)
     }
 }
 /// What a file says once the mount that it was read from stands, or what it says at the third one.
@@ -615,13 +705,17 @@ test "layers stand over each other as the game mounts them" {
             walked.names.push_bytes(name)
         }
         layer.inventory = arranged(walked.names, walked.files)
-        for at in 0..layer.inventory.members.len() { wanted.push((std.text.from_utf8_lossy(layer.inventory.lower(at)), rank, at.to_u32())) }
+        for at in 0..layer.inventory.count() { wanted.push((std.text.from_utf8_lossy(layer.inventory.lower(at)), rank, at.to_u32())) }
         layers.push(layer)
     }
     wanted.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
-    for at in 0..layers.len() { for one in mut layers[at].inventory.members { one.covered = true } }
+    for at in 0..layers.len() { for place in 0..layers[at].inventory.count() {
+        let one = layers[at].inventory.member(place)
+        one.covered = true
+        layers[at].inventory.set(place, one)
+    } }
     let at = all_of(layers)
-    let runs = [[Claim { rank: rank.to_u32(), member: place } for place in layers[rank].inventory.by_lower] for rank in 0..layers.len()]
+    let runs = [[Claim { rank: rank.to_u32(), member: layers[rank].inventory.place(place).to_u32() } for place in 0..layers[rank].inventory.count()] for rank in 0..layers.len()]
     let found = merged(layers, at, runs)
     assert [(std.text.from_utf8_lossy(claim_lower(layers, at, own)), own.rank, own.member) for own in found] == wanted
     let stack = stacked(layers, at.clone(), .Look)?

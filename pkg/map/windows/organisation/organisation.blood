@@ -42,7 +42,7 @@ pub fn Organisations.of(move traits: Result<view content.military.mio_traits.Cat
 }
 /// The traits, where no script has asked for them so far.
 pub fn read_traits(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Result<content.military.mio_traits.Catalog, str> needs { content.Reading } {
-    let read = try layers.kept_after("organisations", "3", ["names"], { stack => try content.military.mio_traits.read(stack, names) })
+    let read = try layers.kept_in_place_after("organisations", "4", ["names"], { stack => try content.military.mio_traits.read(stack, names) })
     match move read {
         .Ok(own) => {
             own.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))
@@ -69,15 +69,21 @@ fn Organisations.policy(files: Organisations, token: str) -> Option<view content
     match found { .Ok(own) => .Some(own), .Err(_) => .None }
 }
 /// The tree of traits. None: `no_tree` says why.
-fn Organisations.tree(files: Organisations, token: Result<str, str>) -> Option<content.military.mio_traits.Tree> from { files } {
+fn Organisations.tree(files: Organisations, token: Result<str, str>) -> Option<content.military.mio_traits.Tree> {
     let .Ok(name) = token else { return .None }
     let .Some(all) = files.catalog() else { return .None }
     all.tree(name) catch { _ => return .None }
 }
+/// The same without the traits.
+fn Organisations.outline(files: Organisations, token: Result<str, str>) -> Option<content.military.mio_traits.Tree> {
+    let .Ok(name) = token else { return .None }
+    let .Some(all) = files.catalog() else { return .None }
+    match move (try all.outline(name)) { .Ok(tree) => tree, .Err(_) => .None }
+}
 fn Organisations.no_tree(files: Organisations, token: Result<str, str>) -> str {
     let name = match token { .Ok(own) => own.clone(), .Err(why) => return "the organisation's script key cannot be named ($why)" }
     let .Some(all) = files.catalog() else { return "the organisation scripts could not be read (${files.no_catalog()})" }
-    if (try all.tree(name)) is .Err(lost) { return "its trait tree could not be read (${lost.why})" }
+    if (try all.outline(name)) is .Err(lost) { return "its trait tree could not be read (${lost.why})" }
     "'$name' is not defined in the recorded mod stack's organisation scripts"
 }
 fn Organisations.no_catalog(files: Organisations) -> str { match files.traits { .Ok(_) => "", .Err(why) => why.clone() } }
@@ -146,7 +152,7 @@ fn OrganisationWindow.refuse_tab(mut window: OrganisationWindow, own: Reading, t
 /// Asks for all windows and pictures of the tab at once, so that nothing is waited for twice, and refuses it if the files lack a window or a place
 /// without which it says too little.
 priv fn OrganisationWindow.want_all(mut window: OrganisationWindow, given: OrganisationGiven, tab: Tab, own: Reading) {
-    let tree = given.files.tree(own.token)
+    let tree = if tab == .Traits { given.files.tree(own.token) } else { given.files.outline(own.token) }
     if tab == .Traits && tree is .None { return window.refuse_tab(own, tab, given.files.no_tree(own.token)) }
     if tab == .Policy && given.files.policies() is .None { return window.refuse_tab(own, tab, "the organisation scripts could not be read (${given.files.no_policies()})") }
     if tab == .Policy {
@@ -180,7 +186,7 @@ priv fn OrganisationWindow.want_all(mut window: OrganisationWindow, given: Organ
         for one in all.traits { if trait_icon_name(one, own.script_key(), own.owner_tag, { name => is_declared(given.given, name) }) is .Ok(name) { window.form.kit.want_sprite(given.given, name) } }
     }
 }
-priv fn content.military.mio_traits.Tree.icon_name(tree: content.military.mio_traits.Tree) -> Option<str> { if tree.icon is .Some(own) { .Some(own.to_owned()) } else { .None } }
+priv fn content.military.mio_traits.Tree.icon_name(tree: content.military.mio_traits.Tree) -> Option<str> { tree.icon.clone() }
 /// A window that the files have to have, and a place in the window that is shown.
 priv fn OrganisationWindow.need(mut window: OrganisationWindow, given: OrganisationGiven, name: str, path: str) {
     if given.given.interface.number(name) is .None { return window.form.refuse(map.windows.host.no_window(name)) }

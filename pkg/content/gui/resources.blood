@@ -1,23 +1,130 @@
 /// Every sprite and font of the interface by name, and the textures behind them.
 namespace content.gui.native.resources
 
+
+/// Pre-object metadata saved only when a `gfx/` object file changes fonts, colors, offsets, or refusals.
+@derive(content.kept.Keep)
+priv struct PreObjectMeta {
+    fonts: content.gui.native.fonts.Fonts
+    text_colors: std.BTreeMap<u8, [f32; 4]>
+    cursor_offset: [i32; 2]
+    selection_offset: [i32; 2]
+    file_refusals: Vec<content.gui.native.Refusal>
+    all_refusals: Vec<content.gui.native.Refusal>
+    refused_names: std.BTreeMap<str, str>
+    refused_lines_list: Vec<str>
+    overlay_fallbacks_list: Vec<str>
+}
+
 /// The sprites of all files; of a name the last counts. An overlay finds in the one below what it lacks.
 @derive(content.kept.Keep)
 pub struct Registry {
     base: Option<Box<Registry>>
-    pub files: Vec<(str, content.gui.native.sprites.Sprites)>
-    /// The file of each and its place there, sorted by name.
-    priv sprites: Vec<(u64, u64)>
+    /// The `.gfx` file paths in load order.
+    pub file_names: Vec<str>
+    /// Sorted flat sprite names, one behind the other.
+    priv names_data: Vec<u8>
+    /// Start offset of each sprite name in `names_data`, plus `names_data.len()` at the end.
+    priv names_off: Vec<u32>
+    /// The file index (in `file_names`) of each winning sprite, parallel to sorted names.
+    priv sprite_files: Vec<u32>
+    /// The `SpriteFacts` that count, parallel to sorted names.
+    priv packed: content.kept.Rows
+    /// Objects declared beside sprites (few, small).
+    priv objects: Vec<content.gui.native.sprites.ObjectFacts>
+    /// File-level refusals for `objects_and_refusals`.
+    priv file_refusals: Vec<content.gui.native.Refusal>
+    /// All refusals across files, sprites, and objects (for `Registry.refusals()`).
+    priv all_refusals: Vec<content.gui.native.Refusal>
+    /// Precomputed `Refused.of(files)` so callers never need raw files.
+    priv refused_names: std.BTreeMap<str, str>
+    priv refused_lines_list: Vec<str>
+    priv overlay_fallbacks_list: Vec<str>
+    /// Winning sprites from `interface/` that were shadowed by a `gfx/` object file (empty in normal game content).
+    priv pre_object_overrides: Vec<(Vec<u8>, u32, content.gui.native.sprites.SpriteFacts)>
+    /// Metadata before `gfx/` object files, stored only when object files changed metadata.
+    priv pre_object_meta: Option<Box<PreObjectMeta>>
     pub fonts: content.gui.native.fonts.Fonts
     pub text_colors: std.BTreeMap<u8, [f32; 4]>
     pub cursor_offset: [i32; 2]
     pub selection_offset: [i32; 2]
 }
+/// For a second owner. What lies in a mapped file is not copied.
+pub fn Registry.twin(own: Registry) -> Registry needs { sys.files.Native } {
+    Registry {
+        base: own.base.clone(),
+        file_names: own.file_names.clone(),
+        names_data: own.names_data.clone(),
+        names_off: own.names_off.clone(),
+        sprite_files: own.sprite_files.clone(),
+        packed: own.packed.twin(),
+        objects: own.objects.clone(),
+        file_refusals: own.file_refusals.clone(),
+        all_refusals: own.all_refusals.clone(),
+        refused_names: own.refused_names.clone(),
+        refused_lines_list: own.refused_lines_list.clone(),
+        overlay_fallbacks_list: own.overlay_fallbacks_list.clone(),
+        pre_object_overrides: own.pre_object_overrides.clone(),
+        pre_object_meta: own.pre_object_meta.clone(),
+        fonts: own.fonts.clone(),
+        text_colors: own.text_colors.clone(),
+        cursor_offset: own.cursor_offset,
+        selection_offset: own.selection_offset
+    }
+}
+impl content.kept.InPlace for Registry {
+    fn lift(mut x: Self) -> content.kept.Held { x.packed.lift() }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.packed.lay(move held) }
+}
 /// What `Registry.load` would have read of the same layers, out of a registry that was read with the objects that lie beside the models: their files come last.
 pub fn Registry.without_objects(registry: Registry) -> Registry {
-    let count = registry.files.len()
-    while count > 0 && registry.files[count - 1].0.starts_with(content.gui.native.sprites.OBJECTS_FOLDER) { count -= 1 }
-    Registry.from_files([registry.files[at].clone() for at in 0..count])
+    let count = registry.file_names.len()
+    while count > 0 && registry.file_names[count - 1].starts_with(content.gui.native.sprites.OBJECTS_FOLDER) { count -= 1 }
+    if count == registry.file_names.len() { return registry.clone() }
+    let has_object_sprite = false
+    for f in registry.sprite_files { if f.to_u64() >= count { has_object_sprite = true; break } }
+    let (fonts, text_colors, cursor_offset, selection_offset, file_refusals, all_refusals, refused_names, refused_lines_list, overlay_fallbacks_list) = match registry.pre_object_meta {
+        .Some(held) => {
+            let m = held.view()
+            (m.fonts.clone(), m.text_colors.clone(), m.cursor_offset, m.selection_offset, m.file_refusals.clone(), m.all_refusals.clone(), m.refused_names.clone(), m.refused_lines_list.clone(), m.overlay_fallbacks_list.clone())
+        }
+        .None => (registry.fonts.clone(), registry.text_colors.clone(), registry.cursor_offset, registry.selection_offset, registry.file_refusals.clone(), registry.all_refusals.clone(), registry.refused_names.clone(), registry.refused_lines_list.clone(), registry.overlay_fallbacks_list.clone())
+    }
+    let kept_files = [registry.file_names[at].clone() for at in 0..count]
+    if !has_object_sprite && registry.pre_object_overrides.is_empty() {
+        return Registry {
+            base: registry.base.clone(), file_names: kept_files, names_data: registry.names_data.clone(), names_off: registry.names_off.clone()
+            sprite_files: registry.sprite_files.clone(), packed: registry.packed.clone(), objects: [], file_refusals, all_refusals
+            refused_names, refused_lines_list, overlay_fallbacks_list, pre_object_overrides: [], pre_object_meta: .None
+            fonts, text_colors, cursor_offset, selection_offset
+        }
+    }
+    let overrides: Map<Vec<u8>, u64> = Map.new()
+    for at in 0..registry.pre_object_overrides.len() { overrides.insert(registry.pre_object_overrides[at].0.clone(), at) }
+    let names_data: Vec<u8> = []
+    let names_off: Vec<u32> = []
+    let sprite_files: Vec<u32> = []
+    let builder = content.kept.RowsBuilder.new(registry.packed.len())
+    registry.packed.for_each<content.gui.native.sprites.SpriteFacts> { idx, facts =>
+        let file = registry.sprite_files[idx]
+        if file.to_u64() < count {
+            names_off.push(names_data.len().to_u32())
+            names_data.push_bytes(registry.name_at(idx))
+            sprite_files.push(file)
+            builder.push(facts)
+        } else if overrides.get_cloned(registry.name_at(idx).to_vec()) is .Some(ov) {
+            names_off.push(names_data.len().to_u32())
+            names_data.push_bytes(registry.name_at(idx))
+            sprite_files.push(registry.pre_object_overrides[ov].1)
+            builder.push(registry.pre_object_overrides[ov].2.clone())
+        }
+    }
+    names_off.push(names_data.len().to_u32())
+    Registry {
+        base: registry.base.clone(), file_names: kept_files, names_data: names_data.view_of().to_vec(), names_off, sprite_files
+        packed: builder.finish([]), objects: [], file_refusals, all_refusals, refused_names, refused_lines_list, overlay_fallbacks_list
+        pre_object_overrides: [], pre_object_meta: .None, fonts, text_colors, cursor_offset, selection_offset
+    }
 }
 /// What a drawing needs to know before it loads the sprite.
 @derive(Eq)
@@ -29,9 +136,9 @@ pub struct SpriteSummary {
     pub lazy_effect: Option<Vec<u8>>
 }
 pub enum Lookup {
-    Defined(view content.gui.native.sprites.SpriteFacts)
+    Defined(content.gui.native.sprites.SpriteFacts)
     /// The game draws this one for a name it doesn't know.
-    Fallback(view content.gui.native.sprites.SpriteFacts)
+    Fallback(content.gui.native.sprites.SpriteFacts)
     Nothing
 }
 pub const FALLBACK_SPRITE: str = "GFX_default_fallback_texture"
@@ -54,26 +161,98 @@ pub fn Registry.load(layers: content.layers.Layers) -> Registry needs { content.
 /// With the objects that lie beside the models.
 pub fn Registry.load_with_objects(layers: content.layers.Layers) -> Registry needs { content.Reading } fails { content.Failure } { Registry.from_files(content.gui.native.sprites.read_object_layers(layers)?) }
 pub fn Registry.from_files(move files: Vec<(str, content.gui.native.sprites.Sprites)>) -> Registry {
+    let interface_count = files.len()
+    while interface_count > 0 && files[interface_count - 1].0.starts_with(content.gui.native.sprites.OBJECTS_FOLDER) { interface_count -= 1 }
     let count: u64 = 0
     for file in 0..files.len() { count += files[file].1.sprites.len() }
     let sprites: Vec<Named> = Vec.with_capacity(count)
-    let out = Registry { base: .None, files: [], sprites: [], fonts: content.gui.native.fonts.Fonts.new([]), text_colors: std.BTreeMap.new(), cursor_offset: [0, 0], selection_offset: [0, 0] }
-    for file in 0..files.len() {
-        for at in 0..files[file].1.sprites.len() { sprites.push(Named.of(name_in(files, file, at), file, at)) }
-        out.add(files[file].1)
+    let file_names: Vec<str> = Vec.with_capacity(files.len())
+    let objects: Vec<content.gui.native.sprites.ObjectFacts> = []
+    let file_refusals: Vec<content.gui.native.Refusal> = []
+    let all_refusals: Vec<content.gui.native.Refusal> = []
+    let overlay_fallbacks_list: Vec<str> = []
+    let fonts = content.gui.native.fonts.Fonts.new([])
+    let text_colors: std.BTreeMap<u8, [f32; 4]> = std.BTreeMap.new()
+    let cursor_offset: [i32; 2] = [0, 0]
+    let selection_offset: [i32; 2] = [0, 0]
+    let pre_object_meta: Option<Box<PreObjectMeta>> = .None
+    let objects_changed_meta = false
+    for file in interface_count..files.len() {
+        let own: view content.gui.native.sprites.Sprites = files[file].1
+        if !own.fonts.is_empty() || own.text_colors is .Some(_) || own.cursor_offset is .Some(_) || own.selection_offset is .Some(_) || !own.refusals.is_empty() || !own.sprites.is_empty() || own.overlay_fallback is .Some(_) {
+            objects_changed_meta = true
+            break
+        }
     }
+    for file in 0..files.len() {
+        if objects_changed_meta && file == interface_count {
+            let pre_refused = content.gui.native.sprites.Refused.of(files[..interface_count])
+            pre_object_meta = .Some(Box.new(PreObjectMeta {
+                fonts: fonts.clone(), text_colors: text_colors.clone(), cursor_offset, selection_offset
+                file_refusals: file_refusals.clone(), all_refusals: all_refusals.clone()
+                refused_names: pre_refused.names, refused_lines_list: pre_refused.lines, overlay_fallbacks_list: overlay_fallbacks_list.clone()
+            }))
+        }
+        file_names.push(files[file].0.clone())
+        let read: view content.gui.native.sprites.Sprites = files[file].1
+        for at in 0..read.sprites.len() { sprites.push(Named.of(name_in(files, file, at), file, at)) }
+        for event in read.fonts { fonts.add(event) }
+        if read.text_colors is .Some(table) { text_colors = table.clone() }
+        if read.cursor_offset is .Some(offset) { cursor_offset = offset }
+        if read.selection_offset is .Some(offset) { selection_offset = offset }
+        for obj in read.objects { objects.push(obj.clone()) }
+        for r in read.refusals { file_refusals.push(r.clone()) }
+        if !read.refusals.is_empty() || !read.objects.is_empty() {
+            for r in read.all_refusals() { all_refusals.push(r.clone()) }
+        } else {
+            for sp in read.sprites { for r in sp.refusals { all_refusals.push(r.clone()) } }
+        }
+        if read.overlay_fallback is .Some(fb) { overlay_fallbacks_list.push(fb.clone()) }
+    }
+    let refused = content.gui.native.sprites.Refused.of(files)
     sprites.sort_by { a, b => a.first.cmp(b.first).then(a.second.cmp(b.second)).then(std.slice.cmp(name_in(files, a.file, a.at), name_in(files, b.file, b.at))).then(a.file.cmp(b.file)).then(a.at.cmp(b.at)) }
-    // The last of a name.
+    // Count winners and total name bytes first so each buffer allocates once.
+    let winners: u64 = 0
+    let name_bytes: u64 = 0
     for place in 0..sprites.len() {
         let own = sprites[place]
         if place + 1 < sprites.len() {
             let next = sprites[place + 1]
             if own.first == next.first && own.second == next.second && name_in(files, own.file, own.at) == name_in(files, next.file, next.at) { continue }
         }
-        out.sprites.push((own.file, own.at))
+        winners += 1
+        name_bytes += name_in(files, own.file, own.at).len()
     }
-    out.files = move files
-    out
+    let names_data: Vec<u8> = Vec.with_capacity(name_bytes)
+    let names_off: Vec<u32> = Vec.with_capacity(winners + 1)
+    let sprite_files: Vec<u32> = Vec.with_capacity(winners)
+    let builder = content.kept.RowsBuilder.new(winners)
+    let pre_object_overrides: Vec<(Vec<u8>, u32, content.gui.native.sprites.SpriteFacts)> = []
+    let prev_iface: Option<Named> = .None
+    for place in 0..sprites.len() {
+        let own = sprites[place]
+        if own.file < interface_count { prev_iface = .Some(own) }
+        if place + 1 < sprites.len() {
+            let next = sprites[place + 1]
+            if own.first == next.first && own.second == next.second && name_in(files, own.file, own.at) == name_in(files, next.file, next.at) { continue }
+        }
+        let name = name_in(files, own.file, own.at)
+        names_off.push(names_data.len().to_u32())
+        names_data.push_bytes(name)
+        sprite_files.push(own.file.to_u32())
+        builder.push(files[own.file].1.sprites[own.at])
+        if own.file >= interface_count && prev_iface is .Some(pre) {
+            pre_object_overrides.push((name.to_vec(), pre.file.to_u32(), files[pre.file].1.sprites[pre.at].clone()))
+        }
+        prev_iface = .None
+    }
+    names_off.push(names_data.len().to_u32())
+    Registry {
+        base: .None, file_names, names_data, names_off, sprite_files, packed: builder.finish([])
+        objects, file_refusals, all_refusals, refused_names: refused.names, refused_lines_list: refused.lines
+        overlay_fallbacks_list, pre_object_overrides, pre_object_meta
+        fonts, text_colors, cursor_offset, selection_offset
+    }
 }
 /// Lends the name alone: read from what `sprite_at` lends, the whole field is copied each time, and the sort asks a hundred thousand times.
 priv fn name_in(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> [u8] from { files } { files[file].1.sprites[at].name }
@@ -86,12 +265,6 @@ priv fn letters(name: [u8], from: u64) -> u64 {
     let out: u64 = 0
     for at in from..from + 8 { out = out << 8 | (if at < name.len() { name[at].to_u64() } else { 0 }) }
     out
-}
-priv fn Registry.add(mut registry: Registry, read: content.gui.native.sprites.Sprites) {
-    for event in read.fonts { registry.fonts.add(event) }
-    if read.text_colors is .Some(table) { registry.text_colors = table.clone() }
-    if read.cursor_offset is .Some(offset) { registry.cursor_offset = offset }
-    if read.selection_offset is .Some(offset) { registry.selection_offset = offset }
 }
 /// The registry with a few sprites laid over it.
 pub fn Registry.with_sprites(move base: Registry, move file: str, move sprites: Vec<content.gui.native.sprites.SpriteFacts>) -> Registry {
@@ -107,46 +280,60 @@ pub fn Registry.with_sprites(move base: Registry, move file: str, move sprites: 
 }
 priv fn Registry.base_box(registry: Registry) -> Option<view Box<Registry>> from { registry } { match registry.base { .Some(own) => .Some(own), .None => .None } }
 priv fn Registry.below(registry: Registry) -> Option<view Registry> from { registry } { match registry.base_box() { .Some(own) => .Some(own.view()), .None => .None } }
-priv fn sprite_at(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> view content.gui.native.sprites.SpriteFacts from { files } { files[file].1.sprites[at] }
-priv fn object_at(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> view content.gui.native.sprites.ObjectFacts from { files } { files[file].1.objects[at] }
-priv fn Registry.place(registry: Registry, name: [u8]) -> Option<(u64, u64)> {
-    let (low, high): (u64, u64) = (0, registry.sprites.len())
+priv fn Registry.name_at(registry: Registry, at: u64) -> [u8] from { registry } {
+    registry.names_data[registry.names_off[at].to_u64()..registry.names_off[at + 1].to_u64()]
+}
+priv fn Registry.place(registry: Registry, name: [u8]) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, registry.sprite_files.len())
     while low < high {
         let middle = (low + high) / 2
         match std.slice.cmp(registry.name_at(middle), name) {
             .Less => { low = middle + 1 }
             .Greater => { high = middle }
-            .Equal => return .Some(registry.sprites[middle])
+            .Equal => return .Some(middle)
         }
     }
     .None
 }
-priv fn Registry.name_at(registry: Registry, at: u64) -> [u8] from { registry } { registry.files[registry.sprites[at].0].1.sprites[registry.sprites[at].1].name }
 
-pub fn Registry.sprite(registry: Registry, name: [u8]) -> Option<view content.gui.native.sprites.SpriteFacts> from { registry } {
-    if registry.place(content.parser.c_string(name)) is .Some(place) { return .Some(sprite_at(registry.files, place.0, place.1)) }
+/// Whether a sprite of this name is declared.
+pub fn Registry.has_sprite(registry: Registry, name: [u8]) -> bool {
+    if registry.place(content.parser.c_string(name)) is .Some(_) { return true }
+    if registry.below() is .Some(base) { base.has_sprite(name) } else { false }
+}
+pub fn Registry.sprite(registry: Registry, name: [u8]) -> Option<content.gui.native.sprites.SpriteFacts> {
+    if registry.place(content.parser.c_string(name)) is .Some(at) { return .Some(registry.packed.take<content.gui.native.sprites.SpriteFacts>(at)) }
     if registry.below() is .Some(base) { base.sprite(name) } else { .None }
 }
 pub fn Registry.sprite_file(registry: Registry, name: [u8]) -> Option<str> {
-    if registry.place(content.parser.c_string(name)) is .Some(place) { return .Some(registry.files[place.0].0.clone()) }
+    if registry.place(content.parser.c_string(name)) is .Some(at) { return .Some(registry.file_names[registry.sprite_files[at].to_u64()].clone()) }
     if registry.below() is .Some(base) { base.sprite_file(name) } else { .None }
 }
-pub fn Registry.create(registry: Registry, name: [u8]) -> Lookup from { registry } {
+pub fn Registry.create(registry: Registry, name: [u8]) -> Lookup {
     if registry.sprite(name) is .Some(own) { return .Defined(own) }
     if registry.sprite(FALLBACK_SPRITE) is .Some(own) { .Fallback(own) } else { .Nothing }
 }
 /// Lends every name that can be found, sorted.
 pub fn Registry.for_each_name(registry: Registry, visit: ([u8]) -> ()) {
-    if registry.below() is .Some(_) { registry.names().for_each { name => visit(name) } } else { for at in 0..registry.sprites.len() { visit(registry.name_at(at)) } }
+    if registry.below() is .Some(_) { registry.names().for_each { name => visit(name) } } else { for at in 0..registry.sprite_files.len() { visit(registry.name_at(at)) } }
 }
 /// Every name that can be found, sorted.
 pub fn Registry.names(registry: Registry) -> std.BTreeSet<Vec<u8>> {
     let out: std.BTreeSet<Vec<u8>> = if registry.below() is .Some(base) { base.names() } else { std.BTreeSet.new() }
-    for at in 0..registry.sprites.len() { let _ = out.insert(registry.name_at(at).to_vec()) }
+    for at in 0..registry.sprite_files.len() { let _ = out.insert(registry.name_at(at).to_vec()) }
     out
 }
+/// Visits every winning sprite in sorted name order.
+pub fn Registry.for_each_sprite(registry: Registry, visit: (u32, content.gui.native.sprites.SpriteFacts) -> ()) {
+    registry.packed.for_each<content.gui.native.sprites.SpriteFacts> { idx, facts => visit(registry.sprite_files[idx], facts) }
+}
+pub fn Registry.refused(registry: Registry) -> content.gui.native.sprites.Refused {
+    content.gui.native.sprites.Refused { names: registry.refused_names.clone(), lines: registry.refused_lines_list.clone() }
+}
+pub fn Registry.refused_lines(registry: Registry) -> Vec<str> { registry.refused_lines_list.clone() }
+pub fn Registry.overlay_fallbacks(registry: Registry) -> [str] from { registry } { registry.overlay_fallbacks_list }
 pub fn Registry.sprite_summary(registry: Registry, name: [u8]) -> Option<SpriteSummary> {
-    if registry.place(name) is .Some(place) { return .Some(summary_of(sprite_at(registry.files, place.0, place.1))) }
+    if registry.place(name) is .Some(at) { return .Some(summary_of(registry.packed.take<content.gui.native.sprites.SpriteFacts>(at))) }
     if registry.below() is .Some(base) { base.sprite_summary(name) } else { .None }
 }
 /// First those only the registry below has.
@@ -157,25 +344,23 @@ pub fn Registry.for_each_visible_sprite_summary(registry: Registry, visit: ([u8]
 pub fn Registry.names_with(registry: Registry, start: [u8]) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
     if registry.below() is .Some(base) { for name in base.names_with(start) { if registry.place(name) is .None { out.push(name.clone()) } } }
-    for at in 0..registry.sprites.len() { if std.bytes.starts_with(registry.name_at(at), start) { out.push(registry.name_at(at).to_vec()) } }
+    for at in 0..registry.sprite_files.len() { if std.bytes.starts_with(registry.name_at(at), start) { out.push(registry.name_at(at).to_vec()) } }
     out
 }
 priv fn Registry.summaries(registry: Registry) -> Vec<(Vec<u8>, SpriteSummary)> {
     let out: Vec<(Vec<u8>, SpriteSummary)> = []
     if registry.below() is .Some(base) { for (name, summary) in base.summaries() { if registry.place(name) is .None { out.push((name.clone(), summary.clone())) } } }
-    for place in 0..registry.sprites.len() { out.push((registry.name_at(place).to_vec(), summary_of(sprite_at(registry.files, registry.sprites[place].0, registry.sprites[place].1)))) }
+    registry.packed.for_each<content.gui.native.sprites.SpriteFacts> { idx, facts => out.push((registry.name_at(idx).to_vec(), summary_of(facts))) }
     out
 }
 /// The objects of all files, and what the files themselves refuse.
 pub fn Registry.objects_and_refusals(registry: Registry) -> (Vec<view content.gui.native.sprites.ObjectFacts>, Vec<str>) from { registry } {
     let objects: Vec<view content.gui.native.sprites.ObjectFacts> = []
     let refusals: Vec<str> = []
-    for file in 0..registry.files.len() {
-        for refusal in registry.files[file].1.refusals { refusals.push(refusal.text()) }
-        for at in 0..registry.files[file].1.objects.len() {
-            let own: view content.gui.native.sprites.ObjectFacts = object_at(registry.files, file, at)
-            objects.push(own)
-        }
+    for refusal in registry.file_refusals { refusals.push(refusal.text()) }
+    for at in 0..registry.objects.len() {
+        let own: view content.gui.native.sprites.ObjectFacts = registry.objects[at]
+        objects.push(own)
     }
     (objects, refusals)
 }
@@ -186,7 +371,7 @@ pub fn Registry.refusals(registry: Registry) -> Vec<content.gui.native.Refusal> 
 }
 priv fn Registry.sprite_refusals(registry: Registry) -> Vec<content.gui.native.Refusal> {
     let out: Vec<content.gui.native.Refusal> = if registry.below() is .Some(base) { base.sprite_refusals() } else { [] }
-    for (_, file) in registry.files { for own in file.all_refusals() { out.push(own.clone()) } }
+    for own in registry.all_refusals { out.push(own.clone()) }
     out
 }
 

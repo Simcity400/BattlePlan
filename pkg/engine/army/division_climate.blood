@@ -17,16 +17,19 @@ priv fn new_climate_memo() -> ClimateMemo { ClimateMemo { show_at: .None, catego
 /// For whoever keeps the rows of divisions and hears that one has got used to something else.
 pub struct ClimateReader { priv memo: ClimateMemo }
 pub fn ClimateReader.new() -> ClimateReader { ClimateReader { memo: new_climate_memo() } }
-/// Works out anew what hangs on the climate alone. Answers whether the row is another one now, `.None` when it can't be read: then the division has to be read as a new one.
-pub fn StatusRow.takes_climate(mut row: StatusRow, seed: DivisionSeed, mut reader: ClimateReader) -> Option<bool> needs { engine.memory.Game } {
+/// What of a row is another one with the climate: nothing, how the weather hinders the division (in many at every hour), or how the map shows it too.
+@derive(Copy, Eq)
+pub enum ClimateNews { Nothing, Weather, Looks }
+/// Works out anew what hangs on the climate alone. `.None` when it can't be read: then the division has to be read as a new one.
+pub fn StatusRow.takes_climate(mut row: StatusRow, seed: DivisionSeed, mut reader: ClimateReader) -> Option<ClimateNews> needs { engine.memory.Game } {
     let climate = (try climate_of(seed)).ok()?
     let camouflage = (try camouflage_of(climate, mut reader.memo)).ok()
     let weather_factor = (try weather_factor_of(climate, mut reader.memo)).ok()
     if camouflage.is_none() || weather_factor.is_none() { return .None }
-    if row.camouflage == camouflage && row.weather_factor == weather_factor { return .Some(false) }
+    let news: ClimateNews = if row.camouflage != camouflage { .Looks } else if row.weather_factor != weather_factor { .Weather } else { .Nothing }
     row.camouflage = camouflage
     row.weather_factor = weather_factor
-    .Some(true)
+    .Some(news)
 }
 
 /// The climate that a division has got used to most, and how much.

@@ -1,0 +1,56 @@
+namespace record.derive.engaged
+
+priv const BEGAN: i32 = 1_000
+priv const HOURS: i32 = 120
+/// The game's looks at battles as a recording has them: of every eight hours two were not recorded. The stretch below begins in such a gap.
+priv fn is_gap(hour: i32) -> bool { hour % 8 == 6 || hour % 8 == 7 }
+priv const FROM: i32 = 1_006
+
+/// A finished run with the looks at a battle that change in every hour.
+priv fn write_looks(path: str, table: record.tables.Table) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(0, record.file.RunStart { first: BEGAN, ..record.file.RunStart.nowhere() })?
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 0)]
+    for at in 0..table.columns().len() { fields.push((.Value(at.to_u16()), if table.column_kind(at) == .Some(.Bytes) { .Bytes } else { .Number }, 0)) }
+    let _ = writer.declare(run, record.write.table_of(.Recorded(table.id()), .State, fields))?
+    let rows: Vec<u32> = []
+    for hour in BEGAN..BEGAN + HOURS {
+        writer.runs[run].states[0].stand(if is_gap(hour) { .NotRecorded { reason: 1 } } else { .Complete })
+        if hour == BEGAN || hour % 11 == 0 { rows.push(writer.runs[run].states[0].born(record.file.Key { high: 0, low: rows.len() + 1 })?) }
+        if !is_gap(hour) { for at in 0..table.columns().len() { if table.column_kind(at) != .Some(.Bytes) { writer.runs[run].states[0].set(rows[hour.to_u64() % rows.len()], at.to_u16(), .Number((hour.to_i64() * 7 + at.to_i64()) % 50))? } } }
+        writer.end_hour(run, hour)?
+    }
+    writer.finish_run(0, [])?
+}
+
+test "a table that a stretch meets in a gap is read once behind it and stepped on from there, over the later gaps too, and is what the file has at every hour" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let table: record.tables.Table = .CombatEngagementRefreshes
+        write_looks("a", table)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer on.close()
+        let kept = record.hour.Kept.nothing()
+        let place = NEEDS.view_of().find_index({ wanted => wanted.table == table }) ?? 99
+        let wish = NEEDS[place].wish()
+        for from in [FROM, BEGAN] {
+            let steps = record.hour.steps(on, kept, [wish.clone()], 0, from, BEGAN + HOURS - 1)
+            assert steps[0].start.standing.has_values() == (from == BEGAN)
+            let walk = Walk { wanted: NEEDS[place], wish: wish.clone(), refused: .None, planes: steps[0].start.clone(), is_left: true }
+            let (reads, gaps): (u64, u64) = (0, 0)
+            for hour in from..BEGAN + HOURS {
+                if is_gap(hour) { gaps += 1 }
+                if !(hour > from && walk.planes.held.holds(hour)) && walk.go_to(on, kept, steps[0], hour) { reads += 1 }
+                let alone = record.hour.read(on, kept, [wish.clone()], [record.file.RunHour { run: 0, hour }])
+                assert walk.planes.standing == alone[0].standing
+                if !is_gap(hour) {
+                    assert walk.planes.columns.len() == alone[0].columns.len()
+                    for at in 0..alone[0].columns.len() { for row in 0..alone[0].columns[at].len() { assert walk.planes.columns[at].state(row) == alone[0].columns[at].state(row) && walk.planes.columns[at].numbers[row] == alone[0].columns[at].numbers[row] } }
+                }
+            }
+            assert reads <= gaps + 2
+        }
+    }
+}

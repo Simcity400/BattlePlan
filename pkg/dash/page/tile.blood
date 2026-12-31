@@ -76,6 +76,8 @@ struct Tile {
     spread: Spread = .Tile
     is_hidden: bool = true
     is_excluded: bool = false
+    /// Where the picture of it lies that was laid out last, and whether that was made for all of the page.
+    stood: Option<(draw.card.Placement, bool)> = .None
 
     /// What it asks, for which hours that stays the question, and what a rule has chosen for it.
     options: Option<views.shared.Options> = .None

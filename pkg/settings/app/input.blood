@@ -167,7 +167,8 @@ pub fn Input.step(mut input: Input, event: InputEvent) -> Vec<InputEffect> fails
         .Focus(surface) => {
             if input.focus == surface { fail .Unchanged }
             input.focus = surface
-            if input.grab is .Some(holder) && holder != surface {
+            // What the main window does with its keyboard doesn't touch the map's own window.
+            if input.grab is .Some(holder) && holder != surface && !(holder is .Map(1)) {
                 input.grab = .None
                 return [.Grab(false)]
             }
@@ -180,7 +181,8 @@ pub fn Input.step(mut input: Input, event: InputEvent) -> Vec<InputEffect> fails
                 input.grab = .None
                 return [.Grab(false)]
             }
-            if input.focus != e.surface || !(e.surface is .Map(_)) { fail .NotNow }
+            // The keyboard that is told here is the main window's. A map in a window of its own has that window's, and asks only while it does (`App.follow_grab`).
+            if !(e.surface is .Map(_)) || e.surface != .Map(1) && input.focus != e.surface { fail .NotNow }
             if input.grab == .Some(e.surface) { fail .Unchanged }
             input.grab = .Some(e.surface)
             [.Grab(true)]

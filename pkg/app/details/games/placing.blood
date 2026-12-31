@@ -10,6 +10,31 @@ fn snug(size: [u32; 2], rect: settings.details.Area, room: Option<settings.detai
     if (rect.w - wide).abs() < 1.0 && (rect.h - high).abs() < 1.0 { return .None }
     .Some(settings.details.Area { x: (rect.x + (rect.w - wide) / 2.0).round(), y: (rect.y + (rect.h - high) / 2.0).round(), w: wide, h: high })
 }
+/// Part of the same window can appear outside the earlier drawing. The
+/// origin of the painted bounds is relative to the template, so its change
+/// tells us where to put the new drawing. Keep the part the screen edge
+/// pushed back so closing the menu gives the window its old place again.
+@derive(Copy)
+struct Anchor { window: u32, menu: bool, origin: [f32; 2], pushed: [f32; 2] = [0.0, 0.0] }
+
+fn Anchor.placed(mut now: Anchor, previous: Option<Anchor>, place: settings.details.Area, centred: settings.details.Area, details: settings.details.Details) -> settings.details.Area {
+    let .Some(old) = previous else { return centred }
+    if old.window != now.window || !(old.menu || now.menu) { return centred }
+    if centred == place && now.origin == old.origin && now.menu == old.menu {
+        now.pushed = old.pushed
+        return place
+    }
+    let requested = settings.details.Area {
+        x: place.x + (now.origin[0] - old.origin[0]) + old.pushed[0]
+        y: place.y + (now.origin[1] - old.origin[1]) + old.pushed[1]
+        ..centred
+    }
+    if requested == place { return place }
+    let fitted = details.fits(requested)
+    if now.menu { now.pushed = [requested.x - fitted.x, requested.y - fitted.y] }
+    fitted
+}
+
 /// How many pixels of the screen one of the interface has. `density`: those of a point.
 fn scale_in(size: [u32; 2], rect: settings.details.Area, density: f32) -> f32 {
     let (w, h) = (std.num.max(size[0], 1).to_f32(), std.num.max(size[1], 1).to_f32())

@@ -72,16 +72,18 @@ pub struct Slot { pub page: settings.pages.PageId, pub widget: settings.pages.Pl
 @derive(Eq)
 pub struct Filmed { pub path: str, pub size: [u32; 2], pub frames: u64, pub fps: Option<u32>, pub backend: Option<str>, pub left_out: Vec<str>, pub warnings: Vec<str> }
 @derive(Copy, Eq)
-pub enum FilmFault { Export, Card, Encoder, HourOutside, Target }
+pub enum FilmFault { Export, Card, Encoder, HourOutside, Target, Exists, WriteFailed }
 @derive(Eq)
 pub struct NotFilmed { pub fault: FilmFault = .Export, pub why: str }
-priv fn NotFilmed.failure(unfinished: NotFilmed) -> agent.Failure {
+fn NotFilmed.failure(unfinished: NotFilmed) -> agent.Failure {
     let why = unfinished.why.clone()
     match unfinished.fault {
         .Card => agent.Failure.failed("gpu.unavailable", why)
         .Encoder => agent.Failure.failed("encoder.unavailable", why)
         .HourOutside => agent.Failure.usage("hour.outside", why)
         .Target => agent.Failure.usage("target.invalid", why).with_hint("`app state --fields pages,page` lists a session's pages and widgets. Pages come from --data's saved pages, or from the session given with --session.")
+        .Exists => agent.Failure.refused("path.exists", why).with_hint("Add --overwrite to replace it.")
+        .WriteFailed => agent.Failure.failed("write.failed", why)
         .Export => agent.Failure.failed("export.failed", why)
     }
 }

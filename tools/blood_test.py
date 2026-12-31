@@ -595,6 +595,17 @@ class Tool(Shared):
         self.write(installed / "first.py", "different package discovery")
         self.assertIn("no longer holds the pinned toolchain", self.refusal("check"))
 
+    def test_played_ignores_sweep_and_recorder_tickets(self):
+        (blood.shared() / "tickets").mkdir(parents=True)
+        with blood.ticket(["card", "game"], "sweep 602 parts", plays_game=False):
+            self.assertFalse(blood.played())
+        with blood.ticket(["light", "game"], "recorder panel", plays_game=False):
+            self.assertFalse(blood.played())
+        with blood.ticket(["game"], "recorder hours and refusal"):
+            self.assertTrue(blood.played())
+        with blood.ticket(["game"], "play hoi4"):
+            self.assertTrue(blood.played())
+
     def test_setup_passes_the_offline_folder_to_libraries(self):
         source = self.pin()
         with mock.patch.object(blood, "lacking", return_value=[]), \

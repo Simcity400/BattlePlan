@@ -175,7 +175,7 @@ test "a recording with one other cell in one hour is not taken for the same" {
         write_with("same", .None)?
         write_with("other", .Some(-1))?
         assert differs_from_first("same")? == ""
-        assert differs_from_first("other")? == "the tightened recording differs in table 3 of run 0"
+        assert differs_from_first("other")?.starts_with("the tightened recording differs in table 3 of run 0, column ")
     }
 }
 
@@ -474,7 +474,7 @@ test "a table that is damaged in the recording may come out as another one, and 
         let unpacker = container.unpacker()
         defer unpacker.close()
         let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [right.clone()], [], [], SHARES, Stop.new())?
-        assert differs_from_first("b")? == "the tightened recording differs in table finding.one of run 0"
+        assert differs_from_first("b")?.starts_with("the tightened recording differs in table finding.one of run 0, column ")
         // A byte of one of its sections turns.
         let extents: Vec<record.file.Extent> = []
         for table in container.run_directory(container.runs[0], mut unpacker)?.tables { if finding_name(container.root.forms, table.table) == .Some("finding.one") { table_extents(table, mut extents) } }

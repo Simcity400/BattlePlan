@@ -99,8 +99,9 @@ pub enum Unset {
 }
 /// Whether a rule chooses while nobody does.
 pub fn Unset.follows(unset: Unset) -> bool { unset is .Follow(_) | .Scoped { follow: .Some(_), .. } }
-/// `pick` answers with the rows to show, the best first; a widget for one takes the first.
-pub struct LeadRule { pub pick: fn(Leading) -> Leads }
+/// Which rows to show, the best first; a widget for one takes the first. Named here and not handed in as functions: the widgets of a page are made side by side, and what several threads share may hold no pointer to a function.
+@derive(Copy, Eq)
+pub enum LeadRule { FightersLost, TopCommander, MostDecorated, MostProduced, LeadingFaction, FirstModifier }
 /// What a rule sees: the answer with the choices, the slots of the countries, and all other answers of the view.
 pub struct Leading { pub choices: view facts.all.Given, pub slots: view [u32], pub work: view Work }
 /// `Absent`: there is none to show, and why, such as a country without a faction.

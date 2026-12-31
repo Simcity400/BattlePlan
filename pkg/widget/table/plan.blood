@@ -300,7 +300,7 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
         measures.turn_to(sorted, fitted)
         measures.follow_open(basis, measured)
         let cues = measures.cue_room(basis)
-        let own = measures.fit(basis, Asked { choices, forms: state.forms, shown: if model.is_log() { measured } else { fitted }, width: side_w - cues, chip: 0.0 })
+        let own = measures.fit(basis, Asked { choices, shown: if model.is_log() { measured } else { fitted }, width: side_w - cues, chip: 0.0 })
         is_stacked = !(are_heads_whole(basis, own) && (!choices.is_opened || own.hidden.is_empty() && own.natural <= own.room))
         if !is_stacked { side_fit = .Some(own) }
     }
@@ -371,7 +371,7 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
         // In the same room the columns stay as they are as long as nothing in them asks for more or less.
         let is_fitted = (is_same_source || is_followed) && was.fitted_for == .Some(fitted_for) && was.made_for.wish.choices == choices && was.is_beside == (side_fit is .Some(_))
         if is_fitted { fit = was.rules.fit.clone() } else {
-            if side_fit is .Some(own) { fit = own.clone() } else { fit = measures.fit(basis, Asked { choices, forms: state.forms, shown: if model.is_log() { measured } else { fitted }, width: fitted_for.width, chip: fitted_for.chip }) }
+            if side_fit is .Some(own) { fit = own.clone() } else { fit = measures.fit(basis, Asked { choices, shown: if model.is_log() { measured } else { fitted }, width: fitted_for.width, chip: fitted_for.chip }) }
             fit = measures.names_beside_flags(basis, fit)
         }
     }

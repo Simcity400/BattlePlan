@@ -98,7 +98,7 @@ test "a keeper takes the last of several changes, and forgets only what was aske
         let first = an_opening("r.battleplan").places
         let last = content.layers.ResolveOptions { game_dir: "C:/last", ..first.clone() }
         let keeping = Keeping { memory: content.layers.Memory.new(), places: first.clone(), waiting: [], next: [], gives_way: true }
-        let orders: Vec<KeeperWork> = [.Release([]), .Anew(first.clone()), .Release([.Scripts]), .GiveWay(false), .Anew(last.clone()), .Release([.Texts])]
+        let orders: Vec<KeeperWork> = [.Release([]), .Anew(first.clone()), .Release([.Scripts]), .GiveWay(false), .Anew(last), .Release([.Texts])]
         for order in move orders { keeping.hear(move order) }
         assert keeping.waiting.len() == 1 && keeping.waiting[0] is .Release(needed) && needed == [facts.kit.ContentPart.Texts]
         // The app hears once that what comes is of other files, and that it need not give way any more is no matter of the files.
@@ -129,6 +129,51 @@ test "while giving way to the map, background faction groups wait while film exp
         assert keeping.has_ready() && keeping.take_ready() is .Some(.Groups { film: .None, .. }) && keeping.waiting.is_empty()
     }
 }
+test "live recording: a late session pack or a moved pack requires another mount" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), window.changes.Callbacks } { provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let (ask, stops) = (an_opening("r.battleplan"), Stops.new())
+        let campaign_ = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let begun = Begun { known: campaign_.known(), records: if campaign_.records() is .Some(own) { .Some(own.to_owned()) } else { .None }, line: .None }
+        campaign_.recording.container.root.facts.clear()
+        let absent = Begun { known: campaign_.known(), ..begun.clone() }
+        campaign_.recording.container.root.facts.push(record.file.FactExtent {
+            name: campaign.content.SESSION_FACTS, format: campaign.content.SESSION_FACTS_FORMAT
+            extent: record.file.Extent { offset: 100, stored: 30, raw: 30, codec: .Packed, check: 9 }
+        })
+        let present = Begun { known: campaign_.known(), ..begun.clone() }
+        campaign_.close()
+        assert is_same_game(absent, absent) && is_same_game(present, present)
+        assert !is_same_game(absent, present) && !is_same_game(present, absent)
+        let moved = present.clone()
+        moved.known.path = "renamed.battleplan"
+        assert !is_same_game(present, moved)
+    } }
+}
+
+test "live recording: session verification can change without changing the merged game identity" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), window.changes.Callbacks } { provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let (ask, stops) = (an_opening("r.battleplan"), Stops.new())
+        let campaign_ = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let begun = Begun { known: campaign_.known(), records: if campaign_.records() is .Some(own) { .Some(own.to_owned()) } else { .None }, line: .None }
+        campaign_.close()
+        let .Some(records) = begun.records else { assert false; return }
+        let changed = records.clone()
+        let nobody = record.identity.Roster { dlc: [], mods: [] }
+        let session = changed.records.sessions[0].clone()
+        session.identity.verification = .Unverified { reason: "new session", launcher: nobody.clone(), memory: nobody }
+        let added = changed.records.sessions.len()
+        changed.records.sessions.push(session)
+        let later = Begun { records: .Some(changed.clone()), ..begun.clone() }
+        assert !is_same_game(begun, later)
+        changed.records.sessions[added].identity.verification = .Unchecked
+        assert !is_same_game(later, Begun { records: .Some(changed), ..begun.clone() })
+    } }
+}
+
 test "live recording: the game's files stay open with what was read of them while the recorder saves, and are closed with the campaign" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), window.changes.Callbacks } { provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering } {
@@ -429,7 +474,7 @@ test "after cancelling a close the original keeper can read the campaign again" 
         let known = campaign_.known()
         campaign_.close()
         let beside = Beside.new()
-        let (id, stops) = beside.begin_campaign()
+        let (id, stops) = beside.begin_stoppable(.None)
         beside.only_save()
         beside.resume()
         let answered = stops.with { own =>
@@ -445,7 +490,7 @@ test "after cancelling a close the original keeper can read the campaign again" 
         beside.stop_reads()
         let stopped = stops.with({ own => own.recording.is_asked() && own.files.requested() })
         beside.shut()
-        beside.end_campaign(id)
+        beside.end_stoppable(id)
         stops.release()
         beside.close()
         assert answered && stopped

@@ -12,7 +12,7 @@ priv fn fill_environment(mut out: map.windows.land_combat.host.Bindings, desk: m
     let weapons_known = admitted(sea, record.derive.modifiers.NAVAL_WEAPONS, mut out.warnings)
     for side in 0u64..2 { bind_penalty(mut out, side, try sea.carrier_penalty(battle, side)) }
     let province = battle.detail.province
-    let area = region_of(desk.world, province)
+    let area = desk.region_of(province)
     if area is .Some(own) {
         let weather: Option<record.tables.domains.weather.WeatherRegionRow> = sea.row(own.to_u64())?
         if weather is .Some(sky) {
@@ -190,13 +190,15 @@ priv fn shares_sky(a: record.tables.domains.land.NavalShipWeaponContext, b: reco
 /// For each ship whether the pride of its fleet fights beside it. None: nobody knows, and the reason is refused.
 priv fn Sea.prides(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle) -> Vec<Option<bool>> {
     let is_known = sea.is_whole(.CountryCounterInputs) && sea.is_whole(.Ships) && sea.is_whole(.TaskForces) && sea.is_whole(.CountryLinks)
+    let has_live = is_known && battle.ships.any({ row => row.live_ship != 0 })
+    let column: Result<record.derive.Column, content.Refused> = if has_live { try map.cards.column_in(sea.frame(), .CountryCounterInputs, "pride_of_the_fleet") } else { .Err(refused("CountryCounterInputs, Ships, TaskForces or CountryLinks is incomplete or unordered")) }
     let prides: Vec<Option<bool>> = Vec.with_capacity(battle.ships.len())
     for row in battle.ships.view_of() {
         if row.live_ship == 0 {
             prides.push(.None)
             continue
         }
-        let answer: Result<bool, content.Refused> = if is_known { try sea.fights_with_pride(battle, row) } else { .Err(refused("CountryCounterInputs, Ships, TaskForces or CountryLinks is incomplete or unordered")) }
+        let answer: Result<bool, content.Refused> = if is_known { try sea.fights_with_pride(battle, row, column) } else { .Err(refused("CountryCounterInputs, Ships, TaskForces or CountryLinks is incomplete or unordered")) }
         match move answer {
             .Ok(own) => prides.push(.Some(own))
             .Err(refusal) => {
@@ -207,12 +209,11 @@ priv fn Sea.prides(sea: Sea, mut out: map.windows.land_combat.host.Bindings, bat
     }
     prides
 }
-priv fn Sea.fights_with_pride(sea: Sea, battle: Battle, row: record.tables.domains.land.NavalCombatShipRow) -> bool fails { content.Refused } {
+priv fn Sea.fights_with_pride(sea: Sea, battle: Battle, row: record.tables.domains.land.NavalCombatShipRow, column: Result<record.derive.Column, content.Refused>) -> bool fails { content.Refused } {
     let force: Option<record.tables.domains.naval.TaskForceRow> = sea.row(row.weapon_context.task_force)?
     let .Some(own) = force else { fail content.Refused { why: "combat ship ${row.ship} has no TaskForces row for ${row.weapon_context.task_force}" } }
-    let prides = map.cards.column_in(sea.frame(), .CountryCounterInputs, "pride_of_the_fleet")?
-    let .Some(place) = prides.find(own.roster_owner.to_u64()) else { fail content.Refused { why: "roster country ${own.roster_owner} has no hourly CountryCounterInputs row" } }
-    let pride = prides.number(place).to_u64()
+    let prides = match column { .Ok(held) => held, .Err(refusal) => fail refusal.clone() }
+    let pride = pride_of_owner(prides, own.roster_owner)?
     if pride == 0 { return false }
     let ship: Option<record.tables.domains.naval.ShipRow> = sea.row(pride)?
     let .Some(proud) = ship else { return false }
@@ -222,6 +223,11 @@ priv fn Sea.fights_with_pride(sea: Sea, battle: Battle, row: record.tables.domai
     let side = map.windows.land_combat.host.viewing_side(sides[0].summary.countries, "attacker", sea.desk.links, slot)?
     for country in sides[side].summary.countries { if sea.desk.links.slot(country) == .Some(slot) { return true } }
     false
+}
+/// Looks up a roster country's pride of the fleet in a column prepared once for the battle.
+fn pride_of_owner(prides: record.derive.Column, owner: u32) -> u64 fails { content.Refused } {
+    let .Some(place) = prides.find(owner.to_u64()) else { fail content.Refused { why: "roster country $owner has no hourly CountryCounterInputs row" } }
+    prides.number(place).to_u64()
 }
 
 /// The numbers of the weapons with their places in the recording.

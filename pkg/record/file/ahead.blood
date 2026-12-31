@@ -21,9 +21,9 @@ fn Ahead.stored(ahead: Ahead, extent: Extent) -> [u8] from { ahead } {
 /// itself, and refused by itself.
 pub fn Container.read_ahead(container: Container, from: u64, until: u64, mut unpacker: Unpacker) needs { Reading } {
     unpacker.ahead = Ahead.nothing()
-    if from < HEADER_BYTES || until > container.length || until <= from { return }
+    if container.files.is_empty() || from < HEADER_BYTES || until > container.length || until <= from { return }
     let bytes = std.bytes.Bytes.with_capacity(until - from)
-    let read = try read_onto(container.fd, from, until - from, mut bytes)
+    let read = try read_onto(container.file(), from, until - from, mut bytes)
     if read is .Ok(_) { unpacker.ahead = Ahead { from, bytes: move bytes } }
 }
 

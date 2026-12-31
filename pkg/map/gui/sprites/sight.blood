@@ -48,10 +48,12 @@ priv fn Level.above(level: Level) -> Level {
 }
 
 /// The end of a step that goes on by at least one smallest amount.
-priv fn past(from: f32, to: f32) -> f32 { if to > from { to } else if from == 0.0f32 { std.f32.from_bits(1u32) } else { std.f32.from_bits(from.to_bits() + 1u32) } }
+fn past(from: f32, to: f32) -> f32 { if to > from { to } else if from == 0.0f32 { std.f32.from_bits(1u32) } else { std.f32.from_bits(from.to_bits() + 1u32) } }
 
-/// How high the line from `eye` to `target` stays above the ground at its lowest, up to `skip` before the target: from `-band` to `band`.
-pub fn TerrainSight.clearance(sight: TerrainSight, field: map.base.HeightField, eye: [f32; 3], target: [f32; 3], skip: f32, band_: f32) -> f32 {
+/// How high the line from `eye` to `target` stays above the ground at its lowest, up to `skip` before the target: from `-band` to `band`. Where that is above the ground it is only said that it is, by some number that is not negative.
+pub fn TerrainSight.clearance(sight: TerrainSight, field: map.base.HeightField, eye: [f32; 3], target: [f32; 3], skip: f32, band: f32) -> f32 { sight.clearance_between(field, eye, target, skip, band, 0.0f32, 1.0f32) }
+/// The same where it is known that the line is clear outside of a stretch, between two shares of the way from the eye. The steps are those of the whole way, so what it says of a line that comes below the ground is the same number, but for the rounding of a sum where the eye is higher than all ground.
+fn TerrainSight.clearance_between(sight: TerrainSight, field: map.base.HeightField, eye: [f32; 3], target: [f32; 3], skip: f32, band_: f32, from: f32, to: f32) -> f32 {
     let band = band_.max(0.0f32)
     if sight.levels.is_empty() { return band }
     let width = sight.width.to_f32()
@@ -65,29 +67,42 @@ pub fn TerrainSight.clearance(sight: TerrainSight, field: map.base.HeightField, 
     let roof = sight.ceiling + band
     let u = 0.0f32
     if !(eye[1] <= roof) { if line.slope < 0.0f32 { u = (eye[1] - roof) / -line.slope } else { return band } }
+    u += (from * length - 1.0f32 - u).floor().max(0.0f32)
+    let until = (to * length + 1.0f32).min(end)
     let least = band
-    while u < end {
+    // The level of the step before. Its neighbours are asked first, for the ground changes little from one step to the next.
+    let held: u64 = 0
+    while u < until {
         let last = sight.levels.len() - 1
         for index in 0..sight.levels.len() { if u + (2u32 << index.to_u32()).to_f32() >= end {
             last = index
             break
         } }
-        let (from, from_height) = (line.point(u), line.height(u))
-        let index = last + 1
-        let is_clear = false
-        while index > 0 {
-            index -= 1
-            let size = (2u32 << index.to_u32()).to_f32()
-            let next = past(u, (u + size).min(end))
-            let low = from_height.min(line.height(next))
-            if low - sight.block_high(index, from, line.point(next)) >= band {
-                u = next
-                is_clear = true
-                break
+        // The longest step whose ground lies wholly below the line. A shorter one lies within it, so where one is clear all shorter ones are, and where one isn't no longer one is.
+        let index = std.num.min(held, last)
+        let clear = sight.clear_step(line, index, u, end, band, 0.0f32)
+        if clear is .Some(_) {
+            while index < last && sight.clear_step(line, index + 1, u, end, band, 0.0f32) is .Some(further) {
+                index += 1
+                clear = .Some(further)
+            }
+        } else {
+            while index > 0 && clear is .None {
+                index -= 1
+                clear = sight.clear_step(line, index, u, end, band, 0.0f32)
             }
         }
-        if is_clear { continue }
+        held = index
+        if clear is .Some(next) {
+            u = next
+            continue
+        }
         let stop = past(u, (u + 1.0f32).min(end))
+        // Ground that the line surely clears can't be the lowest where that counts. The next step begins at the same place as if it had been looked at.
+        if line.height(u).min(line.height(stop)) - sight.block_high(0, line.point(u), line.point(stop), 0.0f32) >= SURE {
+            u = stop
+            continue
+        }
         let at = u
         loop {
             let point = line.point(at)
@@ -101,27 +116,136 @@ pub fn TerrainSight.clearance(sight: TerrainSight, field: map.base.HeightField, 
     least
 }
 
+/// What can be said of a line of sight without its exact clearance.
+@derive(Copy, Eq)
+enum Sighted {
+    /// It stays above the ground from end to end.
+    Clear
+    /// Somewhere it lies deeper than the band below the ground.
+    Hidden
+    /// Its clearance decides. Only between these two shares of the way from the eye the ground may come near the line.
+    Open { from: f32, to: f32 }
+}
+
+/// More than all rounding along a line comes to: a place is off by at most a thousandth of a cell, and the ground rises by at most 25.5 in one.
+priv const SURE: f32 = 0.05f32
+
+/// What `TerrainSight.judge` says, and how far from its eye that holds.
+@derive(Copy, Eq)
+struct SaidAround { said: Sighted, reach: f32 }
+
+/// Where a cone is wider than this around the line, the ground in it is asked by blocks alone.
+priv const WIDEST: f32 = 2.0f32
+
+/// Whether the line to `target` is seen or hidden for certain, from `eye` and from every other eye that is at most `reach` away: whoever goes a little asks again only for the lines that are neither. `Clear` means that `clearance` is not negative, `Hidden` that it
+/// is `-band_`, and `Open` that it isn't negative outside of a stretch of the way. The lines of all those eyes lie in a cone that is `reach` wide at the eye and comes to a point at the target. A reach that is large beside the way counts as none.
+fn TerrainSight.judge(sight: TerrainSight, field: map.base.HeightField, eye: [f32; 3], target: [f32; 3], skip_: f32, band_: f32, reach_: f32) -> SaidAround {
+    let (band, skip) = (band_.max(0.0f32), skip_.max(0.0f32))
+    if sight.levels.is_empty() { return SaidAround { said: .Clear, reach: reach_ } }
+    let width = sight.width.to_f32()
+    let dx = target[0] - eye[0]
+    dx = dx - width * (dx / width).round()
+    let dz = target[2] - eye[2]
+    let length = dx.hypot(dz)
+    if !(length.is_finite() && length - skip > 0.0f32) { return SaidAround { said: .Clear, reach: 0.0f32 } }
+    // Beyond half the map an eye sees the target on its other side.
+    let reach = if length > 8.0f32 * (reach_ + skip) && dx.abs() + reach_ < width * 0.5f32 { reach_ } else { 0.0f32 }
+    // The other eyes are farther from the target or nearer to it, so their lines end a little later or sooner.
+    let (end, sooner) = (length - skip * (length / (length + reach)), length - skip * (length / (length - reach)))
+    let line = Line { eye, slope: (target[1] - eye[1]) / length, direction: [dx / length, dz / length] }
+    let (roof, lowest) = (sight.ceiling + SURE, eye[1] - reach)
+    let u = 0.0f32
+    if !(lowest <= roof) { if line.slope < 0.0f32 { u = ((lowest - roof) / -line.slope).floor() } else { return SaidAround { said: .Clear, reach } } }
+    let (deep, last) = (-band - SURE, sight.levels.len() - 1)
+    let (from, to, held): (f32, f32, u64) = (length, 0.0f32, 0)
+    while u < end {
+        let wide = reach * (1.0f32 - u / length)
+        let index = std.num.min(held, last)
+        let clear = sight.clear_step(line, index, u, end, SURE, wide)
+        if clear is .Some(_) {
+            while index < last && clear != .Some(end) && sight.clear_step(line, index + 1, u, end, SURE, wide) is .Some(further) {
+                index += 1
+                clear = .Some(further)
+            }
+        } else {
+            while index > 0 && clear is .None {
+                index -= 1
+                clear = sight.clear_step(line, index, u, end, SURE, wide)
+            }
+        }
+        held = index
+        if clear is .Some(next) {
+            u = next
+            continue
+        }
+        let stop = past(u, (u + 1.0f32).min(end))
+        let is_near = wide > WIDEST
+        // Another eye's line lies this much deeper or higher over its own ground than this one's.
+        let sway = if wide > 0.0f32 && !is_near { wide * 1.0f32.hypot(sight.steepest(field, line.point(u), line.point(stop), wide)) } else { 0.0f32 }
+        let at = u
+        while !(wide > WIDEST) {
+            let point = line.point(at)
+            let over = line.height(at) - field.surface_height(point[0], point[1])
+            if over + sway <= deep && at <= sooner { return SaidAround { said: .Hidden, reach } }
+            if over - sway < SURE { is_near = true }
+            if at >= stop { break }
+            // Between two bends the ground is straight, so only there it can be nearest. Whoever looks for ground that hides the line may miss some: then the clearance says it.
+            at = if is_near { stop } else { past(at, (at + next_break(line.point(at), line.direction)).min(stop)) }
+        }
+        if is_near {
+            from = from.min(u)
+            to = stop
+        }
+        u = stop
+    }
+    SaidAround { said: if to > 0.0f32 { .Open { from: from / length, to: to / length } } else { .Clear }, reach }
+}
+
+/// How much the ground rises at most over one cell, in the cells within `wide` of a piece of a line.
+priv fn TerrainSight.steepest(sight: TerrainSight, field: map.base.HeightField, from: [f32; 2], to: [f32; 2], wide: f32) -> f32 {
+    let (width, top) = (sight.width.to_i64(), sight.rows.to_i64() - 1)
+    let (west, east) = ((from[0].min(to[0]) - wide).floor().to_i64(), (from[0].max(to[0]) + wide).floor().to_i64() + 1)
+    let south = std.num.min(std.num.max((from[1].min(to[1]) - wide).floor().to_i64(), 0), top - 1)
+    let north = std.num.min(std.num.max((from[1].max(to[1]) + wide).floor().to_i64() + 1, south + 1), top)
+    let (along, up): (i32, i32) = (0, 0)
+    for row in south..north + 1 {
+        let line = ((top - row) * width).to_u64()
+        for cell in west..east + 1 {
+            let own = field.values[line + game.number.rem_euclid(cell, width).to_u64()].to_i32()
+            if cell < east { along = std.num.max(along, (field.values[line + game.number.rem_euclid(cell + 1, width).to_u64()].to_i32() - own).abs()) }
+            if row < north { up = std.num.max(up, (field.values[line - width.to_u64() + game.number.rem_euclid(cell, width).to_u64()].to_i32() - own).abs()) }
+        }
+    }
+    along.to_f32().hypot(up.to_f32()) * map.base.HEIGHT_SCALE
+}
+
+/// Where a step of a level ends that begins at `u`, if the line and all within `wide` of it stay above the ground by `band`.
+fn TerrainSight.clear_step(sight: TerrainSight, line: Line, index: u64, u: f32, end: f32, band: f32, wide: f32) -> Option<f32> {
+    let next = past(u, (u + (2u32 << index.to_u32()).to_f32()).min(end))
+    if line.height(u).min(line.height(next)) - wide - sight.block_high(index, line.point(u), line.point(next), wide) >= band { .Some(next) } else { .None }
+}
+
 @derive(Copy)
-priv struct Line { eye: [f32; 3], slope: f32, direction: [f32; 2] }
-priv fn Line.height(line: Line, u: f32) -> f32 { line.eye[1] + line.slope * u }
-priv fn Line.point(line: Line, u: f32) -> [f32; 2] { [line.eye[0] + line.direction[0] * u, line.eye[2] + line.direction[1] * u] }
+struct Line { eye: [f32; 3], slope: f32, direction: [f32; 2] }
+fn Line.height(line: Line, u: f32) -> f32 { line.eye[1] + line.slope * u }
+fn Line.point(line: Line, u: f32) -> [f32; 2] { [line.eye[0] + line.direction[0] * u, line.eye[2] + line.direction[1] * u] }
 
 priv fn TerrainSight.block_row(sight: TerrainSight, z: f32, shift: u32, rows: u32) -> u32 {
     let row = std.num.max(std.num.min(z.floor().to_i64(), sight.rows.to_i64() - 2), 0).to_u32()
     std.num.min(row >> shift, rows - 1)
 }
 
-/// The highest ground in the blocks of a level that a piece of the line crosses.
-priv fn TerrainSight.block_high(sight: TerrainSight, index: u64, from: [f32; 2], to: [f32; 2]) -> f32 {
+/// The highest ground in the blocks of a level that a piece of the line crosses, or comes within `wide` of.
+priv fn TerrainSight.block_high(sight: TerrainSight, index: u64, from: [f32; 2], to: [f32; 2], wide: f32) -> f32 {
     let level: view Level = sight.levels[index]
     let shift = index.to_u32() + 1
     let width = sight.width.to_i64()
-    let (low_row, high_row) = (sight.block_row(from[1].min(to[1]), shift, level.rows), sight.block_row(from[1].max(to[1]), shift, level.rows))
-    let last_cell = from[0].max(to[0]).floor().to_i64()
-    let cell = from[0].min(to[0]).floor().to_i64()
+    let (low_row, high_row) = (sight.block_row(from[1].min(to[1]) - wide, shift, level.rows), sight.block_row(from[1].max(to[1]) + wide, shift, level.rows))
+    let last_cell = (from[0].max(to[0]) + wide).floor().to_i64()
+    let cell = (from[0].min(to[0]) - wide).floor().to_i64()
     let high: u8 = 0
     loop {
-        let column = game.number.rem_euclid(cell, width)
+        let column = if cell >= 0 && cell < width { cell } else { game.number.rem_euclid(cell, width) }
         let block = std.num.min(column.to_u32() >> shift, level.columns - 1)
         for row in low_row..high_row + 1 { high = std.num.max(high, level.most[(row * level.columns + block).to_u64()]) }
         let block_end = std.num.min(((block + 1) << shift).to_i64(), width)
@@ -132,7 +256,7 @@ priv fn TerrainSight.block_high(sight: TerrainSight, index: u64, from: [f32; 2],
 }
 
 /// How far it is to where the ground bends next: the side of a cell, or the diagonal in it.
-priv fn next_break(from: [f32; 2], direction: [f32; 2]) -> f32 {
+fn next_break(from: [f32; 2], direction: [f32; 2]) -> f32 {
     let start: [f32; 2] = [0.0, 0.0]
     for axis in 0u64..2 {
         let ahead = from[axis] + direction[axis] * NEAR_STEP

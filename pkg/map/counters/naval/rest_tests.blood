@@ -140,7 +140,96 @@ test "transports of battles of which too little is known" {
     assert stack_offset(3, 20.0) == .Some(60.0f32) && stack_offset(1, 20.5) is .None && stack_offset(0x7fff_ffff, 2.0) is .None
 }
 
-priv fn made_result(lists: [Option<bool>; 3]) -> ResultFacts { ResultFacts { lists, is_port_strike: false, is_air_strike: false, is_about_convoys: false, is_ready: false, winner: 1, loser: 2, is_present: true } }
+priv fn made_result(lists: [Option<bool>; 3]) -> ResultFacts {
+    ResultFacts {
+        lists, is_port_strike: false, is_air_strike: false, is_about_convoys: false, is_ready: false, winner: 1, loser: 2, is_present: true
+        report: Report { id: 71, province: 50, appeared: 43, viewer: 2 }, retires: 43 + 24 * 7
+    }
+}
+
+test "a naval report lasts from its hour to the daily sweep, including a mod's own days" {
+    let result = made_result([.Some(true), .Some(false), .Some(true)])
+    let cleared = Dismissals {}
+    let born = game.time.HOUR_EPOCH + 1942 * 365 * 24 + 19
+    result.report.appeared = born
+    for days in [7i32, 30, 120, 13] {
+        result.retires = born + days * 24
+        let midnight = result.retires - 19
+        assert !result.shows(born - 1, cleared) && result.shows(born, cleared)
+        assert result.shows(midnight - 1, cleared) && !result.shows(midnight, cleared)
+        assert !result.shows(born + 20 * 365 * 24, cleared) && result.shows(born + 2, cleared)
+    }
+}
+
+test "a naval dismissal lasts until a rewind across the click, by merged result and by viewer" {
+    let result = made_result([.Some(true), .Some(false), .Some(true)])
+    let cleared = Dismissals {}
+    cleared.dismiss(2, .Result(71), 75)
+    assert !cleared.rewind(75) && !result.shows(75, cleared) && !result.shows(80, cleared)
+    let other = result
+    other.report.viewer = 8
+    assert other.shows(75, cleared)
+    let merged = result
+    merged.report.appeared = 77
+    assert merged.shows(77, cleared)
+    // The result window stayed open while its icon was switched off.
+    cleared.dismiss(2, .Result(71), 81)
+    assert !merged.shows(81, cleared)
+    assert cleared.rewind(80) && !result.shows(80, cleared) && merged.shows(81, cleared)
+    assert cleared.rewind(74) && result.shows(74, cleared) && result.shows(90, cleared)
+    cleared.dismiss(2, .Result(71), 91)
+    assert cleared.rewind(1) && result.shows(91, cleared)
+}
+
+test "a dispatch in a province takes in arrivals and merges up to the hour of confirmation" {
+    let first = made_result([.Some(true), .Some(false), .Some(true)])
+    let merged = first
+    merged.report.appeared = 78
+    let arrival = first
+    arrival.report.id = 72
+    arrival.report.appeared = 80
+    let elsewhere = first
+    elsewhere.report.province = 51
+    let foreign = first
+    foreign.report.viewer = 3
+    let later = first
+    later.report.appeared = 81
+    let cleared = Dismissals {}
+    cleared.dismiss(2, .Province(50), 80)
+    assert !merged.shows(80, cleared) && !arrival.shows(80, cleared)
+    assert elsewhere.shows(80, cleared) && foreign.shows(80, cleared) && later.shows(81, cleared)
+    cleared.dismiss(2, .Province(50), 88)
+    assert !later.shows(88, cleared)
+    assert cleared.rewind(87) && later.shows(88, cleared) && !arrival.shows(88, cleared)
+    assert cleared.rewind(79) && merged.shows(80, cleared) && arrival.shows(80, cleared)
+}
+
+test "a pile changes its frame, kind and first clickable report together without reading another hour" {
+    let sea = SeaResults.nothing()
+    let first = made_result([.Some(true), .Some(false), .Some(true)])
+    let second = made_result([.Some(false), .Some(true), .Some(true)])
+    second.report.id = 72
+    second.is_port_strike = true
+    sea.visible = [first, second]
+    let icon = ResultIcon { province: 50, place: [0.0f32; 3], results: map.gui.files.Span { from: 0, to: 2 }, sprite: 2, frame: 2 }
+    let hits = SeaHits.nothing()
+    let cleared = Dismissals {}
+    let both = hits.reports.add(sea, icon, 62, cleared)
+    assert both is .Some(pile) && pile.sprite == 2 && pile.frame == 2 && hits.reports_of(71).len() == 2
+    cleared.dismiss(2, .Result(71), 62)
+    hits.clear()
+    let last = hits.reports.add(sea, icon, 62, cleared)
+    assert last is .Some(pile) && pile.sprite == 1 && pile.frame == 0 && hits.reports_of(71).is_empty() && hits.reports_of(72).len() == 1
+    cleared.dismiss(2, .Result(72), 62)
+    hits.clear()
+    assert hits.reports.add(sea, icon, 62, cleared) is .None
+    assert cleared.rewind(61) && hits.reports.add(sea, icon, 62, cleared) is .Some(_) && hits.reports_of(71).len() == 2
+}
+
+priv fn result_look(results: [ResultFacts], held: u64) -> (str, u32) fails { record.Invalid } {
+    let (sprite, frame) = result_frame(results, held)?
+    (RESULT_SPRITES[sprite].clone(), frame)
+}
 
 test "which results of battles are shown" {
     assert made_result([.Some(true), .None, .Some(true)]).is_visible() == .Some(true) && made_result([.Some(false), .None, .Some(true)]).is_visible() is .None

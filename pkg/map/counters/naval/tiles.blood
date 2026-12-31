@@ -134,7 +134,7 @@ fn NavyKit.put_hits(kit: NavyKit, tile: NavyTile, own: Flotilla, hit: TileHit, o
         let found = map.gui.sprites.hit_rectangle(window, held.path, tile.held, origin, now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
         let .Some(lies) = found else { continue }
         let control = if own.is_port { kit.port_control(held.path) } else { kit.sea_control(held.path) }
-        canvas.hits.parts.push(ForceHit { control, flotilla: number, rect: lies.rect, reach: lies.area, is_supported: lies.supported, spot: held.path, is_disabled: lies.disabled })
+        canvas.hits.parts.push(ForceHit { control, flotilla: number, rect: lies.rect, reach: lies.area, is_supported: lies.supported, spot: held.path, is_disabled: lies.disabled, has_words: map.gui.sprites.AuthoredTip.is_given(window.element(held.path).common, lies.disabled) })
     }
     let detail: ForceDetail = if own.is_port { .InPort { country: own.country, visibility: own.byte, is_enemy: if own.plate is .Some(side) { .Some(side == .Enemy) } else { .None }, orders: own.orders } } else { .AtSea { is_ours: hit.is_ours, is_coarse: own.coarse, is_hidden: own.hidden } }
     let unit = map.gui.sprites.UnitHit { ours: hit.is_ours, port: own.is_port, rect: hit.rect, kind: .TaskForce, members: own.members.clone(), layer: hit.layer, plate: hit.plate }

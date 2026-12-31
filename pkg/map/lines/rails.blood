@@ -130,6 +130,27 @@ priv fn RailNetwork.mark(mut network: RailNetwork, province: u32, kind: u8) {
     network.kinds[province.to_u64()] = network.kinds[province.to_u64()] | kind
 }
 
+/// Gives a railway of the finished network another level. False when that joins or parts provinces: then the network is made from the start.
+pub fn RailNetwork.changes_level(mut network: RailNetwork, from_: u32, to: u32, level: i32) -> bool {
+    if from_ == to { return true }
+    let (first, end) = network.span(from_)
+    for at in first..end {
+        if network.neighbours[at] != to { continue }
+        if level <= 0 { return false }
+        network.levels[at] = level
+        return true
+    }
+    level <= 0
+}
+/// Says of the finished network whether a railway may end in a province.
+pub fn RailNetwork.names_source(mut network: RailNetwork, province: u32, is_source: bool) { network.names(province, IS_SOURCE, is_source) }
+/// The same for a port.
+pub fn RailNetwork.names_port(mut network: RailNetwork, province: u32, is_port: bool) { network.names(province, IS_PORT, is_port) }
+priv fn RailNetwork.names(mut network: RailNetwork, province: u32, kind: u8, is_so: bool) {
+    if is_so { return network.mark(province, kind) }
+    if province.to_u64() < network.kinds.len() { network.kinds[province.to_u64()] = network.kinds[province.to_u64()] & ~kind }
+}
+
 /// Ends the hour. Everything below holds from here on.
 pub fn RailNetwork.finish(mut network: RailNetwork) {
     let is_rising = true

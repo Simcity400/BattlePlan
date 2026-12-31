@@ -91,4 +91,22 @@ test "native game status shows unread fixed keywords and build warnings" {
     let known_build = known_game.build(known_loc, .Some("1.20.2.1"))
     assert known_build.recognised && known_build.warning.is_none()
     assert !known_build.withheld.any({ one => one.part == "fixed keywords" })
+    assert !known_game.progress_steps(known_loc).any({ pair => pair.0 == "columns_withheld" })
+}
+
+test "native progress summarizes thousands of withheld columns in one step while status keeps every column" {
+    let file = minimal_elf()?
+    let unknown_id = exe.build.Identity { size: 72663241, sha256: [9u8; 32] }
+    let located = exe.sites.Located.of_native(file, exe.sites.NativeSites { places: [], missing: [], merged: [], objects: .Known }, unknown_id.sha256, 0x10000000)
+    let base_sites = located.withheld().len()
+    for i in 0u64..3496 {
+        located.missing_columns.push(exe.sites.MissingColumn { table: 5, number: i, name: "T.col_$i", reason: "unresolved" })
+    }
+    let game = NativeGame { stand: NativeStand { refusals: [], watched: [], entered: [] }, library: [0u8; 32], identity: unknown_id, withheld: [WithheldPart { part: KEYWORDS, reason: "bounds changed" }] }
+    let build = game.build(located, .Some("1.20.3.0"))
+    let steps = game.progress_steps(located)
+    assert build.withheld.len() == base_sites + 3497
+    assert steps.len() == base_sites + 2
+    assert steps[base_sites] == ("columns_withheld", .Some(3496))
+    assert steps[base_sites + 1] == ("fixed keywords: bounds changed", .None)
 }

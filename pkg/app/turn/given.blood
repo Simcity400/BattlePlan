@@ -6,7 +6,7 @@ fn first<T>(list: [T]) -> Option<view T> from { list } { if list.is_empty() { .N
 fn words(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }
 
 /// The map stands on the page now, or its plate does.
-fn has_map(state: settings.app.App) -> bool { state.page() is .Map && state.campaigns().shown() is .Some(_) }
+fn has_map(state: settings.app.App) -> bool { state.page() is .Map && (state.starting().is_some() || state.campaigns().shown() is .Some(_)) }
 fn bars_given(state: settings.app.App, surfaces: app.menus.Surfaces, menus: app.menus.Menus, shell: Shell, head: Heading, said: Said) -> app.bars.Given from { state, surfaces, menus, head, said } {
     app.bars.Given {
         app: state, popups: surfaces.popups, shape: shell.shape, brand: said.brand,
@@ -40,13 +40,14 @@ priv fn mods_of(asked: Asked) -> app.pages.Mods from { asked } {
     if asked.mods.is_empty() { return if asked.is_mods_asked { .Reading } else { .Unread } }
     .Read(asked.mods[0])
 }
-fn pages_given(state: settings.app.App, bars: app.bars.Bars, version: str, kinds: dash.kinds.Kinds, asked: Asked, head: Heading, said: Said) -> app.pages.Given from { state, bars, version, kinds, asked, head, said } {
-
+/// `aircraft`: `a.aircraft.list()`, in a line of its own at every caller, because this lends it.
+fn pages_given(state: settings.app.App, bars: app.bars.Bars, version: str, kinds: dash.kinds.Kinds, asked: Asked, head: Heading, said: Said, aircraft: app.pages.AircraftList) -> app.pages.Given from { state, bars, version, kinds, asked, head, said, aircraft } {
     let is_welcome = !said.plate.is_empty() && said.plate[0] is .Welcome
-    // The list of aircraft comes with the map.
     app.pages.Given {
         app: state, bars, version, game: asked.game, kinds, is_welcome, brand: said.brand, mods: mods_of(asked), mod_notes: said.mod_notes, countries: head.coloured, is_countries_pending: head.is_pending, countries_failed: words(head.failed)
         encoders: first(asked.encoders), report: words(said.report), samples: first(asked.samples), fonts: asked.families, uses: said.uses, inspected: said.inspected
+        aircraft: .Some(aircraft)
+        different: if asked.different is .Some((folder, _)) { .Some(folder) } else { .None }
     }
 }
 /// The list of widgets beside its shelf. A line of its own at every caller, because `dialogs_given` lends it:

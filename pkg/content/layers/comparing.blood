@@ -197,7 +197,7 @@ fn Mount.begin_comparing(mount: Mount) -> Comparing needs { content.Reading } {
     for layer in 0..mount.layers.len() {
         let inventory: view Inventory = mount.layers[layer].inventory
         if mount.layers[layer].art_unmounted is .Some(_) || inventory.digested is .Some(_) { continue }
-        for at in 0..inventory.members.len() { if inventory.members[at].covered { own.left.push((layer, at)) } }
+        for at in 0..inventory.count() { if inventory.is_covered(at) { own.left.push((layer, at)) } }
     }
     own.share_out(mount)
     own
@@ -251,14 +251,16 @@ priv fn unread_within(book: HashBook, layer: Layer, group: [(u64, u64)]) -> Unre
     if records.is_empty() { .Nothing } else { .Records { path, stamp, records } }
 }
 /// What one of `Comparing.turns` has to read. A file with a known digest is left to the comparison itself, which also asks whether it has other names.
-priv fn Comparing.unread(own: Comparing, mount: Mount, turn: (u64, u64)) -> Unread {
+fn Comparing.unread(own: Comparing, mount: Mount, turn: (u64, u64)) -> Unread needs { std.sys.Fs } {
     let (layer, at) = own.left[turn.0]
     let of: view Layer = mount.layers[layer]
     if !(of.source is .Folder(_)) { return unread_within(own.book, of, own.left[turn.0..turn.1]) }
-    let member: view Member = of.inventory.members[at]
+    let member = of.inventory.member(at)
     let .Ok(name) = (try text_of(of.inventory.path(at))) else { return .Nothing }
     let path = joined(of.path(), name)
-    if !member.link && member.stamp is .Some(stamp) && book_known(own.book, book_name(path), stamp) is .Some(_) { return .Nothing }
+    // Behind a link the entry's own stamp says nothing of the file: the file itself is asked.
+    let now = if member.link { (try stamp_of(path)).ok() } else { member.stamp }
+    if now is .Some(stamp) && book_known(own.book, book_name(path), stamp) is .Some(_) { return .Nothing }
     .File(path)
 }
 /// See `Mount.read_beside`. False where it was ended before, or the system gave no thread.
@@ -270,7 +272,7 @@ fn Comparing.read_all(mut own: Comparing, mount: Mount, stop: Stop, readers: u64
     own.next += done
     own.next == own.turns.len()
 }
-priv fn Inventory.record_of(inventory: Inventory, at: u64) -> Option<Record> { if inventory.archive is .Some(contents) { .Some(contents.records[inventory.members[at].record].clone()) } else { .None } }
+priv fn Inventory.record_of(inventory: Inventory, at: u64) -> Option<Record> { if inventory.archive is .Some(contents) { .Some(contents.records[inventory.member(at).record].clone()) } else { .None } }
 
 /// The digests are known: weigh them directly against `mount.layers` when the installation still stands, deferring disk writes of the hash book and layer caches until `keep_made`.
 priv fn Mount.finish_comparing(mount: Mount, move known: Vec<Comparing>, stop: Stop) -> Weighed needs { content.Reading } fails { content.Failure } {

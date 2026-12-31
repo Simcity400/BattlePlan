@@ -155,13 +155,16 @@ fn Brush.list(brush: Brush, own: Counter, abilities: [AbilityShown], portrait: O
 
 /// The small picture of its kind, in the colour of its side.
 priv fn Brush.put_kind(brush: Brush, mut out: Vec<Stroke>, own: Counter, child: Child) {
-    let (.Some(pick), .Some(side), .Some(picture)) = (own.kind_shown, own.side, brush.part.types_picture) else { return }
+    let (.Some(pick), .Some(picture)) = (own.kind_shown, brush.part.types_picture) else { return }
     let .Some(cell) = pick.cell else { return }
     if !pick.is_declared { return }
     let size = brush.part.types.frame_size(cell)
+    // Without diplomacy the template still identifies the unit. Draw its
+    // own sprite without applying an allegiance colour.
+    let tint = if own.side is .Some(side) { brush.part.defines.type_colours.of(side) } else { PLAIN }
     out.push(Stroke {
         part: .Child(.TypeIcon), order: child.order, rank: child.rank, at: child.at
-        what: .Cell { picture, uv: brush.part.types.uv(cell), size: [size[0] * child.scale, size[1] * child.scale], colour: brush.part.defines.type_colours.of(side) }
+        what: .Cell { picture, uv: brush.part.types.uv(cell), size: [size[0] * child.scale, size[1] * child.scale], colour: tint }
     })
 }
 

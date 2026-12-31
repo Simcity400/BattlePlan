@@ -346,7 +346,7 @@ priv fn every_scope(world: script.triggers.World) -> Vec<script.triggers.Scope> 
         for at in spread(all.len(), 5) { out.push(.Country(all[at])) }
     }
     if rows.is_complete(.States) { for at in spread(rows.states.len(), 4) { out.push(.State(rows.states[at].id)) } }
-    if rows.is_complete(.Characters) { for at in spread(rows.characters.len(), 3) { out.push(.Character(rows.characters[at].id)) } }
+    if rows.is_complete(.Characters) { for at in spread(rows.characters.len(), 3) { out.push(.Character(rows.characters.id(at))) } }
     if rows.is_complete(.UnitLeaders) {
         let second = false
         for at in spread(rows.unit_leaders.len(), 4) {

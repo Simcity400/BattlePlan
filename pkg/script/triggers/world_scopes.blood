@@ -31,10 +31,10 @@ priv fn World.row_of_country<T: record.rows.Row>(world: World, mut notes: Notes,
 }
 
 /// The word a script calls the character.
-fn World.script_name(world: World, row: CharacterRow) -> Option<[u8]> from { world } {
+fn World.script_name(world: World, name_token: i32) -> Option<[u8]> from { world } {
     world.look_at(.LexicalTokens)
-    if row.name_token_id < 0 { return .None }
-    let .Some(at) = world.rows.lexical_tokens.place(row.name_token_id.to_u32()) else { return .None }
+    if name_token < 0 { return .None }
+    let .Some(at) = world.rows.lexical_tokens.place(name_token.to_u32()) else { return .None }
     let literal = world.rows.lexical_tokens.literal(at)
     if std.bytes.is_valid_utf8(literal) { .Some(literal) } else { .None }
 }
@@ -294,7 +294,7 @@ priv fn World.character_named(world: World, mut notes: Notes, token: str, contex
     if !world.is_complete(.LexicalTokens) { fail .Missing(world.wanting(mut notes, .LexicalTokens, "", .None, "character lookup lacks its lexical tokens input")) }
     world.note_nameless(mut notes)
     let places: Vec<u64> = world.characters_called(token)
-    for at in places { if world.slot(mut notes, world.rows.characters[at].country) == .Some(country) { return .Character(world.rows.characters[at].id) } }
+    for at in places { if world.slot(mut notes, world.rows.characters.country(at)) == .Some(country) { return .Character(world.rows.characters.id(at)) } }
     let who = world.describe(mut notes, .Country(country))
     let why = "character $token is not a character of $who"
     if world.is_complete(.Characters) { fail .Nothing(why) }

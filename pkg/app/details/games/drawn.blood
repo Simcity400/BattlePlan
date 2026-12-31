@@ -1,5 +1,4 @@
-/// What the app draws over a window of the game or in its place: which copy of a design is shown, the buttons for copies that an installed window may lack, pictures that are missing, the ring of the
-/// keyboard, and the reason where there is no window. And what of all of it, the game's own controls among it, is said to those who can't see it.
+/// The focus ring and the places presented to keyboard and screen reader users.
 ///
 /// Everything is laid out in pixels from the upper left corner of the app's window.
 namespace app.details.games
@@ -12,15 +11,12 @@ fn game_key(hit: Hit) -> draw.marks.Key {
     match hit {
         .Close => draw.marks.Key.of("game close")
         .Body => draw.marks.Key.of("game body")
-        .PreviousDesign => draw.marks.Key.of("previous design")
-        .NextDesign => draw.marks.Key.of("next design")
-        .DesignButton => draw.marks.Key.of("design action")
         .Region(at) => draw.marks.Key.of(("game region focus", at))
     }
 }
 
-/// `buttons`: the app's own, where a press meets them before the game's window. `action`: the word on the button for a copy, one or none.
-struct GameLaid { plan: app.details.Plan = app.details.Plan {}, buttons: Vec<(draw.marks.Rect, Hit)> = [], action: Vec<(draw.marks.Rect, draw.text.Line)> = [], laid_for: Option<draw.marks.Stamp> = .None }
+/// `buttons`: the app's own, where a press meets them before the game's window.
+struct GameLaid { plan: app.details.Plan = app.details.Plan {}, buttons: Vec<(draw.marks.Rect, Hit)> = [], laid_for: Option<draw.marks.Stamp> = .None }
 fn GameLaid.button_at(laid: GameLaid, at: draw.marks.Point) -> Option<Hit> {
     for back in 0..laid.buttons.len() {
         let own = laid.buttons[laid.buttons.len() - 1 - back]
@@ -37,9 +33,8 @@ priv fn put_missing(mut plan: app.details.Plan, key: draw.marks.Key, rect: draw.
 /// Lays it out again where something of it is another. True: it was. `title`: of the app's window.
 fn GameHeld.lay_over(mut g: GameHeld, title: str, width: f32, height: f32, cx: widget.core.Cx) -> bool needs { draw.text.Measure } {
     let version: u64 = if g.picture() is .Some(own) { own.version } else { 0 }
-    let copies = g.state.version() ?? (std.u64.MAX, 0u64)
     let tip: str = if g.pointing.tip() is .Some(own) { own.text.clone() } else { "" }
-    let stamp = draw.marks.Stamp.of(((version, width, height, cx.look), (g.spread.corner.x, g.spread.corner.y, g.spread.scale), (copies.0, copies.1, g.state.seen.is_draft, g.shown_hour()), (title.clone(), if g.picture() is .None { g.note() } else { "" }, tip, g.tip ?? draw.marks.Rect {})))
+    let stamp = draw.marks.Stamp.of(((version, width, height, cx.look), (g.spread.corner.x, g.spread.corner.y, g.spread.scale), g.shown_hour(), (title.clone(), if g.picture() is .None { g.note() } else { "" }, tip, g.tip ?? draw.marks.Rect {})))
     if g.laid.laid_for == .Some(stamp) { return false }
     let laid = GameLaid { laid_for: .Some(stamp) }
     let body = draw.marks.Rect.of(0.0, 0.0, width, height)
@@ -48,7 +43,6 @@ fn GameHeld.lay_over(mut g: GameHeld, title: str, width: f32, height: f32, cx: w
     let close: Option<draw.marks.Rect> = if g.own_close() { .Some(draw.marks.Rect.from_size(width - pad - side, pad, side, side)) } else { .None }
     if g.picture() is .Some(shown) {
         laid.plan.say(.Body, .Group, title, .Some(if g.refused is .Some(why) { why.clone() } else { value.date.format_date_time(g.shown_hour()) }), body, false)
-        g.put_design(mut laid, shown, body, cx)
         for at in 0..shown.placeholders.len() {
             let rect = g.spread.rect(shown.placeholders[at].rect)
             put_missing(mut laid.plan, draw.marks.Key.of(("game placeholder", at)), rect, cx)
@@ -71,54 +65,6 @@ fn GameHeld.lay_over(mut g: GameHeld, title: str, width: f32, height: f32, cx: w
     g.revision += 1
     true
 }
-/// Which copy is shown, with the arrows from one to the next and the button for a copy, from the right to the left beside the window's own button to close it.
-fn GameHeld.put_design(g: GameHeld, mut laid: GameLaid, shown: map.windows.host.Composition, body: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure } {
-    let .Some(copies) = g.state.version() else { return }
-    let c = cx.styles.chrome
-    let (pad, is_draft) = (cx.space(.Sm), g.state.seen.is_draft)
-    let side = c.icon_button_size.min(c.designer_button_size * g.spread.scale)
-    let (top_of, foot) = (g.spread.corner.y, g.spread.corner.y + c.designer_header_height * g.spread.scale)
-    let beside: Option<draw.marks.Rect> = .None
-    for own in shown.regions {
-        if !(control_of(own) is .Some(.Close)) { continue }
-        let rect = g.spread.rect(own.rect)
-        if rect.y0 < foot && (if beside is .Some(held) { rect.x0 < held.x0 } else { true }) { beside = .Some(rect) }
-    }
-    let around = beside ?? draw.marks.Rect.of(body.x1, top_of, body.x1, foot)
-    let top = around.y0 + app.details.half(around.height() - side)
-    let right = around.x0 - pad * 2.0
-    let can_turn = copies.1 > 0 && !is_draft
-    // They are read out from the left to the right.
-    let spots: Vec<(draw.acts.DetailAct, window.access.Role, str, draw.marks.Rect, bool)> = []
-    if g.needs_button() {
-        let label = if is_draft { "Reset" } else { "Duplicate" }
-        let width = cx.width(label, c.button_font) + pad * 2.0
-        let rect = draw.marks.Rect.from_size(right - width, top, width, side)
-        laid.action.push((rect, cx.shape(label, c.button_font, .Some(width))))
-        laid.buttons.push((rect, .DesignButton))
-        spots.push((.DesignButton, .Button, label, rect, true))
-        right = if can_turn { rect.x0 } else { rect.x0 - pad }
-    }
-    if can_turn {
-        for (hit, act, icon, name) in [(Hit.NextDesign, draw.acts.DetailAct.NextDesign, draw.icons.Icon.ChevronRight, "Next design"), (Hit.PreviousDesign, draw.acts.DetailAct.PreviousDesign, draw.icons.Icon.ChevronLeft, "Previous design")] {
-            right -= side
-            let rect = draw.marks.Rect.from_size(right, top, side, side)
-            laid.plan.icon(game_key(hit).child("glyph"), rect.centred(glyph_side(cx), glyph_side(cx)), icon, c.quiet_ink)
-            laid.buttons.push((rect, hit))
-            spots.push((act, .Button, name.clone(), rect, true))
-        }
-    }
-    let is_edited = shown.told.is_edited
-    let words = g.state.origin(is_edited)
-    let ink: draw.style.ColourRole = if is_draft || is_edited || copies.0 != 0 { .AccentInk } else { c.quiet_ink }
-    let width = laid.plan.put(game_key(.Body).child("design origin"), words, .Label, ink, right, top, side, .End, .Some(body.width() * c.designer_label_ratio), cx)
-    spots.push((.Title, .Label, words, draw.marks.Rect.from_size(right - width, top, width, side), false))
-    for back in 0..spots.len() {
-        let own = spots[spots.len() - 1 - back]
-        laid.plan.say(own.0, own.1, own.2, .None, own.3, own.4)
-    }
-}
-priv fn glyph_side(cx: widget.core.Cx) -> f32 { draw.controls.icon_button_size(cx.styles.chrome, .Regular).glyph }
 /// The game's own controls, and the lines in which the window tells what stands in it.
 fn say_regions(mut plan: app.details.Plan, shown: map.windows.host.Composition, spread: Spread, title: str, body: draw.marks.Rect) {
     for own in shown.regions {
@@ -144,10 +90,6 @@ fn GameHeld.draw_over(g: GameHeld, mut out: draw.marks.Out, width: f32, height: 
     let body = draw.marks.Rect.of(0.0, 0.0, width, height)
     out.part(draw.marks.Key.of("game window"), draw.marks.Stamp.of(((g.revision, cx.look), app.details.pointed_in(pointed, g.laid.plan.spots)))) { mut out =>
         g.laid.plan.draw(mut out, 0.0, body, pointed, cx)
-        for own in g.laid.action {
-            draw.controls.button(mut out, app.details.paint_of(cx), game_key(.DesignButton).child("face"), own.0, .Secondary, draw.controls.Live { ring: pointed.ring == .Some(draw.acts.DetailAct.DesignButton) })
-            out.text(game_key(.DesignButton), draw.marks.Point { x: own.0.x0 + app.details.half(own.0.width() - own.1.width).max(0.0), y: widget.core.baseline(own.0.y0, own.0.height(), own.1) }, own.1, cx.ink(draw.controls.ink(cx.styles.chrome, .Secondary)))
-        }
         for own in g.laid.buttons { if own.1 is .Close { app.details.draw_glyph(mut out, game_key(.Close), own.0, .Close, cx.styles.chrome.quiet_ink, cx) } }
         if g.ring_at(pointed) is .Some(own) { app.details.draw_ring(mut out, game_key(own.0).child("focus"), own.1, cx) }
     }
@@ -162,7 +104,6 @@ fn GameHeld.draw_over(g: GameHeld, mut out: draw.marks.Out, width: f32, height: 
 /// What has the ring, unless it is the button for a copy, which draws its own.
 priv fn GameHeld.ring_at(g: GameHeld, pointed: app.details.Pointed) -> Option<(Hit, draw.marks.Rect)> {
     let .Some(act) = pointed.ring else { return .None }
-    if act is .DesignButton { return .None }
     let .Some(hit) = g.hit_of(act) else { return .None }
     if hit is .Region(place) { return .Some((hit, g.spread.rect(g.regions()[place].rect))) }
     for own in g.laid.buttons { if own.1 == hit { return .Some((hit, own.0)) } }

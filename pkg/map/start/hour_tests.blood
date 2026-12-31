@@ -1,0 +1,55 @@
+namespace map.start
+
+test "one battalion type has one priority count across spellings" {
+    let priorities = Map.new<str, i32>()
+    priorities.insert("cavalry", 5)
+    priorities.insert("infantry", 3)
+    let formation = simulator.loadout.history.Formation { name: "Reserve", battalions: ["cavalry", "infantry", "Infantry"], icon: -1 }
+    assert counter(formation, priorities) == .Some("infantry")
+}
+
+test "the map reads the bookmark after its in-memory writer has gone" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.PoolTasks } {
+        let rows = Rows {}
+        let province: record.tables.domains.world.ProvinceRow = record.rows.Row.blank(uint.U128.from_u64(19))
+        province.owner = 3
+        province.state = 7
+        province.controller = 4
+        province.victory_points = 15
+        rows.provinces.push(province)
+        let on = open_hour(rows, 120)?
+        defer on.close()
+        assert on.container.path.is_empty() && on.container.still_holds()
+        let part = record.hour.Part { table: .Provinces, columns: [0, 1, 2, 3] }
+        let read = record.hour.rows_with(on, record.hour.Kept.nothing(), on.runs[0], [part], 120)
+        let .Ok(table) = read[0].rows else { assert false; return }
+        assert table.rows.len() == 1 && table.row_of(record.file.Key { high: 0, low: 19 }) == .Some(0)
+        let columns = record.rows.Row.columns<record.tables.domains.world.ProvinceRow>()
+        for (field, value) in [("owner", 3i64), ("state", 7i64), ("controller", 4i64), ("victory_points", 15i64)] {
+            let .Some(at) = columns.find_index({ column => column.name == field }) else { assert false; return }
+            assert table.columns[at].numbers[0] == value
+        }
+    }
+}
+
+test "a country's first colour changes neither its name nor its flags in the list" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("DAWN_UNION", "Dawn Union"), ("AAA", "Plain")])?
+    let starts = Map.new<str, simulator.loadout.history.CountryStart>()
+    starts.insert("AAA", simulator.loadout.history.CountryStart { cosmetic: .Some("DAWN_UNION"), ruling: .None, capital: .None, subjects: std.BTreeMap.new(), formations: [], deployments: [], fleets: [] })
+    let rows = Rows {}
+    let country: record.tables.domains.world.CountryRow = record.rows.Row.blank(uint.U128.from_u64(1))
+    country.canonical_slot = 1
+    country.tag = b"AAA".to_vec()
+    rows.countries.push(country)
+    let state: record.tables.domains.world.StateRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    state.owner = 1
+    rows.states.push(state)
+    let bare = rows.choices(starts, texts)
+    let look: record.tables.domains.presentation.CountryAppearanceRow = record.rows.Row.blank(uint.U128.from_u64(1))
+    look.cosmetic_tag = b"DAWN_UNION".to_vec()
+    look.overlord = -1
+    rows.appearance.push(look)
+    let coloured = rows.choices(starts, texts)
+    assert bare.len() == 1 && bare[0].name == "Dawn Union" && bare[0].flags.contains("DAWN_UNION")
+    assert coloured[0].name == bare[0].name && coloured[0].flags == bare[0].flags
+}

@@ -25,8 +25,7 @@ pub enum Unasked {
 @derive(Default, content.kept.Keep)
 pub struct Proof { priv doubts: Option<content.layers.reach.Catalogue> }
 
-/// Ask behind `Layers.kept`, never inside (`Layers.name_doubts`).
-pub fn Layers.proof_of(layers: Layers, folders: [str]) -> Proof needs { content.Reading } { Proof.of(layers.name_doubts().catalogue(folders)) }
+pub fn Layers.proof_of(layers: Layers, folders: [str]) -> Proof needs { content.Reading } { Proof.of(layers.doubts_in(folders)) }
 pub fn Proof.of(move doubts: content.layers.reach.Catalogue) -> Proof { Proof { doubts: .Some(doubts) } }
 /// Fails if today's definition of this name may be another one than the campaign's.
 pub fn Proof.holds(proof: Proof, name: str) fails { content.Refused } {

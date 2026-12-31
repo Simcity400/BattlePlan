@@ -395,7 +395,7 @@ def poisoned(run):
         judged = Judge(folder, run.WORK / "parity_z4.exe", run.apart())
         judged.session(SESSIONS[0])
         written, counted = sum(map(len, judged.journal.values())), int((folder / "count.txt").read_text())
-        judged.says(written == counted + 1, f"{written} hours are in the journal: the one at which the game stood, and the {counted} that the status had counted")
+        judged.says(written == counted, f"{written} hours are in the journal and the status counted {counted}, including the initial hour")
         judged.session(SESSIONS[1])
         judged.recordings()
         print("\n".join(judged.lines), flush=True)

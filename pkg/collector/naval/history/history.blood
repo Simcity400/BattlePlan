@@ -28,7 +28,7 @@ pub struct Tables {
 }
 
 /// What the last `read` has found of a table. Without an outcome it wasn't due.
-priv struct Found<R> { rows: Vec<R>, went: Option<engine.memory.Outcome> }
+struct Found<R> { rows: Vec<R>, went: Option<engine.memory.Outcome> }
 priv fn Found.nothing<R>() -> Found<R> { Found { rows: [], went: .None } }
 priv fn Found.clear<R>(mut found: Found<R>) {
     found.rows.clear()
@@ -45,10 +45,12 @@ pub struct History {
     priv ships: Found<engine.naval.SunkShipInfoRecord>
     priv ship_names: Vec<u8>
     priv results: Found<engine.naval.NavalCombatResultsRow>
+    priv identities: Option<Vec<u64>> = .None
     priv members: Found<engine.naval.MemberRow>
     priv countries: Found<engine.naval.CountryRow>
     priv details: Details
     priv detailed: Option<engine.memory.Outcome>
+    priv reports: Reports
     priv sources: Sources
     priv sourced: Option<Result<Vec<record.tables.domains.weather.NavalResultSourceRow>, engine.memory.Refused>>
     priv held: TellHeld
@@ -74,7 +76,7 @@ priv fn TellHeld.new() -> TellHeld {
 pub fn History.new(last: Option<u64>, mode: record.file.CaptureMode) -> History fails { engine.memory.Refused } {
     History {
         withheld: collector.memory.Withheld.nothing(), is_full: record.tables.Table.SunkShips.is_recorded_in(mode), supremacy: Found.nothing(), convoys: Found.nothing(), ships: Found.nothing(), ship_names: []
-        results: Found.nothing(), members: Found.nothing(), countries: Found.nothing(), details: Details.new(), detailed: .None, sources: Sources.new(last)?, sourced: .None, held: TellHeld.new()
+        results: Found.nothing(), members: Found.nothing(), countries: Found.nothing(), details: Details.new(), detailed: .None, reports: Reports.new(), sources: Sources.new(last)?, sourced: .None, held: TellHeld.new()
     }
 }
 
@@ -109,6 +111,7 @@ pub fn History.read(mut history: History, at: collector.projection.At, events: [
         history.results.went = .Some(walked.records.clone())
         history.members.went = .Some(walked.members.clone())
         history.countries.went = .Some(walked.countries.clone())
+        history.identities = move walked.identities
     }) })
     times.timed(.NavalCombatResultDetails, { mut _times => withheld.reading(.NavalCombatResultDetails, { =>
         let read = try history.details.read(at.game)
@@ -125,6 +128,9 @@ pub fn History.tell(mut history: History, at: collector.projection.At, stretch: 
     // Out of the way, so that what was read can be looked at while what was told changes.
     let held = std.mem.replace(mut history.held, TellHeld.new())
     let sourced = std.mem.replace(mut history.sourced, .None)
+    times.timed(.NavalResults) { mut _times =>
+        history.reports.extend(stretch.at(.NavalResults, hour), history.identities, mut history.results, mut history.members, mut history.countries, mut history.details, mut history.detailed)
+    }
     let tables = Tables {
         supremacy: if history.supremacy.went is .Some(went) { times.timed(.NavalSupremacy, { mut _times => held.supremacy.tell(stretch.at(.NavalSupremacy, hour), went, [record.tables.domains.weather.NavalSupremacyRow {
             area: one.area, country: one.country, region_slot: one.region_slot, current: one.current, base_target: one.base_target, target: one.target, individual_ratio: one.individual_ratio, previous: one.previous, decline_from: one.decline_from
@@ -147,11 +153,16 @@ pub fn History.tell(mut history: History, at: collector.projection.At, stretch: 
             result: one.result, list: one.list, country: one.country, ordinal: one.ordinal
         } for one in history.countries.rows]) }) } else { .NotRead }
         details: if history.detailed is .Some(went) { times.timed(.NavalCombatResultDetails, { mut _times => held.details.tell_noted(stretch.at(.NavalCombatResultDetails, hour), went, history.details.results, { one, mut lists =>
-            history.details.note(one, mut lists)
-            (uint.U128.from_u64(one.id), .Some(true))
-        }, { one => history.details.row_of(one) }) }) } else { .NotRead }
+            if one.kept.is_none() { history.details.note(one, mut lists) }
+            (uint.U128.from_u64(one.id), .Some(one.kept.is_none()))
+        }, { one => if one.kept is .Some(place) { history.reports.detail(place) } else { history.details.row_of(one) } }) }) } else { .NotRead }
         sources: tell_sources(at, move sourced)
     }
+    let missing = history.reports.finish(mut tables)
+    if missing & REPORT_HEADER != 0 { held.results.forget() }
+    if missing & MEMBERS != 0 { held.members.forget() }
+    if missing & COUNTRIES != 0 { held.countries.forget() }
+    if missing & DETAILS != 0 { held.details.forget() }
     history.held = move held
     tables
 }
@@ -192,6 +203,7 @@ pub fn History.missed(mut history: History, at: collector.projection.At, stretch
     let hour = at.hour
     let is_full = history.is_full
     history.clear()
+    history.reports.missed()
     Tables {
         supremacy: history.held.supremacy.missed(.NavalSupremacy, stretch.at(.NavalSupremacy, hour), at.is_forced, why)
         sunk_convoys: if is_full { history.held.convoys.missed(.SunkConvoys, stretch.at(.SunkConvoys, hour), at.is_forced, why) } else { .NotRead }
@@ -213,6 +225,7 @@ pub fn History.settled(mut history: History) needs { collector.memory.Keeping } 
 /// The numbers of `sources` go on. What the events kept stays, for the core hands them out again.
 pub fn History.forget(mut history: History) {
     history.clear()
+    history.reports = Reports.new()
     history.sources.texts.clear()
     history.held = TellHeld.new()
 }
@@ -223,6 +236,7 @@ priv fn History.clear(mut history: History) {
     history.ships.clear()
     history.ship_names.clear()
     history.results.clear()
+    history.identities = .None
     history.members.clear()
     history.countries.clear()
     history.details.clear()

@@ -106,7 +106,9 @@ priv fn Campaign.of_recording(move recording: record.file.Recording, ask: Openin
     let campaign = Campaign.new(move recording, move histories, move lines)
     campaign.joins = ask.joins.clone()
     campaign.choices = choices
-    campaign.told.push(Told { records: move records, players, reads })
+    let packets = record.session.packets_by_branch(records.records.controls)
+    records.forget_commands()
+    campaign.told.push(Told { records: move records, packets, players, reads })
     campaign
 }
 /// The recorder's records, which take as long to unpack as several runs: opening the recording has done that already.
@@ -337,6 +339,7 @@ pub fn Campaign.progress(campaign: Campaign) -> Progress {
 fn Campaign.count_left(campaign: Campaign) -> u32 {
     let left: u32 = 0
     if campaign.lacks_tenures() || !campaign.due(campaign.wanted_in_sight()).is_empty() { left += 1 }
+    if campaign.wanted_in_sight().any({ dataset => campaign.lacks_history(dataset) }) { left += 1 }
     let (shown_orders, _) = campaign.orders_due_all()
     left += shown_orders.len().to_u32()
     if campaign.wants.holds_playback && campaign.wants.around is .Some(_) {

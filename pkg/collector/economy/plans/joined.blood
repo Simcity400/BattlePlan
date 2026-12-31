@@ -1,0 +1,229 @@
+/// The plans of all orders in one list, as `transports` and the rows want them, and how every army is drawn.
+///
+/// They come army by army out of the walk over the orders. An army of which nothing was another keeps its place, one that was walked anew is put where it stood, and only when an army came or went, or one has other orders or longer lists, are all joined again. Either way
+/// `Changed` names the plans that say something else than in the hour before, and nobody looks at the others.
+namespace collector.economy.plans
+
+/// Where the plans of an army stand among all, and what follows from its own fronts (ways.blood).
+struct Army {
+    root: engine.army.OrdersGroupRoot
+    from: engine.equipment.PlanExtent
+    size: engine.equipment.PlanExtent
+    /// The fronts that it hands on to its armies: `child_fronts` of its plans points in here.
+    sections: Vec<engine.equipment.OrderInstanceChildFrontsSection>
+    /// It is a piece of `Ways`.
+    has_way: bool
+    /// One of its plans has such fronts, or has some that nobody could name. They are named by the handles of all armies, so they stand only while these are the same ones.
+    hands_on: bool
+}
+/// What of the plans is another than in the hour before.
+struct Changed {
+    /// Nothing of before stands.
+    is_whole: bool
+    /// The places of these plans, and the keys of those that are gone.
+    rows: Vec<u64>
+    gone: Vec<uint.U128>
+    /// The places of the armies whose orders are others, and whether any army is gone.
+    armies: Vec<u64>
+    has_lost_armies: bool
+    /// There are other armies than before: one came, went, or lies where another one was.
+    are_other_armies: bool
+    /// The same for how the armies are drawn: their places, and the handles of those that are gone.
+    are_groups_whole: bool
+    groups: Vec<u64>
+    gone_groups: Vec<u64>
+    /// The plans may be bound to other fronts.
+    are_bound_anew: bool
+}
+priv fn Changed.nothing() -> Changed { Changed { is_whole: false, rows: [], gone: [], armies: [], has_lost_armies: false, are_other_armies: false, are_groups_whole: false, groups: [], gone_groups: [], are_bound_anew: false } }
+priv fn Changed.everything() -> Changed { Changed { is_whole: true, are_groups_whole: true, are_bound_anew: true, ..Changed.nothing() } }
+
+struct Joined {
+    /// The plans of all orders, those of the armies, and who carries them out, in the form in which `transports` hands them on.
+    sources: engine.land.SourceView
+    priv order: engine.equipment.PlanOrder
+    /// What the rows of the plans point into: neighbours and names.
+    links: Vec<u32>
+    names: Vec<u8>
+    group_names: Vec<u8>
+    armies: Vec<Army>
+    /// Their places by the address of the army.
+    place_of: Map<u64, u64>
+    /// The handles of all armies, for the fronts that one hands on.
+    handles: engine.equipment.GroupHandles
+    /// Which orders all of it was made from (`OrderExecutionOrders.stamp`), 0 when nothing stands.
+    priv stamp: u64
+    changed: Changed
+}
+fn Joined.nothing() -> Joined {
+    Joined {
+        sources: engine.land.SourceView { plans: [], source: .Rows(0), groups: [], group_source: .Rows(0), primary: [], assigned: [], assigned_source: .Rows(0), hosts: engine.equipment.AssignedSources {} }
+        order: engine.equipment.PlanOrder {}, links: [], names: [], group_names: [], armies: [], place_of: Map.new(), handles: engine.equipment.GroupHandles.unknown(), stamp: 0, changed: Changed.everything()
+    }
+}
+/// Whether these orders are those of the hour before.
+fn Joined.stands(joined: Joined, orders: engine.land.OrderExecutionOrders) -> bool { orders.stamp != 0 && orders.stamp == joined.stamp }
+/// The army that the plan at this place belongs to.
+fn Joined.army_of(joined: Joined, row: u64) -> u64 { std.slice.partition_point(joined.armies) { army => army.from.rows + army.size.rows <= row } }
+
+/// Brings them to these orders. `parts` are the plans of the armies as the walk has read them, one behind the other, and `orders.drawn` how each is drawn. Reads nothing.
+fn Joined.follow(mut joined: Joined, orders: engine.land.OrderExecutionOrders, parts: [engine.equipment.PlanPart]) {
+    joined.changed = Changed.nothing()
+    if joined.stands(orders) { return }
+    let goes_on = joined.goes_on(orders)
+    joined.stamp = orders.stamp
+    let places: Vec<u64> = if goes_on { orders.others.clone() ?? [] } else { [] }
+    if goes_on && are_armies(joined.armies, orders.roots) {
+        joined.follow_groups(orders.drawn, places)
+        if joined.put_back(parts, places) { return }
+    }
+    joined.join(orders, parts, goes_on, places)
+}
+/// Whether `orders.others` counts from what stands here.
+priv fn Joined.goes_on(joined: Joined, orders: engine.land.OrderExecutionOrders) -> bool {
+    joined.stamp != 0 && orders.stamp == joined.stamp + 1 && orders.others.is_some() && joined.sources.source is .Rows(_) && joined.sources.group_source is .Rows(_)
+}
+priv fn are_armies(armies: [Army], roots: [engine.army.OrdersGroupRoot]) -> bool {
+    if armies.len() != roots.len() { return false }
+    for i in 0..roots.len() { if armies[i].root != roots[i] { return false } }
+    true
+}
+/// The armies at `places` have other plans that take the same room.
+priv fn Joined.put_back(mut joined: Joined, parts: [engine.equipment.PlanPart], places: [u64]) -> bool {
+    if parts.len() != joined.armies.len() { return false }
+    for place in places { if !parts[place].fits(joined.armies[place].from, joined.armies[place].size, joined.sources.plans, joined.sources.hosts) { return false } }
+    for place in places {
+        let is_bound_anew = engine.equipment.OrderInstance.replace_plans(parts[place], joined.armies[place].from, mut joined.sources.plans, mut joined.sources.assigned, mut joined.links, mut joined.names, mut joined.order, mut joined.sources.hosts, mut joined.changed.rows)
+        if is_bound_anew { joined.changed.are_bound_anew = true }
+        joined.changed.armies.push(place)
+    }
+    true
+}
+/// The same armies as before, of which those at `places` were walked anew.
+priv fn Joined.follow_groups(mut joined: Joined, drawn: [engine.army.GroupPlans], places: [u64]) {
+    if drawn.len() != joined.sources.groups.len() { return joined.join_groups(drawn, []) }
+    let others: Vec<u64> = [place for place in places if !drawn[place].is_drawn_as(joined.sources.groups[place], joined.sources.primary, joined.group_names)]
+    if !others.is_empty() { joined.join_groups(drawn, others) }
+}
+priv fn Joined.join_groups(mut joined: Joined, drawn: [engine.army.GroupPlans], move others: Vec<u64>) {
+    joined.sources.groups.clear()
+    joined.sources.primary.clear()
+    joined.group_names.clear()
+    let read = try engine.army.OrdersGroup.join_plans(drawn, mut joined.sources.groups, mut joined.sources.primary, mut joined.group_names)
+    joined.sources.group_source = engine.memory.Outcome.of(read, mut joined.sources.groups, 0)
+    joined.changed.groups = move others
+    if !(joined.sources.group_source is .Rows(_)) { joined.changed.are_groups_whole = true }
+}
+
+/// Joins all of them. `goes_on`: only the armies at `places` were walked anew, or came since the hour before. Otherwise nothing of before stands.
+priv fn Joined.join(mut joined: Joined, orders: engine.land.OrderExecutionOrders, parts: [engine.equipment.PlanPart], goes_on: bool, places: [u64]) {
+    let old = Before {
+        plans: std.mem.take(mut joined.sources.plans), assigned: std.mem.take(mut joined.sources.assigned), links: std.mem.take(mut joined.links), names: std.mem.take(mut joined.names), armies: std.mem.take(mut joined.armies)
+    }
+    let had_same_armies = are_armies(old.armies, orders.roots)
+    joined.stitch(parts, orders.source)
+    let from = engine.equipment.PlanExtent.NOTHING
+    joined.place_of.clear()
+    if !had_same_armies { joined.handles = engine.equipment.GroupHandles.unknown() }
+    let is_whole = joined.sources.source is .Rows(_) && parts.len() >= orders.roots.len()
+    if is_whole {
+        for place in 0..orders.roots.len() {
+            let size = parts[place].extent()
+            joined.armies.push(Army { root: orders.roots[place], from, size, sections: [], has_way: false, hands_on: false })
+            let _ = joined.place_of.insert(orders.roots[place].pointer, place)
+            from = from.and(size)
+        }
+    }
+    let drawn_before = std.mem.replace(mut joined.changed, Changed.everything())
+    if !is_whole || !goes_on { return joined.join_groups(orders.drawn, []) }
+    joined.changed = Changed { are_bound_anew: true, are_other_armies: !had_same_armies, ..Changed.nothing() }
+    joined.compare(move old, places, orders.drawn)
+    // With the same armies the groups have been followed already.
+    if had_same_armies {
+        joined.changed.groups = drawn_before.groups.clone()
+        joined.changed.are_groups_whole = drawn_before.are_groups_whole
+    } else {
+        let groups = joined.changed.groups.clone()
+        joined.join_groups(orders.drawn, move groups)
+    }
+}
+priv fn Joined.stitch(mut joined: Joined, parts: [engine.equipment.PlanPart], source: engine.memory.Outcome) {
+    let hosts: Option<engine.equipment.AssignedSources> = .Some(std.mem.replace(mut joined.sources.hosts, engine.equipment.AssignedSources {}))
+    let walk = engine.equipment.OrderInstance.stitch_plans(parts, source, mut joined.sources.plans, mut joined.sources.assigned, mut joined.links, mut joined.names, mut joined.order, mut hosts)
+    joined.sources.hosts = move hosts ?? engine.equipment.AssignedSources {}
+    joined.sources.assigned_source = match walk.outcome {
+        .Rows(_) => .Rows(joined.sources.assigned.len())
+        .Unavailable(why) => .Unavailable(why.clone())
+        .Partial { .. } => .Unavailable("plan assigned source incomplete")
+    }
+    joined.sources.source = walk.outcome.clone()
+}
+/// The lists of the hour before.
+priv struct Before { plans: Vec<engine.equipment.PlanRow>, assigned: Vec<u64>, links: Vec<u32>, names: Vec<u8>, armies: Vec<Army> }
+/// Both lists of armies rise by their handles. An army that was there takes along what follows from its fronts, and only one at `places` is held against what it was.
+priv fn Joined.compare(mut joined: Joined, move old: Before, places: [u64], drawn: [engine.army.GroupPlans]) {
+    let at: u64 = 0
+    for place in 0..joined.armies.len() {
+        let root = joined.armies[place].root
+        while at < old.armies.len() && old.armies[at].root.handle < root.handle {
+            joined.lose(old, at)
+            at += 1
+        }
+        let was_there = at < old.armies.len() && old.armies[at].root == root
+        let is_other = places.any({ one => one == place })
+        if !was_there || is_other {
+            joined.changed.armies.push(place)
+            if !was_there || !joined.is_drawn_as_before(drawn, place, at) { joined.changed.groups.push(place) }
+        }
+        if !was_there {
+            for i in 0..joined.armies[place].size.rows { joined.changed.rows.push(joined.armies[place].from.rows + i) }
+            continue
+        }
+        joined.armies[place].sections = std.mem.take(mut old.armies[at].sections)
+        joined.armies[place].has_way = old.armies[at].has_way
+        joined.armies[place].hands_on = old.armies[at].hands_on
+        joined.compare_army(old, place, at, is_other)
+        at += 1
+    }
+    while at < old.armies.len() {
+        joined.lose(old, at)
+        at += 1
+    }
+}
+/// `joined.sources.groups` are still those of the hour before.
+priv fn Joined.is_drawn_as_before(joined: Joined, drawn: [engine.army.GroupPlans], place: u64, at: u64) -> bool {
+    place < drawn.len() && at < joined.sources.groups.len() && drawn[place].is_drawn_as(joined.sources.groups[at], joined.sources.primary, joined.group_names)
+}
+priv fn Joined.lose(mut joined: Joined, old: Before, at: u64) {
+    let army = old.armies[at]
+    for i in 0..army.size.rows { joined.changed.gone.push(old.plans[army.from.rows + i].key()) }
+    // One of the same handle that is another one is there again.
+    if !joined.armies.any({ own => own.root.handle == army.root.handle }) { joined.changed.gone_groups.push(army.root.handle) }
+    joined.changed.has_lost_armies = true
+}
+/// The plans of an army rise by their keys, before and now.
+priv fn Joined.compare_army(mut joined: Joined, old: Before, place: u64, at: u64, is_other: bool) {
+    let (now, before) = (joined.armies[place].from.rows, old.armies[at].from.rows)
+    let (count, old_count) = (joined.armies[place].size.rows, old.armies[at].size.rows)
+    let next: u64 = 0
+    for i in 0..count {
+        let key = joined.sources.plans[now + i].key()
+        while next < old_count && old.plans[before + next].key().lt(key) {
+            joined.changed.gone.push(old.plans[before + next].key())
+            next += 1
+        }
+        if next == old_count || old.plans[before + next].key() != key {
+            joined.changed.rows.push(now + i)
+            continue
+        }
+        joined.sources.plans[now + i].child_fronts = old.plans[before + next].child_fronts
+        joined.sources.plans[now + i].execution = old.plans[before + next].execution
+        if is_other {
+            let own = engine.equipment.PlanLists { assigned: joined.sources.assigned, links: joined.links, names: joined.names }
+            let olds = engine.equipment.PlanLists { assigned: old.assigned, links: old.links, names: old.names }
+            if !engine.equipment.is_same_plan(joined.sources.plans[now + i], own, old.plans[before + next], olds) { joined.changed.rows.push(now + i) }
+        }
+        next += 1
+    }
+    for i in next..old_count { joined.changed.gone.push(old.plans[before + i].key()) }
+}

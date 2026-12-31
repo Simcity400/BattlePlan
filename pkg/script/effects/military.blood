@@ -21,8 +21,8 @@ priv fn Telling.listed_member(telling: Telling, mut w: Work, list: [record.table
         if owner != country { continue }
         let own: i32 = 0
         if row.character is .Some(id) {
-            let .Some(at) = script.triggers.at_number(people, id) else { fail refused("country character roster references missing character $id") }
-            own = people[at].name_token_id
+            let .Some(at) = people.place_of(id) else { fail refused("country character roster references missing character $id") }
+            own = people.name_token(at)
         }
         if own != token { continue }
         if first is .Some(known) && known.0 <= row.ordinal { continue }
@@ -62,8 +62,8 @@ priv fn Telling.unnamed_member(telling: Telling, mut w: Work, list: [record.tabl
         let .Some(owner) = telling.slot(mut w, row.country) else { fail refused("character roster country is not recorded") }
         if owner != country { continue }
         let .Some(id) = row.character else { continue }
-        let .Some(at) = script.triggers.at_number(people, id) else { fail refused("country characters references missing character $id") }
-        if lossy(people[at].token) != token { continue }
+        let .Some(at) = people.place_of(id) else { fail refused("country characters references missing character $id") }
+        if lossy(people.row(at).token) != token { continue }
         if first is .Some(known) && known.0 <= row.ordinal { continue }
         first = .Some((row.ordinal, id))
     }
@@ -134,7 +134,7 @@ fn Telling.remove_command(telling: Telling, mut w: Work, item: content.parser.It
         3 => {
             let skill = telling.texts.given.world.character_skill(mut w.e.notes, character.id) catch { why => fail told(why) }
             let key = "operative_skill_$skill"
-            telling.localised(mut w, if telling.texts.localisation.get(key) is .Some(_) { key } else { "OPERATIVE" }, [], scopes, false)?
+            telling.localised(mut w, if telling.texts.localisation.defines(key) { key } else { "OPERATIVE" }, [], scopes, false)?
         }
         _ => ""
     }

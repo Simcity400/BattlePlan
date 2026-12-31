@@ -76,7 +76,12 @@ priv fn last_of(held: [(u64, i32, i32)], branch: u64) -> Option<i32> {
     last
 }
 
-priv fn has_load(loads: [Option<i64>], load: Option<i64>) -> bool { loads.any({ own => own == load }) }
+priv fn normalize_load(load: Option<i64>) -> Option<i64> { if load is .Some(raw) { record.records.load_marker(raw) } else { .None } }
+
+priv fn has_load(loads: [Option<i64>], load: Option<i64>) -> bool {
+    let target = normalize_load(load)
+    loads.any({ own => normalize_load(own) == target })
+}
 
 /// Whether all hours of the branch follow loads that nobody wants.
 priv fn is_left_out(seen: record.spool.Glance, branch: u64, unwanted: [Option<i64>]) -> bool { !unwanted.is_empty() && !seen.loads.any({ own => own.0 == branch && !has_load(unwanted, own.1) }) }
@@ -89,7 +94,13 @@ fn has_spooled(session: str, recordings: Option<str>, campaign: str, unwanted: [
     for file in files {
         if file.seen.hours.any({ stretch => !is_left_out(file.seen, stretch.0, unwanted) && has_more(stretch, held.hours) }) { return true }
         // Where the file only ends within an hour, that hour followed the load that was told last.
-        if file.seen.is_whole || (file.seen.is_cut && file.seen.last_load.is_some() && has_load(unwanted, file.seen.last_load)) { continue }
+        if file.seen.is_whole || (file.seen.is_cut && file.seen.last_load is .Some(load) && has_load(unwanted, load)) { continue }
+        // If cut off inside a known hour (including the segment's first), check whether the recording already holds or skips that hour.
+        if file.seen.is_cut && file.seen.pending_hour is .Some((branch, hour)) {
+            let is_passed = held.hours.any({ span => span.0 == branch && span.1 <= hour && span.2 >= hour }) || held.gaps.any({ span => span.0 == branch && span.1 <= hour && span.2 >= hour })
+            if !is_passed { return true }
+            continue
+        }
         // The disk may have refused the rest. Then the collector went on behind it, or said which hours are missing.
         if file.seen.hours.is_empty() { return true }
         let (branch, _, last) = file.seen.hours[file.seen.hours.len() - 1]
@@ -97,6 +108,26 @@ fn has_spooled(session: str, recordings: Option<str>, campaign: str, unwanted: [
         if !is_passed { return true }
     }
     false
+}
+
+/// Removes earlier spool segments (never the last) only when they are whole and every one of their hours is already in the recording or refused.
+fn trim_covered_spool(places: Places, campaign: str) needs { publish.Outside } {
+    let folder = places.campaign(campaign)
+    let .Ok(files) = try record.spool.segment_files(folder) else { return }
+    if files.len() <= 1 { return }
+    let admissions = (try session_admissions(places.session)).ok() ?? .None
+    let unwanted = refused_of(admissions, campaign)
+    let held: Option<Recorded> = .None
+    for at in 0..files.len() - 1 {
+        let .Ok(seen) = try record.spool.glance(files[at].path) else { continue }
+        if !seen.is_whole { continue }
+        if !seen.hours.is_empty() {
+            if held.is_none() { held = .Some(recorded_of(places, campaign)) }
+            let .Some(recorded) = held else { continue }
+            if !recorded.is_sure || seen.hours.any({ stretch => !is_left_out(seen, stretch.0, unwanted) && has_more(stretch, recorded.hours) }) { continue }
+        }
+        let _ = try std.sys.Fs.remove(files[at].path)
+    }
 }
 
 /// What the recording has of a branch that the spool tells of.

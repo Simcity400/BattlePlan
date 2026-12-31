@@ -144,6 +144,97 @@ test "the hours of a run reach the recorder and the spool as they were told" {
     }
 }
 
+test "an unreadable garrison fallback leaves the selections intact through renewal" {
+    provide { codec.zstd.Library } {
+        let run = RunWriter.new()
+        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let taking = Taking.new()
+        let templates = record.tables.Table.CountryTemplateState.id().to_u64()
+        for hour in FIRST_HOUR..FIRST_HOUR + 3 {
+            let given = an_hour(hour)?
+            let row = record.tables.domains.land.CountryTemplateStateRow {
+                country: 1, selected_staff: 7, lock_all: 0, garrisons: .Value(.Some([])), next_hq_order: 2, garrison_priority: .Value(.Some(3))
+                garrison_fallback: if hour == FIRST_HOUR { .Value(.None) } else if hour == FIRST_HOUR + 1 { .Value(.Some(52)) } else { .NotRecorded }
+            }
+            given.tables[templates] = .Whole(.CountryTemplateState([row]))
+            let (made, ready, refused) = write_hour(mut run, mut frames, move given)?
+            assert refused.is_empty() && made.not_taken.is_empty()
+            taking.take(ready)?
+            let table = taking.store.rows(templates)
+            assert table.value(0, 4) is .Number(3)
+            if hour == FIRST_HOUR { assert table.value(0, 5) is .Missing }
+            else if hour == FIRST_HOUR + 1 { assert table.value(0, 5) is .Number(52) }
+            else { assert table.value(0, 5) is .Unrecorded }
+        }
+        let next = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let renewed = run.renew(mut next, record.frame.Metrics.none())?
+        assert renewed.not_taken.is_empty()
+        let carried = Taking.new()
+        carried.take(renewed.ready)?
+        assert carried.store.rows(templates).value(0, 4) is .Number(3)
+        assert carried.store.rows(templates).value(0, 5) is .Unrecorded
+    }
+}
+
+test "an unreadable organisation modifier leaves only that cell unrecorded, including after renewal" {
+    provide { codec.zstd.Library } {
+        let run = RunWriter.new()
+        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let taking = Taking.new()
+        let policies = record.tables.Table.IndustrialOrganisationPolicies.id().to_u64()
+        for hour in FIRST_HOUR..FIRST_HOUR + 3 {
+            let given = an_hour(hour)?
+            let row = record.tables.domains.economy.IndustrialOrganisationPoliciesRow {
+                country: 1, policies: [], cost_modifier_raw: .Value(.Some(0)), size_cost_modifier_raw: .Value(.None)
+                funds_gain_modifier_raw: if hour == FIRST_HOUR + 1 { .Value(.Some(-5)) } else { .NotRecorded }
+                cooldown_modifier_raw: if hour == FIRST_HOUR + 1 { .NotRecorded } else { .Value(.Some(7)) }
+            }
+            given.tables[policies] = .Whole(.IndustrialOrganisationPolicies([row]))
+            let (made, ready, refused) = write_hour(mut run, mut frames, move given)?
+            assert refused.is_empty() && made.not_taken.is_empty()
+            taking.take(ready)?
+            let table = taking.store.rows(policies)
+            assert table.value(0, 1) is .Number(0) && table.value(0, 2) is .Missing
+            if hour == FIRST_HOUR + 1 { assert table.value(0, 3) is .Number(-5) } else { assert table.value(0, 3) is .Unrecorded }
+            if hour == FIRST_HOUR + 1 { assert table.value(0, 4) is .Unrecorded } else { assert table.value(0, 4) is .Number(7) }
+        }
+        let next = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let renewed = run.renew(mut next, record.frame.Metrics.none())?
+        assert renewed.not_taken.is_empty()
+        let carried = Taking.new()
+        carried.take(renewed.ready)?
+        assert carried.store.rows(policies).value(0, 3) is .Unrecorded
+        assert carried.store.rows(policies).value(0, 4) is .Number(7)
+    }
+}
+
+test "a journal rebuilt from an earlier spool keeps a bombardment and a strike without their common order" {
+    provide { codec.zstd.Library } {
+        let run = RunWriter.new()
+        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let taking = Taking.new()
+        let given = an_hour(FIRST_HOUR)?
+        let map = record.tables.Table.MapEvents.id().to_u64()
+        let strikes = record.tables.Table.NuclearStrikes.id().to_u64()
+        let events: record.tables.domains.events.MapEventsRow = record.rows.blank_row(uint.U128.ZERO)?
+        events.next_sequence = 2
+        events.events.push(record.tables.domains.events.MapEvent {
+            hour: FIRST_HOUR, sequence: 1, payload: .CriticalShoreBombardment(record.tables.domains.events.MapEventCriticalBombardment { province: 4 })
+        })
+        events.bombardment_order = .NotRecorded
+        let strike: record.tables.domains.events.NuclearStrikeRow = record.rows.blank_row(uint.U128.ONE)?
+        strike.hour = FIRST_HOUR
+        strike.impact_order = .NotRecorded
+        given.tables[map] = .Whole(.MapEvents([events]))
+        given.tables[strikes] = .Whole(.NuclearStrikes([strike]))
+        let (made, ready, refused) = write_hour(mut run, mut frames, move given)?
+        assert refused.is_empty() && made.not_taken.is_empty()
+        taking.take(ready)?
+        assert taking.store.rows(map).value(0, 4) is .Number(2) && taking.store.rows(map).value(0, 7) is .Unrecorded
+        assert taking.store.rows(strikes).value(0, 0) is .Number(hour) && hour == FIRST_HOUR.to_i64() && taking.store.rows(strikes).value(0, 13) is .Unrecorded
+    }
+}
+
 test "a withheld number never reaches the spool or journal, including after carrying the run" {
     provide { codec.zstd.Library } {
         let run = RunWriter.new()

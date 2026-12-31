@@ -1,0 +1,40 @@
+/// The countries and their deployments at a bookmark. Evaluate the same
+/// history (including scripted conditions) as the simulator, keeping only
+/// the answers the map uses.
+namespace simulator.loadout.history
+
+@derive(content.kept.Keep)
+pub struct CountryStart {
+    pub cosmetic: Option<str>
+    pub ruling: Option<str>
+    pub capital: Option<u32>
+    pub subjects: std.BTreeMap<str, str>
+    pub formations: Vec<Formation>
+    pub deployments: Vec<Deployment>
+    pub fleets: Vec<Fleet>
+}
+
+pub fn countries_at(layers: content.layers.Layers, products: content.names.key_name_products.KeyNameProducts, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, hour: i32) -> Map<str, CountryStart> needs { content.Reading } fails { content.Failure } {
+    let .Some(date) = game.time.game_date(hour) else { fail content.Failure.content("Invalid bookmark hour $hour.") }
+    if date.year > std.u16.MAX.to_i32() { fail content.Failure.content("Invalid bookmark year ${date.year}.") }
+    let day = Date { year: date.year.to_u16(), month: date.month, day: date.day }
+    let _ = layers.words()
+    let rest = Rest.read(layers, products.names, products.equipment, rules, layers.dlc_names()?)?
+    let library = Library.of(products.names.clone(), products.equipment.clone(), move rest)
+    let tags = std.BTreeSet.new<str>()
+    for file in library.files { let _ = tags.insert(file.0.clone()) }
+    let effects = content.names.scripted_effects.read(layers, library.names)?
+    let sorted = tags.to_vec_cloned()
+    let values = std.tasks.par_map(sorted) { tag => library.starts(effects, layers, tag, [day], .Some(date.hour)) }
+    let answers = Map.new<str, CountryStart>()
+    for at in 0..sorted.len() {
+        match values[at][0] {
+            .Ok(own) => answers.insert(sorted[at].clone(), CountryStart {
+                cosmetic: own.cosmetic_tag.clone(), ruling: own.ruling_party.clone(), capital: own.capital, subjects: own.subjects.clone()
+                formations: own.formations.clone(), deployments: own.deployments.clone(), fleets: own.fleets.clone()
+            })
+            .Err(failure) => if failure.cause != .NotFound { fail failure.clone() }
+        }
+    }
+    answers
+}

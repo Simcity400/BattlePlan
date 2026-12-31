@@ -48,7 +48,7 @@ fn Telling.trait_block(telling: Telling, mut w: Work, own: content.military.mio_
 fn Telling.organisation_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, complete: bool) -> str fails { content.Refused } {
     let token = utf8(content.parser.c_string(scalar_or(item, "trait") ?? b""), "MIO trait token is not UTF-8")?
     let name = token.clone()
-    let found: Option<view content.military.mio_traits.TraitName> = .None
+    let found: Option<content.military.mio_traits.TraitName> = .None
     if scopes.this is .IndustrialOrganisation(reference) && reference != 0 {
         let row = telling.organisation(mut w, reference)?
         let .Some(bytes) = telling.token(mut w, row.token)? else { fail refused("lexical tokens lacks industrial organisation template") }

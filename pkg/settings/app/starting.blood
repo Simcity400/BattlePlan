@@ -1,0 +1,68 @@
+/// A map opened from the installation has its own date and country. It does
+/// not occupy a campaign slot or change the campaign clock.
+namespace settings.app
+
+@derive(Eq)
+pub struct StartFiles {
+    pub hours: Vec<i32>
+    pub hour: i32
+    pub countries: Vec<StartCountry>
+}
+@derive(Eq)
+pub struct StartCountry {
+    pub tag: str
+    pub name: str
+    pub flag: Option<str> = .None
+}
+@derive(Eq)
+pub struct Starting {
+    pub requested: Option<i32> = .None
+    pub files: Option<StartFiles> = .None
+    pub country: Option<str> = .None
+}
+@derive(Eq, game.json.Serde)
+pub enum StartEvent {
+    Toggle
+    Date(i32)
+    Country(str)
+    @game.json.Serde(skip: true) Read(StartFiles)
+}
+
+pub fn App.starting(app: App) -> Option<view Starting> from { app } {
+    if app.start is .Some(own) { .Some(own) } else { .None }
+}
+pub fn App.map_sample(app: App) -> Option<game.time.Sample> {
+    let .Some(start) = app.start else { return app.sample() }
+    let .Some(files) = start.files else { return .None }
+    .Some(game.time.Sample { branch: 0, position: files.hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0 })
+}
+fn App.start_event(mut app: App, event: StartEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if !(app.page() is .Map) { fail .NotNow }
+    if event is .Toggle {
+        if app.start.is_some() { app.start = .None; return [] }
+        app.stop_where_seen()
+        let _ = try app.playback.step(.Pause)
+        let (country, _) = app.map_observer()
+        let tag: Option<str> = if country is .Some(own) { .Some(own.to_owned()) } else { .None }
+        app.start = .Some(Starting { country: tag })
+        return []
+    }
+    let .Some(start) = app.start.clone() else { fail .NotNow }
+    match event {
+        .Date(hour) => {
+            if !(start.files is .Some(files) && files.hours.contains(hour)) { fail .NotNow }
+            start.requested = .Some(hour)
+        }
+        .Country(tag) => {
+            if !(start.files is .Some(files) && files.countries.any({ own => own.tag == tag })) { fail .NotNow }
+            start.country = .Some(tag.clone())
+        }
+        .Read(files) => {
+            if start.country is .Some(tag) && !files.countries.any({ own => own.tag == tag }) { start.country = .None }
+            start.files = .Some(files.clone())
+        }
+        .Toggle => {}
+    }
+    app.start = .Some(start)
+    []
+}

@@ -2,7 +2,9 @@
 namespace script.triggers
 
 /// The world at another hour, with these tables in place of what it had of them. What was made out of the others stays.
-pub fn World.with_held(move before: World, hour: i32, held: [record.derive.Held]) -> World {
+pub fn World.with_held(move before: World, hour: i32, held: [record.derive.Held]) -> World { before.with_promised(hour, held, .None) }
+/// The same with a table of which the world only knows how it stands. Whoever looks at more of it (`World.has_looked_at`) finds no rows, so his answer is none: read it for him, and ask again.
+pub fn World.with_promised(move before: World, hour: i32, held: [record.derive.Held], promised: Option<view record.derive.Held>) -> World {
     let earlier = before
     let rows = std.mem.replace(mut earlier.rows, Rows.default())
     let same = Unchanged { tables: Vec.filled(PLACES, true), members: true }
@@ -15,6 +17,17 @@ pub fn World.with_held(move before: World, hour: i32, held: [record.derive.Held]
         rows.take_cells_of(own)
         if own.table == .Provinces { same.members = same_members(old, rows.provinces) }
     }
+    let was = rows.promised
+    rows.promised = .None
+    if promised is .Some(own) {
+        rows.promised = .Some(own.table)
+        if was != rows.promised {
+            let gone = Rows.default()
+            rows.hand_over(own.table, mut gone)
+            same.tables[place_of(own.table)] = false
+        }
+        rows.stand_as(own)
+    }
     earlier.follow(move rows, same)
 }
 
@@ -25,7 +38,15 @@ pub fn reads_of(table: record.tables.Table) -> record.derive.Wanted {
     record.derive.Wanted { table, mask }
 }
 /// Whether the world has the table.
-pub fn is_in_world(table: record.tables.Table) -> bool { std.slice.any(TABLES, { own => own == table }) }
+pub fn is_in_world(table: record.tables.Table) -> bool { table.id().to_u64() < IN_WORLD.len() && IN_WORLD[table.id().to_u64()] }
+priv const IN_WORLD: Vec<bool> = in_world()
+priv fn in_world() -> Vec<bool> {
+    let most: u64 = 0
+    for table in TABLES { most = std.num.max(most, table.id().to_u64()) }
+    let out: Vec<bool> = Vec.filled(most + 1, false)
+    for table in TABLES { out[table.id().to_u64()] = true }
+    out
+}
 
 priv fn Rows.take_cells_of(mut rows: Rows, held: record.derive.Held) {
     let gone = Rows.default()
@@ -37,5 +58,6 @@ priv fn Rows.take_cells_of(mut rows: Rows, held: record.derive.Held) {
     for place in places { count = std.num.max(count, place.to_u64() + 1) }
     let keys: Vec<record.file.Key> = Vec.filled(count, record.file.Key { high: 0, low: 0 })
     for at in 0..places.len() { keys[places[at].to_u64()] = held.keys[at] }
-    rows.keep(held.table, Cut { keys, rows: places, columns, mask: columns_mask(held.table, every_part(held.table).columns) })
+    let cut = Cut { keys, rows: places, columns, mask: columns_mask(held.table, every_part(held.table).columns) }
+    rows.keep(held.table, mut cut)
 }

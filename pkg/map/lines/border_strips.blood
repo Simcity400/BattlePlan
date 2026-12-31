@@ -36,10 +36,8 @@ struct BorderStretch {
     /// Its strips, by their place in `BorderStrips.strips`.
     first: u32
     count: u32
-    /// Its first vertex, triangle word count and offset in the view's list buffer.
+    /// Its first vertex.
     base: i32
-    words: u32
-    at: u32
 }
 
 @derive(Eq, content.kept.Keep)
@@ -56,8 +54,6 @@ struct BorderStrips {
     /// How many strips lie on land, which come first, and how many of those are not impassable.
     on_land: u64 = 0
     open: u64 = 0
-    /// How many words the lists of a view take.
-    list_words: u32 = 0
     /// Place, side and number of the point, sixteen bytes a vertex.
     vertices: Vec<u8> = []
 }
@@ -198,14 +194,14 @@ priv fn laid_out(parts: Vec<MadeStrips>) -> BorderStrips {
             let base = vertices.len() / VERTEX_BYTES
             for strip in bucket.strips {
                 if is_new || base - out.stretches[out.stretches.len() - 1].base.to_u64() + strip.points.to_u64() * 2 > STRETCH_VERTICES {
-                    out.stretches.push(BorderStretch { kind, first: out.strips.len().to_u32(), count: 0, base: base.to_i32(), words: 0, at: 0 })
+                    out.stretches.push(BorderStretch { kind, first: out.strips.len().to_u32(), count: 0, base: base.to_i32() })
                     is_new = false
                 }
                 let own = out.stretches[out.stretches.len() - 1]
                 out.provinces.push(strip.provinces)
                 out.strips.push(LaidStrip { first: (base - own.base.to_u64()).to_u16(), points: strip.points.to_u16() })
                 out.ends.push(strip.ends)
-                out.stretches[out.stretches.len() - 1] = BorderStretch { count: own.count + 1, words: own.words + triangle_words(strip.points), ..own }
+                out.stretches[out.stretches.len() - 1] = BorderStretch { count: own.count + 1, ..own }
                 base += strip.points.to_u64() * 2
             }
             vertices.push_bytes(bucket.vertices.view_of())
@@ -213,17 +209,6 @@ priv fn laid_out(parts: Vec<MadeStrips>) -> BorderStrips {
         if kind == .Land { out.open = out.strips.len() }
         if kind == .Impassable { out.on_land = out.strips.len() }
     }
-    // Each view stores its draw commands followed by the triangles of each stretch.
-    let at = (out.stretches.len() * LISTS * DRAW_WORDS).to_u32()
-    for stretch in mut out.stretches {
-        stretch.at = at
-        at += stretch.words
-    }
-    out.list_words = at
     out.vertices = std.bytes.Bytes.into_vec(move vertices)
     out
 }
-
-/// How many words the triangles of a strip take: two for each stretch between two points, three numbers of two bytes each.
-@inline
-fn triangle_words(points: u32) -> u32 { (points - 1) * 3 }

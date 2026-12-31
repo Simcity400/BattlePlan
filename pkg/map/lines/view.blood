@@ -26,9 +26,9 @@ pub fn LinesOf.of(world: map.world.World) -> LinesOf from { world } {
 /// What an hour says of them. None for a layer that is refused or not shown: its lines are not drawn.
 @derive(Copy)
 pub struct LinesHour {
-    pub classes: Option<view BorderClasses>
+    pub areas: Option<BorderAreas>
     /// Whether they are those that the view was given last.
-    pub classes_stand: bool = false
+    pub areas_stand: bool = false
     pub outlines: view Outlines
     pub strips: Option<view RailStrips>
     /// Whether there are no strips only because the camera stands too high for them. They are not drawn then, and what lies on the card stays there.
@@ -62,7 +62,6 @@ pub struct LinesView {
 
 pub fn LinesView.new() -> LinesView { LinesView {} }
 
-priv const NO_CLASSES: BorderClasses = BorderClasses {}
 priv const NO_STRIPS: RailStrips = RailStrips {}
 
 /// Takes an hour. Ask it whenever the hour or an outline is another one, and behind a view that was just opened. Whether something is
@@ -72,11 +71,8 @@ priv const NO_STRIPS: RailStrips = RailStrips {}
 /// themselves, 3 to 7 MB behind a far jump, are made on the card (`run`).
 pub fn LinesView.take(mut lines: LinesView, of: LinesOf, hour: LinesHour) -> bool needs { std.tasks.Tasks } {
     let changed = false
-    if of.borders is .Some(borders) {
-        for own in mut lines.borders {
-            let taken = if hour.classes is .Some(classes) { own.take(borders, classes, hour.outlines, hour.classes_stand) } else { own.take(borders, NO_CLASSES, hour.outlines, hour.classes_stand) }
-            if taken { changed = true }
-        }
+    if of.borders is .Some(_) {
+        for own in mut lines.borders { if own.take(hour.areas, hour.outlines, hour.areas_stand) { changed = true } }
     }
     if of.rails is .Some(rails) {
         for own in mut lines.rails {

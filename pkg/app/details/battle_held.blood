@@ -54,6 +54,7 @@ struct BattleHeld {
     asks: Vec<BattleAsk>
     ask_for: Option<(u64, i32)>
     pointer: BattlePointer
+    notches: window.input.Notches = window.input.Notches {}
     shown: Option<(i32, u64)>
     note: Option<BattleNote>
     extent: Option<[f32; 2]>
@@ -88,7 +89,9 @@ struct BattleHeld {
     words_for: Option<draw.marks.Stamp>
     words_made: u64
     revision: u64
-    phase: f32
+    /// Since when it waits for something, and how far the dots that say so are in their round: nothing before it has waited so long that somebody would ask.
+    waits_since: Option<f64>
+    phase: Option<f32>
     over: Option<PaneOver>
     card: Vec<BattleCard>
     card_for: u64
@@ -105,7 +108,7 @@ fn BattleHeld.of(kind: Kind, saved: settings.choices.BattleView) -> BattleHeld {
         left, shows_map: side is .Map, is_folded: saved.collapsed, share: ui.motion.Tween.at(if saved.collapsed { 0.0 } else { 1.0 }), folds
         asks: [], ask_for: .None, pointer: BattlePointer {}, shown: .None, note: .None, extent: .None, has_failed: false, closes: false, tip_waits: false, next_turn: .None, has_news: false, unsaid: []
         arranged: .None, sized_for: .None, is_settled: false, coming: Coming {}, map_note: .Free, title: kind.title(), sides: BattleSides.nobody(), sides_for: .None, pane: BattlePane {}, pane_version: 0
-        heads: [], head_for: .None, heads_made: 0, lone: Plan {}, lone_height: 0.0, lone_for: .None, lones_made: 0, words: [], date: "", words_for: .None, words_made: 0, revision: 0, phase: 0.0, over: .None, card: [], card_for: 0, sea: SeaHeld {}
+        heads: [], head_for: .None, heads_made: 0, lone: Plan {}, lone_height: 0.0, lone_for: .None, lones_made: 0, words: [], date: "", words_for: .None, words_made: 0, revision: 0, waits_since: .None, phase: .None, over: .None, card: [], card_for: 0, sea: SeaHeld {}
     }
 }
 
@@ -171,7 +174,7 @@ priv fn BattleHeld.look_at_hour(mut b: BattleHeld) {
 }
 fn BattleHeld.game_note(b: BattleHeld) -> Option<BattleNote> { if b.withheld_note() is .Some(own) { .Some(own) } else { b.note.clone() } }
 /// Whether its picture lies over the ground now. While an hour can't be shown the last picture stays.
-fn BattleHeld.shows_game(b: BattleHeld) -> bool { !b.is_alone() && b.shown is .Some(_) && b.note is .None }
+fn BattleHeld.shows_game(b: BattleHeld) -> bool { !b.is_alone() && b.shown is .Some(_) && b.note is .None | .Some(.Busy) }
 fn BattleHeld.is_game_busy(b: BattleHeld) -> bool { b.game_note() is .Some(.Busy) | .Some(.MapLoading) }
 fn BattleHeld.is_busy(b: BattleHeld) -> bool { b.is_game_busy() || b.state is .Wanted | .Coming }
 fn BattleHeld.is_moving(b: BattleHeld) -> bool {
@@ -339,7 +342,11 @@ fn BattleHeld.follow(mut b: BattleHeld, given: BattleGiven, countries: (i32, u32
     b.lay_head(given)
     b.lay_words(given)
     if !is_alone && arranged.pane is .Some(rect) && !b.is_map_shown() { b.lay_pane(given, rect) }
-    b.phase = if b.is_busy() && !given.is_reduced && (given.window.seen || b.is_settled) { ((given.now / period_of(cx) * PULSES).floor() % PULSES / PULSES).to_f32() } else { 0.0 }
+    b.waits_since = if b.is_busy() { .Some(b.waits_since ?? given.now) } else { .None }
+    b.phase = .None
+    if b.waits_since is .Some(since) { if given.now - since >= cx.styles.frame.held_badge_delay_ms.to_f64() / 1000.0 {
+        b.phase = .Some(if given.is_reduced { 0.0 } else { ((given.now / period_of(cx) * PULSES).floor() % PULSES / PULSES).to_f32() })
+    } }
     wanted
 }
 /// How long the dots need for a round.
@@ -559,7 +566,13 @@ fn BattleHeld.asked(b: BattleHeld) -> view BattleAsk from { b } { b.asks[0] }
 /// What became of it.
 fn BattleHeld.answered(mut b: BattleHeld, hour: i32, move answer: BattleAnswer) {
     let BattleAnswer { shown, note, extent, missing, warnings, has_failed, closes, tip_waits, next_turn } = move answer
-    if shown is .Some(own) && b.time is .Some(time) {
+    // Play may already be asking for a later hour when this answer arrives.
+    let answered_hour = if shown is .Some(own) { own.0 } else { hour }
+    // A second read of a displayed picture leaves it up. It cannot start a new
+    // presentation or acknowledge a different hour before that read finishes.
+    if note is .Some(.Busy) {
+        if !b.shows_game() || b.shown != shown || !(shown is .Some(own) && own.0 == hour) { shown = .None }
+    } else if shown is .Some(own) && b.time is .Some(time) {
         let next = time
         next.acknowledge(own.0, own.1)
         b.time = .Some(next)
@@ -573,7 +586,7 @@ fn BattleHeld.answered(mut b: BattleHeld, hour: i32, move answer: BattleAnswer) 
     b.next_turn = next_turn
     b.note = note
     for own in move warnings { b.unsaid.push(("battle window", own, .None)) }
-    if missing is .Some(why) { b.unsaid.push(("Battle window", why, .Some(hour))) }
+    if missing is .Some(why) { b.unsaid.push(("Battle window", why, .Some(answered_hour))) }
 }
 /// Puts what the game's window lacked into the report.
 fn BattleHeld.report(mut b: BattleHeld) needs { value.missing.Met } {
@@ -581,7 +594,10 @@ fn BattleHeld.report(mut b: BattleHeld) needs { value.missing.Met } {
     for own in std.mem.replace(mut b.unsaid, []) { skip(own.0, own.1, own.2) }
 }
 /// Whether it has nothing on its way that would change its size.
-fn BattleHeld.settle(mut b: BattleHeld, window: settings.details.Window, is_resizing: bool) { if (!b.told.is_empty() || window.late) && !is_resizing { b.is_settled = true } }
+fn BattleHeld.settle(mut b: BattleHeld, is_late: bool, is_resizing: bool) {
+    if is_resizing || b.is_settled { return }
+    b.is_settled = is_late || b.shows_game() || b.game_note() is .Some(.Said(_))
+}
 
 /// Why a picture of it is not whole yet, in the words of the Rust app. With `runs_on`, data reads and a game window showing loading dots still count, while sea stills, resizing and tooltip delays do not.
 fn BattleHeld.put_waits(b: BattleHeld, is_resizing: bool, runs_on: bool, mut out: Vec<str>) {
@@ -720,11 +736,11 @@ fn BattleHeld.draw(mut b: BattleHeld, mut out: draw.marks.Out, scroll: f32, as_o
     }
     if !b.shows_game() {
         if b.game_note() is .Some(note) {
-            let phase: f32 = if b.is_game_busy() { b.phase } else { 0.0 }
-            out.part(draw.marks.Key.of("battle note"), draw.marks.Stamp.of(((note_words(.Some(note.clone())), note is .Busy, cx.look), arranged.game, phase))) { mut out => draw_game_note(mut out, arranged.game, note, phase, cx) }
+            let phase: Option<f32> = if b.is_game_busy() { b.phase } else { .Some(0.0) }
+            if phase is .Some(phase) { out.part(draw.marks.Key.of("battle note"), draw.marks.Stamp.of(((note_words(.Some(note.clone())), note is .Busy, cx.look), arranged.game, phase))) { mut out => draw_game_note(mut out, arranged.game, note, phase, cx) } }
         }
     }
-    if arranged.pane is .Some(rect) && !b.is_map_shown() { b.pane.draw(mut out, rect, scroll, pointed, b.over, b.card, b.phase, cx) }
+    if arranged.pane is .Some(rect) && !b.is_map_shown() { b.pane.draw(mut out, rect, scroll, pointed, b.over, b.card, if b.is_busy() { b.phase } else { .Some(0.0) }, cx) }
     if b.transport_places(cx) is .Some(places) {
         let position: f64 = if b.time is .Some(own) { own.position } else { 0.0 }
         let acts = [pointed.live(.Play), pointed.live(.Scrub)]

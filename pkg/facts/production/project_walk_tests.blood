@@ -106,3 +106,26 @@ test "what was put into projects is told back as it was" {
     let rows = [FoundProjectOutput { project: 0, hour: -5, repairs: false, value: .None, step: 0 }, FoundProjectOutput { project: 0, hour: 9, repairs: true, value: .Some(std.i64.MIN), step: std.i64.MAX }, FoundProjectOutput { project: std.u32.MAX, hour: std.i32.MAX, repairs: true, value: .Some(0), step: -1 }]
     assert facts.kit.HeldList.of(rows).rows() == rows.to_vec()
 }
+
+test "ProjectsFound.take_rows refuses uncovered dark hours and keeps head dark reasons intact" {
+    let heads = walk_found()
+    let head_why = facts.sweep.place_of(mut heads.texts, "Head gap")
+    heads.dark = [facts.kit.DarkHours { first: 100, last: 105, why: head_why }]
+    let uncovered = walk_found()
+    uncovered.buildings[0].hour = 100
+    let extra_why = facts.sweep.place_of(mut uncovered.texts, "Non-owner gap")
+    uncovered.dark = [facts.kit.DarkHours { first: 150, last: 160, why: extra_why }]
+    assert !heads.take_rows(move uncovered)
+    assert std.text.from_utf8_lossy(heads.texts[heads.dark[0].why.to_u64()]) == "Head gap"
+    let covered_heads = walk_found()
+    let h_why = facts.sweep.place_of(mut covered_heads.texts, "Head gap")
+    covered_heads.dark = [facts.kit.DarkHours { first: 100, last: 105, why: h_why }]
+    let covered = walk_found()
+    covered.buildings[0].hour = 100
+    let lex_why = facts.sweep.place_of(mut covered.texts, "Lexical gap")
+    covered.dark = [facts.kit.DarkHours { first: 101, last: 104, why: lex_why }]
+    covered.lexical_dark = [facts.kit.DarkHours { first: 200, last: 210, why: lex_why }]
+    assert covered_heads.take_rows(move covered)
+    assert std.text.from_utf8_lossy(covered_heads.texts[covered_heads.dark[0].why.to_u64()]) == "Head gap"
+    assert covered_heads.lexical_refusal_at(205) == .Some("Lexical gap")
+}

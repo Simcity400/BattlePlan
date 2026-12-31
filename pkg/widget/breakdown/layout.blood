@@ -48,6 +48,8 @@ pub struct Layout {
     priv is_empty: bool
     priv missing: Option<str>
     priv refused: Option<Form>
+    /// How many parts might have a name.
+    priv named: u64
     priv hidden: Vec<str>
     priv is_cell: bool
     /// What is opened, and what the list is called.
@@ -69,7 +71,9 @@ priv fn is_fresh(given: Given, opened: Opened, cx: widget.core.Cx) -> bool {
     let .Some(seen) = opened.seen else { return true }
     let own = given.now
     if seen.hour == own.hour && seen.data != given.stamp { return true }
-    seen.basis != own.spec.basis || seen.hierarchy != own.spec.hierarchy || seen.form != own.spec.form || seen.path != opened.path || (seen.hour.to_i64() - own.hour.to_i64()).abs() > cx.tokens.followers.rank_cue.jump_hour_count.to_i64()
+    // Time that plays passes through all hours between two pictures, however many they are.
+    let is_played = opened.time.is_playing && seen.jumps == opened.time.jumps
+    seen.basis != own.spec.basis || seen.hierarchy != own.spec.hierarchy || seen.form != own.spec.form || seen.path != opened.path || !is_played && widget.core.has_jumped(.Some(seen.hour), .Some(own.hour), cx.tokens.followers.rank_cue.jump_hour_count)
 }
 /// Ends the path where its parts are gone, and at the widget's own subject when there are other parts altogether. Whoever keeps
 /// the widget calls it with the data of every build, before anything is made of them; if it answers yes, the list begins anew.
@@ -83,13 +87,18 @@ pub fn Opened.follow(mut opened: Opened, own: Breakdown) -> bool {
     opened.path.len() != before
 }
 /// Keeps the colours that were dealt out and what was split, for the next layout.
-priv fn remember(mut opened: Opened, own: Breakdown, l: Layout) {
+priv fn remember(mut opened: Opened, own: Breakdown, l: Layout, cx: widget.core.Cx) {
     let kept: Vec<(str, u8)> = []
     if !l.is_fresh { for held in opened.colours { if slot_in(l.level.dealt, held.0) is .None { kept.push(held.clone()) } } }
     for dealt in l.level.dealt { kept.push(dealt.clone()) }
     opened.colours = kept
     opened.split = l.level.split.clone()
-    opened.seen = .Some(SeenLevel { hour: own.hour, data: l.data, basis: own.spec.basis.clone(), hierarchy: own.spec.hierarchy.clone(), form: own.spec.form, path: opened.path.clone() })
+    opened.seen = .Some(SeenLevel { hour: own.hour, data: l.data, basis: own.spec.basis.clone(), hierarchy: own.spec.hierarchy.clone(), form: own.spec.form, path: opened.path.clone(), jumps: opened.time.jumps })
+    let floor = opened.columns.going_on(opened.time, l.body.width(), cx)
+    opened.columns = widget.core.HeldColumns.of(l.laid.list_width, 0.0, .None, floor, opened.time, l.body.width(), cx)
+    opened.is_listed = l.refused is .Some(_)
+    opened.named = l.named
+    opened.tall = l.body.height()
 }
 
 /// All that a form is tried with. `rows`: how many the body has room for.
@@ -242,7 +251,7 @@ pub fn lay_breakdown(given: Given, mut opened: Opened, room: widget.core.BodyGiv
     l.drawn = [marks_stamp(l.laid.picture, 0.0, l, cx)]
     if l.laid.list is .Some(list) { for row in list.rows { l.drawn.push(marks_stamp(row.marks, row.height, l, cx)) } }
     let own = given.now
-    remember(mut opened, own, l)
+    remember(mut opened, own, l, cx)
     let laid = widget.core.BodyLaid { natural: .None, list: .Some(room.list.settled(Rows { laid: l })), total: l.laid.total, disc: l.laid.disc }
     laid.view = widget.core.DrawnView { view: given.views.find_index({ form => form == .Some(l.laid.form) }) }
     if l.missing is .None {
@@ -269,13 +278,14 @@ priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, mut
     let chosen = own.spec.form
     if is_subject_gone(own, tree, opened) {
         let level = level_of(own, tree, [], Memory { colours: [], split: [] }, Ask { rows: 0, is_small: false, rules: rules_of(cx) }, mut shades, cx)
-        return Layout { data: given.stamp, tree, rules: cx.styles.frame.clone(), body, laid: Laid { form: chosen }, level, drawn: [], is_fresh: false, is_empty: true, missing: .Some("No Data for ${opened.label ?? "This Part"}"), refused: .None, hidden: [], is_cell: given.is_cell, path: opened.path.clone(), title: "", starts: [] }
+        return Layout { data: given.stamp, tree, rules: cx.styles.frame.clone(), body, laid: Laid { form: chosen }, level, drawn: [], is_fresh: false, is_empty: true, missing: .Some("No Data for ${opened.label ?? "This Part"}"), refused: .None, named: 0, hidden: [], is_cell: given.is_cell, path: opened.path.clone(), title: "", starts: [] }
     }
     let fresh = is_fresh(given, opened, cx)
     let t = trial_of(opened, room.list, body, fresh, given.is_expanded, given.is_cell, cx)
     let hides = !own.spec.hidden.is_empty()
+    let stays = !fresh && opened.named > 0 && opened.tall == body.height() && opened.columns.going_on(opened.time, body.width(), cx).is_on()
     // What is hidden does not change which form is drawn, nor how many parts have a name.
-    let trial = if hides { let whole = without_hidden(own); let first = try_form(whole, tree, t, chosen, mut shades, cx); judged(whole, tree, t, first, mut shades, cx) } else { let first = try_form(own, tree, t, chosen, mut shades, cx); judged(own, tree, t, first, mut shades, cx) }
+    let trial = if stays { (Tried { named: opened.named, given_up: .None, tried: .None }, opened.is_listed) } else if hides { let whole = without_hidden(own); let first = try_form(whole, tree, t, chosen, mut shades, cx); judged(whole, tree, t, first, mut shades, cx) } else { let first = try_form(own, tree, t, chosen, mut shades, cx); judged(own, tree, t, first, mut shades, cx) }
     let (named, given_up, is_listed) = (trial.0.named, trial.0.given_up, trial.1)
     let form = if is_listed { Form.Parts } else { chosen }
     let done: Option<(Level, Laid)> = .None
@@ -289,7 +299,7 @@ priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, mut
     if !fresh && form is .Ring && last.is_ring && last.hidden == own.spec.hidden { is_moved = keep_order(mut level.parts, last.sectors) }
     let laid = if done is .Some(own_done) && !is_moved { own_done.1 } else { lay_form(own, t, level, form, opened.is_legend_open, cx) }
     if given_up is .Some(natural) { laid.natural = natural }
-    Layout { rules: cx.styles.frame.clone(), body, level, drawn: [], is_fresh: fresh, is_empty: says_nothing(own), missing: .None, refused: if is_listed && !(chosen is .Parts) { .Some(chosen) } else { .None }, hidden: own.spec.hidden.clone(), is_cell: given.is_cell, path: opened.path.clone(), title: list_title(own, tree, opened), starts: [entry.span.0 for entry in laid.entries], laid, data: given.stamp, tree }
+    Layout { rules: cx.styles.frame.clone(), body, level, drawn: [], is_fresh: fresh, is_empty: says_nothing(own), missing: .None, refused: if is_listed && !(chosen is .Parts) { .Some(chosen) } else { .None }, named, hidden: own.spec.hidden.clone(), is_cell: given.is_cell, path: opened.path.clone(), title: list_title(own, tree, opened), starts: [entry.span.0 for entry in laid.entries], laid, data: given.stamp, tree }
 }
 /// Whether the form would hide too much behind others, so that a list is better.
 priv fn judged(own: Breakdown, tree: Tree, t: Trial, move first: Tried, mut shades: Shades, cx: widget.core.Cx) -> (Tried, bool) needs { value.missing.Met, sys.maths.C64 } {

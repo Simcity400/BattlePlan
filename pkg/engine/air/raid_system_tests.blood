@@ -156,6 +156,15 @@ test "a raid that is not sound loses the raids, not the statuses" {
     }
 }
 
+test "a list of raids that can't be read loses the raids, not the statuses and the resting targets" {
+    let made = raid_game()
+    let (before, kept) = raids_of(made, synthetic())
+    made.list(SECOND_PARENT + STATUS_LISTS[0], 0x90_0000, 0x7fff_ffff)
+    let (walk, rows) = raids_of(made, synthetic())
+    assert walk.instances == engine.memory.Outcome.Unavailable("raid instance pointer unreadable or null") && rows.instances.is_empty()
+    assert walk.parents == before.parents && walk.cooldowns == before.cooldowns && rows.parents == kept.parents && rows.type_tokens == kept.type_tokens && rows.cooldowns == kept.cooldowns
+}
+
 test "statuses are refused by name" {
     let made = raid_game()
     made.i32(RAID_PARENTS + 8, 3)
@@ -197,6 +206,11 @@ test "resting targets keep their order, and one whose leader is lost is counted"
     made.u64(RAID_RESTS + 0x10 + 0x18, (5u64 << 32) | 71)
     let (less, left) = raids_of(made, synthetic())
     assert less.cooldowns == engine.memory.Outcome.Partial { rows: 1, unread: 1 } && left.cooldowns[0].ordinal == 1
+    made.list(SECOND_PARENT + STATUS_LISTS[0], 0, 1)
+    let (broken, sound) = raids_of(made, synthetic())
+    assert broken.instances == engine.memory.Outcome.Unavailable("raid instance array invalid") && sound.instances.is_empty()
+    assert broken.parents == less.parents && sound.parents == left.parents && sound.type_tokens == left.type_tokens
+    assert broken.cooldowns == less.cooldowns && sound.cooldowns == left.cooldowns
 }
 
 test "the end of a raid and the country it met are lost one by one" {

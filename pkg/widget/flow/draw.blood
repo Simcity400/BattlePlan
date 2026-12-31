@@ -20,7 +20,7 @@ priv fn feed_marks(marks: [Numbered], mut d: draw.marks.Digest) {
             .Total { x, y, width, ink } => draw.marks.Keyed.feed((x, y, width, ink), mut d)
             .Words { at, line, ink } => { draw.marks.Keyed.feed((3u8, at.x, at.y, ink), mut d); widget.family.feed_line(line, mut d) }
             .Picture { rect, art, radius } => draw.marks.Keyed.feed((4u8, rect, art.handle.clone(), radius), mut d)
-            .Follow(at) => draw.marks.Keyed.feed((5u8, (at.from.x, at.from.y), (at.to.x, at.to.y)), mut d)
+            .Follow { at, column, height } => { draw.marks.Keyed.feed((5u8, (at.from.x, at.from.y), (at.to.x, at.to.y)), mut d); draw.marks.Keyed.feed((column, height), mut d) }
             .Halt => d.u8(6)
         }
     }
@@ -46,7 +46,7 @@ priv fn draw_marks(marks: [Numbered], key: draw.marks.Key, within: Option<draw.m
         let on: Option<draw.marks.Key> = if is_following { .None } else { within }
         match own.mark {
             .Bar { rect, radius, ink } => {
-                if on is .Some(slot) { ease(widget.core.Eased.rect(k.child("eased"), slot, rect), ink, tinted, mut out, mut moves, cx) }
+                if on is .Some(slot) { ease(upright(widget.core.Eased.rect(k.child("eased"), slot, rect)), ink, tinted, mut out, mut moves, cx) }
                 out.moving_rect(k, rect, draw.marks.RectStyle.filled(ink).with_radius(radius))
                 if on is .Some(slot) { let _ = out.select_slot(slot) }
             }
@@ -63,14 +63,18 @@ priv fn draw_marks(marks: [Numbered], key: draw.marks.Key, within: Option<draw.m
             .Total { x, y, width, ink } => out.line(k, draw.marks.Point { x: x.0, y }, draw.marks.Point { x: x.1, y }, width, ink)
             .Words { at, line, ink } => out.text(k, at, line, ink)
             .Picture { rect, art, radius } => widget.core.draw_art(mut out, k, rect, art, widget.core.ArtStyle { radius }, cx)
-            .Follow(at) => if within is .Some(slot) {
-                let _ = moves.ease(mut out, widget.core.Eased.shifted(k.child("eased"), slot, at))
+            .Follow { at, column, height } => if within is .Some(slot) {
+                let words = widget.core.Eased.shifted(k.child("eased"), slot, at)
+                words.passes = .Some((column, height))
+                let _ = moves.ease(mut out, words)
                 is_following = true
             }
             .Halt => if is_following { if within is .Some(slot) { let _ = out.select_slot(slot); is_following = false } }
         }
     }
 }
+/// The ribbons begin where their side stands in this hour, and so does the bar in front of them.
+priv fn upright(move eased: widget.core.Eased) -> widget.core.Eased { eased.is_upright = true; eased }
 /// A mark that takes the place of another one has first that one's colour.
 priv fn ease(move eased: widget.core.Eased, ink: draw.marks.Rgba, tinted: Option<Tinted>, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) {
     if tinted is .Some(own) { if own.ink == ink {
@@ -85,7 +89,7 @@ pub fn build_flow(mut w: widget.core.Widget, given: widget.core.WidgetGiven, mut
     w.build(given, mut laid, fades, cx, design, { room, move before, look =>
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_flow(flow, room, move before, look) }
     }, { out, moves, _, l, _, look => draw_flow(flow, l, mut out, mut moves, look) })
-    if laid is .Some(own) { flow.order = own.order.clone() }
+    if laid is .Some(own) { flow.order = own.order.clone(); flow.held = .Some(own.held()) }
 }
 pub fn draw_flow(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { draw_flow_body(given, l, mut out, mut moves, cx) }
@@ -136,8 +140,11 @@ priv fn draw_placed(p: FlowPlaced, top: f32, look: draw.marks.Stamp, mut out: dr
     if p.enter is .Some(own) { slide.enter = widget.core.Slide.growing(slot, own.from, p.rect).enter }
     if p.is_receded { slide.opacity = cx.styles.breakdown.dim_opacity * if p.is_ribbon { cx.styles.flow.unfollowed_opacity } else { 1.0 } }
     let motion = cx.tokens.motion
-    let fades = draw.marks.Fades { enter: motion.hover.seconds(), exit: motion.hover_out.seconds() }
+    // A node that goes makes room for the next one in the same picture, or two names would lie on each other.
+    let fades = draw.marks.Fades { enter: motion.hover.seconds(), exit: if p.is_ribbon { motion.hover_out.seconds() } else { 0.0 } }
     out.pace(slot, fades)
+    // So do its bars and its name, which move on slots of their own.
+    if !p.is_ribbon { for own in p.marks { out.pace(p.group.child("marks").child(own.at).child("eased"), fades) } }
     let _ = moves.slide(mut out, slide)
     let lit = p.group.child("lit")
     if !p.lit.is_empty() { widget.core.hover_slot(mut out, lit, .Some(slot), cx) }

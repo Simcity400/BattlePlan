@@ -10,7 +10,7 @@ priv enum FlowMark {
     Words { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
     Picture { rect: draw.marks.Rect, art: value.Art, radius: f32 }
     /// What comes after this goes along with a point, until `Halt`.
-    Follow(draw.marks.Tween<draw.marks.Point>)
+    Follow { at: draw.marks.Tween<draw.marks.Point>, column: u32, height: f32 }
     Halt
 }
 /// A mark and its number among the marks and facts of its place.
@@ -185,7 +185,7 @@ priv fn place_node(c: FlowCx, i: u64, cx: widget.core.Cx) -> FlowPlaced needs { 
         twin = node.country.clone()
         row = .Some(node.key.text.clone())
     }
-    pen.push(.Follow(draw.marks.Tween { from: anchor_of(g, entry.side), to: anchor_of(follows, entry.side) }))
+    pen.push(.Follow { at: draw.marks.Tween { from: anchor_of(g, entry.side), to: anchor_of(follows, entry.side) }, column: side_number(entry.side).to_u32(), height: st.label_min })
     if entry.side is .Centre {
         let line = cx.fit_whole(name.drawn, st.name_strong_font, (c.columns.right - c.columns.left - st.node_bar_width).max(0.0))
         if !line.truncated && !line.glyphs.is_empty() { pen.seen.shows(widget.core.Of.name(), name.drawn) }

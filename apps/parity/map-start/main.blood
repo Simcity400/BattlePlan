@@ -20,8 +20,8 @@ layer Watched: map.world.PartReader needs { map.world.PartReader, map.world.Load
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
-    if args.len() != 3 && args.len() != 4 {
-        std.sys.Stdio.eprintln("usage: GAME USER CACHE [costs | early | kept]")
+    if args.len() != 3 && args.len() != 4 && !(args.len() == 5 && args[3] == "bookmark") {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE [costs | early | kept | bookmark RECORDING]")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { map.world.PartReader.Own } { provide { Watched } {
@@ -49,10 +49,17 @@ priv fn run(args: Vec<str>) needs { All } fails { Broken } {
     let shaders = shade.Store.open(.Some("${args[2]}/shaders"))
     defer shaders.close()
     let tables = exe.tables.Tables.from_game(args[0]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
-    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    let (mount, gathered) = content.layers.gather(content.layers.GatherOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
     say("mount ${since(begun)}")
     let stop = content.layers.Stop.new()
+    if args.len() == 5 {
+        let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match (try tables.tables.auxiliary.get_view()) {
+            .Ok(own) => try content.politics.power_balance.rules(own)
+            .Err(withheld) => .Err(content.script.refused(withheld))
+        }
+        return compare_bookmark(move mount, gathered, ask, shaders, stop, args[4], rules)?
+    }
     if args.len() == 4 && args[3] == "early" { return early(move mount, ask, shaders, stop)? }
     let basis = map.world.Basis.load(move mount, ask, shaders, stop) catch {
         content.Failure { why, .. } => fail Broken { why }
@@ -98,7 +105,7 @@ priv fn same_ground(basis: map.world.Basis) needs { All } fails { Broken } {
     let (rules, layers) = (map.lines.river_rules(basis), basis.layers())
     same("borders", try map.lines.BorderGround.held(basis), try map.lines.BorderGround.of(basis))?
     same("rivers", try map.lines.RiverGround.held(basis, rules), try map.lines.RiverGround.of(basis, rules))?
-    same("snow", try map.ground.SnowCells.held(basis), try map.ground.SnowCells.of(basis.provinces, basis.bitmaps.permanent_snow))?
+    same("snow", try map.ground.SnowCells.held(basis), try map.ground.SnowCells.of(basis.provinces, basis.bitmaps.permanent_snow()))?
     same("leaders", try map.counters.land.AuthoredPictures.held(basis), try map.counters.land.AuthoredPictures.of(basis.interface.stack(layers), basis.names.names))?
     same("neighbours", try map.base.sight.Topology.held(layers, basis.provinces), try map.base.sight.Topology.read(layers, basis.provinces))?
     same("sea-chart", try map.counters.naval.SeaChart.held(basis), try map.counters.naval.SeaChart.of_basis(basis))?

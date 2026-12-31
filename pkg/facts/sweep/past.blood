@@ -64,7 +64,8 @@ pub struct Past {
 
 fn Past.new(move begun: Vec<facts.kit.TableAt>) -> Past {
     let tables = move begun
-    for table in mut tables { table.lead() }
+    // From here on their cells change by `change`, which nobody can ask for afterwards.
+    for table in mut tables { table.lead(); table.forget_steps() }
     let moves: Vec<Moves> = [Moves { touched: [], died: [], stood: false } for _ in tables]
     let first = Viewer { now: [table.stand for table in tables], damaged: [false for _ in tables], stood: [false for _ in tables], others: [], done: 0 }
     Past { noted: [[] for _ in tables], hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, viewers: [first], viewer: 0, logs: [] }

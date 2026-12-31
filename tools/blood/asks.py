@@ -143,6 +143,7 @@ from pathlib import Path
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -150,6 +151,7 @@ import threading
 import time
 import tomllib
 import types
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
@@ -241,14 +243,71 @@ class Fields(dict):
         return None
 
 
+def planted_rule(kind):
+    if isinstance(PLANTED, dict):
+        return PLANTED.get(kind)
+    return PLANTED if kind == "replace" and isinstance(PLANTED, list) else None
+
+
+def drop_widgets(value, index):
+    if isinstance(value, dict):
+        for key, part in value.items():
+            if key == "widgets" and isinstance(part, list) and part and all(isinstance(item, dict) for item in part) and -len(part) <= index < len(part):
+                part.pop(index)
+            else:
+                drop_widgets(part, index)
+    elif isinstance(value, list):
+        for part in value:
+            drop_widgets(part, index)
+
+
+def make_png(width, height, *, flat=False):
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+
+    rows = []
+    for y in range(height):
+        if flat:
+            row = b"\x80\x80\x80\xff" * width
+        else:
+            row = b"".join(b"\x00\x00\x00\xff" if (x + y) % 2 == 0 else b"\xff\xff\xff\xff" for x in range(width))
+        rows.append(b"\x00" + row)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
+
+
+def spoil_picture(path):
+    mode = planted_rule("picture")
+    target = Path(path)
+    if not mode or target.suffix.lower() != ".png" or not target.is_file():
+        return
+    raw = target.read_bytes()
+    width, height = struct.unpack(">II", raw[16:24]) if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" else (8, 8)
+    if mode == "flat":
+        target.write_bytes(make_png(width, height, flat=True))
+    elif mode == "resize":
+        target.write_bytes(make_png(width + 16, height + 16, flat=False))
+
+
+def write_foreign_pages(config_dir):
+    if not planted_rule("foreign_pages"):
+        return
+    path = Path(config_dir) / "pages.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 3, "document": {"pages": [{"id": "foreign", "label": "Foreign", "layouts": [{"id": 1, "placements": []}], "current": 1}], "shown": "foreign", "defaults_version": 0}}), encoding="utf-8")
+
+
 def read_fields(text):
     """The JSON of an answer, in one pass, as `fields` gives it. A field that stands twice is an error."""
-    if PLANTED:
-        text = re.sub(*PLANTED, text if isinstance(text, str) else text.decode("utf-8"))
+    if replace := planted_rule("replace"):
+        text = re.sub(*replace, text if isinstance(text, str) else text.decode("utf-8"))
     def pairs(held):
         made = Fields(held)
         return made if len(made) == len(held) else inputs.unique_object(held)
-    return json.loads(text, object_pairs_hook=pairs)
+    loaded = json.loads(text, object_pairs_hook=pairs)
+    if (index := planted_rule("drop_widget")) is not None:
+        drop_widgets(loaded, index)
+    return loaded
 
 
 def fields(value):
@@ -452,13 +511,31 @@ class Fits:
     schema becomes (TYPES, FITS): the types whose every value fits, and what tells it for the others."""
 
     def __init__(self, defs):
-        self.defs, self.made = defs, {}
+        self.defs, self.made, self.lock, self.building, self.staged = defs, {}, threading.RLock(), {}, {}
 
     def shape(self, schema):
-        if (made := self.made.get(id(schema))) is None:
-            self.made[id(schema)] = frozenset(), lambda value: self.made[id(schema)][1](value)
-            made = self.made[id(schema)] = self.make(schema)
-        return made
+        key = id(schema)
+        if (made := self.made.get(key)) is not None:
+            return made
+        with self.lock:
+            if (made := self.made.get(key)) is not None:
+                return made
+            if (made := self.staged.get(key)) is not None:
+                return made
+            if (made := self.building.get(key)) is not None:
+                return made
+            top = not self.building
+            self.building[key] = frozenset(), lambda value, k=key: self.made[k][1](value)
+            try:
+                made = self.make(schema)
+                self.staged[key] = made
+                if top:
+                    self.made = {**self.made, **self.staged}
+            finally:
+                self.building.pop(key, None)
+                if top:
+                    self.staged.clear()
+            return made
 
     def make(self, schema):
         if "$ref" in schema:
@@ -668,8 +745,11 @@ def key(combination):
 def played(steps, folder, taken):
     """The program's own steps for those of a table. `taken` gets the names of the snapshots."""
     out = []
+    skip = planted_rule("skip_step")
     for step in steps:
         kind, value = next(iter(step.items())) if isinstance(step, dict) else (None, step)
+        if skip and kind == skip:
+            continue
         more = [step]
         if isinstance(step, list):
             more = played(step, folder, taken)
@@ -962,6 +1042,7 @@ class Table:
         self.programs = started.Programs(memory_gib=script.get("memoryGiB", 8))
         self.bill.worked = self.programs.worked
         self.names.update(running=self.running, digest_of=self.digest_of)
+        write_foreign_pages(self.names["config"])
         if not defer_schema:
             self.read_schema(schema)
 
@@ -1077,6 +1158,10 @@ class Table:
         """What the program answers: a program of its own, or the server of this table where the checks can't tell the two apart."""
         if self.over:
             raise Cut(self.over)
+        if (noop := planted_rule("noop")) and words[:len(noop)] == noop and not (checks and any(line.startswith("fails ") for line in checks)):
+            result = {"settled": True, "pictured": True, **({"target": {"at": [0, 0]}} if noop == ["app", "click"] else {})}
+            said = json.dumps({"schemaVersion": self.schema["schemaVersion"], "command": " ".join(noop), "ok": True, "result": result})
+            return self.answer(words, 0, said.encode(), b"")
         if self.one_server and checks is not None and asks_only_the_answer(checks) and (tool := as_tool(words, self.schema)) and self.finds_its_session(words, tool[1]):
             return self.told_by_server(words, *tool)
         with self.bill.spent("command", " ".join(words)):
@@ -1241,8 +1326,11 @@ class Table:
         words = self.words(given, "fails timeout" in checks)
         before = destination(words, self.folder)
         answer = self.call(words, checks)
+        if not answer[0] and words[:2] == ["app", "shot"] and isinstance(answer[1], dict) and answer[1].result and answer[1].result.path:
+            spoil_picture(answer[1].result.path)
         self.expect(checks, words, answer)
         if before and not answer[0]:
+            spoil_picture(before[0])
             publication(before, answer[1].result)
 
     def do_each(self, step):
@@ -1269,23 +1357,26 @@ class Table:
             except Wrong as trouble:
                 raise Wrong(f"with {step['for']} {value!r}: {trouble}") from None
 
-    def lane(self, number):
+    def lane(self, number, joins=()):
         """This table once more, with names, servers, a session and a folder `run` of its own, in the same job."""
         own = copy.copy(self)
         own.folder = self.folder / f"lane-{number}"
         own.folder.mkdir(exist_ok=True)
         own.names = {**self.names, "lane": number, "run": str(own.folder)}
+        for name in joins:
+            if isinstance(self.names.get(name), dict):
+                own.names[name] = fields(copy.deepcopy(dict(self.names[name])))
         own.names.update({name: types.FunctionType(held.__code__, own.names, held.__name__, held.__defaults__, held.__closure__)
                           for name, held in self.names.items() if isinstance(held, types.FunctionType) and held.__globals__ is self.names})
         own.names.update(running=own.running, digest_of=own.digest_of)
         own.session = self.session and f"{self.session}-{number}"
-        own.server, own.asked, own.last_card, own.planned, own.passed = None, 0, None, 0, 0
+        own.server, own.asked, own.last_card, own.planned, own.passed, own.wrong = None, 0, None, 0, 0, None
         own.servers, own.begun, own.holds, own.beside = {}, {}, {}, {}
         own.bill = type(self.bill)()
         return own
 
     def beside_each_other(self, step, values):
-        lanes = [self.lane(number) for number in range(min(step["lanes"], len(values)))]
+        lanes = [self.lane(number, step["joins"]) for number in range(min(step["lanes"], len(values)))]
 
         def go(own):
             try:
@@ -1303,18 +1394,24 @@ class Table:
             self.planned += own.planned
             self.passed += own.passed
             self.bill.take(own.bill)
+            if own.wrong:
+                self.wrong = {**(self.wrong or {}), **own.wrong}
         for number, each in enumerate(gone):
             if isinstance(trouble := each.exception(), Wrong):
                 raise Wrong(f"in lane {number}: {trouble}") from None
             if trouble:
                 raise trouble
         for name in step["joins"]:
-            whole, more = dict(self.names.get(name) or {}), [own.names[name] for own in lanes]
-            before = set(whole)
-            for part in more:
-                if twice := [key for key in part if key in whole and key not in before]:
-                    raise Wrong(f"two lanes put {twice[0]!r} into {name}")
-                whole |= part
+            orig = dict(self.names.get(name) or {})
+            whole, touched = dict(orig), set()
+            for own in lanes:
+                part = own.names[name]
+                for key, val in part.items():
+                    if key not in orig or val != orig[key]:
+                        if key in touched:
+                            raise Wrong(f"two lanes put {key!r} into {name}")
+                        touched.add(key)
+                        whole[key] = val
             self.names[name] = fields(whole)
 
     def do_check(self, step):
@@ -1370,6 +1467,7 @@ class Table:
 
     def do_fresh(self, step):
         self.names["config"] = str(self.folder / self.filled(step["fresh"]) / APP)
+        write_foreign_pages(self.names["config"])
 
     def store(self, name, version, value):
         path = Path(self.names["config"]) / name
@@ -1400,6 +1498,7 @@ class Table:
         answer = self.answer(words, child.returncode, stdout, stderr)
         self.expect(step.get("so", []), words, answer)
         if before and not child.returncode:
+            spoil_picture(before[0])
             publication(before, answer[1].result)
 
     def do_until(self, step):
@@ -1700,6 +1799,9 @@ class Table:
         """Looks at a run that has ended: its exit, what it wrote and what has to be true of it."""
         out, beside = stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
         if child.returncode == 0:
+            if planted_rule("picture"):
+                for png in {*step.get("shots", {}), *self.folder.glob("*.png")}:
+                    spoil_picture(png)
             for path, previous in step.get("shots", {}).items():
                 import alike
 
@@ -1962,7 +2064,7 @@ def recorder_turn(name, script):
     import tickets
 
     first = "game" not in tickets.held()
-    with blood.ticket(ticket_kinds(script), f"recorder {name}"), tickets.game_lock() if first else contextlib.nullcontext():
+    with blood.ticket(ticket_kinds(script), f"recorder {name}", plays_game=False), tickets.game_lock() if first else contextlib.nullcontext():
         yield
 
 

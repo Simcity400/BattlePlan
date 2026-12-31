@@ -251,3 +251,23 @@ test "Held.damage finds damaged values without copying columns" {
     assert whole.damage() is .Some(why) && why.starts_with("row 7 column border_conflict_countries: ")
     assert Held.without(.StateFlags, .Unavailable { reason: "x" }).damage().is_none()
 }
+test "a table that is read again puts its rows in the order of their keys as if nobody had seen it before" {
+    // Keys that fall and rise again, as rows come into a run.
+    let keys: Vec<record.file.Key> = [record.file.Key { high: 0, low: (row * 37 % 101).to_u64() } for row in 0u32..90]
+    let before: Vec<u32> = [row for row in 0u32..80 if row % 9 != 4]
+    before.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) }
+    let old: Vec<record.file.Key> = [keys[row.to_u64()] for row in before]
+    // The same rows, some that went, some that came between, in front and behind.
+    for (gone, last, extra) in [(0u32, 80u32, 0u32), (7, 80, 0), (0, 85, 4), (5, 86, 13)] {
+        let shown: Vec<u32> = [row for row in 0..last if (row % 9 != 4 || extra != 0 && row == extra) && (gone == 0 || row % gone != 1 || row >= 80)]
+        let anew = shown.clone()
+        anew.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) }
+        assert in_order_of(before, old, keys, shown) == .Some(anew)
+    }
+    // Too many new ones are sorted as ever, and so are the rows of another run.
+    let every: Vec<u32> = [row for row in 0u32..90]
+    assert in_order_of(before.view_of()[..20], old.view_of()[..20], keys, every) is .None
+    let other = old.clone()
+    other[3] = record.file.Key { high: 1, low: 0 }
+    assert in_order_of(before, other, keys, before) is .None && in_order_of([], [], keys, []) == .Some([])
+}

@@ -156,6 +156,13 @@ priv fn Files.mounted_beside(move own: content.layers.Pack, identity: record.ide
     match move mounted {
         .Err(failure) => Files.without(identity, withheld.clone() ?? "The recording's content stack is unreadable: ${failure.why}", names, Vec.new_linear(), places, move rules)
         .Ok(mount) => {
+            if !places.window_mods.is_empty() {
+                let recorded = [content.layers.visual.RecordedMod { id: item.id.clone(), name: item.display_name.clone() } for item in identity.mods]
+                match (try content.layers.visual.apply(mut mount, places, places.window_mods, recorded, stop)) {
+                    .Ok(plan) => mount.lines.append_cloned(plan.warnings)
+                    .Err(failure) => mount.lines.push(failure.why.clone())
+                }
+            }
             // What is kept is compared by the words of the installed game's program. At the first opening, and after an update, these have to be searched for,
             // and no page waits for that: this once it is read as if nothing were kept, and `Files.settle` finds the words and keeps all of it.
             if places.cache_dir != "" && places.program != "" {
@@ -218,12 +225,24 @@ priv fn Files.no_pack(identity: record.identity.Identity, places: content.layers
     files.is_unread = refused is .Unreadable { is_unread: true, .. }
     files
 }
+/// What identifies the session pack across saves, including a pack attached late.
+pub fn session_facts(recording: record.file.Recording) -> Option<(u32, record.file.Extent)> {
+    for fact in recording.container.root.facts {
+        if fact.name == SESSION_FACTS { return .Some((fact.format, fact.extent)) }
+    }
+    .None
+}
+/// The game's files in a recording, or why nobody can have them.
+pub fn pack_of(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> content.layers.Pack needs { Reading, record.file.Reading } fails { content.Refused } {
+    session_pack(recording, mut unpacker) catch { refused => fail content.Refused { why: match refused {
+        .Absent => NO_FACTS.clone()
+        .Unsupported(format) => "The recording's game files are in format $format, which this build does not read"
+        .Unreadable { why, .. } => "The recording's copy of the game's files can't be read: $why"
+    } } }
+}
 /// Opens the pack of game files in a recording. Of a pack that lies there as it is only the list is read.
 priv fn session_pack(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> content.layers.Pack needs { Reading, record.file.Reading } fails { NoPack } {
-    let facts: view Vec<record.file.FactExtent> = recording.container.root.facts
-    let found = facts.find_index({ fact => fact.name == SESSION_FACTS })
-    let .Some(at) = found else { fail .Absent }
-    let (format, extent) = (facts[at].format, facts[at].extent)
+    let .Some((format, extent)) = session_facts(recording) else { fail .Absent }
     if format != SESSION_FACTS_FORMAT { fail .Unsupported(format) }
     let place: content.layers.PackPlace = .Held([])
     let length = extent.raw.to_u64().saturating_sub(1)
@@ -345,7 +364,7 @@ fn Files.art_layers(files: Files) -> content.layers.Layers from { files } fails 
 // The parts
 
 /// What was read of the files. A part never changes once it is there, and is gone when the last one who holds it closes.
-pub linear struct Content {
+pub struct Content {
     /// The recorded game's language, without `l_`.
     pub language: str
     grounds: std.sync.Shared<Grounds>
@@ -356,7 +375,8 @@ pub linear struct Content {
     behind: Parts
     /// What was read of the scripts in which characters were made while the game ran: one, or none when nothing may be read.
     roles: std.sync.Shared<Vec<script.triggers.RoleFiles>>
-    asked: std.sync.Mutex<Lacked>
+    /// Shared, though nobody shares it: a widget's task is lent the content, and the compiler lends it no lock that lies in it by itself.
+    asked: std.sync.Shared<std.sync.Mutex<Lacked>>
     /// Whether anybody has asked for a definition that is held back, here or of a share: what he was told is not final before the comparison is.
     early: std.sync.Shared<std.sync.Atomic<bool>>
     /// Of what scripts need only what somebody looks at is read, for a command that answers once. What `lend` gives has to be whole, so the app
@@ -364,13 +384,13 @@ pub linear struct Content {
     pub is_sparing: bool = false
 }
 /// Nothing is read yet. A question for a part that isn't there answers with a reason and is told by `surprises`.
-pub fn Content.nothing(files: Files) -> Content { Content { language: files.language.clone(), grounds: files.grounds.share(), parts: Parts.none(), is_guarded: files.awaits_comparison(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), early: nothing_early() } }
+pub fn Content.nothing(files: Files) -> Content { Content { language: files.language.clone(), grounds: files.grounds.share(), parts: Parts.none(), is_guarded: files.awaits_comparison(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Shared.new_mutex(Lacked.nothing()), early: nothing_early() } }
 priv fn nothing_early() -> std.sync.Shared<std.sync.Atomic<bool>> { std.sync.Shared.new(std.sync.Atomic.new(false)) }
 /// The same for the list of aircraft, which the Rust app offers also where names and definitions are withheld. Never for names of a page.
 fn Content.despite(files: Files) -> Content needs { Reading } fails { content.Refused } {
     let layers = files.art_layers()?
     let withheld = refusal(files.refused.clone() ?? NO_FACTS.clone())
-    Content { language: files.language.clone(), grounds: std.sync.Shared.new(grounds_of(layers, .Err(withheld.clone()), .Err(withheld))), parts: Parts.none(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), early: nothing_early() }
+    Content { language: files.language.clone(), grounds: std.sync.Shared.new(grounds_of(layers, .Err(withheld.clone()), .Err(withheld))), parts: Parts.none(), behind: Parts.none(), roles: files.roles.share(), asked: std.sync.Shared.new_mutex(Lacked.nothing()), early: nothing_early() }
 }
 pub fn Content.close(move own: Content) {
     let Content { grounds, parts, behind, roles, asked, early, .. } = move own
@@ -379,10 +399,10 @@ pub fn Content.close(move own: Content) {
     parts.close()
     behind.close()
     roles.release()
-    let _ = asked.into_inner()
+    std.sync.Shared.release_mutex(move asked)
 }
 /// Another holder of the same parts, for another task.
-pub fn Content.share(own: Content) -> Content { Content { language: own.language.clone(), grounds: own.grounds.share(), parts: own.parts.share(), is_guarded: own.is_guarded, behind: own.behind.share(), roles: own.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()), early: own.early.share(), is_sparing: own.is_sparing } }
+pub fn Content.share(own: Content) -> Content { Content { language: own.language.clone(), grounds: own.grounds.share(), parts: own.parts.share(), is_guarded: own.is_guarded, behind: own.behind.share(), roles: own.roles.share(), asked: std.sync.Shared.new_mutex(Lacked.nothing()), early: own.early.share(), is_sparing: own.is_sparing } }
 /// Another holder of some of the parts, those among them that are there.
 pub fn Content.share_only(own: Content, parts: [facts.kit.ContentPart]) -> Content {
     let few = own.share()
@@ -402,7 +422,7 @@ pub fn Content.take(mut own: Content, move news: Content) {
     let Content { grounds, parts, behind, roles, asked, early, .. } = move news
     grounds.release()
     early.release()
-    let _ = asked.into_inner()
+    std.sync.Shared.release_mutex(move asked)
     own.parts.take(move parts)
     own.behind.take(move behind)
     let both: Vec<script.triggers.RoleFiles> = own.roles.with { mine => roles.with { theirs => joined_roles(mine, theirs) } }
@@ -655,9 +675,9 @@ pub fn Lacked.touches(lacked: Lacked, dataset: facts.all.Dataset) -> bool {
 }
 /// What was lacking since the last call. When there is some, the names that were given meanwhile are not final: read it, forget them and
 /// ask again. For the parts, only a dataset that doesn't name all of its own brings it about, so a test wants none.
-pub fn Content.surprises(own: Content) -> Lacked { own.asked.with { mut asked => std.mem.replace(mut asked, Lacked.nothing()) } }
+pub fn Content.surprises(own: Content) -> Lacked { std.sync.Shared.with_mutex(own.asked) { mut asked => std.mem.replace(mut asked, Lacked.nothing()) } }
 /// Whether there would be some. For whoever stops when they come.
-pub fn Content.has_surprises(own: Content) -> bool { own.asked.with { mut asked => !asked.is_empty() } }
+pub fn Content.has_surprises(own: Content) -> bool { std.sync.Shared.with_mutex(own.asked) { mut asked => !asked.is_empty() } }
 pub fn Content.read_lacked(mut own: Content, files: Files, lacked: Lacked, stop: content.layers.Stop) needs { Reading } fails { content.Failure } {
     let wanted = own.lacking(with_below(lacked.parts))
     let before = Before { is_sparing: own.is_sparing, asked: lacked.clone(), ..Before.nothing() }
@@ -803,7 +823,7 @@ priv fn key_names_of(keys: Keys) -> Result<view content.names.key_name_products.
 
 // Asking
 
-fn Content.lack(own: Content, part: facts.kit.ContentPart) { own.asked.with { mut asked => if !asked.parts.contains(part) { asked.parts.push(part) } } }
+fn Content.lack(own: Content, part: facts.kit.ContentPart) { std.sync.Shared.with_mutex(own.asked) { mut asked => if !asked.parts.contains(part) { asked.parts.push(part) } } }
 /// Looks into a part for a question. One that is not there is noted for `surprises`. The answer comes closed: it is what today's files say.
 fn Content.ask<R>(own: Content, part: facts.kit.ContentPart, f: (Piece) -> Result<R, content.Refused>) -> content.layers.Defined<R> fails { content.Refused } {
     if !own.parts.holds(part) {

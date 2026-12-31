@@ -33,31 +33,24 @@ pub fn Table.cadence(table: Table) -> Cadence {
             | .CountryStabilityLines | .NavalMissionCountries | .NavalMissionCommanders | .RelationOpinions | .RelationTuples | .CombatLogEquipment
             | .Projects | .ProjectHistory | .Focus | .CompletedFocuses => .Sliced
         .LexicalTokens | .AirSortieModifierMetadata | .ModifierDefinitions | .StrategicRegionWeights => .Static
-        .CountryPowerDaily | .CountryPowerDailyCosts | .CountryIntel | .LogisticsEquipment | .EquipmentAvailability | .NavalSupremacy
+        .CountryPowerDaily | .CountryPowerDailyCosts | .CountryIntel | .LogisticsEquipment | .NavalSupremacy
             | .IntelNetworks | .IntelNetworkSummaries => .Daily(0)
-        .DivisionEquipment | .ArmyUpgradeGroups | .ArmyUpgradeRequests | .ArmyUpgradeDeliveries | .ArmyUpgradeProduced => .Daily(2)
-        // The state window uses one sample for construction, resources and the growth forecast.
-        .StateBaseResources | .StateBuildingInputs | .BuildingConstruction | .RailwayConstruction | .ConstructionLineOutput | .OccupationSettings | .StateOccupationLaws
+        // The state window uses one sample for resources and the growth forecast.
+        .StateBaseResources | .StateBuildingInputs | .OccupationSettings | .StateOccupationLaws
             | .StateGarrisons | .StateAssignedManpower | .CountryOccupationReserveManpower | .CountryCollaboration => .Daily(3)
         .ProjectPrograms | .ProjectBreakthroughs | .ScientistDaily => .Daily(4)
         .AirStatistics => .Daily(5)
         .DecisionCounts | .Decisions | .DecisionRandomItems => .Daily(6)
-        .ProductionLines | .CountryProductionModifiers | .ProductionLineModifiers | .IndustrialOrganisations | .IndustrialOrganisationHistory
-            | .IndustrialOrganisationDetails | .IndustrialOrganisationPolicies | .ProductionLineOutput | .ProductionLineConversions
-            | .RocketProductionOutput | .Stockpiles | .ProductionLicenses | .DeploymentConveyors | .DeploymentLines | .DeploymentManpower
-            | .DeploymentEquipment | .ProductionLicenseRecords => .Daily(8)
         .ResearchSlots => .Daily(11)
         .UnitLeaderTraitExperience => .Daily(COMMANDER_PROGRESS_HOUR)
         .LandTheatreGroups | .LandTheatreMembers | .AirTheatres | .AirTheatreGroups | .AirTheatreMembers => .Daily(13)
         .OperativeMemberships | .CapturedOperativeReferences | .WingCumulative => .Daily(16)
-        .CountryFuel | .CountryFuelConsumers | .FuelDemandParts | .FuelAwardRecipients | .CountryExperience | .HubMotorization | .DisruptedSupply
-            | .ForeignHomebases | .PurchaseContracts => .Daily(17)
+        .HubMotorization | .DisruptedSupply | .ForeignHomebases | .PurchaseContracts => .Daily(17)
         .PreferredTactics => .Daily(18)
         .SunkShips => .Daily(19)
         .OperationTokens => .Daily(20)
         .AirAces | .PeaceConferences => .Daily(21)
-        .IncomingDiplomaticActions | .TechSharingGroups | .TechSharingMembers | .VariantDefinitions | .VariantModules | .VariantStats
-            | .VariantUpgrades | .AvailableEquipmentVariants | .CountryUnitBonuses | .SubunitDesigns => .Daily(22)
+        .IncomingDiplomaticActions | .TechSharingGroups | .TechSharingMembers => .Daily(22)
         .SunkConvoys | .LendLeaseEquipment => .Daily(23)
         _ => .Hourly
     }

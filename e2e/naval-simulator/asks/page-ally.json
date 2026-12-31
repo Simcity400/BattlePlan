@@ -26,6 +26,7 @@
     "typed = lambda field, said: [{'press': field}, 1, {'key': 'ctrl+A'}, {'text': said}, 2]",
     "pasted = lambda code: [pressed('Share'), {'until': {'label': 'Paste A Code', 'frames': 6000}}, typed('Paste A Code', code), pressed('Use Code')]"]},
   {"fresh": "page"},
+  {"settings": "$(changed(defaults.settings, 'labs', {'naval_simulator': True}))"},
   {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Add To Compare", "frames": 6000}}, "$(still)", "$(pasted(hosted))",
             "$(pressed('Choose A Fleet: Zedland'))", "$(pressed('Add An Ally'))", "$(pressed('Starting Navies'))", "$(pressed('Bexmark'))",
             "$(pressed('Zedland +1 Task Forces'))", "$(pressed('Bexmark'))", "$(pressed('Condition'))"],

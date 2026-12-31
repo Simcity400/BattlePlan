@@ -14,16 +14,61 @@ priv const HAS_DESIGN: map.hour.NumberColumn = map.hour.number(.AvailableEquipme
 priv const UPGRADE_LEVEL: map.hour.NumberColumn = map.hour.number(.VariantUpgrades, "level")
 priv const DLC_MASK: map.hour.NumberColumn = map.hour.number(.SimulationFeatures, "dlc_mask")
 
-/// What the words of the recording mean in the files. The game numbers its words anew when it starts, so this holds as long as the words do.
-struct WordMemory { priv since: Since, priv arms: Map<u32, u32>, priv units: Map<u32, u32> }
-fn WordMemory.new() -> WordMemory { WordMemory { since: Since.never(), arms: Map.new(), units: Map.new() } }
-fn WordMemory.begin(mut words: WordMemory, hour: map.hour.Hour) {
+/// What the words of the recording mean in the files. The game numbers its words anew when it starts, and the list of them grows nearly every hour. So each word that somebody asked for is compared, and all of it holds as long
+/// as those have the same answers: a word that nobody asked for changes nothing.
+struct WordMemory {
+    priv since: Since
+    /// Another number whenever a word that was asked for has another answer.
+    priv edition: u64
+    /// Whether every word of the hour was recorded. Where some are missing nothing is taken over.
+    priv is_whole: bool
+    priv asked: Vec<AskedWord>
+    priv places: Map<u32, u32>
+    priv arms: Map<u32, u32>
+    priv units: Map<u32, u32>
+}
+/// `literal` is the bytes of a word that could be read.
+priv struct AskedWord { token: u32, answer: Result<str, str>, literal: Vec<u8> }
+fn WordMemory.new() -> WordMemory { WordMemory { since: Since.never(), edition: 0, is_whole: false, asked: [], places: Map.new(), arms: Map.new(), units: Map.new() } }
+fn WordMemory.begin(mut words: WordMemory, hour: map.hour.Hour, mut room: Vec<u8>) {
     let since = since_of(hour, [(.LexicalTokens, [LITERAL.column])])
     if since.is_known && since == words.since { return }
+    let is_whole = since.is_known && (try hour.whole(.LexicalTokens)) is .Ok(_)
+    let holds = is_whole && words.is_whole && since.recording == words.since.recording && words.still(hour, mut room)
     words.since = since
+    words.is_whole = is_whole
+    if holds { return }
+    words.edition += 1
+    words.asked.clear()
+    words.places.clear()
     words.arms.clear()
     words.units.clear()
 }
+/// Whether every word that was asked for has the same answer at this hour.
+priv fn WordMemory.still(words: WordMemory, hour: map.hour.Hour, mut room: Vec<u8>) -> bool {
+    let read = try hour.known(.LexicalTokens)
+    let .Ok(table) = read else { return false }
+    let cells = try table.bytes(LITERAL)
+    let .Ok(literals) = cells else { return false }
+    for own in words.asked {
+        let same = match own.answer {
+            .Ok(_) => table.find(number_key(own.token.to_u64())) is .Some(row) && literals.value(row, mut room) is .Some(literal) && literal == own.literal.view_of()
+            .Err(_) => word_of(hour, own.token, mut room) == own.answer
+        }
+        if !same { return false }
+    }
+    true
+}
+/// How a word is written, or why nobody knows. Whoever keeps what he made of it asks here: then the word is compared at the hours that follow.
+fn WordMemory.word(mut words: WordMemory, hour: map.hour.Hour, token: u32, mut room: Vec<u8>) -> Result<str, str> {
+    if words.places.get_cloned(token) is .Some(at) { return words.asked[at.to_u64()].answer.clone() }
+    let answer = word_of(hour, token, mut room)
+    words.places.insert(token, words.asked.len().to_u32())
+    words.asked.push(AskedWord { token, answer: answer.clone(), literal: if answer is .Ok(word) { std.bytes.of_str(word) } else { [] } })
+    answer
+}
+/// The same as `since`, for something that is also made of words.
+fn Since.with_words(since: Since, words: WordMemory) -> Since { Since { words: words.edition, is_known: since.is_known && words.since.is_known, ..since } }
 
 /// How a word of the recording is written, or why nobody knows.
 fn word_of(hour: map.hour.Hour, token: u32, mut room: Vec<u8>) -> Result<str, str> {
@@ -43,7 +88,7 @@ fn word_of(hour: map.hour.Hour, token: u32, mut room: Vec<u8>) -> Result<str, st
 fn WordMemory.arm(mut words: WordMemory, hour: map.hour.Hour, rules: ModelRules, token: u32, mut room: Vec<u8>) -> u32 {
     if words.arms.get_cloned(token) is .Some(known) { return known }
     let arm = NOBODY
-    if word_of(hour, token, mut room) is .Ok(word) && rules.units.equipment.get(word) is .Some(at) { arm = at.to_u32() }
+    if words.word(hour, token, mut room) is .Ok(word) && rules.units.equipment.get(word) is .Some(at) { arm = at.to_u32() }
     words.arms.insert(token, arm)
     arm
 }
@@ -51,7 +96,7 @@ fn WordMemory.arm(mut words: WordMemory, hour: map.hour.Hour, rules: ModelRules,
 fn WordMemory.unit(mut words: WordMemory, hour: map.hour.Hour, rules: ModelRules, token: u32, mut room: Vec<u8>) -> u32 {
     if words.units.get_cloned(token) is .Some(known) { return known }
     let unit = NOBODY
-    if word_of(hour, token, mut room) is .Ok(word) { if rules.units.units().find_index({ own => content.parser.same_word(own.key, word) }) is .Some(at) { unit = at.to_u32() } }
+    if words.word(hour, token, mut room) is .Ok(word) { if rules.units.units().find_index({ own => content.parser.same_word(own.key, word) }) is .Some(at) { unit = at.to_u32() } }
     words.units.insert(token, unit)
     unit
 }
@@ -81,8 +126,22 @@ struct Design {
 }
 fn unknown_design(id: u64, why: str) -> Design { Design { id, arm: NOBODY, creator: 0, origin: 0, flags: 0, appends: false, display_name: [], name: [], saved: [], fault: why.clone() } }
 
-fn designs_since(hour: map.hour.Hour) -> Since {
-    since_of(hour, [(.VariantDefinitions, [ARM_TOKEN.column, CREATOR.column, ORIGIN.column, APPENDS.column, DESIGN_FLAGS.column, DISPLAY_NAME.column, DESIGN_NAME.column, SAVED_MODEL.column]), (.LexicalTokens, [LITERAL.column])])
+fn designs_since(hour: map.hour.Hour, words: WordMemory) -> Since {
+    since_of(hour, [(.VariantDefinitions, [ARM_TOKEN.column, CREATOR.column, ORIGIN.column, APPENDS.column, DESIGN_FLAGS.column, DISPLAY_NAME.column, DESIGN_NAME.column, SAVED_MODEL.column])]).with_words(words)
+}
+
+/// Whether a design that was read at another hour is the same at this one. Most hours bring somebody a new design and leave the others alone.
+fn Design.still(design: Design, hour: map.hour.Hour, rules: ModelRules, mut words: WordMemory, mut room: Vec<u8>) -> bool fails { map.hour.Withheld } {
+    // What is wrong with one is told anew.
+    if design.arm == NOBODY { return false }
+    let definitions = hour.known(.VariantDefinitions)?
+    let .Some(row) = definitions.find(number_key(design.id)) else { return false }
+    if words.arm(hour, rules, (definitions.numbers(ARM_TOKEN)?.value(row) ?? 0).to_u32(), mut room) != design.arm { return false }
+    if (definitions.numbers(CREATOR)?.value(row) ?? 0).to_u32() != design.creator || (definitions.numbers(ORIGIN)?.value(row) ?? 0).to_u32() != design.origin { return false }
+    if (definitions.numbers(DESIGN_FLAGS)?.value(row) ?? 0).to_u64() != design.flags || ((definitions.numbers(APPENDS)?.value(row) ?? 0) != 0) != design.appends { return false }
+    if (definitions.bytes(DISPLAY_NAME)?.value(row, mut room) ?? []) != design.display_name.view_of() { return false }
+    if (definitions.bytes(DESIGN_NAME)?.value(row, mut room) ?? []) != design.name.view_of() { return false }
+    (definitions.bytes(SAVED_MODEL)?.value(row, mut room) ?? []) == design.saved.view_of()
 }
 
 /// None for a design that is not there.
@@ -135,8 +194,8 @@ struct Roster {
 }
 priv const BEST: u64 = 2
 
-fn rosters_since(hour: map.hour.Hour) -> Since {
-    since_of(hour, [(.AvailableEquipmentVariants, [HAS_DESIGN.column]), (.VariantDefinitions, [ARM_TOKEN.column, CREATOR.column]), (.VariantUpgrades, [UPGRADE_LEVEL.column]), (.LexicalTokens, [LITERAL.column]), (.CountryLinks, [LINK_SLOT.column]), (.SimulationFeatures, [DLC_MASK.column])])
+fn rosters_since(hour: map.hour.Hour, words: WordMemory) -> Since {
+    since_of(hour, [(.AvailableEquipmentVariants, [HAS_DESIGN.column]), (.VariantDefinitions, [ARM_TOKEN.column, CREATOR.column]), (.VariantUpgrades, [UPGRADE_LEVEL.column]), (.CountryLinks, [LINK_SLOT.column]), (.SimulationFeatures, [DLC_MASK.column])]).with_words(words)
 }
 
 /// 60 us for 200 designs.

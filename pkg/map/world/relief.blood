@@ -139,11 +139,11 @@ priv fn kinds_of(given: LoadGiven, mut uploads: map.base.Uploads) -> map.base.Ca
 /// The first number of each texel, where that is not what the height picture itself says.
 priv fn padded_heights(given: LoadGiven) -> Option<map.base.LevelTexels> needs { content.Reading } fails { content.Failure } {
     let basis: view Basis = given.basis
-    let heights: view content.image.Indexed = basis.bitmaps.heights
+    let heights = basis.heights()
     if std.text.eq_ignore_ascii_case(basis.files.heightmap, "heightmap.bmp") && !basis.decode.force_pow2_textures { return .None }
     let image = map.base.read_plain_picture(basis.layers(), "map/heightmap.bmp", basis.decode)?
     let texels: Vec<u8> = Vec.from_fn(image.pixels.len() / 4) { at => image.pixels[at * 4] }
-    if image.width == heights.width && image.height == heights.height && texels == heights.indices { return .None }
+    if image.width == heights.width && image.height == heights.height && texels.view_of() == heights.values { return .None }
     .Some(map.base.LevelTexels { size: [image.width, image.height], texels })
 }
 
@@ -193,9 +193,9 @@ pub fn Relief.load(given: LoadGiven, mut uploads: map.base.Uploads, mut notes: V
     match move padded_heights(given)? {
         .Some(level) => {
             relief.pictures.push(uploads.texels(given.card, Paint.Heights.label(), level.size, .R8Unorm, 0, level.texels)?)
-            relief.own_heights.push(uploads.texels(given.card, "unknown snow/mud hatch heights", size, .R8Unorm, 0, basis.bitmaps.heights.indices)?)
+            relief.own_heights.push(uploads.texels(given.card, "unknown snow/mud hatch heights", size, .R8Unorm, 0, basis.bitmaps.heights.values())?)
         }
-        .None => relief.pictures.push(uploads.texels(given.card, Paint.Heights.label(), size, .R8Unorm, 0, basis.bitmaps.heights.indices)?)
+        .None => relief.pictures.push(uploads.texels(given.card, Paint.Heights.label(), size, .R8Unorm, 0, basis.bitmaps.heights.values())?)
     }
     relief.pictures.push(kinds_of(given, mut uploads)?)
     relief.pictures.push(uploads.texels(given.card, Paint.Nothing.label(), [1, 1], .Rgba8Unorm, 0, [0, 0, 0, 0])?)

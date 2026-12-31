@@ -250,10 +250,10 @@ priv fn Texts.state_occupied(texts: Texts, mut x: Expander, id: u32) -> Object f
 }
 
 /// The character's row.
-fn Texts.character(texts: Texts, id: u32) -> view script.triggers.CharacterRow from { texts } fails { content.Refused } {
+fn Texts.character(texts: Texts, id: u32) -> script.triggers.CharacterRow fails { content.Refused } {
     texts.look_at(.Characters)
-    let rows = texts.given.world.rows
-    if script.triggers.at_number(rows.characters, id) is .Some(at) { rows.characters[at] } else { fail refused("character $id has no Characters row: ${texts.gap(.Characters)}") }
+    let people = texts.given.world.rows.characters
+    if people.place_of(id) is .Some(at) { people.row(at) } else { fail refused("character $id has no Characters row: ${texts.gap(.Characters)}") }
 }
 priv fn Texts.character_country(texts: Texts, mut x: Expander, id: u32) -> Object fails { content.Refused } {
     let link = texts.character(id)?.country
@@ -282,9 +282,9 @@ priv fn Texts.character_named(texts: Texts, mut x: Expander, object: Object, par
         // Nothing is missing, so nobody but those called so has to be looked at. The letters have to be right, which the list doesn't say.
         let found: Option<u32> = .None
         world.each_called(.Characters, part, { at =>
-            let row = rows.characters[at]
-            let is_he = world.script_name(row) == .Some(std.bytes.of_str(part).view_of()) && (country is .None || std.slice.any(numbers, { own => own == row.country }))
-            if is_he { found = .Some(row.id) }
+            let link = rows.characters.country(at)
+            let is_he = world.script_name(rows.characters.name_token(at)) == .Some(std.bytes.of_str(part).view_of()) && (country is .None || std.slice.any(numbers, { own => own == link }))
+            if is_he { found = .Some(rows.characters.id(at)) }
             !is_he
         })
         let .Some(id) = found else { return .None }
@@ -292,25 +292,26 @@ priv fn Texts.character_named(texts: Texts, mut x: Expander, object: Object, par
         return .Some(id)
     }
     let unknown: Option<str> = .None
-    for row in rows.characters {
+    for at in 0..rows.characters.len() {
+        let (id, link, name_token) = (rows.characters.id(at), rows.characters.country(at), rows.characters.name_token(at))
         if country is .Some(slot) {
             if links_whole {
-                if !std.slice.any(numbers, { own => own == row.country }) { continue }
+                if !std.slice.any(numbers, { own => own == link }) { continue }
             } else {
-                let own = world.slot(mut x.notes, row.country)
-                if own is .None && unknown is .None { unknown = .Some("character ${row.id}'s country link ${row.country} resolves to no country: country links: ${texts.gap(.CountryLinks)}") }
+                let own = world.slot(mut x.notes, link)
+                if own is .None && unknown is .None { unknown = .Some("character $id's country link $link resolves to no country: country links: ${texts.gap(.CountryLinks)}") }
                 if own != .Some(slot) { continue }
             }
         }
-        if row.name_token_id < 0 { continue }
-        let token = row.name_token_id.to_u32()
-        let .Some(at) = rows.lexical_tokens.place(token) else {
-            if unknown is .None { unknown = .Some("character ${row.id}'s script token $token is not spelled: ${record.tables.Table.LexicalTokens.words()}: ${texts.gap(.LexicalTokens)}") }
+        if name_token < 0 { continue }
+        let token = name_token.to_u32()
+        let .Some(word) = rows.lexical_tokens.place(token) else {
+            if unknown is .None { unknown = .Some("character $id's script token $token is not spelled: ${record.tables.Table.LexicalTokens.words()}: ${texts.gap(.LexicalTokens)}") }
             continue
         }
-        if rows.lexical_tokens.literal(at) != std.bytes.of_str(part).view_of() { continue }
-        if country is .None { fail refused("$part names character ${row.id}, and the event scope's country, which character lookup searches, is not known here") }
-        return .Some(row.id)
+        if rows.lexical_tokens.literal(word) != std.bytes.of_str(part).view_of() { continue }
+        if country is .None { fail refused("$part names character $id, and the event scope's country, which character lookup searches, is not known here") }
+        return .Some(id)
     }
     if !texts.is_complete(.Characters) { unknown = .Some("${record.tables.Table.Characters.words()}: ${texts.gap(.Characters)}") }
     let .Some(why) = unknown else { return .None }

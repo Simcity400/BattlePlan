@@ -80,34 +80,38 @@ test "marked cells go round the map from east to west" {
 /// The strength at a square of a distance, in a table behind one word.
 priv fn strength_at(words: [u32], square: u64) -> u32 { words[1 + square / 4] >> (8 * (square % 4)).to_u32() & 255 }
 
-test "a band is strong at the border and ends where it is told to" {
-    let grid = Grid { width: 5632, height: 2048, columns: 352, rows: 128, pixels: [], boxes: [] }
-    // The root of 22 is 4.69; three times that is less than a cell of 16 pixels.
-    assert search_radius(grid, 20.0f32, 2.0f32) == 1 && search_radius(grid, 1_000_000.0f32, 0.0f32) == 188 && search_radius(Grid { width: 64, height: 32, columns: 4, rows: 2, pixels: [], boxes: [] }, 1_000_000.0f32, 0.0f32) == 4
-    assert widest_country(FIELD) == 20.0f32 && country_thickness(FIELD, 0) == 4.0f32 && country_thickness(FIELD, 600) == 12.0f32 && country_thickness(FIELD, 5_000) == 20.0f32
-    let reach = Reach.of(grid, FIELD, 20.0f32)
-    // Thirty pixels far, two more squares, and up to a multiple of four.
-    assert reach == Reach { cap: 2, stride: 904 }
-    let words: Vec<u32> = [9]
-    put_band(FIELD, 20.0f32, 2.0f32, reach.stride, mut words)
-    assert words.len() == 1 + 226 && words[0] == 9
-    // On the border 255 less 8, four pixels away a tenth less, and nothing any more where the band ends.
-    assert strength_at(words, 0) == 247 && strength_at(words, 4) == 245 && strength_at(words, 16) == 220 && strength_at(words, 900) == 0
-    let last = 247u32
-    for square in 5u64..900 {
-        assert strength_at(words, square) <= last
-        last = strength_at(words, square)
-    }
-    let none: Vec<u32> = []
-    put_band(FIELD, 0.0f32, 0.0f32, 16, mut none)
-    assert none == [0u32, 0, 0, 0]
+test "areas of one width share a band, and one without a width has none" {
+    let bands = BandShapes { stride: 4096 }
+    bands.begin()
+    assert bands.place(FIELD, 20.0f32, 2.0f32) == 0 && bands.place(FIELD, 30.0f32, 2.0f32) == 1 && bands.place(FIELD, 20.0f32, 2.0f32) == 0 && bands.place(FIELD, 0.0f32, 0.0f32) == 2
+    assert bands.shapes.len() == 3 && bands.words.len() == 12 && bands.words[0] == (1.0f32 / 20.0f32).to_bits() && bands.words[1] == 2.0f32.to_bits() && bands.words[11] == 0
+    // No pixel looks farther than there is room for.
+    let near = BandShapes { stride: 16 }
+    assert near.place(FIELD, 20.0f32, 2.0f32) == 0 && near.words[3] == 16
 }
 
-test "the card is told how many cells there are" {
-    let grid = Grid { width: 5632, height: 2048, columns: 352, rows: 128, pixels: [], boxes: [] }
-    assert fill_params(grid, true, 3, 77, 0x03_0201, 0, 2) == [5632u32, 2048, 352, 128, 2816, 1, 77, 65_535, 0, 0x03_0201, 3, 0, 2, 0, 0, 0]
-    assert fill_params(Grid { width: 66, height: 2, columns: 5, rows: 1, pixels: [], boxes: [] }, false, 2, 0, 0, 255, 3)[4] == 64
-    assert fill_counts(grid, 0) == [0u32; 8] && fill_counts(grid, 5) == [5u32, 1, 1, 0, 44, 16, 1, 0] && fill_counts(grid, 65_536) == [65_535u32, 2, 1, 0, 44, 16, 1, 0]
+test "what is seen is filled at once, and of what lies around it and in the rest of the map so many a picture" {
+    let grid = Grid { width: 2048, height: 64, columns: 128, rows: 4, pixels: [], boxes: [] }
+    let (left, seen, around, now): (CellMarks, CellMarks, CellMarks, CellMarks) = (CellMarks.of(grid), CellMarks.of(grid), CellMarks.of(grid), CellMarks.of(grid))
+    left.fill()
+    seen.around(CellBox { left: 62, top: 1, right: 65, bottom: 1 }, 0)
+    around.around(CellBox { left: 62, top: 1, right: 65, bottom: 1 }, 1)
+    left.move_to(seen, mut now)
+    assert now.count() == 4 && left.move_some(around, 3, mut now) == 0
+    let list: Vec<u32> = []
+    now.list(mut list)
+    // The first three around it lie in the row to the north.
+    assert list == [61u32, 62, 63, 190, 191, 192, 193].to_vec() && left.count() == 505
+    // Eleven more lie around it, and then the rest follows from the north on.
+    assert left.move_some(around, 99, mut now) == 88 && left.count() == 494
+    let every = CellMarks.of(grid)
+    every.fill()
+    assert left.move_some(every, 88, mut now) == 0 && left.count() == 406 && left.any()
+    assert left.move_some(every, 999, mut now) == 593 && !left.any()
+    // Without a piece of ground all of the map is seen.
+    seen.see(.None, [0.0f32], 64)
+    seen.list(mut list)
+    assert list.len() == 512
 }
 
 test "each half has a layer of its own" {
@@ -132,5 +136,5 @@ priv fn spirv_entries(words: [u8]) -> u64 {
 }
 
 test "precompiled map fill shaders are intact SPIR-V modules with their entry points" {
-    assert spirv_entries(FILL_SPV) == 7 && spirv_entries(STRIPES_SPV) == 1
+    assert spirv_entries(FILL_SPV) == 7 && spirv_entries(STRIPES_SPV) == 1 && spirv_entries(BANDS_SPV) == 1
 }

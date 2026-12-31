@@ -1,0 +1,115 @@
+/// Adds to a recording what its past tells once the game's files are at hand, for every run that ended and lacks it: raids and straits (`map.view.told_of_run`), and whole steps of the charts that rest on the game's rules
+/// (`facts.all.step_tables`). Without it every look and every chart works it out for its own hours. No window and no graphics card is needed.
+namespace past
+
+pub enum Told {
+    /// `runs`: how many got their raids and straits. `logs`: how many logs of whole steps came.
+    Added { runs: u64, logs: u64 }
+    /// Nothing was lacking.
+    Nothing
+    /// What was written until then stays, and the next one goes on behind this revision.
+    Stopped(record.file.RevisionPlace)
+    /// Why it stays without: nobody needs to hear it, for the app works it out as ever.
+    Refused(str)
+}
+priv struct NotTold { why: str }
+pub bundle Telling = { publish.Outside, record.file.Reading, map.world.Loading, campaign.content.Reading, std.tasks.Tasks, sys.maths.C64 }
+
+/// What tells to stop: each half for the packages that know only it.
+@derive(Copy)
+pub struct Stops { pub files: view content.layers.Stop, pub hours: view record.write.Stop }
+fn Stops.are_asked(stops: Stops) -> bool { stops.files.requested() || stops.hours.is_asked() }
+
+/// So many bytes of logs are gathered for one revision, but at least those of one run: each revision makes the file longer by its lists.
+const A_REVISION: u64 = 8_388_608
+
+/// `places`: the game, the user's folder and the cache. `shades`: the store of shaders that the still files are read with; nothing of it is drawn. `most`: how long the file may get by steps of charts that draw quickly from their
+/// hours too, those that rest on no rule of the game; each run gets its share of the room by its hours, and the longest logs stay out. What rests on the game's rules comes in any case. The lists of each revision come on top, 160 KB in a campaign of 300 MB, so whoever may not pass a limit says a little less.
+/// `only`: the recording as whoever asks knows it. Another file may have the name by now, or somebody has recorded into this one; then nothing is written.
+pub fn tell(path: str, places: content.layers.ResolveOptions, shades: shade.Store, stops: Stops, most: Option<u64> = .None, only: Option<record.file.RevisionPlace> = .None) -> Told needs { Telling } {
+    let unpacker = record.file.Unpacker.open()
+    let opened = try opened_for_past(path, mut unpacker)
+    let told = match move opened {
+        .Err(refused) => Told.Refused(refused.why.clone())
+        .Ok((own, _)) if only is .Some(known) && own.recording.container.revision() != known => {
+            own.close()
+            Told.Refused("the recording is another one than the one that was updated")
+        }
+        .Ok((own, records)) => {
+            let writing = Writing { path: path.clone(), revision: own.recording.container.revision(), runs: 0, logs: 0, most }
+            // An opening puts the comparison of the files off (`compares_later`); what is kept for good waits for it.
+            let done = try tell_all(own, records, content.layers.ResolveOptions { compares_later: false, ..places.clone() }, shades, stops, mut writing, mut unpacker)
+            own.close()
+            writing.outcome(done, stops)
+        }
+    }
+    unpacker.close()
+    told
+}
+
+/// The histories alone, with the game and the mods that it was recorded with.
+priv fn opened_for_past(path: str, mut unpacker: record.file.Unpacker) -> (campaign.open.Campaign, record.session.RecordedCampaign) needs { Telling } fails { NotTold } {
+    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail NotTold { why: refused.text() } }
+    let own = campaign.open.Campaign.of(move recording, mut unpacker) catch { refused => fail NotTold { why: refused.text() } }
+    match (try record.session.RecordedCampaign.of(own.recording, mut unpacker)) {
+        .Ok(records) => (move own, records)
+        .Err(refused) => {
+            own.close()
+            fail NotTold { why: refused.text() }
+        }
+    }
+}
+
+priv fn tell_all(own: campaign.open.Campaign, records: record.session.RecordedCampaign, places: content.layers.ResolveOptions, shades: shade.Store, stops: Stops, mut writing: Writing, mut unpacker: record.file.Unpacker) needs { Telling } fails { NotTold } {
+    let on: view record.file.Recording = own.recording
+    let lacking: Vec<u32> = [run.directory.run for run in on.runs if map.view.lacks_told(on, run.directory)]
+    let long: Vec<u64> = [at for at in 0..on.runs.len() if facts.all.is_told_in_steps(on.runs[at].directory)]
+    if lacking.is_empty() && long.is_empty() { return }
+    if own.lines.is_empty() { fail NotTold { why: "the recording has no hours" } }
+    let memory = content.layers.Memory.new()
+    let files = campaign.content.Files.open(on, records, places, stops.files, mut memory, mut unpacker)
+    let done = try tell_with(own, records, files, places, shades, stops, lacking, long, mut memory, mut writing, mut unpacker)
+    files.close()
+    done?
+}
+priv fn tell_with(
+    own: campaign.open.Campaign, records: record.session.RecordedCampaign, files: campaign.content.Files, places: content.layers.ResolveOptions, shades: shade.Store, stops: Stops, lacking: Vec<u32>, long: Vec<u64>, mut memory: content.layers.Memory, mut writing: Writing
+    mut unpacker: record.file.Unpacker
+) needs { Telling } fails { NotTold } {
+    if files.refusal() is .Some(why) { fail NotTold { why } }
+    files.teach(mut memory)
+    // One of the two may be refused and the other not: the charts go by a few rules, raids and straits by all files.
+    let map_says: Result<(), NotTold> = if lacking.is_empty() { .Ok(()) } else { try tell_map(own, records, files, places, shades, stops, lacking, mut memory, mut writing, mut unpacker) }
+    if !long.is_empty() && !stops.are_asked() { tell_charts(own, files, stops, long, mut writing, mut unpacker)? }
+    map_says?
+}
+
+/// What of this went into the recording so far. Whoever read the recording at `revision` may go on reading there: each revision only adds.
+struct Writing { path: str, revision: record.file.RevisionPlace, runs: u64, logs: u64, most: Option<u64> = .None }
+priv fn Writing.outcome(writing: Writing, done: Result<(), NotTold>, stops: Stops) -> Told {
+    if stops.are_asked() { return .Stopped(writing.revision) }
+    if writing.runs + writing.logs > 0 { return .Added { runs: writing.runs, logs: writing.logs } }
+    if done is .Err(refused) { .Refused(refused.why.clone()) } else { .Nothing }
+}
+/// One more revision, if the recording is still as this left it. It keeps its date: nobody recorded anything. Returns how many logs there was no room for; the recording notes them.
+fn Writing.put(mut writing: Writing, move named: Vec<(str, Vec<u8>)>, move found: Vec<record.write.FoundTable>, most_found: Option<u64>, mut unpacker: record.file.Unpacker) -> u64 needs { publish.Outside, record.file.Reading } fails { NotTold } {
+    let (claim, container) = publish.live.Claim.take(writing.path) catch { why => fail NotTold { why: why.text() } }
+    defer container.close()
+    if container.revision() != writing.revision {
+        claim.give_back()
+        fail NotTold { why: "somebody wrote into the recording meanwhile" }
+    }
+    // A new note takes the place of the old one, so it says all of it again.
+    let missing: Vec<record.write.LeftOut> = if found.is_empty() { [] } else { record.write.missing(container, mut unpacker) }
+    let revised = claim.write(container, publish.live.Added { named, found, most_found, missing, keeps_date: true, ..publish.live.Added.nothing() }) catch { why => fail NotTold { why: why.text() } }
+    writing.revision = revised.revision
+    revised.left_out
+}
+
+/// The same for a program that draws nothing and holds no shaders.
+pub fn tell_alone(path: str, places: content.layers.ResolveOptions, stops: Stops) -> Told needs { Telling } {
+    let shades = shade.Store.open(if places.cache_dir.is_empty() { .None } else { .Some(sys.files.join(places.cache_dir, "shaders")) })
+    let told = tell(path, places, shades, stops)
+    shades.close()
+    told
+}

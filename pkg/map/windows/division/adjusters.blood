@@ -151,7 +151,7 @@ fn adjuster_hovers(texts: content.texts.localisation.Localisation, tag: str, adj
             lines.push(filled_text(texts, "STAT_ADJUSTER_BATALION", [("BATALION", .Text(country_name(texts, tag, company))), ("VALUE", .Text(amount_text(texts, "${key}_DIFF", own[at])))]))
         }
     }
-    (map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, adjusted.name), body: body_of(lines) }, icons)
+    (map.windows.host.Hover { title: map.windows.equipment.coloured("H", map.windows.equipment.text_or_key(texts, adjusted.name)), body: body_of(lines) }, icons)
 }
 priv fn amount_text(texts: content.texts.localisation.Localisation, key: str, amount: i64) -> str { filled_text(texts, key, [("VALUE", .Fixed5(amount))]) }
 

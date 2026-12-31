@@ -338,22 +338,23 @@ priv fn PanelWindow.obey_boxes(mut panel: PanelWindow, events: [window.input.Eve
     }
     let _ = panel.whole.tick(passed, panel.beyond(), look.reduced, 0.5 / look.scale, look.tokens)
 }
-/// Reveal the focused row in the list, then the part of the panel that holds it in the window.
+/// Reveal the focused row in the list, then the part of the panel that holds it in the window. A button above or below the list only needs the second.
 priv fn PanelWindow.reveal(mut panel: PanelWindow) {
-    let .Some((seen, whole)) = panel.page.list else { return }
-    let (first, last) = (panel.page.list_from, panel.page.list_to)
-    let .Some(at) = panel.page.places[first..last].find_index { place => panel.router.has_keys(place.key) } else { return }
-    let rect = panel.page.places[first + at].rect
-    let by = if rect.y0 < seen.y0 { rect.y0 - seen.y0 } else { (rect.y1 - seen.y1).max(0.0) }
-    let before = panel.list.at
-    if by != 0.0 { panel.list.move_by(by, (whole - seen.height()).max(0.0)) }
+    let .Some(at) = panel.page.places.find_index { place => panel.router.has_keys(place.key) } else { return }
+    let rect = panel.page.places[at].rect
+    if panel.page.list is .Some((seen, whole)) && at >= panel.page.list_from && at < panel.page.list_to {
+        let before = panel.list.at
+        let by = step_to(rect, seen.y0, seen.y1)
+        if by != 0.0 { panel.list.move_by(by, (whole - seen.height()).max(0.0)) }
+        rect = rect.moved(0.0, before - panel.list.at)
+    }
     let most = panel.beyond()
     if most <= 0.0 { return }
-    let row = rect.moved(0.0, before - panel.list.at)
-    let bottom = panel.size.height.to_f32() / panel.scale
-    let further = if row.y0 < 0.0 { row.y0 } else { (row.y1 - bottom).max(0.0) }
+    let further = step_to(rect, 0.0, panel.size.height.to_f32() / panel.scale)
     if further != 0.0 { panel.whole.move_by(further, most) }
 }
+/// How far something has to be scrolled to lie between two edges.
+priv fn step_to(rect: draw.marks.Rect, top: f32, bottom: f32) -> f32 { if rect.y0 < top { rect.y0 - top } else { (rect.y1 - bottom).max(0.0) } }
 priv fn list_bar() -> draw.marks.Key { draw.marks.Key.of("list bar") }
 /// How much of the page doesn't fit into the window.
 priv fn PanelWindow.beyond(panel: PanelWindow) -> f32 {

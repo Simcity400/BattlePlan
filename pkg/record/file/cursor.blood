@@ -218,15 +218,23 @@ priv fn check_step(hash: u64, word: u64) -> u64 { ((hash ^ word) * CHECK_MULTIPL
 /// The 64-bit check a section's extent carries over its stored bytes.
 @overflow(wrap)
 pub fn check_of(bytes: [u8]) -> u64 {
-    let hash = bytes.len() * CHECK_MULTIPLIER
-    let whole = bytes.len() & ~7u64
+    finish_check(check_words(bytes.len() * CHECK_MULTIPLIER, bytes), bytes)
+}
+
+/// The pieces before the last must end on a whole word.
+fn check_words(before: u64, bytes: [u8]) -> u64 {
+    let hash = before
     let at: u64 = 0
-    while at < whole {
+    while at < (bytes.len() & ~7u64) {
         hash = check_step(hash, std.bytes.load_u64_le(bytes, at))
         at += 8
     }
+    hash
+}
+fn finish_check(before: u64, bytes: [u8]) -> u64 {
+    let whole = bytes.len() & ~7u64
     let tail: u64 = 0
     for i in 0..bytes.len() - whole { tail |= bytes[whole + i].to_u64() << (8 * i) }
-    hash = check_step(hash, tail)
+    let hash = check_step(before, tail)
     hash ^ (hash >> 32)
 }

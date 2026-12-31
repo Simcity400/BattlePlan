@@ -1,0 +1,141 @@
+/// The province button describes each report in order, then gives the dispatch shortcut once.
+namespace map.windows.naval_combat
+
+pub fn report_reads() -> Vec<record.derive.Reads> {
+    [
+        record.derive.Reads { table: .NavalResults, columns: "result_hour flag_a flag_b" }
+        record.derive.Reads { table: .NavalResultCountries, columns: "ordinal" }
+        record.derive.Reads { table: .NavalCombatResultDetails, columns: "*" }
+        record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link version display_name" }
+        record.derive.Reads { table: .CountryAppearance, columns: "name_tag" }
+    ]
+}
+
+pub fn report_card(desk: map.windows.land_combat.host.Desk, ids: [u64]) -> map.base.Tooltip {
+    let tip = map.base.Tooltip.default()
+    let sea = Sea.of(desk) catch { content.Refused { why } => {
+        tip.refuse("naval battle results", why)
+        return tip
+    } }
+    let countries = told(try desk.frame.complete<record.tables.domains.weather.NavalResultCountryRow>()) catch { content.Refused { why } => {
+        tip.refuse("naval battle participants", why)
+        return tip
+    } }
+    for id in ids {
+        let teller = ResultTeller { sea, id, names: CountryNames.of(sea, []), tag: desk.viewing_tag() }
+        match move (try teller.report_text(countries)) {
+            .Ok(text) => tip.title.push(text)
+            .Err(refusal) => tip.refuse("naval result $id", refusal.why)
+        }
+    }
+    // The last line end separates successive reports. The card supplies the gap before its shortcut.
+    if tip.title.ends_with("\n") { tip.title = tip.title[..tip.title.len() - 1].clone() }
+    match move (try desk.words.say("NAVAL_COMBAT_RESULT_DISPATCH_HOTKEY", [])) {
+        .Ok(text) => tip.body = text
+        .Err(refusal) => tip.refuse("naval result shortcut", refusal.why)
+    }
+    tip
+}
+
+priv fn ResultTeller.report_text(teller: ResultTeller, countries: [record.tables.domains.weather.NavalResultCountryRow]) -> str fails { content.Refused } {
+    let id = teller.id
+    let row: Option<record.tables.domains.weather.NavalResultRow> = teller.sea.row(id)?
+    let .Some(result) = row else { fail refused("NavalResults lacks result $id") }
+    let details: Option<record.tables.domains.land.NavalCombatResultDetailsRow> = teller.sea.row(id)?
+    let .Some(detail) = details else { fail refused("NavalCombatResultDetails lacks result $id") }
+    let losses = ""
+    let flags: [str; 2] = ["", ""]
+    for side in 0u64..2 {
+        let members = [(row.ordinal, row.country) for row in countries if row.result == id && row.list.to_u64() == side]
+        members.sort_by_key { member => member.0 }
+        let parts: Vec<str> = []
+        for (_, country) in members {
+            let flag = teller.flag(country)?
+            parts.push(flag.clone())
+            teller.losses(country, flag, detail.sides[side], mut losses)?
+        }
+        flags[side] = std.text.join(parts, " ")
+    }
+    if losses.is_empty() && result.flag_a == 0 && result.flag_b == 0 { return "" }
+    let .Some(date) = game.time.game_date(result.result_hour) else { fail refused("naval result $id has an invalid date") }
+    let month = teller.say(game.time.month_abbreviation(date.month), [])?
+    let when = " ${date.hour}:00, ${date.day} $month, ${date.year}"
+    let port = result.flag_a != 0
+    let text = teller.say(if port { "PORT_STRIKE_RESULT_HEADER" } else { "NAVAL_COMBAT_RESULT_HEADER" }, [])?
+    text.push(teller.say(if port { "PORTS_STRIKE_HEADER_DATE" } else { "NAVAL_COMBAT_RESULT_HEADER_DATE" }, [("DATE", .Text(when))])?)
+    text.push(teller.say("NAVAL_COMBAT_RESULT_PARTICIPANTS", [("A", .Text(flags[0].clone())), ("D", .Text(flags[1].clone()))])?)
+    text.push(losses)
+    text
+}
+
+/// A single ship is named. Several losses are grouped by class, formation and convoy status, in encounter order.
+fn report_groups(ships: [record.tables.domains.land.NavalResultShip], owner: u32, links: record.derive.Links) -> Vec<(u64, i32)> fails { content.Refused } {
+    let groups: Vec<(u64, i32)> = []
+    for at in 0..ships.len() {
+        let ship: view record.tables.domains.land.NavalResultShip = ships[at]
+        if ship.sunk_by.is_empty() || !same_country(links, ship.owner, owner)? { continue }
+        let index = groups.find_index({ group =>
+            let first: view record.tables.domains.land.NavalResultShip = ships[group.0]
+            first.subunit_index == ship.subunit_index && first.formation_type == ship.formation_type && first.is_convoy == ship.is_convoy
+        })
+        if index is .Some(found) { groups[found].1 += 1 } else { groups.push((at, 1)) }
+    }
+    groups
+}
+/// Counted convoys keep their ship-and-type text. Other groups use the losing country's short class name.
+priv fn ResultTeller.report_kind(teller: ResultTeller, country: u32, ship: record.tables.domains.land.NavalResultShip) -> str fails { content.Refused } {
+    if ship.is_convoy != 0 { return teller.ship_name(ship)? }
+    let .Some(kind) = unit_kind(teller.sea.units()?, ship.subunit_index.to_u32())? else { fail refused("result sub-unit ${ship.subunit_index} is absent from stacked content") }
+    let words = teller.sea.words()
+    words.checked(map.base.wing_short_name(words.texts, teller.sea.tag_of(country)?, kind)?)?
+}
+priv fn ResultTeller.losses(teller: ResultTeller, country: u32, flag: str, side: record.tables.domains.land.NavalResultSideDetails, mut text: str) fails { content.Refused } {
+    let links = teller.sea.desk.links
+    let ships = report_groups(side.ships, country, links)?
+    for (at, count) in ships {
+        let ship: view record.tables.domains.land.NavalResultShip = side.ships[at]
+        let name = if ships.len() == 1 && count == 1 { teller.ship_name(ship)? } else {
+            // The null class has no entry in the game's list of counted losses.
+            if ship.is_convoy == 0 && ship.subunit_index <= 0 { continue }
+            teller.by_count(count, teller.report_kind(country, ship)?)?
+        }
+        text.push(teller.loss(flag, name)?)
+    }
+    let planes: Vec<PlaneLoss> = []
+    for plane in side.planes {
+        if plane.lost_planes <= 0 || plane.variant == 0 || !same_country(links, plane.country, country)? { continue }
+        let variant = plane.variant
+        let row: Option<record.tables.domains.economy.VariantDefinitionRow> = teller.sea.row(variant)?
+        let .Some(design) = row else { fail refused("naval result aircraft variant $variant is unavailable") }
+        let version = design.version.require("VariantDefinitions.version") catch { record.Invalid { why } => fail content.Refused { why } }
+        let kind = ReportAircraft {
+            equipment: design.equipment_token, version: version.to_owned()
+            creator: teller.sea.slot(design.creator_link)?, origin: teller.sea.slot(design.origin_link)?
+        }
+        if planes.find_index({ own => own.kind == kind }) is .Some(at) {
+            planes[at].count = planes[at].count.wrapping_add(plane.lost_planes)
+            continue
+        }
+        let name = if design.display_name.is_empty() { teller.sea.equipment_name(design, true)? } else { teller.sea.stored(design.display_name, "variant $variant explicit name")? }
+        planes.push(PlaneLoss { kind, name, count: plane.lost_planes })
+    }
+    for loss in planes { text.push(teller.loss(flag, teller.by_count(loss.count, loss.name)?)?) }
+}
+
+/// The game groups by definition, version and both countries. The first variant supplies the short name.
+@derive(Copy, Eq)
+priv struct ReportAircraft { equipment: u32, version: u8, creator: Option<u32>, origin: Option<u32> }
+priv struct PlaneLoss { kind: ReportAircraft, name: str, count: i32 }
+priv fn same_country(links: record.derive.Links, a: u32, b: u32) -> bool fails { content.Refused } {
+    if a == b { return true }
+    if a == 0 || b == 0 { return false }
+    let .Some(first) = links.slot(a) else { fail refused("naval result country $a is unresolved") }
+    let .Some(second) = links.slot(b) else { fail refused("naval result country $b is unresolved") }
+    first == second
+}
+priv fn ResultTeller.by_count(teller: ResultTeller, count: i32, kind: str) -> str fails { content.Refused } {
+    teller.say("NAVAL_COMBAT_RESULT_LOSSES_BY_COUNT", [("NUM", .Int32(count)), ("WHAT", .Text(kind.clone()))])?
+}
+priv fn ResultTeller.loss(teller: ResultTeller, flag: str, name: str) -> str fails { content.Refused } {
+    teller.say("NAVAL_COMBAT_RESULT_LOSSES", [("WHO", .Text(flag.clone())), ("NAME", .Text(name.clone()))])?
+}

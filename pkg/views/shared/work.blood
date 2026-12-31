@@ -66,6 +66,13 @@ pub struct Work {
     known: Vec<Columns>
 }
 pub fn Work.nothing() -> Work { Work { answers: facts.all.Answers.nothing(), places: facts.all.Places {}, hour: 0, held: record.hour.Held.EVER, memory: Memory {}, tenancy: [], known: [] } }
+/// The answers at these places with what every view asks for beside them, for a task (`facts.all.Answers.take_apart`).
+pub fn Work.apart(mut work: Work, places: facts.all.Places) -> Work { Work { answers: work.answers.take_apart(places), tenancy: work.tenancy.clone(), known: work.known.clone(), ..Work.nothing() } }
+pub fn Work.take_back(mut work: Work, move own: Work, places: facts.all.Places) {
+    let Work { answers, tenancy, .. } = move own
+    work.answers.take_back(move answers, places)
+    if !tenancy.is_empty() { work.tenancy = tenancy }
+}
 /// Goes to the answers of a view: `places`, where they stand among those of the page.
 pub fn Work.stand_at(mut work: Work, places: facts.all.Places) {
     work.places = places.clone()
@@ -358,7 +365,7 @@ pub fn Picture.go_to(mut picture: Picture, hour: i32) {
         .Table(held) => { let model = std.Box.take(mut held); model.hour = hour; .Table(Box.new(move model)) }
         .Meters(held) => { let model = std.Box.take(mut held); model.hour = hour; .Meters(Box.new(move model)) }
         .Breakdown(held) => { let model = std.Box.take(mut held); model.hour = hour; .Breakdown(Box.new(move model)) }
-        .Card(held) => { let model = std.Box.take(mut held); model.hour = hour; .Card(Box.new(move model)) }
+        .Card(held) => { let model = std.Box.take(mut held); model.go_to(hour); .Card(Box.new(move model)) }
         .Flow(held) => { let model = std.Box.take(mut held); model.hour = hour; .Flow(Box.new(move model)) }
         .Matrix(held) => { let model = std.Box.take(mut held); model.hour = hour; .Matrix(Box.new(move model)) }
         .Timeline(held) => { let model = std.Box.take(mut held); model.hour = hour; .Timeline(Box.new(move model)) }

@@ -209,10 +209,29 @@ test "a battle asks for its picture once its hours are known, and closes the hou
     b.fill_ask(settings.details.DetailId { number: 3 }, 1.0)
     assert b.asks[0].pointer is .Some(pointer) && pointer.mods.shift && !b.pointer.mods.shift
     let sequence = b.asks[0].sequence
+    b.settle(false, false)
+    assert !b.is_settled
+    b.answered(195, BattleAnswer { note: .Some(.Busy) })
+    b.settle(false, false)
+    assert !b.is_settled
+    b.answered(195, BattleAnswer { shown: .Some((195, sequence)), note: .Some(.Busy) })
+    assert !b.shows_game()
     b.answered(195, BattleAnswer { shown: .Some((195, sequence)), extent: .Some([500.0, 300.0]), next_turn: .None })
+    b.settle(false, false)
+    assert b.is_settled
     assert b.shows_game() && b.has_news && b.extent == .Some([500.0, 300.0])
+    b.answered(195, BattleAnswer { shown: .Some((195, sequence)), note: .Some(.Busy) })
+    assert b.shows_game() && b.is_game_busy()
+    b.answered(196, BattleAnswer { shown: .Some((195, sequence)), note: .Some(.Busy) })
+    assert !b.shows_game()
     b.answered(195, BattleAnswer { shown: .Some((195, sequence)), note: .Some(.Said("why")) })
     assert !b.shows_game() && b.game_note() is .Some(.Said(why)) && why == "why"
+}
+test "the report names the refused battle hour even after play has advanced" {
+    let b = BattleHeld.of(.NavalBattle, settings.choices.BattleView.new())
+    b.answered(19, BattleAnswer { shown: .Some((18, 1)), note: .Some(.Said("not engaged")), missing: .Some("not engaged") })
+    b.answered(20, BattleAnswer { note: .Some(.Said("no answer")), missing: .Some("no answer") })
+    assert b.unsaid.len() == 2 && b.unsaid[0].2 == .Some(18) && b.unsaid[1].2 == .Some(20)
 }
 test "what is pressed in a battle is kept as the settings name it" {
     let b = BattleHeld.of(.NavalBattle, settings.choices.BattleView.new())

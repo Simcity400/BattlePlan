@@ -256,7 +256,7 @@ fn Texts.country_text(texts: Texts, mut x: Expander, slot: u32, tag: str, word: 
         // The name without any ideology, if the game has one.
         let suffix = "${rest[3..]}"
         let key = "$tag$suffix"
-        if texts.localisation.get(key) is .Some(_) { texts.localised(key)? } else { texts.name_with(mut x, slot, suffix)? }
+        if texts.localisation.defines(key) { texts.localised(key)? } else { texts.name_with(mut x, slot, suffix)? }
     } else { texts.name_with(mut x, slot, rest)? }
     .Some(if first_large { capital(text) } else { text })
 }

@@ -23,3 +23,14 @@ test "MCP help names each offered group" {
     let text = help(command)
     for group in agent.registry.GROUP_NAMES { assert text.contains(group) }
 }
+
+test "commands without --overwrite never mention --overwrite in their errors or help" {
+    for at in 0..agent.registry.COMMANDS.len() {
+        let command = agent.registry.Command { at }
+        if command.arg("overwrite").is_some() { continue }
+        assert !command.known_errors().any({ error => error.meaning.contains("--overwrite") })
+        assert !help(command).contains("--overwrite") && !sys.json.text(entry(command)).contains("--overwrite")
+    }
+    let .Some(click) = agent.registry.find("app click") else { assert false; return }
+    assert !click.known_errors().any({ error => error.meaning.contains("--out") })
+}

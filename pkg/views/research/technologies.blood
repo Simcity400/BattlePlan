@@ -65,10 +65,45 @@ priv fn research_list(options: views.shared.Options, on: views.shared.Ground, mu
 priv fn known_hour(hour: i32) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(hour.to_i64())) }
 priv fn count_figure(count: u64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.count(count)) }
 
-/// In a frame: once an hour, because the days of what is in work are counted from the hour; what `research_past` does, and a line for each
-/// technology.
+priv fn feed_figure(own: value.Value<value.number.Fixed>, mut into: draw.marks.Digest) {
+    match own {
+        .Known(x) => {
+            into.u8(1)
+            if (try x.units().to_i64()) is .Ok(units) {
+                draw.marks.Keyed.feed((units, x.scale()), mut into)
+            } else {
+                into.text("$x")
+            }
+        }
+        .Absent { gap, reason } => {
+            into.u8(2)
+            into.u8(match gap { .Pending => 0, .NotRecorded => 1, .NotApplicable => 2 })
+            into.u8(match reason.wording() { .Label => 0, .Explanation => 1 })
+            into.text(reason.text())
+        }
+    }
+}
+priv struct ShownTech { stamp: u64, is_same: bool }
+
+/// In a frame: once an hour, because the days of what is in work are counted from the hour; unchanged completed rows are taken over from the
+/// previous model (`views.shared.begin_rows`) and only changed or in-progress rows are named and built anew.
 fn technologies(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    let list = research_list(options, on, mut work)?
+    let _ = work.spans(0)?
+    let follower = followed_country(options, on, mut work)?
+    work.has_countries(on)
+    work.at_this_hour()
+    let picks = chosen_folders(on, options, research_folders_option(), FOLDERS_ASK, mut work)?
+    let all_items = researched_in(research_past(work.spans(0)?.spans, follower), follower)
+    let now = slots_now(on, options, work)
+    let first = follower.first
+    let pre_names: Option<Numbered> = .None
+    let items: Vec<Researched> = if picks is .Some(_) {
+        let wanted: Vec<u64> = [item.technology for item in all_items]
+        let loaded = numbered(on, mut work, TECHNOLOGIES_ASK, TECHNOLOGIES_NAME, wanted)?
+        let filtered: Vec<Researched> = [item.clone() for item in all_items if is_in_folders(picks, loaded.text(facts.research.TECHNOLOGY_FOLDER_KEY, item.technology))]
+        pre_names = .Some(move loaded)
+        filtered
+    } else { all_items }
     let table = widget.table.Builder.new(on.hour())
     let technology = table.names("technology", "Technology")
     table.pin(technology)
@@ -90,20 +125,61 @@ fn technologies(options: views.shared.Options, on: views.shared.Ground, mut work
     table.spec.media = .Some(.Standard)
     table.spec.noun = .Some(("Technology", "Technologies"))
     let done: u64 = 0
-    for item in list.items { if item.completed is .Some(_) { done += 1 } }
-    table.spec.end_note = .Some("$done Researched \u{b7} ${list.items.len() - done} In Progress")
-    if list.items.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NONE_YET.clone() }) }
+    for item in items { if item.completed is .Some(_) { done += 1 } }
+    table.spec.end_note = .Some("$done Researched \u{b7} ${items.len() - done} In Progress")
+    if items.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NONE_YET.clone() }) }
     let researched_group: Option<u64> = if done > 0 { .Some(table.group(widget.table.Group { key: "completed", label: plain_words("Completed"), order: 0 })) } else { .None }
-    let working_group: Option<u64> = if done < list.items.len() { .Some(table.group(widget.table.Group { key: "researching", label: plain_words("Researching"), order: 1 })) } else { .None }
-    for item in list.items {
+    let working_group: Option<u64> = if done < items.len() { .Some(table.group(widget.table.Group { key: "researching", label: plain_words("Researching"), order: 1 })) } else { .None }
+    let has_techs = work.answer_or_why(TECHNOLOGIES_ASK) is .Ok(_)
+    let asks: Vec<u64> = if has_techs { [TECHNOLOGIES_ASK] } else { [] }
+    let stamps = views.shared.begin_rows(on, options, asks, mut work, mut table)?
+    if work.answer_or_why(TECHNOLOGIES_ASK) is .Err(missing) { stamps.add(missing.why.text()) }
+    let shown: Vec<ShownTech> = []
+    let needed: Vec<u64> = []
+    for item in items {
+        let into = stamps.row()
+        into.text(item.key)
+        draw.marks.Keyed.feed((item.technology, item.slot, item.started, item.is_before), mut into)
+        if item.is_before { draw.marks.Keyed.feed(first, mut into) }
+        if item.completed is .Some(hour) {
+            into.u8(1)
+            draw.marks.Keyed.feed((hour, researched_group ?? std.u64.MAX), mut into)
+        } else {
+            into.u8(0)
+            draw.marks.Keyed.feed(working_group ?? std.u64.MAX, mut into)
+            feed_figure(now.progress.get_cloned(item.slot) ?? value.not_recorded(label_of(NOT_READ)), mut into)
+        }
+        feed_figure(item.days, mut into)
+        if has_techs {
+            let tech_answer: view facts.kit.Answer = work.given(TECHNOLOGIES_ASK).answer
+            let at = tech_answer.keys.view_of().partition_point({ key => key.low < item.technology })
+            if at < tech_answer.keys.len() && tech_answer.keys[at].low == item.technology {
+                into.u8(1)
+                stamps.of[0].feed(tech_answer, at, mut into)
+            } else { into.u8(0) }
+        }
+        let stamp = std.num.max(into.finish(), 1)
+        let is_same = table.has_same(item.key, stamp)
+        if !is_same && pre_names is .None { needed.push(item.technology) }
+        shown.push(ShownTech { stamp, is_same })
+    }
+    let names = match move pre_names {
+        .Some(loaded) => move loaded
+        .None => if needed.is_empty() { Numbered { rows: [], names: facts.kit.Names.of(0, 0), refused: .None, source: TECHNOLOGIES_NAME.clone() } } else { numbered(on, mut work, TECHNOLOGIES_ASK, TECHNOLOGIES_NAME, needed)? }
+    }
+    table.rewind()
+    for i in 0..items.len() {
+        let item: view Researched = items[i]
+        if shown[i].is_same { table.push_same(item.key); continue }
         let line = widget.table.Line.new(item.key)
-        line.put(technology, widget.table.Who { name: list.names.name(item.technology), paint: list.names.paint(item.technology), art: list.names.art(item.technology) })
+        line.stamp = shown[i].stamp
+        line.put(technology, widget.table.Who { name: names.name(item.technology), paint: names.paint(item.technology), art: names.art(item.technology) })
         line.amount(slot, .Known(value.number.Fixed.count(item.slot.to_u64() + 1)))
         line.put(started, widget.table.Moment { hour: if item.is_before { value.not_applicable(label_of(BEFORE_RECORDING)) } else { known_hour(item.started) } })
         line.amount(order, known_hour(item.completed ?? std.i32.MAX))
-        line.put(completed, if item.completed is .Some(hour) { widget.table.Figure { amount: known_hour(hour), format: .Some(.Date) } } else { widget.table.Figure { amount: list.now.progress.get_cloned(item.slot) ?? value.not_recorded(label_of(NOT_READ)), format: .Some(PROGRESS) } })
+        line.put(completed, if item.completed is .Some(hour) { widget.table.Figure { amount: known_hour(hour), format: .Some(.Date) } } else { widget.table.Figure { amount: now.progress.get_cloned(item.slot) ?? value.not_recorded(label_of(NOT_READ)), format: .Some(PROGRESS) } })
         line.amount(days, item.days)
-        if item.is_before { line.info.tips = [widget.table.TipLine { restates: .Some(.Column("started")), ..widget.table.TipLine.words("Started", plain_words("Before ${value.date.format_day(list.first)}")) }] }
+        if item.is_before { line.info.tips = [widget.table.TipLine { restates: .Some(.Column("started")), ..widget.table.TipLine.words("Started", plain_words("Before ${value.date.format_day(first)}")) }] }
         line.info.group = if item.completed is .Some(_) { researched_group } else { working_group }
         table.push(move line)
     }

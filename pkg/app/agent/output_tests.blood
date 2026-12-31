@@ -15,6 +15,10 @@ test "a command writes new files of its kind and nothing else" {
         for path in [there.clone(), read.clone()] { std.sys.Fs.write_atomic(path, b"x")? }
         assert refusal(fresh, ["json"], .None, own, false) == ""
         assert refusal(there, ["json"], .None, own, false) == "path.exists" && refusal(there, ["json"], .None, own, true) == ""
+        let button_exists = unwritable(there, .Some(own.clone()))
+        assert button_exists is .Some(why) && why.code == "path.exists" && !(why.hint ?? "").contains("--overwrite")
+        let command_exists = refuse_output(there, ["json"], .None, .Some(own.clone()), false)
+        assert command_exists is .Some(why) && why.code == "path.exists" && (why.hint ?? "").contains("--overwrite")
         assert refusal(fresh, ["csv"], .None, own, false) == "path.extension" && refusal(game.text.join_path(out, "a.battleplan"), ["battleplan"], .None, own, false) == "path.isRecording"
         assert refusal(read, ["json"], .Some(read.clone()), own, true) == "path.isRecording"
         assert refusal(game.text.join_path(root, "none/a.json"), ["json"], .None, own, false) == "args.invalid" && refusal(game.text.join_path(out, "nul.json"), ["json"], .None, own, false) == "path.protected"

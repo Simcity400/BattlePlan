@@ -38,6 +38,12 @@ fn PersonShown.kind(own: PersonShown) -> FigureKind { if own.is_plane { .Aircraf
 /// The side of the squares by which figures are left out. One alone needs none.
 priv const PERSON_TILE: f32 = 256.0f32
 
+/// Asks for the model of a plane that somebody has chosen, also while he still chooses where to begin.
+fn FiguresShown.want_plane(mut own: FiguresShown, plane: Option<map.units.EntityId>) {
+    if plane is .Some(entity) && own.plane_stock.find(entity) == .Missing { own.lack(1, entity) }
+}
+priv fn FiguresShown.lack(mut own: FiguresShown, which: u64, entity: map.units.EntityId) { if !own.lacking[which].contains(entity) && !own.given_up.contains(entity) { own.lacking[which].push(entity) } }
+
 /// Puts the figure where it is in this picture. A model that nobody has read is asked for (`View.asks`), and until it is there nobody is seen.
 fn FiguresShown.place_person(mut own: FiguresShown, figure: Option<PersonFigure>, turn: FiguresTurn) needs { sys.maths.C } {
     let .Some(asked) = figure else {
@@ -48,7 +54,7 @@ fn FiguresShown.place_person(mut own: FiguresShown, figure: Option<PersonFigure>
     let found = if asked.is_plane { own.plane_stock.find(asked.entity) } else { own.unit_stock.find(asked.entity) }
     if own.person.is_plane != asked.is_plane || !(found is .Here(_)) { own.person = PersonShown { is_plane: asked.is_plane } }
     let .Here(model) = found else {
-        if found == .Missing && !own.lacking[which].contains(asked.entity) && !own.given_up.contains(asked.entity) { own.lacking[which].push(asked.entity) }
+        if found == .Missing { own.lack(which, asked.entity) }
         return
     }
     let placed = map.models.Placed { model, instance: asked.instance }

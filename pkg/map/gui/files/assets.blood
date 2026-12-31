@@ -2,6 +2,7 @@
 namespace map.gui.files
 
 /// Names as the files spell them, sorted.
+@derive(Eq)
 pub struct Assets {
     pub sprites: std.BTreeSet<Vec<u8>>
     pub fonts: std.BTreeSet<Vec<u8>>
@@ -18,9 +19,13 @@ pub fn Assets.add_window(mut assets: Assets, interface: Interface, texts: conten
 }
 /// The same for a number of the interface's.
 pub fn Assets.add_numbered(mut assets: Assets, interface: Interface, texts: content.texts.localisation.Localisation, number: u32) {
+    assets.add_declared(interface, texts, interface.window(number))
+}
+/// The same for whoever has the declaration of the window.
+pub fn Assets.add_declared(mut assets: Assets, interface: Interface, texts: content.texts.localisation.Localisation, root: content.gui.native.Element) {
     let _ = assets.sprites.insert(std.bytes.of_str(FALLBACK_SPRITE))
     let seen: std.BTreeSet<str> = std.BTreeSet.new()
-    assets.gather(interface, texts, interface.window(number), mut seen)
+    assets.gather(interface, texts, root, mut seen)
 }
 /// The icons that a text shows.
 pub fn Assets.add_text(mut assets: Assets, text: str) {
@@ -82,7 +87,8 @@ priv fn Assets.gather(mut assets: Assets, interface: Interface, texts: content.t
         let own = held.view()
         let _ = assets.fonts.insert(own.font.clone())
         assets.add_localised(texts, own.text)
-        assets.add_sprite(b"cursor")
+        assets.add_sprite(CARET)
+        assets.add_sprite(SELECTION)
         if own.flags() & 2 == 0 {
             let _ = assets.sprites.insert([])
             if !own.texture.is_empty() { let _ = assets.textures.insert(own.texture.clone()) }
@@ -98,9 +104,17 @@ priv fn Assets.gather(mut assets: Assets, interface: Interface, texts: content.t
     }
     if element.scrollbar() is .Some(own) { assets.gather_parts(interface, texts, element, own, mut seen) }
     if element.window() is .Some(own) && !own.background.is_empty() && !(element.child_named(own.background) is .Some(_)) {
-        if interface.number(own.parent) is .Some(number) && interface.window(number).kind is .Window && interface.window(number).child_named(own.background) is .Some(found) && found.button() is .Some(_) { assets.gather_once(interface, texts, found, mut seen) }
+        if interface.number(own.parent) is .Some(number) {
+            let parent_win = interface.window(number)
+            if parent_win.kind is .Window && parent_win.child_named(own.background) is .Some(found) && found.button() is .Some(_) { assets.gather_once(interface, texts, found, mut seen) }
+        }
     }
-    for name in named { if !name.is_empty() && interface.number(name) is .Some(number) { assets.gather_once(interface, texts, interface.window(number), mut seen) } }
+    for name in named {
+        if name.is_empty() { continue }
+        // Each question for a window unpacks it, and most lists of a window name the same scrollbar.
+        let .Some(number) = interface.number(name) else { continue }
+        if seen.insert("window $number") { assets.gather_once(interface, texts, interface.window(number), mut seen) }
+    }
     for own in element.nested() { assets.gather(interface, texts, own, mut seen) }
 }
 priv fn Assets.gather_once(mut assets: Assets, interface: Interface, texts: content.texts.localisation.Localisation, element: content.gui.native.Element, mut seen: std.BTreeSet<str>) {

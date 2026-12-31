@@ -35,7 +35,7 @@ pub struct MenuGiven {
 @derive(Copy, Eq)
 enum BoxPress { Button, Details, Dismiss }
 @derive(Eq)
-enum MenuAct { ShowAll, Branch { id: u64, is_shown: bool }, Seek(i32), Join { segment: str, parent: Option<str> }, Save(settings.pages.SaveAs), Tool(draw.acts.MapTool), Aircraft, MapPage, Notice { at: u64, press: BoxPress } }
+enum MenuAct { ShowAll, Branch { id: u64, is_shown: bool }, Seek(i32), Join { segment: str, parent: Option<str> }, Save(settings.pages.SaveAs), Tool(draw.acts.MapTool), Aircraft, MapPage, LocateMod(content.layers.Mod), Notice { at: u64, press: BoxPress } }
 /// What they remember. `made_of`: what `notices` and `saves` were made of. `is_all_shown`: somebody wanted to see everything that a recording does not hold, which
 /// then counts for every recording.
 pub struct BarMenus {
@@ -49,7 +49,7 @@ pub struct BarMenus {
     priv made_of: Option<u64>
 }
 pub fn BarMenus.new() -> BarMenus { BarMenus { acts: app.menus.Acts.new<MenuAct>(), entries: [], entries_of: 0, notices: [], saves: [], saves_acts: app.menus.Acts.new<(u64, BoxPress)>(), made_of: .None } }
-/// The box over the page that says that something could not be saved.
+/// The box over the page that says that something could not be saved, or that the run before ended by itself.
 fn saves_key() -> draw.marks.Key { draw.marks.Key.of("failed saves") }
 
 /// Takes what was done in them.
@@ -78,7 +78,7 @@ fn BarMenus.carry_out(mut menus: BarMenus, what: MenuAct, key: draw.marks.Key, m
     match what {
         .ShowAll => { menus.is_all_shown = true; return }
         .Branch { id, is_shown } => if !is_shown && shown is .Some(role) { wishes.push(app_wish(.Campaign(role, .ChooseBranch(id)))) }
-        .Seek(hour) => wishes.push(.Playback(.Seek(hour)))
+        .Seek(hour) => if given.app.starting().is_some() { wishes.push(app_wish(.Start(.Date(hour)))) } else { wishes.push(.Playback(.Seek(hour))) }
         .Join { segment, parent } => if shown is .Some(role) { wishes.push(app_wish(.ChooseJoin(settings.app.JoinChosen { role, segment: segment.clone(), parent: parent.clone() }))) }
         .Save(how) => wishes.push(app_wish(.Pages(.Save(how))))
         .Tool(tool) => {
@@ -88,6 +88,7 @@ fn BarMenus.carry_out(mut menus: BarMenus, what: MenuAct, key: draw.marks.Key, m
             if tool is .Mute { return }
         }
         .Aircraft => wishes.push(.ToggleAircraft)
+        .LocateMod(item) => wishes.push(.PickMod(ModPick { recorded: .Some(item.clone()) }))
         .MapPage => wishes.push(app_wish(.Go(.Settings(.Map(.Graphics)))))
         .Notice { at, press } => { if !menus.press_notice(at, press, mut wishes) { return } }
     }
@@ -113,6 +114,11 @@ fn BarMenus.hear_countries(menus: BarMenus, mut s: app.menus.Surfaces, given: Me
         match what {
             .Nothing => continue
             .Choose(tag) => {
+                if given.app.starting().is_some() {
+                    wishes.push(app_wish(.Start(.Country(tag.clone()))))
+                    s.close(key)
+                    continue
+                }
                 let place = given.countries.find_index { own => own.entry.key == tag }
                 if place is .Some(at) && given.app.campaigns().shown_role() is .Some(role) { wishes.push(app_wish(.Header(role, .Pick(settings.campaigns.Pick { tag: tag.clone(), slot: given.countries[at].slot })))) }
             }
@@ -128,7 +134,7 @@ pub fn BarMenus.show(mut menus: BarMenus, mut s: app.menus.Surfaces, given: Menu
     if menus.made_of != .Some(given.app.changes()) {
         menus.made_of = .Some(given.app.changes())
         menus.notices = notice_lines(given.app)
-        menus.saves = failed_saves(given.app)
+        menus.saves = standing_boxes(given.app)
     }
     menus.show_details(mut s, given, look)
     menus.show_countries(mut s, given, look)
@@ -242,6 +248,7 @@ fn BarMenus.show_details(mut menus: BarMenus, mut s: app.menus.Surfaces, given: 
     d.u8(if menus.is_all_shown { 1 } else { 0 })
     if given.recorded is .Some(with) {
         d.text(with.game_version)
+        for item in with.missing_mods { d.text(item.folder_key()) }
         d.text(with.recorder ?? "")
         d.u32(with.format ?? std.u32.MAX)
         for count in [with.mods.len(), with.dlc.len(), with.histories, with.unheld.len()] { d.u64(count) }
@@ -267,6 +274,13 @@ fn BarMenus.details(mut menus: BarMenus, mut m: app.menus.Menu, key: draw.marks.
     if given.recorded is .Some(with) {
         m.caption("Recorded With")
         for row in recorded_rows(with, most) { with_row(mut m, key.child(("recorded with", row.label.clone())), row) }
+        for item in with.missing_mods {
+            m.boxed(padded(m, ui.flex.row(m.kit.menu.gap))) { mut m =>
+                m.labelled(item.display_name, .Some("Not found")) { mut m =>
+                    menus.acts.on(m.button(key.child(("missing mod", item.id.clone())), app.menus.Button { label: "Choose Folder", icon: .Some(.Folder) }), .LocateMod(item.clone()))
+                }
+            }
+        }
     }
     m.boxed(padded(m, ui.flex.column(m.kit.c.menu_item_gap))) { mut m =>
         if shown is .Some(own) {
@@ -315,6 +329,15 @@ fn BarMenus.show_countries(mut menus: BarMenus, mut s: app.menus.Surfaces, given
     let popover = hung(mut s, given, .Country, .Country, look)
     let .Some(own) = popover else { return }
     let key = BarMenu.Country.key()
+    if given.app.starting() is .Some(start) && start.files is .Some(files) {
+        let height = draw.controls.menu_size(look.c(), .Menu).picker_row_height
+        let picker = app.menus.Picker.of_countries(height * look.c().picker_shown_rows_count.to_f32(), false, .None)
+        s.menu(key, app.menus.Popover { width: .Some(look.c().country_menu_width), ..own }, draw.marks.Stamp.of(given.app.changes())) { mut m =>
+            let entries = [app.menus.Entry.country(own.tag, .Some(own.name.clone()), "${own.name} (${own.tag})", .None, own.flag, start.country == .Some(own.tag.clone())) for own in files.countries]
+            let _ = m.picker(key.child("list"), picker, entries)
+        }
+        return
+    }
     let (gone, chosen, slot): (Vec<str>, str, Option<u32>) = ([], "", .None)
     if given.country is .Some(country) { if country.is_gone { gone.push(country.tag.clone()) } else {
         chosen = country.tag.clone()
@@ -359,6 +382,20 @@ fn BarMenus.show_branches(mut menus: BarMenus, mut s: app.menus.Surfaces, given:
     let popover = hung(mut s, given, .Branches, .History, look)
     let .Some(own) = popover else { return }
     let key = BarMenu.Branches.key()
+    if given.app.starting() is .Some(start) && start.files is .Some(files) {
+        s.menu(key, own, draw.marks.Stamp.of(given.app.changes())) { mut m =>
+            menus.acts.clear()
+            m.walk { mut m =>
+                m.scroll(key.child("bookmarks"), m.kit.c.history_row_height * m.kit.c.picker_shown_rows_count.to_f32()) { mut m =>
+                    for hour in files.hours {
+                        let row = m.item(key.child(hour), app.menus.Item { label: value.date.format_date_time(hour), is_chosen: .Some(hour == files.hour) })
+                        menus.acts.on(row, .Seek(hour))
+                    }
+                }
+            }
+        }
+        return
+    }
     let .Some(shown) = given.app.campaigns().shown() else { return s.close(key) }
     let d = draw.marks.Digest.new()
     d.u64(given.app.changes())
@@ -553,7 +590,7 @@ fn BarMenus.show_notices(mut menus: BarMenus, mut s: app.menus.Surfaces, given: 
         }
     }
 }
-/// At the lower edge of the window for as long as something is not on the disk, but not over the settings, which say it themselves, nor over a full screen.
+/// At the lower edge of the window for as long as something is not on the disk, or somebody has yet to read that the run before ended by itself (`standing_boxes`), but not over the settings, which say it themselves, nor over a full screen.
 fn BarMenus.show_saves(mut menus: BarMenus, mut s: app.menus.Surfaces, given: MenuGiven, look: Look) needs { draw.text.Measure, sys.maths.C64 } {
     if menus.saves.is_empty() || given.app.location() is .Settings(_) || given.bars.is_alone() { return }
     let (key, c) = (saves_key(), look.c())

@@ -278,15 +278,44 @@ pub struct Targets {
     /// Sides of battles at sea that somebody detected: twice the battle's row, and one more for the second side.
     detected: Vec<u32>
     areas: Vec<AreaStates>
-    /// By state how many provinces it has.
-    state_sizes: Vec<u32>
+    ground: ProvinceStates
+    /// By province and by state what stands there at this hour, for the few that somebody asks about.
+    stands: [Vec<u8>; 2]
     railway: Option<u32>
     dlc_mask: Option<u32>
     rows: Vec<u32>
     room: Vec<u8>
     lists: Vec<u8>
+    /// What provinces have for the planes of a country at this hour. Its wings reach the same ones over and over, and each is looked at once.
+    known: Vec<KnownProvinces>
+    /// By province whether there is a battle on land (1) or at sea (2): most of those that a wing reaches have none.
+    fights: Vec<u8>
+    /// What a list of provinces had for the wing before, with everything that was asked with it.
+    last: Option<Asked>
+    last_reached: Vec<u32>
 }
-pub fn Targets.new() -> Targets { Targets { land: [], sea: [], detected: [], areas: [], state_sizes: [], railway: .None, dlc_mask: .None, rows: [], room: [], lists: [] } }
+/// All that `Targets.look` depends on besides the hour and the list of provinces.
+@derive(Copy, Eq)
+priv struct Asked { country: u32, owner: u32, group: Option<u64>, area: u32, mask: u32, definition_flags: u64, found: Found }
+priv fn Asked.is_like(asked: Asked, before: Option<Asked>) -> bool {
+    let .Some(held) = before else { return false }
+    let same = Asked { found: held.found, ..asked }
+    same == held
+}
+/// By province the bits below, for the wings of the country in this slot.
+priv struct KnownProvinces { country: u32, told: Vec<u16> }
+priv const PORT_ASKED: u16 = 1
+priv const PORT_ENEMY: u16 = 2
+priv const PORT_UNKNOWN: u16 = 4
+priv const SEA_ASKED: u16 = 8
+priv const SEA_SHIPS: u16 = 16
+priv const SEA_SHIPS_UNKNOWN: u16 = 32
+priv const SEA_EMBARKED: u16 = 64
+priv const SEA_EMBARKED_UNKNOWN: u16 = 128
+priv const SEA_GUN_UNKNOWN: u16 = 256
+/// A province beyond all sense belongs to a damaged recording and is looked at each time.
+priv const MOST_PROVINCES: u32 = 65_536
+pub fn Targets.new() -> Targets { Targets { land: [], sea: [], detected: [], areas: [], ground: ProvinceStates { made_of: .None, is_ready: false, states: [], sizes: [] }, stands: [[], []], railway: .None, dlc_mask: .None, rows: [], room: [], lists: [], known: [], fights: [], last: .None, last_reached: [] } }
 
 priv fn by_province(table: Option<map.hour.TableAt>, place: map.hour.NumberColumn, mut rows: Vec<u32>, mut out: Vec<(u32, u32)>) fails { map.hour.Withheld } {
     out.clear()
@@ -302,26 +331,47 @@ pub fn Targets.begin(mut targets: Targets, tables: TargetTables, railway: Option
     targets.railway = railway
     targets.dlc_mask = dlc_mask
     targets.areas.clear()
-    targets.state_sizes.clear()
+    targets.last = .None
+    for one in mut targets.known { for at in 0..one.told.len() { one.told[at] = 0 } }
+    targets.ground.is_ready = false
+    for one in mut targets.stands { for at in 0..one.len() { one[at] = 0 } }
     by_province(tables.battles, BATTLE_PLACE, mut targets.rows, mut targets.land)?
     by_province(tables.sea_battles, SEA_PLACE, mut targets.rows, mut targets.sea)?
     targets.detected.clear()
+    targets.fights.clear()
+    for one in targets.land { mark_fight(mut targets.fights, one.0, 1) }
+    for one in targets.sea { mark_fight(mut targets.fights, one.0, 2) }
     if targets.sea.is_empty() { return }
-    if tables.sea_ships is .Some(ships) && tables.sea_battles is .Some(battles) {
-        let sources = ships.numbers(SHIP_SOURCE)?
-        let groups = ships.numbers(SHIP_GROUP)?
-        let states = ships.numbers(SHIP_STATE)?
-        let seen = ships.numbers(SHIP_DETECTION)?
-        for row in ships.there(mut targets.rows) {
-            let at = row.to_u64()
-            if (sources.value(at) ?? 0) != 0 || (groups.value(at) ?? 0).to_u32() == 0xffff_ffff || (states.value(at) ?? 0) & 0x0b == 0 || (seen.value(at) ?? 0) == 0 { continue }
-            let (battle, side) = ship_key(ships.key(at))
-            if battles.find(record.file.Key { high: 0, low: battle }) is .Some(of_battle) { targets.detected.push(2 * of_battle.to_u32() + side) }
+    if tables.sea_ships is .Some(ships) && tables.sea_battles is .Some(battles) && ships.rows() is .Some(rows) {
+        let (sources, groups, states, seen) = (ships.numbers(SHIP_SOURCE)?, ships.numbers(SHIP_GROUP)?, ships.numbers(SHIP_STATE)?, ships.numbers(SHIP_DETECTION)?)
+        // The table keeps every ship that ever fought. Those of a battle stand together, and one that somebody has found speaks for its side.
+        for one in targets.sea {
+            let battle = battles.key(one.1.to_u64()).low
+            for side in 0u32..2 {
+                let place = map.reads.first_place(rows, side_key(battle, side))
+                while place < rows.len() {
+                    let at = rows.by_key(place)
+                    if ship_key(rows.key(at)) != (battle, side) { break }
+                    place += 1
+                    if !ships.holds(at) || (seen.value(at) ?? 0) == 0 || (sources.value(at) ?? 0) != 0 || (groups.value(at) ?? 0).to_u32() == 0xffff_ffff || (states.value(at) ?? 0) & 0x0b == 0 { continue }
+                    targets.detected.push(2 * one.1 + side)
+                    break
+                }
+            }
         }
         targets.detected.sort()
         targets.detected.dedup()
     }
 }
+priv fn mark_fight(mut fights: Vec<u8>, province: u32, bit: u8) {
+    if province >= MOST_PROVINCES { return }
+    while fights.len() <= province.to_u64() { fights.push(0) }
+    fights[province.to_u64()] = fights[province.to_u64()] | bit
+}
+/// Whether a battle of this kind may be in a province. A province beyond all sense has to be looked for.
+priv fn Targets.may_fight(targets: Targets, province: u32, bit: u8) -> bool { province >= MOST_PROVINCES || province.to_u64() < targets.fights.len() && targets.fights[province.to_u64()] & bit != 0 }
+/// The first key that a side's ships in a battle can have.
+priv fn side_key(battle: u64, side: u32) -> record.file.Key { record.file.Key { high: battle >> 31, low: battle << 33 | side.to_u64() << 32 } }
 /// The battle and the side in a key of NavalCombatShips.
 priv fn ship_key(key: record.file.Key) -> (u64, u32) { (key.high << 31 | key.low >> 33, (key.low >> 32 & 1).to_u32()) }
 
@@ -345,7 +395,18 @@ pub struct Asking {
 
 /// Whether the wing's planes find something to do.
 pub fn Targets.admission(mut targets: Targets, asking: Asking) -> TargetAdmission fails { map.hour.Withheld } {
-    let found = targets.look(asking)?
+    // Wings that follow each other often fly from one base with one order, and reach the same provinces.
+    let asked = Asked { country: asking.country, owner: asking.owner, group: asking.group, area: asking.area, mask: scanned_missions(asking.mask), definition_flags: asking.definition_flags, found: Found.default() }
+    let found = Found.default()
+    let before = targets.last
+    if asking.reached_count != 0 && asked.is_like(before) && targets.last_reached.view_of() == asking.reached { if before is .Some(held) { found = held.found } } else {
+        found = targets.look(asking)?
+        if asking.reached_count != 0 {
+            targets.last = .Some(Asked { found, ..asked })
+            targets.last_reached.clear()
+            for province in asking.reached { targets.last_reached.push(province) }
+        }
+    }
     target_admission(asking.mask, asking.reached_count, asking.content.shares.get_cloned(asking.area), targets.dlc_mask, found)
 }
 
@@ -398,28 +459,47 @@ priv fn first_of(list: [(u32, u32)], province: u32) -> u64 { list.partition_poin
 priv fn Targets.port(mut targets: Targets, asking: Asking) -> Option<bool> fails { map.hour.Withheld } {
     if asking.tables.bases is .None { return .None }
     let unknown = false
+    let place = targets.place_of(asking.country)
     for province in asking.reached {
-        if row_in(asking.tables.bases, province.to_u64()) is .None { continue }
-        let (place, order) = (row_in(asking.tables.provinces, province.to_u64()), row_in(asking.tables.order, province.to_u64()))
-        let .Some(row) = place else {
-            unknown = true
-            continue
+        let told = targets.told(place, province)
+        if told & PORT_ASKED == 0 {
+            told = told | PORT_ASKED | targets.port_in(asking, province)?
+            targets.note(place, province, told)
         }
-        if !heard(mut unknown, asking.is_enemy(asking.country, number_in(asking.tables.provinces, PROVINCE_HOLDER, row)?)) { continue }
-        let (.Some(at), .Some(orders)) = (order, asking.tables.order) else {
-            unknown = true
-            continue
-        }
-        let units = orders.bytes(NAVAL_UNITS)?.value(at, mut targets.room) ?? []
-        for i in 0..units.len() / 8 {
-            let .Some(force) = row_in(asking.tables.forces, std.bytes.load_u64_le(units, 8 * i)) else {
-                unknown = true
-                continue
-            }
-            if heard(mut unknown, asking.is_enemy(asking.country, number_in(asking.tables.forces, FORCE_OWNER, force)?)) { return .Some(true) }
-        }
+        if told & PORT_ENEMY != 0 { return .Some(true) }
+        if told & PORT_UNKNOWN != 0 { unknown = true }
     }
     if unknown { .None } else { .Some(false) }
+}
+/// The list of a country, a new one where there was none.
+priv fn Targets.place_of(mut targets: Targets, country: u32) -> u64 {
+    if targets.known.find_index({ one => one.country == country }) is .Some(at) { return at }
+    targets.known.push(KnownProvinces { country, told: [] })
+    targets.known.len() - 1
+}
+priv fn Targets.told(targets: Targets, place: u64, province: u32) -> u16 { if province.to_u64() < targets.known[place].told.len() { targets.known[place].told[province.to_u64()] } else { 0 } }
+priv fn Targets.note(mut targets: Targets, place: u64, province: u32, told: u16) {
+    if province >= MOST_PROVINCES { return }
+    while targets.known[place].told.len() <= province.to_u64() { targets.known[place].told.push(0) }
+    targets.known[place].told[province.to_u64()] = told
+}
+/// Whether enemy ships lie in the port of a province.
+priv fn Targets.port_in(mut targets: Targets, asking: Asking, province: u32) -> u16 fails { map.hour.Withheld } {
+    if row_in(asking.tables.bases, province.to_u64()) is .None { return 0 }
+    let (place, order) = (row_in(asking.tables.provinces, province.to_u64()), row_in(asking.tables.order, province.to_u64()))
+    let .Some(row) = place else { return PORT_UNKNOWN }
+    let unknown = false
+    if !heard(mut unknown, asking.is_enemy(asking.country, number_in(asking.tables.provinces, PROVINCE_HOLDER, row)?)) { return if unknown { PORT_UNKNOWN } else { 0 } }
+    let (.Some(at), .Some(orders)) = (order, asking.tables.order) else { return PORT_UNKNOWN }
+    let units = orders.bytes(NAVAL_UNITS)?.value(at, mut targets.room) ?? []
+    for i in 0..units.len() / 8 {
+        let .Some(force) = row_in(asking.tables.forces, std.bytes.load_u64_le(units, 8 * i)) else {
+            unknown = true
+            continue
+        }
+        if heard(mut unknown, asking.is_enemy(asking.country, number_in(asking.tables.forces, FORCE_OWNER, force)?)) { return PORT_ENEMY }
+    }
+    if unknown { PORT_UNKNOWN } else { 0 }
 }
 priv fn number_in(table: Option<map.hour.TableAt>, column: map.hour.NumberColumn, row: u64) -> u32 fails { map.hour.Withheld } { if table is .Some(own) { (own.numbers(column)?.value(row) ?? 0).to_u32() } else { 0 } }
 
@@ -428,6 +508,7 @@ priv fn Targets.tactical(mut targets: Targets, asking: Asking) -> Option<bool> f
     let .Some(battles) = asking.tables.battles else { return .None }
     let unknown = false
     for province in asking.reached {
+        if !targets.may_fight(province, 1) { continue }
         let at = first_of(targets.land, province)
         while at < targets.land.len() && targets.land[at].0 == province {
             let row = targets.land[at].1.to_u64()
@@ -474,29 +555,65 @@ priv fn Targets.tactical(mut targets: Targets, asking: Asking) -> Option<bool> f
     if unknown { .None } else { .Some(false) }
 }
 
+/// The states of the provinces. They stay the same for years, and are read again only when the recording says that one changed.
+priv struct ProvinceStates {
+    /// The recording, and when a province came or went or got another state last.
+    made_of: Option<(u64, map.hour.LastChange)>
+    /// Whether somebody asked at this hour.
+    is_ready: bool
+    /// By province the number of its state, 0 for none and `NO_PROVINCE` for a province that is not there.
+    states: Vec<u32>
+    /// By state how many provinces it has.
+    sizes: Vec<u32>
+}
+priv const NO_PROVINCE: u32 = 0xffff_ffff
+/// For a number that no state has.
+priv const NO_STATE: u32 = 0xffff_fffe
+
+priv fn ProvinceStates.make_ready(mut ground: ProvinceStates, provinces: map.hour.TableAt, mut rows: Vec<u32>) fails { map.hour.Withheld } {
+    if ground.is_ready { return }
+    let made: Option<(u64, map.hour.LastChange)> = .None
+    if provinces.last_change([PROVINCE_STATE.column])? is .Some(own) { made = .Some((provinces.hour.recording(), own)) }
+    if !(made is .Some(_) && made == ground.made_of) {
+        ground.made_of = .None
+        ground.states.clear()
+        ground.sizes.clear()
+        let cells = provinces.numbers(PROVINCE_STATE)?
+        for row in provinces.there(mut rows) {
+            let (key, state) = (provinces.key(row.to_u64()), cells.value(row.to_u64()) ?? 0)
+            if key.high == 0 && key.low < MOST_PROVINCES.to_u64() {
+                while ground.states.len() <= key.low { ground.states.push(NO_PROVINCE) }
+                ground.states[key.low] = if state < 0 || state >= NO_STATE.to_i64() { NO_STATE } else { state.to_u32() }
+            }
+            if state <= 0 || state > 0xffff { continue }
+            while ground.sizes.len() <= state.to_u64() { ground.sizes.push(0) }
+            ground.sizes[state.to_u64()] += 1
+        }
+        ground.made_of = made
+    }
+    ground.is_ready = true
+}
+/// The state of a province, `NO_PROVINCE` where that is not there.
+priv fn ProvinceStates.of(ground: ProvinceStates, asking: Asking, province: u32) -> u32 fails { map.hour.Withheld } {
+    if province.to_u64() < ground.states.len() { return ground.states[province.to_u64()] }
+    if province < MOST_PROVINCES { return NO_PROVINCE }
+    if row_in(asking.tables.provinces, province.to_u64()) is .Some(row) { number_in(asking.tables.provinces, PROVINCE_STATE, row)? } else { NO_PROVINCE }
+}
+
 /// The states of a region, worked out when somebody first asks.
 priv fn Targets.area_states(mut targets: Targets, asking: Asking) -> u64 fails { map.hour.Withheld } {
     if targets.areas.find_index({ own => own.area == asking.area }) is .Some(at) { return at }
     let found = AreaStates { area: asking.area, states: .None, has_coverage: false }
     if asking.tables.provinces is .Some(provinces) && asking.content.provinces.get_view(asking.area) is .Some(members) {
-        let states = provinces.numbers(PROVINCE_STATE)?
-        if targets.state_sizes.is_empty() {
-            targets.state_sizes.push(0)
-            for row in provinces.there(mut targets.rows) {
-                let state = states.value(row.to_u64()) ?? 0
-                if state <= 0 || state > 0xffff { continue }
-                while targets.state_sizes.len() <= state.to_u64() { targets.state_sizes.push(0) }
-                targets.state_sizes[state.to_u64()] += 1
-            }
-        }
+        targets.ground.make_ready(provinces, mut targets.rows)?
         let list: Vec<u32> = []
         let all = true
         for at in 0..members.len() {
-            let .Some(row) = row_in(asking.tables.provinces, members[at].to_u64()) else {
+            let state = targets.ground.of(asking, members[at])?
+            if state == NO_PROVINCE {
                 all = false
                 break
             }
-            let state = (states.value(row) ?? 0).to_u32()
             if state != 0 { list.push(state) }
         }
         if all {
@@ -506,7 +623,7 @@ priv fn Targets.area_states(mut targets: Targets, asking: Asking) -> u64 fails {
             while at < list.len() {
                 let end = at
                 while end < list.len() && list[end] == list[at] { end += 1 }
-                let (overlap, size) = ((end - at) & 0xff, if list[at].to_u64() < targets.state_sizes.len() { targets.state_sizes[list[at].to_u64()].to_u64() } else { 0 })
+                let (overlap, size) = ((end - at) & 0xff, if list[at].to_u64() < targets.ground.sizes.len() { targets.ground.sizes[list[at].to_u64()].to_u64() } else { 0 })
                 if overlap != 0 && size != 0 && overlap * 100_000 / size > 0 { found.has_coverage = true }
                 at = end
             }
@@ -536,6 +653,21 @@ priv fn buildings_at(table: map.hour.TableAt, level: map.hour.NumberColumn, acti
     (false, railway_below)
 }
 
+priv const STANDS_ASKED: u8 = 1
+priv const STANDS: u8 = 2
+priv const RAILWAY_BELOW: u8 = 4
+/// The same of a province (0) or a state (1), looked up once an hour.
+priv fn Targets.buildings_at(mut targets: Targets, kind: u64, table: map.hour.TableAt, location: u32, railway: u32) -> (bool, bool) fails { map.hour.Withheld } {
+    let at = location.to_u64()
+    if at < targets.stands[kind].len() && targets.stands[kind][at] != 0 { return (targets.stands[kind][at] & STANDS != 0, targets.stands[kind][at] & RAILWAY_BELOW != 0) }
+    let (stands, below) = if kind == 0 { buildings_at(table, PROVINCE_LEVEL, PROVINCE_ACTIVE, location, railway)? } else { buildings_at(table, STATE_LEVEL, STATE_ACTIVE, location, railway)? }
+    if location < MOST_PROVINCES {
+        while targets.stands[kind].len() <= at { targets.stands[kind].push(0) }
+        targets.stands[kind][at] = STANDS_ASKED | (if stands { STANDS } else { 0 }) | (if below { RAILWAY_BELOW } else { 0 })
+    }
+    (stands, below)
+}
+
 /// What stands on an enemy's land in the region: whether there is something, and whether only a railway gun leaves it open.
 priv fn Targets.strategic(mut targets: Targets, asking: Asking) -> (Option<bool>, bool) fails { map.hour.Withheld } {
     if asking.tables.states is .None || asking.tables.provinces is .None { return (.None, false) }
@@ -543,11 +675,11 @@ priv fn Targets.strategic(mut targets: Targets, asking: Asking) -> (Option<bool>
     if targets.areas[place].states is .None { return (.None, false) }
     let (missing, gun) = (false, false)
     for province in asking.reached {
-        let .Some(row) = row_in(asking.tables.provinces, province.to_u64()) else {
+        let state = targets.ground.of(asking, province)?
+        if state == NO_PROVINCE {
             missing = true
             continue
         }
-        let state = number_in(asking.tables.provinces, PROVINCE_STATE, row)?
         if !targets.areas[place].holds(state) { continue }
         let .Some(own) = row_in(asking.tables.states, state.to_u64()) else {
             missing = true
@@ -555,6 +687,7 @@ priv fn Targets.strategic(mut targets: Targets, asking: Asking) -> (Option<bool>
         }
         let state_war = asking.is_enemy(asking.country, number_in(asking.tables.states, STATE_HOLDER, own)?)
         if state_war == .Some(false) { continue }
+        let .Some(row) = row_in(asking.tables.provinces, province.to_u64()) else { continue }
         let province_war = asking.is_enemy(asking.country, number_in(asking.tables.provinces, PROVINCE_HOLDER, row)?)
         if province_war == .Some(false) { continue }
         let hostile = state_war == .Some(true) && province_war == .Some(true)
@@ -562,8 +695,8 @@ priv fn Targets.strategic(mut targets: Targets, asking: Asking) -> (Option<bool>
             missing = true
             continue
         }
-        let (here, rail_here) = buildings_at(single, PROVINCE_LEVEL, PROVINCE_ACTIVE, province, railway)?
-        let (there, rail_there) = buildings_at(shared, STATE_LEVEL, STATE_ACTIVE, state, railway)?
+        let (here, rail_here) = targets.buildings_at(0, single, province, railway)?
+        let (there, rail_there) = targets.buildings_at(1, shared, state, railway)?
         if here || there {
             if hostile { return (.Some(true), false) }
             missing = true
@@ -638,6 +771,7 @@ priv fn Targets.naval_battle(mut targets: Targets, asking: Asking) -> Option<boo
     if asking.tables.sea_ships is .None || !ties.families_are_known { return .None }
     let unknown = false
     for province in asking.reached {
+        if !targets.may_fight(province, 2) { continue }
         let at = first_of(targets.sea, province)
         while at < targets.sea.len() && targets.sea[at].0 == province {
             let row = targets.sea[at].1.to_u64()
@@ -690,60 +824,69 @@ priv fn Asking.sees_with(asking: Asking, raw: u32) -> Option<bool> {
 
 /// Enemy ships at sea that do not fight, and enemy units on ships.
 priv fn Targets.occupants(mut targets: Targets, asking: Asking, mut found: Found) fails { map.hour.Withheld } {
-    let .Some(orders) = asking.tables.order else { return }
-    let (ships, ships_unknown, embarked, embarked_unknown, gun_unknown) = (false, false, false, false, false)
+    if asking.tables.order is .None { return }
+    let all: u16 = 0
+    let place = targets.place_of(asking.country)
     for province in asking.reached {
-        if asking.content.sea(province) == .Some(false) { continue }
-        let place: Option<u64> = if asking.content.sea(province) == .Some(true) { row_in(asking.tables.order, province.to_u64()) } else { .None }
-        let .Some(row) = place else {
-            ships_unknown = true
-            embarked_unknown = true
-            gun_unknown = true
-            continue
+        let told = targets.told(place, province)
+        if told & SEA_ASKED == 0 {
+            told = told | SEA_ASKED | targets.occupants_in(asking, province)?
+            targets.note(place, province, told)
         }
-        let units = orders.bytes(NAVAL_UNITS)?.value(row, mut targets.room) ?? []
-        for i in 0..units.len() / 8 {
-            let .Some(force) = row_in(asking.tables.forces, std.bytes.load_u64_le(units, 8 * i)) else {
-                ships_unknown = true
-                continue
-            }
-            if number_in(asking.tables.forces, FORCE_PLACE, force)? != province {
-                ships_unknown = true
-                continue
-            }
-            if number_in(asking.tables.forces, FORCE_COMBATS, force)?.to_i32() > 0 { continue }
-            if heard(mut ships_unknown, asking.is_enemy(asking.country, number_in(asking.tables.forces, FORCE_OWNER, force)?)) { ships = true }
-        }
-        let mixed = orders.bytes(MIXED)?.value(row, mut targets.lists) ?? []
-        for i in 0..mixed.len() / 8 {
-            let unit = std.bytes.load_u64_le(mixed, 8 * i)
-            let gun = asking.is_railway_gun(unit)
-            if gun is .None {
-                embarked_unknown = true
-                gun_unknown = true
-                break
-            }
-            if gun == .Some(true) {
-                gun_unknown = true
-                continue
-            }
-            let .Some(division) = row_in(asking.tables.divisions, unit) else { continue }
-            let moving = row_in(asking.tables.movements, unit)
-            if number_in(asking.tables.divisions, DIVISION_PLACE, division)? != province {
-                embarked_unknown = true
-                continue
-            }
-            let .Some(own) = moving else {
-                embarked_unknown = true
-                continue
-            }
-            if number_in(asking.tables.movements, SHIPPED, own)? == 0 || number_in(asking.tables.movements, COMBATS, own)? != 0 { continue }
-            if heard(mut embarked_unknown, asking.is_enemy(asking.country, number_in(asking.tables.divisions, DIVISION_OWNER, division)?)) { embarked = true }
-        }
+        all = all | told
     }
+    let (ships, ships_unknown, embarked, embarked_unknown, gun_unknown) = (all & SEA_SHIPS != 0, all & SEA_SHIPS_UNKNOWN != 0, all & SEA_EMBARKED != 0, all & SEA_EMBARKED_UNKNOWN != 0, all & SEA_GUN_UNKNOWN != 0)
     found.ships = if ships { .Some(true) } else if ships_unknown { .None } else { .Some(false) }
     found.embarked = if embarked { .Some(true) } else if embarked_unknown { .None } else { .Some(false) }
     found.embarked_gun = if gun_unknown { .None } else { .Some(false) }
+}
+/// The same of one province.
+priv fn Targets.occupants_in(mut targets: Targets, asking: Asking, province: u32) -> u16 fails { map.hour.Withheld } {
+    let .Some(orders) = asking.tables.order else { return 0 }
+    let (ships, ships_unknown, embarked, embarked_unknown, gun_unknown) = (false, false, false, false, false)
+    if asking.content.sea(province) == .Some(false) { return 0 }
+    let place: Option<u64> = if asking.content.sea(province) == .Some(true) { row_in(asking.tables.order, province.to_u64()) } else { .None }
+    let .Some(row) = place else { return SEA_SHIPS_UNKNOWN | SEA_EMBARKED_UNKNOWN | SEA_GUN_UNKNOWN }
+    let units = orders.bytes(NAVAL_UNITS)?.value(row, mut targets.room) ?? []
+    for i in 0..units.len() / 8 {
+        let .Some(force) = row_in(asking.tables.forces, std.bytes.load_u64_le(units, 8 * i)) else {
+            ships_unknown = true
+            continue
+        }
+        if number_in(asking.tables.forces, FORCE_PLACE, force)? != province {
+            ships_unknown = true
+            continue
+        }
+        if number_in(asking.tables.forces, FORCE_COMBATS, force)?.to_i32() > 0 { continue }
+        if heard(mut ships_unknown, asking.is_enemy(asking.country, number_in(asking.tables.forces, FORCE_OWNER, force)?)) { ships = true }
+    }
+    let mixed = orders.bytes(MIXED)?.value(row, mut targets.lists) ?? []
+    for i in 0..mixed.len() / 8 {
+        let unit = std.bytes.load_u64_le(mixed, 8 * i)
+        let gun = asking.is_railway_gun(unit)
+        if gun is .None {
+            embarked_unknown = true
+            gun_unknown = true
+            break
+        }
+        if gun == .Some(true) {
+            gun_unknown = true
+            continue
+        }
+        let .Some(division) = row_in(asking.tables.divisions, unit) else { continue }
+        let moving = row_in(asking.tables.movements, unit)
+        if number_in(asking.tables.divisions, DIVISION_PLACE, division)? != province {
+            embarked_unknown = true
+            continue
+        }
+        let .Some(own) = moving else {
+            embarked_unknown = true
+            continue
+        }
+        if number_in(asking.tables.movements, SHIPPED, own)? == 0 || number_in(asking.tables.movements, COMBATS, own)? != 0 { continue }
+        if heard(mut embarked_unknown, asking.is_enemy(asking.country, number_in(asking.tables.divisions, DIVISION_OWNER, division)?)) { embarked = true }
+    }
+    (if ships { SEA_SHIPS } else { 0 }) | (if ships_unknown { SEA_SHIPS_UNKNOWN } else { 0 }) | (if embarked { SEA_EMBARKED } else { 0 }) | (if embarked_unknown { SEA_EMBARKED_UNKNOWN } else { 0 }) | (if gun_unknown { SEA_GUN_UNKNOWN } else { 0 })
 }
 
 /// Whether fewer mines lie in the region than fit.

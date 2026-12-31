@@ -80,7 +80,7 @@ priv fn BattleWindow.write_header(mut window: BattleWindow, given: map.gui.files
         if portrait_of(own, pictures) is .None { window.form.sprite(given, "header_container/leader_$who", UNKNOWN_LEADER) }
         if own.admiral.is_empty() {
             window.form.hide("header_container/${who}_stats")
-            window.form.text(given, "header_container/leader_${who}_name", if given.texts.get(NO_LEADER) is .Some(nobody) { nobody.to_owned() } else { "" })
+            window.form.text(given, "header_container/leader_${who}_name", given.texts.get(NO_LEADER) ?? "")
         } else {
             window.form.text(given, "header_container/leader_${who}_name", own.admiral[0].name)
             for at in 0..SKILLS.len() { window.form.text(given, "header_container/${who}_stats/leader_stat_${SKILLS[at].1}_text", "${own.admiral[0].skills[at]}") }

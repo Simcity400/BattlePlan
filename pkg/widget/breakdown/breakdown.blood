@@ -155,7 +155,7 @@ priv fn piece_key(kind: str, piece: Piece) -> draw.marks.Key { draw.marks.Key.of
 
 /// The level that was laid out last, to know whether the next one goes on from it.
 @derive(Eq)
-priv struct SeenLevel { hour: i32, data: draw.marks.Stamp, basis: str, hierarchy: str, form: Form, path: Vec<Step> }
+priv struct SeenLevel { hour: i32, data: draw.marks.Stamp, basis: str, hierarchy: str, form: Form, path: Vec<Step>, jumps: u64 }
 /// What was worked out once and can be used again: what `Given.tell` has told, and shades for the look with this number. Nothing
 /// of it was chosen by anybody, so two are always the same.
 @derive(Default)
@@ -172,6 +172,13 @@ pub struct Opened {
     pub label: Option<str> = .None
     pub held: u64 = 0
     pub is_legend_open: bool = false
+    pub time: widget.core.Played = widget.core.Played {}
+    /// The room of the list beside a ring, and whether the last layout was a list in place of the form that was asked for, and how many parts had a name in it: while time plays all three stay, or a mosaic would become a list, gather its small parts and let them go again, and a ring grow and shrink with the names of the hour.
+    priv columns: widget.core.HeldColumns = widget.core.HeldColumns {}
+    priv is_listed: bool = false
+    priv named: u64 = 0
+    /// The height that this was decided for: with another one there is room for more or for less.
+    priv tall: f32 = 0.0f32
     /// The colours that parts without one of their own have, and the parts that are split in place.
     priv colours: Vec<(str, u8)> = []
     priv split: Vec<str> = []

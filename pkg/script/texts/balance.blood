@@ -106,7 +106,7 @@ priv fn Texts.balance_leaf(texts: Texts, definition: record.tables.domains.polit
     let text = if node.name.is_empty() { "" } else { texts.localised(node.name)? }
     if !text.is_empty() { text.push(": ") }
     text.push(value_text(definition, node.value, 2, false, false, { key, required =>
-        if required && texts.localisation.get(lossy(key)) is .None { fail refused("$word: modifier value localisation ${lossy(key)} is missing") }
+        if required && !texts.localisation.defines(lossy(key)) { fail refused("$word: modifier value localisation ${lossy(key)} is missing") }
         texts.localised(key)?
     })?)
     text

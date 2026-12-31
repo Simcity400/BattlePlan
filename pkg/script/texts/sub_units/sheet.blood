@@ -19,6 +19,8 @@ pub struct Sheet {
     pub essential: Vec<str>
     pub battalion_groups: Vec<str>
     pub grants: Vec<Grant>
+    /// Visible commander bonuses granted by this unit while its army HQ is deployed.
+    pub deployed: Vec<content.script.modifiers.Modifier>
     pub transport: Option<str>
     pub own_fuel_consumption: Option<i64>
     pub deployment_cost: i64
@@ -189,6 +191,24 @@ fn SubUnit.read(key: str, before: Option<view SubUnit>, fields: [content.parser.
                 unit.sheet.battalion_groups = unit.sheet.list(key, word, field.value, known)
             }
             "battalion_mult" => unit.sheet.grant(key, field.value)
+            "required_dlc" => {
+                if field.value.items() is .Some(entries) {
+                    for entry in entries {
+                        if entry.value.scalar_str() is .Some(name) { unit.sheet.words.push((word.clone(), name)) }
+                        else { unit.sheet.refuse(word, "sub-unit $key: required_dlc contains an unreadable name") }
+                    }
+                } else if field.value.scalar_str() is .Some(name) { unit.sheet.words.push((word, name)) }
+                else { unit.sheet.refuse(word, "sub-unit $key: required_dlc is unreadable") }
+            }
+            "deployed_leader_modifiers" => {
+                let .Some(entries) = field.value.items() else {
+                    unit.sheet.refuse(word, "sub-unit $key: deployed_leader_modifiers is not a block")
+                    continue
+                }
+                let modifiers = content.script.modifiers.values(entries)
+                if modifiers.unheld.cause() is .Some(why) { unit.sheet.refuse(word, "sub-unit $key: $why") }
+                unit.sheet.deployed = [own.to_owned() for own in modifiers.listed()]
+            }
             "need" => for own in content.names.unit_leader.sub_unit_needs.entries(field.value)? { unit.requirements.push(own.clone()) }
             _ => {
                 if field.value.scalar_str() is .Some(said) {

@@ -1,0 +1,27 @@
+/// Packs a finished recording in its own file, as the recorder does it beside the game (`publish.live.Claim.write_and_pack`): lays it out behind the rest, holds every cell of both against each other and moves it down. Give it a copy.
+namespace parity_r4
+
+fn say_packs(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing, std.sys.Clock } fails { record.write.NotWritten } {
+    let old = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer old.close()
+    let fd = std.sys.Fs.open(path, .ReadWrite) catch { error => fail .File(error) }
+    let stop = record.write.Stop.new()
+    let writer = record.write.Writer.resume(move fd, old, record.write.LIVE_RULES)?
+    defer writer.close()
+    let began = std.perf.now_ns()
+    let begun = writer.pack_behind(old, stop)?
+    let laid = std.perf.now_ns()
+    let .Some(packing) = begun else {
+        out.push_str("${old.length} bytes stay: packing saves nothing; ${(laid - began) / 1_000_000} ms\n")
+        return 0
+    }
+    {
+        let new = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+        defer new.close()
+        record.write.tells_the_same(old, new, stop)?
+    }
+    let same = std.perf.now_ns()
+    let is_kept = writer.keep_packed(packing, stop)?
+    out.push_str("${old.length} bytes became ${writer.newest().length}, ${if is_kept { "moved down" } else { "no room: taken back" }}; laid out ${(laid - began) / 1_000_000} ms, every cell compared ${(same - laid) / 1_000_000} ms, moved ${(std.perf.now_ns() - same) / 1_000_000} ms\n")
+    0
+}

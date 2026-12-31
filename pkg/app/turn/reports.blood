@@ -1,0 +1,42 @@
+/// Report dismissals belong to the viewing session. The recording ID survives a refresh or a change of path.
+namespace app.turn
+
+struct ReportHistory {
+    recording: settings.campaigns.RecordingId
+    branch: u64
+    playhead: Option<i32> = .None
+    map_hour: Option<i32> = .None
+    cleared: map.counters.naval.Dismissals = map.counters.naval.Dismissals.new()
+}
+fn Maps.history_of(maps: Maps, recording: settings.campaigns.RecordingId, branch: u64) -> Option<u64> {
+    maps.reports.find_index({ own => own.branch == branch && own.recording == recording })
+}
+fn Maps.put_reports_back(mut maps: Maps) {
+    if maps.on_map is .Some(at) {
+        maps.reports[at].cleared = maps.live[0].exchange_reports(map.counters.naval.Dismissals.new())
+        maps.on_map = .None
+    }
+}
+fn Maps.lend_reports(mut maps: Maps, branch: u64, hour: i32) {
+    let .Some(loaded) = maps.loaded_of else { return }
+    let at = maps.history_of(loaded, branch) ?? maps.reports.len()
+    if at == maps.reports.len() { maps.reports.push(ReportHistory { recording: loaded.clone(), branch }) }
+    let last = maps.reports[at].map_hour
+    maps.reports[at].map_hour = .Some(hour)
+    if last is .Some(before) && hour < before { maps.undo_reports(at, hour) }
+    if maps.on_map == .Some(at) { return }
+    maps.put_reports_back()
+    let cleared = std.mem.replace(mut maps.reports[at].cleared, map.counters.naval.Dismissals.new())
+    let _ = maps.live[0].exchange_reports(move cleared)
+    maps.on_map = .Some(at)
+}
+fn Maps.rewind_reports(mut maps: Maps, recording: settings.campaigns.RecordingId, branch: u64, hour: i32) {
+    let .Some(at) = maps.history_of(recording, branch) else { return }
+    // The map can be following a battle of its own. A stationary playhead must not undo a later click there.
+    let last = maps.reports[at].playhead
+    maps.reports[at].playhead = .Some(hour)
+    if last is .Some(before) && hour < before { maps.undo_reports(at, hour) }
+}
+priv fn Maps.undo_reports(mut maps: Maps, at: u64, hour: i32) {
+    if maps.on_map == .Some(at) { maps.live[0].rewind_reports(hour) } else { let _ = maps.reports[at].cleared.rewind(hour) }
+}

@@ -41,17 +41,68 @@ test "the event feed shows the newest hour first and the events of one hour in l
     for at in 0..words.len() {
         let hour = if at == 0 { BEGIN + 12 } else { BEGIN + 11 }
         page.rows.push(facts.kit.PageRow { position: positions[at], run: 0, row: (4 - at).to_u32(), born: hour, id: 4 - at, first: at.to_u32(), count: 1, amended: .None })
+        page.answer.keys.push(facts.kit.RowKey { high: at, low: 0 })
         page.answer.push(0, .Known(hour.to_i64()))
         page.answer.push(1, .Nothing)
         page.answer.push(2, .Known(at.to_i64()))
         names.texts[0].push(.Some(.Known(value.Text.of(words[at])?)))
     }
-    let read = FeedPage.of(page, move names)
+    let read = FeedPage.of(page, every_row(page.answer), move names)
     let shown = [moment.kind for moment in read.moments]
     shown.reverse()
     assert shown == [facts.politics.FeedKind.CeasedToExist, .CountryEvent, .StateTransferred, .Annexed]
     // The countries of one moment stand as the Rust app lists them, those of its newest row first.
     assert read.moments[1].others == [2, 3]
+}
+
+/// News that four countries see at the same hour, the first row without a country, each with a description below it; and an event of one country before them.
+priv fn news_page() -> (facts.kit.Page, facts.kit.Names) fails { value.Blank } {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: BEGIN + 12 }, [0, 0, 0])
+    let page = facts.kit.Page { answer: move answer, rows: [], total: 2, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let names = facts.kit.Names.of(3, 1)
+    for at in 0u64..5 {
+        let is_news = at < 4
+        page.rows.push(facts.kit.PageRow { position: if is_news { 1 } else { 0 }, run: 0, row: (4 - at).to_u32(), born: BEGIN + 11, id: 4 - at, first: (at * 2).to_u32(), count: 2, amended: .None })
+        for step in 0u64..2 {
+            page.answer.keys.push(facts.kit.RowKey { high: at, low: step })
+            page.answer.push(0, .Known((BEGIN + 11).to_i64()))
+            page.answer.push(1, if at == 0 || step == 1 { .Nothing } else { .Known(20 + at.to_i64()) })
+            page.answer.push(2, .Nothing)
+            // A row's ids begin with its kind: news, an event of a country, a description.
+            page.answer.ids.push(.Number(if step == 1 { 1_015 } else if is_news { NEWS } else { 8 }))
+            for _ in 0..6 { page.answer.ids.push(.Nothing) }
+            names.texts[0].push(.Some(.Known(value.Text.of(if step == 1 { "Description" } else if is_news { "News event" } else { "Country event" })?)))
+            names.texts[1].push(.None)
+            names.texts[2].push(.Some(.Known(value.Text.of("text $at/$step")?)))
+            names.arts[0].push(.Some(value.Art.of("GFX_$at", "")))
+        }
+    }
+    (page, names)
+}
+/// The kind of news among those of the recorder.
+priv const NEWS: u64 = 9
+priv fn some_names(names: facts.kit.Names, rows: [u32]) -> facts.kit.Names {
+    let few = facts.kit.Names.of(3, 1)
+    for row in rows {
+        for column in 0u64..3 { few.texts[column].push(names.texts[column][row.to_u64()].clone()) }
+        few.arts[0].push(names.arts[0][row.to_u64()].clone())
+    }
+    few
+}
+test "news that many countries see are told by the rows of those through whose eyes they are read, and say the same as with the texts of all" {
+    let (page, names) = news_page()?
+    assert facts.politics.feed_kind(page.answer, 0).0 == "News event"
+    // The first row, the first of a country, that of the chosen one, and the other event.
+    assert facts.politics.feed_rows_told(page, []) == [0u32, 1, 2, 3, 8, 9] && facts.politics.feed_rows_told(page, [23, 99]) == [0u32, 1, 2, 3, 6, 7, 8, 9]
+    for (chosen, side) in [(Vec<u32>.new(), Option<u32>.None), ([], .Some(21)), ([23u32], .Some(23))] {
+        let rows = facts.politics.feed_rows_told(page, chosen)
+        let (whole, few) = (FeedPage.of(page, every_row(page.answer), names.clone()), FeedPage.of(page, rows, some_names(names, rows)))
+        assert few.moments.len() == 2 && [(own.kind, own.seen.clone(), own.rows.len()) for own in few.moments] == [(own.kind, own.seen.clone(), own.rows.len()) for own in whole.moments]
+        for at in 0u64..2 {
+            let (one, other) = (few.told(few.moments[at], side), whole.told(whole.moments[at], side))
+            assert one.item == other.item && one.art == other.art && one.description == other.description && one.item is .Known(_)
+        }
+    }
 }
 
 test "a stretch of an idea is cut to the hours in which the country had the slot" {
@@ -257,7 +308,7 @@ priv fn page_at(recording: record.file.Recording, hour: i32, found: facts.all.Fo
 }
 /// The first event of the country as its row hands it on.
 priv fn event_of(page: facts.kit.Page, move names: facts.kit.Names) -> facts.politics.EventShown {
-    let read = FeedPage.of(page, move names)
+    let read = FeedPage.of(page, every_row(page.answer), move names)
     let at = read.moments.find_index({ moment => moment.rows[0].named.nth == 0 }) ?? 9
     read.event(read.moments[at], read.told(read.moments[at], .Some(5)), .Some(5), .None, [])
 }

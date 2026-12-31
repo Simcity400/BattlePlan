@@ -44,7 +44,7 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
         // It is back. Dear as it is it would go out again for whatever is new by now, and nobody would ever see what it brought: so that goes to the card in this turn, and the rest waits for the next one. Not what was laid out for an hour before its page was turned to.
         let is_back = tile.bodies.holds_back() && (is_again || !tile.bodies.has_stood())
         if is_back && page.lays_beside && !moment.is_exact && !tile.is_hidden && tile.turned_at is .None && !tile.laid.is_past && tile.is_overtaken(cx) {
-            if tile.fits(spent) { spent += tile.cost } else {
+            if tile.fits(spent, moment.is_playing) { spent += tile.cost } else {
                 tile.stand(moment, cx, mut did, mut page.changes)
                 page.next_in = .Some(0.0)
                 continue
@@ -74,11 +74,11 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
         let time = tile.time_in(moment)
         // Where no time passes it would never say so.
         tile.given.busy_after = if page.lays_beside && moment.dt > 0.0 { BUSY_AFTER } else { 0.0 }
-        tile.bodies.set_playing(moment.is_playing)
+        tile.bodies.set_playing(moment.is_playing, moment.jumps)
         tile.bodies.set_playback(if tile.drawn.time is .Follow { .None } else { .Some(moment.hour()) })
         let own_fades = if is_still { draw.marks.Fades.NONE } else { fades }
         // What was laid out for an hour before its page was turned to is seen by nobody: that goes out once more, and not into this turn.
-        if page.lays_beside && !moment.is_exact && (!is_back || tile.laid.is_past) && tile.goes_out(cx, mut spent) {
+        if page.lays_beside && !moment.is_exact && (!is_back || tile.laid.is_past) && tile.goes_out(cx, moment.is_playing, mut spent) {
             page.lay_ticket += 1
             // The time that passes until it is back counts for what moves on it.
             tile.missed = time.dt
@@ -95,6 +95,7 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
         if tile.is_behind() || tile.lacks_rows_room(cx.styles.frame) || tile.find_refused(cx) { page.next_in = .Some(0.0) }
         tile.note_fault()
     }
+    for tile in mut tiles { if tile.is_hidden { tile.stood = .None } else if !tile.is_out() { tile.stood = .Some((tile.placement(), tile.has_page())) } }
     page.leaves[own].head = head
     page.leaves[own].tiles = tiles
     for field in mut page.leaves[own].fields {
@@ -106,7 +107,7 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
 }
 /// The time of a turn as it passes for a widget, with that in which it was away.
 fn Tile.time_in(mut tile: Tile, moment: Moment) -> widget.core.FrameTime {
-    widget.core.FrameTime { dt: moment.dt + std.mem.replace(mut tile.missed, 0.0), fraction: if tile.is_next_same && !tile.glides { 0.0 } else { moment.fraction() }, interval: moment.interval(), playing: moment.is_playing, reduced: moment.is_reduced, reset: moment.is_exact }
+    widget.core.FrameTime { dt: moment.dt + std.mem.replace(mut tile.missed, 0.0), fraction: if tile.is_next_same && !tile.glides { 0.0 } else { moment.way_from(tile.shown_hour ?? moment.hour()) }, interval: moment.interval(), playing: moment.is_playing, reduced: moment.is_reduced, reset: moment.is_exact, jumps: moment.jumps }
 }
 fn Tile.note_fault(mut tile: Tile) {
     let w: view widget.core.Widget = tile.bodies.own()
@@ -170,6 +171,8 @@ priv fn Tile.find_plate(mut tile: Tile, cx: widget.core.Cx) -> bool {
 }
 fn Tile.rebuild(mut tile: Tile, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design, mut did: Did) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     tile.tell(cx)
+    // A sheet with loading dots would fade through the first picture in the catalogue.
+    if tile.is_preview && tile.lacks_preview() { return }
     let hour = tile.shown_hour ?? 0
     if !tile.bodies.keep(tile.given, hour, cx) {
         tile.bodies.build(tile.given, fades, cx, design)

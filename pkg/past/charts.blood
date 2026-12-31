@@ -1,0 +1,76 @@
+namespace past
+
+/// The charts whose whole steps rest on rules of the game's files (`facts.sweep.Drawing.rules`).
+const RULED: [facts.all.Dataset; 2] = [.EquipmentStockpile, .Naval(.Supremacy)]
+
+/// Whole steps of the charts for these runs, by their places. A chart whose rules can't all be told gets none.
+fn tell_charts(own: campaign.open.Campaign, files: campaign.content.Files, stops: Stops, long: Vec<u64>, mut writing: Writing, mut unpacker: record.file.Unpacker) needs { Telling } fails { NotTold } {
+    let known = campaign.content.Content.nothing(files)
+    let book = campaign.content.NameBook.new()
+    let telling = campaign.content.Telling.new()
+    let done = try tell_known(own, files, stops, long, mut known, mut book, telling, mut writing, mut unpacker)
+    telling.close()
+    known.close()
+    done?
+}
+priv fn tell_known(
+    own: campaign.open.Campaign, files: campaign.content.Files, stops: Stops, long: Vec<u64>, mut known: campaign.content.Content, mut book: campaign.content.NameBook, telling: campaign.content.Telling, mut writing: Writing, mut unpacker: record.file.Unpacker
+) needs { Telling } fails { NotTold } {
+    let on: view record.file.Recording = own.recording
+    let line = own.lines[0].clone()
+    known.read(files, campaign.content.parts_of(RULED), stops.files) catch { content.Failure { why, .. } => fail NotTold { why: why.clone() } }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, on, record.hour.Kept.nothing(), line, stops.files) catch { content.Failure { why, .. } => fail NotTold { why: why.clone() } }
+    let left_out = record.write.missing(on.container, mut unpacker)
+    provide { campaign.content.Recorded(known, countries, telling, on, line, false) } { tell_runs(on, long, left_out, stops, mut writing, mut unpacker)? }
+}
+/// The runs that are at hand, some megabytes a revision. The first revision with other rules than those in the recording takes the old logs of every run away: until the last run has its own, charts draw those hours one by one.
+fn tell_runs(on: record.file.Recording, long: Vec<u64>, left_out: Vec<record.write.LeftOut>, stops: Stops, mut writing: Writing, mut unpacker: record.file.Unpacker) needs { publish.Outside, record.file.Reading, facts.kit.Content } fails { NotTold } {
+    let waiting = Waiting { ruled: [], plain: [], bytes: 0, hours: 0 }
+    let hours: i64 = 0
+    for at in long { hours += hours_of(on.runs[at].directory) }
+    for place in 0..long.len() {
+        let run: view record.file.Run = on.runs[long[place]]
+        let made = try facts.all.step_tables(on, run, left_out, stops.hours)
+        match move made {
+            .Ok(tables) => for table in move tables { waiting.take(move table) }
+            .Err(why) => if !(why is .Stopped) { fail NotTold { why: why.text() } }
+        }
+        waiting.hours += hours_of(run.directory)
+        // What is made is kept also when somebody asks to stop: it is written in some hundredths of a second.
+        let is_last = place + 1 == long.len() || stops.are_asked()
+        if is_last || waiting.bytes >= A_REVISION {
+            let ready = std.mem.replace(mut waiting, Waiting { ruled: [], plain: [], bytes: 0, hours: 0 })
+            let share = ready.hours
+            writing.put_logs(move ready, hours, mut unpacker)?
+            hours -= share
+        }
+        if is_last { return }
+    }
+}
+priv fn hours_of(run: record.file.RunDirectory) -> i64 { run.through.to_i64() - run.first.to_i64() + 1 }
+
+/// Logs that wait for their revision. `bytes`: before they are packed. `hours`: of the runs that they are of.
+priv struct Waiting { ruled: Vec<record.write.FoundTable>, plain: Vec<record.write.FoundTable>, bytes: u64, hours: i64 }
+priv fn Waiting.take(mut waiting: Waiting, move log: record.write.FoundTable) {
+    waiting.bytes += log.raw_bytes()
+    if facts.all.is_plain_log(log) { waiting.plain.push(move log) } else { waiting.ruled.push(move log) }
+}
+/// `hours`: of these runs and all behind them, who share the room that is left.
+priv fn Writing.put_logs(mut writing: Writing, move ready: Waiting, hours: i64, mut unpacker: record.file.Unpacker) needs { publish.Outside, record.file.Reading } fails { NotTold } {
+    let Waiting { ruled, plain, hours: own, .. } = move ready
+    let .Some(most) = writing.most else {
+        let all = move ruled
+        all.append_move(plain)
+        writing.put_some(move all, .None, mut unpacker)?
+        return
+    }
+    writing.put_some(move ruled, .None, mut unpacker)?
+    let room = most.saturating_sub(writing.revision.length)
+    writing.put_some(move plain, .Some((room.to_f64() * own.to_f64() / std.num.max(hours, 1).to_f64()).to_u64()), mut unpacker)?
+}
+priv fn Writing.put_some(mut writing: Writing, move logs: Vec<record.write.FoundTable>, most_found: Option<u64>, mut unpacker: record.file.Unpacker) needs { publish.Outside, record.file.Reading } fails { NotTold } {
+    if logs.is_empty() { return }
+    let count = logs.len()
+    let lost = writing.put([], move logs, most_found, mut unpacker)?
+    writing.logs += count - std.num.min(lost, count)
+}

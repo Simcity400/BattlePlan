@@ -65,9 +65,9 @@ test "an event belongs to the family of the hook that told it" {
 }
 
 test "a family that nobody could hear stays out with the reason" {
-    let withheld = [WithheldPart { part: "player command table", reason: "command base type missing or repeated" }]
-    assert why_deaf(7, "player_commands", [], withheld) == .Some("player command table withheld: command base type missing or repeated")
-    assert why_deaf(7, "player_commands", [], []) is .None && why_deaf(7, "hourly", [], withheld) is .None
+    let known = known_of(Identity { session: 1, process_start: 1 }, Build { recognised: false, warning: .None, withheld: [WithheldPart { part: "player command table", reason: "command base type missing or repeated" }] }, 1, "")
+    assert why_deaf_known(7, "player_commands", [], known.commands_withheld.clone()) == .Some("player command table withheld: command base type missing or repeated")
+    assert why_deaf_known(7, "player_commands", [], .None) is .None && why_deaf_known(7, "hourly", [], known.commands_withheld.clone()) is .None
     let left_out: [(u32, str); 1] = [(7, "player command kind unsupported: CSomeCommand")]
-    assert why_deaf(7, "player_commands", left_out, []) == .Some("player command kind unsupported: CSomeCommand") && why_deaf(8, "hourly", left_out, []) is .None
+    assert why_deaf_known(7, "player_commands", left_out, .None) == .Some("player command kind unsupported: CSomeCommand") && why_deaf_known(8, "hourly", left_out, .None) is .None
 }

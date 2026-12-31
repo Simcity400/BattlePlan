@@ -24,7 +24,10 @@ priv fn stacked(layers: Vec<Layer>, move at: Vec<u64>, scope: Scope) -> Stack fa
         }
         let own: view Inventory = layer.inventory
         let run: Vec<Claim> = Vec.with_capacity(own.covers)
-        for place in own.by_lower { if own.members[place.to_u64()].covered && !(shown && !overlay_sees(scope, own.lower(place.to_u64()))) { run.push(Claim { rank: rank.to_u32(), member: place }) } }
+        for at_lower in 0..own.count() {
+            let place = own.place(at_lower)
+            if own.is_covered(place) && !(shown && !overlay_sees(scope, own.lower(place))) { run.push(Claim { rank: rank.to_u32(), member: place.to_u32() }) }
+        }
         runs.push(run)
     }
     let claims = merged(layers, at, move runs)
@@ -239,7 +242,7 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
             // What lies behind a link is no part of a layer whose files are compared.
             let bound = layer.facts == .Own && (!layer.is_overlay() || layer.verifies() && covered(path))
             let known = find_member(layer.inventory, lower)
-            if known is .Some(member) && !layer.inventory.members[member].linked {
+            if known is .Some(member) && !layer.inventory.member(member).linked {
                 let own = layer.inventory.path(member).to_vec()
                 if !sure || is_file(joined(root, text_of(own)?)) { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None }) }
                 fail changed(own)
@@ -249,7 +252,7 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
             if layer.art_unmounted is .None { witness_folder(mount, root, text, lower) }
             let asked = joined(root, text)
             if !is_file(asked) {
-                if known is .Some(member) && layer.verifies() && layer.inventory.members[member].covered { fail changed(layer.inventory.path(member)) }
+                if known is .Some(member) && layer.verifies() && layer.inventory.is_covered(member) { fail changed(layer.inventory.path(member)) }
                 if std.os.target() is .Windows { return .None }
                 let found = folded(root, text, false)?
                 if found.len() == 0 { return .None }
@@ -266,7 +269,8 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
                 fail changed(own)
             }
             if layer.facts == .Carried && is_fact(own) { fail content.Failure.invalid("${display(path)} names the recorded game fact ${display(own)} by another spelling, which playback does not read from the installed game") }
-            .Some(Hit { layer: index, member: if inside { member_of(layer.inventory, own) } else { known }, path: own, password: .None, fact: .None })
+            let hit_member: Option<u64> = if inside { if member_of(layer.inventory, own) is .Some(m) { .Some(m) } else { known } } else { known }
+            .Some(Hit { layer: index, member: hit_member, path: own, password: .None, fact: .None })
         }
     }
 }
@@ -288,12 +292,12 @@ priv fn opened_by(path: str, record: Record, password: Option<Vec<u8>>) -> bool 
 }
 /// The place of exactly this path.
 priv fn member_of(inventory: Inventory, path: [u8]) -> Option<u64> {
-    let (low, high): (u64, u64) = (0, inventory.members.len())
+    let (low, high): (u64, u64) = (0, inventory.count())
     while low < high {
         let middle = (low + high) / 2
         if std.slice.cmp(inventory.path(middle), path) == .Less { low = middle + 1 } else { high = middle }
     }
-    if low < inventory.members.len() && inventory.path(low) == path { .Some(low) } else { .None }
+    if low < inventory.count() && inventory.path(low) == path { .Some(low) } else { .None }
 }
 priv fn changed(path: [u8]) -> content.Failure { content.Failure { cause: .System, why: "content file changed since verification: ${display(path)}" } }
 priv fn read_otherwise(path: [u8]) -> content.Failure { content.Failure { cause: .System, why: "content file changed since it was read: ${display(path)}" } }
@@ -310,7 +314,7 @@ priv fn load(mount: Mount, layer: Layer, hit: Hit) -> Vec<u8> needs { content.Re
     }
 }
 priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
-    let walked = if hit.member is .Some(at) { !layer.inventory.members[at].link } else { false }
+    let walked = if hit.member is .Some(at) { !layer.inventory.member(at).link } else { false }
     let asked: Option<Seen> = if walked || mount.standing.knows_file(path) { .None } else { .Some(mount.standing.begin()) }
     let read = try dated_file(path)
     if read is .Err(failure) {
@@ -331,7 +335,7 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
         mount.stir()
     }
     if walked && hit.member is .Some(at) {
-        let own: view Member = layer.inventory.members[at]
+        let own = layer.inventory.member(at)
         // The digest was taken of a file with this stamp. With more names than one the folder may not have heard of a change.
         // Without a digest to verify against, an NTFS metadata-only ChangeTime lag or bump with matching length, identity and mtime is not a content change.
         let stamp_ok = if own.stamp is .Some(listed) { if own.covered && layer.hashed { listed == now } else { same_content_stamp(listed, now) } } else { false }
@@ -364,7 +368,7 @@ priv fn load_record(mount: Mount, layer: Layer, hit: Hit, place: str) -> Vec<u8>
     close_archive(move opened)
     if (try stamp_of(place)).ok() != layer.inventory.stamp { fail changed(hit.path) }
     let bytes = read?
-    if hit.member is .Some(at) && layer.hashed && layer.inventory.members[at].covered && hit.password is .None && std.crypto.sha256(bytes) != layer.inventory.members[at].digest {
+    if hit.member is .Some(at) && layer.hashed && layer.inventory.is_covered(at) && hit.password is .None && std.crypto.sha256(bytes) != layer.inventory.digest(at) {
         mount.standing.meet(changed(hit.path).why, place)
         fail changed(hit.path)
     }

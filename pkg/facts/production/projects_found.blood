@@ -147,11 +147,28 @@ pub fn ProjectsFound.take_rows(mut heads: ProjectsFound, move told: ProjectsFoun
     let outputs = heads.outputs.rows()
     for output in told.outputs.rows() { if places[output.project.to_u64()] is .Some(project) { outputs.push(FoundProjectOutput { project, ..output }) } }
     heads.outputs = facts.kit.HeldList.of(outputs)
-    let ProjectsFound { buildings, lexical_dark, texts, .. } = move told
+    let ProjectsFound { buildings, dark, lexical_dark, texts, .. } = move told
+    if !dark_covered(dark, heads.dark) { is_known = false }
+    let remap: Vec<u32> = [facts.sweep.place_of(mut heads.texts, std.text.from_utf8_lossy(text)) for text in texts]
+    let moved_lexical: Vec<facts.kit.DarkHours> = [facts.kit.DarkHours { why: remap[span.why.to_u64()], ..span } for span in lexical_dark]
     heads.buildings = move buildings
-    heads.lexical_dark = move lexical_dark
-    heads.texts = move texts
+    heads.lexical_dark = move moved_lexical
     is_known
+}
+/// Whether every dark hour in `extra` is already covered by `base` (both sorted and non-overlapping).
+priv fn dark_covered(extra: [facts.kit.DarkHours], base: [facts.kit.DarkHours]) -> bool {
+    for span in extra {
+        let covered = span.first
+        let done = false
+        for own in base {
+            if own.last < covered { continue }
+            if own.first > covered { return false }
+            if own.last >= span.last { done = true; break }
+            covered = own.last + 1
+        }
+        if !done { return false }
+    }
+    true
 }
 /// If `LEXICAL_TOKENS` was incomplete at `hour`, returns its refusal text.
 fn ProjectsFound.lexical_refusal_at(found: ProjectsFound, hour: i32) -> Option<str> {

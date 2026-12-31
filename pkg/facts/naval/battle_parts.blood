@@ -12,6 +12,8 @@ fn TakenOver.of(found: NavalBattles) -> TakenOver { TakenOver { lives: found.liv
 impl facts.sweep.Parted for BattleSweep {
     fn begin() -> BattleSweep { BattleSweep.of(0, BattleParts { log: true }) }
     fn looks_behind() -> bool { true }
+    // Each keeps the ships and results of the hour before it as well. Two keep the first look at Navy within its memory.
+    fn at_once(threads: u64) -> u64 { std.num.min(threads, 2) }
     fn takes_over(mut sweep: BattleSweep, hour: i32) { sweep.behind = .Some(hour) }
     fn fit(parts: [BattleSweep]) -> bool {
         // A battle that was over and is there again is one that the stretch before knows and this one takes for new.

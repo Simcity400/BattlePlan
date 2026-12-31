@@ -204,10 +204,16 @@ fn stamp_mods(mut d: draw.marks.Digest, given: Given) {
         .Failed(why) => { d.u8(2); d.text(why) }
         .Read(mods) => {
             d.u8(3)
-            for at in 0..mods.len() { d.text(mods[at].id); d.text(mods[at].problem.clone() ?? "") }
+            for item in mods[..] {
+                d.text(item.id)
+                d.text(item.name)
+                d.text(item.thumbnail.clone() ?? "")
+                d.text(item.problem.clone() ?? "")
+            }
         }
     }
     for note in given.mod_notes { d.text(note) }
+    if given.different is .Some(folder) { d.text(folder.name); d.text(folder.path) }
 }
 /// Where a mod comes from, to tell two of one name apart.
 priv fn mod_origin(id: str) -> str {
@@ -224,7 +230,11 @@ priv fn without_ending(name: str) -> str {
 }
 /// A mod in the list. `problem`: it is gone, or can't be read; `not_shown`: why it was left out although it is chosen; `twin`: where it comes from, when another
 /// one has the same name.
-struct ModRow { id: str, name: str, is_gone: bool = false, unreadable: Option<str> = .None, is_chosen: bool, not_shown: Option<str> = .None, twin: Option<str> = .None }
+struct ModRow {
+    id: str, name: str, is_gone: bool = false, unreadable: Option<str> = .None, is_chosen: bool
+    not_shown: Option<str> = .None, twin: Option<str> = .None
+    folder: Option<str> = .None, thumbnail: Option<str> = .None
+}
 fn mod_rows(installed: [content.layers.visual.InstalledMod], chosen: [settings.choices.VisualMod], query: str, notes: [str]) -> Vec<ModRow> {
     let wanted = game.text.lower(game.text.trim(query).to_owned())
     let out: Vec<ModRow> = []
@@ -234,7 +244,15 @@ fn mod_rows(installed: [content.layers.visual.InstalledMod], chosen: [settings.c
         let not_shown: Option<str> = .None
         if is_chosen { for note in notes { if not_shown is .None { not_shown = content.layers.visual.not_shown_reason(note, own.id) } } }
         let has_twin = installed.any({ other => other.id != own.id && other.name == own.name })
-        out.push(ModRow { id: own.id.clone(), name: own.name.clone(), unreadable: own.problem.clone(), is_chosen, not_shown, twin: if has_twin { .Some(mod_origin(own.id)) } else { .None } })
+        let added = own.id.starts_with("folder/")
+        let missing = added && own.problem == .Some("Folder not found")
+        out.push(ModRow {
+            id: own.id.clone(), name: own.name.clone(), unreadable: own.problem.clone(), is_chosen: is_chosen && !missing
+            not_shown: if missing { .None } else { not_shown }
+            twin: if has_twin { .Some(if added { own.source.clone() } else { mod_origin(own.id) }) } else { .None }
+            folder: if added { .Some(own.source.clone()) } else { .None }
+            thumbnail: if own.thumbnail.is_some() { .Some(own.thumbnail_handle()) } else { .None }
+        })
     }
     for held in chosen {
         if installed.any({ own => own.id == held.id }) || !game.text.lower(held.name).contains(wanted) { continue }
@@ -246,6 +264,8 @@ priv fn warning(title: str, reason: Option<str>, details: Option<str>) -> ui.con
 priv fn SettingsDialog.mods_head(mut own: SettingsDialog, mut m: app.menus.Menu, query: str) needs { draw.text.Measure } {
     m.boxed(ui.flex.Style { height: .Px(m.kit.c.settings_section_head_height), ..ui.flex.row(m.kit.c.button_gap) }) { mut m =>
         m.boxed(app.menus.grow(ui.flex.row(0.0)), { mut m => { let _ = m.field(own_key("find mod"), app.menus.Field { name: FIND_MOD, saved: query.clone(), placeholder: FIND_MOD, icon: .Some(.Search) }) } })
+        own.button(mut m, "add mod folder", "Add Folder", .Secondary, .Some(.Folder), .Do(.PickMod(app.bars.ModPick {})))
+        m.tip(own_key_of("button", "add mod folder"), app.menus.Tip { text: "Choose or drop a mod folder.", with_keys: true })
         own.button(mut m, "refresh mods", "Refresh", .Quiet, .Some(.Refresh), .Do(.RefreshMods))
     }
     m.space(m.kit.space(.Md))
@@ -253,9 +273,19 @@ priv fn SettingsDialog.mods_head(mut own: SettingsDialog, mut m: app.menus.Menu,
 priv fn SettingsDialog.visual_mods(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, chosen: MapChosen) needs { draw.text.Measure } {
     let held = chosen_mods(chosen)
     let query = own.find_mod.clone()
-    if given.mods is .Read(_) { own.mods_head(mut m, query) }
-    heading(mut m, MODS_FOR_ART, if held.is_empty() { "None Enabled" } else { "${held.len()} Enabled" }) { mut m =>
-        if !held.is_empty() { own.button(mut m, "no mods", SHOW_NONE, .Quiet, .None, .Ask(.ShowNoMods)) }
+    own.mods_head(mut m, query)
+    if given.different is .Some(folder) {
+        m.labelled("Couldn’t match ${folder.name} to the recording.", .None) { mut m =>
+            own.button(mut m, "cancel different mod", "Cancel", .Quiet, .None, .Do(.UseMod(false)))
+            own.button(mut m, "accept different mod", "Use Anyway", .Secondary, .None, .Do(.UseMod(true)))
+        }
+    }
+    let count = held.len()
+    if given.mods is .Read(mods) {
+        for item in mods[..] { if item.problem == .Some("Folder not found") && held.any({ chosen => chosen.id == item.id }) { count -= 1 } }
+    }
+    heading(mut m, MODS_FOR_ART, if count == 0 { "None Enabled" } else { "$count Enabled" }) { mut m =>
+        if count > 0 { own.button(mut m, "no mods", SHOW_NONE, .Quiet, .None, .Ask(.ShowNoMods)) }
     }
     group(mut m) { mut m =>
         match given.mods {
@@ -287,14 +317,33 @@ priv fn SettingsDialog.installed_mods(mut own: SettingsDialog, mut m: app.menus.
     let rows = mod_rows(mods, held, query, given.mod_notes)
     if rows.is_empty() { return own.tight_line(mut m, MOD_ROW, is_first, if game.text.trim(query).is_empty() { "No Installed Mods" } else { "No Matching Mods" }, { mut _own, mut m => {} }) }
     for row in rows {
-        own.row(mut m, MOD_ROW, is_first, .Tight, .None, { mut own, mut m => m.labelled(row.name, row.twin, { mut m => own.mod_controls(mut m, row) }) })
+        own.row(mut m, MOD_ROW, is_first, .Tight, .None) { mut own, mut m =>
+            m.row(m.kit.menu.gap) { mut m =>
+                if row.thumbnail is .Some(handle) {
+                    let size = m.kit.c.settings_section_head_height
+                    m.art(value.Art { handle: handle.clone(), short: row.name.clone() }, size, size, m.kit.tokens.radius.get(.Mark))
+                }
+                m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+                    m.labelled(row.name, row.twin, { mut m => own.mod_controls(mut m, row) })
+                }
+            }
+        }
         is_first = false
     }
 }
 priv fn SettingsDialog.mod_controls(mut own: SettingsDialog, mut m: app.menus.Menu, row: ModRow) needs { draw.text.Measure } {
     let gone = "No Longer Installed"
     if row.is_gone { own.put_status(mut m, own_key_of("mod gone", row.id), warning(gone, .None, .None), .RefreshMods) }
-    if row.unreadable is .Some(why) { own.put_status(mut m, own_key_of("mod unreadable", row.id), warning("Mod Unreadable", .None, .Some(why.clone())), .RefreshMods) }
+    if row.folder is .Some(path) {
+        if row.unreadable.is_some() {
+            own.button(mut m, "choose $path", "Choose Folder", .Secondary, .Some(.Folder), .Do(.PickMod(app.bars.ModPick { replacing: .Some(path.clone()) })))
+        }
+        own.button(mut m, "remove $path", "Remove", .Quiet, .None, .Do(.RemoveMod(path.clone())))
+    }
+    if row.unreadable is .Some(why) {
+        let status = if why == "Folder not found" { warning(why, .None, .None) } else { warning("Mod Unreadable", .None, .Some(why.clone())) }
+        own.put_status(mut m, own_key_of("mod unreadable", row.id), status, .RefreshMods)
+    }
     if row.not_shown is .Some(why) {
         let status = if why == ANOTHER_MAP { warning("Different Map", .Some("Made for a different map than this campaign, so it isn\u{2019}t drawn."), .None) } else { warning("Not Shown", .None, .Some(why.clone())) }
         own.put_status(mut m, own_key_of("mod not shown", row.id), status, .RefreshMods)

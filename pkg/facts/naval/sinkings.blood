@@ -346,6 +346,8 @@ pub struct SinkingsLog {
 }
 @derive(Copy)
 priv struct SunkRow { reading: u32, copy: u32 }
+/// As `BattlesLog.drop_ends`.
+pub fn SinkingsLog.drop_ends(mut log: SinkingsLog) { log.start = SeenSinkings.nothing() }
 /// The bytes that it takes.
 pub fn SinkingsLog.memory(log: SinkingsLog) -> u64 {
     let bytes = facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows)

@@ -852,7 +852,7 @@ SectionEnd
                 self.assertEqual(result.returncode, 1603, "the transaction should fail before publication")
                 said = "Close programs using these files"
                 log = (folder.parent / "setup.log").read_bytes().decode("ascii").split("\r\n")
-                self.assertEqual((len(log), said in log[0], log[-1]), (2, True, ""), log)
+                self.assertEqual((len(log), "couldn't switch to the new BattlePlan" in log[0], said in log[1], log[-1]), (3, True, True, ""), log)
                 self.assertEqual((folder / locked).read_bytes(), b"locked")
                 self.assertEqual((folder / "battleplan.exe").read_bytes(), b"old app")
                 self.assertEqual({file.name for file in folder.iterdir() if file.is_file()}, {"battleplan.exe", locked})

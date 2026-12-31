@@ -94,8 +94,16 @@ priv fn Reached.release(move reached: Reached) {
 /// Never waits. Without a task that listens the order is dropped, for then nobody shows it either.
 pub fn Reached.keep(reached: Reached, move work: KeeperWork) {
     // Only the task that draws gives orders, so what it asks from here on stands behind this change.
-    if work is .Anew(_) { let _ = reached.mounts.fetch_add(1, .AcqRel) } else if work is .State(_) { let _ = reached.states.fetch_add(1, .AcqRel) }
+    if work is .Anew(_) | .Repoint { .. } { let _ = reached.mounts.fetch_add(1, .AcqRel) } else if work is .State(_) { let _ = reached.states.fetch_add(1, .AcqRel) }
     let since = Since { mount: reached.mounts.load(.Acquire), state: reached.states.load(.Acquire) }
+    // Put a switch in the same queue as the windows opened after it. The names
+    // come from a different task and can arrive after another switch back.
+    if work is .Line(line) {
+        match move reached.windows.send(.Showing(line.branch.id)) {
+            .Ok(_) => {}
+            .Err(.Full { item }) | .Err(.Closed { item }) => item.discard()
+        }
+    }
     match work.lane() {
         .None => { let _ = reached.keeper.send(move work) }
         .Some(.Texts) => ask_lane(reached.texts, since, move work)
@@ -200,6 +208,8 @@ pub enum KeeperWork {
     Line(record.hour.Line)
     /// The file was rewritten, and the app has gone over to its newer state: from now on he reads from that one.
     State(Begun)
+    /// The recording has moved. A pack inside it is read by path, even between saves.
+    Repoint { path: str, line: Option<record.hour.Line> }
     /// Who is in which faction, once the campaign knows who held which slot (`Campaign.of_line(..).tenures`): with the first `.Made`.
     Groups { line: record.hour.Line, tenures: facts.shared.Tenures, film: Option<u64> }
     /// The game's files are others: all of it once more.
@@ -228,7 +238,7 @@ fn KeeperWork.rank(work: KeeperWork) -> u32 {
         .Groups { .. } => 4
         .Release(_) => 5
         // Of the lanes, or taken in before anything is chosen (`Keeping.hear`).
-        .Stop | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Anew(_) | .State(_) => 6
+        .Stop | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Anew(_) | .State(_) | .Repoint { .. } => 6
         .Texts(_) | .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) | .BattleWindow(_) | .Window { .. } | .Search { .. } | .News => 6
     }
 }
@@ -478,7 +488,7 @@ priv fn waits_to_check(turns: u64, stop: record.write.Stop, parent: record.write
 priv enum Round { Over, Changed, Compared }
 /// What of a keeper outlives the files that he has open and the state of the recording that he reads. `waiting`: what was asked of him and is not done yet. `next`: the state that he goes over to, one or none. `heard`: the changes that were asked of him so far.
 /// `owes`: the app has to hear that what comes next is of other files, and whether than the recorded ones (`OtherFiles`). `has_refused`: he has said that nothing can be told (`NoContent`), and nothing since. `is_left`: nobody wants him any more.
-struct Keeping { memory: content.layers.Memory, places: content.layers.ResolveOptions, waiting: Vec<KeeperWork>, next: Vec<Begun>, heard: Since = Since {}, owes: Option<bool> = .None, has_refused: bool = false, gives_way: bool = false, needs_scripts: bool = false, needs_compare: bool = true, is_left: bool = false }
+struct Keeping { memory: content.layers.Memory, places: content.layers.ResolveOptions, waiting: Vec<KeeperWork>, next: Vec<Begun>, moved: Option<(str, Option<record.hour.Line>)> = .None, heard: Since = Since {}, owes: Option<bool> = .None, has_refused: bool = false, gives_way: bool = false, needs_scripts: bool = false, needs_compare: bool = true, is_left: bool = false }
 /// Takes in an order. Of several changes only the last one counts: nobody waits for the files or the state between.
 fn Keeping.hear(mut keeping: Keeping, move order: KeeperWork) {
     match move order {
@@ -494,8 +504,15 @@ fn Keeping.hear(mut keeping: Keeping, move order: KeeperWork) {
             // The app begins anew with whatever it wants of these files. Which history it shows it says only once.
             keeping.waiting.retain({ own => own is .Line(_) | .Groups { .. } })
         }
+        .Repoint { path, line } => {
+            keeping.heard.mount += 1
+            keeping.owe(false)
+            keeping.moved = .Some((path, line))
+            keeping.waiting.retain({ own => !(own is .Line(_)) })
+        }
         .State(begun) => {
             keeping.heard.state += 1
+            keeping.moved = .None
             keeping.next = [begun]
             // What was asked before of the histories is asked once more with the state that comes, whose hours are others.
             keeping.waiting.retain({ own => !(own is .Line(_) | .Groups { .. }) })
@@ -556,15 +573,27 @@ priv fn keep_campaign(ask: OpeningAsk, stops: Stops, states: std.sync.Channel<Be
             }
             scan.ask()
         }
-        if keeping.is_left { break }
-        let next: Option<Begun> = (try keeping.next.pop()).ok()
-        // Other mods or another version of the game since: nothing holds that came of the files before.
-        if next is .Some(later) && !is_same_game(begun, later) { keeping.owe(false) }
-        let .Some(later) = move next else { break }
-        keeping.has_refused = false
-        begun = later
+        if keeping.is_left || !keeping.advance(mut begun) { break }
     }
-    for own in move held { own.close() }
+    for own in move held {
+        own.files.leave_digests(mut keeping.memory)
+        own.close()
+    }
+}
+fn Keeping.has_next(keeping: Keeping) -> bool { !keeping.next.is_empty() || keeping.moved.is_some() }
+/// A move after a save redirects that save. A later save already knows its own path.
+/// Keep the session records here so a rename need not copy them on the drawing thread.
+fn Keeping.advance(mut keeping: Keeping, mut begun: Begun) -> bool {
+    if !keeping.has_next() { return false }
+    let next = (try keeping.next.pop()).ok()
+    if next is .Some(later) && !is_same_game(begun, later) { keeping.owe(false) }
+    if move next is .Some(later) { begun = later }
+    if std.mem.replace(mut keeping.moved, .None) is .Some((path, line)) {
+        begun.known.path = path
+        begun.line = line
+    }
+    keeping.has_refused = false
+    true
 }
 /// The keeper's hand on this state of the file: one, or none when another state has come or nobody wants it any more. The recorder may be at the file, or have written it anew: then the app goes over to its next state within a second or two, and what was
 /// asked meanwhile waits for that. Only when the file can't be opened for longer it is said that nothing of the game's files can be told, and a hand that comes after all takes that back.
@@ -592,7 +621,17 @@ fn Keeping.open(mut keeping: Keeping, ask: OpeningAsk, known: campaign.open.Know
         if keeping.waits_for_drive(orders, stops) { return move out }
     }
 }
-priv fn is_same_game(one: Begun, other: Begun) -> bool { if facts.all.lent(one.records) is .Some(a) && facts.all.lent(other.records) is .Some(b) { a.identity == b.identity } else { false } }
+/// Reusing an open mount also reuses its path, the pack (or its absence) and the decision to
+/// withhold names. A recording's merged identity alone cannot say what each session verified.
+fn is_same_game(one: Begun, other: Begun) -> bool {
+    if one.known.path != other.known.path || one.known.session_facts != other.known.session_facts { return false }
+    let (.Some(a), .Some(b)) = (facts.all.lent(one.records), facts.all.lent(other.records)) else { return false }
+    if a.identity != b.identity || a.records.sessions.len() != b.records.sessions.len() { return false }
+    for at in 0..a.records.sessions.len() {
+        if a.records.sessions[at].identity.verification != b.records.sessions[at].identity.verification { return false }
+    }
+    true
+}
 priv fn keep_with(
     ask: OpeningAsk, begun: Begun, on: record.file.Recording, mut held: Vec<HeldFiles>, mut keeping: Keeping, stops: Stops, work: std.sync.Channel<campaign.making.Work>, orders: std.sync.Channel<KeeperWork>, lists: LaneLists, shades: Shades, simulator_host: app.simulator.host.Host, inbox: Inbox,
 ) needs { Outside, window.changes.Callbacks } {
@@ -638,7 +677,7 @@ priv fn keep_with(
             }
             .Ok(.Changed) => {
                 if than_recorded { keeping.owe(true) }
-                if !keeping.next.is_empty() { break }
+                if keeping.has_next() { break }
             }
             // Steam or the player changed a file meanwhile: once more, from the beginning. When the drive of the recording did not answer, not at once, and with what is read already.
             .Err(failure) => {
@@ -658,7 +697,7 @@ priv fn Keeping.waits_for_drive(mut keeping: Keeping, orders: std.sync.Channel<K
         let _ = try std.tasks.sleep(std.time.millis(PAUSE_PART))
         let before = keeping.heard
         while orders.try_recv() is .Ok(order) { keeping.hear(order) }
-        if keeping.is_left || !keeping.next.is_empty() { return true }
+        if keeping.is_left || keeping.has_next() { return true }
         // Other files are asked for: they may lie on a drive that answers.
         if keeping.heard != before { return false }
     }
@@ -898,7 +937,7 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
                 given.lists.release(needed)
             }
             // `Keeping.hear` has taken these, and those of the lanes never come here (`Reached.keep`).
-            .Stop | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Anew(_) | .State(_) | .Texts(_) | .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) | .BattleWindow(_) | .Window { .. } | .Search { .. } | .News => {}
+            .Stop | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Anew(_) | .State(_) | .Repoint { .. } | .Texts(_) | .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) | .BattleWindow(_) | .Window { .. } | .Search { .. } | .News => {}
         }
     }
 }
@@ -1030,7 +1069,6 @@ pub linear struct Held {
     named_in_part: Vec<campaign.content.Lacked> = []
     next_search: u64 = 1
     next_lines: u64 = 1
-    next_play: u64 = 1
     /// What its keeper was told last (`KeeperWork.GiveWay`).
     gives_way: Option<bool> = .None
     /// What was asked in vain by those findings, until it has come.
@@ -1081,26 +1119,30 @@ fn Held.waits_for_mount(held: Held) -> bool { !held.reached.is_empty() && held.r
 struct ListedBefore { line: u64, countries: dash.countries.Countries }
 /// The countries of a history, by its id, for the header and the pickers. After a save those that were told before it, and for the hours that it has brought those of the last hour before.
 fn Held.list_at(held: Held, line: u64, hour: i32) -> Option<dash.countries.Listed> {
-    if !held.listed.is_empty() { return .Some(held.listed[0].listed(hour)) }
+    if held.has_told_list(line) { return .Some(held.listed[0].listed(hour)) }
     if !held.has_list(line) { return .None }
     .Some(held.listed_before[0].countries.listed_until_told(hour))
 }
 fn Held.country_at(held: Held, line: u64, slot: u32, hour: i32) -> Option<dash.countries.Country> {
-    if !held.listed.is_empty() { return held.listed[0].country_at(slot, hour) }
+    if held.has_told_list(line) { return held.listed[0].country_at(slot, hour) }
     if !held.has_list(line) { return .None }
     held.listed_before[0].countries.country_until_told(slot, hour)
 }
 fn Held.held_at(held: Held, line: u64, hour: i32) -> Option<record.hour.Held> {
-    if !held.listed.is_empty() { return .Some(held.listed[0].held(hour)) }
+    if held.has_told_list(line) { return .Some(held.listed[0].held(hour)) }
     if !held.has_list(line) { return .None }
     .Some(held.listed_before[0].countries.held_until_told(hour))
 }
 fn Held.changed_slots(held: Held, line: u64, from_hour: i32, to_hour: i32, limit: u64, mut out: Vec<u32>) -> bool {
-    if !held.listed.is_empty() { return held.listed[0].changed_slots(from_hour, to_hour, limit, mut out) }
+    if held.has_told_list(line) { return held.listed[0].changed_slots(from_hour, to_hour, limit, mut out) }
     if !held.has_list(line) { return false }
     held.listed_before[0].countries.changed_slots_until_told(from_hour, to_hour, limit, mut out)
 }
-fn Held.has_list(held: Held, line: u64) -> bool { !held.listed.is_empty() || !held.listed_before.is_empty() && held.listed_before[0].line == line }
+/// The countries that the keeper has told are those of this history. While its page is made beside the turns those of the one before still lie here.
+fn Held.has_told_list(held: Held, line: u64) -> bool { !held.listed.is_empty() && held.listed_of == .Some(line) }
+/// What the page of a history is told of its countries.
+fn Held.told_list(held: Held, line: u64) -> Option<view dash.countries.Countries> from { held } { if held.has_told_list(line) { first(held.listed) } else { .None } }
+fn Held.has_list(held: Held, line: u64) -> bool { held.has_told_list(line) || !held.listed_before.is_empty() && held.listed_before[0].line == line }
 fn Held.of(role: settings.campaigns.Role, token: settings.machine.Token, move own: campaign.open.Campaign, move reached: Vec<Reached>, era: u64) -> Held {
     let was_live = own.is_live()
     Held {

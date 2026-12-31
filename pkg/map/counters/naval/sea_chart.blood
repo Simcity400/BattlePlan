@@ -80,7 +80,8 @@ priv fn SeaChart.measure(mut chart: SeaChart, land: SeaMap) needs { std.tasks.Ta
     let is_whole = true
     for at in 0..chart.waters.len() {
         if land.graph.edges.get_view(chart.waters[at]) is .Some(beside) {
-            for (to, stored) in beside.view_of() {
+            for nth in 0..beside.len() {
+                let (to, stored) = beside.at(nth)
                 let kind = if to.to_u64() < kind_of.len() { kind_of[to.to_u64()] } else { 0xffu8 }
                 let length: i64 = if stored is .Some(wide) { wide.to_i32().to_i64() } else { -1 }
                 if kind == 0 {
@@ -94,7 +95,10 @@ priv fn SeaChart.measure(mut chart: SeaChart, land: SeaMap) needs { std.tasks.Ta
     }
     land.graph.edges.for_each { from_, beside =>
         let kind = if from_.to_u64() < kind_of.len() { kind_of[from_.to_u64()] } else { 0xffu8 }
-        if kind != 0 { for (to, stored) in beside.view_of() { if to.to_u64() < kind_of.len() && kind_of[to.to_u64()] == 0 && (stored ?? -1).to_i32() < 0 { let _ = chart.untold.insert((from_, to)) } } }
+        for nth in 0..(if kind != 0 { beside.len() } else { 0 }) {
+            let (to, stored) = beside.at(nth)
+            if to.to_u64() < kind_of.len() && kind_of[to.to_u64()] == 0 && (stored ?? -1).to_i32() < 0 { let _ = chart.untold.insert((from_, to)) }
+        }
     }
     if !is_whole || !ways.is_even() { return }
     let sources: Vec<Vec<u32>> = []

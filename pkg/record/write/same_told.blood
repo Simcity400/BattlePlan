@@ -1,0 +1,191 @@
+/// Holds a column of one recording against the same one of another, cell by cell at every hour. The cells of both get their numbers out of one book, so two of them are the same exactly when their numbers are.
+namespace record.write
+
+/// One of the two recordings while a column of it is walked through.
+linear struct Side {
+    walker: record.file.Walker
+    epochs: Vec<SourceEpoch>
+    /// The next epoch.
+    next: u64
+    first: i32
+    last: i32
+    /// By hour behind the first one where its changes end, and each of them: the row above the cell.
+    ends: Vec<u32>
+    changes: Vec<u64>
+}
+priv fn Side.on(container: record.file.Container) -> Side needs { codec.zstd.Library } { Side { walker: container.walker(), epochs: [], next: 0, first: 0, last: 0, ends: [], changes: [] } }
+priv fn Side.close(move side: Side) needs { codec.zstd.Library } {
+    let Side { walker, .. } = move side
+    walker.close()
+}
+
+/// Whether another epoch begins at `hour`.
+priv fn Side.begins_at(side: Side, hour: i32) -> bool { side.next < side.epochs.len() && side.epochs[side.next].entry.first == hour && (side.next == 0 || side.last == hour) }
+
+/// Reads the next epoch and puts its changes by hour. `cells` are those of both sides.
+priv fn Side.load(mut side: Side, container: record.file.Container, mut cells: record.file.CellBook, stop: Stop) needs { record.file.Reading } fails { NotWritten } {
+    stop.check()?
+    let entry = side.epochs[side.next].entry
+    let place = record.file.EpochPlace { entry, parts: side.epochs[side.next].parts.clone() }
+    side.next += 1
+    std.mem.swap(mut side.walker.trace.cells, mut cells)
+    side.walker.trace.keeps_cells = true
+    let done = try side.walker.walk(container, place, record.file.EVERY_CHUNK)
+    std.mem.swap(mut side.walker.trace.cells, mut cells)
+    if move done is .Err(why) { fail .Held(why) }
+    side.first = entry.first
+    side.last = entry.last
+    let span = (entry.last.to_i64() - entry.first.to_i64()).to_u64() + 1
+    let own = side.walker.trace.changes()
+    side.ends = Vec.filled(span + 1, 0u32)
+    for change in own { side.ends[(change >> 32) + 1] += 1 }
+    for hour in 0..span { side.ends[hour + 1] += side.ends[hour] }
+    side.changes = Vec.filled(own.len(), 0u64)
+    let at: u64 = 0
+    for run in side.walker.trace.runs {
+        for change in own[at..at + run.changes.to_u64()] {
+            let hour = change >> 32
+            side.changes[side.ends[hour].to_u64()] = run.row.to_u64() << 32 | (change & 0xffff_ffff)
+            side.ends[hour] += 1
+        }
+        at += run.changes.to_u64()
+    }
+}
+
+/// The changes of an hour, in the order of their rows.
+@inline
+priv fn Side.of_hour(side: Side, hour: i32) -> [u64] from { side } {
+    let at = (hour.to_i64() - side.first.to_i64()).to_u64()
+    side.changes.view_of()[if at == 0 { 0 } else { side.ends[at - 1].to_u64() }..side.ends[at].to_u64()]
+}
+
+/// The two walkers of one thread, for one pair of columns after another.
+linear struct Pairs { one: Side, two: Side, cells: record.file.CellBook }
+fn Pairs.on(container: record.file.Container, other: record.file.Container) -> Pairs needs { codec.zstd.Library } { Pairs { one: Side.on(container), two: Side.on(other), cells: record.file.CellBook.new() } }
+fn Pairs.close(move pairs: Pairs) needs { codec.zstd.Library } {
+    let Pairs { one, two, .. } = move pairs
+    one.close()
+    two.close()
+}
+
+/// Whether both columns hold the same cells in the same hours. In an epoch that opens with other cells than the one before it ended with, the ones it opens with count.
+fn Pairs.are_same(mut pairs: Pairs, container: record.file.Container, column: record.file.ColumnDirectory, treated: record.file.Container, other: record.file.ColumnDirectory, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
+    if column.kind != other.kind { return false }
+    pairs.cells = record.file.CellBook.new()
+    pairs.one.epochs = all_epochs(container, column, mut pairs.one.walker.unpacker) catch { why => fail .Held(why) }
+    pairs.two.epochs = all_epochs(treated, other, mut pairs.two.walker.unpacker) catch { why => fail .Held(why) }
+    pairs.one.next = 0
+    pairs.two.next = 0
+    pairs.go_through(container, treated, stop)?
+}
+/// Gives back the room of a large column.
+fn Pairs.rest(mut pairs: Pairs) {
+    pairs.one.walker.let_go()
+    pairs.two.walker.let_go()
+    pairs.one.changes = []
+    pairs.two.changes = []
+    pairs.cells = record.file.CellBook.new()
+}
+priv fn Pairs.go_through(mut pairs: Pairs, container: record.file.Container, treated: record.file.Container, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
+    let now: Vec<u32> = []
+    loop {
+        let (here, there) = (pairs.one.next, pairs.two.next)
+        if here == pairs.one.epochs.len() || there == pairs.two.epochs.len() { return here == pairs.one.epochs.len() && there == pairs.two.epochs.len() }
+        // Where hours are missing they are missing in both.
+        let hour = pairs.one.epochs[here].entry.first
+        if pairs.two.epochs[there].entry.first != hour || !pairs.stretch(container, treated, hour, mut now, stop)? { return false }
+    }
+}
+
+/// Goes through hours that follow each other without a gap, from `first` on.
+priv fn Pairs.stretch(mut pairs: Pairs, container: record.file.Container, treated: record.file.Container, first: i32, mut now: Vec<u32>, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
+    let hour = first
+    let opens = true
+    loop {
+        let (one, two) = (opens || pairs.one.begins_at(hour), opens || pairs.two.begins_at(hour))
+        if is_full(pairs.cells) && !opens { pairs.forget_others(mut now)? }
+        if one { pairs.one.load(container, mut pairs.cells, stop)? }
+        if two { pairs.two.load(treated, mut pairs.cells, stop)? }
+        let is_even = !opens && (!one || same_cells(now, pairs.one.walker.trace.start)) && (!two || same_cells(now, pairs.two.walker.trace.start))
+        if !is_even {
+            if !one || !two || !same_cells(pairs.one.walker.trace.start, pairs.two.walker.trace.start) { return false }
+            now.clear()
+            now.append_copy(pairs.one.walker.trace.start)
+        }
+        opens = false
+        let until = std.num.min(pairs.one.last, pairs.two.last)
+        while hour < until {
+            hour += 1
+            let (own, others) = (pairs.one.of_hour(hour), pairs.two.of_hour(hour))
+            if own != others && !tell_the_same(now, own, others) { return false }
+            for change in own { set_now(mut now, change) }
+        }
+        // One of them may have another epoch here, also one of this single hour, where the other goes on or is at its end.
+        let (is_over, other_is_over) = (pairs.one.last == hour && !pairs.one.begins_at(hour), pairs.two.last == hour && !pairs.two.begins_at(hour))
+        if is_over && other_is_over { return true }
+        if (is_over && pairs.two.last > hour) || (other_is_over && pairs.one.last > hour) { return false }
+    }
+}
+
+@inline
+priv fn set_now(mut now: Vec<u32>, change: u64) {
+    let row = change >> 32
+    while now.len() <= row { now.push(0) }
+    now[row] = (change & 0xffff_ffff).to_u32()
+}
+
+/// Whether two lists of changes leave the same cells. One of them may name a cell that is what it was.
+priv fn tell_the_same(now: [u32], own: [u64], others: [u64]) -> bool {
+    let (a, b): (u64, u64) = (0, 0)
+    while a < own.len() || b < others.len() {
+        let row = std.num.min(if a < own.len() { own[a] >> 32 } else { std.u64.MAX }, if b < others.len() { others[b] >> 32 } else { std.u64.MAX })
+        let before = if row < now.len() { now[row].to_u64() } else { 0u64 }
+        let (here, there) = (before, before)
+        while a < own.len() && own[a] >> 32 == row {
+            here = own[a] & 0xffff_ffff
+            a += 1
+        }
+        while b < others.len() && others[b] >> 32 == row {
+            there = others[b] & 0xffff_ffff
+            b += 1
+        }
+        if here != there { return false }
+    }
+    true
+}
+
+/// Forgets the cells that nobody needs any more.
+priv fn Pairs.forget_others(mut pairs: Pairs, mut now: Vec<u32>) fails { NotWritten } {
+    let used: Vec<bool> = Vec.filled(pairs.cells.len(), false)
+    for cell in now { used[cell.to_u64()] = true }
+    for change in pairs.one.changes { used[change & 0xffff_ffff] = true }
+    for change in pairs.two.changes { used[change & 0xffff_ffff] = true }
+    let numbers = pairs.cells.keep(used) catch { why => fail .Held(why) }
+    for cell in mut now { cell = numbers[cell.to_u64()] }
+    for change in mut pairs.one.changes { change = change >> 32 << 32 | numbers[change & 0xffff_ffff].to_u64() }
+    for change in mut pairs.two.changes { change = change >> 32 << 32 | numbers[change & 0xffff_ffff].to_u64() }
+}
+
+/// The sections of both columns, in pairs, when the second one is told by copies of the first one's: the same epochs, each in as many bytes with the same check. Then the bytes are held against each other and nobody unpacks them. None when anything differs.
+fn copied_sections(container: record.file.Container, column: record.file.ColumnDirectory, treated: record.file.Container, other: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker) -> Option<Vec<(record.file.Extent, record.file.Extent)>> needs { record.file.Reading } fails { record.file.Refused } {
+    if column.kind != other.kind { return .None }
+    let (one, two) = (all_epochs(container, column, mut unpacker)?, all_epochs(treated, other, mut second)?)
+    if one.len() != two.len() { return .None }
+    let pairs: Vec<(record.file.Extent, record.file.Extent)> = []
+    for at in 0..one.len() {
+        let (own, there) = (one[at].entry, two[at].entry)
+        if own.first != there.first || own.last != there.last || own.keys != there.keys || own.changes != there.changes || own.is_page() != there.is_page() || one[at].parts.len() != two[at].parts.len() { return .None }
+        for part in 0..one[at].parts.len() {
+            let (a, b) = (one[at].parts[part], two[at].parts[part])
+            let (from, to) = (a.section.extent, b.section.extent)
+            // What builds on another section is told by that one, too.
+            if from.codec == .ZstdOn || from.codec != to.codec || from.stored != to.stored || from.raw != to.raw || from.check != to.check { return .None }
+            if a.section.slot != b.section.slot || a.after != b.after || a.through != b.through || a.changes != b.changes || a.coding != b.coding { return .None }
+            pairs.push((from, to))
+        }
+    }
+    .Some(pairs)
+}
+
+/// Whether two sections are the same bytes in both files, as they are read back.
+fn same_bytes(container: record.file.Container, from: record.file.Extent, treated: record.file.Container, to: record.file.Extent) -> bool needs { std.sys.Fs } fails { record.file.Refused } { container.stored(from)? == treated.stored(to)? }

@@ -1,0 +1,69 @@
+/// Tables that are used where they lie. A piece of content is written once as a few of them, one behind the other, and read out of the mapped file: nothing is unpacked, no object stands
+/// for a row, and the pages belong to the file, so the system takes them back and brings them again as it likes. A place in a table is a number, never an address.
+///
+///     let file = content.kept.FlatBuilder.new()
+///     let ends = file.numbers(ends)             // the number of the table, always the same for the same form
+///     let texts = file.bytes(texts)
+///     std.sys.Fs.write_atomic(path, content.kept.sealed(key, file.finish()))?
+///
+///     let tables = content.kept.Flat.open(mapped[content.kept.HEAD..])?
+///     tables.numbers(0).at(7)
+namespace content.kept
+
+/// In bytes. Where a table begins, so that one of numbers never lies across.
+priv const FLAT_STEP: u64 = 8
+
+pub struct FlatBuilder { priv out: Vec<u8>, priv places: Vec<(u64, u64)> }
+pub fn FlatBuilder.new() -> FlatBuilder { FlatBuilder { out: [], places: [] } }
+pub fn FlatBuilder.bytes(mut file: FlatBuilder, table: [u8]) -> u64 {
+    while file.out.len() % FLAT_STEP != 0 { file.out.push(0) }
+    file.places.push((file.out.len(), table.len()))
+    file.out.push_bytes(table)
+    file.places.len() - 1
+}
+pub fn FlatBuilder.numbers(mut file: FlatBuilder, table: [u32]) -> u64 {
+    let bytes = std.bytes.Bytes.with_capacity(table.len() * 4)
+    for number in table { bytes.push_u32_le(number) }
+    file.bytes(bytes.view_of())
+}
+/// How many tables, where each begins and how long it is, and then the tables.
+pub fn FlatBuilder.finish(move file: FlatBuilder) -> Vec<u8> {
+    let FlatBuilder { out, places } = move file
+    let head = 8 + places.len() * 16
+    let all = std.bytes.Bytes.with_capacity(head + out.len())
+    all.push_u64_le(places.len())
+    for (from, length) in places {
+        all.push_u64_le(head + from)
+        all.push_u64_le(length)
+    }
+    all.push_bytes(out)
+    std.bytes.Bytes.into_vec(move all)
+}
+
+/// The tables of one piece. Whoever opens it has made sure of the bytes (`content.kept.read` compares the key and the checksum); that each table lies inside is asked here once.
+@derive(Copy)
+pub struct Flat { priv file: [u8] }
+pub fn Flat.open(file: [u8]) -> Option<Flat> from { file } {
+    if file.len() < 8 { return .None }
+    let count = std.bytes.load_u64_le(file, 0)
+    if count > (file.len() - 8) / 16 { return .None }
+    for at in 0..count {
+        let (from, length) = (std.bytes.load_u64_le(file, 8 + at * 16), std.bytes.load_u64_le(file, 16 + at * 16))
+        if from > file.len() || length > file.len() - from { return .None }
+    }
+    .Some(Flat { file })
+}
+pub fn Flat.count(tables: Flat) -> u64 { std.bytes.load_u64_le(tables.file, 0) }
+pub fn Flat.bytes(tables: Flat, table: u64) -> [u8] from { tables } {
+    assert table < std.bytes.load_u64_le(tables.file, 0)
+    let from = std.bytes.load_u64_le(tables.file, 8 + table * 16)
+    tables.file[from..from + std.bytes.load_u64_le(tables.file, 16 + table * 16)]
+}
+pub fn Flat.numbers(tables: Flat, table: u64) -> Numbers from { tables } { Numbers { bytes: tables.bytes(table) } }
+
+@derive(Copy)
+pub struct Numbers { priv bytes: [u8] }
+@inline
+pub fn Numbers.len(own: Numbers) -> u64 { own.bytes.len() / 4 }
+@inline
+pub fn Numbers.at(own: Numbers, at: u64) -> u32 { std.bytes.load_u32_le(own.bytes, at * 4) }

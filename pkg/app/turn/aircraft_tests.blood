@@ -1,0 +1,111 @@
+namespace app.turn
+
+priv fn hangar(recording: str, revision: str) -> HangarOf { HangarOf { role: settings.campaigns.Role { number: 1 }, recording: settings.campaigns.RecordingId { text: recording.clone() }, revision: revision.clone(), game: "game", user: "user" } }
+/// A catalogue that can be told from others by its language.
+priv fn catalogue(language: str) -> content.aircraft.model.CatalogueIndex {
+    content.aircraft.model.CatalogueIndex.new(content.aircraft.model.PresentationVersion { recording_revision: "r", content_stack_key: [0u8; 32], visual_mods: [], visual_revision: "", language: language.clone() }, [], [], [])
+}
+priv fn lists(held: AircraftHeld, language: str) -> bool { held.list().catalogue is .Some(index) && index.version().language == language }
+/// As `App.ask_hangar` does it.
+priv fn asks(mut held: AircraftHeld) -> u64 {
+    held.sent += 1
+    held.awaited = .Some(HangarSent { number: held.sent, revision: if held.of is .Some(of) { of.revision.clone() } else { "" } })
+    held.sent
+}
+
+test "the catalogue is read while the list is open, once, and only for whom it was asked" {
+    let held = AircraftHeld {}
+    let closed = held.belong(.Some(hangar("a", "1"))) is .None && !held.lacks()
+    held.is_open = true
+    let is_wanted = held.lacks()
+    let first_job = asks(mut held)
+    let is_read_once = !held.lacks() && held.list().is_loading && held.list().catalogue is .None
+    let stopped = held.belong(.Some(hangar("b", "1")))
+    let is_late = !held.take(first_job, .Ok(catalogue("old")))
+    let second = asks(mut held)
+    let is_there = held.take(second, .Ok(catalogue("new")))
+    assert closed && is_wanted && is_read_once && stopped == .Some(first_job) && is_late
+    assert is_there && lists(held, "new") && !held.lacks() && !held.list().is_loading
+}
+
+test "while a recording is written the list stays, a reading ends, and the newest comes behind it" {
+    let held = AircraftHeld { is_open: true }
+    let _ = held.belong(.Some(hangar("a", "1")))
+    let first_job = asks(mut held)
+    let _ = held.take(first_job, .Ok(catalogue("first")))
+    // Two saves while one reading runs.
+    let is_never_stopped = held.belong(.Some(hangar("a", "2"))) is .None && lists(held, "first") && held.lacks()
+    let second = asks(mut held)
+    let goes_on = held.belong(.Some(hangar("a", "3"))) is .None && !held.lacks() && lists(held, "first") && !held.list().is_loading
+    let comes = held.take(second, .Ok(catalogue("second"))) && lists(held, "second") && held.lacks()
+    let third = asks(mut held)
+    let is_newest = held.take(third, .Ok(catalogue("third"))) && lists(held, "third") && !held.lacks()
+    assert is_never_stopped && goes_on && comes && is_newest
+}
+
+test "the aircraft of installed mods come beside those of the recording, and go without a trace" {
+    let held = AircraftHeld { is_open: true }
+    let _ = held.belong(.Some(hangar("a", "1")))
+    let recorded = asks(mut held)
+    let _ = held.take(recorded, .Ok(catalogue("recorded")))
+    let _ = held.do(.Installed(true))
+    let stays = lists(held, "recorded") && held.lacks()
+    let all = asks(mut held)
+    let stopped = held.do(.Installed(false))
+    let is_back = lists(held, "recorded") && !held.lacks()
+    let _ = held.do(.Installed(true))
+    let again = asks(mut held)
+    let (is_late, is_there) = (!held.take(all, .Ok(catalogue("late"))), held.take(again, .Ok(catalogue("all"))))
+    let is_whole = lists(held, "all")
+    let _ = held.do(.Installed(false))
+    let _ = held.do(.Installed(true))
+    assert stays && stopped == .Some(all) && is_back && is_late && is_there && is_whole
+    // Both are kept: nothing is read again for whoever switches back and forth.
+    assert lists(held, "all") && !held.lacks()
+}
+
+test "a catalogue that can't be read says why until somebody tries again" {
+    let held = AircraftHeld { is_open: true }
+    let _ = held.belong(.Some(hangar("a", "1")))
+    let job = asks(mut held)
+    let _ = held.take(job, .Err("no game"))
+    let is_told = held.list().failed is .Some(why) && why == "no game" && !held.lacks()
+    let _ = held.do(.Retry)
+    assert is_told && held.list().failed is .None && held.lacks()
+}
+
+test "a search stays with its recording, and without one the list is closed" {
+    let held = AircraftHeld { is_open: true }
+    let _ = held.belong(.Some(hangar("a", "1")))
+    let _ = held.do(.Query("spit"))
+    let _ = held.do(.Origin(.Some(.Modded)))
+    let _ = held.belong(.Some(hangar("a", "2")))
+    let stays = held.query == "spit" && held.origin == .Some(.Modded) && held.is_open
+    let _ = held.belong(.Some(hangar("b", "1")))
+    let is_new = held.query.is_empty() && held.origin is .None && held.is_open
+    let _ = held.belong(.None)
+    assert stays && is_new && !held.is_open && !held.lacks()
+}
+
+test "whoever is told to stop reading aircraft stops, and no one else" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+        let beside = Beside.new()
+        let (one, two) = (settings.machine.Token { number: 1 }, settings.machine.Token { number: 2 })
+        let (campaign_id, campaign_stops) = beside.begin_stoppable(.None)
+        let (first_id, first_stops) = beside.begin_stoppable(.Some(one))
+        let (second_id, second_stops) = beside.begin_stoppable(.Some(two))
+        beside.cancel_file("Files", two)
+        let is_another = !second_stops.with({ own => own.files.requested() })
+        beside.cancel_file(HANGAR, one)
+        let is_stopped = first_stops.with({ own => own.files.requested() }) && beside.is_file_cancelled(HANGAR, one)
+        let others_go_on = !second_stops.with({ own => own.files.requested() }) && !campaign_stops.with({ own => own.files.requested() })
+        beside.stop_reads()
+        let all = second_stops.with({ own => own.files.requested() }) && campaign_stops.with({ own => own.files.requested() })
+        for id in [campaign_id, first_id, second_id] { beside.end_stoppable(id) }
+        campaign_stops.release()
+        first_stops.release()
+        second_stops.release()
+        beside.close()
+        assert is_another && is_stopped && others_go_on && all
+    }
+}

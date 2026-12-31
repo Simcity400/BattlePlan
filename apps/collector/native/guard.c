@@ -54,18 +54,19 @@ WIN_TLS_PTR(uint32_t, core_idles)
 #else
 extern __declspec(thread) uint32_t core_idles;
 #endif
-extern void core_side_rises(uint32_t cause);
-enum { BY_A_LOCK = 2 };
+extern void core_side_waits(void);
+extern void core_side_waited(void);
 LONG NTAPI RtlWaitOnAddress(volatile void *address, void *seen, size_t size, const LARGE_INTEGER *patience);
 BOOL WINAPI wait_or_fall(volatile void *address, void *seen, size_t size, DWORD patience) __asm__("WaitOnAddress");
 BOOL WINAPI wait_or_fall(volatile void *address, void *seen, size_t size, DWORD patience) {
     enum { LOOKS_AGAIN_MS = 50, UNITS_PER_MS = 10000 };
     for (DWORD left = patience;;) {
         core_turn_away();
-        if (!core_idles) core_side_rises(BY_A_LOCK);
+        if (!core_idles) core_side_waits();
         DWORD some = core_anchor && left > LOOKS_AGAIN_MS ? LOOKS_AGAIN_MS : left;
         LARGE_INTEGER then = {.QuadPart = -(int64_t)some * UNITS_PER_MS};
         LONG answer = RtlWaitOnAddress(address, seen, size, some == INFINITE ? NULL : &then);
+        if (!core_idles) core_side_waited();
         if (answer != STATUS_TIMEOUT) { if (answer < 0) SetLastError(ERROR_INVALID_PARAMETER); return answer >= 0; }
         if (left != INFINITE) left -= some;
         if (!left) { SetLastError(ERROR_TIMEOUT); return FALSE; }

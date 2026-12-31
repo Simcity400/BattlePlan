@@ -465,8 +465,10 @@ priv fn Process.mapped_file(process: Process, base: u64, mut room: Vec<u16>) -> 
     if !(std.os.target() is .Windows) { fail elsewhere() }
     let length = Native.mapped_file(process.handle, base, mut room, LONGEST_PATH.to_u32()).to_u64()
     if length == 0 { fail refused() }
-    "\\\\?\\GLOBALROOT${game.text.from_utf16(room[..std.num.min(length, LONGEST_PATH)])}"
+    openable(game.text.from_utf16(room[..std.num.min(length, LONGEST_PATH)]))
 }
+/// Windows names a mapped file by its device, `\Device\HarddiskVolume3\..`, which lies below the root of all names. Wine names it by its drive, `\??\Z:\..`.
+fn openable(mapped: str) -> str { if mapped.starts_with("\\??\\") { "\\\\?\\${mapped[4..]}" } else { "\\\\?\\GLOBALROOT$mapped" } }
 
 /// A library or program that a process has loaded.
 @derive(Eq)

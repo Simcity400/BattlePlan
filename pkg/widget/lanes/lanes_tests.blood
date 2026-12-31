@@ -57,7 +57,7 @@ priv fn Page.of(move now: Lanes) -> Page { Page { w: widget.core.Widget.new(), g
 priv fn Page.show(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     page.state.follow(page.own.now)
     page.given.data = .Some(page.own.picture(page.state))
-    build_lanes(mut page.w, page.given, page.own, page.state, mut page.laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
+    build_lanes(mut page.w, page.given, page.own, mut page.state, mut page.laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
 }
 priv fn Page.rest(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     for _ in 0..60 { if !page.w.keep(page.given, HOUR, kit.cx()) { page.show(kit) }; let _ = page.w.step(page.given, REST, kit.cx()) }
@@ -140,6 +140,27 @@ priv fn Page.grab(mut page: Page, lane: u64) -> draw.marks.Point {
 }
 /// The lanes that are seen: their numbers, `^` for one that is held, and their places.
 priv fn Page.seen(page: Page) -> str { if page.laid is .Some(l) { std.text.join([ "${p.at}${if p.is_lifted { "^" } else { "" }}@${l.tops[p.at].0.to_i32()}" for p in l.visible], " ") } else { "" } }
+priv fn lanes_named(names: [str]) -> Lanes { Lanes { hour: HOUR, spec: a_spec(), lanes: [a_lane(name, [a_run(-1000, .None, 3)]) for name in names] } }
+test "lanes keep their places while time plays, new ones stand behind them, and a hand that sets the hour puts them in order" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(lanes_named(["a", "b", "c"]))
+        page.show(kit)
+        let seen: Vec<Vec<str>> = []
+        for step in 1..5u64 {
+            page.own.now = lanes_named(["c", "new", "a", "b"])
+            page.own.stamp = draw.marks.Stamp { bits: 1 + step }
+            page.state.time = widget.core.Played { is_playing: step < 3, jumps: if step == 4 { 1 } else { 0 } }
+            // A picture that comes throws the layout away.
+            if step == 2 { page.laid = .None }
+            page.show(kit)
+            if page.laid is .Some(l) { seen.push([page.own.now.lanes[i].key.text.clone() for i in l.order]) }
+        }
+        let held: Vec<str> = ["a", "b", "c", "new"]
+        assert seen.len() == 4 && seen[0] == held && seen[1] == held && seen[2] == held
+        assert seen[3] == ["c", "new", "a", "b"]
+    }
+}
 test "a lane that is let go without another order stands where it was" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let kit = Kit.new()

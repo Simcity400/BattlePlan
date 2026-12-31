@@ -1,0 +1,315 @@
+/// Which borders a picture draws, and as what: the card finds that out for itself. The processor says of each province who owns it, its state, and whether it lies in a demilitarised zone, under the pointer or in what is picked; the
+/// card gives every strip its list, leaves out what the picture doesn't see, and lays the triangles, in the order in which the strips lie, for they overlap and blend.
+namespace map.lines
+
+/// A list for each class, first for borders that are drawn plainly, then for the edges of zones, what is picked and what is under the pointer.
+const LISTS: u64 = 24
+const CLASSES: u64 = 6
+/// Bytes of a draw: how many corners, how often, the first of them, the first vertex, and a 0.
+const DRAW_BYTES: u64 = 20
+
+/// What a province is for its borders, three words: the area that owns it, its state, and these.
+const IN_ZONE: u32 = 1
+const IN_PICKED: u32 = 2
+const IN_POINTED: u32 = 4
+const WHO_WORDS: u64 = 3
+
+/// What a strip is for the card: its class where that never changes, and these.
+const IS_OPEN: u32 = 8
+const IS_DRY: u32 = 16
+/// Seen only where it is outlined.
+const IS_COAST: u32 = 32
+
+priv const STRIPS_A_BLOCK: u64 = 256
+/// Triangles between so many points are made by one group.
+const PIECE_PAIRS: u32 = 64
+/// The groups of a dispatch stand in rows of so many: a card takes at most 65,535 in one direction.
+priv const PIECES_ACROSS: u64 = 4096
+
+/// The words of a list are summed up as atomics: a loop over the 256 strips of a block took a driver a quarter of a second to compile.
+const BORDER_WGSL: str = "struct Params { strips: u32, blocks: u32, has_areas: u32, spare: u32 }
+struct Sight { rows: u32, copies: u32, south: f32, step: f32, offsets: vec4<f32>, spans: array<vec2<f32>, 260> }
+struct Who { owner: u32, state: u32, marks: u32 }
+struct Strip { a: u32, b: u32, kind: u32, words: u32, ends: vec4<f32> }
+struct Piece { strip: u32, first: u32, pairs: u32, at: u32 }
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage, read> who: array<Who>;
+@group(0) @binding(2) var<storage, read> sight: Sight;
+@group(0) @binding(3) var<storage, read> strips: array<Strip>;
+@group(0) @binding(4) var<storage, read> pieces: array<Piece>;
+@group(0) @binding(5) var<storage, read_write> list_of: array<u32>;
+@group(0) @binding(6) var<storage, read_write> sums: array<u32>;
+@group(0) @binding(7) var<storage, read_write> starts_of: array<u32>;
+@group(0) @binding(8) var<storage, read_write> lists: array<u32>;
+@group(0) @binding(9) var<storage, read_write> draws: array<u32>;
+
+const NOWHERE = 255u;
+const LISTS = 24u;
+
+fn is_seen(ends: vec4<f32>) -> bool {
+    if sight.rows == 0u { return true; }
+    let south = ends.y - 2.0;
+    let north = ends.w + 2.0;
+    if north < sight.south || south > sight.south + sight.step * f32(sight.rows) { return false; }
+    let last = f32(sight.rows - 1u);
+    let low = u32(clamp((south - sight.south) / sight.step - 0.01, 0.0, last));
+    let high = u32(clamp((north - sight.south) / sight.step + 0.01, 0.0, last));
+    var west = 3.4e38;
+    var east = -3.4e38;
+    for (var row = low; row <= high; row++) {
+        west = min(west, sight.spans[row].x);
+        east = max(east, sight.spans[row].y);
+    }
+    for (var copy = 0u; copy < sight.copies; copy++) {
+        let offset = sight.offsets[copy];
+        if ends.z + offset + 2.0 >= west && ends.x + offset - 2.0 <= east { return true; }
+    }
+    return false;
+}
+fn list_for(strip: Strip) -> u32 {
+    let a = who[strip.a];
+    let b = who[strip.b];
+    let other = a.marks ^ b.marks;
+    let is_open = (strip.kind & 8u) != 0u;
+    var reason = 0u;
+    if (other & 4u) != 0u { reason = 3u; }
+    else if (other & 2u) != 0u { reason = 2u; }
+    else if (other & 1u) != 0u && (strip.kind & 16u) != 0u { reason = 1u; }
+    if reason == 0u && ((strip.kind & 32u) != 0u || is_open && p.has_areas == 0u) { return NOWHERE; }
+    if !is_seen(strip.ends) { return NOWHERE; }
+    var own = strip.kind & 7u;
+    if is_open { own = select(select(0u, 1u, a.state != b.state), 2u, a.owner != b.owner); }
+    return reason * 6u + own;
+}
+var<workgroup> words_of: array<atomic<u32>, 24>;
+@compute @workgroup_size(256)
+fn classes(@builtin(workgroup_id) block: vec3<u32>, @builtin(local_invocation_index) turn: u32) {
+    let at = block.x * 256u + turn;
+    if at < p.strips {
+        let list = list_for(strips[at]);
+        list_of[at] = list;
+        if list != NOWHERE { atomicAdd(&words_of[list], strips[at].words); }
+    }
+    workgroupBarrier();
+    if turn < LISTS { sums[turn * p.blocks + block.x] = atomicLoad(&words_of[turn]); }
+}
+var<workgroup> totals: array<u32, 24>;
+@compute @workgroup_size(24)
+fn starts(@builtin(local_invocation_index) list: u32) {
+    var used = 0u;
+    for (var block = 0u; block < p.blocks; block++) {
+        let own = sums[list * p.blocks + block];
+        sums[list * p.blocks + block] = used;
+        used += own;
+    }
+    totals[list] = used;
+    workgroupBarrier();
+    var first = 0u;
+    for (var one = 0u; one < list; one++) { first += totals[one]; }
+    draws[list * 5u] = used;
+    draws[list * 5u + 1u] = 1u;
+    draws[list * 5u + 2u] = first;
+    draws[list * 5u + 3u] = 0u;
+    draws[list * 5u + 4u] = 0u;
+}
+var<workgroup> held: array<vec2<u32>, 256>;
+@compute @workgroup_size(256)
+fn places(@builtin(workgroup_id) block: vec3<u32>, @builtin(local_invocation_index) turn: u32) {
+    let at = block.x * 256u + turn;
+    var own = vec2<u32>(NOWHERE, 0u);
+    if at < p.strips { own = vec2<u32>(list_of[at], strips[at].words); }
+    held[turn] = own;
+    workgroupBarrier();
+    if own.x == NOWHERE { return; }
+    var start = draws[own.x * 5u + 2u] + sums[own.x * p.blocks + block.x];
+    for (var one = 0u; one < turn; one++) { if held[one].x == own.x { start += held[one].y; } }
+    starts_of[at] = start;
+}
+@compute @workgroup_size(64)
+fn lay(@builtin(workgroup_id) row: vec3<u32>, @builtin(local_invocation_index) turn: u32) {
+    let piece = pieces[row.y * 4096u + row.x];
+    if turn >= piece.pairs || list_of[piece.strip] == NOWHERE { return; }
+    let low = piece.first + turn * 2u;
+    let at = starts_of[piece.strip] + piece.at + turn * 6u;
+    lists[at] = low;
+    lists[at + 1u] = low + 2u;
+    lists[at + 2u] = low + 1u;
+    lists[at + 3u] = low + 2u;
+    lists[at + 4u] = low + 3u;
+    lists[at + 5u] = low + 1u;
+}
+"
+
+priv const ENTRIES: [str; 4] = ["classes", "starts", "places", "lay"]
+priv const CLASSED: u64 = 0
+priv const STARTED: u64 = 1
+priv const PLACED: u64 = 2
+priv const LAID: u64 = 3
+/// What each of them reads and writes, by the numbers in `BORDER_WGSL`.
+priv const READS: [[u32; 3]; 4] = [[1, 2, 3], [0, 0, 0], [3, 0, 0], [4, 0, 0]]
+priv const WRITES: [[u32; 4]; 4] = [[5, 6, 0, 0], [6, 9, 0, 0], [5, 6, 7, 9], [5, 7, 8, 0]]
+priv fn least_bytes(binding: u32) -> u64 { match binding { 1 => WHO_WORDS * 4, 2 => map.base.SIGHT_BYTES, 3 => 32, 4 => 16, _ => 4 } }
+priv fn slots_of(program: u64) -> Vec<wgpu.Slot> {
+    let slots: Vec<wgpu.Slot> = [map.base.compute_slot(0, .Uniform { size: 16, moves: false })]
+    for binding in READS[program] { if binding != 0 { slots.push(map.base.compute_slot(binding, .Storage { size: least_bytes(binding), moves: false })) } }
+    for binding in WRITES[program] { if binding != 0 { slots.push(map.base.compute_slot(binding, .Written { size: least_bytes(binding), moves: false })) } }
+    slots
+}
+
+/// What lies still of it, once for all views: the programs, what each strip is, and the pieces that a group lays.
+struct BorderStill { programs: Vec<map.base.Program>, strips: Vec<wgpu.Buffer>, count: u64, pieces: u64, words: u64 }
+
+fn BorderStill.load(laid: BorderStrips, are_dry: [bool], card: wgpu.Card, mut uploads: map.base.Uploads) -> BorderStill needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
+    let out = BorderStill { programs: [], strips: [], count: laid.strips.len(), pieces: 0, words: 0 }
+    if laid.strips.is_empty() { return out }
+    errdefer out.release()
+    let slots: Vec<Vec<wgpu.Slot>> = [slots_of(at) for at in 0..ENTRIES.len()]
+    out.programs = map.base.Program.open_all(card, "borders of the hour", BORDER_SPV, BORDER_WGSL, ENTRIES, slots)?
+    let (strips, pieces, words) = strips_for_card(laid, are_dry)
+    out.pieces = pieces.len() / 4
+    out.words = words
+    while pieces.len() / 4 % PIECES_ACROSS != 0 { pieces.push(0) }
+    out.strips.push(uploads.words(card, "strips of borders", strips.len(), wgpu.BufferUsage.STORAGE, { from_, to, mut some => map.base.put_words(mut some, strips.view_of()[from_..to]) })?)
+    out.strips.push(uploads.words(card, "pieces of strips", pieces.len(), wgpu.BufferUsage.STORAGE, { from_, to, mut some => map.base.put_words(mut some, pieces.view_of()[from_..to]) })?)
+    out
+}
+fn BorderStill.release(still: BorderStill) needs { wgpu.Gpu } {
+    for program in still.programs { program.release() }
+    for buffer in still.strips { buffer.release() }
+}
+
+/// The class of the strips of a kind, but for those on open land, whose class the hour says.
+fn StripKind.class(kind: StripKind) -> u32 { match kind { .Impassable => 3, .Sea => 4, .SeaRegion => 5, .Land | .Coast => 0 } }
+
+/// What a strip is, eight words each; its pieces, four words each; and how many words all triangles take.
+fn strips_for_card(laid: BorderStrips, are_dry: [bool]) -> (Vec<u32>, Vec<u32>, u64) {
+    let (strips, pieces): (Vec<u32>, Vec<u32>) = (Vec.with_capacity(laid.strips.len() * 8), Vec.with_capacity(laid.strips.len() * 6))
+    let words: u64 = 0
+    for stretch in laid.stretches {
+        for at in stretch.first.to_u64()..(stretch.first + stretch.count).to_u64() {
+            let (strip, pair, ends) = (laid.strips[at], laid.provinces[at], laid.ends[at])
+            let pairs = strip.points.to_u32() - 1
+            let kind = stretch.kind.class() | (if stretch.kind == .Land { IS_OPEN } else { 0u32 }) | (if stretch.kind == .Coast { IS_COAST } else { 0u32 }) | (if at < are_dry.len() && are_dry[at] { IS_DRY } else { 0u32 })
+            for word in [pair[0], pair[1], kind, pairs * 6, ends[0].to_bits(), ends[1].to_bits(), ends[2].to_bits(), ends[3].to_bits()] { strips.push(word) }
+            words += (pairs * 6).to_u64()
+            let (first, left, offset) = (stretch.base.to_u32() + strip.first.to_u32(), pairs, 0u32)
+            while left > 0 {
+                let count = std.num.min(left, PIECE_PAIRS)
+                for word in [at.to_u32(), first, count, offset] { pieces.push(word) }
+                first += count * 2
+                offset += count * 6
+                left -= count
+            }
+        }
+    }
+    (strips, pieces, words)
+}
+
+/// The lists of one view on the card. Their size never changes: every strip of the map has room in one of them.
+struct BorderLists {
+    /// The numbers, who the provinces are, the ground in sight, by strip its list and where its triangles begin, the sums of each block, the triangles, and the draws.
+    buffers: Vec<wgpu.Buffer>
+    groups: Vec<wgpu.BindGroup>
+    /// What was sent last.
+    who: Vec<u32> = []
+    ground: map.base.HeldGround = map.base.HeldGround {}
+    has_areas: bool = false
+    /// Whether that has to be sent, and whether the card has to lay the lists before the next picture.
+    is_who_due: bool = true
+    is_due: bool = true
+}
+priv const NUMBERS: u64 = 0
+priv const WHO: u64 = 1
+priv const SIGHT: u64 = 2
+priv const LISTED: u64 = 6
+priv const DRAWS: u64 = 7
+
+fn BorderLists.open(still: BorderStill, provinces: u64, card: wgpu.Card) -> BorderLists needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let out = BorderLists { buffers: [], groups: [], who: Vec.filled(provinces * WHO_WORDS, 0u32) }
+    errdefer out.release()
+    let (storage, taken, blocks) = (wgpu.BufferUsage.STORAGE, wgpu.BufferUsage.COPY_DST, still.blocks())
+    for own in [
+        ("border numbers", 16u64, wgpu.BufferUsage.UNIFORM | taken), ("who the provinces are", provinces * WHO_WORDS * 4, storage | taken), ("ground in sight", map.base.SIGHT_BYTES, storage | taken), ("lists of strips", still.count * 4, storage)
+        ("sums of strips", blocks * LISTS * 4, storage), ("starts of strips", still.count * 4, storage), ("border lists", still.words * 4, storage | wgpu.BufferUsage.INDEX), ("border draws", LISTS * DRAW_BYTES, storage | wgpu.BufferUsage.INDIRECT)
+    ] {
+        if own.1 > card.limits.storage_bytes || own.1 > card.limits.buffer_bytes { fail wgpu.CardFault { why: "${own.0} take ${own.1} bytes, more than the graphics device gives a buffer (${card.limits.storage_bytes})", lost: false } }
+        out.buffers.push(card.new_buffer(wgpu.BufferAsk { label: own.0.clone(), size: own.1, usage: own.2 })?)
+    }
+    let buffers: [wgpu.Buffer; 10] = [out.buffers[NUMBERS], out.buffers[WHO], out.buffers[SIGHT], still.strips[0], still.strips[1], out.buffers[3], out.buffers[4], out.buffers[5], out.buffers[LISTED], out.buffers[DRAWS]]
+    for program in 0..ENTRIES.len() {
+        let entries: Vec<wgpu.Entry> = [wgpu.Entry { binding: slot.binding, bound: .Buffer(buffers[slot.binding.to_u64()].whole()) } for slot in slots_of(program)]
+        out.groups.push(card.new_group(still.programs[program].group, entries)?)
+    }
+    out
+}
+fn BorderLists.release(lists: BorderLists) needs { wgpu.Gpu } {
+    for group in lists.groups { group.release() }
+    for buffer in lists.buffers { buffer.release() }
+}
+priv fn BorderStill.blocks(still: BorderStill) -> u64 { (still.count + STRIPS_A_BLOCK - 1) / STRIPS_A_BLOCK }
+
+/// Takes another hour or other outlines. Whether a province is another one than before for its borders: a look at each of them, and nothing at a strip.
+fn BorderLists.take(mut lists: BorderLists, areas: Option<BorderAreas>, outlines: Outlines) -> bool {
+    let changed = lists.has_areas != areas.is_some()
+    lists.has_areas = areas.is_some()
+    let count = lists.who.len() / WHO_WORDS
+    let marks: Vec<u32> = Vec.filled(count, 0u32)
+    put_marks(mut marks, outlines.picked, IN_PICKED)
+    put_marks(mut marks, outlines.pointed, IN_POINTED)
+    if areas is .Some(own) && !own.zoned.is_empty() { for province in 0..std.num.min(count, own.states.len()) { if holds(own.zoned, own.states[province]) { marks[province] = marks[province] | IN_ZONE } } }
+    for province in 0..count {
+        let (owner, state) = if areas is .Some(own) { (entry(own.owners, province), entry(own.states, province)) } else { (0u32, 0u32) }
+        let at = province * WHO_WORDS
+        if lists.who[at] == owner && lists.who[at + 1] == state && lists.who[at + 2] == marks[province] { continue }
+        lists.who[at] = owner
+        lists.who[at + 1] = state
+        lists.who[at + 2] = marks[province]
+        changed = true
+    }
+    if changed { lists.is_who_due = true }
+    changed
+}
+/// A province beyond the end of a list counts as 0 there.
+@inline
+priv fn entry(list: [u32], province: u64) -> u32 { if province < list.len() { list[province] } else { 0 } }
+priv fn put_marks(mut marks: Vec<u32>, outline: Option<Outline>, mark: u32) {
+    let .Some(own) = outline else { return }
+    for province in own.provinces { if province.to_u64() < marks.len() { marks[province.to_u64()] = marks[province.to_u64()] | mark } }
+}
+
+/// Sends what the card lacks for a picture of this ground. `piece`: None where it reaches to the horizon, and then no strip is left out.
+fn BorderLists.prepare(mut lists: BorderLists, still: BorderStill, piece: Option<map.base.Footing>, copies: [f32], mut writes: map.base.Writes) {
+    if lists.ground.follow(piece, copies) is .Some(words) {
+        writes.put(lists.buffers[SIGHT], 0, words)
+        lists.is_due = true
+    }
+    if !lists.is_who_due { return }
+    writes.put(lists.buffers[WHO], 0, lists.who)
+    writes.put(lists.buffers[NUMBERS], 0, [still.count.to_u32(), still.blocks().to_u32(), if lists.has_areas { 1u32 } else { 0u32 }, 0])
+    lists.is_who_due = false
+    lists.is_due = true
+}
+/// What was sent last never reached the card.
+fn BorderLists.lost(mut lists: BorderLists) {
+    lists.is_who_due = true
+    lists.ground.lost()
+    lists.is_due = true
+}
+
+/// Has the card lay the lists, behind the copies of the picture and before anything is drawn.
+fn BorderLists.run(lists: BorderLists, still: BorderStill, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if !lists.is_due { return }
+    let blocks = still.blocks().to_u32()
+    let pass = encoder.compute("borders of the hour")
+    for program in [CLASSED, STARTED, PLACED, LAID] {
+        pass.set_pipeline(still.programs[program].pipeline)
+        pass.set_group(0, lists.groups[program], [])
+        if program == STARTED { pass.dispatch(1, 1, 1) } else if program == LAID { pass.dispatch(PIECES_ACROSS.to_u32(), ((still.pieces + PIECES_ACROSS - 1) / PIECES_ACROSS).to_u32(), 1) } else { pass.dispatch(blocks, 1, 1) }
+    }
+    pass.end()
+}
+fn BorderLists.has_run(mut lists: BorderLists) { lists.is_due = false }
+
+fn BorderLists.begin(lists: BorderLists, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { pass.set_index(lists.buffers[LISTED].whole(), .Uint32) }
+/// Draws a class of strips that are drawn for a reason.
+fn BorderLists.draw(lists: BorderLists, reason: u64, class: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { pass.draw_indexed_indirect(lists.buffers[DRAWS], (reason * CLASSES + class.to_u64()) * DRAW_BYTES) }

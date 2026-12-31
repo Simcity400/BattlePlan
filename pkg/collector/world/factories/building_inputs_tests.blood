@@ -108,7 +108,7 @@ test "a game that can't be read refuses what states can build in its hour" {
             if !is_due { continue }
             provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
                 let times = collector.timing.TableTimes.new()
-                inputs.read(at, mut times)
+                inputs.read(at, engine.intel.CountryMemory.new(), mut times)
             }
             assert told_of(mut inputs, hour) is .Unavailable(_) && told_of(mut inputs, hour) is .NotRead
         }

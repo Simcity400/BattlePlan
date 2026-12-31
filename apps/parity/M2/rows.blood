@@ -1,0 +1,39 @@
+/// Whether the two short ways to the rows of an hour say the same as a look at each cell: `behind .. drag-profile rows`. Every layer reads through them, so they are held against each other over every table and every column of numbers of real hours.
+namespace parity_m2
+
+fn rows_alike(of: WholeHour, place: str, heights: map.layers.run.Heights, ground: map.layers.run.Ground, own: map.view.OwnReads, held: map.view.Held, hours: [i32]) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    let set = map.layers.run.LayerSet.of(of.options, heights, of.bench.basis.limits)
+    let wanted = set.wanted(.Every)
+    let slot = map.view.HourSlot.new(held.history)
+    let ask = map.view.HourAsk { options: of.options, camera: heights, ground, world: of.world, own: .Some(own), later: false, jumps: true, is_served: true }
+    let source = map.view.Source { on: of.on, held, line: of.line }
+    let (tables, columns, cells, wrong, first): (u64, u64, u64, u64, str) = (0, 0, 0, 0, "")
+    let (room, values): (Vec<u32>, Vec<i64>) = ([], [])
+    for hour in hours {
+        if !turns(mut slot, source, hour, ask) { continue }
+        let look = slot.pair.shown.look(held.history)
+        for asked in wanted.tables {
+            let .Ok(table) = try look.table_of(asked.table) else { continue }
+            tables += 1
+            let there = table.there(mut room).to_vec()
+            let alone: Vec<u32> = [row.to_u32() for row in 0..table.count if table.holds(row)]
+            if there != alone {
+                wrong += 1
+                if first.is_empty() { first = "rows of a table at $hour" }
+            }
+            for field in asked.fields {
+                let .Ok(numbers) = try table.cells(record.file.Column { table: asked.table, field }) else { continue }
+                columns += 1
+                let told = numbers.of_rows(there, -77, mut values)
+                for at in 0..there.len() {
+                    cells += 1
+                    if told[at] == (numbers.value(there[at].to_u64()) ?? -77) { continue }
+                    wrong += 1
+                    if first.is_empty() { first = "row ${there[at]} of ${slot.pair.shown.name_of_column(slot.pair.shown.choose(only(record.file.Column { table: asked.table, field })).columns[0])} at $hour" }
+                }
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("ROWS\t$place\t$tables tables, $columns columns, $cells cells, $wrong wrong $first")
+    if cells == 0 || wrong != 0 { fail Broken { why: "$wrong of $cells cells differ" } }
+}

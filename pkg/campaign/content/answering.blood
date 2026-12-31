@@ -7,8 +7,8 @@ namespace campaign.content
 ///     provide { campaign.content.Recorded(own, countries, telling, recording, line, shows_hidden) } { campaign.names(at, mut given, 0, rows)? }
 ///
 /// A part that is not there is answered with a reason, never with a text that a person could take for the right one, and is told by
-/// `Content.surprises`. It lends the recording of whoever asks, so it can't be handed to other threads, and none of its answers may work side
-/// by side: the compiler would refuse the whole layer, but only in a program that provides it.
+/// `Content.surprises`. Widgets are worked out side by side, and each task is lent all of this: so in what it lends there may be no lock by itself (only in a
+/// `Shared`), no function and no `linear struct` of ours. The compiler would refuse the whole layer, but only in a program that provides it.
 pub layer Recorded(own: view Content, countries: view Countries, telling: view Telling, on: view record.file.Recording, line: view record.hour.Line, is_all_shown: bool): facts.kit.Content {
     fn text(key: str) -> facts.kit.Looked { own.text(key, []) }
     fn withheld(key: str) -> Option<str> { own.text_withheld(key, []) }
@@ -34,6 +34,7 @@ pub layer Recorded(own: view Content, countries: view Countries, telling: view T
     fn worlds_wanted(most: u64) -> Option<facts.kit.CarriedWants> { telling.wanted(most).carry() }
     fn awaits_worlds() -> bool { !telling.is_beside && telling.has_waiting() }
     fn awaits_parts(parts: [facts.kit.ContentPart]) -> bool { own.awaits_parts(parts) }
+    fn lacks_files() -> bool { own.has_surprises() }
     fn forget_worlds() { if !telling.is_beside { telling.forget_waiting() } }
     fn take_world(at: record.file.RunHour, move world: facts.kit.CarriedWorld) -> bool { own.take_world(telling, .Some(countries.oracle), on.container.revision(), at, world.world()) }
     fn shows_hidden() -> bool { is_all_shown }

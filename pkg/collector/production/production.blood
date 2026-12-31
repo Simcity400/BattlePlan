@@ -3,16 +3,16 @@
 /// | Folder | Tables | When they are read |
 /// |---|---|---|
 /// | `designs` | the designs of equipment, what changed in them, and what a country's designer goes by (10) | every hour what a hook has touched |
-/// | `industry` | production lines, stockpiles, licences and the divisions in training (8) | once a day at 8 |
-/// | `equipment` | the equipment of every division and what it asks for (5) | once a day at 2 |
-/// | `organisations` | the industrial organisations (4) | once a day at 8 |
-/// | `modifiers` | what the output of each line is worked out from (2) | once a day at 8 |
+/// | `industry` | production lines and what the output of each is worked out from, stockpiles, licences and the divisions in training (9) | every hour, by country |
+/// | `equipment` | the equipment of every division and what it asks for (5) | every hour, by division |
+/// | `organisations` | the industrial organisations (4) | every hour, by country |
+/// | `modifiers` | what the output of all lines of a country is worked out from (1) | every hour, by country |
 /// | `orders` | no table of its own: the orders of all armies, for K14 (`ArmyOrders`) and K16 (`ArmyOrderPlans`, the fronts) | every hour |
 ///
 /// Each folder has one struct that K17 keeps from hour to hour, in a `Root` or wherever it likes, and all are used alike:
 ///
 ///     let industry = Industry.new()                       // when the recording is opened
-///     industry.read(at)                                   // behind the closed gate. In an hour in which nothing is due it returns at once
+///     industry.read(at)                                   // behind the closed gate, after the pass has compared the pictures
 ///     let tables = industry.tell(stretch, at)             // the gate is open again
 ///     let tables = industry.missed(stretch, at, why)      // in place of both, when the capture couldn't begin
 ///     industry.forget()                                   // another world, or a frame that was lost

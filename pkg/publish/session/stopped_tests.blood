@@ -69,7 +69,7 @@ priv struct Stop { segment: u64, record: u64, harm: Harm, has_gap: bool, was_rea
 
 priv const NOTHING: [bool; 3] = [false, false, false]
 // Segment 1 has the run's beginning, hours 0 to 2, the next branch's beginning and the link; segment 2 a run's beginning, hours 10 and 11, and the end.
-priv const STOPS: [Stop; 11] = [
+priv const STOPS: [Stop; 12] = [
     Stop { segment: 2, record: 2, harm: .Cut, has_gap: false, was_read: false, hours: 4, kept: NOTHING, words: "1 January 1936, 12:00 was being recorded" }
     Stop { segment: 2, record: 2, harm: .Cut, has_gap: false, was_read: true, hours: 4, kept: NOTHING, words: "1 January 1936, 12:00 was being recorded" }
     Stop { segment: 2, record: 2, harm: .Zeros, has_gap: false, was_read: false, hours: 4, kept: NOTHING, words: "1 January 1936, 12:00 was being recorded" }
@@ -77,9 +77,11 @@ priv const STOPS: [Stop; 11] = [
     Stop { segment: 2, record: 2, harm: .Before, has_gap: false, was_read: false, hours: 4, kept: NOTHING, words: "" }
     Stop { segment: 2, record: 0, harm: .Cut, has_gap: false, was_read: false, hours: 3, kept: NOTHING, words: "03:00 may be missing" }
     Stop { segment: 1, record: 5, harm: .Cut, has_gap: false, was_read: false, hours: 5, kept: NOTHING, words: "" }
-    // A torn segment before another one, and damage in the middle.
+    // A torn segment before another one, and damage to the next branch's start itself.
     Stop { segment: 1, record: 3, harm: .Cut, has_gap: false, was_read: false, hours: 2, kept: [false, true, true], words: "The hours after 1 January 1936, 02:00 couldn\u{2019}t be read back" }
-    Stop { segment: 1, record: 2, harm: .Flip, has_gap: false, was_read: false, hours: 1, kept: [false, true, true], words: "The hours after 1 January 1936, 01:00 couldn\u{2019}t be read back" }
+    Stop { segment: 1, record: 4, harm: .Flip, has_gap: false, was_read: false, hours: 3, kept: [false, true, true], words: "The hours after 1 January 1936, 03:00 couldn\u{2019}t be read back" }
+    // Damage in the middle before a new branch whose CONTROLS start record is intact behind it.
+    Stop { segment: 1, record: 2, harm: .Flip, has_gap: false, was_read: false, hours: 3, kept: [false, true, false], words: "later ones are in the recording again" }
     // The next run is of the same branch, so it needs nothing of what is damaged.
     Stop { segment: 1, record: 2, harm: .Flip, has_gap: true, was_read: false, hours: 3, kept: [false, true, false], words: "later ones are in the recording again" }
     // Nothing says whose hours they were.
@@ -712,5 +714,100 @@ test "a broken journal waits for a change without proving the whole recording ag
         assert notices.len() == 1
         assert publish.made.count_right_hours(path)? == 9
         remove_names(first)?
+    }
+}
+
+test "a journal fault from wrong records also waits for a change without proving the recording again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let root = std.r#test.TempDir.with_prefix("journal-wrong-retry")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let (first, second) = (session_at(root.path(), "1"), session_at(root.path(), "2"))
+        publish.made.write_journal(first.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [short_spool(CAMPAIGN)?], true)?
+        let path = finish_all(first)?.recordings[0].clone()
+        write_second(second)?
+        let opening = sys.files.join(second.campaign(CAMPAIGN), "columnar.0.0.h4j")
+        let intact = std.sys.Fs.read(opening)?
+        // Repeat the Begin record in segment 0 so LiveWriter fails with Failed.Wrong (Fault.Journal), not Journal.Wrong.
+        let ends = borders(intact)
+        assert ends.len() == 4
+        let repeated = intact[..ends[1]].to_vec()
+        repeated.push_bytes(intact[ends[0]..ends[1]])
+        repeated.push_bytes(intact[ends[1]..])
+        std.sys.Fs.write(opening, repeated)?
+        let counter = sys.files.join(root.path(), "reads")
+        std.sys.Fs.write(counter, [])?
+        let lines = std.sync.Channel.unbounded<str>()
+        let result = provide { CountOpens(counter), JournalWarnings(lines) } { try with_recorder(root.path(), { naming, lent => {
+            let live = Live.new()
+            let done = try retry_journal(mut live, second, naming, lent, counter, opening, intact)
+            live.close()
+            done
+        } }) }
+        let notices: Vec<str> = []
+        while lines.try_recv() is .Ok(line) { if line.contains("journal retained") { notices.push(line.clone()) } }
+        lines.release()
+        result?
+        assert notices.len() == 1
+        assert publish.made.count_right_hours(path)? == 9
+        remove_names(first)?
+    }
+}
+
+test "a bad sector in an earlier session's run does not block finishing the current or later sessions" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("bad-sector")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (first, second) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        publish.made.write_journal(first.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [short_spool(CAMPAIGN)?], true)?
+        let path = finish_all(first)?.recordings[0].clone()
+        let segment = publish.made.segment_for(CAMPAIGN, 2, [
+            publish.made.Stretch { branch: 8, first: publish.made.FIRST + 40, count: 4, load: 0, players: 1 }
+            publish.made.Stretch { branch: 9, first: publish.made.FIRST + 60, count: 3, load: 88, players: 1 }
+        ])?
+        let journal = second.campaign(CAMPAIGN)
+        publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [segment], false)?
+        read_hourly(second)?
+        // An unreadable sector in this session's own run must still refuse and keep the journal.
+        let own_at = keys_of(path, 3)?
+        let own_bad = provide { MissingExtent(own_at) } { finish_all(second)? }
+        assert own_bad.errors.len() == 1 && !record.journal.segments(journal)?.is_empty()
+        // An unreadable sector in session 1's old run lets session 2 finish and unblocks session 3.
+        let old_at = first_keys(path)?
+        let ended = provide { MissingExtent(old_at) } { finish_all(second)? }
+        assert ended.errors == [] && ended.concerns == ["Campaign $CAMPAIGN: An earlier part of this recording is damaged. Recording goes on behind it."]
+        assert record.journal.segments(journal)?.is_empty() && kept_in(journal)?.is_empty()
+        let third = session_at(folder.path(), "3")
+        publish.made.write_journal(third.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [publish.made.segment_for(CAMPAIGN, 3, [publish.made.Stretch { branch: 10, first: publish.made.FIRST + 80, count: 2, load: 0, players: 1 }])?], true)?
+        let last = provide { MissingExtent(old_at) } { finish_all(third)? }
+        assert last.errors == [] && last.concerns == []
+        assert publish.made.count_right_hours(path)? == 14
+        remove_names(first)?
+    }
+}
+
+test "a later save load whose branch start stands in an intermediate segment behind damage is resumed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after-damage-load")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = session_at(folder.path(), "1")
+        let journal = places.campaign(CAMPAIGN)
+        let segment = publish.made.segment_for(CAMPAIGN, 1, [
+            publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }
+            publish.made.Stretch { branch: 2, first: publish.made.FIRST + 10, count: 2, load: 77, players: 1 }
+            publish.made.Stretch { branch: 3, first: publish.made.FIRST + 20, count: 2, load: 88, players: 1 }
+        ])?
+        publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [segment], true)?
+        // Cut segment 1 inside hour 2 so branch 2's start is lost, while segment 2 carries branch 3's start intact and segment 3 carries branch 3's run.
+        let seg1 = sys.files.join(journal, "columnar.0.1.h4j")
+        let damaged = harmed(std.sys.Fs.read(seg1)?, 3, .Cut)
+        // A false controls header promises one field in one byte. The field length would have to come from the checksum.
+        for value in [4u8, 1, 0, 0, 0, 1, 0, 0, 0, 0] { damaged.push(value) }
+        std.sys.Fs.write(seg1, damaged)?
+        let ended = finish_all(places)?
+        assert ended.errors == [] && ended.concerns.len() == 1 && ended.concerns[0].contains("later ones are in the recording again")
+        assert kept_in(journal)? == ["columnar.0.2.h4j.kept"]
+        assert ended.recordings.len() == 1 && publish.made.count_right_hours(ended.recordings[0])? == 4
+        assert hours_after_second(folder.path())? == 8
+        remove_names(places)?
     }
 }

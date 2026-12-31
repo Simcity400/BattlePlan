@@ -28,14 +28,25 @@ def ended(program, seconds):
         return 124
 
 
+SIGSYS_CODES = (-31, 159)
+STARTUP_RETRIES = 3
+
+
 def start(asked, folder, scenario, name):
-    with open(folder.with_name(name + ".log"), "wb") as out:
-        more = {**os.environ, "WITHOUT_HEAP_SUMMARY": "1"}
-        program = subprocess.Popen([asked.wine, str(Path(asked.host).resolve()), windows(asked.dll), windows(folder), scenario, str(asked.patience)], stdout=out, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=more)
-        code = ended(program, asked.patience + 60)
-    text = folder.with_name(name + ".log").read_bytes().decode("utf-8", "replace").replace("\r", "")
-    folder.with_name(name + ".log").unlink()
-    return text.splitlines(), code
+    before = set(folder.iterdir())
+    notes = []
+    for attempt in range(STARTUP_RETRIES):
+        with open(folder.with_name(name + ".log"), "wb") as out:
+            more = {**os.environ, "WITHOUT_HEAP_SUMMARY": "1"}
+            program = subprocess.Popen([asked.wine, str(Path(asked.host).resolve()), windows(asked.dll), windows(folder), scenario, str(asked.patience)], stdout=out, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=more)
+            code = ended(program, asked.patience + 60)
+        text = folder.with_name(name + ".log").read_bytes().decode("utf-8", "replace").replace("\r", "")
+        folder.with_name(name + ".log").unlink()
+        lines = text.splitlines()
+        if code in SIGSYS_CODES and not lines and set(folder.iterdir()) == before and attempt + 1 < STARTUP_RETRIES:
+            notes.append(f"NOTE startup died with {code} before DLL load; retrying ({attempt + 1}/{STARTUP_RETRIES - 1})")
+            continue
+        return notes + lines, code
 
 
 def judged(asked, scenario, turn):

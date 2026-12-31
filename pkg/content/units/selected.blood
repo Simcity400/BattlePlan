@@ -203,7 +203,7 @@ pub fn railway_path<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(grap
 priv fn first_distance(edges: [content.units.unit_path.Edge], to: u32) -> i64 fails { content.Refused } {
     for edge in edges {
         if edge.to == to {
-            let .Some(distance) = edge.distance else { break }
+            let .Some(distance) = edge.distance() else { break }
             return distance
         }
     }

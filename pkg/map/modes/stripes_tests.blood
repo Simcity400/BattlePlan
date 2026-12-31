@@ -61,12 +61,12 @@ test "in war friends and enemies have stripes, in peace every country its own" {
 
 test "chosen wings light their mission regions and dim the others only with an assignment" {
     let rows = MadeTable { table: .AirWings, fields: ["mission_region"], rows: [
-        row(5, [.Number(20)]), row(6, [.Number(10)]), row(7, [.Number(20)]), row(8, [.Missing])
+        row(5, [.Number(20)]), row(6, [.Number(10)]), row(7, [.Number(20)]), row(8, [.Missing]), row(9, [.Number(std.u32.MAX.to_i64())])
     ] }
     let (columns, history) = made_hour(asked(.StrategicAir, true), [rows])
     let hour = columns.look(history)
     let stripes = Stripes.nothing()
-    stripes.missions(hour, [5, 6, 7, 8])?
+    stripes.missions(hour, [5, 6, 7, 8, 9])?
     assert stripes.air_targets == [11u32, 21u32]
     let color = Area.plain(21, [0.0, 1.0, 0.0, 1.0], .None)
     let lit = color.for_wings(stripes.air_targets, 0.25f32)

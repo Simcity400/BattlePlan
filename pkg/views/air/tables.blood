@@ -65,9 +65,7 @@ fn aces_table(options: views.shared.Options, on: views.shared.Ground, mut work: 
 }
 /// "2 aces are not placed.", or the reason with their number.
 fn aces_unplaced(population: value.missing.Population) -> Option<str> {
-    if population.unplaced == 0 { return .None }
-    let count = population.unplaced.to_i64()
-    .Some(if population.refused is .Some(why) { "${why.text()} (${value.format.counted(count, "ace", "aces")})." } else { "${value.format.counted(count, "ace is", "aces are")} not placed." })
+    views.shared.unplaced_rows(population, "ace", "aces", "placed")
 }
 priv fn words_of(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(NO_ACE)) }
 /// The day of an hour that is a figure.

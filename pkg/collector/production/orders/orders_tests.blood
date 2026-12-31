@@ -23,7 +23,9 @@ priv fn army(i: u64) -> u64 { ARMY + i * 0x400 }
 priv fn army_handle(i: u64) -> u64 { (i + 1) << 32 | game.values.native.orders_group.REFERENCE_TYPE.to_u64() }
 priv fn order(army: u64, i: u64) -> u64 { ORDER + (army * EACH + i) * 0x400 }
 priv fn way(army: u64, i: u64, list: u64) -> u64 { WAYS + (army * EACH + i) * 0x100 + list * 0x40 }
-priv fn unit(i: u64) -> u64 { UNIT + i * 0x200 }
+priv fn unit(i: u64) -> u64 { UNIT + i * 0x800 }
+/// What a kind of division brings.
+priv fn kind(i: u64) -> u64 { UNIT + 0x8000 + i * 0x400 }
 priv fn province(i: u64) -> u64 { PROVINCE + i * 0x200 }
 priv fn front(i: u64) -> u64 { FRONT + i * 0x100 }
 priv fn section(front: u64, i: u64) -> u64 { FRONT + 0x1000 + (front * 2 + i) * 0x100 }
@@ -47,6 +49,11 @@ fn Battlefield.new() -> Battlefield {
         field.ground.table(unit(i), engine.army.Army.VTABLE_RVA)
         field.ground.table(unit(i) + engine.army.Army.SECONDARY_BASE.offset, engine.army.Army.SECONDARY_VTABLE_RVA)
         field.ground.word(unit(i) + engine.army.Unit.HANDLE.offset, (i + 1) << 32 | 51)
+        field.ground.word(unit(i) + engine.army.Unit.STAT_BLOCK.offset, kind(i % 2))
+    }
+    for i in 0u64..2 {
+        field.ground.table(kind(i), engine.army.SubUnitDefinition.VTABLE_RVA)
+        field.ground.word(kind(i) + 0x2b8, 7 + i)
     }
     for i in 0..FRONTS { field.put_front(i) }
     for i in 0..MOST { field.put_army(i) }
@@ -123,7 +130,7 @@ priv fn Battlefield.list(mut field: Battlefield, at: u64, count: u64, each: (u64
     }
 }
 /// As many armies as `count` stand in the game's table.
-priv fn Battlefield.list_armies(mut field: Battlefield, count: u64) {
+fn Battlefield.list_armies(mut field: Battlefield, count: u64) {
     field.list(TABLE, count) { bucket => if bucket < count { .Some((army(bucket), army_handle(bucket))) } else { .None } }
 }
 /// Every fourth bucket has the same front, so it is found from wherever its number leads. Those behind `count` are gone.
@@ -138,11 +145,13 @@ priv fn Battlefield.dice(mut field: Battlefield, sides: u64) -> u64 {
     field.seed = field.seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
     (field.seed >> 33) % sides
 }
+/// All divisions as the lists of the countries name them.
+fn Battlefield.divisions(field: Battlefield) -> Vec<engine.army.DivisionSeed> { [engine.army.DivisionSeed.of(unit(i), (i + 1) << 32 | 51) for i in 0u64..8] }
 /// Changes one thing that somebody's row goes by.
 fn Battlefield.stir(mut field: Battlefield) {
     let (i, n) = (field.dice(MOST), field.dice(EACH))
     let (at, value) = (order(i, n), field.dice(9))
-    match field.dice(16) {
+    match field.dice(21) {
         0 => field.ground.half(way(i, n, 0), 1 + value.to_u32())
         1 => field.ground.list(at + engine.equipment.OrderInstance.PATH_DATA.offset, way(i, n, 0), value % 3)
         2 => field.ground.half(at + 0xa0, value.to_u32())
@@ -158,8 +167,25 @@ fn Battlefield.stir(mut field: Battlefield) {
         12 => field.ground.half(way(i, n, 2) + 0x20, value.to_u32())
         13 => if value < 3 { field.list_armies(3 + value) }
         14 => field.ground.half(army(i) + engine.army.OrdersGroup.COUNTRY.offset, 1 + (value % 3).to_u32())
-        _ => if value < 2 { field.list_fronts(FRONTS - value) }
+        15 => if value < 2 { field.list_fronts(FRONTS - value) }
+        // An army hands its front on to another one than the first, who may go while it stays.
+        20 => field.ground.word(way(i, n, 2) + 8, army(value % MOST))
+        // An invasion, what a kind of division weighs, of which kind one is, and whether it is at sea already.
+        16 => field.ground.half(at + engine.equipment.OrderInstance.TYPE.offset, engine.equipment.OrderInstance.TYPE_INVASION.to_u32())
+        17 => field.ground.word(kind(value % 2) + 0x2b8, value)
+        18 => field.ground.word(unit(n) + engine.army.Unit.STAT_BLOCK.offset, kind(value % 2))
+        _ => field.ground.word(unit(n) + engine.army.Army.NAVAL_TRANSFER_MEMBERSHIP.offset, value % 3 / 2)
     }
+}
+/// The second army hands the front of its first order on to the fourth, who is there or isn't.
+fn Battlefield.hand_on(mut field: Battlefield, is_there: bool) {
+    let at = order(1, 0)
+    field.put_army(1)
+    field.ground.half(at + engine.equipment.OrderInstance.TYPE.offset, engine.equipment.OrderInstance.TYPE_LINE.to_u32())
+    field.ground.half(AREA + engine.parts.ControllerArea.PROVINCE_COUNT.offset, 5)
+    field.ground.half(AREA + 0x200 + engine.parts.ControllerArea.PROVINCE_COUNT.offset, 5)
+    field.ground.word(way(1, 0, 2) + 8, army(3))
+    field.list_armies(if is_there { 4 } else { 3 })
 }
 priv fn Battlefield.rename(mut field: Battlefield, i: u64, name: str) {
     let at = army(i) + engine.army.OrdersGroup.NAME.offset

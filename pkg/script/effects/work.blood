@@ -311,7 +311,7 @@ fn Telling.line(telling: Telling, mut w: Work, key: [u8], arguments: [(str, cont
 }
 /// The same for a key that the game's program names itself: it has to be there.
 fn Telling.native(telling: Telling, mut w: Work, key: str, arguments: [(str, content.texts.localisation.Argument)], scopes: script.triggers.Scopes, expand: bool) -> str fails { content.Refused } {
-    if telling.texts.localisation.get(key) is .None { fail refused("native character localisation key $key is not defined") }
+    if !telling.texts.localisation.defines(key) { fail refused("native character localisation key $key is not defined") }
     telling.localised(mut w, key, arguments, scopes, expand)?
 }
 fn Telling.native_line(telling: Telling, mut w: Work, key: str, arguments: [(str, content.texts.localisation.Argument)], scopes: script.triggers.Scopes, expand: bool) -> str fails { content.Refused } {

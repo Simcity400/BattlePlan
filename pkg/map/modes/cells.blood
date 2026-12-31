@@ -1,4 +1,4 @@
-/// The cells of the map that have to be filled again, a bit for each.
+/// The cells of the map, a bit for each: those that are not filled as the hour has them, and those that a camera sees.
 namespace map.modes
 
 struct CellMarks {
@@ -57,6 +57,55 @@ fn CellMarks.list(marks: CellMarks, mut out: Vec<u32>) {
                 out.push((row * marks.columns + at * 64 + left.trailing_zeros()).to_u32())
                 left = left & (left - 1)
             }
+        }
+    }
+}
+fn CellMarks.fill(mut marks: CellMarks) { for row in 0..marks.rows { marks.run(row, 0, marks.columns) } }
+/// Moves the cells that are marked here and in `wanted` to `out`, which has no others then.
+fn CellMarks.move_to(mut marks: CellMarks, wanted: CellMarks, mut out: CellMarks) {
+    for at in 0..marks.words.len() {
+        out.words[at] = marks.words[at] & wanted.words[at]
+        marks.words[at] = marks.words[at] & ~wanted.words[at]
+    }
+}
+/// Moves so many of those that are left there as well, from the north on. Answers how many more it could have moved.
+fn CellMarks.move_some(mut marks: CellMarks, wanted: CellMarks, most: u64, mut out: CellMarks) -> u64 {
+    let left = most
+    for at in 0..marks.words.len() {
+        let some = marks.words[at] & wanted.words[at]
+        while some != 0 {
+            if left == 0 { return 0 }
+            left -= 1
+            let one = 1u64 << some.trailing_zeros()
+            some = some ^ one
+            out.words[at] = out.words[at] | one
+            marks.words[at] = marks.words[at] ^ one
+        }
+    }
+    left
+}
+/// How many cells are marked.
+fn CellMarks.count(marks: CellMarks) -> u64 {
+    let sum: u64 = 0
+    for word in marks.words { sum += word.popcount() }
+    sum
+}
+/// Whether any cell is marked.
+fn CellMarks.any(marks: CellMarks) -> bool { marks.words.any({ word => word != 0 }) }
+/// Marks the cells that lie on some ground, with one more around it, on each copy of the map. None: all of them.
+fn CellMarks.see(mut marks: CellMarks, ground: Option<map.base.Footing>, copies: [f32], height: u32) {
+    marks.clear()
+    let .Some(own) = ground else { return marks.fill() }
+    let (side, wide) = (FILL_CELL.to_f32(), (marks.columns * FILL_CELL.to_u64()).to_f32())
+    for row in 0..marks.rows {
+        // The first row lies in the north.
+        let north = height.to_f32() - row.to_f32() * side
+        let .Some(span) = own.span(north - 2.0f32 * side, north + side) else { continue }
+        for offset in copies {
+            let (west, east) = ((span[0] - offset - side).max(0.0f32), (span[1] - offset + side).min(wide - 1.0f32))
+            if west > east { continue }
+            let (first, last) = ((west / side).to_u64(), std.num.min((east / side).to_u64(), marks.columns - 1))
+            marks.run(row, first, last - first + 1)
         }
     }
 }

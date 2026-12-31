@@ -68,6 +68,9 @@ pub struct Canvas {
     pub walk: map.gui.files.Walk
     pub order: IconOrder
     pub hits: SeaHits
+    pub cleared: Dismissals = Dismissals {}
+    /// First report of the button under the pointer in the previous picture, and whether it is pressed.
+    pub pointed_report: Option<(u64, bool)> = .None
     pub notes: SeaNotes
     /// The task force under the pointer, once its plate is drawn lit: what the outline around its ships goes by.
     pub pointed: Option<map.base.Unit>

@@ -246,8 +246,13 @@ priv fn read_one(layers: content.layers.Layers, file: TextFile, language: str) -
     texts_of(if layers.unproven_layer(file.layer) is .Some(_) { layers.read_unproven(file.layer, path)? } else { layers.read(path)? }, language)
 }
 
-/// The same as `read`: each file's texts come from an earlier opening if the file is the same, and are joined anew.
-pub fn kept(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } { read(layers, language)? }
+pub fn piece_name(language: str) -> str { "texts-${content.layers.file_word(std.bytes.of_str(language))}" }
+/// The same as `read`, joined by an earlier opening if all files are the same, and used where they lie in its file. A recording that has texts of its own has them joined anew, each file's as an earlier opening read it.
+pub fn kept(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } {
+    // Which texts are withheld is this campaign's own.
+    if layers.mount.names_withheld is .Some(_) { return read(layers, language)? }
+    layers.kept_in_place(piece_name(language), "2 $language", { stack => try read(stack, language) })?
+}
 /// What each of these files says, by its layer and path: as an earlier opening read it, or read here. A part rests on that copy of the file and on nothing else, so
 /// a campaign takes it from any other one of the same mods, also where one of these is gone or changed today.
 priv fn spoken(layers: content.layers.Layers, files: [(u64, Vec<u8>)], language: str) -> Vec<FileTexts> needs { content.Reading } fails { content.Failure } {
@@ -268,6 +273,8 @@ pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs 
     let proven = [at for at in 0..files.len() if layers.unproven_layer(files[at].layer) is .None]
     for file in files { if layers.unproven_layer(file.layer) is .Some(_) { add_keys(mut unproven, file.layer, read_one(layers, file, own)?) } }
     let parts = [files[at].path.clone() for at in proven]
+    // A part says what one copy holds. That this copy is the one that counts is another question, and another campaign of the same files may answer it otherwise.
+    for path in parts { let _ = layers.layer_index(path) }
     let copies: Vec<(u64, Vec<u8>)> = [(files[at].layer, files[at].path.clone()) for at in proven]
     let read = spoken(layers, copies, own)?
     let gathered = join_files(move read, parts, mut logged, mut refused, mut duplicates)?
@@ -383,7 +390,7 @@ priv fn finish_files(move gathered: Gathered, own: str, move logged: Vec<str>, m
     out.logged = logged
     out.refused = refused
     out.duplicates = duplicates
-    out.withheld = withheld.entries_cloned()
+    out.withhold(withheld.entries_cloned())
     out
 }
 priv fn add_keys(mut unproven: std.BTreeMap<u64, std.BTreeSet<str>>, layer: u64, read: FileTexts) {

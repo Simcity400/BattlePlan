@@ -92,16 +92,16 @@ agreed = "the lead, 2026-12-27, 02:55: the page turn has no fade; the user's rul
 [[allowed]]
 case = "bars"
 line = "digits that roll, in the one frame in which the widget was built"
-lines = 9
-reason = "When something is pointed at or chosen the Rust app draws parts again of which nothing has changed, and a figure that is rolling jumps to its end for that one frame and then goes on rolling. Ours draws only parts that changed, so the figure rolls on. compare.py counts such a frame only if the sheet was built in it and all but the digits is equal; the frames after it are equal. None in the views of the recordings."
+lines = 0
+reason = "When something is pointed at or chosen the Rust app draws parts again of which nothing has changed, and a figure that is rolling jumps to its end for that one frame and then goes on rolling. Ours draws only parts that changed, so the figure rolls on. compare.py counts such a frame only if the sheet was built in it and all but the digits is equal; the frames after it are equal. None in the views of the recordings. First run counted 9; 0 since blood/frame and widgets-later (W3.done)."
 approved = true
 agreed = "the lead, 2026-12-25, 04:03: yes, digits go on rolling where the Rust app jumps for one frame"
 
 [[allowed]]
 case = "bars-calm"
 line = "digits that roll, as in `bars`"
-lines = 1
-reason = "As in `bars`"
+lines = 0
+reason = "As in `bars` (first run counted 1; 0 since blood/frame and widgets-later)"
 approved = true
 agreed = "the lead, 2026-12-25, 04:03: yes, digits go on rolling where the Rust app jumps for one frame"
 
@@ -116,16 +116,16 @@ agreed = "the lead, 2026-12-25, 17:38: yes, the same picture made once more, thr
 [[allowed]]
 case = "cards"
 line = "digits that roll, as in `bars`"
-lines = 1
-reason = "As in `bars`"
+lines = 0
+reason = "As in `bars` (first run counted 1; 0 since blood/frame and widgets-later)"
 approved = true
 agreed = "the lead, 2026-12-25, 04:03: yes, digits go on rolling where the Rust app jumps for one frame"
 
 [[allowed]]
 case = "upgrades"
 line = "digits that roll, as in `bars`"
-lines = 14
-reason = "As in `bars`"
+lines = 1
+reason = "As in `bars` (first run counted 14; 1 since blood/frame and widgets-later, W3.done)"
 approved = true
 agreed = "the lead, 2026-12-25, 04:03: yes, digits go on rolling where the Rust app jumps for one frame"
 

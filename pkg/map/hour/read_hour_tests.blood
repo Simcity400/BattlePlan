@@ -1,0 +1,94 @@
+namespace map.hour
+
+/// What a group was given: how often, and what of it differs from the file.
+priv struct Given { times: u64, cells: u64, wrong: Vec<str> }
+
+test "every group of an hour comes once, whole and as the file has it" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let (even, odd) = halves(wanted)
+        // The memory has some of the columns, and then none.
+        for held in [even.clone(), Wanted.nothing()] {
+            let history = History.fill(on, held, wanted, FAR_SHARE)
+            let pair = Pair.of(history, wanted)
+            // The last one shares its columns with the others.
+            let groups: Vec<Chosen> = [pair.shown.choose(even), pair.shown.choose(odd), pair.shown.choose(wanted)]
+            let last: Option<Moment> = .None
+            for hour in [1_209i32, 1_500, 1_210, 1_210] {
+                let at = moment(1, hour)
+                let rooms: Vec<Given> = [Given { times: 0, cells: 0, wrong: [] } for _ in groups]
+                let parts = pair.begin_parts(at)
+                assert pair.shown.moment() == last
+                read_hour(on, history, Near.nothing(), at, groups, mut parts, mut rooms) { group, read, mut own =>
+                    let part = read.look(history, group)
+                    own.times += 1
+                    if !part.columns.has(groups[group]) || part.moment() != .Some(at) { own.wrong.push("group $group is not there") }
+                    own.wrong.append_move(part.differences(on, groups[group], mut own.cells))
+                }
+                pair.take_parts(move parts)
+                last = .Some(at)
+                for own in rooms { assert own.times == 1 && own.cells > 0 && own.wrong == [] }
+                let cells: u64 = 0
+                assert pair.shown.moment() == last && pair.shown.differences(history, on, groups[2], mut cells) == [] && cells > 0
+            }
+        }
+    }
+}
+
+test "a group hears by name of a column that another one has, and an hour that nobody wants gives its room back" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (first, second) = (record.file.Column { table: .Recorded(200), field: .Value(0) }, record.file.Column { table: .Recorded(200), field: .Value(1) })
+        let (one, both, other) = (Wanted.nothing(), Wanted.nothing(), Wanted.nothing())
+        one.add(first)
+        both.add(first)
+        both.add(second)
+        other.add(record.file.Column { table: .Recorded(202), field: .Alive })
+        let wanted = both.clone()
+        wanted.add_all(other)
+        let history = History.nothing()
+        let pair = Pair.of(history, wanted)
+        pair.keep_sections()
+        let layer = pair.shown.choose(both).of_reader("The radar layer")
+        let groups: Vec<Chosen> = [pair.shown.choose(one), pair.shown.choose(both)]
+        for (hour, is_wanted) in [(1_209i32, true), (1_500, false), (1_210, true)] {
+            let (before, kept) = (pair.shown.moment(), pair.shown.lately_bytes() + pair.spare.lately_bytes())
+            let said: Vec<Vec<str>> = [[], []]
+            let parts = pair.begin_parts(moment(1, hour))
+            read_hour(on, history, Near.nothing(), moment(1, hour), groups, mut parts, mut said) { group, read, mut words =>
+                let whole = read.look(history, group)
+                let asked = Asked.nothing()
+                for part in [whole, whole.read_by(layer, asked)] {
+                    let table = try part.table_of(first.table)
+                    for column in [first, second] {
+                        let cells: Result<Numbers, Withheld> = if table is .Ok(held) { try held.cells(column) } else { .Err(withheld("no table")) }
+                        words.push(if cells is .Err(refused) { refused.why.clone() } else { "there" })
+                    }
+                    words.push(if (try part.table_of(.Recorded(202))) is .Err(refused) { refused.why.clone() } else { "there" })
+                    words.push(if part.last_change(layer) is .Some(_) { "known" } else { "unknown" })
+                }
+            }
+            assert said[0][0] == "there" && said[0][1].starts_with("Whoever reads this part of the hour is refused: it reads ") && said[0][1].ends_with(", which its group of the hour does not have") && said[0][3] == "unknown"
+            assert said[0][4] == "there" && said[0][5].starts_with("The radar layer is refused: it reads ") && said[0][5].ends_with(", which its group of the hour does not have") && said[0][7] == "unknown"
+            assert said[1][0] == "there" && said[1][1] == "there" && said[1][3] == "known" && said[1][5] == "there"
+            // A table that no group has.
+            assert said[0][2] == said[1][2] && said[0][2].ends_with(", which its group of the hour does not have")
+            if is_wanted { pair.take_parts(move parts) } else { pair.give_back(move parts) }
+            assert pair.shown.moment() == (if is_wanted { .Some(moment(1, hour)) } else { before }) && pair.spare.columns.len() == pair.shown.columns.len()
+            assert pair.shown.lately_bytes() + pair.spare.lately_bytes() >= std.num.min(kept, 1)
+        }
+    }
+}

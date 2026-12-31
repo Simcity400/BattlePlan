@@ -76,11 +76,11 @@ def list_findings(surfaces, sections):
     return found
 
 
-def table_findings(sections, tables, schema, surfaces):
+def table_findings(sections, tables, schema, surfaces, ours=None):
     """`tables` holds each table of e2e by its name."""
     found, points = [], {f"{section} {parts[0]}": parts[3] for section, (_, lines) in sections.items() if section != asks.ALONE for _, parts in lines if len(parts) == 5 and "/" in parts[3] and parts[2] in ("path", "script")}
     for name, script in tables.items():
-        found += [f"e2e/{name}: {trouble}" for trouble in asks.faults(script, schema)]
+        found += [f"e2e/{name}: {trouble}" for trouble in asks.faults(script, ours if ours and script.get("ours") else schema)]
         if name.split("/")[0] not in surfaces:
             found.append(f"e2e/{name}: the head of {LIST} names no surface {name.split('/')[0]}")
         for test in script.get("from", ()):

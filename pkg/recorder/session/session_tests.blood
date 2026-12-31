@@ -483,6 +483,18 @@ test "a damaged finding is reported once across the helper pipe" {
     }
 }
 
+test "findings without room are reported through the helper pipe alongside damaged ones" {
+    let sizes = recorder.after.Sizes { before: 1000, after: 900, left_out: .Some(2), damaged: .Some(1) }
+    let wire = news_line(.Treated(.Completed(sizes)))
+    let .Some(.Treated(outcome)) = news_in("${wire[..wire.len() - 1]}") else { assert false; return }
+    let file = TreatedFile { path: "a.battleplan", outcome }
+    assert file.line() is .Some(line) && line.contains("One damaged analytics table") && line.contains("2 findings") && line.contains("room")
+    let interrupted = recorder.after.Interrupted { sizes, cause: .Stopped }
+    let wire = news_line(.Treated(.Interrupted(interrupted.clone())))
+    let .Some(.Treated(outcome)) = news_in("${wire[..wire.len() - 1]}") else { assert false; return }
+    assert outcome == .Interrupted(interrupted) && outcome.line("a.battleplan") == file.line()
+}
+
 test "the names of map events are split and trimmed" {
     assert map_families(" a, b ,,none") == ["a", "b"] && map_families("none").is_empty() && map_families("").is_empty()
 }
@@ -582,18 +594,18 @@ priv fn unproven_text_of(root: str, word: Option<str>) -> Option<str> needs { He
     let identity = record.records.take_identity(news.identity, mut at) catch { invalid => fail failed(invalid.why) }
     if word is .Some(own) {
         for entry in std.sys.Fs.list("$root/cache/recorder")? {
-            if !entry.name.starts_with("recording-texts-") { continue }
+            if !entry.name.starts_with("texts-english-") { continue }
             let path = "$root/cache/recorder/${entry.name}"
             let file = std.sys.Fs.read(path)?
             let key: [u8; 32] = [0; 32]
             for i in 0u64..32 { key[i] = file[8 + i] }
-            for i in content.kept.HEAD..file.len() - own.len() { if file[i..i + own.len()] == b"Germany" { for j in 0..own.len() { file[i + j] = own.byte(j) } } }
+            for i in content.kept.HEAD..file.len() - own.len() + 1 { if file[i..i + own.len()] == b"Germany" { for j in 0..own.len() { file[i + j] = own.byte(j) } } }
             content.kept.write(path, key, file)?
         }
     }
     let loaded = record.identity.Loaded { unproven: record.identity.Roster { dlc: [], mods: [] }, absent: record.identity.Roster.empty(), order: record.identity.Roster.empty(), shadowed: record.identity.Roster.empty() }
     let texts = taken.read_texts(identity, .Otherwise(loaded))?
-    if texts.get("GER") is .Some(own) { .Some(own.to_owned()) } else { .None }
+    texts.get("GER")
 }
 
 /// The texts of the installation at `root` as a recording asks for them, and whether they had to be read.
@@ -608,7 +620,7 @@ priv fn texts_of(root: str) -> (Option<str>, bool) needs { Helping } fails { pub
     taken.keep()
     taken.close()
     let texts = match move read { .Ok(own) => own, .Err(failure) => fail failed(failure.why) }
-    (if texts.get("GER") is .Some(own) { .Some(own.to_owned()) } else { .None }, is_new)
+    (texts.get("GER"), is_new)
 }
 priv fn named(word: str) -> str { "\u{feff}l_english:\n GER:0 \"$word\"\n" }
 test "the texts that recordings are named with are read once, and anew when a file of theirs changes" {
@@ -635,7 +647,7 @@ test "the texts that recordings are named with are read once, and anew when a fi
 /// The files that recordings are begun with, and when each was written.
 priv fn kept_for_recordings(root: str) -> Vec<(str, i64)> needs { std.sys.Fs } fails { std.sys.IoError } {
     let kept: Vec<(str, i64)> = []
-    for entry in std.sys.Fs.list("$root/cache/recorder")? { if entry.name.starts_with("recording-") { kept.push((entry.name.clone(), std.sys.Fs.stat("$root/cache/recorder/${entry.name}")?.modified.ns)) } }
+    for entry in std.sys.Fs.list("$root/cache/recorder")? { if entry.name.starts_with("recording-") || entry.name.starts_with("texts-english-") { kept.push((entry.name.clone(), std.sys.Fs.stat("$root/cache/recorder/${entry.name}")?.modified.ns)) } }
     kept.sort_by { a, b => a.0.cmp(b.0) }
     kept
 }
@@ -665,7 +677,7 @@ test "what the first hour needs of the game is kept as soon as the installation 
         ahead.close()
         taken.keep_texts()
         let kept = kept_for_recordings(root)?
-        assert kept.len() == 2 && kept[0].0.starts_with("recording-definitions-") && kept[1].0.starts_with("recording-texts-")
+        assert kept.len() == 2 && kept[0].0.starts_with("recording-definitions-") && kept[1].0.starts_with("texts-english-")
         // The session of a campaign that is loaded later. Its identity names the collector as well.
         let at: u64 = 0
         let identity = record.records.take_identity(news.identity, mut at)?
@@ -682,6 +694,12 @@ test "what the first hour needs of the game is kept as soon as the installation 
 }
 
 test "a language is told without its mark" { assert plain_language("l_english") == "english" && plain_language("german") == "german" }
+
+test "a recorder that was started again at a paused game says that its hour is there, and not that it waits for the first" {
+    let resumed = before_first_hour(json_of(r#"{"state":"recording","hours":0,"first_hour":60760105,"last_hour":60760825}"#))
+    assert resumed.contains("already has the hour") && !resumed.contains("first recorded")
+    assert before_first_hour(json_of(r#"{"state":"recording","hours":0,"first_hour":null,"last_hour":null}"#)) == "recording; waiting for the first recorded game hour."
+}
 
 test "a load into the past counts journal hours waiting at stop" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {

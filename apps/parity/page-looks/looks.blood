@@ -1,0 +1,156 @@
+/// The hours one after the other on one page that goes on, and beside each a page that begins with it.
+namespace parity_page_looks
+
+fn ms_of(ns: u64) -> str { let us = ns / 1_000; "${us / 1000}.${us / 100 % 10}${us / 10 % 10}" }
+priv const DRAWN: u64 = 24
+/// A page that somebody might make: views drawn from all that there are, each with what it begins with.
+priv fn drawn_page(given: Given, seed: u64) -> settings.pages.DefaultPage {
+    let (at, placements): (u64, Vec<settings.pages.Placement>) = (seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), [])
+    let all: Vec<settings.pages.Placement> = []
+    for page in given.catalogue.pages { for own in page.placements { all.push(own.clone()) } }
+    while placements.len() < DRAWN && !all.is_empty() {
+        at = std.hash.mix64(at.wrapping_add(0x9e37_79b9_7f4a_7c15))
+        let next = at % all.len()
+        placements.push(settings.pages.Placement { id: settings.pages.PlacementId { number: placements.len().to_u32() + 1 }, ..all[next].clone() })
+        let _ = all.try_remove(next)
+    }
+    settings.pages.DefaultPage { id: settings.pages.PageId { text: "random-$seed" }, label: "Random $seed", placements }
+}
+/// All that the app's lanes do for a page at an hour, until every widget is at it: the job that thinks, and what it leaves to those who draw lines and look through logs.
+/// `turns`: what the task that draws does of it, `count`: in how many turns.
+/// `early`: until the first widgets of a job were told that goes in parts, `parts`: how often it told some.
+priv struct Took { job: u64 = 0, all: u64 = 0, turns: u64 = 0, count: u64 = 0, beside: u64 = 0, early: u64 = 0, parts: u64 = 0 }
+priv fn think(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally, moment: dash.page.Moment, in_parts: bool) -> Took needs { Reads } fails { Failed } {
+    let took = Took {}
+    let line = own.lines[beside.given.line].clone()
+    for _ in 0u64..200 {
+        tally.ticket += 1
+        let is_thought = false
+        if page.lacks_thought(track_of(beside, tally, .Player), own, moment) {
+            let .Some(sent) = move page.think(track_of(beside, tally, .Player), own, moment, tally.ticket) else { fail failed("no job for a page that lacks thought") }
+            let job = sent
+            is_thought = true
+            let (clock, every, asked): (std.time.Timer, u64, Vec<dash.page.PlayAsked>) = (std.time.Timer.start(), sys.process.process_ns(), [])
+            provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, beside.countries, beside.telling, own.recording, line, false) } {
+                if in_parts {
+                    let parts: Vec<(u64, dash.page.PlayPart)> = []
+                    job.run_in_parts(beside.given.kinds, own, { move part => parts.push((clock.elapsed_ns(), move part)) }, { move one => asked.push(move one) })
+                    took.parts += parts.len()
+                    if took.early == 0 && !parts.is_empty() { took.early = parts[0].0 }
+                } else { job.run(beside.given.kinds, own) }
+            }
+            took.job += clock.elapsed_ns()
+            took.all += sys.process.process_ns() - every
+            // What it has handed to other lanes meanwhile: in the app they are at it beside the job, here behind it.
+            let lanes = std.time.Timer.start()
+            for one in move asked {
+                let (lines, search) = (tally.ticket + 1, tally.ticket + 2)
+                let dash.page.PlayErrands { lines: charts, search: log } = page.asked_in_part(move one, lines, search)
+                provide { campaign.content.Recorded(known, beside.countries, beside.telling, own.recording, line, false) } {
+                    if move charts is .Some(due) { draw_charts(mut page, own, beside, mut tally, move due, lines)? }
+                    if move log is .Some((due, searcher)) { look_through(mut page, own, beside, mut tally, move due, move searcher, search)? }
+                }
+                tally.ticket = search
+            }
+            took.beside += lanes.elapsed_ns()
+            if page.played(move job, own, moment) == .Rewritten { fail failed("the recording was written anew") }
+            page.show_played(track_of(beside, tally, .Player), moment)
+        } else {
+            let (clock, every) = (std.time.Timer.start(), sys.process.process_ns())
+            let _ = turn_of(mut page, own, known, beside, mut tally, moment, "a look")?
+            took.turns += clock.elapsed_ns()
+            took.all += sys.process.process_ns() - every
+            took.count += 1
+        }
+        let clock = std.time.Timer.start()
+        let did = work_of(mut page, mut own, mut known, beside, mut tally)?
+        took.beside += clock.elapsed_ns()
+        if !did && !is_thought && !page.is_making() { break }
+    }
+    took
+}
+fn looked_at(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, on: record.file.Recording, given: Given, hours: [i32], asked: [str]) needs { Reads, Letters, Drawn } fails { Failed } {
+    let count = std.num.parse_u64(asked[0]) catch { _ => fail failed("${asked[0]} is no number of rounds") }
+    let anchor = sys.process.Anchor.now()
+    let (telling, drawing, text, look) = (campaign.content.Telling.new(), campaign.content.Telling.beside(), glyph.Text.open(.BuiltIn), Look.dark())
+    defer telling.close()
+    defer drawing.close()
+    defer text.close()
+    let _ = made(mut own, known, countries, telling, on, given.line, "countries", [], [])?
+    let listed = dash.countries.Countries.of(countries.spans(own.of_line(given.line).tenures), campaign.content.without_states(on, own.held_columns(), own.lines[given.line]) catch { why => fail failed(why.text()) })
+    let beside = Beside { on, telling, drawing, countries, listed, given, text, player: given.player, meter: anchor.meter() }
+    let lent = Lent { icons: std.BTreeMap.new<str, settings.look.IconStyle>(), around: widget.family.Around {} }
+    let has_card = std.sys.Env.var("PAPER") is .None
+    let (ticket, all_unlike) = (0u64, 0u64)
+    for name in asked[1..] {
+        let seed: Option<u64> = (try std.num.parse_u64(name)).ok()
+        let page_of = if seed is .Some(number) { drawn_page(given, number) } else {
+            let .Some(at) = given.catalogue.pages.find_index({ held => held.id.text == name }) else { fail failed("no page $name") }
+            given.catalogue.pages[at].clone()
+        }
+        let place = arranged(given.catalogue, page_of, look.design)
+        let height = std.num.min(place.height.ceil().to_u32() + 8, 8_192)
+        let light = Light.open(look, height)?
+        defer light.close()
+        let datasets = dash.page.datasets_of(given.kinds, given.catalogue, place.placements, ROLE, ROLE)
+        known.read(given.files, campaign.content.parts_of(datasets), given.stop) catch { failure => fail failed(failure.why) }
+        own.want(datasets, [])
+        let tally = Tally { name: place.name.clone(), ticket }
+        tally.sent = [own.missing()]
+        let (stills, gone): (Vec<Vec<u8>>, Vec<dash.page.Page>) = ([], [])
+        for hour in hours {
+            let page = dash.page.Page.new()
+            show(mut page, place, 0, place.placements.len(), given, lent, look)
+            let _ = settled(mut page, mut own, mut known, beside, mut tally, hour, std.time.Timer.start(), "a still")?
+            provide { value.missing.Met.Nowhere, draw.text.Plain.Glyphs(text, glyph.INTER), draw.icons.Atlas.Empty() } { let _ = page.build(dash.page.Moment.resting(hour), draw.marks.Fades.NONE, look.cx(), look.design) }
+            if !has_card { continue }
+            let only: Vec<dash.page.Page> = [move page]
+            let _ = light.show(mut only, mut gone, text)?
+            gone = only
+            stills.push(light.pixels()?)
+        }
+        for turn in 0..count {
+            for number in 0..hours.len() {
+                // By turns, and each way first as often as the other.
+                for way in 0..(if std.sys.Env.var("CLICKS") is .Some(_) { 0u64 } else { 2 }) {
+                    let in_parts = (way + number + turn) % 2 == 1
+                    let fresh = dash.page.Page.new()
+                    show(mut fresh, place, 0, place.placements.len(), given, lent, look)
+                    let took = think(mut fresh, mut own, mut known, beside, mut tally, dash.page.Moment { jumps: 1, ..dash.page.Moment.resting(hours[number]) }, in_parts)?
+                    say("VISIT|${place.name}|${hours[number]}|${if in_parts { "parts" } else { "whole" }}|${ms_of(took.job)}|${ms_of(took.early)} of ${took.parts}|${ms_of(took.turns)} in ${took.count}|${ms_of(took.all)}|${ms_of(took.beside)}")?
+                }
+            }
+        }
+        let page = dash.page.Page.new()
+        show(mut page, place, 0, place.placements.len(), given, lent, look)
+        let shown: Vec<dash.page.Page> = [move page]
+        for turn in 0..count {
+            for number in 0..hours.len() {
+                let hour = hours[number]
+                let moment = dash.page.Moment { jumps: turn * hours.len() + number + 1, ..dash.page.Moment.resting(hour) }
+                let took = think(mut shown[0], mut own, mut known, beside, mut tally, moment, false)?
+                let laying = std.time.Timer.start()
+                provide { value.missing.Met.Nowhere, draw.text.Plain.Glyphs(text, glyph.INTER), draw.icons.Atlas.Empty() } { let _ = shown[0].build(moment, draw.marks.Fades.NONE, look.cx(), look.design) }
+                let laid = laying.elapsed_ns()
+                let (unlike_here, had): (u64, u64) = (0, 0)
+                if has_card {
+                    let (_, on_card) = light.show(mut shown, mut gone, text)?
+                    had = on_card
+                    gone = []
+                    let pixels = light.pixels()?
+                    for at in 0..place.rects.len() {
+                        let (differ, of) = unlike(stills[number], pixels, WIDTH, draw.Area.touched(place.rects[at]))
+                        if differ == 0 { continue }
+                        unlike_here += 1
+                        say("UNLIKE|${place.name}|$hour|${shown[0].widgets()[at].title}|$differ|$of")?
+                    }
+                    if unlike_here > 0 { keep_picture(pixels, WIDTH, height, "${place.name}-$hour-page")?; keep_picture(stills[number], WIDTH, height, "${place.name}-$hour-still")? }
+                }
+                all_unlike += unlike_here
+                say("LOOK|${place.name}|$hour|${ms_of(took.job)}|${ms_of(took.turns)} in ${took.count}|${ms_of(took.all)}|${ms_of(took.beside)}|${ms_of(laid)}|${ms_of(had)}|$unlike_here|${sys.process.memory().private / 1_000_000}")?
+            }
+        }
+        ticket = tally.ticket
+    }
+    if all_unlike > 0 { fail failed("$all_unlike widgets show something else than on a page that never saw another hour") }
+}

@@ -93,6 +93,7 @@ typedef struct Thread {
     struct Thread *next;
     _Atomic(u32) owned;
     _Atomic(u32) inside;
+    _Atomic(u32) in_callback;
     _Atomic(u32) in_batch;
     u32 is_short, halfway, notes_wait;
     Telling telling;
@@ -181,6 +182,8 @@ void core_side_report(SideReport *out);
 void core_side_gives_way(void);
 void core_side_was_late(void);
 void core_side_rises(u32 cause);
+void core_side_waits(void);
+void core_side_waited(void);
 void core_side_looks(void);
 void core_side_ends(void);
 void core_waits_idle(_Atomic(u32) *at, u32 seen, DWORD patience);
@@ -334,9 +337,12 @@ COLLECTOR_INLINE void core_take(SRWLOCK *lock) {
         if (TryAcquireSRWLockExclusive(lock)) return;
         YieldProcessor();
     }
-    core_side_rises(BY_A_LOCK);
-#endif
+    core_side_waits();
     AcquireSRWLockExclusive(lock);
+    core_side_waited();
+#else
+    AcquireSRWLockExclusive(lock);
+#endif
 }
 #define AcquireSRWLockExclusive core_take
 u32 core_ask(void *function, void *argument, u64 *anchor);
@@ -345,7 +351,7 @@ const char *blood_last_trap_msg(void);
 COLLECTOR_INLINE int core_is_gone(void) { return atomic_load_explicit(&core_gone, memory_order_relaxed) != 0; }
 COLLECTOR_INLINE u32 core_try(void *function, void *argument, const char *what) {
     if (core_is_gone()) return 0;
-    core_refused_bytes = 0;
+    if (!core_anchor) core_refused_bytes = 0;
     core_asking(what);
     return core_ask(function, argument, &core_anchor);
 }

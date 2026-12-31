@@ -1,0 +1,15 @@
+/// What this program has taken of all processors together: the clock says little on a computer that others use.
+namespace parity_r4
+
+pub extern service Processor {
+    @target(os = "windows") priv fn this_process() -> u64 = "GetCurrentProcess"
+    @target(os = "windows") priv fn times_of(process: u64, mut created: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+}
+/// In milliseconds, 0 when it isn't known.
+fn processor_ms() -> u64 needs { Processor } {
+    if std.os.target() is .Windows {
+        let (created, ended, kernel, user): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        if Processor.times_of(Processor.this_process(), mut created, mut ended, mut kernel, mut user) != 0 { return (kernel + user) / 10_000 }
+    }
+    0
+}

@@ -125,15 +125,15 @@ test "a few sprites are those of all files, and only the files that name them ar
         let four = "@own = \"GFX_f\"\nspriteTypes = { spriteType = { name = @own texturefile = \"f.dds\" } }"
         let names = ["GFX_a", "GFX_b", "GFX_c", "GFX_d", "GFX_\"e", "GFX_f", "GFX_none", "gfx_a"]
         let found = some_of(folder.path(), [("interface/1.gfx", one.clone(), false), ("interface/2.gfx", two.clone(), false), ("interface/3.gfx", three, false), ("interface/4.gfx", four, false)].to_vec(), names.to_vec())?
-        assert found.allowed && found.stages.len() == names.len() + 1 && found.stages[0].registry.files.is_empty() && !found.stages[0].knows("GFX_a")
+        assert found.allowed && found.stages.len() == names.len() + 1 && found.stages[0].registry.file_names.is_empty() && !found.stages[0].knows("GFX_a")
         for at in 0..names.len() {
             let set: view content.graphics.gfx.SpriteSet = found.stages[at + 1]
             for before in 0..at + 1 { assert set.knows(names[before]) && said_of(set, names[before]) == said_of(found.all, names[before]) }
         }
         assert said_of(found.all, "GFX_a") == "later.dds 1 interface/2.gfx" && said_of(found.all, "GFX_f") == "f.dds 1 interface/4.gfx" && said_of(found.all, "GFX_none") == "none"
         // The third and the fourth can't be told from outside: they come along with the first question. What only a comment names is in no file.
-        assert found.stages[1].registry.files.len() == 4 && !found.stages[0].knows("GFX_none") && found.all.knows("GFX_none")
+        assert found.stages[1].registry.file_names.len() == 4 && !found.stages[0].knows("GFX_none") && found.all.knows("GFX_none")
         let plain = some_of(folder.path(), [("interface/1.gfx", one, false), ("interface/2.gfx", two, false)].to_vec(), ["GFX_b", "GFX_c", "GFX_a"].to_vec())?
-        assert plain.stages[1].registry.files.len() == 1 && !plain.stages[1].knows("GFX_a") && plain.stages[2].registry.files.len() == 1 && plain.stages[3].registry.files.len() == 2
+        assert plain.stages[1].registry.file_names.len() == 1 && !plain.stages[1].knows("GFX_a") && plain.stages[2].registry.file_names.len() == 1 && plain.stages[3].registry.file_names.len() == 2
     }
 }

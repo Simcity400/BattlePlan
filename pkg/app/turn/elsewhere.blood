@@ -62,6 +62,8 @@ pub fn Inbox.put_window(inbox: Inbox, move done: app.simulator.host.WindowDone) 
 /// Takes in what a job of the simulator has made. A new lab is there before the state hears of it, as in the Rust app: with that answer it asks for the first battle, in this same call. Everything else the host keeps
 /// only when the state has taken its answer, so nothing stays of what nobody waits for any more. Some us; what the host has kept before goes beside the frames.
 fn App.take_news(mut a: App, move news: app.simulator.host.News, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    if !a.state.has_simulator() { return news.discard() }
+    if news is .Read { token, .. } && !a.state.simulator().awaiting_read(token) { return news.discard() }
     let (first, answer, kept) = news.apart()
     a.let_host_keep(move first)
     let came: Outcome = if move answer is .Some(own) { a.take_simulated(move own, mut queue) } else { .Done }
@@ -77,4 +79,12 @@ fn App.let_simulator_go(mut a: App) needs { Drawing } {
     for held in move app.simulator.host.Simulating.let_go() { Errands.throw_away(.Held(move held)) }
     // The keeper of that campaign may be gone, and with him what the battle window has asked him for.
     a.take_stage_back()
+}
+fn App.close_simulator(mut a: App, token: settings.machine.Token) needs { Drawing } {
+    let gone = app.simulator.host.Simulating.disable(token)
+    a.let_simulator_go()
+    a.strike_stage()
+    for page in a.ui.simulator { page.close_menus(mut a.ui.surfaces) }
+    a.ui.simulator = []
+    Errands.throw_away(.Simulator(move gone))
 }

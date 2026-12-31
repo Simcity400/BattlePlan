@@ -69,7 +69,14 @@ fn Device.create_shader_module(d: Device, desc: bgpu_hal.ShaderModuleDescriptor,
             bgpu_hal.ShaderModule { raw: raw.raw }
         }
         .SpirV(words) => {
-            let raw = try { d.c.create_shader_module(words, desc.label)? } catch { e => fail bgpu_hal.ShaderError.Device(e) }
+            let info = bgpu_vk.ShaderModuleCreateInfo { code_size: words.len() * 4, p_code: bgpu_vk.At.u32_slice(words) }
+            let raw = try { d.c.raw.create_shader_module(info)? } catch { e => {
+                let r = e.result
+                if r == bgpu_vk.VkResult.ERROR_OUT_OF_HOST_MEMORY || r == bgpu_vk.VkResult.ERROR_OUT_OF_DEVICE_MEMORY { fail bgpu_hal.ShaderError.Device(.OutOfMemory) }
+                if r == bgpu_vk.VkResult.ERROR_DEVICE_LOST { fail bgpu_hal.ShaderError.Device(.Lost) }
+                fail bgpu_hal.ShaderError.Compilation("vkCreateShaderModule failed: ${r.name()} (${r.raw})")
+            } }
+            d.c.set_label(bgpu_vk.ObjectType.SHADER_MODULE, raw.raw, desc.label)
             bgpu_hal.ShaderModule { raw: raw.raw }
         }
         _ => {

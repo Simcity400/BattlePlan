@@ -26,6 +26,8 @@ priv struct LandShown {
     laid_for: u64 = 0
     /// What of the land it was laid for.
     takes: Takes = .All
+    /// Whether its shader knows that the light sees only a part of the land (`knowing_area`).
+    knows_area: bool = false
 }
 
 pub struct GroundView {
@@ -265,6 +267,11 @@ priv fn made_land(relief: map.world.Relief, opening: Making, effect: shade.Effec
         let .Some(black) = opening.shaders.compiled_with(effect, technique, LAND_ENDS, LAND_ENDS_BLACK)? else { fail shade.ShaderFault { why: "the land's shader ends otherwise than the game's own" } }
         compiled = black
     }
+    let knows_area = false
+    if which == .Shadowed && knowing_area(opening, effect, technique, "Input")? is .Some(own) {
+        compiled = own
+        knows_area = true
+    }
     let streams: Vec<wgpu.VertexStream> = [wgpu.VertexStream { stride: 8, attributes: [] }, wgpu.VertexStream { stride: 4, attributes: [] }]
     for input in compiled.vertex.facts.inputs {
         let place: Option<u64> = if input.semantic is "POSITION" | "POSITION0" { .Some(0) } else if input.semantic is "TEXCOORD" | "TEXCOORD0" { .Some(1) } else { .None }
@@ -287,7 +294,7 @@ priv fn made_land(relief: map.world.Relief, opening: Making, effect: shade.Effec
     if !tied.pass.has_rows || !tied.pass.has_stream { fail shade.ShaderFault { why: "this terrain program cannot read its patches per instance" } }
     let strides: [u32; 2] = [0, 0]
     for block in tied.pass.blocks { if block.stride is .Some(stride) { strides[(block.binding % 2).to_u64()] = stride } }
-    OpenedLand { shown: LandShown { tied, strides, moves }, by_texel }
+    OpenedLand { shown: LandShown { tied, strides, moves, knows_area }, by_texel }
 }
 
 /// A pass over the four corners of the sea or the three around the sky.
@@ -366,7 +373,7 @@ pub fn GroundView.prepare(mut view_: GroundView, given: GroundGiven, card: wgpu.
     // Only a sea bed that somebody looks at needs the answer.
     if view_.samples_bed() { view_.shows_water = if map.base.Footing.of(sight, height, height) is .Some(piece) { view_.floor.shows_water(piece, given.seen.copies) } else { true } }
     for shown in mut view_.sea_bed { if shown.fit(view_.land, given.ground, .Wet, view_.floor, nothing, card, mut writes)? { changed = true } }
-    if given.seen.shadows is .Some(shadows) { for shown in mut view_.shadowed { if shown.fit(view_.land, given.ground, .All, view_.floor, shadows.received, card, mut writes)? { changed = true } } }
+    if given.seen.shadows is .Some(shadows) { for shown in mut view_.shadowed { if shown.fit(view_.land, given.ground, .All, view_.floor, if shown.knows_area && given.seen.camera.is_free() { shadows.of_area() } else { shadows.received }, card, mut writes)? { changed = true } } }
     let (empty, own) = (view_.empty_block, view_.water_block)
     view_.empty_block = constants.add(EMPTY_BLOCK)
     view_.water_block = constants.add_floats([given.water_clock, 0.5f32 / given.seen.size[0].to_f32(), 0.5f32 / given.seen.size[1].to_f32(), 0.0f32])

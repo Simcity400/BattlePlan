@@ -199,6 +199,23 @@ test "templates of garrisons are told for the country, for each occupied one and
     assert selections_in(made.with_64(0xa200, 0)).0 != ""
 }
 
+test "the fallback garrison template has its own identity even while the default is set" {
+    let made = occupied_state()
+    let fallback = (9u64 << 32) | 52
+    put_template(mut made, 0xa200, fallback)
+    for (pointer, handle) in [(0u64, Option.None), (0xa200, .Some(fallback)), (TEMPLATE_AT, .Some(TEMPLATE_HANDLE))] {
+        made.put_64(HOLDER + STATUS_FALLBACK_TEMPLATE.offset, pointer)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE), engine.memory.Known.Nothing } {
+            assert CountryOccupationStatus.template_fallback(0x3000)? == handle
+        }
+    }
+    made.put_64(HOLDER + STATUS_FALLBACK_TEMPLATE.offset, 0xa200)
+    made.put_64(0xa200, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE), engine.memory.Known.Nothing } {
+        assert (try CountryOccupationStatus.template_fallback(0x3000)).is_err()
+    }
+}
+
 test "how urgent garrisons are keeps its sign" {
     let made = occupied_state()
     for priority in [1i32, 0, -7, std.i32.MIN, std.i32.MAX] {

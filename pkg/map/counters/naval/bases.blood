@@ -168,9 +168,16 @@ priv struct HarborRoom {
     /// The provinces in which ships wait for repairs, rising. Few bases are among them, and only those are asked ship by ship.
     waiting: Vec<u32>
     base: record.tables.domains.presentation.NavalBaseRow
+    /// Of each base the row of its province in Provinces, in ProvinceUnitOrder and in NavalRepairBases.
+    provinces: map.reads.RowPairs
+    orders: map.reads.RowPairs
+    repairs: map.reads.RowPairs
+    /// The numbers of all bases of the hour, column by column.
+    cells: [Vec<i64>; 5]
+    places: Vec<u32>
 }
 priv fn HarborRoom.nothing() -> HarborRoom {
-    HarborRoom { rows: [], bytes: [], waiting: [], base: record.tables.domains.presentation.NavalBaseRow { province: 0, country: 0, level: 0, healthy_level: 0, countries: [], countries_unreadable: false, country_tags: .NotRecorded } }
+    HarborRoom { rows: [], bytes: [], waiting: [], base: record.tables.domains.presentation.NavalBaseRow { province: 0, country: 0, level: 0, healthy_level: 0, countries: [], countries_unreadable: false, country_tags: .NotRecorded }, provinces: map.reads.RowPairs.nothing(), orders: map.reads.RowPairs.nothing(), repairs: map.reads.RowPairs.nothing(), cells: [[], [], [], [], []], places: [] }
 }
 
 priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: map.counters.base.Counters, bonds: Bonds, mut room: HarborRoom, mut icons: Vec<NavalBaseIcon>, mut gaps: Vec<(PlaceKind, str, u64)>) fails { map.hour.Withheld } {
@@ -187,6 +194,17 @@ priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: ma
     let is_queue_told = find_waiting(hour, mut room.rows, mut room.waiting)?
     let own = bonds.number(seen.ours)
     by_key(bases, mut room.rows)
+    room.provinces.match_up(bases, provinces)
+    if order is .Some(table) { room.orders.match_up(bases, table) }
+    if repairs is .Some(table) { room.repairs.match_up(bases, table) }
+    // Several hundred bases, and nearly every number of theirs lies far from the next. Taken column by column they are fetched side by side.
+    room.places.clear()
+    for row in room.rows { room.places.push((room.provinces.of(row.to_u64()) ?? NOWHERE.to_u64()).to_u32()) }
+    let _ = countries.of_rows(room.rows, 0, mut room.cells[0])
+    let _ = levels.of_rows(room.rows, 0, mut room.cells[1])
+    let _ = unreadable.of_rows(room.rows, 0, mut room.cells[2])
+    let _ = owners.of_rows(room.places, 0, mut room.cells[3])
+    let _ = controllers.of_rows(room.places, 0, mut room.cells[4])
     for at in 0..room.rows.len() {
         let row = room.rows[at].to_u64()
         let province = bases.key(row).low.to_u32()
@@ -195,21 +213,20 @@ priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: ma
             continue
         }
         room.base.province = province
-        room.base.country = cell(countries, row).to_u32()
-        room.base.level = cell(levels, row).to_i32()
-        room.base.countries_unreadable = cell(unreadable, row) != 0
+        room.base.country = room.cells[0][at].to_u32()
+        room.base.level = room.cells[1][at].to_i32()
+        room.base.countries_unreadable = room.cells[2][at] != 0
         if lists.value(row, mut room.bytes) is .Some(list) { take_numbers(list, mut room.base.countries) } else { room.base.countries.clear() }
         let .Some(country) = bonds.links.slot(room.base.country) else {
             note_gap(mut gaps, .NavalBase, "the base's country is unresolved", 1)
             continue
         }
-        let holder: Option<(u32, u32)> = if provinces.find(key_of(province.to_u64())) is .Some(place) { .Some((cell(owners, place).to_u32(), cell(controllers, place).to_u32())) } else { .None }
+        let holder: Option<(u32, u32)> = if room.places[at] != NOWHERE && provinces.holds(room.places[at].to_u64()) { .Some((room.cells[3][at].to_u32(), room.cells[4][at].to_u32())) } else { .None }
         let detail = seen.naval_port_detail(country)
         let ground = HarborGround { country, own, holder, kind: still.province_kind(province), detail }
         let roster: Option<[u8]> = .None
         if order is .Some(table) && rosters is .Some(cells) {
-            let place = table.find(key_of(province.to_u64()))
-            roster = .Some(if place is .Some(found) { cells.value(found, mut room.bytes) ?? [] } else { [] })
+            roster = .Some(if room.orders.of(row) is .Some(found) && table.holds(found) { cells.value(found, mut room.bytes) ?? [] } else { [] })
         }
         match (try base_frame(seen, bonds, room.base, ground, roster, { unit => byte_in_port(seen, bonds, forces, leaders, unit) })) {
             .Err(refused) => note_gap(mut gaps, .NavalBase, refused.why, 1)
@@ -220,7 +237,7 @@ priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: ma
                     // Few bases have ships that wait. For the others their dockyards say it all, and the rule is only asked where something is missing.
                     let yards: Option<i32> = .None
                     if is_queue_told && !holds_number(room.waiting, province) && repairs is .Some(table) && docks is .Some(working) {
-                        if table.find(key_of(province.to_u64())) is .Some(place) { yards = .Some(cell(working, place).to_i32()) }
+                        if room.repairs.of(row) is .Some(place) && table.holds(place) { yards = .Some(cell(working, place).to_i32()) }
                     }
                     if yards is .Some(count) { capacity = .Ok(.Some(idle_capacity(count, room.base.level))) } else {
                         let told = try record.derive.naval.repair_capacity(RepairHour { hour, bonds }, room.base, bonds.links)
@@ -477,17 +494,17 @@ fn BuildingRoom.read_tokens(mut room: BuildingRoom, hour: map.hour.Hour, places:
             }
         } else {
             room.words_of = .None
-            room.has_word_rows = literals.rows_of_length(places.keys.lengths(), mut room.word_rows)
+            room.has_word_rows = literals.rows_of_shape(places.shapes, mut room.word_rows)
         }
         let rows = if room.has_word_rows { room.word_rows.view_of() } else { words.there(mut room.rows) }
         for row in rows {
-            if room.has_word_rows && !(row.to_u64() < words.count && words.holds(row.to_u64())) { continue }
+            if room.has_word_rows && row.to_u64() >= words.count { continue }
             if coded is .Some(own) && !room.may_be[own.codes[row.to_u64()].to_u64()] { continue }
+            let .Some(bytes) = literals.value(row.to_u64(), mut room.bytes) else { continue }
+            // Nearly no word of the game is one of these buildings, so this is asked before anything else.
+            if !places.may_be(bytes) || !places.keys.has(bytes) || !words.holds(row.to_u64()) { continue }
             let token = words.key(row.to_u64()).low.to_u32()
             if token == 0 { continue }
-            let .Some(bytes) = literals.value(row.to_u64(), mut room.bytes) else { continue }
-            // Nearly no word of the game is one of these buildings.
-            if !places.keys.has(bytes) { continue }
             if spelling_in(bytes) is .Some(text) { spelled.push((token, text)) }
         }
         spelled.sort_by { a, b => a.0.cmp(b.0) }

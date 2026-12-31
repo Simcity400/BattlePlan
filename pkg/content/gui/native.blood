@@ -149,14 +149,36 @@ pub struct Element {
     node: u64
 }
 
+
+/// Packed relayout source kept (Zstd-compressed) only when `unlaid` is non-empty for `for_viewport`.
+@derive(Eq, content.kept.Keep)
+priv struct RelayoutSource {
+    files: Vec<(str, Gui)>
+    unlaid: Vec<Unlaid>
+}
+
 @derive(Eq, content.kept.Keep)
 pub struct Guis {
-    pub files: Vec<(str, Gui)>
-    /// Sorted: the name in small letters, its file and its place there.
-    registered: Vec<(Vec<u8>, u64, u64)>
+    /// Sorted flat lowercase names of winning templates.
+    priv names_data: Vec<u8>
+    priv names_off: Vec<u32>
+    /// The `Element` that counts for each name.
+    priv packed: content.kept.Rows
+    /// File index of each winning template (parallel to sorted names).
+    priv winning_file: Vec<u32>
+    /// Loaded `.gui` file names in load order.
+    priv file_names: Vec<str>
+    /// For template names declared more than once, the file indices declaring them.
+    priv duplicate_decls: std.BTreeMap<Vec<u8>, Vec<u32>>
+    /// File refusals with `cause == .Unaligned`, by file index.
+    priv unaligned_refusals: Vec<(u32, Refusal)>
+    priv default_sounds_val: DefaultSounds
+    priv text_box_names: std.BTreeSet<Vec<u8>>
+    priv all_refusals: Vec<(str, Refusal)>
     comparisons: Option<Comparisons>
-    /// The windows as their files have them.
-    unlaid: Vec<Unlaid>
+    /// How long the `RelayoutSource` is that lies packed beside `packed`, 0 where every size gives the same windows.
+    priv relayout_raw_len: u32
+    priv mark: u64
 }
 
 @derive(Eq, Default)
@@ -883,20 +905,76 @@ pub fn Gui.refusals(gui: Gui) -> [Refusal] from { gui } { gui.refused }
 
 /// Whether these layouts are also right for a window of this size.
 pub fn Guis.fits_viewport(guis: Guis, viewport: [i32; 2]) -> bool { guis.comparisons is .Some(tested) && tested.matches(viewport) }
-pub fn Guis.default_sounds(guis: Guis) -> DefaultSounds {
-    let sounds = DefaultSounds.default()
-    for (_, gui) in guis.files {
-        if gui.default_sounds.click is .Some(own) { sounds.click = .Some(own.clone()) }
-        if gui.default_sounds.over is .Some(own) { sounds.over = .Some(own.clone()) }
-        if gui.default_sounds.down is .Some(own) { sounds.down = .Some(own.clone()) }
-        if gui.default_sounds.up is .Some(own) { sounds.up = .Some(own.clone()) }
-    }
-    sounds
+pub fn Guis.default_sounds(guis: Guis) -> DefaultSounds { guis.default_sounds_val.clone() }
+priv fn collect_text_boxes(element: Element, mut out: std.BTreeSet<Vec<u8>>) {
+    if element.kind is .TextSprite { let _ = out.insert(element.named.clone()) }
+    for own in element.nested() { collect_text_boxes(own, mut out) }
 }
-pub fn Guis.new(move files: Vec<(str, Gui)>) -> Guis {
-    let registered: Vec<(Vec<u8>, u64, u64)> = []
-    registry(files).for_each { name, place => registered.push((name.clone(), place.0, place.1)) }
-    Guis { files, registered, comparisons: .None, unlaid: [] }
+pub fn Guis.new(move files: Vec<(str, Gui)>) -> Guis { Guis.pack_from(move files, [], .None) }
+priv fn Guis.pack_from(move files: Vec<(str, Gui)>, move unlaid: Vec<Unlaid>, move comparisons: Option<Comparisons>) -> Guis {
+    let file_names: Vec<str> = Vec.with_capacity(files.len())
+    let default_sounds_val = DefaultSounds.default()
+    let text_box_names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let all_refusals: Vec<(str, Refusal)> = []
+    let unaligned_refusals: Vec<(u32, Refusal)> = []
+    let all_decls: std.BTreeMap<Vec<u8>, Vec<u32>> = std.BTreeMap.new()
+    let winners: std.BTreeMap<Vec<u8>, (u64, u64)> = std.BTreeMap.new()
+    for file in 0..files.len() {
+        let path: view str = files[file].0
+        let gui: view Gui = files[file].1
+        file_names.push(path.to_owned())
+        if gui.default_sounds.click is .Some(own) { default_sounds_val.click = .Some(own.clone()) }
+        if gui.default_sounds.over is .Some(own) { default_sounds_val.over = .Some(own.clone()) }
+        if gui.default_sounds.down is .Some(own) { default_sounds_val.down = .Some(own.clone()) }
+        if gui.default_sounds.up is .Some(own) { default_sounds_val.up = .Some(own.clone()) }
+        for refusal in gui.refused {
+            all_refusals.push((path.to_owned(), refusal.clone()))
+            if refusal.cause == .Unaligned { unaligned_refusals.push((file.to_u32(), refusal.clone())) }
+        }
+        for own in gui.templates {
+            collect_text_boxes(own, mut text_box_names)
+            let key = content.parser.lower(own.named)
+            if all_decls.get_cloned(key) is .Some(list) {
+                list.push(file.to_u32())
+                all_decls.insert(key, list)
+            } else {
+                all_decls.insert(key, [file.to_u32()].to_vec())
+            }
+        }
+        gui.registered.for_each { name, at => winners.insert(name.clone(), (file, at)) }
+    }
+    let duplicate_decls: std.BTreeMap<Vec<u8>, Vec<u32>> = std.BTreeMap.new()
+    all_decls.for_each { name, list => if list.len() > 1 { duplicate_decls.insert(name.clone(), list.clone()) } }
+    let names_data: Vec<u8> = []
+    let names_off: Vec<u32> = Vec.with_capacity(winners.len() + 1)
+    let winning_file: Vec<u32> = Vec.with_capacity(winners.len())
+    let builder = content.kept.RowsBuilder.new(winners.len())
+    winners.for_each { name, place =>
+        names_off.push(names_data.len().to_u32())
+        names_data.push_bytes(name.view_of())
+        winning_file.push(place.0.to_u32())
+        builder.push(files[place.0].1.templates[place.1])
+    }
+    names_off.push(names_data.len().to_u32())
+    let (relayout, relayout_raw_len): (Vec<u8>, u32) = if !unlaid.is_empty() {
+        let raw = std.bytes.Bytes.new()
+        content.kept.Keep.put(RelayoutSource { files, unlaid }, mut raw)
+        let raw_bytes = std.bytes.Bytes.into_vec(move raw)
+        let raw_len = raw_bytes.len().to_u32()
+        let packed_relayout = (try codec.zstd.packed(.Light, raw_bytes.view_of())).ok() ?? raw_bytes
+        // As long as it was means that it lies there as it is, so what packs to just that length is not packed.
+        if packed_relayout.len() < raw_bytes.len() { (packed_relayout.view_of().to_vec(), raw_len) } else { (raw_bytes, raw_len) }
+    } else {
+        ([], 0)
+    }
+    let packed = builder.finish(relayout)
+    let mark = std.hash.xxh64(names_data, packed.mark())
+    for end in names_off { mark = content.kept.marked(mark, end) }
+    Guis {
+        names_data: names_data.view_of().to_vec(), names_off, mark, packed, winning_file, file_names
+        duplicate_decls, unaligned_refusals, default_sounds_val, text_box_names, all_refusals
+        comparisons, relayout_raw_len
+    }
 }
 /// The names of all files; a later file takes a name over.
 fn registry(files: [(str, Gui)]) -> std.BTreeMap<Vec<u8>, (u64, u64)> {
@@ -905,32 +983,86 @@ fn registry(files: [(str, Gui)]) -> std.BTreeMap<Vec<u8>, (u64, u64)> {
     all
 }
 fn template_at(files: [(str, Gui)], file: u64, at: u64) -> view Element from { files } { files[file].1.templates[at] }
-pub fn Guis.template(guis: Guis, name: [u8]) -> Option<view Element> from { guis } {
-    if named_place(guis.registered, content.parser.lower(name)) is .Some(place) { .Some(template_at(guis.files, place.0, place.1)) } else { .None }
+priv fn Guis.name_at(guis: Guis, at: u64) -> [u8] from { guis } {
+    guis.names_data[guis.names_off[at].to_u64()..guis.names_off[at + 1].to_u64()]
 }
-/// Where a name lies in a list that is sorted by name: the file and the place there.
-fn named_place(names: [(Vec<u8>, u64, u64)], wanted: [u8]) -> Option<(u64, u64)> {
-    let (low, high): (u64, u64) = (0, names.len())
+priv fn Guis.place(guis: Guis, wanted: [u8]) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, guis.winning_file.len())
     while low < high {
         let middle = (low + high) / 2
-        match std.slice.cmp(names[middle].0, wanted) {
+        match std.slice.cmp(guis.name_at(middle), wanted) {
             .Less => { low = middle + 1 }
             .Greater => { high = middle }
-            .Equal => return .Some((names[middle].1, names[middle].2))
+            .Equal => return .Some(middle)
         }
     }
     .None
 }
-pub fn Guis.text_box_named(guis: Guis, name: [u8]) -> bool {
-    for (_, gui) in guis.files { if gui.text_box_named(name) { return true } }
-    false
+/// Another one for other windows: whoever keeps what came of a window keeps it for as long as this is the same.
+pub fn Guis.mark(guis: Guis) -> u64 { guis.mark }
+/// For a piece with these windows in it (`content.kept.InPlace`).
+pub fn Guis.lift(mut guis: Guis) -> content.kept.Held { guis.packed.lift() }
+pub fn Guis.lay(mut guis: Guis, move held: content.kept.Held) { guis.packed.lay(move held) }
+/// For a second owner. What lies in a mapped file is not copied.
+pub fn Guis.twin(own: Guis) -> Guis needs { sys.files.Native } {
+    Guis {
+        names_data: own.names_data.clone(),
+        names_off: own.names_off.clone(),
+        packed: own.packed.twin(),
+        winning_file: own.winning_file.clone(),
+        file_names: own.file_names.clone(),
+        duplicate_decls: own.duplicate_decls.clone(),
+        unaligned_refusals: own.unaligned_refusals.clone(),
+        default_sounds_val: own.default_sounds_val.clone(),
+        text_box_names: own.text_box_names.clone(),
+        all_refusals: own.all_refusals.clone(),
+        comparisons: own.comparisons.clone(),
+        relayout_raw_len: own.relayout_raw_len,
+        mark: own.mark
+    }
 }
-/// With the file of each.
-pub fn Guis.refusals(guis: Guis) -> Vec<(str, Refusal)> {
-    let out: Vec<(str, Refusal)> = []
-    for (path, gui) in guis.files { for refusal in gui.refused { out.push((path.clone(), refusal.clone())) } }
+/// Whether a template of this name exists.
+pub fn Guis.has_template(guis: Guis, name: [u8]) -> bool { guis.place(content.parser.lower(name)) is .Some(_) }
+pub fn Guis.template(guis: Guis, name: [u8]) -> Option<Element> {
+    if guis.place(content.parser.lower(name)) is .Some(at) { .Some(guis.packed.take<Element>(at)) } else { .None }
+}
+/// The files that were read, in that order.
+pub fn Guis.file_names(guis: Guis) -> [str] from { guis } { guis.file_names }
+/// Sorted lowercase names of all winning templates.
+pub fn Guis.template_names(guis: Guis) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = Vec.with_capacity(guis.winning_file.len())
+    for at in 0..guis.winning_file.len() { out.push(guis.name_at(at).to_vec()) }
     out
 }
+/// Visits every winning template in sorted name order.
+pub fn Guis.for_each_template(guis: Guis, visit: (u64, Element) -> ()) {
+    guis.packed.for_each<Element> { idx, element => visit(idx, element) }
+}
+/// Names of all `TextSprite` elements across all loaded files.
+pub fn Guis.text_boxes(guis: Guis) -> std.BTreeSet<Vec<u8>> { guis.text_box_names.clone() }
+/// File paths declaring `name`, and the winning file index if registered.
+pub fn Guis.window_declarations(guis: Guis, name: [u8]) -> (Vec<str>, Option<u32>) {
+    let lower = content.parser.lower(name)
+    let winning: Option<u32> = if guis.place(lower) is .Some(at) { .Some(guis.winning_file[at]) } else { .None }
+    let files: Vec<str> = if guis.duplicate_decls.get_view(lower) is .Some(indices) {
+        [guis.file_names[idx.to_u64()].clone() for idx in indices.view_of()]
+    } else if winning is .Some(idx) {
+        [guis.file_names[idx.to_u64()].clone()].to_vec()
+    } else {
+        []
+    }
+    (files, winning)
+}
+/// The first `.Unaligned` refusal in any file at or after `from_file`.
+pub fn Guis.unaligned_from(guis: Guis, from_file: u32) -> Option<(str, Refusal)> {
+    for (file, refusal) in guis.unaligned_refusals {
+        if file >= from_file { return .Some((guis.file_names[file.to_u64()].clone(), refusal.clone())) }
+    }
+    .None
+}
+pub fn Guis.text_box_named(guis: Guis, name: [u8]) -> bool { guis.text_box_names.contains(name.to_vec()) }
+/// With the file of each.
+pub fn Guis.refusals(guis: Guis) -> Vec<(str, Refusal)> { guis.all_refusals.clone() }
 
 /// Reads files one after the other: elements without a name are counted through all of them.
 @derive(Copy, Default)
@@ -975,15 +1107,28 @@ priv fn laid(move files: Vec<(str, Gui)>, size: Option<[i32; 2]>) -> Guis {
     let count = files.len()
     let others = inherit_windows(mut files, count, mut tested)
     for own in move others { unlaid.push(own) }
-    let guis = Guis.new(files)
-    guis.unlaid = unlaid
-    if size is .Some(_) || !tested.needed { guis.comparisons = .Some(tested.comparisons) }
-    guis
+    let comparisons: Option<Comparisons> = if size is .Some(_) || !tested.needed { .Some(tested.comparisons) } else { .None }
+    Guis.pack_from(move files, move unlaid, comparisons)
 }
 /// What `read_layers_at` gives for another size. No file is read again.
 pub fn Guis.for_viewport(guis: Guis, viewport: [i32; 2]) -> Guis {
-    let files = guis.files.clone()
-    unlay(mut files, guis.unlaid)
+    if guis.relayout_raw_len == 0 { return guis.clone() }
+    let raw_len = guis.relayout_raw_len.to_u64()
+    let lies = guis.packed.beside()
+    let raw: Vec<u8> = if lies.len() == raw_len {
+        lies.to_vec()
+    } else {
+        let out = Vec.zeroed_u8(raw_len)
+        let unpacker = codec.zstd.Unpacker.new()
+        let written = (try unpacker.unpack(lies, mut out)).ok() ?? 0
+        assert written == raw_len
+        out
+    }
+    let at: u64 = 0
+    let read: Result<RelayoutSource, std.Malformed> = try content.kept.Keep.take(raw.view_of(), mut at)
+    let .Ok(source) = move read else { assert false }
+    let RelayoutSource { files, unlaid } = move source
+    unlay(mut files, unlaid)
     laid(files, .Some(viewport))
 }
 pub fn read_layers(layers: content.layers.Layers) -> Guis needs { content.Reading } fails { content.Failure } { read_layers_at(layers, .None)? }
@@ -1035,7 +1180,7 @@ priv fn read_into(layers: content.layers.Layers, mut files: Vec<(str, Gui)>, mut
 /// One file, whose elements without a name are counted from `unnamed` on; and how many there were.
 priv fn read_from(layers: content.layers.Layers, path: Vec<u8>, unnamed: i32) -> (Gui, i32) needs { content.Reading } fails { content.Failure } { read_file(layers.grammar(), layers.read(path)?, unnamed) }
 /// Only the files that may declare the window, or name it if none does. From an earlier opening if the files are the same.
-pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } { layers.kept("window-${content.layers.file_word(window)}", "1 ${game.text.quoted(window)}", { stack => try read_window(stack, window) })? }
+pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } { layers.kept("window-${content.layers.file_word(window)}", "3 ${game.text.quoted(window)}", { stack => try read_window(stack, window) })? }
 priv fn read_window(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } {
     let context = Context.new()
     let files: Vec<(str, Gui)> = []

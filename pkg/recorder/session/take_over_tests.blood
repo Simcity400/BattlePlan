@@ -587,10 +587,16 @@ priv fn assert_all_is_in(places: publish.session.Places, campaign: str, hours: u
 test "hours that only the spool has come in at Stop and at the next start, also behind a load that nobody has heard of" {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
         let campaign = publish.made.CAMPAIGN
-        for (by_stop, decides) in [(false, false), (false, true), (true, false), (true, true)] {
+        // In the last case somebody pressed Record for a campaign that the settings leave out, and the recorder stopped before the last load was decided about.
+        for (by_stop, decides, is_left_out) in [(false, false, false), (false, true, false), (true, false, false), (true, true, false), (false, true, true)] {
             let root = std.r#test.TempDir.with_prefix("spool-hours")?.keep()
             let first = publish.made.FIRST
             let places = session_with_journal(root, publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first, count: 400, load: 5, players: 1 }, publish.made.Stretch { branch: 2, first: first + 100, count: 60, load: 77, players: 1 }])?)?
+            if is_left_out {
+                let settings = record.settings.RecorderSettings.new()
+                settings.record_every_campaign = false
+                std.sys.Fs.write("$root/settings.json", settings.text())?
+            }
             // Two hours of the last branch, and two behind a save that was loaded then.
             let told = publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 62, load: 77, players: 1 }
             let loaded = publish.made.Stretch { branch: 3, first: publish.made.FIRST + 90, count: 2, load: 88, players: 1 }
@@ -971,5 +977,190 @@ test "retiring session folders keeps the published session numbers across record
             paths.push(path)
         }
         assert paths[0] == paths[1] && paths[0] == paths[2]
+    }
+}
+
+test "settle_campaigns asks undecided campaigns in load time order, not alphabetically" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("settle-order")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let places = publish.session.Places { session: path_in(root.path(), "sessions/1"), recordings: path_in(root.path(), "recordings") }
+        std.sys.Fs.make_dir_all(places.session)?
+        std.sys.Fs.make_dir_all(places.recordings)?
+        publish.session.begin_admissions(places, false)?
+        let alpha = "0000aaaa-0123-4567-89ab-0123456789ab"
+        let beta = "ffffbbbb-0123-4567-89ab-0123456789ab"
+        // beta loaded earlier (lower qpc via lower hour), alpha loaded later (higher qpc via higher hour).
+        let seg_alpha = publish.made.segment_for(alpha, 1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST + 50, count: 2, load: 90, players: 1 }])?
+        let seg_beta = publish.made.segment_for(beta, 1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST + 5, count: 2, load: 10, players: 1 }])?
+        publish.made.write_journal(path_in(places.session, alpha), 0, std.bytes.of_str(alpha), [seg_alpha], true)?
+        publish.made.write_journal(path_in(places.session, beta), 0, std.bytes.of_str(beta), [seg_beta], true)?
+        let asked: Vec<str> = []
+        let (pace, live) = (record.session.Pace.new(), publish.session.Live.new())
+        defer pace.close()
+        defer live.close()
+        let lent = publish.live.Lent { pace, beside: .None, installed: publish.made.an_installation() }
+        let inbox = Inbox.new()
+        let came = std.bytes.Bytes.new()
+        came.push_str(order_line(.Decided))
+        came.push_str(order_line(.Decided))
+        inbox.hear(mut came)
+        std.sync.Channel.close(inbox.lines)
+        let printed = provide { std.sys.Stdio.Capture } {
+            let _ = try settle_campaigns(mut live, places, lent, inbox)
+            std.sys.Stdio.Capture.stdout_text() ?? ""
+        }
+        inbox.close()
+        for line in game.text.lines(printed) {
+            if news_in(line.to_owned()) is .Some(.Undecided(loads)) { for one in loads { asked.push(one.campaign.clone()) } }
+        }
+        assert asked.len() >= 2 && asked[0] == beta && asked[1] == alpha
+    }
+}
+
+/// A discard that needs a revision of a recording which is no longer there.
+priv fn missing_checkpoint(places: publish.session.Places, campaign: str) needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused } {
+    let segment = publish.made.segment_for(campaign, 1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
+    let folder = path_in(places.session, campaign)
+    publish.made.write_journal(folder, 0, std.bytes.of_str(campaign), [segment], true)?
+    publish.session.write_json(path_in(folder, publish.live.WRITING_FILE), game.json.object([
+        ("before", game.json.list([game.json.of_u64(1), game.json.of_u64(100), game.json.of_text("00000000000000000000000000000000")]))
+        ("discarding", game.json.of_bool(true)), ("saved", .Null), ("target", game.json.of_text(places.recordings))
+    ]))?
+}
+
+test "a failed discard leaves the other campaign whole at Stop and after a crash" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let good = publish.made.CAMPAIGN
+        let bad = "1111abcd-0123-4567-89ab-0123456789ab"
+        for at_stop in [true, false] {
+            let root = std.r#test.TempDir.with_prefix("discard-blocked")?
+            defer std.r#test.TempDir.close_quiet(move root)
+            let segment = publish.made.segment_for(good, 1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
+            let places = session_with_journal(root.path(), move segment)?
+            missing_checkpoint(places, bad)?
+            let exit = record.settings.Exit.new()
+            defer exit.close()
+            let order = an_order(root.path(), places)
+            if at_stop {
+                let inbox = Inbox.new()
+                defer inbox.close()
+                let live = publish.session.Live.new()
+                defer live.close()
+                let naming = publish.session.Naming { texts: .None, settings: order.settings.clone(), exit }
+                let lent = publish.live.Lent { pace: inbox.pace, beside: .None, installed: publish.made.an_installation() }
+                let ended = finish_session(an_end(), root.path(), places, mut live, .Ok("packed"), naming, lent, inbox)?
+                assert ended.failed is .Some(why) && why.contains(bad) && ended.recordings.len() == 1
+            } else {
+                assert (try end_session(order, exit)) is .Err(refused) && refused.why.contains(bad)
+            }
+            let pending = path_in(places.session, WAITING_FILE)
+            assert waiting_ids(pending, read_status(pending) ?? .Null)? == [good.clone()]
+            assert publish.made.count_right_hours(publish.session.locate(places.recordings, good)? ?? "")? == 3
+            assert publish.session.written_campaigns(places.session)? == [bad.clone()]
+            // Even with only the discard left the session must be retried.
+            assert (try end_session(order, exit)).is_err()
+            assert !is_there(path_in(places.session, COMPLETED_FILE)) && publish.session.noted_discards(places.session)? == [bad.clone()]
+        }
+    }
+}
+
+test "a session interrupted after saving recovers as saved rather than waiting to be saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("killed-after-save")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let places = a_left_session(root.path())?
+        let campaign = publish.made.CAMPAIGN
+        // Simulate a kill between writing waiting.json (for a campaign being saved) and writing completed.json:
+        // Older recorders wrote the checkpoint but no list of save decisions in waiting.json.
+        let (pace, exit) = (record.session.Pace.new(), record.settings.Exit.new())
+        defer pace.close()
+        defer exit.close()
+        let naming = publish.session.Naming { texts: .None, settings: path_in(root.path(), "settings.json"), exit }
+        let lent = publish.live.Lent { pace, beside: .None, installed: publish.made.an_installation() }
+        let live = publish.session.Live.new()
+        let early = try publish.session.finalize_soon(places, mut live, naming, lent, { _ => .Recording }, { => true }, { => true }, { _ => .Ok(()) })
+        live.close()
+        let first = early?
+        assert first.recordings.len() == 1 && !publish.session.is_unsaved_recording(first.recordings[0])
+        publish.session.write_json(path_in(places.session, WAITING_FILE), game.json.object([
+            ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list([waiting_json(campaign, .None)]))
+        ]))?
+        let refused = provide { publish.made.Shut(".battleplan") } { try end_session(an_order(root.path(), places), exit) }
+        assert refused.is_err()
+        assert texts_at(read_status(path_in(places.session, WAITING_FILE)) ?? .Null, SAVES) == [campaign.clone()]
+        let _ = end_session(an_order(root.path(), places), exit)?
+        let completed = read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null
+        assert list_at(completed, "waiting").is_empty() && !texts_at(completed, "replays").is_empty()
+        let located = publish.session.locate(places.recordings, campaign)? ?? ""
+        assert !publish.session.is_unsaved_recording(located) && publish.session.unsaved(places.recordings, campaign)?.is_none()
+    }
+}
+
+test "a failed recovery keeps its decision to save the hours after a checkpoint" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("retry-save")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let places = a_left_session(root.path())?
+        let order = an_order(root.path(), places)
+        let campaign = publish.made.CAMPAIGN
+        let (pace, exit) = (record.session.Pace.new(), record.settings.Exit.new())
+        defer pace.close()
+        defer exit.close()
+        let naming = publish.session.Naming { texts: .None, settings: order.settings.clone(), exit }
+        let lent = publish.live.Lent { pace, beside: .None, installed: publish.made.an_installation() }
+        let live = publish.session.Live.new()
+        let early = try publish.session.finalize_soon(places, mut live, naming, lent, { _ => .Recording }, { => true }, { => true }, { _ => .Ok(()) })
+        live.close()
+        assert early?.later.contains(campaign) && publish.session.was_saved_in_session(places, campaign)
+        let refused = provide { publish.made.Shut(".battleplan") } { try end_session(order, exit) }
+        assert refused.is_err()
+        let pending = read_status(path_in(places.session, WAITING_FILE)) ?? .Null
+        assert texts_at(pending, SAVES) == [campaign.clone()]
+        let _ = end_session(order, exit)?
+        let completed = read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null
+        assert list_at(completed, "waiting").is_empty() && texts_at(completed, "replays").len() == 1
+        assert publish.made.count_right_hours(texts_at(completed, "replays")[0])? == 460
+        assert publish.session.unsaved(places.recordings, campaign)?.is_none()
+    }
+}
+
+test "a manual save leaves later hours waiting after a crash even if auto_save changed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        for (has_waiting, decided) in [(false, false), (true, false), (true, true), (false, true)] {
+            let root = std.r#test.TempDir.with_prefix("manual-save-crash")?
+            defer std.r#test.TempDir.close_quiet(move root)
+            let places = a_left_session(root.path())?
+            let campaign = publish.made.CAMPAIGN
+            let settings_file = path_in(root.path(), "settings.json")
+            let settings = record.settings.RecorderSettings.new()
+            settings.auto_save = decided
+            std.sys.Fs.write(settings_file, settings.text())?
+            // Player saved once manually at noon (writing.json has saved != null), then later hours arrived before a crash.
+            let (pace, exit) = (record.session.Pace.new(), record.settings.Exit.new())
+            defer pace.close()
+            defer exit.close()
+            let naming = publish.session.Naming { texts: .None, settings: settings_file.clone(), exit }
+            let lent = publish.live.Lent { pace, beside: .None, installed: publish.made.an_installation() }
+            let live = publish.session.Live.new()
+            let early = try publish.session.finalize_soon(places, mut live, naming, lent, { _ => .Recording }, { => true }, { => true }, { _ => .Ok(()) })
+            live.close()
+            let first = early?
+            assert first.recordings.len() == 1
+            // Simulate additional hours recorded after noon in a fresh capture of the same session.
+            publish.made.write_journal(path_in(places.session, campaign), 1, std.bytes.of_str(campaign), [
+                publish.made.segment_for(campaign, 1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST + 500, count: 3, load: 0, players: 1 }])?
+            ], true)?
+            if has_waiting || decided {
+                let waiting = game.json.object([("target", game.json.of_text(places.recordings)), ("waiting", game.json.list([waiting_json(campaign, .None)]))])
+                if decided { let _ = game.json.put(mut waiting, SAVES, game.json.of_texts([])) }
+                if !has_waiting { let _ = game.json.put(mut waiting, UNFINISHED, game.json.of_texts([campaign.clone()])) }
+                publish.session.write_json(path_in(places.session, if has_waiting { WAITING_FILE } else { COMPLETED_FILE }), waiting)?
+            }
+            let _ = end_session(an_order(root.path(), places), exit)?
+            let completed = read_status(path_in(places.session, COMPLETED_FILE)) ?? .Null
+            assert list_at(completed, "waiting").len() == 1 && texts_at(completed, "replays").is_empty()
+            assert publish.session.unsaved(places.recordings, campaign)?.is_some()
+        }
     }
 }

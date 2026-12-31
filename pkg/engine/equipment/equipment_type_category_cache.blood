@@ -5,12 +5,15 @@ pub struct CategoryCache {
     /// The state of the definitions that the answers belong to. Without one nothing may be asked.
     certificate: Option<(u64, u64, u64)> = .None
     answers: Map<(u64, u64), Result<bool, engine.memory.Refused>> = Map.new()
+    has_refused: bool = false
     /// The kinds that the question at hand came through.
     path: Vec<u64> = []
 }
 
+/// Before the questions of an hour. What couldn't be read is asked again: the game may only have been building it.
 pub fn CategoryCache.prepare(mut cache: CategoryCache, certificate: Option<(u64, u64, u64)>) {
-    if certificate.is_none() || cache.certificate != certificate { cache.answers.clear() }
+    if certificate.is_none() || cache.certificate != certificate { cache.answers.clear() } else if cache.has_refused { cache.answers.retain({ _, answer => answer.is_ok() }) }
+    cache.has_refused = false
     cache.certificate = certificate
     cache.path.clear()
 }
@@ -22,7 +25,10 @@ pub fn CategoryCache.allocated_bytes(cache: CategoryCache) -> u64 {
 pub fn CategoryCache.classify(mut cache: CategoryCache, pointer: u64, mask: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     cache.path.clear()
     let answer = try cache.classified(pointer, mask)
-    if answer is .Err(refused) && cache.certificate.is_some() && !cache.answers.contains((pointer, mask)) { cache.answers.insert((pointer, mask), .Err(refused.clone())) }
+    if answer is .Err(refused) && cache.certificate.is_some() && !cache.answers.contains((pointer, mask)) {
+        cache.answers.insert((pointer, mask), .Err(refused.clone()))
+        cache.has_refused = true
+    }
     answer?
 }
 

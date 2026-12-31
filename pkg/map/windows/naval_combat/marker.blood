@@ -49,7 +49,9 @@ priv fn card_text(mut card: map.base.Tooltip, desk: map.windows.land_combat.host
     }
     let member: [bool; 2] = [false, false]
     for side in 0u64..2 { member[side] = sea.takes_part(detail.sides[side].summary.countries, ours)? || sea.takes_part(detail.sides[side].summary.secondary_countries, ours)? }
-    let names = CountryNames.of(sea)
+    let slots: Vec<u32> = []
+    for side in 0u64..2 { for raw in detail.sides[side].summary.countries { if sea.desk.links.slot(raw) is .Some(slot) { slots.push(slot) } } }
+    let names = CountryNames.of(sea, slots)
     let text = ""
     for side in 0u64..2 {
         let convoys = 0i32

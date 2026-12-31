@@ -370,7 +370,7 @@ fn Surfaces.key(mut s: Surfaces, to: Option<draw.marks.Key>, key: window.input.K
     if s.all[i].body.chords.contains(own) {
         // One that is still held, from what opened the field, is no new shortcut.
         if repeat { return }
-        let pressed: Option<settings.keys.Key> = if is_modifier(key) { .None } else { .Some(key_of(key)) }
+        let pressed: Option<settings.keys.Key> = if is_modifier(key) { .None } else { .Some(app.base.key_of(key, .None, false)) }
         let held = s.mods_of(mods)
         s.push(surface, .Keys { key: own, pressed, mods: held })
         if pressed is .Some(what) { if settings.keys.Chord.of(what, held) is .Some(chord) { s.push(surface, .Chord { key: own, chord }) } }
@@ -465,44 +465,8 @@ fn Surfaces.note_mods(mut s: Surfaces, mods: window.input.Mods, router: ui.route
 }
 fn Surfaces.mods_of(s: Surfaces, mods: window.input.Mods) -> settings.keys.Mods { settings.keys.Mods { ctrl: mods.ctrl, shift: mods.shift, alt: mods.alt, logo: s.is_logo } }
 priv fn is_modifier(key: window.input.Key) -> bool { key is .ShiftLeft | .ShiftRight | .ControlLeft | .ControlRight | .AltLeft | .AltRight | .SuperLeft | .SuperRight }
-/// The chord of a key that goes down. The number block's plus and minus count as those of the letters: the router doesn't say where a key lies.
-pub fn chord_of(key: window.input.Key, mods: window.input.Mods) -> Option<settings.keys.Chord> { settings.keys.Chord.of(key_of(key), settings.keys.Mods { ctrl: mods.ctrl, shift: mods.shift, alt: mods.alt }) }
-priv fn key_of(key: window.input.Key) -> settings.keys.Key {
-    match key {
-        .Escape => .Escape
-        .Space => .Char(' ')
-        .Enter => .Enter
-        .Tab => .Tab
-        .Backspace => .Backspace
-        .Up => .Up
-        .Down => .Down
-        .Left => .Left
-        .Right => .Right
-        .PageUp => .PageUp
-        .PageDown => .PageDown
-        .Home => .Home
-        .End => .End
-        .Insert => .Insert
-        .Delete => .Delete
-        .Plus | .Equals => .Char('+')
-        .Minus => .Char('-')
-        .Slash => .Char('/')
-        _ => named_key(key)
-    }
-}
-/// Letters, digits, signs and `F1` to `F35` by their names.
-priv fn named_key(key: window.input.Key) -> settings.keys.Key {
-    let name: str = "${key.name()}"
-    if name.starts_with("F") && name.len() > 1 {
-        let number: Option<u8> = try std.num.parse_u8("${name[1..]}")
-        if number is .Some(n) { return .F(n) }
-    }
-    for text in [name, "${key.symbol()}"] {
-        let letters = [c for c in text.chars()]
-        if letters.len() == 1 { return .Char(if letters[0] >= 'A' && letters[0] <= 'Z' { letters[0] + 32 } else { letters[0] }) }
-    }
-    .Other(key.number())
-}
+/// The chord of a key that goes down.
+pub fn chord_of(key: window.input.Key, mods: window.input.Mods) -> Option<settings.keys.Chord> { settings.keys.Chord.of(app.base.key_of(key, .None, false), app.base.mods_of(mods)) }
 
 // What a screen reader asks for that is no press.
 

@@ -873,6 +873,7 @@ static void paused(bool reader) {
     Verdict v = judge(s);
     check(s.frames.size() == 1 && s.frames[0].loaded && s.frames[0].hour == came && s.frames[0].placement == (reader ? 1u : 0u) && s.frames[0].changed.size() == ROWS, "a paused game has one frame, of the hour it stands at, and that has every row: %zu frames", s.frames.size());
     check(v.torn + v.stale + v.broken_hours + v.numbers == 0 && s.hours == 0 && s.lost == 0, "all in it is right, and no hour ended or is lost");
+    check(has(r.status(), "\"hours\":1,\"dropped_frames\":0,") && has(r.status(), "\"updates_written\":0,\"hours_waiting\":0,"), "the status counts the paused hour and no updates");
     Recorder again(dll, folder + std::wstring(L"\\again"));
     truth.hours.clear();
     note_hour();
@@ -886,6 +887,7 @@ static void paused(bool reader) {
     bool each = s.frames.size() == 4;
     for (size_t i = 0; each && i < 4; i++) each = s.frames[i].hour == came + (int32_t)i && s.frames[i].loaded == (i == 0);
     check(each && s.hours == 3 && s.lost == 0 && v.torn + v.stale + v.broken_hours + v.numbers == 0, "played on, each hour comes once behind it, and the first world isn't read again: %zu frames, %llu hours", s.frames.size(), s.hours);
+    check(has(again.status(), "\"hours\":4,\"dropped_frames\":0,") && has(again.status(), "\"updates_written\":3,\"hours_waiting\":0,"), "the status counts the four recorded hours including the one at load");
     check_game();
 }
 static void foreign() {

@@ -14,7 +14,7 @@ pub fn recorder_window(words: [str]) -> Option<Option<str>> {
 }
 
 /// All that the window takes from outside.
-pub bundle Showing = { tray.panel.Painting, window.System, Forwarded, std.sys.Env }
+pub bundle Showing = { tray.panel.Painting, window.System, Forwarded, std.sys.Env, recorder.session.Native, sys.threads.Native }
 
 priv const PANEL: window.Id = window.Id { number: 1 }
 /// No window: `Redraw` of it only wakes the panel's task.
@@ -25,6 +25,12 @@ priv const NOBODY: window.Id = window.Id { number: 0 }
 /// Who plays the game under Proton gets the Windows recorder's own window instead. A game without a player's folder, or settings that can't be read, are said in the window, and the code is 1.
 pub fn run(data: Option<str>) -> u8 needs { Showing } {
     if !(std.os.target() is .Linux) { return 1 }
+    // The panel, its link, the font reader and the exit timer, plus the outstanding read of that link.
+    if recorder.session.too_few_threads(5) is .Some(why) {
+        std.sys.Stdio.eprintln(why)
+        window.dialog.alert(TITLE, why)
+        return 1
+    }
     let setup = setup_of(data) catch { refused => return show_reason(sys.process.Folders.from_env(), data, refused.why) }
     match (try recorder.native.Chosen.find(setup)) {
         .Ok(.Some(_)) => show_recorder(setup, data)
@@ -110,19 +116,19 @@ priv fn show_beside(
     let (is_done, is_telling) = (std.sync.Atomic<bool>.new(false), std.sync.Atomic<bool>.new(false))
     // The program's exit code, also when its tasks don't end in time.
     let exits = std.sync.Atomic<u8>.new(if follows { 0 } else { 1 })
-    scope {
-        let front = fork {
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
+        let front = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             let ended = show_panel(setup.folders, follows, told, words, asks, bell, fonts, exits)
             There.close()
             bell.ask(asks, .Leave)
             ended
-        }
-        let line = fork { if follows { provide { std.sys.Env.Fixed(variables.clone()) } { keep_following(setup, words, told) } } }
+        } }
+        let line = fork { if follows { provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Env.Fixed(variables.clone()) } { keep_following(setup, words, told) } } }
         let reads = fork {
             let _ = fonts.send(glyph.InstalledFonts.read(whereabouts))
             let _ = told.send(.Redraw(NOBODY))
         }
-        let ends = fork { end_in_time(is_done, is_telling, exits) }
+        let ends = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { end_in_time(is_done, is_telling, exits) } }
         if (try desk.run()) is .Err(refused) { std.sys.Stdio.eprintln("BattlePlan Recorder\u{2019}s window loop stopped: ${refused.why}") }
         There.close()
         let _ = told.send(.Redraw(NOBODY))
@@ -138,7 +144,7 @@ priv fn show_beside(
         is_done.store(true, .Release)
         std.tasks.Task.join_ok(move ends)
         code
-    }
+    } }
 }
 /// How long the window's tasks have to end after it has gone: a file may still be copied, or a disk sleep. Nothing of theirs has to be saved.
 priv const LONGEST_END: u64 = 2 * SECOND

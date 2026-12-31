@@ -34,7 +34,7 @@ fn tell_hour(mut parts: Parts, read: HourRead, stretch: collector.projection.Str
     let power = costs.telling(.Government) { mut times => tell_power(mut parts.government.power, read, stretch, parts.countries, parts.words, standing.no_politics.clone(), mut times) }
     let wars = costs.telling(.World) { mut times => parts.world.wars.tell(stretch, mut times) }
     let panels = costs.telling(.Army) { mut _times => tell_army(mut parts.army, read, stretch) }
-    let industry = costs.telling(.Production) { mut _times => parts.production.industry.tell(stretch, read.at_of(.Industry)) }
+    let industry = costs.telling(.Production) { mut _times => parts.production.industry.tell(stretch, read.at) }
     let clock = tell_clock(read.clock, read.counters, parts.combat.lines.sample(), parts.combat.construction.sample())
     let withheld = standing.withheld.clone()
     for one in move parts.countries.withheld.told() { withheld.push(move one) }

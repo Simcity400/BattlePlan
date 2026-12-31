@@ -112,7 +112,7 @@ pub const COMMANDS: Vec<Row> = [
     Row {
         name: "simulator setup"
         group: .Simulator
-        summary: "Makes a naval battle to simulate, as JSON to edit and a code to share."
+        summary: "Experimental. Makes a naval battle to simulate, as JSON to edit and a code to share."
         effect: .Read
         runs: .Here
         args: [spot("setup", .Text, "a BPN1 code, a JSON file, a fleet, `FLEET vs FLEET` (yours first; a fleet is TAG:YEAR, a ready-made enemy or a code) or `battle N` of the recording"), MODS, READ_AT]
@@ -124,7 +124,7 @@ pub const COMMANDS: Vec<Row> = [
     Row {
         name: "simulator run"
         group: .Simulator
-        summary: "Fights a naval battle many times with the game's maths: win chance, losses and why."
+        summary: "Experimental. Fights a naval battle many times with the game's maths: win chance, losses and why."
         effect: .Read
         runs: .Here
         args: [spot("setup", .Text, "as simulator_setup takes"), MODS, READ_AT, flag("battles", .Int, "at most this many").within(.AtLeast(1.0)), switch("full", "add each hour, every battle's losses and the settings used")]
@@ -136,7 +136,7 @@ pub const COMMANDS: Vec<Row> = [
     Row {
         name: "simulator search"
         group: .Simulator
-        summary: "Finds the best fleet for a goal by changing yours within limits and fighting each one."
+        summary: "Experimental. Finds the best fleet for a goal by changing yours within limits and fighting each one."
         effect: .Read
         runs: .Here
         args: [
@@ -158,7 +158,7 @@ pub const COMMANDS: Vec<Row> = [
     Row {
         name: "simulator catalogue"
         group: .Simulator
-        summary: "Lists the ships, parts, research and enemies to simulate with, and a recording's fleets and battles."
+        summary: "Experimental. Lists the ships, parts, research and enemies to simulate with, and a recording's fleets and battles."
         effect: .Read
         runs: .Here
         args: [flag("fields", .List, "only these lists (all of them is large)"), MODS, READ_AT]
@@ -176,7 +176,7 @@ pub const COMMANDS: Vec<Row> = [
         args: [flag("folder", .Path, "list this folder (default the folder the app's library lists)"), LIMIT, AFTER]
         actions: []
         errors: [known("library.noFolder", .Unavailable, "no library folder is set and none was given"), known("library.unreadable", .Failed, "the folder could not be listed")]
-        notes: ""
+        notes: "`format` is `current`, `older` (it opens as it is and updates are disabled in this build), `upgradable` (it opens, and `recording upgrade` brings it up to date), `tooOld` (made by an early BattlePlan, it can't be opened), `newer` (only a newer BattlePlan opens it) or `unknown` (`unread` says why)."
         example: "library list --limit 20"
     },
     Row {
@@ -214,6 +214,18 @@ pub const COMMANDS: Vec<Row> = [
         errors: joined([RECORDING_ERRORS, [REFUSED, known("recording.notChanged", .Failed, "the recording could not be changed; the message says why")]])
         notes: "A rename changes the file itself, from a headless session too. A flag set in a headless session is that session's own."
         example: "recording edit spain.battleplan --name \"Spain 1936\""
+    },
+    Row {
+        name: "recording upgrade"
+        group: .Library
+        summary: "Updates an older recording to this version's format, in place."
+        effect: .WritesFile
+        runs: .Here
+        args: [RECORDING]
+        actions: []
+        errors: joined([RECORDING_ERRORS, [known("recording.notUpgradable", .Refused, "the recording opens, but its format can't be upgraded"), known("recording.notUpgraded", .Failed, "the recording was not upgraded and is as it was; the message says why")]])
+        notes: "For files listed as `older`, this build refuses the update. For `upgradable` files it writes the recording itself, once a whole new file has been compared with the old one. Until then, and after a cancel or a failure, the old file is untouched. Older BattlePlan versions can't open it afterwards. A recording that is up to date already is left alone (`upgraded` is false). `--progress` tells the bytes done."
+        example: "recording upgrade spain.battleplan"
     },
     Row {
         name: "data datasets"
@@ -391,12 +403,12 @@ pub const COMMANDS: Vec<Row> = [
     Row {
         name: "app show"
         group: .App
-        summary: "Shows the map, the analytics pages, one page, or Settings."
+        summary: "Shows the map, the analytics pages, one page, the experimental naval simulator, or Settings."
         effect: .DrivesApp
         runs: .App
-        args: act([spot("place", .Text, "map, analytics, page:PAGE or settings[:SECTION]")])
+        args: act([spot("place", .Text, "map, analytics, simulator, page:PAGE or settings[:SECTION] (including settings:labs)")])
         actions: []
-        errors: [known("page.unknown", .Usage, "no page has that id or title"), known("section.unknown", .Usage, "Settings has no such section")]
+        errors: [known("page.unknown", .Usage, "no page has that id or title"), known("section.unknown", .Usage, "Settings has no such section"), known("simulator.disabled", .Refused, "The Naval Battle Simulator is off. Turn it on in Settings, Labs.")]
         notes: ""
         example: "app show page:economy"
     },
@@ -498,7 +510,7 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([TARGET, flag("button", BUTTON, "which button (default primary)"), switch("double", "double-click"), HOLD, flag("file", .Path, "for a button that opens a file window: the file or folder to give it"), ROLE, WITHIN])
         actions: []
-        errors: joined([UI_ERRORS, PATH_ERRORS, [known("ui.notActionable", .Usage, "the node takes no click"), NEEDS_FILE, known("ui.fileRefused", .Failed, "the app couldn't use the file given; the message says why")]])
+        errors: joined([UI_ERRORS, FILE_PATH_ERRORS, [known("ui.notActionable", .Usage, "the node takes no click"), NEEDS_FILE, known("ui.fileRefused", .Failed, "the app couldn't use the file given; the message says why")]])
         notes: ""
         example: "app click \"Play\""
     },
@@ -698,6 +710,7 @@ pub const COMMANDS: Vec<Row> = [
     dev("dev clock", "Reads the game's clock and the local country read-only as JSON lines, one per line read on stdin.", UNSTABLE, "dev clock --pid 1234"),
     dev("dev derived", "Rebuilds and checks a recording's derived forms.", UNSTABLE, "dev derived spain.battleplan"),
     dev("dev sizes", "Reports what each part of a recording costs on disk.", UNSTABLE, "dev sizes spain.battleplan"),
+    dev("dev check", "Reads every stored cell and reports whether the recording is intact.", UNSTABLE, "dev check spain.battleplan"),
     dev("dev metrics", "Reports a recording's capture metrics.", UNSTABLE, "dev metrics spain.battleplan"),
     dev("dev oracle", "Runs recorder oracle cases.", UNSTABLE, "dev oracle spain.battleplan spain.hoi4 --hour 1000"),
     dev("dev movement-oracle", "Runs the movement oracle.", UNSTABLE, "dev movement-oracle --report movement.json"),

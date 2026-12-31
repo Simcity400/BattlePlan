@@ -1,0 +1,66 @@
+namespace past
+
+/// How often the still files are read when somebody changes them meanwhile.
+const TRIES: u32 = 3
+
+/// Raids and straits of these runs, in one revision. The campaign's own files and no visual mod: what is told here is for everybody.
+fn tell_map(
+    own: campaign.open.Campaign, records: record.session.RecordedCampaign, files: campaign.content.Files, places: content.layers.ResolveOptions, shades: shade.Store, stops: Stops, lacking: Vec<u32>, mut memory: content.layers.Memory, mut writing: Writing, mut unpacker: record.file.Unpacker
+) needs { Telling } fails { NotTold } {
+    let on: view record.file.Recording = own.recording
+    let basis = basis_of(on, records, places, shades, stops, mut memory, mut unpacker)?
+    let made = try sections_of(on, lacking, basis, files, stops)
+    basis.release_effects(shades)
+    basis.close()
+    let sections = (move made)?
+    if stops.are_asked() || sections.is_empty() { return }
+    let runs = sections.len()
+    let _ = writing.put(move sections, [], .None, mut unpacker)?
+    writing.runs += runs
+}
+
+/// The still files of the map as the recording has them.
+priv fn basis_of(on: record.file.Recording, records: record.session.RecordedCampaign, places: content.layers.ResolveOptions, shades: shade.Store, stops: Stops, mut memory: content.layers.Memory, mut unpacker: record.file.Unpacker) -> map.world.Basis needs { Telling } fails { NotTold } {
+    let attempt: u32 = 0
+    loop {
+        attempt += 1
+        let pack = campaign.content.pack_of(on, mut unpacker) catch { content.Refused { why } => fail NotTold { why: why.clone() } }
+        let options = content.layers.ResolveOptions { is_for_map: true, ..places.clone() }
+        let mount = content.layers.mount_recorded_beside(campaign.content.mounted_as(records.identity), .Some(move pack), "", options, .Some(stops.files), mut memory, .None) catch { content.Failure { why, .. } => fail NotTold { why: why.clone() } }
+        memory.learn(mount)
+        let basis = map.world.Basis.load(move mount, load_ask(records, places), shades, stops.files) catch {
+            content.Failure { why, .. } => fail NotTold { why: why.clone() }
+            map.world.Changed { why } => {
+                if attempt >= TRIES { fail NotTold { why: why.clone() } }
+                continue
+            }
+        }
+        return move basis
+    }
+}
+/// Nothing is drawn, so the settings of the player and the size of the window are of no account.
+priv fn load_ask(records: record.session.RecordedCampaign, places: content.layers.ResolveOptions) -> map.world.LoadAsk {
+    let language = records.identity.language.clone()
+    let options = map.input.options_of(settings.map.ViewerOptions.new(), content.settings.map_display.ResolvedMapSettings.default(), records.capture_mode, true, false)
+    map.world.LoadAsk {
+        user_dir: places.user_dir.clone(), language: if language.starts_with("l_") { "${language[2..]}" } else { language }, game_version: records.identity.game_version.clone(), program: places.program.clone(), texture_quality: 0
+        opening: map.world.Opening { options, placement: .None, viewport: [64, 64], interface: true }, cache: if places.cache_dir.is_empty() || places.program.is_empty() { .None } else { .Some(campaign.content.kept_in(places.cache_dir)) }
+    }
+}
+
+priv fn sections_of(on: record.file.Recording, lacking: Vec<u32>, basis: map.world.Basis, files: campaign.content.Files, stops: Stops) -> Vec<(str, Vec<u8>)> needs { Telling } fails { NotTold } {
+    let .Some(digest) = basis.layers().mount.content_digest() else { fail NotTold { why: "not all of the campaign's files are at hand as they were" } }
+    let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore { defines: .Some(basis.rules), names: .Some(basis.names), states: .Some(basis.states) }, files.rules()) catch { content.Failure { why, .. } => fail NotTold { why: why.clone() } }
+    let notes: Vec<str> = []
+    let parts = map.world.Parts.nothing()
+    parts.unit_rules.push(map.reads.UnitRules.read(basis, mut notes))
+    parts.raids.push(map.raids.Raids.read(basis, mut notes) catch { content.Failure { why, .. } => fail NotTold { why: why.clone() } })
+    let out: Vec<(str, Vec<u8>)> = []
+    for run in lacking {
+        if stops.are_asked() { return [] }
+        if map.view.told_of_run(on, run, parts.world(basis), facts, digest, { => !stops.are_asked() }) is .Some(section) { out.push((map.view.told_section_of(run), section)) }
+    }
+    // What a file of the game didn't give stands in the sections as a reason, and would stay there.
+    if basis.layers().mount.is_unsound() { fail NotTold { why: "a file of the game changed or could not be read meanwhile" } }
+    out
+}

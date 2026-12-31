@@ -57,15 +57,13 @@ pub struct HourRead {
     pub launch: record.tables.domains.presentation.LaunchNavalBases
     /// For the panels of the divisions, which take a refusal as `.None`.
     pub transports: Result<Vec<engine.land.UnitRow>, engine.memory.Refused>
-    /// The table NewDivisionEquipment, told already. Without rows in the hour of the day in which the production's `Equipment` tells that of all divisions.
-    pub new_divisions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>
     /// These two read and tell in one. Empty in a map recording, else one of each.
     pub market: Vec<collector.observe.events.market.Tables>
     pub feed: Vec<record.tables.domains.events.EventFeedHistoryRow>
 }
 /// The hour as this part was read in it. **A part is told with the hour with which it was read,** or a table that was read before its time would be passed over as not due, and asked for in every hour from then on.
 ///
-///     parts.production.industry.tell(stretch, read.at_of(.Industry))
+///     parts.production.industry.tell(stretch, read.at)
 pub fn HourRead.at_of(read: HourRead, part: DailyPart) -> collector.projection.At { hour_of_part(read.at, read.owed, part) }
 
 /// The clock's row, whole in every hour, for the row names the hour. The samples are `Lines.sample` and `Construction.sample`, so the outputs are told first; by then the rows of `HourRead` may have moved on, so this takes only what it

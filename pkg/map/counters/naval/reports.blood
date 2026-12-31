@@ -1,0 +1,86 @@
+/// A merge reuses the result number and sets the date anew. Dismissing it as one country has no effect on the other.
+namespace map.counters.naval
+
+@derive(Copy, Eq)
+pub struct Report { pub id: u64, pub province: u32, appeared: i32, viewer: u32 }
+
+/// The game dispatches by viewer and location from the map, by viewer and number from the window.
+@derive(Copy, Eq, Ord)
+pub enum Dispatch { Province(u32), Result(u64) }
+
+/// The replay's dismissals in one recording and history, kept while the app is open.
+/// Keep the order of the clicks as well as the index so advancing time costs nothing.
+pub struct Dismissals {
+    priv latest: std.BTreeMap<(u32, Dispatch), i32> = std.BTreeMap.new()
+    priv clicks: Vec<(i32, (u32, Dispatch), Option<i32>)> = []
+}
+pub fn Dismissals.new() -> Dismissals { Dismissals {} }
+pub fn Dismissals.dismiss(mut own: Dismissals, viewer: u32, what: Dispatch, hour: i32) {
+    let key = (viewer, what)
+    let before = own.latest.get_cloned(key)
+    if before == .Some(hour) { return }
+    own.latest.insert(key, hour)
+    own.clicks.push((hour, key, before))
+}
+pub fn Dismissals.rewind(mut own: Dismissals, hour: i32) -> bool {
+    let before = own.clicks.len()
+    while !own.clicks.is_empty() && own.clicks[own.clicks.len() - 1].0 > hour {
+        let (_, key, previous) = own.clicks.pop() catch { std.NotFound {} => break }
+        if previous is .Some(when) { own.latest.insert(key, when) } else { let _ = own.latest.remove(key) }
+    }
+    own.clicks.len() != before
+}
+
+/// NNavy.COMBAT_RESULT_PRIORITY_DAY_TO_LIVE has already been applied at creation or merge, in the recorded mod stack.
+/// The game's daily sweep compares days, even for a battle which ended late in the day.
+fn ResultFacts.shows(facts: ResultFacts, hour: i32, cleared: Dismissals) -> bool {
+    if hour < facts.report.appeared || hour / game.time.HOURS_PER_DAY >= facts.retires / game.time.HOURS_PER_DAY { return false }
+    if cleared.clicks.is_empty() { return true }
+    // Use the click hour, even if the icon layer was hidden when the report merged or a new battle arrived.
+    let report = facts.report
+    for what in [Dispatch.Result(report.id), .Province(report.province)] {
+        if cleared.latest.get_cloned((report.viewer, what)) is .Some(when) && report.appeared <= when && when <= hour { return false }
+    }
+    true
+}
+
+/// The reports under one button, in province order, after dismissals and the daily sweep.
+@derive(Copy)
+struct Pile { province: u32, from: u64, to: u64, sprite: u64, frame: u32 }
+
+struct Reports {
+    piles: Vec<Pile> = []
+    reports: Vec<Report> = []
+    facts: Vec<ResultFacts> = []
+}
+fn Reports.clear(mut own: Reports) {
+    own.piles.clear()
+    own.reports.clear()
+}
+fn Reports.add(mut own: Reports, all: SeaResults, icon: ResultIcon, hour: i32, cleared: Dismissals) -> Option<Pile> {
+    let from_ = own.reports.len()
+    own.facts.clear()
+    for facts in all.visible[icon.results.from.to_u64()..icon.results.to.to_u64()] {
+        if !facts.shows(hour, cleared) { continue }
+        own.reports.push(facts.report)
+        own.facts.push(facts)
+    }
+    if own.facts.is_empty() { return .None }
+    // Usually the whole pile is still there. Its appearance was already determined when the layer was built.
+    let (sprite, frame) = if own.facts.len() == icon.results.len() { (icon.sprite, icon.frame) } else {
+        result_frame(own.facts, own.facts.len()) catch { record.Invalid { .. } => return .None }
+    }
+    let pile = Pile { province: icon.province, from: from_, to: own.reports.len(), sprite, frame }
+    own.piles.push(pile)
+    .Some(pile)
+}
+fn Reports.at(own: Reports, province: u32) -> Option<Pile> {
+    let at = std.slice.partition_point(own.piles, { pile => pile.province < province })
+    if at < own.piles.len() && own.piles[at].province == province { .Some(own.piles[at]) } else { .None }
+}
+pub fn SeaHits.reports_of(hits: SeaHits, first: u64) -> [Report] from { hits } {
+    for pile in hits.reports.piles {
+        if hits.reports.reports[pile.from].id == first { return hits.reports.reports[pile.from..pile.to] }
+    }
+    hits.reports.reports[0..0]
+}

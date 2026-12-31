@@ -97,8 +97,7 @@ priv fn read_file(words: content.script.Vocabulary, bytes: [u8], kind: Kind, reg
     for misread in read.misreads { notes.push(misread.text()) }
     ReadFile { read, notes }
 }
-priv fn append(mut database: content.military.doctrines.Database, words: content.script.Vocabulary, bytes: [u8], source: str, kind: Kind, registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames) {
-    let file = read_file(words, bytes, kind, registry, names)
+priv fn append(mut database: content.military.doctrines.Database, words: content.script.Vocabulary, file: ReadFile, source: str, kind: Kind, registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames) {
     for note in file.notes { database.notes.push("$source: $note") }
     if file.read.unsettled is .Some(cause) {
         database.unread = .Some("$source: doctrine names unread: ${cause.text()}")
@@ -151,12 +150,22 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
     let registry = content.military.technology.units.Registry.from_names(names)
     let folders: Vec<(Vec<u8>, Kind)> = [(std.bytes.of_str("common/doctrines/tracks"), Kind.Track), (std.bytes.of_str("common/doctrines/grand_doctrines"), Kind.Grand)]
     for folder in subdoctrine_folders(layers)? { folders.push((folder.clone(), Kind.Sub)) }
-    for folder in folders {
-        for path in layers.directory_files(folder.0, ".txt")? {
-            let bytes = layers.read(path)?
-            append(mut database, layers.words(), bytes, content.politics.shown(path), folder.1, registry, names)
+    let paths: Vec<(Vec<u8>, Kind)> = []
+    for folder in folders { for path in layers.directory_files(folder.0, ".txt")? { paths.push((path.clone(), folder.1)) } }
+    // Side by side, for no file is read otherwise because of another one. They are put down in their order.
+    let files = std.tasks.par_map(paths) { own => try read_path(layers, own.0, own.1, registry, names) }
+    let at: u64 = 0
+    for file in move files {
+        match move file {
+            .Ok(read) => append(mut database, layers.words(), read, content.politics.shown(paths[at].0), paths[at].1, registry, names)
+            .Err(failure) => fail failure
         }
+        at += 1
     }
+}
+priv fn read_path(layers: content.layers.Layers, path: [u8], kind: Kind, registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames) -> ReadFile needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    read_file(layers.words(), bytes, kind, registry, names)
 }
 priv const SUBDOCTRINES: str = "common/doctrines/subdoctrines"
 /// The folders in it by their names, then the folder itself.

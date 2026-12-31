@@ -51,6 +51,66 @@ test "hours that are dragged draw no stretch of a line anew" {
         }
     }
 }
+priv fn two_named(second: str) -> ChartGiven { chart_given(a_chart(2_000, a_spec(.Lines), [a_line("GER", 0, waves(2_000, 900)), a_line(second, 1, waves(2_000, 700))], 1), 90) }
+test "the plot stands still through play when a line with a long name goes, and takes the room at rest" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        for is_playing in [true, false] {
+            let state = ChartState { time: widget.core.Played { is_playing } }
+            let long = laid(chart_given(a_chart(2_000, a_spec(.Lines), [a_line("GER", 0, waves(2_000, 900)), a_line("A country with a long name", 1, waves(2_000, 700))], 1), 1), state, 900.0, .None, kit)
+            let before = long.plot.x1
+            let short = laid(chart_given(a_chart(2_000, a_spec(.Lines), [a_line("GER", 0, waves(2_000, 900)), a_line("ENG", 1, waves(2_000, 700))], 1), 2), state, 900.0, .Some(move long), kit)
+            assert if is_playing { short.plot.x1 == before } else { short.plot.x1 > before }
+            if !is_playing { continue }
+            // A name that is longer still gets its room over some pictures, and all of it in the end.
+            let ends: Vec<f32> = [before]
+            let next = short
+            for step in 0..40u64 {
+                next = laid(chart_given(a_chart(2_000, a_spec(.Lines), [a_line("GER", 0, waves(2_000, 900)), a_line("A country with a much longer name", 1, waves(2_000, 700))], 1), 3 + step), state, 900.0, .Some(move next), kit)
+                ends.push(next.plot.x1)
+            }
+            for i in 1..ends.len() { assert ends[i] <= ends[i - 1] }
+            assert ends[1] < before && ends[4] > ends[40] && ends[40] == ends[39]
+            // A picture that comes throws the layout away: what the page keeps of it leaves the plot where it is.
+            let kept = ChartState { time: widget.core.Played { is_playing } }
+            kept.settle(two_named("ENG"), next)
+            let anew = laid(two_named("ENG"), kept, 900.0, .None, kit)
+            assert anew.plot.x1 == ends[40]
+            // When time stops the plot stays; another hour that a hand sets has its own.
+            next = laid(two_named("ENG"), ChartState {}, 900.0, .Some(move next), kit)
+            assert next.plot.x1 == ends[40]
+            next = laid(two_named("ENG"), ChartState { time: widget.core.Played { jumps: 1 } }, 900.0, .Some(move next), kit)
+            assert next.plot.x1 > ends[40]
+        }
+    }
+}
+priv fn are_named(l: ChartLayout) -> bool { l.labels.all({ label => label.name is .Some(_) }) }
+priv fn flagged(first: str, second: str, stamp: u64) -> ChartGiven {
+    let lines: Vec<DraftLine> = [a_line("GER", 0, waves(2_000, 900)), a_line("ENG", 1, waves(2_000, 700))]
+    for i in 0..2u64 { lines[i].line.name = widget.family.named(if i == 0 { first } else { second }); lines[i].line.art = .Some(value.Art.of("flag-chain/1/T$i", "T$i")) }
+    chart_given(a_chart(2_000, a_spec(.Lines), move lines, 1), stamp)
+}
+test "names beside flags neither come nor go while time plays, whatever the lines of the hour are called" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let playing = ChartState { time: widget.core.Played { is_playing: true } }
+        let (short, long) = (("Iran", "Italy"), ("The very long name of a federation of states", "The very long name of a federation of isles"))
+        // A width at which the short names have room and the long ones don't.
+        let width: f32 = 300.0
+        while width < 1200.0 && !(are_named(laid(flagged(short.0, short.1, 1), ChartState {}, width, .None, kit)) && !are_named(laid(flagged(long.0, long.1, 2), ChartState {}, width, .None, kit))) { width += 20.0 }
+        assert width < 1200.0
+        let l = laid(flagged(short.0, short.1, 1), playing, width, .None, kit)
+        l = laid(flagged(long.0, long.1, 2), playing, width, .Some(move l), kit)
+        assert are_named(l)
+        l = laid(flagged(long.0, long.1, 2), playing, width, .None, kit)
+        assert !are_named(l)
+        l = laid(flagged(short.0, short.1, 3), playing, width, .Some(move l), kit)
+        assert !are_named(l)
+        // A hand that sets the hour gives it its own form.
+        l = laid(flagged(short.0, short.1, 4), ChartState { time: widget.core.Played { jumps: 1 } }, width, .Some(move l), kit)
+        assert are_named(l)
+    }
+}
 test "an hour that comes draws only the last stretch anew" {
     provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
         let kit = widget.family.Kit.new()
@@ -184,6 +244,34 @@ test "a chart that had no dates for a while has them again" {
             l = laid_in(given, ChartState {}, 900.0, way.1, .Some(move l), kit)
             assert dates_of(l) == dates
         }
+    }
+}
+test "a previous order among tied lines does not change which end labels fit" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let lines = [a_line("Equipment $i", i.to_u8(), [(START, known(0))]) for i in 0u64..24]
+        let given = chart_given(a_chart(100, a_spec(.Lines), move lines, 1), 1)
+        let previous = ChartState { labels: [value.RowKey.of("Equipment ${23 - i}") for i in 0u64..24] }
+        let kept = laid_in(given, previous, 520.0, 270.0, .None, kit)
+        let fresh = laid_in(given, ChartState {}, 520.0, 270.0, .None, kit)
+        assert !fresh.labels.is_empty() && fresh.labels.len() < given.now.lines.len()
+        let from_play = [label.line for label in kept.labels]
+        let from_start = [label.line for label in fresh.labels]
+        from_play.sort()
+        from_start.sort()
+        assert from_play == from_start
+
+        // A shared label for lines 0 and 2 still comes before line 1 when it shows line 2 first.
+        let shared = EndLabel { line: 2, with: [0], ..fresh.labels[0].clone() }
+        let other = EndLabel { line: 1, with: [], ..fresh.labels[0].clone() }
+        assert most_wanted(given.now, [shared, other], .None, false, 1) == [true, false]
+
+        // With highlighting off the followed line can share a label with another country.
+        given.now.spec.emphasis = false
+        given.now.spec.followed = .Some(value.RowKey.of("Equipment 2"))
+        let together = EndLabel { line: 1, with: [2], ..fresh.labels[0].clone() }
+        let earlier = EndLabel { line: 0, with: [], ..fresh.labels[0].clone() }
+        assert most_wanted(given.now, [together, earlier], .None, false, 1) == [true, false]
     }
 }
 test "a layer that has gone out of the hours shown has no label any more" {

@@ -17,6 +17,8 @@ pub struct Supply {
     priv prints: collector.workers.owners.Prints
     priv provinces: engine.land.ProvinceMemo
     priv trucks: TruckDemand
+    /// Whose trucks were withheld when it was read last, and since when.
+    priv owed: Vec<(u32, i32)>
     /// What the errands have brought, in the order of the errands. `.None` when it wasn't their hour.
     priv found: Option<Vec<Load>>
     pub withheld: collector.memory.Withheld
@@ -24,7 +26,7 @@ pub struct Supply {
 pub fn Supply.new() -> Supply {
     Supply {
         nodes: collector.sorties.Part.new(), trains: collector.sorties.Part.new(), selection: collector.workers.owners.Selection.staggered(0, false), prints: collector.workers.owners.Prints.new(), provinces: engine.land.ProvinceMemo.new()
-        trucks: TruckDemand { withheld_rows: 0, last_hour: .None, last_reason: .None }, found: .None, withheld: collector.memory.Withheld.nothing()
+        trucks: TruckDemand { withheld_rows: 0, last_hour: .None, last_reason: .None }, owed: [], found: .None, withheld: collector.memory.Withheld.nothing()
     }
 }
 
@@ -68,6 +70,15 @@ pub fn Supply.read(mut supply: Supply, at: collector.projection.At) needs { coll
     supply.note_trucks(at.hour, loads)
     supply.found = .Some(move loads)
 }
+/// The game works the trucks out a while after a hub was set or trucks came, so the number that didn't add up is asked for 1, 2, 4, 8 hours later and so on, and not only at the country's turn a day later.
+priv fn Supply.asks_again(supply: Supply, country: u32) -> bool {
+    for (owner, since) in supply.owed {
+        if owner != country { continue }
+        let hours = supply.selection.hour.to_i64() - since.to_i64()
+        return hours > 0 && hours & (hours - 1) == 0
+    }
+    false
+}
 /// Whose turn it is, and who is new. Answers whether every slot was read and the `(country_id, slot)` pairs seen in rising slot order.
 priv fn Supply.scan(mut supply: Supply, game: u64) -> (bool, Vec<(u32, u32)>) needs { engine.memory.Game } {
     let is_complete = false
@@ -82,6 +93,7 @@ priv fn Supply.scan(mut supply: Supply, game: u64) -> (bool, Vec<(u32, u32)>) ne
             }
             if found is .Ok(.Some(country)) {
                 supply.selection.scan(mut supply.prints, country.id, .Some(0))
+                if supply.asks_again(country.id) { supply.selection.select(country.id) }
                 scanned.push((country.id, slot))
             }
         }
@@ -168,6 +180,7 @@ pub fn Supply.forget(mut supply: Supply) {
     supply.nodes.forget()
     supply.trains.forget()
     supply.prints.forget()
+    supply.owed.clear()
     supply.found = .None
 }
 /// Whose rows the last hour told, for `SliceReads`: countries by their number. It is right between `tell` and the next `read`.
@@ -218,6 +231,10 @@ pub fn Supply.truck_demand(supply: Supply) -> TruckDemand { supply.trucks.clone(
 priv fn Supply.note_trucks(mut supply: Supply, hour: i32, loads: [Load]) {
     for load in loads {
         supply.trucks.withheld_rows += load.trains.vehicle_failures[1].to_u64()
+        for one in load.trains.rows {
+            let is_owed = supply.owed.any({ held => held.0 == one.country })
+            if one.required_trucks_raw.is_some() { if is_owed { supply.owed.retain({ held => held.0 != one.country }) } } else if !is_owed { supply.owed.push((one.country, hour)) }
+        }
         if load.trains.required_trucks_withheld is .Some(why) {
             supply.trucks.last_hour = .Some(hour)
             supply.trucks.last_reason = .Some(why.clone())

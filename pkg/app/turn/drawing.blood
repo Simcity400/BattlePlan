@@ -270,7 +270,12 @@ fn Screen.end_gpu_ahead(mut s: Screen) needs { wgpu.Gpu } { s.times.end_ahead(mu
 fn Screen.cancel_gpu_time(mut s: Screen) { s.times.cancel() }
 fn Screen.collect_gpu_times(mut s: Screen, wait_all: bool, mut out: Vec<wgpu.FrameTime>) needs { wgpu.Gpu } { s.times.collect(s.card, wait_all, mut out) }
 priv fn begin_gpu_in(mut frame: draw.Frame, card: wgpu.Card, mut times: wgpu.FrameTimes) needs { wgpu.Gpu } {
-    if times.is_on() { frame.record(card) { mut encoder => times.begin_in(mut encoder) } }
+    if !times.is_on() { return }
+    // In a list of its own: the map's commands go in front of the list that is open meanwhile, and would not be counted.
+    let encoder = card.encoder()
+    times.begin_in(mut encoder)
+    let finished = try encoder.finish()
+    match move finished { .Ok(commands) => frame.append_apart(move commands), .Err(_) => times.cancel() }
 }
 priv fn end_gpu_in(mut frame: draw.Frame, card: wgpu.Card, mut times: wgpu.FrameTimes) needs { wgpu.Gpu } {
     if times.is_recording() { frame.record(card) { mut encoder => times.end_in(mut encoder) } }
@@ -460,7 +465,7 @@ priv fn Screen.send_all(
     s.send_sheets(mut ui, mut page, mut windows, mut art, text, tokens, are_ramps_new, size, has_page, mut refused)?
     s.laps.lap(.Sheets)
     studio.release_gone(mut s.store)
-    maps.send(map_step, s.card, mut s.ring, mut s.frame)?
+    maps.send(windows, map_step, s.card, mut s.ring, mut s.frame)?
     stage.send(s.card, mut s.ring, mut s.frame, stage_scale)?
     ui.steps.clear()
     ui.news.clear()

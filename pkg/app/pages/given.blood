@@ -28,6 +28,7 @@ pub struct Given {
     pub is_welcome: bool = false
     pub brand: Option<draw.marks.ArtId> = .None
     pub mods: Mods = .Unread
+    pub different: Option<view settings.choices.ModFolder> = .None
     pub mod_notes: [str]
     pub countries: [ColouredCountry]
     pub is_countries_pending: bool = false

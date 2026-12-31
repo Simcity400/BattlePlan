@@ -382,8 +382,10 @@ pub fn produced_at(now: ProducedHour, earlier: Option<ProducedHour>, tenures: Op
     let asks = ProducedAsks { parts: [] }
     let (built_now, built_then): (Map<u32, u8>, Map<u32, u8>) = (Map.new(), Map.new())
     let is_restarted = if since is .Some(first) && start is .Some(hour) { first > hour } else { false }
+    let numbers = now.desk.countries(now.tables)
+    let numbers_then: Option<facts.shared.SlotCountries> = if measure != .Total && earlier is .Some(before) { .Some(before.desk.countries(before.tables)) } else { .None }
     for slot in asked_slots(now.desk, which) {
-        let countries = now.desk.ids_of(now.tables, slot)
+        let countries = numbers.of(slot)
         let parts = parts_made(now.tables, now.before, coverage, countries, counting, asks, measure == .Total, mut whys)
         if !counting.is_units { push_builders(now.tables, now.before, mut parts, mut built_now, mut whys) }
         if parts.is_empty() { continue }
@@ -392,7 +394,7 @@ pub fn produced_at(now: ProducedHour, earlier: Option<ProducedHour>, tenures: Op
         if measure != .Total && earlier is .Some(before) {
             // The country in the slot has to be the one of today without changing in between, and the hour one of this run in which production was read.
             let steady = if tenures is .Some(held) && start is .Some(hour) { held.slot_unchanged(slot, hour, now.at.hour) } else { true }
-            is_held = before.at.run == now.at.run && start.is_some() && produced_refused(before.tables) is .None && clock_of(before.tables).1 == start && before.desk.ids_of(before.tables, slot) == countries && steady
+            is_held = before.at.run == now.at.run && start.is_some() && produced_refused(before.tables) is .None && clock_of(before.tables).1 == start && (if numbers_then is .Some(own) { own.of(slot) == countries } else { false }) && steady
             if is_held && !is_restarted {
                 then = parts_made(before.tables, before.before, LineCoverage.at(before.tables), countries, counting, asks, false, mut whys)
                 if !counting.is_units { push_builders(before.tables, before.before, mut then, mut built_then, mut whys) }
@@ -434,12 +436,16 @@ pub struct ProducedDrawing {
     drawn: Map<u32, Vec<u32>>
     lines: Set<u64>
     built_by: Map<u32, u8>
+    /// By place in `standing`: what the sums of factories and dockyards are made of, where all of it is known.
+    sums: Vec<Option<SumsHeld>>
     walk: ProducedWalk
 }
+/// What a country that stands in its slot alone made of each type, in the order of their numbers, with who builds it, and what that comes to for factories and for dockyards.
+priv struct SumsHeld { types: Vec<(u32, u8, game.number.Wide)>, units: [game.number.Wide; 2], counts: [u64; 2] }
 pub fn ProducedDrawing.new(count: game.model.production_detail.ProducedCount, refits: bool, measure: Measure) -> ProducedDrawing { ProducedDrawing.of_parts(count, refits, measure, []) }
 /// Only the lines of these parts, `ONE_DESIGN` for those of all single designs.
 pub fn ProducedDrawing.of_parts(count: game.model.production_detail.ProducedCount, refits: bool, measure: Measure, parts: [u32]) -> ProducedDrawing {
-    ProducedDrawing { count, refits, measure, asks: ProducedAsks { parts: parts.to_vec() }, desk: facts.shared.Desk.empty(), standing: [], stands_at: Map.new(), coverage: .None, drawn: Map.new(), lines: Set.new(), built_by: Map.new(), walk: ProducedWalk.empty() }
+    ProducedDrawing { count, refits, measure, asks: ProducedAsks { parts: parts.to_vec() }, desk: facts.shared.Desk.empty(), standing: [], stands_at: Map.new(), coverage: .None, drawn: Map.new(), lines: Set.new(), built_by: Map.new(), sums: [], walk: ProducedWalk.empty() }
 }
 priv fn ProducedDrawing.counting(drawing: ProducedDrawing) -> Counting { Counting { is_units: drawing.count is .Units, refits: drawing.refits } }
 impl facts.sweep.Drawing for ProducedDrawing {
@@ -467,10 +473,16 @@ priv fn ProducedDrawing.draw(mut drawing: ProducedDrawing, before: ProducedTotal
     let moved_holders = past.whole || HOLDER_TABLES.any({ table => past.moved(table) || past.moves(table).stood })
     if moved_holders || drawing.coverage is .None {
         drawing.desk = facts.shared.Desk.of(past.tables, [.Holding, .Vacant], record.file.RunHour { run: 0, hour: past.hour })
-        drawing.standing = [(slot, drawing.desk.ids_of(past.tables, slot)) for slot in asked_slots(drawing.desk, .All)]
-        drawing.stands_at = Map.new()
-        for at in 0..drawing.standing.len() { for country in drawing.standing[at].1 { drawing.stands_at.insert(country, at.to_u32()) } }
-        is_anyone_new = true
+        let numbers = drawing.desk.countries(past.tables)
+        let standing: Vec<(u32, Vec<u32>)> = [(slot, numbers.of(slot)) for slot in asked_slots(drawing.desk, .All)]
+        // A country that only gets another name or colour has the same lines.
+        moved_holders = past.whole || drawing.coverage is .None || standing != drawing.standing
+        if moved_holders {
+            drawing.standing = move standing
+            drawing.stands_at = Map.new()
+            for at in 0..drawing.standing.len() { for country in drawing.standing[at].1 { drawing.stands_at.insert(country, at.to_u32()) } }
+            is_anyone_new = true
+        }
     }
     if drawing.measure != .Total {
         let (since, read) = clock_of(past.tables)
@@ -488,6 +500,7 @@ priv fn ProducedDrawing.draw(mut drawing: ProducedDrawing, before: ProducedTotal
         drawing.drawn = Map.new()
         drawing.lines = Set.new()
         drawing.built_by = Map.new()
+        drawing.sums = [.None for _ in 0..drawing.standing.len()]
         for at in 0..drawing.standing.len() { drawing.put_slot(at, past.tables, before, coverage, mut whys, mut out) }
         return
     }
@@ -536,7 +549,10 @@ priv fn ProducedDrawing.draw_moved(mut drawing: ProducedDrawing, before: Produce
             if !is_part_of_sum && !drawing.asks.takes(key.1) { continue }
             let .Some(at) = drawing.stands_at.get_cloned(key.0) else { continue }
             if drawing.standing[at.to_u64()].1.len() != 1 { note_place(mut whole, at); continue }
-            if is_part_of_sum { note_place(mut summed, at) }
+            if is_part_of_sum {
+                note_place(mut summed, at)
+                drawing.take_moved(at.to_u64(), key, if values.holds(row) { .Some(value_at(values, row, counting)) } else { .None }, before, is_total)
+            }
             if !drawing.asks.takes(key.1) || whole.contains(at) { continue }
             let now: Option<Produced> = if values.holds(row) { .Some(value_at(values, row, counting)) } else { .None }
             drawing.put_one(at, key, now, before, is_total, mut whys, mut out)
@@ -547,6 +563,7 @@ priv fn ProducedDrawing.draw_moved(mut drawing: ProducedDrawing, before: Produce
         let words: view facts.kit.TableAt = past.at(facts.kit.LEXICAL_TOKENS)
         let has_named = false
         for row in past.moves(facts.kit.LEXICAL_TOKENS).all() { if drawing.built_by.remove(words.key(row).low.to_u32()) is .Some(_) { has_named = true } }
+        if has_named { drawing.sums = [.None for _ in 0..drawing.standing.len()] }
         if has_named { for at in 0..drawing.standing.len() { if drawing.standing[at].1.len() == 1 { note_place(mut summed, at.to_u32()) } else { note_place(mut whole, at.to_u32()) } } }
     }
     if drawing.asks.designs() {
@@ -556,6 +573,8 @@ priv fn ProducedDrawing.draw_moved(mut drawing: ProducedDrawing, before: Produce
         for row in past.moves(facts.kit.PRODUCTION_TOTALS).all() { let key = totals.key(row); note_design(mut moved, (key.high >> 8).to_u32(), variant_of(key)) }
         let sites: view facts.kit.TableAt = past.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
         for row in past.moves(facts.kit.ROCKET_PRODUCTION_OUTPUT).all() { let key = sites.key(row); note_design(mut moved, key.high.to_u32(), key.low) }
+        moved.sort()
+        moved.dedup()
         for (country, part) in moved {
             let .Some(at) = drawing.stands_at.get_cloned(country) else { continue }
             if drawing.standing[at.to_u64()].1.len() != 1 { note_place(mut whole, at) }
@@ -565,6 +584,8 @@ priv fn ProducedDrawing.draw_moved(mut drawing: ProducedDrawing, before: Produce
         }
     }
     for at in summed { if !whole.contains(at) { drawing.put_sums(at, past.tables, before, is_total, mut whys, mut out) } }
+    // Not all that moved of them was looked at.
+    for at in whole { drawing.sums[at.to_u64()] = .None }
     for at in whole { drawing.put_slot(at.to_u64(), past.tables, before, coverage, mut whys, mut out) }
 }
 priv fn note_place(mut places: Vec<u32>, at: u32) { if (places.is_empty() || places[places.len() - 1] != at) && !places.contains(at) { places.push(at) } }
@@ -572,8 +593,8 @@ priv fn note_place(mut places: Vec<u32>, at: u32) { if (places.is_empty() || pla
 priv fn note_design(mut moved: Vec<(u32, u32)>, country: u32, variant: u64) {
     if (variant >> 32).to_u32() & DESIGN_BAND != 0 { return }
     let own = (country, design_part(variant))
-    // The purposes of a design follow each other.
-    if (moved.is_empty() || moved[moved.len() - 1] != own) && !moved.contains(own) { moved.push(own) }
+    // The purposes of a design follow each other. One that comes again is taken out when all are there.
+    if moved.is_empty() || moved[moved.len() - 1] != own { moved.push(own) }
 }
 /// One type or design of a country that stands in its slot alone. `now`: what this run counted, or nothing when it has no row for it.
 priv fn ProducedDrawing.put_one(mut drawing: ProducedDrawing, at: u32, key: (u32, u32), now: Option<Produced>, before: ProducedTotals, is_total: bool, mut whys: Whys, mut out: facts.kit.Points) {
@@ -598,11 +619,50 @@ priv fn ProducedTotals.counted(before: ProducedTotals, key: (u32, u32), counting
     let place = counting.place() * 2
     .Some(if before.made.before(key, place + 1) > 0 { Produced.not(BEFORE_A_LOAD) } else { Produced.known(before.made.before(key, place)) })
 }
+/// Takes on what a type of a country has come to, in the sums that it is part of. Where that is not known, or it is a type that they lack, they are added up anew (`put_sums`).
+priv fn ProducedDrawing.take_moved(mut drawing: ProducedDrawing, at: u64, key: (u32, u32), now: Option<Produced>, before: ProducedTotals, is_total: bool) {
+    let .Some(own) = std.mem.replace(mut drawing.sums[at], .None) else { return }
+    let held = own
+    let .Some(made) = now else { return }
+    let earlier: Option<Produced> = if is_total { before.counted(key, drawing.counting()) } else { .None }
+    let sum = if earlier is .Some(other) { plus(other, made) } else { made }
+    if sum.unknown != 0 || (try sum.units.to_i64()) is .Err(_) { return }
+    let place = held.types.view_of().partition_point({ one => one.0 < key.1 })
+    if place == held.types.len() || held.types[place].0 != key.1 { return }
+    let (part, by, was) = held.types[place]
+    held.types[place] = (part, by, sum.units)
+    if by != BY_NOBODY { held.units[by.to_u64() - 1] = held.units[by.to_u64() - 1].wrapping_add(sum.units.wrapping_sub(was)) }
+    drawing.sums[at] = .Some(move held)
+}
+/// The sums of these parts, if all of it is known: who builds each type and how much was made of it.
+priv fn ProducedDrawing.sums_of(drawing: ProducedDrawing, parts: [PartMade]) -> Option<SumsHeld> {
+    let held = SumsHeld { types: [], units: [game.number.Wide.ZERO; 2], counts: [0u64; 2] }
+    for one in parts {
+        if one.part == EVERY_TYPE || one.part == MILITARY_TYPES || one.part == DOCKYARD_TYPES || is_design_part(one.part) { continue }
+        let by = drawing.built_by.get_cloned(one.part) ?? BY_UNKNOWN
+        if by == BY_UNKNOWN || one.amount.told != .Known { return .None }
+        held.types.push((one.part, by, one.amount.units))
+        if by == BY_NOBODY { continue }
+        held.units[by.to_u64() - 1] = held.units[by.to_u64() - 1].wrapping_add(one.amount.units)
+        held.counts[by.to_u64() - 1] += 1
+    }
+    .Some(held)
+}
 /// What factories and dockyards made of all types of a country that stands in its slot alone.
 priv fn ProducedDrawing.put_sums(mut drawing: ProducedDrawing, at: u32, tables: facts.kit.Tables, before: ProducedTotals, is_total: bool, mut whys: Whys, mut out: facts.kit.Points) {
     let slot = drawing.standing[at.to_u64()].0
+    let known: Option<([game.number.Wide; 2], [u64; 2])> = if drawing.sums[at.to_u64()] is .Some(held) { .Some((held.units, held.counts)) } else { .None }
+    if known is .Some((units, counts)) {
+        for place in 0..2u64 {
+            let part = if place == 0 { MILITARY_TYPES } else { DOCKYARD_TYPES }
+            if !drawing.asks.takes(part) { continue }
+            if counts[place] > 0 { drawing.put_part(slot, part, Amount.known(units[place]), whys, mut out) } else if drawing.lines.contains(facts.shared.part_line(slot, part)) { out.put(facts.shared.part_line(slot, part), .Absent) }
+        }
+        return
+    }
     let parts = parts_made(tables, before, NO_COVERAGE, drawing.standing[at.to_u64()].1, drawing.counting(), ProducedAsks { parts: [MILITARY_TYPES] }, is_total, mut whys)
     push_builders(tables, before, mut parts, mut drawing.built_by, mut whys)
+    drawing.sums[at.to_u64()] = drawing.sums_of(parts)
     for part in [MILITARY_TYPES, DOCKYARD_TYPES] {
         if !drawing.asks.takes(part) { continue }
         if parts.find_index({ one => one.part == part }) is .Some(place) { drawing.put_part(slot, part, parts[place].amount, whys, mut out) } else if drawing.lines.contains(facts.shared.part_line(slot, part)) { out.put(facts.shared.part_line(slot, part), .Absent) }

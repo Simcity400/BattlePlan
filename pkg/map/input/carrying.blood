@@ -13,16 +13,21 @@ fn LiveMap.carry_out(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
         own.look_freely()
         return false
     }
-    own.follow_flags(source)
+    own.follow_counters(given, source)
     // They lie beside the map while its windows look at them.
     let flags = std.mem.replace(mut own.flags, [])
     let is_other = own.carry_with(given, source, now, extent, flags)
     own.flags = move flags
     is_other
 }
-/// Copies the flags when another hour has other ones: a window shows a country's flag by its number or by the name of the picture.
-priv fn LiveMap.follow_flags(mut own: LiveMap, source: map.view.Source) {
+/// Copy the flags only when the new hour has different ones.
+priv fn LiveMap.follow_counters(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source) {
     let made = map.layers.counters.Made.of(own.view_[0].slot.layers, own.view_[0].slot.hour(source.held.history))
+    if own.over[0].windows[MAIN_WINDOW].selection is .Some(.NavalResult(_)) {
+        own.reports.follow(given)
+    } else {
+        own.reports.key = .None
+    }
     let .Some(countries) = made.countries else { return }
     if !own.flags.is_empty() && own.flags[0].0 == countries.flag_stamp { return }
     let fresh = (countries.flag_stamp, countries.flags.clone())
@@ -40,6 +45,7 @@ priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: m
     if own.limits.asks_first {
         // The game asks before a wing leaves its army; here nobody can order anything, so either answer only closes the question.
         own.limits.asks_first = false
+        own.reports.province = .None
         own.over[0].question.ask(words_for(basis, map.counters.base.AIR_ORDER_TITLE), words_for(basis, map.counters.base.AIR_ORDER_TEXT))
     }
     let under: Vec<map.input.heard.UnderChange> = [own.under(given, art, change.at) for change in own.ear.changes]
@@ -328,7 +334,8 @@ fn LiveMap.drag_window(mut own: LiveMap, under: [map.input.heard.UnderChange]) {
     let list: Option<map.windows.land_combat.host.ScrollTarget> = if own.over[0].windows[slot].drawn() is .Some(drawn) { drawn.list_at(at) } else { .None }
     let sum = 0.0f32
     for one in own.ear.lines { sum += one }
-    if list is .Some(target) && sum != 0.0f32 { own.over[0].windows[slot].scroll(target, if sum < 0.0f32 { 1 } else { -1 }, true) }
+    let step = own.limits.notches.step(sum, .Lines)
+    if list is .Some(target) && step != 0 { own.over[0].windows[slot].scroll(target, -step, true) }
     own.ear.lines.clear()
 }
 fn LiveMap.present_question(mut own: LiveMap, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput) -> bool needs { sys.maths.C, sys.maths.C64 } {
@@ -403,8 +410,8 @@ fn LiveMap.click_through(mut own: LiveMap, given: map.view.MapGiven, source: map
             }
             .Control { control, is_secondary } => if !(is_closed && control.pane() == .Some(.Modes)) { own.press_control(given, now, control, is_secondary) }
             .Window(slot, at) => own.click_window(slot, at, mods)
-            .Question(control) => if !(control is .Window) { own.over[0].question.close() }
-            .AirOrder { at, on } => own.order_air(given, at, on, mods)
+            .Question(control) => if !(control is .Window) { own.answer_reports(control) }
+            .AirOrder { at, on } => if on is .Report(id) { own.right_report(given, id) } else { own.order_air(given, at, on, mods) }
             .Counter(unit) => own.click_counter(unit, mods)
             .Map(at) => own.click_map(given, source, now, at, mods)
             .Box { from_, to } => own.click_box(given, from_, to, mods)
@@ -437,7 +444,14 @@ fn LiveMap.press_control(mut own: LiveMap, given: map.view.MapGiven, now: MapNow
 fn LiveMap.click_window(mut own: LiveMap, slot: u64, at: u64, mods: window.input.Mods) {
     let .Some(drawn) = own.over[0].windows[slot].drawn() else { return }
     if at >= drawn.clicks.len() { return }
+    // Division buttons carry the unit's recorded id, even when it shares a map counter.
+    if drawn.clicks[at].division() is .Some(unit) {
+        let hit = map.gui.sprites.UnitHit { ours: true, port: false, rect: drawn.clicks[at].rect, kind: .Division, members: [unit], layer: 0, plate: .None }
+        own.ask_click(.Counter(move hit), mods)
+        return
+    }
     let (path, rect) = (drawn.clicks[at].path.clone(), drawn.clicks[at].rect)
+    if slot == MAIN_WINDOW && drawn.dismiss == .Some(rect) { own.dismiss_open_report() }
     own.over[0].windows[slot].set_modifiers(mods.shift, mods.ctrl)
     let _ = own.over[0].windows[slot].click(path, rect)
     own.is_restless = true
@@ -450,6 +464,10 @@ fn LiveMap.press_keys(mut own: LiveMap, given: map.view.MapGiven, now: MapNow) {
         match target {
             .Control(key) => if map.windows.controls.Control.of_key(key) is .Some(control) { own.press_control(given, now, control, is_secondary) }
             .Window(key) => {
+                if key == "dismiss" && own.over[0].windows[MAIN_WINDOW].drawn() is .Some(drawn) && drawn.dismiss.is_some() {
+                    own.dismiss_open_report()
+                    own.report_sound(given, "navalcombatresultswindow", "dismiss_button")
+                }
                 let _ = own.over[0].windows[MAIN_WINDOW].press(key)
                 own.is_restless = true
             }
@@ -564,6 +582,9 @@ fn LiveMap.click_map(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
     let hit = own.over[0].hit(given.world, art, point)
     // Whoever walks or flies looks around with a click, unless it is on a battle or a counter.
     if own.eye.is_free() && !(hit is .Some(.LandBattle(_)) | .Some(.SeaBattle(_))) { return }
+    if hit is .Some(.SeaBattle(at)) && own.over[0].counters.canvas.hits.battles[at.to_u64()].selection is .NavalResult(_) {
+        own.report_sound(given, map.gui.files.NAVAL_RESULT_WINDOW, "bg_btn")
+    }
     if own.begin_map_click(hit, point) { return }
     let .Some(found) = hit else {
         own.click_ground(given, source, now, at, mods)

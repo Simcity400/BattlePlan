@@ -59,6 +59,8 @@ pub struct Bars {
     priv is_inner_held: bool = false
     /// The playhead was let go in this turn: it stands where it was left and does not glide there.
     priv is_let_go: bool = false
+    /// Since when the picture stands at another hour than the one to which somebody has gone.
+    priv fetches_from: Option<f64> = .None
     priv peek_until: Option<f64> = .None
     priv is_peek_blocked: bool = false
     priv pulled_width: Option<f32> = .None
@@ -229,7 +231,7 @@ fn Bars.model_stamp(bars: Bars, given: Given, look: Look) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     d.u64(given.app.changes())
     d.u64(look.cx.look)
-    for on in [bars.is_unfolded, bars.still.is_held, given.is_country_pending, given.has_map] { d.u8(if on { 1 } else { 0 }) }
+    for on in [bars.is_unfolded, bars.still.is_held, bars.still.has_upgrade_all, given.is_country_pending, given.has_map] { d.u8(if on { 1 } else { 0 }) }
     // Its number: another card has another copy of it, and a sheet that names the old one is refused.
     d.u32(if given.brand is .Some(art) { art.number } else { std.u32.MAX })
     d.text(bars.search.text)
@@ -397,7 +399,7 @@ fn Bars.goals(bars: Bars, state: settings.app.App, side: f32, over: f32) -> Goal
     let is_playing = if sample is .Some(own) { own.playing } else { false }
     let is_jump = bars.overlay.mode is .Controls && !bars.overlay.is_sought && bars.motion.seek is .None
     Goals {
-        side, over, page: bars.gliding_page(), is_playing, position: if sample is .Some(own) { .Some(own.position) } else { .None }, is_followed: is_playing || is_jump || bars.is_let_go || state.playback() is .Scrubbing(_), is_editing: bars.model.is_editing
+        side, over, page: bars.gliding_page(), position: if sample is .Some(own) { .Some(hand_of(own, state.hand())) } else { .None }, is_followed: is_playing || is_jump || bars.is_let_go || state.playback() is .Scrubbing(_), is_editing: bars.model.is_editing
         level: if bars.model.transport.is_empty() { 0.0 } else { (bars.model.transport[0].level ?? 0).to_f32() }, is_map_speed: state.speed_surface() is .Map, actions: bars.model.actions, expanded: if state.page() is .Analytics { state.expanded() } else { .None }
     }
 }
@@ -473,6 +475,8 @@ fn Bars.sense_of(bars: Bars, act: draw.acts.BarAct) -> ui.route.Sense {
         .Search => ui.route.Sense { keeps: ui.route.Keeps { across: true, down: true, escape: !bars.search.text.is_empty() }, ..ui.route.Sense.FIELD }
         .PageName => ui.route.Sense { keeps: ui.route.Keeps { across: true, down: true, escape: true }, ..ui.route.Sense.FIELD }
         .Upgrade(_) => ui.route.Sense.HOVER
+        // One that is held says why, to the keyboard as well.
+        .BeginUpgrade(at) => if bars.row_at(at) is .Some(i) && bars.laid.rows[i].format.is_held() { ui.route.Sense { stops: true, ..ui.route.Sense.HOVER } } else { ui.route.Sense.CLICK }
         .Update => if bars.update.is_empty() || bars.update[0].step is .None { ui.route.Sense.HOVER } else { ui.route.Sense.CLICK }
         .Scrim => ui.route.Sense { clicks: true }
         .Line(at) => if bars.model.shelf.lines[at.to_u64()] is .Note { reason, .. } { if reason is .None { ui.route.Sense.HOVER } else { ui.route.Sense.CLICK } } else { ui.route.Sense.CLICK }
@@ -546,6 +550,10 @@ fn Bars.take_playhead(mut bars: Bars, state: settings.app.App, look: Look, dt: f
     bars.knob_at = g.knob_box(look.c())
     bars.hold.put_places(bars.model.line[0], bars.now, g, bars.keys, look.c(), mut bars.line_places)
 }
+/// So long, in seconds, the handle stands at another hour than the picture until that hour is written beside it: two beats of a screen.
+const SAYS_AFTER: f64 = 0.022
+/// Where the handle stands: under the finger, or at the hour to which somebody has gone, at once and whatever the picture still shows. What the plate says is the picture's hour. While time plays it goes with the picture.
+fn hand_of(shown: game.time.Sample, hand: Option<game.time.Sample>) -> f64 { if hand is .Some(own) && !own.playing && own.branch == shown.branch { own.position } else { shown.position } }
 /// The hour that counts, and where the playhead stands while it is on its way there.
 fn Bars.take_hour(mut bars: Bars, state: settings.app.App) needs { sys.maths.C64 } {
     if bars.model.line.is_empty() {
@@ -555,7 +563,10 @@ fn Bars.take_hour(mut bars: Bars, state: settings.app.App) needs { sys.maths.C64
     let hours = bars.model.line[0].hours
     let sample = state.sample()
     let position = (if sample is .Some(own) { own.position } else { hours.first }).clamp(hours.first, hours.last)
-    bars.now = Playhead { position, drawn: bars.motion.drawn(position).clamp(hours.first, hours.last), is_on: sample is .Some(_) && hours.last > hours.first, is_playing: if sample is .Some(own) { own.playing } else { false }, dim: bars.motion.edit.value() }
+    let hand = (if sample is .Some(own) { hand_of(own, state.hand()) } else { hours.first }).clamp(hours.first, hours.last)
+    let is_fetching = hand.floor() != position.floor()
+    bars.fetches_from = if !is_fetching { .None } else { .Some(bars.fetches_from ?? bars.now_at) }
+    bars.now = Playhead { position, drawn: bars.motion.drawn(hand).clamp(hours.first, hours.last), fetches: if bars.fetches_from is .Some(from) && bars.now_at - from >= SAYS_AFTER { .Some(hand) } else { .None }, is_on: sample is .Some(_) && hours.last > hours.first, is_playing: if sample is .Some(own) { own.playing } else { false }, dim: bars.motion.edit.value() }
 }
 /// Works out what is pointed at, held and has the keyboard, and how far each hover has come.
 fn Bars.light(mut bars: Bars, given: Given, look: Look, router: ui.route.Router, dt: f32) needs { sys.maths.C64 } {
@@ -593,7 +604,6 @@ fn Bars.light(mut bars: Bars, given: Given, look: Look, router: ui.route.Router,
     bars.lit.focused = focused
     bars.lit.step = step
 
-    bars.going.paused = bars.motion.play.value()
     bars.going.filled = bars.motion.level.value()
     if bars.going.was_speed != bars.motion.was_speed { bars.going.was_speed = bars.motion.was_speed.clone() }
     bars.going.speed_left = bars.motion.speed.value()
@@ -677,7 +687,7 @@ fn Bars.items_stamp(bars: Bars, plane: Plane, common: draw.marks.Digest) -> draw
     } }
     if is_side { d.f32(bars.going.shown) } else {
         d.u8(bars.lit.step ?? 0)
-        for one in [bars.going.paused, bars.going.filled, bars.going.speed_left, bars.going.line_dim] { d.f32(one) }
+        for one in [bars.going.filled, bars.going.speed_left, bars.going.line_dim] { d.f32(one) }
         d.text(bars.going.was_speed)
     }
     d.stamp()
@@ -714,7 +724,7 @@ fn Bars.plane_stamp(bars: Bars, plane: Plane, common: draw.marks.Digest, router:
             if plane is .Bar { d.u8(if bars.lit.focused == rail { 2 } else if bars.lit.hovered == rail || bars.lit.pressed == rail { 1 } else { 0 }) }
             if bars.is_line_shown() && !(plane is .Top) {
                 let view = bars.zoom.view(bars.model.line[0])
-                for one in [view.from, view.to, bars.now.position, bars.now.drawn] { d.u64(one.to_bits()) }
+                for one in [view.from, view.to, bars.now.position, bars.now.drawn, bars.now.fetches ?? -1.0] { d.u64(one.to_bits()) }
                 let on = bars.pointer ?? draw.marks.Point { x: -1.0, y: -1.0 }
                 if router.is_hovered(bars.keys.line) || router.is_dragged(bars.keys.line) {
                     d.f32(on.x)
@@ -860,7 +870,12 @@ fn Bars.hands_keys_on(bars: Bars) -> bool { !bars.has_modal && (bars.wants_name 
 pub fn Bars.next_turn(bars: Bars) -> Option<f32> {
     if bars.is_moving() || bars.is_gliding() || !bars.is_alone() && (bars.is_upgrade_moving || bars.is_update_turning || bars.hands_keys_on()) { return .Some(0.0) }
     if bars.overlay.mode is .Controls { return if bars.overlay.left_at is .Some(since) { .Some((bars.hide_after - (bars.now_at - since)).max(0.0).to_f32()) } else { .None } }
-    if bars.peek_until is .Some(until) { .Some((until - bars.now_at).max(0.0).to_f32()) } else { .None }
+    let peek: Option<f32> = if bars.peek_until is .Some(until) { .Some((until - bars.now_at).max(0.0).to_f32()) } else { .None }
+    if bars.fetches_from is .Some(from) && bars.now.fetches is .None {
+        let says = (from + SAYS_AFTER - bars.now_at).max(0.0).to_f32()
+        return .Some(if peek is .Some(other) { says.min(other) } else { says })
+    }
+    peek
 }
 /// The card lost what it held: every sheet goes there again.
 pub fn Bars.lose_card(mut bars: Bars) {

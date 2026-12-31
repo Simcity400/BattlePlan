@@ -18,7 +18,7 @@ fn previous_stop(path: str) -> Option<str> needs { std.sys.Fs } {
     let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
     let why = if bytes == b"BattlePlan trap\n" { "an internal error" } else if bytes == b"BattlePlan fault\n" { "a system fault" } else { return .None }
     let _ = try std.sys.Fs.remove(path)
-    .Some("BattlePlan closed unexpectedly after $why. Check your last changes. They may have been interrupted before they were saved.")
+    .Some("The last run ended after $why. Check your last changes. They may have been interrupted before they were saved.")
 }
 /// The one word that such a program is started with.
 const HAS_STOPPED: str = "--has-stopped"

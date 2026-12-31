@@ -106,7 +106,7 @@ pub fn BoundWindow.new(given: map.gui.files.Given<map.gui.sprites.WindowArt>, na
 /// ```
 pub fn BoundWindow.new_with(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, viewport: [i32; 2], change: (mut content.gui.native.Container) -> (), mut walk: map.gui.files.Walk) -> BoundWindow fails { map.gui.files.Unmade } {
     let .Some(number) = given.interface.number(name) else { fail map.gui.files.Unmade { why: absent_window(name) } }
-    let root: view content.gui.native.Element = given.interface.window(number)
+    let root = given.interface.window(number)
     let .Container(held) = root.fields else { fail map.gui.files.Unmade { why: "${root.path} is not a containerWindowType" } }
     let container: content.gui.native.Container = held.view().to_owned()
     change(mut container)

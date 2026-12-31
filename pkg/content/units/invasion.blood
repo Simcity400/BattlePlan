@@ -58,10 +58,10 @@ pub fn MoveGraph.native_route<W: MoveWorld>(graph: MoveGraph, world: W, army: Ar
         let .Some(edges) = graph.neighbours(at) else { fail content.Refused { why: "province $id has no neighbours" } }
         for edge in edges {
             let next = edge.to.to_u64()
-            if closed[next] || edge.cost == .Zero { continue }
+            if closed[next] || edge.cost() == .Zero { continue }
             let other = graph.ids[next]
             if !admits(id, other)? { continue }
-            let .Some(distance) = edge.distance else { fail content.Refused { why: "unit path edge $id->$other distance is unavailable: ${graph.unavailable_reason(id, other)}" } }
+            let .Some(distance) = edge.distance() else { fail content.Refused { why: "unit path edge $id->$other distance is unavailable: ${graph.unavailable_reason(id, other)}" } }
             let owner = world.state_owner(other)?
             let cost = if owner != army.owner && !world.path_friendly(army.owner, owner)? { distance.wrapping_mul(2) } else { distance }
             let g = nodes[at].g.wrapping_add(cost)

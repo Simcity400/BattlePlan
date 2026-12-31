@@ -249,7 +249,10 @@ priv fn emit(model: Model, row: u64, level: u32, pane: u64, children: [Vec<u64>]
     if seen[row] { return }
     seen[row] = true
     lines.push(Entry { kind: .Row(row), pane, level })
-    if children[row].is_empty() || !model.is_open(row, open) { return }
+    if children[row].is_empty() { return }
+    // Saved designs follow their source even under a sort. The source is still an
+    // ordinary row that opens the recorded design, with no extra disclosure button.
+    if !model.is_open(row, open) && model.rows[children[row][0]].info.saved_design is .None { return }
     for child in folded(model, children[row], open) { emit(model, child, level.saturating_add(1), pane, children, open, mut lines, mut seen) }
 }
 /// Whether the row that stands for the others of its parent shows all of them.

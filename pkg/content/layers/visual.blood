@@ -4,7 +4,16 @@ namespace content.layers.visual
 @derive(Eq, Ord, Hash, std.Json)
 pub struct Choice { pub id: str, pub name: str }
 @derive(Eq)
-pub struct InstalledMod { pub id: str, pub name: str, pub recorded_id: str, pub source: str, pub problem: Option<str> }
+pub struct InstalledMod {
+    pub id: str
+    pub name: str
+    pub recorded_id: str
+    pub source: str
+    pub problem: Option<str>
+    pub thumbnail: Option<str> = .None
+    pub thumbnail_stamp: str = ""
+}
+pub fn InstalledMod.thumbnail_handle(item: InstalledMod) -> str { "mod-thumbnail:${item.id}:${item.thumbnail_stamp}" }
 @derive(Eq)
 pub struct RecordedMod { pub id: str, pub name: str }
 @derive(Eq)

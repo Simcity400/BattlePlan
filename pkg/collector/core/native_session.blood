@@ -153,16 +153,16 @@ priv fn reserve_native(replay: str) needs { NativeCore, collector.slots.Native, 
 
 /// What this build of the game withholds, as `find_sites` tells it on Windows. The places were found when the game began.
 priv fn native_build(session: Session) -> Build needs { Core, collector.slots.Native } fails { Failure } {
-    let found = NATIVE.with { mut n => n.game.status_build(.Some(session.start.game_version.clone())) }
-    let .Some(build) = found else { fail Failure { why: "the collector was not loaded with the game" } }
-    for one in build.withheld { step("site ${one.part}: ${one.reason}", .None) }
+    let found = NATIVE.with { mut n => (n.game.status_build(.Some(session.start.game_version.clone())), n.game.status_progress_steps()) }
+    let .Some((build, steps)) = found else { fail Failure { why: "the collector was not loaded with the game" } }
+    for (text, count) in steps { step(text, count) }
     build
 }
 
 /// Everything up to the first hour, in the order of `prepare`.
 priv fn prepare_native() -> Session needs { Win, Inside, codec.zstd.Library, sys.files.Native, NativeCore, std.Unsafe, std.mem.Arena } fails { Failure } {
     let session = read_native_session(NATIVE.with { mut n => n.session.clone() } ?? "")?
-    if !write_early(session, "starting", .None, unchecked_build(session)) { fail Failure { why: "the status can't be written" } }
+    if !write_early(session, "starting", .None, unchecked_build_json(session)) { fail Failure { why: "the status can't be written" } }
     // Only ever added to, in one piece for each line, whichever thread writes it.
     open_native(.Progress, "${session.config.output_dir}/progress", true, true)?
     let _ = NativeCore.open(.Rests, std.bytes.of_str("${session.config.output_dir}/${record.session.GAME_WORD}"), 1, 0)
@@ -170,7 +170,7 @@ priv fn prepare_native() -> Session needs { Win, Inside, codec.zstd.Library, sys
     step("attach_started", .None)
     let build = native_build(session)?
     prepare_fault(session)?
-    if !KNOWN.open(Known { identity: session.start.identity, build: move build, frequency: COUNTER_TICKS, folder: session.config.output_dir.clone() }) || !LEFT_OUT.open([]) { fail Failure { why: "no memory for the runtime" } }
+    if !KNOWN.open(known_of(session.start.identity, build, COUNTER_TICKS, session.config.output_dir)) || !LEFT_OUT.open([]) { fail Failure { why: "no memory for the runtime" } }
     reserve_native(session.config.replay_dir)?
     step("output_reserved", .None)
     rehearse(.Runtime)

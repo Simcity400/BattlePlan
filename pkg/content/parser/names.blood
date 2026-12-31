@@ -39,6 +39,9 @@ pub fn Coverage.replace(mut coverage: Coverage, token: str) { coverage.defined.i
 pub fn Coverage.add(mut coverage: Coverage, token: str) { if !coverage.defined.contains(token) { coverage.defined.insert(token.clone(), coverage.at) } }
 pub fn Coverage.gap(mut coverage: Coverage, path: str, move cause: str) { coverage.gaps.push((coverage.at, Gap { path: path.clone(), cause })) }
 
+/// Nobody adds a name any more. Where every file could be read, all answers are the same without the names.
+pub fn Coverage.finish(mut coverage: Coverage) { if coverage.gaps.is_empty() { coverage.defined = Map.new() } }
+
 priv fn Coverage.first(coverage: Coverage, token: str) -> Option<u64> { coverage.defined.get_cloned(token) }
 /// The last gap of the files `low..=high`.
 priv fn Coverage.last(coverage: Coverage, low: u64, high: u64) -> Option<view Gap> from { coverage } {

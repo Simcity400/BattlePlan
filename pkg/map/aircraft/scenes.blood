@@ -132,7 +132,7 @@ priv fn read_scene(layers: content.layers.Layers, models: map.world.Models, enti
     if roster.unreadable(entity) is .Some(flaw) { fail refused("it $flaw") }
     let .Some(inherited) = descriptors.inherit(entity) else { fail refused("the content declares no such entity") }
     let name = state_name(outcome)
-    if outcome == PLAIN && inherited.states_named(name).is_empty() { name = if inherited.default_state is .Some(own) { own.to_owned() } else { content.map.mesh.descriptors.DEFAULT_STATE.clone() } }
+    if outcome == PLAIN && inherited.states_named(name).is_empty() { name = if inherited.default_state is .Some(own) { own } else { content.map.mesh.descriptors.DEFAULT_STATE.clone() } }
     let .Some(mesh) = inherited.mesh else { fail refused("it names no pdxmesh") }
     if roster.unreadable(mesh) is .Some(flaw) { fail refused("its mesh $mesh $flaw") }
     let .Some(definition) = roster.descriptors.meshes.get_view(mesh) else { fail refused("its pdxmesh $mesh is not declared") }

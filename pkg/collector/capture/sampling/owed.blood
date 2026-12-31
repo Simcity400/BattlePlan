@@ -13,26 +13,16 @@ pub enum DailyPart {
     Intel
     Factories
     NavalHistory
-    Equipment
-    /// With the output of constructions, whose table asks for the queues of the same hour.
     Construction
     Programs
     Scientists
     Arsenal
     Politics
-    /// With the output of the lines, for the same reason.
-    Industry
-    Modifiers
-    Organisations
     Research
     Characters
     NavalTheatres
-    Fuel
-    Experience
     Supply
     Resources
-    Designs
-    Subunits
     CombatLog
 }
 /// Its tables that aren't due at every hour. The members of the theatres in the air stand twice: the walk over the planes reads them, the theatres tell them.
@@ -44,31 +34,20 @@ pub fn DailyPart.tables(part: DailyPart) -> Vec<record.tables.Table> {
         .Trade => [.StrategicRegionWeights]
         .Power => [.CountryPowerDaily, .CountryPowerDailyCosts]
         .Intel => [.CountryIntel, .IntelNetworks, .IntelNetworkSummaries, .OperativeMemberships, .CapturedOperativeReferences, .OperationTokens, .IncomingDiplomaticActions]
-        .Factories => [.LogisticsEquipment, .EquipmentAvailability, .StateBuildingInputs]
+        .Factories => [.LogisticsEquipment, .StateBuildingInputs]
         .NavalHistory => [.NavalSupremacy, .SunkShips, .SunkConvoys]
-        .Equipment => [.DivisionEquipment, .ArmyUpgradeGroups, .ArmyUpgradeRequests, .ArmyUpgradeDeliveries, .ArmyUpgradeProduced]
         .Construction => [
-            .StateBaseResources, .BuildingConstruction, .RailwayConstruction, .ConstructionLineOutput, .OccupationSettings, .StateOccupationLaws, .StateGarrisons, .StateAssignedManpower, .CountryOccupationReserveManpower, .CountryCollaboration
+            .StateBaseResources, .OccupationSettings, .StateOccupationLaws, .StateGarrisons, .StateAssignedManpower, .CountryOccupationReserveManpower, .CountryCollaboration
         ]
         .Programs => [.ProjectPrograms, .ProjectBreakthroughs]
         .Scientists => [.ScientistDaily]
         .Arsenal => [.PeaceConferences]
         .Politics => [.DecisionCounts, .Decisions, .DecisionRandomItems, .PreferredTactics]
-        .Industry => [
-            .ProductionLines, .ProductionLineOutput, .ProductionLineConversions, .RocketProductionOutput, .Stockpiles, .ProductionLicenses, .ProductionLicenseRecords, .DeploymentConveyors, .DeploymentLines, .DeploymentManpower
-            .DeploymentEquipment
-        ]
-        .Modifiers => [.CountryProductionModifiers, .ProductionLineModifiers]
-        .Organisations => [.IndustrialOrganisations, .IndustrialOrganisationHistory, .IndustrialOrganisationDetails, .IndustrialOrganisationPolicies]
         .Research => [.ResearchSlots, .TechSharingGroups, .TechSharingMembers]
         .Characters => [.UnitLeaderTraitExperience]
         .NavalTheatres => [.LandTheatreGroups, .LandTheatreMembers, .AirTheatres, .AirTheatreGroups, .AirTheatreMembers]
-        .Fuel => [.CountryFuel, .CountryFuelConsumers, .FuelDemandParts, .FuelAwardRecipients]
-        .Experience => [.CountryExperience]
         .Supply => [.HubMotorization, .DisruptedSupply, .ForeignHomebases]
         .Resources => [.PurchaseContracts]
-        .Designs => [.VariantDefinitions, .VariantModules, .VariantStats, .VariantUpgrades]
-        .Subunits => [.AvailableEquipmentVariants, .CountryUnitBonuses, .SubunitDesigns]
         .CombatLog => [.LendLeaseEquipment]
     }
 }
@@ -82,7 +61,7 @@ pub fn Owed.add(mut owed: Owed, table: record.tables.Table) {
     if !table.is_staggered() { return }
     for number in 0..PARTS { if (std.arena.Ordinal.of<DailyPart>(number)).tables().contains(table) { owed.parts |= 1u32 << number.to_u32() } }
 }
-priv const PARTS: u64 = 27
+priv const PARTS: u64 = 19
 fn Owed.has(owed: Owed, part: DailyPart) -> bool { owed.parts >> std.arena.Ordinal.index(part).to_u32() & 1 != 0 }
 
 /// The hour as a part sees it: everything is due for one that has a table which is `owed`. For whoever has taken `HourRead` apart; the others ask `HourRead.at_of`.

@@ -2,7 +2,7 @@
 namespace map.windows.equipment
 
 /// A badge with its lines, and for each of its three pictures whether it is better, worse or neither.
-struct Badge { name: str, sprite: str, lines: Vec<str>, signs: [i64; 3] }
+struct Badge { name: str, sprite: str, lines: Vec<str>, signs: [i64; 3], pictures: Vec<str> = [] }
 
 /// How well a ship can be hit, and what it is worth for ruling the sea.
 struct Seaworthy { profile: Result<i64, str>, dominance: Result<i64, str> }
@@ -61,6 +61,15 @@ priv fn Site.dominance(site: Site, design: Design) -> i64 fails { content.Refuse
     scaled(base, SCALE + speed + range_ + guns + carrier)
 }
 
+fn sea_modifier_line(name: str, text: str, tone: game.values.modifiers.Tone, size: i64) -> (str, i64) {
+    let sep = if name.ends_with(":") { " " } else { ": " }
+    match tone {
+        .Good => ("$name$sep${coloured("G", text)}", size)
+        .Bad => ("$name$sep${coloured("R", text)}", 0i64.wrapping_sub(size))
+        .Neutral => ("$name$sep${coloured("Y", text)}", 0)
+    }
+}
+fn adjuster_title(text: str) -> str { coloured("H", text) }
 /// A modifier of a sea in words, and how much of good or bad it is.
 priv fn Site.sea_modifier(site: Site, term: content.script.modifiers.Modifier) -> (str, i64) fails { content.Refused } {
     let texts = site.given.given.texts
@@ -72,11 +81,7 @@ priv fn Site.sea_modifier(site: Site, term: content.script.modifiers.Modifier) -
         .YesNo { yes, tone } => (text_or_key(texts, if yes { "YES" } else { "NO" }), tone)
     }
     let size = if term.value < 0 { 0i64.wrapping_sub(term.value) } else { term.value }
-    match tone {
-        .Good => ("$name ${coloured("G", text)}", size)
-        .Bad => ("$name ${coloured("R", text)}", 0i64.wrapping_sub(size))
-        .Neutral => ("$name ${coloured("Y", text)}", 0)
-    }
+    sea_modifier_line(name, text, tone, size)
 }
 /// The kinds of sea, with what each does to every ship and to ships of this kind.
 @overflow(wrap)
@@ -121,24 +126,69 @@ fn Site.seas(site: Site, design: Design, mut warnings: Vec<str>) -> Vec<Badge> f
             } }
             if other == 0 && has_other { other = 1 }
             let combat = effects.attack + effects.defence
-            out.push(Badge { name: text_or_key(texts, name), sprite: "GFX_adjuster_${name}_bg", lines, signs: [effects.movement, if combat == 0 { effects.attack } else { combat }, other] })
+            out.push(Badge { name: adjuster_title(text_or_key(texts, name)), sprite: "GFX_adjuster_${name}_bg", lines, signs: [effects.movement, if combat == 0 { effects.attack } else { combat }, other] })
         }
     }
     out
 }
 
-/// Under which of the three pictures of a mission a value counts: movement, attack or defence.
-priv fn mission_picture(index: u64) -> Option<u64> {
-    match index {
-        62 | 46 | 11 | 67 | 68 | 65 | 69 => .Some(0)
-        48 | 51 | 52 | 53 | 54 | 50 | 35 | 19 | 20 | 76 => .Some(1)
-        47 | 49 | 36 => .Some(2)
-        _ => .None
+/// The order of the stats on each icon comes from the designer's three lists
+/// and not from the order in the stat table.
+priv const MOVEMENT: [u64; 7] = [62, 46, 11, 67, 68, 65, 69]
+priv const ATTACK: [u64; 10] = [48, 51, 52, 53, 54, 50, 35, 19, 20, 76]
+priv const DEFENCE: [u64; 3] = [47, 49, 36]
+
+/// A tie favours a green icon. A stat which is present only in the module
+/// terms counts as touched, but adds no vote.
+fn mission_icon(order: [u64], lines: [(u64, str)], votes: [i64]) -> (i64, str) {
+    let picked: Vec<str> = []
+    let score: i64 = 0
+    for index in order {
+        if index < votes.len() { score += votes[index] }
+        for (which, line) in lines { if which == index { picked.push(line.clone()) } }
     }
+    (if score == 0 && !picked.is_empty() { 1 } else { score }, std.text.join(picked, "\n"))
 }
-/// The missions that a plane can fly, with what its modules change only there.
-fn Site.missions(site: Site, design: Design) -> Vec<Badge> fails { content.Refused } {
-    let (texts, words) = (site.given.given.texts, site.words())
+
+/// The designer shows what the modules add on this mission. The difference
+/// between final stats (which also includes thrust and weight) only votes on
+/// the icons. A naval weapon can be excluded on just one mission.
+priv fn Site.mission_lines(site: Site, design: Design, terms: [content.names.equipment.design.MissionTerm], mask: u32, table: [(str, str, bool)]) -> Vec<(u64, str)> fails { content.Refused } {
+    let texts = site.given.given.texts
+    let parts = content.names.equipment.design.StatComponents.new()
+    let adds = [false; 78]
+    let multiplies = [false; 78]
+    for term in terms {
+        if term.mask & mask == 0 { continue }
+        if design.mission_exclusions.any({ held => held.1 & mask != 0 && content.parser.same_word(term.module, held.0) }) { continue }
+        parts.apply_module(term.group, site.database.equipment[design.at])?
+        for own in term.group.add { adds[own.index] = true }
+        for own in term.group.multiply { multiplies[own.index] = true }
+    }
+    let lines: Vec<(u64, str)> = []
+    for index in 0..77u64 {
+        let part = parts.values[index]
+        if !adds[index] && !multiplies[index] && part.average_count == 0 { continue }
+        if index >= table.len() { fail refused("No aircraft mission stat $index in the recording") }
+        let (_, label, is_good) = table[index]
+        let values: Vec<str> = []
+        if adds[index] { values.push(stat_text(texts, "${label}_DIFF", .Some(part.additive)) ?? fixed5(part.additive, 2)) }
+        if part.average_count != 0 {
+            let amount = stat_text(texts, "${label}_DIFF", .Some(part.average_sum)) ?? fixed5(part.average_sum, 2)
+            values.push("$amount${text_or_key(texts, "EQUIPMENT_MODULE_STAT_AVERAGED")}")
+        }
+        if multiplies[index] {
+            let fallback = if is_good { "STAT_MODIFIER_DIFF" } else { "STAT_MODIFIER_DIFF_NEG" }
+            values.push(stat_text(texts, "${label}_MOD_DIFF", .Some(part.multiplier)) ?? said(texts, fallback, [("VALUE", .Fixed5(part.multiplier))]))
+        }
+        lines.push((index, "${text_or_key(texts, label)}${std.text.join(values, ", ")}"))
+    }
+    lines
+}
+
+/// The missions of the recorded plane, or of what is now fitted.
+fn Site.active_missions(site: Site, design: Design) -> Vec<(str, u32)> fails { content.Refused } {
+    let words = site.words()
     let all: Vec<(str, u32)> = match words.auxiliary.equipment_missions { .Ok(own) => own.clone(), .Err(withheld) => fail refused("$withheld") }
     let enabled = site.hour.design.mission_mask
     if !design.edit.fit.is_empty() {
@@ -153,26 +203,35 @@ fn Site.missions(site: Site, design: Design) -> Vec<Badge> fails { content.Refus
     enabled = enabled & ~record.tables.domains.air.AIR_MISSION_TRAINING
     let active = [own.clone() for own in all if own.1 & enabled != 0]
     active.sort_by { a, b => a.1.cmp(b.1) }
+    active
+}
+/// The missions that a plane can fly, with what its modules change only there.
+fn Site.missions(site: Site, design: Design) -> Vec<Badge> fails { content.Refused } {
+    let (texts, words) = (site.given.given.texts, site.words())
+    let active = site.active_missions(design)?
+    let modules: Vec<str> = []
+    design.modules.fit().for_each { _, module => modules.push(module.clone()) }
     let table = stat_table(words)
+    let terms = mission_terms(words, site.database, modules)?
     let out: Vec<Badge> = []
     for (key, mask) in active {
-        let lines: Vec<str> = []
-        let signs: [i64; 3] = [0, 0, 0]
-        let is_touched: [bool; 3] = [false, false, false]
+        let lines: Vec<(u64, str)> = []
+        let votes: [i64; 78] = [0; 78]
         for (missions, changes) in design.deltas {
-            if missions & mask == 0 { continue }
+            if missions != mask { continue }
+            lines = site.mission_lines(design, terms, mask, table)?
+            if lines.is_empty() { break }
             for (index, change) in changes {
-                if index >= table.len() { continue }
-                let (_, label, is_good) = table[index]
-                if mission_picture(index) is .Some(at) {
-                    is_touched[at] = true
-                    signs[at] = signs[at] + (if is_good == (change > 0) { 1 } else { -1 })
-                }
-                lines.push("${text_or_key(texts, label)}${stat_text(texts, "${label}_DIFF", .Some(change)) ?? fixed5(change, 2)}")
+                if index < table.len() && index < votes.len() { votes[index] = if table[index].2 == (change > 0) { 1 } else { -1 } }
             }
         }
-        for at in 0u64..3 { if is_touched[at] && signs[at] == 0 { signs[at] = 1 } }
-        out.push(Badge { name: mission_name(texts, key), sprite: "GFX_adjuster_${key}_bg", lines, signs })
+        let movement = mission_icon(MOVEMENT, lines, votes)
+        let attack = mission_icon(ATTACK, lines, votes)
+        let defence = mission_icon(DEFENCE, lines, votes)
+        out.push(Badge {
+            name: adjuster_title(text_or_key(texts, "adjuster_mission_$key")), sprite: "GFX_adjuster_${key}_bg"
+            lines: [own.1.clone() for own in lines], signs: [movement.0, attack.0, defence.0], pictures: [movement.1, attack.1, defence.1]
+        })
     }
     out
 }
@@ -190,6 +249,9 @@ fn show_badges(mut form: map.windows.host.Form, given: map.gui.files.Given<map.g
     let fields: [str; 3] = if kind == .Ship { ["movement", "attack_defense", "other"] } else { ["movement", "attack", "defense"] }
     show_choices(mut form, given, "info/adjuster_stats/stats_grid", template, choices, mut portraits) { at, mut entry =>
         if has_sprite(given, badges[at].sprite) { entry.sprite(given, "background", badges[at].sprite) }
-        for which in 0u64..3 { entry.frame(fields[which], adjuster_frame(badges[at].signs[which])) }
+        for which in 0u64..3 {
+            entry.frame(fields[which], adjuster_frame(badges[at].signs[which]))
+            if which < badges[at].pictures.len() { entry.hover(fields[which], map.windows.host.Hover { title: badges[at].pictures[which].clone() }) }
+        }
     }
 }

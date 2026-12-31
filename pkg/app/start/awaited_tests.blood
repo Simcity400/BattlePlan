@@ -1,5 +1,24 @@
 namespace app.start
 
+test "an existing shader folder that stopped accepting files is left to the driver" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.os.Libc, sys.places.Native } {
+        let root = std.r#test.TempDir.with_prefix("shader-cache")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let folder = root.join("driver")?
+        assert takes_new_files(folder)
+        let held = std.os.open(folder, std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move held)
+        let fd = held.borrow().raw_fd()
+        std.os.fchmod(fd, 0o555)?
+        let reported = takes_new_files(folder)
+        // A privileged test process may still be able to create files.
+        let accepted = (try std.sys.Fs.write("$folder/trial", b"")) is .Ok(_)
+        std.os.fchmod(fd, 0o700)?
+        assert reported == accepted
+    }
+}
+
 test "a run that ends sees a task that hangs, and none once it has returned" {
     provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
         let (awaited, drive) = (Awaited.new(), std.sync.Channel.unbounded<bool>())
@@ -78,4 +97,49 @@ test "the end of the session waits for a save and for an update that has begun, 
             assert blocked && written
         }
     }
+}
+
+priv layer CapturedStdio(out: view Mutex<Vec<u8>>, denied: bool): std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        if denied { fail std.sys.IoError { kind: .Denied, path: "stdout" } }
+        out.with { mut buf => for b in bytes { buf.push(b) } }
+    }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_line: str) {}
+    fn is_tty(_number: i32) -> bool { false }
+}
+
+test "GUI --version attaches to parent console when stdout is unconnected and skips attach when redirected" {
+    let attached_gui = Mutex.new(false)
+    let out_gui = Mutex.new<Vec<u8>>([])
+    let code_gui = provide { CapturedStdio(out_gui, false) } {
+        write_version("battleplan", "0.2.0-test", { => false }, { => attached_gui.with { mut yes => yes = true }; true })
+    }
+    let (was_attached, gui_bytes) = (Mutex.into_inner(move attached_gui), Mutex.into_inner(move out_gui))
+    assert code_gui == 0 && was_attached && gui_bytes == b"battleplan 0.2.0-test\n"
+
+    let attached_pipe = Mutex.new(false)
+    let out_pipe = Mutex.new<Vec<u8>>([])
+    let code_pipe = provide { CapturedStdio(out_pipe, false) } {
+        write_version("battleplan", "0.2.0-test", { => true }, { => attached_pipe.with { mut yes => yes = true }; true })
+    }
+    let (pipe_attached, pipe_bytes) = (Mutex.into_inner(move attached_pipe), Mutex.into_inner(move out_pipe))
+    assert code_pipe == 0 && !pipe_attached && pipe_bytes == b"battleplan 0.2.0-test\n"
+
+    let out_detached = Mutex.new<Vec<u8>>([])
+    let code_detached = provide { CapturedStdio(out_detached, false) } {
+        write_version("battleplan", "0.2.0-test", { => false }, { => false })
+    }
+    let detached_bytes = Mutex.into_inner(move out_detached)
+    assert code_detached == 0 && detached_bytes.is_empty()
+}
+
+test "GUI --version reports a failed write to redirected output" {
+    let output = Mutex.new<Vec<u8>>([])
+    let code = provide { CapturedStdio(output, true) } {
+        write_version("battleplan", "0.2.0-test", { => true }, { => false })
+    }
+    let bytes = Mutex.into_inner(move output)
+    assert code == 1 && bytes.is_empty()
 }

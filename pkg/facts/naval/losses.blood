@@ -51,22 +51,38 @@ struct LossTally { key: LossKey, tally: Tally }
 struct CountedRun { is_known: bool, from: Option<i32>, lost_from: Option<i32> }
 /// The recorder's counts at an hour, by key. Both kinds have a run of their own.
 struct Counts { tallies: Vec<LossTally>, runs: [CountedRun; 2] }
+priv const NOT_COUNTED: CountedRun = CountedRun { is_known: false, from: .None, lost_from: .None }
+fn Counts.nothing() -> Counts { Counts { tallies: [], runs: [NOT_COUNTED, NOT_COUNTED] } }
 fn Counts.at(table: facts.kit.TableAt) -> Counts {
-    let nothing = CountedRun { is_known: false, from: .None, lost_from: .None }
-    let counts = Counts { tallies: [], runs: [nothing, nothing] }
-    if !table.complete() { return counts }
-    for row in table.rows() {
-        let key = table.key(row)
-        let (slot, country) = (slot_of_loss(key), (key.low >> 16).to_u32())
-        let (side, kind) = ((key.low >> 8) & 0xff, key.low & 0xff)
-        if side > 1 || kind > 1 { continue }
-        if slot == OF_THE_RUN && country == OF_THE_RUN {
-            counts.runs[kind] = CountedRun { is_known: table.number(IS_KNOWN, row) == .Some(1), from: table.small_number(COUNTED_FROM, row), lost_from: table.small_number(LOST_FROM, row) }
-            continue
-        }
-        counts.tallies.push(LossTally { key: LossKey { holder: holder_of(slot, country), part: (side * 2 + kind).to_u32() }, tally: Tally { total: table.number(TOTAL, row), unknown: table.number(UNKNOWN, row) ?? 0 } })
-    }
+    let counts = Counts.nothing()
+    if table.complete() { for row in table.rows() { counts.take(table, row, true) } }
     counts
+}
+/// The counts of the hour before, taken on by the rows that moved.
+priv fn Counts.follow(mut counts: Counts, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_LOSS_TOTALS)
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.NAVAL_LOSS_TOTALS)
+    if past.whole || moves.stood { counts = Counts.at(table); return }
+    if !table.complete() { return }
+    for row in moves.died { counts.take(table, row, false) }
+    for row in moves.touched { counts.take(table, row, true) }
+}
+/// Puts in what a row says, or takes out what it said.
+priv fn Counts.take(mut counts: Counts, table: facts.kit.TableAt, row: u32, is_there: bool) {
+    let key = table.key(row)
+    let (slot, country) = (slot_of_loss(key), (key.low >> 16).to_u32())
+    let (side, kind) = ((key.low >> 8) & 0xff, key.low & 0xff)
+    if side > 1 || kind > 1 { return }
+    if slot == OF_THE_RUN && country == OF_THE_RUN {
+        counts.runs[kind] = if is_there { CountedRun { is_known: table.number(IS_KNOWN, row) == .Some(1), from: table.small_number(COUNTED_FROM, row), lost_from: table.small_number(LOST_FROM, row) } } else { NOT_COUNTED }
+        return
+    }
+    let own = LossKey { holder: holder_of(slot, country), part: (side * 2 + kind).to_u32() }
+    let at = if counts.tallies.is_empty() || counts.tallies[counts.tallies.len() - 1].key < own { counts.tallies.len() } else { counts.tallies.view_of().partition_point({ held => held.key < own }) }
+    let is_held = at < counts.tallies.len() && counts.tallies[at].key == own
+    if !is_there { if is_held { let _ = counts.tallies.try_remove(at) }; return }
+    let tally = Tally { total: table.number(TOTAL, row), unknown: table.number(UNKNOWN, row) ?? 0 }
+    if is_held { counts.tallies[at].tally = tally } else { counts.tallies.insert(at, LossTally { key: own, tally }) catch { _ => assert false } }
 }
 /// The key has 80 bits: 32 of the slot, 32 of the country, 8 of the side and 8 of the kind.
 priv fn slot_of_loss(key: record.file.Key) -> u32 { ((key.high << 16) | (key.low >> 48)).to_u32() }
@@ -286,8 +302,8 @@ pub fn LossesEntry.first() -> LossesEntry { LossesEntry { ships: ShipHistory.new
 pub fn LossesEntry.handed_on(before: LossesEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: NavalCounts) -> LossesEntry {
     let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
     let hour = over.at.hour
-    let month = LossBook.at(table, hour, found, before, .Month).month_so_far(over.seam is .Some(_))
     let counts = Counts.at(table)
+    let month = LossBook.at(counts, hour, found, before, .Month).month_so_far(over.seam is .Some(_))
     let keys: Vec<LossKey> = [held.key for held in counts.tallies]
     let kept: Vec<i64> = Vec.with_capacity(keys.len() * 3)
     for held in counts.tallies {
@@ -340,7 +356,7 @@ struct MonthState { base: Option<i32>, opening: Option<u64>, since: Option<i32>,
 struct LossBook {
     hour: i32
     period: Period
-    counts: Counts
+    counts: view Counts
     found: view NavalCounts
     entry: view LossesEntry
     /// Whether a save was loaded after the hour's month had begun.
@@ -349,8 +365,7 @@ struct LossBook {
     /// What may be missing from the ships and from the convoys of every country.
     notes: [Option<str>; 2]
 }
-fn LossBook.at(table: facts.kit.TableAt, hour: i32, found: NavalCounts, entry: LossesEntry, period: Period) -> LossBook from { found, entry } {
-    let counts = Counts.at(table)
+fn LossBook.at(counts: Counts, hour: i32, found: NavalCounts, entry: LossesEntry, period: Period) -> LossBook from { counts, found, entry } {
     let start = game.model.naval_losses.month_start(hour)
     let is_loaded = if entry.joined is .Some(joined) { start < joined } else { false }
     let months: [MonthState; 2] = [month_state(counts, SHIPS, hour, found, entry, is_loaded), month_state(counts, CONVOYS, hour, found, entry, is_loaded)]
@@ -512,7 +527,8 @@ pub fn losses_line(slot: u32, side: LossSide, kind: LossKind) -> u64 {
 /// In a frame: nothing while no count moves. Else one pass over the counts, and six figures for each country.
 pub fn losses(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: NavalCounts, entry: LossesEntry, period: Period) -> facts.kit.Answer {
     let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
-    let book = LossBook.at(table, at.hour, found, entry, period)
+    let counts = Counts.at(table)
+    let book = LossBook.at(counts, at.hour, found, entry, period)
     let answer = facts.kit.Answer.new(at, [0, 0])
     answer.held = book.held()
     for part in LOSS_PARTS { let _ = answer.add_part(part.0, part.1, .Nothing, .Decimal(0)) }
@@ -549,45 +565,56 @@ pub fn losses_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames {
 /// Lines of `naval.losses`, by `losses_line`. They count on from the runs before.
 ///
 /// Who holds which slot is worked out when a table behind it moves, and in an hour in which only counts move the lines of their countries are
-/// put in anew. Rust did it for all countries.
-pub struct LossesDrawing { period: Period, refused: Option<str>, slots: Vec<u32>, ids: SlotIds, next: i32 }
-pub fn LossesDrawing.new(period: Period) -> LossesDrawing { LossesDrawing { period, refused: .None, slots: [], ids: SlotIds { pairs: [] }, next: std.i32.MAX } }
+/// put in anew, as in one in which ships or convoys of theirs were lost. Rust did it for all countries. The counts are taken on from hour to hour by the rows that moved.
+/// `next_of_all`: the next hour in which the lines of all countries change although nothing moves: a month begins, or a kind begins to count.
+pub struct LossesDrawing { period: Period, refused: Option<str>, slots: Vec<u32>, ids: SlotIds, next: i32, next_of_all: i32, counts: Counts }
+pub fn LossesDrawing.new(period: Period) -> LossesDrawing { LossesDrawing { period, refused: .None, slots: [], ids: SlotIds { pairs: [] }, next: std.i32.MAX, next_of_all: std.i32.MAX, counts: Counts.nothing() } }
 priv const HOLDING_TABLES: [facts.kit.Table; 5] = [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_APPEARANCE, facts.kit.RESERVED_COUNTRY_NAMING]
 impl facts.sweep.Drawing for LossesDrawing {
     fn looks_at(_drawing: LossesDrawing) -> Vec<facts.kit.Field> { losses_reads() }
     fn put_lines(mut drawing: LossesDrawing, found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let .Some(counted) = facts.all.naval_counts_in(found) else { out.blind(NOT_READY); return }
         let .NavalLosses(brought) = entry.brought else { out.blind(NOT_READY); return }
-        let is_woken = past.hour == drawing.next
-        let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_LOSS_TOTALS)
-        let book = LossBook.at(table, past.hour, counted, brought.view(), drawing.period)
-        drawing.next = std.num.min(book.counts.next_start(past.hour), hours_between(book.entry.ships.changes, past.hour).until)
-        drawing.next = std.num.min(drawing.next, book.entry.convoys.held(past.hour).until)
-        if drawing.period == .Month { drawing.next = std.num.min(drawing.next, game.time.month_last_hour(game.time.month_index(past.hour)).saturating_add(1)) }
-        let is_held_anew = past.whole || HOLDING_TABLES.any({ own => stirred(past, own) })
-        if is_held_anew {
-            let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
-            drawing.refused = if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are").why) }
-            drawing.slots = facts.kit.standing_slots(past.tables)
-            drawing.ids = SlotIds.at(holders)
-        }
-        if drawing.refused is .Some(why) { out.blind(why); return }
-        if !table.complete() { out.blind(table.refusal().why); return }
-        if !book.is_counting(SHIPS) && !book.is_counting(CONVOYS) { out.blind(NOT_COUNTING); return }
-        let was_dark = out.lit()
-        let moves: view facts.sweep.Moves = past.moves(facts.kit.NAVAL_LOSS_TOTALS)
-        let moved: Vec<u32> = [slot_of_loss(table.key(row)) for row in moves.all()]
-        moved.sort()
-        moved.dedup()
-        // The rows of the run itself say how all others are counted.
-        if was_dark || is_held_anew || is_woken || moves.stood || (moved.len() > 0 && moved[moved.len() - 1] == OF_THE_RUN) {
-            out.start_over()
-            for slot in drawing.slots { drawing.put(book, slot, mut out) }
-            return
-        }
-        for slot in moved { if drawing.slots.contains(slot) { drawing.put(book, slot, mut out) } }
+        let counts = std.mem.replace(mut drawing.counts, Counts.nothing())
+        counts.follow(past)
+        drawing.put_counted(LossBook.at(counts, past.hour, counted, brought.view(), drawing.period), past, mut out)
+        drawing.counts = move counts
     }
     fn wake(drawing: LossesDrawing) -> i32 { drawing.next }
+}
+priv fn LossesDrawing.put_counted(mut drawing: LossesDrawing, book: LossBook, past: facts.sweep.Past, mut out: facts.kit.Points) {
+    let is_woken = past.hour == drawing.next_of_all
+    let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_LOSS_TOTALS)
+    drawing.next_of_all = book.counts.next_start(past.hour)
+    if drawing.period == .Month { drawing.next_of_all = std.num.min(drawing.next_of_all, game.time.month_last_hour(game.time.month_index(past.hour)).saturating_add(1)) }
+    drawing.next = std.num.min(drawing.next_of_all, std.num.min(hours_between(book.entry.ships.changes, past.hour).until, book.entry.convoys.held(past.hour).until))
+    let is_held_anew = past.whole
+    if past.whole || HOLDING_TABLES.any({ own => stirred(past, own) }) {
+        let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+        drawing.refused = if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are").why) }
+        // A country that only gets another name or colour has the same lines.
+        let (slots, ids) = (facts.kit.standing_slots(past.tables), SlotIds.at(holders))
+        if slots != drawing.slots || ids.pairs != drawing.ids.pairs { is_held_anew = true }
+        drawing.slots = move slots
+        drawing.ids = move ids
+    }
+    if drawing.refused is .Some(why) { out.blind(why); return }
+    if !table.complete() { out.blind(table.refusal().why); return }
+    if !book.is_counting(SHIPS) && !book.is_counting(CONVOYS) { out.blind(NOT_COUNTING); return }
+    let was_dark = out.lit()
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.NAVAL_LOSS_TOTALS)
+    let moved: Vec<u32> = [slot_of_loss(table.key(row)) for row in moves.all()]
+    moved.append_move(slots_in(book.entry.ships.whose, past.hour))
+    moved.append_move(slots_in(book.entry.convoys.whose, past.hour))
+    moved.sort()
+    moved.dedup()
+    // The rows of the run itself say how all others are counted.
+    if was_dark || is_held_anew || is_woken || moves.stood || (moved.len() > 0 && moved[moved.len() - 1] == OF_THE_RUN) {
+        out.start_over()
+        for slot in drawing.slots { drawing.put(book, slot, mut out) }
+        return
+    }
+    for slot in moved { if drawing.slots.contains(slot) { drawing.put(book, slot, mut out) } }
 }
 priv fn LossesDrawing.put(drawing: LossesDrawing, book: LossBook, slot: u32, mut out: facts.kit.Points) {
     let holder = book.holder(drawing.ids.of(slot), slot)

@@ -25,6 +25,8 @@ priv const CATCH_UP: u64 = 5
 priv const NEXT_SONG: u64 = SECOND
 /// So often a file that was asked for and a device that is being opened are looked for.
 priv const LOOK: u64 = 5_000_000
+/// After the driver has timed out, listen for a late answer even with the map closed.
+priv const LATE_LOOK: u64 = 100_000_000
 
 /// Whether a device still takes samples.
 struct Watch { put: u64, taken: u64, since: u64 }
@@ -157,7 +159,10 @@ fn Strand.sleeps(strand: Strand, now: u64) -> Option<u64> {
         until = std.num.min(until, due)
     }
     if strand.view_id.is_some() && strand.engine.lacks_song() { until = std.num.min(until, strand.next_song) }
-    if strand.opening is .Some(_) { until = std.num.min(until, now + LOOK) }
+    if strand.opening is .Some(_) {
+        let interval = if strand.holds_time(now) { LOOK } else { LATE_LOOK }
+        until = std.num.min(until, now + interval)
+    }
     else if strand.view_id.is_some() && !strand.how.silent && strand.speakers is .None { until = std.num.min(until, strand.reopen) }
     if strand.log is .Some(_) || strand.engine.holds_samples() || strand.engine.notes_told() != strand.status.notes_told { until = std.num.min(until, strand.tidied + TIDY) }
     if until == std.u64.MAX { .None } else { .Some(std.num.max(until.saturating_sub(now), 1_000_000)) }

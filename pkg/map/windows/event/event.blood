@@ -112,7 +112,7 @@ priv fn EventWindow.write_choices(mut window: EventWindow, given: map.gui.files.
     let choices = shown.choices.clone()
     let instead: Option<map.windows.host.Hover> = .None
     if choices.is_empty() {
-        let label: str = if given.texts.get(FALLBACK_CHOICE) is .Some(own) { own.to_owned() } else { FALLBACK_CHOICE }
+        let label: str = given.texts.get(FALLBACK_CHOICE) ?? FALLBACK_CHOICE
         choices.push(Choice { text: .Ok(label), is_chosen: false })
         instead = .Some(if shown.note is .Some(note) { map.windows.host.Hover { title: note.clone() } } else { unknown(NO_CHOICES) })
         window.form.say(CHOICES, "Options", if shown.note is .Some(note) { .Ok(note.clone()) } else { .Err(NO_CHOICES.clone()) })
@@ -124,7 +124,7 @@ priv fn EventWindow.write_choices(mut window: EventWindow, given: map.gui.files.
         return
     }
     if !shown.is_offered && instead is .None { window.form.say(CHOICES, "Options offered", .Err(NOT_OFFERED.clone())) }
-    for at in 0..choices.len() { window.form.say("option:$at", if choices[at].is_chosen { "Chosen option" } else { "Option" }, choices[at].text.clone()) }
+    let first = window.form.row_at
     let any_chosen = std.slice.any(choices, { own => own.is_chosen })
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "option:$at", of: .Window(CHOICE.clone()) } for at in 0..choices.len()]
     window.form.rows(given, CHOICES, asks) { at, mut row =>
@@ -132,5 +132,10 @@ priv fn EventWindow.write_choices(mut window: EventWindow, given: map.gui.files.
         if any_chosen && !choices[at].is_chosen { row.change(CHOICE_TEXT) { mut own => own.color = .Some(NOT_CHOSEN) } }
         if instead is .Some(hover) { row.hover(CHOICE_TEXT, hover.clone()) } else if choices[at].text is .Err(why) { row.hover(CHOICE_TEXT, unknown(why)) }
         row.closes(CHOICE)
+    }
+    for at in 0..choices.len() {
+        if first + at < window.form.row_at && window.form.rows[first + at].stands.place is .Some(_) {
+            window.form.say("option:$at", if choices[at].is_chosen { "Chosen option" } else { "Option" }, choices[at].text.clone())
+        }
     }
 }

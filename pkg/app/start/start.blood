@@ -99,10 +99,7 @@ pub fn run(words: [str], made: update.Made) -> u8 needs { Program } {
         let _ = sys.process.attach_console()
         return run_cli(words, made)
     }
-    if words.len() == 1 && words[0] == "--version" {
-        std.sys.Stdio.write_out(std.bytes.of_str("battleplan ${made.version}\n")) catch { std.sys.IoError { .. } => return 1 }
-        return 0
-    }
+    if words.len() == 1 && words[0] == "--version" { return print_version("battleplan", made.version) }
     if std.os.target() is .Linux && words.len() == 1 && words[0] == "--dev-check-shader" {
         if (try shade.check_reader()) is .Err(fault) { return tell(fault.why, true, 1) }
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str("BattlePlan compiled SPIR-V\n"))
@@ -135,6 +132,16 @@ priv fn hosting_of(words: [str]) -> Option<Result<app.agent.Hosting, app.agent.N
         .Ok(.None) => .None
         .Err(refused) => .Some(.Err(refused.clone()))
     }
+}
+/// Prints `name version` to standard output, attaching a Windows GUI process to its parent console first when stdout is not already redirected.
+pub fn print_version(name: str, version: str) -> u8 needs { std.sys.Stdio, sys.process.Native } {
+    write_version(name, version, { => sys.process.console_reaches(false) }, { => sys.process.attach_console() })
+}
+fn write_version(name: str, version: str, reaches: () -> bool, attach: () -> bool) -> u8 needs { std.sys.Stdio } {
+    if reaches() || attach() {
+        std.sys.Stdio.write_out(std.bytes.of_str("$name $version\n")) catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
 }
 /// Linux desktop launchers can send standard error to the journal even when nobody sees it.
 /// Keep the terminal copy in case the window system itself is unavailable.
@@ -223,8 +230,9 @@ priv fn own_or_hand_over(args: Args, config: str) -> Option<app.agent.instance.O
             is_waiting = true
             std.sys.Stdio.eprintln("battleplan: ${app.base.WAITING}")
         }
+        // A final knock with no time left would lose the window's answer to a timeout.
+        if std.sys.Clock.now() < end { let _ = try std.tasks.sleep(std.time.millis(50)) }
         if std.sys.Clock.now() >= end { fail app.base.NotBegun { why: why.clone() } }
-        let _ = try std.tasks.sleep(std.time.millis(50))
     }
 }
 /// A launch that says more than which recording goes as a whole; one that says only that, or nothing, goes as an arrival.
@@ -251,7 +259,7 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
     let wanted = app.agent.script.Wanted { shot: args.shot.clone(), snapshot: args.snapshot.clone() }
     let (places, aside) = app.base.Places.of(folders, args.session(), args.has_own_data())?
     let note = stop_note(places.config)
-    if previous_stop(note) is .Some(why) { window.dialog.alert(app.turn.TITLE, why) }
+    let stopped = previous_stop(note)
     tell_a_stop(program, note)
     let _ = keep_driver_shaders(places.driver_shaders())
     app.base.reached("folders")
@@ -259,7 +267,7 @@ priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: 
     app.base.reached("driver chosen")
     let size = window_size(args.size ?? USUAL_SIZE)
     let running = Running.new(places, sound_of(false), args.data)
-    let begins = Begins { args: args.clone(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone() }
+    let begins = Begins { args: args.clone(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone(), stopped }
     let (asks, bells) = (std.sync.Channel.unbounded<window.Ask>(), std.sync.Channel.unbounded<window.Bell>())
     let desk = app.agent.Desk.new(app.agent.Place { kind: .Window, session: agent.sessions.WINDOW, out: game.text.join_path(places.data, "agent"), data: args.data.clone(), is_own_data: places.is_own_data })
     desk.wake_with(running.bell.sink())

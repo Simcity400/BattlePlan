@@ -269,3 +269,171 @@ test "an hour out of the spool says of every table that it lacks why, and the ga
         remove_names(places)?
     }
 }
+
+test "a spool cut off inside its first hour, zero-filled on a refused load, or marked with load 0 does not stay partial" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        // 1. Last spool file ends inside its first hour, which the journal already recorded.
+        {
+            let folder = std.r#test.TempDir.with_prefix("spooled-first-cut")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            journal_of(places, [START], true)?
+            let _ = spool_of(places, 0, publish.made.segment_for(CAMPAIGN, 1, [START])?)?
+            let second = publish.made.segment_for(CAMPAIGN, 1, [publish.made.Stretch { first: FIRST + 2, count: 1, began: .Some(FIRST), ..START }])?
+            second.truncate(second.len() - 9)
+            let _ = spool_of(places, 1, second)?
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && hours_of(ended.recordings[0])? == [(1u64, 0i32, 2i32)]
+            assert campaigns_apart(places)?.is_empty() && record.spool.segment_files(places.campaign(CAMPAIGN))?.is_empty()
+            remove_names(places)?
+        }
+        // 2. Refused-load spool segment whose tail is zero-filled (NTFS power cut) instead of shorter.
+        {
+            let folder = std.r#test.TempDir.with_prefix("spooled-zeros")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            let wanted = publish.made.Stretch { load: 5, ..START }
+            let refused = publish.made.Stretch { count: 4, ..LOADED }
+            journal_of(places, [wanted], true)?
+            let bytes = publish.made.segment_for(CAMPAIGN, 1, [wanted, refused])?
+            let shorter = publish.made.segment_for(CAMPAIGN, 1, [wanted, publish.made.Stretch { count: 3, ..LOADED }])?
+            // Overwrite the last frame (behind its ClockWitness) with trailing zero bytes.
+            let zero_from = shorter.len()
+            let witness_end = zero_from + record.spool.HEADER_BYTES + std.bytes.load_u32_le(bytes, zero_from + 6).to_u64()
+            for at in witness_end..bytes.len() { bytes[at] = 0 }
+            let _ = spool_of(places, 0, bytes)?
+            begin_admissions(places, false)?
+            let admitted = Admissions.nothing()
+            admitted.admit(places, CAMPAIGN, 5)?
+            admitted.refuse(places, CAMPAIGN, 77, .Off)?
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && hours_of(ended.recordings[0])? == [(1u64, 0i32, 2i32)]
+            assert campaigns_apart(places)?.is_empty() && record.spool.segment_files(places.campaign(CAMPAIGN))?.is_empty()
+            remove_names(places)?
+        }
+        // 3. Spool ClockWitness with load_signal Some(0) matches omitted unmarked load None.
+        {
+            let folder = std.r#test.TempDir.with_prefix("spooled-zero-load")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            let wanted = publish.made.Stretch { load: 5, ..START }
+            let unmarked = publish.made.Stretch { branch: 2, first: FIRST + 5, count: 2, load: 0, players: 1 }
+            journal_of(places, [wanted, unmarked], true)?
+            let seg = publish.made.segment_for(CAMPAIGN, 1, [wanted])?
+            seg.push_bytes(record.spool.SpoolRecord.BranchStart(record.records.BranchStart { id: 2, session: 1, loaded_hour: .None, first_hour: FIRST + 5, parent: .Unknown, reason: .HourDiscontinuity }).encode()?)
+            // Write ClockWitness with explicit Some(0) as the real collector does when load mark is 0.
+            let frames = publish.made.segment_for(CAMPAIGN, 1, [unmarked])?
+            let at: u64 = 0
+            while at < frames.len() {
+                let len = std.bytes.load_u32_le(frames, at + 6).to_u64()
+                let body = frames[at + record.spool.HEADER_BYTES..at + record.spool.HEADER_BYTES + len]
+                if body[0] == 2 {
+                    let head = record.frame.FrameHead.read(body[1..])?
+                    seg.push_bytes(record.spool.SpoolRecord.Control(.ClockWitness { session: 1, qpc: head.hour.to_u64(), hour: head.hour, load_signal: .Some(0) }).encode()?)
+                    seg.push_bytes(frames[at..at + record.spool.HEADER_BYTES + len])
+                }
+                at += record.spool.HEADER_BYTES + len
+            }
+            let _ = spool_of(places, 0, seg)?
+            begin_admissions(places, false)?
+            let admitted = Admissions.nothing()
+            admitted.admit(places, CAMPAIGN, 5)?
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && ended.omitted.len() == 1 && ended.omitted[0].load.is_none()
+            assert campaigns_apart(places)?.is_empty() && record.spool.segment_files(places.campaign(CAMPAIGN))?.is_empty()
+            remove_names(places)?
+        }
+    }
+}
+
+test "empty brought captures retire cleanly and a damaged journal warns of possible missing hours" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        // 1. Disk full right after Rebuilding.begin left an empty capture 0 beside a spool.
+        {
+            let folder = std.r#test.TempDir.with_prefix("spooled-empty-capture")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            let own = places.campaign(CAMPAIGN)
+            let _ = spool_of(places, 0, publish.made.segment_for(CAMPAIGN, 1, [START])?)?
+            let empty = publish.rebuilt.Rebuilding.begin(own, 0, std.bytes.of_str(CAMPAIGN), publish.made.a_session(1))?
+            empty.close()
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && hours_of(ended.recordings[0])? == [(1u64, 0i32, 2i32)]
+            assert kept_in(own)?.is_empty() && campaigns_apart(places)?.is_empty()
+            assert !ended.concerns.any({ line => line.contains("nothing was written yet") || line.contains("couldn") })
+            remove_names(places)?
+        }
+        // The journal is unreadable from hour 2. The spool may be missing the final three hours.
+        for count in [3i32, 6] {
+            let folder = std.r#test.TempDir.with_prefix("spooled-tables-words")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            let whole = publish.made.segment_for(CAMPAIGN, 1, [publish.made.Stretch { count, ..START }])?
+            journal_of(places, [publish.made.Stretch { count: 6, ..START }], true)?
+            let last = sys.files.join(places.campaign(CAMPAIGN), "columnar.0.1.h4j")
+            std.sys.Fs.write(last, harmed(std.sys.Fs.read(last)?, 3, .Flip))?
+            let _ = spool_of(places, 0, whole)?
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && hours_of(ended.recordings[0])? == [(1u64, 0i32, 1i32), (1, 2, count - 1)]
+            assert campaigns_apart(places)? == [CAMPAIGN.clone()]
+            let words = apart_words(places, CAMPAIGN)
+            assert words.contains("hours may be missing") && !words.contains("fuller tables")
+            remove_names(places)?
+        }
+        // 3. Spool-only session whose spool cannot be brought does not fail finalize_session with "no campaign journal found".
+        {
+            let folder = std.r#test.TempDir.with_prefix("spooled-only-foreign")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            let _ = spool_of(places, 0, publish.made.segment_for("1123abcd-0123-4567-89ab-0123456789ab", 1, [START])?)?
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && ended.recordings.is_empty()
+            assert campaigns_apart(places)? == [CAMPAIGN.clone()]
+            assert apart_words(places, CAMPAIGN).contains("has hours that are not in its recording")
+        }
+    }
+}
+
+priv fn advance_hourly(places: Places) needs { publish.Outside } fails { publish.Failed } {
+    assert with_recorder(places.session, { naming, lent => {
+        let live = Live.new()
+        live.rhythm = publish.live.Rhythm { cadence: record.write.hours.Cadence { hours: 1, bytes: 1 }, compacts: 0, defers: false }
+        let done = try live.advance(places, { _ => true }, naming, lent, { => false })
+        live.close()
+        done
+    } })?
+}
+
+test "live commits keep an earlier spool segment with unrecorded hours and trim one that is fully recorded" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        // 1. Journal missed branch 1 hours 3..4 before a save load opened spool.0001.h4s.
+        {
+            let folder = std.r#test.TempDir.with_prefix("spooled-live-keep")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            journal_of(places, [START, LOADED], false)?
+            let first = spool_of(places, 0, publish.made.segment_for(CAMPAIGN, 1, [publish.made.Stretch { count: 5, ..START }])?)?
+            let second = spool_of(places, 1, publish.made.segment_for(CAMPAIGN, 1, [LOADED])?)?
+            advance_hourly(places)?
+            assert std.sys.Fs.exists(first)? && std.sys.Fs.exists(second)?
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && hours_of(ended.recordings[0])? == [(1u64, 0i32, 2i32), (2, 1, 2), (1, 3, 4)]
+            assert campaigns_apart(places)?.is_empty() && record.spool.segment_files(places.campaign(CAMPAIGN))?.is_empty()
+            remove_names(places)?
+        }
+        // 2. All hours in spool.0000.h4s are already recorded: live commit trims it while keeping spool.0001.h4s.
+        {
+            let folder = std.r#test.TempDir.with_prefix("spooled-live-trim")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = session_at(folder.path(), "1")
+            journal_of(places, [START, LOADED], false)?
+            let first = spool_of(places, 0, publish.made.segment_for(CAMPAIGN, 1, [START])?)?
+            let second = spool_of(places, 1, publish.made.segment_for(CAMPAIGN, 1, [LOADED])?)?
+            advance_hourly(places)?
+            assert !std.sys.Fs.exists(first)? && std.sys.Fs.exists(second)?
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && record.spool.segment_files(places.campaign(CAMPAIGN))?.is_empty()
+            remove_names(places)?
+        }
+    }
+}

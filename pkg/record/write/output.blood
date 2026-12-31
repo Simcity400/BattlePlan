@@ -19,6 +19,8 @@ linear struct Output {
     priv was_cut: bool = false
     /// How often something was written over bytes of the file. An older state counts as whole only while this stands still.
     overwrites: u64 = 0
+    /// Whether nobody relies on the file before it is whole: whoever puts it in its place brings it to the disk (`treat`).
+    is_beside: bool = false
     /// Nanoseconds that somebody waited for the disk.
     waited: u64 = 0
 }
@@ -79,6 +81,7 @@ fn Output.sync(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
     output.wait()?
 }
 priv fn Output.wait(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
+    if output.is_beside { return }
     let began = std.perf.now_ns()
     let done = try std.sys.Fs.sync(output.fd, .Ordered)
     output.waited += std.perf.now_ns() - began
@@ -86,7 +89,9 @@ priv fn Output.wait(mut output: Output) needs { std.sys.Fs } fails { NotWritten 
     output.was_cut = false
 }
 fn Output.cut(mut output: Output, length: u64) needs { std.sys.Fs } fails { NotWritten } {
-    output.flush()?
+    output.usable()?
+    // What waits lies behind the cut: writing it first would only keep somebody waiting.
+    if length <= output.written { output.waiting = std.bytes.Bytes.new() } else { output.flush()? }
     let done = try std.sys.Fs.truncate(output.fd, length)
     if done is .Err(error) { output.fail_with(error)? }
     output.written = length

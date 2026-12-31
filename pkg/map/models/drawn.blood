@@ -46,16 +46,19 @@ priv struct Draw {
 /// Bodies of one model on one copy of the map at one level: their rows lie one behind the other. `number` is the body's among those of all
 /// models, `before` the block of the same body that was begun before, `group` and `stretch` its newest group and rows.
 @derive(Copy)
-priv struct Block { model: u32, body: u32, number: u32, level: u32, copy: u32, is_played: bool, count: u32 = 0, before: u32 = NOTHING, group: u32 = NOTHING, stretch: u32 = NOTHING }
+priv struct Block { model: u32, body: u32, number: u32, level: u32, copy: u32, is_played: bool, count: u32 = 0, before: u32 = NOTHING, group: u32 = NOTHING, stretch: u32 = NOTHING, who: u64 = 0 }
 priv const NOTHING: u32 = std.u32.MAX
 @derive(Copy)
 priv struct Unit { look: u32, block: u32, slot: u32, own: [f32; 8] }
 /// Draws that become one. `unit` is the first of them, `before` the block's group that was begun before.
 @derive(Copy)
 priv struct Group { block: u32, piece: u32, way: Way, band: u32, unit: u32, first: u32, count: u32 = 1, before: u32 = NOTHING }
-/// Rows of a block at a width.
+/// Rows of a block at a width. `is_laid`: another list of this picture has written them.
 @derive(Copy)
-priv struct Region { words: u32, is_skin: bool, first: u32, before: u32 }
+priv struct Region { words: u32, is_skin: bool, first: u32, before: u32, is_laid: bool = false }
+/// Bones that a list of this picture has laid out: whose, of which body and level, and where. The light and the camera mostly see the same figures, each with dozens of matrices.
+@derive(Copy)
+priv struct Skin { art: u32, number: u32, level: u32, count: u32, who: u64, words: u32, first: u32, before: u32 }
 
 /// Words on the card that stay from picture to picture, so that only what differs is written.
 priv struct Held {
@@ -92,6 +95,9 @@ pub struct ModelsView {
     blocks: Vec<Block> = []
     groups: Vec<Group> = []
     regions: Vec<Region> = []
+    skins: Vec<Skin> = []
+    /// By art and body the newest of `skins`.
+    skin_heads: Vec<Vec<u32>> = []
     /// By body of a cast its newest block, while `add` runs.
     newest: Vec<u32> = []
     widest: u64 = 0
@@ -121,6 +127,8 @@ pub fn ModelsView.begin(mut view_: ModelsView) {
     view_.lists.clear()
     view_.rows.words.clear()
     view_.firsts.words.clear()
+    for skin in view_.skins { view_.skin_heads[skin.art.to_u64()][skin.number.to_u64()] = NOTHING }
+    view_.skins.clear()
     view_.left_pixels = .None
     view_.widest = 0
 }
@@ -192,18 +200,11 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
         let model: view Model = cast.library.models[figure.model.to_u64()]
         let body: view Body = model.bodies[look.body.to_u64()]
         let ways: view BodyWays = cast.ways.models[figure.model.to_u64()][look.body.to_u64()]
-        let (from_, to) = body.pieces_at(look.level)
-        let bones: u32 = 0
-        let is_skinned = false
-        for number in from_..to {
-            let shape: view Shape = cast.library.shapes[body.pieces[number].shape.to_u64()]
-            if shape.is_skinned {
-                is_skinned = true
-                bones = std.num.max(bones, shape.bones)
-            }
-        }
-        let fault = ways.fault_at(look.level)
-        if fault is .None && is_skinned {
+        let level = ways.levels[look.level.to_u64()]
+        let (from_, to, bones) = (level.first.to_u64(), level.end.to_u64(), level.bones)
+        let fault: Option<str> = .None
+        if !ways.faults.is_empty() { fault = ways.fault_at(look.level) }
+        if fault is .None && level.is_skinned {
             if look.bent is .Seat(seat) { crowd.bend(cast.library, seat.to_u64(), body.node.to_u64()) }
             match (try crowd.pose_of(look.bent).bones(body.node.to_u64())) {
                 .Ok(moved) => if queue.takes_body(ways.has, kind.is_forced()) && bones.to_u64() > moved.len() { fault = .Some("skin: vertex reads outside ${moved.len()} initialized bones") }
@@ -238,6 +239,7 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
         let place = view_.block(block)
         let slot = view_.blocks[place.to_u64()].count
         view_.blocks[place.to_u64()].count = slot + 1
+        if look.bent is .Seat(seat) { view_.blocks[place.to_u64()].who = (view_.blocks[place.to_u64()].who ^ (seat.to_u64() + 1)).wrapping_mul(0x9e37_79b9_7f4a_7c15) }
         let own: [f32; 8] = [0.0f32; 8]
         if queue != .Casting { for word in 0u64..8 { own[word] = view_.left[PLACE_WORDS + word] } }
         let unit = view_.units.len().to_u32()
@@ -253,7 +255,7 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
             drawn += 1
         }
     }
-    view_.lay_rows(cast, crowd, looks)
+    view_.lay_rows(cast, art_number, crowd, looks)
     view_.lay_draws(cast, art_number, crowd, looks, frames, mut constants)
     for block in view_.blocks { view_.newest[block.number.to_u64()] = NOTHING }
     view_.lists[view_.lists.len() - 1] = view_.draws.len().to_u32()
@@ -261,7 +263,7 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
 }
 
 /// The places of a level's pieces.
-priv fn Body.pieces_at(body: Body, level: u32) -> (u64, u64) {
+fn Body.pieces_at(body: Body, level: u32) -> (u64, u64) {
     let from_ = std.slice.partition_point(body.pieces, { piece => piece.level < level })
     let to = from_
     while to < body.pieces.len() && body.pieces[to].level == level { to += 1 }
@@ -306,11 +308,11 @@ priv fn ModelsView.join(mut view_: ModelsView, wanted: Group, is_alone: bool) {
 }
 
 /// Makes room for the rows of every block at every width that its passes read, and fills them.
-priv fn ModelsView.lay_rows(mut view_: ModelsView, cast: Cast, crowd: Crowd, looks: Looks) {
+priv fn ModelsView.lay_rows(mut view_: ModelsView, cast: Cast, art: u32, crowd: Crowd, looks: Looks) {
     for at in 0..view_.groups.len() {
         let group = view_.groups[at]
         let strides = view_.shop.passes[group.way.pass.to_u64()].strides
-        for which in 0u64..3 { if strides[which] != 0 { view_.make_room(group.block, strides[which] / 4, which == 2) } }
+        for which in 0u64..3 { if strides[which] != 0 { view_.make_room(art, group.block, strides[which] / 4, which == 2) } }
     }
     for unit in view_.units {
         let look = looks.rows[unit.look.to_u64()]
@@ -319,6 +321,7 @@ priv fn ModelsView.lay_rows(mut view_: ModelsView, cast: Cast, crowd: Crowd, loo
         while at != NOTHING {
             let stretch = view_.regions[at.to_u64()]
             at = stretch.before
+            if stretch.is_laid { continue }
             let (width, start) = (stretch.words.to_u64(), (stretch.first + unit.slot).to_u64() * stretch.words.to_u64())
             if stretch.is_skin {
                 let node = cast.library.models[block.model.to_u64()].bodies[look.body.to_u64()].node
@@ -335,20 +338,45 @@ priv fn put_bones(mut words: Vec<u32>, start: u64, width: u64, bones: [[[f32; 4]
     for at in 0..std.num.min(bones.len(), width / PLACE_WORDS) {
         let bone = bones[at]
         let base = start + at * PLACE_WORDS
-        for word in 0..PLACE_WORDS { words[base + word] = bone[word / 4][word % 4].to_bits() }
+        // All sixteen at once: a picture may hold ten thousand of them.
+        let own: [u32; 16] = [
+            bone[0][0].to_bits(), bone[0][1].to_bits(), bone[0][2].to_bits(), bone[0][3].to_bits(), bone[1][0].to_bits(), bone[1][1].to_bits(), bone[1][2].to_bits(), bone[1][3].to_bits()
+            bone[2][0].to_bits(), bone[2][1].to_bits(), bone[2][2].to_bits(), bone[2][3].to_bits(), bone[3][0].to_bits(), bone[3][1].to_bits(), bone[3][2].to_bits(), bone[3][3].to_bits()
+        ]
+        let _ = std.slice.copy_from(mut words[base..base + PLACE_WORDS], own)
     }
 }
 
-priv fn ModelsView.make_room(mut view_: ModelsView, block: u32, words: u32, is_skin: bool) {
+priv fn ModelsView.make_room(mut view_: ModelsView, art: u32, block: u32, words: u32, is_skin: bool) {
     if view_.rows_of(block, words, is_skin) is .Some(_) { return }
+    let own = view_.blocks[block.to_u64()]
+    // Only those of figures that play: the others share the few poses of those that stand still.
+    let is_shared = is_skin && own.is_played
+    if is_shared {
+        while view_.skin_heads.len() <= art.to_u64() { view_.skin_heads.push([]) }
+        while view_.skin_heads[art.to_u64()].len() <= own.number.to_u64() { view_.skin_heads[art.to_u64()].push(NOTHING) }
+        let at = view_.skin_heads[art.to_u64()][own.number.to_u64()]
+        while at != NOTHING {
+            let skin = view_.skins[at.to_u64()]
+            at = skin.before
+            if skin.level != own.level || skin.words != words || skin.count != own.count || skin.who != own.who { continue }
+            view_.blocks[block.to_u64()].stretch = view_.regions.len().to_u32()
+            view_.regions.push(Region { words, is_skin, first: skin.first, before: own.stretch, is_laid: true })
+            return
+        }
+    }
     let width = words.to_u64()
     let first = (view_.rows.words.len() + width - 1) / width
     let end = (first + view_.blocks[block.to_u64()].count.to_u64()) * width
     view_.rows.words.reserve(end - view_.rows.words.len())
     while view_.rows.words.len() < end { view_.rows.words.push(0) }
-    let before = view_.blocks[block.to_u64()].stretch
     view_.blocks[block.to_u64()].stretch = view_.regions.len().to_u32()
-    view_.regions.push(Region { words, is_skin, first: first.to_u32(), before })
+    view_.regions.push(Region { words, is_skin, first: first.to_u32(), before: own.stretch })
+    if is_shared {
+        let head = view_.skin_heads[art.to_u64()][own.number.to_u64()]
+        view_.skin_heads[art.to_u64()][own.number.to_u64()] = view_.skins.len().to_u32()
+        view_.skins.push(Skin { art, number: own.number, level: own.level, count: own.count, who: own.who, words, first: first.to_u32(), before: head })
+    }
 }
 priv fn ModelsView.rows_of(view_: ModelsView, block: u32, words: u32, is_skin: bool) -> Option<u32> {
     let at = view_.blocks[block.to_u64()].stretch

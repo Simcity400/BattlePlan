@@ -148,7 +148,19 @@ struct Plan {
     rows: u64
     listed: Option<Vec<u32>>
     same_rows: bool
+    /// Which of the sources are the campaign's words, that are read once and not for every hour (`Container.has_words`).
+    words: Option<u64> = .None
 }
+
+/// The words of a campaign: the texts that its other tables name by number.
+priv const WORDS: record.file.Column = words_column()
+priv fn words_column() -> record.file.Column {
+    let table = record.tables.Table.LexicalTokens
+    let at = table.column_place("literal")
+    assert at.is_some()
+    record.file.Column { table: .Recorded(table.id()), field: .Value((at ?? 0).to_u16()) }
+}
+fn are_words(table: record.file.TableId, field: record.file.Field) -> bool { table == WORDS.table && field == WORDS.field }
 
 /// Brings `planes`, which `read`, this or `Planes.step` gave for the same wishes in the same recording at one hour, to another hour. Only the
 /// columns of which something may be another there are read again; in most hours that are none. Planes of other wishes are read anew.
@@ -272,7 +284,7 @@ fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHo
             .None => return unreadable_at(at, .None, .None)
         }
     }
-    let planned = Plan { at, standing, held, sources, marks_reads, rows: table.rows(), listed: .None, same_rows: true }
+    let planned = Plan { at, standing, held, sources, marks_reads, rows: table.rows(), listed: .None, same_rows: true, words: fields.find_index({ field => are_words(wish.table, field) }) }
     match wish.rows {
         .All => ()
         .Rows(rows) => {
@@ -356,12 +368,11 @@ priv struct Need { plan: u64, source: u64, section: u64 }
 /// Reads and decodes every column that is not kept, those of one section one after the other and the largest sections first, so that each is
 /// unpacked once and let go of again. In the order of the plans and their sources.
 priv fn read_needs(on: record.file.Recording, kept: Kept, plans: Vec<Plan>, lately: Option<view record.file.Shelf>) -> (Vec<Result<record.file.Plane, record.file.Refused>>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
-    let (needs_of, later, firsts): (Vec<Need>, Vec<record.file.Extent>, Vec<record.file.Extent>) = ([], [], [])
+    let (needs_of, later): (Vec<Need>, Vec<record.file.Extent>) = ([], [])
     for i in 0..plans.len() {
         for j in 0..plans[i].sources.len() {
             let .Epoch(place) = plans[i].sources[j] else { continue }
             needs_of.push(Need { plan: i, source: j, section: place.parts[0].section.extent.offset })
-            firsts.push(place.parts[0].section.extent)
             // Parts that a run got while it was written lie together with those of many columns, so they are read beforehand.
             for part in record.file.parts_due(place.parts, plans[i].at.hour)[1..] { later.push(part.section.extent) }
         }
@@ -373,7 +384,8 @@ priv fn read_needs(on: record.file.Recording, kept: Kept, plans: Vec<Plan>, late
     let sections = if lately is .Some(shelf) { on.container.sections_beside(shelf, later) } else { kept.with(on, later) }
     let jobs = jobs_of(plans, needs_of)
     let next = std.sync.Atomic.new(0u64)
-    let read = std.tasks.run_workers(record.file.readers_for(record.file.raw_bytes_of(firsts), jobs.len())) { _worker => read_jobs(on.container, plans, needs_of, jobs, sections, next, lately) }
+    // Somebody waits for this hour, so every thread helps, however little there is to read.
+    let read = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), jobs.len())) { _worker => read_jobs(on.container, plans, needs_of, jobs, sections, next, lately) }
     let _ = std.sync.Atomic.into_inner(move next)
     for (own, told) in move read {
         for (at, plane) in move own { out[at.to_u64()] = move plane }
@@ -421,6 +433,11 @@ priv fn read_jobs(container: record.file.Container, plans: Vec<Plan>, needs_of: 
         for at in jobs[job] {
             let need = needs_of[at.to_u64()]
             let .Epoch(place) = plans[need.plan].sources[need.source] else { continue }
+            // Before anything of its section is looked at.
+            if plans[need.plan].words == .Some(need.source) && words_of(container, plans[need.plan], place) is .Some(plane) {
+                out.push((at, .Ok(plane)))
+                continue
+            }
             let extent = place.parts[0].section.extent
             if lately is .Some(shelf) { walker.begin_on(extent, shelf) }
             let read = try read_need(container, plans[need.plan], need.source, later, mut walker)
@@ -428,6 +445,12 @@ priv fn read_jobs(container: record.file.Container, plans: Vec<Plan>, needs_of: 
             out.push((at, move read))
         }
     }
+}
+
+/// The campaign's words at the hour, out of the memory.
+priv fn words_of(container: record.file.Container, planned: Plan, place: record.file.EpochPlace) -> Option<record.file.Plane> needs { record.file.Reading } {
+    if planned.listed is .Some(rows) && rows.is_empty() || !container.has_words(place, planned.rows) { return .None }
+    container.words_at(place, planned.at.hour, planned.listed)
 }
 
 priv fn read_need(container: record.file.Container, planned: Plan, source: u64, later: record.file.Sections, mut walker: record.file.Walker) -> record.file.Plane needs { record.file.Reading } fails { record.file.Refused } {

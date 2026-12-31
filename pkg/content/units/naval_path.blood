@@ -15,7 +15,8 @@ pub fn region_edges(graph: content.map.province_graph.ProvinceGraph, geometry: c
         let edges: Vec<RegionEdge> = []
         for province in provinces {
             let .Some(neighbours) = graph.edges.get_view(province) else { continue }
-            for neighbour in neighbours.view_of() {
+            for nth in 0..neighbours.len() {
+                let neighbour = neighbours.at(nth)
                 let to = neighbour.0
                 let .Some(next) = region_of.get_cloned(to) else { continue }
                 if next == zone { continue }
@@ -135,7 +136,7 @@ priv fn Distances.relax(distances: Distances, graph: content.map.province_graph.
         // The count of neighbours has 16 bits with a sign in the game.
         let count = neighbours.len().to_i16()
         for at in 0..(if count < 0 { 0 } else { count.to_u64() }) {
-            let (to, stored) = neighbours[at]
+            let (to, stored) = neighbours.at(at)
             if (try distances.indexed.binary_search(to)) is .Err(_) || distances.needs_harbour(geometry, from, to) || distances.needs_harbour(geometry, to, from) { continue }
             if geometry.kind_flags(to) is .None { fail content.Refused { why: "naval distance neighbour $to is undefined" } }
             let .Some(wide) = stored else { fail content.Refused { why: "naval distance edge $from/$to: ${graph.unavailable_reason(from, to)}" } }

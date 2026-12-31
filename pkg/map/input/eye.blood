@@ -72,6 +72,8 @@ fn MapEye.place(eye: MapEye) -> Option<settings.map.Place> {
     place_of(eye.map[0].placement())
 }
 fn MapEye.moving(eye: MapEye) -> bool { eye.moves || eye.sets_out || eye.passage.is_going() }
+/// Whether the next picture is seen from another place or to another side, whoever leads the camera: the map's own, a glide between two of them, a plane, or somebody who flies freely or walks.
+fn MapEye.is_view_moving(eye: MapEye) -> bool { eye.moving() || eye.is_free() && (eye.flying.moves() || eye.is_stepping) }
 
 /// Only an untouched camera follows the size of the map.
 fn MapEye.fit(mut eye: MapEye, frame: MapNow) needs { sys.maths.C } {

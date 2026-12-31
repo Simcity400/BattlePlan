@@ -58,7 +58,13 @@ pub fn CountryRow.key(row: CountryRow) -> uint.U128 { uint.U128.from_halves(row.
 pub struct NavalCombatResultsSource { pub pointer: u64, pub id: u64 }
 
 @derive(Eq)
-pub struct NavalCombatResultsWalk { pub records: engine.memory.Outcome, pub members: engine.memory.Outcome, pub countries: engine.memory.Outcome }
+pub struct NavalCombatResultsWalk {
+    pub records: engine.memory.Outcome
+    pub members: engine.memory.Outcome
+    pub countries: engine.memory.Outcome
+    /// The result list can be complete even if a header or the province index is unreadable.
+    pub identities: Option<Vec<u64>>
+}
 
 /// Every result with its handle, in the game's order. Answers how many there are.
 pub fn NavalCombatResults.visit_sources(game_state: u64, visit: (NavalCombatResultsSource) -> () fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
@@ -98,7 +104,8 @@ pub fn NavalCombatResults.walk(game_state: u64, mut records: Vec<NavalCombatResu
     let (first_record, first_member, first_country) = (records.len(), members.len(), countries.len())
     let reasons = ResultReasons {}
     let places: Map<u64, u64> = Map.new()
-    let walked = try walk_results(game_state, mut records, mut members, mut countries, mut places, mut reasons)
+    let ids: Vec<u64> = []
+    let walked = try walk_results(game_state, mut records, mut members, mut countries, mut places, mut reasons, mut ids)
     if walked is .Ok(_) && reasons.records.is_none() && records.len() > first_record {
         let filed = try file_by_province(game_state, mut records[first_record..], places)
         note(mut reasons.records, filed)
@@ -109,7 +116,7 @@ pub fn NavalCombatResults.walk(game_state: u64, mut records: Vec<NavalCombatResu
     let of_records = ended(mut records, first_record, reasons.records)
     let of_members = ended(mut members, first_member, reasons.members)
     let of_countries = ended(mut countries, first_country, reasons.countries)
-    NavalCombatResultsWalk { records: move of_records, members: move of_members, countries: move of_countries }
+    NavalCombatResultsWalk { records: move of_records, members: move of_members, countries: move of_countries, identities: if walked is .Ok(_) { .Some(move ids) } else { .None } }
 }
 priv fn ended<T>(mut rows: Vec<T>, before: u64, reason: Option<str>) -> engine.memory.Outcome {
     let .Some(why) = reason else { return .Rows(rows.len() - before) }
@@ -118,10 +125,11 @@ priv fn ended<T>(mut rows: Vec<T>, before: u64, reason: Option<str>) -> engine.m
 }
 
 /// `places` gets the row of each result by its address, counted from the first new one.
-priv fn walk_results(game_state: u64, mut records: Vec<NavalCombatResultsRow>, mut members: Vec<MemberRow>, mut countries: Vec<CountryRow>, mut places: Map<u64, u64>, mut reasons: ResultReasons) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn walk_results(game_state: u64, mut records: Vec<NavalCombatResultsRow>, mut members: Vec<MemberRow>, mut countries: Vec<CountryRow>, mut places: Map<u64, u64>, mut reasons: ResultReasons, mut ids: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let list = result_list(game_state)?
     for ordinal in 0..list.count {
         let result = result_at(list, ordinal)?
+        ids.push(result.id)
         if reasons.records.is_none() {
             let read = try read_result(result)
             match read {

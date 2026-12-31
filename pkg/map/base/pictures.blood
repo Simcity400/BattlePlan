@@ -57,25 +57,37 @@ priv fn map_picture(stack: content.layers.Layers, name: str, decode: content.ima
 }
 
 /// A picture of one byte a pixel in which the same number stands for long stretches, as in those of the rivers and of the terrain: kept as runs, and laid
-/// out for whoever reads it, who lets go of it afterwards.
+/// out for whoever reads it, who lets go of it afterwards. The runs lie in a kept file: nobody asks for them once the map stands.
+@derive(Eq, content.kept.Keep)
 pub struct RunPicture {
     pub width: u32
     pub height: u32
     pub palette: Vec<[u8; 4]>
-    /// For each run where it ends, counted over all rows, and its number.
-    ends: Vec<u32>
-    values: Vec<u8>
+    held: content.kept.Held
+}
+/// For each run where it ends, counted over all rows, and its number.
+priv const RUN_ENDS: u64 = 0
+priv const RUN_VALUES: u64 = 1
+impl content.kept.InPlace for RunPicture {
+    fn lift(mut x: Self) -> content.kept.Held { std.mem.replace(mut x.held, content.kept.Held.nothing()) }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.held = held }
+}
+priv fn RunPicture.made(picture: content.image.Indexed, ends: [u32], values: [u8]) -> RunPicture {
+    let file = content.kept.FlatBuilder.new()
+    let _ = file.numbers(ends)
+    let _ = file.bytes(values)
+    RunPicture { width: picture.width, height: picture.height, palette: picture.palette.clone(), held: content.kept.Held.of(file.finish()) }
 }
 
 pub fn RunPicture.of(picture: content.image.Indexed) -> RunPicture {
-    let out = RunPicture { width: picture.width, height: picture.height, palette: picture.palette.clone(), ends: [], values: [] }
+    let (ends, values): (Vec<u32>, Vec<u8>) = ([], [])
     let indices: [u8] = picture.indices
     for at in 0..indices.len() {
         if at + 1 < indices.len() && indices[at + 1] == indices[at] { continue }
-        out.ends.push((at + 1).to_u32())
-        out.values.push(indices[at])
+        ends.push((at + 1).to_u32())
+        values.push(indices[at])
     }
-    out
+    RunPicture.made(picture, ends, values)
 }
 
 pub fn RunPicture.of_parallel(picture: content.image.Indexed) -> RunPicture needs { std.tasks.Tasks } {
@@ -111,15 +123,17 @@ pub fn RunPicture.of_parallel(picture: content.image.Indexed) -> RunPicture need
             values.push(part_values[at])
         }
     }
-    RunPicture { width: picture.width, height: picture.height, palette: picture.palette.clone(), ends, values }
+    RunPicture.made(picture, ends, values)
 }
 
 pub fn RunPicture.laid_out(picture: RunPicture) -> content.image.Indexed {
     let indices: Vec<u8> = Vec.filled(picture.width.to_u64() * picture.height.to_u64(), 0u8)
+    let tables = picture.held.tables()
+    let (ends, values) = (tables.numbers(RUN_ENDS), tables.bytes(RUN_VALUES))
     let start: u64 = 0
-    for at in 0..picture.ends.len() {
-        let end = picture.ends[at].to_u64()
-        std.slice.fill(mut indices.slice_mut(start, end), picture.values[at])
+    for at in 0..ends.len() {
+        let end = ends.at(at).to_u64()
+        std.slice.fill(mut indices.slice_mut(start, end), values[at])
         start = end
     }
     content.image.Indexed { width: picture.width, height: picture.height, indices, palette: picture.palette.clone() }

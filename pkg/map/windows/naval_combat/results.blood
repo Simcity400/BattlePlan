@@ -33,7 +33,10 @@ priv fn fill_result(mut out: map.windows.land_combat.host.Bindings, desk: map.wi
         return
     }
     out.values.change("open_details", { mut own => own.enabled = .Some(true) })
-    let teller = ResultTeller { sea, id, names: CountryNames.of(sea), tag: desk.viewing_tag() }
+    // Only planes are told with the name of their country.
+    let slots: Vec<u32> = []
+    for side in 0u64..2 { for plane in detail.sides[side].planes { if (try sea.slot_or_zero(plane.country)) is .Ok(slot) && !slots.contains(slot) { slots.push(slot) } } }
+    let teller = ResultTeller { sea, id, names: CountryNames.of(sea, slots), tag: desk.viewing_tag() }
     for side in 0u64..2 { teller.fill_side(mut out, detail.sides[side], side) }
     show_details(mut out.values, false)
 }
@@ -139,7 +142,7 @@ priv fn merge<T: std.Clone>(mut items: Vec<T>, from: u64, middle: u64, to: u64, 
 // Whose they are
 
 /// What the texts and entries of a result are made with.
-priv struct ResultTeller { sea: Sea, id: u64, names: CountryNames, tag: Result<str, str> }
+struct ResultTeller { sea: Sea, id: u64, names: CountryNames, tag: Result<str, str> }
 
 /// A country by its number, with its slot, and how many of something it has.
 @derive(Copy, Eq)
@@ -167,9 +170,9 @@ priv fn total_of(owners: [Owner]) -> i32 {
     for own in owners { sum = sum.wrapping_add(own.count) }
     sum
 }
-priv fn ResultTeller.flag(teller: ResultTeller, country: u32) -> str fails { content.Refused } { map.windows.land_combat.host.flag_in_text(teller.sea.desk.flags.key(country)?) }
+fn ResultTeller.flag(teller: ResultTeller, country: u32) -> str fails { content.Refused } { map.windows.land_combat.host.flag_in_text(teller.sea.desk.flags.key(country)?) }
 priv fn ResultTeller.stored(teller: ResultTeller, bytes: [u8], what: str) -> str fails { content.Refused } { teller.sea.stored(bytes, what)? }
-priv fn ResultTeller.say(teller: ResultTeller, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { teller.sea.words().say(key, arguments)? }
+fn ResultTeller.say(teller: ResultTeller, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { teller.sea.words().say(key, arguments)? }
 priv fn ResultTeller.design(teller: ResultTeller, variant: u64) -> str fails { content.Refused } { teller.sea.design_name(variant, "variant $variant has no VariantDefinitions row")? }
 
 // Groups
@@ -430,13 +433,13 @@ priv fn ResultTeller.lost_planes(teller: ResultTeller, mut out: map.windows.land
 
 // Texts
 
-priv fn ResultTeller.ship_name(teller: ResultTeller, ship: record.tables.domains.land.NavalResultShip) -> str fails { content.Refused } {
+fn ResultTeller.ship_name(teller: ResultTeller, ship: record.tables.domains.land.NavalResultShip) -> str fails { content.Refused } {
     let name = teller.stored(ship.name, "retained ship name")?
     let kind = teller.stored(ship.type_name, "retained ship type")?
     teller.say("SHIP_AND_TYPE", [("SHIP", .Text(name)), ("TYPE", .Text(kind))])?
 }
 /// What kind of ship a group of lost ones is.
-priv fn ResultTeller.loss_kind(teller: ResultTeller, ship: record.tables.domains.land.NavalResultShip) -> str fails { content.Refused } {
+fn ResultTeller.loss_kind(teller: ResultTeller, ship: record.tables.domains.land.NavalResultShip) -> str fails { content.Refused } {
     if ship.subunit_index == 0 || ship.is_convoy != 0 { return teller.stored(ship.type_name, "retained ship loss type")? }
     let units = teller.sea.units()?
     let .Some(kind) = unit_kind(units, ship.subunit_index.to_u32())? else { fail content.Refused { why: "result sub-unit ${ship.subunit_index} is absent from stacked content" } }

@@ -186,6 +186,11 @@ pub fn WeatherShown.take(mut shown: WeatherShown, weather: Weather, hour: Weathe
 /// hangs. `clock` is the time of the map's animations in seconds, `is_on` whether the player wants to see weather. The lights of the
 /// events go into `lights`, and the places of events that ended with nothing left of them into `finished`.
 pub fn WeatherShown.advance(mut shown: WeatherShown, weather: Weather, camera: map.base.Camera, size: [u32; 2], clock: f32, is_on: bool, events: [EffectEvent], mut lights: Vec<Light>, mut finished: Vec<u32>) needs { sys.maths.C } {
+    shown.let_fall(weather, camera, size, clock, is_on)
+    shown.let_hang(weather, camera, events, mut lights, mut finished)
+}
+/// The first half of `advance`: all that falls out of the sky. It hangs on nothing that moves, so somebody else can do it beside the figures.
+pub fn WeatherShown.let_fall(mut shown: WeatherShown, weather: Weather, camera: map.base.Camera, size: [u32; 2], clock: f32, is_on: bool) needs { sys.maths.C } {
     let (fade, far, rate) = weather.defines.gates(camera.height)
     shown.adopt(weather, is_on)
     for state in mut shown.states {
@@ -211,8 +216,11 @@ pub fn WeatherShown.advance(mut shown: WeatherShown, weather: Weather, camera: m
     shown.packets.clear()
     shown.instances.clear()
     shown.moving = false
+    shown.fall(weather, time, rate, camera.eye(), camera.look_direction())
+}
+/// The second half, behind `let_fall`: what hangs on figures and buildings.
+pub fn WeatherShown.let_hang(mut shown: WeatherShown, weather: Weather, camera: map.base.Camera, events: [EffectEvent], mut lights: Vec<Light>, mut finished: Vec<u32>) needs { sys.maths.C } {
     let (eye, look) = (camera.eye(), camera.look_direction())
-    shown.fall(weather, time, rate, eye, look)
     shown.hang(weather, events, mut lights, mut finished)
     for own in mut shown.hanging {
         let system: view ParticleSystem = weather.hanging[own.particle.to_u64()]

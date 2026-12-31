@@ -317,7 +317,7 @@ fn Content.static_modifier(own: Content, name: str, effect: str) -> i64 fails { 
         _ => .Err(piece.refusal())
     } }?.if_same(try own.check_name(.Modifiers, name))?
     if found is .Some(value) { return value }
-    own.asked.with { mut asked => if !asked.modifiers.contains(pair) { asked.modifiers.push(pair.clone()) } }
+    std.sync.Shared.with_mutex(own.asked) { mut asked => if !asked.modifiers.contains(pair) { asked.modifiers.push(pair.clone()) } }
     fail refusal(NOT_YET.clone())
 }
 
@@ -341,8 +341,8 @@ fn Content.with_sprites_of<R>(own: Content, names: [str], f: (content.graphics.g
         _ => .Err(piece.refusal())
     } }?.anyway(.Art)
 }
-priv fn Content.lack_sprites(own: Content, names: [str]) { own.asked.with { mut asked => for name in names { let _ = asked.sprites.insert(name.clone()) } } }
-priv fn Content.has_asked_for_sprite(own: Content, name: str) -> bool { own.asked.with { asked => asked.sprites.contains(name) } }
+priv fn Content.lack_sprites(own: Content, names: [str]) { std.sync.Shared.with_mutex(own.asked) { mut asked => for name in names { let _ = asked.sprites.insert(name.clone()) } } }
+priv fn Content.has_asked_for_sprite(own: Content, name: str) -> bool { std.sync.Shared.with_mutex(own.asked) { asked => asked.sprites.contains(name) } }
 fn Content.declares_sprite(own: Content, name: str) -> bool fails { content.Refused } { own.with_sprites_of([name.clone()], { sprites => try sprites.declared(name) })? }
 /// The file that a sprite names, or the word for a kind that is no plain picture, and the file that declares it. Nothing if none does.
 fn Content.sprite_file(own: Content, name: str) -> Option<(Result<Vec<u8>, str>, str)> fails { content.Refused } {
@@ -380,7 +380,7 @@ priv fn Content.with_window<R>(own: Content, window: str, f: (content.gui.native
         _ => .Err(piece.refusal())
     } }?.anyway(.Art)
     if move found is .Some(answer) { return answer }
-    own.asked.with { mut asked => if !asked.windows.contains(window) { asked.windows.push(window.clone()) } }
+    std.sync.Shared.with_mutex(own.asked) { mut asked => if !asked.windows.contains(window) { asked.windows.push(window.clone()) } }
     fail refusal(NOT_YET.clone())
 }
 fn Content.button_tooltip(own: Content, window: str, button: str) -> Option<str> fails { content.Refused } {

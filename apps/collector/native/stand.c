@@ -54,6 +54,7 @@ static void let_all_go(void) {
 }
 
 uint32_t hooks_hold(uint64_t thread, uint32_t *error) {
+    if (hooks_is_late()) return 1;
     uint64_t at = atomic_load(&count);
     if (at == room) { *error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
     if (!since) { since = heard = now(); SetEvent(begins); }
@@ -65,6 +66,7 @@ uint32_t hooks_hold(uint64_t thread, uint32_t *error) {
     return 1;
 }
 uint32_t hooks_hurry(uint64_t thread) {
+    if (hooks_is_late()) return 0;
     Held *last = &held[atomic_load(&count) - 1];
     last->own = GetThreadPriority((HANDLE)thread);
     if (last->own == THREAD_PRIORITY_ERROR_RETURN) return 0;
@@ -122,7 +124,7 @@ static DWORD WINAPI watch(void *unused) {
     (void)unused;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     SetEvent(up);
-    WaitForSingleObject(begins, INFINITE);
+    while (WaitForSingleObject(begins, 1) == WAIT_TIMEOUT && !hooks_gate_closed()) {}
     if (WaitForSingleObject(over, (DWORD)((longest_stop() + UNITS_PER_MS - 1) / UNITS_PER_MS)) == WAIT_OBJECT_0) return 0;
     uint32_t holding = HOLDING;
     if (!atomic_compare_exchange_strong(&state, &holding, LET_GO)) return 0;
@@ -158,7 +160,7 @@ void hooks_stand_ends(void) {
     WaitForSingleObject(watcher, INFINITE);
     close_all();
     if (!since) return;
-    if (!until) until = gone;
+    if (until < since) until = gone;
     QueryPerformanceFrequency(&second);
     uint64_t *longest = hooks_is_late() ? &stood.longest_late : &stood.longest;
     stood.last = (uint64_t)(until - since) * 1000000 / (uint64_t)second.QuadPart;

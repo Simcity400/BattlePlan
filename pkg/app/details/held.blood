@@ -278,8 +278,19 @@ fn Held.act_at(h: Held, key: draw.marks.Key) -> Option<draw.acts.DetailAct> {
     if h.keys.find_index({ own => own == key }) is .Some(at) { .Some(h.spots[at].act) } else { .None }
 }
 fn Held.spot(h: Held, act: draw.acts.DetailAct) -> Option<u64> { h.spots.find_index({ spot => spot.act == act }) }
+/// Pointer coordinates are divided by device scale and zoom before the
+/// router sees them. Multiplying by the combined scale can leave a whole
+/// pixel just short of a hit boundary. Two divisions and two products
+/// each round by at most half a float epsilon.
+priv fn screen_pixel(point: f32, scale: f32) -> f32 {
+    let pixel = point * scale
+    let whole = pixel.round()
+    if (pixel - whole).abs() <= whole.abs() * (2.0f32 * std.f32.EPSILON) { whole } else { pixel }
+}
 /// A point of the main window, from the corner of this one.
-fn Held.inside(h: Held, at: draw.marks.Point, scale: f32) -> draw.marks.Point { draw.marks.Point { x: at.x * scale - h.rect.x0, y: at.y * scale - h.rect.y0 } }
+fn Held.inside(h: Held, at: draw.marks.Point, scale: f32) -> draw.marks.Point {
+    draw.marks.Point { x: screen_pixel(at.x, scale) - h.rect.x0, y: screen_pixel(at.y, scale) - h.rect.y0 }
+}
 /// Scrolls until something is seen that has the keyboard now.
 fn Held.reveal(mut h: Held, act: draw.acts.DetailAct) {
     if h.is_facts() {

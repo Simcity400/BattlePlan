@@ -1,0 +1,115 @@
+/// What keeps the memory of a treatment small, however long the campaign is and however many threads work at it.
+namespace record.write
+
+/// A file of its own in which the new epochs of a run wait until they get their place among those of other columns. Whoever makes it deletes it.
+pub linear struct Aside { priv fd: std.os.Fd, priv length: std.sync.Atomic<u64> }
+/// Takes an empty file that is open for reading and writing.
+pub fn Aside.on(move fd: std.os.Fd) -> Aside { Aside { fd: move fd, length: std.sync.Atomic.new(0) } }
+pub fn Aside.close(move aside: Aside) needs { std.sys.Fs } {
+    let Aside { fd, .. } = move aside
+    std.sys.Fs.close_quiet(move fd)
+}
+/// Forgets what waits there: the run is written.
+fn Aside.clear(aside: Aside) { aside.length.store(0, .Release) }
+
+/// An epoch that was made, and where its bytes wait when they are not here.
+struct MadeEpoch { pressed: Pressed, waits: Option<(u64, u32)> = .None }
+
+/// Lays the epochs of a column aside, all in one stretch.
+fn Aside.put(aside: Aside, mut made: Vec<Option<MadeEpoch>>) needs { std.sys.Fs } fails { NotWritten } {
+    let all: Vec<u8> = []
+    for epoch in made { if epoch is .Some(own) { all.append_copy(own.pressed.bytes) } }
+    if all.is_empty() { return }
+    let at = aside.length.fetch_add(all.len(), .AcqRel)
+    std.sys.Fs.write_at(aside.fd, at, all) catch { error => fail .File(error) }
+    for epoch in mut made {
+        if std.mem.replace(mut epoch, .None) is .Some(own) {
+            let stored = own.pressed.bytes.len()
+            epoch = .Some(MadeEpoch { pressed: Pressed { bytes: [], raw: own.pressed.raw, codec: own.pressed.codec }, waits: .Some((at, stored.to_u32())) })
+            at += stored
+        }
+    }
+}
+
+/// The same work with the epochs that wait elsewhere brought back.
+fn Work.brought(move work: Work, aside: Aside) -> Work needs { std.sys.Fs } fails { NotWritten } {
+    match move work {
+        .Join { kind, stretch } => .Join { kind, stretch: stretch.brought(aside)? }
+        .Bundle(stretches) => {
+            let all: Vec<Stretch> = Vec.with_capacity(stretches.len())
+            for stretch in move stretches { all.push(stretch.brought(aside)?) }
+            .Bundle(all)
+        }
+        .Pack(items) => {
+            let all: Vec<PackItem> = Vec.with_capacity(items.len())
+            for item in move items {
+                all.push(match move item {
+                    .Epoch(stretch) => PackItem.Epoch(stretch.brought(aside)?)
+                    .Raw(raw) => .Raw(raw)
+                    .Stored(section) => .Stored(section)
+                })
+            }
+            .Pack(all)
+        }
+        .Repack(extent) => .Repack(extent)
+        .Linked { extent, from } => .Linked { extent, from }
+        .Unpack(section) => .Unpack(section)
+        .Raw(raw) => .Raw(raw)
+    }
+}
+priv fn Stretch.brought(move stretch: Stretch, aside: Aside) -> Stretch needs { std.sys.Fs } fails { NotWritten } {
+    let own = move stretch
+    if own.made is .Some(made) && made.waits is .Some((at, stored)) {
+        let bytes = record.file.read_at(aside.fd, at, stored.to_u64()) catch { why => fail .Held(why) }
+        own.made = .Some(MadeEpoch { pressed: Pressed { bytes, raw: made.pressed.raw, codec: made.pressed.codec } })
+    }
+    own
+}
+
+/// Hands columns to threads, the largest first, as long as all that are worked on take no more than so much memory together. A thread that finds no room for the next large one takes a small one from the other end, so that nobody waits while there is something to do.
+///
+/// `line`: the first of those that wait in the upper half, and behind the last one in the lower.
+struct Gate { priv room: std.sync.Semaphore, priv line: std.sync.Atomic<u64> }
+/// In megabytes. With what every thread holds anyway it stays below a gigabyte.
+priv const GATE_ROOM: u64 = 320
+/// For so many jobs.
+fn Gate.new(jobs: u64) -> Gate { Gate { room: std.sync.Semaphore.new(GATE_ROOM), line: std.sync.Atomic.new(jobs) } }
+/// The number of the next job, and what `leave` gives back. `takes` says how many bytes each takes; the largest stand in front.
+fn Gate.next(gate: Gate, takes: [u64]) -> Option<(u64, u64)> {
+    loop {
+        let held = gate.line.load(.Acquire)
+        let (front, back) = (held >> 32, held & 0xffff_ffff)
+        if front == back { return .None }
+        let large = megabytes(takes[front])
+        if gate.room.try_acquire(large) {
+            if gate.line.compare_exchange(held, held + (1u64 << 32), .AcqRel, .Acquire).1 { return .Some((front, large)) }
+            gate.room.release(large)
+            continue
+        }
+        if gate.line.compare_exchange(held, held - 1, .AcqRel, .Acquire).1 {
+            let small = megabytes(takes[back - 1])
+            gate.room.acquire(small)
+            return .Some((back - 1, small))
+        }
+    }
+}
+/// One that takes more than there is goes alone.
+priv fn megabytes(bytes: u64) -> u64 { std.num.min(bytes / 1_048_576 + 1, GATE_ROOM) }
+fn Gate.leave(gate: Gate, taken: u64) { gate.room.release(taken) }
+
+/// What work at an epoch takes, measured: its changes as they are read, sorted and written, its bytes in both forms and packed, its texts, its rows.
+fn work_takes(raw: u64, changes: u64, texts: u64, rows: u64) -> u64 { raw * 6 + changes * 150 + texts * 2 + rows * 40 }
+fn SourceEpoch.takes(epoch: SourceEpoch) -> u64 {
+    let raw: u64 = 0
+    for part in epoch.parts { raw += part.section.extent.raw.to_u64() }
+    // A section that many epochs share counts for each by its changes.
+    let own = if epoch.parts.len() == 1 && epoch.parts[0].section.slot is .Some(_) { std.num.min(raw, epoch.entry.changes.to_u64() * 8 + epoch.entry.keys.to_u64() * 8) } else { raw }
+    work_takes(own, epoch.entry.changes.to_u64(), 0, epoch.entry.keys.to_u64())
+}
+fn most_taken(epochs: [SourceEpoch]) -> u64 {
+    let most: u64 = 0
+    for epoch in epochs { most = std.num.max(most, epoch.takes()) }
+    most
+}
+/// A thread gives back what it made room for behind a column that took more than this.
+const WORTH_GIVING_BACK: u64 = 8_388_608

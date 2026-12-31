@@ -101,6 +101,19 @@ fn GoodsMap.read(mut goods: GoodsMap, game: u64, mut withheld: collector.memory.
     }
 }
 priv fn GoodsMap.look(mut goods: GoodsMap, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if goods.map.len() == 0 {
+        goods.roots = .None
+        goods.countries.clear()
+        goods.named.clear()
+        goods.market = .Ok([])
+        goods.orders.clear()
+        goods.pairs.clear()
+        goods.has_new_names = true
+        goods.is_moved = true
+    }
+    if goods.lists.len() == 0 { goods.listed.clear() }
+    if goods.ways.len() == 0 { goods.routes.clear() }
+    if goods.fares.len() == 0 { goods.efficiency.clear() }
     let read = try withheld.reading(.ResourceOrigins) { => look_at_roots(mut goods.map, goods.game)? }
     if (move read)? is .Some(roots) {
         if goods.roots is .Some(before) && before != roots {

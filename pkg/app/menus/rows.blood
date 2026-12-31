@@ -248,15 +248,17 @@ fn Menu.status_as(mut m: Menu, key: draw.marks.Key, status: ui.controls.Status, 
 }
 pub fn dismiss_key(key: draw.marks.Key) -> draw.marks.Key { key.child("dismiss") }
 /// A coloured box with a warning or an error, and perhaps a button, heard under `ui.controls.action_key(key)`.
-pub fn Menu.warning(mut m: Menu, key: draw.marks.Key, text: str, is_error: bool, action: Option<str>) needs { draw.text.Measure } {
+pub fn Menu.warning(mut m: Menu, key: draw.marks.Key, text: str, is_error: bool, action: Option<str>, title: Option<str> = .None, can_dismiss: bool = false) needs { draw.text.Measure } {
     let (band, ink) = if is_error { (m.kit.c.error_band, m.kit.c.error_ink) } else { (m.kit.c.notice_band, m.kit.c.notice_ink) }
     let plate: Mark = .Plate(Plate { fill: .Some(Tint { role: band, opacity: m.kit.c.notice_opacity }), radius: m.kit.tokens.radius.get(m.kit.c.control_radius) })
     let style = ui.flex.Style { padding: ui.flex.sides(m.kit.c.notice_pad_x, m.kit.c.notice_pad_y), align: .Start, ..ui.flex.row(m.kit.c.notice_gap) }
     m.marked(style, plate) { mut m =>
         m.icon(.Alert, m.kit.menu.icon, ink)
         m.boxed(grow(ui.flex.column(m.kit.menu.compact_pad))) { mut m =>
+            if title is .Some(heading) { m.said(heading, .BodyStrong, ink, .Alert) }
             m.said(text, .Body, ink, .Alert)
             if action is .Some(label) { m.boxed(ui.flex.Style { align_self: .Some(.Start), ..ui.flex.row(0.0) }, { mut m => { let _ = m.button(ui.controls.action_key(key), Button { label: label.clone() }) } }) }
         }
+        if can_dismiss { let _ = m.icon_button(dismiss_key(key), IconButton { icon: .Close, label: app.bars.DISMISS.clone() }) }
     }
 }

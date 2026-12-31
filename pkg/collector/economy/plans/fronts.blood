@@ -1,0 +1,152 @@
+/// The fronts that plans are bound to (Rust: the fronts of `collector-plans`).
+///
+/// Two pictures are kept: of where the fronts lie, and of the fronts, each a piece. A front of which nothing was another gets no new row, and nobody goes through its provinces.
+namespace collector.economy.plans
+
+/// The only piece of the picture of the places.
+priv const ALL: u64 = 0
+
+/// A front with lists of its own, or why it can't be read. One that is gone has no address and no row.
+struct KnownFront { handle: u64, address: Option<u64>, rows: Vec<engine.land.FrontRow>, sections: Vec<engine.land.FrontSectionRow>, pairs: Vec<u32>, why: Option<str> }
+priv fn KnownFront.at(handle: u64, address: Option<u64>) -> KnownFront { KnownFront { handle, address, rows: [], sections: [], pairs: [], why: .None } }
+/// By their handles, rising. `is_other`: these aren't the fronts that the picture has. `changed` are the handles of those that may be others than in the hour before or are gone.
+/// `is_unbound`: which fronts the plans have couldn't be read, so the same plans are asked once more.
+struct Fronts { all: Vec<KnownFront>, end: engine.memory.Outcome, is_other: bool, changed: Vec<u64>, is_whole: bool, is_unbound: bool = false }
+fn Fronts.nothing() -> Fronts { Fronts { all: [], end: .Rows(0), is_other: true, changed: [], is_whole: true } }
+
+/// Looks at every front that a plan is bound to, each once: first where they lie, then each by its address. Without another plan (`is_same`) they are the same fronts. `Fronts.changed` says which may be others.
+fn read_fronts(mut places: collector.raw.Picture, mut faces: collector.raw.Picture, mut fronts: Fronts, sources: engine.land.SourceView, is_same: bool, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    fronts.changed.clear()
+    fronts.is_whole = false
+    if !is_same || fronts.is_unbound {
+        let bound = try engine.land.Front.bound(sources.plans, sources.source)
+        if bound is .Err(refused) {
+            places.forget()
+            faces.forget()
+            fronts = Fronts.nothing()
+            fronts.end = .Unavailable(refused.why.clone())
+            fronts.is_unbound = true
+            return
+        }
+        fronts.is_unbound = false
+        if fronts.take_handles(bound.ok() ?? []) { places.forget() }
+    }
+    look_at_places(mut places, mut fronts, mut withheld)
+    look_at_faces(mut faces, mut fronts, mut withheld)
+    let count: u64 = 0
+    fronts.end = .Rows(0)
+    for front in fronts.all {
+        if front.why is .Some(why) {
+            fronts.end = .Unavailable(why.clone())
+            return
+        }
+        count += front.rows.len()
+    }
+    fronts.end = .Rows(count)
+}
+/// `handles` rise, and one that two plans share is there twice. A front that was there before keeps what is known of it. True when these are others.
+priv fn Fronts.take_handles(mut fronts: Fronts, handles: [u64]) -> bool {
+    let single: Vec<u64> = []
+    for handle in handles { if single.is_empty() || single[single.len() - 1] != handle { single.push(handle) } }
+    let is_same = single.len() == fronts.all.len()
+    for i in 0..single.len() { if is_same && fronts.all[i].handle != single[i] { is_same = false } }
+    if is_same { return false }
+    let all: Vec<KnownFront> = Vec.with_capacity(single.len())
+    let old: u64 = 0
+    for handle in single {
+        while old < fronts.all.len() && fronts.all[old].handle < handle {
+            fronts.changed.push(fronts.all[old].handle)
+            old += 1
+        }
+        let is_known = old < fronts.all.len() && fronts.all[old].handle == handle
+        all.push(if is_known { std.mem.replace(mut fronts.all[old], KnownFront.at(handle, .None)) } else { KnownFront.at(handle, .None) })
+        if is_known { old += 1 } else { fronts.changed.push(handle) }
+    }
+    while old < fronts.all.len() {
+        fronts.changed.push(fronts.all[old].handle)
+        old += 1
+    }
+    fronts.all = move all
+    fronts.is_other = true
+    true
+}
+/// Where they all lie is one piece: each is looked up in the same table of the game, whose head is another one whenever any front comes or goes. One that lies elsewhere now is a new one.
+priv fn look_at_places(mut picture: collector.raw.Picture, mut fronts: Fronts, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let found: Vec<Result<Option<u64>, engine.memory.Refused>> = []
+    let seen = picture.piece(ALL) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            found.clear()
+            for front in fronts.all { found.push(withheld.reading(.Fronts, { => try engine.land.Front.address(front.handle) })) }
+            log.add(collector.raw.Noted.taken())
+            if found.any({ one => one is .Err(_) }) { log.fail_tables(HERE) }
+        }
+    }
+    if seen == .Same { return }
+    for i in 0..found.len() {
+        let address: Option<u64> = if found[i] is .Ok(place) { place } else { .None }
+        let is_moved = fronts.all[i].address != address
+        if found[i] is .Err(refused) {
+            fronts.all[i] = KnownFront.at(fronts.all[i].handle, .None)
+            fronts.all[i].why = .Some(refused.why.clone())
+        } else if is_moved || fronts.all[i].address.is_none() { fronts.all[i] = KnownFront.at(fronts.all[i].handle, address) }
+        if is_moved || fronts.all[i].why.is_some() { fronts.changed.push(fronts.all[i].handle) }
+        if is_moved { fronts.is_other = true }
+    }
+}
+/// A front is a piece by its address, and its handle is read there.
+priv fn look_at_faces(mut picture: collector.raw.Picture, mut fronts: Fronts, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let is_other = std.mem.replace(mut fronts.is_other, false)
+    if !is_other {
+        let differing = picture.again() { address, mut log => for i in 0..fronts.all.len() { if fronts.all[i].address == .Some(address) { walk_front(mut log, address, mut fronts.all[i], mut withheld) } } }
+        if differing is .Some(others) {
+            for front in fronts.all { if front.address is .Some(address) && others.any({ one => one.0 == address }) { fronts.changed.push(front.handle) } }
+            return
+        }
+    }
+    for i in 0..fronts.all.len() {
+        let .Some(address) = fronts.all[i].address else { continue }
+        let seen = picture.piece(address) { mut log => walk_front(mut log, address, mut fronts.all[i], mut withheld) }
+        if seen != .Same { fronts.changed.push(fronts.all[i].handle) }
+    }
+}
+priv fn walk_front(mut log: collector.raw.Log, address: u64, mut front: KnownFront, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    provide { engine.memory.Memory.Noting() } {
+        let own = KnownFront.at(front.handle, .Some(address))
+        let went = withheld.reading(.Fronts, { => try engine.land.Front.walk_at(own.handle, address, mut own.rows, mut own.sections, mut own.pairs) })
+        log.add(collector.raw.Noted.taken())
+        if went is .Err(refused) {
+            log.fail_tables(HERE)
+            own.why = .Some(refused.why.clone())
+        }
+        front = move own
+    }
+}
+
+/// Only the fronts that may be others get a row, and those that are gone lose theirs.
+fn tell_fronts(mut held: collector.projection.Keys, moment: collector.projection.Moment, fronts: Fronts) -> collector.projection.Told<record.tables.domains.land.FrontRow> {
+    let rows: Vec<record.tables.domains.land.FrontRow> = []
+    if !(fronts.end is .Rows(_)) || fronts.is_whole || !held.stands(moment) {
+        if fronts.end is .Rows(_) { for front in fronts.all { for i in 0..front.rows.len() { rows.push(front_row(front, i)) } } }
+        return held.tell_whole(moment, fronts.end, move rows)
+    }
+    let changed = fronts.changed.clone()
+    changed.sort()
+    changed.dedup()
+    let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(uint.U128.from_u64(handle)) for handle in changed]
+    for handle in changed {
+        let at = std.slice.partition_point(fronts.all) { front => front.handle < handle }
+        if at < fronts.all.len() && fronts.all[at].handle == handle { for i in 0..fronts.all[at].rows.len() { rows.push(front_row(fronts.all[at], i)) } }
+    }
+    held.tell(moment, covers, move rows)
+}
+/// `section_ends` says for each section where its provinces end in the list of all.
+priv fn front_row(part: KnownFront, place: u64) -> record.tables.domains.land.FrontRow {
+    let one = part.rows[place]
+    let row = record.tables.domains.land.FrontRow { front: one.front, section_ids: [], section_ends: [], province_pairs: [] }
+    for section in part.sections[one.section_start..one.section_start + one.section_len] {
+        row.section_ids.push(section.id)
+        for province in part.pairs[section.pair_start..section.pair_start + section.pair_len] { row.province_pairs.push(province) }
+        row.section_ends.push(row.province_pairs.len().to_u32())
+    }
+    row
+}

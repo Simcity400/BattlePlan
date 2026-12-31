@@ -19,13 +19,13 @@ pub const EXECUTION_READS: [record.derive.Reads; 13] = [
     record.derive.Reads { table: .TaskForces, columns: "province mission" }
 ]
 /// Those of them that an invasion asks.
-priv const LANDING_READS: [record.derive.Reads; 6] = [
-    record.derive.Reads { table: .OrdersGroups, columns: "country is_army_group theatre theatre_ordinal parent leader hq_provider" }
-    record.derive.Reads { table: .Divisions, columns: "province orders_group" }
-    record.derive.Reads { table: .DivisionMovement, columns: "naval_transfer order_transport" }
-    record.derive.Reads { table: .InvasionPreparations, columns: "progress target country_term relation_term relation_bonus leader_term leader_applies days_term unit_owner" }
-    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
-    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+priv const LANDING_READS: [record.derive.Wanted; 6] = [
+    record.derive.wanted_of(.OrdersGroups, "country is_army_group theatre theatre_ordinal parent leader hq_provider")
+    record.derive.wanted_of(.Divisions, "province orders_group")
+    record.derive.wanted_of(.DivisionMovement, "naval_transfer order_transport")
+    record.derive.wanted_of(.InvasionPreparations, "progress target country_term relation_term relation_bonus leader_term leader_applies days_term unit_owner")
+    record.derive.wanted_of(.Countries, "canonical_slot")
+    record.derive.wanted_of(.CountryLinks, "canonical_slot")
 ]
 fn execution_reads() -> Vec<record.derive.Reads> {
     let out: Vec<record.derive.Reads> = []
@@ -56,10 +56,29 @@ struct Readiness {
 priv fn Readiness.gather(mut own: Readiness, rows: PlanRows, for_planes: bool) {
     if !own.frames.is_empty() && (own.has_planes || !for_planes) { return }
     let units = rows.sent_units()
-    let reads = if for_planes { execution_reads() } else { LANDING_READS.to_vec() }
-    let read = (try map.reads.frame_of_rows(own.hour, reads, { table, key => if table == .Divisions || table == .DivisionMovement { map.cards.holds(units, key.low) } else { true } })).map_err({ move refusal => refusal.why })
+    if !for_planes {
+        // Of the long tables only the rows that the invasions name.
+        let places = rows.invasions()
+        let landing = (try map.reads.frame_of_keys(own.hour, rows.frame.hour, LANDING_READS, { table =>
+            match table {
+                .Divisions | .DivisionMovement => [row_with(record.file.Key { high: 0, low: unit }) for unit in units]
+                .InvasionPreparations => [row_with(place.key()) for place in places]
+                .OrdersGroups => groups_of(places)
+                _ => [EVERY_ROW]
+            }
+        })).map_err({ move refusal => refusal.why })
+        own.frames = [move landing]
+        return
+    }
+    let read = (try map.reads.frame_of_rows(own.hour, execution_reads(), { table, key => if table == .Divisions || table == .DivisionMovement { map.cards.holds(units, key.low) } else { true } })).map_err({ move refusal => refusal.why })
     own.frames = [move read]
     own.has_planes = for_planes
+}
+/// The rows of the groups of some orders, which stand by their groups.
+fn groups_of(places: [OrderPlace]) -> Vec<(record.file.Key, record.file.Key)> {
+    let groups = [place.group for place in places]
+    groups.dedup()
+    [row_with(record.file.Key { high: 0, low: group }) for group in groups]
 }
 priv fn Readiness.rows(own: Readiness) -> view record.derive.Frame from { own } fails { content.Refused } {
     if own.frames.is_empty() { fail map.cards.refused("the tables of the execution are not gathered") }

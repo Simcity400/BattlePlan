@@ -56,7 +56,6 @@ pub struct Army {
     pub battles: collector.workers.battles.Battles
     /// The look in which the battles were read last, 0 for none: what of the modifiers was touched since then is read again.
     pub battles_looked: u32
-    pub new_divisions: collector.workers.divisions.NewDivisions
 }
 /// K6.
 pub struct People {
@@ -187,7 +186,7 @@ pub fn Parts.new(mode: record.file.CaptureMode, config: collector.core.Config, l
 pub fn Army.vacant() -> Army {
     Army {
         census: collector.divisions.CensusReader.new(), divisions: collector.divisions.Divisions.new(), models: collector.divisions.models.Models.new(), panels: collector.divisions.panels.Panels.new()
-        provinces: collector.divisions.provinces.ProvinceUnits.new(), speeds: collector.divisions.speeds.Speeds.new(), battles: collector.workers.battles.Battles.new(), battles_looked: 0, new_divisions: collector.workers.divisions.NewDivisions.new()
+        provinces: collector.divisions.provinces.ProvinceUnits.new(), speeds: collector.divisions.speeds.Speeds.new(), battles: collector.workers.battles.Battles.new(), battles_looked: 0
     }
 }
 priv fn people_in(mode: record.file.CaptureMode) -> People {

@@ -206,7 +206,7 @@ priv fn role_title(words: Wording, category: i32, skill: i32) -> str fails { con
         2 => words.say("navy_leader", [])?
         3 => {
             let own = "operative_skill_$skill"
-            words.say(if words.texts.get(own) is .Some(_) { own } else { "OPERATIVE" }, [])?
+            words.say(if words.texts.defines(own) { own } else { "OPERATIVE" }, [])?
         }
         _ => ""
     }

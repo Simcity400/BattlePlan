@@ -32,7 +32,7 @@ namespace collector.divisions.panels
 /// `Slices`: divisions rest, and a slice of them is read all the same. `All`: none rests. `Proofs`: every one that rests is read all the same.
 @derive(Copy, Eq)
 enum LooksAt { Slices, All, Proofs }
-/// Each division is looked at within so many hours.
+/// Each division is looked at within so many hours, by its number: its place in the list moves with others that come and go.
 priv const SLICES: u64 = 235
 
 /// What is read of a division, piece by piece. Its state and its numbers.
@@ -192,7 +192,7 @@ priv fn Rest.clear(mut rest: Rest, count: u64) {
     rest.names = Vec.filled(count, [0u64; 6])
     rest.is_double = Vec.filled(count, false)
 }
-/// These pieces are read again in the next hour, whatever is known of them. What this hour tells of them is `Part.says_other`.
+/// These pieces are read again in the next hour, whatever is known of them. What this hour tells of them is `Part.says`.
 fn Rest.keeps_awake(mut rest: Rest, place: u64, pieces: u16) { if place < rest.ties.len() { rest.ties[place].restless.wakes(pieces, .Shared) } }
 /// What is known of the way of a division, as far as it is the one that it was.
 fn Rest.march_of(rest: Rest, place: u64) -> Option<bool> { if place < rest.ties.len() { rest.ties[place].marches } else { .None } }
@@ -249,43 +249,42 @@ fn Part.wake(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, hear
         return Woken.new(Vec.filled(count, Awake { pieces: hour.all_pieces(), why: .Unvouched }), [])
     }
     let awake: Vec<Awake> = [part.rest.ties[i].restless for i in 0..count]
-    // Those whose rows are others now though nothing of them is read.
-    let used_to_other: Vec<u64> = []
+    // What of whose rows is another one now, also where nothing is read (`MOVES` ..).
+    let others: Vec<u8> = Vec.filled(count, 0)
     for i in 0..count {
         let changes = part.changes[i]
         if changes == 0 { continue }
         let pieces = pieces_of(changes) & hour.all_pieces()
         if pieces != 0 { awake[i].wakes(pieces, .Another) }
         if changes & ITS_WAY != 0 { part.rest.ties[i].marches = .None }
-        if changes & IN_WORDS != 0 { part.take_words(i, seeds[i], hour, mut awake, mut used_to_other) }
+        if changes & IN_WORDS != 0 { part.take_words(i, seeds[i], hour, mut awake, mut others) }
     }
     // And those that have other numbers, are used to another climate, learn from their training now or no more, have another place in their country's list, or an order now or none.
     if hour.has_status {
         let summed = part.wake_touched(heard, edits, mut awake)
-        let others = part.take_sums(seeds, summed, hour, mut awake)
+        part.take_sums(seeds, summed, hour, mut awake, mut others)
         if has_other_leaders { for i in 0..count { if part.rest.selected[i] != seeds[i].selected { awake[i].wakes(CONDITION | LEADERSHIP | SOURCES, .Commander) } } }
         part.wake_shared(said, mut awake)
-        used_to_other.append_move(part.take_climates(seeds, mut awake))
-        used_to_other.append_move(move others)
+        part.take_climates(seeds, mut awake, mut others)
         // Whoever stood behind one that went has another place in the list of his country.
         for i in 0..count { if part.kept[i].ordinal != seeds[i].country_ordinal {
             part.kept[i].ordinal = seeds[i].country_ordinal
-            used_to_other.push(i)
+            others[i] |= OTHER_STATE
         } }
-        part.take_exercises(seeds, hour, mut awake, mut used_to_other)
+        part.take_exercises(seeds, hour, mut awake, mut others)
         part.ask_railway(seeds, hour, mut awake)
         part.rest.wake_lived(mut awake)
         // Asked for all, whether somebody was touched or not.
         for i in 0..count {
             if awake[i].pieces & CONDITION != 0 { continue }
-            if part.rest.orders[i] is .Ok(has_one) { if part.status[0].rows[i].takes_order(has_one) { used_to_other.push(i) } } else { awake[i].wakes(CONDITION, .Order) }
+            if part.rest.orders[i] is .Ok(has_one) { if part.status[0].rows[i].takes_order(has_one) { others[i] |= LIVES } } else { awake[i].wakes(CONDITION, .Order) }
         }
     }
     part.ask_battles(seeds, hour, mut awake)
-    let others = part.run_on(seeds, hour, mut awake)
-    for i in used_to_other { others[i] = OTHER }
-    part.others = .Some(move others)
+    part.run_on(seeds, hour, mut awake, mut others)
     let proofs = part.choose_proofs(hour, mut awake)
+    for i in 0..count { others[i] |= said_by(awake[i].pieces) }
+    part.others = .Some(move others)
     Woken.new(move awake, move proofs)
 }
 /// Whether what is known of all divisions together is of the hour before, and somebody vouches for what the hooks tell of.
@@ -339,9 +338,8 @@ priv fn Part.changed_leaders(part: Part, heard: Heard) -> Set<u64> needs { colle
     }
     others
 }
-/// Reads the numbers of those whose sums the game has made again, and brings what hangs on them into their rows: the most strength and organisation that they can have, and their speed. One whose numbers can't be read is read as a new one. Answers those that say something else now.
-priv fn Part.take_sums(mut part: Part, seeds: [engine.army.DivisionSeed], summed: [u64], hour: Hour, mut awake: [Awake]) -> Vec<u64> needs { collector.core.Reading } {
-    let others: Vec<u64> = []
+/// Reads the numbers of those whose sums the game has made again, and brings what hangs on them into their rows: the most strength and organisation that they can have, and their speed. One whose numbers can't be read is read as a new one.
+priv fn Part.take_sums(mut part: Part, seeds: [engine.army.DivisionSeed], summed: [u64], hour: Hour, mut awake: [Awake], mut others: [u8]) needs { collector.core.Reading } {
     let blocks: Vec<u64> = [seeds[i].stat_block ?? 0 for i in summed]
     let maxima: Vec<Result<engine.army.DivisionMaxima, engine.memory.Refused>> = []
     engine.army.SubUnitDefinition.stage_division_maxima(blocks, mut maxima)
@@ -364,9 +362,8 @@ priv fn Part.take_sums(mut part: Part, seeds: [engine.army.DivisionSeed], summed
         if is_other { part.kept[i].keep_numbers([numbers.clone()], hour.at.look) }
         if part.status[0].rows[i].takes_maxima(most) { is_other = true }
         if part.kept[i].speed is .Some(speed) { if part.movement[0].rows[i].takes_speed(speed) { is_other = true } } else { awake[i].wakes(MARCH, .Hook) }
-        if is_other { others.push(i) }
+        if is_other { others[i] |= OTHER_STATE | OTHER_SUMS | OTHER_WAY }
     }
-    others
 }
 /// Whether a hook that names this address has told of a division's losses or of its officer, and not of its history.
 priv fn Rest.is_of_service(rest: Rest, place: u64, name: u64) -> bool { name == rest.names[place][DIVISION_ITSELF] || name == rest.names[place][ITS_OFFICER] }
@@ -393,16 +390,15 @@ priv fn Part.wake_shared(mut part: Part, said: Said, mut awake: [Awake]) {
     }
 }
 /// Brings the words of a division into its rows (`IN_WORDS`). With another mark of the railway more hangs on it than these.
-priv fn Part.take_words(mut part: Part, place: u64, seed: engine.army.DivisionSeed, hour: Hour, mut awake: [Awake], mut others: Vec<u64>) needs { engine.memory.Game } {
+priv fn Part.take_words(mut part: Part, place: u64, seed: engine.army.DivisionSeed, hour: Hour, mut awake: [Awake], mut others: [u8]) needs { engine.memory.Game } {
     if seed.strategic_redeployment != .Some(part.movement[0].rows[place].strategic_redeployment) { awake[place].wakes((CONDITION | MARCH) & hour.all_pieces(), .Another) }
-    if awake[place].pieces & MARCH == 0 { if part.movement[0].rows[place].takes_words(seed) is .Some(is_other) { if is_other { others.push(place) } } else { awake[place].wakes(MARCH, .Another) } }
+    if awake[place].pieces & MARCH == 0 { if part.movement[0].rows[place].takes_words(seed) is .Some(is_other) { if is_other { others[place] |= OTHER_WAY } } else { awake[place].wakes(MARCH, .Another) } }
     if !hour.has_status || awake[place].pieces & CONDITION != 0 { return }
-    if part.status[0].rows[place].takes_words(seed) is .Some(is_other) { if is_other { others.push(place) } } else { awake[place].wakes(CONDITION, .Another) }
+    if part.status[0].rows[place].takes_words(seed) is .Some(is_other) { if is_other { others[place] |= OTHER_STATE } } else { awake[place].wakes(CONDITION, .Another) }
 }
 /// Compares what each is used to, which lies outside of the census and no hook tells of. Answers those that look or go otherwise now.
-priv fn Part.take_climates(mut part: Part, seeds: [engine.army.DivisionSeed], mut awake: [Awake]) -> Vec<u64> needs { engine.memory.Game } {
+priv fn Part.take_climates(mut part: Part, seeds: [engine.army.DivisionSeed], mut awake: [Awake], mut others: [u8]) needs { engine.memory.Game } {
     part.rest.fetch(awake)
-    let changed: Vec<u64> = []
     let reader = engine.army.ClimateReader.new()
     let now: [u8; 512] = [0; 512]
     for i in 0..awake.len() {
@@ -411,24 +407,24 @@ priv fn Part.take_climates(mut part: Part, seeds: [engine.army.DivisionSeed], mu
         if part.changes[i] & ITS_CLIMATE != 0 {
             // The list may lie elsewhere, or be of another length.
             let now = tie
-            let is_other: Option<bool> = if part.rest.keep_climate(seeds[i], tie, mut now) { part.status[0].rows[i].takes_climate(seeds[i], mut reader) } else { .None }
+            let news: Option<engine.army.ClimateNews> = if part.rest.keep_climate(seeds[i], tie, mut now) { part.status[0].rows[i].takes_climate(seeds[i], mut reader) } else { .None }
             part.rest.ties[i] = now
-            if is_other is .Some(shows) { if shows { changed.push(i) } } else { awake[i].wakes(CONDITION, .Watched) }
+            if news is .Some(known) { others[i] |= said_by_climate(known) } else { awake[i].wakes(CONDITION, .Watched) }
             continue
         }
         if tie.length == 0 { continue }
         let (length, copy) = (tie.length.to_u64(), tie.copy.to_u64())
         let is_read = engine.memory.read_bytes(tie.climate, mut now[..length])
         if is_read && now[..length] == part.rest.weights[copy..copy + length] { continue }
-        if is_read && part.status[0].rows[i].takes_climate(seeds[i], mut reader) is .Some(is_other) {
+        if is_read && part.status[0].rows[i].takes_climate(seeds[i], mut reader) is .Some(news) {
             sys.bytes.copy(mut part.rest.weights[copy..copy + length], now[..length])
-            if is_other { changed.push(i) }
+            others[i] |= said_by_climate(news)
         } else { awake[i].wakes(CONDITION, .Watched) }
     }
-    changed
 }
-/// Works out whether those that train still learn, which hangs on more than the census has: on who plays their country, their strength, their experience and whether they are deployed. Those whose row is another one now join `others`.
-priv fn Part.take_exercises(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, mut awake: [Awake], mut others: Vec<u64>) needs { collector.core.Reading } {
+priv fn said_by_climate(news: engine.army.ClimateNews) -> u8 { match news { .Nothing => 0, .Weather => LIVES, .Looks => OTHER_STATE } }
+/// Works out whether those that train still learn, which hangs on more than the census has: on who plays their country, their strength, their experience and whether they are deployed. `others` hears whose row is another one now.
+priv fn Part.take_exercises(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, mut awake: [Awake], mut others: [u8]) needs { collector.core.Reading } {
     // One or none: made for the first that trains.
     let countries: Vec<engine.country.CountryReader> = []
     let reader = engine.army.ExerciseReader.new()
@@ -436,7 +432,7 @@ priv fn Part.take_exercises(mut part: Part, seeds: [engine.army.DivisionSeed], h
         if !part.rest.ties[i].trains || awake[i].pieces & CONDITION != 0 { continue }
         if countries.is_empty() && (try engine.country.CountryReader.new(hour.at.game)) is .Ok(found) { countries.push(found) }
         let learns: Option<bool> = if countries.is_empty() { .None } else { part.status[0].rows[i].takes_exercise(hour.at.game, countries[0], seeds[i], mut reader) }
-        if learns is .Some(is_other) { if is_other { others.push(i) } } else { awake[i].wakes(CONDITION, .Watched) }
+        if learns is .Some(is_other) { if is_other { others[i] |= OTHER_STATE } } else { awake[i].wakes(CONDITION, .Watched) }
     }
 }
 /// Asks the railway once more for all that are to take it, and wakes those to whom it says something else.
@@ -465,34 +461,22 @@ priv fn Rest.wake_lived(rest: Rest, mut awake: [Awake]) needs { engine.memory.Ga
 /// Fetches them all, for they lie far apart.
 priv fn Rest.fetch(rest: Rest, awake: [Awake]) needs { engine.memory.Game } { for i in 0..awake.len() { if awake[i].pieces & CONDITION == 0 && rest.ties[i].length != 0 { engine.memory.Memory.hint(rest.ties[i].climate, rest.ties[i].length.to_u64()) } } }
 
-/// Takes over what runs on. Answers whose rows may be others now.
-priv fn Part.run_on(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, mut awake: [Awake]) -> Vec<u8> needs { collector.core.Reading } {
+/// Takes over what runs on. `others` hears whose rows may be others now.
+priv fn Part.run_on(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, mut awake: [Awake], mut others: [u8]) needs { collector.core.Reading } {
     let threshold: Option<i64> = if hour.has_status { engine.army.low_organisation() } else { .None }
-    let others: Vec<u8> = Vec.filled(seeds.len(), OTHER)
     for i in 0..seeds.len() {
-        let (moves, lives): (Option<bool>, Option<bool>) = (.None, .None)
-        let is_slower = false
-        if awake[i].pieces & MARCH == 0 {
-            moves = part.movement[0].rows[i].runs_on(seeds[i])
-            if moves.is_none() { awake[i].wakes(MARCH, .Running) }
-        }
-        if !hour.has_status { lives = .Some(false) } else if awake[i].pieces & CONDITION == 0 {
+        if awake[i].pieces & MARCH == 0 { if part.movement[0].rows[i].runs_on(seeds[i]) is .Some(has_moved) { if has_moved { others[i] |= MOVES } } else { awake[i].wakes(MARCH, .Running) } }
+        if hour.has_status && awake[i].pieces & CONDITION == 0 {
             // Whom the lack of it slows, or may slow now, is asked for his organisation besides.
             let slows: Option<bool> = .Some(false)
             let has_other_way = part.changes[i] & ITS_WAY != 0
             if has_other_way || (!part.is_carried(i) && part.status[0].rows[i].may_be_slowed(seeds[i], part.rest.ties[i].marches, threshold)) {
                 slows = part.status[0].rows[i].takes_organisation(hour.at.game, seeds[i], mut part.rest.ties[i].marches, mut part.railway)
             }
-            if slows is .Some(is_slowed) { if part.status[0].rows[i].runs_on(seeds[i]) is .Some(has_run) {
-                lives = .Some(has_run)
-                is_slower = is_slowed
-            } }
-            if lives.is_none() { awake[i].wakes(CONDITION, .Running) }
+            let has_run: Option<bool> = if slows.is_some() { part.status[0].rows[i].runs_on(seeds[i]) } else { .None }
+            if has_run is .Some(lives) { others[i] |= (if lives { LIVES } else { 0 }) | (if slows == .Some(true) { OTHER_STATE } else { 0 }) } else { awake[i].wakes(CONDITION, .Running) }
         }
-        if awake[i].pieces != 0 || is_slower { continue }
-        if moves is .Some(has_moved) && lives is .Some(has_lived) { others[i] = (if has_moved { MOVES } else { 0 }) | (if has_lived { LIVES } else { 0 }) }
     }
-    others
 }
 
 /// Whether the railway takes it, as it has said in this hour (`ask_railway`): then the lack of organisation slows nothing.
@@ -505,7 +489,7 @@ priv fn Part.choose_proofs(mut part: Part, hour: Hour, mut awake: [Awake]) -> Ve
     let proofs: Vec<Before> = []
     for i in 0..awake.len() {
         let rested = hour.all_pieces() & ~awake[i].pieces
-        if rested == 0 || (!is_all && (part.first + i) % SLICES != slice) { continue }
+        if rested == 0 || (!is_all && part.kept[i].division % SLICES != slice) { continue }
         awake[i].wakes(rested, .Proof)
         let before = Before { rested, ..part.before(i) }
         // Its way is walked again.

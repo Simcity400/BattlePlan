@@ -1,6 +1,48 @@
 /// The window of a battle comes and goes over 145 and 100 milliseconds.
 namespace app.details
 
+test "a closing battle keeps the whole last picture or gives the live map back with the window" {
+    provide { Ruled, value.missing.Met.Nowhere, std.tasks.PoolTasks, wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64 } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let store = draw.card.Store.open(card, .Bgra8Unorm)?
+        defer draw.card.Store.close(move store)
+        let id = store.add(draw.card.Placement { rect: ROOM })?
+        with_look { look =>
+            for lent in [false, true] {
+                let own = an_app()
+                let window = opened(.LandBattle, 600.0)
+                let held = held_battle(window)
+                held.battles[0].answered(100, BattleAnswer { shown: .Some((100, 1)), extent: .Some([600.0, 400.0]) })
+                held.battles[0].shows_map = lent
+                let _ = turn_battle(mut held, window, own, look, 0.0)
+                let .Some(layout) = held.battles[0].arranged else { assert false; return }
+                held.sheet_id = .Some(id)
+                held.is_seen = true
+                held.battles[0].coming.below = 5.0
+                let top = (held.rect.y0 + layout.game.y0 + 5.0).round().to_i32()
+                let windows = DetailWindows.new()
+                windows.is_shown = true
+                windows.within = ROOM
+                if lent { windows.lent = .Some(window.id) }
+                windows.open.push(move held)
+                let steps: Vec<draw.card.Step> = []
+                let news: Vec<draw.card.News> = []
+                windows.steps(0, mut steps, mut news)
+                let moved = windows.pane(0) is .Some(pane) && pane.origin[1] == top
+                // No window is open in settings any more.
+                go_through(mut windows, mut own, look, 0.0)
+                steps.clear()
+                windows.steps(0, mut steps, mut news)
+                let whole = steps.len() == 2 && windows.pane(0) is .Some(pane) && pane.origin[1] == top && windows.borrow() is .Read
+                let gone = steps.is_empty() && windows.borrow() is .None
+                windows.close()
+                assert if lent { gone } else { moved && whole }
+            }
+        }
+    }
+}
+
 test "a battle's window fades in from the moment it has its size" {
     provide { sys.maths.C64 } {
         with_cx { cx =>

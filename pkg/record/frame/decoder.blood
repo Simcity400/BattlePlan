@@ -18,6 +18,8 @@ pub struct FrameHead { pub branch: u64, pub hour: i32, pub is_keyframe: bool, pu
 
 pub struct FrameDecoder {
     asked: Vec<bool>
+    /// An old segment can start with hours in which neither event table has a row.
+    has_orders: Option<bool> = .None
     pub head: Option<FrameHead>
     pub metrics: Metrics
     /// One for each table, by its number.
@@ -79,12 +81,21 @@ pub fn FrameDecoder.advance(mut decoder: FrameDecoder, bytes: [u8]) fails { reco
 
 /// The same for whoever knows by himself whether the hour may come after the last one.
 pub fn FrameDecoder.take(mut decoder: FrameDecoder, bytes: [u8]) fails { record.Invalid } {
-    let done = try decoder.read(bytes)
+    decoder.take_spooled(bytes, false)?
+}
+
+/// Only a complete, checksum-verified first-format envelope can have either of the two earlier layouts.
+pub fn FrameDecoder.take_spooled(mut decoder: FrameDecoder, bytes: [u8], first_format: bool) fails { record.Invalid } {
+    let done = try decoder.read(bytes, first_format)
     if done is .Err(_) { decoder.clear() }
     done?
 }
 
-priv fn FrameDecoder.read(mut decoder: FrameDecoder, bytes: [u8]) fails { record.Invalid } {
+priv fn FrameDecoder.read(mut decoder: FrameDecoder, bytes: [u8], first_format: bool) fails { record.Invalid } {
+    if !first_format {
+        if decoder.has_orders == .Some(false) { fail record.Invalid { why: "spool frame layout changed inside a segment" } }
+        decoder.has_orders = .Some(true)
+    }
     let at: u64 = 0
     let head = take_head(bytes, mut at)?
     let metrics = Metrics { total_ns: take_u64(bytes, mut at)?, table_ns: Vec.filled(record.tables.TABLE_COUNT, 0), pool_bytes: 0, dropped_frames: 0 }
@@ -95,10 +106,13 @@ priv fn FrameDecoder.read(mut decoder: FrameDecoder, bytes: [u8]) fails { record
     let since: Option<i32> = if before is .Some(last) && !head.is_keyframe && last.branch == head.branch { .Some(last.hour) } else { .None }
     for id in 0..record.tables.TABLE_COUNT {
         let table: record.tables.Table = std.arena.Ordinal.of(id)
+        if table == .NuclearStrikes && decoder.has_orders.is_none() {
+            decoder.has_orders = orders_in(head, since, bytes, at)?
+        }
         let old = std.mem.replace(mut decoder.tables[id], .NotAsked)
         let next: TableView = if table.retired_refusal() is .Some(reason) { .Unavailable { reason } } else if !table.is_recorded_in(head.mode) { .NotRecorded } else {
             let base: Option<record.tables.TableRows> = if since.is_some() && move old is .Rows(rows) { .Some(rows) } else { .None }
-            take_table(table, head, move base, since, decoder.asked[id], bytes, mut at)?
+            take_table(table, head, move base, since, decoder.asked[id], decoder.has_orders != .Some(false), bytes, mut at)?
         }
         decoder.tables[id] = if decoder.asked[id] { next } else { .NotAsked }
     }
@@ -109,24 +123,103 @@ priv fn FrameDecoder.read(mut decoder: FrameDecoder, bytes: [u8]) fails { record
 
 priv const NEEDS_OTHERS: str = "keyframe contains a dependent or partial table"
 
-priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Option<record.tables.TableRows>, since: Option<i32>, asked: bool, bytes: [u8], mut at: u64) -> TableView fails { record.Invalid } {
+/// In format 1 the same envelope was used before and after the two order columns were added together.
+/// The first possible difference is NuclearStrikes. Require a single reading all the way to the end
+/// of the frame. While both tables are empty the bytes are identical and no decision is needed.
+priv fn orders_in(head: FrameHead, since: Option<i32>, bytes: [u8], at: u64) -> Option<bool> fails { record.Invalid } {
+    let earlier = try event_layout(head, since, bytes, at, false)
+    let later = try event_layout(head, since, bytes, at, true)
+    if earlier.is_err() {
+        let seen = later?
+        return if seen { .Some(true) } else { .None }
+    }
+    if later.is_err() { return .Some(false) }
+    if earlier is .Ok(true) || later is .Ok(true) { fail record.Invalid { why: "ambiguous event columns in an old spool frame" } }
+    .None
+}
+
+priv fn event_layout(head: FrameHead, since: Option<i32>, bytes: [u8], from: u64, orders: bool) -> bool fails { record.Invalid } {
+    let at = from
+    let seen = false
+    for id in record.tables.Table.NuclearStrikes.id().to_u64()..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        if !is_stored(table, head.mode) { continue }
+        let event = table is .NuclearStrikes | .MapEvents
+        // With no event rows yet, the first change can only be an insertion. Its mask has to
+        // cover the whole row of the candidate layout, even for a reader asking only for Clock.
+        let insert = event && at < bytes.len() && bytes[at] == CHANGED
+        let base: Option<record.tables.TableRows> = if insert { .Some(record.tables.TableRows.empty(table)) } else { .None }
+        let view = take_table(table, head, move base, since, insert, orders, bytes, mut at)?
+        if insert && view is .Unavailable { reason } { fail record.Invalid { why: reason.clone() } }
+        if event {
+            match view {
+                .Rows(rows) | .Truncated { rows, .. } => if rows.len() != 0 { seen = true }
+                _ => ()
+            }
+        }
+    }
+    record.codec.finish(bytes, at)?
+    seen
+}
+
+const EARLIER_STRIKE: u64 = 13
+const EARLIER_MAP: u64 = 7
+
+priv fn frame_width(table: record.tables.Table, orders: bool, width: u64) -> u64 {
+    if orders { return width }
+    match table {
+        .NuclearStrikes => EARLIER_STRIKE
+        .MapEvents => EARLIER_MAP
+        _ => width
+    }
+}
+
+/// Blank rows start with zeroes. A column the old collector never had must stay unrecorded.
+priv fn strikes_before_order(move rows: Vec<record.tables.domains.events.NuclearStrikeRow>) -> record.tables.TableRows {
+    for row in mut rows { row.impact_order = .NotRecorded }
+    .NuclearStrikes(rows)
+}
+
+priv fn events_before_order(move rows: Vec<record.tables.domains.events.MapEventsRow>) -> record.tables.TableRows {
+    for row in mut rows { row.bombardment_order = .NotRecorded }
+    .MapEvents(rows)
+}
+
+priv fn earlier_rows(table: record.tables.Table, count: u64, width: u64, bytes: [u8], mut at: u64) -> record.tables.TableRows fails { record.Invalid } {
+    match table {
+        .NuclearStrikes => strikes_before_order(record.rows.take_rows_prefix(count, width, bytes, mut at)?)
+        .MapEvents => events_before_order(record.rows.take_rows_prefix(count, width, bytes, mut at)?)
+        _ => fail record.Invalid { why: "unknown earlier spool table" }
+    }
+}
+
+priv fn apply_changes(move rows: record.tables.TableRows, orders: bool, bytes: [u8], mut at: u64) -> record.tables.TableRows fails { record.Invalid } {
+    if orders { return record.tables.TableRows.take_changes_onto(move rows, bytes, mut at)? }
+    match move rows {
+        .NuclearStrikes(old) => strikes_before_order(record.rows.take_changes_onto_prefix(move old, EARLIER_STRIKE, bytes, mut at)?)
+        .MapEvents(old) => events_before_order(record.rows.take_changes_onto_prefix(move old, EARLIER_MAP, bytes, mut at)?)
+        other => record.tables.TableRows.take_changes_onto(move other, bytes, mut at)?
+    }
+}
+
+priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Option<record.tables.TableRows>, since: Option<i32>, asked: bool, orders: bool, bytes: [u8], mut at: u64) -> TableView fails { record.Invalid } {
     let how = record.codec.take_byte(bytes, mut at)?
     match how {
         WHOLE => {
-            let rows = take_rows(table, bytes, mut at)?
+            let rows = take_rows(table, orders, bytes, mut at)?
             if (try check_hour(table, rows, head.hour)) is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
             .Rows(rows)
         }
         CHANGED => {
             let baseline = record.codec.take_u32_le(bytes, mut at)?.to_i32()
             let from = at
-            skip_changes(table, bytes, mut at)?
+            skip_changes(table, orders, bytes, mut at)?
             if head.is_keyframe { fail record.Invalid { why: NEEDS_OTHERS } }
             if !asked { return .NotAsked }
             let .Some(rows) = move base else { return missing(baseline) }
             if since != .Some(baseline) { return missing(baseline) }
             let again = from
-            let applied = try record.tables.TableRows.take_changes_onto(move rows, bytes, mut again)
+            let applied = try apply_changes(move rows, orders, bytes, mut again)
             if applied is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
             let next = (move applied)?
             // The bytes of a change can be right and the row they make wrong.
@@ -145,7 +238,7 @@ priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Optio
         TRUNCATED => {
             let left = record.codec.take_u32_le(bytes, mut at)?
             if left == 0 { fail record.Invalid { why: "truncated table has no missing rows" } }
-            let rows = take_rows(table, bytes, mut at)?
+            let rows = take_rows(table, orders, bytes, mut at)?
             if head.is_keyframe { fail record.Invalid { why: NEEDS_OTHERS } }
             .Truncated { rows, missing: left }
         }
@@ -174,11 +267,13 @@ priv fn take_count(table: record.tables.Table, least: u64, bytes: [u8], mut at: 
 /// The bytes that a cell takes at least: a number one, everything else its length.
 priv fn least_bytes(kind: record.rows.Kind) -> u64 { if kind.is_number() { 1 } else { 4 } }
 
-priv fn take_rows(table: record.tables.Table, bytes: [u8], mut at: u64) -> record.tables.TableRows fails { record.Invalid } {
+priv fn take_rows(table: record.tables.Table, orders: bool, bytes: [u8], mut at: u64) -> record.tables.TableRows fails { record.Invalid } {
     let least: u64 = 1
-    for column in table.columns() { least += least_bytes(column.kind) }
+    let columns = table.columns()
+    let width = frame_width(table, orders, columns.len())
+    for column in columns[..width] { least += least_bytes(column.kind) }
     let count = take_count(table, least, bytes, mut at)?
-    let rows = record.tables.TableRows.take(table, count, bytes, mut at)?
+    let rows = if width == columns.len() { record.tables.TableRows.take(table, count, bytes, mut at)? } else { earlier_rows(table, count, width, bytes, mut at)? }
     check_rows(table, rows)?
     rows
 }
@@ -190,8 +285,9 @@ priv fn check_hour(table: record.tables.Table, rows: record.tables.TableRows, ho
 }
 
 /// Passes over the changes of a table and refuses what no old rows could make right.
-priv fn skip_changes(table: record.tables.Table, bytes: [u8], mut at: u64) fails { record.Invalid } {
-    let kinds: Vec<record.rows.Kind> = [column.kind for column in table.columns()]
+priv fn skip_changes(table: record.tables.Table, orders: bool, bytes: [u8], mut at: u64) fails { record.Invalid } {
+    let columns = table.columns()
+    let kinds: Vec<record.rows.Kind> = [column.kind for column in columns[..frame_width(table, orders, columns.len())]]
     let mask_bytes = (kinds.len() + 7) / 8
     let changed: Vec<uint.U128> = []
     let key = uint.U128.ZERO

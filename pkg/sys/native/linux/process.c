@@ -33,13 +33,14 @@ uint64_t sys_process_processors(void) {
     return count >= 64 ? UINT64_MAX : count > 0 ? ((uint64_t)1 << count) - 1 : 1;
 }
 
-uint64_t sys_process_kb_field(const char *text, const char *name) {
+static int kb_field(const char *text, const char *name, uint64_t *out) {
     size_t width = strlen(name);
     for (const char *line = text; line; line = strchr(line, '\n')) {
         line += *line == '\n';
         if (strncmp(line, name, width)) continue;
         const char *at = line + width;
         while (*at == ' ' || *at == '\t') at++;
+        if (*at < '0' || *at > '9') return 0;
         const uint64_t limit = UINT64_MAX / 1024;
         uint64_t kb = 0;
         while (*at >= '0' && *at <= '9') {
@@ -47,9 +48,14 @@ uint64_t sys_process_kb_field(const char *text, const char *name) {
             if (kb > (limit - digit) / 10) return 0;
             kb = kb * 10 + digit;
         }
-        return kb * 1024;
+        *out = kb * 1024;
+        return 1;
     }
     return 0;
+}
+uint64_t sys_process_kb_field(const char *text, const char *name) {
+    uint64_t out = 0;
+    return kb_field(text, name, &out) ? out : 0;
 }
 static size_t read_all(const char *path, char *text, size_t room) {
     FILE *file = fopen(path, "r");
@@ -69,9 +75,12 @@ int32_t sys_process_memory(uint64_t process, uint64_t *out, size_t room) {
     out[2] = sys_process_kb_field(text, "VmRSS:");
     return 1;
 }
-uint64_t sys_available_memory(void) {
+int32_t sys_available_memory_in(const char *meminfo, uint64_t *out) {
+    return kb_field(meminfo, "MemAvailable:", out);
+}
+int32_t sys_available_memory(uint64_t *out) {
     char text[8192];
-    return read_all("/proc/meminfo", text, sizeof text) ? sys_process_kb_field(text, "MemAvailable:") : 0;
+    return read_all("/proc/meminfo", text, sizeof text) && sys_available_memory_in(text, out);
 }
 static int32_t memory_short(const char *meminfo, FILE *zones, uint64_t page) {
     if (!zones) return 0;
@@ -87,7 +96,8 @@ static int32_t memory_short(const char *meminfo, FILE *zones, uint64_t page) {
     free(line);
     int complete = feof(zones) && !ferror(zones);
     fclose(zones);
-    return complete && low && strstr(meminfo, "MemAvailable:") && sys_process_kb_field(meminfo, "MemAvailable:") <= low * page;
+    uint64_t available = 0;
+    return complete && low && kb_field(meminfo, "MemAvailable:", &available) && available <= low * page;
 }
 int32_t sys_memory_short_in(const char *meminfo, const char *zones, uint64_t page) {
     return memory_short(meminfo, fmemopen((void *)zones, strlen(zones), "r"), page);
@@ -98,9 +108,13 @@ int32_t sys_memory_is_short(void) {
     if (page <= 0 || !read_all("/proc/meminfo", meminfo, sizeof meminfo)) return 0;
     return memory_short(meminfo, fopen("/proc/zoneinfo", "r"), (uint64_t)page);
 }
+int32_t sys_memory_fits_in(const char *meminfo, uint64_t bytes) {
+    uint64_t there = 0;
+    return !kb_field(meminfo, "MemAvailable:", &there) || bytes <= there;
+}
 int32_t sys_memory_fits(uint64_t bytes) {
-    uint64_t there = sys_available_memory();
-    return there == 0 || bytes <= there;
+    char meminfo[8192];
+    return !read_all("/proc/meminfo", meminfo, sizeof meminfo) || sys_memory_fits_in(meminfo, bytes);
 }
 
 static uint64_t clock_ns(clockid_t clock) {
@@ -140,6 +154,12 @@ void sys_process_close(uint64_t process) { close((int)(process >> 32) - 1); }
 uint64_t sys_heap_committed(void) { struct mallinfo2 held = mallinfo2(); return held.arena + held.hblkhd; }
 int32_t sys_heap_segmented(void) { return 0; }
 void sys_heap_return_kept(void) {}
+void sys_heap_await(size_t bytes) { (void)bytes; }
+int32_t sys_heap_map(uint64_t file, uint8_t *block, size_t length) { (void)file, (void)block, (void)length; return 0; }
+int32_t sys_heap_map_nameless(uint64_t file, uint8_t *block, size_t length) { (void)file, (void)block, (void)length; return 0; }
+uint64_t sys_file_nameless(const uint8_t *path, size_t length, const uint8_t *bytes, size_t count) { (void)path, (void)length, (void)bytes, (void)count; return 0; }
+int32_t sys_heap_is_mapped(const uint8_t *block, size_t length) { (void)block, (void)length; return 0; }
+int32_t sys_heap_map_again(const uint8_t *from, size_t length, uint8_t *block, size_t room) { (void)from, (void)length, (void)block, (void)room; return 0; }
 
 int32_t sys_console_reaches(int32_t is_err) { (void)is_err; return 1; }
 int32_t sys_console_attach(void) { return 0; }

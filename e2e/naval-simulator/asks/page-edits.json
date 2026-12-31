@@ -32,6 +32,7 @@
     "figures = lambda seen: [line for line in labels(seen) if ' of ' in line or line.endswith('%')]",
     "panels = ['Task Forces', 'Ship Designs', 'Research', 'Doctrine', 'Admiral', 'Spirits And Advisors', 'Air Wings', 'Sea And Air Support']"]},
   {"fresh": "page"},
+  {"settings": "$(changed(defaults.settings, 'labs', {'naval_simulator': True}))"},
   {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Add To Compare", "frames": 6000}}, "$(still)", "$(pasted(first_code))", {"snapshot": "opened"},
             "$(pressed('Zedland Task Forces'))", {"snapshot": "editing"}, "$(pressed('Increase Anvil Count'))", "$(pressed('Zedland Task Forces'))", {"snapshot": "more"},
             "$(pressed('Undo'))", {"snapshot": "undone"},

@@ -122,13 +122,26 @@ pub fn Plane.bytes(plane: Plane, row: u64) -> [u8] {
 /// How many bytes all of its values have at most.
 pub fn Plane.bytes_held(plane: Plane) -> u64 { plane.heap.len() }
 
-/// The rows whose value has one of these lengths, `lengths[n]` for n bytes. It looks at where the values lie and at none of them.
-pub fn Plane.rows_of_length(plane: Plane, lengths: [bool], mut rows: Vec<u32>) {
+/// What a word looks like at a glance: its length, and its first, middle and last byte together. Two words may look alike, so the same shape only says that they have to be compared.
+@inline
+pub fn shape_of(word: [u8]) -> u64 { if word.is_empty() { 0 } else { word.len() * SHAPES_OF_A_LENGTH + mixed(word[0], word[word.len() / 2], word[word.len() - 1]) } }
+/// So many shapes there are of one length.
+pub const SHAPES_OF_A_LENGTH: u64 = 1024
+@inline @overflow(wrap)
+priv fn mixed(first: u8, middle: u8, last: u8) -> u64 { first.to_u64() * 97 + middle.to_u64() * 13 + last.to_u64() & SHAPES_OF_A_LENGTH - 1 }
+
+/// The rows whose value has one of these shapes, `shapes[n]` for shape n (`shape_of`). It looks at three bytes of each value.
+pub fn Plane.rows_of_shape(plane: Plane, shapes: [bool], mut rows: Vec<u32>) {
     rows.clear()
     if plane.kind != .Bytes { return }
-    for row in 0..plane.states.len() {
-        let length = Span.of(plane.numbers[row]).length.to_u64()
-        if length < lengths.len() && lengths[length] && plane.states[row] == .Value { rows.push((plane.base + row).to_u32()) }
+    let (places, heap) = (plane.numbers.view_of(), plane.heap.view_of())
+    for row in 0..places.len() {
+        let span = Span.of(places[row])
+        let (from, length) = (span.from.to_u64(), span.length.to_u64())
+        if length == 0 || length * SHAPES_OF_A_LENGTH >= shapes.len() { continue }
+        // The number of any other cell lies nowhere.
+        if from + length > heap.len() { continue }
+        if shapes[length * SHAPES_OF_A_LENGTH + mixed(heap[from], heap[from + length / 2], heap[from + length - 1])] && plane.states[row] == .Value { rows.push((plane.base + row).to_u32()) }
     }
 }
 
@@ -157,7 +170,7 @@ fn Plane.push_absent(mut plane: Plane, count: u64) {
 }
 
 @inline
-priv fn Plane.reach(mut plane: Plane, row: u64) {
+fn Plane.reach(mut plane: Plane, row: u64) {
     if row < plane.base { plane.add_down_to(row) }
     if plane.len() <= row { plane.add_up_to(row) }
 }

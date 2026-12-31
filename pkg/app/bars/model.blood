@@ -32,7 +32,7 @@ enum PageActions { None, View, Arranging { can_reset: bool, is_dirty: bool } }
 fn PageActions.is_arranging(actions: PageActions) -> bool { actions is .Arranging { .. } }
 /// `popout`: the map is in a window of its own, or could be. `way`: the camera, by its place in `CAMERAS`.
 @derive(Copy, Eq)
-struct Tools { has_restart: bool = false, popout: Option<bool> = .None, has_full_screen: bool = false, way: Option<u8> = .None, has_overlays: bool = false, overlays: bool = false, has_export: bool = false, is_muted: bool = false }
+struct Tools { starting: bool = false, has_restart: bool = false, popout: Option<bool> = .None, has_full_screen: bool = false, way: Option<u8> = .None, has_overlays: bool = false, overlays: bool = false, has_export: bool = false, is_muted: bool = false }
 @derive(Eq)
 struct ExportChip { title: str, progress: Option<f32> }
 
@@ -44,8 +44,9 @@ struct Model {
     is_open: bool = false
     is_editing: bool = false
     campaign: Vec<CampaignHead> = []
-    /// Of the map, the simulator, analytics and the archive.
+    /// Of the map, analytics and the archive.
     signs: Vec<Sign> = []
+    simulator: Option<Sign> = .None
     pages: Vec<PageRow> = []
     /// The page that is shown, or would be if a campaign were open. Its plate glides only while one is (`Bars.gliding_page`).
     current: Option<u64> = .None
@@ -59,6 +60,7 @@ struct Model {
     country: Vec<CountryChip> = []
     history: str = ""
     transport: Vec<Transport> = []
+    bookmark: str = ""
     actions: PageActions = .None
     aircraft: Vec<AircraftChip> = []
     exporting: Vec<ExportChip> = []
@@ -84,7 +86,8 @@ fn Model.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Model
     let shortcut = state.keymap().first(.Search)
     if shortcut is .Some(chord) { model.search_keys = chord.parts() }
     model.shelf = Shelf.of(given, if is_unfolded { search } else { "" }, is_unfolded, still)
-    model.signs = [sign_of(.Sidebar(settings.look.MAP_ICON), own, .Map), sign_of(.Sidebar(settings.look.SIMULATOR_ICON), own, .Ship), sign_of(.Sidebar(settings.look.ANALYTICS_ICON), own, .Grid), sign_of(.Sidebar(settings.look.LIBRARY_ICON), own, if is_unfolded { .FolderOpen } else { .Folder })]
+    model.signs = [sign_of(.Sidebar(settings.look.MAP_ICON), own, .Map), sign_of(.Sidebar(settings.look.ANALYTICS_ICON), own, .Grid), sign_of(.Sidebar(settings.look.LIBRARY_ICON), own, if is_unfolded { .FolderOpen } else { .Folder })]
+    if state.has_simulator() { model.simulator = .Some(sign_of(.Sidebar(settings.look.SIMULATOR_ICON), own, .Ship)) }
     let names = place_names(state)
     model.part_name = names.0
     model.place_name = names.1
@@ -108,6 +111,21 @@ fn Model.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Model
     if given.agent is .Some(agent) { model.agent = agent.to_owned() }
 
     let campaigns = state.campaigns()
+    if page is .Map {
+        model.put_tools(given)
+        if state.starting() is .Some(start) {
+            if start.files is .Some(files) {
+                model.bookmark = value.date.format_date_time(files.hour)
+                if start.country is .Some(tag) && files.countries.find_index({ own => own.tag == tag }) is .Some(at) {
+                    let country = files.countries[at]
+                    model.country.push(CountryChip { title: country.name.clone(), note: "", flag: .Some(app.menus.flag_art(country.flag, tag)), said: "$ABOUT_COUNTRY: ${country.name} ($tag)" })
+                } else {
+                    model.country.push(CountryChip { title: CHOOSE_COUNTRY, note: "", flag: .None, said: "$ABOUT_COUNTRY: $CHOOSE_COUNTRY" })
+                }
+            }
+            return model
+        }
+    }
     let .Some(role) = campaigns.shown_role() else { return model }
     let .Some(shown) = campaigns.shown() else { return model }
     model.is_open = true
@@ -121,13 +139,12 @@ fn Model.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Model
     model.put_country(given)
     model.history = history_shown(shown.recording, shown.branch)
     model.put_play(state)
-    if page is .Map { model.put_tools(given) }
     model
 }
 /// What a map needs that has the window to itself, and nothing else. In its own window play is there only with an hour.
 fn Model.of_map(given: Given, is_popped: bool) -> Model {
     let model = Model { page: .Map }
-    if !is_popped || given.app.sample() is .Some(_) { model.put_play(given.app) }
+    if given.app.starting().is_none() && (!is_popped || given.app.sample() is .Some(_)) { model.put_play(given.app) }
     model.put_tools(given)
     if is_popped && given.map_cut is .Some(cut) { model.cut = cut.to_owned() }
     model
@@ -195,7 +212,12 @@ fn Model.put_tools(mut model: Model, given: Given) {
     let place = state.map_place()
     let (is_here, is_popped) = (place == .Some(.Page), place == .Some(.PopOut))
     let map = state.map()
-    let tools = Tools { is_muted: state.settings().value().map.muted }
+    let tools = Tools { is_muted: state.settings().value().map.muted, starting: state.starting().is_some() }
+    if !tools.starting && state.campaigns().shown().is_none() {
+        model.list.push(.Starting)
+        model.tools.push(tools)
+        return
+    }
     if (is_here || is_popped) && !map.is_closed() {
         match state.popout().state() {
             .Open { .. } => {
@@ -211,13 +233,14 @@ fn Model.put_tools(mut model: Model, given: Given) {
             tools.way = .Some(way.to_u8())
             tools.has_overlays = !(camera.mode is .Map)
             tools.overlays = camera.overlays
-            tools.has_export = true
+            tools.has_export = !tools.starting
             tools.has_full_screen = is_here
             if is_here && given.map_cut is .Some(cut) { model.cut = cut.to_owned() }
             if camera.mode is .Fly && given.aircraft is .Some(chip) { model.aircraft.push(chip.to_owned()) }
         }
     }
     model.list.push(.Settings)
+    model.list.push(.Starting)
     if tools.has_restart { model.list.push(.Restart) }
     if tools.popout is .Some(_) { model.list.push(.PopOut) }
     if tools.has_full_screen { model.list.push(.FullScreen) }
@@ -232,7 +255,7 @@ fn Model.put_tools(mut model: Model, given: Given) {
 /// Tools that belong together stand together, with a line before the next ones.
 fn group_of(tool: draw.acts.MapTool) -> u8 {
     match tool {
-        .Settings | .Restart | .PopOut | .FullScreen => 0
+        .Settings | .Starting | .Restart | .PopOut | .FullScreen => 0
         .Camera(_) | .Overlays => 1
         .Export | .Mute => 2
     }
@@ -240,6 +263,7 @@ fn group_of(tool: draw.acts.MapTool) -> u8 {
 fn tool_icon(tool: draw.acts.MapTool, tools: Tools) -> draw.icons.Icon {
     match tool {
         .Settings => .Settings
+        .Starting => .Globe
         .PopOut => .External
         .FullScreen => .Expand
         .Restart => .Refresh
@@ -252,6 +276,7 @@ fn tool_icon(tool: draw.acts.MapTool, tools: Tools) -> draw.icons.Icon {
 fn tool_word(tool: draw.acts.MapTool, tools: Tools) -> str {
     match tool {
         .Settings => MAP_SETTINGS
+        .Starting => "Starting Map"
         .PopOut => if tools.popout == .Some(true) { BRING_BACK } else { POP_OUT }
         .FullScreen => FULL_SCREEN
         .Restart => "Restart Map"
@@ -267,13 +292,16 @@ fn Tools.is_chosen(tools: Tools, tool: draw.acts.MapTool) -> bool {
         .Camera(way) => tools.way == .Some(way)
         .Overlays => tools.overlays
         .Mute => tools.is_muted
+        .Starting => tools.starting
         _ => false
     }
 }
 /// Whether a control can be used. What opens a part of a campaign can't without one; the simulator can.
 fn Model.can(model: Model, act: draw.acts.BarAct, is_on: bool) -> bool {
     match act {
-        .Campaign | .Map | .Analytics | .AddPage | .Page(_) | .Country | .History => !model.line.is_empty()
+        .Country | .History => !model.line.is_empty() || !model.bookmark.is_empty()
+        .Map => true
+        .Campaign | .Analytics | .AddPage | .Page(_) => !model.line.is_empty()
         .Play => !model.transport.is_empty() && model.transport[0].can_play
         .Speed | .Steps => !model.transport.is_empty() && model.transport[0].is_on
         .ZoomIn | .ZoomOut | .Timeline | .Date => is_on

@@ -1,0 +1,19 @@
+/// Which widgets of a page are made side by side, and which are left out for now.
+namespace dash.page
+
+priv fn made_groups() -> Vec<Group> {
+    [Group { at: [0], places: facts.all.Places { rows: [0] } }, Group { at: [1, 3], places: facts.all.Places { pages: [0, 2] } }, Group { at: [2], places: facts.all.Places { pages: [1] } }]
+}
+test "a log that lacks a file goes without its picture, with those that show the same page, and stays out in the next round" {
+    let (groups, left): (Vec<Group>, Option<Vec<u64>>) = (made_groups(), .Some([]))
+    leave_out(mut groups, [2], mut left)
+    assert [group.at.clone() for group in groups] == [[0u64], [2]] && left == .Some([1u64, 3])
+    // Its rows have their names now as far as they are told, so nothing says any more that it lacks one.
+    let again = made_groups()
+    leave_out(mut again, [], mut left)
+    assert [group.at.clone() for group in again] == [[0u64], [2]] && left == .Some([1u64, 3])
+    // Where nobody is left out all are made.
+    let (all, nobody): (Vec<Group>, Option<Vec<u64>>) = (made_groups(), .None)
+    leave_out(mut all, [2], mut nobody)
+    assert all.len() == 3 && nobody is .None
+}

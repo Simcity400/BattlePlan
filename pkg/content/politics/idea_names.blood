@@ -43,7 +43,7 @@ priv fn named(tags: content.politics.ideas.IdeaTags, names: content.politics.nam
     if !civil_war {
         let own = "${country.tag}_${idea.token}"
         if localisation.defines(own) { return .Key(own) }
-        if localisation.get(idea.token) is .Some(_) { return .Key(idea.token.clone()) }
+        if localisation.defines(idea.token) { return .Key(idea.token.clone()) }
     }
     if !idea.law && !idea.designer {
         let resolved = tags.resolve(idea.group) catch { gap => fail content.Refused { why: gap.text() } }

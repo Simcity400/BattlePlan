@@ -3,7 +3,7 @@ namespace collector.production.organisations
 
 /// The countries in the slots `number`, `number + SHARES` and so on: `countries` has each at its place.
 struct Share { number: u64, picture: collector.raw.Picture, countries: Vec<Country>, withheld: collector.memory.Withheld }
-fn all_shares() -> Vec<Share> { Vec.from_fn(collector.production.SHARES) { i => Share { number: i, picture: collector.raw.Picture.beside("IndustrialOrganisations"), countries: [], withheld: collector.memory.Withheld.nothing() } } }
+fn all_shares() -> Vec<Share> { Vec.from_fn(collector.production.SHARES) { i => Share { number: i, picture: collector.raw.Picture.new("IndustrialOrganisations"), countries: [], withheld: collector.memory.Withheld.nothing() } } }
 
 /// The slot of a country. Without one `id` is 0.
 struct Country {
@@ -20,8 +20,13 @@ struct Country {
 }
 priv fn Country.nobody() -> Country { Country { id: 0, pointer: 0, status: 0, refusal: .None, policies_refusal: .None, policies: KnownPolicies.nobody(), members: [], gone: [] } }
 /// The policies of a country. Their names and scores the game works out once: `since` is the look at which they were read, or at which nobody had touched them since. What they cost and how long they last stands in a piece of the picture.
-struct KnownPolicies { status: u64, since: u32, row: game.values.industrial_organisations.CountryPolicies }
-priv fn KnownPolicies.nobody() -> KnownPolicies { KnownPolicies { status: 0, since: 0, row: game.values.industrial_organisations.CountryPolicies { country: 0, policies: [], cost_modifier_raw: .None } } }
+struct KnownPolicies { status: u64, since: u32, row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow }
+priv fn KnownPolicies.nobody() -> KnownPolicies {
+    KnownPolicies { status: 0, since: 0, row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow {
+        country: 0, policies: [], cost_modifier_raw: .NotRecorded, size_cost_modifier_raw: .NotRecorded, funds_gain_modifier_raw: .NotRecorded
+        cooldown_modifier_raw: .NotRecorded
+    } }
+}
 
 /// An organisation as it was read last. Its piece in the picture has its address.
 struct Member {
@@ -54,14 +59,13 @@ priv fn Member.at(pointer: u64) -> Member {
 struct Job { share: Share, world: u64, count: u64, look: u32, is_forced: bool, variables: collector.timing.Watch, flags: collector.timing.Watch }
 
 fn read_share(move job: Job) -> Share needs { engine.memory.Game, collector.timing.Marking } {
-    let share = std.mem.replace(mut job.share, Share { number: 0, picture: collector.raw.Picture.beside(""), countries: [], withheld: collector.memory.Withheld.nothing() })
+    let share = std.mem.replace(mut job.share, Share { number: 0, picture: collector.raw.Picture.new(""), countries: [], withheld: collector.memory.Withheld.nothing() })
     share.withheld = collector.memory.Withheld.nothing()
     for country in mut share.countries {
         country.refusal = .None
         country.gone.clear()
     }
     let (place, all): (u64, u64) = (0, 0)
-    share.picture.is_due()
     while place < share.countries.len() || share.number + place * collector.production.SHARES < job.count {
         if place == share.countries.len() { share.countries.push(Country.nobody()) }
         let number = (share.number + place * collector.production.SHARES).to_u32()
@@ -134,21 +138,45 @@ priv fn Country.takes(mut country: Country, own: engine.memory.Country, status: 
 
 /// The key of the policies of a country is its production status with this bit.
 priv const POLICIES_OF: u64 = 1 << 63
-/// They are read when their piece is another one or a hook has named them, and the country's modifier each time.
+priv const MODIFIERS_OF: u64 = 1 << 62
+/// A policy may stand while any one of the country's three modifiers changes.
 priv fn read_policies(mut picture: collector.raw.Picture, look: u32, is_forced: bool, mut country: Country, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
     let (status, id, pointer) = (country.status, country.id, country.pointer)
     let are_same = picture.piece(POLICIES_OF | status, { mut log => copy_policies(status, mut log) }) == .Same
-    let policies = KnownPolicies { status, since: look, row: game.values.industrial_organisations.CountryPolicies { country: id, policies: [], cost_modifier_raw: .None } }
-    let before = std.mem.replace(mut country.policies, KnownPolicies.nobody())
-    let is_same = !is_forced && country.policies_refusal.is_none() && before.row.country == id && before.status == status && collector.observe.changes.world_inputs.ORGANISATION_POLICIES.is_quiet(before.since)
-    if is_same { policies.row.policies = std.mem.take(mut before.row.policies) }
+    let policies = std.mem.replace(mut country.policies, KnownPolicies.nobody())
+    let stands = !is_forced && policies.row.country == id && policies.status == status
+    let is_same = stands && country.policies_refusal.is_none() && collector.observe.changes.world_inputs.ORGANISATION_POLICIES.is_quiet(policies.since)
+    if !is_same { policies.row.policies.clear() }
+    policies.row.country = id
+    policies.status = status
+    policies.since = look
+    let key = MODIFIERS_OF | pointer
+    if !stands { picture.walk_again(key) }
     let read = withheld.reading(.IndustrialOrganisationPolicies, { =>
         let went: Result<(), engine.memory.Refused> = if is_same && are_same { .Ok(()) } else { try engine.production.IndustrialOrganisationDetails.capture_policies_selected(status, mut policies.row.policies, !is_same) }
-        policies.row.cost_modifier_raw = (try engine.production.IndustrialOrganisationDetails.policy_cost_modifier(pointer)).ok()
+        let _ = picture.piece(key) { mut log => read_modifiers(pointer, mut policies.row, mut log) }
         went
     })
     country.policies_refusal = if read is .Err(refused) { .Some(refused.why.clone()) } else { .None }
     country.policies = move policies
+}
+
+priv fn read_modifiers(pointer: u64, mut row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting() } {
+        row.cost_modifier_raw = .Value((try engine.production.IndustrialOrganisationDetails.policy_cost_modifier(pointer)).ok())
+        row.size_cost_modifier_raw = modifier(pointer, game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_SIZE_UP_REQUIREMENT)
+        row.funds_gain_modifier_raw = modifier(pointer, game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_FUNDS_GAIN)
+        row.cooldown_modifier_raw = modifier(pointer, game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COOLDOWN)
+        log.add(collector.raw.Noted.taken())
+        if row.cost_modifier_raw == .Value(.None) || row.size_cost_modifier_raw is .NotRecorded
+            || row.funds_gain_modifier_raw is .NotRecorded || row.cooldown_modifier_raw is .NotRecorded { log.fail_tables(1) }
+    }
+}
+priv fn modifier(pointer: u64, key: u32) -> record.rows.Recorded<Option<i64>> needs { engine.memory.Game } {
+    match (try engine.production.IndustrialOrganisationDetails.country_modifier(pointer, key)) {
+        .Ok(value) => .Value(value)
+        .Err(_) => .NotRecorded
+    }
 }
 
 priv fn read_members(job: Job, mut picture: collector.raw.Picture, mut country: Country, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
@@ -248,7 +276,12 @@ priv fn push_member(mut picture: collector.raw.Picture, mut member: Member, whol
             }
             // A new one's designs are nobody's yet, also where its table looks like that of the one before.
             if whole.history || differs.designs || member.is_new {
-                for one in history { rows.history.push(record.tables.domains.economy.IndustrialOrganisationHistoryRow { organisation: one.organisation, variant: one.variant, units: one.units, design_hour: .Value(one.design_hour) }) }
+                for ordinal in 0..history.len() {
+                    let one = history[ordinal]
+                    rows.history.push(record.tables.domains.economy.IndustrialOrganisationHistoryRow {
+                        organisation: one.organisation, variant: one.variant, units: one.units, design_hour: .Value(one.design_hour), traversal_ordinal: .Value(ordinal.to_u32())
+                    })
+                }
                 rows.covers.history.push(designs_of(member.reference))
             }
         }

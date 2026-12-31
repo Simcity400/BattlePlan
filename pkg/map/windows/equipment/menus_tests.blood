@@ -7,6 +7,10 @@ test "the USA carrier deck in the picker uses the country's full name when no sh
     let speaker = Speaker { texts, words, tag: "USA" }
     assert speaker.short_name("ship_deck_space") == "Open Hangar Deck"
     assert speaker.short_name("gun") == "Cannon"
+    assert speaker.design_name("ship_deck_space", "", "A1", true) == "Open Hangar Deck A1"
+    let other = Speaker { texts, words, tag: "ENG" }
+    assert other.design_name("ship_deck_space", "", "A1", true) == "Hangar Space A1"
+    assert other.design_name("ship_deck_space", "Queen", "A1", false) == "Queen"
 }
 
 /// Two columns, of which two lines can be seen at once.
@@ -87,8 +91,13 @@ test "an entry with a model waits for its picture, and asks for it once" {
         assert portraits.take_wanted() == [ask.clone()] && portraits.of(ask.model, SMALL) is .None && portraits.take_wanted().is_empty()
         // The large picture of the same model is another one.
         assert portraits.of(ask.model, LARGE) is .None && portraits.take_wanted() == [PortraitAsk { model: "GER_tank_entity", side: LARGE }]
+        // A mod may reuse a model in designers which view it from different angles.
+        assert portraits.of(ask.model, SMALL, true) is .None
+        assert portraits.take_wanted() == [PortraitAsk { model: ask.model.clone(), side: SMALL, broadside: true }]
         portraits.held.push((ask, .Err("no mesh")))
         assert portraits.of("GER_tank_entity", SMALL) == .Some(.Err("no mesh")) && portraits.stills().is_empty()
+        // A failure of the first view must not answer the pending side view.
+        assert portraits.of("GER_tank_entity", SMALL, true) is .None && portraits.take_wanted().is_empty()
         form.begin(given, "Chooser", map.windows.host.WindowView {})
         show_choices(mut form, given, "grid", "Chosen", choices, mut portraits) { _, mut _row => () }
         assert form.finish(given)? == .New && leads(form) == ["tank"]

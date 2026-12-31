@@ -40,7 +40,7 @@ fn Shelves.spirits(shelves: Shelves, allowed: Map<str, Vec<content.parser.Item>>
     let spirits: Vec<naval.setup.Spirit> = []
     for one in tokens {
         let token = one.clone()
-        let found: Option<view content.politics.ideas.Idea> = own.library.ideas.idea(token) ?? .None
+        let found: Option<content.politics.ideas.Idea> = own.library.ideas.idea(token) ?? .None
         let .Some(idea) = found else { continue }
         if idea.designer && has_organisations { continue }
         let .Some(detail) = shelves.spirit(token, mut asked) else { continue }

@@ -960,6 +960,8 @@ pub struct LandCombatSideRow {
     pub attacker_secondary: Vec<u32>
     pub defender_primary: Vec<u32>
     pub defender_secondary: Vec<u32>
+    /// The two sides as seen by the recording player, even before the first refresh.
+    @record.rows.Row(nested: true) pub engaged: record.rows.Recorded<Option<[u8; 2]>>
 }
 
 @derive(Eq, Copy, record.rows.Row)

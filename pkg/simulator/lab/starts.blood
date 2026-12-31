@@ -12,19 +12,33 @@ fn day_of(text: str) -> Option<simulator.loadout.history.Date> {
 }
 /// The days of the bookmarks, the earliest first, and of each year only the first.
 fn bookmarks(layers: content.layers.Layers) -> Vec<simulator.loadout.history.Date> needs { content.Reading } fails { content.Failure } { days_in(definitions(layers, "common/bookmarks/")?) }
+/// The map can compare two starts in the same year, even on the same day.
+pub fn bookmark_hours(layers: content.layers.Layers) -> Vec<i32> needs { content.Reading } fails { content.Failure } {
+    let hours: Vec<i32> = []
+    for date in dates_in(definitions(layers, "common/bookmarks/")?) { hours.push(content.parser.history_hour(date)?) }
+    hours.sort()
+    hours.dedup_by { a, b => a == b }
+    if hours.is_empty() { fail content.Failure.content("No start date in common/bookmarks.") }
+    hours
+}
 fn days_in(files: [Vec<content.parser.Item>]) -> Vec<simulator.loadout.history.Date> {
     let days: Vec<simulator.loadout.history.Date> = []
+    for text in dates_in(files) { if day_of(text) is .Some(day) { days.push(day) } }
+    days.sort()
+    days.dedup_by { a, b => a.year == b.year }
+    days
+}
+priv fn dates_in(files: [Vec<content.parser.Item>]) -> Vec<str> {
+    let dates: Vec<str> = []
     for file in files {
         for root in file {
             if !root.keyword_is("bookmarks") { continue }
             if root.value.items() is .Some(items) {
-                for item in items { if item.value.items() is .Some(fields) && simulator.loadout.history.word_at(fields, "date") is .Some(text) && day_of(text) is .Some(day) { days.push(day) } }
+                for item in items { if item.value.items() is .Some(fields) && simulator.loadout.history.word_at(fields, "date") is .Some(text) { dates.push(text.clone()) } }
             }
         }
     }
-    days.sort()
-    days.dedup_by { a, b => a.year == b.year }
-    days
+    dates
 }
 /// The keys under which the game has a name and a flag for a country as it is ruled, its own look first. `start` may be missing.
 fn look(tag: str, start: Option<view simulator.loadout.history.Start>) -> Vec<str> {

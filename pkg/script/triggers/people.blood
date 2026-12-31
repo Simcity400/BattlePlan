@@ -1,0 +1,85 @@
+/// The characters of an hour, as they were read. There are some 14,000 of them with three words each, and a question looks at a few.
+namespace script.triggers
+
+/// By number. What somebody wants to know of one is taken out of the columns when he asks; `row` makes the whole row.
+@derive(Default)
+pub struct People {
+    /// The columns, one or none, and otherwise the rows.
+    priv read: Vec<Cut>
+    priv made: Vec<CharacterRow>
+}
+/// Where these columns stand among those that are read of the table (`part_of_table`), which are all that the row has.
+priv const COUNTRY: u64 = 0
+priv const NAME_TOKEN: u64 = 1
+priv const GENDER: u64 = 9
+priv const COLUMNS: u64 = 10
+
+pub fn People.of(move rows: Vec<CharacterRow>) -> People { People { read: [], made: rows } }
+/// Takes the columns out of `cut`. One cell that a row can't be made of refuses the whole table, in the words of the row.
+fn People.read(mut cut: Cut) -> People fails { record.Invalid } {
+    if !cut.makes_every_person() { return People.of(typed(cut)?) }
+    People { read: [std.mem.replace(mut cut, Cut { keys: [], rows: [], columns: [], mask: 0 })], made: [] }
+}
+/// Whether each of the rows can be made. No is no refusal: then they are made to find out.
+priv fn Cut.makes_every_person(cut: Cut) -> bool {
+    if cut.columns.len() != COLUMNS { return false }
+    for row in cut.rows { if cut.keys[row.to_u64()].high != 0 || cut.keys[row.to_u64()].low > std.u32.MAX.to_u64() { return false } }
+    for column in cut.columns {
+        let (states, is_number) = (column.states.view_of(), column.kind == .Number)
+        if !column.starts_at_the_first_row() { return false }
+        for row in cut.rows {
+            if row.to_u64() >= states.len() { return false }
+            let state = states[row.to_u64()]
+            if !(state == .Value || is_number && state == .Missing) { return false }
+        }
+    }
+    true
+}
+pub fn People.len(people: People) -> u64 { if people.read.is_empty() { people.made.len() } else { people.read[0].rows.len() } }
+priv fn People.number(people: People, column: u64, at: u64) -> i64 {
+    let cut: view Cut = people.read[0]
+    let (plane, row): (view record.file.Plane, u64) = (cut.columns[column], cut.rows[at].to_u64())
+    if plane.states[row] == .Value { plane.numbers[row] } else { 0 }
+}
+pub fn People.id(people: People, at: u64) -> u32 { if people.read.is_empty() { people.made[at].id } else { people.read[0].keys[people.read[0].rows[at].to_u64()].low.to_u32() } }
+/// The number of his country's link.
+pub fn People.country(people: People, at: u64) -> u32 { if people.read.is_empty() { people.made[at].country } else { people.number(COUNTRY, at).to_u32() } }
+/// The word that scripts call him, below 0 if he has none.
+pub fn People.name_token(people: People, at: u64) -> i32 { if people.read.is_empty() { people.made[at].name_token_id } else { people.number(NAME_TOKEN, at).to_i32() } }
+pub fn People.gender(people: People, at: u64) -> u32 { if people.read.is_empty() { people.made[at].gender } else { people.number(GENDER, at).to_u32() } }
+pub fn People.row(people: People, at: u64) -> CharacterRow {
+    if people.read.is_empty() { return people.made[at].clone() }
+    let cut: view Cut = people.read[0]
+    let one: Result<Vec<CharacterRow>, record.Invalid> = try record.rows.rows_from_planes(record.rows.columns_read<CharacterRow>(cut.columns, cut.mask), [cut.rows[at]], { _ => cut.keys[cut.rows[at].to_u64()] })
+    match one {
+        .Ok(rows) => rows[0].clone()
+        // `read` has looked at every cell that a row is made of, so none refuses here.
+        .Err(refused) => { assert refused.why.is_empty(); blank_person() }
+    }
+}
+priv fn blank_person() -> CharacterRow { record.rows.Row.blank(uint.U128.from_u64(0)) }
+/// Whether one is called by word number 0.
+fn People.has_token_0(people: People) -> bool {
+    for at in 0..people.len() { if people.name_token(at) == 0 { return true } }
+    false
+}
+/// One more behind the others, for a small made-up world.
+fn People.add(mut people: People, move row: CharacterRow) { people.made.push(move row) }
+/// Where he stands. They mostly run from 1 without a hole.
+pub fn People.place_of(people: People, id: u32) -> Option<u64> {
+    let (place, count) = (id.to_u64(), people.len())
+    if place > 0 && place <= count && people.id(place - 1) == id { return .Some(place - 1) }
+    let (low, high): (u64, u64) = (0, count)
+    while low < high {
+        let middle = (low + high) / 2
+        if people.id(middle) < id { low = middle + 1 } else { high = middle }
+    }
+    if low < count && people.id(low) == id { .Some(low) } else { .None }
+}
+impl std.Eq for People {
+    fn eq(a: People, b: People) -> bool {
+        if a.len() != b.len() { return false }
+        for at in 0..a.len() { if a.row(at) != b.row(at) { return false } }
+        true
+    }
+}

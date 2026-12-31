@@ -1,0 +1,122 @@
+/// The files of a layer as they lie one behind the other in its kept file (`shelf`): a mount uses the pages of that file, so that forty thousand names with their sizes, dates and digests take no
+/// memory, however many mounts there are. Just made, or where the digest of a file was still to be worked out, they lie in memory.
+namespace content.layers
+
+/// The tables: the names; the same in small letters, each at the same place; a row for each file, sorted by path; and the places of the rows, sorted by the paths in small letters. Of equal ones the one
+/// that counts comes first.
+priv const FILE_NAMES: u64 = 0
+priv const FILE_LOWERS: u64 = 1
+priv const FILE_ROWS: u64 = 2
+priv const FILE_PLACES: u64 = 3
+/// A row: the flags and the length of the name, where the name begins, the size, the record or the fact, the stamp and the digest.
+priv const ROW: u64 = 104
+priv const STAMP_AT: u64 = 32
+priv const DIGEST_AT: u64 = 72
+priv const IS_COVERED: u64 = 1
+priv const HAS_FACT: u64 = 128
+
+struct FileRows { names: Vec<u8>, lowers: Vec<u8>, rows: Vec<u8>, places: Vec<u32>, covers: u64 = 0, covered_bytes: u64 = 0 }
+fn FileRows.with_capacity(count: u64, names: u64) -> FileRows { FileRows { names: Vec.with_capacity(names), lowers: Vec.with_capacity(names), rows: Vec.with_capacity(count * ROW), places: Vec.with_capacity(count) } }
+fn FileRows.count(rows: FileRows) -> u64 { rows.rows.len() / ROW }
+/// A file whose name lies among the others already.
+fn FileRows.push(mut rows: FileRows, own: Member) {
+    if own.covered {
+        rows.covers += 1
+        rows.covered_bytes += own.size
+    }
+    rows.rows.push_bytes(row_of(own))
+}
+/// Puts a file behind the others, whose paths come before its own.
+fn FileRows.join(mut rows: FileRows, move own: Member, path: [u8], lower: [u8], is_covered: bool) {
+    own.from = rows.names.len()
+    own.covered = is_covered
+    rows.names.push_bytes(path)
+    rows.lowers.push_bytes(lower)
+    rows.push(own)
+}
+fn FileRows.finish(move rows: FileRows) -> content.kept.Held {
+    let FileRows { names, lowers, rows: all, places, .. } = move rows
+    let file = content.kept.FlatBuilder.new()
+    let _ = file.bytes(names)
+    let _ = file.bytes(lowers)
+    let _ = file.bytes(all)
+    let _ = file.numbers(places)
+    content.kept.Held.of(file.finish())
+}
+fn FileRows.into_inventory(move rows: FileRows) -> Inventory {
+    let (covers, covered_bytes) = (rows.covers, rows.covered_bytes)
+    Inventory { files: rows.finish(), covers, covered_bytes }
+}
+priv fn row_of(own: Member) -> [u8; 104] {
+    let out: [u8; 104] = [0u8; 104]
+    let flags = (if own.covered { IS_COVERED } else { 0 }) | (if own.link { 2u64 } else { 0 }) | (if own.linked { 4u64 } else { 0 }) | (if own.stamp is .Some(_) { 8u64 } else { 0 }) | (if own.beaten { 16u64 } else { 0 }) | (if own.is_own { 32u64 } else { 0 }) | (if own.is_extra { 64u64 } else { 0 }) | (if own.fact is .Some(_) { HAS_FACT } else { 0 })
+    std.bytes.store_u64_le_slice(mut out, 0, own.length.to_u64() << 8 | flags)
+    std.bytes.store_u64_le_slice(mut out, 8, own.from)
+    std.bytes.store_u64_le_slice(mut out, 16, own.size)
+    std.bytes.store_u64_le_slice(mut out, 24, if own.fact is .Some(fact) { fact.to_u64() } else { own.record })
+    if own.stamp is .Some(stamp) {
+        let at = STAMP_AT
+        for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] {
+            std.bytes.store_u64_le_slice(mut out, at, word)
+            at += 8
+        }
+    }
+    for part in 0u64..32 { out[DIGEST_AT + part] = own.digest[part] }
+    out
+}
+
+@inline
+priv fn Inventory.rows(inventory: Inventory) -> [u8] from { inventory } { inventory.files.tables().bytes(FILE_ROWS) }
+@inline
+fn Inventory.count(inventory: Inventory) -> u64 { inventory.rows().len() / ROW }
+@inline
+fn Inventory.member(inventory: Inventory, at: u64) -> Member {
+    let (rows, row) = (inventory.rows(), at * ROW)
+    let head = std.bytes.load_u64_le(rows, row)
+    let record = std.bytes.load_u64_le(rows, row + 24)
+    Member {
+        from: std.bytes.load_u64_le(rows, row + 8), length: (head >> 8).to_u32(), covered: head & IS_COVERED != 0, link: head & 2 != 0, linked: head & 4 != 0, beaten: head & 16 != 0, is_own: head & 32 != 0, is_extra: head & 64 != 0
+        size: std.bytes.load_u64_le(rows, row + 16), record: if head & HAS_FACT == 0 { record } else { 0 }, fact: if head & HAS_FACT != 0 { .Some(record.to_u32()) } else { .None }
+        stamp: if head & 8 != 0 { .Some(stamp_at(rows, row + STAMP_AT)) } else { .None }, digest: digest_in(rows, row + DIGEST_AT)
+    }
+}
+@inline
+fn Inventory.is_covered(inventory: Inventory, at: u64) -> bool { std.bytes.load_u64_le(inventory.rows(), at * ROW) & IS_COVERED != 0 }
+fn Inventory.digest(inventory: Inventory, at: u64) -> [u8; 32] { digest_in(inventory.rows(), at * ROW + DIGEST_AT) }
+/// Only for an inventory that has its files to itself (`Inventory.take_in`).
+fn Inventory.set(mut inventory: Inventory, at: u64, own: Member) { inventory.files.write(FILE_ROWS, at * ROW, row_of(own)) }
+/// From now on its files lie in memory, for somebody who changes them.
+fn Inventory.take_in(mut inventory: Inventory) needs { sys.files.Native } { inventory.files.take_in() }
+/// The file that comes at this place by its path in small letters.
+@inline
+fn Inventory.place(inventory: Inventory, at: u64) -> u64 { inventory.files.tables().numbers(FILE_PLACES).at(at).to_u64() }
+fn Inventory.path(inventory: Inventory, at: u64) -> [u8] from { inventory } { inventory.name_in(FILE_NAMES, at) }
+fn Inventory.lower(inventory: Inventory, at: u64) -> [u8] from { inventory } { inventory.name_in(FILE_LOWERS, at) }
+@inline
+priv fn Inventory.name_in(inventory: Inventory, table: u64, at: u64) -> [u8] from { inventory } {
+    let (rows, row) = (inventory.rows(), at * ROW)
+    let from = std.bytes.load_u64_le(rows, row + 8)
+    inventory.files.tables().bytes(table)[from..from + (std.bytes.load_u64_le(rows, row) >> 8)]
+}
+/// How many bytes all names have.
+fn Inventory.name_bytes(inventory: Inventory) -> u64 { inventory.files.tables().bytes(FILE_NAMES).len() }
+/// Whether tables out of a file fit together. `records`: how many an archive has.
+priv fn fits(tables: content.kept.Flat, records: Option<u64>) -> bool {
+    if tables.count() != 4 { return false }
+    let (names, rows, places) = (tables.bytes(FILE_NAMES).len(), tables.bytes(FILE_ROWS), tables.numbers(FILE_PLACES))
+    let count = rows.len() / ROW
+    if rows.len() % ROW != 0 || tables.bytes(FILE_LOWERS).len() != names || tables.bytes(FILE_PLACES).len() != count * 4 { return false }
+    for at in 0..count {
+        let (length, from) = (std.bytes.load_u64_le(rows, at * ROW) >> 8, std.bytes.load_u64_le(rows, at * ROW + 8))
+        if from > names || length > names - from || length > std.u32.MAX.to_u64() || places.at(at).to_u64() >= count { return false }
+        if records is .Some(most) && std.bytes.load_u64_le(rows, at * ROW + 24) >= most { return false }
+    }
+    true
+}
+/// The same for another mount.
+fn Inventory.twin(inventory: Inventory) -> Inventory needs { sys.files.Native } {
+    Inventory {
+        files: inventory.files.twin(), archive: inventory.archive.clone(), covers: inventory.covers, covered_bytes: inventory.covered_bytes, stamp: inventory.stamp, dated: inventory.dated, digested: inventory.digested, several: inventory.several.clone()
+        folders: inventory.folders.clone(), tops: inventory.tops.clone(), top_names: inventory.top_names, sums: inventory.sums.clone(), left_out: inventory.left_out.clone(), is_kept: inventory.is_kept
+    }
+}

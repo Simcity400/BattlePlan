@@ -19,14 +19,14 @@ priv const LINE_ACTIVE: engine.memory.Field<ProductionStatusEquipmentLine, i32> 
 priv const LINE_STATUS: engine.memory.Field<ProductionStatusEquipmentLine, u64> = engine.memory.Field { offset: 0x20 }
 priv const LINE_COST: engine.memory.Field<ProductionStatusEquipmentLine, i64> = engine.memory.Field { offset: 0x28 }
 priv const LINE_SPEED: engine.memory.Field<ProductionStatusEquipmentLine, i64> = engine.memory.Field { offset: 0x30 }
-priv const LINE_PRODUCED: engine.memory.Field<ProductionStatusEquipmentLine, i64> = engine.memory.Field { offset: 0x38 }
 priv const LINE_PRIORITY: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0x44 }
 priv const LINE_AMOUNT: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0x48 }
+/// What the line has made isn't among them: nobody records it, and it grows while everything else stands.
 priv const LINE_SHAPE: engine.memory.Shape<ProductionStatusEquipmentLine> = engine.memory.Shape.new([
     LINE_TABLE.through(LINE_HANDLE.part())
     LINE_ACTIVE.part()
     LINE_STATUS.part()
-    LINE_COST.through(LINE_PRODUCED.part())
+    LINE_COST.through(LINE_SPEED.part())
     LINE_PRIORITY.through(LINE_AMOUNT.part())
     ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.through(ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID.part())
     ProductionStatusEquipmentLine.REQUESTED_FACTORIES.part()
@@ -63,7 +63,6 @@ pub struct ProductionStatusEquipmentLineRow {
     pub requested_factories: i32
     pub cost_raw: i64
     pub speed_raw: i64
-    pub produced_raw: i64
     pub priority: i32
     pub amount: i32
     pub max_factories: i32
@@ -92,7 +91,6 @@ priv fn read_line(rows: engine.memory.Gathered<ProductionStatusEquipmentLine>, r
     let lost = "production line fields unreadable"
     let cost_raw = need(rows.read(row, LINE_COST), lost)?
     let speed_raw = need(rows.read(row, LINE_SPEED), lost)?
-    let produced_raw = need(rows.read(row, LINE_PRODUCED), lost)?
     let priority = need(rows.read(row, LINE_PRIORITY), lost)?
     let amount = need(rows.read(row, LINE_AMOUNT), lost)?
     let variant_at = need(rows.read(row, ProductionStatusEquipmentLine.EQUIPMENT_VARIANT), lost)?
@@ -114,7 +112,6 @@ priv fn read_line(rows: engine.memory.Gathered<ProductionStatusEquipmentLine>, r
         requested_factories
         cost_raw
         speed_raw
-        produced_raw
         priority
         amount
         max_factories

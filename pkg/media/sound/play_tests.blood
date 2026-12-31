@@ -397,6 +397,23 @@ test "what passed before a very late device came is not heard later, and the dev
     }
 }
 
+test "an unresponsive driver stops waking an idle player every five milliseconds" {
+    provide { std.sys.Host, sys.maths.C, sys.maths.C64, window.sound.Native, sys.threads.Native } {
+        let hung = window.sound.StandIn { hangs: .Some(.Open) }
+        let (line, player) = open(How { silent: false, log: .None, driver: .Turns([hung]) })
+        let strand = Strand.new(player)
+        line.picture(listened(1, .None))
+        turn(player, mut strand)
+        let started = strand.opening_since
+        let early = strand.sleeps(started)
+        let late = strand.sleeps(started + 2_000_000_000)
+        strand.end()
+        put_away(move line, move player)
+        assert early == .Some(5_000_000)
+        assert late == .Some(100_000_000)
+    }
+}
+
 test "a device is tried again after a refusal, and only one is opened at a time" {
     provide { std.sys.Host, sys.maths.C, sys.maths.C64, window.sound.Native, sys.threads.Native } {
         let refused = window.sound.StandIn { refuses: .Some("busy") }
@@ -405,7 +422,8 @@ test "a device is tried again after a refusal, and only one is opened at a time"
             let (line, player) = open(How { silent: false, log: .None, driver: .Turns([first.clone(), window.sound.StandIn {}]), reopen_ns: 10_000_000 })
             let strand = Strand.new(player)
             line.picture(listened(1, .None))
-            for _ in 0..50u64 {
+            // On a busy computer a device takes its time to open; one that hangs is given a quarter of a second.
+            for _ in 0..(if first.hangs is .Some(_) { 50u64 } else { 2000 }) {
                 turn(player, mut strand)
                 std.sys.Clock.sleep(std.time.millis(5))
                 if strand.speakers is .Some(_) { break }

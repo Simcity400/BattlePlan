@@ -5,13 +5,13 @@ priv const MATRIX: u64 = 0x4400
 priv const RELATED: u64 = 0x4800
 priv const INVADERS_AT: u64 = 0x6000
 priv const ABOVE_AT: u64 = 0x6800
-priv const LANDING: u64 = 0x7000
+pub const LANDING: u64 = 0x7000
 priv const EARLIER: u64 = 0x7800
 priv const CARRIER: u64 = 0x9000
 
 /// Country 2 at 0x3000 plans a landing against country 3, which holds the first province of the way. The list of
 /// modifiers of each source holds other values, so that a mistaken source shows.
-priv fn landing() -> engine.ship.MadeGame {
+pub fn landing() -> engine.ship.MadeGame {
     let made = engine.ship.MadeGame.new(0x1_8000)
     let keys = [game.values.modifier_keys.INVASION_PREPARATION, game.values.modifier_keys.NAVAL_INVASION_PREP_DAYS, game.values.modifier_keys.INVASION_PREPARATION_AGAINST]
     made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x2000, 3)

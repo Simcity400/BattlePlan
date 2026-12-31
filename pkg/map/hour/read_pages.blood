@@ -1,0 +1,112 @@
+/// Columns that lie in the file as pages: they are lent to the layers by their codes, as those of the memory are, and no cell is copied for a row that is not there.
+namespace map.hour
+
+/// A column of the hour and the page that has it.
+struct PageWish { at: u64, table: u64, place: record.file.EpochPlace }
+/// What came of one: its codes in the order in which the hour has the rows of its table. `first`: with which hour its epoch begins.
+struct PageColumn { at: u64, first: i32, era: record.held.Era, codes: Vec<u16>, since: i32, until: i32 }
+/// The rows of a table: how many its run has, how many codes a column of it has at least, and those of the hour's chapter in their order, or none for all.
+struct PageRows { rows: u64, least: u64, listed: Option<Vec<u32>> }
+
+/// Where those of the columns lie that are pages at the hour.
+fn find_pages(on: record.file.Recording, moment: Moment, tables: Vec<TableHour>, columns: Vec<ColumnHour>, asked: [(u64, u64)]) -> Vec<PageWish> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(moment.at.run) else { return [] }
+    let directory: view record.file.RunDirectory = run.directory
+    let parts: Vec<u64> = [part for part in 0..(asked.len() + COLUMNS_A_SEARCH - 1) / COLUMNS_A_SEARCH]
+    let found: Vec<Vec<PageWish>> = std.tasks.par_map_dynamic(parts, 1) { part => places_of(on, directory, moment.at.hour, tables, columns, asked[part * COLUMNS_A_SEARCH..std.num.min(asked.len(), (part + 1) * COLUMNS_A_SEARCH)]) }
+    let wishes: Vec<PageWish> = []
+    for own in move found { wishes.append_move(own) }
+    wishes
+}
+
+/// Reads them, all threads side by side. One that cannot be read is not among the answers. `rows`: by the number of the table.
+fn read_pages(on: record.file.Recording, moment: Moment, wishes: Vec<PageWish>, rows: Vec<PageRows>) -> Vec<PageColumn> needs { record.file.Reading, std.tasks.Tasks } {
+    if wishes.is_empty() { return [] }
+    // Those of one section one behind the other, and the longest sections first.
+    let order: Vec<(u64, u64, u64)> = [(std.u64.MAX - wishes[i].place.parts[0].section.extent.raw.to_u64(), wishes[i].place.parts[0].section.extent.offset, i) for i in 0..wishes.len()]
+    order.sort()
+    let jobs: Vec<Vec<u64>> = []
+    for i in 0..order.len() {
+        if i == 0 || order[i - 1].1 != order[i].1 { jobs.push([]) }
+        let last = jobs.len() - 1
+        jobs[last].push(order[i].2)
+    }
+    let next = std.sync.Atomic.new(0u64)
+    let made = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), jobs.len())) { _worker => some_sections(on, moment.at.hour, wishes, rows, jobs, next) }
+    let _ = std.sync.Atomic.into_inner(move next)
+    let out: Vec<PageColumn> = Vec.with_capacity(wishes.len())
+    for own in move made { out.append_move(own) }
+    out
+}
+
+/// So many columns one thread looks up.
+priv const COLUMNS_A_SEARCH: u64 = 176
+priv fn places_of(on: record.file.Recording, directory: record.file.RunDirectory, hour: i32, tables: Vec<TableHour>, columns: Vec<ColumnHour>, asked: [(u64, u64)]) -> Vec<PageWish> needs { record.file.Reading } {
+    let out: Vec<PageWish> = Vec.with_capacity(asked.len())
+    let unpacker = on.container.unpacker()
+    for (at, table) in asked {
+        let .Some(held) = directory.table(tables[table].table) else { continue }
+        let .Some(column) = held.column(columns[at].column.field) else { continue }
+        let place = try on.container.epoch_at(column, directory.first, hour, mut unpacker)
+        if move place is .Ok(.Some(own)) { if own.entry.is_page() && own.parts.len() == 1 { out.push(PageWish { at, table, place: own }) } }
+    }
+    unpacker.close()
+    out
+}
+
+/// Takes one section after the other until none is left. A thread keeps its room from one to the next. What cannot be read is left out: whoever reads it as ever says why.
+priv fn some_sections(on: record.file.Recording, hour: i32, wishes: Vec<PageWish>, rows: Vec<PageRows>, jobs: Vec<Vec<u64>>, next: std.sync.Atomic<u64>) -> Vec<PageColumn> needs { record.file.Reading } {
+    let out: Vec<PageColumn> = []
+    let unpacker = on.container.unpacker()
+    let (raw, room): (Vec<u8>, record.page.Room) = ([], record.page.Room.new())
+    loop {
+        let job = next.fetch_add(1, .Relaxed)
+        if job >= jobs.len() { break }
+        let extent = wishes[jobs[job][0]].place.parts[0].section.extent
+        let read = try on.container.section_into(extent, mut unpacker, mut raw)
+        if read is .Err(_) { continue }
+        for i in jobs[job] {
+            let column = try page_column(raw.view_of()[..extent.raw.to_u64()], wishes[i], rows[wishes[i].table], hour, mut room)
+            if move column is .Ok(.Some(there)) { out.push(there) }
+        }
+    }
+    unpacker.close()
+    out
+}
+
+priv fn page_column(raw: [u8], wish: PageWish, rows: PageRows, hour: i32, mut room: record.page.Room) -> Option<PageColumn> fails { record.file.Refused } {
+    let part = wish.place.parts[0]
+    let section = if part.section.slot is .Some(slot) {
+        if record.file.SectionKind.of(raw)? != .Pack { return .None }
+        record.file.slice_pack(raw, slot)?
+    } else { raw }
+    if record.file.SectionKind.of(section)? != .Page { return .None }
+    let page = record.page.open(section[1..], wish.place.entry.first, hour, rows.rows, mut room)?
+    if page.keys != wish.place.entry.keys.to_u64() || page.changes != part.changes.to_u64() { return .None }
+    let (since, until) = (page.since, page.until)
+    let made = record.held.Era.of_page(page, rows.rows, record.held.Origin.of(wish.place))
+    let .Some((era, all)) = move made else { return .None }
+    // Code 0 is a row that is not there.
+    let codes: Vec<u16> = if rows.listed is .Some(listed) { [if row.to_u64() < all.len() { all[row.to_u64()] } else { 0u16 } for row in listed] } else { all }
+    while codes.len() < rows.least { codes.push(0) }
+    .Some(PageColumn { at: wish.at, first: wish.place.entry.first, era, codes, since, until })
+}
+
+/// Lends the column to whoever reads the hour. How its table stands is known.
+fn HourColumns.take_page(mut out: HourColumns, moment: Moment, move own: PageColumn) {
+    let PageColumn { at, first, era, codes, since, until } = move own
+    let table = out.columns[at].table
+    if !out.tables[table].standing.has_values() { return out.columns[at].take(Option.None) }
+    // A page has the same codes for the same cells at each of its hours, so its hours are compared by them, as those of an era are.
+    let key = EraKey { chapter: 0x8000_0000 | moment.at.run << 20 | (first - out.tables[table].began).to_u32() & 0xf_ffff, lane: 0, era: at.to_u32() }
+    out.columns[at].is_read = true
+    out.columns[at].is_of_state = false
+    out.columns[at].form = .Codes { chapter: key.chapter, lane: key.lane, era: key.era }
+    out.columns[at].own = [era]
+    out.columns[at].own_of = .Some(key)
+    out.columns[at].own_hours = [since, until.saturating_sub(1)]
+    out.columns[at].codes = move codes
+    out.columns[at].cursor = .None
+    out.columns[at].picked = .None
+    out.columns[at].since = since
+}

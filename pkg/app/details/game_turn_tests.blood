@@ -123,39 +123,40 @@ test "a designer asks the app for pictures during its file's opening fade" {
     }
 }
 
-test "the arrows between the copies of a design stand left of the game's own button to close" {
+test "a designer exposes just the controls that stand in the game window" {
     provide { Ruled, sys.maths.C, sys.maths.C64 } {
-        with_look { look =>
-            let held = a_game_window(.Designer, "design:17", 3)
-            let copy = settings.choices.CustomDesign { recording: "r", branch: 1, source: "design:17", hour: 50, edit: "{}", name: .None }
-            let _ = held.games[0].state.follow("design:17", "r", 1, [copy.clone()], 50, false)
-            held.games[0].spread = app.details.games.Spread { corner: draw.marks.Point {}, scale: 1.0 }
-            let close = map.windows.host.Region { path: "header/close", rect: [760.0, 10.0, 30.0, 30.0], press: .Some(map.windows.host.Press { act: .Close }) }
-            let slot = map.windows.host.Region { path: "slots/slot:2/button", rect: [100.0, 200.0, 40.0, 40.0], press: .Some(map.windows.host.Press { act: .Show("{}") }) }
-            let shown = map.windows.host.Composition {
-                version: 1, size: [800, 600], origin: [0, 0], regions: [slot, close], texts: [map.windows.host.Said { path: "slots/slot:2", label: "Main armament", value: .Ok("Gun") }, map.windows.host.Said { path: "name", label: "Name", value: .Err("not recorded") }]
-                placeholders: [], lights: [], told: map.windows.host.Told {}, warnings: [], withheld: []
-            }
-            let body = draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0)
-            let laid = app.details.games.GameLaid {}
-            held.games[0].put_design(mut laid, shown, body, look.cx)
-            let spots = laid.plan.spots.clone()
-            assert [spot.act for spot in spots] == [draw.acts.DetailAct.Title, .PreviousDesign, .NextDesign] && spots[0].name == "Recorded"
-            assert spots[2].rect.y0 == 10.0 && spots[2].rect.x1 == 760.0 - look.cx.space(.Sm) * 2.0 && spots[1].rect.x1 == spots[2].rect.x0 && spots[0].rect.x1 == spots[1].rect.x0
-            assert laid.button_at(draw.marks.Point { x: spots[1].rect.x0 + 1.0, y: 12.0 }) == .Some(.PreviousDesign) && laid.button_at(draw.marks.Point { x: 770.0, y: 12.0 }) is .None
-            // While a copy is being made there is nothing to turn to.
-            held.games[0].state.seen.is_draft = true
-            let draft = app.details.games.GameLaid {}
-            held.games[0].put_design(mut draft, shown, body, look.cx)
-            assert [spot.act for spot in draft.plan.spots] == [draw.acts.DetailAct.Title] && draft.plan.spots[0].name == "Custom · Draft" && draft.buttons.is_empty()
-
-            // A control is called as the window calls the element that it lies in, and a line without words is a blank.
-            let plan = Plan {}
-            app.details.games.say_regions(mut plan, shown, held.games[0].spread, "Equipment Designer", body)
-            assert [spot.name.clone() for spot in plan.spots] == ["Gun", "Close Equipment Designer", "Main armament", "Name"] && plan.spots[0].act == .Region(draw.acts.region_of("slots/slot:2/button"))
-            assert plan.spots[0].can_press && plan.spots[0].rect == draw.marks.Rect.of(100.0, 200.0, 140.0, 240.0) && plan.spots[2].value == .Some("Gun") && plan.spots[3].value == .Some(value.missing.BLANK.clone()) && plan.spots[3].rect == body
+        let held = a_game_window(.Designer, "design:17", 3)
+        let copy = settings.choices.CustomDesign { recording: "r", branch: 1, source: "design:17", hour: 50, edit: "{}", name: .None }
+        let _ = held.games[0].state.follow("design:17", "r", 1, [copy.clone()], 50, false)
+        held.games[0].spread = app.details.games.Spread { corner: draw.marks.Point {}, scale: 1.0 }
+        let close = map.windows.host.Region { path: "header/close", rect: [760.0, 10.0, 30.0, 30.0], press: .Some(map.windows.host.Press { act: .Close }) }
+        let slot = map.windows.host.Region { path: "slots/slot:2/button", rect: [100.0, 200.0, 40.0, 40.0], press: .Some(map.windows.host.Press { act: .Show("{}") }) }
+        let shown = map.windows.host.Composition {
+            version: 1, size: [800, 600], origin: [0, 0], regions: [slot, close], texts: [map.windows.host.Said { path: "slots/slot:2", label: "Main armament", value: .Ok("Gun") }, map.windows.host.Said { path: "name", label: "Name", value: .Err("not recorded") }]
+            placeholders: [], lights: [], told: map.windows.host.Told {}, warnings: [], withheld: []
         }
+        let body = draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0)
+        let stops = app.details.games.control_stops(shown.regions, false)
+        assert stops == [app.details.games.Hit.Region(0), .Region(1)]
+        // A control is called as the window calls the element that it lies in, and a line without words is a blank.
+        let plan = Plan {}
+        app.details.games.say_regions(mut plan, shown, held.games[0].spread, "Equipment Designer", body)
+        assert [spot.name.clone() for spot in plan.spots] == ["Gun", "Close Equipment Designer", "Main armament", "Name"] && plan.spots[0].act == .Region(draw.acts.region_of("slots/slot:2/button"))
+        assert plan.spots[0].can_press && plan.spots[0].rect == draw.marks.Rect.of(100.0, 200.0, 140.0, 240.0) && plan.spots[2].value == .Some("Gun") && plan.spots[3].value == .Some(value.missing.BLANK.clone()) && plan.spots[3].rect == body
     }
+}
+
+test "converting the pointer back to screen pixels keeps the exact edge of a button" {
+    let held = a_game_window(.Organisation, "mio:3", 1)
+    held.rect = draw.marks.Rect.of(353.0, 243.0, 1633.0, 963.0)
+    let zoom = 0.9f32
+    let device = 1.0f32 / zoom
+    for point in [536.0f32, 354.0, 843.0, 845.0, 1286.0] {
+        let at = draw.marks.Point { x: point / device / zoom, y: point / device / zoom }
+        let inside = held.inside(at, device * zoom)
+        assert inside.x == point - 353.0f32 && inside.y == point - 243.0f32
+    }
+    assert held.inside(draw.marks.Point { x: 843.75, y: 354.25 }, 1.0) == draw.marks.Point { x: 490.75, y: 111.25 }
 }
 
 test "a tooltip starts at the same whole screen pixels as the window at fractional scale" {
@@ -249,15 +250,26 @@ test "the name of a draft takes what is typed, and only where one is written" {
         held.games[0].state.seen.is_draft = true
         windows.open.push(held)
         windows.is_shown = true
-        windows.type_in_game(0, .Text("x"))
+        let wishes: Vec<app.bars.Wish> = []
+        windows.type_in_game(0, .Text("x"), 1.0, mut wishes)
         let is_silent = windows.open[0].games[0].state.seen.design_name is .None && !windows.is_typing()
-        windows.open[0].games[0].state.seen.name_caret = .Some(0)
-        windows.type_in_game(0, .Text("Pan"))
-        windows.type_in_game(0, .Paste("ther\n"))
+        windows.open[0].games[0].state.begin_name("")
+        windows.type_in_game(0, .Text("Pan"), 1.1, mut wishes)
+        windows.type_in_game(0, .Paste("ther\n"), 1.2, mut wishes)
         let name = windows.open[0].games[0].state.seen.design_name.clone()
         let is_typing = windows.is_typing()
+        let before = windows.open[0].games[0].state.changes
+        assert windows.open[0].games[0].state.name_key(.A, window.input.Mods { ctrl: true }, 1.3)
+        assert windows.open[0].games[0].state.changes > before && windows.open[0].games[0].state.seen.name_anchor == .Some(0)
+        windows.type_in_game(0, .Text("Panel"), 1.4, mut wishes)
+        assert windows.open[0].games[0].state.seen.name_anchor is .None
+        assert windows.open[0].games[0].state.name_key(.Left, window.input.Mods { shift: true }, 1.5)
+        windows.type_in_game(0, .Copy, 1.6, mut wishes)
+        windows.type_in_game(0, .Cut, 1.7, mut wishes)
+        let shortened = windows.open[0].games[0].state.seen.design_name.clone()
         windows.close()
-        assert is_silent && name == .Some("Panther") && is_typing
+        assert is_silent && name == .Some("Panther") && is_typing && shortened == .Some("Pane")
+        assert wishes.len() == 2 && wishes.all({ wish => wish is .CopyText(text) && text == "l" })
     }
 }
 
@@ -274,14 +286,23 @@ test "a copy is shown by the window that saved it and offered by the others" {
         let first = settings.details.DetailId { number: 1 }
         // The settings didn't take it: it stays a draft.
         windows.saving = [(first, 0, copy.clone())]
-        windows.finish_saving([])
+        let wishes: Vec<app.bars.Wish> = []
+        windows.finish_saving([], mut wishes)
+        assert wishes.is_empty()
         let is_still_draft = windows.open[0].games[0].state.seen.is_draft && windows.saving.is_empty()
         windows.saving = [(first, 0, copy.clone())]
-        windows.finish_saving([copy.clone()])
+        windows.finish_saving([copy.clone()], mut wishes)
+        let events = window_events(wishes)
+        assert events.len() == 1 && events[0] is .Retarget { id, saved_design, .. } && id == first && saved_design == .Some(app.details.games.design_key(copy))
         let (saved, other) = (windows.open[0].games[0].state.version(), windows.open[1].games[0].state.version())
         let is_draft = windows.open[0].games[0].state.seen.is_draft
         windows.close()
-        assert is_still_draft && !is_draft && saved == .Some((1u64, 1u64)) && other == .Some((0u64, 1u64))
+        let details = settings.details.Details.new()
+        let _ = details.follow(.Some(shown_of_app()))?
+        let _ = details.step(.Open(asked_of_app(.Designer, copy.source)))?
+        let _ = details.step(events[0].clone())?
+        let at_save = details.window(first) is .Some(window) && window.hour == copy.hour
+        assert at_save && is_still_draft && !is_draft && saved == .Some((1u64, 1u64)) && other == .Some((0u64, 1u64))
     }
 }
 
@@ -402,10 +423,17 @@ test "dragging the game window releases the pointer and Escape closes the window
             let end = draw.marks.Point { x: 180.0, y: 82.0 }
             let mods = window.input.Mods {}
             let wishes: Vec<app.bars.Wish> = []
+            let local = windows.open[0].spots[1].rect.centre()
+            let rect = windows.open[0].rect
+            let close = draw.marks.Point { x: (local.x + rect.x0) / look.scale, y: (local.y + rect.y0) / look.scale }
+            let on_close = windows.open[0].games[0].hit_at(windows.open[0].inside(close, look.scale), .None) == .Close
             windows.hear([
+                .Into { key, what: .Pressed { at: close, button: .Primary, mods } }
+                .Into { key, what: .Released { at: close, button: .Primary, mods, is_lost: true } }
+                .Into { key, what: .Left }
                 .Into { key, what: .Pressed { at: start, button: .Primary, mods } }
                 .Into { key, what: .Moved(end) }
-                .Into { key, what: .Released { at: end, button: .Primary, mods } }
+                .Into { key, what: .Released { at: end, button: .Primary, mods, is_lost: false } }
                 .Into { key, what: .Moved(start) }
                 .Into { key, what: .Key { key: .Escape, mods, repeat: false } }
             ], given, look, router, 0.0, mut wishes)
@@ -418,7 +446,7 @@ test "dragging the game window releases the pointer and Escape closes the window
             let removed = !windows.open[0].is_seen
             windows.close()
             let events = window_events(wishes)
-            assert released && removed && events == [settings.details.DetailsEvent.Drag(settings.details.Dragged { id, dx: 20.0, dy: -12.0 }), .Escape]
+            assert on_close && released && removed && events == [settings.details.DetailsEvent.Drag(settings.details.Dragged { id, dx: 20.0, dy: -12.0 }), .Escape]
         }
     }
 }
@@ -611,7 +639,7 @@ test "an event that was opened before its texts were told stays off the screen w
                 for event in window_events(wishes) { if event is .Retarget { subject, .. } { asked.push(subject.clone()) } }
                 for subject in asked {
                     subjects.push(subject.clone())
-                    let _ = try own.step(.Details(.Retarget { id: settings.details.DetailId { number: 1 }, subject: subject.clone() }))
+                    let _ = try own.step(.Details(.Retarget { id: settings.details.DetailId { number: 1 }, subject: subject.clone(), hour: 5, saved_design: .None }))
                 }
                 let can_be_written = windows.open[0].games[0].has_hour()
                 subjects.push("$can_be_written")
@@ -653,4 +681,137 @@ test "one answer brings a window its hour with the tables that its effects need,
         assert has_all
         assert other_waits
     }
+}
+
+test "a game window panel clips to the dirty area width and height so partial repaints do not paint over the sheet above it" {
+    let at = PaneAt { pane: .Game(settings.details.DetailId { number: 1 }), area: draw.Area.of(40, 30, 540, 430), origin: [40, 30], scale: 1.0 }
+    let cut = draw.Area.of(100, 80, 160, 200)
+    let placed = panel_placed(at, [500, 400], cut, [1920, 1080])
+    assert placed == map.gui.sprites.Placed { origin: [40, 30], size: [500, 400], clip: [100, 80, 60, 120], target: [1920, 1080] }
+}
+
+
+test "a recording that is laid anew leaves the windows of the game standing, and only their hours are read again" {
+    let own = watching_campaign()?
+    let role = settings.campaigns.Role { number: 0 }
+    let _ = own.step(.Details(.Open(asked_of_app(.Organisation, "mio:3"))))?
+    provide { Ruled, NoPictures, wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
+        with_look { look =>
+            let (windows, router) = (DetailWindows.new(), ui.route.Router.new())
+            windows.lend_card(true)
+            let wishes: Vec<app.bars.Wish> = []
+            windows.show(Given { app: own, room: ROOM, is_shown: true, map: draw.marks.Key.of("map") }, look, router, 0.0, 0.0, mut wishes) { _, _, _ => .None }
+            windows.tidy_stage(own)
+            let first = windows.next_job(.None)
+            let .Some(job) = first else { assert false; return }
+            // It was written once, for an hour of the file as it was.
+            let of = app.details.games.HourAsked { hour: 5, what: .Organisation(.Traits) }
+            windows.open[0].games[0].hours = [app.details.games.GameHour.nothing(of, "")]
+            windows.open[0].games[0].current = .Some((0, 5))
+            windows.open[0].games[0].is_whole = true
+            let moved = own.campaigns().shown() is .Some(shown) && shown.recording.revision == "v1"
+            let .Some(before) = own.campaigns().shown() else { assert false; return }
+            let recording = before.recording.to_owned()
+            recording.revision = "v2"
+            let effects = try own.step(.Campaign(role, .Superseded { revision: "v1", hour: .None }))
+            let token: Option<settings.machine.Token> = .None
+            if effects is .Ok(all) { for effect in all { if effect is .Campaign(_, asked) { if asked is .Follow { token: given, .. } { token = .Some(given) } } } }
+            let .Some(own_token) = token else { assert false; return }
+            let _ = try own.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token: own_token, recording })))
+            windows.show(Given { app: own, room: ROOM, is_shown: true, map: draw.marks.Key.of("map") }, look, router, 0.0, 0.0, mut wishes) { _, _, _ => .None }
+            windows.tidy_stage(own)
+            let stands = windows.open[0].shown.revision == "v2" && windows.open[0].games[0].is_whole && windows.open[0].games[0].current == .Some((0, 5))
+            let reads_again = windows.open[0].games[0].hours.is_empty() && windows.open[0].games[0].asked is .None && windows.open[0].ticket == 0
+            // What was asked of the game's files before is still wanted: they are the same.
+            windows.countries_came(.None)
+            windows.tidy_stage(own)
+            let named = windows.open[0].games[0].is_whole && !windows.stages[0].is_stale
+            let waits = windows.stages.len() == 1 && windows.stages[0].shown.revision == "v2" && windows.wants(job.question.ticket)
+            let goes_on = windows.stage_answered(job.question) == .Some(0u64)
+            windows.stages[0].ticket = 0
+            let next = windows.next_job(.None)
+            let asks = next is .Some(again) && again.question.shown.revision == "v2"
+            windows.close()
+            if !(moved && stands && reads_again && named && waits && goes_on && asks) { std.r#test.fail_msg("$moved $stands $reads_again $named $waits $goes_on $asks") }
+        }
+    }
+}
+
+test "a saved template changes the hour of the window and the next recorded selection" {
+    let details = settings.details.Details.new()
+    let _ = details.follow(.Some(shown_of_app()))?
+    let original = facts.land.TemplateShown { template: 1, hour: 80, stats: [] }
+    let start = settings.details.Opening { hour: 80, ..asked_of_app(.Division, original.subject()) }
+    let _ = details.step(.Open(start))?
+    let id = settings.details.DetailId { number: 1 }
+    let copy = settings.choices.CustomDesign { recording: "r", branch: 1, source: "template:17", hour: 56, edit: "{}", name: .Some("Saved") }
+    let key = app.details.games.design_key(copy)
+    let .Some(subject) = app.details.games.saved_subject(.Division, copy) else { assert false; return }
+    let _ = details.step(.Retarget { id, subject, hour: copy.hour, saved_design: .Some(key) })?
+    let .Some(chosen) = details.window(id) else { assert false; return }
+    assert chosen.hour == 56 && chosen.saved_design == .Some(key)
+    let fresh = facts.land.TemplateShown { template: 4, hour: chosen.hour, stats: [] }
+    let _ = details.step(.Retarget { id, subject: fresh.subject(), hour: fresh.hour, saved_design: .None })?
+    let .Some(current) = details.window(id) else { assert false; return }
+    assert current.hour == 56 && current.saved_design is .None && template_of(current.subject) == .Some(4)
+}
+
+test "only the designer still awaiting this clipboard read imports a portable design" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let windows = DetailWindows.new()
+        defer DetailWindows.close(move windows)
+        let held = a_game_window(.Designer, "design:17", 3)
+        let settings_ = settings.choices.Settings.new()
+        let _ = held.games[0].state.preset(.Browse(.Ship), settings_.windows.presets)
+        held.games[0].state.pending_import = .Some(13)
+        windows.open.push(move held)
+        let sample = game.presets.Folder { name: "one", kind: .Ship, designs: [game.presets.Design.new("first", "hull")] }
+        let .Ok(spelled) = game.presets.Words.of({ _ => .None }) else { assert false; return }
+        let .Some(text) = sample.clipboard(.None, spelled) else { assert false; return }
+        assert windows.import_designs(12, text, settings_) is .None
+        let .Some(at) = windows.take_import(13) else { assert false; return }
+        let .Some(next) = windows.open[at].games[0].state.imported(text, settings_, spelled, { kind, design => kind == .Ship && design.equipment == "hull" }) else { assert false; return }
+        assert next.windows.presets == [sample.clone()] && settings_.windows.presets.is_empty()
+        assert windows.import_designs(13, text, next) is .None
+        assert game.json.from_bytes<settings.choices.WindowViews>(game.json.to_text(next.windows))? == next.windows
+        assert game.json.from_bytes<settings.choices.WindowViews>("{}")?.presets.is_empty()
+        // The words of the stream come from the recording's build. Without them nothing is copied, and the reason is told.
+        let state: view app.details.games.State = windows.open[0].games[0].state
+        assert state.exported(.Some(game.presets.Item { folder: 0, index: 0 }), next.windows.presets, content.script.sample_words())? == .Some(text.clone())
+        assert (try state.exported(.None, next.windows.presets, content.script.Vocabulary.none())) is .Err(refused) && refused.why.contains("saved design stream version")
+        windows.open[0].games[0].state.pending_import = .Some(14)
+        assert windows.open[0].games[0].state.back(map.windows.host.Told {})
+        assert windows.import_designs(14, text, next) is .None
+    }
+}
+
+test "the preset dialog accepts the edited folder on Return and cancels on Escape" {
+    let saved_by_key: Vec<Vec<str>> = []
+    provide { Ruled, NoPictures, wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let given = Given { app: own, room: ROOM, is_shown: true, map: draw.marks.Key.of("map") }
+            let windows = DetailWindows.new()
+            windows.open.push(a_game_window(.Designer, "design:17", 3))
+            let body = draw.acts.DetailAct.Body.key(3)
+            for key in [window.input.Key.Escape, window.input.Key.Enter] {
+                let wishes: Vec<app.bars.Wish> = []
+                let _ = windows.open[0].games[0].state.preset(.Save(.Ship, game.presets.Design.new("One", "hull")), [])
+                windows.open[0].games[0].state.settle()
+                windows.open[0].games[0].state.begin_name("")
+                windows.type_in_game(0, .Text("Fleet"), 1.0, mut wishes)
+                windows.key(.Some(body), key, window.input.Mods {}, given, look, 1.1, mut wishes)
+                assert !windows.open[0].games[0].state.is_typing() && windows.open[0].games[0].state.seen.presets.dialog.is_empty()
+                let saved: Vec<str> = []
+                for wish in wishes {
+                    if wish is .App(event) && event.view() is .Settings(settings_) {
+                        for folder in settings_.windows.presets { saved.push(folder.name.clone()) }
+                    }
+                }
+                saved_by_key.push(move saved)
+            }
+            windows.close()
+        }
+    }
+    assert saved_by_key.len() == 2 && saved_by_key[0].is_empty() && saved_by_key[1] == ["Fleet"]
 }

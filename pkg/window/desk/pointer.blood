@@ -114,46 +114,70 @@ priv fn Ear.mouse(mut ear: Ear, native: u64, message: u32, wide: u64, long: i64)
     let found: Option<u64> = .None
     for i in 0..ear.windows.len() { if ear.windows[i].native == native { found = .Some(i) } }
     let .Some(at) = found else { return }
+    let place = window.win32.Point { x: half(long.to_u64(), false), y: half(long.to_u64(), true) }
+    // A wheel tells its place on the screen, all others that in the window.
+    if message == MOUSEWHEEL || message == MOUSEHWHEEL { let _ = window.win32.Win32.screen_to_client(native, mut place) }
+    let (x, y) = (place.x, place.y)
+    let area = window.win32.Rect {}
+    let _ = window.win32.Win32.client_area(native, mut area)
     let events: Vec<window.input.Event> = []
+    ear.hear_mouse(at, message, wide, (x, y), x >= 0 && y >= 0 && x < area.right && y < area.bottom, mut events)
+    let id = ear.windows[at].id
+    for event in move events { ear.tell(.Input { window: id, event }) }
+}
+
+/// The pointer is at this place of the window. Windows repeats a place when something else moved, and that is told once. It repeats it as well when the
+/// pointer had left, because another window came over it, and lies where it lay: then it is back, and a press has a place again.
+fn Ear.comes_to(mut ear: Ear, at: u64, place: (i32, i32), inside: bool, mut events: Vec<window.input.Event>) needs { window.System } {
+    let before = ear.windows[at].mouse
+    let is_known = ear.windows[at].reader.inside() || !(ear.windows[at].held is .Free)
+    ear.windows[at].mouse = Mouse { inside, last: .Some(place) }
+    if before.inside && !inside { ear.windows[at].reader.left(mut events) }
+    if is_known && before.last == .Some(place) { return }
+    ear.look_at_keys(at, mut events)
+    ear.pointer_at(at, place.0.to_f32(), place.1.to_f32(), mut events)
+}
+
+/// It says where it was done, so no press and no turn of a wheel is lost that no move came before. A wheel may be turned outside: Windows can give it to
+/// whoever has the keyboard, and then the pointer isn't back.
+fn Ear.takes_place(mut ear: Ear, at: u64, place: (i32, i32), inside: bool, mut events: Vec<window.input.Event>) needs { window.System } {
+    if inside && !ear.windows[at].reader.inside() && ear.windows[at].held is .Free { ear.comes_to(at, place, inside, mut events) }
+    ear.look_at_keys(at, mut events)
+}
+
+/// `place`: where in the window the message says that the pointer is; leaving says nothing of it.
+fn Ear.hear_mouse(mut ear: Ear, at: u64, message: u32, wide: u64, place: (i32, i32), inside: bool, mut events: Vec<window.input.Event>) needs { window.System } {
     match message {
-        MOUSEMOVE => {
-            let (x, y) = (half(long.to_u64(), false), half(long.to_u64(), true))
-            let area = window.win32.Rect {}
-            let _ = window.win32.Win32.client_area(native, mut area)
-            let inside = x >= 0 && y >= 0 && x < area.right && y < area.bottom
-            let before = ear.windows[at].mouse
-            ear.windows[at].mouse = Mouse { inside, last: .Some((x, y)) }
-            if before.inside && !inside { ear.windows[at].reader.left(mut events) }
-            // Windows repeats a place when something else moved.
-            if before.last != .Some((x, y)) {
-                ear.look_at_keys(at, mut events)
-                ear.pointer_at(at, x.to_f32(), y.to_f32(), mut events)
-            }
-        }
+        MOUSEMOVE => ear.comes_to(at, place, inside, mut events)
         MOUSELEAVE => {
             ear.windows[at].mouse = Mouse { inside: false, last: ear.windows[at].mouse.last }
             ear.windows[at].reader.left(mut events)
         }
         MOUSEWHEEL => {
-            ear.look_at_keys(at, mut events)
+            ear.takes_place(at, place, inside, mut events)
             ear.windows[at].reader.wheel(0.0, half(wide, true).to_f32() / 120.0, .Lines, mut events)
         }
         MOUSEHWHEEL => {
-            ear.look_at_keys(at, mut events)
+            ear.takes_place(at, place, inside, mut events)
             ear.windows[at].reader.wheel((-half(wide, true)).to_f32() / 120.0, 0.0, .Lines, mut events)
         }
         _ => {
             // Down, up and double click of left, right and middle, then the wheel's one message, then those of the two at the
             // side. A double click is no press of its own: SDL's windows get none.
-            let place = message - if message > MOUSEWHEEL { 0x202 } else { 0x201 }
-            let (which, how) = (place / 3, place % 3)
+            let kind = message - if message > MOUSEWHEEL { 0x202 } else { 0x201 }
+            let (which, how) = (kind / 3, kind % 3)
             let number: u8 = match which { 0 => 1, 1 => 3, 2 => 2, _ => if (wide >> 16u32) & 0xffff == 1 { 4 } else { 5 } }
             if how < 2 {
-                ear.look_at_keys(at, mut events)
-                ear.windows[at].reader.button(number, how == 0, mut events)
+                ear.takes_place(at, place, inside, mut events)
+                if how == 1 && !inside && ear.windows[at].held is .Free {
+                    // A captured release can arrive after Leave, with no intervening move.
+                    let scale = ear.windows[at].shape.scale
+                    let point = window.input.Point { x: place.0.to_f32() / scale, y: place.1.to_f32() / scale }
+                    ear.windows[at].reader.button_at(number, false, point, mut events)
+                    ear.windows[at].mouse = Mouse { inside: false, last: .Some(place) }
+                    ear.windows[at].reader.left(mut events)
+                } else { ear.windows[at].reader.button(number, how == 0, mut events) }
             }
         }
     }
-    let id = ear.windows[at].id
-    for event in move events { ear.tell(.Input { window: id, event }) }
 }

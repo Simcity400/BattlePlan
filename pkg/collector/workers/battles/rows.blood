@@ -14,7 +14,7 @@ priv struct TellHeld {
     details: collector.projection.Held<BattleNote>
     divisions: collector.projection.Held<FighterNote>
     modifiers: collector.projection.Rows<record.tables.domains.land.LandCombatModifierRow>
-    sides: collector.projection.Held<(u8, [u32; 2])>
+    sides: collector.projection.Held<(u8, [u32; 2], Option<[u8; 2]>)>
     division_modifiers: collector.projection.Held<Option<u64>>
     trees: collector.projection.Held<bool>
 }
@@ -148,17 +148,17 @@ priv fn Battles.tell_divisions(mut battles: Battles, mut held: collector.project
 priv fn Battles.tell_modifiers(battles: Battles, mut held: collector.projection.Rows<record.tables.domains.land.LandCombatModifierRow>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatModifierRow> {
     held.tell(stretch.at(.LandCombatModifiers, hour), battles.ended(MODIFIERS, battles.sides.len()), battles.sides.clone())
 }
-priv fn Battles.tell_sides(mut battles: Battles, mut held: collector.projection.Held<(u8, [u32; 2])>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatSideRow> {
+priv fn Battles.tell_sides(mut battles: Battles, mut held: collector.projection.Held<(u8, [u32; 2], Option<[u8; 2]>)>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatSideRow> {
     if !battles.is_kept {
         battles.told_sides.clear()
         return held.tell_noted(stretch.at(.LandCombatSides, hour), battles.ended(SIDES, battles.sets.len()), battles.sets
             { one, mut record =>
                 for k in 0u64..4 { record.ids(battles.tags_of(one, k)) }
-                (uint.U128.from_u64(one.combat), .Some((one.indicator, one.flags)))
+                (uint.U128.from_u64(one.combat), .Some((one.indicator, one.flags, one.engaged)))
             }
             { one => battles.countries(one) })
     }
-    let stamps: Vec<SidesRowStamp> = [SidesRowStamp { id: one.id, indicator: one.base.indicator, att_roster_gen: one.sides[0].roster_gen, def_roster_gen: one.sides[1].roster_gen } for one in battles.active_battles]
+    let stamps: Vec<SidesRowStamp> = [SidesRowStamp { id: one.id, indicator: one.base.indicator, engaged: one.engaged, att_roster_gen: one.sides[0].roster_gen, def_roster_gen: one.sides[1].roster_gen } for one in battles.active_battles]
     let same_order = !stamps.is_empty() && stamps.len() == battles.told_sides.len() && same_side_ids(stamps, battles.told_sides)
     if same_order { held.expects(.Some([stamps[i] != battles.told_sides[i] for i in 0..stamps.len()])) }
     let outcome = battles.ended(SIDES, battles.active_battles.len())
@@ -601,7 +601,7 @@ priv fn Battles.tags_of(battles: Battles, set: engine.army.CountrySetsRow, which
 }
 priv fn Battles.countries(battles: Battles, set: engine.army.CountrySetsRow) -> record.tables.domains.land.LandCombatSideRow {
     record.tables.domains.land.LandCombatSideRow {
-        combat: set.combat, indicator: set.indicator, flags: set.flags
+        combat: set.combat, indicator: set.indicator, flags: set.flags, engaged: .Value(set.engaged)
         attacker_primary: battles.tags_of(set, 0).to_vec()
         attacker_secondary: battles.tags_of(set, 1).to_vec()
         defender_primary: battles.tags_of(set, 2).to_vec()
@@ -835,20 +835,20 @@ priv fn Battles.side_inputs_kept(battles: Battles, side: ActiveSide) -> record.t
         learning_traits: move learning
     }
 }
-priv fn Battles.note_sides_kept(battles: Battles, battle: ActiveBattle, mut record: collector.projection.Record) -> (uint.U128, Option<(u8, [u32; 2])>) {
+priv fn Battles.note_sides_kept(battles: Battles, battle: ActiveBattle, mut record: collector.projection.Record) -> (uint.U128, Option<(u8, [u32; 2], Option<[u8; 2]>)>) {
     let .Some(r0) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | battle.sides[0].side_ptr) else { assert false }
     let .Some(r1) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | battle.sides[1].side_ptr) else { assert false }
     record.ids(r0.roster.primary)
     record.ids(r0.roster.secondary)
     record.ids(r1.roster.primary)
     record.ids(r1.roster.secondary)
-    (uint.U128.from_u64(battle.id), .Some((battle.base.indicator, [r0.roster.flags, r1.roster.flags])))
+    (uint.U128.from_u64(battle.id), .Some((battle.base.indicator, [r0.roster.flags, r1.roster.flags], battle.engaged)))
 }
 priv fn Battles.countries_kept(battles: Battles, battle: ActiveBattle) -> record.tables.domains.land.LandCombatSideRow {
     let .Some(r0) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | battle.sides[0].side_ptr) else { assert false }
     let .Some(r1) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | battle.sides[1].side_ptr) else { assert false }
     record.tables.domains.land.LandCombatSideRow {
-        combat: battle.id, indicator: battle.base.indicator, flags: [r0.roster.flags, r1.roster.flags]
+        combat: battle.id, indicator: battle.base.indicator, flags: [r0.roster.flags, r1.roster.flags], engaged: .Value(battle.engaged)
         attacker_primary: r0.roster.primary.clone()
         attacker_secondary: r0.roster.secondary.clone()
         defender_primary: r1.roster.primary.clone()

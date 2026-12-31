@@ -21,14 +21,14 @@ CAMPAIGN = "01234567-0000-0000-0000-000000000000"
 HOUR = 60760848
 
 
-def record(data):
-    return struct.pack("<4sHII", b"H4SV", 1, len(data), zlib.crc32(data)) + data
+def record(data, version=1):
+    return struct.pack("<4sHII", b"H4SV", version, len(data), zlib.crc32(data)) + data
 
 
-def sample(hour, tick):
+def sample(hour, tick, frame_version=1):
     witness = struct.pack("<BQQiBq", 5, SESSION, tick, hour, 1, LOAD)
     frame = struct.pack("<BQiBB", 2, 1, hour, 0, 0) + b"frame"
-    return record(witness) + record(frame)
+    return record(witness) + record(frame, frame_version)
 
 
 def oracle(hour, differences, carried="", failed=""):
@@ -412,7 +412,10 @@ class Check(unittest.TestCase):
         path = self.work / "spool.0000.h4s"
         path.write_bytes(before + at)
         self.assertEqual(dated.witnesses(self.work, SESSION, LOAD, HOUR), (10, 20))
-        for damaged in [at, at + before, before + before + at, before + at[:-1],
+        path.write_bytes(sample(HOUR - 1, 10, 2) + sample(HOUR, 20, 2))
+        self.assertEqual(dated.witnesses(self.work, SESSION, LOAD, HOUR), (10, 20))
+        for damaged in [before + sample(HOUR, 20, 3), before[:4] + b"\x02" + before[5:] + at,
+                        at, at + before, before + before + at, before + at[:-1],
                         before + at[:-1] + b"X", before + at[:44] + at]:
             path.write_bytes(damaged)
             with self.assertRaises(Stop):

@@ -105,7 +105,7 @@ pub bundle Developing = { Controlling, recorder.session.Helping, std.sys.Env }
 
 /// `battleplan-cli dev ..` on Linux. `words` are those behind `dev`. Prints, and gives the exit code; nothing for a command that is no tool of the recorder's (`dev widgets`).
 ///
-/// `features`, `inspect`, `commands`, `metrics` and `sizes` read a file and run here. `record`, `detach`, `refresh`, `finalize` and `oracle` go to the recorder of the game that the user plays, the
+/// `features`, `inspect`, `commands`, `metrics`, `check` and `sizes` run here. `record`, `detach`, `refresh`, `finalize` and `oracle` go to the recorder of the game that the user plays, the
 /// native one's or the one under Proton. The others need Windows.
 pub fn dev(words: [str], version: str) -> Option<u8> needs { Developing } {
     if words.is_empty() || words[0] == "--help" || words[0] == "-h" { return .Some(says(overview())) }
@@ -156,7 +156,7 @@ fn output_of(args: [str]) -> Option<str> {
 }
 priv fn tool_reply(tool: str, args: [str], here: str, version: str) -> agent.Reply needs { Developing } {
     match tool {
-        "features" | "inspect" | "commands" | "metrics" | "sizes" => {
+        "features" | "inspect" | "commands" | "metrics" | "sizes" | "check" => {
             let line: Vec<str> = [tool.clone()]
             for arg in args { line.push(arg.clone()) }
             let ran = try recorder.tools.command(line, "", version, sys.process.Folders.from_env())

@@ -45,7 +45,7 @@ name = "past naval results"
 kind = "pictures"
 what = """
 python apps/parity/M2/results.py OURS RUST [--run12]
-In each folder save the result of app map --report as NAME.json and app shot as NAME.png, then set map.navalMarkers=off
+In each folder save the result of app map --report as NAME.json and app shot as NAME.png, then set map.navalReports=off in Blood or map.navalMarkers=off in Rust
 and save NAME-off.png. Restore game markers before each view. Use uk8, branch 0, hour 60800060, default mode, ENG,
 dark 1500 x 950 at scale 1. NAME is 01-world at 2700,1100,1800, north at 2700,1360,1800 and south at 3040,600,1800.
 Only the old run12 needs --run12 for its truncated page origin. The world view shows eight whole icons, two overlapping

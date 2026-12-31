@@ -552,10 +552,12 @@ fn control_names(world: map.world.World) -> Vec<(Control, str)> {
         (.Find(.Back), FIND_WINDOW, "back_button"), (.Minimap(.Handle), SMALL_MAP_WINDOW, HANDLE)
     ]
     for toggle in TOGGLES { elements.push((.Toggle(toggle), BAR_WINDOW, toggle.name())) }
+    let roots: Vec<(str, content.gui.native.Element)> = []
+    for window in [BAR_WINDOW, FIND_WINDOW, SMALL_MAP_WINDOW] { if interface.number(window) is .Some(number) { roots.push((window.clone(), interface.window(number))) } }
     for (control, window, path) in elements {
         if out.find_index({ held => held.0 == control }) is .Some(_) { continue }
         let key: Vec<u8> = []
-        if interface.number(window) is .Some(number) && interface.window(number).path_named(path) is .Some(element) {
+        if roots.find_index({ own => own.0 == window }) is .Some(at) && roots[at].1.path_named(path) is .Some(element) {
             key = element.common.tooltip_key.clone()
             if key.is_empty() && element.button() is .Some(button) { key = button.text.clone() }
         }

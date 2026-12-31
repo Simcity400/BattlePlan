@@ -1,0 +1,187 @@
+/// `behind .. drag-profile hours | groups | columns`: what an hour of the map takes out of a recording that is laid out in pages, and whether it is exact. Nothing of the recording is changed.
+namespace parity_m2
+
+priv fn number_of(args: Vec<str>, at: u64, other: u64) -> u64 { if args.len() > at { (content.parser.scan_f32(std.bytes.of_str(args[at])) ?? other.to_f32()).to_u64() } else { other } }
+
+/// The columns that an hour reads from the recording, without the looks, which are worked out elsewhere.
+priv fn recorded_in(wanted: map.hour.Wanted) -> map.hour.Wanted {
+    let bare = map.hour.Wanted.nothing()
+    for table in wanted.tables {
+        bare.add(record.file.Column { table: table.table, field: .Alive })
+        for field in table.fields {
+            let column = record.file.Column { table: table.table, field }
+            if record.looks.Look.of(column) is .None { bare.add(column) }
+        }
+    }
+    bare
+}
+
+/// `behind .. drag-profile hours COUNT [bare]`: `bare` leaves out the comparison.
+/// what the map itself takes for its recorded columns at drawn hours, by turns out of pages by their codes and of planes of all rows, and whether every cell is the same.
+fn hours_case(of: WholeHour, wanted: map.hour.Wanted) needs { All, std.sys.Clock, std.sys.Stdio } {
+    let (count, bare, plain) = (number_of(of.bench.args, 12, 40), recorded_in(wanted), map.hour.History.nothing())
+    let (codes, planes) = (map.hour.HourColumns.of(plain, bare), map.hour.HourColumns.of(plain, bare))
+    planes.leaves_pages = true
+    let chosen = codes.choose(bare)
+    let (from, last) = (of.line.stretches[0].first, of.line.stretches[of.line.stretches.len() - 1].last)
+    let (took, before, cells, wrong, dice): (Vec<u64>, Vec<u64>, u64, Vec<str>, u64) = ([], [], 0, [], 7)
+    for i in 0..count + 1 {
+        dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
+        let .Ok(moment) = try map.hour.Moment.of(of.line, from + ((dice >> 33) % (last - from + 1).to_u64()).to_i32()) else { continue }
+        // Once unmeasured, so that both find the file warm.
+        map.hour.show(of.on, plain, map.hour.Near.nothing(), moment, chosen, mut codes)
+        map.hour.show(of.on, plain, map.hour.Near.nothing(), moment, chosen, mut planes)
+        codes.begin_gap(moment.at.hour)
+        planes.begin_gap(moment.at.hour)
+        for turn in 0..2u64 {
+            let t0 = std.perf.now_ns()
+            if (i + turn) % 2 == 0 { map.hour.show(of.on, plain, map.hour.Near.nothing(), moment, chosen, mut codes) } else { map.hour.show(of.on, plain, map.hour.Near.nothing(), moment, chosen, mut planes) }
+            let ns = std.perf.now_ns() - t0
+            // The first one reads the keys as well.
+            if i == 0 { continue }
+            if (i + turn) % 2 == 0 { took.push(ns) } else { before.push(ns) }
+        }
+        if of.bench.args.contains("bare") { continue }
+        for one in move codes.differences(plain, of.on, chosen, mut cells) { wrong.push("${moment.at.hour}: $one") }
+    }
+    std.sys.Stdio.eprintln("HOURS\t${took.len()}\tcolumns ${chosen.count()} as pages ${codes.opened_itself()}\tus: pages ${in_four(took)}\tplanes ${in_four(before)}\tcells $cells wrong ${wrong.len()} ${if wrong.is_empty() { "" } else { wrong[0] }}")
+}
+/// The least, the middle, nine of ten and the most, in microseconds.
+priv fn in_four(values: [u64]) -> str {
+    let all = values.to_vec()
+    if all.is_empty() { return "-" }
+    all.sort()
+    "${all[0] / 1000} / ${all[all.len() / 2] / 1000} / ${all[all.len() * 9 / 10] / 1000} / ${all[all.len() - 1] / 1000}"
+}
+
+/// `behind .. drag-profile groups COUNT`: how long the columns of each group of layers (`map.layers.run.Layer.group`) take by themselves, and all of them together: no group can be there sooner than that.
+fn groups_case(of: WholeHour, heights: map.layers.run.Heights) needs { All, std.sys.Clock, std.sys.Stdio } {
+    let (count, plain) = (number_of(of.bench.args, 12, 12), map.hour.History.nothing())
+    let set = map.layers.run.LayerSet.of(of.options, heights, of.bench.basis.limits)
+    let (names, reads, numbers): (Vec<str>, Vec<map.hour.Wanted>, Vec<u64>) = (["everything"], [recorded_in(set.wanted(.Every))], [std.u64.MAX])
+    for i in 0..set.layers.len() {
+        let number = set.layers[i].group()
+        let at = numbers.find_index({ own => own == number }) ?? numbers.len()
+        if at == numbers.len() {
+            numbers.push(number)
+            names.push("")
+            reads.push(map.hour.Wanted.nothing())
+        }
+        names[at] = "${names[at]} ${set.layers[i].name()}"
+        reads[at].add_all(recorded_in(set.reads[i]))
+    }
+    let views: Vec<map.hour.HourColumns> = [map.hour.HourColumns.of(plain, own) for own in reads]
+    let took: Vec<Vec<u64>> = [[] for _ in reads]
+    let (from, last) = (of.line.stretches[0].first, of.line.stretches[of.line.stretches.len() - 1].last)
+    for i in 0..count + 1 {
+        let .Ok(moment) = try map.hour.Moment.of(of.line, from + ((last - from).to_f64() * (i.to_f64() + 0.5) / (count + 1).to_f64()).to_i32()) else { continue }
+        for at in 0..views.len() {
+            let chosen = views[at].choose(reads[at])
+            let t0 = std.perf.now_ns()
+            map.hour.show(of.on, plain, map.hour.Near.nothing(), moment, chosen, mut views[at])
+            // The first one reads the keys as well.
+            if i > 0 { took[at].push(std.perf.now_ns() - t0) }
+        }
+    }
+    for at in 0..views.len() { std.sys.Stdio.eprintln("GROUP\t${in_four(took[at])}\tcolumns ${views[at].choose(reads[at]).count()}\t${names[at]}") }
+}
+
+/// `behind .. drag-profile without COUNT FILE`: by turns what an hour takes with all columns of the map, and without those that the file names, one in a line.
+fn without_case(of: WholeHour, wanted: map.hour.Wanted) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    let (count, path, plain) = (number_of(of.bench.args, 12, 40), if of.bench.args.len() > 13 { of.bench.args[13].clone() } else { "" }, map.hour.History.nothing())
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Broken { why: "cannot read $path" } }
+    let left_out: Vec<str> = ["${line.trim()}" for line in text.split("\n")]
+    let every = recorded_in(wanted)
+    let all = map.hour.HourColumns.of(plain, every)
+    let fewer = map.hour.Wanted.nothing()
+    let at: u64 = 0
+    for table in every.tables {
+        // The rows and the ones that were read stand before a table's own columns.
+        let is_gone = left_out.contains(all.name_of_column(at))
+        at += 2
+        for field in table.fields {
+            let name = all.name_of_column(at)
+            at += 1
+            if !left_out.contains(name) { fewer.add(record.file.Column { table: table.table, field }) }
+        }
+        if !is_gone { fewer.add(record.file.Column { table: table.table, field: .Alive }) }
+    }
+    let few = map.hour.HourColumns.of(plain, fewer)
+    let (chosen, chosen_few) = (all.choose(every), few.choose(fewer))
+    let (took, less): (Vec<u64>, Vec<u64>) = ([], [])
+    let (from, last) = (of.line.stretches[0].first, of.line.stretches[of.line.stretches.len() - 1].last)
+    for i in 0..count + 1 {
+        let .Ok(moment) = try map.hour.Moment.of(of.line, from + ((last - from).to_f64() * (i.to_f64() + 0.5) / (count + 1).to_f64()).to_i32()) else { continue }
+        for turn in 0..2u64 {
+            let t0 = std.perf.now_ns()
+            if (i + turn) % 2 == 0 { map.hour.show(of.on, plain, map.hour.Near.nothing(), moment, chosen, mut all) } else { map.hour.show(of.on, plain, map.hour.Near.nothing(), moment, chosen_few, mut few) }
+            let ns = std.perf.now_ns() - t0
+            // The first one reads the keys as well.
+            if i == 0 { continue }
+            if (i + turn) % 2 == 0 { took.push(ns) } else { less.push(ns) }
+        }
+    }
+    std.sys.Stdio.eprintln("WITHOUT\tus: all ${chosen.count()} columns ${in_four(took)}\twithout ${left_out.len()}: ${chosen_few.count()} columns ${in_four(less)}")
+}
+
+/// `behind .. drag-profile costs`: what every column takes that the map reads at the hour, each read by itself with the rows of its table (that alone stands as `rows`), and which layers ask for it. On one thread these are the
+/// processor's time. A section that several columns share is unpacked anew for each, so the sum is more than an hour takes.
+fn costs_case(of: WholeHour, heights: map.layers.run.Heights) needs { All, std.sys.Clock, std.sys.Stdio } {
+    let plain = map.hour.History.nothing()
+    let set = map.layers.run.LayerSet.of(of.options, heights, of.bench.basis.limits)
+    for table in recorded_in(set.wanted(.Every)).tables {
+        let fields: Vec<record.file.Field> = [.Alive]
+        for field in table.fields { fields.push(field) }
+        for field in fields {
+            let column = record.file.Column { table: table.table, field }
+            let own = map.hour.Wanted.nothing()
+            own.add(column)
+            let shown = map.hour.HourColumns.of(plain, own)
+            let chosen = shown.choose(own)
+            let least = std.u64.MAX
+            for i in 0..5u64 {
+                let at = of.moment
+                if i % 2 == 1 { at.at.hour -= 1 }
+                let t0 = std.perf.now_ns()
+                map.hour.show(of.on, plain, map.hour.Near.nothing(), at, chosen, mut shown)
+                // The first one reads the keys as well.
+                if i > 0 { least = std.num.min(least, std.perf.now_ns() - t0) }
+            }
+            let asks: Vec<str> = []
+            for i in 0..set.layers.len() { if set.reads[i].holds(column) && set.reads[i].tables.any({ held => held.table == table.table }) { asks.push(set.layers[i].name()) } }
+            std.sys.Stdio.eprintln("COST\t${least / 1000}\t${shown.name_of_column(chosen_place(shown, field))}\t${std.text.join(asks, ",")}")
+        }
+    }
+}
+/// Rows lie before every value column of their table.
+priv fn chosen_place(columns: map.hour.HourColumns, field: record.file.Field) -> u64 { if field == .Alive { 0 } else { 2 } }
+
+/// `behind .. drag-profile columns`: every column that the map asks for in any of the game's modes, from near and afar, by its number in `record.layout`'s list, whether that has it, and what its epoch at the hour takes unpacked, together with others in its section.
+fn columns_case(of: WholeHour, wanted: map.hour.Wanted) needs { All, std.sys.Clock, std.sys.Stdio } {
+    let .Some(run) = of.on.run(of.moment.at.run) else { return }
+    let every = recorded_in(wanted)
+    for stock in map.modes.STOCKS {
+        let options = of.options.to_owned()
+        options.mode = .Stock(stock)
+        for height in [150.0f32, 600.0, 1_800.0] { every.add_all(recorded_in(map.layers.run.LayerSet.of(options, map.layers.run.Heights { height, target: .None }, of.bench.basis.limits).wanted(.Every))) }
+    }
+    let default = recorded_in(wanted)
+    let unpacker = of.on.container.unpacker()
+    for table in every.tables {
+        let .Some(held) = run.directory.table(table.table) else { continue }
+        if held.shape != .State { continue }
+        for field in table.fields {
+            let (.Recorded(id), .Value(at)) = (table.table, field) else { continue }
+            let .Some(column) = held.column(field) else { continue }
+            let .Ok(.Some(place)) = try of.on.container.epoch_at(column, run.directory.first, of.moment.at.hour, mut unpacker) else { continue }
+            let (raw, changes): (u64, u64) = (0, 0)
+            for part in place.parts {
+                raw += part.section.extent.raw.to_u64()
+                changes += part.changes.to_u64()
+            }
+            let reader = record.layout.reader_of(record.file.Column { table: table.table, field })
+            std.sys.Stdio.eprintln("COLUMN\t${id.to_u32() << 16 | at.to_u32() << 2 | 1}\t${if record.tables.Table.of(id) is .Some(known) { "${known.name()}.${known.columns()[at.to_u64()].name}" } else { "?" }}\t${if reader == .Nobody { "not in the list" } else { "listed" }}\t${if default.holds(record.file.Column { table: table.table, field }) { "default mode" } else { "other modes" }}\trows ${place.entry.keys} changes $changes raw $raw")
+        }
+    }
+    unpacker.close()
+}

@@ -13,6 +13,9 @@ pub struct Given {
     pub sort: Option<(Head, value.Direction)> = .None
     pub is_legend_open: bool = false
     pub is_expanded: bool = false
+    /// Not drawn, so `picture` leaves both out. `build_bars` keeps the second.
+    pub time: widget.core.Played = widget.core.Played {}
+    pub held: widget.core.HeldColumns = widget.core.HeldColumns {}
 }
 /// For `WidgetGiven.data`: the bars and all that was chosen on the widget itself.
 pub fn Given.picture(given: Given) -> draw.marks.Stamp {
@@ -241,7 +244,7 @@ priv fn tag_beside(row: BarRow) -> Option<str> {
 /// `body`: where the bars are, without a legend at their side. `w`: the width that decides about forms. `was_short`: whether
 /// figures were written short the last time, so that they do not change back and forth.
 /// `opens`: some row opens something. `measured`: what the names of these very rows measured before.
-priv fn geo_of(given: Given, deal: Deal, rows: [u64], opens: bool, body: draw.marks.Rect, w: f32, was_short: Option<bool>, measured: Option<NameWidths>, cx: widget.core.Cx) -> (Geo, NameWidths) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+priv fn geo_of(given: Given, deal: Deal, rows: [u64], opens: bool, body: draw.marks.Rect, w: f32, was_short: Option<bool>, measured: Option<NameWidths>, floor: widget.core.HeldColumns, cx: widget.core.Cx) -> (Geo, NameWidths) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.bars
     let bars = given.now
     let spec = bars.spec
@@ -277,11 +280,13 @@ priv fn geo_of(given: Given, deal: Deal, rows: [u64], opens: bool, body: draw.ma
     let measure = if measured is .Some(own) { own } else { measure_names(bars, rows, cx) }
     let flag_names = measure.is_all_flags && measure.has_name && !spec.require_names
     let flags_alone = flag_names && !given.is_expanded && form.is_shares() && !deal.parts.is_empty()
-    let (flag_least, widest) = (measure.flag_least, measure.widest)
+    // Names that stood there are cut now rather than gone, and those that had no room don't come and go.
+    let (flag_least, widest) = (if floor.is_named == .Some(true) { 0.0 } else { measure.flag_least }, measure.widest.max(floor.names))
+    let is_named = cx.names && floor.is_named != .Some(false)
     let f = cx.styles.frame
     let room_for = NameRoom {
         names: if widest > 0.0 { widest + st.ordered_name_pad } else { 0.0 }, least: if flag_least > 0.0 { flag_least + st.ordered_name_pad } else { 0.0 }, header
-        require: spec.require_names, flags: flag_names, flags_alone, named: cx.names, keep, named_least: f.named_plot_least, ratio: f.plot_least_ratio
+        require: spec.require_names, flags: flag_names, flags_alone, named: is_named, keep, named_least: f.named_plot_least, ratio: f.plot_least_ratio
     }
     let split_least: Option<(f32, f32)> = .None
     match form {
@@ -299,11 +304,11 @@ priv fn geo_of(given: Given, deal: Deal, rows: [u64], opens: bool, body: draw.ma
         }
         .Split => split_least = .Some(g.lay_split(bars, rows, w, sample, room_for, cx))
         .Paired => g.lay_paired(bars, rows, w, sample, room_for, cx)
-        .Race => g.lay_race(bars, rows, w, any_readout, was_short, room_for, cx)
+        .Race => g.lay_race(bars, rows, w, any_readout, was_short, room_for, floor.others, cx)
     }
     if is_reading && !(form is .Split | .Shares) { g.hold_to(st.track_max_width) }
     let fits_flags = if split_least is .Some(own) { own.0 <= g.name_w && own.1 <= g.right_name_w } else { flag_least <= g.name_w }
-    g.names = if cx.names && !flags_alone && fits_flags { .Named } else { .Bare }
+    g.names = if is_named && !flags_alone && fits_flags { .Named } else { .Bare }
     g.forms = column_forms(bars, rows, g.short)
     g.tips = !is_reading
     (g, measure)
@@ -508,11 +513,11 @@ priv fn Geo.lay_paired(mut g: Geo, bars: Bars, rows: [u64], w: f32, sample: u64,
     g.plot_right = (g.pair_x - g.gap).max(g.plot_left + least)
     g.centre = draw.marks.midpoint(g.plot_left, g.plot_right).round()
 }
-priv fn Geo.lay_race(mut g: Geo, bars: Bars, rows: [u64], w: f32, any_readout: bool, was_short: Option<bool>, names: NameRoom, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+priv fn Geo.lay_race(mut g: Geo, bars: Bars, rows: [u64], w: f32, any_readout: bool, was_short: Option<bool>, names: NameRoom, least: f32, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.bars
     if any_readout && w >= st.readout_narrow_below {
         g.show_readout = true
-        g.readout_w = readout_width(bars, rows, cx).ceil().max(st.readout_min).min(st.readout_max.min((st.readout_max_ratio * w).round()))
+        g.readout_w = readout_width(bars, rows, cx).ceil().max(least).max(st.readout_min).min(st.readout_max.min((st.readout_max_ratio * w).round()))
         g.readout_x = g.right - g.readout_w
         let end = g.readout_x - st.name_gap
         g.name_w = names.beside((end - g.name_x - st.name_gap).max(0.0), names.keep)
@@ -529,7 +534,7 @@ priv fn Geo.lay_race(mut g: Geo, bars: Bars, rows: [u64], w: f32, any_readout: b
         let room = (g.right - gutters[0] - st.name_gap - g.name_x).max(0.0)
         let spare = room - names.wanted(room) - names.keep
         g.short = if was_short == .Some(true) { spare < gutters[0] - gutters[1] } else { spare < 0.0 }
-        g.gutter_right = if g.short { gutters[1] } else { gutters[0] }
+        g.gutter_right = (if g.short { gutters[1] } else { gutters[0] }).max(least)
         g.name_w = names.beside((g.right - g.gutter_right - st.name_gap - g.name_x).max(0.0), names.keep)
         g.plot_left = g.after_name(g.name_w, st.name_gap)
         g.plot_right = (g.right - g.gutter_right).max(g.plot_left)

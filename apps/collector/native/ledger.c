@@ -84,6 +84,10 @@ void core_reading_gave_up(void) {
     u64 bytes = atomic_load(&refused_to_reading);
     if (bytes) tells_refusal(bytes);
 }
+u32 core_reading_settle_answer(u32 answer, int is_torn) {
+    if (answer == NO_ROOM && !is_torn) core_reading_gave_up();
+    return answer == NO_ROOM ? UNREADABLE : answer;
+}
 void core_reading_breaks(const char *what) {
     if (!blood_cdylib_last_trap()) { core_trapped(what); return; }
     if (core_refused_bytes) {
@@ -172,8 +176,9 @@ void core_tell_plainly(u64 session, int pinned) {
             text[n++] = (char)c;
         }
     }
-    int end = snprintf(text + n, sizeof text - n, "\",\"hours\":%llu,\"dropped_frames\":%llu}",
-                       (unsigned long long)account.written, (unsigned long long)account.lost);
+    u64 dropped = account.lost > account.lost_to_load ? account.lost - account.lost_to_load : 0;
+    int end = snprintf(text + n, sizeof text - n, "\",\"hours\":%llu,\"dropped_frames\":%llu,\"capture\":{\"hours_lost_to_load\":%llu}}",
+                       (unsigned long long)account.frames, (unsigned long long)dropped, (unsigned long long)account.lost_to_load);
     if (end > 0 && (size_t)(n + end) < sizeof text) core_file_write(STATUS_FILE, (const uint8_t *)text, (size_t)(n + end));
 }
 

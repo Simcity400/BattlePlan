@@ -374,11 +374,14 @@ fn NewestLog.page(newest: NewestLog, loads: [i32], ask: facts.kit.PageAsk, at: r
     }
     if !newest.is_all && page.total < (if ask.only.is_empty() { std.num.min(ask.limit.to_u64(), newest.dataset.fewest_shown()) } else { ask.only.len() }) { return .None }
     // However many rows there are, the page says that these are not all.
-    if !newest.is_all && !page.gaps.any({ gap => gap.first <= runs[0].first }) {
-        let gaps: Vec<facts.kit.LogGap> = [facts.kit.LogGap { first: runs[0].first, last: runs[0].last, light: .Blind(facts.kit.place_of(mut page.reasons, earlier_unread(newest.dataset))), loaded: false }]
-        gaps.append_copy(page.gaps)
-        page.gaps = gaps
-        page.bounded = true
+    if !newest.is_all {
+        if !page.gaps.any({ gap => gap.first <= runs[0].first }) {
+            let gaps: Vec<facts.kit.LogGap> = [facts.kit.LogGap { first: runs[0].first, last: runs[0].last, light: .Blind(facts.kit.place_of(mut page.reasons, earlier_unread(newest.dataset))), loaded: false }]
+            gaps.append_copy(page.gaps)
+            page.gaps = gaps
+            page.bounded = true
+        }
+        page.reading_earlier = true
     }
     // The whole log takes its place as soon as it is there.
     page.answer.held = facts.kit.no_hour(at.hour)

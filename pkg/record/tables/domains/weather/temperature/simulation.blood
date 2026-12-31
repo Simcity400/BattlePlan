@@ -34,7 +34,7 @@ priv fn average_by(sum: i64, active: i32, divisor: Reciprocal) -> i64 {
 priv fn smooth(value: i64, target: i64, factor: i64) -> i64 { (target.wrapping_sub(value).wrapping_mul(factor) / SCALE).wrapping_add(value) }
 
 /// The game's random number for a province and hour, from 0 to 99,999.
-priv fn roll(input: u32) -> i32 {
+pub fn roll(input: u32, draw: u32 = 0) -> i32 {
     let a = input.wrapping_mul(0x7eb8_da44)
     a = ((a >> 8) ^ a).wrapping_add(0x10d8_365e)
     a = ((a << 8) ^ a).wrapping_mul(0x6d22_f31b)
@@ -42,6 +42,7 @@ priv fn roll(input: u32) -> i32 {
     b = ((b >> 8) ^ b).wrapping_add(0xb4f3_c315)
     b = ((b << 8) ^ b).wrapping_mul(0x387a_9f3a)
     let c = ((a >> 8) ^ a).wrapping_sub(((b >> 8) ^ b).wrapping_mul(0x4ad6_85b3))
+    c = c.wrapping_add(draw.wrapping_mul(0xb529_7a4d))
     c = ((c >> 8) ^ c).wrapping_add(0x68e3_1da4)
     c = ((c << 8) ^ c).wrapping_mul(0x1b56_c4e9)
     c = ((c >> 8) ^ c).wrapping_mul(0x92d6_8ca2)
@@ -113,7 +114,7 @@ priv fn update(mut simulation: Simulation, plan: Plan, hour: i32, seed: u32, col
             let season = if plan.slots[slot].periods is .Some(place) { seasons[place.to_u64()] } else { Season.Nothing }
             // Of one that is refused only `bounds` says why.
             let bounds = plan.within(slot, season) catch { _ => plan.bounds(slot, date)? }
-            let (state, commit) = stage_in(plan, simulation.states, slot, bounds, seed)?
+            let (state, commit, _) = stage_in(plan, simulation.states, slot, bounds, seed)?
             scratch.staged.push((slot.to_u32(), state, commit))
         }
         slot += 1
@@ -163,7 +164,7 @@ pub fn Simulation.advance_by_all(mut simulation: Simulation, plan: Plan, seed: O
                 continue
             } }
             match (try stage_in(plan, before, slot, bounds, own)) {
-                .Ok((state, commit)) => out[at] = if commit { State { temperature: state.staged, drift: state.working, ..state } } else { state }
+                .Ok((state, commit, _)) => out[at] = if commit { State { temperature: state.staged, drift: state.working, ..state } } else { state }
                 .Err(_) => refused.store(true, .Relaxed)
             }
         }
@@ -177,17 +178,58 @@ pub fn Simulation.advance_by_all(mut simulation: Simulation, plan: Plan, seed: O
     simulation.hour = hour
 }
 
-/// A province after its random step and the pull of its neighbours, and whether it changes with this pass.
-priv fn stage_in(plan: Plan, states: [State], slot: u64, bounds: Option<(i64, i64)>, seed: u32) -> (State, bool) fails { game.Refused } {
+priv fn drift(plan: Plan, slot: u64, seed: u32, before: i64) -> i64 {
+    let step = (roll(slot.to_u32().wrapping_add(seed)).to_i64() - 50_000).wrapping_mul(plan.settings.variation) / SCALE
+    let limit = plan.settings.max_change
+    let lower = (0i64).wrapping_sub(limit)
+    let moved = before.wrapping_add(step.wrapping_mul(2))
+    if moved < lower { lower } else if moved > limit { limit } else { moved }
+}
+
+/// The game's first pass starts each province halfway between its seasonal
+/// limits, with the first drift already accumulated.
+pub fn Simulation.starting(plan: Plan, hour: i32, seed: u32) -> Simulation fails { game.Refused } {
+    let date = game.time.weather_period.period_date(hour)
+    let zero = State { temperature: 0, drift: 0, staged: 0, working: 0 }
+    let states = Vec.filled(plan.len(), zero)
+    for slot in 0..plan.len() {
+        if !plan.slots[slot].active { continue }
+        if plan.bounds(slot, date)? is .Some((low, high)) {
+            let mid = low.wrapping_add(high.wrapping_sub(low) / 2)
+            states[slot] = State { temperature: mid, staged: mid, working: drift(plan, slot, seed, 0), drift: 0 }
+        }
+    }
+    Simulation { hour, cursor: 0, states }
+}
+
+/// A startup pass covers the whole map at once. Snow melts at the temperature
+/// before smoothing, while the region reads the final temperature.
+pub fn Simulation.start_pass(mut simulation: Simulation, plan: Plan, hour: i32, seed: u32, mut ground: Vec<i64>, mut scratch: Scratch) fails { game.Refused } {
+    let date = game.time.weather_period.period_date(hour)
+    scratch.next.clear()
+    ground.clear()
+    for slot in 0..plan.len() {
+        let before = simulation.states[slot]
+        if !plan.slots[slot].active {
+            scratch.next.push(before)
+            ground.push(before.temperature)
+            continue
+        }
+        let (state, commit, surface) = stage_in(plan, simulation.states, slot, plan.bounds(slot, date)?, seed)?
+        ground.push(surface)
+        scratch.next.push(if commit { State { temperature: state.staged, drift: state.working, ..state } } else { state })
+    }
+    std.mem.swap(mut simulation.states, mut scratch.next)
+    simulation.hour = hour
+}
+
+/// The smoothed state, whether to commit it, and the temperature before smoothing.
+priv fn stage_in(plan: Plan, states: [State], slot: u64, bounds: Option<(i64, i64)>, seed: u32) -> (State, bool, i64) fails { game.Refused } {
     let own = plan.slots[slot]
     if own.broken is .Some(fault) { fail game.Refused { why: plan.faults[fault.to_u64()].clone() } }
     let state = states[slot]
     if bounds is .Some((minimum, maximum)) {
-        let step = (roll(slot.to_u32().wrapping_add(seed)).to_i64() - 50_000).wrapping_mul(plan.settings.variation) / SCALE
-        let limit = plan.settings.max_change
-        let lower = (0i64).wrapping_sub(limit)
-        let moved = state.working.wrapping_add(step.wrapping_mul(2))
-        let clamped = if moved < lower { lower } else if moved > limit { limit } else { moved }
+        let clamped = drift(plan, slot, seed, state.working)
         let temperature = state.temperature.wrapping_add(clamped)
         state.working = if temperature < minimum { std.num.max(clamped, 0) } else if temperature > maximum { std.num.min(clamped, 0) } else { clamped }
         state.staged = temperature
@@ -200,8 +242,9 @@ priv fn stage_in(plan: Plan, states: [State], slot: u64, bounds: Option<(i64, i6
         drifts = drifts.wrapping_add(neighbour.drift)
     }
     let active = (own.end - own.first).to_i32()
-    if active == 0 { return (state, false) }
+    let surface = state.staged
+    if active == 0 { return (state, false, surface) }
     state.staged = smooth(state.staged, average_by(temperatures, active, own.divisor), plan.settings.smoothing)
     state.working = smooth(state.working, average_by(drifts, active, own.divisor), plan.settings.change_smoothing)
-    (state, true)
+    (state, true, surface)
 }

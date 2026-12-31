@@ -1,6 +1,8 @@
 namespace recorder.after
 
 priv const FIRST: i32 = 60_000
+/// The runs whose looks were worked out, which stand in short parts.
+priv fn looks_of(worked: WorkedOut) -> Vec<u32> { [table.run for table in worked.tables if table.name == record.looks.PARTS_NAME] }
 priv const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
 
 /// How a made recording ends.
@@ -54,7 +56,23 @@ test "the recorder writes about a recording only what went wrong" {
     let damaged = Outcome.Completed(Sizes { before: 3, after: 2, damaged: .Some(2) })
     assert std.json.encode(damaged) == "{\"completed\":{\"before\":3,\"after\":2,\"damaged\":2}}"
     assert damaged.line("x") == .Some("x: 2 damaged analytics tables were left out.")
+    let findings = Outcome.Completed(Sizes { before: 10, after: 13, left_out: .Some(1) })
+    let steps = Sizes { before: 13, after: 15, left_out: .Some(2) }.after_part(findings)
+    let packed = Sizes { before: 15, after: 8, damaged: .Some(1) }.after_part(.Completed(steps))
+    assert packed == Sizes { before: 10, after: 8, damaged: .Some(1), left_out: .Some(3) }
     assert std.json.encode(Outcome.Left(.StillRecorded)) == "{\"left\":\"stillRecorded\"}" && std.json.encode(Outcome.Already) == "\"already\""
+}
+
+test "a later interruption still reports the findings left out of a committed revision" {
+    let earlier = Outcome.Completed(Sizes { before: 10, after: 13, left_out: .Some(1) })
+    let stopped = next_outcome(.Ok(.Stopped), earlier)
+    let left = next_outcome(.Ok(.Left(.InUse)), earlier)
+    let failed = next_outcome(.Err(.Recording(.Misused { why: "disk full" })), earlier)
+    assert stopped.line("x") is .Some(line) && line.contains("one finding")
+    assert left.line("x") is .Some(line) && line.contains("one finding") && line.contains("in use")
+    assert failed.line("x") is .Some(line) && line.contains("one finding") && line.contains("disk full")
+    assert next_outcome(.Err(.Recording(.Stopped)), earlier) == stopped
+    assert next_outcome(.Ok(.Stopped), .Already) == .Stopped
 }
 
 test "the looks take their six numbers from the game's defines" {
@@ -125,7 +143,7 @@ test "after play makes only the looks of the run without parts" {
         defer on.close()
         assert record.looks.are_in_parts(on.container, on.runs[0].directory) && wants_rules(on)
         let worked = work_out(on, .Some(RULES), stop)?
-        assert worked.looks.len() == 1 && worked.looks[0].0 == record.looks.section_of(1)
+        assert worked.looks.is_empty() && looks_of(worked) == [1]
     }
 }
 
@@ -194,10 +212,10 @@ test "what a run lacks is worked out once it has ended" {
             expected += 1
         }
         assert worked.tables.any({ table => table.name == record.derive.engaged.FOUND && table.version == record.derive.engaged.FOUND_VERSION })
-        assert worked.tables.len() == expected && worked.looks.len() == 1 && worked.looks[0].0 == record.looks.section_of(0) && !worked.has_notes
+        assert worked.tables.len() == expected + 1 && worked.looks.is_empty() && looks_of(worked) == [0] && !worked.has_notes
         assert work_out(on, .None, stop)?.looks.is_empty()
         let added = worked.added()
-        assert added.found.len() == expected && added.named.len() == 1 && !added.saves && added.keeps_date
+        assert added.found.len() == expected + 1 && added.named.is_empty() && !added.saves && added.keeps_date
         let going = record.file.Recording.open_runs("b", .Today, mut unpacker)?
         defer going.close()
         assert work_out(going, .Some(RULES), stop)?.is_empty() && !wants_rules(going)
@@ -345,6 +363,118 @@ test "what had no room, or can't be made of a damaged run, is noted and not work
         defer on.close()
         assert !wants_rules(on) && work_out(on, .Some(RULES), never)?.is_empty()
     }
+}
+
+test "what a treatment laid out stays ours, and what it left out stays known, when findings and sections come behind it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("stays")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let never = record.write.Stop.new()
+        // As another program's recorder leaves it: without the mark of ours.
+        let (old, path) = (std.path.join(folder.path(), "old"), std.path.join(folder.path(), "new"))
+        write_recording(old, 3_000, .Saved, false)?
+        let note = record.write.LeftOut { run: 0, name: "finding.unmakable", version: 1 }
+        {
+            let container = record.file.Container.open(old, .Today)?
+            defer container.close()
+            let _ = record.write.treat_noting(container, std.sys.Fs.open(path, .ReadWriteCreateNew)?, .None, [], [], [], [note.clone()], record.write.SHARES, record.write.Progress.new(), never)?
+        }
+        assert complete(old, .None, never) == .Left(.NotOurs) && stands_as(path)? == (true, [note.clone()])
+        let _ = publish.live.revise(path, publish.live.Added { named: [("map-told.0", [1, 2, 3])], keeps_date: true, ..publish.live.Added.nothing() })?
+        assert stands_as(path)? == (true, [note.clone()])
+        assert complete(path, .None, never) is .Completed(_) && stands_as(path)? == (true, [note.clone()])
+        assert complete(path, .None, never) == .Already
+        // Something that was recorded ends it.
+        let _ = publish.live.revise(path, publish.live.Added { saves: true, ..publish.live.Added.nothing() })?
+        assert stands_as(path)? == (false, [])
+    }
+}
+test "a recording of another program's recorder that was upgraded stays ours when its pass packs behind it" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let folder = std.r#test.TempDir.with_prefix("packs")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, never) = (std.path.join(folder.path(), "a.battleplan"), record.write.Stop.new())
+        write_recording(path, 3_000, .Saved, false)?
+        let older = std.sys.Fs.read(path)?
+        older[8] = 8
+        std.sys.Fs.write(path, older)?
+        assert complete(path, .None, never) == .Left(.NotOurs)
+        assert (try publish.live.upgrade(path, record.write.Progress.new(), never, { => false })) is .Ok(_) && stands_as(path)?.0
+        assert complete(path, .None, never) is .Completed(_)
+        {
+            let (claim, container) = publish.live.Claim.take(path)?
+            defer container.close()
+            assert claim.write_and_pack(container, publish.live.Added.nothing(), never)?.unpacked is .None
+        }
+        assert stands_as(path)?.0 && complete(path, .None, never) == .Already
+    } }
+}
+test "logs of steps that rest on the game's rules stay as they are for a pass that knows no rules" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("ruled")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        write_recording(path, 4_200, .Saved, true)?
+        let ruled = record.write.FoundTable { name: "${record.write.STEPS}16.naval.supremacy", ..a_finding(77_777, 40)? }
+        let _ = publish.live.revise(path, publish.live.Added { found: [ruled.clone()], keeps_date: true, ..publish.live.Added.nothing() })?
+        let cells = ruled_cells(path, ruled.name)?
+        assert cells is .Some((77_777, _))
+        // The findings and the plain steps come behind it, and then it is packed.
+        assert complete(path, no_game(), record.write.Stop.new()) is .Completed(_)
+        assert ruled_cells(path, ruled.name)? == cells && lacks(path)? == (0, 0) && lacks_steps(path)?.0 == 0
+        assert complete(path, no_game(), record.write.Stop.new()) == .Already
+    }
+}
+/// The version of a table of the first run, and what its cells hold.
+priv fn ruled_cells(path: str, name: str) -> Option<(u32, Vec<u8>)> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened, record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let .Some(at) = on.container.root.forms.find_index({ form => form.name == name }) else { return .None }
+    if on.runs[0].directory.table(.Form(at.to_u16())) is .None { return .None }
+    let wish = record.hour.Wish { table: .Form(at.to_u16()), fields: [.Value(0)], rows: .All }
+    let read = record.hour.read(on, record.hour.Kept.nothing(), [wish], [record.file.RunHour { run: 0, hour: FIRST + 100 }])
+    let cells: Vec<u8> = []
+    for row in 0..read[0].columns[0].len() { for byte in read[0].columns[0].bytes(row) { cells.push(byte) } }
+    if cells.is_empty() { .None } else { .Some((on.container.root.forms[at].version, cells)) }
+}
+
+test "the game's rules are asked for once, behind the findings and before the packing, and never of a packed recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("tells")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        write_recording(path, 3_000, .Saved, true)?
+        let asked = std.sync.Atomic<u64>.new(0)
+        // Without the game's files nobody is asked.
+        assert complete_and_tell(path, .None, record.write.Stop.new(), { _, _ => { let _ = asked.fetch_add(1, .AcqRel) } }) is .Completed(_) && asked.load(.Acquire) == 0
+        // A game starts while it is told: the packing waits, and the next pass asks again.
+        let stop = record.write.Stop.new()
+        assert complete_and_tell(path, no_game(), stop, { _, _ => { let _ = asked.fetch_add(1, .AcqRel); stop.ask() } }) == .Stopped && asked.load(.Acquire) == 1
+        let has_findings = std.sync.Atomic<bool>.new(false)
+        let outcome = complete_and_tell(path, no_game(), record.write.Stop.new(), { at, _ =>
+            let _ = asked.fetch_add(1, .AcqRel)
+            has_findings.store(match (try lacks(at)) { .Ok(left) => left == (0, 0), .Err(_) => false }, .Release)
+            let _ = try publish.live.revise(at, publish.live.Added { named: [("map-told.0", [1, 2, 3])], keeps_date: true, ..publish.live.Added.nothing() })
+        })
+        assert outcome is .Completed(_) && asked.load(.Acquire) == 2 && has_findings.load(.Acquire)
+        assert complete_and_tell(path, no_game(), record.write.Stop.new(), { _, _ => { let _ = asked.fetch_add(1, .AcqRel) } }) == .Already && asked.load(.Acquire) == 2
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        assert record.write.is_packed(container, mut unpacker) && container.root.named.any({ held => held.name == "map-told.0" })
+    }
+}
+
+/// Whether it is ours, and what its treatment left out.
+priv fn stands_as(path: str) -> (bool, Vec<record.write.LeftOut>) needs { publish.Outside } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    (record.session.is_ours(container, mut unpacker), record.write.left_out(container, mut unpacker))
 }
 
 /// Two recordings that hold other hours: the one that is completed, and one that somebody puts in its place.
@@ -1189,7 +1319,7 @@ test "a temporary refusal while working out the looks or a finding is retried on
                 assert record.session.Newest.of(path)?.revision == before
             } else {
                 let worked = work_out(on, .Some(RULES), stop)?
-                assert worked.looks.len() == 1 && !worked.has_notes
+                assert looks_of(worked) == [0] && !worked.has_notes
                 assert worked.tables.any({ found => found.name == "finding.power-spending" })
                 let _ = publish.live.revise(path, worked.added())?
             }

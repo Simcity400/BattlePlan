@@ -1,10 +1,10 @@
 /// The colours of one view on the card (crates/viewer-map-modes/src/political_gpu.rs and province_colors.rs).
 ///
-/// A picture goes through `prepare`, which finds out what differs from what the card holds, and `run`, which has the card fill only the
-/// cells that can differ. The commands of `run` are the same for every hour: how many cells there are lies in a buffer.
+/// A picture goes through `prepare`, which sends what an hour says of the areas, and `run`, which has the card fill cells of the map with them: those in sight in
+/// which an area is another one or looks otherwise, now or since they were seen last. What nobody sees follows with the next pictures, a part with each.
 ///
 ///     // once a view, on the pool; then once a picture:
-///     let anew = colours.prepare(fills, painting, choice.seas, card, mut writes, stripes.air_targets, time)?
+///     let anew = colours.prepare(fills, painting, choice.seas, card, mut writes, stripes.air_targets, time, sight, copies)?
 ///     writes.record(mut piece, mut encoder)          // at the head of the picture
 ///     colours.run(fills, mut encoder)                // before the first pass that draws the ground
 namespace map.modes
@@ -24,6 +24,12 @@ pub struct FillsView {
     /// What a half shows that nothing fills.
     priv empty: Plane
     priv refresh: GradientClock = GradientClock {}
+    /// The ground in sight with some around it, its cells, and those that the picture itself shows.
+    priv ground: map.base.HeldGround = map.base.HeldGround {}
+    priv around: CellMarks
+    priv seen: CellMarks
+    /// All cells of the map.
+    priv every: CellMarks
 }
 
 /// One deadline for all gradient layers. A seek or an explicitly requested still bypasses it.
@@ -51,60 +57,41 @@ fn GradientClock.defer(mut clock: GradientClock, filled: bool) -> bool {
 }
 pub fn FillsView.refresh_in(view_: FillsView) -> Option<f32> { if view_.refresh.pending { .Some(view_.refresh.delay) } else { .None } }
 
+/// How high anything on the ground reaches, in the map's own measure: the pictures of heights have no more.
+priv const HIGHEST: f32 = 25.5
+
 /// The places in `FillsView.layers`.
 const SEAS: u64 = 0
 const COUNTRIES: u64 = 1
 const MODES: u64 = 2
 
-/// How an area looks on the card. Where two hours have the same look for a province, its pixels away from borders stay.
-@derive(Copy, Eq)
-struct Look {
-    key: u32
-    color: u32
-    attributes: u32
-    /// The alpha, and behind it whether the area pulses.
-    fx: u32
-    fill: u32
-    radius: u32
-    /// The band, as the bits of its two numbers.
-    thickness: u32
-    center: u32
-}
-const NO_LOOK: Look = Look { key: 0, color: 0, attributes: 0, fx: 0, fill: 0, radius: 0, thickness: 0, center: 0 }
-
-/// A table of strengths on the card, and whether an area uses it.
-@derive(Copy)
-struct BandSlot { thickness: u32, center: u32, is_used: bool, is_written: bool }
-
 /// One kind of areas on the card, with what was sent last.
 struct CardLayer {
     reach: Reach
-    /// How many cells around a province that changed hands have to be filled again.
-    halo: u32
     /// Seas have one band; that of a country goes by its size.
     is_sea: bool
-    no_color: u32
-    opacity: u32
     params: wgpu.Buffer
+    /// Which area each province lies in, and the borders in each cell.
     mapping: wgpu.Buffer
-    cells: wgpu.Buffer
-    dirty: wgpu.Buffer
-    counts: wgpu.Buffer
+    borders: wgpu.Buffer
     regions: map.base.Growing
-    bands: map.base.Growing
-    /// Of these buffers, one once the growing ones are there.
-    group: Vec<wgpu.BindGroup>
-    /// Whether the lists of the last picture are on the card, and whether the pictures show them.
+    bands: BandsMade
+    /// The cells whose borders are looked for and those that are filled, and how many groups run for either.
+    listed: [wgpu.Buffer; 4]
+    /// Of these buffers, for the one and for the other, once the growing ones are there.
+    groups: Vec<wgpu.BindGroup>
+    /// Whether the card has the areas, whether it has to make their bands, and whether cells are listed.
     is_sent: bool
-    is_filled: bool
+    has_new_bands: bool = false
+    is_due: bool = false
+    /// The cells that are not filled as the areas are now, and those whose borders are not found; and room for what a picture lists of either.
+    unfilled: CellMarks
+    unbound: CellMarks
+    now: CellMarks
+    around: CellMarks
+    list: Vec<u32> = []
     /// Which halves it fills: 1 the upper, 2 the lower.
     halves: u32
-    /// Whether the seas are filled the quick way, and whether distances are worked out.
-    is_seeded: bool
-    measures: bool
-    /// Whether the provinces lie in the areas for which the bands of the seas were worked out.
-    is_on_seed: bool
-    count: u32
     pulses: bool
     /// The plane of the last picture, and how the seas of a fleet's choice looked in it.
     area_of: Vec<u32>
@@ -112,23 +99,17 @@ struct CardLayer {
     thickness: Option<f32>
     styles: Vec<record.derive.StyleOf>
     air_targets: Vec<u32> = []
-    /// By place of an area: how many pixels it has, and how it looks now and looked before.
+    /// By place of an area how many pixels it has, how it looks and looked before, and the areas as the shader reads them.
     priv pixels: Vec<u64>
     priv looks: Vec<Look>
     priv before: Vec<Look>
-    priv band_of: Vec<u32>
-    priv slots: Vec<BandSlot>
-    /// The regions as the shader reads them, now and as they were sent.
     priv words: Vec<u32>
-    priv sent_words: Vec<u32>
-    priv band: Vec<u32>
-    /// By place whether the area looks as before: 0 not asked yet, 1 yes, 2 no.
-    priv same: Vec<u8>
-    priv marks: CellMarks
-    priv list: Vec<u32>
 }
+/// How an area looks on the card: its colour, attributes, strength and fill, how far to look for its border, and its band as the bits of its two numbers. Where two hours have the same for a province, its pixels away from borders stay.
+@derive(Copy, Eq)
+struct Look { color: u32 = 0, attributes: u32 = 0, fx: u32 = 0, fill: u32 = 0, radius: u32 = 0, thickness: u32 = 0, center: u32 = 0 }
 
-/// Makes the pictures and buffers of a view. Nothing is sent: the first `run` lays the seas' bands under them.
+/// Makes the pictures and buffers of a view. Nothing is sent.
 pub fn FillsView.open(fills: Fills, card: wgpu.Card) -> FillsView needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let size = wgpu.Extent { width: fills.grid.width / 2, height: 2 * (fills.grid.height / 2 + 1) }
     let (colors, first) = open_picture(card, "GradientBorderChannel1", size)?
@@ -143,7 +124,9 @@ pub fn FillsView.open(fills: Fills, card: wgpu.Card) -> FillsView needs { wgpu.G
     errdefer release_layers(made)
     for at in 0u64..3 { made.push(CardLayer.open(fills, card, at == SEAS)?) }
     let empty = Plane { area_of: Vec.filled(fills.modes.areas.sea_of.len(), 0u32), areas: [NO_AREA], thickness: .None }
-    FillsView { colors, effects, stored: [first, second], outputs, layers: made, empty }
+    let every = CellMarks.of(fills.grid)
+    every.fill()
+    FillsView { colors, effects, stored: [first, second], outputs, layers: made, empty, around: CellMarks.of(fills.grid), seen: CellMarks.of(fills.grid), every }
 }
 
 /// A picture that programs write as plain numbers and that shaders read as colours.
@@ -169,31 +152,27 @@ pub fn FillsView.release(view_: FillsView) needs { wgpu.Gpu } {
 
 priv fn CardLayer.open(fills: Fills, card: wgpu.Card, is_sea: bool) -> CardLayer needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let grid: view Grid = fills.grid
-    let count = grid.cells()
-    let stored = wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST
     let made: Vec<wgpu.Buffer> = []
     errdefer release_buffers(made)
     made.push(blank_buffer(card, "political params", 64, wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)?)
-    made.push(blank_buffer(card, "political region of province", fills.modes.areas.sea_of.len() * 4, stored)?)
-    made.push(blank_buffer(card, "political boundary masks", count * CELL_BYTES, stored)?)
-    made.push(blank_buffer(card, "political dirty cells", count * 4, stored)?)
-    made.push(blank_buffer(card, "political dispatch", 32, wgpu.BufferUsage.INDIRECT | wgpu.BufferUsage.COPY_DST)?)
+    made.push(blank_buffer(card, "political region of province", fills.modes.areas.sea_of.len() * 4, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)?)
+    made.push(blank_buffer(card, "political boundary masks", grid.cells() * CELL_BYTES, wgpu.BufferUsage.STORAGE)?)
+    for own in [("political cells with borders", grid.cells() * 4, wgpu.BufferUsage.STORAGE), ("political dirty cells", grid.cells() * 4, wgpu.BufferUsage.STORAGE), ("political border dispatch", 32, wgpu.BufferUsage.INDIRECT), ("political dispatch", 32, wgpu.BufferUsage.INDIRECT)] {
+        made.push(blank_buffer(card, own.0, own.1, own.2 | wgpu.BufferUsage.COPY_DST)?)
+    }
     let reach = Reach.of(grid, fills.field, if is_sea { fills.field.strategic_thickness } else { widest_country(fills.field) })
     CardLayer {
-        reach, halo: halo_of(grid, fills.field, reach.cap), is_sea
-        no_color: if is_sea { fills.modes.open_sea } else { 0 }, opacity: if is_sea { 0 } else { 255 }
-        params: made[0], mapping: made[1], cells: made[2], dirty: made[3], counts: made[4]
-        regions: map.base.Growing { label: "political regions", usage: wgpu.BufferUsage.STORAGE }, bands: map.base.Growing { label: "political exact alpha", usage: wgpu.BufferUsage.STORAGE }
-        group: [], is_sent: false, is_filled: false, halves: 0, is_seeded: false, measures: false, is_on_seed: false, count: 0, pulses: false
-        area_of: [], areas: [], thickness: .None, styles: [], pixels: [], looks: [], before: [], band_of: [], slots: [], words: [], sent_words: [], band: [], same: [], marks: CellMarks.of(grid), list: []
+        reach, is_sea, params: made[0], mapping: made[1], borders: made[2], listed: [made[3], made[4], made[5], made[6]], regions: map.base.Growing { label: "political regions", usage: wgpu.BufferUsage.STORAGE }
+        bands: BandsMade.open(reach.stride, card)?, groups: [], is_sent: false, unfilled: CellMarks.of(grid), unbound: CellMarks.of(grid), now: CellMarks.of(grid), around: CellMarks.of(grid)
+        halves: 0, pulses: false, area_of: [], areas: [], thickness: .None, styles: [], pixels: [], looks: [], before: [], words: []
     }
 }
 
 priv fn CardLayer.release(layer: CardLayer) needs { wgpu.Gpu } {
-    for group in layer.group { group.release() }
-    release_buffers([layer.params, layer.mapping, layer.cells, layer.dirty, layer.counts])
-    if layer.regions.room > 0 { layer.regions.buffer().release() }
-    if layer.bands.room > 0 { layer.bands.buffer().release() }
+    for group in layer.groups { group.release() }
+    release_buffers([layer.params, layer.mapping, layer.borders, layer.listed[0], layer.listed[1], layer.listed[2], layer.listed[3]])
+    for buffer in layer.regions.held { buffer.release() }
+    layer.bands.release()
 }
 
 /// Which layer fills each half. A half without anything goes to a layer that has nothing else to do.
@@ -211,80 +190,60 @@ fn layers_of(channels: [record.derive.Source; 2]) -> [u64; 2] {
     held
 }
 
-/// Puts what differs among the writes. `seas` are the looks of `FleetChoice`, or an empty list. The answer is true when commands that were
-/// finished ahead no longer fit: other halves are shown, or a buffer had to grow. With the same painting as before it writes nothing and
-/// the card fills nothing. It fails when the card has no room for so many areas.
-pub fn FillsView.prepare(mut view_: FillsView, fills: Fills, painting: Painting, seas: [record.derive.StyleOf], card: wgpu.Card, mut writes: map.base.Writes, air_targets: [u32], time: Option<f32>) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+/// Puts what the card lacks among the writes. `seas` are the looks of `FleetChoice`, or an empty list. `sight` is the way from the world to the picture and `copies` how far to the east each copy of the map lies in it; without a
+/// `sight` all of the map is filled. It fails when the card has no room for so many areas.
+pub fn FillsView.prepare(
+    mut view_: FillsView, fills: Fills, painting: Painting, seas: [record.derive.StyleOf], card: wgpu.Card, mut writes: map.base.Writes, air_targets: [u32], time: Option<f32>, sight: Option<[[f32; 4]; 4]>, copies: [f32]
+) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     view_.refresh.begin(time, fills.field.refresh_seconds)
+    let piece: Option<map.base.Footing> = if sight is .Some(matrix) { map.base.Footing.of(matrix, 0.0f32, HIGHEST) } else { .None }
+    if view_.ground.follow(piece, copies) is .Some(_) { view_.around.see(view_.ground.ground, copies, fills.grid.height) }
+    let is_seen_known = false
     let held = layers_of(painting.channels)
-    let anew = false
     for at in 0u64..3 {
         let halves = (if held[0] == at { 1u32 } else { 0 }) | (if held[1] == at { 2u32 } else { 0 })
         let source: record.derive.Source = if halves & 1 != 0 { painting.channels[0] } else if halves & 2 != 0 { painting.channels[1] } else { .Empty }
-        let changed = match source {
+        match source {
             .Strategic => view_.layers[at].follow(fills, painting.strategic, seas, halves, card, mut writes, mut view_.refresh, air_targets)?
             .Country => view_.layers[at].follow(fills, painting.country, [], halves, card, mut writes, mut view_.refresh, [])?
             .Mode => view_.layers[at].follow(fills, painting.mode, [], halves, card, mut writes, mut view_.refresh, [])?
             .Second => view_.layers[at].follow(fills, painting.second, [], halves, card, mut writes, mut view_.refresh, [])?
             .Empty => view_.layers[at].follow(fills, view_.empty, [], halves, card, mut writes, mut view_.refresh, [])?
         }
-        if changed { anew = true }
+        if halves == 0 || !view_.layers[at].unfilled.any() { continue }
+        if !is_seen_known {
+            view_.seen.see(piece, copies, fills.grid.height)
+            is_seen_known = true
+        }
+        view_.layers[at].list_cells(fills.grid, view_.seen, view_.around, view_.every, mut writes)
     }
-    anew
 }
 
-/// Brings a layer to a plane, and answers whether its commands are other ones.
-priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, styles: [record.derive.StyleOf], halves: u32, card: wgpu.Card, mut writes: map.base.Writes, mut refresh: GradientClock, air_targets: [u32]) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let anew = layer.halves != halves
-    if anew {
-        // What another layer drew there has to go, or what this one drew is gone.
-        layer.is_filled = false
-        layer.halves = halves
+/// Brings a layer to a plane.
+priv fn CardLayer.follow(
+    mut layer: CardLayer, fills: Fills, plane: Plane, styles: [record.derive.StyleOf], halves: u32, card: wgpu.Card, mut writes: map.base.Writes, mut refresh: GradientClock, air_targets: [u32]
+) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    // What another layer drew there has to go, or what this one drew is gone.
+    let is_shown_anew = layer.halves != halves
+    layer.halves = halves
+    if halves == 0 { return }
+    let same = layer.is_sent && !is_shown_anew && layer.area_of == plane.area_of && layer.areas == plane.areas && layer.thickness == plane.thickness && layer.styles.view_of() == styles && layer.air_targets.view_of() == air_targets
+    if same || refresh.defer(layer.is_sent && !is_shown_anew) { return }
+    let stands = layer.is_sent && !is_shown_anew
+    layer.is_sent = false
+    std.mem.swap(mut layer.looks, mut layer.before)
+    layer.lay_areas(fills, plane, styles, air_targets)
+    if stands { layer.mark_others(fills, plane) } else {
+        layer.unfilled.fill()
+        layer.unbound.fill()
     }
-    if halves == 0 { return anew }
-    let same_places = layer.is_sent && layer.area_of == plane.area_of
-    let same = layer.is_filled && same_places && layer.areas == plane.areas && layer.thickness == plane.thickness && layer.styles.view_of() == styles && layer.air_targets.view_of() == air_targets
-    if same || refresh.defer(layer.is_filled) {
-        // Commands that were finished ahead run again: they must find nothing to do.
-        if layer.count != 0 {
-            layer.count = 0
-            writes.put(layer.counts, 0, fill_counts(fills.grid, 0))
-        }
-        return anew
-    }
-    let same_areas = same_places && layer.areas.len() == plane.areas.len() && same_keys(layer.areas, plane.areas)
-    if !same_areas { layer.measure_areas(fills.grid, plane) }
-    let swapped = std.mem.replace(mut layer.looks, [])
-    let old = std.mem.replace(mut layer.before, swapped)
-    layer.looks = old
-    layer.look(fills, plane, styles, air_targets)
-    let sent = try layer.send_regions(fills, card, mut writes)
-    let grown = match sent {
-        .Ok(own) => own
-        .Err(fault) => {
-            // Nobody knows now what stands on the card. One of the buffers may be a new one that the group does not name yet.
-            layer.is_sent = false
-            layer.is_filled = false
-            for before in layer.group { before.release() }
-            layer.group.clear()
-            fail fault.clone()
-        }
-    }
-    layer.mark(fills.grid, plane, same_areas)
-    // The bands of the seas hold as long as every sea wears one colour and none has moved.
-    if !same_areas { layer.is_on_seed = layer.is_sea && plane.area_of == fills.modes.areas.sea_of }
-    let is_seeded = layer.is_filled && same_areas && layer.is_on_seed && layer.is_one_color()
-    let measures = !is_seeded || layer.has_gradient()
-    if is_seeded != layer.is_seeded || measures != layer.measures { anew = true }
-    layer.is_seeded = is_seeded
-    layer.measures = measures
-    if !same_places { writes.put(layer.mapping, 0, plane.area_of) }
-    layer.count = layer.list.len().to_u32()
-    if layer.count != 0 {
-        writes.put(layer.dirty, 0, layer.list)
-        writes.put(layer.params, 0, fill_params(fills.grid, fills.ids.is_packed, layer.reach.cap, layer.count, layer.no_color, layer.opacity, layer.halves))
-    }
-    writes.put(layer.counts, 0, fill_counts(fills.grid, layer.count))
+    let grown = layer.bands.settle(fills.bands, fills.roots, card, mut writes)?
+    let size = layer.words.len() * 4
+    if size > card.limits.storage_bytes || size > card.limits.buffer_bytes { fail wgpu.CardFault { why: "${plane.areas.len()} political regions exceed the device storage limit ${card.limits.storage_bytes}", lost: false } }
+    if layer.regions.fit(card, size, 256 * REGION_BYTES)? || grown || layer.groups.is_empty() { layer.tie(fills, card)? }
+    writes.put(layer.regions.buffer(), 0, layer.words)
+    writes.put(layer.mapping, 0, plane.area_of)
+    writes.put(layer.params, 0, fill_params(fills.grid, fills.ids.is_packed, layer.reach.cap, fills.grid.cells().to_u32(), if layer.is_sea { fills.modes.open_sea } else { 0 }, if layer.is_sea { 0 } else { 255 }, halves))
     layer.area_of.clear()
     layer.area_of.append_copy(plane.area_of)
     layer.areas.clear()
@@ -292,35 +251,35 @@ priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, style
     layer.thickness = plane.thickness
     layer.styles.clear()
     for one in styles { layer.styles.push(one.clone()) }
-    layer.air_targets.clear()
-    for target in air_targets { layer.air_targets.push(target) }
+    layer.air_targets = air_targets.to_vec()
     layer.is_sent = true
-    layer.is_filled = true
-    anew || grown
+    layer.has_new_bands = true
 }
-
-priv fn same_keys(a: [Area], b: [Area]) -> bool {
-    for at in 0..a.len() { if a[at].key != b[at].key { return false } }
-    true
+priv fn CardLayer.tie(mut layer: CardLayer, fills: Fills, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    // Both or none: whoever runs reaches for the second.
+    let made: Vec<wgpu.BindGroup> = []
+    errdefer release_groups(made)
+    for listed in [layer.listed[0], layer.listed[1]] { made.push(fills.kernel.group(card, [layer.params, fills.ids.buffer, layer.mapping, layer.regions.buffer(), layer.bands.strengths.buffer(), layer.borders, fills.distances, fills.nowhere, listed])?) }
+    release_groups(layer.groups)
+    layer.groups = made
 }
+priv fn release_groups(groups: [wgpu.BindGroup]) needs { wgpu.Gpu } { for group in groups { group.release() } }
 
-/// Counts the pixels of every area.
-priv fn CardLayer.measure_areas(mut layer: CardLayer, grid: Grid, plane: Plane) {
+/// Lists how each area looks, seven words each, and its band. One without a pixel has no look.
+priv fn CardLayer.lay_areas(mut layer: CardLayer, fills: Fills, plane: Plane, styles: [record.derive.StyleOf], air_targets: [u32]) {
+    let (field, grid): (view map.base.FieldDefines, view Grid) = (fills.field, fills.grid)
     map.reads.fill(mut layer.pixels, plane.areas.len(), 0u64)
     for province in 0..std.num.min(plane.area_of.len(), grid.pixels.len()) { layer.pixels[plane.area_of[province].to_u64()] += grid.pixels[province].to_u64() }
-}
-
-/// Works out how each area looks. One without a pixel has no look.
-priv fn CardLayer.look(mut layer: CardLayer, fills: Fills, plane: Plane, styles: [record.derive.StyleOf], air_targets: [u32]) {
-    let field: view map.base.FieldDefines = fills.field
+    layer.words.clear()
     layer.looks.clear()
-    layer.looks.push(NO_LOOK)
+    layer.bands.asks.begin()
     layer.pulses = false
-    // Areas of one size have one radius: most modes give all of them the same band.
-    let (last, last_radius): (u64, u32) = (std.u64.MAX, 0)
-    for place in 1..plane.areas.len() {
-        if layer.pixels[place] == 0 {
-            layer.looks.push(NO_LOOK)
+    // Areas of one width look equally far for a border.
+    let (last, radius): (Option<f32>, u32) = (.None, 0)
+    for place in 0..plane.areas.len() {
+        if place == 0 || layer.pixels[place] == 0 {
+            for _ in 0..REGION_BYTES / 4 { layer.words.push(0) }
+            layer.looks.push(Look {})
             continue
         }
         let area = plane.areas[place]
@@ -328,14 +287,59 @@ priv fn CardLayer.look(mut layer: CardLayer, fills: Fills, plane: Plane, styles:
         if !air_targets.is_empty() && fills.modes.stripes.air is .Ok(air) { area = area.for_wings(air_targets, air.fade) }
         let thickness = plane.thickness ?? (if layer.is_sea { field.strategic_thickness } else { country_thickness(field, layer.pixels[place]) })
         let center = if plane.thickness is .Some(_) { 0.0f32 } else { field.center }
-        let shape = thickness.to_bits().to_u64() << 32 | center.to_bits().to_u64()
-        if shape != last {
-            last = shape
-            last_radius = search_radius(fills.grid, thickness, center)
+        if last != .Some(thickness) {
+            last = .Some(thickness)
+            radius = search_radius(grid, thickness, center)
         }
         if area.pulses { layer.pulses = true }
-        layer.looks.push(Look { key: area.key, color: area.color, attributes: area.attributes, fx: area.alpha.to_u32() | (if area.pulses { 256u32 } else { 0 }), fill: area.fill.to_bits(), radius: last_radius, thickness: thickness.to_bits(), center: center.to_bits() })
+        let band = layer.bands.asks.place(field, thickness, center)
+        let look = Look { color: area.color, attributes: area.attributes, fx: area.alpha.to_u32() | (if area.pulses { 256u32 } else { 0 }), fill: area.fill.to_bits(), radius, thickness: thickness.to_bits(), center: center.to_bits() }
+        layer.looks.push(look)
+        for word in [look.color, band * layer.reach.stride / 4, layer.reach.stride, look.radius, look.attributes, look.fx, look.fill] { layer.words.push(word) }
     }
+}
+
+/// Marks the cells that differ from what is filled: far around a province that lies in another area, for the bands on both sides of its borders are others, and in a province whose area looks otherwise.
+priv fn CardLayer.mark_others(mut layer: CardLayer, fills: Fills, plane: Plane) {
+    let grid: view Grid = fills.grid
+    let far = std.num.min((fills.field.optimization_range.max(0.0f32) / FILL_CELL.to_f32()).ceil().to_u32(), std.num.max(grid.columns, grid.rows))
+    let halo = std.num.max(layer.reach.cap, far) + 1
+    for province in 0..std.num.min(plane.area_of.len(), grid.boxes.len()) {
+        let (place, old) = (plane.area_of[province].to_u64(), layer.area_of[province].to_u64())
+        if plane.areas[place].key != layer.areas[old].key || (place == 0) != (old == 0) {
+            layer.unfilled.around(grid.boxes[province], halo)
+            layer.unbound.around(grid.boxes[province], 1)
+        } else if place != 0 && layer.looks[place] != layer.before[old] { layer.unfilled.around(grid.boxes[province], 1) }
+    }
+}
+
+/// So many cells listed at once are most of the map, and then nobody asks which of them lie around which.
+priv const MANY_CELLS: u64 = 2048
+/// So many cells a picture fills if fewer in sight need it, first around these and then in the rest of the map: the game's own map is whole after 120 pictures, and a camera that moves finds it so.
+priv const CELLS_A_PICTURE: u64 = 384
+/// Lists for the card which cells it fills with this picture, all in sight that are not filled right and some that are not in sight, and in which it looks for borders before that: those around them where that is not done.
+priv fn CardLayer.list_cells(mut layer: CardLayer, grid: Grid, seen: CellMarks, around: CellMarks, every: CellMarks, mut writes: map.base.Writes) {
+    if !layer.is_sent { return }
+    layer.unfilled.move_to(seen, mut layer.now)
+    let left = layer.unfilled.move_some(around, CELLS_A_PICTURE.saturating_sub(layer.now.count()), mut layer.now)
+    let _ = layer.unfilled.move_some(every, left, mut layer.now)
+    layer.now.list(mut layer.list)
+    let count = layer.list.len()
+    if count == 0 { return }
+    writes.put(layer.listed[1], 0, layer.list)
+    writes.put(layer.listed[3], 0, fill_counts(grid, count.to_u32()))
+    if count > MANY_CELLS { layer.now.fill() } else {
+        layer.now.clear()
+        for cell in layer.list {
+            let (column, row) = (cell % grid.columns, cell / grid.columns)
+            layer.now.around(CellBox { left: column, top: row, right: column, bottom: row }, layer.reach.cap + 1)
+        }
+    }
+    layer.unbound.move_to(layer.now, mut layer.around)
+    layer.around.list(mut layer.list)
+    if !layer.list.is_empty() { writes.put(layer.listed[0], 0, layer.list) }
+    writes.put(layer.listed[2], 0, fill_counts(grid, layer.list.len().to_u32()))
+    layer.is_due = true
 }
 
 /// The style of a sea by its key. The styles rise by it.
@@ -344,174 +348,45 @@ fn style_at(styles: [record.derive.StyleOf], key: u32) -> Option<record.derive.S
     if at < styles.len() && styles[at].key == key { .Some(styles[at].style) } else { .None }
 }
 
-/// Gives every area a table of strengths, and sends the tables and regions that are not on the card. Whether a buffer had to grow.
-priv fn CardLayer.send_regions(mut layer: CardLayer, fills: Fills, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    layer.assign_bands()
-    let stride = layer.reach.stride.to_u64()
-    let bands_size = std.num.max(layer.slots.len(), 1) * stride
-    if bands_size > card.limits.storage_bytes || bands_size > card.limits.buffer_bytes { fail wgpu.CardFault { why: "${layer.slots.len()} exact alpha lookups of $stride bytes exceed the device storage limit ${card.limits.storage_bytes}", lost: false } }
-    let region_size = layer.looks.len() * REGION_BYTES
-    if region_size > card.limits.storage_bytes || region_size > card.limits.buffer_bytes { fail wgpu.CardFault { why: "${layer.looks.len()} political regions exceed the device storage limit ${card.limits.storage_bytes}", lost: false } }
-    let new_bands = layer.bands.fit(card, bands_size, 16 * stride)?
-    let new_regions = layer.regions.fit(card, region_size, 256 * REGION_BYTES)?
-    if new_bands || !layer.is_sent { for at in 0..layer.slots.len() { layer.slots[at].is_written = false } }
-    for at in 0..layer.slots.len() {
-        let slot = layer.slots[at]
-        if slot.is_written || !slot.is_used { continue }
-        layer.band.clear()
-        put_band(fills.field, std.f32.from_bits(slot.thickness), std.f32.from_bits(slot.center), layer.reach.stride, mut layer.band)
-        writes.put(layer.bands.buffer(), at * stride, layer.band)
-        layer.slots[at].is_written = true
-    }
-    layer.words.clear()
-    for place in 0..layer.looks.len() {
-        let look = layer.looks[place]
-        if look.radius == 0 {
-            for _ in 0..7 { layer.words.push(0) }
-            continue
-        }
-        for word in [look.color, layer.band_of[place] * layer.reach.stride / 4, layer.reach.stride, look.radius, look.attributes, look.fx, look.fill] { layer.words.push(word) }
-    }
-    if new_regions || !layer.is_sent || layer.words != layer.sent_words {
-        writes.put(layer.regions.buffer(), 0, layer.words)
-        layer.sent_words.clear()
-        layer.sent_words.append_copy(layer.words)
-    }
-    if !new_bands && !new_regions && !layer.group.is_empty() { return false }
-    let group = fills.kernel.group(card, [
-        layer.params, fills.ids.buffer, layer.mapping, layer.regions.buffer(), layer.bands.buffer(), layer.cells, fills.distances, if layer.is_sea { fills.seed } else { fills.nowhere }, layer.dirty
-    ])?
-    for before in layer.group { before.release() }
-    layer.group.clear()
-    layer.group.push(group)
-    true
-}
-
-/// A table that is on the card already is used again. A new band takes one that no area uses now.
-priv fn CardLayer.assign_bands(mut layer: CardLayer) {
-    for at in 0..layer.slots.len() { layer.slots[at].is_used = false }
-    map.reads.fill(mut layer.band_of, layer.looks.len(), std.u32.MAX)
-    for place in 1..layer.looks.len() {
-        let look = layer.looks[place]
-        if look.radius == 0 { continue }
-        if layer.slot_of(look) is .Some(at) {
-            layer.slots[at].is_used = true
-            layer.band_of[place] = at.to_u32()
-        }
-    }
-    let free: u64 = 0
-    for place in 1..layer.looks.len() {
-        let look = layer.looks[place]
-        if look.radius == 0 || layer.band_of[place] != std.u32.MAX { continue }
-        // Two areas of one size may both be new.
-        if layer.slot_of(look) is .Some(at) {
-            layer.band_of[place] = at.to_u32()
-            continue
-        }
-        while free < layer.slots.len() && layer.slots[free].is_used { free += 1 }
-        let slot = BandSlot { thickness: look.thickness, center: look.center, is_used: true, is_written: false }
-        if free == layer.slots.len() { layer.slots.push(slot) } else { layer.slots[free] = slot }
-        layer.band_of[place] = free.to_u32()
-    }
-}
-
-priv fn CardLayer.slot_of(layer: CardLayer, look: Look) -> Option<u64> { layer.slots.find_index({ slot => slot.thickness == look.thickness && slot.center == look.center }) }
-
-/// How far around a province that changed hands pixels can change.
-priv fn halo_of(grid: Grid, field: map.base.FieldDefines, cap: u32) -> u32 {
-    let far = std.num.min((field.optimization_range.max(0.0f32) / FILL_CELL.to_f32()).ceil().to_u32(), std.num.max(grid.columns, grid.rows))
-    std.num.max(cap + 1, far + 1)
-}
-
-/// Lists the cells that can differ from what the pictures show.
-priv fn CardLayer.mark(mut layer: CardLayer, grid: Grid, plane: Plane, same_areas: bool) {
-    if !layer.is_filled {
-        layer.list.clear()
-        for cell in 0..grid.cells() { layer.list.push(cell.to_u32()) }
-        return
-    }
-    layer.marks.clear()
-    if same_areas {
-        let any = false
-        map.reads.fill(mut layer.same, layer.looks.len(), 1u8)
-        for place in 1..layer.looks.len() { if layer.looks[place] != layer.before[place] {
-            layer.same[place] = 2
-            any = true
-        } }
-        if any { for province in 0..std.num.min(plane.area_of.len(), grid.boxes.len()) { if layer.same[plane.area_of[province].to_u64()] == 2 { layer.marks.around(grid.boxes[province], 1) } } }
-        layer.marks.list(mut layer.list)
-        return
-    }
-    map.reads.fill(mut layer.same, layer.looks.len(), 0u8)
-    for province in 0..std.num.min(plane.area_of.len(), grid.boxes.len()) {
-        let (place, old) = (plane.area_of[province].to_u64(), layer.area_of[province].to_u64())
-        let (key, old_key) = (plane.areas[place].key, layer.areas[old].key)
-        if key != old_key || (place == 0) != (old == 0) {
-            layer.marks.around(grid.boxes[province], layer.halo)
-            continue
-        }
-        if place == 0 { continue }
-        // Provinces of one area that all stay have one answer.
-        if layer.same[place] == 0 { layer.same[place] = if layer.looks[place] == layer.before[old] { 1 } else { 2 } }
-        if layer.same[place] == 2 { layer.marks.around(grid.boxes[province], 1) }
-    }
-    layer.marks.list(mut layer.list)
-}
-
-/// Whether every sea looks as the bands were worked out for.
-priv fn CardLayer.is_one_color(layer: CardLayer) -> bool {
-    for place in 1..layer.looks.len() {
-        let look = layer.looks[place]
-        if look.radius != 0 && (look.color != layer.no_color || look.fx != 0 || look.fill != 1.0f32.to_bits()) { return false }
-    }
-    true
-}
-
-/// Whether some area has one strength all over.
-priv fn CardLayer.has_gradient(layer: CardLayer) -> bool { layer.looks.any({ look => look.attributes & 1u32 << 24 != 0 }) }
-
-/// Has the card fill the cells, before anything is drawn with the pictures.
+/// Has the card make the bands and fill the cells that `prepare` has listed, before anything is drawn with the pictures.
 pub fn FillsView.run(view_: FillsView, fills: Fills, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if !view_.layers.any({ layer => layer.is_due }) { return }
+    let pass = encoder.compute("political fill")
     for at in 0..view_.layers.len() {
         let layer: view CardLayer = view_.layers[at]
-        if layer.halves == 0 || layer.group.is_empty() { continue }
-        let pass = encoder.compute("political fill")
-        pass.set_group(0, layer.group[0], [])
-        if !layer.is_seeded {
-            pass.set_pipeline(fills.kernel.boundaries)
-            pass.dispatch_indirect(layer.counts, 0)
-        }
-        if layer.measures { fills.kernel.measure(mut pass, layer.counts, layer.reach.cap) }
-        pass.set_pipeline(if layer.is_seeded { fills.kernel.field_seeded } else { fills.kernel.field })
+        if !layer.is_due { continue }
+        if layer.has_new_bands { layer.bands.run(fills.bands, mut pass) }
+        pass.set_group(0, layer.groups[0], [])
+        pass.set_pipeline(fills.kernel.boundaries)
+        pass.dispatch_indirect(layer.listed[2], 0)
+        fills.kernel.measure(mut pass, layer.listed[3], layer.reach.cap)
+        pass.set_pipeline(fills.kernel.field)
+        pass.set_group(0, layer.groups[1], [])
         pass.set_group(1, view_.outputs, [])
-        pass.dispatch_indirect(layer.counts, 0)
-        pass.end()
+        pass.dispatch_indirect(layer.listed[3], 0)
+    }
+    pass.end()
+}
+/// `run` was written down for the picture that goes to the card now.
+pub fn FillsView.has_run(mut view_: FillsView) {
+    for layer in mut view_.layers {
+        if layer.is_due { layer.has_new_bands = false }
+        layer.is_due = false
     }
 }
+
+/// Whether ground that nobody sees is still to be filled, so that the next picture shouldn't wait for somebody to move.
+pub fn FillsView.fills(view_: FillsView) -> bool { view_.layers.any({ layer => layer.halves != 0 && layer.unfilled.any() }) }
 
 /// Whether an area pulses, so that the map has to be drawn again while the hour stands still.
 pub fn FillsView.pulses(view_: FillsView) -> bool { view_.layers.any({ layer => layer.halves != 0 && layer.pulses }) }
 
 /// What was prepared last never reached the card: the next picture brings it again.
 pub fn FillsView.lost(mut view_: FillsView) {
-    for at in 0..view_.layers.len() {
-        view_.layers[at].is_sent = false
-        view_.layers[at].is_filled = false
+    for layer in mut view_.layers {
+        layer.is_sent = false
+        layer.is_due = false
     }
-}
-
-/// Has the next picture fill every cell, whatever is held. For a check that compares both ways.
-pub fn FillsView.refill(mut view_: FillsView) { for at in 0..view_.layers.len() { view_.layers[at].is_filled = false } }
-
-/// How many cells the last `prepare` marked in both halves together, of how many: for reports.
-pub fn FillsView.marked(view_: FillsView) -> (u64, u64) {
-    let (sum, all): (u64, u64) = (0, 0)
-    for at in 0..view_.layers.len() {
-        if view_.layers[at].halves == 0 { continue }
-        sum += view_.layers[at].count.to_u64()
-        all += view_.layers[at].marks.columns * view_.layers[at].marks.rows
-    }
-    (sum, all)
 }
 
 /// The stripes of a view. Their picture is as large as the map, 46 MB for the game's own, so a view has one only while `Stripes.any` is

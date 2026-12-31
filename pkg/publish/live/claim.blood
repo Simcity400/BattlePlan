@@ -38,6 +38,17 @@ pub fn Claim.give_back(move claim: Claim) needs { publish.Outside } {
     std.sys.Fs.close_quiet(move fd)
 }
 
+/// Whether the file is still the one that was read, down to its last byte's place.
+fn Claim.is_as_read(claim: Claim, container: record.file.Container) -> bool needs { publish.Outside } {
+    let .Ok(now) = try std.sys.Fs.stat_fd(claim.fd) else { return false }
+    now.len == claim.length && sys.opened.are_same(claim.fd, container.file()) && container.still_holds()
+}
+
+/// Whether `path` still leads to the file that is held.
+fn Claim.is_at(claim: Claim, path: str) -> bool needs { std.sys.Fs } { sys.opened.is_at(claim.fd, path) }
+/// Removes the file that is held, if `path` leads to it.
+fn Claim.remove(claim: Claim, path: str) needs { std.sys.Fs, sys.places.Native } { remove_own(claim.fd, path) }
+
 /// Adds something as one more revision. `container` came with the claim. Whoever rewrote the file in its place meanwhile, without asking whether somebody writes it, gets it as he
 /// left it: nothing is written when it doesn't end where it did, or its root is another one. The root names the campaign and everything else by their checks.
 pub fn Claim.write(move claim: Claim, container: record.file.Container, added: Added) -> Revised needs { publish.Outside } fails { Failed } { claim.write_all(container, added, .None)? }

@@ -7,6 +7,9 @@ namespace derived.economy
 priv const DAY: i32 = 24
 /// The hours by which two readings of the same day can lie apart.
 priv const LAG: i32 = 23
+/// The hour of the day at which a country's day of fuel ends for us. The amounts are read in every hour now and were read at this one before: days of old and new recordings lie alike, and between two of them the last one stands.
+priv const DAY_ENDS: i32 = 17
+priv fn ends_day(hour: i32) -> bool { game.number.rem_euclid_i32(hour, DAY) == DAY_ENDS }
 
 /// What was so from which hour on, for the last day. The last step that began before the day still counts.
 priv struct Steps<T> { steps: Vec<(i32, T)> }
@@ -79,6 +82,7 @@ pub fn FuelDays.new() -> FuelDays {
 }
 
 priv const FUEL_DAY: u64 = derived.kit.columns(.CountryFuel, "ring_gain_raw ring_consumed_raw ring_other_raw ring_received_0_raw ring_received_1_raw ring_received_2_raw award_day")
+priv const TOLD_HOUR: u64 = derived.kit.column(.FuelDays, "read_hour")
 priv const FUEL_OWNER: u64 = derived.kit.column(.States, "owner")
 priv const FUEL_SLOT: u64 = derived.kit.column(.Countries, "canonical_slot")
 priv const CAMPAIGN_START: u64 = derived.kit.column(.Campaign, "start")
@@ -250,7 +254,7 @@ priv fn is_near(kept: Option<i32>, read: i32) -> bool { kept is .Some(hour) && r
 /// nothing; the inner one is a day in between that this one takes the place of.
 priv fn FuelDays.keep(mut writer: FuelDays, country: u32, read: i32) -> Option<Option<i32>> {
     let kept = writer.kept.get_cloned(country) ?? KeptDays { regular: .None, any: .None, pending: .None }
-    let is_regular = record.tables.Table.CountryFuel.is_refresh(read)
+    let is_regular = ends_day(read)
     let is_blocked = is_near(if is_regular { kept.regular } else { kept.any }, read)
     let overlapped: Option<i32> = .None
     if !is_blocked {
@@ -309,13 +313,22 @@ priv fn FuelDays.day_of(mut writer: FuelDays, fuel: record.tables.domains.econom
     row
 }
 
-/// Takes the days of all countries that this hour read.
+/// The hour at which the day ended that is told of this country.
+priv fn told_hour(out: derived.kit.Rows, country: uint.U128) -> Option<i32> {
+    let days = out.table(.FuelDays)
+    let at = days.find(country)
+    if at == derived.kit.NONE { return .None }
+    let hour = derived.kit.number(days, at, TOLD_HOUR)?
+    .Some(hour.to_i32())
+}
+/// Takes the days of all countries that this hour read. At another hour than the one that ends a day only those are taken whose last one is a day ago or more: at the beginning of a run, and when the hour itself was missed.
 priv fn FuelDays.read_days(mut writer: FuelDays, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
     let rows = hour.table(.CountryFuel)
     let live: Set<u32> = Set.new()
     for slot in derived.kit.slots_of(rows) {
+        let _ = live.insert(rows.key(slot).low_u64().to_u32())
+        if !ends_day(hour.hour) && is_near(told_hour(out, rows.key(slot)), hour.hour) { continue }
         let fuel = hour.row<record.tables.domains.economy.CountryFuelRow>(rows, slot, FUEL_DAY)?
-        let _ = live.insert(fuel.country)
         out.put(.FuelDays, writer.day_of(fuel, hour.hour))
     }
     for country in writer.kept.keys_cloned() { if !live.contains(country) { let _ = writer.kept.remove(country) } }

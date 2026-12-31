@@ -154,7 +154,10 @@ priv fn seen_battles_noted(on: campaign.open.Campaign, line: u64, mut notes: Not
         let .Some(run) = places.get_cloned(stretch.run) else { continue }
         let .Some(found) = battles_in(on.found[run]) else { continue }
         for own in ended_in(found, run, stretch.first, stretch.last) {
-            let whole: Option<record.file.RunHour> = if own.whole is .Some(at) { .Some(record.file.RunHour { run: stretch.run, hour: at.hour }) } else if latest.get_cloned(own.key) is .Some(before) { before.whole } else { .None }
+            let whole: Option<record.file.RunHour> = if own.whole is .Some(at) { .Some(record.file.RunHour { run: stretch.run, hour: at.hour }) }
+                else if latest.get_cloned(own.key) is .Some(before) {
+                    if knows_crew(before.sight) { .Some(record.file.RunHour { run: on.found[before.run].run, hour: before.end }) } else { before.whole }
+                } else { .None }
             latest.insert(own.key, SeenBattle { whole, ..own.clone() })
         }
     }

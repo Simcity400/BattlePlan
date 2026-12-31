@@ -34,13 +34,24 @@ pub enum Inner {
     Moved(draw.marks.Point)
     Left
     Pressed { at: draw.marks.Point, button: window.input.Button, mods: window.input.Mods }
-    Released { at: draw.marks.Point, button: window.input.Button, mods: window.input.Mods }
+    /// A lost capture ends the press without activating anything at the last pointer position.
+    Released { at: draw.marks.Point, button: window.input.Button, mods: window.input.Mods, is_lost: bool }
     Wheel { at: draw.marks.Point, by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods }
     Tab { back: bool }
     Key { key: window.input.Key, mods: window.input.Mods, repeat: bool }
     Typed(window.input.Event)
     Focused(bool)
 }
+
+@derive(Copy)
+priv struct Step { at: draw.marks.Point, time: f64 }
+/// `speed`: in points a second.
+@derive(Copy)
+priv struct Thrown { from: draw.marks.Point, speed: draw.marks.Point, since: f64 }
+/// What counts for the speed at the end, in seconds, and how what was thrown gets slower, as egui has it.
+priv const SWEEP_SECONDS: f64 = 0.1
+priv const FRICTION: f32 = 1000.0f32
+priv const SLOWEST: f32 = 20.0f32
 
 @derive(Copy)
 priv struct Ended { is_click: bool, count: u32, button: window.input.Button, mods: window.input.Mods, at: draw.marks.Point }
@@ -76,6 +87,10 @@ pub struct Router {
     priv clicked_before: f64
     priv fingers: Vec<u64>
     pub has_touch: bool
+    /// Where a finger came down that may scroll, and where it was within the last moments; what it threw goes on for a while.
+    priv swept_from: Option<draw.marks.Point>
+    priv steps: Vec<Step>
+    priv thrown: Option<Thrown>
     // Of one turn.
     priv near: Vec<Near>
     priv shown_before: Vec<draw.marks.Key>
@@ -85,7 +100,7 @@ pub struct Router {
 priv const LONG_AGO: f64 = -1000000.0
 
 pub fn Router.new() -> Router {
-    Router { hovered: [], under: [], clicking: .None, dragging: .None, dragged: .None, focused: .None, is_led_by_keys: true, quiet: .None, inner: .None, holder: .None, at: .None, was: .None, down: [false; 5], from: .None, since: .None, moved_far: false, was_dragging: false, clicked_at: .None, clicked: LONG_AGO, clicked_before: LONG_AGO, fingers: [], has_touch: false, near: [], shown_before: [], is_pressed: false, ended: [] }
+    Router { hovered: [], under: [], clicking: .None, dragging: .None, dragged: .None, focused: .None, is_led_by_keys: true, quiet: .None, inner: .None, holder: .None, at: .None, was: .None, down: [false; 5], from: .None, since: .None, moved_far: false, was_dragging: false, clicked_at: .None, clicked: LONG_AGO, clicked_before: LONG_AGO, fingers: [], has_touch: false, swept_from: .None, steps: [], thrown: .None, near: [], shown_before: [], is_pressed: false, ended: [] }
 }
 
 pub fn Router.is_hovered(r: Router, key: draw.marks.Key) -> bool { r.hovered.contains(key) }
@@ -132,6 +147,7 @@ pub fn next_turn(events: [window.input.Event]) -> u64 {
 }
 /// When to look again without an event: when a press has lasted too long to be a click.
 pub fn Router.due(r: Router, now: f64) -> Option<f64> {
+    if r.thrown is .Some(_) { return .Some(0.0) }
     if !r.any_down() || r.moved_far { return .None }
     if r.since is .Some(since) { if now - since <= CLICK_SECONDS { return .Some(since + CLICK_SECONDS - now) } }
     .None
@@ -150,6 +166,7 @@ pub fn Router.turn(mut r: Router, layers: [Layer], events: [window.input.Event],
         r.let_go(mut told)
     }
     r.check_focus(layers, mut told)
+    r.go_on_sweeping(layers, now, mut told)
     let is_shut = has_popup(layers)
     for event in events { r.note_led(event) }
     // A button ends a turn, so what was typed came before it and goes to what had the keyboard then.
@@ -203,6 +220,7 @@ fn Router.point(mut r: Router, layers: [Layer], event: window.input.Event, is_sh
     match event {
         .Moved(p) => {
             let at = point_of(p)
+            r.sweep(layers, at, now, mut told)
             r.enter(if r.holder is .Some(_) { r.holder } else { inner_at(layers, at, is_shut) }, mut told)
             r.was = .Some(at)
             if r.holder is .Some(_) || r.inner is .Some(_) && !r.any_down() {
@@ -224,8 +242,12 @@ fn Router.point(mut r: Router, layers: [Layer], event: window.input.Event, is_sh
             if touch is .Down { if !r.fingers.contains(finger) { r.fingers.push(finger) } } else { if !(touch is .Moved) { r.fingers.retain { one => one != finger } } }
             if touch is .Lost { r.let_go(mut told) }
         }
-        .Focused(on) => if !on { r.let_go(mut told) }
+        .Focused(on) => if !on {
+            r.let_go(mut told)
+            r.thrown = .None
+        }
         .Wheel { by, unit, mods } => {
+            r.thrown = .None
             let .Some(at) = r.at else { return }
             let way = draw.marks.Point { x: by.x, y: by.y }
             let into = if r.holder is .Some(_) { r.holder } else { inner_at(layers, at, is_shut) }
@@ -242,10 +264,53 @@ fn covering(layers: [Layer], at: draw.marks.Point) -> Option<draw.marks.Key> {
     }
     .None
 }
+/// A finger that holds nothing which can be dragged scrolls what it came down on, a widget's page included. The way that made it more than a click counts too.
+priv fn Router.sweep(mut r: Router, layers: [Layer], at: draw.marks.Point, now: f64, mut told: Vec<Told>) {
+    let .Some(from) = r.swept_from else { return }
+    let is_held = r.dragging is .Some(_) || r.dragged is .Some(_) || r.holder is .Some(_) && covering(layers, from) is .Some(_)
+    if is_held || r.steps.is_empty() {
+        r.swept_from = .None
+        return
+    }
+    let last = r.steps[r.steps.len() - 1].at
+    if r.steps.len() == 1 && distance(from, at) <= CLICK_SLOP { return }
+    told.push(swept(layers, from, draw.marks.Point { x: at.x - last.x, y: at.y - last.y }))
+    r.steps.push(Step { at, time: now })
+}
+priv fn swept(layers: [Layer], from: draw.marks.Point, by: draw.marks.Point) -> Told { .Wheel { layer: covering(layers, from), at: from, by, unit: .Points, mods: window.input.Mods {} } }
+/// The finger goes up. One that rested before has thrown nothing.
+priv fn Router.end_sweep(mut r: Router, now: f64) {
+    let .Some(from) = std.mem.replace(mut r.swept_from, .None) else { return }
+    let has_swept = r.steps.len() > 1
+    r.steps.retain { step => now - step.time <= SWEEP_SECONDS }
+    if has_swept && r.steps.len() > 1 {
+        let (first, last) = (r.steps[0], r.steps[r.steps.len() - 1])
+        let took = (now - first.time).to_f32()
+        if took > 0.01 { r.thrown = .Some(Thrown { from, speed: draw.marks.Point { x: (last.at.x - first.at.x) / took, y: (last.at.y - first.at.y) / took }, since: now }) }
+    }
+    r.steps.clear()
+}
+priv fn slowed(speed: f32, by: f32) -> f32 { if by > speed.abs() || speed.abs() < SLOWEST { 0.0 } else if speed > 0.0 { speed - by } else { speed + by } }
+priv fn Router.go_on_sweeping(mut r: Router, layers: [Layer], now: f64, mut told: Vec<Told>) {
+    let .Some(own) = r.thrown else { return }
+    let passed = (now - own.since).min(SWEEP_SECONDS).to_f32()
+    if passed <= 0.0 { return }
+    let speed = draw.marks.Point { x: slowed(own.speed.x, FRICTION * passed), y: slowed(own.speed.y, FRICTION * passed) }
+    r.thrown = .None
+    if speed.x == 0.0 && speed.y == 0.0 { return }
+    r.thrown = .Some(Thrown { from: own.from, speed, since: now })
+    told.push(swept(layers, own.from, draw.marks.Point { x: speed.x * passed, y: speed.y * passed }))
+}
 fn button_place(button: window.input.Button) -> u64 { match button { .Primary => 0, .Secondary => 1, .Middle => 2, .Back => 3, .Forward => 4 } }
 priv fn Router.press(mut r: Router, layers: [Layer], at: draw.marks.Point, button: window.input.Button, pressed: bool, mods: window.input.Mods, is_shut: bool, now: f64, mut told: Vec<Told>) {
     r.at = .Some(at)
     r.was = .Some(at)
+    r.thrown = .None
+    if !pressed { r.end_sweep(now) } else if button is .Primary && !r.fingers.is_empty() {
+        r.swept_from = .Some(at)
+        r.steps.clear()
+        r.steps.push(Step { at, time: now })
+    }
     let was_down = r.any_down()
     if pressed && !was_down {
         r.enter(inner_at(layers, at, is_shut), mut told)
@@ -256,7 +321,7 @@ priv fn Router.press(mut r: Router, layers: [Layer], at: draw.marks.Point, butto
         if pressed {
             r.focus(layers, .Some(key), mut told)
             told.push(.Into { key, what: .Pressed { at, button, mods } })
-        } else { told.push(.Into { key, what: .Released { at, button, mods } }) }
+        } else { told.push(.Into { key, what: .Released { at, button, mods, is_lost: false } }) }
         if !r.any_down() {
             r.holder = .None
             r.enter(inner_at(layers, at, is_shut), mut told)
@@ -305,7 +370,7 @@ pub fn Router.let_go(mut r: Router, mut told: Vec<Told>) {
         let at = r.was ?? draw.marks.Point {}
         let buttons: [window.input.Button; 5] = [.Primary, .Secondary, .Middle, .Back, .Forward]
         for i in 0..5u64 {
-            if r.down[i] { told.push(.Into { key, what: .Released { at, button: buttons[i], mods: window.input.Mods {} } }) }
+            if r.down[i] { told.push(.Into { key, what: .Released { at, button: buttons[i], mods: window.input.Mods {}, is_lost: true } }) }
         }
         r.enter(.None, mut told)
     }
@@ -317,6 +382,8 @@ pub fn Router.let_go(mut r: Router, mut told: Vec<Told>) {
     r.from = .None
     r.since = .None
     r.was_dragging = false
+    r.swept_from = .None
+    r.steps.clear()
     r.ended.clear()
 }
 
@@ -357,7 +424,8 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
             r.clicking = .Some(p.key)
             r.press_field(layers, p, mut told)
         }
-        if r.dragging is .None && hits.drag is .Some(p) {
+        // A field that a finger has not chosen yet is not marked by it: what it draws over the field scrolls the page.
+        if r.dragging is .None && hits.drag is .Some(p) && !(p.sense.types && !r.fingers.is_empty() && r.focused != .Some(p.key)) {
             r.dragging = .Some(p.key)
             r.press_field(layers, p, mut told)
         }

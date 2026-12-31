@@ -1,0 +1,16 @@
+{
+ "about": "No click on Play or Pause is lost: at once behind a jump, behind the end of a drag, behind another page, and three in the same instant",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"seek": 5}, 2], "so": ["line = box(it, 'Campaign Timeline', 'Slider')", "play = middle(box(it, 'Play', 'Button'))", "it.app.playback.state == 'paused'"]},
+  {"play": [{"opened": "$(campaign)"}, {"seek": 5}, 2,
+    {"seek": 9}, {"click": "$(play)"}, 1, {"snapshot": "jumped"}, {"click": "$(play)"}, 1, {"snapshot": "jumped_off"},
+    {"down": "$(at(line, 0.2, 0.5))"}, {"move": "$(at(line, 0.3, 0.5))"}, {"up": "$(at(line, 0.3, 0.5))"}, {"click": "$(play)"}, 1, {"snapshot": "dragged"}, {"click": "$(play)"}, 1, {"snapshot": "dragged_off"},
+    {"press": "Politics"}, {"click": "$(play)"}, 1, {"snapshot": "turned"}, {"click": "$(play)"}, 1, {"snapshot": "turned_off"},
+    {"click": "$(play)"}, {"click": "$(play)"}, {"click": "$(play)"}, 1, {"snapshot": "thrice"}],
+   "so": [
+    "[one.app.playback.state for one in (jumped, dragged, turned, thrice)] == ['playing'] * 4",
+    "[one.app.playback.state for one in (jumped_off, dragged_off, turned_off)] == ['paused'] * 3"]}
+ ]
+}

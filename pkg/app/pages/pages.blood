@@ -35,6 +35,11 @@ pub fn OwnPages.hear(mut own: OwnPages, mut s: app.menus.Surfaces, given: Given,
     own.releases.hear(mut s, given, router, mut wishes)
     hear_welcome(mut s, given, mut wishes)
     hear_leaving(mut s, given, mut wishes)
+    let warning = disabled_key()
+    for one in s.heard(warning) {
+        if one is .Closed(_) || one is .Pressed { .. } { wishes.push(app_wish(.Notice(.Dismiss(.Refusal("simulator"))))) }
+        if one is .Pressed { key, .. } && key == ui.controls.action_key(warning) { wishes.push(app_wish(.Go(.Settings(.Labs)))) }
+    }
     if own.failed.is_empty() { return }
     for one in s.heard(OwnSurface.Failure.key()) {
         if one is .Closed(_) { own.failed.clear() }
@@ -55,8 +60,16 @@ pub fn OwnPages.show(mut own: OwnPages, mut s: app.menus.Surfaces, given: Given,
     own.editor.show(mut s, given, look, router, window, now, dt)
     own.hangar.show(mut s, given, look)
     own.releases.show(mut s, given, look, router, window)
+    if given.app.notices().about(.Refusal("simulator")) is .Some(notice) && notice.text == settings.app.SIMULATOR_OFF {
+        let key = disabled_key()
+        let width = s.dialog_room(ui.popup.Extent { width: look.c().modal_width, height: look.c().popover_min_size }).width
+        s.dialog(key, app.menus.Dialog { label: "Labs", width, radius: .Some(look.c().overlay_radius) }, draw.marks.Stamp.of(key)) { mut m =>
+            m.warning(key, notice.text, false, .Some("Open Labs"), .None, true)
+        }
+    }
     show_leaving(mut s, given)
 }
+priv fn disabled_key() -> draw.marks.Key { draw.marks.Key.of("disabled experiment") }
 /// Draws what they draw themselves, for `Surfaces.build`: the lights on what a colour is used for, and the box around what is pointed at with Inspect. `false`: the room
 /// belongs to somebody else. 20 us for 50 places, only when they are others or fade.
 pub fn OwnPages.draw(own: OwnPages, room: app.menus.Room, mut out: draw.marks.Out, look: app.bars.Look) -> bool needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {

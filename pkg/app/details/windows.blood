@@ -129,9 +129,14 @@ priv fn DetailWindows.follow(mut windows: DetailWindows, given: Given) {
             windows.open.swap(count, windows.open.len() - 1)
         }
         if windows.open[count].shown != now[i].shown {
-            windows.open[count].shown = now[i].shown.clone()
+            let before = std.mem.replace(mut windows.open[count].shown, now[i].shown.clone())
             windows.open[count].begin_anew()
-            if windows.open[count].is_game() { windows.open[count].games[0].begin_anew() }
+            if windows.open[count].is_game() {
+                if before.is_same_history(now[i].shown) {
+                    windows.open[count].games[0].read_anew()
+                    windows.keep_stage(before, now[i].shown)
+                } else { windows.open[count].games[0].begin_anew() }
+            }
         }
         windows.open[count].hour = hour_of(now[i], given.app)
         count += 1
@@ -141,24 +146,45 @@ priv fn DetailWindows.follow(mut windows: DetailWindows, given: Given) {
         windows.let_go(move last)
     }
 }
-/// A window was closed. That of a battle fades out if anybody sees it; the sheet of any other goes with the next `send`.
+/// Sheet and game scene rise together. A closing window stays where it was last seen.
+priv fn Held.picture_rect(held: Held) -> draw.marks.Rect {
+    if held.battles.is_empty() { return held.rect }
+    held.rect.moved(0.0, held.battles[0].coming.below)
+}
+/// A closed battle can fade only as a whole. The live map returns to the page at once,
+/// so a window that borrowed it leaves with it.
 priv fn DetailWindows.let_go(mut windows: DetailWindows, move held: Held) {
-    let Held { battles, games, shown, sheet, sheet_id, rect, is_seen, .. } = move held
+    let rect = held.picture_rect()
+    let Held { id: window, battles, games, shown, sheet, sheet_id, is_seen, .. } = move held
     for own in move games {
         let g = own
         if !g.hours.is_empty() && windows.stage_of(shown) is .Some(i) { windows.stages[i].kept = g.give_hours() }
     }
+    let sea: Vec<draw.marks.ArtId> = []
+    let scene: Option<(settings.details.DetailId, draw.marks.Rect, f32)> = .None
     for b in battles {
-        for tile in b.sea.tiles { windows.free_art.push(tile.1) }
+        if b.shows_game() && b.arranged is .Some(layout) { scene = .Some((window, layout.game.moved(rect.x0, rect.y0), layout.scale)) }
+        for tile in b.sea.tiles { sea.push(tile.1) }
         for art in b.sea.free { windows.free_art.push(art) }
     }
-    let .Some(id) = sheet_id else { return }
-    if battles.is_empty() || !is_seen || !windows.is_shown || windows.is_reduced {
+    if sheet_id is .Some(id) {
+        if !battles.is_empty() && is_seen && windows.is_shown && !windows.is_reduced && windows.lent != .Some(window) {
+            let shade = sheet.opacity()
+            windows.going.push(Going { sheet, id, rect, shade, scene, sea })
+            return
+        }
         windows.gone.push(id)
-        return
     }
-    let shade = sheet.opacity()
-    windows.going.push(Going { sheet, id, rect, shade })
+    windows.free_art.append_cloned(sea)
+}
+/// A closed scene stays on the card only while its sheet fades away.
+pub fn DetailWindows.fading_scene(windows: DetailWindows, id: settings.details.DetailId) -> Option<f32> {
+    for g in windows.going { if g.scene is .Some(own) && own.0 == id { return .Some(g.sheet.opacity()) } }
+    .None
+}
+pub fn DetailWindows.scene_opacity(windows: DetailWindows, id: settings.details.DetailId) -> f32 {
+    if windows.find(id) is .Some(at) { return windows.open[at].sheet.opacity() }
+    windows.fading_scene(id) ?? 1.0
 }
 /// Leads those on that fade out.
 priv fn DetailWindows.fade_out(mut windows: DetailWindows, look: app.bars.Look, now: f64) needs { sys.maths.C64 } {
@@ -166,7 +192,10 @@ priv fn DetailWindows.fade_out(mut windows: DetailWindows, look: app.bars.Look, 
     let before = std.mem.replace(mut windows.going, [])
     for own in move before {
         let g = own
-        if !windows.is_shown || g.step(now, look.is_reduced, look.cx) { windows.gone.push(g.id) } else { windows.going.push(g) }
+        if !windows.is_shown || g.step(now, look.is_reduced, look.cx) {
+            windows.gone.push(g.id)
+            windows.free_art.append_cloned(g.sea)
+        } else { windows.going.push(g) }
     }
 }
 // Loops and no closures over `Held` in all of this: so much can be reached from its type by now that the compiler gives up looking for a closure in it and refuses the function
@@ -215,7 +244,6 @@ pub fn DetailWindows.feed_covers(windows: DetailWindows, mut into: draw.marks.Di
 /// Also what a press or a key does to a window that is still on its way. 0.5 us when nothing was meant for them; a wheel or a drag takes no memory; a changed setting
 /// copies all settings.
 pub fn DetailWindows.hear(mut windows: DetailWindows, told: [ui.route.Told], given: Given, look: app.bars.Look, router: ui.route.Router, now: f64, mut wishes: Vec<app.bars.Wish>) needs { draw.text.Measure, sys.maths.C64 } {
-    let _ = now
     windows.follow(given)
     if !given.is_shown { return }
     windows.watch_waiting(told, given, router)
@@ -232,7 +260,7 @@ pub fn DetailWindows.hear(mut windows: DetailWindows, told: [ui.route.Told], giv
                 if button is .Primary { windows.press(key, at, mods, given, look, mut wishes) }
             }
             .Into { key, what } => if key == given.map { if what is .Pressed { .. } && windows.lent is .Some(id) { raise(id, given, mut wishes) } } else if windows.who(.Some(key)) is .Some(own) && windows.open[own.0].is_game() {
-                windows.game_told(own.0, what, arrived == .Some(key), given, look, mut wishes)
+                windows.game_told(own.0, what, arrived == .Some(key), given, look, mut wishes, now)
             }
             .Clicked { key, by_keys, mods, .. } => if windows.who(.Some(key)) is .Some(own) {
                 if windows.open[own.0].is_game() {
@@ -243,14 +271,14 @@ pub fn DetailWindows.hear(mut windows: DetailWindows, told: [ui.route.Told], giv
                     windows.act(own.0, own.1, by_keys, given, mut wishes)
                 }
             }
-            .Typed { to, what } => if windows.who(.Some(to)) is .Some(own) { windows.type_in_game(own.0, what) }
+            .Typed { to, what } => if windows.who(.Some(to)) is .Some(own) { windows.type_in_game(own.0, what, now, mut wishes) }
             .DragBegan { key, from, .. } => if windows.who(.Some(key)) is .Some(own) { if own.1 is .Title { windows.open[own.0].drag_at = .Some(from) } }
             .Dragged { key, at } => if windows.who(.Some(key)) is .Some(own) { windows.drag(own.0, own.1, at, look, mut wishes) }
             .DragEnded { key, .. } => if windows.who(.Some(key)) is .Some(own) {
                 windows.open[own.0].drag_at = .None
                 windows.open[own.0].grab = .None
             }
-            .Key { to, key, mods, .. } => windows.key(to, key, mods, given, look, mut wishes)
+            .Key { to, key, mods, .. } => windows.key(to, key, mods, given, look, now, mut wishes)
             .Wheel { layer, by, unit, mods, .. } => if windows.who(layer) is .Some(own) { if windows.open[own.0].battles.is_empty() { windows.wheel_on(own.0, by, unit, look) } else { windows.open[own.0].wheel_battle(by, unit, mods, router, look) } }
             .Focused { from, to } => {
                 arrived = to
@@ -416,7 +444,7 @@ priv fn DetailWindows.pin(mut windows: DetailWindows, held: u64, given: Given, m
         .Ok(plan) => windows.pins.push(Pinning { on: begin_pin(given.app, mut wishes), plan })
     }
 }
-fn DetailWindows.key(mut windows: DetailWindows, to: Option<draw.marks.Key>, key: window.input.Key, mods: window.input.Mods, given: Given, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>) {
+fn DetailWindows.key(mut windows: DetailWindows, to: Option<draw.marks.Key>, key: window.input.Key, mods: window.input.Mods, given: Given, look: app.bars.Look, now: f64, mut wishes: Vec<app.bars.Wish>) {
     if key is .Escape && given.app.details().waiting() is .Some(waiting) {
         wishes.push(wish_of(.Close(waiting.id)))
         return
@@ -426,9 +454,20 @@ fn DetailWindows.key(mut windows: DetailWindows, to: Option<draw.marks.Key>, key
     let id = windows.open[held].id
     if windows.open[held].is_game() {
         // A name that is being written takes every key.
-        if windows.open[held].games[0].state.name_key(key, mods) {
-            if !windows.open[held].games[0].state.is_typing() { wishes.push(.Focus(.Some(draw.acts.DetailAct.Body.key(id.number)))) }
-            return
+        let editing = windows.open[held].games[0].state.name_key(key, mods, now)
+        if editing && !windows.open[held].games[0].state.is_typing() { wishes.push(.Focus(.Some(draw.acts.DetailAct.Body.key(id.number)))) }
+        // The installed dialogs bind Return and Escape even with the keyboard in their edit box.
+        if editing || own.1 is .Body {
+            let dialog = !windows.open[held].games[0].state.seen.presets.dialog.is_empty()
+            if dialog && key is .Escape {
+                windows.apply_preset(held, .Back, given, mut wishes)
+                return
+            }
+            if dialog && key is .Enter && !windows.open[held].games[0].state.is_committing {
+                windows.apply_preset(held, .Confirm, given, mut wishes)
+                return
+            }
+            if editing { return }
         }
         if key is .Escape && windows.open[held].games[0].back() { return }
     }
@@ -526,7 +565,7 @@ pub fn DetailWindows.show(mut windows: DetailWindows, given: Given, look: app.ba
     windows.is_reduced = look.is_reduced
     windows.fade_out(look, now)
     windows.is_opening = given.app.details().waiting() is .Some(_)
-    windows.finish_saving(given.app.settings().value().windows.designs)
+    windows.finish_saving(given.app.settings().value().windows.designs, mut wishes)
     for own in std.mem.replace(mut windows.unsaid, []) { skip(GAME_WINDOWS, own, .None) }
     tell_windows(given, mut wishes)
     windows.finish_pins(given, mut wishes)
@@ -563,14 +602,16 @@ priv fn Held.show_battle(mut h: Held, window: settings.details.Window, given: Gi
     let wanted = h.follow_battle(window, given, look, note, dt, now, { hour, slot => countries(hour, .Slot(slot)) })
     if wanted is .Some(rect) { wishes.push(wish_of(.Resize(settings.details.Resized { id: h.id, rect }))) }
     if h.battles[0].closes { wishes.push(wish_of(.Close(h.id))) }
-    let is_settled = h.battles[0].is_settled
-    h.battles[0].coming.step(is_settled, now, look.is_reduced, look.cx)
+    // The time spent reading the scene counts towards the opening motion. Wait
+    // for the scene before revealing the window, even when the motion is over.
+    let has_size = (!h.battles[0].told.is_empty() || window.late) && !h.is_resizing
+    h.battles[0].coming.step(has_size, now, look.is_reduced || has_map, look.cx)
     h.sheet.set_opacity(h.battles[0].coming.shade)
     let _ = h.scroll.tick(dt, h.most(), look.is_reduced, draw.style.scroll_eps(look.scale), look.cx.tokens)
     h.point_at_game(router, look.scale)
     h.battles[0].fill_ask(h.id, look.scale)
     h.place_battle(given.room, if has_map && h.battles[0].is_map_shown() { .Some(given.map) } else { .None }, look)
-    if h.battles[0].is_busy() && window.seen && !look.is_reduced { .Some(now + next_pulse(now, look.cx).to_f64()) } else { .None }
+    if h.battles[0].is_busy() && window.seen && !(look.is_reduced && h.battles[0].phase is .Some(_)) { .Some(now + next_pulse(now, look.cx).to_f64()) } else { .None }
 }
 /// A window of facts or a commander's in this turn.
 priv fn Held.show_lines(mut h: Held, window: settings.details.Window, given: Given, look: app.bars.Look, dt: f32, mut wishes: Vec<app.bars.Wish>, countries: (Whom) -> Option<CountryNamed>) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -645,8 +686,7 @@ pub fn DetailWindows.send(mut windows: DetailWindows, mut store: draw.card.Store
     let clip = scaled(windows.within, windows.scale)
     for held in mut windows.open {
         if !held.is_seen || !held.is_laid() { continue }
-        let below: f32 = if held.battles.is_empty() { 0.0 } else { held.battles[0].coming.below }
-        let place = draw.card.Placement { rect: held.rect.moved(0.0, below), clip: .Some(clip) }
+        let place = draw.card.Placement { rect: held.picture_rect(), clip: .Some(clip) }
         if held.sheet_id is .None {
             let added = try store.add(place)
             if added is .Err(why) { refused.push("A detail window couldn’t be drawn: ${why.why}") }
@@ -673,7 +713,8 @@ pub fn DetailWindows.steps(mut windows: DetailWindows, first: u32, mut steps: Ve
     for held in mut windows.open {
         if !held.is_seen { continue }
         let .Some(id) = held.sheet_id else { continue }
-        let rect = held.rect.clipped(.Some(clip))
+        let picture = held.picture_rect()
+        let rect = picture.clipped(.Some(clip))
         if rect.is_empty() { continue }
         if held.is_game() && held.game_pane() is .Some(own) {
             // Of the game's window no more is seen than the app's window has room for.
@@ -698,7 +739,7 @@ pub fn DetailWindows.steps(mut windows: DetailWindows, first: u32, mut steps: Ve
         let .Some(arranged) = held.battles[0].arranged else { continue }
         if held.battles[0].shows_game() {
             let number = first + windows.panes.len().to_u32()
-            if pane_at(.Battle(held.id), arranged.game.moved(held.rect.x0, held.rect.y0), arranged.scale, clip) is .Some(own) {
+            if pane_at(.Battle(held.id), arranged.game.moved(picture.x0, picture.y0), arranged.scale, clip) is .Some(own) {
                 steps.push(.Other { number, area: own.area })
                 if held.battles[0].has_news { news.push(draw.card.News { number, area: own.area }) }
                 windows.panes.push(own)
@@ -717,6 +758,11 @@ pub fn DetailWindows.steps(mut windows: DetailWindows, first: u32, mut steps: Ve
         let rect = own.rect.clipped(.Some(clip))
         if rect.is_empty() { continue }
         steps.push(.Sheet { id: own.id, cut: draw.Area.touched(rect), behind: .Ground })
+        if own.scene is .Some(scene) && pane_at(.Battle(scene.0), scene.1, scene.2, clip) is .Some(pane) {
+            let number = first + windows.panes.len().to_u32()
+            steps.push(.Other { number, area: pane.area })
+            windows.panes.push(pane)
+        }
     }
 }
 /// As much of it as is seen; nothing when that is none.
@@ -810,6 +856,16 @@ pub fn DetailWindows.renew_for(mut windows: DetailWindows, other: Option<setting
     for at in 0..windows.stages.len() { if windows.stages[at].shown.other == other { windows.stages[at].is_stale = true } }
     if other is .None { windows.hover_for = .None }
 }
+/// Its countries are told, for the first time or once more behind a save of the recorder; the files are the same. Everything is read again with the names, and the windows of the game stand meanwhile.
+pub fn DetailWindows.countries_came(mut windows: DetailWindows, other: Option<settings.campaigns.Role>) {
+    for held in mut windows.open {
+        if held.shown.other != other { continue }
+        held.begin_anew()
+        if held.is_game() { held.games[0].read_anew() }
+    }
+    for at in 0..windows.stages.len() { if windows.stages[at].shown.other == other { windows.stages[at].kept = app.details.games.KeptHours {} } }
+    if other is .None { windows.hover_for = .None }
+}
 /// More names of this history are told now, and nothing else has come: what was made of names in the turn is made once more. The windows that are drawn out of the game's files have read theirs whole.
 pub fn DetailWindows.name_anew(mut windows: DetailWindows, other: Option<settings.campaigns.Role>) {
     for held in mut windows.open {
@@ -878,7 +934,7 @@ pub fn DetailWindows.wants(windows: DetailWindows, ticket: u64) -> bool {
 pub fn DetailWindows.take(mut windows: DetailWindows, move done: Done, mut card: wgpu.Card, move written: Option<Box<app.details.games.Draft>> = .None) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let Done { question, told, hours, battle, goes_on, game } = move done
     let ticket = question.ticket
-    if windows.stage_waiting(ticket) is .Some(i) && windows.stages[i].shown == question.shown {
+    if windows.stage_answered(question) is .Some(i) {
         windows.stages[i].ticket = 0
         let whose = windows.waits_for(ticket)
         let fault: Option<wgpu.CardFault> = .None
@@ -941,8 +997,12 @@ pub fn DetailWindows.battles_on_their_way(windows: DetailWindows, app: settings.
     for held in windows.open { if app.details().window(held.id) is .Some(window) && held.is_on_its_way(window) { out.push(held.id) } }
     out
 }
-/// One that is seen has only its size to take.
-fn Held.is_on_its_way(h: Held, window: settings.details.Window) -> bool { !h.battles.is_empty() && !h.battles[0].told.is_empty() && (!window.seen || h.battles[0].sized_for != h.battles[0].extent) }
+/// Until the scene arrives there is no further step for this turn.
+fn Held.is_on_its_way(h: Held, window: settings.details.Window) -> bool {
+    if h.battles.is_empty() || h.battles[0].told.is_empty() { return false }
+    let b: view BattleHeld = h.battles[0]
+    b.sized_for != b.extent || !window.seen && (h.is_resizing || !b.is_game_busy())
+}
 priv fn has_ask(held: Held) -> bool { !held.battles.is_empty() && !held.battles[0].asks.is_empty() }
 /// The windows of battles on land that wait for the battle's link. Behind `show`.
 pub fn DetailWindows.battles_opening(windows: DetailWindows) -> Vec<BattleOpening> {
@@ -1015,6 +1075,7 @@ pub fn DetailWindows.lend(windows: DetailWindows) -> Option<Lend> {
 /// What the app has to know of it (`AppEvent.MapBorrowed`): the map is shown in a battle's window, only its files are needed for one, or neither.
 pub fn DetailWindows.borrow(windows: DetailWindows) -> settings.map.Borrow {
     if windows.lent is .Some(_) { return .Show }
+    if windows.going.any({ g => g.scene is .Some(_) }) { return .Read }
     for held in windows.open { if held.shown.other is .None && !held.battles.is_empty() && !held.battles[0].is_alone() { return .Read } }
     .None
 }

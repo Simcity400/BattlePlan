@@ -1,0 +1,279 @@
+/// The portable templates live across recordings. A card is an edit of the selected hull at the shown hour.
+namespace map.windows.equipment
+
+priv const PRESETS: str = "historical_select_design"
+
+fn preset_act(command: game.presets.Command) -> map.windows.host.Act { .Preset(game.json.to_text(command)) }
+
+fn preset_hover(text: str) -> map.windows.host.Hover {
+    let (title, body) = first_line(text)
+    map.windows.host.Hover { title, body: non_empty(.Some(body)) }
+}
+fn preset_button(mut form: map.windows.host.Form, texts: content.texts.localisation.Localisation, path: str, command: game.presets.Command, tip: str) {
+    form.press(path, map.windows.host.Press { act: preset_act(command) })
+    if !tip.is_empty() { form.hover(path, preset_hover(text_or_key(texts, tip))) }
+}
+
+priv fn Site.company_key(site: Site, id: u64) -> Option<str> {
+    let read: Result<Option<record.tables.domains.economy.IndustrialOrganisationRow>, content.Refused> = try witnessed(site.given.frame, id)
+    let .Ok(.Some(row)) = read else { return .None }
+    site.word(row.token)
+}
+/// Persist script names, including the MIO token rather than the organisation's id in this campaign.
+fn Site.portable(site: Site, design: Design, name: str) -> Option<game.presets.Design> {
+    let .Known { slots, unplaced: .None } = design.modules else { return .None }
+    let item = game.presets.Design.new(name, design.key)
+    item.modules = design.modules.fit()
+    if item.modules.len() != slots.len() { return .None }
+    match design.levels {
+        .Known { entries, unspelled: .None } => for (key, level) in entries {
+            let .Some(value) = level else { return .None }
+            item.upgrades.insert(key.clone(), value.to_i64() * SCALE)
+        }
+        .Unknown { keys, .. } => if !keys.is_empty() { return .None }
+        _ => return .None
+    }
+    let row = site.hour.design
+    item.model = design.edit.model.clone() ?? std.text.from_utf8_lossy(row.explicit_entity)
+    item.icon = match design.edit.picture {
+        .Some(.Artwork(.Sprite(own))) | .Some(.Artwork(.File(own))) => own.clone()
+        .Some(.Automatic) => ""
+        .None => if row.icon_active == 0 || row.icon_kind == 1 && std.text.from_utf8_lossy(row.icon) == "." { "" } else { std.text.from_utf8_lossy(row.icon) }
+    }
+    if design.company is .Unknown { .. } { return .None }
+    if design.company is .Known(_) {
+        let id = design.edit.team ?? (site.company_id() ?? 0)
+        item.company = site.company_key(id)?
+    }
+    .Some(item)
+}
+fn Site.write_preset_head(site: Site, mut form: map.windows.host.Form, design: Design, view_: map.windows.host.WindowView, name: str) {
+    let texts = site.given.given.texts
+    let kind: game.presets.Kind = match site.hour.kind { .Tank => .Tank, .Ship => .Ship, .Plane => .Plane, _ => return }
+    preset_button(mut form, texts, "historical_design_button", .Browse(kind), "OPEN_PRESETS_TOOLTIP")
+    if site.portable(design, name) is .Some(item) {
+        preset_button(mut form, texts, "save_to_file_button", .Save(kind, item.clone()), "SAVE_AS_PRESET_TOOLTIP")
+    } else {
+        form.change("save_to_file_button") { mut own => own.enabled = .Some(false) }
+        form.hover("save_to_file_button", preset_hover(text_or_key(texts, "SAVE_AS_PRESET_TOOLTIP")))
+        form.warn("This recording lacks the module, upgrade or manufacturer names needed to save a preset.")
+    }
+    let panel: view game.presets.Panel = view_.presets
+    if !panel.browsing { return form.hide(PRESETS) }
+    preset_button(mut form, texts, "$PRESETS/back_button", .Back, "")
+    preset_button(mut form, texts, "$PRESETS/import_preset_button", .Import, "IMPORT_PRESET_TOOLTIP")
+    preset_button(mut form, texts, "$PRESETS/export_preset_folder_button", .Export(.None), "EXPORT_PRESET_FOLDER_TOOLTIP")
+    let unaffiliated = "$PRESETS/folder_container/show_all_button"
+    form.frame(unaffiliated, if panel.selected.contains("") { 2 } else { 1 })
+    preset_button(mut form, texts, unaffiliated, .Toggle(""), "SHOW_ALL_CUSTOM_DESIGNS_TOOLTIP")
+}
+
+/// Test the script references before the library counts an import. Research and fitting rules
+/// apply to loading the card in a particular hour, not to keeping it for a later campaign.
+pub fn accepts_preset(database: content.names.equipment.Database, words: content.script.Vocabulary, kind: game.presets.Kind, design: game.presets.Design) -> bool {
+    let .Some(equipment) = database.named(design.equipment) else { return false }
+    if equipment.module_slots.is_empty() { return false }
+    let .Ok(families) = try content.names.equipment.families.category_families(words) else { return false }
+    let category = match kind { .Ship => families.ship_designer, .Tank => families.tank_designer, .Plane => families.plane_designer }
+    if database.category(equipment) & category == 0 { return false }
+    let known = true
+    design.modules.for_each { slot, name =>
+        if slot_rule(equipment, slot) is .None || database.module(name) is .None { known = false }
+    }
+    design.upgrades.for_each { name, _ =>
+        if database.upgrade_design(name) is .None { known = false }
+    }
+    known
+}
+
+fn Site.same_chassis(site: Site, at: u64) -> bool {
+    site.database.equipment[at].family == site.database.equipment[site.hour.at].family
+}
+priv fn pressed_with_ctrl(act: map.windows.host.Act, task: game.presets.Task) -> map.windows.host.Press {
+    map.windows.host.Press { act: act.clone(), modified: [(map.windows.host.Modifiers { ctrl: true }, preset_act(.Ask(task.clone())))] }
+}
+
+fn Site.write_presets<S: DesignSource>(site: Site, mut form: map.windows.host.Form, design: Design, view_: map.windows.host.WindowView, mut portraits: Portraits, mut source: S, recorded: Design, mut kept_: Kept) needs { sys.maths.C, sys.maths.C64 } {
+    let given = site.given.given
+    let panel: view game.presets.Panel = view_.presets
+    let folders = site.given.folders
+    let .Some(kind) = panel.kind else { return }
+    if panel.browsing {
+        form.cover(PRESETS)
+        let named: Vec<u64> = []
+        let shown: Vec<game.presets.Item> = []
+        for folder in 0..folders.len() {
+            if folders[folder].kind != kind { continue }
+            let name = folders[folder].name
+            if !name.is_empty() { named.push(folder) }
+            if !panel.selected.contains(name) { continue }
+            for index in 0..folders[folder].designs.len() {
+                let .Some(at) = site.database.get(folders[folder].designs[index].equipment) else { continue }
+                if site.same_chassis(at) { shown.push(game.presets.Item { folder, index }) }
+            }
+        }
+        grid_rows(mut form, given, "$PRESETS/folder_container/list", "design_folder", named.len()) { at, _, mut row =>
+            let index = named[at]
+            let name = folders[index].name
+            row.text(given, "name", name)
+            row.frame("Background", if panel.selected.contains(name) { 2 } else { 1 })
+            row.press_all(given, pressed_with_ctrl(preset_act(.Toggle(name.clone())), .Rename(index)))
+            row.hover_all(given, preset_hover(text_or_key(given.texts, "FOLDER_ITEM_TOOLTIP")))
+            row.label_all(given, name)
+        }
+        let unlocked: Vec<str> = []
+        if view_.unlocked_only && !shown.is_empty() {
+            match (try site.unlocked_modules()) {
+                .Ok(names) => { unlocked = names.clone() }
+                .Err(why) => form.warn(why.why)
+            }
+        }
+        grid_rows(mut form, given, "$PRESETS/grid_container/buttons_grid", "historical_design_entry", shown.len()) { at, _, mut row =>
+            let item = shown[at]
+            site.preset_card(mut row, mut source, item, folders[item.folder].designs[item.index], design, recorded, panel.loaded == .Some(item), view_.unlocked_only, unlocked, mut kept_)
+        }
+    }
+    if panel.report is .Some(report) { site.import_report(mut form, report) }
+    else if !panel.dialog.is_empty() { site.preset_dialog(mut form, view_, kind, panel.dialog[0], mut portraits) }
+}
+
+/// A saved preset has explicit module assignments. The game's comparison asks for the
+/// exact module in the country's list. An unmentioned slot clears its old module.
+fn preset_edit(item: game.presets.Design, design: Design) -> Edit {
+    let edit = Edit.default()
+    for (slot, _) in design.slots {
+        let target = item.modules.get_cloned(slot)
+        if target != design.recorded.get_cloned(slot) { edit.fit.insert(slot.clone(), target) }
+    }
+    edit
+}
+
+priv fn Site.preset_levels(site: Site, item: game.presets.Design, design: Design, unlocked_only: bool, mut edit: Edit, mut missing: Vec<str>) {
+    let researched: Option<Result<std.BTreeSet<str>, str>> = if unlocked_only { .Some(site.hour.researched.clone()) } else { .None }
+    let .Known { entries, .. } = design.levels else { return }
+    for (key, _) in entries {
+        let name = std.text.ascii_lower_str(key)
+        let before = design.recorded_levels.get_cloned(name)
+        let raw = item.upgrades.get_cloned(key) ?? (item.upgrades.get_cloned(name) ?? (before ?? 0).to_i64() * SCALE)
+        if raw < 0 || raw % SCALE != 0 || raw / SCALE > std.u8.MAX.to_i64() {
+            missing.push(site.speaker().equipment_name(key))
+            continue
+        }
+        let level = (raw / SCALE).to_u8()
+        if before == .Some(level) { continue }
+        if level > 0 && (try reach(site.database.upgrade_design(key), level, researched)) is .Err(_) {
+            missing.push(said(site.given.given.texts, "UPGRADE_REQUIRED", [("UPGRADE", .Text(site.speaker().equipment_name(key))), ("LEVEL", .Int32(level.to_i32()))]))
+        } else { edit.levels.insert(name, level) }
+    }
+}
+priv fn Site.preset_modules(site: Site, item: game.presets.Design, kind: u64, unlocked_only: bool, unlocked: [str], mut row: map.windows.host.Form, mut missing: Vec<str>) {
+    let slots: Vec<(str, Option<str>)> = []
+    let names: Vec<str> = []
+    item.modules.for_each { slot, name =>
+        slots.push((slot.clone(), .Some(name.clone())))
+        names.push(name.clone())
+    }
+    let warnings: Vec<str> = []
+    let blocked = site.blocked_modules(names, unlocked_only, mut warnings)
+    for warning in warnings { row.warn(warning) }
+    let fitting = Fitting { equipment: kind, slots, now: .None }
+    for (slot, module) in fitting.slots {
+        let .Some(name) = module else { continue }
+        let available = false
+        if slot_rule(site.database.equipment[site.hour.at], slot) is .Some(base) && !blocked.contains(name) {
+            let rule = fitting.choices_in(site.database, slot, base, unlocked_only)
+            let known = !unlocked_only || std.slice.any(unlocked, { own => std.text.eq_ignore_ascii_case(own, name) })
+            available = known && !fitting.available(site.database, slot, rule, [name.clone()]).is_empty()
+        }
+        if !available {
+            missing.push(said(site.given.given.texts, "SLOT_TITLE_REQUIRED", [("SLOT", .Text(site.speaker().slot_name(slot)))]))
+            missing.push(site.speaker().full_name(name))
+        }
+    }
+}
+/// Resolve references through the same hour and galleries as a manual choice. Foreign templates may
+/// name artwork and companies that this country cannot use.
+priv fn Site.preset_look<S: DesignSource>(site: Site, source: S, item: game.presets.Design, design: Design, mut edit: Edit) {
+    let owner = site.hour.design.creator_link
+    edit.model = .Some("")
+    edit.picture = .Some(.Automatic)
+    if !item.model.is_empty() && source.models(owner, item.equipment) is .Ok(models) && models.contains(item.model) { edit.model = .Some(item.model.clone()) }
+    if !item.icon.is_empty() && source.pictures(owner, item.equipment) is .Ok(icons) {
+        for icon in icons {
+            let name = match icon { .Sprite(own) => own.clone(), .File(own) => own.clone() }
+            if name == item.icon { edit.picture = .Some(.Artwork(icon.clone())) }
+        }
+    }
+    if design.teams is .Some(teams) {
+        let id: u64 = 0
+        if !item.company.is_empty() {
+            for team in teams {
+                if site.company_key(team.id) is .Some(name) && name == item.company { id = team.id }
+            }
+        }
+        if id != (site.company_id() ?? 0) { edit.team = .Some(id) }
+    }
+}
+priv fn Site.preset_icon<S: DesignSource>(site: Site, mut row: map.windows.host.Form, mut source: S, edit: Edit, equipment: str) {
+    let choice: Option<map.windows.host.Icon> = if edit.picture is .Some(.Artwork(icon)) { .Some(icon.clone()) }
+        else if source.picture(site.without_picture(), equipment) is .Ok(own) { own.clone() }
+        else { .None }
+    let .Some(icon) = choice else { return row.hide("icon") }
+    match map.windows.equipment.DesignSource.find(mut source, icon) {
+        .NotYet => row.wait()
+        .Found { icon: own, .. } => row.icon(site.given.given, "icon", .Some(own.clone()))
+        .Missing(why) | .Failed(why) | .Refused { why, .. } => {
+            row.hide("icon")
+            row.warn(why)
+        }
+    }
+}
+
+priv fn Site.preset_card<S: DesignSource>(site: Site, mut row: map.windows.host.Form, mut source: S, key: game.presets.Item, item: game.presets.Design, design: Design, recorded: Design, selected: bool, unlocked_only: bool, unlocked: [str], mut kept_: Kept) needs { sys.maths.C, sys.maths.C64 } {
+    let (given, texts) = (site.given.given, site.given.given.texts)
+    let .Some(at) = site.database.get(item.equipment) else { return }
+    let categories = site.database.category(site.database.equipment[at])
+    let edit = preset_edit(item, design)
+    if site.hour.kind == .Tank && categories != site.hour.design.classifier_flags { edit.role = .Some(categories) }
+    let missing: Vec<str> = []
+    site.preset_modules(item, at, unlocked_only, unlocked, mut row, mut missing)
+    site.preset_levels(item, design, unlocked_only, mut edit, mut missing)
+    site.preset_look(source, item, design, mut edit)
+    let role = role_key(texts, site.words(), categories, design.archetype)
+    let label = text_or_key(texts, role)
+    let can_load = false
+    if missing.is_empty() {
+        let made = site.edited(recorded, edit, design.paid, true, unlocked_only, mut kept_)
+        can_load = made.meets_requirements && made.refusal is .None && made.at == at
+        if !made.invalid.is_empty() { missing.push(made.invalid.clone()) }
+        if made.refusal is .Some(why) { row.warn(why) }
+    }
+    row.text(given, "name", item.name)
+    row.frame("Background", if selected && can_load { 2 } else { 1 })
+    match site.hour.kind {
+        .Tank => write_role_picture(mut row, given, "role", Role { key: role.clone(), mask: categories, is_open: true })
+        .Plane => {
+            row.sprite(given, "role", "GFX_wing_types_map")
+            row.frame("role", air_frame_of(site.database, item.equipment, at))
+        }
+        _ => row.hide("role")
+    }
+    site.preset_icon(mut row, mut source, edit, item.equipment)
+    if can_load { row.hide("forbidden") }
+    let tip = if can_load { said(texts, "HISTORICAL_TEMPLATE_ENABLED", [("ROLE", .Text(label.clone())), ("NAME", .Text(item.name.clone()))]) }
+        else { said(texts, "HISTORICAL_TEMPLATE_DISABLED", [("ROLE", .Text(label.clone())), ("NAME", .Text(item.name.clone())), ("RESTRICTIONS", .Text(std.text.join(missing, "\n")))]) }
+    if can_load {
+        ensure_line_ends(mut tip, 2)
+        tip.push(text_or_key(texts, "CHANGE_FOLDER_TOOLTIP"))
+    }
+    if !item.note.is_empty() {
+        ensure_line_ends(mut tip, 2)
+        tip.push(said(texts, "HISTORICAL_TEMPLATE_DESIGNER_NOTE", [("NOTE", .Text(item.note.clone()))]))
+    }
+    if can_load { row.press_all(given, pressed_with_ctrl(preset_act(.Load(key, edit.design_text())), .Move(key))) }
+    row.hover_all(given, preset_hover(tip))
+    row.label_all(given, item.name)
+    preset_button(mut row, texts, "export_to_clipboard_button", .Export(.Some(key)), "EXPORT_PRESET_TOOLTIP")
+    preset_button(mut row, texts, "designer_note_button", .Ask(.Note(key)), "DESIGNER_NOTE_TOOLTIP")
+    preset_button(mut row, texts, "bin_button", .Ask(.Delete(key)), "DELETE_PRESET_TOOLTIP")
+}

@@ -29,7 +29,7 @@ pub fn Refusals.lines_about(refusals: Refusals, what: str) -> Vec<str> {
 /// The text of a key in plain words. Nothing if there is none; one that can't be shown is noted.
 pub fn shown_text(localisation: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)], r#view: content.texts.localisation.View, mut refusals: Refusals) -> Option<str> {
     let own = lossy(content.parser.c_string(key))
-    if !own.is_empty() && localisation.get(own) is .None { return .None }
+    if !own.is_empty() && !localisation.defines(own) { return .None }
     let text = localisation.localise_with(key, arguments) catch {
         why => {
             refusals.note(why.why(), key)

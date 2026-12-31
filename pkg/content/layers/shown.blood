@@ -65,7 +65,7 @@ pub fn plan_visual(options: ResolveOptions, selected: [content.layers.visual.Cho
     let warnings: Vec<str> = []
     let order: Vec<content.layers.visual.Choice> = []
     let seen = Seen.new()
-    for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop), mut seen)?, selected, recorded, mut warnings) { order.push(content.layers.visual.Choice { id: one.item.id.clone(), name: one.item.name.clone() }) }
+    for one in ordered_mods(visual_candidates(options, stop, mut seen, .Some(selected))?, selected, recorded, mut warnings) { order.push(content.layers.visual.Choice { id: one.item.id.clone(), name: one.item.name.clone() }) }
     content.layers.visual.Plan { order, warnings, revision: "" }
 }
 
@@ -81,14 +81,14 @@ priv fn revision_of(options: ResolveOptions, selected: [content.layers.visual.Ch
     if selected.len() == 0 { return "" }
     let warnings: Vec<str> = []
     let seen = Seen.new()
-    let mods = ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop), mut seen)?, selected, recorded, mut warnings)
+    let mods = ordered_mods(visual_candidates(options, stop, mut seen, .Some(selected))?, selected, recorded, mut warnings)
     let hash = std.hash.Blake3.new()
     for line in warnings { push_field(mut hash, line) }
     for one in mods {
         if stop.requested() { fail cancelled() }
         push_field(mut hash, one.item.id)
         push_field(mut hash, one.item.source)
-        push_field(mut hash, stamp(one.descriptor))
+        if one.descriptor != "" { push_field(mut hash, stamp(one.descriptor)) }
         let .Some(source) = one.source else { continue }
         match source {
             .Archive(path) => push_field(mut hash, stamp(path))
@@ -168,7 +168,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
     let asked = mount.standing.begin()
     let shown: Vec<u64> = []
     let shelf = open_shelf(options.cache_dir, true, .None, mount.standing.doubted(), .Some(stop))
-    for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop), mut asked)?, selected, recorded, mut plan.warnings) {
+    for one in ordered_mods(visual_candidates(options, stop, mut asked, .Some(selected))?, selected, recorded, mut plan.warnings) {
         if stop.requested() { fail cancelled() }
         let .Some(source) = one.source else { continue }
         let (name, id) = (one.item.name.clone(), one.item.id.clone())
@@ -180,7 +180,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
         layer.id = "visual:$id"
         layer.visual_mod_name = .Some(name.clone())
         if own is .None {
-            layer.descriptor = .Some(one.descriptor.clone())
+            if one.descriptor != "" { layer.descriptor = .Some(one.descriptor.clone()) }
             layer.replace_paths = one.replace_paths.clone()
             layer.display_name = .Some(name.clone())
             let listed = try inventory_layer(mut layer, true, mut files, mut shelf, .Some(stop))

@@ -85,7 +85,7 @@ fn HourFacts.first_need(mut facts: HourFacts, tables: ChoiceTables, rules: Model
     }
     facts.firsts.keep(thing, first)
 }
-fn firsts_since(hour: map.hour.Hour) -> Since { since_of(hour, [(.CountryLocalSubunits, [LOCAL_NEEDS.column]), (.LexicalTokens, [LITERAL.column]), (.CountryLinks, [LINK_SLOT.column])]) }
+fn firsts_since(hour: map.hour.Hour, words: WordMemory) -> Since { since_of(hour, [(.CountryLocalSubunits, [LOCAL_NEEDS.column]), (.CountryLinks, [LINK_SLOT.column])]).with_words(words) }
 
 priv const SHIP_FORCE: map.hour.NumberColumn = map.hour.number(.Ships, "task_force")
 priv const SHIP_CLASS: map.hour.NumberColumn = map.hour.number(.Ships, "class_id")

@@ -39,5 +39,12 @@ test "a recording that was closed beside the frames finds what was worked out of
         defer again.close()
         assert findings.give(mut again) && findings.bytes() == 0
         assert again.found.all({ found => found.has(.EquipmentLosses) })
+        // Closed once more, and then the computer is short of memory: nobody sees it, so it goes first.
+        let known = opened_for(facts.kit.CAMPAIGN_START, mut unpacker)?
+        std.mem.swap(mut known, mut again)
+        Old.Campaign(move known).close_keeping(findings)
+        assert findings.bytes() > 0
+        Old.Remembered.close_keeping(findings)
+        assert findings.bytes() == 0 && !findings.give(mut again)
     }
 }

@@ -84,7 +84,10 @@ fn Campaign.stays_since(campaign: Campaign, dataset: facts.all.Dataset, renewed:
 priv fn Renewal.touches(own: Renewal, dataset: facts.all.Dataset) -> bool { if own.lacked is .Some(lacked) { lacked.touches(dataset) } else { true } }
 /// `players`: for each hour in which a history may begin.
 struct Told {
+    /// Without the single orders and the marks of the clock (`RecordedCampaign.forget_commands`).
     records: record.session.RecordedCampaign
+    /// How many packets of orders each branch has.
+    packets: std.BTreeMap<u64, u64>
     players: Vec<Player>
     /// The exceptions to each table's reading schedule, only for runs with marked hours.
     reads: Vec<(u32, Option<record.hour.ReadMarks>)>

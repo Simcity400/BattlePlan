@@ -146,7 +146,7 @@ priv fn Telling.resource_icon(telling: Telling, mut w: Work, resource: str) -> u
     }
     let .Some(at) = first else { fail refused("create_import resource $resource needs the null resource signed icon_frame, which content does not preserve") }
     if resources[at].icon_frame is .Some(frame) && frame <= 0x7fff_ffff { return frame }
-    fail refused("create_import resource $resource signed/default icon_frame is not preserved by content_reader_key_names::resources")
+    fail refused("create_import needs the original icon_frame for resource $resource, which is unavailable")
 }
 fn Telling.licence(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let equipment = telling.equipment_reference(mut w, children(item) ?? [], scopes)?

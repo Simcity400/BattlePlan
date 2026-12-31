@@ -32,9 +32,10 @@ pub fn App.serve_on(mut a: App, around: Around, desk: app.agent.Desk, move want:
         }
     }
 }
-priv fn App.do_turn(mut a: App, asked: app.agent.Turn, around: Around, still: MapStill) -> app.agent.Seen needs { Drawing } {
+fn App.do_turn(mut a: App, asked: app.agent.Turn, around: Around, still: MapStill) -> app.agent.Seen needs { Drawing } {
     // What the acts leave: what was framed and measured, and the first refusal.
     let done = a.nothing_seen()
+    let was_playing = a.is_playing()
     for act in asked.acts {
         if act is .Measure { name, given } && is_turn_measure(name) {
             if name == "storm" {
@@ -64,6 +65,8 @@ priv fn App.do_turn(mut a: App, asked: app.agent.Turn, around: Around, still: Ma
         let zoom = settings.choices.interface_zoom(a.state.interface_scale())
         for event in asked.input { input.push(as_the_window(event, zoom)) }
         let time = if a.is_windowed { a.passed() } else { asked.seconds }
+        // Behind a rest the hours would leap: time that has passed before a command starts the clock isn't played (`app.base.Passed` does the same for clicks and keys).
+        if a.is_windowed && !was_playing && a.is_playing() { time = time.min(app.base.AFTER) }
         // In a window the user watches, so its time goes on and its picture is made.
         let (is_held, draws) = (asked.is_clock_held && !a.is_windowed, asked.draws || a.is_windowed)
         let reader = std.mem.replace(mut turn.reader, [])
@@ -198,7 +201,7 @@ priv fn App.do_act(mut a: App, act: app.agent.Act, around: Around, still: MapSti
     }
 }
 
-/// What is seen now, without another turn.
+/// What is seen now, without another turn but for a picture of the map that is due.
 fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> app.agent.Seen needs { Drawing } {
     let wants_nodes = ask.is_ui_wanted || ask.is_snapshot_wanted || ask.labelled is .Some(_)
     if wants_nodes { let _ = a.spoken() }
@@ -213,7 +216,11 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
         }
         if ask.is_snapshot_wanted { for at in 0..a.page.widgets().len() { tallies.push(tally_of(a.page, at)) } }
     }
-    if ask.is_map_wanted { a.want_report(still) }
+    if ask.is_map_wanted {
+        // Without a window nobody draws between two commands. The map asks for its jobs with a picture, so whoever asked for its report again and again would never see it go on. No time passes, as in `shoot`.
+        if !a.is_windowed && a.clock.is_due && !a.own.maps.live.is_empty() { let _ = a.turn(Turn { is_asked: true, is_clock_held: true }, still) }
+        a.want_report(still)
+    }
     let map_own = a.map_seen(still, ask.is_map_wanted)
     let moving = a.moving_now(has_page)
     let card: Vec<app.agent.CardSeen> = []
@@ -247,7 +254,7 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     let parts = app.agent.seen.Parts {
         app: a.state, page: if has_page { .Some(a.page) } else { .None }, kinds: a.kinds, spoken: a.ui.spoken, size: a.seen_size(), pixels_per_point: a.dress.scale, scale: a.shell.shape.scale, zoom, longest_edge: a.largest_picture(), is_dark: a.system.is_dark
         area: grown(a.ui.bars.page_area(), a.dress.scale), map: map_own, moving, card: first(card), tip: first(a.said.card), windows, file, countries, country: if has_heading && !a.head.country.is_empty() { .Some(a.head.country[0].tag.clone()) } else { .None }
-        is_country_late: shown.is_some() && (!has_heading || a.head.is_pending), layers: a.ui.layers, marks, tallies, counts: a.page_counts(), is_updating: a.is_updating(), is_still: !a.is_moving() && !a.ui.simulator.is_playing(), is_working: running != 0 || inbox.waiting() != 0 || !a.is_settled()
+        is_country_late: shown.is_some() && (!has_heading || a.head.is_pending), layers: a.ui.layers, marks, tallies, counts: a.page_counts(), is_updating: a.is_updating(), is_still: !a.is_moving() && !a.ui.simulator_playing(), is_working: running != 0 || inbox.waiting() != 0 || !a.is_settled()
         is_typing: a.state.is_typing_for(a.ui.bars.typing(a.ui.router) is .Some(_) || a.ui.surfaces.is_typing(a.ui.router), map_typing), is_user_active: a.is_windowed && (a.clock.now - a.shell.by_hand < USER_QUIET || a.shell.is_down), is_leaving: a.exits, frames_drawn: a.counted.frames, released: a.shell.released,
         hovered: if ask.is_snapshot_wanted { a.hover_now() } else { .None }
     }
@@ -261,12 +268,14 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
         seen.awaited.push(app.agent.Awaited { title: "Dashboard", reason: .Some("the visible widgets are still waiting for names") })
     }
     if a.asked.needs_art_frame || a.own.art.is_waiting() || a.ui.bars.waits_for_art() { seen.awaited.push(app.agent.Awaited { title: "Pictures" }) }
+    if a.aircraft.list().is_loading { seen.awaited.push(app.agent.Awaited { title: "Aircraft" }) }
     if a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && !a.own.maps.live[0].stands().is_whole {
         seen.awaited.push(app.agent.Awaited { title: "Map", reason: .Some("some of the map\u{2019}s layers are still being drawn") })
     }
     if a.is_catalogue_drawing() {
         seen.awaited.push(app.agent.Awaited { title: "Map", reason: .Some("the map\u{2019}s preview is still being drawn") })
     }
+    if a.awaits_widget_previews() { seen.awaited.push(app.agent.Awaited { title: "Add Widgets", reason: .Some("widget previews are being drawn") }) }
     if a.state.export().configuring() is .Some(open) && open.preview is .Shown && !a.own.films.studio.is_whole() {
         seen.awaited.push(app.agent.Awaited { title: "Export Preview", reason: .Some("the export preview is still being prepared") })
     }
@@ -425,6 +434,7 @@ priv fn App.map_shown_hour(a: App) -> Option<i32> {
 }
 fn App.hold_previews(mut a: App) { a.own.films.is_preview_held = true }
 fn App.is_catalogue_drawing(a: App) -> bool { is_adding(a.state) && a.own.films.catalogue.len() == 1 && a.own.films.catalogue[0] is .Drawing }
+fn App.awaits_widget_previews(a: App) -> bool { is_adding(a.state) && a.page.awaits_previews(a.said.shown_previews) }
 fn App.export_preview_pending(a: App) -> bool {
     let .Some(open) = a.state.export().configuring() else { return false }
     match open.preview {
@@ -435,6 +445,10 @@ fn App.export_preview_pending(a: App) -> bool {
 fn App.pictured_look(a: App) -> PicturedLook {
     let page = a.measure_page_name()
     let failed = a.failed_open()
+    if a.state.starting().is_some() && a.state.map_sample() is .Some(sample) {
+        let hour = sample.hour()
+        return PicturedLook { page, hour: .Some(hour), visible: .Some(1), pending: .Some(if a.is_map_pending(hour) { 1 } else { 0 }), failed }
+    }
     let .Some(shown) = a.state.campaigns().shown() else { return PicturedLook { page, failed } }
     let .Some(sample) = a.state.sample() else { return PicturedLook { page, failed } }
     let hour = sample.hour()

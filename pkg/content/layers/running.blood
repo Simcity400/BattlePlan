@@ -55,7 +55,7 @@ fn Running.dlc_order(game: Running, places: Vec<Mounted>) -> Vec<str> {
 }
 
 /// Where the launcher's settings are not what the game runs with. `launcher`: nothing when they can't be read.
-fn Running.differs(game: Running, launcher: Option<LauncherState>, places: Vec<Mounted>) -> Vec<str> {
+fn Running.differs(game: Running, launcher: Option<LauncherState>, places: Vec<Mounted>, user_dir: str) -> Vec<str> needs { content.Files } {
     let .Some(state) = launcher else { return ["dlc_load.json cannot be read"] }
     let changes: Vec<str> = []
     let enabled: Vec<str> = []
@@ -65,7 +65,11 @@ fn Running.differs(game: Running, launcher: Option<LauncherState>, places: Vec<M
         // The game lists no others.
         if parts.len() == 2 && content.parser.same_word(parts[0], "mod") && path.ends_with(".mod") { enabled.push(path) }
     }
-    for own in enabled { if !game.mods.any({ one => one.descriptor == own }) { changes.push("$own is enabled there, and the game runs without it") } }
+    for own in enabled {
+        if !game.mods.any({ one => one.descriptor == own }) && (is_file(joined(user_dir, own)) || !(folded(user_dir, own, false) ?? []).is_empty()) {
+            changes.push("$own is enabled there, and the game runs without it")
+        }
+    }
     for one in game.mods { if !enabled.contains(one.descriptor) { changes.push("${one.descriptor} is not enabled there, and the game runs with it") } }
     let off = [path.replace("\\", "/") for path in state.disabled_dlcs]
     for path in off { if dlc_of(path) is .Some(id) && places.any({ one => one.dlc == .Some(id.clone()) }) { changes.push("DLC $id is switched off there, and the game runs with it") } }

@@ -40,7 +40,7 @@ pub fn Model.is_heading(model: Model, row: u64) -> bool {
     true
 }
 /// Whether a row counts for what is said of a whole column.
-pub fn Model.is_reading(model: Model, row: u64) -> bool { !model.rows[row].info.is_total && !model.is_heading(row) }
+pub fn Model.is_reading(model: Model, row: u64) -> bool { model.rows[row].info.saved_design is .None && !model.rows[row].info.is_total && !model.is_heading(row) }
 /// No row can have a value in this column.
 pub fn Model.is_idle(model: Model, column: u64) -> bool {
     if model.columns[column].kind is .Mark && model.columns[column].inapplicable is .Some(_) { return false }
@@ -144,4 +144,45 @@ priv fn shown_rows(model: Model) -> Option<Vec<bool>> {
         for row in chain { known[row] = .Some(is_shown) }
     }
     .Some([held ?? true for held in known])
+}
+
+/// User copies are presentation rows. The raw readings stay in their original places
+/// for the next hour, including the row that opens the recorded design.
+fn Source.list_designs(mut source: Source, role: u16) {
+    source.model.list_designs(source.around.designs, role)
+    source.list_next_designs(role)
+}
+fn Source.list_next_designs(mut source: Source, role: u16) {
+    if move std.mem.replace(mut source.next, .None) is .Some(model) {
+        model.list_designs(source.around.designs, role)
+        source.next = .Some(move model)
+    }
+}
+priv fn Model.list_designs(mut model: Model, designs: [widget.family.SavedDesign], role: u16) {
+    while !model.rows.is_empty() && model.rows[model.rows.len() - 1].info.saved_design is .Some(_) {
+        if model.rows.try_pop() is .Some(old) { let _ = model.places.remove(old.key) }
+    }
+    if designs.is_empty() { return }
+    let .Some(who) = model.columns.find_index({ column => column.kind is .Who }) else { return }
+    let count = model.rows.len()
+    for row in 0..count {
+        let .Some(detail) = model.rows[row].info.detail.clone() else { continue }
+        // The material behind a division's first separator describes the recorded hour.
+        let end = std.bytes.find_byte(detail.subject, 0, detail.subject.len(), 0x1f)
+        for copy in designs {
+            if copy.role != role || copy.window != detail.window || copy.source != detail.subject[..end] { continue }
+            let key = "${model.rows[row].key}\u{1f}saved:${copy.id.at}:${copy.id.key}"
+            let name = if copy.name is .Some(own) && !own.is_empty() { own.clone() } else { "${model.name(row)} (copy)" }
+            let label = Who.named(name)
+            let info = RowInfo {
+                name: label.name.clone(), parent: .Some(model.rows[row].key.clone()), pane: model.rows[row].info.pane
+                detail: .Some(Detail { window: detail.window.clone(), name: detail.name.clone(), subject: copy.subject.clone() })
+                saved_design: .Some(copy.id), hour: .Some(copy.hour)
+            }
+            let cells: Vec<Cell> = [.Blank for _ in model.columns]
+            cells[who] = .Who(Box.new(label))
+            let _ = model.places.insert(key.clone(), model.rows.len())
+            model.rows.push(Row { key, info, cells })
+        }
+    }
 }

@@ -4,6 +4,7 @@
 ///     names-4.exe kinds GAME USER CACHE OUT CAMPAIGN now|later|settle WORDS   every name that a definition gives (`kinds.blood`)
 ///     names-4.exe keeper GAME USER CACHE OUT CAMPAIGN MS                      how long the app's keeper is busy behind the first picture (`keeper.blood`)
 ///     names-4.exe beside GAME USER CACHE OUT CAMPAIGN alone|turns|threads     what the comparison of the files costs whoever reads beside it (`beside.blood`)
+///     names-4.exe cost CAMPAIGN GAME USER CACHE                              how long names are copied, static modifiers and doctrines are read, and what the doctrines come to
 ///     names-4.exe losses GAME USER CACHE MOD EVERY              changes one file of the mod after the other (every EVERYth), and puts it back
 namespace parity_names_and_gaps
 
@@ -11,7 +12,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let args = std.os.args()
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.threads.Native, content.layers.Readers, lua.Native, sys.maths.C } {
         let (stop, lines): (content.layers.Stop, Vec<str>) = (content.layers.Stop.new(), [])
-        let done = match args[0] { "losses" => try losses(args), "kinds" => try kinds(args, stop, mut lines), "keeper" => try keeper(args, stop), "beside" => try read_with(args, stop), _ => try opened(args) }
+        let done = match args[0] { "losses" => try losses(args), "kinds" => try kinds(args, stop, mut lines), "keeper" => try keeper(args, stop), "beside" => try read_with(args, stop), "cost" => try cost(args), _ => try opened(args) }
         if !lines.is_empty() && (try std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(lines, "\n")))) is .Err(_) { return 1 }
         if done is .Err(why) {
             std.sys.Stdio.eprintln(why.why)
@@ -99,4 +100,42 @@ fn counted(identity: content.layers.Identity, bytes: Vec<u8>, args: Vec<str>, mu
     let doubts = mount.layers().name_doubts()
     let names = doubts.catalogue(["common", "events", "history/states", "map/strategicregions"]).keys()
     (texts.len(), if texts.withholds_any() { 1 } else { 0 }, names.len())
+}
+
+fn cost(args: Vec<str>) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { content.Failure } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Ok(on) = try record.file.Recording.open_runs(args[1], .Today, mut unpacker) else { fail failed("not opened") }
+    defer on.close()
+    let .Ok(records) = try record.session.RecordedCampaign.of(on, mut unpacker) else { fail failed("no records") }
+    let .Ok(.Some(facts)) = try on.container.fact("session facts", mut unpacker) else { fail failed("no facts") }
+    let length = facts.bytes.len()
+    let pack = content.layers.Pack.open(.Held(facts.bytes), length)?
+    let places = content.layers.ResolveOptions { game_dir: args[2].clone(), user_dir: args[3].clone(), cache_dir: args[4].clone() }
+    let mount = content.layers.mount_recorded(campaign.content.mounted_as(records.identity), .Some(move pack), "", places)?
+    defer { let _ = mount.close() }
+    mount.keep_in("${args[4]}/parts", "names-4")
+    let told = cost_of_names(mount.layers())?
+    std.sys.Stdio.eprintln(told)
+}
+/// How long the names are copied for a point of the game's start, a static modifier is read and the doctrines are, and what these come to. The least of five rounds.
+fn cost_of_names(layers: content.layers.Layers) -> str needs { content.Reading, lua.Native, std.sys.Clock } fails { content.Failure } {
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers))?
+    let (copied, modifiers, doctrines) = (std.u64.MAX, std.u64.MAX, std.u64.MAX)
+    let told = ""
+    for _ in 0..5u64 {
+        let first = std.sys.Clock.now()
+        let early = products.names.at(.StaticModifiers)
+        let second = std.sys.Clock.now()
+        let blocks = content.politics.static_modifiers.read_blocks(layers, products.names, ["weather_rain_light", "very_hard_player"])?
+        let third = std.sys.Clock.now()
+        let all = content.military.doctrines.read(layers, products.names, products.equipment)?
+        let last = std.sys.Clock.now()
+        copied = std.num.min(copied, second - first)
+        modifiers = std.num.min(modifiers, third - second)
+        doctrines = std.num.min(doctrines, last - third)
+        let bytes = content.kept.kept_bytes(all)
+        told = "${early.countries.len()} countries, ${blocks.blocks.len()} blocks, doctrines ${bytes.len()} bytes ${std.enc.hex_str(std.hash.blake3(bytes))}"
+    }
+    "us: names copied ${copied / 1000}, static modifiers ${modifiers / 1000}, doctrines ${doctrines / 1000}; $told"
 }

@@ -102,6 +102,7 @@ priv fn Groups.read(mut groups: Groups, game: u64, roots: [engine.army.OrdersGro
     if went is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
     if went.count() > roots.len() { fail engine.memory.Refused { why: "orders group counter census exceeds its buffer" } }
     let read = roots[..went.count()]
+    if groups.picture.len() == 0 { groups.commanders.clear() }
     groups.line_up(read)
     // Of several that can't be read the first says why.
     let refused: Option<str> = .None

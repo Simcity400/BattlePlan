@@ -59,7 +59,7 @@ pub fn last_projects_log(move found: Vec<Found>, line: record.hour.Line, hour: i
     if newest.count() < NEWEST_MOMENTS { .None } else { .Some(move newest) }
 }
 /// Every project of a line up to an hour, by the places of the runs in the recording, with nothing but when it began, whose it is and when it went. `Dataset.join_log` numbers them.
-/// Nothing when something is damaged.
+/// Nothing when the owner column or presence is damaged; non-owner damage before the newest window is left to the whole sweep.
 pub fn project_heads(on: record.file.Recording, line: record.hour.Line, hour: i32, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<Vec<Found>> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let found: Vec<Found> = [Found.nothing(run.directory.run) for run in on.runs]
     for (place, first, last) in hours_of_projects(on, line, hour) {

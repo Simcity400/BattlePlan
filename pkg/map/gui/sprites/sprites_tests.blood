@@ -68,9 +68,9 @@ fn Batch.painted(mut batch: Batch, pieces: Vec<Piece>, art: Art) -> Vec<str> nee
     told
 }
 
-test "whatever changes from picture to picture, what is taken over is what painting anew gives" (seed: u64) {
-    provide { sys.maths.C } {
-        let dice = Dice { at: seed }
+test "whatever changes from picture to picture, what is taken over is what painting anew gives" {
+    provide { sys.maths.C } { for seed in 1u64..65 {
+        let dice = Dice { at: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) }
         let art = Art.empty()
         let batch = Batch.new()
         let pieces: Vec<Piece> = []
@@ -96,7 +96,7 @@ test "whatever changes from picture to picture, what is taken over is what paint
             assert batch.now.quads.len() == anew.now.quads.len() && batch.now.anchors == anew.now.anchors && batch.now.draws.len() == anew.now.draws.len() && batch.now.vertices.len() == anew.now.vertices.len()
             for at in 0..batch.now.quads.len() { assert batch.told(at) == anew.told(at) }
         }
-    }
+    } }
 }
 
 test "a picture like the last keeps its painting, a moved one too, and nothing is allocated for either" {
@@ -466,6 +466,9 @@ test "of the countries of a campaign the flag is read that each will show, once,
     flags.take(FlagDelivery { places: [4], cells: [REFUSED] }, mut art)
     // Behind a file that can't be used the next name is shown.
     assert flags.unread_of(countries) == [0, 1, 3]
+    let wanted = Wanted.nothing()
+    assert !flags.ask_country(["BBB"], mut wanted) && !flags.ask_country(["NONE"], mut wanted)
+    assert flags.ask_country(["CCC_y", "CCC"], mut wanted) && wanted.countries == [["CCC"]]
     // What the picture on the screen looks for stays for whoever reads for it.
     assert flags.resolve(["AAA_x", "AAA"]) is .None && flags.is_asked()
     let _ = flags.unread_of(countries)
@@ -537,6 +540,20 @@ test "fading lines share a page cell between two opaque layers at the window zoo
         assert [key.at for key in keys] == [3u32, 1, 2, 0]
         assert groups.len() == 1 && groups[0].from == 1 && groups[0].end == 3
         assert groups[0].fading is .Some((box_, alpha)) && alpha == 0.4 && box_[0] > 50 && largest[0] >= 120 && largest[1] >= 60
+    }
+}
+
+test "a fading window composites all its layers once at the opacity of the sheet" {
+    provide { sys.maths.C } {
+        let batch = Batch.new()
+        let plain = Quad { picture: map.gui.files.PictureId { at: 0 }, rect: [0.0, 0.0, 1.0, 1.0], uv: [0.0, 0.0, 1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0] }
+        for layer in 1u64..4 { batch.at_layer(layer); batch.push(plain) }
+        batch.done()
+        let scene = Scene { size: [800, 600], viewport: [800, 600], ui_scale: 1.0, opacity: 0.6 }
+        let (keys, groups): (Vec<OrderKey>, Vec<Group>) = ([], [])
+        assert batch.arrange(scene, mut keys, mut groups) == scene.size
+        assert groups.len() == 1 && groups[0].from == 0 && groups[0].end == 3
+        assert groups[0].fading == .Some(([0u32, 0, 800, 600], 0.6))
     }
 }
 
@@ -778,4 +795,121 @@ test "a kept flag index round-trips through Keep and resolves the same flags as 
     let medium = Flags.from_index(move restored.medium, .Medium, [41, 26], 256)?
     let large = Flags.from_index(move restored.large, .Normal, [82, 52], 256)?
     assert medium.contains("GER") && large.contains("FRA")
+}
+
+/// `TerrainSight.clearance` as it was before it left out ground that the line surely clears.
+fn TerrainSight.clearance_by_all(sight: TerrainSight, field: map.base.HeightField, eye: [f32; 3], target: [f32; 3], skip: f32, band: f32) -> f32 {
+    let width = sight.width.to_f32()
+    let dx = target[0] - eye[0]
+    dx = dx - width * (dx / width).round()
+    let dz = target[2] - eye[2]
+    let length = dx.hypot(dz)
+    let end = length - skip
+    if !(end > 0.0f32) { return band }
+    let line = Line { eye, slope: (target[1] - eye[1]) / length, direction: [dx / length, dz / length] }
+    let roof = sight.ceiling + band
+    let u = 0.0f32
+    if !(eye[1] <= roof) { if line.slope < 0.0f32 { u = (eye[1] - roof) / -line.slope } else { return band } }
+    let (least, held): (f32, u64) = (band, 0)
+    while u < end {
+        let last = sight.levels.len() - 1
+        for index in 0..sight.levels.len() { if u + (2u32 << index.to_u32()).to_f32() >= end {
+            last = index
+            break
+        } }
+        let index = std.num.min(held, last)
+        let clear = sight.clear_step(line, index, u, end, band, 0.0f32)
+        if clear is .Some(_) { while index < last && sight.clear_step(line, index + 1, u, end, band, 0.0f32) is .Some(further) {
+            index += 1
+            clear = .Some(further)
+        } } else { while index > 0 && clear is .None {
+            index -= 1
+            clear = sight.clear_step(line, index, u, end, band, 0.0f32)
+        } }
+        held = index
+        if clear is .Some(next) {
+            u = next
+            continue
+        }
+        let stop = past(u, (u + 1.0f32).min(end))
+        let at = u
+        loop {
+            let point = line.point(at)
+            least = least.min(line.height(at) - field.surface_height(point[0], point[1]))
+            if least <= -band { return -band }
+            if at >= stop { break }
+            at = past(at, (at + next_break(line.point(at), line.direction)).min(stop))
+        }
+        u = stop
+    }
+    least
+}
+
+/// Whether two clearances fade an icon by the same number: to the bit, or for an eye above all ground, whose steps don't begin at a whole one, within a fortieth of the smallest step of a screen.
+fn fades_alike(one: f32, other: f32, band: f32, to_the_bit: bool) -> bool {
+    let (a, b) = (smoothstep(-band, 0.0f32, one), smoothstep(-band, 0.0f32, other))
+    if to_the_bit { a.to_bits() == b.to_bits() } else { (a - b).abs() < 0.0001f32 }
+}
+
+test "a line of sight that is clear or hidden for certain has the clearance that says so" {
+    let dice = Dice { at: 7 }
+    let (width, rows): (u64, u64) = (192, 128)
+    let values: Vec<u8> = []
+    // Water, rolling hills, and a stretch of cliffs as steep as bytes can be.
+    for row in 0..rows { for column in 0..width {
+        let hill = 95 + 18 * ((column / 8 + row / 11) % 5) + dice.below(6)
+        values.push((if column < 40 { 60 } else if column > 150 && dice.below(9) == 0 { 255 } else { hill }).to_u8())
+    } }
+    let field = map.base.HeightField { width: width.to_u32(), height: rows.to_u32(), values: values.view_of() }
+    let sight = TerrainSight.new(field)
+    let (counts, around): ([u32; 3], [u32; 3]) = ([0, 0, 0], [0, 0, 0])
+    for turn in 0..12_000u32 {
+        // Some lie across the map's seam, some look steeply down, most run close over the ground.
+        let eye: [f32; 3] = [dice.below(230).to_f32() - 20.0f32 + dice.below(97).to_f32() / 97.0f32, 10.0f32 + dice.below(300).to_f32() / 10.0f32, dice.below(128).to_f32() + dice.below(89).to_f32() / 89.0f32]
+        let at: [f32; 2] = [dice.below(192).to_f32() + dice.below(53).to_f32() / 53.0f32, dice.below(127).to_f32() + dice.below(71).to_f32() / 71.0f32]
+        let target: [f32; 3] = [at[0], field.surface_height(at[0], at[1]) + dice.below(40).to_f32() / 10.0f32, at[1]]
+        let band = 0.25f32 + dice.below(100).to_f32() / 100.0f32
+        let clearance = sight.clearance(field, eye, target, 1.0f32, band)
+        // The long way, which looks at the ground wherever the line comes near it, fades the icon by the same number to the bit.
+        assert smoothstep(-band, 0.0f32, clearance).to_bits() == smoothstep(-band, 0.0f32, sight.clearance_by_all(field, eye, target, 1.0f32, band)).to_bits()
+        match sight.judge(field, eye, target, 1.0f32, band, 0.0f32).said {
+            .Clear => {
+                assert clearance >= 0.0f32
+                counts[0] += 1
+            }
+            .Hidden => {
+                assert clearance == -band
+                counts[1] += 1
+            }
+            .Open { from, to } => {
+                assert fades_alike(sight.clearance_between(field, eye, target, 1.0f32, band, from, to), clearance, band, eye[1] <= sight.ceiling + band)
+                counts[2] += 1
+            }
+        }
+        // What is said for a ball of eyes holds for each of them, most of all for those on its skin.
+        let judged = sight.judge(field, eye, target, 1.0f32, band, [0.3f32, 1.5f32, 6.0f32][(turn % 3).to_u64()])
+        for _ in 0..6 {
+            let way: [f32; 3] = [dice.below(201).to_f32() - 100.0f32, dice.below(201).to_f32() - 100.0f32, dice.below(201).to_f32() - 100.0f32]
+            let share = judged.reach * 0.999f32 / way[0].hypot(way[1]).hypot(way[2]).max(1.0f32)
+            let other: [f32; 3] = [eye[0] + way[0] * share, eye[1] + way[1] * share, eye[2] + way[2] * share]
+            let there = sight.clearance(field, other, target, 1.0f32, band)
+            match judged.said {
+                .Clear => {
+                    assert there >= 0.0f32
+                    around[0] += 1
+                }
+                .Hidden => {
+                    assert there == -band
+                    around[1] += 1
+                }
+                .Open { from, to } => {
+                    assert fades_alike(sight.clearance_between(field, other, target, 1.0f32, band, from, to), there, band, other[1] <= sight.ceiling + band)
+                    around[2] += 1
+                }
+            }
+        }
+    }
+    assert around[0] > 6_000 && around[1] > 6_000 && around[2] > 6_000
+    // Each answer comes often enough to say something, and the exact way is needed for few.
+    assert counts[0] > 1_000 && counts[1] > 1_000 && counts[2] > 100 && counts[2] < 4_000
 }

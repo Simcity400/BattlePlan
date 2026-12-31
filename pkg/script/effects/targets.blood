@@ -127,8 +127,9 @@ fn Telling.saved_target(telling: Telling, mut w: Work, asked: [u8], scopes: scri
     let name = content.parser.c_string(asked)
     if scopes.cursor is .Some(at) {
         let owner = w.storage_of(at)?
-        let found: Option<script.triggers.EventObject> = if !name.is_empty() && lent(w.e.graph) is .Some(graph) { graph.tooltip_target(owner, name)? } else { .None }
-        if found is .Some(object) && !(object is .Country(0) | .State(0) | .UnitLeader(0)) { return .Object(telling.checked_target(mut w, name, object)?) }
+        if !name.is_empty() && lent(w.e.graph) is .Some(graph) && graph.effect_target(owner, name) is .Some(object) {
+            return .Object(telling.checked_target(mut w, name, object)?)
+        }
     }
     let row = telling.texts.given.world.saved_target(mut w.e.notes, name) catch { why => fail told(why) }
     if row is .Some(own) && script.triggers.is_valid_target(own) { .Recorded { country: own.country, state: own.state } } else { .Nothing }
@@ -222,7 +223,7 @@ fn Telling.selected_party_name(telling: Telling, mut w: Work, country: u32, ideo
 }
 
 /// The character of a scope: himself, or whose commander's role it is.
-fn Telling.character(telling: Telling, mut w: Work, scope: script.triggers.Scope) -> Option<view script.triggers.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.character(telling: Telling, mut w: Work, scope: script.triggers.Scope) -> Option<script.triggers.CharacterRow> fails { content.Refused } {
     let id: u32 = match scope {
         .Character(own) => own
         .Leader(reference) => {
@@ -237,10 +238,10 @@ fn Telling.character(telling: Telling, mut w: Work, scope: script.triggers.Scope
     }
     telling.character_row(mut w, id)?
 }
-fn Telling.character_row(telling: Telling, mut w: Work, id: u32) -> Option<view script.triggers.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.character_row(telling: Telling, mut w: Work, id: u32) -> Option<script.triggers.CharacterRow> fails { content.Refused } {
     telling.whole(mut w, .Characters)?
-    let rows = telling.texts.given.world.rows.characters
-    if script.triggers.at_number(rows, id) is .Some(at) { .Some(rows[at]) } else { .None }
+    let people = telling.texts.given.world.rows.characters
+    if people.place_of(id) is .Some(at) { .Some(people.row(at)) } else { .None }
 }
 fn Telling.leader_row(telling: Telling, mut w: Work, reference: u64) -> Option<view record.tables.domains.intelligence.UnitLeaderRow> from { telling } fails { content.Refused } {
     telling.whole(mut w, .UnitLeaders)?
@@ -248,7 +249,7 @@ fn Telling.leader_row(telling: Telling, mut w: Work, reference: u64) -> Option<v
     if script.triggers.at_key(rows, uint.U128.from_u64(reference)) is .Some(at) { .Some(rows[at]) } else { .None }
 }
 /// The character that an operand names, by a scope or by his token among those of the country, also the retired. Without one: that of the scope.
-fn Telling.character_target(telling: Telling, mut w: Work, operand: Option<Vec<u8>>, scopes: script.triggers.Scopes) -> Option<view script.triggers.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.character_target(telling: Telling, mut w: Work, operand: Option<Vec<u8>>, scopes: script.triggers.Scopes) -> Option<script.triggers.CharacterRow> fails { content.Refused } {
     if operand is .Some(name) {
         if telling.scoped_scope(mut w, name, scopes)? is .Some(selected) && telling.character(mut w, selected)? is .Some(own) { return .Some(own) }
         if telling.roster_country(mut w, scopes)? is .Some(country) && telling.token_of(mut w, name)? is .Some(token) {
@@ -280,8 +281,8 @@ priv fn Telling.in_service(telling: Telling, mut w: Work, list: [record.tables.d
         let .Some(owner) = telling.slot(mut w, row.country) else { fail refused("country links lacks character roster country ${row.country}") }
         if owner != country { continue }
         let .Some(id) = row.character else { continue }
-        let .Some(at) = script.triggers.at_number(people, id) else { fail refused("country characters references missing character $id") }
-        if people[at].name_token_id.to_u32() != token { continue }
+        let .Some(at) = people.place_of(id) else { fail refused("country characters references missing character $id") }
+        if people.name_token(at).to_u32() != token { continue }
         if first is .Some(known) && known.0 <= row.ordinal { continue }
         first = .Some((row.ordinal, id))
     }

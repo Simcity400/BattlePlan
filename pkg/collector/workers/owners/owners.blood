@@ -137,6 +137,17 @@ pub fn Selection.finish(mut selection: Selection, mut prints: Prints, is_complet
 /// The next hour is as this one was: the same owners, nobody touched, and whoever is read in every hour is read again.
 pub fn Selection.goes_on(mut selection: Selection, hour: i32) { selection.hour = hour }
 
+/// The next hour has the same owners, and the prints of all of them stand for as long as they are there: those are read whose turn it is. False, and nothing was done, when this one hasn't seen all of them or has no turns; then they are scanned.
+pub fn Selection.takes_turns(mut selection: Selection, hour: i32) -> bool {
+    if !selection.has_all || selection.turns == .Hooked { return false }
+    selection.hour = hour
+    selection.is_whole = false
+    selection.settled.owners.clear()
+    selection.early.owners.clear()
+    selection.marked.owners.clear()
+    selection.walked = .None
+    true
+}
 /// The next hour has the same owners, and nobody of them is read.
 pub fn Selection.rests(mut selection: Selection, hour: i32) {
     assert selection.has_all && selection.turns == .Hooked

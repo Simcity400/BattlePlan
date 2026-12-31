@@ -266,6 +266,9 @@ Var BpListedOlder
   Pop $0
   SetOutPath "$INSTDIR"
   ${If} $0 != "0"
+    !ifmacrodef BP_LOG
+      !insertmacro BP_LOG "The new BattlePlan could not start. Check the installation files and run setup again."
+    !endif
     MessageBox MB_ICONSTOP|MB_OK "The new BattlePlan could not start. Check the installation files and run setup again." /SD IDOK
     SetErrorLevel 1603
     Abort
@@ -290,6 +293,9 @@ Var BpListedOlder
 
   bp_transaction_failed:
     !insertmacro BP_CANCEL_TRANSACTION
+    !ifmacrodef BP_LOG
+      !insertmacro BP_LOG "${BP_SAID_SWITCH_FAILED}"
+    !endif
     MessageBox MB_ICONSTOP|MB_OK "${BP_SAID_SWITCH_FAILED}" /SD IDOK
     SetErrorLevel 1603
     Abort
@@ -388,7 +394,10 @@ Function ${un}BpRepairRegistration
   Return
   bp_transaction_failed:
     !insertmacro BP_CANCEL_TRANSACTION
-    MessageBox MB_ICONSTOP|MB_OK "Setup couldn't verify or repair the Installed Apps entry for BattlePlan in $INSTDIR. Check which copy is registered before trying again." /SD IDOK
+    !ifmacrodef BP_LOG
+      !insertmacro BP_LOG "Setup couldn't verify or repair the Installed Apps entry for BattlePlan in $INSTDIR. Check which copy is registered before trying again. The entry is HKEY_CURRENT_USER\$BpAppKey in Registry Editor."
+    !endif
+    MessageBox MB_ICONSTOP|MB_OK "Setup couldn't verify or repair the Installed Apps entry for BattlePlan in $INSTDIR. Check which copy is registered before trying again. The entry is HKEY_CURRENT_USER\$BpAppKey in Registry Editor." /SD IDOK
     SetErrorLevel 1603
     Abort
 FunctionEnd

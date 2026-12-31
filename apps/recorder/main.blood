@@ -13,9 +13,16 @@ pub fn main() -> u8 {
         let words = std.os.args()
         // Before anything else: the recorder starts this program again to do what may trap. That one writes recordings, so it waits for a drive as long as
         // the drive takes: what it reads decides what stays in the file for good, and nobody draws or closes there.
-        if words.len() > 0 && words[0] == recorder.session.HELPER { return recorder.session.help(words[1..]) }
+        if words.len() > 0 && words[0] == recorder.session.HELPER {
+            return recorder.session.help(words[1..], { asked =>
+                // Why something stays out nobody needs to hear: the app works it out as ever.
+                let _ = past.tell_alone(asked.path, asked.places, past.Stops { files: asked.quit, hours: asked.stop })
+            })
+        }
         if words.len() == 1 && words[0] == "--version" {
-            std.sys.Stdio.write_out(std.bytes.of_str("battleplan-recorder ${shipped.MADE.version}\n")) catch { std.sys.IoError { .. } => return 1 }
+            if sys.process.console_reaches(false) || sys.process.attach_console() {
+                std.sys.Stdio.write_out(std.bytes.of_str("battleplan-recorder ${shipped.MADE.version}\n")) catch { std.sys.IoError { .. } => return 1 }
+            }
             return 0
         }
         // The folder of recordings may lie on a share or a stick.

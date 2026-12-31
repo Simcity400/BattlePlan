@@ -57,14 +57,6 @@ fn countries_of(world: u64) -> Vec<engine.memory.Country> needs { engine.memory.
     found
 }
 
-/// One log of what several jobs have copied, ready to be read. For when the gate is open again.
-fn joined(move logs: Vec<collector.raw.Log>) -> collector.raw.Log {
-    let one = collector.raw.Log.new()
-    for log in logs { one.add(log) }
-    one.prepare()
-    one
-}
-
 /// A text among the bytes that a reader pushed.
 fn text_of(bytes: [u8], span: engine.equipment.TextSpan) -> [u8] from { bytes } { bytes[span.start..span.start + span.len] }
 

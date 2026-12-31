@@ -62,6 +62,13 @@ fn Afloat.forget(mut afloat: Afloat) {
     afloat.picture.forget()
     afloat.running.forget()
     afloat.navies = Navies.new()
+    afloat.clear_kept()
+    afloat.stale_ships.clear()
+    afloat.steps.clear()
+    afloat.told_ships.clear()
+    afloat.matches_told = false
+}
+priv fn Afloat.clear_kept(mut afloat: Afloat) {
     afloat.fleets.clear()
     afloat.tasks.clear()
     afloat.shelf.clear()
@@ -70,8 +77,6 @@ fn Afloat.forget(mut afloat: Afloat) {
     afloat.order.clear()
     afloat.group_starts.clear()
     afloat.stale_tasks.clear()
-    afloat.stale_ships.clear()
-    afloat.steps.clear()
     afloat.listed_at.clear()
     afloat.flat_rows.clear()
     afloat.flat_ships.clear()
@@ -79,8 +84,6 @@ fn Afloat.forget(mut afloat: Afloat) {
     afloat.has_duplicate_ships = false
     afloat.changed_flat.clear()
     afloat.reread_groups.clear()
-    afloat.told_ships.clear()
-    afloat.matches_told = false
 }
 
 /// A fleet and a task force go by their address, and the ships of a task force by the odd number behind it.
@@ -112,7 +115,7 @@ fn Afloat.look(mut afloat: Afloat, game: u64, has_crews: bool) -> Moved needs { 
         if moved.forces { for key in afloat.picture.gone() {
             let _ = afloat.fleets.remove(key)
             let _ = afloat.tasks.remove(key)
-            if afloat.places.lookup(key - ITS_SHIPS) is .Some(place) {
+            if key & ITS_SHIPS != 0 && afloat.places.lookup(key - ITS_SHIPS) is .Some(place) {
                 let _ = afloat.places.remove(key - ITS_SHIPS)
                 afloat.shelf[place.to_u64()] = Group.of(0, [], [], engine.ship.FleetShipNaming.new())
                 afloat.free.push(place)
@@ -127,7 +130,9 @@ fn Afloat.look(mut afloat: Afloat, game: u64, has_crews: bool) -> Moved needs { 
 }
 /// Whether any fleet is another one, or none that was kept stands.
 priv fn Afloat.look_at_fleets(mut afloat: Afloat, game: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let was_empty = afloat.picture.len() == 0
     let is_moved = afloat.navies.look(mut afloat.picture, game)?
+    if was_empty || afloat.navies.was_reset() { afloat.clear_kept() }
     for i in 0..afloat.navies.countries().len() {
         for place in 0..afloat.navies.fleets(i).len() {
             let fleet = afloat.navies.fleets(i)[place]

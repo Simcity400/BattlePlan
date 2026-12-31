@@ -279,7 +279,7 @@ fn idea_lines(mut out: std.bytes.Bytes, ideas: content.politics.ideas.IdeaConten
     lent_tokens_line(mut out, "idea tokens", ideas.tokens())
     let fixed = ideas.to_static_lookup()
     for name in ask.last("common/ideas") {
-        let known: Option<content.politics.ideas.Idea> = if (try ideas.idea(name)) is .Ok(.Some(idea)) { .Some(idea.to_owned()) } else { .None }
+        let known: Option<content.politics.ideas.Idea> = if (try ideas.idea(name)) is .Ok(.Some(idea)) { .Some(idea.clone()) } else { .None }
         if known is .Some(idea) {
             idea_sprite_line(mut out, "idea sprite", (idea.sprite(), idea.sprite_candidates(.None), idea.sprite_candidates(.Some("GER"))))
             for slot in 0u32..3 {
@@ -482,8 +482,9 @@ fn organisation_lines(mut out: std.bytes.Bytes, catalog: content.military.mio_tr
         }
     }
 }
+fn seen(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }
 fn tree_lines(mut out: std.bytes.Bytes, catalog: content.military.mio_traits.Catalog, name: str, tree: content.military.mio_traits.Tree) {
-    organisation_line(mut out, "organisation", (name.clone(), tree.available, tree.visible, tree.equipment_types, tree.research_categories, tree.background, tree.icon, tree.tree_header_texts))
+    organisation_line(mut out, "organisation", (name.clone(), tree.available, tree.visible, tree.equipment_types, tree.research_categories, seen(tree.background), seen(tree.icon), tree.tree_header_texts))
     let first: Option<TraitShown> = if tree.initial is .Some(own) { .Some(trait_shown(name, own)) } else { .None }
     first_trait_line(mut out, "organisation first", first)
     for own in tree.traits {

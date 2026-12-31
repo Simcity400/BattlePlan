@@ -253,6 +253,16 @@ fn Form.row_element(form: Form, at: u64, path: str) -> Option<view map.gui.files
     let window: view map.gui.files.Window = form.row_window(at)
     .Some(window.element(find_path(window, path)?))
 }
+/// Measure a row before deciding which rows can be seen. The form keeps its own template.
+pub fn Form.row_text_height(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: str, field: str, words: str) -> Option<i32> {
+    let number = given.interface.number(window)?
+    form.kit.want_text(given, words)
+    let .Ok(.Some(at)) = try form.kit.window_of(given, number) else { return .None }
+    let template: view map.gui.files.Window = form.kit.windows[at.to_u64()]
+    let spot = find_path(template, field)?
+    map.gui.files.row_text_height(given, template, spot, words, mut form.kit.walk)
+}
+
 /// Has a window of the files made ready, or asks for its pictures, so that nobody waits twice.
 pub fn Form.want_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) { if given.interface.number(name) is .Some(number) { let _ = try form.kit.window_of(given, number) } }
 priv fn Form.size_of_row(form: Form, at: u64) -> [i32; 2] { if form.rows[at].form.is_laid { form.rows[at].form.instance[0].laid.layout.size } else { [0, 0] } }
@@ -481,8 +491,13 @@ pub fn Form.scrolled(form: Form, list: str) -> f32 {
     0.0
 }
 /// How large a window of the files is with nothing written into it, to work out how many fit. None if there is none of that name.
-pub fn Form.size_of(_form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<[i32; 2]> {
-    let root = given.interface.window(given.interface.number(name)?)
+pub fn Form.size_of(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<[i32; 2]> {
+    let number = given.interface.number(name)?
+    let held: view Vec<Declared> = form.kit.declared
+    if held.find_index({ own => own.number == number && own.windows == given.interface.mark() }) is .Some(at) { return size_declared(held[at].root) }
+    size_declared(given.interface.window(number))
+}
+priv fn size_declared(root: content.gui.native.Element) -> Option<[i32; 2]> {
     if root.window() is .Some(old) {
         let size: [i32; 2] = [0, 0]
         for axis in 0u64..2 { size[axis] = match old.size[axis] { .Pixels(own) => own, .MaxResolution { less } => VIEWPORT[axis].wrapping_sub(less) } }

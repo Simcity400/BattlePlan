@@ -181,6 +181,20 @@ pub fn EventScopes.tooltip_target(graph: EventScopes, at: u64, name: [u8]) -> Op
     if target_of(graph.saved_targets, owner, name) is .Some(own) { return .Some(own) }
     target_named(graph.global_targets, name)
 }
+/// An effect checks the first match in each store. An empty match sends it to the next store.
+priv fn effect_object(rows: [Saved], name: [u8]) -> Option<EventObject> {
+    for row in rows {
+        if row.name.view_of() != name { continue }
+        if row.object is .Country(0) | .State(0) | .UnitLeader(0) { return .None }
+        return .Some(row.object)
+    }
+    .None
+}
+pub fn EventScopes.effect_target(graph: EventScopes, owner: u64, name: [u8]) -> Option<EventObject> {
+    if graph.tooltip_targets.get_view(owner) is .Some(rows) && effect_object(rows.view_of(), name) is .Some(own) { return .Some(own) }
+    if graph.saved_targets.get_view(owner) is .Some(rows) && effect_object(rows.view_of(), name) is .Some(own) { return .Some(own) }
+    effect_object(graph.global_targets, name)
+}
 priv fn EventScopes.saved_target(graph: EventScopes, at: u64, name: [u8]) -> Option<EventObject> fails { content.Refused } {
     let owner = graph.terminal(at, false)?
     target_of(graph.saved_targets, owner, name)

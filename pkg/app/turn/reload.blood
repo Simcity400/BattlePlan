@@ -1,0 +1,131 @@
+/// One sleeping watch for the map's mod stack. The keeper watches a
+/// recording's definitions separately. A starting map has no keeper.
+namespace app.turn
+
+priv const SETTLE_NS: u64 = 140_000_000
+priv const RETRY_NS: u64 = 3_000_000_000
+
+/// A new interface on the same map. Swap only after all readers of the
+/// old files have left their round, including the readers of popup art.
+linear struct InterfaceEdit {
+    mount: content.layers.Mount
+    files: map.world.InterfaceRevision
+    ask: map.world.LoadAsk
+    key: StillKey
+}
+fn InterfaceEdit.close(move edit: InterfaceEdit) {
+    let InterfaceEdit { mount, .. } = move edit
+    let _ = mount.close()
+}
+fn StillBase.install(mut base: StillBase, move edit: InterfaceEdit, mut parts: map.world.Parts, card: Option<view wgpu.Card>) needs { wgpu.Gpu } {
+    let InterfaceEdit { mount, files, ask, key } = move edit
+    let _ = std.mem.replace(mut base.basis.mount, move mount).close()
+    let map.world.InterfaceRevision { files: next, texts, textures, rebuild_sprites } = move files
+    if move texts is .Some(now) { base.basis.texts = move now }
+    let rebuild = rebuild_sprites
+    if !rebuild && !textures.is_empty() {
+        rebuild = !(card is .Some(hand) && !parts.sprites.is_empty() && parts.sprites[0].art.repaint(hand, textures))
+    }
+    if move next is .Some(interface) {
+        let abilities = map.counters.land.uses_abilities(base.basis.interface) != map.counters.land.uses_abilities(interface)
+        base.basis.interface = move interface
+        parts.forget_interface(rebuild, abilities)
+    } else if rebuild {
+        parts.forget_interface(true, false)
+    }
+    base.ask = ask
+    base.key = key
+}
+
+/// Watch before checking, including on reattachment of a drive. A burst
+/// (an editor's temporary file and rename, or a checkout) has one deadline.
+fn watch_map(folders: Vec<(str, bool)>, over: Mutex<sys.threads.Stop>, changed: () -> bool) needs { window.changes.Following, app.base.Drives } {
+    let watches = window.changes.Watchers.new()
+    defer watches.close()
+    let again = Vec.filled(folders.len(), Option<u64>.None)
+    for at in 0..folders.len() { watches.watch(at, folders[at].0, folders[at].1) }
+    // A save can fall between the last read and installing this watch.
+    let due: Option<u64> = .Some(std.perf.now_ns() + SETTLE_NS)
+    let remote = folders.any({ folder => app.base.is_over_network(folder.0) || window.changes.needs_rescan(folder.0) })
+    let check = std.perf.now_ns() + RETRY_NS
+    loop {
+        let now = std.perf.now_ns()
+        let next = due
+        if remote && next.is_none() { next = .Some(check) }
+        for at in 0..again.len() {
+            let .Some(time) = again[at] else { continue }
+            if now >= time {
+                again[at] = .None
+                watches.watch(at, folders[at].0, folders[at].1)
+            } else { next = .Some(std.num.min(next ?? std.u64.MAX, time)) }
+        }
+        let within: Option<u64> = if next is .Some(time) { .Some(time.saturating_sub(now)) } else { .None }
+        match watches.next(.Some(over), within) {
+            .Over => return
+            .Quiet => {
+                let woke = std.perf.now_ns()
+                if (due is .Some(time) && woke >= time) || (due.is_none() && remote && woke >= check) {
+                    due = .None
+                    if changed() { return }
+                    check = std.perf.now_ns() + RETRY_NS
+                }
+            }
+            .Said((at, heard)) => {
+                due = .Some(std.perf.now_ns() + SETTLE_NS)
+                if heard is .Changed(.Listing) { continue }
+                watches.end(at)
+                again[at] = .Some(std.perf.now_ns() + RETRY_NS)
+            }
+        }
+    }
+}
+
+/// Check the mount's own witnesses (including absent files and folder
+/// listings). Read the replacement beside the running map. A bad save
+/// reports its reason and the next edit gets another chance.
+fn follow_map_files(base: StillBase, folders: Vec<(str, bool)>, over: Mutex<sys.threads.Stop>, stops: Stops, signs: MapSigns, revisions: std.sync.Channel<StillRead>, shaders: shade.Store, inbox: Inbox) needs { StillReading, app.base.Drives } {
+    provide { window.changes.Following } {
+        let failed = false
+        watch_map(folders, over) { =>
+            if stops.files.requested() { return true }
+            if !base.basis.mount.mod_edited(folders) {
+                // Restoring the original folder can leave every witness intact.
+                if failed {
+                    failed = false
+                    let _ = signs.reload_errors.send(.None)
+                    inbox.wake()
+                }
+                return false
+            }
+            let begun = inbox.marks.begin()
+            signs.wants_revision.store(true, .Release)
+            inbox.wake()
+            let .Ok(current) = (try signs.revision_asks.recv()) else { return true }
+            let .Some(ask) = current else { return false }
+            let had = StillHad { base, editing: true }
+            let read = read_still(ask, .Some(had), shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks))
+            inbox.marks.end(begun, { => "edited mod files read" })
+            match move read {
+                .Not { why, is_stopped } => {
+                    if !is_stopped {
+                        failed = true
+                        let _ = signs.reload_errors.send(.Some(why))
+                        inbox.wake()
+                    }
+                    is_stopped
+                }
+                .Of(fresh) => {
+                    let sent = revisions.send(.Of(move fresh))
+                    match move sent {
+                        .Ok(_) => {
+                            signs.has_revision.store(true, .Release)
+                            inbox.wake()
+                        }
+                        .Err(.Full { item }) | .Err(.Closed { item }) => item.discard(shaders)
+                    }
+                    true
+                }
+            }
+        }
+    }
+}

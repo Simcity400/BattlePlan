@@ -43,7 +43,9 @@ test "what a window needs of the recording follows from what it shows" {
     let plain = map.windows.host.WindowView {}
     assert hour_asked(.Event, 50, plain)? is .None && hour_asked(.Organisation, 50, plain)? == .Some(HourAsked { hour: 50, what: .Organisation(.Traits) })
     assert hour_asked(.Organisation, 7, map.windows.host.WindowView { sub_view: .Some("policy") })? == .Some(HourAsked { hour: 7, what: .Organisation(.Policy) })
-    assert hour_asked(.Designer, 50, plain)? == .Some(HourAsked { hour: 50, what: .Design { is_scripted: false } }) && hour_asked(.Division, 50, plain)? == .Some(HourAsked { hour: 50, what: .Division { is_scripted: false } })
+    assert hour_asked(.Designer, 50, plain)? == .Some(HourAsked { hour: 50, what: .Design { is_scripted: false, is_comparing: false } }) && hour_asked(.Division, 50, plain)? == .Some(HourAsked { hour: 50, what: .Division { is_scripted: false } })
+    let comparing = map.windows.host.WindowView { sub_view: .Some("{\"compare\":{}}") }
+    assert hour_asked(.Designer, 50, comparing)? == .Some(HourAsked { hour: 50, what: .Design { is_scripted: true, is_comparing: true } })
     assert (try hour_asked(.Organisation, 50, map.windows.host.WindowView { sub_view: .Some("nothing like it") })) is .Err(.Refused(_))
 }
 
@@ -86,7 +88,7 @@ test "a window asks for one hour at a time, and then for the one that it shows b
 
 test "a window appears whole or with the reason" {
     let g = an_organisation()
-    assert !g.is_ready() && g.own_close() && !g.needs_button() && g.note() == value.missing.BUSY && g.regions().is_empty() && g.form() is .None && g.picture() is .None && g.shown_hour() == 50
+    assert !g.is_ready() && g.own_close() && g.note() == value.missing.BUSY && g.regions().is_empty() && g.form() is .None && g.picture() is .None && g.shown_hour() == 50
     let told: Vec<str> = []
     g.put_waits(true, false, mut told)
     g.put_waits(false, false, mut told)
@@ -114,12 +116,44 @@ test "a window appears whole or with the reason" {
 test "before anything is written a window keeps its place" {
     let g = an_organisation()
     let place = settings.details.Area { x: 100.0, y: 50.0, w: 960.0, h: 720.0 }
-    assert g.fit(place, .Some(settings.details.Area { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }), 1.5) == place && g.scale == 1.5
-    // The app's own buttons go both ways, and what is not there leads nowhere.
-    for (hit, act) in [(Hit.Close, draw.acts.DetailAct.Close), (Hit.PreviousDesign, draw.acts.DetailAct.PreviousDesign), (Hit.NextDesign, draw.acts.DetailAct.NextDesign), (Hit.DesignButton, draw.acts.DetailAct.DesignButton)] { assert g.act_of(hit) == act && g.hit_of(act) == .Some(hit) }
+    let details = settings.details.Details.new()
+    let _ = details.step(.Viewport(settings.details.Area { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }))?
+    assert g.fit(place, details, 1.5) == place && g.scale == 1.5
+    assert g.act_of(.Close) == .Close && g.hit_of(.Close) == .Some(.Close)
     assert g.act_of(.Region(3)) == .Body && g.hit_of(.Region(draw.acts.region_of("a/b"))) is .None && g.hit_of(.Body) is .None && g.hit_of(.Row(1)) is .None
     assert g.hit_at(draw.marks.Point { x: 5.0, y: 5.0 }, .None) == .Body && g.can_drag(.Body) && !g.can_drag(.Close) && !g.can_drag(.Region(0)) && !g.is_thumb(.Region(0)) && g.stops() == [Hit.Close]
     assert !g.back() && g.press(.Close, .None, window.input.Mods {}) is .Close && g.press(.Region(0), .None, window.input.Mods {}) is .Nothing && g.state.subject == an_organisation().state.subject
+}
+
+test "a menu can grow in any direction without moving the window it belongs to" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.new()?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let details = settings.details.Details.new()
+        let _ = details.step(.Viewport(settings.details.Area { x: 0.0, y: 0.0, w: 120.0, h: 100.0 }))?
+        let g = an_organisation()
+        g.organisations.push(map.windows.organisation.OrganisationWindow.new())
+        for top in [25.0f32, 90.0] {
+            let base = settings.details.Area { x: 35.0, y: top, w: 45.0, h: 10.0 }
+            let _ = map.windows.host.write_popup(mut g.organisations[0].form, given, true)?
+            assert g.fit(base, details, 1.5) == base
+            // The sheet extends to the right and down. Only the edge of the screen moves it up.
+            let place = base
+            for left in [false, true] {
+                g.organisations[0].form.begin(given, "Popup", map.windows.host.WindowView {})
+                if left { g.organisations[0].form.move_to("leave", [-5, -4]) }
+                g.organisations[0].form.tell(map.windows.host.Told { back: .Some(.Show("base")) })
+                let _ = g.organisations[0].form.finish(given)?
+                place = details.fits(g.fit(place, details, 1.5))
+                assert place.x == (if left { 25.0f32 } else { 35.0f32 })
+                assert place.y == (if left { top - 10.0f32 } else { top.min(80.0f32) })
+                assert g.fit(place, details, 1.5) == place
+            }
+            let _ = map.windows.host.write_popup(mut g.organisations[0].form, given, true)?
+            assert g.fit(place, details, 1.5) == base && g.scale == 1.5
+        }
+    }
 }
 
 test "the pressed picker stays in place until release, then follows focus again" {
@@ -169,6 +203,14 @@ test "a picture is looked for once" {
     let _ = wanted.sprites.insert(std.bytes.of_str("GFX_tank"))
     pens.want(wanted)
     assert pens.has_wishes() && pens.wanted.len() == 1
+    let flags = map.gui.sprites.Wanted.nothing()
+    flags.country(["RAJ_democratic", "RAJ"])
+    pens.want(flags.clone())
+    assert pens.wanted.len() == 2
+    let asked = map.gui.sprites.Wanted.nothing()
+    assert asked.adds(flags) && !asked.adds(flags)
+    flags.country(["RAJ"])
+    assert asked.adds(flags) && asked.countries.len() == 2
     assert picture_of(icon_of(.Sprite("a"))) == .Sprite("a") && picture_of(icon_of(.Path("gfx/a.dds"))) == .Path("gfx/a.dds")
 }
 
@@ -232,7 +274,7 @@ test "a following window rejects the wrong reply, and goes back with whoever pla
     assert g.has_hour() && !g.at_target()
     g.state.hour = 42
     g.find_needs()
-    assert !g.has_hour() && hour_of(g.next_hour()) == .Some((42i32, 0u64))
+    assert g.has_hour() && !g.at_target() && hour_of(g.next_hour()) == .Some((42i32, 0u64))
 }
 
 test "pictures arriving for another window do not rerun completed scripts and composition" {
@@ -279,7 +321,7 @@ test "the next window begins with the hour that the one before it has read, and 
     let before = GameHeld.of(.Designer, "design:17", 50, false)
     before.find_needs()
     let _ = before.next_hour()
-    before.take_hour(hour_read(.Design { is_scripted: false }, 50))
+    before.take_hour(hour_read(.Design { is_scripted: false, is_comparing: false }, 50))
     before.tables.push(.Countries)
     before.hours[0].tables = 1
     let kept = before.give_hours()
@@ -298,7 +340,7 @@ test "the next window begins with the hour that the one before it has read, and 
     assert !later.has_hour() && later.next_hour() is .Some(.Hour { before: went_along, .. }) && went_along is .Some(held) && held.view().of.hour == 50
 }
 test "a window takes no hour that was read for another kind, and none that has none" {
-    let kept = KeptHours { hours: [hour_read(.Design { is_scripted: false }, 50)] }
+    let kept = KeptHours { hours: [hour_read(.Design { is_scripted: false, is_comparing: false }, 50)] }
     let g = an_organisation()
     g.find_needs()
     g.take_kept(mut kept)
@@ -330,7 +372,7 @@ test "a window that a newer one replaces reads nothing more" {
 }
 test "an event needs none of the files, and each other window only its own" {
     assert needs_of(.None) == (Vec<FilePart>.new(), Vec<script.effects.Source>.new())
-    let (of_design, for_design) = needs_of(.Some(HourAsked { hour: 1, what: .Design { is_scripted: false } }))
+    let (of_design, for_design) = needs_of(.Some(HourAsked { hour: 1, what: .Design { is_scripted: false, is_comparing: false } }))
     let (of_organisation, _) = needs_of(.Some(HourAsked { hour: 1, what: .Organisation(.Traits) }))
     let (of_division, for_division) = needs_of(.Some(HourAsked { hour: 1, what: .Division { is_scripted: false } }))
     assert !of_design.contains(.Divisions) && of_organisation == [.Traits] && of_division.contains(.Divisions) && !of_division.contains(.Traits)
@@ -376,4 +418,58 @@ test "a drafted window is not taken for that of an earlier hour at which its org
         assert g.composition() is .Some(_) && g.has_hour() && first_reason(g) == "not recorded"
         assert !g.is_drafted()
     }
+}
+
+test "a following window shows replies while dragging backwards and across recording gaps, but not another window's kept hour" {
+    // Dragging backwards: reply for hour 90 arriving after clock moved to 80 is shown immediately while 80 is requested.
+    let g = an_organisation()
+    g.follows = true
+    g.state.hour = 100
+    g.find_needs()
+    let _ = g.next_hour()
+    g.take_hour(hour_read(.Organisation(.Traits), 100))
+    assert g.has_hour() && g.at_target()
+    g.state.hour = 90
+    g.find_needs()
+    assert hour_of(g.next_hour()) == .Some((90i32, 0u64))
+    g.state.hour = 80
+    g.find_needs()
+    g.take_hour(hour_read(.Organisation(.Traits), 90))
+    assert g.has_hour() && !g.at_target() && g.hours[0].of.hour == 90
+    assert hour_of(g.next_hour()) == .Some((80i32, 0u64))
+
+    // A newly opened following window must not display another window's kept hour from a different hour,
+    // even if the user switches to another tab, receives that tab's reply, and returns before the borrowed tab's own reply arrives.
+    let kept = KeptHours { hours: [hour_read(.Organisation(.Traits), 90)] }
+    let fresh = GameHeld.of(.Organisation, "${map.windows.organisation.SUBJECT}3", 80, false)
+    fresh.follows = true
+    fresh.find_needs()
+    fresh.take_kept(mut kept)
+    assert !fresh.has_hour() && !fresh.at_target()
+    // Switch to another tab, receive its own reply, then switch back to the borrowed tab.
+    fresh.state.seen.sub_view = .Some("policy")
+    fresh.state.changes += 1
+    fresh.find_needs()
+    assert hour_of(fresh.next_hour()) == .Some((80i32, 0u64))
+    fresh.take_hour(hour_read(.Organisation(.Policy), 80))
+    assert fresh.has_hour() && fresh.at_target()
+    fresh.state.seen.sub_view = .Some("traits")
+    fresh.state.changes += 1
+    fresh.find_needs()
+    assert !fresh.has_hour() && !fresh.at_target()
+    assert fresh.next_hour() is .Some(.Hour { of, before, .. }) && of.hour == 80 && before is .Some(prev) && prev.view().of.hour == 90
+
+    // Fast playback across a gap: lost reply for hour 52 arriving at hour 54 is shown instead of keeping the pre-gap picture.
+    let gap = an_organisation()
+    gap.follows = true
+    gap.state.hour = 52
+    gap.find_needs()
+    let .Some(.Hour { of: gap_of, .. }) = gap.next_hour() else { assert false; return }
+    gap.state.hour = 54
+    gap.find_needs()
+    gap.take_hour(GameHour.nothing(gap_of, "gap in recording"))
+    assert gap.has_hour() && !gap.at_target() && first_reason(gap) == "gap in recording"
+    // A non-following window still requires an exact hour match for a lost hour.
+    gap.follows = false
+    assert !gap.has_hour()
 }

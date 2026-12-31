@@ -53,14 +53,20 @@ pub struct App {
     priv campaigns: settings.campaigns.Campaigns
     priv library: settings.library.Library
     priv edits: settings.library.Edits
+    priv upgrades: settings.library.Upgrades
     priv notes: settings.machine.Persisted<settings.campaigns.CampaignNotes>
     /// The notes on the disk couldn't be read. They are not written over until the user changes one.
     priv notes_refused: bool
     /// The places of the pinned recordings in the list, and the edition of the library that they are of.
     priv pinned: Vec<u64>
     priv pinned_at: Option<u64>
-    priv simulator: settings.simulator.Simulator
+    /// One while enabled. On disable only an outstanding file write can outlive the page.
+    priv simulator: Vec<settings.simulator.Simulator>
+    priv simulator_mint: settings.machine.Mint
+    priv reading_battles: Option<settings.machine.Token>
     priv playback: settings.play.Playback
+    /// Where the picture stands while the hour of the clock is still being worked out (`stand_at`).
+    priv stands: Option<game.time.Sample>
     priv speeds: settings.play.SurfaceSpeeds
     priv pages: settings.pages.Pages
     priv layouts: settings.machine.Persisted<settings.pages.PagesDocument>
@@ -84,6 +90,7 @@ pub struct App {
     /// In the order of the slots.
     priv headers: Vec<Headed>
     priv map: settings.map.Map
+    priv start: Option<Starting> = .None
     priv popout: settings.map.PopOut
     /// The widget that has the map, by page.
     priv chosen: std.BTreeMap<settings.pages.PageId, settings.pages.PlacementId>
@@ -102,6 +109,8 @@ pub struct App {
     /// Where the settings were opened from.
     priv back: Location
     priv resume: Option<Resumed>
+    /// Clock position forced to the end by a shorter recording. It follows again after a seek to the end.
+    priv looked_back: Option<(u64, i32)> = .None
     priv assigning: Vec<Waiting>
     priv launch: Option<Launching>
     priv mint: settings.machine.Mint
@@ -129,11 +138,15 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
     let has_none = start.notes is .Missing
     let notes = settings.machine.restore<settings.campaigns.CampaignNotes>(move start.notes, mut notices)
     let notes_refused = notes.is_none() && !has_none
-    let shelf = settings.machine.restore<settings.simulator.Shelf>(move start.simulator, mut notices) ?? settings.simulator.Shelf.new()
+    let simulator: Vec<settings.simulator.Simulator> = []
+    if own.enabled(settings.choices.NAVAL_SIMULATOR) {
+        let shelf = settings.machine.restore<settings.simulator.Shelf>(move start.simulator, mut notices) ?? settings.simulator.Shelf.new()
+        simulator.push(settings.simulator.Simulator.new(move shelf))
+    }
     let app = App {
-        location: .Map, campaigns: settings.campaigns.Campaigns.new(), library: settings.library.Library.new(), edits: settings.library.Edits.new(),
+        location: .Map, campaigns: settings.campaigns.Campaigns.new(), library: settings.library.Library.new(), edits: settings.library.Edits.new(), upgrades: settings.library.Upgrades.new(),
         notes: settings.machine.Persisted.loaded(notes ?? settings.campaigns.CampaignNotes.new()), notes_refused, pinned: [], pinned_at: .None,
-        simulator: settings.simulator.Simulator.new(move shelf), playback: settings.play.Playback.new(), speeds: settings.play.SurfaceSpeeds.new(),
+        simulator, simulator_mint: settings.machine.Mint.new(), reading_battles: .None, playback: settings.play.Playback.new(), stands: .None, speeds: settings.play.SurfaceSpeeds.new(),
         layouts: settings.machine.Persisted.loaded(pages.document().to_owned()), layouts_at: .None, frames: Frames.new(pages.place()), pages, export: settings.export.Export.new(), update: Update.new(start.updates_off),
         leaving: .Staying, settings: settings.machine.Persisted.loaded(own), session, theme: .Closed, input: Input.new(), game_keys: settings.keys.GameKeys.new(), keys_from: std.BTreeMap.new(),
         details: settings.details.Details.new(), width: 1280, room: [0, 0], timeline_span: .None, headers: [], map: settings.map.Map.new(), popout: settings.map.PopOut.new(),
@@ -157,8 +170,9 @@ fn put_aside(what: str, folder: settings.paths.Path) -> settings.machine.Notice 
 /// about the simulator; whether an event of the simulator would be refused only a whole copy (`clone`) knows.
 pub fn App.light(app: App) -> App {
     App {
-        location: app.location, campaigns: app.campaigns.clone(), library: app.library.light(), edits: app.edits.clone(), notes: app.notes.clone(), notes_refused: app.notes_refused,
-        pinned: app.pinned.clone(), pinned_at: app.pinned_at, simulator: app.simulator.light(), playback: app.playback, speeds: app.speeds, pages: app.pages.clone(), layouts: app.layouts.clone(),
+        location: app.location, campaigns: app.campaigns.clone(), library: app.library.light(), edits: app.edits.clone(), upgrades: app.upgrades.clone(), notes: app.notes.clone(), notes_refused: app.notes_refused,
+        pinned: app.pinned.clone(), pinned_at: app.pinned_at, simulator: [one.light() for one in app.simulator], simulator_mint: app.simulator_mint, reading_battles: app.reading_battles,
+        playback: app.playback, stands: app.stands, looked_back: app.looked_back, speeds: app.speeds, pages: app.pages.clone(), layouts: app.layouts.clone(),
         layouts_at: app.layouts_at, frames: app.frames.clone(), export: app.export.clone(), update: app.update.clone(), leaving: app.leaving.clone(), settings: app.settings.clone(),
         session: app.session.clone(), theme: app.theme.clone(), input: app.input.clone(), game_keys: app.game_keys.clone(), keys_from: app.keys_from.clone(), details: app.details.clone(),
         width: app.width, room: app.room, timeline_span: app.timeline_span, headers: app.headers.clone(), map: app.map.clone(), popout: app.popout.clone(), chosen: app.chosen.clone(),
@@ -177,9 +191,17 @@ pub fn App.is_reviewing_folders(app: App) -> bool { app.settings.value().review_
 pub fn App.page(app: App) -> Location { if app.location is .Settings(_) { app.back } else { app.location } }
 pub fn App.campaigns(app: App) -> view settings.campaigns.Campaigns from { app } { app.campaigns }
 pub fn App.library(app: App) -> view settings.library.Library from { app } { app.library }
+pub fn App.upgrades(app: App) -> view settings.library.Upgrades from { app } { app.upgrades }
+/// Seconds that upgrading so many bytes takes on this computer.
+pub fn App.upgrade_seconds(app: App, bytes: u64) -> Option<u64> { app.upgrades.seconds_for(bytes, app.settings.value().upgrade_speed) }
 pub fn App.edits(app: App) -> view settings.library.Edits from { app } { app.edits }
 pub fn App.notes(app: App) -> view settings.machine.Persisted<settings.campaigns.CampaignNotes> from { app } { app.notes }
-pub fn App.simulator(app: App) -> view settings.simulator.Simulator from { app } { app.simulator }
+/// Only on the simulator page. Save status for the rest of the app is available through `battles`.
+pub fn App.simulator(app: App) -> view settings.simulator.Simulator from { app } { app.simulator[0] }
+pub fn App.battles(app: App) -> Option<view settings.machine.Persisted<settings.simulator.Shelf>> from { app } {
+    if app.simulator.is_empty() { .None } else { .Some(app.simulator[0].shelf()) }
+}
+pub fn App.has_simulator(app: App) -> bool { app.settings.value().enabled(settings.choices.NAVAL_SIMULATOR) }
 /// The places of the pinned recordings in `library().entries()`, in their order: what `settings.library.find` is offered while the list is folded.
 pub fn App.pinned(app: App) -> view Vec<u64> from { app } { app.pinned }
 fn App.follow_pins(mut app: App) {
@@ -237,7 +259,17 @@ pub fn App.speed_scale(app: App) -> settings.play.Scale {
     if app.campaigns.shown() is .Some(shown) { settings.play.Scale.of(surface, shown.recording.map_levels) } else { settings.play.Scale.of(surface, .Unread) }
 }
 pub fn App.chosen_speed(app: App) -> settings.play.Chosen { app.speeds.of(app.speed_surface()) }
-pub fn App.sample(app: App) -> Option<game.time.Sample> { app.playback.sample() }
+/// The hour of the picture: that of the clock, or the one that stands until the clock's own can be shown whole. Everything that is drawn asks this, so no part of a picture is of another hour than the rest.
+pub fn App.sample(app: App) -> Option<game.time.Sample> {
+    let hand = app.playback.sample()?
+    if app.stands is .Some(own) && own.branch == hand.branch { .Some(game.time.Sample { position: own.position, generation: own.generation, ..hand }) } else { .Some(hand) }
+}
+/// The hour of the clock, or under the finger: what is to be shown next.
+pub fn App.hand(app: App) -> Option<game.time.Sample> { app.playback.sample() }
+/// Whoever draws says before each picture at which hour it stands. None: at that of the clock.
+pub fn App.stand_at(mut app: App, at: Option<game.time.Sample>) { app.stands = at }
+/// Whoever stops the time stops it at the hour that he sees.
+fn App.stop_where_seen(mut app: App) { if app.stands is .Some(own) { app.playback.fall_back(own) } }
 fn App.playhead(app: App, extent: game.time.Extent) -> i32 { if app.sample() is .Some(sample) { std.num.clamp(sample.position.floor().to_i32(), extent.first, extent.last) } else { extent.first } }
 /// The branch and the hour that are shown.
 fn App.moment(app: App) -> Option<settings.campaigns.Moment> { if app.sample() is .Some(sample) { .Some(settings.campaigns.Moment { branch: sample.branch, hour: sample.hour() }) } else { .None } }
@@ -283,13 +315,27 @@ pub fn App.resolve_country(app: App, placement: settings.pages.Placement, player
 pub fn App.map_place(app: App) -> Option<settings.map.MapSurface> { app.place }
 pub fn App.map_shows(app: App, surface: settings.map.MapSurface) -> settings.map.Shows { if app.place is .Some(place) { if place == surface { .Live } else { .Plate { at: place } } } else { .Nothing } }
 /// Whose eyes the map is seen with: the tag, or the slot of the player.
-pub fn App.map_observer(app: App) -> (Option<view str>, Option<u32>) from { app } { app.observer_for(app.campaigns.shown_role()) }
+pub fn App.map_observer(app: App) -> (Option<view str>, Option<u32>) from { app } {
+    if app.start is .Some(start) {
+        if start.country is .Some(tag) { return (.Some(tag), .None) }
+        return (.None, .None)
+    }
+    app.observer_for(app.campaigns.shown_role())
+}
 fn App.observer_for(app: App, role: Option<settings.campaigns.Role>) -> (Option<view str>, Option<u32>) from { app } {
     let .Some(own) = role else { return (.None, .None) }
     if app.header(own) is .Some(header) && header.pick() is .Some(pick) { return (.Some(pick.tag), .Some(pick.slot)) }
     (.None, if app.campaigns.shown_in(own) is .Some(shown) { shown.branch.player_slot } else { .None })
 }
-pub fn App.map_options(app: App) -> settings.map.ViewerOptions { app.map_options_for(app.campaigns.shown_role()) }
+pub fn App.map_options(app: App) -> settings.map.ViewerOptions {
+    let options = app.map_options_for(app.campaigns.shown_role())
+    if app.start is .Some(start) {
+        options.country = start.country.clone()
+        options.country_slot = .None
+        options.fog = false
+    }
+    options
+}
 fn App.map_options_for(app: App, role: Option<settings.campaigns.Role>) -> settings.map.ViewerOptions {
     let options = app.map.kept().options.clone() ?? settings.map.ViewerOptions.new()
     let (country, slot) = app.observer_for(role)
@@ -381,11 +427,11 @@ pub fn App.unsaved(app: App) -> Unsaved {
     if pending(own) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.choices.Settings>(), state })) }
     if pending(app.layouts.status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.pages.PagesDocument>(), state })) }
     if pending(app.notes.status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.campaigns.CampaignNotes>(), state })) }
-    if pending(app.simulator.shelf().status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.simulator.Shelf>(), state })) }
+    if app.battles() is .Some(shelf) && pending(shelf.status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.simulator.Shelf>(), state })) }
     if app.files.state() is .Failed { .. } && app.files.job() is .Some(job) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .Failed })) }
     if app.files.is_saving() && app.files.job() is .Some(job) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .InFlight })) }
-    if app.edits.task() is .Running { job, .. } { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .InFlight })) }
-    if app.edits.task() is .Failed { job, .. } { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .Failed })) }
+    if app.edits.task() is .Running { job, .. } && !(job is .Check(_)) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .InFlight })) }
+    if app.edits.task() is .Failed { job, .. } && !(job is .Check(_)) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .Failed })) }
     if app.export.is_running() { let _ = items.insert(.Export(UnsavedExport { failed: false })) }
     if app.export.state() is .Failed { .. } { let _ = items.insert(.Export(UnsavedExport { failed: true })) }
     Unsaved { items }

@@ -23,7 +23,7 @@ pub struct Flag { pub tag: str, pub art: str }
 pub struct Upgrading { pub role: settings.campaigns.Role, pub progress: Option<f32> = .None }
 /// What an open recording was made with, what it does not hold and which game rules used their built-in value.
 @derive(Eq)
-pub struct Recorded { pub game_version: str, pub format: Option<u32>, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64, pub unheld: Vec<game.values.unheld.Group> = [], pub defaults: Vec<str> = [] }
+pub struct Recorded { pub game_version: str, pub format: Option<u32>, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64, pub unheld: Vec<game.values.unheld.Group> = [], pub defaults: Vec<str> = [], pub missing_mods: Vec<content.layers.Mod> = [] }
 @derive(Copy, Eq)
 pub enum Dot { Busy, Refused, Unsaved }
 /// The button with the aircraft that is flown.
@@ -152,6 +152,14 @@ pub fn FailureDetail.technical(tone: ui.controls.Tone, title: str, technical: st
 @derive(Copy, Eq)
 pub enum FolderWish { Game, User, Recordings }
 
+@derive(Eq)
+pub struct ModPick {
+    pub replacing: Option<str> = .None
+    pub recorded: Option<content.layers.Mod> = .None
+    /// A remembered association whose recording is closed.
+    pub unverified: Option<str> = .None
+}
+
 /// What the bars ask for, in the order in which it was done. Whoever runs the turn carries it out before he reads anything for the picture,
 /// so that a drag shows the hour that it asked for.
 pub enum Wish {
@@ -180,6 +188,9 @@ pub enum Wish {
     /// A picture that no setting names any more goes from the disk.
     ForgetImage(str)
     RefreshMods
+    PickMod(ModPick)
+    RemoveMod(str)
+    UseMod(bool)
     CopyReport
     OpenLink(str)
     /// The page is scrolled until this widget is seen.
@@ -199,6 +210,7 @@ pub enum Wish {
     /// The field for another name of this recording opens in its row: `app.menus.Menus.rename`.
     Rename(settings.paths.Path)
     CopyText(str)
+    ImportDesigns(u64)
     /// A line between two views was let go at this height of the window: `dash.stack.resized`.
     MoveDivider { divider: Divider, to: f32 }
     /// The list of aircraft opens or closes; and what was done in it.

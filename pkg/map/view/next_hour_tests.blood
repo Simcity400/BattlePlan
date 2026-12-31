@@ -656,3 +656,23 @@ test "a hand that doesn't come to the hour that lies ready for it gets the one o
     assert lane.come.len() == 1 && !lane.lacks_own(at_hour(1_073), hand, 0, 900 * MS)
     assert lane.goal(.Some(at_hour(1_073)), 1, 7, at_hour(1_074), Plays { position: 1_074.0, ..hand }) == .Come(at_hour(1_074))
 }
+priv fn hour_ready(lane: NextLane, wish: AskedHour, is_led: bool) -> i32 { if lane.ready(1, 7, 1_000, wish, is_led, { _ => true }) is .Some(at) { lane.come[at].at.at.hour } else { 0 } }
+test "a picture goes to the latest whole hour that the clock has reached, and to none ahead of it, of other room or made for something else" {
+    let lane = NextLane.new()
+    let plays = AskedHour { line: 1, seek: 4, hour: 1_030, pace: .Runs(1_440.0) }
+    assert hour_ready(lane, plays, false) == 0
+    let come: Vec<NextHour> = [made(1_015, 7, 0.01), made(1_029, 7, 0.01), made(1_045, 7, 0.01), made(990, 7, 0.01), made(1_030, 8, 0.01)]
+    for own in move come { lane.receive(own) }
+    assert hour_ready(lane, plays, false) == 1_029
+    assert lane.ready(1, 7, 1_000, plays, false, { own => own.at.at.hour < 1_020 }) is .Some(at) && lane.come[at].at.at.hour == 1_015
+    assert lane.ready(2, 7, 1_000, plays, false, { _ => true }) is .None
+    // Behind a jump nothing that the play foresaw counts, only what was asked for the jump, and its own hour before a newer wish.
+    let gone = AskedHour { line: 1, seek: 5, hour: 1_500, pace: .Stands }
+    assert hour_ready(lane, gone, true) == 0
+    lane.receive(NextHour { is_sought: true, asked_ns: 10, ..made(1_500, 7, 0.01) })
+    lane.receive(NextHour { is_sought: true, asked_ns: 20, ..made(1_600, 7, 0.01) })
+    assert hour_ready(lane, gone, true) == 1_500
+    // Under a finger the newest wish that is there, until its own hour is.
+    let pulled = AskedHour { line: 1, seek: 5, hour: 1_700, pace: .Jumps }
+    assert hour_ready(lane, pulled, true) == 1_600
+}

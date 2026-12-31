@@ -17,10 +17,14 @@ OUT, NAMES = PKG / "facts" / "kit" / "table_columns.blood", PKG / "record" / "ta
 
 ADDED = {
     "IntelligenceAgencies": [("completed_operations", "OptionalI64")],
+    "CountryTemplateState": [("garrison_fallback", "OptionalU64")],
+    "IndustrialOrganisationHistory": [("traversal_ordinal", "U32")],
     "MarketContractTerms": [("delivered", "Opaque")],
     "Divisions": [("standing_turn", "OptionalU32"), ("figure_clock", "Opaque")],
     "States": [("controller_weights", "Opaque"), ("building_limits", "Opaque"), ("province_limits", "Opaque"), ("slot_queues", "Opaque")],
     "RailwayGunCounterInputs": [("range_index", "OptionalI64")],
+    "IndustrialOrganisationPolicies": [("size_cost_modifier_raw", "OptionalI64"), ("funds_gain_modifier_raw", "OptionalI64"), ("cooldown_modifier_raw", "OptionalI64")],
+    "LandCombatSides": [("engaged", "Opaque")],
     "StateBuildingInputs": [("energy_sources", "Opaque"), ("slot_sources", "Opaque"), ("slot_category", "Opaque"), ("resource_sources", "Opaque"), ("population_sources", "Opaque")],
     "Raids": [("risk", "OptionalI32"), ("auto_launch", "OptionalU32"), ("launch_threshold", "OptionalI32")],
     "NuclearStrikes": [("impact_order", "U64")],

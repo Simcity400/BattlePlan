@@ -220,6 +220,30 @@ test "a battle goes on in the run that loaded the game" {
     assert battles_log(second, BattleSpan { run: 1, first: 12, last: 20 }, cut).rows.len() == 1
 }
 
+test "once all runs are joined none keeps what the others left open, and joined again they say the same" {
+    let (dataset, found): (facts.all.Dataset, Vec<facts.all.Found>) = (.Naval(.BattlesLog), [facts.all.Found.nothing(0), facts.all.Found.nothing(1)])
+    found[0].naval_battles = .Some(whole_battle())
+    found[1].naval_battles = .Some(found_battles(1, 12, [(12, 1), (13, 2), (15, 3)], 20))
+    let hours = facts.all.RunSpan { first: 9, last: 11, ends: true }
+    let way = facts.all.GoesOn { before: 0, hours, seam: facts.kit.Seam { last: 11, first: 12, handed: 11 }, shown: 11 }
+    let before: Vec<facts.kit.LogRows> = []
+    for _ in 0..2 {
+        dataset.join_alone(mut found, 0, hours, .None)
+        dataset.join_alone(mut found, 1, facts.all.RunSpan { first: 12, last: 20, ends: true }, .Some(way))
+        let .Some(joined) = facts.all.lent(found[1].battles_log) else { assert false; return }
+        // The later run began with the battle that the first one left open.
+        assert joined.start.battles.len() == 1 && joined.rows.is_empty() && joined.log.amended.len() == 3
+        before.push(joined.log.clone())
+        dataset.drop_log_ends(mut found)
+        for own in found {
+            let .Some(log) = facts.all.lent(own.battles_log) else { assert false; return }
+            assert log.start.battles.is_empty() && log.end is .None
+        }
+        let .Some(kept) = facts.all.lent(found[1].battles_log) else { assert false; return }
+        assert kept.log == before[0]
+    }
+}
+
 /// The battle while it goes on. `has_come`: a ship of a third country (13, in slot 3) is on the attacker's side.
 priv fn joined_tables(reads: [facts.kit.Field], has_come: bool) -> Vec<facts.kit.TableAt> {
     let joined = battle_tables(reads, 1, 10)

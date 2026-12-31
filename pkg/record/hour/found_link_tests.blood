@@ -123,7 +123,7 @@ priv fn clock_store(row: bool, known: [(u64, record.columnar.table.Value)]) -> r
 test "the counters of the hour at hand stand in the store's clock" {
     provide { codec.zstd.Library } {
         let described = record.tables.Table.Clock.columns()
-        assert described[5].name == "debug_current_ref_id" && described[17].name == "multiplayer_random_count" && record.tables.Table.Clock.id() == 0
+        assert described[2].name == "play_session_started_at" && described[5].name == "debug_current_ref_id" && described[17].name == "multiplayer_random_count" && record.tables.Table.Clock.id() == 0
         let store = clock_store(true, [(0, .Number(100)), (5, .Number(4_000_000_000)), (6, .Number(-7)), (7, .Missing), (8, .Unrecorded), (17, .Number(12)), (18, .Number(3))])?
         let .Some(counters) = Counters.in_store(store) else { assert false; return }
         assert counters.held[0] == .Some(4_000_000_000) && counters.held[1] == .Some(4_294_967_289) && counters.held[2] is .None && counters.held[3] is .None && counters.held[12] == .Some(12)

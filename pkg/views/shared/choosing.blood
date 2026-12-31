@@ -92,9 +92,16 @@ priv fn leads_of(on: Ground, options: Options, choices: Choices, ask_at: u64, wo
     }
 }
 priv fn led(rule: LeadRule, slots: [u32], ask_at: u64, work: Work) -> Leads {
-    let pick = rule.pick
     let own = slots.to_vec()
-    pick(Leading { choices: work.given(ask_at), slots: own.view_of(), work }).clone()
+    let leading = Leading { choices: work.given(ask_at), slots: own.view_of(), work }
+    match rule {
+        .FightersLost => views.air.fighters_lost(leading)
+        .TopCommander => views.land.top_commander(leading)
+        .MostDecorated => views.land.most_decorated(leading)
+        .MostProduced => views.production.most_produced(leading)
+        .LeadingFaction => views.wars.leading_faction(leading)
+        .FirstModifier => views.world.first_modifier(leading)
+    }
 }
 priv fn first_key(on: Ground, choices: Choices, leads: Leads, ask_at: u64, mut work: Work) -> Option<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let .Rows(rows) = leads else { return .None }

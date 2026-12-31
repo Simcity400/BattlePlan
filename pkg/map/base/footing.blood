@@ -87,3 +87,54 @@ pub fn Footing.serves(footing: Footing, now: Footing) -> bool {
     let (held, wanted) = (footing.ends(), now.ends())
     (held[2] - held[0]) * (held[3] - held[1]) <= (wanted[2] - wanted[0]) * (wanted[3] - wanted[1]) * FARTHER * FARTHER * TOO_WIDE
 }
+
+// ---- For the card.
+
+/// The ground for which the card holds something, which reaches farther than the picture that asked for it: so a camera that moves has it for some pictures.
+pub struct HeldGround {
+    /// None: all of the map.
+    pub ground: Option<Footing> = .None
+    copies: Vec<f32> = []
+    is_known: bool = false
+}
+/// `piece`: what a picture shows, on these copies of the map. Answers the ground as `sight_words` has it when the card has to be told of another one. Ground that reaches to the horizon is all of the map.
+pub fn HeldGround.follow(mut held: HeldGround, piece: Option<Footing>, copies: [f32]) -> Option<Vec<u32>> {
+    if held.is_known {
+        if held.ground is .None && piece is .None { return .None }
+        if held.ground is .Some(own) && piece is .Some(now) && own.serves(now) && held.copies.view_of() == copies { return .None }
+    }
+    held.ground = if piece is .Some(now) { .Some(now.farther()) } else { .None }
+    held.copies = copies.to_vec()
+    held.is_known = true
+    .Some(sight_words(held.ground, copies))
+}
+/// What was sent last never reached the card.
+pub fn HeldGround.lost(mut held: HeldGround) { held.is_known = false }
+
+/// Into so many rows the ground in sight is cut from the south to the north. A row is at least 16 pixels of the map high.
+priv const SIGHT_ROWS: u64 = 256
+priv const SIGHT_ROOM: u64 = 260
+priv const SIGHT_COPIES: u64 = 4
+pub const SIGHT_BYTES: u64 = (8 + 2 * SIGHT_ROOM) * 4
+
+/// The ground in sight in rows from the south to the north, how far each reaches to the west and to the east. No row stands for the whole map.
+pub fn sight_words(piece: Option<map.base.Footing>, copies: [f32]) -> Vec<u32> {
+    let words: Vec<u32> = [0, std.num.min(copies.len(), SIGHT_COPIES).to_u32(), 0, 0]
+    for at in 0..SIGHT_COPIES { words.push(if at < copies.len() { copies[at].to_bits() } else { 0 }) }
+    // More copies than the card looks at: then the whole map counts.
+    if copies.len() > SIGHT_COPIES { return words }
+    let .Some(own) = piece else { return words }
+    let ends = own.ends()
+    let step = ((ends[3] - ends[1]) / SIGHT_ROWS.to_f32()).max(16.0f32)
+    words[2] = ends[1].to_bits()
+    words[3] = step.to_bits()
+    let edge = ends[1]
+    while edge <= ends[3] && words[0].to_u64() < SIGHT_ROOM {
+        let span = own.span(edge, edge + step) ?? [std.f32.MAX, std.f32.MIN]
+        words.push(span[0].to_bits())
+        words.push(span[1].to_bits())
+        words[0] = words[0] + 1
+        edge += step
+    }
+    words
+}

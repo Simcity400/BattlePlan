@@ -154,13 +154,28 @@ priv fn kept_or_read(mount: content.layers.Mount, identity: record.identity.Iden
     let list = std.text.join([definition.text() for definition in wanted], ", ")
     let form = "$KEPT_FORM ${content.kept.tag(made_with.finish())} $list"
     // Whoever reads counts, not whoever began the session: a recorder may take over what another version has begun.
-    mount.keep_in(sys.files.join(options.cache_dir, "recorder"), if options.program == "" { identity.recorder_version } else { options.program })
+    let folder = sys.files.join(options.cache_dir, "recorder")
+    mount.keep_in(folder, if options.program == "" { identity.recorder_version } else { options.program })
     let named = std.hash.Blake3.new()
     named.update(std.bytes.of_str(list))
     let read: Result<Definitions, content.Failure> = try mount.layers().kept("recording-definitions-${content.kept.tag(named.finish())}", form, { stack => .Ok(read_mounted(mount, stack, wanted)) })
     // What can't be written is read again the next time.
-    let _ = mount.keep_made()
+    let made = !mount.made().is_empty()
+    let faults = mount.keep_made()
+    if made && faults.is_empty() { retire_old_definitions(folder) }
     match move read { .Ok(definitions) => definitions, .Err(failure) => Definitions.absent("the recording's game facts cannot be read: ${failure.why}") }
+}
+
+/// Before the list of requested definitions had its own tag, there was one file per stack.
+priv fn retire_old_definitions(folder: str) needs { std.sys.Fs } {
+    let files = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
+    let prefix = "recording-definitions-"
+    for file in files {
+        let name = file.name
+        if name.len() != prefix.len() + 16 + 4 || !name.starts_with(prefix) || !name.ends_with(".bin") { continue }
+        let digits = std.bytes.of_str(name)[prefix.len()..prefix.len() + 16]
+        if digits.all({ b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }) { content.kept.retire(sys.files.join(folder, name)) }
+    }
 }
 
 /// Whether the recorder left it to the reader to work out what sub-units need.

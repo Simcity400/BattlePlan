@@ -7,6 +7,10 @@ pub struct AuthoredTip { pub path: str, pub title: Option<AuthoredKey>, pub body
 @derive(Eq)
 pub struct AuthoredKey { pub hash: u64, pub bytes: Vec<u8>, pub bound: bool }
 
+/// Whether the files give an element words of its own.
+pub fn AuthoredTip.is_given(common: content.gui.native.Common, disabled: bool) -> bool {
+    !common.bound_tooltip.is_empty() || common.tooltip != 0 || common.delayed_tooltip != 0 || disabled && (common.disabled_tooltip != 0 || common.disabled_tooltip_delayed != 0)
+}
 /// None for an element without any words.
 pub fn AuthoredTip.read(path: str, common: content.gui.native.Common, disabled: bool) -> Option<AuthoredTip> {
     let out = AuthoredTip { path: path.clone(), title: .None, body: .None, refusal: .None }
@@ -15,7 +19,7 @@ pub fn AuthoredTip.read(path: str, common: content.gui.native.Common, disabled: 
         if !common.context_aware_tooltip && nodes.len() == 1 && nodes[0].arguments.is_empty() && nodes[0].key is .Key(key) { out.title = .Some(AuthoredKey { hash: content.gui.native.tooltip_hash(key), bytes: key.clone(), bound: true }) } else { out.refusal = .Some("occupied bound/context-aware GUI tooltip form is not supported") }
         return .Some(out)
     }
-    if common.tooltip == 0 && common.delayed_tooltip == 0 && !(disabled && (common.disabled_tooltip != 0 || common.disabled_tooltip_delayed != 0)) { return .None }
+    if !AuthoredTip.is_given(common, disabled) { return .None }
     out.title = if disabled && common.disabled_tooltip != 0 { authored_key(common.disabled_tooltip, common.disabled_tooltip_key) } else { authored_key(common.tooltip, common.tooltip_key) }
     out.body = if disabled && common.disabled_tooltip_delayed != 0 { authored_key(common.disabled_tooltip_delayed, common.disabled_tooltip_delayed_key) } else { authored_key(common.delayed_tooltip, common.delayed_tooltip_key) }
     .Some(out)

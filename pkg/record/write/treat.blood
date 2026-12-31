@@ -22,10 +22,12 @@ pub struct Treated {
     pub is_laid_out: bool
     /// How many tables of that kind were damaged in the recording and are not in the file: whoever knows them works them out again.
     pub damaged: u64 = 0
+    /// Milliseconds for: where epochs end, making them, packing and storing.
+    pub took: [u64; 3] = [0; 3]
 }
 
-/// New states may take this many hundredths. When they would take more, each must pay off twice as much, at most this many times
-/// over.
+/// New states may take this many hundredths. When they would take more, or the recording gets too large with them, each must pay off
+/// twice as much, at most this many times over.
 const MOST_STATES: u64 = 4
 const DOUBLINGS: u64 = 4
 
@@ -105,25 +107,22 @@ priv fn valid_mark(container: record.file.Container, mut unpacker: record.file.U
 /// `outdated`. A table takes the place of the one of its name and run, and when it is of another version, of all of that name.
 /// Every other one that the recording has stays. The sections in `named` stand beside the runs, each in the place of the one with
 /// that name. A recording that `laid_out_by` knows from today keeps its sections as they are packed, and only gets what is new. Its
-/// threads look often whether to `stop`.
+/// threads look often whether to `stop`. Nothing is on the disk for sure when it ends: whoever relies on the file sees to that.
 pub fn treat(container: record.file.Container, move fd: std.os.Fd, found: [FoundTable], named: [(str, Vec<u8>)], outdated: [str], shares: Shares, stop: Stop) -> Treated needs { Writing } fails { NotWritten } {
-    treat_noting(container, move fd, found, named, outdated, [], shares, stop)?
+    treat_noting(container, move fd, .None, found, named, outdated, [], shares, Progress.new(), stop)?
 }
-/// The same, and notes beside the tables without room what nobody can make of a run, because something in it is damaged: `left_out` tells both.
-pub fn treat_noting(container: record.file.Container, move fd: std.os.Fd, found: [FoundTable], named: [(str, Vec<u8>)], outdated: [str], unmakable: [LeftOut], shares: Shares, stop: Stop) -> Treated needs { Writing } fails { NotWritten } {
-    if is_early(container) {
-        std.sys.Fs.close_quiet(move fd)
-        fail .Misused { why: "a recording of format ${container.format} can only be read" }
-    }
+/// The same with a file in which the new epochs wait (`Aside`), for a long recording, and notes beside the tables without room what nobody can make of a run, because something in it is damaged: `left_out` tells both.
+pub fn treat_noting(container: record.file.Container, move fd: std.os.Fd, aside: Option<view Aside>, found: [FoundTable], named: [(str, Vec<u8>)], outdated: [str], unmakable: [LeftOut], shares: Shares, progress: Progress, stop: Stop) -> Treated needs { Writing } fails { NotWritten } {
     let writer = Writer.create(move fd, LIVE_RULES)?
     defer writer.close()
+    writer.file.is_beside = true
     if container.damaged_roots > 0 { fail .Held(record.file.damaged("the latest revision", "failed its integrity check")) }
     if !container.root.open.is_empty() { fail .Misused { why: "a recording that goes on is not laid out for good" } }
     check_found(found, container.runs)?
     check_named(named)?
     let tightener = Tightener.on(container)
     tightener.shares = shares
-    let done = try writer.treat_all(container, found, named, outdated, unmakable, mut tightener, stop)
+    let done = try writer.treat_all(container, aside, found, named, outdated, unmakable, progress, mut tightener, stop)
     tightener.close()
     (move done)?
 }
@@ -154,7 +153,7 @@ struct Treatment {
     end: u64
 }
 
-priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, found: [FoundTable], named: [(str, Vec<u8>)], outdated: [str], unmakable: [LeftOut], mut tightener: Tightener, stop: Stop) -> Treated needs { Writing } fails { NotWritten } {
+priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, aside: Option<view Aside>, found: [FoundTable], named: [(str, Vec<u8>)], outdated: [str], unmakable: [LeftOut], progress: Progress, mut tightener: Tightener, stop: Stop) -> Treated needs { Writing } fails { NotWritten } {
     let origin = identity(container, mut tightener.unpacker)
     let earlier = mark_of(container, mut tightener.unpacker)
     tightener.copies = laid_out_by(container, mut tightener.unpacker) == .Some(record.layout.VERSION.to_u64())
@@ -174,11 +173,11 @@ priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, f
     work.beside += work.end
     writer.gather_findings(container, found, mut work, mut tightener, stop)?
     work.plain = writer.weigh_all(container, work.forms, earlier, mut tightener, stop)?
-    let (treated, runs) = writer.treat_runs(container, work, mut tightener, stop)?
+    let (treated, runs) = writer.treat_runs(container, aside, work, progress, mut tightener, stop)?
     let plain: Vec<(u32, u64)> = [(container.runs[at].run, work.plain[at]) for at in 0..work.plain.len()]
     if tightener.copies && earlier is .Some(mark) { treated.is_laid_out = mark.is_laid_out }
     let mark = LayoutMark { version: record.layout.VERSION.to_u64(), origin, plain, is_laid_out: treated.is_laid_out, left_out: unmakable.to_vec() }
-    let room = most_of(treated.plain).saturating_sub(work.end + mark.encode().len() + EXTENT_BYTES)
+    let room = most_of(treated.plain, tightener.shares.grown).saturating_sub(work.end + mark.encode().len() + EXTENT_BYTES)
     mark.left_out = writer.finish_treated(runs, mut work.findings, room, mut tightener, stop)?
     treated.left_out = mark.left_out.len()
     for one in unmakable { mark.left_out.push(one.clone()) }
@@ -244,9 +243,12 @@ priv fn Writer.end_takes(writer: Writer, container: record.file.Container) -> u6
 }
 
 /// How large a recording may get that the Rust app packs to `plain` bytes.
-priv fn most_of(plain: u64) -> u64 { plain + plain / 100 * MOST_GROWN }
+priv fn most_of(plain: u64, grown: u64) -> u64 { plain + plain / 100 * grown }
 
-/// Weighs the runs as the Rust app packs them.
+/// The Rust app packs a recorded run to so many hundredths of what it takes: 91 to 92 in the three that were weighed.
+priv const TIGHTER: u64 = 91
+
+/// Weighs the runs as the Rust app packs them, or takes that from how long they are when nobody waits for the last hundredth.
 priv fn Writer.weigh_all(mut writer: Writer, container: record.file.Container, forms: [Option<u16>], mark: Option<LayoutMark>, mut tightener: Tightener, stop: Stop) -> Vec<u64> needs { Writing } fails { NotWritten } {
     let is_packed = is_tight(container, mut tightener.unpacker)
     let known: Vec<(u32, u64)> = if mark is .Some(held) { held.plain.clone() } else { [] }
@@ -259,7 +261,10 @@ priv fn Writer.weigh_all(mut writer: Writer, container: record.file.Container, f
         }
         let directory = container.run_directory(run, mut tightener.unpacker) catch { why => fail .Held(why) }
         directory.tables.retain { table => own_finding(container, table.table, forms) is .None }
-        all.push(if is_packed { stored_run(container, directory, mut tightener.unpacker, mut tightener.presses)? } else { writer.weigh_run(container, directory, mut tightener, stop)? })
+        all.push(if is_packed || tightener.shares.press != .Tight {
+            let stored = stored_run(container, directory, mut tightener.unpacker, mut tightener.presses)?
+            if is_packed { stored } else { stored / 100 * TIGHTER }
+        } else { writer.weigh_run(container, directory, mut tightener, stop)? })
     }
     tightener.weighs = false
     tightener.bases = Map.new()
@@ -267,20 +272,60 @@ priv fn Writer.weigh_all(mut writer: Writer, container: record.file.Container, f
 }
 
 /// Writes the runs but for the tables that were found, and returns their directories. Decides how much room the new states get.
-priv fn Writer.treat_runs(mut writer: Writer, container: record.file.Container, work: Treatment, mut tightener: Tightener, stop: Stop) -> (Treated, Vec<record.file.RunDirectory>) needs { Writing } fails { NotWritten } {
+priv fn Writer.treat_runs(mut writer: Writer, container: record.file.Container, aside: Option<view Aside>, work: Treatment, progress: Progress, mut tightener: Tightener, stop: Stop) -> (Treated, Vec<record.file.RunDirectory>) needs { Writing } fails { NotWritten } {
     let start = writer.len()
     let last = tightener.shares.kappa << DOUBLINGS
     let treated = Treated { before: container.length, after: 0, plain: 0, kappa: tightener.shares.kappa, states: 0, found: 0, left_out: 0, is_laid_out: true }
     treated.plain = work.beside + sum_of(work.plain)
     if tightener.copies { return (treated, writer.keep_sections(container, work, mut tightener, stop)?) }
-    let plans = plan_runs(container, work, treated.kappa, mut tightener, stop)?
-    while treated.kappa < last && states_of(plans) > treated.plain / 100 * MOST_STATES {
-        treated.kappa *= 2
-        plans = plan_runs(container, work, treated.kappa, mut tightener, stop)?
+    let runs: Vec<record.file.RunDirectory> = []
+    let (kappa, all) = (tightener.shares.kappa, sum_of(work.plain) + work.plain.len())
+    let (allowed, taken): (u64, u64) = (most_of(work.beside, tightener.shares.grown), work.beside)
+    let done: u64 = 0
+    for at in 0..container.runs.len() {
+        // A run that gets too large is laid out again at twice the price. The ones behind it begin with what that taught, unless it was a short one.
+        let own_kappa = kappa
+        let told = RunPart { progress, own: work.plain[at] + 1, all }
+        allowed += most_of(work.plain[at], tightener.shares.grown)
+        let (begins, bases) = (writer.len(), tightener.bases.clone())
+        loop {
+            stop.check()?
+            progress.begin_again((DECIDING + MAKING + PACKING) * done / all)
+            let directory = container.run_directory(container.runs[at], mut tightener.unpacker) catch { why => fail .Held(why) }
+            keep_tables(mut directory, container, work)
+            let began = std.perf.now_ns()
+            let cuts = plan_cuts(container, directory, tightener.shares, own_kappa, told, stop)?
+            treated.took[0] += (std.perf.now_ns() - began) / 1_000_000
+            let states = if cuts.added > cuts.had { cuts.added } else { 0 }
+            if own_kappa < last && states > work.plain[at] / 100 * tightener.shares.states {
+                own_kappa *= 2
+                continue
+            }
+            // The epochs of one run at a time wait.
+            began = std.perf.now_ns()
+            cuts.make(container, directory, tightener.shares, own_kappa, aside, told, stop)?
+            let made = std.perf.now_ns()
+            let laid = writer.treat_run(container, aside, directory, cuts, told, mut tightener, stop)?
+            treated.took[1] += (made - began) / 1_000_000
+            treated.took[2] += (std.perf.now_ns() - made) / 1_000_000
+            if aside is .Some(file) { file.clear() }
+            let bytes = writer.len() - begins + tightener.presses.press(.Live, encode_run_directory(laid))?.bytes.len()
+            if own_kappa < last && taken + bytes > allowed {
+                writer.file.cut(begins)?
+                tightener.bases = bases.clone()
+                own_kappa *= 2
+                continue
+            }
+            taken += bytes
+            treated.states += states
+            runs.push(laid)
+            break
+        }
+        done += work.plain[at] + 1
+        treated.kappa = std.num.max(treated.kappa, own_kappa)
+        if work.plain[at] * 16 >= all { kappa = own_kappa }
     }
-    treated.states = states_of(plans)
-    let runs = writer.lay_runs(container, work, plans, mut tightener, stop)?
-    if writer.len() - work.others + directories_take(runs, mut tightener.presses)? + work.end > most_of(treated.plain) {
+    if writer.len() - work.others + directories_take(runs, mut tightener.presses)? + work.end > most_of(treated.plain, tightener.shares.grown) {
         // Small sections cost too much here, as in recordings of a few hours.
         writer.start_over(start, mut tightener)?
         runs = writer.keep_sections(container, work, mut tightener, stop)?
@@ -363,42 +408,8 @@ priv fn is_apart(container: record.file.Container, work: Treatment, run: u32, id
     is_finding(form) && (work.findings.any({ table => table.run == run && table.name == form.name }) || work.damaged.any({ table => table.run == run && table.name == form.name }))
 }
 
-priv fn plan_runs(container: record.file.Container, work: Treatment, kappa: u64, mut tightener: Tightener, stop: Stop) -> Vec<Cuts> needs { Writing } fails { NotWritten } {
-    let plans: Vec<Cuts> = []
-    for run in container.runs {
-        stop.check()?
-        let directory = container.run_directory(run, mut tightener.unpacker) catch { why => fail .Held(why) }
-        keep_tables(mut directory, container, work)
-        plans.push(plan_cuts(container, directory, kappa, stop)?)
-    }
-    plans
-}
-
-/// `Treated.states`.
-priv fn states_of(plans: [Cuts]) -> u64 {
-    let (bytes, had) = (0u64, 0u64)
-    for plan in plans {
-        bytes += plan.added
-        had += plan.had
-    }
-    if bytes > had { bytes } else { 0 }
-}
-
-/// Lays the runs out, each by its plan, and writes them.
-priv fn Writer.lay_runs(mut writer: Writer, container: record.file.Container, work: Treatment, move plans: Vec<Cuts>, mut tightener: Tightener, stop: Stop) -> Vec<record.file.RunDirectory> needs { Writing } fails { NotWritten } {
-    let cuts = move plans
-    let runs: Vec<record.file.RunDirectory> = []
-    for at in 0..container.runs.len() {
-        let directory = container.run_directory(container.runs[at], mut tightener.unpacker) catch { why => fail .Held(why) }
-        keep_tables(mut directory, container, work)
-        let laid = writer.treat_run(container, directory, std.mem.replace(mut cuts[at], Cuts.none()), mut tightener, stop)?
-        runs.push(laid)
-    }
-    runs
-}
-
 /// Lays one run out and writes everything but its directory, which it returns.
-priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, move directory: record.file.RunDirectory, move cuts: Cuts, mut tightener: Tightener, stop: Stop) -> record.file.RunDirectory needs { Writing } fails { NotWritten } {
+priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, aside: Option<view Aside>, move directory: record.file.RunDirectory, move cuts: Cuts, told: RunPart, mut tightener: Tightener, stop: Stop) -> record.file.RunDirectory needs { Writing } fails { NotWritten } {
     let begun = Begun { length: container.length, from: record.file.HEADER_BYTES }
     let laying = Laying.over(container, begun, Manner { ends: true, groups: .ByReader, budget: 0 })
     laying.regroups = true
@@ -415,10 +426,12 @@ priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, m
     let placed: Vec<record.file.Extent> = Vec.filled(laying.image.parts.len(), nowhere())
     let jobs: Vec<TightJob> = []
     let waiting: Vec<u64> = []
-    let bytes: u64 = 0
+    let (bytes, whole): (u64, u64) = (0, 1)
+    for own in laying.works { whole += own.work.length() }
     for at in order.parts {
         let source: TightSource = if works.get_cloned(at) is .Some(work) {
-            .Made(std.mem.replace(mut laying.works[work].work, .Raw([])))
+            let own = std.mem.replace(mut laying.works[work].work, .Raw([]))
+            if aside is .Some(file) { .Made(own.brought(file)?) } else { .Made(own) }
         } else if laying.image.parts[at].source is .Copied(extent) {
             .Taken(extent)
         } else { break }
@@ -427,8 +440,9 @@ priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, m
         bytes += job.whole.len()
         jobs.push(job)
         waiting.push(at)
-        if bytes < ROUND { continue }
+        if bytes < tightener.shares.round() { continue }
         writer.pack_parts(container, std.mem.take(mut jobs), std.mem.take(mut waiting), mut placed, mut tightener, stop)?
+        told.progress.step(PACKING, bytes / 1_024 * told.own / (whole / 1_024 + 1), told.all)
         bytes = 0
     }
     writer.pack_parts(container, jobs, waiting, mut placed, mut tightener, stop)?

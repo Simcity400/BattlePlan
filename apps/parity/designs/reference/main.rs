@@ -101,7 +101,7 @@ impl Bench {
     fn told(&mut self, case: &Case, own: &Composition, out: &mut Vec<String>) {
         out.push(format!("size {} {}", own.logical_size[0], own.logical_size[1]));
         out.push(format!("origin {} {}", own.extent_origin[0], own.extent_origin[1]));
-        out.push(format!("head {} {} {} {} {} {}", opt(own.title.as_deref()), own.read_hour.map_or("~".into(), |hour| hour.to_string()), opt(own.back_view.as_deref()), u8::from(own.design_edited), u8::from(own.needs_design_button), opt(own.art_label.as_deref())));
+        out.push(format!("head {} {} {} {}", opt(own.title.as_deref()), own.read_hour.map_or("~".into(), |hour| hour.to_string()), opt(own.back_view.as_deref()), opt(own.art_label.as_deref())));
         for region in &own.regions {
             let mut line = tell::Line::new("region");
             line.w(&region.path);

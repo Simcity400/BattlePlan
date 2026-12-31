@@ -26,20 +26,19 @@ pub struct LandHit {
     pub is_hidden: bool
 }
 
-/// A part of a counter that has a card of its own. `counter` is a place in `LandHits.counters`.
+/// A part of a counter that has a card of its own.
 @derive(Copy)
 pub struct LandPartHit {
-    pub counter: u32
     pub control: LandControl
     pub rect: [f32; 4]
     /// The element, for the words that the game's file gives it.
     pub spot: map.gui.files.Spot
 }
-pub fn LandPartHit.contains(hit: LandPartHit, point: [f32; 2]) -> bool { map.base.rect_holds(hit.rect, point) }
 /// The words of the game's file for this element. None for one without any. For a card, never in the loop of a picture.
 pub fn LandPartHit.authored(hit: LandPartHit, interface: map.gui.files.Interface) -> Option<map.gui.sprites.AuthoredTip> {
     let left = hit.spot.at
-    let .Some(element) = element_at(interface.window(hit.spot.window), mut left) else { return .None }
+    let root = interface.window(hit.spot.window)
+    let .Some(element) = element_at(root, mut left) else { return .None }
     map.gui.sprites.AuthoredTip.read(element.path, element.common, false)
 }
 
@@ -55,19 +54,64 @@ pub struct LandHits {
     /// Behind the first `count` lie counters of earlier pictures, whose rooms are used again.
     held: Vec<LandHit>
     count: u64
+    /// The parts of all counters, counter behind counter, each from the corner of its counter: so those of a counter that shows the same as in the last picture are taken over from there.
     parts: Vec<LandPartHit>
+    runs: Vec<PartRun>
+    last_parts: Vec<LandPartHit>
+    last_runs: Vec<PartRun>
+    /// Where the next counter is looked for first in the last picture. They mostly come in the same order.
+    next: u64
 }
-pub fn LandHits.nothing() -> LandHits { LandHits { held: [], count: 0, parts: [] } }
+pub fn LandHits.nothing() -> LandHits { LandHits { held: [], count: 0, parts: [], runs: [], last_parts: [], last_runs: [], next: 0 } }
+
+/// Which parts a counter has. `lead` is its first unit, `version` another number whenever they are others, `corner` the whole pixel where its window begins, `plate` where that takes the pointer, from the beginning of the window.
+@derive(Copy)
+struct PartRun { lead: map.base.Unit, version: u64, corner: [f32; 2], plate: Option<[f32; 4]>, first: u32, count: u32 }
 
 /// In the order of drawing: of two that lie equally high the later one counts.
 pub fn LandHits.counters(hits: LandHits) -> [LandHit] from { hits } { hits.held[0..hits.count] }
-/// The parts of all counters, counter behind counter.
-pub fn LandHits.all_parts(hits: LandHits) -> [LandPartHit] from { hits } { hits.parts }
+/// The part of a counter under a point, the one that was added last. Its rectangle is that of the picture.
+pub fn LandHits.part_at(hits: LandHits, counter: u32, point: [f32; 2]) -> Option<LandPartHit> {
+    let run = hits.runs[counter.to_u64()]
+    let at = run.first.to_u64() + run.count.to_u64()
+    while at > run.first.to_u64() {
+        at -= 1
+        let own = hits.parts[at]
+        own.rect[0] += run.corner[0]
+        own.rect[1] += run.corner[1]
+        if map.base.rect_holds(own.rect, point) { return .Some(own) }
+    }
+    .None
+}
 
+/// Begins another picture. What the last one had can be taken over.
 fn LandHits.clear(mut hits: LandHits) {
     hits.count = 0
+    std.mem.swap(mut hits.parts, mut hits.last_parts)
+    std.mem.swap(mut hits.runs, mut hits.last_runs)
     hits.parts.clear()
+    hits.runs.clear()
+    hits.next = 0
 }
+/// Where the last picture has the parts of a counter, if they are the same.
+fn LandHits.find_parts(mut hits: LandHits, lead: map.base.Unit, version: u64) -> Option<PartRun> {
+    let count = hits.last_runs.len()
+    for step in 0..count {
+        let at = (hits.next + step) % count
+        if hits.last_runs[at].lead != lead { continue }
+        hits.next = at + 1
+        return if hits.last_runs[at].version == version { .Some(hits.last_runs[at]) } else { .None }
+    }
+    .None
+}
+/// Gives the counter that was added last its parts of the last picture.
+fn LandHits.take_parts(mut hits: LandHits, last: PartRun, corner: [f32; 2]) {
+    let first = hits.parts.len().to_u32()
+    for at in last.first.to_u64()..last.first.to_u64() + last.count.to_u64() { hits.parts.push(hits.last_parts[at]) }
+    hits.runs.push(PartRun { corner, first, ..last })
+}
+/// The counter that was added last gets other parts: `add_part` adds them one by one.
+fn LandHits.begin_parts(mut hits: LandHits, lead: map.base.Unit, version: u64, corner: [f32; 2], plate: Option<[f32; 4]>) { hits.runs.push(PartRun { lead, version, corner, plate, first: hits.parts.len().to_u32(), count: 0 }) }
 /// Adds a counter without its units: `add_member` gives them one by one.
 fn LandHits.add(mut hits: LandHits, kind: map.gui.sprites.UnitKind, ours: bool, rect: [f32; 4], plate: Option<[f32; 4]>, layer: u64, is_coarse: bool, is_hidden: bool) {
     let at = hits.count
@@ -84,5 +128,8 @@ fn LandHits.add(mut hits: LandHits, kind: map.gui.sprites.UnitKind, ours: bool, 
     hits.count += 1
 }
 fn LandHits.add_member(mut hits: LandHits, unit: u64) { hits.held[hits.count - 1].unit.members.push(unit) }
-/// A part of the counter that was added last.
-fn LandHits.add_part(mut hits: LandHits, control: LandControl, rect: [f32; 4], spot: map.gui.files.Spot) { hits.parts.push(LandPartHit { counter: (hits.count - 1).to_u32(), control, rect, spot }) }
+/// A part of the counter that was added last, from its corner.
+fn LandHits.add_part(mut hits: LandHits, control: LandControl, rect: [f32; 4], spot: map.gui.files.Spot) {
+    hits.parts.push(LandPartHit { control, rect, spot })
+    hits.runs[hits.runs.len() - 1].count += 1
+}

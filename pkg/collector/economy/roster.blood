@@ -4,6 +4,8 @@ namespace collector.economy
 /// What `engine.memory.Known` answers of the countries. The capture reads that anew at every hour, before any unit, and what it answers stands in no log. So a picture whose walks ask for a country rests on this as on a piece: it is forgotten when
 /// `goes_on` says no.
 struct Roster { priv lists: Option<engine.memory.CountryLists>, priv slots: Vec<Option<engine.memory.Country>>, priv reserved: Option<engine.memory.ReservedCountry> }
+/// Whether the capture knew the countries when this was brought to an hour last.
+fn Roster.is_known(roster: Roster) -> bool { roster.lists.is_some() }
 fn Roster.nobody() -> Roster { Roster { lists: .None, slots: [], reserved: .None } }
 
 /// Brings it to the hour, and says whether every answer is the one of the hour before. No as long as the countries aren't known. Reads nothing of the game.

@@ -311,11 +311,11 @@ test "characters that are defined twice and differently are not known" {
         defer std.r#test.TempDir.close_quiet(move folder)
         let found = people(folder.path(), [("common/characters/a.txt", PEOPLE), ("common/characters/b.txt", MORE)])?
         assert name_of(found, "made_one") == "One+Other" && name_of(found, "nobody") == "-"
-        assert name_of(found, "made_two") == "Second+Two" && found.template_has_unconditional_startup("made_two")
-        let open = match (try found.held_advisor("made_idea", .Err("no recording says so"))) { .Ok(_) => "", .Err(refused) => refused.why.clone() }
+        assert name_of(found, "made_two") == "Second+Two" && found.cast().template_has_unconditional_startup("made_two")
+        let open = match (try found.cast().held_advisor("made_idea", .Err("no recording says so"))) { .Ok(_) => "", .Err(refused) => refused.why.clone() }
         assert open.contains("define it differently") && open.ends_with("and no recording says so")
         let built = content.names.characters.BuiltTemplate { tag: "MADE_ONE", file: std.bytes.of_str("common/characters/b.txt"), line: 1, generated: false }
-        let .Some(role) = found.held_advisor("made_idea", .Ok(built))? else { fail content.Refused { why: "no role" } }
+        let .Some(role) = found.cast().held_advisor("made_idea", .Ok(built))? else { fail content.Refused { why: "no role" } }
         assert role.cost == .Some(20_000_000)
         let lookup = found.to_static_lookup()
         let army = ""

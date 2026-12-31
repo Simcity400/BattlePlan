@@ -1,0 +1,125 @@
+/// Division templates, ships and task forces at the locations given in the
+/// orders of battle. Only real state owners have units on the starting map.
+namespace map.start
+
+/// One order per occupied province. Mixed lists share a namespace, so
+/// divisions have odd keys and task forces even ones. All are stationary.
+priv fn Rows.place(mut rows: Rows, province: u32, unit: u64, naval: bool) {
+    let at = rows.order_at.get_cloned(province) ?? rows.orders.len()
+    if at == rows.orders.len() {
+        rows.order_at.insert(province, at)
+        rows.orders.push(record.tables.domains.presentation.ProvinceUnitOrderRow { province, mixed: [], naval: [] })
+    }
+    rows.orders[at].mixed.push(unit)
+    if naval { rows.orders[at].naval.push(unit) }
+}
+
+/// As the game does it: count times priority, first on ties.
+/// Without a winning type the first battalion supplies the icon.
+fn counter(formation: simulator.loadout.history.Formation, priorities: Map<str, i32>) -> Option<str> {
+    if formation.battalions.is_empty() { return .None }
+    let counts = Map.new<str, i32>()
+    for name in formation.battalions {
+        let key = std.text.ascii_lower_str(name)
+        let count = counts.get_cloned(key) ?? 0
+        counts.insert(key, count + 1)
+    }
+    let best = 0i32
+    let chosen = 0u64
+    for at in 0..formation.battalions.len() {
+        let key = std.text.ascii_lower_str(formation.battalions[at])
+        let weight = (priorities.get_cloned(key) ?? 0).wrapping_mul(counts.get_cloned(key) ?? 0)
+        if weight > best { best = weight; chosen = at }
+    }
+    .Some(formation.battalions[chosen].clone())
+}
+
+priv fn Rows.deploy_army(mut rows: Rows, country: u32, start: simulator.loadout.history.CountryStart, priorities: Map<str, i32>, units: content.script.sub_units.SubUnits, basis: map.world.Basis, excluded: std.BTreeSet<u32>) fails { content.Failure } {
+    let ids = Map.new<str, u64>()
+    for formation in start.formations {
+        let id = rows.templates.len() + 1
+        let icon: record.tables.domains.presentation.DivisionTemplateIconRow = record.rows.Row.blank(uint.U128.from_u64(id))
+        icon.country = country.to_i32()
+        icon.custom_icon = formation.icon
+        if counter(formation, priorities) is .Some(name) && units.get(name) is .Index(number) {
+            icon.priority_unit = number
+            icon.priority_unit_name = std.bytes.of_str(name)
+        }
+        ids.insert(formation.name.clone(), id)
+        rows.templates.push(icon)
+    }
+    for unit in start.deployments {
+        if !basis.provinces.definitions.contains(unit.province) { fail content.Failure.content("history/units: unknown province ${unit.province} for ${unit.template}.") }
+        let id = rows.divisions.len() * 2 + 1
+        let division: record.tables.domains.land.DivisionRow = record.rows.Row.blank(uint.U128.from_u64(id))
+        division.province = unit.province
+        // Orders of battle can predate a demilitarized zone. The first
+        // province of the capital state receives the displaced divisions.
+        if excluded.contains(unit.province) {
+            if start.capital is .Some(capital) && basis.states.get(capital) is .Some(state) && !state.provinces.is_empty() && !excluded.contains(state.provinces[0]) {
+                division.province = state.provinces[0]
+            } else { fail content.Failure.content("history/units: no capital for ${unit.template} in demilitarized province ${unit.province}.") }
+        }
+        division.roster_owner = country
+        division.logical_owner = country
+        division.template = ids.get_cloned(unit.template) ?? 0
+        rows.place(division.province, id, false)
+        rows.divisions.push(division)
+        rows.icons.push(record.tables.domains.presentation.ArmyIconInputRow { division: id, separate_counter: 0, alternate_template: 0 })
+    }
+}
+
+priv fn Rows.deploy_navy(mut rows: Rows, country: u32, start: simulator.loadout.history.CountryStart, units: content.script.sub_units.SubUnits, basis: map.world.Basis) fails { content.Failure } {
+    for fleet in start.fleets {
+        let number = rows.fleets.len() + 1
+        let home = fleet.naval_base ?? 0
+        let own: record.tables.domains.naval.FleetRow = record.rows.Row.blank(uint.U128.from_u64(number))
+        own.home_base = home
+        own.owner = country
+        own.name = .Value(.Some(std.bytes.of_str(fleet.name)))
+        rows.fleets.push(own)
+        for group in fleet.forces {
+            let province = group.location ?? home
+            if !basis.provinces.definitions.contains(province) { fail content.Failure.content("history/units: unknown province $province for ${group.name}.") }
+            let id = (rows.forces.len() + 1) * 2
+            let force: record.tables.domains.naval.TaskForceRow = record.rows.Row.blank(uint.U128.from_u64(id))
+            force.fleet = number
+            force.roster_owner = country
+            force.logical_owner = country
+            force.province = province
+            rows.place(province, id, true)
+            rows.forces.push(force)
+            rows.motions.push(record.rows.Row.blank<record.tables.domains.weather.TaskForceMapMotionRow>(uint.U128.from_u64(id)))
+            for vessel in group.ships {
+                let ship: record.tables.domains.naval.ShipRow = record.rows.Row.blank(uint.U128.from_u64(rows.ships.len() + 1))
+                ship.task_force = id
+                ship.name = .Value(.Some(std.bytes.of_str(vessel.name)))
+                ship.class_id = if units.get(vessel.class) is .Index(kind) { kind.to_i32() } else { -1 }
+                rows.ships.push(ship)
+            }
+        }
+    }
+}
+
+fn Rows.deploy(mut rows: Rows, basis: map.world.Basis, mut starts: Map<str, simulator.loadout.history.CountryStart>) needs { content.Reading } fails { content.Failure } {
+    let .Some(units) = basis.names.names.sub_units else { return }
+    let priorities = basis.layers().recorded_only().kept("starting-priorities", "1", { layers => try simulator.loadout.counter_priorities(layers) })?
+    let owners = std.BTreeSet.new<str>()
+    let excluded = std.BTreeSet.new<u32>()
+    basis.states.definitions().for_each { _, state =>
+        let .Some(control) = state.control else { return }
+        if control.owner is .Some(tag) { let _ = owners.insert(tag.clone()) }
+        if control.demilitarized { for province in state.provinces { let _ = excluded.insert(province) } }
+        for unit in control.divisions {
+            let .Some(start) = starts.remove(unit.owner) else { continue }
+            start.deployments.push(simulator.loadout.history.Deployment { province: unit.province, template: unit.template.clone() })
+            starts.insert(unit.owner.clone(), move start)
+        }
+    }
+    for tag in owners.to_vec_cloned() {
+        let .Some(start) = starts.get_view(tag) else { continue }
+        let country = rows.country(tag)?
+        rows.deploy_army(country, start, priorities, units, basis, excluded)?
+        rows.deploy_navy(country, start, units, basis)?
+    }
+}

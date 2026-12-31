@@ -254,7 +254,7 @@ priv fn packed_text(bytes: [u8], parts: [(u64, u64)]) -> (PackedText, Vec<Span>)
 priv fn PackedText.piece(text: PackedText, at: u64) -> Vec<u8> {
     let own = text.pieces[at]
     let raw = Vec.zeroed_u8(own.raw)
-    let length = lz4.decompress_block_slice(text.packed.view_of()[own.from..own.to], mut raw) catch { _ => 0 }
+    let .Ok(length) = try lz4.decompress_block_slice(text.packed.view_of()[own.from..own.to], mut raw) else { assert false }
     // It was packed by this program.
     assert length == own.raw
     raw

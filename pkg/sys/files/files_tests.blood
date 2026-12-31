@@ -161,6 +161,21 @@ fn add_byte(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     written?
 }
 
+test "a file that can't be made or written has the reason of that, and not that it isn't there" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("completed.json")?
+        let full = system_words(if std.os.target() is .Windows { 112 } else { 28 })
+        for is_there in [false, true] {
+            assert why_refused(path, std.sys.io(.Other { code: std.os.ENOSPC }, path)) == .Some(full.clone())
+            assert why_refused(path, std.sys.io(.Denied, path)).is_none()
+            if !is_there { assert (why_refused(path, std.sys.io(.NotFound, path)) ?? "").ends_with("(os error 2)") }
+            std.sys.Fs.write_atomic(path, SAMPLE)?
+        }
+    }
+}
+
 test "a file that can't be read has the system's own reason" {
     provide { std.sys.Host, Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
@@ -181,5 +196,18 @@ test "a file that can't be read has the system's own reason" {
         assert why_unreadable(missing).is_none()
         assert system_words(2).len() > " (os error 2)".len() && !system_words(2).contains("\n") && !system_words(2).contains(" (os error 2) ")
         if is_windows { assert system_words(0x20000000) == "OS Error 536870912 (FormatMessageW() returned error 317) (os error 536870912)" }
+    }
+}
+
+test "only a file that a power cut has left of ours is swept" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let others = ["nameless-00019D9000000012.tmp", "nameless-00019d90000000123.tmp", "nameless-notes.tmp", "layer-00019d9000000012.bin", "nameless-00019d900000001g.tmp"]
+        for name in others { std.sys.Fs.write_atomic(folder.join(name)?, SAMPLE)? }
+        std.sys.Fs.write_atomic(folder.join("nameless-00019d9000000013.tmp")?, SAMPLE)?
+        sweep_nameless(folder.path())
+        for name in others { assert std.sys.Fs.exists(folder.join(name)?)? }
+        assert !std.sys.Fs.exists(folder.join("nameless-00019d9000000013.tmp")?)?
     }
 }

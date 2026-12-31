@@ -71,6 +71,22 @@ struct BodyWays {
     /// Whether some piece is solid, and whether some shines through.
     has: [bool; 2]
     faults: Vec<(u32, str)>
+    /// By level what every picture asks of it.
+    levels: Vec<LevelPieces> = []
+}
+/// The stretch of a body's pieces at a level, whether some bend, and how many bones they read at most.
+@derive(Copy)
+struct LevelPieces { first: u32, end: u32, is_skinned: bool, bones: u32 }
+priv fn LevelPieces.of(library: Library, body: Body, level: u32) -> LevelPieces {
+    let (first, end) = body.pieces_at(level)
+    let out = LevelPieces { first: first.to_u32(), end: end.to_u32(), is_skinned: false, bones: 0 }
+    for number in first..end {
+        let shape: view Shape = library.shape_at(body.pieces[number].shape)
+        if !shape.is_skinned { continue }
+        out.is_skinned = true
+        out.bones = std.num.max(out.bones, shape.bones)
+    }
+    out
 }
 fn BodyWays.fault_at(ways: BodyWays, level: u32) -> Option<str> {
     for (own, why) in ways.faults { if own == level { return .Some(why.clone()) } }
@@ -221,7 +237,7 @@ fn Workshop.open(mut shop: Workshop, opening: map.ground.Opening, library: Libra
         let model: view Model = library.model(number)
         let made: Vec<BodyWays> = []
         for body in model.bodies {
-            let own = BodyWays { pieces: [], has: [false, false], faults: [] }
+            let own = BodyWays { pieces: [], has: [false, false], faults: [], levels: [LevelPieces.of(library, body, level) for level in 0..body.levels] }
             for piece in body.pieces {
                 let paint = library.paint_at(piece.paint)
                 if art.fault(paint) is .Some(why) {

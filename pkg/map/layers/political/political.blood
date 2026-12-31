@@ -15,8 +15,6 @@ pub struct Political {
     pub territory: map.modes.Territory
     /// The colours. The seas come from the layer Naval and are painted at a refused hour too.
     pub painting: map.modes.Painting
-    /// How each border on land is drawn. It follows the owner, not the holder that the colours follow.
-    pub classes: map.lines.BorderClasses
     /// The demilitarised states that exist, rising. Empty at an hour at which StateFlags or States is not whole.
     pub zoned: Vec<u32>
     /// Why the hour has no countries, in the app's words: rows that contradict each other, or a table without which there is no map. The
@@ -24,8 +22,11 @@ pub struct Political {
     pub refused: Option<str>
 }
 
+/// Who owns the land, for the borders: `map.lines.LinesHour.areas`.
+pub fn Political.areas(out: Political) -> map.lines.BorderAreas from { out } { map.lines.BorderAreas { owners: out.territory.owners, states: out.territory.states, zoned: out.zoned } }
+
 pub fn Political.nothing() -> Political {
-    Political { territory: map.modes.Territory.nothing(), painting: map.modes.Painting.nothing(), classes: map.lines.BorderClasses.nothing(), zoned: [], refused: .None }
+    Political { territory: map.modes.Territory.nothing(), painting: map.modes.Painting.nothing(), zoned: [], refused: .None }
 }
 
 /// The tables that the map itself is made of. Any other that is missing costs a colour or a zone.
@@ -72,11 +73,10 @@ fn Political.wants(mut wanted: map.hour.Wanted) {
 /// Works the hour out from the start. It fails only for a part of the still map that is missing and for a column that nobody named; what
 /// the rows themselves refuse stands in `refused`.
 ///
-/// A frame: one look at each of 13,413 provinces in three columns, one at each of some 27,000 strips of borders, and the few hundred
+/// A frame: one look at each of 13,413 provinces in three columns, and the few hundred
 /// countries. No memory once the lists have their size. The runner asks for it only when a named column changed, a subject's time ended, or
 /// Naval or Viewer were built anew. Limit 0.3 ms of one thread, of which M6 plans 0.13 for territory and painting.
 pub fn Political.build(mut out: Political, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
-    let borders = given.world.borders()?
     out.refused = .None
     let read = try out.read(given)
     if read is .Err(refusal) {
@@ -88,7 +88,6 @@ pub fn Political.build(mut out: Political, given: map.layers.run.LayerGiven) nee
     } else {
         out.paint(given, given.viewer()?)?
     }
-    borders.classify(map.lines.BorderAreas { owners: out.territory.owners, states: out.territory.states, zoned: out.zoned }, mut out.classes)
 }
 
 /// Who holds what, or why nobody can say it.

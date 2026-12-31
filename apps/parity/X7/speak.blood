@@ -119,10 +119,15 @@ priv fn role_named(name: str) -> window.access.Role {
         "Canvas" => .Canvas
         "Splitter" => .Splitter
         "ScrollBar" => .ScrollBar
+        "Note" => .Note
         "ScrollView" => .ScrollView
         "ColorWell" => .ColorWell
         "GenericContainer" => .GenericContainer
         "TextRun" => .TextRun
+        "Figure" => .Figure
+        "Region" => .Region
+        "Grid" => .Grid
+        "GridCell" => .GridCell
         _ => .Unknown
     }
 }

@@ -597,11 +597,11 @@ test "ideas by group; a later file changes them in their place" {
         let (ideas, advisors, notes) = content.politics.ideas.read(mount.layers(), made_names(), .Ok(made_rules()), ["made_chiefs"])?
         // Counted from 1 where they are first defined, and from 0 within a group that a later file adds to.
         let places: Vec<str> = []
-        for token in ideas.tokens().0 { places.push("$token ${seen(ideas.idea(token)?)?.position}") }
+        for token in ideas.tokens().0 { places.push("$token ${given(ideas.idea(token)?)?.position}") }
         assert places == ["First_Idea 0", "second_idea 1", "open_market 3", "closed_market 4", "made_minister 0", "third_idea 2", "use_list_view 3"]
-        let first = seen(ideas.idea("FIRST_IDEA")?)?
+        let first = given(ideas.idea("FIRST_IDEA")?)?
         assert first.level == 7 && first.picture is .None && first.modifiers.values.is_empty() && first.sprite() == "GFX_idea_First_Idea" && first.sprite_candidates(.Some("GER")) == ["GFX_idea_First_Idea", "GFX_idea_First_Idea_GER"]
-        let second = seen(ideas.idea("second_idea")?)?
+        let second = given(ideas.idea("second_idea")?)?
         assert second.name == .Some("made_name") && second.traits == ["made_trait"] && !second.law && second.group == "made_spirits" && second.cost is .None
         let (laws, gap) = ideas.laws("made_economy")
         assert laws.len() == 2 && laws[0].token == "open_market" && laws[1].default && laws[1].law && gap is .None

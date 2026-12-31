@@ -26,10 +26,37 @@ struct BuildingPlaces {
     refused_headquarters: Vec<RefusedPlace>
     refused_facilities: Vec<RefusedPlace>
     keys: content.tables.table_access.TokenKeys
+    /// By `record.file.shape_of` whether one of the keys looks so, in small letters or large ones. A yes only says that `keys` has to be asked.
+    shapes: Vec<bool>
     /// The names of all of them, rising. Tokens of an hour are kept side by side with these.
     names: Vec<str>
     /// By province and borrowed place where the first building stands.
     records: std.BTreeMap<(u32, str), [f32; 3]>
+}
+
+priv fn shapes_of(names: [str]) -> Vec<bool> {
+    let shapes: Vec<bool> = []
+    for name in names {
+        let low = std.bytes.of_str(content.parser.fold_token(name)).to_vec()
+        while shapes.len() < (low.len() + 1) * record.file.SHAPES_OF_A_LENGTH { shapes.push(false) }
+        if low.is_empty() { continue }
+        // Each of the three letters that count may be a large one. In a short word two of them are the same letter.
+        let (middle, last) = (low.len() / 2, low.len() - 1)
+        let (small_first, small_middle, small_last) = (low[0], low[middle], low[last])
+        for which in 0u32..8 {
+            low[last] = if which & 1 != 0 { large(small_last) } else { small_last }
+            low[middle] = if which & 2 != 0 { large(small_middle) } else { small_middle }
+            low[0] = if which & 4 != 0 { large(small_first) } else { small_first }
+            shapes[record.file.shape_of(low)] = true
+        }
+    }
+    shapes
+}
+priv fn large(letter: u8) -> u8 { if letter >= 97 && letter <= 122 { letter - 32 } else { letter } }
+/// False for nearly every word that is none of the buildings, after a look at three of its letters.
+fn BuildingPlaces.may_be(places: BuildingPlaces, word: [u8]) -> bool {
+    let shape = record.file.shape_of(word)
+    shape < places.shapes.len() && places.shapes[shape]
 }
 
 /// How far the icons of headquarters and of facilities stand from the place on a coast.
@@ -67,7 +94,7 @@ fn BuildingPlaces.of(buildings: content.names.buildings.Buildings, positions: [c
     for own in facilities { let _ = names.insert(own.name.clone()) }
     for own in refused_headquarters { let _ = names.insert(own.name.clone()) }
     for own in refused_facilities { let _ = names.insert(own.name.clone()) }
-    let places = BuildingPlaces { headquarters, facilities, specialties, refused_headquarters, refused_facilities, keys, names: names.to_vec_cloned(), records: std.BTreeMap.new() }
+    let places = BuildingPlaces { headquarters, facilities, specialties, refused_headquarters, refused_facilities, shapes: shapes_of(spelled), keys, names: names.to_vec_cloned(), records: std.BTreeMap.new() }
     places.find_records(buildings, positions, { x, z => province_at(x, z) }, { spawn, position, province => admitted(spawn, position, province) })
     places
 }

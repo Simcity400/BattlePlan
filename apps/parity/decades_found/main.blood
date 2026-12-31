@@ -84,7 +84,7 @@ priv fn put_steps(path: str) needs { publish.Outside } fails { Failed } {
     let tables: Vec<record.write.FoundTable> = []
     let failed: Option<str> = .None
     for run in on.runs {
-        let made = try facts.all.step_tables(on, run, [], record.write.Stop.new())
+        let made = provide { facts.kit.NoContent } { try facts.all.step_tables(on, run, [], record.write.Stop.new()) }
         match move made { .Ok(own) => tables.append_move(own), .Err(why) => failed = .Some(why.text()) }
     }
     let (took, spent) = (clock.elapsed_ns(), sys.process.process_ns() - before)

@@ -20,6 +20,8 @@ pub struct HourColumns {
     shown: Shown
     /// The unpacked sections of the hour that was read from the file last, for whoever follows a hand from hour to hour (`Pair.keep_sections`).
     lately: Option<record.file.Shelf> = .None
+    /// For comparisons: pages are read as any other epoch, cell by cell of all rows.
+    pub leaves_pages: bool = false
     /// How often eras of the history had been closed when the columns were read last (`History.closings`).
     closings: u64 = 0
     tables: Vec<TableHour>
@@ -490,7 +492,8 @@ priv const COLUMNS_A_JOB: u64 = 8
 /// How the chosen tables stand, as far as they can be answered from here.
 priv fn History.stand(history: History, chosen: Chosen, chapter: u64, moment: Moment, mut out: HourColumns) {
     for at in chosen.tables {
-        if out.tables[at].counted_in != .Some(chapter) {
+        // A table that was read already and whose rows the history doesn't know has as many as its pages told.
+        if out.tables[at].counted_in != .Some(chapter) && (!out.tables[at].is_read || history.rows.has(out.tables[at].table)) {
             out.tables[at].count = history.rows.count_in(out.tables[at].table, chapter, history.runs[history.chapters[chapter].run].run)
             out.tables[at].counted_in = .Some(chapter)
         }

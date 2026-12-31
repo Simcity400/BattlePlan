@@ -2,7 +2,7 @@
 namespace map.layers.counters
 
 /// Three divisions in the province 10, one in 11, and one that belongs to nobody we know. The division 51 fights in the battle 70.
-priv fn with_divisions(mut hand: HandHour) {
+priv fn with_divisions(mut hand: HandHour, has_strength: bool = true) {
     hand.three_countries()
     hand.table(.FactionMembers, [])
     hand.numbers(.FactionMembers, "faction", [])
@@ -13,8 +13,13 @@ priv fn with_divisions(mut hand: HandHour) {
     hand.all(.Divisions, "expeditionary_owner", 0)
     hand.numbers(.Divisions, "province", [10, 10, 10, 11, 10])
     hand.numbers(.Divisions, "template", [900, 900, 901, 900, 900])
-    hand.numbers(.Divisions, "hit_points", [2, 4, 4, 4, 4])
-    hand.numbers(.Divisions, "organisation", [1, 2, 4, 4, 4])
+    if has_strength {
+        hand.numbers(.Divisions, "hit_points", [2, 4, 4, 4, 4])
+        hand.numbers(.Divisions, "organisation", [1, 2, 4, 4, 4])
+    } else {
+        hand.unread(.Divisions, "hit_points", true)
+        hand.unread(.Divisions, "organisation", true)
+    }
     hand.numbers(.Divisions, "orders_group", [600, 0, 0, 0, 0])
     hand.table(.ProvinceUnitOrder, [10, 11])
     hand.bytes(.ProvinceUnitOrder, "mixed", [eight_bytes([51, 50, 52, 54, 80, 81]), eight_bytes([53])])
@@ -127,6 +132,15 @@ test "the divisions in view, by where they stand" {
     // Another part of the map.
     made.read(hand.look(), relations, vision, .None, .None, { _ => true }, { province => province == 11 })?
     assert made.stacks.len() == 1 && made.members[0].id == 53 && made.route_of(made.members[0]) is .None && (try made.members[0].action()) is .Err(.NoDivision)
+}
+
+test "a deployment with no strength or movement still has a counter without bars" {
+    let hand = HandHour.new()
+    with_divisions(mut hand, false)
+    provide { std.sys.MemFs, codec.zstd.Library } { hand.done()? }
+    let made = Counters.nothing()
+    made.read(hand.look(), stands_of(hand)?, eyes(), .None, .None, { _ => true }, { province => province == 11 })?
+    assert made.members.len() == 1 && made.members[0].id == 53 && !made.members[0].bars
 }
 
 test "what the recorder read with a division says whether it attacks" {
@@ -253,7 +267,7 @@ priv const TEST_RULES: map.counters.base.LandBattleRules = map.counters.base.Lan
 }
 
 /// Three battles, of which `colour` is the first one's look.
-priv fn battles_shown(colour: i64) -> (HandHour, LandMarkers) needs { record.file.Reading } fails { map.hour.Withheld, record.file.Refused, record.Invalid } {
+priv fn battles_shown(colour: i64, flags: Option<[u8; 2]> = .None) -> (HandHour, LandMarkers) needs { record.file.Reading } fails { map.hour.Withheld, record.file.Refused, record.Invalid } {
     let hand = HandHour.new()
     with_divisions(mut hand)
     with_movement(mut hand, [])
@@ -270,6 +284,7 @@ priv fn battles_shown(colour: i64) -> (HandHour, LandMarkers) needs { record.fil
     hand.bytes(.LandCombatSides, "attacker_secondary", [four_bytes([]), four_bytes([])])
     hand.bytes(.LandCombatSides, "defender_primary", [four_bytes([7]), four_bytes([9])])
     hand.bytes(.LandCombatSides, "defender_secondary", [four_bytes([]), four_bytes([])])
+    hand.bytes(.LandCombatSides, "engaged", [laid<Option<[u8; 2]>>(flags)?, laid<Option<[u8; 2]>>(.None)?])
     hand.done()?
     let viewer = map.reads.Viewer.nothing()
     viewer.read(hand.look(), .Recorded, false)?
@@ -278,6 +293,11 @@ priv fn battles_shown(colour: i64) -> (HandHour, LandMarkers) needs { record.fil
     let made = LandMarkers.nothing()
     made.read(hand.look(), engagements, eyes(), viewer, TEST_RULES, .None, { _ => true }, { province => province == 10 })?
     (hand, made)
+}
+
+test "before the index arrives, a recorded flag also decides which land battle the player sees" {
+    let (_, made) = provide { std.sys.MemFs, codec.zstd.Library } { battles_shown(0, .Some([0, 0]))? }
+    assert made.markers.len() == 2 && made.markers[0].id == 70 && !made.markers[0].seen
 }
 
 test "the icons of battles" {

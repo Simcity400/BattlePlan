@@ -159,8 +159,6 @@
   "chrome.buttonSmallPadX": "size:control",
   "chrome.buttonGap": "size:control",
   "chrome.iconButtonSize": "size:control",
-  "chrome.designerButtonSize": "step",
-  "chrome.designerHeaderHeight": "step",
   "chrome.fieldHeight": "size:control",
   "chrome.fieldPadX": "size:control",
   "chrome.rowHeight": "size:control",
@@ -1466,9 +1464,6 @@
    "buttonSmallPadX",
    "buttonGap",
    "iconButtonSize",
-   "designerButtonSize",
-   "designerHeaderHeight",
-   "designerLabelRatio",
    "fieldHeight",
    "fieldPadX",
    "rowHeight",
@@ -2405,7 +2400,12 @@
   "rank-follower": [
    "intervalCount",
    "minMs",
-   "maxMs"
+   "maxMs",
+   "fastHourCount",
+   "standMs",
+   "strideRatio",
+   "uncutRatio",
+   "clearRatio"
   ],
   "rank-cue": [
    "showMs",
@@ -2416,7 +2416,8 @@
   "axis-follower": [
    "growRatio",
    "shrinkRatio",
-   "shrinkDelayMs"
+   "shrinkDelayMs",
+   "nameGrowRatio"
   ],
   "bar-follower": [
    "settleMs"

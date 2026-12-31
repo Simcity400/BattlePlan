@@ -340,8 +340,27 @@ pub fn Program.open_spirv(card: wgpu.Card, label: str, spv: [u8], code: str, ent
     Program.from_module(card, label, module, entry, slots)?
 }
 
+/// Several programs of one module, ready made as `spv` or read once from its text. They are made side by side: a driver that has not seen them takes some time for each.
+pub fn Program.open_all(card: wgpu.Card, label: str, spv: [u8], code: str, entries: [str], slots: [Vec<wgpu.Slot>]) -> Vec<Program> needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
+    let module = if card.has(wgpu.Feature.OWN_SPIRV) { card.new_spirv(label, spv)? } else { card.new_wgsl(label, code)? }
+    defer module.release()
+    let made: Vec<Program> = []
+    let fault: Option<wgpu.CardFault> = .None
+    let numbers: Vec<u64> = [at for at in 0..entries.len()]
+    let answers = std.tasks.par_map_dynamic(numbers, 1) { at => try Program.of_module(card, label, module, entries[at], slots[at]) }
+    for one in answers { match one { .Ok(own) => made.push(own), .Err(why) => { fault = .Some(why.clone()) } } }
+    if fault is .Some(why) {
+        for own in made { own.release() }
+        fail why.clone()
+    }
+    made
+}
+
 priv fn Program.from_module(card: wgpu.Card, label: str, module: wgpu.ShaderModule, entry: str, slots: [wgpu.Slot]) -> Program needs { wgpu.Gpu } fails { wgpu.CardFault } {
     defer module.release()
+    Program.of_module(card, label, module, entry, slots)?
+}
+priv fn Program.of_module(card: wgpu.Card, label: str, module: wgpu.ShaderModule, entry: str, slots: [wgpu.Slot]) -> Program needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let group = card.new_group_layout(slots)?
     errdefer group.release()
     let layout = card.new_layout([group])?

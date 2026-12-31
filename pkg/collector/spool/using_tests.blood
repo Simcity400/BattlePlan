@@ -51,7 +51,7 @@ fn fill(mut reader: Reader, move head: Head, move said: ToldByUnits, selection: 
 /// K17: the end of a capture. True: `settled()` on every unit. False: `forget()`, and the next hour is read whole.
 fn finish_capture(mut reader: Reader, move hour: Hour) -> bool needs { collector.core.Core, collector.slots.Native } {
     let number = hour.head.hour
-    if hand_over(move hour) {
+    if hand_over(move hour) == .Staged {
         reader.told_last = number
         return true
     }

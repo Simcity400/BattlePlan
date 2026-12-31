@@ -343,15 +343,15 @@ fn told_guis(name: str, all: content.gui.native.Guis, mut out: std.bytes.Bytes) 
         d.text(file)
         d.text(own.text())
     }
-    out.push_str("$name ${all.files.len()} ${d.shown()}\n")
-    for (file, own) in all.files {
-        for template in own.templates() {
-            let told = Dump.new()
-            told.element(template)
-            told.sought(template)
-            out.push_str("$name $file ${one_line(template.name())} ${same(own.template(template.name_bytes()), template)} ${same(all.template(content_upper(template.name())), template)} ${all.text_box_named(template.name_bytes())} ${told.shown()}\n")
-        }
-        for refusal in own.refusals() { out.push_str("$name $file !${one_line(refusal.text())}\n") }
+    out.push_str("$name ${all.file_names().len()} ${d.shown()}\n")
+    // Of windows of one name the last counts, and no other is held.
+    all.for_each_template { _, template =>
+        let told = Dump.new()
+        told.element(template)
+        told.sought(template)
+        let (_, winning) = all.window_declarations(template.name_bytes())
+        let file: str = if winning is .Some(at) { all.file_names()[at.to_u64()].clone() } else { "" }
+        out.push_str("$name $file ${one_line(template.name())} ${all.template(content_upper(template.name())) == .Some(template.clone())} ${all.text_box_named(template.name_bytes())} ${told.shown()}\n")
     }
 }
 /// Rust compares them as values, too.
@@ -364,7 +364,7 @@ fn windows(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { cont
     told_guis("windows", all, mut out)
     let wide = content.gui.native.read_layers_at(layers, .Some([1920, 1080]))?
     told_guis("windows wide", wide, mut out)
-    for (_, own) in all.files { for template in own.templates() { questions(all, template, mut out) } }
+    all.for_each_template { _, template => questions(all, template, mut out) }
     for window in ["countrypoliticsview", "COUNTRYSTATEVIEW", "topbar", "no_such_window", "main_menu", "tech_infantry"] {
         let only = content.gui.native.read_window_layers(layers, window)?
         told_guis("only $window", only, mut out)
@@ -373,7 +373,7 @@ fn windows(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { cont
         out.push_str("sprite $window ${or_failure(sprite)} ${debug_list(warnings)}\n")
     }
     let texts: Vec<Vec<u8>> = []
-    for (path, _) in all.files { texts.push(layers.read(path)?) }
+    for path in all.file_names() { texts.push(layers.read(path)?) }
     pieces(layers.words(), texts, mut out)
 }
 fn questions(all: content.gui.native.Guis, template: content.gui.native.Element, mut out: std.bytes.Bytes) {

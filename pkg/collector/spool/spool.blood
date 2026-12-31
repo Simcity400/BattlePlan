@@ -60,10 +60,14 @@ pub fn name_commands(kinds: [record.records.CommandKind]) needs { collector.slot
 /// proof. `Unverified` is recorded like any other: the hours are the game's, and only what is read from its files is withheld. False for `Unchecked`, and when an hour is there already.
 pub fn verify(verification: record.identity.Verification) -> bool needs { collector.slots.Native } { QUEUE.with({ mut queue => queue.verify(verification) }) ?? false }
 
-/// Hands the hour to the writer and says so to the core, whose failure witness names it from now on. The last call of a capture before `.Staged`. False
-/// when there is no memory, no clock or no recording: then nothing in it counts as told, and every unit forgets. The core takes every hour that comes here: whether a reading counts it has said before (`reading_is_over`).
-pub fn hand_over(move hour: Hour) -> bool needs { collector.core.Core, collector.slots.Native } {
-    if !(hour.given(.Clock) is .Whole(_)) { return false }
+/// What became of an hour handed to the writer.
+@derive(Copy, Eq)
+pub enum Handed { Staged, Unreadable, NoRoom }
+
+/// Hands the hour to the writer and says so to the core, whose failure witness names it from now on. The last call of a capture before `.Staged`.
+/// `.Unreadable` when no clock is whole or the queue is lost; `.NoRoom` when memory was refused: then nothing in it counts as told, and every unit forgets.
+pub fn hand_over(move hour: Hour) -> Handed needs { collector.core.Core, collector.slots.Native } {
+    if !(hour.given(.Clock) is .Whole(_)) { return .Unreadable }
     let given: Option<Hour> = .Some(move hour)
     let pushed = QUEUE.with { mut queue =>
         let number = queue.push(mut given)
@@ -74,17 +78,18 @@ pub fn hand_over(move hour: Hour) -> bool needs { collector.core.Core, collector
         number
     } ?? .None
     let .Some(number) = pushed else {
+        let lost = QUEUE.is_lost()
         end_without_queue()
-        return false
+        return if lost { .Unreadable } else { .NoRoom }
     }
     let frame = std.bytes.Bytes.with_capacity(FRAME_BYTES)
     frame.push_u64_le(number)
-    if collector.core.stage(frame) { return true }
+    if collector.core.stage(frame) { return .Staged }
     let _ = QUEUE.with { mut queue =>
         queue.take_back(number)
         stand(queue)
     }
-    false
+    .NoRoom
 }
 /// The reader had the clock of an hour and couldn't read the rest, or couldn't hand it over. The core counts that hour; this says whose it is, in case nobody ever reads another one of that world.
 pub fn name_world(world: u64, campaign: [u8], load_signal: i64) needs { collector.slots.Native } {

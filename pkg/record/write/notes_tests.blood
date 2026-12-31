@@ -83,3 +83,63 @@ test "a second read mark for one table at the same hour is damage across a log b
         }
     }
 }
+
+/// Counts how often the file is asked.
+priv layer Asks(times: Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let _ = Shared.with(times, { own => own.fetch_add(1, .AcqRel) })
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+test "blocks of notes that lie in one pack are read with one look at the file, by whoever reads them, and tell what they told before" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        {
+            let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+            defer writer.close()
+            begin_noted(mut writer)?
+            // More notes than three blocks hold.
+            for hour in 1_000i32..1_300 {
+                for table in 0..LOG_ROWS * 3 / 300 + 1 { let _ = writer.runs[0].logs[0].born(hour, record.file.Key { high: 0, low: table + 3 }, [.Number(if (hour.to_u64() + table) % 3 == 0 { 1 } else { 0 }), .Number(0)])? }
+                write_hours(mut writer, hour, hour + 1)?
+            }
+            writer.finish_run(0, [])?
+        }
+        {
+            let plain = record.file.Container.open("a", .Today)?
+            defer plain.close()
+            let _ = treat(plain, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        }
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let before = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer before.close()
+        let on = record.file.Recording.open_runs("b", .Today, mut unpacker)?
+        defer on.close()
+        let run: view record.file.Run = on.runs[0]
+        let (blocks, sections): (u64, Vec<record.file.Extent>) = (0, [])
+        for table in run.directory.tables {
+            if !(table.table is .Carry(_)) { continue }
+            for block in table.log_blocks {
+                blocks += 1
+                assert block.section.slot is .Some(_)
+                if !sections.contains(block.section.extent) { sections.push(block.section.extent) }
+            }
+        }
+        assert blocks > 3 && sections.len() < blocks
+        let wanted = before.read_marks(before.runs[0], mut unpacker)?
+        let times = Shared.new_atomic<i64>(0)
+        defer Shared.release_atomic(move times)
+        provide { Asks(times) } {
+            for is_parallel in [false, true] {
+                let _ = Shared.with(times, { own => own.swap(0, .AcqRel) })
+                let fresh = record.file.Unpacker.open()
+                defer fresh.close()
+                let marks = if is_parallel { on.read_marks_parallel(run)? } else { on.read_marks(run, mut fresh)? }
+                assert Shared.with(times, { own => own.load(.Acquire) }) == sections.len().to_i64()
+                let .Some(table) = run.directory.table(.Recorded(3)) else { assert false; return }
+                for hour in [1_000i32, 1_001, 1_150, 1_299] { assert record.hour.sampling(table, marks, hour, 1_000).last == record.hour.sampling(table, wanted, hour, 1_000).last }
+            }
+        }
+    }
+}

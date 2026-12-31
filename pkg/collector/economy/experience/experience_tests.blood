@@ -25,6 +25,7 @@ priv fn world(second: u32, amount: i64) -> collector.observe.changes.Made {
         made.put_64(at_slot(slot) + engine.country.Country.EXPERIENCE_STATUS.offset, STATUS + slot * 0x100)
         made.put_64(STATUS + slot * 0x100, engine.events.CountryExperienceStatus.VTABLE_RVA.at)
         made.put_64(STATUS + slot * 0x100 + engine.events.CountryExperienceStatus.COUNTRY.offset, at_slot(slot))
+        for field in 2u64..11 { made.put_64(STATUS + slot * 0x100 + field * 8, 0) }
     }
     made.put_64(AMOUNT, amount.to_u64())
     made
@@ -42,9 +43,13 @@ priv fn hour(mut experience: Experience, move image: engine.memory.Image, hour: 
     let times = collector.timing.TableTimes.new()
     let at = collector.projection.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
     provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        experience.read(at, events, collector.observe.changes.HourOfEvents { world: 1, is_unbroken, is_hooked: true }, mut times)
+        let memory = engine.intel.CountryMemory.new()
+        memory.prepare(GAME)
+        experience.targets.compare_by_reading()
+        provide { engine.memory.Known.Countries(memory) } { experience.read(at, events, collector.observe.changes.HourOfEvents { world: 1, is_unbroken, is_hooked: true }, mut times) }
         let told = experience.tell(at, stretch, mut times)
         experience.settled()
+        experience.targets.settled()
         told
     }
 }
@@ -68,8 +73,34 @@ test "gains are added up by country and branch, and an hour is complete for who 
         let sixth = world(6, 7)
         let told = hour(mut experience, sixth.image(), 3, gain(sixth, 2, 0), true, stretch)
         assert told.gains is .Changed { rows, .. } && rows == [row(3, [0, 0, 0], 1), row(6, [7, 0, 0], 0)]
-        assert told.countries == .NotRead
+        assert told.countries is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].country == 6 && gone.len() == 1
         assert hour(mut experience, sixth.image(), 4, [], true, stretch).gains is .Changed { rows, .. } && rows == [row(6, [0, 0, 0], 1)]
+        // From now on every row holds its whole hour, and only whoever was given something gets another one.
+        assert hour(mut experience, sixth.image(), 5, [], true, stretch).gains == .Same { on: 4 }
+        assert hour(mut experience, sixth.image(), 6, gain(sixth, 1, 1), true, stretch).gains is .Changed { rows, .. } && rows == [row(3, [0, 7, 0], 1)]
+        assert hour(mut experience, sixth.image(), 7, gain(sixth, 1, 1), true, stretch).gains == .Same { on: 6 }
+        assert hour(mut experience, sixth.image(), 8, gain(sixth, 2, 0), true, stretch).gains is .Changed { rows, .. } && rows == [row(3, [0, 0, 0], 1), row(6, [7, 0, 0], 1)]
+        assert experience.others.is_some()
+        // The first slot's country is counted under another number.
+        let counted = world(6, 7)
+        counted.put_32(at_slot(1) + engine.country.Country.SURRENDER_TARGET.offset, 77)
+        assert hour(mut experience, counted.image(), 9, [], true, stretch).gains is .Changed { rows, gone, .. } && gone.len() == 1 && rows == [record.tables.domains.politics.CountryExperienceGainRow { instance: 77, ..row(3, [0, 0, 0], 1) }, row(6, [0, 0, 0], 1)]
+    }
+}
+
+test "spending experience at 23 changes the balance without a gain" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let experience = Experience.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 21)
+        let made = world(5, 0)
+        let army = STATUS + 0x100 + 0x10
+        made.put_64(army, 3_500_000)
+        assert hour(mut experience, made.image(), 21, [], false, stretch).countries is .Whole(rows) && rows[0].army_raw == 3_500_000
+        assert hour(mut experience, made.image(), 22, [], true, stretch).countries == .Same { on: 21 }
+        made.put_64(army, 500_000)
+        let spent = hour(mut experience, made.image(), 23, [], true, stretch)
+        assert spent.countries is .Changed { rows, .. } && rows.len() == 1 && rows[0].country == 3 && rows[0].army_raw == 500_000
+        assert spent.gains == .Same { on: 22 }
     }
 }
 

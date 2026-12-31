@@ -1,5 +1,13 @@
 namespace record.settings
 
+test "a denied write keeps its reason when the file was never created" {
+    provide { std.sys.Host, sys.files.Native } {
+        let path = "never-created-export.png"
+        let failed = told_by(path, std.sys.io(.Denied, path))
+        assert failed.why == sys.files.system_words(if std.os.target() is .Windows { 5 } else { 13 })
+    }
+}
+
 priv fn admits(exit: Exit, what: What) -> str {
     let asked = try exit.admit(what)
     match move asked {

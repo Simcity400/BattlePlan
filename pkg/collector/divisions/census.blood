@@ -63,7 +63,7 @@ pub fn Census.unread(why: str) -> Census { Census { seeds: [], outcome: .Unavail
 /// The census of the hour at hand, for all threads that read. `look` costs a few atomic steps and copies nothing. K17 opens it once `CensusReader.read` is back, and gives it back to that one before
 /// the next: a copy of all divisions would cost more than reading them. A closed one is no error: whoever looks hears `.None`.
 ///
-///     let transports = CENSUS.look { census => plans.transports(at, orders.walked(), census.seeds, census.outcome) }
+///     let transports = CENSUS.look { census => plans.transports(at, orders.walked(), census) }
 pub const CENSUS: collector.slots.Fixed<Census> = collector.slots.Fixed.at(.DivisionCensus)
 
 /// All of a division may be another one.

@@ -7,7 +7,7 @@ pub struct LandCombatCountrySets {}
 /// The countries lie in the list of tags from `start` on: `lens` says how many the attackers have in their first and
 /// second set, then the defenders.
 @derive(Copy, Eq)
-pub struct CountrySetsRow { pub combat: u64, pub indicator: u8, pub flags: [u32; 2], pub start: u64, pub lens: [u64; 4] }
+pub struct CountrySetsRow { pub combat: u64, pub indicator: u8, pub flags: [u32; 2], pub engaged: Option<[u8; 2]>, pub start: u64, pub lens: [u64; 4] }
 
 @derive(Copy)
 priv struct CountrySet { head: u64, tail: u64, count: u64 }
@@ -30,6 +30,7 @@ pub fn LandCombatCountrySets.read(source: LandCombatSource, max_len: u64, mut ta
         combat: source.id
         indicator: reader.field(battle, LandCombat.INDICATOR_FRAME_HIGH)?
         flags: [std.bytes.load_u32_le(spans[0], 0), std.bytes.load_u32_le(spans[1], 0)]
+        engaged: LandCombatant.engaged(sides)
         start
         lens: [0; 4]
     }

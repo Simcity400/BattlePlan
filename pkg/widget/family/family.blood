@@ -4,7 +4,7 @@ namespace widget.family
 
 /// A window with details about one thing. `source`: where it grows from. `hour`: the hour it shows, if not that of the page.
 @derive(Eq)
-pub struct Open { pub window: str, pub subject: str, pub source: Option<draw.marks.Rect> = .None, pub hour: Option<i32> = .None }
+pub struct Open { pub window: str, pub subject: str, pub saved_design: Option<u64> = .None, pub source: Option<draw.marks.Rect> = .None, pub hour: Option<i32> = .None }
 
 /// What a family asks of the page after an input. The page does it: a body changes nothing but itself.
 @derive(Eq)
@@ -14,6 +14,7 @@ pub enum Intent {
     Menu
     Drill(widget.core.Into)
     OpenDetail(Open)
+    DeleteDesign(SavedId)
     Copy(str)
     Announce(str)
     /// These rows, in this order, for an option of the widget that lists rows.
@@ -46,10 +47,24 @@ pub fn click_of(intents: [Intent]) -> Option<widget.core.Click> {
     .None
 }
 
+/// The index distinguishes identical copies, and the key prevents a stale press deleting a different row.
+@derive(Copy, Eq)
+pub struct SavedId { pub at: u64, pub key: u64 }
+@derive(Eq)
+pub struct SavedDesign {
+    pub id: SavedId
+    pub role: u16
+    pub window: str
+    pub source: str
+    pub subject: str
+    pub name: Option<str>
+    pub hour: i32
+}
+
 /// What the page knows and a body draws from. `withheld`: windows of details that are not offered here. `collected`: rows that
 /// are on a list of another widget, by `collected_key`.
 @derive(Eq, Default)
-pub struct Around { pub withheld: Vec<str> = [], pub collected: Vec<str> = [] }
+pub struct Around { pub withheld: Vec<str> = [], pub collected: Vec<str> = [], pub designs: Vec<SavedDesign> = [] }
 pub fn collected_key(into: str, option: str, key: str) -> str { "$into\u{1f}$option\u{1f}$key" }
 pub fn Around.offers(around: Around, window: str) -> bool { !around.withheld.contains(window) }
 pub fn Around.collects(around: Around, into: str, option: str, key: str) -> bool { around.collected.contains(collected_key(into, option, key)) }

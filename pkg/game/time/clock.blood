@@ -93,6 +93,10 @@ pub fn Clock.set_speed(mut clock: Clock, hours_per_second: f64) fails { game.Ref
     clock.hours_per_second = hours_per_second
 }
 
+/// Back to a place that the same time has passed. Nothing where it stands, or has jumped since.
+pub fn Clock.fall_back(mut clock: Clock, seen: Sample) {
+    if clock.playing && clock.generation == seen.generation && clock.opened is .Some(own) && own.branch == seen.branch && own.extent.holds(seen.position) && seen.position < own.position { clock.opened = .Some(Opened { position: seen.position, ..own }) }
+}
 /// Stops at the last hour.
 pub fn Clock.advance(mut clock: Clock, seconds: f64) {
     let .Some(opened) = clock.opened else { return }

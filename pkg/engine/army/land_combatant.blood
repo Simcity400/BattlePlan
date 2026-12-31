@@ -13,6 +13,8 @@ pub const LandCombatant.UNITS: engine.memory.Field<LandCombatant, engine.memory.
 pub const LandCombatant.COUNTRIES: engine.memory.Field<LandCombatant, u64> = engine.memory.Field { offset: 0x38 }
 pub const LandCombatant.SECONDARY_COUNTRIES: engine.memory.Field<LandCombatant, u64> = engine.memory.Field { offset: 0x50 }
 pub const LandCombatant.IS_ATTACKER: engine.memory.Field<LandCombatant, u8> = engine.memory.Field { offset: 0xd8 }
+/// The map icon and the battle window both test the two sides for the recording player.
+priv const LandCombatant.ENGAGED: engine.memory.Field<LandCombatant, u8> = engine.memory.Field { offset: 0xda }
 pub const LandCombatant.COMMITTED: engine.memory.Field<LandCombatant, engine.memory.List> = engine.memory.Field { offset: 0xe8 }
 pub const LandCombatant.RESERVES: engine.memory.Field<LandCombatant, engine.memory.List> = engine.memory.Field { offset: 0x100 }
 pub const LandCombatant.TACTIC: engine.memory.Field<LandCombatant, u64> = engine.memory.Field { offset: 0x130 }
@@ -29,6 +31,12 @@ pub const LandCombatant.OUTCOME_FLAGS: engine.memory.Field<LandCombatant, engine
 pub const LandCombatant.BORDER_MODIFIER: engine.memory.Field<LandCombatant, i64> = engine.memory.Field { offset: 0x4f8 }
 pub const LandCombatant.BORDER_DIG_IN_FACTOR: engine.memory.Field<LandCombatant, i64> = engine.memory.Field { offset: 0x560 }
 pub const LandCombatant.BORDER_TERRAIN_FACTOR: engine.memory.Field<LandCombatant, i64> = engine.memory.Field { offset: 0x568 }
+
+pub fn LandCombatant.engaged(sides: [u64; 2]) -> Option<[u8; 2]> needs { engine.memory.Game } {
+    let .Some(attacker) = object<LandCombatant>(sides[0]).read(LandCombatant.ENGAGED) else { return .None }
+    let .Some(defender) = object<LandCombatant>(sides[1]).read(LandCombatant.ENGAGED) else { return .None }
+    .Some([attacker, defender])
+}
 
 /// Whether a method table is that of a side, on land, in a border war or at sea.
 priv fn is_combatant(table: Option<u64>) -> bool needs { exe.sites.Sites } {

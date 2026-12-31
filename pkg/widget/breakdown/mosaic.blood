@@ -89,6 +89,8 @@ priv fn tile_label(c: Scene, s: Shown, rect: draw.marks.Rect, under: draw.marks.
     if line.width <= room { marks.push(words_mark(piece_key("tile value", p), rect.x0 + pad, top + names + st.tile_line_gap, height, line, ink)) }
     true
 }
+/// The words of a part go along with its box, by this point of it.
+priv fn rides(piece: Piece, x: f32, y: f32) -> Mark { .Rides(.Some((piece_key("words", piece), draw.marks.Point { x, y }))) }
 priv fn tile_marks(c: Scene, s: Shown, rect: draw.marks.Rect, radius: f32, mut l: Laid, cx: widget.core.Cx) {
     let p = s.piece
     l.anchors.push((p.place(c.is_cell), rect))
@@ -113,7 +115,9 @@ priv fn lay_tiles(c: Scene, area: draw.marks.Rect, has_legend: bool, mut l: Laid
         let is_roomy = r.width() > st.group_min_w && r.height() > st.group_min_h
         let is_named = is_roomy && has_legend
         if s.own.is_empty() || !is_roomy {
+            l.picture.push(rides(p, r.x0, r.y0))
             if !tile_label(c, s, r, ground(cx), mut l.picture, cx) && !is_named { l.cut.push(p.clone()) }
+            l.picture.push(.Rides(.None))
             continue
         }
         // Its own parts are tiles in it, below a line with its name.
@@ -124,8 +128,10 @@ priv fn lay_tiles(c: Scene, area: draw.marks.Rect, has_legend: bool, mut l: Laid
         let line: Option<draw.text.Line> = .None
         if share_words(s) is .Some(share) { line = cx.fit_entire("${s.name} · $share", st.group_font, room) }
         if line is .None { line = cx.fit_entire(s.name, st.group_font, room) }
+        l.picture.push(rides(p, r.x0, r.y0))
         if line is .Some(own) { l.picture.push(words_mark(piece_key("group name", p), head.x0 + st.tile_pad + lead, head.y0, head.height(), own, ink_on(seen_over(s.colour, is_dim(c, p), ground(cx), cx), cx))) } else if !is_named && flag is .None { l.cut.push(p.clone()) }
         if flag is .Some(art) { l.picture.push(.Picture { key: piece_key("group flag", p), rect: draw.marks.Rect.from_size(head.x0 + st.tile_pad, (head.y0 + draw.marks.midpoint(head.height(), -st.flag_h)).round(), st.flag_w, st.flag_h), art: art.clone() }) }
+        l.picture.push(.Rides(.None))
         let inner = draw.marks.Rect.of(r.x0 + st.mosaic_gap, head.y1, r.x1 - st.mosaic_gap, r.y1 - st.mosaic_gap)
         let under = seen_over(s.colour, is_dim(c, p), ground(cx), cx)
         let own = tile_order(s.own)
@@ -135,7 +141,10 @@ priv fn lay_tiles(c: Scene, area: draw.marks.Rect, has_legend: bool, mut l: Laid
             let .Some(rect) = own_boxes[k] else { continue }
             let o = s.own[own[k]]
             tile_marks(c, o, rect, st.mosaic_child_radius, mut l, cx)
-            if !(o.hue is .Hatch) { let _ = tile_label(c, o, rect, under, mut l.picture, cx) }
+            if o.hue is .Hatch { continue }
+            l.picture.push(rides(o.piece, rect.x0, rect.y0))
+            let _ = tile_label(c, o, rect, under, mut l.picture, cx)
+            l.picture.push(.Rides(.None))
         }
     }
 }

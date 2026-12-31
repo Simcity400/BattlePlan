@@ -12,7 +12,7 @@ priv fn a_window(focus: Option<draw.marks.Key>) -> ui.spoken.Page {
         let _ = group.say(ui.route.Place { key: key("play"), rect: RECT, sense: ui.route.Sense.CLICK }, ui.spoken.button("Play", .Open), .None)
         let _ = group.say(ui.route.Place { key: key("word"), rect: RECT.moved(100.0f32, 0.0f32), sense: ui.route.Sense.HOVER }, ui.spoken.words(.Label, "Play"), .None)
     })
-    page.group(key("below"), stamp, draw.marks.Rect.of(0.0f32, 500.0f32, 400.0f32, 540.0f32), ui.spoken.holder(.Group, "Below"), { mut group => {} })
+    page.group(key("below"), stamp, draw.marks.Rect.of(0.0f32, 500.0f32, 400.0f32, 540.0f32), ui.spoken.holder(.Group, "Below"), { mut _ => {} })
     let _ = page.finish(focus)
     page
 }
@@ -35,14 +35,16 @@ test "nodes are listed in the order in which they are read, in points" {
     let rect = with_parts<[f32; 4]>(spoken, app.agent.MapSeen {}, [], now, { parts => look(parts, app.agent.Look { is_ui_wanted: true }).ui[1].rect })
     assert rect == [10.0f32, 10.0f32, 30.0f32, 20.0f32]
 }
-test "app ui names the dashboard scroll bar even when its spoken role alone identifies it" {
+test "app ui names a bare dashboard scroll bar and identifies game notes" {
     let page = ui.spoken.Page.new()
     page.begin("BattlePlan", 400.0f32, 300.0f32, 2.0f32)
     let bar = window.access.Node { actions: [.Click], ..ui.spoken.holder(.ScrollBar, "") }
-    page.group(key("rail"), draw.marks.Stamp.of(RECT), RECT, bar, { mut group => {} })
+    page.group(key("rail"), draw.marks.Stamp.of(RECT), RECT, bar, { mut _ => {} })
+    page.group(key("tip"), draw.marks.Stamp.of(RECT), RECT, ui.spoken.holder(.Note, "Details"), { mut _ => {} })
     let _ = page.finish(.None)
     let told = with_parts<Vec<str>>(page, app.agent.MapSeen {}, [], app.agent.an_app(), { parts => told_nodes(parts) })
     assert told[0] == "1 scroll-bar Scroll Bar click "
+    assert told[1] == "1 note Details  "
 }
 test "a label means the button and not the word, and says what lies over it" {
     let (spoken, now, map) = (a_window(.None), app.agent.an_app(), app.agent.MapSeen {})
@@ -66,7 +68,7 @@ test "a dialog leaves its name to the button that is called the same" {
     page.group(key("side"), stamp, RECT, ui.spoken.holder(.GenericContainer, ""), { mut group =>
         let _ = group.say(ui.route.Place { key: key("settings"), rect: RECT, sense: ui.route.Sense.CLICK }, ui.spoken.button("Settings", .Open), .None)
     })
-    page.group(key("dialog"), stamp, draw.marks.Rect.of(50.0f32, 50.0f32, 150.0f32, 90.0f32), ui.spoken.holder(.Dialog, "Settings"), { mut group => {} })
+    page.group(key("dialog"), stamp, draw.marks.Rect.of(50.0f32, 50.0f32, 150.0f32, 90.0f32), ui.spoken.holder(.Dialog, "Settings"), { mut _ => {} })
     let found = with_parts<Option<app.agent.Labelled>>(page, app.agent.MapSeen {}, [], app.agent.an_app(), { parts => labelled(parts, "Settings") })
     assert found is .Some(own) && page.node_of(key("settings")) == .Some(own.node) && own.at == .Some(window.input.Point { x: 20.0f32, y: 15.0f32 })
 }
@@ -89,6 +91,9 @@ test "without a campaign nothing is waited for, and only what was asked for is t
 test "the simulator's page is waited for while the ships are read, without a campaign too" {
     let spoken = a_window(.None)
     let now = app.agent.an_app()
+    let saved = now.settings().value().to_owned()
+    saved.set_lab(settings.choices.NAVAL_SIMULATOR, true)
+    let _ = try now.step(.Settings(saved))
     let _ = try now.step(.Go(.Simulator))
     let seen = with_parts<app.agent.Seen>(spoken, app.agent.MapSeen {}, [], now, { parts => look(parts, app.agent.Look {}) })
     assert !seen.is_pictured() && seen.awaited.len() == 1 && seen.awaited[0].title == "Simulator" && seen.awaited[0].reason == .Some("the game\u{2019}s ships are still being read")

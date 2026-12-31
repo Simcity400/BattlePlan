@@ -1,0 +1,82 @@
+/// Rows that are found by a name, on several shelves in one file: for things of which a click asks for one or two out of thousands. Keys and rows lie as bytes, the keys in their order, and
+/// whoever finds one takes that row out. Where they lie in a mapped file (`InPlace`) they take no memory.
+///
+///     let people = content.kept.Shelf.new()
+///     people.put(b"made_one", role)
+///     let shelves = content.kept.Shelves.of([people])
+///     let role: Option<Role> = shelves.get(0, b"made_one")
+namespace content.kept
+
+/// Four tables a shelf: where each key ends, the keys, where each row ends, the rows.
+priv const SHELF_TABLES: u64 = 4
+
+pub struct Shelf { priv entries: Vec<(Vec<u8>, Vec<u8>)> }
+pub fn Shelf.new() -> Shelf { Shelf { entries: [] } }
+/// A key is put once.
+pub fn Shelf.put<T: Keep>(mut shelf: Shelf, key: [u8], item: T) {
+    let row = std.bytes.Bytes.new()
+    Keep.put(item, mut row)
+    shelf.entries.push((key.to_vec(), std.bytes.Bytes.into_vec(move row)))
+}
+
+@derive(Eq, Keep)
+pub struct Shelves { priv held: Held }
+pub fn Shelves.of(move shelves: Vec<Shelf>) -> Shelves {
+    let file = FlatBuilder.new()
+    for shelf in move shelves {
+        let entries = shelf.entries
+        entries.sort_by { a, b => std.slice.cmp(a.0, b.0) }
+        let (key_ends, row_ends): (Vec<u32>, Vec<u32>) = (Vec.with_capacity(entries.len()), Vec.with_capacity(entries.len()))
+        let (keys, rows): (Vec<u8>, Vec<u8>) = ([], [])
+        for one in entries {
+            keys.push_bytes(one.0)
+            rows.push_bytes(one.1)
+            key_ends.push(keys.len().to_u32())
+            row_ends.push(rows.len().to_u32())
+        }
+        let _ = file.numbers(key_ends)
+        let _ = file.bytes(keys)
+        let _ = file.numbers(row_ends)
+        let _ = file.bytes(rows)
+    }
+    Shelves { held: Held.of(file.finish()) }
+}
+pub fn Shelves.lift(mut own: Shelves) -> Held { std.mem.replace(mut own.held, Held.nothing()) }
+pub fn Shelves.lay(mut own: Shelves, move held: Held) { own.held = held }
+pub fn Shelves.len(own: Shelves, shelf: u64) -> u64 { own.held.tables().numbers(shelf * SHELF_TABLES).len() }
+/// The keys rise from the first to the last.
+pub fn Shelves.key(own: Shelves, shelf: u64, at: u64) -> [u8] from { own } { piece(own.held.tables(), shelf * SHELF_TABLES, at) }
+priv fn piece(tables: Flat, table: u64, at: u64) -> [u8] from { tables } {
+    let ends = tables.numbers(table)
+    tables.bytes(table + 1)[(if at == 0 { 0u64 } else { ends.at(at - 1).to_u64() })..ends.at(at).to_u64()]
+}
+/// The first place whose key is not less.
+pub fn Shelves.first_from(own: Shelves, shelf: u64, key: [u8]) -> u64 {
+    let tables = own.held.tables()
+    let (low, high) = (0u64, own.len(shelf))
+    while low < high {
+        let middle = (low + high) / 2
+        if std.slice.cmp(piece(tables, shelf * SHELF_TABLES, middle), key) == .Less { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+pub fn Shelves.find(own: Shelves, shelf: u64, key: [u8]) -> Option<u64> {
+    let at = own.first_from(shelf, key)
+    if at < own.len(shelf) && own.key(shelf, at) == key { .Some(at) } else { .None }
+}
+pub fn Shelves.take<T: Keep>(own: Shelves, shelf: u64, at: u64) -> T {
+    let row = piece(own.held.tables(), shelf * SHELF_TABLES + 2, at)
+    let from: u64 = 0
+    let read: Result<T, std.Malformed> = try Keep.take(row, mut from)
+    // This program wrote it, and the checksum of its file was right.
+    let .Ok(item) = move read else { assert false }
+    item
+}
+/// The first number of a row, for one that begins with a `u32`: nothing else of it is taken out.
+pub fn Shelves.number(own: Shelves, shelf: u64, at: u64) -> u32 {
+    let from: u64 = 0
+    let read: Result<u32, std.Malformed> = try Keep.take(piece(own.held.tables(), shelf * SHELF_TABLES + 2, at), mut from)
+    let .Ok(number) = move read else { assert false }
+    number
+}
+pub fn Shelves.get<T: Keep>(own: Shelves, shelf: u64, key: [u8]) -> Option<T> { if own.find(shelf, key) is .Some(at) { .Some(own.take<T>(shelf, at)) } else { .None } }

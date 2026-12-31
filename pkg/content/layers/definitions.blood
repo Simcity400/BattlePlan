@@ -89,6 +89,66 @@ priv fn complete(move block: BlockName, bytes: [u8], mut out: Definitions) {
     for name in block.names { out.add(name, mark) }
 }
 
+/// So many bytes of definitions that are complete may lie there before they go.
+priv const DONE_WITH: u64 = 1 << 20
+/// The definitions of a text while its words come.
+priv struct Defining {
+    kind: Naming
+    modifiers: bool
+    /// The words from the first definition on that isn't complete.
+    body: std.bytes.Bytes = std.bytes.Bytes.new()
+    blocks: Vec<BlockName> = []
+    out: Definitions = Definitions.default()
+    /// Where in `body` the last word begins, and the one before it.
+    previous: u64 = 0
+    start: u64 = 0
+}
+/// `before`: the word before the last one. `assigned`: it is a name, and the last one an operator.
+priv fn Defining.take(mut all: Defining, token: content.script.native.Token, before: content.script.native.Token, assigned: bool) {
+    let offset = all.body.len()
+    all.body.push_byte(if token.quoted { 1u8 } else { 0u8 })
+    push_framed(mut all.body, token.text)
+    let depth = all.blocks.len()
+    if token.kind == .Close {
+        if (try all.blocks.pop()) is .Ok(block) { complete(move block, all.body, mut all.out) }
+    } else {
+        if token.kind == .Open {
+            let key = if assigned { std.text.from_utf8_lossy(before.text) } else { "" }
+            let naming: Naming = if depth == 0 && all.kind == .Mixed && std.text.ascii_lower_str(key) is "sub_unit_categories" | "technology_categories" { .List }
+                else if depth > 0 { child_naming(all.blocks[depth - 1].naming, all.blocks[depth - 1].word) }
+                else if all.kind == .Focus && !(std.text.ascii_lower_str(key) is "focus_tree" | "continuous_focus_palette") { .Id }
+                else { all.kind }
+            let scope = if depth == 0 { 0u64 } else { std.hash.xxh64(all.blocks[depth - 1].word, all.blocks[depth - 1].scope) }
+            let block = BlockName { word: key.clone(), from: if assigned { all.start } else { offset }, scope, naming }
+            if naming == .Key || naming == .Mixed && child_naming(naming, key) != .Key { block.names.push(key) }
+            all.blocks.push(block)
+        } else if assigned && depth > 0 {
+            let key: [u8] = before.text
+            let last = depth - 1
+            if by_field(all.blocks[last].naming, key) || all.modifiers && depth == 1 && (content.parser.same_word(key, "tag") || content.parser.same_word(key, "key")) {
+                let owner = if all.blocks[last].naming == .Alias && last > 0 { last - 1 } else { last }
+                all.blocks[owner].names.push(std.text.from_utf8_lossy(token.text))
+            }
+        } else if depth == 1 && all.blocks[0].naming == .List && token.kind is .Bare | .Quoted {
+            all.out.add(std.text.from_utf8_lossy(token.text), all.blocks[0].scope)
+        } else if depth > 1 && content.parser.same_word(all.blocks[depth - 1].word, "alias") {
+            all.blocks[depth - 2].names.push(std.text.from_utf8_lossy(token.text))
+        }
+    }
+    all.start = all.previous
+    all.previous = offset
+    // Nothing before the last two words can belong to a definition that is still to come.
+    if all.blocks.is_empty() && all.body.len() >= DONE_WITH {
+        all.body = std.bytes.Bytes.from_vec(all.body.view_of()[all.start..].to_vec())
+        all.previous -= all.start
+        all.start = 0
+    }
+}
+priv fn Defining.finish(move all: Defining) -> Definitions {
+    while (try all.blocks.pop()) is .Ok(block) { complete(move block, all.body, mut all.out) }
+    all.out
+}
+
 /// The game's lexer removes comments and white space and keeps quoted text intact. Frame the tokens
 /// so a single word, a quoted word and two shorter words can never give the same bytes. Walk with an
 /// explicit stack: a mod can have any depth, and a missing closing brace closes at the end of the file.
@@ -112,60 +172,26 @@ fn script_definitions(path: [u8], bytes: [u8]) -> Definitions {
     if below(lower, "common/script_constants") { return content.script.script_constants.marks(bytes) }
     let kind = naming_in(lower)
     let modifiers = below(lower, "common/modifiers")
-    let tokens = content.script.native.lex(bytes, .SkipMark).tokens()
-    let variables: Map<u32, u64> = Map.new()
-    let body = std.bytes.Bytes.with_capacity(bytes.len())
-    let blocks: Vec<BlockName> = []
-    let out = Definitions.default()
-    let previous: u64 = 0
-    let start: u64 = 0
-    for at in 0..tokens.len() {
+    let words = content.script.native.words(bytes, .SkipMark)
+    let (now, last, before) = (content.script.native.Token.slot(), content.script.native.Token.slot(), content.script.native.Token.slot())
+    let variables: Map<u32, content.script.native.Token> = Map.new()
+    let all = Defining { kind, modifiers }
+    let at: u64 = 0
+    loop {
+        std.mem.swap(mut before, mut last)
+        std.mem.swap(mut last, mut now)
+        if !words.take(mut now) { break }
         // A patch can edit a constant above the definition. Use the first value, as the game's
-        // variable reader does. Store an index into the tokens so resolving one needs no copy.
-        let value = at
-        if tokens[at].kind == .Bare && tokens[at].starts_with_at() {
-            let key = content.parser.variable_hash(tokens[at].text[1..])
-            if variables.get_cloned(key) is .Some(place) { value = place }
+        // variable reader does.
+        let named: Option<content.script.native.Token> = if now.kind == .Bare && now.starts_with_at() { variables.get_cloned(content.parser.variable_hash(now.text[1..])) } else { .None }
+        let has_value = if named is .Some(own) { own.kind is .Bare | .Quoted } else { now.kind is .Bare | .Quoted }
+        if has_value && at >= 2 && last.kind == .Equals && before.kind == .Bare && before.starts_with_at() {
+            let key = content.parser.variable_hash(before.text[1..])
+            if !variables.contains(key) { variables.insert(key, if named is .Some(own) { own.clone() } else { now.clone() }) }
         }
-        let token: view content.script.native.Token = tokens[value]
-        if at >= 2 && tokens[at - 1].kind == .Equals && tokens[at - 2].kind == .Bare && tokens[at - 2].starts_with_at() && token.kind is .Bare | .Quoted {
-            let key = content.parser.variable_hash(tokens[at - 2].text[1..])
-            if !variables.contains(key) { variables.insert(key, value) }
-        }
-        let offset = body.len()
-        body.push_byte(if token.quoted { 1u8 } else { 0u8 })
-        push_framed(mut body, token.text)
-        let depth = blocks.len()
-        if token.kind == .Close {
-            if (try blocks.pop()) is .Ok(block) { complete(move block, body, mut out) }
-        } else {
-            let assigned = at >= 2 && tokens[at - 1].kind is .Equals | .Less | .Greater && tokens[at - 2].kind is .Bare | .Quoted
-            if token.kind == .Open {
-                let key = if assigned { std.text.from_utf8_lossy(tokens[at - 2].text) } else { "" }
-                let naming: Naming = if depth == 0 && kind == .Mixed && std.text.ascii_lower_str(key) is "sub_unit_categories" | "technology_categories" { .List }
-                    else if depth > 0 { child_naming(blocks[depth - 1].naming, blocks[depth - 1].word) }
-                    else if kind == .Focus && !(std.text.ascii_lower_str(key) is "focus_tree" | "continuous_focus_palette") { .Id }
-                    else { kind }
-                let scope = if depth == 0 { 0u64 } else { std.hash.xxh64(blocks[depth - 1].word, blocks[depth - 1].scope) }
-                let block = BlockName { word: key.clone(), from: if assigned { start } else { offset }, scope, naming }
-                if naming == .Key || naming == .Mixed && child_naming(naming, key) != .Key { block.names.push(key) }
-                blocks.push(block)
-            } else if assigned && depth > 0 {
-                let key: [u8] = tokens[at - 2].text
-                let last = depth - 1
-                if by_field(blocks[last].naming, key) || modifiers && depth == 1 && (content.parser.same_word(key, "tag") || content.parser.same_word(key, "key")) {
-                    let owner = if blocks[last].naming == .Alias && last > 0 { last - 1 } else { last }
-                    blocks[owner].names.push(std.text.from_utf8_lossy(token.text))
-                }
-            } else if depth == 1 && blocks[0].naming == .List && token.kind is .Bare | .Quoted {
-                out.add(std.text.from_utf8_lossy(token.text), blocks[0].scope)
-            } else if depth > 1 && content.parser.same_word(blocks[depth - 1].word, "alias") {
-                blocks[depth - 2].names.push(std.text.from_utf8_lossy(token.text))
-            }
-        }
-        start = previous
-        previous = offset
+        let follows = at >= 2 && last.kind is .Equals | .Less | .Greater && before.kind is .Bare | .Quoted
+        if named is .Some(own) { all.take(own, before, follows) } else { all.take(now, before, follows) }
+        at += 1
     }
-    while (try blocks.pop()) is .Ok(block) { complete(move block, body, mut out) }
-    out
+    all.finish()
 }

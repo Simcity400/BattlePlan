@@ -237,9 +237,9 @@ test "a recorded continent needs no continent file, an older state still asks fo
     let hour = shown.look()
     let states = hour.whole(.States)?
     let missing: Result<content.graphics.equipment_graphics.context.Content, content.Failure> = .Err(content.Failure.invalid("missing continent file"))
-    let room: Vec<u8> = []
-    assert continent_of_state(hour, states, missing, 1, mut room)? == .Ok(.Some("north"))
-    assert continent_of_state(hour, states, missing, 2, mut room)? == .Err("missing continent file")
+    let (room, words): (Vec<u8>, WordMemory) = ([], WordMemory.new())
+    assert continent_of_state(hour, states, missing, 1, mut words, mut room)? == .Ok(.Some("north"))
+    assert continent_of_state(hour, states, missing, 2, mut words, mut room)? == .Err("missing continent file")
 }
 
 test "a division with no camouflage needs no category file, including before categories were recorded" {

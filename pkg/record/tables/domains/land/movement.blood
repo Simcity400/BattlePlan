@@ -395,6 +395,8 @@ pub struct CountryTemplateStateRow {
     @record.rows.Row(nested: true) pub garrisons: record.rows.Recorded<Option<Vec<GarrisonTemplateSelection>>>
     pub next_hq_order: i32
     pub garrison_priority: record.rows.Recorded<Option<i32>>
+    /// Used when the state, occupied country and national default have no template selected.
+    pub garrison_fallback: record.rows.Recorded<Option<u64>>
 }
 
 @derive(Eq, Copy, record.rows.Value)

@@ -361,9 +361,19 @@ fn Standing.count(standing: Standing, failure: content.Failure) {
 /// The folders whose changes matter; `true` for one that matters with all below it. The folder above each of them is among them, because
 /// only its watcher hears that the folder itself gets another name.
 pub fn Mount.folders(mount: Mount) -> Vec<(str, bool)> {
+    mount.folders_for(false)
+}
+
+/// Watches of an open map cover the visual stack as well as recorded mods.
+/// Include parents so an editor can replace the complete folder.
+pub fn Mount.mod_folders(mount: Mount) -> Vec<(str, bool)> {
+    mount.folders_for(true)
+}
+priv fn Mount.folders_for(mount: Mount, mods: bool) -> Vec<(str, bool)> {
     mount.standing.held.with { mut held =>
         let all: Vec<(str, bool)> = []
         for layer in mount.layers {
+            if mods && !(layer.role is .Mod | .Visual) { continue }
             if layer.art_unmounted is .Some(_) { continue }
             match layer.source {
                 .Folder(root) => add_place(mut all, root, true)
@@ -371,12 +381,16 @@ pub fn Mount.folders(mount: Mount) -> Vec<(str, bool)> {
             }
             if layer.descriptor is .Some(path) { add_place(mut all, held.seen.truly(folder_above(path)), false) }
         }
-        for folder in held.seen.broken { add_place(mut all, folder, true) }
+        if mods && all.is_empty() { return [] }
+        if !mods { for folder in held.seen.broken { add_place(mut all, folder, true) } }
         for (path, link) in link_rows(held.seen.links) {
+            if mods && !heard(folder_above(path), all) { continue }
             add_place(mut all, link.place.0, link.place.1)
             add_place(mut all, held.seen.truly(folder_above(path)), false)
         }
-        for (_, witness) in held.seen.rows() { if witness is .Root(.Some(root)) { all.push((folder_above(root.0), false)) } }
+        if !mods {
+            for (_, witness) in held.seen.rows() { if witness is .Root(.Some(root)) { all.push((folder_above(root.0), false)) } }
+        }
         // One that lies in another is watched with it.
         let kept: Vec<(str, bool)> = []
         for at in 0..all.len() {
@@ -390,6 +404,27 @@ pub fn Mount.folders(mount: Mount) -> Vec<(str, bool)> {
             if !covered { kept.push(all[at].clone()) }
         }
         kept
+    }
+}
+/// A reader can still draw the previous edition while another one is
+/// checked. Do not invalidate it just because the editor saved a file.
+pub fn Mount.mod_edited(mount: Mount, folders: Vec<(str, bool)>) -> bool needs { content.Reading } {
+    let watched = watched_by(folders)
+    let asked: Vec<(str, Witness)> = mount.standing.held.with { mut held =>
+        let out: Vec<(str, Witness)> = []
+        held.seen.mod_reads(watched, mut out)
+        held.kept.mod_reads(watched, mut out)
+        out
+    }
+    let doubted = mount.standing.doubted()
+    for (path, witness) in asked { if !still(path, witness, doubted) { return true } }
+    false
+}
+priv fn Seen.mod_reads(seen: Seen, watched: Watched, mut out: Vec<(str, Witness)>) {
+    seen.paths.for_each { path, readings =>
+        for witness in readings {
+            if seen.told(path, witness, watched) { out.push((path.clone(), witness.clone())) }
+        }
     }
 }
 priv fn add_place(mut all: Vec<(str, bool)>, folder: str, below: bool) {

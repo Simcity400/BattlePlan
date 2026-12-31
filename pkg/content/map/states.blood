@@ -30,7 +30,22 @@ pub struct StateDefinition {
     pub buildings: std.BTreeMap<str, BuildingLevel>
     pub province_buildings: std.BTreeMap<u32, std.BTreeMap<str, BuildingLevel>>
     pub skipped_history: Vec<str>
+    pub control: Option<Control> = .None
 }
+
+/// The country tags in history, before conversion to the map's country numbers.
+@derive(Eq, content.kept.Keep)
+pub struct Control {
+    pub owner: Option<str> = .None
+    pub controller: Option<str> = .None
+    pub cores: Vec<str> = []
+    pub claims: Vec<str> = []
+    pub demilitarized: bool = false
+    pub divisions: Vec<CreatedDivision> = []
+}
+
+@derive(Eq, content.kept.Keep)
+pub struct CreatedDivision { pub owner: str, pub template: str, pub province: u32 }
 
 @derive(Eq, content.kept.Keep)
 pub struct States {
@@ -106,17 +121,27 @@ priv fn read_resources(layers: content.layers.Layers) -> Resources needs { conte
 
 /// What a state file is read against.
 @derive(Copy)
-priv struct Context { words: view content.script.Vocabulary, names: view content.script.key_names.KeyNames, resources: view Resources, most_levels: i32, provinces: u32 }
+priv struct Context { words: view content.script.Vocabulary, names: view content.script.key_names.KeyNames, resources: view Resources, most_levels: i32, provinces: u32, start: Option<i32>, dlcs: view std.BTreeSet<str> }
 
 @derive(Copy)
-priv enum Node { Top, State, Resources, History, Entry, Buildings, Province, Building }
+priv enum Node { Top, State, Resources, History, Entry, Limit, Buildings, Province, Building }
 
 priv fn withheld(field: content.script.native.Field, why: str) -> content.script.native.Shape<Node> {
     .Reported { kind: .Refused, report: "state script `${std.text.from_utf8_lossy(field.key.c_str())}` is skipped and what it does is not read: $why", read: .Skip }
 }
 priv fn command(context: Context, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    if context.start.is_some() {
+        match field.word() {
+            "transfer_state_to" | "transfer_state" | "set_demilitarized_zone" => return .One
+            "if" | "else_if" | "else" => return .Object(.Entry)
+            "limit" | "create_unit" | "add_building_construction" => return .Object(.Limit)
+            _ => ()
+        }
+        if field.opens() && context.names.countries.contains(field.key.c_str().to_vec()) { return .Object(.Entry) }
+    }
     match field.word() {
         "owner" | "controller" => .One
+        "add_core_of" | "remove_core_of" | "add_claim_by" | "remove_claim_by" => .One
         "victory_points" => .List
         "buildings" => if field.opens() { .Object(.Buildings) } else { .Skip }
         _ => {
@@ -157,11 +182,13 @@ priv fn shape(context: Context, node: Node, field: content.script.native.Field, 
         }
         .History => if content.parser.decimal_i32(field.key.text) != 0 { .Object(.Entry) } else { command(context, field) }
         .Entry => command(context, field)
+        .Limit => .ObjectIfOpen(.Limit)
         .Buildings => if content.parser.decimal_i32(field.key.text) > 0 { .Object(.Province) } else { .ObjectIfOpen(.Building) }
         .Province => .ObjectIfOpen(.Building)
         .Building => {
             if field.keyword_is("level") { return .One }
             if !field.keyword_is("allowed") { return .Skip }
+            if context.start.is_some() { return .Object(.Limit) }
             let known = try context.words.registry()
             match known { .Ok(_) => .Trigger, .Err(refused) => withheld(field, refused.why) }
         }
@@ -262,35 +289,231 @@ priv fn parse_state(items: [content.parser.Item], context: Context) -> (StateDef
         }
     }
     state.resources = if unknown is .Some(why) { .Err(why.clone()) } else { .Ok(amounts) }
-    for history in items {
+    let control = Control {}
+    let dated: Vec<(i32, u64, u64)> = []
+    for h in 0..items.len() {
+        let history: view content.parser.Item = items[h]
         if !history.keyword_is("history") { continue }
-        for item in content.map.items_of(history, nothing) {
-            if key_number(item) != 0 || item.keyword_is("if") {
+        let entries = content.map.items_of(history, nothing)
+        let taken = false
+        for at in 0..entries.len() {
+            let item: view content.parser.Item = entries[at]
+            if key_number(item) == 0 {
+                state.apply_history(item, context, mut taken, mut control, mut notes)
+            } else if context.start is .Some(start) {
+                let when = content.parser.history_hour(key_text(item))?
+                if when <= start { dated.push((when, h, at)) }
+            } else {
                 state.skipped_history.push(key_text(item))
-            } else if item.keyword_is("victory_points") {
-                let values = content.map.items_of(item, nothing)
-                if values.len() == 2 { state.victory_points.push((scanned(values[0]) ?? 0, scanned(values[1]) ?? 0)) } else {
-                    misread(mut notes, .InvalidVictoryPoints, "state ${state.id}: victory_points holds ${values.len()} values, not a province and a value; the game records an error and keeps none")
-                }
-            } else if item.keyword_is("buildings") {
-                if item.value.items() is .Some(entries) { state.read_buildings(entries, context) } else {
-                    misread(mut notes, .NonBlockBuildings, "state ${state.id}: buildings is not a block; the game reports it and reads no buildings")
-                }
             }
         }
     }
+    // File order breaks ties between entries of the same date.
+    dated.sort()
+    for (_, h, at) in dated {
+        let entry: view content.parser.Item = content.map.items_of(items[h], nothing)[at]
+        state.apply_block(content.map.items_of(entry, nothing), context, mut control, mut notes)
+    }
+    if context.start.is_some() {
+        if control.controller.is_none() { control.controller = control.owner.clone() }
+        state.control = .Some(control)
+    }
     (state, notes)
+}
+
+priv fn StateDefinition.apply_block(mut state: StateDefinition, items: [content.parser.Item], context: Context, mut control: Control, mut notes: Vec<Diagnostic>) {
+    let taken = true
+    for item in items {
+        if !item.keyword_is("limit") { state.apply_history(item, context, mut taken, mut control, mut notes) }
+    }
+}
+
+priv fn branch(item: content.parser.Item) -> bool {
+    item.keyword_is("if") || item.keyword_is("else_if") || item.keyword_is("else")
+}
+priv fn applies(item: content.parser.Item, context: Context, mut taken: bool) -> Option<bool> {
+    if item.keyword_is("if") { taken = false }
+    if taken { return .Some(false) }
+    // An undecided condition also rules out taking its else on trust.
+    taken = true
+    let .Some(fields) = item.value.items() else { return .None }
+    for field in fields {
+        if !field.keyword_is("limit") { continue }
+        let .Some(conditions) = field.value.items() else { return .None }
+        let .Some(pass) = content.script.triggers.dlc_decided(conditions, context.dlcs) else { return .None }
+        if !pass { taken = false; return .Some(false) }
+    }
+    .Some(true)
+}
+priv fn StateDefinition.apply_history(mut state: StateDefinition, item: content.parser.Item, context: Context, mut taken: bool, mut control: Control, mut notes: Vec<Diagnostic>) {
+    if context.start.is_some() && branch(item) {
+        match applies(item, context, mut taken) {
+            .Some(true) => if item.value.items() is .Some(fields) { state.apply_block(fields, context, mut control, mut notes) }
+            .Some(false) => if !taken && item.value.items() is .Some(fields) {
+                for field in fields {
+                    if field.keyword_is("else") || field.keyword_is("else_if") { state.apply_history(field, context, mut taken, mut control, mut notes) }
+                }
+            }
+            .None => state.skipped_history.push(key_text(item))
+        }
+        return
+    }
+    if item.keyword_is("victory_points") {
+        let nothing: Vec<content.parser.Item> = []
+        let values = content.map.items_of(item, nothing)
+        if values.len() == 2 {
+            let province = scanned(values[0]) ?? 0
+            if context.start.is_some() { state.victory_points.retain({ own => own.0 != province }) }
+            state.victory_points.push((province, scanned(values[1]) ?? 0))
+        } else {
+            misread(mut notes, .InvalidVictoryPoints, "state ${state.id}: victory_points holds ${values.len()} values, not a province and a value; the game records an error and keeps none")
+        }
+    } else if item.keyword_is("buildings") {
+        if item.value.items() is .Some(entries) { state.read_buildings(entries, context) } else {
+            misread(mut notes, .NonBlockBuildings, "state ${state.id}: buildings is not a block; the game reports it and reads no buildings")
+        }
+    } else if item.keyword_is("create_unit") && context.start.is_some() {
+        if item.value.items() is .Some(fields) && created_division(fields) is .Some(unit) {
+            control.divisions.push(unit)
+        } else { state.skipped_history.push(key_text(item)) }
+    } else if item.keyword_is("add_building_construction") && context.start.is_some() {
+        if item.value.items() is .Some(fields) { state.add_building(fields, context) }
+    } else if item.keyword_is("if") {
+        state.skipped_history.push(key_text(item))
+    } else if context.start.is_some() {
+        let tag = std.text.from_utf8_lossy(scalar(item))
+        if item.keyword_is("owner") { control.owner = .Some(tag) }
+        else if item.keyword_is("set_demilitarized_zone") { control.demilitarized = content.parser.same_word(scalar(item), "yes") }
+        else if item.keyword_is("transfer_state_to") { control.owner = .Some(tag.clone()); control.controller = .Some(tag) }
+        else if item.key is .Some(key) && context.names.countries.contains(key) && item.value.items() is .Some(fields) {
+            for effect in fields {
+                if effect.keyword_is("transfer_state") && content.parser.same_word(scalar(effect), "prev") {
+                    control.owner = .Some(key_text(item))
+                    control.controller = control.owner.clone()
+                }
+            }
+        }
+        else if item.keyword_is("controller") { control.controller = .Some(tag) }
+        else if item.keyword_is("add_core_of") { if !control.cores.contains(tag) { control.cores.push(tag) } }
+        else if item.keyword_is("remove_core_of") { control.cores.retain({ own => own != tag }) }
+        else if item.keyword_is("add_claim_by") { if !control.claims.contains(tag) { control.claims.push(tag) } }
+        else if item.keyword_is("remove_claim_by") { control.claims.retain({ own => own != tag }) }
+        else { state.skipped_history.push(key_text(item)) }
+    }
+}
+
+/// A division in an effect is itself a script, quoted inside the command.
+/// Only an explicit location fixes its province without running the game.
+priv fn created_division(fields: [content.parser.Item]) -> Option<CreatedDivision> {
+    let owner = content.map.last_keyword(fields, "owner")?.scalar_str()?
+    let place = content.map.last_keyword(fields, "prioritize_location")?.scalar()?
+    let province = content.parser.decimal_i32(place)
+    if province <= 0 { return .None }
+    let text = content.map.last_keyword(fields, "division")?.scalar()?
+    let .Ok(command) = (try content.parser.parse(text)) else { return .None }
+    let template = content.map.last_keyword(command.items, "division_template")?.scalar_str()?
+    .Some(CreatedDivision { owner, template, province: province.to_u32() })
+}
+
+priv fn increase(mut buildings: std.BTreeMap<str, BuildingLevel>, name: str, amount: i32, context: Context) {
+    let previous = buildings.get_cloned(name) ?? BuildingLevel { level: 0, conditional: false }
+    let sum = previous.level.to_i64() + amount.to_i64()
+    let level = std.num.min(context.most_levels.to_i64(), std.num.max(sum, 0))
+    buildings.insert(name.clone(), BuildingLevel { level: level.to_i32(), conditional: false })
+}
+
+priv fn StateDefinition.add_building(mut state: StateDefinition, fields: [content.parser.Item], context: Context) {
+    let name: str = ""
+    let amount = 0i32
+    let province = 0i32
+    let instant = false
+    for field in fields {
+        if field.keyword_is("type") { name = std.text.ascii_lower_str(std.text.from_utf8_lossy(scalar(field))) }
+        if field.keyword_is("level") { amount = scanned(field) ?? 0 }
+        if field.keyword_is("province") { province = scanned(field) ?? (-1i32) }
+        if field.keyword_is("instant_build") { instant = content.parser.read_bool(scalar(field)) ?? false }
+    }
+    if !instant || name.is_empty() || amount == 0 { return }
+    if province == 0 {
+        increase(mut state.buildings, name, amount, context)
+    } else if province > 0 && state.provinces.contains(province.to_u32()) {
+        let built = state.province_buildings.remove(province.to_u32()) ?? std.BTreeMap.new()
+        increase(mut built, name, amount, context)
+        state.province_buildings.insert(province.to_u32(), built)
+    }
+}
+
+@derive(Copy)
+priv enum Startup { File, Actions, Hook, Effect }
+
+/// Only effects in a fixed state scope have a location before simulation.
+priv fn States.startup(mut states: States, layers: content.layers.Layers, context: Context, mut notes: Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    for path in content.layers.script_files(layers, "common/on_actions/", ".txt")? {
+        let read = content.script.native.read<Startup>(context.words, layers.read(path)?, .SkipMark, .File(.File), .Some(context.names), { node, field =>
+            match node {
+                .File => if field.keyword_is("on_actions") { .Object(.Actions) } else { .Skip }
+                .Actions => if field.keyword_is("on_startup") { .Object(.Hook) } else { .Skip }
+                .Hook => if field.keyword_is("effect") { .Object(.Effect) } else { .Skip }
+                .Effect => .ObjectIfOpen(.Effect)
+            }
+        })
+        for root in read.items {
+            if !root.keyword_is("on_actions") { continue }
+            if root.value.items() is .Some(hooks) { states.startup_block(hooks, context, mut notes) }
+        }
+    }
+}
+
+priv fn States.startup_block(mut states: States, items: [content.parser.Item], context: Context, mut notes: Vec<Diagnostic>) {
+    let taken = true
+    for item in items {
+        let .Some(fields) = item.value.items() else { continue }
+        if item.keyword_is("on_startup") || item.keyword_is("effect") {
+            states.startup_block(fields, context, mut notes)
+        } else if branch(item) {
+            if applies(item, context, mut taken) == .Some(true) {
+                states.startup_block(fields, context, mut notes)
+            } else if !taken {
+                for field in fields {
+                    if !field.keyword_is("else") && !field.keyword_is("else_if") { continue }
+                    if applies(field, context, mut taken) == .Some(true) && field.value.items() is .Some(other) { states.startup_block(other, context, mut notes) }
+                }
+            }
+        } else if key_number(item) > 0 {
+            let .Some(state) = states.definitions.remove(key_number(item).to_u32()) else { continue }
+            let control = state.control.clone() ?? Control {}
+            state.apply_block(fields, context, mut control, mut notes)
+            state.control = .Some(control)
+            let id = state.id
+            states.definitions.insert(id, state)
+        }
+    }
 }
 
 priv fn building_level(item: content.parser.Item, context: Context) -> BuildingLevel {
     let level: i32 = 0
     let conditional = false
     if item.value.items() is .Some(fields) {
-        for field in fields { if field.keyword_is("level") { level = scanned(field) ?? level } else if field.keyword_is("allowed") { conditional = true } }
+        for field in fields {
+            if field.keyword_is("level") { level = scanned(field) ?? level }
+            if field.keyword_is("allowed") {
+                conditional = true
+                if context.start.is_some() && field.value.items() is .Some(conditions) {
+                    conditional = content.script.triggers.dlc_decided(conditions, context.dlcs) != .Some(true)
+                }
+            }
+        }
     } else {
         level = scanned(item) ?? 0
     }
     BuildingLevel { level: std.num.min(level, context.most_levels), conditional }
+}
+/// At a bookmark an excluded level never enters history. An earlier level
+/// still stands, and startup construction adds to that one.
+priv fn set_level(mut buildings: std.BTreeMap<str, BuildingLevel>, item: content.parser.Item, context: Context) {
+    let built = building_level(item, context)
+    if built.conditional && context.start.is_some() { return }
+    buildings.insert(std.text.ascii_lower_str(key_text(item)), built)
 }
 /// A block under a province's number holds the buildings of that province.
 priv fn StateDefinition.read_buildings(mut state: StateDefinition, items: [content.parser.Item], context: Context) {
@@ -299,10 +522,10 @@ priv fn StateDefinition.read_buildings(mut state: StateDefinition, items: [conte
         let province = key_number(item)
         if province > 0 {
             let own = state.province_buildings.remove(province.to_u32()) ?? std.BTreeMap.new()
-            for inner in content.map.items_of(item, nothing) { own.insert(std.text.ascii_lower_str(key_text(inner)), building_level(inner, context)) }
+            for inner in content.map.items_of(item, nothing) { set_level(mut own, inner, context) }
             state.province_buildings.insert(province.to_u32(), own)
         } else {
-            state.buildings.insert(std.text.ascii_lower_str(key_text(item)), building_level(item, context))
+            set_level(mut state.buildings, item, context)
         }
     }
 }
@@ -326,10 +549,11 @@ pub fn States.diagnostics(states: States, id: u32) -> Vec<str> { states.diagnost
 
 /// Every state as it is before the first day, with what the game or this reader could not take. `provinces`
 /// are the map's definitions.
-pub fn read<P>(layers: content.layers.Layers, defines: content.defines_values.Defines, provinces: std.BTreeMap<u32, P>, names: content.script.key_names.KeyNames) -> (States, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } {
+pub fn read<P>(layers: content.layers.Layers, defines: content.defines_values.Defines, provinces: std.BTreeMap<u32, P>, names: content.script.key_names.KeyNames, start: Option<i32> = .None) -> (States, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } {
     let most_levels = defines.int32("NBuildings", "MAX_BUILDING_LEVELS")?
     let resources = read_resources(layers)?
-    let context = Context { words: layers.words(), names, resources, most_levels, provinces: provinces.len().to_u32() }
+    let dlcs = if start.is_some() { layers.dlc_names()? } else { std.BTreeSet.new<str>() }
+    let context = Context { words: layers.words(), names, resources, most_levels, provinces: provinces.len().to_u32(), start, dlcs }
     let files = content.layers.script_files(layers, "history/states/", ".txt")?
     let read = std.tasks.par_map(files) { file => try read_state_file(layers, context, file) }
     let states = States { definitions: std.BTreeMap.new(), sources: Map.new(), diagnostics: Map.new() }
@@ -353,6 +577,7 @@ pub fn read<P>(layers: content.layers.Layers, defines: content.defines_values.De
             states.definitions.insert(id, state)
         }
     }
+    if start.is_some() { states.startup(layers, context, mut conflicts)? }
     (states, conflicts)
 }
 priv fn read_state_file(layers: content.layers.Layers, context: Context, file: [u8]) -> (Vec<Parsed>, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } {

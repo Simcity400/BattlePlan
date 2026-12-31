@@ -16,6 +16,8 @@ pub struct LoadAsk {
     pub opening: Opening
     /// The app's folder for what is made of the installed game's files, or none. Nothing that is made from a recording's own is ever put there.
     pub cache: Option<str>
+    /// Include state history through this hour only for the starting map.
+    pub start: Option<i32> = .None
 }
 
 /// The picture that the map opens with. It decides what is read first.
@@ -40,10 +42,22 @@ pub struct BasisGiven {
     tilt: Option<f32> = .None
 }
 
+/// How high the land lies, one byte a pixel, the northern row first, in a kept file of its own: eleven megabytes that are only looked up.
+@derive(content.kept.Keep)
+pub struct Heights { pub width: u32, pub height: u32, priv held: content.kept.Held }
+fn Heights.of(picture: content.image.Indexed) -> Heights {
+    let file = content.kept.FlatBuilder.new()
+    let _ = file.bytes(picture.indices)
+    Heights { width: picture.width, height: picture.height, held: content.kept.Held.of(file.finish()) }
+}
+pub fn Heights.values(own: Heights) -> [u8] from { own } { own.held.tables().bytes(0) }
+impl content.kept.InPlace for Heights {
+    fn lift(mut x: Self) -> content.kept.Held { std.mem.replace(mut x.held, content.kept.Held.nothing()) }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.held = held }
+}
 /// The pictures of the map that say what lies where, one byte a province pixel.
 pub struct Bitmaps {
-    /// How high the land lies.
-    pub heights: content.image.Indexed
+    pub heights: Heights
     pub rivers: map.base.RunPicture
     pub trees: content.image.Indexed
     /// The kind of terrain, as a place in the palette.
@@ -51,9 +65,10 @@ pub struct Bitmaps {
     /// Which picture of the terrain atlas each palette entry shows.
     pub atlas_of_palette: [u8; 256]
     /// Where snow always lies, and where towns may spread.
-    pub permanent_snow: map.base.BitMask
-    pub spawn_city: map.base.BitMask
+    marks: LandMarks
 }
+pub fn Bitmaps.permanent_snow(own: Bitmaps) -> map.base.Bits from { own } { own.marks.mask(0) }
+pub fn Bitmaps.spawn_city(own: Bitmaps) -> map.base.Bits from { own } { own.marks.mask(1) }
 
 /// How land units find their way, for arrival times and paths.
 pub struct Movement {
@@ -70,6 +85,10 @@ pub struct Models {
     pub textures: content.map.mesh.descriptors.TextureIndex
 }
 
+/// For a second owner. What lies in a mapped file is not copied.
+pub fn Models.twin(own: Models) -> Models needs { sys.files.Native } {
+    Models { roster: own.roster.twin(), textures: own.textures.clone() }
+}
 pub linear struct Basis {
     /// The game's files, for what is only read when an hour asks for it.
     pub mount: content.layers.Mount
@@ -218,9 +237,9 @@ pub fn Basis.size(basis: Basis) -> map.base.MapSize { map.base.MapSize.of(basis.
 pub fn Basis.box_of(basis: Basis, province: u32) -> Option<[f32; 4]> { if province.to_u64() < basis.boxes.len() { basis.boxes[province.to_u64()] } else { .None } }
 
 /// The land that a pointer picks from.
-pub fn Basis.picked_land(basis: Basis) -> map.base.PickedLand from { basis } { map.base.PickedLand { width: basis.provinces.width, height: basis.provinces.height, provinces: .Some(basis.provinces.picture), heights: basis.bitmaps.heights.indices } }
+pub fn Basis.picked_land(basis: Basis) -> map.base.PickedLand from { basis } { map.base.PickedLand { width: basis.provinces.width, height: basis.provinces.height, provinces: .Some(basis.provinces.picture), heights: basis.bitmaps.heights.values() } }
 
-pub fn Basis.heights(basis: Basis) -> map.base.HeightField from { basis } { map.base.HeightField { width: basis.bitmaps.heights.width, height: basis.bitmaps.heights.height, values: basis.bitmaps.heights.indices } }
+pub fn Basis.heights(basis: Basis) -> map.base.HeightField from { basis } { map.base.HeightField { width: basis.bitmaps.heights.width, height: basis.bitmaps.heights.height, values: basis.bitmaps.heights.values() } }
 
 /// The rules that say how things look: the visual mods' if the layers show them.
 pub fn Basis.rules_for(basis: Basis, layers: content.layers.Layers) -> view content.defines_values.Defines from { basis } { if layers.shows_visual_mods() && !basis.art_rules.is_empty() { basis.art_rules[0] } else { basis.drawing_rules() } }

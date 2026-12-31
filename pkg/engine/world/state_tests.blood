@@ -454,6 +454,24 @@ test "shares of the states read the same rows as one walk, and a controller lies
             }
             assert StateBuildingInputs.in_order(move brought) == whole.rows
         }
+        // Capping to the available worker count keeps shares within one wave and preserves rows and controller grouping.
+        for (max_shares, expected_count) in [(2u64, 2u64), (1, 1)] {
+            let held = StateBuildingInputsKeys { keys: input_keys(), list: .Some(engine.memory.List { data: DEFINITIONS_AT, count: 24 }) }
+            let shares = StateBuildingInputs.shares(0x1000, mut held, 15, max_shares)?
+            assert shares.len() == expected_count
+            let brought: Vec<Vec<StateBuildingInputsRow>> = []
+            let controllers: Map<u32, u64> = Map.new()
+            for i in 0..shares.len() {
+                let rows: Vec<StateBuildingInputsRow> = []
+                shares[i].read(mut rows)?
+                for row in rows {
+                    assert (controllers.lookup(row.controller) ?? i) == i
+                    controllers.insert(row.controller, i)
+                }
+                brought.push(move rows)
+            }
+            assert StateBuildingInputs.in_order(move brought) == whole.rows
+        }
     }
 }
 

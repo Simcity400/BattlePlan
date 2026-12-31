@@ -18,6 +18,10 @@ pub fn store_shapes(unpacked: [record.tables.Table]) -> Vec<record.columnar.stor
 /// The journal and the fixed Rust comparison rows both predate these appended columns.
 pub fn first_added_column(table: record.tables.Table) -> str {
     match table {
+        .CountryTemplateState => "garrison_fallback"
+        .IndustrialOrganisationHistory => "traversal_ordinal"
+        .LandCombatSides => "engaged"
+        .IndustrialOrganisationPolicies => "size_cost_modifier_raw"
         .MarketContractTerms => "delivered"
         .IntelligenceAgencies => "completed_operations"
         .Raids => "risk"
@@ -37,7 +41,12 @@ pub fn capture_columns(mut store: record.columnar.store.Store, schema: [u8; 32])
     let kinds: Vec<Vec<record.rows.Kind>> = [held.shape.kinds.clone() for held in store.tables]
     if record.columnar.section.schema_digest(kinds) != schema {
         // Undo the extensions in reverse order. Each earlier recorder wrote a complete layout.
-        for table in [record.tables.Table.WarLendLeaseHistories, .IntelligenceAgencies, .MarketContractTerms, .Raids] {
+        for table in [record.tables.Table.LandCombatSides, .IndustrialOrganisationHistory, .CountryTemplateState, .IndustrialOrganisationPolicies, .WarLendLeaseHistories, .IntelligenceAgencies, .MarketContractTerms, .Raids] {
+            // The policy cooldown arrived after the size requirement and funds gain.
+            if table == .IndustrialOrganisationPolicies && table.column_place("cooldown_modifier_raw") is .Some(width) {
+                kinds[table.id().to_u64()].truncate(width)
+                if record.columnar.section.schema_digest(kinds) == schema { break }
+            }
             if table == .WarLendLeaseHistories {
                 kinds[table.id().to_u64()] = [.I64, .I64, .I64, .I64]
             } else if table.column_place(first_added_column(table)) is .Some(width) { kinds[table.id().to_u64()].truncate(width) }

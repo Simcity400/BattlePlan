@@ -315,7 +315,7 @@ pub fn at_hour_near(on: record.file.Recording, run: u64, hour: i32, looks: [Look
 }
 
 /// The cells of one hour of a trace, computed directly without building eras.
-priv fn plane_at(trace: record.file.Trace, look: Look, hour: i32) -> record.file.Plane fails { record.file.Refused } {
+fn plane_at(trace: record.file.Trace, look: Look, hour: i32) -> record.file.Plane fails { record.file.Refused } {
     if hour < trace.first || hour > trace.last { return record.file.Plane.with_capacity(look.kind(), 0) }
     let rows = trace.rows()
     let state: Vec<u32> = Vec.filled(rows, 0u32)

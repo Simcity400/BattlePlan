@@ -48,10 +48,10 @@ fn weather_regions_option(dataset: facts.all.Dataset) -> views.shared.Offer { vi
 /// "Modifier": the first of the eight until somebody chooses.
 fn modifier_option() -> views.shared.Offer {
     views.shared.Offer { name: MODIFIER.clone(), label: "Modifier", kind: .Row(Box.new(views.shared.Choices {
-        dataset: .WeatherModifierNames, label: "name", choose: "Choose A Modifier", find: "Find A Modifier", unset: .Follow(views.shared.LeadRule { pick: first_modifier })
+        dataset: .WeatherModifierNames, label: "name", choose: "Choose A Modifier", find: "Find A Modifier", unset: .Follow(.FirstModifier)
     })) }
 }
-priv fn first_modifier(_seen: views.shared.Leading) -> views.shared.Leads { .Rows([0]) }
+fn first_modifier(_seen: views.shared.Leading) -> views.shared.Leads { .Rows([0]) }
 /// The number of the chosen modifier.
 fn chosen_modifier(options: views.shared.Options) -> u64 {
     let chosen: Option<u64> = if options.row(MODIFIER) is .Some(key) { (try std.num.parse_u64(key)).ok() } else { .None }

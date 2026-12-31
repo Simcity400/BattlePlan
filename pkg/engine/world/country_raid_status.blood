@@ -33,7 +33,7 @@ priv const COOLDOWN_PARTS: [engine.memory.Part; 3] = [
 ]
 
 @derive(Copy)
-pub struct CountryRaidStatusChildren { pub instances: engine.memory.List, pub eligible: engine.memory.List, pub used: engine.memory.List, pub cooldowns: engine.memory.List }
+pub struct CountryRaidStatusChildren { pub instances: Option<engine.memory.List>, pub eligible: engine.memory.List, pub used: engine.memory.List, pub cooldowns: engine.memory.List }
 
 @derive(Copy, Eq)
 pub struct CountryRaidStatusRow {
@@ -67,7 +67,7 @@ pub fn CountryRaidStatus.parse_row(record: [u8], ordinal: u32, countries: engine
     let country = std.bytes.load_u32_le(record, 8).to_i32()
     if CountryRaidStatus.authenticate_country(countries, country)? is .Some(slot) && slot != ordinal { fail engine.memory.Refused { why: "raid parent country differs from canonical slot" } }
     let cooldowns = some(engine.memory.List.from_header(record[60..], COOLDOWN_STRIDE), "raid cooldown array invalid")?
-    let instances = some(engine.memory.List.from_header(record[12..], CountryRaidStatus.POINTER_STRIDE), "raid instance array invalid")?
+    let instances = engine.memory.List.from_header(record[12..], CountryRaidStatus.POINTER_STRIDE)
     let eligible = some(engine.memory.List.from_header(record[44..], CountryRaidStatus.POINTER_STRIDE), "raid eligible-type array invalid")?
     let used = some(engine.memory.List.from_header(record[28..], CountryRaidStatus.POINTER_STRIDE), "raid used-type array invalid")?
     let row = CountryRaidStatusRow { canonical_slot: ordinal, country, eligible_start: 0, eligible_len: 0, used_start: 0, used_len: 0 }

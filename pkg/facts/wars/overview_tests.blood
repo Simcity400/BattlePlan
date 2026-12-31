@@ -200,3 +200,69 @@ test "a war is not named out of tables that the overview refuses, and says why" 
         assert why_untold(war_of_two(1, true)) == NO_OWNED_GOALS
     }
 }
+
+/// A table with every column that is read of it. A cell that is not given has no value.
+priv fn with_all_columns(table: facts.kit.Table, reads: [facts.kit.Field], stand: facts.kit.Stand, rows: [(u64, Vec<(facts.kit.Field, i64)>)]) -> facts.kit.TableAt {
+    let fields: Vec<facts.kit.Field> = [field for field in reads if field.table == table.id]
+    let made: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for (low, cells) in rows {
+        let own: Vec<facts.kit.Made> = []
+        for field in fields { own.push(if cells.find_index({ cell => cell.0 == field }) is .Some(at) { .Number(cells[at].1) } else { .Missing }) }
+        made.push((facts.kit.key(0, low), own))
+    }
+    facts.kit.made_table(fields, stand, made)
+}
+/// Germany (1, slot 5) fights Poland (2, slot 6) and from the third day on Italy (3, slot 7) as well. Poland falls on the fourth day, which is listed on the sixth; Italy is listed with a fall of before the recording.
+/// On the seventh day both wars are over. `is_told`: whether the relations of the day can be read.
+priv fn day_of_wars(reads: [facts.kit.Field], day: i32, is_told: bool) -> Vec<facts.kit.TableAt> {
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("POL")]), (facts.kit.holder(3, 7, 3), [facts.kit.text("ITA")])])
+    let links = with_all_columns(facts.kit.COUNTRY_LINKS, reads, .Complete, [(1, [(facts.kit.COUNTRY_READS[0], 5)]), (2, [(facts.kit.COUNTRY_READS[0], 6)]), (3, [(facts.kit.COUNTRY_READS[0], 7)])])
+    let relations = with_all_columns(facts.kit.WAR_RELATIONS, reads, if is_told { .Complete } else { .Unavailable }, [((1u64 << 32) | 2, [(RELATION_START, 90), (FIRST_BEGAN, 1)]), ((1u64 << 32) | 3, [(RELATION_START, 148), (FIRST_BEGAN, 0)])])
+    let owned = with_all_columns(facts.kit.WAR_OWNED_RELATIONS, reads, .Complete, [((1u64 << 32) | 1, [(OWNED_FIRST, 1), (OWNED_SECOND, 2)]), ((1u64 << 32) | 2, [(OWNED_FIRST, 1), (OWNED_SECOND, 3)])])
+    let fallen = with_all_columns(facts.kit.CAPITULATION, reads, .Complete, [(2, [(CAPITULATION_FIELDS[0], 1), (CAPITULATION_FIELDS[1], 100 + 3 * 24)]), (3, [(CAPITULATION_FIELDS[0], 1), (CAPITULATION_FIELDS[1], 20)])])
+    if day < 2 { relations = facts.kit.without(relations.clone(), 1); owned = facts.kit.without(owned.clone(), 1) }
+    if day >= 6 { for row in 0..2u64 { relations = facts.kit.without(relations.clone(), row); owned = facts.kit.without(owned.clone(), row) } }
+    if day < 5 { fallen = facts.kit.without(facts.kit.without(fallen.clone(), 1), 0) }
+    let members = with_all_columns(facts.kit.FACTION_MEMBERS, reads, .Complete, [(1, [(MEMBER_FACTION, 4)])])
+    let rules = with_all_columns(facts.kit.WAR_NAME_RULES, reads, .Complete, [(0, [(VIEWPOINT_COUNTRY, 1)])])
+    let local = with_all_columns(facts.kit.LOCAL_PLAYER, reads, .Complete, [(0, [(LOCAL_COUNTRY, 1), (LOCAL_OBSERVER, 0)])])
+    let of_each: Vec<(u64, Vec<(facts.kit.Field, i64)>)> = [(own, [(SCORE_MAJOR, 1), (SCORE_DIVISIONS, 10 + day.to_i64()), (SCORE_FACTORIES, 20), (SCORE_SUBJECT, 0), (SCORE_AVAILABLE, 1)]) for own in 1u64..4]
+    let scores = with_all_columns(facts.kit.WAR_OVERVIEW_COUNTRIES, reads, .Complete, of_each)
+    facts.kit.standing(100 + day * 24, reads, [holders, links, relations, owned, members, rules, local, scores, fallen]).held.clone()
+}
+/// `behind`: the stretch begins with the last day of another one. `dark`: a day whose relations nobody could read.
+priv fn wars_of_days(first: i32, last: i32, is_later: bool, dark: i32 = -1) -> OverviewSweep {
+    let sweep: OverviewSweep = facts.sweep.Parted.begin()
+    if is_later { facts.sweep.Parted.takes_over(mut sweep, 100 + first * 24) }
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let past = facts.sweep.Past.starting_for(sweep, day_of_wars(reads, first, first != dark))
+    for day in first..=last {
+        past.becomes(100 + day * 24, 100 + first * 24, day_of_wars(reads, day, day != dark))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(100 + day * 24)
+    }
+    facts.sweep.Sweep.end(mut sweep, 100 + last * 24)
+    move sweep
+}
+test "the war overview of stretches side by side is that of one sweep, also where a fall is listed long after its hour" {
+    let one = wars_of_days(0, 7, false)
+    let whole = one.found()
+    // Poland's fall is told, for it was seen before; Italy's lies before the recording.
+    assert [(fall.slot, fall.hour, fall.capitulated) for fall in whole.falls] == [(6u32, 100i32 + 5 * 24, 100i32 + 3 * 24)]
+    // What everybody did is noted before the wars go.
+    assert whole.scenes.len() == 3 && !whole.notes.is_empty() && whole.shares.len() == 3
+    let told: u64 = 0
+    for cut in 0i32..7 {
+        for other in cut..7 {
+            let parts: Vec<OverviewSweep> = [wars_of_days(0, cut, false), wars_of_days(cut, other, true), wars_of_days(other, 7, true)]
+            assert facts.sweep.Parted.fit(parts)
+            let joined: OverviewSweep = facts.sweep.Parted.joined(move parts, [100, 100, 100])
+            assert joined.found() == whole
+            told += 1
+        }
+    }
+    assert told == 28
+    // With an hour before it that nobody could read, or with another scene, a stretch can't begin.
+    assert !facts.sweep.Parted.fit([wars_of_days(0, 4, false), wars_of_days(4, 7, true, 4)])
+    assert !facts.sweep.Parted.fit([wars_of_days(0, 1, false), wars_of_days(2, 7, true)])
+}

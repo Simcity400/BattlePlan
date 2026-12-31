@@ -202,3 +202,42 @@ test "one ship that changes strength copies only its own forty bytes and marks o
         assert forces.afloat.changed_flat.len() == 1
     }
 }
+
+priv fn step_sea(mut forces: Forces, sea: Sea, hour: i32, settle: bool) needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(sea.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let times = collector.timing.TableTimes.new()
+        forces.each_picture() { mut p => p.compare_by_reading() }
+        let _ = forces.read(at_hour(hour), mut times)
+    }
+    if settle { forces.each_picture() { mut p => p.settled() } }
+}
+
+test "a task force that disappears during a lost hour or a country list change leaves Afloat" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let sea = sea()
+        let forces = Forces.new()
+        // Hour 1: all 6 fleets and 18 task forces present.
+        step_sea(mut forces, sea, 1, true)
+        assert forces.afloat.fleets.len() == COUNTRIES * FLEETS_EACH
+        assert forces.afloat.tasks.len() == COUNTRIES * FLEETS_EACH * TASKS_EACH
+        assert forces.afloat.places.len() == COUNTRIES * FLEETS_EACH * TASKS_EACH
+        // Hour 2 is lost (never settled); meanwhile fleet 0 loses its last task force.
+        step_sea(mut forces, sea, 2, false)
+        sea.made.put_32(sea.fleets[0] + engine.ship.Fleet.TASK_FORCES.offset + 12, (TASKS_EACH - 1).to_u32())
+        step_sea(mut forces, sea, 3, true)
+        let after_lost = COUNTRIES * FLEETS_EACH * TASKS_EACH - 1
+        assert forces.afloat.tasks.len() == after_lost
+        assert forces.afloat.places.len() == after_lost
+        assert forces.afloat.shelf.len() - forces.afloat.free.len() == after_lost
+        // Country list shrinks by one country (removing its 2 fleets and 6 task forces).
+        let header = collector.world.GAME + engine.world.GameState.COUNTRIES.offset
+        sea.made.put_32(header + 8, COUNTRIES.to_u32())
+        sea.made.put_32(header + 12, COUNTRIES.to_u32())
+        step_sea(mut forces, sea, 4, true)
+        let after_country = (COUNTRIES - 1) * FLEETS_EACH * TASKS_EACH - 1
+        assert forces.afloat.fleets.len() == (COUNTRIES - 1) * FLEETS_EACH
+        assert forces.afloat.tasks.len() == after_country
+        assert forces.afloat.places.len() == after_country
+        assert forces.afloat.shelf.len() - forces.afloat.free.len() == after_country
+    }
+}

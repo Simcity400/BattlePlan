@@ -1,0 +1,96 @@
+/// Country lists that the game can change without a hook. The pass checks the headers, the lists themselves and every value that was read through them. A replacement at the same address and length counts too.
+namespace collector.designs.subunits
+
+/// The roster vouches for the country numbers and addresses, which may have come from the hour's census and so need not be in a log.
+fn countries_of(game: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(game)?
+    let countries: Vec<engine.memory.Country> = []
+    for slot in 1..std.num.max(1, reader.count()) {
+        if reader.at(slot)? is .Some(country) { countries.push(country) }
+    }
+    countries
+}
+
+struct Lists {
+    picture: collector.raw.Picture
+    whole: bool
+    changed: Vec<u32>
+}
+fn Lists.new(table: record.tables.Table) -> Lists { Lists { picture: collector.raw.Picture.new(table.name()), whole: true, changed: [] } }
+
+/// False when the pass has answered for everyone. A new set of countries or a broken stretch calls for a whole table.
+fn Lists.needs_reading(mut lists: Lists, count: u64, stands: bool) -> bool {
+    lists.changed.clear()
+    lists.whole = !stands || lists.picture.len() != count
+    if lists.whole { lists.picture.forget() }
+    if !lists.picture.is_quiet() { return true }
+    lists.picture.goes_on()
+    false
+}
+
+/// Read each changed country's rows together. A failed walk is retried from scratch after the refusal.
+fn Lists.read(mut lists: Lists, countries: [engine.memory.Country], walk: (engine.memory.Country, mut collector.raw.Log) -> Result<(), engine.memory.Refused>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let changed = std.mem.take(mut lists.changed)
+    for country in countries {
+        let went: Result<(), engine.memory.Refused> = .Ok(())
+        let _ = lists.picture.piece(country.canonical_slot.to_u64()) { mut log =>
+            changed.push(country.id)
+            went = walk(country, mut log)
+        }
+        went?
+    }
+    lists.changed = move changed
+}
+
+/// Only the changed countries have rows here. A changed list that emptied still covers the country's old keys.
+fn Lists.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut lists: Lists, mut held: collector.projection.Rows<R>, moment: collector.projection.Moment, look: Look, move rows: Vec<R>) -> collector.projection.Told<R> {
+    if look is .Refused(why) {
+        held.forget()
+        return .Unavailable(why.clone())
+    }
+    if lists.changed.is_empty() && !lists.whole { if held.goes_on(moment) is .Some(told) { return told.clone() } }
+    let _ = collector.projection.by_key(mut rows)
+    if lists.whole { return held.tell(moment, .Rows(rows.len()), move rows) }
+    lists.changed.sort()
+    let covers = [collector.projection.Range.from_owner<R>(country) for country in lists.changed]
+    held.tell_part(moment, covers, move rows)
+}
+
+struct Modules {
+    lists: Lists
+    rows: collector.projection.Rows<record.tables.domains.economy.CountryEquipmentModuleRow>
+    found: Vec<engine.equipment.ProductionStatusEquipmentModulesUnlocks>
+    look: Look
+}
+fn Modules.new() -> Modules { Modules { lists: Lists.new(.CountryEquipmentModules), rows: collector.projection.Rows.new(), found: [], look: .NotDue } }
+fn Modules.tell(mut modules: Modules, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryEquipmentModuleRow> {
+    let found = std.mem.take(mut modules.found)
+    let rows = [module_row(one) for one in found]
+    modules.lists.tell(mut modules.rows, stretch.at(.CountryEquipmentModules, at.hour), modules.look, move rows)
+}
+
+struct Bonuses {
+    lists: Lists
+    rows: collector.projection.Rows<record.tables.domains.economy.CountryUnitBonusRow>
+    tables: engine.research.UnitBonusTables
+    look: Look
+}
+fn Bonuses.new() -> Bonuses { Bonuses { lists: Lists.new(.CountryUnitBonuses), rows: collector.projection.Rows.new(), tables: engine.research.UnitBonusTables.new(), look: .NotDue } }
+fn Bonuses.tell(mut bonuses: Bonuses, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryUnitBonusRow> {
+    let tables = std.mem.replace(mut bonuses.tables, engine.research.UnitBonusTables.new())
+    let rows = [bonus_row(tables, row) for row in tables.rows]
+    bonuses.lists.tell(mut bonuses.rows, stretch.at(.CountryUnitBonuses, at.hour), bonuses.look, move rows)
+}
+
+struct Rosters {
+    lists: Lists
+    rows: collector.projection.Rows<record.tables.domains.economy.AvailableEquipmentVariantRow>
+    found: Vec<engine.equipment.AvailableEquipmentRow>
+    look: Look
+}
+fn Rosters.new() -> Rosters { Rosters { lists: Lists.new(.AvailableEquipmentVariants), rows: collector.projection.Rows.new(), found: [], look: .NotDue } }
+fn Rosters.tell(mut rosters: Rosters, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.AvailableEquipmentVariantRow> {
+    let found = std.mem.take(mut rosters.found)
+    let rows = [roster_row(row) for row in found]
+    rosters.lists.tell(mut rosters.rows, stretch.at(.AvailableEquipmentVariants, at.hour), rosters.look, move rows)
+}

@@ -3,5 +3,6 @@ Package {
     name: "parity_r4"
     entry: "parity_r4.main"
     caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
-    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
+    ffi: Ffi { symbols: ["GetCurrentProcess", "GetProcessTimes"], windows: Link { libs: ["kernel32"] } }
+    deps: [Dep { name: "lz4", source: .Blood }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
 }

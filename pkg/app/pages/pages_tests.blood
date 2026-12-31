@@ -253,7 +253,15 @@ test "the search puts what begins so first and keeps pages together" {
     let first = matching(entries, "tran")
     assert !first.is_empty() && entries[first[0]].id == "appearance.transparency"
     let by_word = matching(entries, "vsync")
+    for term in ["labs", "experimental", "naval simulator"] {
+        let found = matching(entries, term)
+        assert !found.is_empty() && entries[found[0]].section is .Labs
+    }
     assert !by_word.is_empty() && entries[by_word[0]].id == "map.vsync"
+    for words in ["naval results", "naval reports", "port strikes", "convoy raids"] {
+        let reports = matching(entries, words)
+        assert !reports.is_empty() && entries[reports[0]].id == "Show Naval Battle Results"
+    }
     let seen: Vec<settings.app.Section> = []
     for at in matching(entries, "map") {
         let page = entries[at].section
@@ -315,9 +323,9 @@ test "mods of one name are told apart, and a chosen one that is gone stays in th
 
 test "aircraft are looked for anew only for other words or another source" {
     let modded = content.aircraft.model.OriginFilter.Modded
-    let list = stamp_found(AircraftList { query: "spit", flags: [] })
-    assert list == stamp_found(AircraftList { query: "spit", flags: [], is_open: true }) && list != stamp_found(AircraftList { query: "spi", flags: [] })
-    assert list != stamp_found(AircraftList { query: "spit", flags: [], origin: .Some(modded) })
+    let list = stamp_found(AircraftList { query: "spit" })
+    assert list == stamp_found(AircraftList { query: "spit", is_open: true }) && list != stamp_found(AircraftList { query: "spi" })
+    assert list != stamp_found(AircraftList { query: "spit", origin: .Some(modded) })
 }
 
 // The theme editor.
@@ -506,6 +514,37 @@ test "a cut theme name has its tip by keyboard and the clipboard holds the entir
         let wishes: Vec<app.bars.Wish> = []
         own.take_theme(.Copy(theme.id.clone()), key, mut s, given, look, mut wishes)
         assert wishes.len() == 1 && wishes[0] is .CopyText(json) && json == theme_text(theme)
+    }
+}
+test "a map that can't show the hour says so in its corner, with the reason below, and no longer once it can" {
+    provide { Ruled, PlainLetters, draw.icons.Atlas.Empty(), value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+        let (s, router, key) = (app.menus.Surfaces.new(), ui.route.Router.new(), draw.marks.Key.of("refused"))
+        let map = draw.marks.Rect.of(100.0, 60.0, 780.0, 560.0)
+        let told: Vec<ui.route.Told> = []
+        let heights: Vec<f32> = []
+        for why in ["No.", "Nothing was recorded at this hour, and this sentence goes on for so long that it needs a second line in any window that anybody has, and then a third one as well."] {
+            s.begin(look, WINDOW, 1.0, 1.0)
+            show_map_refused(mut s, key, map, why, 8.0)
+            s.finish([], mut router, mut told)
+            s.build(look, router, { _room, mut _out => {} })
+            let .Some(rect) = s.rect_of(key) else { assert false; return }
+            assert rect.x0 == 108.0 && rect.y0 == 68.0 && rect.x1 <= 772.0
+            heights.push(rect.height())
+        }
+        // The reason is in sight, not in a tip.
+        assert heights[1] > heights[0] + 10.0
+        assert !s.is_any_open(.None)
+        for now in [2.0f64, 4.0] {
+            s.begin(look, WINDOW, now, 1.0)
+            s.finish([], mut router, mut told)
+            s.build(look, router, { _room, mut _out => {} })
+        }
+        assert s.rect_of(key) is .None
     }
 }
 test "an empty page has its button in the middle, and what didn't open shows its details below its own" {

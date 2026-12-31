@@ -97,7 +97,7 @@ priv fn row_bytes(folder: str, count: u64) -> u64 needs { content.Reading } fail
     let mount = content.politics.made_game(folder, [("common/military_industrial_organization/organizations/a.txt", row_of(count))])?
     defer content.script.close_sample(move mount)
     let catalog = content.military.mio_traits.read(mount.layers(), content.politics.made_names())?
-    let last = content.politics.there(catalog.tree("own_${count - 1}")?)?.clone()
+    let last = content.politics.given(catalog.tree("own_${count - 1}")?)?
     let said = [content.politics.amounts(own.resolved_organisation_modifiers({ _ => true }) ?? content.script.modifiers.Modifiers.default()) for own in last.traits]
     if said != ["made_mod=50000", ""] { fail content.Failure.content("the last of $count says ${std.text.join(said, "/")}") }
     content.kept.kept_bytes(catalog).len()
@@ -119,7 +119,7 @@ test "trees of traits: what one organisation takes over from another" {
         let mount = content.politics.made_game(folder.path(), [("common/military_industrial_organization/organizations/a.txt", TREES), ("common/military_industrial_organization/organizations/b.txt", "Made_Base = { icon = GFX_later }")])?
         defer content.script.close_sample(move mount)
         let catalog = content.military.mio_traits.read(mount.layers(), content.politics.made_names())?
-        let base = content.politics.there(catalog.tree("made_base")?)?.clone()
+        let base = content.politics.given(catalog.tree("made_base")?)?
         assert base.traits.len() == 5 && base.tree_header_texts.len() == 1 && base.tree_header_texts[0].x == 3 && base.icon is .Some(icon) && icon == "GFX_base"
         // Bonuses of one block after the other add up; a block that mixes stats of both kinds counts for nothing.
         assert bonus_list(base.traits[0]) == "made_speed=30000 production_cost_factor=-10000" && base.traits[1].bonuses.is_empty()
@@ -128,7 +128,7 @@ test "trees of traits: what one organisation takes over from another" {
         // Places count from the trait they name; without one a trait stands at -1, -1.
         assert catalog.position("made_base", "two")? == .Some([0, 5]) && catalog.position("made_base", "three")? == .Some([-1, -1]) && catalog.position("made_base", "seven")? is .None && content.politics.why_not(try catalog.position("made_base", "four")) == "MIO made_base trait four: relative-position cycle (count: 1)"
 
-        let child = content.politics.there(catalog.tree("MADE_CHILD")?)?.clone()
+        let child = content.politics.given(catalog.tree("MADE_CHILD")?)?
         let tokens: Vec<str> = [own.token.clone() for own in child.traits]
         assert tokens == ["six", "two", "one", "four", "five"] && child.icon is .None && child.background is .Some(background) && background == "GFX_back" && content.politics.said(child.equipment_types) == "made_tank" && content.politics.script(child.available) == "always=yes"
         let two = child.traits[1].clone()
@@ -140,7 +140,7 @@ test "trees of traits: what one organisation takes over from another" {
         assert content.politics.amounts(one.resolved_organisation_modifiers({ _ => true })?) == "made_mod=50000"
         assert child.initial is .Some(initial) && initial.token == "initial_trait" && initial.name == "FIRST" && bonus_list(initial) == "made_speed=10000"
 
-        let last = content.politics.there(catalog.tree("made_last")?)?.clone()
+        let last = content.politics.given(catalog.tree("made_last")?)?
         assert last.initial is .Some(initial) && initial.name == "FIRST" && initial.bonuses.is_empty()
         // Its own modifiers count unless the player would see nothing of them.
         for own in last.traits {
@@ -150,7 +150,7 @@ test "trees of traits: what one organisation takes over from another" {
         // Whatever an organisation and its trait can take over, or say that they do not.
         let whole: Vec<str> = []
         for token in ["takes_all", "takes_nothing"] {
-            let tree = content.politics.there(catalog.tree(token)?)?.clone()
+            let tree = content.politics.given(catalog.tree(token)?)?
             let own = tree.traits[0].clone()
             whole.push("${tree.icon ?? "-"} ${tree.background ?? "-"} ${content.politics.said(tree.equipment_types)}/${content.politics.said(tree.research_categories)}/${content.politics.script(tree.available)}/${content.politics.script(tree.visible)} ${tree.tree_header_texts.len()} ${tree.initial is .Some(_)}")
             whole.push("${own.name}/${own.icon} ${own.special_background} ${content.politics.said(own.equipment_types)} ${if own.position is .Some(at) { "${at[0]},${at[1]}" } else { "-" }} ${own.relative_position ?? "-"} ${own.parents.len()} ${own.mutually_exclusive.len()} ${content.politics.script(own.available())}/${content.politics.script(own.visible())} ${bonus_list(own)}/${content.politics.amounts(own.resolved_organisation_modifiers({ _ => true })?)}")
@@ -203,12 +203,12 @@ test "traits of country leaders by name and by number" {
         ])?
         defer content.script.close_sample(move mount)
         let (traits, warnings) = content.military.leader_traits.read(mount.layers(), content.politics.made_names())?
-        let one = content.politics.seen(traits.get("MADE_ONE")?)?
+        let one = content.politics.given(traits.get("MADE_ONE")?)?
         assert one.token == "Made_One" && content.politics.amounts(one.modifiers) == "made_mod=100000"
         // A later value of a field stands at the end.
         assert one.command.len() == 3 && one.command[0].name == "command_cap_cost" && one.command[1].value == 300_000 && one.command[2].name == "command_cap_increase" && one.command[2].value == 400_000
-        assert content.politics.seen(traits.get("made_two")?)?.targeted[0].tag == .Some("SOV") && content.politics.seen(traits.get("made_two")?)?.equipment_bonuses[0].values[0].value == 10_000
-        assert traits.first_ordinal("made_two")? == .Some(2) && content.politics.seen(traits.by_ordinal(3))?.token == "made_one" && traits.by_ordinal(0) is .None && traits.by_ordinal(9) is .None
+        assert content.politics.given(traits.get("made_two")?)?.targeted[0].tag == .Some("SOV") && content.politics.given(traits.get("made_two")?)?.equipment_bonuses[0].values[0].value == 10_000
+        assert traits.first_ordinal("made_two")? == .Some(2) && content.politics.given(traits.by_ordinal(3))?.token == "made_one" && traits.by_ordinal(0) is .None && traits.by_ordinal(9) is .None
         // Behind the file that stopped, a name may have been defined in it, and the numbers are not known.
         assert content.politics.gap_of(try traits.get("last")) == "common/country_leader/b.txt" && content.politics.gap_of(try traits.get("cut")) == "common/country_leader/b.txt" && traits.get("kept")? is .Some(_) && traits.by_ordinal(5) is .None
         // The block that stopped the file is no number either.
@@ -229,8 +229,8 @@ test "traits of scientists: an empty name is none" {
         let mount = content.politics.made_game(folder.path(), [("common/scientist_traits/a.txt", "made_trait = { name = \"\" modifier = { made_mod = 1 } } named = { name = N } NAMED = { name = AGAIN }"), ("common/scientist_traits/b.txt", "cut = { name = C available = { made_unread = { a = 1 } } }"), ("common/scientist_traits/c.txt", "late = { }")])?
         defer content.script.close_sample(move mount)
         let (traits, notes) = content.military.scientist_traits.read(mount.layers(), content.politics.made_names())?
-        assert content.politics.seen(traits.get("MADE_TRAIT")?)?.display_key()? == "made_trait" && content.politics.amounts(content.politics.seen(traits.get("made_trait")?)?.modifiers) == "made_mod=100000" && content.politics.seen(traits.get("named")?)?.display_key()? == "N"
-        assert content.politics.why_not(try content.politics.seen(traits.get("cut")?)?.display_key()) != "" && content.politics.why_not(try traits.get("late")).starts_with("common/scientist_traits/b.txt is unknown from ") && notes.len() == 1
+        assert content.politics.given(traits.get("MADE_TRAIT")?)?.display_key()? == "made_trait" && content.politics.amounts(content.politics.given(traits.get("made_trait")?)?.modifiers) == "made_mod=100000" && content.politics.given(traits.get("named")?)?.display_key()? == "N"
+        assert content.politics.why_not(try content.politics.given(traits.get("cut")?)?.display_key()) != "" && content.politics.why_not(try traits.get("late")).starts_with("common/scientist_traits/b.txt is unknown from ") && notes.len() == 1
     }
 }
 

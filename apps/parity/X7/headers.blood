@@ -102,6 +102,7 @@ priv fn spoken_headers() needs { std.sys.Stdio } {
         ("ACCESSKIT_ROLE_CANVAS", window.access.Role.Canvas.code())
         ("ACCESSKIT_ROLE_SPLITTER", window.access.Role.Splitter.code())
         ("ACCESSKIT_ROLE_SCROLL_BAR", window.access.Role.ScrollBar.code())
+        ("ACCESSKIT_ROLE_NOTE", window.access.Role.Note.code())
         ("ACCESSKIT_ROLE_SCROLL_VIEW", window.access.Role.ScrollView.code())
         ("ACCESSKIT_ROLE_COLOR_WELL", window.access.Role.ColorWell.code())
         ("ACCESSKIT_ROLE_GENERIC_CONTAINER", window.access.Role.GenericContainer.code())

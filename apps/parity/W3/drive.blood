@@ -86,7 +86,7 @@ priv fn BarsHeld.read(mut held: BarsHeld, mut g: Given, rows: u64, mut given: wi
 priv fn BarsHeld.build(mut held: BarsHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
     own.is_expanded = given.is_expanded
-    widget.bars.build_bars(mut w, given, own, mut held.laid, fades, cx, design)
+    widget.bars.build_bars(mut w, given, mut own, mut held.laid, fades, cx, design)
     held.given = .Some(own)
 }
 priv fn BarsHeld.obey(mut held: BarsHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) {
@@ -374,6 +374,7 @@ priv fn intent_text(intent: widget.family.Intent) -> str {
         .Rows { option, keys } => "rows $option ${std.text.join(keys, ",")}"
         .Collect { into, option, key } => "collect $into $option $key"
         .Announce(text) => "say $text"
+        .DeleteDesign(id) => "delete design ${id.at} ${id.key}"
         .ChooseColumns => "columns"
     }
 }

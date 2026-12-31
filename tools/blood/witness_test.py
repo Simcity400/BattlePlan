@@ -99,6 +99,11 @@ class NativeReaders(unittest.TestCase):
                 needs = native_paths.projections(amended, Input)[column]
                 self.assertIn("unresolved reader", {item.name for item in needs}, member)
 
+    def test_a_column_that_names_only_how_a_text_lies_is_withheld(self):
+        for column in ("OrdersGroupPlans.primary_orders", "OrdersGroupPlans.fallback_orders", "OrdersGroupPlans.name", "Characters.name"):
+            self.assertIn("unresolved reader", self.inputs[column])
+        self.assertEqual([column for column, needs in self.inputs.items() if all(name.startswith("memory.") for name in needs)], [])
+
     def test_numeric_loads_and_their_siblings(self):
         self.assertIn("events.Nuke.AMOUNT", self.inputs["Nukes.amount_raw"])
         self.assertNotIn("events.Nuke.AMOUNT", self.inputs["Nukes.ready"])

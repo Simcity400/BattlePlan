@@ -8,6 +8,8 @@ pub struct Hour {
     priv history: view History
     /// None for whoever may look at everything that was read, such as the checks and the report.
     priv reader: Option<Reader>
+    /// The columns that came for whoever has this hour, where others may still be on their way (`read_hour`). None for all.
+    priv within: Option<view Chosen>
 }
 
 /// Somebody who gets only what he named. What others named may change without a sign for him.
@@ -17,14 +19,23 @@ priv struct Reader {
     asked: view Asked
 }
 
-pub fn HourColumns.look(columns: HourColumns, history: History) -> Hour from { columns, history } { Hour { columns, history, reader: .None } }
+pub fn HourColumns.look(columns: HourColumns, history: History) -> Hour from { columns, history } { Hour { columns, history, reader: .None, within: .None } }
+
+/// The same with these columns alone: any other is refused by name, whoever asks.
+fn HourColumns.look_at(columns: HourColumns, history: History, group: Chosen) -> Hour from { columns, history, group } { Hour { columns, history, reader: .None, within: .Some(group) } }
 
 /// The same hour for somebody who named the columns `chosen`: anything else is refused in his name, also when others had it read.
 /// What he asks about the hour itself is noted in `asked`.
-pub fn Hour.read_by(hour: Hour, chosen: Chosen, asked: Asked) -> Hour from { hour, chosen, asked } { Hour { columns: hour.columns, history: hour.history, reader: .Some(Reader { chosen, asked }) } }
+pub fn Hour.read_by(hour: Hour, chosen: Chosen, asked: Asked) -> Hour from { hour, chosen, asked } { Hour { columns: hour.columns, history: hour.history, reader: .Some(Reader { chosen, asked }), within: hour.within } }
 
 @cold
 priv fn Reader.unnamed(reader: Reader, what: str) -> Withheld { Withheld { why: "${reader.chosen.who} is refused: it reads $what, which it does not name among what it reads" } }
+
+@cold
+priv fn Hour.outside(hour: Hour, what: str) -> Withheld {
+    let who: str = if hour.reader is .Some(reader) { reader.chosen.who.clone() } else { "Whoever reads this part of the hour" }
+    Withheld { why: "$who is refused: it reads $what, which its group of the hour does not have" }
+}
 
 /// The hour, its run and the first hour that the run read. A result that uses it holds for this hour alone.
 pub fn Hour.moment(hour: Hour) -> Option<Moment> {
@@ -132,6 +143,7 @@ pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour
 fn Hour.place_of(hour: Hour, id: record.file.TableId) -> Option<u64> fails { Withheld } {
     let place = hour.columns.tables.find_index({ held => held.table == id })
     if hour.reader is .Some(reader) && !(place is .Some(at) && reader.chosen.tables.contains(at)) { fail reader.unnamed(name_of(id)) }
+    if hour.within is .Some(group) && !(place is .Some(at) && group.tables.contains(at)) { fail hour.outside(name_of(id)) }
     let .Some(at) = place else { return .None }
     if hour.columns.is_of(hour.history) && hour.columns.tables[at].is_read { .Some(at) } else { .None }
 }
@@ -163,6 +175,8 @@ pub struct LastChange {
 pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
     let .Some(moment) = hour.columns.moment() else { return .None }
     if !hour.columns.is_of(hour.history) { return .None }
+    // Of what another group has nobody can say here whether it is there.
+    if hour.within is .Some(group) && !chosen.columns.all({ at => group.has[at] }) { return .None }
     let (last, chapter, is_own) = (std.i32.MIN, 0u64, false)
     for at in chosen.tables {
         let held: view TableHour = hour.columns.tables[at]
@@ -281,6 +295,21 @@ pub fn TableAt.there(table: TableAt, mut room: Vec<u32>) -> [u32] from { room } 
             room[count] = row.to_u32()
             if states[codes[row].to_u64()] == .Value { count += 1 }
         }
+    } else if table.read is .None && table.alive.form is .Plane(plane) && plane.starts_at_the_first_row() {
+        // The list of an hour that came out of the file. Some tables keep every row that ever was, long stretches of which are not there.
+        let own = plane.states.view_of()
+        let listed = std.num.min(own.len(), table.count)
+        let first: u64 = 0
+        while first < listed {
+            let end = std.num.min(first + NOBODY.len(), listed)
+            if own[first..end] != NOBODY[0..end - first] {
+                for row in first..end {
+                    room[count] = row.to_u32()
+                    if own[row] == .Value { count += 1 }
+                }
+            }
+            first = end
+        }
     } else {
         for row in 0..table.count {
             if !table.holds(row) { continue }
@@ -290,6 +319,9 @@ pub fn TableAt.there(table: TableAt, mut room: Vec<u32>) -> [u32] from { room } 
     }
     room.view_of()[0..count]
 }
+
+/// A stretch of rows of which none is there.
+priv const NOBODY: [record.file.State; 64] = [.Absent; 64]
 
 priv fn make_room<T: std.Copy>(mut room: Vec<T>, count: u64, move empty: T) {
     if room.len() >= count { return }
@@ -365,6 +397,7 @@ fn TableAt.place_of(table: TableAt, column: record.file.Column) -> u64 fails { W
     for at in held.from..held.to {
         if columns.columns[at].column != column { continue }
         if table.hour.reader is .Some(reader) && !reader.chosen.has[at] { break }
+        if table.hour.within is .Some(group) && !group.has[at] { fail table.hour.outside("${name_of(held.table)}.${column_text(column)}") }
         if columns.columns[at].is_read && table.hour.is_lent(at) { return at }
     }
     let .Value(field) = column.field else { fail withheld("not read by the map's layers here") }
@@ -372,6 +405,8 @@ fn TableAt.place_of(table: TableAt, column: record.file.Column) -> u64 fails { W
     if table.hour.reader is .Some(reader) { fail reader.unnamed(name) }
     fail Withheld { why: "$name is not read by the map's layers here" }
 }
+
+priv fn column_text(column: record.file.Column) -> str { if column.field is .Value(field) { field_name(column.table, field) } else { "rows" } }
 
 fn field_name(table: record.file.TableId, field: u16) -> str {
     if record.looks.Look.of(record.file.Column { table, field: .Value(field) }) is .Some(look) { return look.name() }
@@ -510,7 +545,9 @@ priv fn Numbers.rare_value(numbers: Numbers, row: u64) -> Option<i64> { if numbe
 /// column cannot hold, or one that means the same.
 pub fn Numbers.of_rows(numbers: Numbers, rows: [u32], none: i64, mut room: Vec<i64>) -> [i64] from { room } {
     make_room(mut room, rows.len(), 0i64)
-    if numbers.codes.is_empty() {
+    if numbers.form is .Plane(plane) && plane.kind == .Number && plane.starts_at_the_first_row() {
+        take_listed(plane.states, plane.numbers, rows, none, mut room.view_of_mut())
+    } else if numbers.codes.is_empty() {
         for i in 0..rows.len() { room[i] = numbers.rare_value(rows[i].to_u64()) ?? none }
     } else if !numbers.small.is_empty() {
         take_small(numbers.codes, numbers.states, numbers.small, rows, none, mut room.view_of_mut())
@@ -533,6 +570,14 @@ priv fn take_small(codes: [u16], states: [record.file.State], numbers: [i32], ro
     }
 }
 
+/// Out of the lists of a column that the file told. A row behind their end is not there yet.
+priv fn take_listed(states: [record.file.State], numbers: [i64], rows: [u32], none: i64, mut out: [i64]) {
+    for i in 0..rows.len() {
+        let row = rows[i].to_u64()
+        out[i] = if row < states.len() && states[row] == .Value { numbers[row] } else { none }
+    }
+}
+
 priv fn take_large(codes: [u16], states: [record.file.State], numbers: [i64], rows: [u32], none: i64, mut out: [i64]) {
     for i in 0..rows.len() {
         let code = code_of(codes, rows[i])
@@ -546,6 +591,32 @@ priv fn take_zeros(codes: [u16], states: [record.file.State], rows: [u32], none:
 
 /// The codes of the column, when the history holds it by hour.
 pub fn Numbers.coded(numbers: Numbers) -> Option<Coded> from { numbers } { if numbers.form is .Coded(coded) { .Some(coded) } else { .None } }
+
+/// Adds what a column holds in these rows, in their order: what is known of each cell, and its number or that of the reason why it is missing. Of a value of bytes it adds the bytes and says where they lie: `from << 32 | length`.
+pub fn Numbers.copy_out(numbers: Numbers, rows: [u32], is_number: bool, mut states: Vec<record.file.State>, mut values: Vec<i64>, mut bytes: Vec<u8>, mut room: Vec<u8>) {
+    if is_number && numbers.form is .Plane(plane) && plane.kind == .Number && plane.starts_at_the_first_row() {
+        let (known, held) = (plane.states.view_of(), plane.numbers.view_of())
+        for at in rows {
+            let row = at.to_u64()
+            let state = if row < known.len() { known[row] } else { record.file.State.Absent }
+            states.push(state)
+            values.push(if state.carries() { held[row] } else { 0 })
+        }
+        return
+    }
+    for at in rows {
+        let row = at.to_u64()
+        let state = numbers.state(row)
+        states.push(state)
+        if is_number || state != .Value {
+            values.push(if state.carries() { numbers.raw(row) } else { 0 })
+            continue
+        }
+        let own = Bytes { cells: numbers }.value(row, mut room) ?? []
+        values.push((bytes.len() << 32 | own.len()).to_i64())
+        bytes.push_bytes(own)
+    }
+}
 
 /// The cells of a column of texts, lists or nested values.
 @derive(Copy)
@@ -576,10 +647,10 @@ pub fn Bytes.era(bytes: Bytes) -> Option<((u32, u32), view record.held.Book)> fr
     }
 }
 
-/// The rows whose value has one of these lengths, `lengths[n]` for n bytes, where the hour came out of the file. Says no where the memory has it: then `era` knows more.
-pub fn Bytes.rows_of_length(bytes: Bytes, lengths: [bool], mut rows: Vec<u32>) -> bool {
+/// The rows whose value has one of these shapes (`record.file.shape_of`), where the hour came out of the file. Says no where the memory has it: then `era` knows more.
+pub fn Bytes.rows_of_shape(bytes: Bytes, shapes: [bool], mut rows: Vec<u32>) -> bool {
     if bytes.cells.form is .Plane(plane) {
-        plane.rows_of_length(lengths, mut rows)
+        plane.rows_of_shape(shapes, mut rows)
         return true
     }
     false

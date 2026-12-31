@@ -207,7 +207,7 @@ test "facts lend what they have read, or say why they have not" {
     assert facts.ideas() is .Err(why) && why == "idea definitions are not supplied"
     assert facts.characters() is .Err(why) && why == "character definitions are not supplied"
     assert facts.projects() is .Err(_) && facts.traits() is .Err(_)
-    facts.characters = DearPart.of(.Ideas, Part.of_value(content.names.characters.Characters.new()))
+    facts.characters = DearPart.of(.Ideas, Part.of_value(content.names.characters.Characters.new().cast()))
     assert facts.characters() is .Ok(_)
 }
 
@@ -321,7 +321,7 @@ priv fn add_people(mut rows: Rows, at: u32, other: bool, strange: u32) {
     rows.advisor_tokens.push(advisor)
     let character: CharacterRow = blank(0, 5 + at)
     character.name_token_id = if !other { 200 + at.to_i32() } else if at == 0 { 201 } else { 999 }
-    rows.characters.push(character)
+    rows.characters.add(character)
     let commander: record.tables.domains.intelligence.UnitLeaderRow = blank(1 + at, 1)
     commander.character_id = if other { 6 } else { 5 + at }
     rows.unit_leaders.push(commander)

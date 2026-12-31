@@ -51,6 +51,11 @@ test "nobody asks for the states of games that are the same as at the last look"
     }
 }
 
+test "a mapped file is named so that it can be opened, on Windows and on Wine" {
+    assert openable("\\Device\\HarddiskVolume3\\Games\\collector.dll") == "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\Games\\collector.dll"
+    assert openable("\\??\\Z:\\home\\collector.dll") == "\\\\?\\Z:\\home\\collector.dll"
+}
+
 test "a process sees its own program and memory, and on Windows its modules" {
     provide { std.sys.Host, Native, sys.files.Native, sys.places.Native } {
         let process = Process.open(sys.places.process(), .Look)?

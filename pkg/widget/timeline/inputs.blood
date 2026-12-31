@@ -68,6 +68,7 @@ priv fn openable(t: Timeline, keys: [value.RowKey]) -> Vec<value.RowKey> {
 /// Lets go of what this timeline no longer has. The page need not call it: the layout and every input do.
 pub fn TimelineState.settle(mut state: TimelineState, given: TimelineGiven, l: TimelineLayout) {
     state.zoom = settled_zoom(given.now, state.zoom, l.room)
+    state.held = l.plan.held
     state.flipped = openable(given.now, state.flipped)
     state.shut = if state.is_expanded { openable(given.now, state.shut) } else { [] }
 }

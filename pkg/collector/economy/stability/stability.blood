@@ -13,6 +13,7 @@ pub struct StabilityTables {
 }
 
 /// What every row of an hour says of the whole world.
+@derive(Eq)
 struct Shared { tension: i64, defines: [i64; 12], keys: Vec<u32>, language: Vec<u8> }
 fn Shared.nothing() -> Shared { Shared { tension: 0, defines: [0; 12], keys: [], language: [] } }
 priv fn Shared.of(context: engine.politics.CountryStabilityContext) -> Shared {
@@ -35,6 +36,9 @@ pub struct Stability {
     /// The look of this hour, and what its rows rest on besides.
     priv look: u32
     priv digest: u64
+    /// All countries of the last hour that was read, in the order of their slots, empty when nobody is known; and whether the game still has just these.
+    priv countries: Vec<engine.memory.Country>
+    priv roster: collector.economy.Roster
     /// Who is read in this hour.
     chosen: collector.workers.owners.Selection
     /// How the walk of this hour went. `.None` when it wasn't due.
@@ -44,6 +48,9 @@ pub struct Stability {
     /// Whose rows the recording has.
     priv owners: Vec<u32>
     priv is_told: bool
+    /// What was told last of each country, and what all of them had in common then. A country whose turn it is mostly says the same.
+    priv told: Map<u32, engine.politics.InputRow>
+    priv told_shared: Shared
     priv held_inputs: collector.projection.Keys
     priv held_lines: collector.projection.Keys
     pub withheld: collector.memory.Withheld
@@ -51,7 +58,7 @@ pub struct Stability {
 pub fn Stability.new() -> Stability {
     Stability {
         keys: .None, prints: collector.workers.owners.Prints.new(), numbers_stand: collector.workers.owners.Certificate.none(), lines_stand: collector.workers.owners.Certificate.none(), standing: collector.workers.owners.Standing.new()
-        look: 0, digest: 0, chosen: collector.workers.owners.Selection.staggered(0, false), end: .None, shared: Shared.nothing(), parts: [], owners: [], is_told: false, held_inputs: collector.projection.Keys.new()
+        look: 0, digest: 0, countries: [], roster: collector.economy.Roster.nobody(), chosen: collector.workers.owners.Selection.staggered(0, false), end: .None, shared: Shared.nothing(), parts: [], owners: [], is_told: false, told: Map.new(), told_shared: Shared.nothing(), held_inputs: collector.projection.Keys.new()
         held_lines: collector.projection.Keys.new(), withheld: collector.memory.Withheld.nothing()
     }
 }
@@ -61,10 +68,13 @@ pub fn Stability.new() -> Stability {
 ///
 /// `sees_manpower` is `collector.core.is_watched(.CountryStability)`: how many are drafted, and what a government in exile has, may only be told while the hooks see it change. Without them the rows say that nobody knows.
 pub fn Stability.read(mut stability: Stability, at: collector.projection.At, sees_manpower: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
-    stability.chosen = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
     stability.parts.clear()
     stability.end = .None
-    if !record.tables.Table.CountryStabilityInputs.should_walk(at.hour, at.is_forced) { return }
+    if !record.tables.Table.CountryStabilityInputs.should_walk(at.hour, at.is_forced) {
+        stability.chosen = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
+        stability.countries.clear()
+        return
+    }
     let read = times.timed(.CountryStabilityInputs) { mut _inner => try stability.walk(at, sees_manpower) }
     stability.end = .Some(if read is .Err(refused) { engine.memory.Outcome.Unavailable(refused.why.clone()) } else { engine.memory.Outcome.Rows(0) })
 }
@@ -74,14 +84,26 @@ fn Stability.scan_country(mut stability: Stability, country: u32) {
     if record.tables.state_window_due(stability.chosen.hour) { stability.chosen.select(country) }
 }
 priv fn Stability.walk(mut stability: Stability, at: collector.projection.At, sees_manpower: bool) needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
-    let (countries, context) = read_shared(mut stability.keys, mut stability.withheld, at.game, sees_manpower)?
-    let all: Vec<engine.memory.Country> = []
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
-        all.push(country)
-        stability.scan_country(country.id)
+    let shared = try read_shared(mut stability.keys, mut stability.withheld, at.game, sees_manpower)
+    if shared is .Err(_) {
+        // Nobody was seen, so nobody was read.
+        stability.chosen = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
+        stability.countries.clear()
     }
-    stability.chosen.finish(mut stability.prints, true)
+    let (countries, context) = (move shared)?
+    let goes_on = stability.roster.goes_on(at.game) && !at.is_forced && !stability.countries.is_empty()
+    if !goes_on || !stability.chosen.takes_turns(at.hour) {
+        stability.chosen = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
+        stability.countries.clear()
+        let all: Vec<engine.memory.Country> = []
+        for slot in 1..countries.count() {
+            let .Some(country) = countries.at(slot)? else { continue }
+            all.push(country)
+            stability.scan_country(country.id)
+        }
+        stability.chosen.finish(mut stability.prints, true)
+        stability.countries = move all
+    } else if record.tables.state_window_due(at.hour) { for country in stability.countries { stability.chosen.select(country.id) } }
     stability.look = at.look
     stability.digest = context.digest() ^ (if sees_manpower { 1 } else { 0 })
     let changed = stability.numbers_stand.look_at(collector.observe.changes.countries.STABILITY, stability.digest)
@@ -90,7 +112,7 @@ priv fn Stability.walk(mut stability: Stability, at: collector.projection.At, se
     stability.standing.renew(changed_lines)
     stability.shared = Shared.of(context)
     let wanted: Vec<Wanted> = []
-    for country in all { if stability.chosen.contains(country.id) { wanted.push(Wanted { country, print: if stability.chosen.is_whole { .None } else { stability.standing.get(country.id) } }) } }
+    for country in stability.countries { if stability.chosen.contains(country.id) { wanted.push(Wanted { country, print: if stability.chosen.is_whole { .None } else { stability.standing.get(country.id) } }) } }
     let parts = walk_all(at.game, context, wanted, mut stability.withheld)?
     for part in parts { for (country, print) in part.lined { stability.standing.set(country, print) } }
     stability.parts = move parts
@@ -175,11 +197,15 @@ priv fn share_of(game: u64, context: engine.politics.CountryStabilityContext, wa
     let walked = withheld.reading(.CountryStabilityInputs, { => try walk_some(game, context, wanted) })
     Share { walked: move walked, withheld: move withheld }
 }
+/// For so many countries what they are read of is fetched ahead together.
+priv const AT_ONCE: u64 = 16
 priv fn walk_some(game: u64, context: engine.politics.CountryStabilityContext, wanted: [Wanted]) -> Walked needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game)?
     let scratch = engine.politics.CountryStabilityScratch.new()
     let walked = Walked.nothing()
-    for one in wanted {
+    for place in 0..wanted.len() {
+        if place % AT_ONCE == 0 { for step in 0..engine.politics.CountryStability.HINTS { for next in wanted[place..std.num.min(place + AT_ONCE, wanted.len())] { engine.politics.CountryStability.hint(next.country, step) } } }
+        let one = wanted[place]
         let inputs = engine.politics.CountryStability.inputs(countries, one.country, context)?
         walked.inputs.push(inputs.row)
         if one.print == .Some(inputs.line_fingerprint) { continue }
@@ -204,8 +230,14 @@ pub fn Stability.tell(mut stability: Stability, at: collector.projection.At, str
     let lines: Vec<record.tables.domains.politics.CountryStabilityLineRow> = []
     let covers: Vec<collector.projection.Range> = []
     let covers_lines: Vec<collector.projection.Range> = []
+    if stability.chosen.is_whole || !stability.held_inputs.stands(inputs_at) || stability.told_shared != stability.shared {
+        stability.told.clear()
+        stability.told_shared = Shared { tension: stability.shared.tension, defines: stability.shared.defines, keys: stability.shared.keys.clone(), language: stability.shared.language.clone() }
+    }
     for part in stability.parts {
         for one in part.inputs {
+            if stability.told.lookup(one.country) == .Some(one) { continue }
+            let _ = stability.told.insert(one.country, one)
             inputs.push(input_row(one, stability.shared))
             covers.push(collector.projection.Range.from_owner<record.tables.domains.politics.CountryStabilityInputRow>(one.country))
         }
@@ -217,11 +249,14 @@ pub fn Stability.tell(mut stability: Stability, at: collector.projection.At, str
         StabilityTables { inputs: stability.held_inputs.tell_whole(inputs_at, .Rows(inputs.len()), move inputs), lines: stability.held_lines.tell_whole(lines_at, .Rows(count), move lines) }
     } else {
         for owner in stability.chosen.gone(stability.owners) {
+            let _ = stability.told.remove(owner)
             covers.push(collector.projection.Range.from_owner<record.tables.domains.politics.CountryStabilityInputRow>(owner))
             covers_lines.push(collector.projection.Range.from_owner<record.tables.domains.politics.CountryStabilityLineRow>(owner))
         }
         StabilityTables { inputs: stability.held_inputs.tell(inputs_at, covers, move inputs), lines: stability.held_lines.tell(lines_at, covers_lines, move lines) }
     }
+    // One that comes back as it was has its lines told anew.
+    for owner in stability.chosen.gone(stability.owners) { stability.standing.drop(owner) }
     stability.is_told = !(tables.inputs is .Unavailable(_)) && !(tables.lines is .Unavailable(_))
     stability.owners = stability.chosen.owners().to_vec()
     tables
@@ -277,10 +312,12 @@ pub fn Stability.settled(mut stability: Stability) {
 }
 pub fn Stability.forget(mut stability: Stability) {
     stability.prints.forget()
+    stability.countries.clear()
     stability.numbers_stand.forget()
     stability.lines_stand.forget()
     stability.standing.forget()
     stability.owners.clear()
+    stability.told.clear()
     stability.held_inputs.forget()
     stability.held_lines.forget()
 }

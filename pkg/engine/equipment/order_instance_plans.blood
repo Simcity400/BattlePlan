@@ -287,6 +287,61 @@ pub struct PlanPart {
     pub orders: Vec<OrderInstanceRow>
 }
 
+/// How much each list of a part holds, and where it begins among those of all.
+@derive(Copy, Eq)
+pub struct PlanExtent { pub rows: u64, pub assigned: u64, pub links: u64, pub names: u64 }
+pub const PlanExtent.NOTHING: PlanExtent = PlanExtent { rows: 0, assigned: 0, links: 0, names: 0 }
+pub fn PlanPart.extent(part: PlanPart) -> PlanExtent { PlanExtent { rows: part.rows.len(), assigned: part.assigned.len(), links: part.links.len(), names: part.names.len() } }
+pub fn PlanExtent.and(from: PlanExtent, more: PlanExtent) -> PlanExtent { PlanExtent { rows: from.rows + more.rows, assigned: from.assigned + more.assigned, links: from.links + more.links, names: from.names + more.names } }
+
+/// Whether a part can stand where the one of the same groups does that was joined at `from`: it has the same orders, and lists of the same length.
+pub fn PlanPart.fits(part: PlanPart, from: PlanExtent, size: PlanExtent, output: [PlanRow], hosts: AssignedSources) -> bool {
+    let .Some(own) = part.hosts else { return false }
+    if !(part.walk.outcome is .Rows(_)) || part.extent() != size || own.failure.is_some() || hosts.failure.is_some() || own.pointers.len() != part.assigned.len() || part.order.rows.len() != part.rows.len() { return false }
+    let named: Vec<bool> = []
+    if !find_named(part, mut named) { return false }
+    for i in 0..part.rows.len() { if output[from.rows + i].key() != part.rows[i].key() { return false } }
+    true
+}
+/// Puts one that fits there, and tells the places of the plans that are others. Their child fronts and their execution stay those that were filled in. True when a plan is bound to another front.
+pub fn OrderInstance.replace_plans(part: PlanPart, from: PlanExtent, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder, mut hosts: AssignedSources, mut others: Vec<u64>) -> bool {
+    let .Some(own) = part.hosts else { return false }
+    let named: Vec<bool> = []
+    let _ = find_named(part, mut named)
+    let is_bound_anew = false
+    for i in 0..part.rows.len() {
+        let row = moved_plan(part.rows[i], named[i], from)
+        row.child_fronts = output[from.rows + i].child_fronts
+        row.execution = output[from.rows + i].execution
+        let is_same = row == output[from.rows + i] && is_same_plan(row, PlanLists { assigned, links, names }, part.rows[i], PlanLists { assigned: part.assigned, links: part.links, names: part.names })
+        if is_same { continue }
+        if row.front != output[from.rows + i].front || row.front_valid != output[from.rows + i].front_valid { is_bound_anew = true }
+        output[from.rows + i] = move row
+        others.push(from.rows + i)
+    }
+    for i in 0..part.assigned.len() {
+        assigned[from.assigned + i] = part.assigned[i]
+        hosts.pointers[from.assigned + i] = own.pointers[i]
+    }
+    for i in 0..part.links.len() { links[from.links + i] = part.links[i] }
+    for i in 0..part.names.len() { names[from.names + i] = part.names[i] }
+    for i in 0..part.order.rows.len() { order.rows[from.rows + i] = part.order.rows[i] + from.rows.to_u32() }
+    is_bound_anew
+}
+/// The lists that plans point into.
+@derive(Copy)
+pub struct PlanLists { pub assigned: [u64], pub links: [u32], pub names: [u8] }
+/// Whether two plans of the same order say the same, wherever their lists lie. Their fronts and their execution aren't looked at.
+pub fn is_same_plan(one: PlanRow, ones: PlanLists, other: PlanRow, others: PlanLists) -> bool {
+    if one.front != other.front || one.front_valid != other.front_valid || one.section != other.section || one.segment_start != other.segment_start || one.segment_end != other.segment_end || one.blitz != other.blitz || one.withdraw != other.withdraw
+        || one.fallback != other.fallback || one.virtual_order != other.virtual_order || one.has_child != other.has_child || one.owner_override != other.owner_override || one.invasion_transports != other.invasion_transports { return false }
+    if ones.assigned[one.assigned_start..one.assigned_start + one.assigned_len] != others.assigned[other.assigned_start..other.assigned_start + other.assigned_len] { return false }
+    if ones.links[one.predecessors_start..one.predecessors_start + one.predecessors_len] != others.links[other.predecessors_start..other.predecessors_start + other.predecessors_len] { return false }
+    if ones.links[one.successors_start..one.successors_start + one.successors_len] != others.links[other.successors_start..other.successors_start + other.successors_len] { return false }
+    for n in 0..6u64 { if ones.names[one.names[n].0..one.names[n].0 + one.names[n].1] != others.names[other.names[n].0..other.names[n].0 + other.names[n].1] { return false } }
+    true
+}
+
 /// Joins parts whose groups follow each other. The answer is that of one walk over all of them.
 pub fn OrderInstance.stitch_plans(parts: [PlanPart], census: engine.memory.Outcome, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder, mut hosts: Option<AssignedSources>) -> PlanWalk {
     let kept = std.mem.replace(mut hosts, .None)
@@ -342,15 +397,19 @@ priv fn find_named(part: PlanPart, mut named: Vec<bool>) -> bool {
 }
 priv fn join_plans(part: PlanPart, named: Vec<bool>, first: u32, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder) {
     for i in 0..part.rows.len() {
-        let moved_row = part.rows[i].clone()
-        moved_row.assigned_start += assigned.len()
-        moved_row.predecessors_start += links.len()
-        moved_row.successors_start += links.len()
-        if named[i] { for n in 0..6u64 { moved_row.names[n] = (moved_row.names[n].0 + names.len(), moved_row.names[n].1) } }
-        output.push(move moved_row)
+        output.push(moved_plan(part.rows[i], named[i], PlanExtent { rows: 0, assigned: assigned.len(), links: links.len(), names: names.len() }))
     }
     for place in part.order.rows { order.rows.push(place + first) }
     assigned.append_copy(part.assigned)
     links.append_copy(part.links)
     names.push_bytes(part.names)
+}
+/// A plan of a part that is joined at `from`.
+priv fn moved_plan(row: PlanRow, is_named: bool, from: PlanExtent) -> PlanRow {
+    let moved_row = row.clone()
+    moved_row.assigned_start += from.assigned
+    moved_row.predecessors_start += from.links
+    moved_row.successors_start += from.links
+    if is_named { for n in 0..6u64 { moved_row.names[n] = (moved_row.names[n].0 + from.names, moved_row.names[n].1) } }
+    moved_row
 }

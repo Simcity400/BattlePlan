@@ -56,6 +56,8 @@ pub linear struct View {
     /// Whether somebody works beside these pictures or soon will: then none of them works out what passed hours write (`View.pass_texts`).
     pub has_lane: bool = false
     catches_up: bool = false
+    /// `ViewTurn.hand` of the last picture.
+    hand: Option<f64> = .None
     sought: Sought = Sought {}
     taken: Taken = Taken {}
     glides: map.reads.routes.Glides
@@ -174,6 +176,7 @@ struct ViewAsked {
     leave_out: LeaveOut
     target: Option<map.base.Placement>
     person: Option<PersonFigure>
+    flown: Option<map.units.EntityId> = .None
 }
 
 /// Takes the pipelines for the parts of the first picture (`PassSet.open`) and makes the targets. `format` is that of the picture which `paint`
@@ -272,6 +275,7 @@ pub enum Gone {
 /// Fails for an hour outside of the line and shows what it showed. When the card fails, call `lost`, and open everything anew if `CardFault.lost`.
 pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Gone needs { ViewWork } fails { map.hour.NoHour, wgpu.CardFault } {
     if view_.targets.is_empty() || given.world.parts.relief.is_empty() { return .Same }
+    view_.hand = asked.hand
     view_.is_held = view_.before is .Some((clocks, _)) && asked.clocks.ambient == clocks.ambient && asked.clocks.gliding > clocks.gliding
     let wish = AskedHour { line: source.line.id, seek: asked.seek, hour: asked.hour, pace: asked.pace }
     if view_.stands(given, source, asked) {
@@ -378,10 +382,12 @@ priv const WITHIN_AN_HOUR: f64 = 0.999
 /// How time plays, for a view whose next hour somebody works out. Behind a pause, and behind a drag, that goes on until the hour is there on which it stopped. None for a film, and a view that nobody serves.
 fn View.plays(view_: View, turn: ViewTurn) -> Option<Plays> {
     if !view_.is_served_ahead { return .None }
-    let position = turn.hour.to_f64() + turn.fraction.to_f64()
+    let position = turn.hand ?? turn.hour.to_f64() + turn.fraction.to_f64()
     if turn.pace is .Runs(speed) { return .Some(Plays { speed, position }) }
     if turn.pace.jumps() { return .Some(Plays { speed: 0.0, position, is_held: turn.is_held, is_sought: !turn.is_held }) }
-    if turn.pace is .Stands && (view_.catches_up || turn.is_held) { .Some(Plays { speed: 0.0, position, is_held: turn.is_held }) } else { .None }
+    // Somebody has gone elsewhere, and the picture stands until that hour is whole: the lane goes on for it.
+    let is_left = turn.hand is .Some(hand) && hand.floor().to_i32() != turn.hour
+    if turn.pace is .Stands && (view_.catches_up || turn.is_held || is_left) { .Some(Plays { speed: 0.0, position, is_held: turn.is_held }) } else { .None }
 }
 /// The hour that the next picture will show, for whoever works beside the pictures (`NextHour.work`), or at rest the shown one, for more of the map. Behind each picture; `away`: how many are under way.
 pub fn View.asks_next(mut view_: View, given: MapGiven, source: Source, away: u64) -> Option<NextHour> {
@@ -392,7 +398,7 @@ pub fn View.asks_next(mut view_: View, given: MapGiven, source: Source, away: u6
     let speed = if pace is .Runs(own) { own } else { 0.0 }
     let rests = pace is .Stands && !view_.catches_up
     if !rests && !(pace is .Runs(_) | .Stands | .Jumps) { return .None }
-    let plays = Plays { speed, position: was.hour.to_f64() + was.fraction.to_f64(), is_sought: pace.jumps() }
+    let plays = Plays { speed, position: view_.hand ?? was.hour.to_f64() + was.fraction.to_f64(), is_sought: pace.jumps() }
     let camera = view_.heights_of(was.camera, was.target)
     let ask = HourAsk {
         options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held && !source.held.is_holding_deferred(), plays: .Some(plays), jumps: view_.sought.hour is .Some(_)
@@ -411,6 +417,13 @@ pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, wish: 
     }
     view_.next.drop_foreseen()
     view_.next.asks(view_.slot, source, ask, false, away)
+}
+/// The hour to which the next picture can go as a whole: what was worked out for the clock at `wish` or before it. None: it stays where it is.
+pub fn View.ready_hour(view_: View, given: MapGiven, source: Source, wish: AskedHour) -> Option<i32> {
+    if view_.on_screen.len() != 1 { return .None }
+    let .Some(shown) = view_.shown else { return .None }
+    let at = view_.next.ready(source.line.id, view_.slot.rooms, shown.hour, wish, view_.sought.is_led(wish), { own => own.options == view_.on_screen[0] && own.slot.layers.are_made_with(source.held.history, given.world) && !view_.slot.layers.shows_more_than(own.slot.layers) })?
+    .Some(view_.next.come[at].at.at.hour)
 }
 /// Whether the hour to which somebody has gone is being worked out by now.
 pub fn View.awaits_sought(view_: View) -> bool { view_.next.sought != 0 }
@@ -445,13 +458,16 @@ priv fn View.comes_later(view_: View, pace: Pace) -> bool { view_.shown is .Some
 
 /// Whether something is still to come that a picture has gone without: then the next one is due at once.
 fn View.waits(view_: View) -> bool { view_.waits_with(view_.slot) }
-fn View.waits_with(view_: View, slot: HourSlot) -> bool { !view_.coming.is_empty() || view_.sought.outlasts || slot.waits() || view_.is_served_ahead && view_.next.texts.owes() || view_.passes.lines.fills() }
+fn View.waits_with(view_: View, slot: HourSlot) -> bool { view_.sought.outlasts || view_.lacks_with(slot) }
+/// Whether the picture that is there has gone without something. The first one of an hour to which somebody has gone is whole though the next is due at once behind it (`Sought.outlasts`).
+pub fn View.lacks_any(view_: View) -> bool { view_.lacks_with(view_.slot) }
+priv fn View.lacks_with(view_: View, slot: HourSlot) -> bool { !view_.coming.is_empty() || view_.sought.outlasts && view_.sought.hour is .Some(_) || slot.waits() || view_.is_served_ahead && view_.next.texts.owes() || view_.passes.lines.fills() }
 
 /// Whether the picture that is there is the one that is asked for: nothing is another one, and nothing would have moved by now.
 priv fn View.stands(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool {
     if view_.waits() || !view_.is_drawn || view_.shown is .None || !view_.is_asked_alike(given, source, turn) || !view_.hour.is_for(turn.marked) { return false }
     let asked: view ViewAsked = view_.asked[0]
-    if asked.hour != turn.hour || asked.fraction != turn.fraction || asked.camera != turn.camera || asked.person != turn.person { return false }
+    if asked.hour != turn.hour || asked.fraction != turn.fraction || asked.camera != turn.camera || asked.person != turn.person || asked.flown != turn.flown { return false }
     let .Some((clocks, pace)) = view_.before else { return false }
     if clocks.is_reduced != turn.clocks.is_reduced || pace != turn.pace || turn.pace is .Film { .. } { return false }
     let (ambient, gliding) = (turn.clocks.ambient - clocks.ambient, turn.clocks.gliding - clocks.gliding)
@@ -492,7 +508,7 @@ priv fn View.note_asked(mut view_: View, given: MapGiven, source: Source, turn: 
         view_.is_due_anew = false
         view_.asked = [ViewAsked {
             hour: turn.hour, fraction: turn.fraction, line: source.line.id, recording: source.held.history.stamp, past: past_of(source, turn.hour), scripts: scripts_stamp(view_.scripts), world: given.world.version(), parts: map.layers.run.PartsSeen.of(given.world)
-            camera: turn.camera, size: view_.shape.size, options: turn.options.to_owned(), interface: turn.interface, radar: turn.radar, leave_out: turn.leave_out, target: turn.target, person: turn.person
+            camera: turn.camera, size: view_.shape.size, options: turn.options.to_owned(), interface: turn.interface, radar: turn.radar, leave_out: turn.leave_out, target: turn.target, person: turn.person, flown: turn.flown
         }]
         return
     }
@@ -500,6 +516,7 @@ priv fn View.note_asked(mut view_: View, given: MapGiven, source: Source, turn: 
     view_.asked[0].fraction = turn.fraction
     view_.asked[0].camera = turn.camera
     view_.asked[0].person = turn.person
+    view_.asked[0].flown = turn.flown
 }
 
 fn viewer_of(slot: HourSlot) -> Option<view map.reads.Viewer> from { slot } { if slot.out(.Viewer) is .Some(out) { .Some(out.viewer[0]) } else { .None } }
@@ -567,9 +584,10 @@ priv fn View.light_of_hour(mut view_: View, turn: ViewTurn, step: HourStep, time
 priv fn take_ground(given: MapGiven, slot: HourSlot, hour: HourShown, mode: map.modes.MapMode, step: HourStep, times: Times, has_ring: bool, are_rails_due: bool, is_asked_anew: bool, mut passes: PassSet, mut taken: Taken) needs { std.tasks.Tasks } {
     let (political, fills, rails) = (taken.is_new(slot, .Political), taken.is_new(slot, .ModeFills), taken.is_new(slot, .Rails))
     if political || fills || rails || has_ring || passes.lines.fills() {
-        let classes: Option<view map.lines.BorderClasses> = if slot.out(.Political) is .Some(out) && mode.is(.Default) { .Some(out.political[0].classes) } else if slot.out(.ModeFills) is .Some(other) { .Some(other.mode_fills[0].classes) } else { .None }
+        // The lines follow who owns the land, or whom a mode takes for that.
+        let areas: Option<map.lines.BorderAreas> = if slot.out(.Political) is .Some(out) && mode.is(.Default) { .Some(out.political[0].areas()) } else if slot.out(.ModeFills) is .Some(other) { .Some(other.mode_fills[0].areas()) } else { .None }
         let strips: Option<view map.lines.RailStrips> = if slot.out(.Rails) is .Some(out) { .Some(out.rails[0].strips) } else { .None }
-        let _ = passes.lines.take(map.lines.LinesOf.of(given.world), map.lines.LinesHour { classes, classes_stand: !political && !fills && !is_asked_anew, outlines: hour.outlines, strips, are_rails_away: is_away(slot, .Rails), are_rails_due })
+        let _ = passes.lines.take(map.lines.LinesOf.of(given.world), map.lines.LinesHour { areas, areas_stand: !political && !fills && !is_asked_anew, outlines: hour.outlines, strips, are_rails_away: is_away(slot, .Rails), are_rails_due })
     }
     let snow = taken.is_new(slot, .Snow)
     for own in mut passes.snow {
@@ -685,12 +703,14 @@ priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn
     view_.glides.begin(map.reads.routes.GlideFrame { time: times.gliding, hour: turn.hour, head, clock_speed: clock_speed(view_.slot.hour(source.held.history)), speeds, turn_speed, icons, still: times.jumps, starts })
     // Here and not with the rest beside the ground: it takes 40 us of this thread, and there 200 of the one for which the picture waits.
     view_.figures.take(given.world, view_.slot, step)
+    view_.figures.want_plane(turn.flown)
     let follows = step.is_other || starts || view_.figures.has_new_ways
     view_.figures.stand_bridges(given.world, shows, mut view_.passes.lines)
     if flat {
         if follows { view_.figures.follow_units(given.world, view_.slot.hour(source.held.history), mut view_.glides) }
         let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times, shows, selected: turn.marked.units }
-        view_.figures.advance(moves, mut view_.glides)
+        view_.figures.advance_units(moves, mut view_.glides)
+        view_.figures.advance(moves)
         view_.figures.place_person(turn.person, moves)
     } else { view_.left = [FiguresLeft { times, shows, follows, selected: turn.marked.units.to_vec(), person: turn.person, hears: turn.options.sound && turn.options.audio.master > 0.0f32 }] }
     if !given.world.parts.letters.is_empty() {
@@ -704,5 +724,5 @@ priv fn View.move_table(mut view_: View, given: MapGiven, turn: ViewTurn, times:
     let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times, shows, selected: turn.marked.units }
     view_.figures.advance_table(moves)
     let hears = turn.options.sound && turn.options.audio.master > 0.0f32
-    view_.figures.rain(moves, hears)
+    view_.figures.rain(moves, hears, false)
 }

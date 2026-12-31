@@ -39,7 +39,7 @@ priv fn with_the_gate_open(mut kept: Kept, at: collector.projection.At, stretch:
     if industry.lines is .Changed { .. } { changed += 1 }
     if equipment.divisions is .Changed { .. } { changed += 1 }
     if organisations.details is .Changed { .. } { changed += 1 }
-    if modifiers.countries is .Changed { .. } { changed += 1 }
+    if modifiers is .Changed { .. } { changed += 1 }
     // The frame is staged.
     kept.designs.settled()
     changed

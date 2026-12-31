@@ -51,11 +51,12 @@ priv fn fill_boxes(mut out: map.windows.land_combat.host.Bindings, desk: map.win
     for (side, column) in ambiguous { out.refuse("The ${side_name(side)}'s ${column.spoken()} group is not drawn: two ship groups sort equally, and the recording does not hold the game's order between them.") }
     out.naval_entries.clear()
     let without_planes = sea.fill_planes(mut out, id)?
+    let prides: Result<Option<record.derive.Column>, content.Refused> = if groups.any({ g => !g.unknown && g.key.column != .Sunk }) { try pride_column(sea.frame()) } else { .Ok(.None) }
     for group in groups {
         // The side is a number of the recording: one that no battle has must not become a place.
         let side = group.key.side.to_u64()
         if ambiguous.contains((group.key.side, group.key.column)) || (group.key.column == .Carrier && side < 2 && without_planes[side]) { continue }
-        sea.ship_entry(mut out, group, ships, bars)
+        sea.ship_entry(mut out, group, ships, bars, prides)
     }
 }
 /// Who stands for one entry. What cannot be placed is refused by its slot.
@@ -134,7 +135,7 @@ priv fn show_bar(mut values: map.windows.land_combat.host.Values, part: str, val
 }
 priv fn mean(total: i64, count: u64) -> i64 { if count == 0 { 0 } else { share_of(total, count.to_i64().wrapping_mul(ONE)) } }
 
-priv fn Sea.ship_entry(sea: Sea, mut out: map.windows.land_combat.host.Bindings, group: ShipGroup, ships: [record.tables.domains.land.NavalCombatShipRow], bars: bool) {
+priv fn Sea.ship_entry(sea: Sea, mut out: map.windows.land_combat.host.Bindings, group: ShipGroup, ships: [record.tables.domains.land.NavalCombatShipRow], bars: bool, prides: Result<Option<record.derive.Column>, content.Refused>) {
     let first: view record.tables.domains.land.NavalCombatShipRow = ships[group.members[0]]
     let (side, column) = (group.key.side, group.key.column)
     let name = "GFX_navalcombat_ship_icon_unknown"
@@ -163,7 +164,7 @@ priv fn Sea.ship_entry(sea: Sea, mut out: map.windows.land_combat.host.Bindings,
         bind_labels(mut out, mut values, sea.desk.flags, first.owner, group.members.len(), side)
         if column != .Sunk { condition_bars(mut out, mut values, group, ships, bars) }
         if column == .Hidden { show(mut values, "icon_hidden") }
-        match move (try sea.has_pride(group, ships)) {
+        match move (try sea.has_pride(group, ships, prides)) {
             .Ok(false) => ()
             .Ok(true) => {
                 match sea.part.pride {
@@ -205,15 +206,29 @@ priv fn condition_bars(mut out: map.windows.land_combat.host.Bindings, mut value
     }
     show_bar(mut values, "bar_org", mean(organisation, live.len()))
 }
+/// Prepares `CountryCounterInputs.pride_of_the_fleet` once for all ship groups in a battle.
+fn pride_column(frame: record.derive.Frame) -> Option<record.derive.Column> from { frame } fails { content.Refused } {
+    if frame.table(.CountryCounterInputs) is .Some(held) && held.stand.has_rows() {
+        return .Some(held.column(frame.hour, "pride_of_the_fleet") catch { record.Invalid { why } => fail content.Refused { why } })
+    }
+    .None
+}
+/// Resolves a country slot's pride of the fleet from a column prepared once for the battle; of multiple raw country rows the later one counts.
+fn pride_of_slot(prides: Option<record.derive.Column>, raws: [u32], owner: u32) -> u64 fails { content.Refused } {
+    let pride: Option<u64> = .None
+    if prides is .Some(own) { for raw in raws { if own.find(raw.to_u64()) is .Some(at) { pride = .Some(own.number(at).to_u64()) } } }
+    let .Some(found) = pride else { fail content.Refused { why: "roster country $owner has no CountryCounterInputs row" } }
+    found
+}
 /// Whether one of the ships is the pride of its country's fleet. What is missing counts only where none is known to be.
-priv fn Sea.has_pride(sea: Sea, group: ShipGroup, ships: [record.tables.domains.land.NavalCombatShipRow]) -> bool fails { content.Refused } {
+priv fn Sea.has_pride(sea: Sea, group: ShipGroup, ships: [record.tables.domains.land.NavalCombatShipRow], prides: Result<Option<record.derive.Column>, content.Refused>) -> bool fails { content.Refused } {
     let missing: Option<str> = .None
     for at in group.members {
         let row: view record.tables.domains.land.NavalCombatShipRow = ships[at]
         if group.key.column == .Sunk {
             if row.pride != 0 { return true }
         } else if row.live_ship != 0 {
-            match move (try sea.is_pride(row)) {
+            match move (try sea.is_pride(row, prides)) {
                 .Ok(is_proud) => if is_proud { return true }
                 .Err(refusal) => if missing is .None { missing = .Some(refusal.why) }
             }
@@ -222,15 +237,10 @@ priv fn Sea.has_pride(sea: Sea, group: ShipGroup, ships: [record.tables.domains.
     if missing is .Some(why) { fail content.Refused { why: why.clone() } }
     false
 }
-priv fn Sea.is_pride(sea: Sea, row: record.tables.domains.land.NavalCombatShipRow) -> bool fails { content.Refused } {
+priv fn Sea.is_pride(sea: Sea, row: record.tables.domains.land.NavalCombatShipRow, prides: Result<Option<record.derive.Column>, content.Refused>) -> bool fails { content.Refused } {
     let owner = sea.roster_owner(row)?
     let .Some(slot) = sea.desk.links.slot(owner) else { fail content.Refused { why: "roster country $owner has no CountryLinks row" } }
     // Several numbers may stand for the slot. Of two rows the later one counts.
-    let pride: Option<u64> = .None
-    if sea.frame().table(.CountryCounterInputs) is .Some(held) && held.stand.has_rows() {
-        let prides = held.column(sea.frame().hour, "pride_of_the_fleet") catch { record.Invalid { why } => fail content.Refused { why } }
-        for raw in sea.desk.links.raws_of(slot) { if prides.find(raw.to_u64()) is .Some(at) { pride = .Some(prides.number(at).to_u64()) } }
-    }
-    let .Some(own) = pride else { fail content.Refused { why: "roster country $owner has no CountryCounterInputs row" } }
-    own == row.ship
+    let column = match prides { .Ok(own) => own, .Err(refusal) => fail refusal.clone() }
+    pride_of_slot(column, sea.desk.links.raws_of(slot), owner)? == row.ship
 }

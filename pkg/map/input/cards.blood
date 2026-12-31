@@ -169,8 +169,7 @@ fn local_in(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) ->
 fn card_of_stack(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>, at: u32) -> Option<CardUnder> {
     let own: view map.counters.land.LandHit = seen.hits.land.counters()[at.to_u64()]
     let local = local_in(seen, layer)
-    let part: Option<map.counters.land.LandPartHit> = .None
-    for one in seen.hits.land.all_parts() { if one.counter == at && one.contains(local) { part = .Some(one) } }
+    let part = seen.hits.land.part_at(at, local)
     let ask = map.cards.Ask.of_land(own, part, seen.hits.interface)
     let (rect, is_plain) = if part is .Some(one) { (one.rect, one.control == .Normal) } else { (own.unit.rect, true) }
     // The one division of a counter tells more of itself below.
@@ -193,6 +192,11 @@ fn card_of_battle(own: map.reads.combat.Hit, seen: CardSeen, layer: Option<(map.
     match own.selection {
         .Land(id) => icon(.LandBattle(id), seen, layer, own.rect)
         .Naval(id) => icon(.SeaBattle(id), seen, layer, own.rect)
+        .NavalResult(id) => {
+            let reports = seen.hits.sea.reports_of(id)
+            if reports.is_empty() { return .None }
+            icon(.SeaReports([report.id for report in reports]), seen, layer, own.rect)
+        }
         _ => .None
     }
 }

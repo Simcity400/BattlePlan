@@ -18,7 +18,7 @@ priv fn tell_design_parts(mut designs: collector.capture.sampling.Designs, hour:
         groups: if hour.rests.has(.Armies) { .NotRead } else { designs.groups.tell(hour.at, hour.stretch, mut times) }
         losses: designs.losses.tell(hour.at, hour.events, hour.stretch, hour.standing.losses, mut times)
         ships: designs.ships.tell(hour.at, hour.stretch, mut times)
-        subunits: designs.subunits.tell(hour.at_of(.Subunits), hour.stretch, mut times)
+        subunits: designs.subunits.tell(hour.at, hour.stretch, mut times)
         templates: designs.templates.tell(hour.at, hour.stretch, mut times)
     }
 }

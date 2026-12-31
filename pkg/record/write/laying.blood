@@ -22,6 +22,8 @@ struct Laying {
     from: u64
     /// Whether the session ends, so that there is time for smaller sections.
     ends: bool
+    /// Pack finished sections again, but keep all epoch boundaries, even those of oversized epochs.
+    keeps_epochs: bool = false
     groups: Grouping
     /// Whether sections that several epochs share are taken apart, to be shared in another way.
     regroups: bool
@@ -65,8 +67,16 @@ pub struct Shares {
     pub unread: u64
     /// What a stored byte of a state is worth to begin with (`record.layout.KAPPA`).
     pub kappa: u64
+    /// How many hundredths of the recording new states may take.
+    pub states: u64 = MOST_STATES
+    /// How many hundredths larger all of it may get than the Rust app packs it.
+    pub grown: u64 = MOST_GROWN
     /// Which sections may build on an earlier one that holds the same.
     pub builds: Builds
+    /// How hard new sections are packed.
+    pub press: Press
+    /// At most so many threads work at once.
+    pub beside: u64 = MAX_BACKGROUND_SHARES
 }
 
 /// Which columns share sections.
@@ -138,15 +148,18 @@ struct LaidEpoch {
     /// Its parts in the file. None when it is made out of others.
     parts: Vec<record.file.EpochPart>
     is_done: bool
-    /// The epochs in the file that it is made out of.
-    sources: Vec<SourceEpoch>
     /// The raw bytes that it takes, when the lengths of its sections don't tell. 0 when they do.
     raw: u64
+    /// Whether it is written as a page, which opens at any of its hours by itself.
+    is_paged: bool = false
+    /// Whether it lies nowhere in the file, and what it is: whoever puts it into a section takes that.
+    is_new: bool = false
+    made: Option<MadeEpoch> = .None
 }
 
 /// Whether all of the epoch may move, and doesn't share a section already unless those are `regrouped`.
 fn LaidEpoch.is_free(epoch: LaidEpoch, from: u64, regrouped: bool) -> bool {
-    if !epoch.sources.is_empty() { return !epoch.is_done }
+    if epoch.is_new { return !epoch.is_done }
     if epoch.is_done || epoch.parts.is_empty() || (!regrouped && epoch.parts.len() == 1 && epoch.parts[0].section.slot is .Some(_)) { return false }
     for part in epoch.parts {
         if part.section.extent.offset < from || part_of(part.section.extent) is .Some(_) { return false }
@@ -161,10 +174,10 @@ fn LaidEpoch.raw_bytes(epoch: LaidEpoch) -> u64 {
     bytes
 }
 
-fn LaidEpoch.through(epoch: LaidEpoch) -> i32 { if !epoch.sources.is_empty() { epoch.entry.last } else { epoch.parts[epoch.parts.len() - 1].through } }
+fn LaidEpoch.through(epoch: LaidEpoch) -> i32 { if epoch.is_new { epoch.entry.last } else { epoch.parts[epoch.parts.len() - 1].through } }
 
 fn LaidEpoch.changes(epoch: LaidEpoch) -> u32 {
-    if !epoch.sources.is_empty() { return epoch.entry.changes }
+    if epoch.is_new { return epoch.entry.changes }
     let changes: u32 = 0
     for part in epoch.parts { changes += part.changes }
     changes
@@ -173,12 +186,12 @@ fn LaidEpoch.changes(epoch: LaidEpoch) -> u32 {
 /// Whether it lies in the file as format 1 writes it.
 fn LaidEpoch.is_early(epoch: LaidEpoch) -> bool { !epoch.parts.is_empty() && epoch.parts[0].coding.is_early() }
 
-fn LaidEpoch.stretch(epoch: LaidEpoch) -> Stretch { Stretch { entry: epoch.entry, parts: epoch.parts.clone(), from: 0, sources: epoch.sources.clone() } }
+fn LaidEpoch.stretch(mut epoch: LaidEpoch) -> Stretch { Stretch { entry: epoch.entry, parts: epoch.parts.clone(), from: 0, made: std.mem.replace(mut epoch.made, .None), is_paged: epoch.is_paged } }
 
 /// Puts the whole epoch into one section, which it may share.
 fn LaidEpoch.move_to(mut epoch: LaidEpoch, extent: record.file.Extent, slot: Option<u16>) {
     epoch.parts = [record.file.EpochPart { after: epoch.entry.first, through: epoch.through(), changes: epoch.changes(), section: record.file.SectionRef { extent, slot }, coding: .Compact }]
-    epoch.sources = []
+    epoch.is_new = false
     epoch.is_done = true
 }
 
@@ -220,19 +233,19 @@ struct LaidList {
 
 fn LaidList.of(column: u64, year: Option<u64>, epochs: record.file.EpochList) -> LaidList {
     let list = LaidList { column, year, epochs: [] }
-    for entry in epochs.entries { list.epochs.push(LaidEpoch { entry, parts: epochs.parts_of(entry).to_vec(), is_done: false, sources: [], raw: 0 }) }
+    for entry in epochs.entries { list.epochs.push(LaidEpoch { entry, parts: epochs.parts_of(entry).to_vec(), is_done: false, raw: 0, is_paged: entry.is_page() }) }
     list
 }
 
 fn LaidList.epoch_list(list: LaidList) -> record.file.EpochList {
     let epochs = record.file.EpochList.new()
-    for epoch in list.epochs { epochs.add(epoch.entry, epoch.parts) }
+    for epoch in list.epochs { epochs.add(epoch.entry.in_form(epoch.is_paged), epoch.parts) }
     epochs
 }
 
 /// Moves what may move of an epoch, joined to one part. What lies before `from` stays.
 fn Laying.move_epoch(mut laying: Laying, kind: record.file.ColumnKind, mut epoch: LaidEpoch, role: Role) fails { record.file.Refused } {
-    if !epoch.sources.is_empty() || epoch.is_early() || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
+    if epoch.is_new || epoch.is_early() || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
         let extent = laying.work(role, .Join { kind, stretch: epoch.stretch() })
         return epoch.move_to(extent, .None)
     }

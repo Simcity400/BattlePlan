@@ -49,20 +49,17 @@ pub fn ask_within(name: str, wire: std.json.Value, within: u64, is_over: () -> b
 /// The same with notes on the way, each given to `note` on this task. Without `within` it lasts until the other end says no more.
 fn listen(name: str, wire: std.json.Value, within: Option<u64>, is_over: () -> bool, note: std.json.Value -> ()) -> std.json.Value needs { Asking } fails { Silence } {
     let stopper = agent.channel.Stopper.new() catch { broken => fail .Broken(broken.why.clone()) }
-    let ender = stopper.share()
     let cancel = agent.channel.Cancel.new()
     let back = std.sync.Channel.unbounded<Back>()
-    let heard = provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
-        let asking = fork {
-            let answer = try agent.channel.ask_cancellable(name, wire, CONNECTS, .Some(stopper), cancel) { own => { let _ = back.send(.Note(own.clone())) } }
-            let _ = back.send(.Answer(answer))
-        }
+    let heard = sys.called.beside({ =>
+        let answer = try agent.channel.ask_cancellable(name, wire, CONNECTS, .Some(stopper), cancel) { own => { let _ = back.send(.Note(own.clone())) } }
+        let _ = back.send(.Answer(answer))
+    }) { =>
         let heard = try heard_from(back, within, is_over, note)
         // The one who asks is in a read that nobody else ends.
-        ender.stop()
-        std.tasks.Task.join_ok(move asking)
+        stopper.share().stop()
         heard
-    } }
+    }
     stopper.close()
     back.release()
     heard?

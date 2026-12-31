@@ -1,0 +1,24 @@
+{
+ "about": "An older recording says so, is updated in place by a command and by its button, keeps its date and leaves nothing beside it; one of a newer BattlePlan is told and left alone",
+ "from": [],
+ "ours": true,
+ "recordings": {"north": "campaign-north", "older": "campaign-older", "alpha": "campaign-alpha"},
+ "steps": [
+  {"copy": ["$(north)", "$(run)/library/old.battleplan"]},
+  {"copy": ["$(older)", "$(run)/library/pressed.battleplan"]},
+  {"copy": ["$(alpha)", "$(run)/library/newer.battleplan"]},
+  {"patch": "$(run)/library/old.battleplan", "at": 8, "hex": "07000000"},
+  {"patch": "$(run)/library/pressed.battleplan", "at": 8, "hex": "07000000"},
+  {"patch": "$(run)/library/newer.battleplan", "at": 8, "hex": "e7030000"},
+  [["library", "list", "--folder", "$(run)/library"], "{each.name: each.format for each in it.recordings} == {'old': 'upgradable', 'pressed': 'upgradable', 'newer': 'newer'}"],
+  {"check": ["before = modified(run + '/library/old.battleplan')"]},
+  [["recording", "upgrade", "$(run)/library/old.battleplan"], "it.upgraded and it.bytes > 0", "modified(run + '/library/old.battleplan') == before"],
+  [["recording", "upgrade", "$(run)/library/old.battleplan"], "not it.upgraded"],
+  [["recording", "upgrade", "$(run)/library/newer.battleplan"], "fails recording.newerFormat"],
+  {"play": [[{"app": {"Go": "Map"}}], 1, "settle", 2, {"snapshot": "listed"}, {"press": "Update recording format, pressed"}, 1, "settle", 1, "settle", 2, {"snapshot": "updated"}], "with": ["--library", "$(run)/library", "--game", "$(run)/no-game", "--user", "$(run)/no-user"],
+   "so": [
+    "on(listed, 'Update recording format, pressed') and on(listed, 'Needs a newer BattlePlan') and not on(listed, 'Update recording format, old')",
+    "not on(updated, 'Update recording format, pressed')"]},
+  [["library", "list", "--folder", "$(run)/library"], "{each.name: each.format for each in it.recordings} == {'old': 'current', 'pressed': 'current', 'newer': 'newer'}", "len([name for name in listing(run + '/library') if name != 'recording-names.lock']) == 3"]
+ ]
+}

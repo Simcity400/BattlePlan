@@ -245,9 +245,8 @@ priv fn officers(defines: content.defines_values.Defines) -> Vec<str> fails { co
 priv fn Given.read_characters(given: Given) -> Piece needs { Reading } {
     let advisors: Result<content.names.characters.Characters, str> = given.own.look(.Ideas) { piece => match piece { .Ideas(held) => .Ok(advisors_in(held.view()).to_owned()), _ => .Err(piece.refusal().why) } }
     let own = match move advisors { .Ok(own) => own, .Err(why) => return .Refused(why) }
-    let files = match given.political({ names => try content.names.characters.read_files(given.layers, names) }) { .Ok(files) => files, .Err(why) => return .Refused(why) }
-    let (merged, _) = content.names.characters.merge_files(own, files)
-    .Characters(Box.new(merged.to_static_lookup()))
+    let read = given.political({ names => try content.names.characters.StaticCharacters.held(given.layers, names, own) })
+    match move read { .Ok(still) => .Characters(Box.new(still)), .Err(why) => .Refused(why) }
 }
 
 /// Reads the lightweight hidden-event index once, plus only the full events that somebody asked for.
@@ -382,7 +381,7 @@ fn claim(mut owners: std.BTreeMap<u32, Result<u32, str>>, province: u32, id: u32
     if owners.contains(province) { owners.insert(province, .Err("Province $province belongs to multiple content $kind")) } else { owners.insert(province, .Ok(id)) }
 }
 priv fn Given.read_areas(given: Given) -> Piece needs { Reading } {
-    let regions = match given.plain("strategic regions", try given.layers.recorded_only().kept("regions", "3", { stack => try content.map.regions.read(stack) })) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    let regions = match given.plain("strategic regions", try given.layers.recorded_only().kept("regions", "4", { stack => try content.map.regions.read(stack) })) { .Ok(own) => own, .Err(why) => return .Refused(why) }
     // The map and the scripts get them too, and don't ask by themselves.
     regions.hold_names(given.layers.unsure(["map/strategicregions"]))
     let of_province: std.BTreeMap<u32, Result<u32, str>> = std.BTreeMap.new()

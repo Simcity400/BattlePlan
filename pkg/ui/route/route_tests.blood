@@ -50,10 +50,10 @@ test "a drag begins where it was pressed and is lost when the system takes the p
     assert !r.is_dragged(key("slider")) && lost.any { one => if one is .DragEnded { is_lost, .. } { is_lost } else { false } }
 }
 test "a finger drags in a field only once the field has the keyboard" {
-    for (sense, drags) in [(Sense.TAPPED_FIELD, false), (Sense.FIELD, true)] {
+    for drags in [false, true] {
         let r = Router.new()
         let bar = Layer.new(key("bar"))
-        bar.places = [place("name", 0.0, 0.0, sense)]
+        bar.places = [place("name", 0.0, 0.0, Sense.FIELD)]
         let layers = [bar]
         let told: Vec<Told> = []
         if drags { r.focus(layers, .Some(key("name")), mut told) }
@@ -61,6 +61,50 @@ test "a finger drags in a field only once the field has the keyboard" {
         let _ = after(mut r, layers, [.Moved(point(18.0, 5.0))], 1.1)
         assert r.is_dragged(key("name")) == drags && r.has_keys(key("name")) == drags
     }
+}
+priv fn finger(touch: window.input.Touch, x: f32, y: f32) -> window.input.Event { .Finger { finger: 7, touch, at: point(x, y) } }
+/// How far down the wheel events among them go; nothing where there are none.
+priv fn scrolled(told: Vec<Told>) -> Option<f32> {
+    let by: Option<f32> = .None
+    for one in told { if one is .Wheel { by: way, unit: .Points, .. } { by = .Some((by ?? 0.0) + way.y) } }
+    by
+}
+test "a finger scrolls what it came down on, a button or a widget too, clicks nothing by that, and what it throws comes to rest" {
+    for (x, y) in [(5.0f32, 5.0f32), (5.0, 55.0)] {
+        let (r, layers) = (Router.new(), page())
+        let _ = after(mut r, layers, [finger(.Down, x, y), .Moved(point(x, y)), button(x, y, true)], 1.0)
+        assert scrolled(after(mut r, layers, [finger(.Moved, x, y - 3.0), .Moved(point(x, y - 3.0))], 1.01)) is .None
+        assert scrolled(after(mut r, layers, [finger(.Moved, x, y - 10.0), .Moved(point(x, y - 10.0))], 1.02)) == .Some(-10.0)
+        assert scrolled(after(mut r, layers, [finger(.Moved, x, y - 30.0), .Moved(point(x, y - 30.0))], 1.04)) == .Some(-20.0)
+        let told = after(mut r, layers, [finger(.Up, x, y - 30.0), button(x, y - 30.0, false)], 1.05)
+        assert !has_click(told, "a", 1) && r.due(1.05) == .Some(0.0)
+        let _ = after(mut r, layers, [.Left], 1.05)
+        let (far, now): (f32, f64) = (0.0, 1.05)
+        for _ in 0u64..200 {
+            now += 0.016
+            far += scrolled(after(mut r, layers, [], now)) ?? 0.0
+        }
+        // From 600 points a second, which 1000 a second less brings to rest behind 180 points.
+        assert far < -160.0 && far > -185.0 && r.due(now) is .None
+    }
+}
+test "a finger that rested throws nothing, one on a slider or on a widget of a window scrolls nothing, and a mouse never does" {
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [finger(.Down, 5.0, 5.0), .Moved(point(5.0, 5.0)), button(5.0, 5.0, true)], 1.0)
+    assert scrolled(after(mut r, layers, [finger(.Moved, 5.0, 45.0), .Moved(point(5.0, 45.0))], 1.05)) == .Some(40.0)
+    let _ = after(mut r, layers, [finger(.Up, 5.0, 45.0), button(5.0, 45.0, false)], 1.5)
+    assert r.due(1.5) is .None
+    let _ = after(mut r, layers, [finger(.Down, 50.0, 5.0), .Moved(point(50.0, 5.0)), button(50.0, 5.0, true)], 2.0)
+    assert scrolled(after(mut r, layers, [finger(.Moved, 50.0, 45.0), .Moved(point(50.0, 45.0))], 2.05)) is .None && r.is_dragged(key("slider"))
+    let _ = after(mut r, layers, [finger(.Up, 50.0, 45.0), button(50.0, 45.0, false)], 2.1)
+    let covered = Layer { cover: .Some(draw.marks.Rect.of(0.0, 40.0, 60.0, 80.0)), ..Layer.new(key("window")) }
+    covered.places = [place("inside", 0.0, 50.0, Sense.INNER)]
+    let (own, windows) = (Router.new(), [covered])
+    let _ = after(mut own, windows, [finger(.Down, 5.0, 55.0), .Moved(point(5.0, 55.0)), button(5.0, 55.0, true)], 1.0)
+    assert scrolled(after(mut own, windows, [finger(.Moved, 5.0, 75.0), .Moved(point(5.0, 75.0))], 1.05)) is .None
+    let mouse = Router.new()
+    let _ = after(mut mouse, layers, [button(5.0, 5.0, true)], 1.0)
+    assert scrolled(after(mut mouse, layers, [.Moved(point(5.0, 45.0))], 1.05)) is .None
 }
 test "the first finger of all gives a field the keyboard when it is lifted, not when it comes down" {
     let (r, layers) = (Router.new(), page())
@@ -90,7 +134,7 @@ test "a widget covered by an expansion loses its press and takes the first click
     let pressed = after(mut r, layers, [button(5.0, 55.0, true)], 0.02)
     let released = after(mut r, layers, [button(5.0, 55.0, false)], 0.03)
     assert pressed.any { one => one is .Into { key: on, what: .Pressed { .. } } && on == key("widget") }
-    assert released.any { one => one is .Into { key: on, what: .Released { .. } } && on == key("widget") }
+    assert released.any { one => one is .Into { key: on, what: .Released { is_lost: false, .. } } && on == key("widget") }
 }
 test "under a pointer that rests lies what the page shows now, not what it showed when the pointer moved" {
     let (r, layers) = (Router.new(), page())
@@ -345,13 +389,18 @@ test "leaving the window or letting go releases a pressed inner widget" {
     let (r, layers) = (Router.new(), page())
     let _ = after(mut r, layers, [button(5.0, 55.0, true)], 1.0)
     let left = after(mut r, layers, [.Left], 1.1)
-    assert left.any { one => one is .Into { key: on, what: .Released { button: .Primary, .. } } && on == key("widget") }
+    assert left.any { one => one is .Into { key: on, what: .Released { button: .Primary, is_lost: true, .. } } && on == key("widget") }
     assert r.inner is .None && r.holder is .None && !r.down[0]
     let _ = after(mut r, layers, [button(5.0, 55.0, true)], 2.0)
     let lost: Vec<Told> = []
     r.let_go(mut lost)
-    assert lost.any { one => one is .Into { key: on, what: .Released { button: .Primary, .. } } && on == key("widget") }
+    assert lost.any { one => one is .Into { key: on, what: .Released { button: .Primary, is_lost: true, .. } } && on == key("widget") }
     assert r.inner is .None && r.holder is .None && !r.down[0]
+    let right = window.input.Event.Button { at: point(5.0, 55.0), button: .Secondary, pressed: true, mods: PLAIN }
+    let _ = after(mut r, layers, [right], 3.0)
+    let away = after(mut r, layers, [.Focused(false)], 3.1)
+    assert away.any { one => one is .Into { key: on, what: .Released { button: .Secondary, is_lost: true, .. } } && on == key("widget") }
+    assert r.inner is .None && r.holder is .None && !r.down[1]
 }
 
 test "drop_gone_focus clears focus when a control leaves the screen and keeps focus while it stays" {

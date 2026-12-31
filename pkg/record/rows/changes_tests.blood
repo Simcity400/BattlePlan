@@ -94,6 +94,25 @@ test "what is not recorded is never written, and the refusal names the row and t
     assert (try put_row_cells(inside, 6, mut cells)) is .Err(record.Invalid { why }) && why == "row 64 column scope.part: nested field not recorded"
 }
 
+test "what a look has packed is written as if it were packed again, wherever the cell stands" {
+    let row = lacking(.Value(57), .Value(.Some(4)))
+    row.note = "behind it"
+    row.part = .Value([.Value(1), .Value(9), .Value(200)])
+    for columns in [2u64, 3, 10, 15, 13] {
+        let told = ToldChanges.new()
+        told.changed.push(ToldRow { row: 0, slot: 0, columns })
+        told.firsts.push(0)
+        if columns & 2 != 0 {
+            Value.put(row.part, mut told.packed.bytes)?
+            told.packed.cells.push(PackedCell { column: 1, from: 0, to: told.packed.bytes.len() })
+        }
+        let (kept, anew) = (Cells.new(), Cells.new())
+        told.write_cells(0, row, columns, mut kept)?
+        put_row_cells(row, columns, mut anew)?
+        assert kept.states == anew.states && kept.numbers == anew.numbers && kept.ends == anew.ends && kept.heap.view_of() == anew.heap.view_of()
+    }
+}
+
 priv fn change(new: [LackingRow], old: [LackingRow]) -> Vec<u8> fails { record.Invalid } {
     let out = std.bytes.Bytes.new()
     let _ = put_changes_from(new, old, mut out)?

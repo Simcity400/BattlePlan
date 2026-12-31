@@ -24,7 +24,10 @@ priv fn Camera.flies_as(camera: Camera, other: Camera) -> bool {
 
 /// The history that the map shows.
 @derive(Eq, game.json.Serde)
-pub struct Showing { pub recording: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub branch: u64, pub revision: str, pub joins: std.BTreeMap<str, str> }
+pub struct Showing { pub recording: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub branch: u64, pub revision: str, pub joins: std.BTreeMap<str, str>, pub is_start: bool = false }
+pub fn Showing.starting(hour: Option<i32>) -> Showing {
+    Showing { is_start: true, recording: settings.campaigns.RecordingId { text: "" }, path: settings.paths.Path { text: "" }, branch: (hour ?? 0).to_u64(), revision: "", joins: std.BTreeMap.new() }
+}
 pub fn Showing.of(open: settings.campaigns.Opened) -> Showing { Showing { recording: open.recording.id.clone(), path: open.recording.path.clone(), branch: open.branch, revision: open.recording.revision.clone(), joins: open.joins.clone() } }
 /// Whether it is exactly what this campaign shows.
 pub fn Showing.is_of(showing: Showing, open: settings.campaigns.Opened) -> bool { showing.is_history_of(open) && showing.branch == open.branch && showing.path == open.recording.path }
@@ -32,7 +35,10 @@ pub fn Showing.is_of(showing: Showing, open: settings.campaigns.Opened) -> bool 
 pub fn Showing.is_history_of(showing: Showing, open: settings.campaigns.Opened) -> bool { showing.recording == open.recording.id && showing.revision == open.recording.revision && showing.joins == open.joins }
 priv fn Showing.same_campaign(showing: Showing, other: Showing) -> bool { showing.recording == other.recording && showing.joins == other.joins }
 /// Another state of the same file is the same history with more hours: an open map goes over to it (`App.take_newer` in app/turn/rounds.blood). A copy that lies elsewhere has to be the same state.
-pub fn Showing.same_history(showing: Showing, other: Showing) -> bool { showing.same_campaign(other) && (showing.revision == other.revision || showing.path == other.path) }
+pub fn Showing.same_history(showing: Showing, other: Showing) -> bool {
+    if showing.is_start || other.is_start { return showing.is_start && other.is_start && showing.branch == other.branch }
+    showing.same_campaign(other) && (showing.revision == other.revision || showing.path == other.path)
+}
 
 @derive(Eq)
 pub enum MapView { Closed, Creating { token: settings.machine.Token }, Ready { token: settings.machine.Token }, Failed { why: str } }
@@ -220,7 +226,8 @@ priv fn Map.show(mut map: Map, next: Option<Showing>) -> Vec<MapEffect> fails { 
     let live: Vec<MapEffect> = []
     if map.awaited() is .Some(token) { live.push(.Destroy { token }) }
     if !is_same && map.end_parked() is .Some(ended) { live.push(ended) }
-    if !is_same_campaign {
+    let compares = map.showing is .Some(own) && next is .Some(other) && (own.is_start || other.is_start)
+    if !is_same_campaign && !compares {
         map.kept = nothing_kept()
         map.occupation = false
         map.other_mode = OCCUPATION_MODE

@@ -17,7 +17,7 @@ namespace app.turn
 /// Waits for a hand of its own on the recording. `number`: by which its answers find it. `token`: of the export that the state knows; none for a film that only measures how many bits the job of the
 /// dialog needs.
 linear struct FilmWait {
-    number: u64, token: Option<settings.machine.Token>, role: settings.campaigns.Role, recipe: app.film.Recipe, came: std.sync.Channel<Apart>
+    number: u64, token: Option<settings.machine.Token>, role: settings.campaigns.Role, source: settings.machine.Token, recipe: app.film.Recipe, came: std.sync.Channel<Apart>
     /// The opening while we wait for the keeper to compare the installed files.
     comparing: Option<settings.machine.Token>
 }
@@ -70,7 +70,8 @@ fn StillRead.put(move read: StillRead, mut base: Vec<StillBase>, mut hours: Vec<
     match move read {
         .Not { why, .. } => .Some(why)
         .Of(own) => {
-            let StillFresh { base: fresh, hours: own_hours } = move own
+            let StillFresh { base: fresh, hours: own_hours, interface, .. } = move own
+            for edit in move interface { edit.close() }
             for one in move fresh { base.push_linear(move one) }
             hours.push_linear(move own_hours)
             .None
@@ -99,6 +100,8 @@ linear struct Films {
     runs: Vec<FilmRun>
     apart: Vec<FilmApart>
     left: Vec<FilmLeft>
+    /// Campaigns closed or replaced while a film is still waiting for its hand.
+    retiring: Vec<Held>
     preview: Option<settings.machine.Token> = .None
     preview_of: Option<PreviewSource> = .None
     gestures: Vec<settings.export.Gesture> = []
@@ -106,6 +109,8 @@ linear struct Films {
     numbers: u64 = 0
     /// The film that measures for the job of the dialog. What another one has measured counts for nothing.
     measuring: Option<u64> = .None
+    /// Numbers of films whose stop was requested here (or already reported by `end_run`), so an unexpected `GivenUp` can still fail the export.
+    stopped: Vec<u64> = []
     no_map: Option<str> = .None
     next: Option<f64> = .None
     theme: Vec<draw.style.Theme> = []
@@ -124,10 +129,10 @@ linear struct Films {
     catalogue_art: Option<draw.marks.ArtId> = .None
     is_preview_held: bool = false
 }
-fn Films.new() -> Films { Films { studio: app.film.Studio.new(), stills: app.film.Stills.new(), waits: Vec.new_linear(), runs: Vec.new_linear(), apart: Vec.new_linear(), left: Vec.new_linear() } }
+fn Films.new() -> Films { Films { studio: app.film.Studio.new(), stills: app.film.Stills.new(), waits: Vec.new_linear(), runs: Vec.new_linear(), apart: Vec.new_linear(), left: Vec.new_linear(), retiring: Vec.new_linear() } }
 /// Behind `App.end_films`, which has given back all that lay on the card.
 fn Films.close(move films: Films) needs { Drawing } {
-    let Films { studio, stills, waits, runs, apart, left, .. } = move films
+    let Films { studio, stills, waits, runs, apart, left, retiring, .. } = move films
     studio.drop()
     let ring = wgpu.Ring.new()
     stills.close(mut ring)
@@ -143,6 +148,7 @@ fn Films.close(move films: Films) needs { Drawing } {
         let FilmLeft { partial, .. } = move one
         partial.discard()
     }
+    for one in move retiring { Errands.throw_away(.Held(move one)) }
 }
 /// Whether something here needs the still map, also while the window shows none.
 fn Films.wants_map(films: Films) -> bool {
@@ -325,11 +331,12 @@ priv fn App.film_phase(mut a: App, waits: FilmWait, phase: settings.export.Phase
 priv fn App.start_film(mut a: App, token: Option<settings.machine.Token>, move recipe: app.film.Recipe) -> Option<str> needs { Drawing } {
     let .Some(role) = recipe.job.bound_role(a.state.campaigns()) else { return .Some(app.film.NOT_OPEN.clone()) }
     let .Some(at) = a.place_of(role) else { return .Some(app.film.NOT_OPEN.clone()) }
+    let source = a.own.held[at].token
     a.own.films.numbers += 1
     if token is .None { a.own.films.measuring = .Some(a.own.films.numbers) }
     let waits = FilmWait {
-        number: a.own.films.numbers, token, role, recipe: move recipe, came: std.sync.Channel.unbounded<Apart>()
-        comparing: .Some(a.own.held[at].token)
+        number: a.own.films.numbers, token, role, source, recipe: move recipe, came: std.sync.Channel.unbounded<Apart>()
+        comparing: .Some(source)
     }
     if !a.ask_for_film(mut waits) {
         waits.drop()
@@ -339,19 +346,27 @@ priv fn App.start_film(mut a: App, token: Option<settings.machine.Token>, move r
     a.own.films.waits.push_linear(move waits)
     .None
 }
-/// The opening, revision and joins must still match. The comparison may have supplied a new mount of the same campaign.
+/// The opening must still be the one that the film was begun on. The comparison may have supplied a new mount of the same campaign, and the recorder may have saved.
 priv fn App.ask_for_film(mut a: App, mut waits: FilmWait) -> bool needs { Drawing } {
-    let .Some(at) = a.place_of(waits.role) else { return false }
-    if waits.comparing != .Some(a.own.held[at].token) || waits.recipe.job.bound_role(a.state.campaigns()) != .Some(waits.role) { return false }
-    if a.own.held[at].waits_for_film_files() { return true }
+    if a.place_of(waits.role) is .Some(at) && a.own.held[at].token == waits.source {
+        if waits.comparing != .Some(waits.source) { return false }
+        if a.own.held[at].waits_for_film_files() { return true }
+        waits.comparing = .None
+        return a.lend_film_token(waits.role, waits.source, waits.recipe.job.branch, !waits.recipe.job.drawn().is_empty(), waits.came.sink())
+    }
+    let .Some(ret) = a.retiring_at(waits.source) else { return false }
+    if waits.comparing != .Some(waits.source) { return false }
+    if a.own.films.retiring[ret].waits_for_film_files() { return true }
     waits.comparing = .None
-    a.lend_film(waits.role, waits.recipe.job.branch, !waits.recipe.job.drawn().is_empty(), waits.came.sink())
+    a.lend_film_token(waits.role, waits.source, waits.recipe.job.branch, !waits.recipe.job.drawn().is_empty(), waits.came.sink())
 }
 /// Step 1, behind `finish_lending`.
 fn App.begin_films(mut a: App) needs { Drawing } {
-    if a.own.films.waits.is_empty() { return }
-    let all = std.mem.replace(mut a.own.films.waits, Vec.new_linear())
-    for one in move all { a.begin_film(move one) }
+    if !a.own.films.waits.is_empty() {
+        let all = std.mem.replace(mut a.own.films.waits, Vec.new_linear())
+        for one in move all { a.begin_film(move one) }
+    }
+    a.tidy_retiring()
 }
 priv fn App.begin_film(mut a: App, move waits: FilmWait) needs { Drawing } {
     if waits.comparing is .Some(_) {
@@ -382,9 +397,13 @@ priv fn App.begin_film(mut a: App, move waits: FilmWait) needs { Drawing } {
             a.clock.is_due = true
         }
         .Err(_) => {
-            if a.lends_film(waits.role) { return a.own.films.waits.push_linear(move waits) }
+            if a.lends_film(waits.source) { return a.own.films.waits.push_linear(move waits) }
             let token = waits.token
-            let why: Option<str> = if a.place_of(waits.role) is .Some(at) { a.own.held[at].no_content.clone() } else { .None }
+            let why: Option<str> = if a.place_of(waits.role) is .Some(at) && a.own.held[at].token == waits.source {
+                a.own.held[at].no_content.clone()
+            } else if a.retiring_at(waits.source) is .Some(ret) {
+                a.own.films.retiring[ret].no_content.clone()
+            } else { .None }
             waits.drop()
             if why is .Some(reason) { return a.film_has_failed(token, dash.countries.unread(reason)) }
             a.film_has_failed(token, app.film.NOT_OPEN)
@@ -405,26 +424,71 @@ priv fn App.begin_apart(mut a: App, move waits: FilmWait, move apart: Apart) nee
     a.own.films.apart.push_linear(FilmApart { number, token: own, stops: stops.share() })
     Errands.film(.Apart { number, token: own, film: app.film.FilmBeside.of(move recipe, move held, move card, a.design, a.resolving()), stops: move stops })
 }
-/// Whether a hand is still on its way to a film of this campaign.
-priv fn App.lends_film(a: App, role: settings.campaigns.Role) -> bool {
-    for at in 0..a.own.lending.len() { if a.own.lending[at].role == role && a.own.lending[at].to is .Film(_, _) { return true } }
+/// Whether a hand is still on its way to a film of this opening.
+priv fn App.lends_film(a: App, token: settings.machine.Token) -> bool {
+    for at in 0..a.own.lending.len() { if a.own.lending[at].to is .Film(source, _) && source.token == token { return true } }
     false
+}
+fn App.retiring_at(a: App, token: settings.machine.Token) -> Option<u64> {
+    for i in 0..a.own.films.retiring.len() { if a.own.films.retiring[i].token == token { return .Some(i) } }
+    .None
+}
+priv fn App.needs_held_for_films(a: App, token: settings.machine.Token) -> bool {
+    for at in 0..a.own.films.waits.len() { if a.own.films.waits[at].source == token { return true } }
+    a.lends_film(token)
+}
+/// Keeps a closed or replaced campaign alive while an export is still waiting to borrow a hand from it.
+fn App.retire_held(mut a: App, move held: Held) needs { Drawing } {
+    if a.needs_held_for_films(held.token) { return a.own.films.retiring.push_linear(move held) }
+    if held.is_away() {
+        for piece in move std.mem.replace(mut a.own.awaiting, Vec.new_linear()) {
+            if piece.token == held.token { piece.discard() } else { a.own.awaiting.push_linear(move piece) }
+        }
+    }
+    Errands.throw_away(.Held(move held))
+}
+/// Throws away any retiring campaign whose pending film loans have all finished or been cancelled.
+fn App.tidy_retiring(mut a: App) needs { Drawing } {
+    if a.own.films.retiring.is_empty() { return }
+    let all = std.mem.replace(mut a.own.films.retiring, Vec.new_linear())
+    for one in move all { a.retire_held(move one) }
 }
 priv fn App.film_has_failed(mut a: App, token: Option<settings.machine.Token>, why: str) needs { Drawing } {
     if token is .Some(own) { let _ = a.act(.Export(.NotFinished(settings.export.NotFinished { token: own, why: why.clone(), partial: .None }))) } else { a.own.films.studio.measured(.Err(why.clone())) }
 }
+priv fn Films.note_stopped(mut films: Films, number: u64) { if !films.stopped.contains(number) { films.stopped.push(number) } }
+priv fn Films.take_stopped(mut films: Films, number: u64) -> bool {
+    let .Some(at) = films.stopped.find_index({ own => own == number }) else { return false }
+    let _ = try films.stopped.remove(at)
+    true
+}
 /// Given up: by the user, or because the dialog asks about another job by now. Its next step ends it, and with it the encoder's program.
 priv fn App.stop_film(mut a: App, token: Option<settings.machine.Token>) needs { Drawing } {
-    for at in 0..a.own.films.runs.len() { if a.own.films.runs[at].token == token { a.own.films.runs[at].film.give_up() } }
-    for at in 0..a.own.films.apart.len() { if token == .Some(a.own.films.apart[at].token) { a.own.films.apart[at].give_up() } }
+    for at in 0..a.own.films.runs.len() {
+        if a.own.films.runs[at].token == token {
+            let number = a.own.films.runs[at].number
+            a.own.films.runs[at].film.give_up()
+            a.own.films.note_stopped(number)
+        }
+    }
+    for at in 0..a.own.films.apart.len() {
+        if token == .Some(a.own.films.apart[at].token) {
+            let number = a.own.films.apart[at].number
+            a.own.films.apart[at].give_up()
+            a.own.films.note_stopped(number)
+        }
+    }
     let all = std.mem.replace(mut a.own.films.waits, Vec.new_linear())
     for one in move all { if one.token == token { one.drop() } else { a.own.films.waits.push_linear(move one) } }
+    a.tidy_retiring()
 }
 /// One that can't go on, and why, for the state.
 priv fn App.end_run(mut a: App, at: u64, why: str) needs { Drawing } {
     if a.own.films.runs[at].is_told { return }
+    let number = a.own.films.runs[at].number
     a.own.films.runs[at].is_told = true
     a.own.films.runs[at].film.give_up()
+    a.own.films.note_stopped(number)
     let token = a.own.films.runs[at].token
     a.film_has_failed(token, why)
 }
@@ -454,8 +518,10 @@ priv fn App.forget_left(mut a: App, token: Option<settings.machine.Token>) needs
 
 // What comes of them.
 
+priv const UNEXPECTED_STOP: str = "This export stopped before it finished"
 /// The reel is done. `bytes`: how large the file is.
 fn App.film_has_ended(mut a: App, number: u64, token: Option<settings.machine.Token>, move end: app.film.FilmEnd, bytes: Option<u64>, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    let was_stopped = a.own.films.take_stopped(number)
     let others = std.mem.replace(mut a.own.films.apart, Vec.new_linear())
     for one in move others { if one.number == number { one.release() } else { a.own.films.apart.push_linear(move one) } }
     // Of one that measured for another job nobody wants to know.
@@ -472,7 +538,9 @@ fn App.film_has_ended(mut a: App, number: u64, token: Option<settings.machine.To
             queue.push(.Export(.Finished(settings.export.FinishedFile { token: own, output: settings.paths.Path.of(film.path), warnings: film.warnings.clone(), bytes, size: .Some(film.size) })))
         }
         .Measured(need) => if !is_told { a.own.films.studio.measured(.Ok(need)) }
-        .GivenUp => {}
+        .GivenUp => if !was_stopped && !is_told {
+            if token is .Some(own) { queue.push(.Export(.NotFinished(settings.export.NotFinished { token: own, why: UNEXPECTED_STOP.clone(), partial: .None }))) } else { a.own.films.studio.measured(.Err(UNEXPECTED_STOP.clone())) }
+        }
         .Failed(why) => {
             let through: Option<i32> = if partials.is_empty() { .None } else { .Some(partials[0].through) }
             if token is .Some(own) { if !is_told { queue.push(.Export(.NotFinished(settings.export.NotFinished { token: own, why: why.why.clone(), partial: through }))) } } else if !is_told { a.own.films.studio.measured(.Err(why.why.clone())) }
@@ -760,7 +828,7 @@ priv fn App.tell_chosen(mut a: App, at: u64) needs { Drawing } {
     let role = a.own.held[at].role
     let player: Option<u32> = if a.state.campaigns().shown_in(role) is .Some(shown) { shown.branch.player_slot } else { .None }
     let track = dash.page.Track {
-        kinds: a.kinds, catalogue: a.state.pages().catalogue(), role, era: a.own.held[at].era, line, branch, extent, follow: a.own.held[at].follow, player, countries: first(a.own.held[at].listed), groups: a.own.held[at].known_groups
+        kinds: a.kinds, catalogue: a.state.pages().catalogue(), role, era: a.own.held[at].era, line, branch, extent, follow: a.own.held[at].follow, player, countries: a.own.held[at].told_list(a.own.held[at].campaign.lines[line].id), groups: a.own.held[at].known_groups
         colours: a.state.notes().value().country_colours(recording), naming: key.naming, edition: key.edition
     }
     let shows_hidden = a.state.settings().value().show_hidden

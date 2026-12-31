@@ -11,6 +11,11 @@ pub struct Rails {
     priv keys: Vec<u64> = []
     priv values: Vec<i64> = []
     priv is_source: Vec<bool> = []
+    /// The rows that the network was made of, and whether it was made of all three tables.
+    priv edges: map.hour.SeenCells
+    priv supply: map.hour.SeenCells
+    priv bases: map.hour.SeenCells
+    priv is_followed: bool = false
 }
 
 priv const RAIL_LEVEL: map.hour.NumberColumn = map.hour.number(.RailEdges, "level")
@@ -19,22 +24,25 @@ priv const SUPPLY_PORT: map.hour.NumberColumn = map.hour.number(.ProvinceSupply,
 priv const SUPPLY_CAPITAL: map.hour.NumberColumn = map.hour.number(.ProvinceSupply, "capital_country_index")
 priv const SUPPLY_FLAGS: map.hour.NumberColumn = map.hour.number(.ProvinceSupply, "flags")
 
-pub fn Rails.nothing() -> Rails { Rails { network: map.lines.RailNetwork.nothing(), strips: map.lines.RailStrips.nothing() } }
+pub fn Rails.nothing() -> Rails { Rails { network: map.lines.RailNetwork.nothing(), strips: map.lines.RailStrips.nothing(), edges: map.hour.SeenCells.nothing(), supply: map.hour.SeenCells.nothing(), bases: map.hour.SeenCells.nothing() } }
 
 /// Refused only when the still part is missing. Tables that are missing leave the network without what they say, and without a whole
 /// NavalBases it is empty, as in the Rust app.
 ///
-/// A frame: nothing while no named column of the three tables changed. Else their rows once, and the curves of those provinces for which
-/// something is another way.
+/// A frame: nothing while no named column of the three tables changed. Else a comparison of their cells with those before, and the curves of those provinces for which
+/// something is another way. Their rows are gone through only when a railway came or went, or when the rows are counted anew.
 pub fn Rails.build(mut out: Rails, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
-    out.network.begin()
-    if complete(given.hour, .NavalBases)? is .Some(bases) {
-        if readable(given.hour, .RailEdges)? is .Some(edges) { out.add_edges(edges)? }
-        if readable(given.hour, .ProvinceSupply)? is .Some(supply) { out.add_sources(supply)? }
-        low_keys(bases, bases.there(mut out.rows), mut out.keys)
-        for province in out.keys { out.network.port(province.to_u32()) }
+    let (bases, edges, supply) = (complete(given.hour, .NavalBases)?, readable(given.hour, .RailEdges)?, readable(given.hour, .ProvinceSupply)?)
+    if !out.follow(lent(bases), lent(edges), lent(supply))? {
+        out.network.begin()
+        if lent(bases) is .Some(own) {
+            if lent(edges) is .Some(table) { out.add_edges(table)? }
+            if lent(supply) is .Some(table) { out.add_sources(table)? }
+            low_keys(own, own.there(mut out.rows), mut out.keys)
+            for province in out.keys { out.network.port(province.to_u32()) }
+        }
+        out.network.finish()
     }
-    out.network.finish()
     let graphics = given.graphics()
     if !graphics.rails() && !graphics.railway_bridges() {
         out.strips = map.lines.RailStrips.nothing()
@@ -42,6 +50,41 @@ pub fn Rails.build(mut out: Rails, given: map.layers.run.LayerGiven) needs { map
     }
     let (rails, heights) = (given.world.rails()?, given.world.basis().heights())
     out.strips.make(rails, heights, out.network, given.shares_threads())
+}
+
+/// Goes on from the network of the hour before, by the rows that are others now. False when it has to be made from the start.
+priv fn Rails.follow(mut out: Rails, bases: Option<view map.hour.TableAt>, edges: Option<view map.hour.TableAt>, supply: Option<view map.hour.TableAt>) -> bool fails { map.hour.Withheld } {
+    let was_followed = out.is_followed
+    out.is_followed = false
+    let (.Some(harbours), .Some(ways), .Some(nodes)) = (bases, edges, supply) else {
+        out.edges.forget()
+        out.supply.forget()
+        out.bases.forget()
+        return false
+    }
+    // All three look at the hour, whatever the first one finds.
+    out.rows.clear()
+    let knows_ways = out.edges.changed(ways, [RAIL_LEVEL], mut out.rows)?
+    let count = out.rows.len()
+    let knows_nodes = out.supply.changed(nodes, [SUPPLY_NODE, SUPPLY_PORT, SUPPLY_CAPITAL, SUPPLY_FLAGS], mut out.rows)?
+    let end = out.rows.len()
+    let knows_harbours = out.bases.changed(harbours, [], mut out.rows)?
+    out.is_followed = true
+    if !(was_followed && knows_ways && knows_nodes && knows_harbours) { return false }
+    let levels = ways.numbers(RAIL_LEVEL)?
+    for row in out.rows.view_of()[0..count] {
+        let key = ways.key(row.to_u64()).low
+        if !out.network.changes_level((key >> 32).to_u32(), key.to_u32(), if ways.holds(row.to_u64()) { (levels.value(row.to_u64()) ?? 0).to_i32() } else { 0 }) { return false }
+    }
+    let cells = [nodes.numbers(SUPPLY_NODE)?, nodes.numbers(SUPPLY_PORT)?, nodes.numbers(SUPPLY_CAPITAL)?]
+    let flags = nodes.numbers(SUPPLY_FLAGS)?
+    for row in out.rows.view_of()[count..end] {
+        let at = row.to_u64()
+        let is_source = nodes.holds(at) && (cells.any({ own => (own.value(at) ?? 0) != 0 }) || (flags.value(at) ?? 0) & 1 != 0)
+        out.network.names_source(nodes.key(at).low.to_u32(), is_source)
+    }
+    for row in out.rows.view_of()[end..] { out.network.names_port(harbours.key(row.to_u64()).low.to_u32(), harbours.holds(row.to_u64())) }
+    true
 }
 
 priv fn Rails.add_edges(mut out: Rails, edges: map.hour.TableAt) fails { map.hour.Withheld } {

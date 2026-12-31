@@ -10,7 +10,7 @@ priv struct War { relation: u64, first: u32, second: u32, sides: Vec<engine.coun
 @derive(Copy, Eq)
 struct Delivery { status: u64, target: u32, value: [Option<i64>; 4] }
 /// A country with a diplomacy matrix. A delivery can outlive the war or the agreement.
-priv struct Sender { slot: u32, country: u32, diplomacy: u64, sent: Vec<Delivery>, is_stale: bool }
+priv struct Sender { slot: u32, country: u32, diplomacy: u64, sent: Vec<Delivery>, is_stale: bool, lost_all: bool = false, missing_slots: Vec<u32> = [] }
 
 struct Done {
     priv wars: Vec<War>
@@ -20,21 +20,29 @@ struct Done {
     priv sender_at: Map<u64, u64>
     priv incomplete: Vec<u64> = []
     priv unread_owners: Vec<u64> = []
-    /// The place of each country in the game's list, by its number.
+    priv partial_owners: Vec<u64> = []
+    priv retry_unknown: Vec<u64> = []
+    /// The place of each country in the game's list, by its number, and the reverse.
     priv slots: Map<u32, u32>
+    priv country_of_slot: Map<u32, u32> = Map.new()
     /// Nothing is known, so all is read. `is_anew`: that was so when this hour began.
     is_unknown: bool
     priv is_anew: bool
     /// What is new in this hour. The provinces of the sides in `renewed` were read again, and those in `gained` came one by one.
     are_scores_new: bool
     are_deliveries_new: bool
+    /// Which of them, beside the wars in `renewed`: the war's place and the side, and the sender's place with whom he sent it to. A list of other senders, or a sender that was read as a whole, is told as such.
+    priv rescored: Vec<(u64, u64)>
+    priv resent: Vec<(u64, u32)>
+    priv renewed_senders: Vec<u64>
+    priv are_other_senders: bool
     priv renewed: Vec<(u32, u32, u32)>
     priv gained: Vec<record.tables.domains.wars.WarCapturedProvinceRow>
     why: Option<str>
     delivery_failure: Option<str> = .None
 }
 fn Done.new() -> Done {
-    Done { wars: [], war_at: Map.new(), senders: [], sender_at: Map.new(), slots: Map.new(), is_unknown: true, is_anew: true, are_scores_new: false, are_deliveries_new: false, renewed: [], gained: [], why: .None }
+    Done { wars: [], war_at: Map.new(), senders: [], sender_at: Map.new(), slots: Map.new(), is_unknown: true, is_anew: true, are_scores_new: false, are_deliveries_new: false, rescored: [], resent: [], renewed_senders: [], are_other_senders: true, renewed: [], gained: [], why: .None }
 }
 fn Done.forget(mut done: Done) {
     done.wars.clear()
@@ -43,6 +51,9 @@ fn Done.forget(mut done: Done) {
     done.sender_at.clear()
     done.incomplete.clear()
     done.unread_owners.clear()
+    done.partial_owners.clear()
+    done.retry_unknown.clear()
+    done.country_of_slot.clear()
     done.is_unknown = true
 }
 
@@ -52,6 +63,10 @@ fn Done.begin(mut done: Done) {
     done.gained.clear()
     done.are_scores_new = false
     done.are_deliveries_new = false
+    done.rescored.clear()
+    done.resent.clear()
+    done.renewed_senders.clear()
+    done.are_other_senders = done.is_unknown
     done.why = .None
     done.is_anew = done.is_unknown
     for i in 0..done.wars.len() { done.wars[i].is_fresh = false }
@@ -67,6 +82,11 @@ fn Done.read(mut done: Done, game: u64, owned: [engine.country.OwnedRow], cache:
     if (try done.follow_deliveries(game, owned, cache, are_same, since, retry)) is .Err(refused) {
         done.senders.clear()
         done.sender_at.clear()
+        done.incomplete.clear()
+        done.unread_owners.clear()
+        done.partial_owners.clear()
+        done.retry_unknown.clear()
+        done.country_of_slot.clear()
         done.delivery_failure = .Some(refused.why.clone())
     }
     done.is_unknown = false
@@ -97,9 +117,9 @@ priv fn Done.follow_deliveries(mut done: Done, game: u64, owned: [engine.country
     let rebuilt = done.is_anew || !are_same || retry
     if rebuilt { done.match_senders(owned, cache.country_sources())? }
     if retry { done.are_deliveries_new = true }
-    done.refresh_deliveries(game, rebuilt, sees_deliveries, diplomacies)?
-    // What was just read as a whole has these in it already. Reading them once more changes nothing.
+    // First of all: one that can't be read is looked for in its country's list right behind, so its first hour says already that something unknown is there.
     for status in statuses { done.look_at_delivery(status)? }
+    done.refresh_deliveries(game, rebuilt, sees_deliveries, diplomacies)?
 }
 
 /// A war stands in the lists of both countries, and one that is over in none of our tables.
@@ -162,7 +182,10 @@ fn Done.look_again(mut done: Done, key: u64) needs { engine.memory.Game } fails 
     if done.wars[place].is_fresh { return }
     let before = done.wars[place].sides[side].scores
     engine.country.WarRelationParticipation.read_changed_scores(ledger, ALL_SCORES, mut done.wars[place].sides[side].scores)?
-    if done.wars[place].sides[side].scores != before { done.are_scores_new = true }
+    if done.wars[place].sides[side].scores != before {
+        done.are_scores_new = true
+        done.rescored.push((place, side))
+    }
 }
 fn Done.take_province(mut done: Done, ledger: u64, province: i32) {
     let .Some((place, side)) = done.side_at(ledger) else { return }
@@ -185,65 +208,185 @@ fn Done.match_senders(mut done: Done, owned: [engine.country.OwnedRow], sources:
     for i in 0..old.len() { let _ = place_of.insert(old[i].slot, i) }
     done.sender_at.clear()
     done.slots.clear()
+    done.country_of_slot.clear()
     for source in sources {
         let _ = done.slots.insert(source.country, source.slot)
+        let _ = done.country_of_slot.insert(source.slot, source.country)
         let _ = roster.remove(source.slot)
+    }
+    let dropped_unknown = false
+    for source in sources {
         let sender = Sender { slot: source.slot, country: source.country, diplomacy: source.diplomacy, sent: [], is_stale: true }
         if place_of.lookup(source.slot) is .Some(place) {
             if old[place].country == source.country && old[place].diplomacy == source.diplomacy {
                 sender.sent = std.mem.take(mut old[place].sent)
                 sender.is_stale = old[place].is_stale
+                let before = sender.sent.len()
+                sender.sent.retain { one => one.status != 0 || done.slots.lookup(one.target).is_some() }
+                if sender.sent.len() != before { dropped_unknown = true }
+                for one in sender.sent {
+                    if one.status == 0 {
+                        if done.slots.lookup(one.target) is .Some(slot) && !sender.missing_slots.contains(slot) {
+                            sender.missing_slots.push(slot)
+                        }
+                    }
+                }
             }
         }
         let _ = done.sender_at.insert(source.diplomacy, done.senders.len())
         done.senders.push(move sender)
     }
     if !roster.is_empty() { fail engine.memory.Refused { why: "war history owner census source absent" } }
-    done.are_deliveries_new = done.is_anew || old.any({ sender => !sender.sent.is_empty() })
+    done.are_other_senders = true
+    done.are_deliveries_new = done.is_anew || dropped_unknown || old.any({ sender => !sender.sent.is_empty() })
 }
 /// In an ordinary hour visit only the owners whose relations changed. A fresh census
 /// also needs the owners that have just appeared, and a lost watch needs every owner.
 fn Done.refresh_deliveries(mut done: Done, game: u64, rebuilt: bool, watched: bool, diplomacies: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if exe.sites.at(engine.country.RelationStatus.VTABLE_RVA).is_none() {
+        fail engine.memory.Refused { why: "war lend-lease vtable withheld" }
+    }
     let retry = std.mem.take(mut done.incomplete)
+    retry.append_copy(std.mem.take(mut done.retry_unknown))
     for status in retry { done.look_at_delivery(status)? }
+    // Unreadable, and nobody knows whose it is. The list of its country says whether it is still there: then it is unknown and asked for by its place, else it is gone.
+    let is_lost = !done.retry_unknown.is_empty()
+    done.retry_unknown.clear()
+    if is_lost { for sender in mut done.senders { sender.is_stale = true } }
     let owners = std.mem.take(mut done.unread_owners)
+    let partials = std.mem.take(mut done.partial_owners)
     for diplomacy in owners { if done.sender_at.lookup(diplomacy) is .Some(place) { done.senders[place].is_stale = true } }
     for diplomacy in diplomacies { if done.sender_at.lookup(diplomacy) is .Some(place) { done.senders[place].is_stale = true } }
-    if rebuilt || !watched || !owners.is_empty() {
-        for i in 0..done.senders.len() { if !watched || done.senders[i].is_stale { done.read_deliveries(i, game)? } }
-        return
+    let read_whole: Set<u64> = Set.new()
+    if rebuilt || !watched || is_lost || !owners.is_empty() {
+        for i in 0..done.senders.len() {
+            if !watched || done.senders[i].is_stale {
+                let _ = read_whole.insert(done.senders[i].diplomacy)
+                done.read_deliveries(i, game)?
+            }
+        }
+    } else {
+        for diplomacy in diplomacies {
+            if done.sender_at.lookup(diplomacy) is .Some(place) && done.senders[place].is_stale {
+                let _ = read_whole.insert(diplomacy)
+                done.read_deliveries(place, game)?
+            }
+        }
     }
-    for diplomacy in diplomacies {
-        if done.sender_at.lookup(diplomacy) is .Some(place) && done.senders[place].is_stale { done.read_deliveries(place, game)? }
+    for diplomacy in partials {
+        if !read_whole.contains(diplomacy) && done.sender_at.lookup(diplomacy) is .Some(place) && !done.senders[place].missing_slots.is_empty() {
+            done.retry_missing_slots(place, game)?
+        }
     }
 }
 /// Reads everything that a country has sent and got.
 priv fn Done.read_deliveries(mut done: Done, place: u64, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if exe.sites.at(engine.country.RelationStatus.VTABLE_RVA).is_none() {
+        fail engine.memory.Refused { why: "war lend-lease vtable withheld" }
+    }
     let diplomacy = done.senders[place].diplomacy
+    done.senders[place].missing_slots.clear()
     let missing: Vec<u32> = []
     let reply = try deliveries_of(game, diplomacy, done.slots, mut missing)
-    let sent: Vec<Delivery> = []
-    let lost_all = reply is .Err(_)
     match move reply {
-        .Ok(rows) => {
-            sent = move rows
-            for one in sent { done.retry_if_missing(one) }
-        }
-        .Err(_) => {}
-    }
-    if lost_all || !missing.is_empty() {
-        for other in done.senders {
-            if other.country != done.senders[place].country && (lost_all || missing.contains(other.slot)) {
-                sent.push(Delivery { status: 0, target: other.country, value: [.None; 4] })
+        .Err(_) => {
+            if !done.unread_owners.contains(diplomacy) { done.unread_owners.push(diplomacy) }
+            if !done.senders[place].lost_all {
+                let sent: Vec<Delivery> = []
+                for other in done.senders {
+                    if other.country != done.senders[place].country {
+                        sent.push(Delivery { status: 0, target: other.country, value: [.None; 4] })
+                    }
+                }
+                if sent != done.senders[place].sent {
+                    done.senders[place].sent = move sent
+                    done.is_sent_anew(place)
+                }
+                done.senders[place].lost_all = true
             }
+            done.senders[place].is_stale = false
+            return
         }
-        if lost_all || sent.any({ one => one.status == 0 }) { done.unread_owners.push(diplomacy) }
+        .Ok(rows) => {
+            done.senders[place].lost_all = false
+            let sent = move rows
+            for one in sent { done.retry_if_missing(one) }
+            if !missing.is_empty() {
+                let missing_set: Set<u32> = Set.new()
+                for slot in missing { let _ = missing_set.insert(slot) }
+                let added_missing: Vec<u32> = []
+                for other in done.senders {
+                    if other.country != done.senders[place].country && missing_set.contains(other.slot) {
+                        sent.push(Delivery { status: 0, target: other.country, value: [.None; 4] })
+                        added_missing.push(other.slot)
+                    }
+                }
+                done.senders[place].missing_slots = move added_missing
+                if !done.senders[place].missing_slots.is_empty() && !done.partial_owners.contains(diplomacy) {
+                    done.partial_owners.push(diplomacy)
+                }
+            }
+            if sent != done.senders[place].sent {
+                done.senders[place].sent = move sent
+                done.is_sent_anew(place)
+            }
+            done.senders[place].is_stale = false
+        }
     }
-    if sent != done.senders[place].sent {
-        done.senders[place].sent = move sent
-        done.are_deliveries_new = true
+}
+/// Any row of this country may be another one, or gone.
+priv fn Done.is_sent_anew(mut done: Done, place: u64) {
+    done.are_deliveries_new = true
+    done.renewed_senders.push(place)
+}
+/// Retries only the relation slots that were unreadable on an earlier hour.
+priv fn Done.retry_missing_slots(mut done: Done, place: u64, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let wanted = std.mem.take(mut done.senders[place].missing_slots)
+    if wanted.is_empty() { return }
+    let diplomacy = done.senders[place].diplomacy
+    let still_missing: Vec<u32> = []
+    let recovered: Vec<Delivery> = []
+    let reply = try engine.country.WarRelationParticipation.read_delivery_slots(diplomacy, wanted, mut still_missing) { status, target, slot, value =>
+        let is_right = done.slots.lookup(target) == .Some(slot) || has_slot(game, target, slot)
+        if is_right { recovered.push(Delivery { status, target, value }) }
+        is_right
     }
-    done.senders[place].is_stale = false
+    if reply is .Err(_) {
+        return done.read_deliveries(place, game)?
+    }
+    let still_set: Set<u32> = Set.new()
+    for slot in still_missing { let _ = still_set.insert(slot) }
+    let cleared_targets: Set<u32> = Set.new()
+    for slot in wanted {
+        if still_set.contains(slot) {
+            done.senders[place].missing_slots.push(slot)
+        } else if done.country_of_slot.lookup(slot) is .Some(target) {
+            let _ = cleared_targets.insert(target)
+        }
+    }
+    if !cleared_targets.is_empty() && drop_placeholders(mut done.senders[place].sent, cleared_targets) {
+        done.is_sent_anew(place)
+    }
+    for one in recovered {
+        done.retry_if_missing(one)
+        let at: u64 = 0
+        while at < done.senders[place].sent.len() && done.senders[place].sent[at].status != one.status { at += 1 }
+        if at == done.senders[place].sent.len() {
+            done.senders[place].sent.push(one)
+            done.is_sent_anew(place)
+        } else if done.senders[place].sent[at] != one {
+            done.senders[place].sent[at] = one
+            done.is_sent_anew(place)
+        }
+    }
+    if !done.senders[place].missing_slots.is_empty() && !done.partial_owners.contains(diplomacy) {
+        done.partial_owners.push(diplomacy)
+    }
+}
+priv fn drop_placeholders(mut sent: Vec<Delivery>, cleared_targets: Set<u32>) -> bool {
+    let before = sent.len()
+    sent.retain { one => !(one.status == 0 && cleared_targets.contains(one.target)) }
+    sent.len() != before
 }
 priv fn deliveries_of(game: u64, diplomacy: u64, slots: Map<u32, u32>, mut missing: Vec<u32>) -> Vec<Delivery> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let sent: Vec<Delivery> = []
@@ -270,28 +413,54 @@ priv fn Done.retry_if_missing(mut done: Done, one: Delivery) {
         }
     }
 }
-priv fn Done.lost_delivery(mut done: Done, status: u64) {
-    if status == 0 { return }
+priv fn Done.lost_delivery(mut done: Done, status: u64) -> bool {
+    if status == 0 { return false }
     for i in 0..done.senders.len() {
         for j in 0..done.senders[i].sent.len() {
             if done.senders[i].sent[j].status != status { continue }
+            let target = done.senders[i].sent[j].target
             done.senders[i].sent[j].value = [.None; 4]
             done.senders[i].sent[j].status = 0
-            done.are_deliveries_new = true
+            done.is_sent_anew(i)
             let diplomacy = done.senders[i].diplomacy
-            if !done.unread_owners.contains(diplomacy) { done.unread_owners.push(diplomacy) }
-            return
+            if done.slots.lookup(target) is .Some(slot) {
+                if !done.senders[i].missing_slots.contains(slot) { done.senders[i].missing_slots.push(slot) }
+                if !done.partial_owners.contains(diplomacy) { done.partial_owners.push(diplomacy) }
+            } else if !done.unread_owners.contains(diplomacy) {
+                done.unread_owners.push(diplomacy)
+            }
+            return true
         }
     }
+    false
 }
 /// A hook has touched this status. When it is none any more, whoever took it away has touched its country as well.
 fn Done.look_at_delivery(mut done: Done, status: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(expected_vtable) = exe.sites.at(engine.country.RelationStatus.VTABLE_RVA) else {
+        fail engine.memory.Refused { why: "war lend-lease vtable withheld" }
+    }
+    let .Some(vtable) = engine.memory.read<u64>(status) else {
+        if !done.lost_delivery(status) && status != 0 && !done.retry_unknown.contains(status) { done.retry_unknown.push(status) }
+        return
+    }
+    if vtable != expected_vtable {
+        let _ = done.lost_delivery(status)
+        return
+    }
     let object: engine.memory.Object<engine.country.RelationStatus> = engine.memory.Object { address: status }
-    if !object.is_at(engine.country.RelationStatus.VTABLE_RVA) { return done.lost_delivery(status) }
-    let .Some(diplomacy) = object.read(engine.country.RelationStatus.DIPLOMACY_STATUS) else { return done.lost_delivery(status) }
-    let .Some(place) = done.sender_at.lookup(diplomacy) else { return done.lost_delivery(status) }
-    let .Some(target) = object.read(engine.country.RelationStatus.TARGET_COUNTRY) else { return done.lost_delivery(status) }
-    if done.unread_owners.contains(diplomacy) && done.senders[place].sent.any({ one => one.target == target && one.status == 0 }) { return }
+    let .Some(diplomacy) = object.read(engine.country.RelationStatus.DIPLOMACY_STATUS) else {
+        if !done.lost_delivery(status) && status != 0 && !done.retry_unknown.contains(status) { done.retry_unknown.push(status) }
+        return
+    }
+    let .Some(place) = done.sender_at.lookup(diplomacy) else {
+        let _ = done.lost_delivery(status)
+        return
+    }
+    let .Some(target) = object.read(engine.country.RelationStatus.TARGET_COUNTRY) else {
+        if !done.lost_delivery(status) && status != 0 && !done.retry_unknown.contains(status) { done.retry_unknown.push(status) }
+        return
+    }
+    if done.senders[place].sent.any({ one => one.target == target && one.status == 0 }) { return }
     let amounts: [Option<i64>; 4] = [.None; 4]
     for i in 0u64..4 {
         amounts[i] = engine.memory.read<i64>(status.wrapping_add(engine.country.WarRelationParticipation.DELIVERY_FIELDS[i]))
@@ -304,9 +473,15 @@ fn Done.look_at_delivery(mut done: Done, status: u64) needs { engine.memory.Game
     if at == done.senders[place].sent.len() {
         if is_nothing { return }
         done.senders[place].sent.push(now)
-    } else if is_nothing { let _ = try done.senders[place].sent.remove(at) }
-    else if done.senders[place].sent[at] == now { return }
-    else { done.senders[place].sent[at] = now }
+    } else if is_nothing {
+        // It may have been another one's.
+        done.resent.push((place, done.senders[place].sent[at].target))
+        let _ = try done.senders[place].sent.remove(at)
+    } else if done.senders[place].sent[at] == now { return } else {
+        done.resent.push((place, done.senders[place].sent[at].target))
+        done.senders[place].sent[at] = now
+    }
+    done.resent.push((place, target))
     done.are_deliveries_new = true
 }
 
@@ -314,29 +489,75 @@ fn Done.outcome(done: Done) -> engine.memory.Outcome { if done.why is .Some(why)
 fn Done.scores(done: Done) -> Vec<record.tables.domains.wars.WarParticipationRow> {
     let rows: Vec<record.tables.domains.wars.WarParticipationRow> = []
     for war in done.wars {
-        for side in 0u64..2 {
-            let one = war.sides[side].scores
-            rows.push(record.tables.domains.wars.WarParticipationRow {
-                war_first: war.first, war_second: war.second, direction: side.to_u32(), first_country: one.first, second_country: one.second, equipment_damage: one.equipment_damage, province_capture: one.province_capture
-                air_damage: one.air_damage, strategic_bombing: one.strategic_bombing, sunk_ships: one.sunk_ships, sunk_convoys: one.sunk_convoys, casualties: one.casualties, unknown_casualties: one.unknown_casualties
-                lend_lease_sent: one.lend_lease_sent, lend_lease_received: one.lend_lease_received
-            })
-        }
+        for side in 0u64..2 { rows.push(score_row(war, side)) }
     }
     rows
+}
+priv fn score_row(war: War, side: u64) -> record.tables.domains.wars.WarParticipationRow {
+    let one = war.sides[side].scores
+    record.tables.domains.wars.WarParticipationRow {
+        war_first: war.first, war_second: war.second, direction: side.to_u32(), first_country: one.first, second_country: one.second, equipment_damage: one.equipment_damage, province_capture: one.province_capture
+        air_damage: one.air_damage, strategic_bombing: one.strategic_bombing, sunk_ships: one.sunk_ships, sunk_convoys: one.sunk_convoys, casualties: one.casualties, unknown_casualties: one.unknown_casualties
+        lend_lease_sent: one.lend_lease_sent, lend_lease_received: one.lend_lease_received
+    }
+}
+/// Tells the scores: those of all sides when all was read or the recording doesn't have those of the last hour, otherwise those of the wars that are new, gone or read again, and the ledgers that this hour has found to be others.
+fn Done.tell_scores(done: Done, mut held: collector.projection.Keys, moment: collector.projection.Moment, end: engine.memory.Outcome) -> collector.projection.Told<record.tables.domains.wars.WarParticipationRow> {
+    if end is .Unavailable(_) || done.is_anew || !held.stands(moment) {
+        let all: Vec<record.tables.domains.wars.WarParticipationRow> = if end is .Unavailable(_) { [] } else { done.scores() }
+        return held.tell_whole(moment, if end is .Unavailable(_) { end.clone() } else { .Rows(all.len()) }, move all)
+    }
+    let sides = done.rescored.clone()
+    sides.sort()
+    sides.dedup()
+    // A war that was read again gives both its sides below, whatever was touched of it besides.
+    let rows: Vec<record.tables.domains.wars.WarParticipationRow> = [score_row(done.wars[place], side) for (place, side) in sides if !done.wars[place].is_fresh]
+    for war in done.wars { if war.is_fresh { for side in 0u64..2 { rows.push(score_row(war, side)) } } }
+    let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(record.rows.Row.key(row)) for row in rows]
+    for (war_first, war_second, direction) in done.renewed {
+        let gone = record.tables.domains.wars.WarParticipationRow { war_first, war_second, direction, ..score_row(War { relation: 0, first: 0, second: 0, sides: [engine.country.WarRelationParticipationLedger.blank()], is_fresh: false, is_there: false }, 0) }
+        covers.push(collector.projection.Range.one(record.rows.Row.key(gone)))
+    }
+    held.tell(moment, covers, move rows)
 }
 fn Done.deliveries(done: Done) -> Vec<record.tables.domains.wars.WarLendLeaseHistoryRow> {
     let rows: Vec<record.tables.domains.wars.WarLendLeaseHistoryRow> = []
     for sender in done.senders {
-        for one in sender.sent {
-            rows.push(record.tables.domains.wars.WarLendLeaseHistoryRow {
-                country: sender.country, target: one.target
-                industry_sent: record.rows.Witnessed { value: one.value[0] }, fuel_sent: record.rows.Witnessed { value: one.value[1] }
-                industry_received: record.rows.Witnessed { value: one.value[2] }, fuel_received: record.rows.Witnessed { value: one.value[3] }
-            })
-        }
+        for one in sender.sent { rows.push(delivery_row(sender.country, one)) }
     }
     rows
+}
+priv fn delivery_row(country: u32, one: Delivery) -> record.tables.domains.wars.WarLendLeaseHistoryRow {
+    record.tables.domains.wars.WarLendLeaseHistoryRow {
+        country, target: one.target, industry_sent: record.rows.Witnessed { value: one.value[0] }, fuel_sent: record.rows.Witnessed { value: one.value[1] }
+        industry_received: record.rows.Witnessed { value: one.value[2] }, fuel_received: record.rows.Witnessed { value: one.value[3] }
+    }
+}
+/// Tells what was sent. In the summer of 1942 that is some 186,000 rows, of which a hook has touched a few: those, and all of a country that was read again.
+fn Done.tell_deliveries(done: Done, mut held: collector.projection.Keys, moment: collector.projection.Moment, end: engine.memory.Outcome) -> collector.projection.Told<record.tables.domains.wars.WarLendLeaseHistoryRow> {
+    if end is .Unavailable(_) || done.are_deliveries_new && (done.is_anew || done.are_other_senders) || !held.stands(moment) {
+        let all: Vec<record.tables.domains.wars.WarLendLeaseHistoryRow> = if end is .Unavailable(_) { [] } else { done.deliveries() }
+        return held.tell_whole(moment, if end is .Unavailable(_) { end.clone() } else { .Rows(all.len()) }, move all)
+    }
+    let rows: Vec<record.tables.domains.wars.WarLendLeaseHistoryRow> = []
+    let covers: Vec<collector.projection.Range> = []
+    let whole = done.renewed_senders.clone()
+    whole.sort()
+    whole.dedup()
+    for place in whole {
+        covers.push(collector.projection.Range.from_owner<record.tables.domains.wars.WarLendLeaseHistoryRow>(done.senders[place].country))
+        for one in done.senders[place].sent { rows.push(delivery_row(done.senders[place].country, one)) }
+    }
+    let single = done.resent.clone()
+    single.sort()
+    single.dedup()
+    for (place, target) in single {
+        if whole.contains(place) { continue }
+        let country = done.senders[place].country
+        covers.push(collector.projection.Range.one(record.rows.Row.key(delivery_row(country, Delivery { status: 0, target, value: [.None; 4] }))))
+        for one in done.senders[place].sent { if one.target == target { rows.push(delivery_row(country, one)) } }
+    }
+    held.tell(moment, covers, move rows)
 }
 /// Tells the provinces: all of them when all was read or the recording doesn't have those of the last hour, otherwise what this hour has read again or was told of.
 fn Done.tell_provinces(done: Done, mut held: collector.projection.Keys, moment: collector.projection.Moment, is_forced: bool) -> collector.projection.Told<record.tables.domains.wars.WarCapturedProvinceRow> {

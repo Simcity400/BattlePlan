@@ -268,7 +268,8 @@ fn Update.read(mut update: Update, kept: u64, tables: Tables, mut scratch: Vec<u
     scratch.clear()
     collector.memory.push_kept(kept, mut scratch)
     pages.push(kept)
-    let word = [std.bytes.load_u64_le(scratch, i * 8) for i in 0u64..17]
+    let word: [u64; 17] = [0; 17]
+    for i in 0u64..17 { word[i] = std.bytes.load_u64_le(scratch, i * 8) }
     update.turn = Turn {
         status: word[1], country: word[2].to_u32(), instance: (word[2] >> 32).to_u32(), is_good: word[3] != 0, gains: [word[4].to_i64(), word[5].to_i64(), word[6].to_i64(), word[7].to_i64()], own_gain: word[8].to_i64()
         transfers: [word[9].to_i64(), word[10].to_i64(), word[11].to_i64(), word[12].to_i64()], consumed: word[13].to_i64(), received: [word[14].to_i64(), word[15].to_i64(), word[16].to_i64()]

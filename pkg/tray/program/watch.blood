@@ -183,7 +183,9 @@ priv fn Held.end_abandoned(held: Held, shelves: Shelves) -> Option<bool> needs {
     let is_unsettled = false
     let told: Vec<str> = []
     for root in shelves.folders.session_roots(shelves.default) {
-        let pass = recorder.session.end_abandoned_sessions(true_path(root), held.places.folders, held.control)
+        let folder = true_path(root)
+        if !recorder.session.session_folders(folder).is_empty() { held.pause_treating() }
+        let pass = recorder.session.end_abandoned_sessions(folder, held.places.folders, held.control)
         for why in pass.errors { std.sys.Stdio.eprintln("An earlier session could not be ended: $why") }
         is_unsettled = is_unsettled || !pass.unsettled.is_empty()
         for words in pass.told { told.push(words.clone()) }
@@ -207,7 +209,8 @@ fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { Outsi
     let since = watch.closed_at ?? now
     watch.closed_at = .Some(since)
     // Hours that still come go first, and what the other task has not begun yet is not taken from it.
-    if held.adding.load(.Acquire) > 0 || held.owes_hours.load(.Acquire) || held.treats.with({ treats => !treats.files.is_empty() }) { return }
+    if held.adding.load(.Acquire) > 0 || held.owes_hours.load(.Acquire) || held.is_recording_busy() || held.treats.with({ treats => !treats.files.is_empty() }) { return }
+    if held.packs_again.swap(false, .AcqRel) { watch.is_treating = false }
     let is_due = !watch.is_treating && now - since >= SETTLES
     let files = held.known.with { mut known => std.mem.take(mut known.unfound) }
     if is_due {
@@ -228,7 +231,7 @@ fn newest_first(paths: [str]) -> Vec<str> needs { std.sys.Fs } {
 priv fn Held.stop_packing(held: Held, mut watch: Watch) {
     watch.closed_at = .None
     held.has_packed.store(false, .Release)
-    held.stops_treating.store(true, .Release)
+    held.signal_stop_treating()
     watch.is_treating = false
 }
 

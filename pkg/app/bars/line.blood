@@ -119,9 +119,9 @@ fn Line.feed(line: Line, mut d: draw.marks.Digest) {
 
 /// The hour of a turn on a line. `position`: the hour that counts, with its fraction; `drawn`: where the playhead stands while it glides
 /// there. `is_on`: there is an hour to be moved. `dim`: how far the line steps back while a page is laid out, from 0 to 1. `trim`: the
-/// first and the last hour of a film; outside of them the line is dimmed.
+/// first and the last hour of a film; outside of them the line is dimmed. `fetches`: the hour to which somebody has gone, once the picture has kept him waiting for it: the handle stands there already, and this is written beside it.
 @derive(Copy, Eq)
-pub struct Playhead { pub position: f64, pub drawn: f64, pub is_on: bool, pub is_playing: bool = false, pub dim: f32 = 0.0f32, pub trim: Option<(f64, f64)> = .None }
+pub struct Playhead { pub position: f64, pub drawn: f64, pub is_on: bool, pub is_playing: bool = false, pub dim: f32 = 0.0f32, pub trim: Option<(f64, f64)> = .None, pub fetches: Option<f64> = .None }
 
 /// Which stretch of a line is seen, and which one it is on its way to. For a line with another key it begins with all of it. Nothing here
 /// takes memory, and every question costs a few sums.
@@ -323,7 +323,7 @@ pub fn LineHold.hear(mut hold: LineHold, one: ui.route.Told, line: Line, now: Pl
             }
         }
         .Wheel { at, by, unit, mods, .. } => {
-            if !(at.x >= g.box.x0 && at.x <= g.box.x1 && at.y >= g.box.y0 && at.y <= g.box.y1) { return .Nothing }
+            if !g.box.contains(at) { return .Nothing }
             turn_wheel(at, by, unit, mods, line, now, g, mut zoom, c)
         }
         _ => .Nothing
@@ -754,9 +754,15 @@ pub fn Ruler.draw_knob(mut ruler: Ruler, mut out: draw.marks.Out, line: Line, no
     out.part(part_key("date"), d.stamp()) { out => ruler.draw_date(mut out, date, year, line.says_hour, is_sliding, rect, dim, opacity, with) }
 
     if look.is_scrubbing { return }
-    let .Some(hover) = look.hover else { return }
-    let x = hover.clamp(g.left, g.right)
-    let pointed = g.hour_of(x)
+    let (at, pointed): (f32, f64) = (0.0f32, 0.0)
+    if look.hover is .Some(hover) {
+        at = hover.clamp(g.left, g.right)
+        pointed = g.hour_of(at)
+    } else if now.fetches is .Some(hour) && g.is_on {
+        at = g.playhead.clamp(g.left, g.right)
+        pointed = hour
+    } else { return }
+    let x = at
     let is_gap = line.is_in_gap(pointed)
     let says: i64 = if is_gap { IN_GAP } else { shown_hour(pointed).to_i64() }
     let tip_key = (says, g.box.width())

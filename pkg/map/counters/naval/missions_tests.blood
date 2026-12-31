@@ -125,7 +125,7 @@ priv fn made_sea(cost: (u32, u32) -> Option<i64>) -> (content.map.province_graph
         lists[(x / 4 + y / 2 * 2).to_u64()].push(id)
         let beside: Vec<(u32, Option<i64>)> = []
         for other in [(x > 0, id.wrapping_sub(1)), (x < 7, id + 1), (y > 0, id.wrapping_sub(8)), (y < 3, id + 8)] { if other.0 { beside.push((other.1, cost(std.num.min(id, other.1), std.num.max(id, other.1)))) } }
-        graph.edges.insert(id, beside)
+        graph.edges.change({ mut lists => lists.insert(id, beside.clone()) })
     }
     for at in 0..lists.len() { regions.insert(at.to_u32() + 1, content.map.regions.StrategicRegion {
         id: at.to_u32() + 1, name_key: .Ok(""), provinces: lists[at].clone(), naval_terrain: .None, static_modifiers: false, static_modifier_names: [], periods: [], periods_refused: .None
@@ -133,7 +133,7 @@ priv fn made_sea(cost: (u32, u32) -> Option<i64>) -> (content.map.province_graph
     let ports: Vec<(u32, u32)> = []
     for id in 1u32..33 {
         if geometry.kind_flags(id) == .Some(0u8) { continue }
-        if graph.edges.get_view(id) is .Some(beside) { for (to, _) in beside.view_of() { if geometry.kind_flags(to) == .Some(0u8) && (ports.is_empty() || ports[ports.len() - 1].0 != id) { ports.push((id, to)) } } }
+        if graph.edges.get_view(id) is .Some(beside) { for nth in 0..beside.len() { if geometry.kind_flags(beside.at(nth).0) == .Some(0u8) && (ports.is_empty() || ports[ports.len() - 1].0 != id) { ports.push((id, beside.at(nth).0)) } } }
     }
     (graph, geometry, map.counters.base.Areas.of(regions, kinds), ports)
 }

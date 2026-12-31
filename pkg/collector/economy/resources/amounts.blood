@@ -1,8 +1,8 @@
 /// What each country has of every resource, as a kept picture.
 namespace collector.economy.resources
 
-/// A country is a piece, by the address of its object: where its nine pools lie is looked at, and the amounts in them are only taken. So a country whose amounts have changed is copied and not walked, and its rows are made from the copy
-/// once the gate is open.
+/// A country is a piece, by the address of its object: where its nine pools lie is looked at, and the amounts in them are only taken. So a country whose amounts have changed is copied and not walked. Once the gate is open the amounts are held
+/// against those of the hour before where they lie, and only a resource of which one is another gets its row anew.
 ///
 /// It holds for the resources and countries with which it was begun; whoever finds others calls `forget`. When anything of a country can't be read, `look` refuses, and the rows come from the plain reader in this hour.
 struct Amounts {
@@ -10,22 +10,28 @@ struct Amounts {
     /// In the order of their slots.
     countries: Vec<engine.memory.Country>
     pools: Vec<Pools>
-    /// Places in `countries` whose rows are to be made anew.
-    changed: Vec<u64>
+    /// Their places by the address of their object.
+    places: Map<u64, u64>
+    /// Places in `countries` whose amounts may be others, rising.
+    changed: Vec<Changed>
     /// All countries stand in the picture, and every row that isn't in `changed` is the country's.
     is_kept: bool
 }
 /// Where the copies of the pools begin among the bytes of the piece, and how many trades the country buys by.
 @derive(Copy)
 struct Pools { at: [u64; 9], imports: u32 }
+/// `is_laid_alike`: the copies lie at the same places among its bytes as in the hour before.
+@derive(Copy)
+struct Changed { place: u64, is_laid_alike: bool }
 priv const NOWHERE: Pools = Pools { at: [0; 9], imports: 0 }
 priv const LOST: str = "resources of a country can't be kept"
 
-fn Amounts.new() -> Amounts { Amounts { picture: collector.raw.Picture.new("CountryResources"), countries: [], pools: [], changed: [], is_kept: false } }
+fn Amounts.new() -> Amounts { Amounts { picture: collector.raw.Picture.new("CountryResources"), countries: [], pools: [], places: Map.new(), changed: [], is_kept: false } }
 fn Amounts.forget(mut amounts: Amounts) {
     amounts.picture.forget()
     amounts.countries.clear()
     amounts.pools.clear()
+    amounts.places.clear()
     amounts.changed.clear()
     amounts.is_kept = false
 }
@@ -39,9 +45,9 @@ fn Amounts.look(mut amounts: Amounts, game: u64, kinds: u64) needs { collector.c
     if kinds == 0 || engine.memory.Known.countries(game).is_none() { fail engine.memory.Refused { why: LOST } }
     let reader = engine.country.CountryReader.new(game)?
     if amounts.is_kept {
-        let changed = look_again(mut amounts.picture, reader, amounts.countries, kinds, mut amounts.pools)
-        if move changed is .Some(places) {
-            amounts.changed = move places
+        let changed = look_again(mut amounts.picture, reader, amounts.countries, amounts.places, kinds, mut amounts.pools)
+        if move changed is .Some(others) {
+            amounts.changed = move others
             return amounts.check()?
         }
     }
@@ -50,22 +56,31 @@ fn Amounts.look(mut amounts: Amounts, game: u64, kinds: u64) needs { collector.c
     if amounts.countries.is_empty() { fail engine.memory.Refused { why: LOST } }
     amounts.pools = Vec.filled(amounts.countries.len(), NOWHERE)
     for place in 0..amounts.countries.len() {
+        let _ = amounts.places.insert(amounts.countries[place].pointer, place)
         let _ = look_at(mut amounts.picture, reader, amounts.countries[place], kinds, mut amounts.pools[place])
-        amounts.changed.push(place)
+        amounts.changed.push(Changed { place, is_laid_alike: false })
     }
     amounts.is_kept = true
     amounts.check()?
 }
 priv fn Amounts.check(amounts: Amounts) fails { engine.memory.Refused } {
-    for place in amounts.changed { if amounts.picture.has_failed(amounts.countries[place].pointer, HERE)? { fail engine.memory.Refused { why: LOST } } }
+    for one in amounts.changed { if amounts.picture.has_failed(amounts.countries[one.place].pointer, HERE)? { fail engine.memory.Refused { why: LOST } } }
 }
 /// Which countries differ. `.None`: nothing was compared.
-priv fn look_again(mut picture: collector.raw.Picture, reader: engine.country.CountryReader, countries: [engine.memory.Country], kinds: u64, mut pools: Vec<Pools>) -> Option<Vec<u64>> needs { collector.core.Reading } {
+priv fn look_again(mut picture: collector.raw.Picture, reader: engine.country.CountryReader, countries: [engine.memory.Country], places: Map<u64, u64>, kinds: u64, mut pools: Vec<Pools>) -> Option<Vec<Changed>> needs { collector.core.Reading } {
+    let moved: Vec<u64> = []
     let differing = picture.again() { pointer, mut log =>
-        for place in 0..countries.len() { if countries[place].pointer == pointer { walk_pools(mut log, reader, countries[place], kinds, mut pools[place]) } }
+        if places.lookup(pointer) is .Some(place) {
+            let before = pools[place].at
+            walk_pools(mut log, reader, countries[place], kinds, mut pools[place])
+            if pools[place].at != before { moved.push(place) }
+        }
     }
     let .Some(others) = move differing else { return .None }
-    .Some([place for place in 0..countries.len() if others.any({ other => other.0 == countries[place].pointer })])
+    let all: Vec<Changed> = []
+    for (pointer, _) in others { if places.lookup(pointer) is .Some(place) { all.push(Changed { place, is_laid_alike: !moved.contains(place) }) } }
+    all.sort_by { a, b => a.place.cmp(b.place) }
+    .Some(move all)
 }
 priv fn look_at(mut picture: collector.raw.Picture, reader: engine.country.CountryReader, country: engine.memory.Country, kinds: u64, mut pools: Pools) -> collector.raw.Seen needs { collector.core.Reading } {
     picture.piece(country.pointer) { mut log => walk_pools(mut log, reader, country, kinds, mut pools) }
@@ -79,14 +94,17 @@ priv fn walk_pools(mut log: collector.raw.Log, reader: engine.country.CountryRea
     let .Ok(found) = went else { return log.fail_tables(HERE) }
     pools.imports = found.imports
     // One that can't be taken fails the log.
-    for i in 0u64..9 { pools.at[i] = log.take(found.amounts[i], found.bytes, HERE) ?? 0 }
+    for i in 0u64..9 {
+        let amounts = [found.amounts[i] + kind * engine.production.AMOUNT_STRIDE for kind in 0..kinds]
+        pools.at[i] = log.take_rows(amounts, [engine.memory.Part { from: 0, length: engine.production.AMOUNT_BYTES }], engine.production.AMOUNT_BYTES, HERE).at
+    }
 }
 
 /// The gate is open: brings the rows to the hour. In an hour that the plain reader has read there is nothing to do. Answers the places of the rows that are others than before, rising, and `.None` when nobody can say.
 fn Amounts.bring(mut amounts: Amounts, mut found: collector.economy.Found<engine.production.CountryResourcesRow>, kinds: [engine.production.StrategicResourceRow]) -> Option<Vec<u64>> {
     if !amounts.is_kept { return .None }
     let was_whole = found.end is .Rows(count) && count == found.rows.len() && count == amounts.countries.len() * kinds.len() && amounts.changed.len() < amounts.countries.len()
-    let went = try amounts.make_rows(mut found.rows, kinds)
+    let went = try amounts.make_rows(mut found.rows, kinds, was_whole)
     amounts.changed.clear()
     match move went {
         .Ok(others) => {
@@ -100,18 +118,21 @@ fn Amounts.bring(mut amounts: Amounts, mut found: collector.economy.Found<engine
         }
     }
 }
-priv fn Amounts.make_rows(amounts: Amounts, mut rows: Vec<engine.production.CountryResourcesRow>, kinds: [engine.production.StrategicResourceRow]) -> Vec<u64> fails { engine.memory.Refused } {
+/// `was_whole`: the rows are those of the hour before, so one whose amounts are what they were stands.
+priv fn Amounts.make_rows(amounts: Amounts, mut rows: Vec<engine.production.CountryResourcesRow>, kinds: [engine.production.StrategicResourceRow], was_whole: bool) -> Vec<u64> fails { engine.memory.Refused } {
     let others: Vec<u64> = []
     let count = amounts.countries.len() * kinds.len()
     if rows.len() != count { rows = Vec.filled(count, std.Default.default<engine.production.CountryResourcesRow>()) }
-    for place in amounts.changed {
-        let country = amounts.countries[place]
+    for one in amounts.changed {
+        let country = amounts.countries[one.place]
         let bytes = amounts.picture.bytes(country.pointer)?
+        let before: [u8] = if was_whole && one.is_laid_alike { amounts.picture.bytes_before(country.pointer) ?? [] } else { [] }
         for i in 0..kinds.len() {
-            let row = engine.production.CountryResources.row_of(country.id, kinds[i], i, bytes, amounts.pools[place].at)?
-            if rows[place * kinds.len() + i] == row { continue }
-            rows[place * kinds.len() + i] = row
-            others.push(place * kinds.len() + i)
+            if before.len() == bytes.len() && engine.production.CountryResources.is_same(before, bytes, i, amounts.pools[one.place].at) { continue }
+            let row = engine.production.CountryResources.row_of(country.id, kinds[i], i, bytes, amounts.pools[one.place].at)?
+            if rows[one.place * kinds.len() + i] == row { continue }
+            rows[one.place * kinds.len() + i] = row
+            others.push(one.place * kinds.len() + i)
         }
     }
     others

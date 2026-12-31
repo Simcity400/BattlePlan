@@ -1,0 +1,180 @@
+/// The aircraft that can be flown over the map: what is chosen and searched in their list (`app.pages.AircraftList`), and the catalogue behind it.
+///
+/// The list opens at once and the catalogue comes after it. A job of its own reads that (`read_hangar`), for it mounts the game's files once more and goes through the designs of every hour: no window and
+/// no picture waits for it. It begins when the list is open and lacks something, there is one at a time, and one that nobody wants any more is stopped.
+///
+/// What is chosen is no concern of this file: it is an event for the state, which keeps it with the recording and tells the map.
+namespace app.turn
+
+/// What the aircraft are read from.
+@derive(Eq)
+struct HangarOf { role: settings.campaigns.Role, recording: settings.campaigns.RecordingId, revision: str, game: str, user: str }
+
+/// The list, and what was read for it.
+///
+/// `recorded`: the catalogue of what the recording was made with, `expanded`: with the aircraft of all installed mods; one or none. `awaited`: the job that reads. `sent`: how many there were, `came`: how many
+/// have brought something.
+/// `chip_for`: what the button in the bar was made for.
+struct AircraftHeld {
+    is_open: bool = false
+    query: str = ""
+    origin: Option<content.aircraft.model.OriginFilter> = .None
+    has_installed: bool = false
+    of: Option<HangarOf> = .None
+    recorded: Vec<Catalogued> = []
+    expanded: Vec<Catalogued> = []
+    failed: Option<str> = .None
+    awaited: Option<HangarSent> = .None
+    sent: u64 = 0
+    came: u64 = 0
+    chip_for: Option<ChipFor> = .None
+}
+/// A catalogue, and of which state of the recording it is.
+struct Catalogued { index: content.aircraft.model.CatalogueIndex, revision: str }
+/// The number of a job, and which state it reads.
+@derive(Eq)
+struct HangarSent { number: u64, revision: str }
+/// `changes`: of the state. `came`: how many catalogues have come.
+@derive(Copy, Eq)
+struct ChipFor { changes: u64, is_open: bool, came: u64 }
+
+/// The same for whoever draws the list and hears it. Until the aircraft of the installed mods are there those of the recording stay.
+fn AircraftHeld.list(held: AircraftHeld) -> app.pages.AircraftList from { held } {
+    let own: view Vec<Catalogued> = if held.has_installed && !held.expanded.is_empty() { held.expanded } else { held.recorded }
+    app.pages.AircraftList {
+        is_open: held.is_open, query: held.query, origin: if held.origin is .Some(own) { .Some(own) } else { .None }, has_installed: held.has_installed
+        catalogue: if own.is_empty() { .None } else { .Some(own[0].index) }, is_loading: held.awaited is .Some(_) && held.wanted_now().is_empty(), failed: words(held.failed)
+    }
+}
+/// The catalogue that is wanted, one or none: with the aircraft of all installed mods or without.
+priv fn AircraftHeld.wanted_now(held: AircraftHeld) -> view Vec<Catalogued> from { held } { if held.has_installed { held.expanded } else { held.recorded } }
+/// Whether a job is to read: nothing is there, or only what an older state of the recording had.
+fn AircraftHeld.lacks(held: AircraftHeld) -> bool {
+    let .Some(of) = held.of else { return false }
+    let own = held.wanted_now()
+    held.is_open && held.failed is .None && held.awaited is .None && (own.is_empty() || own[0].revision != of.revision)
+}
+/// The job that nobody waits for any more, if one runs.
+fn AircraftHeld.let_go(mut held: AircraftHeld) -> Option<u64> {
+    let sent = std.mem.replace(mut held.awaited, .None)
+    if sent is .Some(own) { .Some(own.number) } else { .None }
+}
+/// Takes in what the aircraft would be read from now. While a recording is still written each save is another state: the list stays, a job that reads goes on to its end, and only then a newer one is read. Other
+/// folders leave the search as it is; without a recording the list closes. The answer: the job that is stopped.
+fn AircraftHeld.belong(mut held: AircraftHeld, next: Option<HangarOf>) -> Option<u64> {
+    if held.of == next { return .None }
+    let is_same_recording = held.of is .Some(was) && next is .Some(now) && was.role == now.role && was.recording == now.recording
+    held.failed = .None
+    let is_written_on = is_same_recording && held.of is .Some(was) && next is .Some(now) && was.game == now.game && was.user == now.user
+    if is_written_on {
+        held.of = next.clone()
+        return .None
+    }
+    held.recorded.clear()
+    held.expanded.clear()
+    if !is_same_recording {
+        held.query = ""
+        held.origin = .None
+        held.has_installed = false
+    }
+    if next is .None { held.is_open = false }
+    held.of = next.clone()
+    held.let_go()
+}
+/// Does what was done in the list. The answer: the job that is stopped.
+fn AircraftHeld.do(mut held: AircraftHeld, what: app.pages.AircraftAct) -> Option<u64> {
+    match what {
+        .Close => held.is_open = false
+        .Query(text) => held.query = text.clone()
+        .Origin(origin) => held.origin = origin.clone()
+        .Installed(on) => {
+            if held.has_installed == on { return .None }
+            held.has_installed = on
+            held.failed = .None
+            return held.let_go()
+        }
+        .Retry => {
+            held.failed = .None
+            held.recorded.clear()
+            held.expanded.clear()
+            return held.let_go()
+        }
+    }
+    .None
+}
+/// Takes a catalogue in, or why there is none. An answer that nobody waits for is thrown away.
+fn AircraftHeld.take(mut held: AircraftHeld, number: u64, move result: Result<content.aircraft.model.CatalogueIndex, str>) -> bool {
+    let revision: str = if held.awaited is .Some(sent) && sent.number == number { sent.revision.clone() } else { return false }
+    held.awaited = .None
+    held.came += 1
+    match move result {
+        .Ok(index) => if held.has_installed { held.expanded = [Catalogued { index, revision }] } else { held.recorded = [Catalogued { index, revision }] }
+        .Err(why) => held.failed = .Some(why)
+    }
+    true
+}
+
+/// What is said where the list would stand, in the Rust app's words.
+const NO_GAME_FOLDERS: str = "Choose the game and user folders in Settings to list aircraft from your current game installation."
+/// Whose answer the job is, for `Errands.cancel_file`.
+const HANGAR: str = "Aircraft"
+
+/// What the aircraft of the campaign that is shown are read from. Six short texts: when the state is another.
+priv fn App.hangar_of(a: App) -> Option<HangarOf> {
+    let shown = a.state.campaigns().shown()?
+    let role = a.state.campaigns().shown_role()?
+    let places = a.resolving()
+    .Some(HangarOf { role, recording: shown.recording.id.clone(), revision: shown.recording.revision.clone(), game: places.game_dir, user: places.user_dir })
+}
+/// The button in the bar and the list below it, before the bars are told. The list is only there while the map flies.
+fn App.follow_aircraft(mut a: App) needs { Drawing } {
+    let now = ChipFor { changes: a.state.changes(), is_open: a.aircraft.is_open, came: a.aircraft.came }
+    if a.aircraft.chip_for != .Some(now) {
+        if !app.pages.is_flying(a.state) { a.aircraft.is_open = false }
+        let of = a.hangar_of()
+        let stopped = a.aircraft.belong(of)
+        a.stop_hangar(stopped)
+        a.aircraft.chip_for = .Some(ChipFor { is_open: a.aircraft.is_open, ..now })
+        a.said.chip.clear()
+        if app.pages.aircraft_chip(a.state, a.aircraft.list()) is .Some(chip) { a.said.chip.push(chip) }
+    }
+    if a.aircraft.lacks() { a.ask_hangar() }
+}
+priv fn App.stop_hangar(a: App, number: Option<u64>) needs { Drawing } { if number is .Some(own) { Errands.cancel_file(HANGAR, settings.machine.Token { number: own }) } }
+/// Sends for the catalogue. A campaign that is still being opened has none yet: then it is sent for once it is there.
+priv fn App.ask_hangar(mut a: App) needs { Drawing } {
+    let .Some(of) = a.aircraft.of.clone() else { return }
+    if of.game.is_empty() || of.user.is_empty() {
+        a.aircraft.failed = .Some(NO_GAME_FOLDERS.clone())
+        a.clock.is_due = true
+        return
+    }
+    let .Some(at) = a.place_of(of.role) else { return }
+    let .Some(from) = app.simulator.host.FromRecording.of(a.own.held[at].campaign) else { return }
+    a.aircraft.sent += 1
+    let number = a.aircraft.sent
+    a.aircraft.awaited = .Some(HangarSent { number, revision: of.revision.clone() })
+    // Models and names are looked at, and nothing of them counts for the campaign: nobody waits here until every installed file was compared with the recording's.
+    let places = a.own.held[at].map_files(a.resolving())
+    Errands.send(.Aircraft(Box.new(HangarAsk { number, from, revision: of.revision, with_installed: a.aircraft.has_installed, places })))
+}
+fn App.do_aircraft(mut a: App, what: app.pages.AircraftAct) needs { Drawing } {
+    let stopped = a.aircraft.do(what)
+    a.stop_hangar(stopped)
+}
+
+/// A catalogue to be read (`Work.Aircraft`). It borrows nothing.
+pub struct HangarAsk { number: u64, from: app.simulator.host.FromRecording, revision: str, with_installed: bool, places: content.layers.ResolveOptions }
+/// Reads it out of files that are mounted for this alone. `known`: what the last one has read of its recording, for the next. Never in a frame.
+fn read_hangar(ask: HangarAsk, stops: Stops, mut known: Vec<content.aircraft.RecordingIndex>) -> Result<content.aircraft.model.CatalogueIndex, str> needs { Outside } {
+    let hand = campaign.open.Hand.open(ask.from.known, stops.recording) catch { why => return .Err(why.text()) }
+    let (memory, unpacker) = (content.layers.Memory.new(), record.file.Unpacker.open())
+    let files = campaign.content.Files.open(hand.recording, ask.from.records, ask.places, stops.files, mut memory, mut unpacker)
+    unpacker.close()
+    let own = campaign.content.Content.nothing(files)
+    let read = try campaign.content.aircraft_of(mut own, mut files, hand.recording, ask.revision, mut known, ask.with_installed, ask.places, stops.files)
+    own.close()
+    files.close()
+    hand.close()
+    match move read { .Ok(index) => .Ok(index), .Err(refused) => .Err(refused.why) }
+}

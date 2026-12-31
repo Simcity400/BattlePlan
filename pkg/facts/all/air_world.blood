@@ -552,7 +552,6 @@ fn air_world_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [F
         .AirStatistics => facts.air.statistics(tables, at, ask.which)
         .AirStrategicRegions => facts.air.regions(tables, at, .All)
         .AirSuperiority => facts.air.superiority(tables, at, ask.which)
-        .AirSuperioritySides => facts.air.sides(tables, desk, at)
         .AirTheatreRegions => facts.air.theatre_regions(tables, at)
         .AirTheatres => facts.air.theatres(tables, at)
         .GameScoreMultipliers => facts.world.multipliers(tables, at)

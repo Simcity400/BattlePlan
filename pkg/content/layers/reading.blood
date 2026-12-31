@@ -139,7 +139,6 @@ fn copy_in(mount: Mount, index: u64, path: [u8]) -> Option<Hit> {
     let own: view Layer = mount.layers[index]
     if own.facts == .Carried && is_fact(path) { return find_carried(mount, own, index, path) }
     let member = member_of(own.inventory, path)?
-    if own.inventory.members[member].link || own.inventory.members[member].linked { return .None }
     .Some(Hit { layer: index, member: .Some(member), path: path.to_vec(), password: .None, fact: .None })
 }
 
@@ -176,9 +175,9 @@ priv fn read_listed(mount: Mount, layer: Layer, index: u64, path: [u8]) -> Vec<u
             bytes
         }
         .Archive(place) => {
-            let known = if hit.member is .Some(member) { layer.inventory.members[member].covered } else { false }
+            let known = if hit.member is .Some(member) { layer.inventory.is_covered(member) } else { false }
             if !known { fail content.Failure.invalid("${display(path)} is not in its archive") }
-            if layer.inventory.archive is .Some(contents) && hit.member is .Some(member) && contents.records[layer.inventory.members[member].record].encrypted() { fail content.Failure.invalid("${display(path)} is an archive record the game does not open without a password") }
+            if layer.inventory.archive is .Some(contents) && hit.member is .Some(member) && contents.records[layer.inventory.member(member).record].encrypted() { fail content.Failure.invalid("${display(path)} is an archive record the game does not open without a password") }
             load_record(mount, layer, hit, place)?
         }
     }
@@ -396,13 +395,13 @@ pub fn Layers.listed(layers: Layers, prefix: [u8], suffix: [u8]) -> Vec<Vec<u8>>
         at -= 1
         let layer: view Layer = layers.mount.layers[stack.at[at]]
         let own: view Inventory = layer.inventory
-        for place in own.first_from(start)..own.by_lower.len() {
-            let member = own.by_lower[place].to_u64()
+        for place in own.first_from(start)..own.count() {
+            let member = own.place(place)
             let lower = own.lower(member)
             if !std.bytes.starts_with(lower, start) { break }
             // Beside carried files the Rust app lists no installed artwork here, and of two names that differ
             // only in case the one that counts.
-            if !own.members[member].covered || !std.bytes.ends_with(lower, end) || layer.facts == .Carried && (own.members[member].fact is .None || own.members[member].beaten) { continue }
+            if !own.is_covered(member) || !std.bytes.ends_with(lower, end) || layer.facts == .Carried && (own.member(member).fact is .None || own.member(member).beaten) { continue }
             if withholds_fact(layer, own.path(member)) {
                 let _ = masked.insert(lower.to_vec())
                 continue
@@ -461,8 +460,8 @@ priv fn list_below(mount: Mount, layer: Layer, folder: [u8], endings: Vec<Vec<u8
     walked = walked || below(folder, "gfx")
     if walked {
         let own: view Inventory = layer.inventory
-        for place in own.first_from(folder)..own.by_lower.len() {
-            let member = own.by_lower[place].to_u64()
+        for place in own.first_from(folder)..own.count() {
+            let member = own.place(place)
             if !std.bytes.starts_with(own.lower(member), folder) { break }
             if below(own.lower(member), folder) && ends_so(own.lower(member), endings) { found.push(own.path(member).to_vec()) }
         }
@@ -609,7 +608,7 @@ pub fn Layers.count(layers: Layers) -> u64 { stack_of(layers).at.len() }
 pub fn Layers.layer(layers: Layers, index: u64) -> view Layer from { layers } { layers.mount.layers[stack_of(layers).at[index]] }
 pub fn Layers.covered(layers: Layers, path: [u8]) -> bool { content.layers.covered(path) }
 pub fn Layers.dlc_names(layers: Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
-    layers.asks(.Everything)
+    layers.asks(.DlcNames)
     let names = std.BTreeSet.new<str>()
     for index in stack_of(layers).at { if dlc_name_of(layers.mount.layers[index])? is .Some(name) { let _ = names.insert(name) } }
     names
@@ -705,7 +704,7 @@ pub fn Layers.unproven_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
         let layer: view Layer = layers.mount.layers[index]
         if layer.unproven is .None { continue }
         layers.asks(.Everything)
-        for at in 0..layer.inventory.members.len() { if layer.inventory.members[at].covered && withholds_fact(layer, layer.inventory.path(at)) { out.push((layer.inventory.path(at).to_vec(), place_of(layers, index))) } }
+        for at in 0..layer.inventory.count() { if layer.inventory.is_covered(at) && withholds_fact(layer, layer.inventory.path(at)) { out.push((layer.inventory.path(at).to_vec(), place_of(layers, index))) } }
     }
     out
 }
@@ -728,7 +727,7 @@ pub fn Layers.unproven_answer(layers: Layers, path: [u8]) -> Option<(u64, str)> 
 /// Whether the layer lists the file. The names in an archive count with their case, but for an unproven one.
 priv fn holds(layer: Layer, path: [u8], lower: Vec<u8>) -> bool {
     let .Some(at) = find_member(layer.inventory, lower) else { return false }
-    layer.inventory.members[at].covered && (layer.unproven is .Some(_) || !(layer.source is .Archive(_)) || member_of(layer.inventory, path) is .Some(_))
+    layer.inventory.is_covered(at) && (layer.unproven is .Some(_) || !(layer.source is .Archive(_)) || member_of(layer.inventory, path) is .Some(_))
 }
 
 /// Fails if somebody asked these reads to stop.

@@ -8,6 +8,16 @@ pub fn parse(bytes: [u8]) -> Document fails { content.Failure } {
     let parser = Parser.new(bytes, false, false)
     parser.document()?
 }
+/// Editor-facing diagnostic for a file being reloaded. Count lines only
+/// when parsing failed, up to the last token the reader reached.
+pub fn parse_file(path: str, bytes: [u8]) -> Document fails { content.Failure } {
+    let parser = Parser.new(bytes, false, false)
+    parser.document() catch { content.Failure { why, .. } => {
+        let line = 1u64
+        for at in 0..std.num.min(bytes.len(), parser.lexer.position) { if bytes[at] == '\n' { line += 1 } }
+        fail content.Failure.content("$path:$line: $why")
+    } }
+}
 /// The grammar of save files: a key may lack its value.
 pub fn parse_save(bytes: [u8]) -> Document fails { content.Failure } {
     let parser = Parser.new(bytes, false, false)

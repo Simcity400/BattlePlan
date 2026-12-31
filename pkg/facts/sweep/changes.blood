@@ -26,19 +26,30 @@ fn Change.is_value(change: Change) -> bool { change.place < ROWS_TOLD }
 struct Changes {
     kind: record.file.ColumnKind
     list: Vec<Change>
-    /// The values in bytes, one behind the other, and where each of them ends.
-    heap: Vec<u8>
-    ends: Vec<u64>
+    /// The values in bytes, one behind the other, and where each of them ends. They lie in several heaps: one that grew by itself would lie there twice each time it needs more room.
+    heaps: Vec<Vec<u8>>
+    ends: Vec<HeapEnd>
     /// The changes before this one are taken.
     next: u64
 }
-fn Changes.none(kind: record.file.ColumnKind) -> Changes { Changes { kind, list: [], heap: [], ends: [], next: 0 } }
+@derive(Copy)
+struct HeapEnd { heap: u32, end: u32 }
+/// So many bytes lie in one heap, or one value that is longer.
+priv const HEAP_BYTES: u64 = 1 << 20
+/// The memory that they take.
+fn Changes.held_bytes(changes: Changes) -> u64 {
+    let bytes = changes.list.len() * std.mem.size_of<Change>() + changes.ends.len() * std.mem.size_of<HeapEnd>()
+    for heap in changes.heaps { bytes += heap.len() }
+    bytes
+}
+fn Changes.none(kind: record.file.ColumnKind) -> Changes { Changes { kind, list: [], heaps: [], ends: [], next: 0 } }
 /// What the recorder told, but for the rows that nobody looks at.
 fn Changes.told(move told: record.write.ToldColumn, looks: Looks) -> Changes {
     let record.write.ToldColumn { kind, list, heap, ends } = move told
     let own: Vec<Change> = Vec.with_capacity(list.len())
     for cell in list { if !looks.passes_over(cell.row.to_u64()) { own.push(Change.of(cell.hour, cell.row.to_u64(), cell.state, cell.number)) } }
-    Changes { kind, list: move own, heap, ends, next: 0 }
+    let places: Vec<HeapEnd> = [HeapEnd { heap: 0, end: end.to_u32() } for end in ends]
+    Changes { kind, list: move own, heaps: [move heap], ends: move places, next: 0 }
 }
 /// Puts what comes later behind those that nobody has taken yet.
 fn Changes.go_on_with(mut changes: Changes, move more: Changes) {
@@ -54,16 +65,24 @@ const NOTHING_LEFT: i32 = std.i32.MAX
 @inline
 fn Changes.hour(changes: Changes) -> i32 { if changes.next < changes.list.len() { changes.list[changes.next].hour } else { NOTHING_LEFT } }
 fn Changes.bytes(changes: Changes, change: Change) -> [u8] from { changes } {
-    if changes.kind != .Bytes || !change.is_value() { return changes.heap.view_of()[0..0] }
-    let place = change.number.to_u64()
-    changes.heap.view_of()[if place == 0 { 0 } else { changes.ends[place - 1] }..changes.ends[place]]
+    if changes.kind != .Bytes || !change.is_value() { return [] }
+    changes.value(change.number.to_u64())
+}
+/// A value in bytes by its place among them.
+fn Changes.value(changes: Changes, place: u64) -> [u8] from { changes } {
+    let own = changes.ends[place]
+    let from: u64 = if place > 0 && changes.ends[place - 1].heap == own.heap { changes.ends[place - 1].end.to_u64() } else { 0 }
+    changes.heaps[own.heap.to_u64()].view_of()[from..own.end.to_u64()]
 }
 
 fn Changes.add(mut changes: Changes, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
     if changes.kind != .Bytes || state != .Value { changes.list.push(Change.of(hour, row, state, number)); return }
     changes.list.push(Change.of(hour, row, state, changes.ends.len().to_i64()))
-    changes.heap.push_bytes(bytes)
-    changes.ends.push(changes.heap.len())
+    let count = changes.heaps.len()
+    if count == 0 { changes.heaps.push([]) } else if !changes.heaps[count - 1].is_empty() && changes.heaps[count - 1].len() + bytes.len() > HEAP_BYTES { changes.heaps.push(Vec.with_capacity(std.num.max(HEAP_BYTES, bytes.len()))) }
+    let heap = changes.heaps.len() - 1
+    changes.heaps[heap].push_bytes(bytes)
+    changes.ends.push(HeapEnd { heap: heap.to_u32(), end: changes.heaps[heap].len().to_u32() })
 }
 
 /// Those that nobody has taken yet. What the next epochs tell goes behind them (`ColumnHearing.new`): none of it is earlier, because a column's epochs follow each other.
@@ -109,7 +128,30 @@ fn Looks.passes_over(looks: Looks, row: u64) -> bool { row < looks.named.len() &
 /// Hears a column's epochs one after another and notes every change of the rows that are looked at, also those that only an epoch's
 /// first state shows.
 /// `first_row`: the row at the first place of the planes that it hears now. `held`: how they stood before the epoch that it hears now.
-struct Hearing { looks: Looks, held: record.file.Plane, first_row: u64, notes: Notes }
+/// `same`: which changes say nothing (`Sweep.same_but`), and what is known for it of the rows by their numbers.
+struct Hearing { looks: Looks, held: record.file.Plane, first_row: u64, notes: Notes, same: Option<SameBut> = .None, known: Map<u64, ToldCell> = Map.new() }
+/// A column of bytes of which a sweep needs not every change: those are never written down, however often such a cell moves.
+@derive(Copy)
+pub struct SameBut { pub field: facts.kit.Field, pub passes_by: PassedBy }
+/// What in a cell such a sweep passes by. Named here and not handed in as a function: several threads share the walks that have it, and they are lent no pointers to functions.
+@derive(Copy)
+pub enum PassedBy {
+    /// What the commanders have learned, in the result of a naval battle.
+    NavalLearning
+    /// All behind so many bytes.
+    Behind(u64)
+}
+/// Where it stands in a cell, in rising order, or nothing where the cell can't be read.
+priv fn PassedBy.spots(own: PassedBy, cell: [u8]) -> Option<Vec<(u64, u64)>> {
+    match own {
+        .NavalLearning => facts.naval.result_learns(cell)
+        .Behind(from) => if cell.len() > from { .Some([(from, cell.len())]) } else { .None }
+    }
+}
+/// Which cell of a row the sweep has, or one that says the same: that before the epoch, one that was told since by its place among the values, or none.
+@derive(Copy)
+enum Base { Held, Told(u64), Gone }
+struct ToldCell { base: Base, spots: Option<Vec<(u64, u64)>> }
 
 /// Everything that hearing a part of an epoch leaves behind, and nothing else may: a part that breaks off is heard once more up to where it can
 /// be read, and `take_back` undoes all of the first try. `in_order`: whether no change is earlier than the one before it. `told`: where each row
@@ -117,8 +159,8 @@ struct Hearing { looks: Looks, held: record.file.Plane, first_row: u64, notes: N
 struct Notes { changes: Changes, in_order: bool, told: Vec<bool> }
 /// How far the notes had come.
 @derive(Copy)
-struct NotedSoFar { changes: u64, bytes: u64, values: u64, in_order: bool }
-fn Notes.so_far(notes: Notes) -> NotedSoFar { NotedSoFar { changes: notes.changes.list.len(), bytes: notes.changes.heap.len(), values: notes.changes.ends.len(), in_order: notes.in_order } }
+struct NotedSoFar { changes: u64, heaps: u64, bytes: u64, values: u64, in_order: bool }
+fn Notes.so_far(notes: Notes) -> NotedSoFar { NotedSoFar { changes: notes.changes.list.len(), heaps: notes.changes.heaps.len(), bytes: if notes.changes.heaps.is_empty() { 0 } else { notes.changes.heaps[notes.changes.heaps.len() - 1].len() }, values: notes.changes.ends.len(), in_order: notes.in_order } }
 fn Notes.take_back(mut notes: Notes, to: NotedSoFar) {
     // A row counts as told only by a change that is noted here.
     for at in to.changes..notes.changes.list.len() {
@@ -126,7 +168,8 @@ fn Notes.take_back(mut notes: Notes, to: NotedSoFar) {
         if row < notes.told.len() { notes.told[row] = false }
     }
     notes.changes.list.truncate(to.changes)
-    notes.changes.heap.truncate(to.bytes)
+    notes.changes.heaps.truncate(to.heaps)
+    if to.heaps > 0 { notes.changes.heaps[to.heaps - 1].truncate(to.bytes) }
     notes.changes.ends.truncate(to.values)
     notes.in_order = to.in_order
 }
@@ -142,7 +185,31 @@ fn Notes.add(mut notes: Notes, row: u64, hour: i32, state: record.file.State, nu
 
 priv fn Hearing.note(mut hearing: Hearing, place: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
     let row = hearing.first_row + place
-    if !hearing.looks.passes_over(row) { hearing.notes.add(row, hour, state, number, bytes) }
+    if hearing.looks.passes_over(row) { return }
+    if hearing.same is .Some(same) {
+        if state == .Value {
+            let (is_same, spots) = hearing.says_same(same, place, row, bytes)
+            if is_same {
+                if spots is .Some(_) { hearing.known.insert(row, ToldCell { base: if hearing.known.get_view(row) is .Some(own) { own.base } else { .Held }, spots }) }
+                return
+            }
+            hearing.known.insert(row, ToldCell { base: .Told(hearing.notes.changes.ends.len()), spots: .None })
+        } else { hearing.known.insert(row, ToldCell { base: .Gone, spots: .None }) }
+    }
+    hearing.notes.add(row, hour, state, number, bytes)
+}
+/// Whether a cell says what the sweep knows of the row already, and where to look past, if that had to be found out.
+priv fn Hearing.says_same(hearing: Hearing, same: SameBut, place: u64, row: u64, now: [u8]) -> (bool, Option<Vec<(u64, u64)>>) {
+    let known = hearing.known.get_view(row)
+    let base: Base = if known is .Some(own) { own.base } else { .Held }
+    let before: [u8] = match base {
+        .Held => if hearing.held.state(place) == .Value { hearing.held.bytes(place) } else { return (false, .None) }
+        .Told(at) => hearing.notes.changes.value(at)
+        .Gone => return (false, .None)
+    }
+    if known is .Some(own) && own.spots is .Some(spots) { return (facts.naval.stands_as_read(before, now, spots), .None) }
+    let .Some(spots) = same.passes_by.spots(before) else { return (false, .None) }
+    (facts.naval.stands_as_read(before, now, spots), .Some(spots))
 }
 
 /// So many rows are passed over at once where none of them is there.
@@ -193,20 +260,20 @@ struct ColumnHearing { hearing: Hearing, planes: Vec<record.file.Plane>, spans: 
 /// `is_once`: whether each row is told only as it begins. Then `looks.count` says how many rows there are.
 /// `left`: changes carried from earlier epochs. `room` and `count` estimate additional value bytes and changes. `closed`: the last hour of the epoch before the first one that is heard, where that lies
 /// in the same year.
-fn ColumnHearing.new(looks: Looks, is_once: bool, held: [record.file.Plane], move left: Changes, room: u64 = 0, count: u64 = 0, closed: Option<i32> = .None) -> ColumnHearing {
+fn ColumnHearing.new(looks: Looks, is_once: bool, held: [record.file.Plane], move left: Changes, room: u64 = 0, count: u64 = 0, closed: Option<i32> = .None, same: Option<SameBut> = .None) -> ColumnHearing {
     let kind = left.kind
     let planes: Vec<record.file.Plane> = [if at < held.len() { held[at].clone() } else { record.file.Plane.with_capacity(kind, 0) } for at in 0..looks.chunks.len()]
     let told: Vec<bool> = if is_once { Vec.filled(looks.count, false) } else { [] }
     let changes = move left
     changes.list.reserve(if is_once { told.len() } else { count })
-    if kind == .Bytes && room > 0 { changes.heap.reserve(room) }
+    if kind == .Bytes && room > 0 && changes.heaps.is_empty() { changes.heaps.push(Vec.with_capacity(std.num.min(room, HEAP_BYTES))) }
     if is_once {
         for at in 0..planes.len() {
             let first = looks.chunks[at].first_row()
             for row in 0..std.num.min(planes[at].len(), looks.count.saturating_sub(first)) { if planes[at].state(row) != .Absent { told[first + row] = true } }
         }
     }
-    let hearing = Hearing { looks: looks.clone(), held: record.file.Plane.with_capacity(kind, 0), first_row: 0, notes: Notes { changes: move changes, in_order: true, told: move told } }
+    let hearing = Hearing { looks: looks.clone(), held: record.file.Plane.with_capacity(kind, 0), first_row: 0, notes: Notes { changes: move changes, in_order: true, told: move told }, same }
     ColumnHearing { hearing: move hearing, planes: move planes, spans: [], closed, is_whole: true }
 }
 /// Hears the epoch at a place of the list. `shared`: one for each stretch of the rows that are looked at.
@@ -254,6 +321,8 @@ priv fn Hearing.listen(mut hearing: Hearing, sections: record.file.Sections, ent
             .Err(why) => if !why.is_damage() { fail why }
         }
         hearing.notes.take_back(before)
+        // What was told of this epoch is taken back, so what stood before it counts again.
+        hearing.known = Map.new()
         last = parts[left].after
     }
     entry.first.saturating_sub(1)

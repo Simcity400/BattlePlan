@@ -122,11 +122,12 @@ def witnesses(folder, session, load, target):
                 header = src.read(14)
                 require(len(header) == 14, f"Short spool header in {segment}")
                 magic, version, size, checksum = struct.unpack("<4sHII", header)
-                require(magic == b"H4SV" and version == 1 and 0 < size <= min(1 << 30, end - src.tell()),
+                require(magic == b"H4SV" and 0 < size <= min(1 << 30, end - src.tell()),
                         f"Bad spool record in {segment} at {src.tell()-14}")
                 start = src.tell()
                 prefix = src.read(min(size, 30))
                 tag = prefix[0]
+                require(version == 1 or (version == 2 and tag == 2), f"Unknown spool format {version} for tag {tag}")
                 require(pending is None or tag == 2, "Orphaned clock witness")
                 if tag == 5:
                     require(size == 30 and zlib.crc32(prefix) == checksum, "Invalid clock witness")

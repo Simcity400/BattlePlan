@@ -4,10 +4,38 @@ namespace content.map
 const DEFINES: str = "NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 11 }, NMilitary = { AMPHIBIOUS_INVADE_MOVEMENT_COST = 19.0, LAND_SPEED_MODIFIER = 0.07, RIVER_CROSSING_SPEED_PENALTY = -0.18, RIVER_CROSSING_SPEED_PENALTY_LARGE = -0.35 }, NNavy = { NAVAL_SPEED_MODIFIER = 0.13, AMPHIBIOUS_INVADE_SPEED_BASE = 0.4 } }"
 priv fn defines() -> content.defines_values.Defines needs { lua.Native } fails { content.Failure } { content.defines_values.Defines.load([("made.lua", std.bytes.of_str(DEFINES))])? }
 
-priv fn states_of(folder: str, resources: str, state: str) -> (content.map.states.States, Vec<content.map.states.Diagnostic>) needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
+priv fn states_of(folder: str, resources: str, state: str, start: Option<i32> = .None) -> (content.map.states.States, Vec<content.map.states.Diagnostic>) needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
     let mount = made_mount(folder, [("common/resources/made.txt", resources.clone()), ("history/states/1-Made.txt", state.clone())])?
     defer content.script.close_sample(move mount)
-    content.map.states.read(mount.layers(), defines()?, load_definitions(mount.layers())?, content.script.sample_names())?
+    content.map.states.read(mount.layers(), defines()?, load_definitions(mount.layers())?, content.script.sample_names(), start)?
+}
+test "bookmark history follows the date, then file order, including the chosen hour" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-map")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let state = "state = { id = 1 provinces = { 2 3 } history = { owner = AAA add_core_of = AAA victory_points = { 2 1 } 1938.1.1.2 = { owner = DDD } 1938.1.1 = { owner = CCC remove_core_of = AAA add_claim_by = AAA victory_points = { 2 6 } buildings = { 3 = { bunker = 4 } } } 1937.12.31 = { owner = BBB add_core_of = BBB } 1938.1.1 = { controller = BBB } } }"
+        let (states, _) = states_of(folder.path(), "resources = { }", state, .Some(content.parser.history_hour("1938.1.1")?))?
+        let .Some(own) = states.get(1) else { fail content.Failure.content("no state") }
+        assert own.control == .Some(content.map.states.Control { owner: .Some("CCC"), controller: .Some("BBB"), cores: ["BBB"], claims: ["AAA"] })
+        assert own.victory_points == [(2, 6)] && own.province_buildings.get_view(3) is .Some(inner) && inner.get_cloned("bunker") == .Some(content.map.states.BuildingLevel { level: 4, conditional: false })
+        assert (try content.parser.history_hour("1938.2.29")) is .Err(_)
+        let transfers = "state = { id = 1 provinces = { 2 3 } history = { owner = AAA 1936.1.1 = { IF = { limit = { has_dlc = Pack } transfer_state_to = BBB } else_if = { limit = { NOT = { has_dlc = Pack } } transfer_state_to = CCC add_core_of = CCC } else = { transfer_state_to = DDD } } } }"
+        let (changed, _) = states_of(folder.join("transfers")?, "resources = { }", transfers, .Some(content.parser.history_hour("1936.1.1")?))?
+        let .Some(moved) = changed.get(1) else { fail content.Failure.content("no transfer") }
+        assert moved.control == .Some(content.map.states.Control { owner: .Some("CCC"), controller: .Some("CCC"), cores: ["CCC"] })
+        let scoped = "state = { id = 1 provinces = { 2 3 } history = { owner = AAA buildings = { infrastructure = 1 3 = { port = { level = 4 allowed = { has_dlc = Pack } } } } 1936.1.1 = { BBB = { transfer_state = PREV } buildings = { infrastructure = { level = 8 allowed = { has_dlc = Pack } } } } } }"
+        let actions = "on_actions = { on_startup = { effect = { IF = { limit = { always = yes } 1 = { add_building_construction = { type = port level = 2 province = 3 instant_build = yes } create_unit = { division = \"division_template = \\\"Hill Guard\\\"\" owner = BBB prioritize_location = 3 } } ELSE = { 1 = { owner = CCC } } } } } }"
+        let mount = made_mount(folder.join("scoped")?, [("history/states/1-Made.txt", scoped), ("common/on_actions/made.txt", actions)])?
+        defer content.script.close_sample(move mount)
+        let names = content.script.sample_names()
+        let _ = names.countries.insert(std.bytes.of_str("BBB"))
+        let (start, _) = content.map.states.read(mount.layers(), defines()?, load_definitions(mount.layers())?, names, .Some(content.parser.history_hour("1936.1.1")?))?
+        let .Some(taken) = start.get(1) else { fail content.Failure.content("no scoped state") }
+        assert taken.buildings.get_cloned("infrastructure") == .Some(content.map.states.BuildingLevel { level: 1, conditional: false })
+        let guard = content.map.states.CreatedDivision { owner: "BBB", template: "Hill Guard", province: 3 }
+        assert taken.control == .Some(content.map.states.Control { owner: .Some("BBB"), controller: .Some("BBB"), divisions: [guard] })
+        assert taken.province_buildings.get_view(3) is .Some(built) && built.get_cloned("port") == .Some(content.map.states.BuildingLevel { level: 2, conditional: false })
+    }
 }
 priv fn amounts(read: (content.map.states.States, Vec<content.map.states.Diagnostic>)) -> str {
     let .Some(state) = read.0.get(1) else { return "no state" }
@@ -115,7 +143,7 @@ test "the whole map: what lies where, who touches whom, and how far raids go" {
         assert geometry.kind_flags(1) == .Some(0) && geometry.kind_flags(2) == .Some(1) && geometry.kind_flags(5) == .Some(2) && geometry.kind_flags(6) is .None
         assert geometry.state_centre([1, 4]) == .Some([0, 4]) && geometry.state_centre([]) is .None && geometry.nearest_to_centre([2, 3, 4]) == .Some(3)
         let beside: Vec<u32> = []
-        if graph.edges.get_view(3) is .Some(edges) { for own in edges.view_of() { beside.push(own.0) } }
+        if graph.edges.get_view(3) is .Some(edges) { for nth in 0..edges.len() { beside.push(edges.at(nth).0) } }
         beside.sort()
         assert beside == [2, 4, 5]
         let .Some(canal) = graph.crossing(4, 2) else { fail content.Failure.content("no crossing") }

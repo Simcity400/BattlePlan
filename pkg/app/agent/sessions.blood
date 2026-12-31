@@ -237,7 +237,7 @@ fn command_of(name: str) -> agent.registry.Command {
     assert found.is_some()
     found ?? agent.registry.Command { at: 0 }
 }
-priv fn no_such_session(below: str, id: str) -> agent.Failure needs { std.sys.Fs } {
+priv fn no_such_session(below: str, id: str) -> agent.Failure needs { std.sys.Fs, std.sys.Clock } {
     let running: Vec<str> = []
     let sessions = agent.sessions.list(below) catch { refused => return refused.clone() }
     for (own, standing) in sessions { if standing is .Live(_) { running.push(own.clone()) } }
@@ -474,7 +474,7 @@ fn stop_one(below: str, id: str, record: agent.sessions.Record, keeps: bool) nee
     }
 }
 priv fn not_cleaned(refused: std.sys.IoError) -> agent.Failure { agent.Failure.failed("agent.folder", "Couldn't clean up the session folder: ${refused.kind.message()}") }
-priv fn hold_to_clean(folder: str) -> agent.sessions.Held needs { std.sys.Fs } fails { agent.Failure } {
+priv fn hold_to_clean(folder: str) -> agent.sessions.Held needs { std.sys.Fs, std.sys.Clock } fails { agent.Failure } {
     let held = agent.sessions.hold(folder) catch { refused => fail not_cleaned(refused) }
     let .Some(own) = move held else { fail agent.Failure.busy("session.busy", "$folder is still in use.") }
     own

@@ -27,7 +27,7 @@ pub fn Measures.cue_room(mut m: Measures, basis: Basis) -> f32 needs { draw.text
 priv fn action_width(st: draw.style.TableStyle) -> f32 { st.glyph_size + st.cell_pad_x + st.cell_pad_x }
 /// The room in a row for its button and its sign.
 priv fn actions_width(basis: Basis, row: u64) -> f32 needs { draw.text.Measure } {
-    let button: f32 = if basis.model.rows[row].info.collect is .Some(_) { action_width(basis.cx.styles.table) } else { 0.0 }
+    let button: f32 = if basis.model.rows[row].info.has_button() { action_width(basis.cx.styles.table) } else { 0.0 }
     if basis.acts(row) { button.max(basis.cx.drill_cue_width()) } else { button }
 }
 /// The same while the pointer is elsewhere. `is_over`: buttons lie over the name.
@@ -41,7 +41,7 @@ pub fn Measures.cues_room(mut m: Measures, basis: Basis) -> f32 needs { draw.tex
 }
 pub fn Measures.actions_room(mut m: Measures, basis: Basis) -> f32 needs { draw.text.Measure } {
     if m.held(0, .Actions) is .Some(width) { return width }
-    let button: f32 = if basis.placed.any({ row => basis.model.rows[row].info.collect is .Some(_) }) { action_width(basis.cx.styles.table) } else { 0.0 }
+    let button: f32 = if basis.placed.any({ row => basis.model.rows[row].info.has_button() }) { action_width(basis.cx.styles.table) } else { 0.0 }
     m.keep(0, .Actions, if m.has_acts(basis) { button.max(basis.cx.drill_cue_width()) } else { button })
 }
 

@@ -27,13 +27,17 @@ pub struct TraitFile {
 
 @derive(Eq, Default, content.kept.Keep)
 pub struct LeaderTraits {
-    priv definitions: Vec<(content.parser.Token, LeaderTrait)>
+    /// One `LeaderTrait` each, and their words.
+    priv definitions: content.kept.Rows
+    priv words: Vec<content.parser.Token>
     /// For each definition its file.
     priv files: Vec<u64>
     /// The first definition of a name in small letters.
     priv traits: std.BTreeMap<str, u64>
     priv coverage: content.parser.Coverage
     priv tokens: content.parser.Coverage
+    /// Why another definition may count today (`doubt`), by the place.
+    priv doubted: std.BTreeMap<u64, str>
 }
 
 @derive(Copy)
@@ -142,8 +146,17 @@ priv fn command(field: content.parser.Item, name: str, mut unheld: content.parse
 }
 
 /// The trait, unless a file that could not be read may define it earlier.
-pub fn LeaderTraits.get(traits: LeaderTraits, token: str) -> Option<view LeaderTrait> from { traits } fails { content.parser.Gap } {
-    if traits.place(token)? is .Some(at) { .Some(traits.definitions[at].1) } else { .None }
+pub fn LeaderTraits.get(traits: LeaderTraits, token: str) -> Option<LeaderTrait> fails { content.parser.Gap } {
+    if traits.place(token)? is .Some(at) { .Some(traits.definition(at)) } else { .None }
+}
+priv fn LeaderTraits.definition(traits: LeaderTraits, at: u64) -> LeaderTrait {
+    let own: LeaderTrait = traits.definitions.take(at)
+    if traits.doubted.get_cloned(at) is .Some(why) {
+        own.unproven = .Some(why.clone())
+        own.modifiers.unheld.refuse(why)
+        for one in mut own.targeted { one.modifiers.unheld.refuse(why) }
+    }
+    own
 }
 priv fn LeaderTraits.place(traits: LeaderTraits, token: str) -> Option<u64> fails { content.parser.Gap } {
     let name = std.text.ascii_lower_str(token)
@@ -154,27 +167,23 @@ priv fn LeaderTraits.place(traits: LeaderTraits, token: str) -> Option<u64> fail
 pub fn LeaderTraits.doubt(mut traits: LeaderTraits, unsure: content.layers.reach.Catalogue) {
     if unsure.is_clear() { return }
     for at in 0..traits.definitions.len() {
-        let known = try unsure.key(traits.definitions[at].1.token)
-        if known is .Err(refused) {
-            traits.definitions[at].1.unproven = .Some(refused.why.clone())
-            traits.definitions[at].1.modifiers.unheld.refuse(refused.why)
-            for place in 0..traits.definitions[at].1.targeted.len() { traits.definitions[at].1.targeted[place].modifiers.unheld.refuse(refused.why) }
-        }
+        let own: LeaderTrait = traits.definitions.take(at)
+        if (try unsure.key(own.token)) is .Err(refused) { traits.doubted.insert(at, refused.why.clone()) }
     }
 }
 /// Its number among all definitions, from 1.
 pub fn LeaderTraits.first_ordinal(traits: LeaderTraits, token: str) -> Option<u32> fails { content.parser.Gap } {
     if traits.place(token)? is .Some(at) { .Some(at.to_u32() + 1) } else { .None }
 }
-pub fn LeaderTraits.by_ordinal(traits: LeaderTraits, ordinal: u32) -> Option<view LeaderTrait> from { traits } {
+pub fn LeaderTraits.by_ordinal(traits: LeaderTraits, ordinal: u32) -> Option<LeaderTrait> {
     if ordinal == 0 || ordinal.to_u64() > traits.definitions.len() { return .None }
     let at = ordinal.to_u64() - 1
     if traits.coverage.gap_before(traits.files[at]) is .Some(_) { return .None }
-    .Some(traits.definitions[at].1)
+    .Some(traits.definition(at))
 }
-pub fn LeaderTraits.by_token(traits: LeaderTraits, token: content.parser.Token) -> Option<view LeaderTrait> from { traits } fails { content.parser.Gap } {
+pub fn LeaderTraits.by_token(traits: LeaderTraits, token: content.parser.Token) -> Option<LeaderTrait> fails { content.parser.Gap } {
     if traits.tokens.before_first(token.key()) is .Some(gap) { fail gap.to_owned() }
-    for at in 0..traits.definitions.len() { if traits.definitions[at].0 == token { return .Some(traits.definitions[at].1) } }
+    for at in 0..traits.definitions.len() { if traits.words[at] == token { return .Some(traits.definition(at)) } }
     .None
 }
 
@@ -184,22 +193,24 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
     let traits = LeaderTraits.default()
     let paths = content.politics.text_files(layers, "common/country_leader/")?
     let parsed = std.tasks.par_map(paths) { path => try read_file(layers, path, names) }
+    let rows = content.kept.RowsBuilder.new(0)
     let at: u64 = 0
     for file in move parsed {
         let shown = content.politics.shown(paths[at])
         at += 1
         match move file {
-            .Ok(file) => traits.add_file(shown, file, mut warnings)
+            .Ok(file) => traits.add_file(shown, file, mut rows, mut warnings)
             .Err(failure) => fail failure
         }
     }
+    traits.definitions = rows.finish([])
     (traits, warnings)
 }
 priv fn read_file(layers: content.layers.Layers, path: [u8], names: content.script.key_names.KeyNames) -> TraitFile needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read(path)?
     parse(layers.words(), bytes, names)
 }
-priv fn LeaderTraits.add_file(mut traits: LeaderTraits, shown: str, move file: TraitFile, mut warnings: Vec<content.parser.Diagnostic>) {
+priv fn LeaderTraits.add_file(mut traits: LeaderTraits, shown: str, move file: TraitFile, mut rows: content.kept.RowsBuilder, mut warnings: Vec<content.parser.Diagnostic>) {
     traits.coverage.next_file()
     traits.tokens.next_file()
     let TraitFile { traits: found, refused, refused_tokens, notes } = move file
@@ -209,8 +220,9 @@ priv fn LeaderTraits.add_file(mut traits: LeaderTraits, shown: str, move file: T
         let name = std.text.ascii_lower_str(own.token)
         traits.coverage.add(name)
         traits.tokens.add(token.key())
-        if !traits.traits.contains(name) { traits.traits.insert(name, traits.definitions.len()) }
-        traits.definitions.push((token, own))
+        if !traits.traits.contains(name) { traits.traits.insert(name, traits.words.len()) }
+        rows.push(own)
+        traits.words.push(token)
         traits.files.push(traits.coverage.file())
     }
     if refused is .Some(reason) {
@@ -219,4 +231,8 @@ priv fn LeaderTraits.add_file(mut traits: LeaderTraits, shown: str, move file: T
         let lost = if refused_tokens.is_empty() { "none" } else { std.text.join(refused_tokens, ", ") }
         warnings.push(content.parser.Diagnostic { kind: .Unsettled, text: "Leader traits unavailable in $shown: $reason, so the rest of the file cannot be determined; refused traits: $lost" })
     }
+}
+impl content.kept.InPlace for LeaderTraits {
+    fn lift(mut x: Self) -> content.kept.Held { x.definitions.lift() }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.definitions.lay(held) }
 }

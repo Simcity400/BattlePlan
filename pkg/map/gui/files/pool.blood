@@ -220,7 +220,15 @@ pub fn Pool.registration<K: std.Storable + Eq + Hash>(pool: Pool<K>, slot: SlotI
 
 /// Lays the window of a slot out, unless its last layout still holds. Answers whether it was laid anew.
 pub fn Pool.lay<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, slot: SlotId, for_: LayFor, mut walk: Walk) -> bool needs { sys.maths.C } {
-    slot.at.to_u64() < pool.instances.len() && pool.instances[slot.at.to_u64()].lay(given, window, for_, mut walk)
+    let at = slot.at.to_u64()
+    if at >= pool.instances.len() { return false }
+    let .Some(button) = pool.instances[at].pointed else { return pool.instances[at].lay(given, window, for_, mut walk) }
+    // Hit testing already picked the topmost map button. Use its path for the layout as well as the shader clock.
+    let pointer = Pointer {
+        at: [std.f32.NAN, std.f32.NAN], clip_at: .None, over: .Some(button.path)
+        pressed: if button.down { .Some(button.path) } else { .None }, drawn: .Some(button.path), drawn_boxes: []
+    }
+    pool.instances[at].lay_with(given, window, for_, .Some(pointer), mut walk)
 }
 
 /// The slots whose windows change by themselves, in their order.

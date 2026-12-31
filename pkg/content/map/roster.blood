@@ -332,7 +332,7 @@ pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Read
     let object_read = std.tasks.par_map_dynamic(object_read_left, 1) { at => layers.part(objects_shelf, object_paths[at], { stack => .Ok(read_file(stack, object_paths[at], .Objects)) }) }
     let object_files = layers.parts(objects_shelf, object_read_held, object_read)?
 
-    let empty = RosterDescriptors { meshes: std.BTreeMap.new(), animations: std.BTreeMap.new(), entities: [], attachments: Map.new() }
+    let empty = RosterDescriptors { meshes: std.BTreeMap.new(), animations: std.BTreeMap.new(), entity_names: "", entity_name_ends: [], packed_entities: content.kept.Rows.empty(), attachments: Map.new() }
     let building = Building { roster: Roster { descriptors: empty, lights: std.BTreeMap.new(), logged: [], unreadable: [], unreadable_names: std.BTreeMap.new(), clones: std.BTreeMap.new() }, entities: Map.new() }
     // Another kind of object with a mesh's name takes the name from it.
     let objects: Map<str, Option<MeshDefinition>> = Map.new()
@@ -522,12 +522,20 @@ priv fn Building.finish(move building: Building) -> Roster {
     let definitions: Vec<EntityDefinition> = Vec.with_capacity(entities.len())
     for (_, declared) in move entities.into_entries() { definitions.push(declared.definition) }
     definitions.sort_by { a, b => std.bytes.cmp(a.name, b.name) }
-    roster.descriptors.entities = definitions
     let links: Map<str, Vec<str>> = Map.new()
-    for own in roster.descriptors.entities {
+    for own in definitions {
         // An entity may declare one place twice; then the later attachment counts.
-        if !own.attachments.is_empty() && roster.lookup().attached(own.name) is .Some(whole) { links.insert(own.name.clone(), [attachment.entity.clone() for attachment in whole]) }
+        if !own.attachments.is_empty() {
+            let unique: Vec<Attachment> = []
+            for attachment in own.attachments {
+                let held: Option<u64> = .None
+                for slot in 0..unique.len() { if held is .None && same_slot(unique[slot], attachment) { held = .Some(slot) } }
+                if held is .Some(slot) { unique[slot] = attachment.clone() } else { unique.push(attachment.clone()) }
+            }
+            links.insert(own.name.clone(), [attachment.entity.clone() for attachment in unique])
+        }
     }
+    roster.descriptors.pack_entities(definitions)
     roster.descriptors.attachments = links
     roster
 }

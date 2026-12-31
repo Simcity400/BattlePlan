@@ -1,0 +1,11 @@
+/// Experiments have stable keys. A missing key is off, and old keys need no migration when an experiment goes away.
+namespace settings.choices
+
+pub struct Experiment { pub key: str, pub name: str, pub description: str }
+pub const NAVAL_SIMULATOR: str = "naval_simulator"
+pub const LABS: Vec<Experiment> = [
+    Experiment { key: NAVAL_SIMULATOR, name: "Naval Battle Simulator", description: "Set up fleets and run naval battles to compare the results." }
+]
+
+pub fn Settings.enabled(s: Settings, key: str) -> bool { s.labs.get_cloned(key) ?? false }
+pub fn Settings.set_lab(mut s: Settings, key: str, enabled: bool) { let _ = s.labs.insert(key.clone(), enabled) }

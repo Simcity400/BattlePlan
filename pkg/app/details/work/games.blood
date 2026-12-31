@@ -503,7 +503,6 @@ priv fn told_names(wanted: map.gui.sprites.Wanted) -> str {
     wanted.textures.for_each { name => if names.len() < 4 { names.push(std.text.from_utf8_lossy(name)) } }
     std.text.join(names, ", ")
 }
-priv fn wanted_is_empty(wanted: map.gui.sprites.Wanted) -> bool { wanted.sprites.is_empty() && wanted.fonts.is_empty() && wanted.textures.is_empty() }
 /// What was read, drawn and looked for of pictures.
 priv linear struct Fetched { arrivals: Vec<map.windows.host.HostArrival>, drawn: Vec<map.windows.equipment.Drawn>, found: Vec<(map.windows.host.Icon, map.windows.equipment.Finding)>, unread: Vec<str> }
 priv fn Bench.read_pictures(mut bench: Bench, wanted: Vec<map.gui.sprites.Wanted>, models: Vec<map.windows.equipment.PortraitAsk>, icons: Vec<map.windows.host.Icon>, given: WorkGiven, mut own: campaign.content.Content) -> app.details.games.GameDone needs { std.tasks.Tasks, campaign.content.Reading, map.world.Loading } {
@@ -531,7 +530,7 @@ priv fn Bench.fetch(mut bench: Bench, move wanted: Vec<map.gui.sprites.Wanted>, 
     } }
     let decode = match campaign.art.decode_of(given.files) { .Ok(held) => held, .Err(_) => content.image.Decode { force_pow2_textures: false } }
     let merged = join_found_wanted(move wanted, out.found)
-    let has_wanted = !wanted_is_empty(merged)
+    let has_wanted = !merged.is_empty()
     let stage: view BenchStage = bench.stage[0]
     let (drawn, read) = map.world.beside({ => if models.is_empty() { Vec<map.windows.equipment.Drawn>.new() } else { drawings.with { seen => draw_models(seen, models, layers.presentation(), decode) } } }, { =>
         if has_wanted { read_wanted_in(given, drawings, own, layers, decode, host, stage.card, merged.clone()) } else { Result<map.windows.host.HostArrival, str>.Err("") }
@@ -620,17 +619,19 @@ priv fn tables_here(of: app.details.games.HourAsked, seen: map.windows.host.Wind
             if read.division.is_empty() { read.division.push(map.windows.division.DivisionHour.nothing()) }
             let brought: Result<(), record.file.Refused> = own.with_roles({ roles => try read.division[0].bring(given.recording, given.kept, layers, roles, seen, at) })
             if brought is .Err(refused) { return app.details.games.GameHour.nothing(of, refused.text()) }
+            read.make_flags()
         }
         .Organisation(tab) => {
             shows_pictures = tab is .History
             read.now.bring(given.recording, given.kept, record.derive.gathered(tab.reads()), .OwnTables, at)
         }
-        .Design { is_scripted } => {
+        .Design { is_scripted, is_comparing } => {
             let reads = map.windows.equipment.reads_of(seen) catch { why => return app.details.games.GameHour.nothing(of, why.why()) }
             // An assigned manufacturer's upgrade can depend on a trigger even before a menu opens.
             read.now.bring(given.recording, given.kept, record.derive.gathered(reads), .AllTables, at)
             if is_scripted { own.with_roles({ roles => read.now.learn_roles(roles, layers) }) }
             read.make_lists()
+            if is_comparing { read.make_flags() }
         }
     }
     if shows_pictures {

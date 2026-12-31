@@ -132,7 +132,7 @@ priv fn modifier_name(given: script.triggers.Given, key: u32) -> str fails { con
 /// What the organisation's own traits and its policy add to a modifier.
 priv fn local_modifier(rules: ModifierRules, offers: Offers, given: script.triggers.Given, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, organisation: record.tables.domains.economy.IndustrialOrganisationRow, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow, key: u32) -> i64 fails { script.triggers.Undecided } {
     let name = rules.text(organisation.token) catch { content.Refused { why } => fail .Unknown(why) }
-    let found = offers.traits.tree(name) catch { content.Refused { why } => fail .Unknown(why) }
+    let found = offers.traits.outline(name) catch { content.Refused { why } => fail .Unknown(why) }
     let .Some(tree) = found else { fail .Unknown("organisation $name traits are absent") }
     let modifier = modifier_name(given, key) catch { content.Refused { why } => fail .Unknown(why) }
     let open = true

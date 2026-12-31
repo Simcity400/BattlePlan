@@ -114,7 +114,9 @@ pub fn Sprites.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     // The windows, counters and flags must use the same files even if the mount changes during the load.
     let mounted = basis.layers()
     let files = basis.interface.stack(mounted)
-    let own = gather(given, files, limit)?
+    let own = if files.mount.layers.any({ layer => layer.role is .Mod | .Visual }) {
+        files.followed("map-icons", { stack => try gather(given, stack, limit) })?
+    } else { gather(given, files, limit)? }
     let Gathered { sprites, images, told, small, medium } = move own
     errdefer sprites.release()
     let from_ = given.begin_mark()

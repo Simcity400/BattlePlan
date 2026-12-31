@@ -63,6 +63,8 @@ test "the hour under the pointer stays there while a line is zoomed" {
         let (own, now, zoom, hold) = (line(), at_hour(9000), Zoom.new(), LineHold.new())
         let g = Geometry.of(BOX, own, zoom.view(own), now.drawn, c)
         let before = g.hour_at(700.0)
+        let edge: ui.route.Told = .Wheel { layer: .None, at: on(700.0, BOX.y1), by: on(0.0, 3.0), unit: .Lines, mods: window.input.Mods {} }
+        assert hold.hear(edge, own, now, g, KEYS, mut zoom, c) is .Nothing
         let told: ui.route.Told = .Wheel { layer: .None, at: on(700.0, 70.0), by: on(0.0, 3.0), unit: .Lines, mods: window.input.Mods {} }
         assert hold.hear(told, own, now, g, KEYS, mut zoom, c) is .Shown
         assert !zoom.ease(own, now, 0.0, true, c)

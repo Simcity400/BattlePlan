@@ -36,6 +36,91 @@ priv fn a_writer() -> record.frame.FrameWriter {
     record.frame.FrameWriter.new(spooled)
 }
 
+/// H4SV 1 existed with two sets of event columns. The first strike can be an insertion into an empty log.
+priv fn event_frame(hour: i32, orders: bool, map: bool) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..HEADER_BYTES { out.push_byte(0) }
+    out.push_byte(FRAME)
+    out.push_u64_le(1)
+    out.push_u32_le(hour.to_u32())
+    out.push_byte(if hour == FIRST { 1 } else { 0 })
+    out.push_byte(0)
+    for _ in 0..(514 + 3) { out.push_u64_le(0) }
+    let strike: record.tables.domains.events.NuclearStrikeRow = record.rows.blank_row(uint.U128.ONE)?
+    strike.hour = FIRST + 1
+    strike.impact_order = .Value(42)
+    let events: record.tables.domains.events.MapEventsRow = record.rows.blank_row(uint.U128.ZERO)?
+    events.to_hour = hour
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        if !record.frame.is_stored(table, .Full) { continue }
+        if table == .MapEvents && map {
+            out.push_byte(0)
+            out.push_u32_le(1)
+            record.rows.put_rows_prefix([events.clone()], if orders { 8 } else { 7 }, mut out)?
+        } else if table == .NuclearStrikes {
+            if hour == FIRST {
+                out.push_byte(0)
+                out.push_u32_le(0)
+            } else if hour == FIRST + 1 {
+                out.push_byte(1)
+                out.push_u32_le(FIRST.to_u32())
+                assert record.rows.put_changes_from_prefix([strike.clone()], [], if orders { 14 } else { 13 }, mut out)?
+            } else {
+                out.push_byte(2)
+                out.push_u32_le((hour - 1).to_u32())
+            }
+        } else { out.push_byte(5) }
+    }
+    seal(mut out)?
+    out.into_vec()
+}
+
+test "both old spool layouts bring in whole rows, new strikes and carried strikes without inventing their order" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        for orders in [false, true] { for map in [false, true] {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_bytes(SpoolRecord.BranchStart(a_branch(1, FIRST)).encode()?)
+            for hour in FIRST..FIRST + 3 { bytes.push_bytes(event_frame(hour, orders, map)?) }
+            let found = recover(bytes.view_of())
+            assert found.damage.is_none() && found.found.len() == 4
+            std.sys.Fs.write("/events", bytes.into_vec())?
+            let reader = SegmentReader.open("/events")?
+            defer reader.close()
+            assert reader.next()? is .Some(.Record(.BranchStart(_)))
+            for hour in FIRST..FIRST + 3 {
+                assert reader.next()? is .Some(.Frame(frame)) && frame.head.hour == hour
+                if map {
+                    let .Rows(.MapEvents(rows)) = reader.tables().view(.MapEvents) else { assert false; return }
+                    assert rows[0].to_hour == hour && rows[0].bombardment_order == (if orders { .Value([]) } else { .NotRecorded })
+                }
+                if hour > FIRST {
+                    let .Rows(.NuclearStrikes(rows)) = reader.tables().view(.NuclearStrikes) else { assert false; return }
+                    assert rows[0].hour == FIRST + 1 && rows[0].impact_order == (if orders { .Value(42) } else { .NotRecorded })
+                }
+            }
+        } }
+    }
+}
+
+test "a new frame cannot lose the new columns and an old segment cannot switch layouts midway" {
+    provide { codec.zstd.Library } {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(SpoolRecord.BranchStart(a_branch(1, FIRST)).encode()?)
+        let old = event_frame(FIRST, false, true)?
+        let wrong = old.clone()
+        wrong[4] = 2
+        let start = bytes.len()
+        bytes.push_bytes(wrong)
+        assert recover(bytes.view_of()).damage.is_some()
+        bytes.truncate(start)
+        bytes.push_bytes(old)
+        bytes.push_bytes(event_frame(FIRST + 1, true, true)?)
+        let mixed = recover(bytes.view_of())
+        assert mixed.damage.is_some() && mixed.found.len() == 2
+    }
+}
+
 /// Two segments: a session with some hours, and the same branch gone on with until the collector lets go.
 priv fn write_two(mut writer: SpoolWriter) needs { std.sys.Fs, codec.zstd.Library } fails { Failed, record.Invalid, record.frame.Refused } {
     let frames = a_writer()

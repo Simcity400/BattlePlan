@@ -47,10 +47,10 @@ fn template_of(subject: str) -> Option<u64> {
     number
 }
 /// The window with the same division, whatever figures its row had.
-priv fn window_of_template(details: settings.details.Details, subject: str, shown: settings.details.Shown, hour: i32) -> Option<settings.details.DetailId> {
+priv fn window_of_template(details: settings.details.Details, subject: str, shown: settings.details.Shown, hour: i32, saved_design: Option<u64> = .None) -> Option<settings.details.DetailId> {
     let .Some(template) = template_of(subject) else { return .None }
     let found: Option<settings.details.DetailId> = .None
-    for window in details.windows() { if window.endpoint == Kind.Division.window() && window.shown == shown && window.hour == hour && template_of(window.subject) == .Some(template) { found = .Some(window.id) } }
+    for window in details.windows() { if window.endpoint == Kind.Division.window() && window.saved_design == saved_design && window.shown == shown && window.hour == hour && template_of(window.subject) == .Some(template) { found = .Some(window.id) } }
     found
 }
 
@@ -94,7 +94,7 @@ fn open_window(open: widget.family.Open, from: OpenedFrom, app: settings.app.App
     // The picture on a following widget usually shows the playhead itself. Only an older picture overrides its clock.
     if from.left_at is .Some(hour) && from.left_at != playhead { time = .Some(.Pin(hour)) }
     let (hour, clock) = hour_for(kind, time, open.hour, playhead, now.branch.extent)
-    if kind is .Division { if window_of_template(app.details(), open.subject, shown, hour) is .Some(id) {
+    if kind is .Division { if window_of_template(app.details(), open.subject, shown, hour, open.saved_design) is .Some(id) {
         return_to(app, id, mut wishes)
         return .Asked
     } }
@@ -105,7 +105,7 @@ fn open_window(open: widget.family.Open, from: OpenedFrom, app: settings.app.App
     let source: Option<settings.details.Area> = if from.at is .Some(rect) { .Some(settings.details.Area { x: rect.x0, y: rect.y0, w: rect.width(), h: rect.height() }) } else { .None }
     let origin: settings.details.Origin = if from.placement is .Some(placement) { .Widget(settings.details.FromWidget { placement, key: draw.marks.Key.of(open.subject).bits }) } else { .Chrome }
     ask_for(app, settings.details.Opening {
-        endpoint: kind.window(), subject: open.subject.clone(), title: kind.title(), from: origin, source, size: kind.size(), fit: kind.fit(), shown, hour, stamp: from.stamp, parent: .None, pauses: kind.stops_clock(), clock
+        endpoint: kind.window(), subject: open.subject.clone(), saved_design: open.saved_design, title: kind.title(), from: origin, source, size: kind.size(), fit: kind.fit(), shown, hour, stamp: from.stamp, parent: .None, pauses: kind.stops_clock(), clock
     }, mut wishes)
     .Asked
 }

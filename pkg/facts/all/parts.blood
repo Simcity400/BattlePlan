@@ -51,8 +51,8 @@ pub fn Dataset.part_findings(dataset: Dataset, focus: Focus) -> Vec<Finding> { [
 priv enum About { Fighters, Countries(facts.sweep.CountriesAsked), Division(facts.land.DivisionAbout) }
 /// Makes the parts of some findings for some runs, those of a line with its joins: one for each. Nothing when only the whole can say it: something is damaged, or a finding has no such part.
 ///
-/// Where the recording holds them by country (`Finding.has_leaves`), only those leaves are read. Else the rows that the part is about are found first, in the few columns that name them; then the runs are gone through side by side for those rows alone, each once for all of the findings.
-pub fn find_part(on: record.file.Recording, runs: [u32], joins: [record.hour.Join], findings: [Finding], focus: Focus, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<Vec<Found>> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+/// Where the recording holds them by country (`Finding.has_leaves`), only those leaves are read. Else the rows that the part is about are found first, in the few columns that name them; then the runs are gone through side by side for those rows alone, each once for all of the findings. `at_once`: no more runs than these beside each other.
+pub fn find_part(on: record.file.Recording, runs: [u32], joins: [record.hour.Join], findings: [Finding], focus: Focus, stop: record.write.Stop, mut unpacker: record.file.Unpacker, at_once: u64 = std.u64.MAX) -> Option<Vec<Found>> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let held: Vec<u32> = [number for number in runs if on.run(number) is .Some(_)]
     if focus is .Slots(slots) && part_from_leaves(on, held, findings, slots) is .Some(own) { return .Some(move own) }
     // Where the file has it by country nobody goes through the runs.
@@ -71,7 +71,7 @@ pub fn find_part(on: record.file.Recording, runs: [u32], joins: [record.hour.Joi
             .Division(own)
         }
     }
-    let swept = std.tasks.for_n_bounded(held.len(), std.num.max(std.tasks.Tasks.width(), 1)) { at => try part_of_run(on, held[at], findings, about, stop) }
+    let swept = std.tasks.for_n_bounded(held.len(), std.num.max(std.num.min(std.tasks.Tasks.width(), at_once), 1)) { at => try part_of_run(on, held[at], findings, about, stop) }
     let parts: Vec<Found> = []
     for own in move swept {
         match move own {

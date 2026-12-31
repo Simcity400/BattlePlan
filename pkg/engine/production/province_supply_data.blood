@@ -43,10 +43,16 @@ pub fn ProvinceSupplyData.walk_words(game_state: u64, mut output: Vec<u64>) need
         // The bytes behind the flags of the last province are not the game's to show.
         let used = (count - 1) * ProvinceSupplyData.STRIDE + SUPPLY_FLAGS + 1
         fill(need(supply.element(first, ProvinceSupplyData.STRIDE), "province supply address overflow")?, mut page[..used], "province supply rows unreadable")?
-        for i in 0..count {
-            let at = i * ProvinceSupplyData.STRIDE
-            output.push(std.bytes.load_u64_le(page, at + SUPPLY_CONTROLLER) & SUPPLY_WORD | page[at + SUPPLY_FLAGS].to_u64() << 48)
-        }
+        for i in 0..count { output.push(ProvinceSupplyData.word_at(page, i)) }
         first += count.to_u32()
     }
 }
+/// The number of the province at this place of a stretch of the list.
+@inline
+pub fn ProvinceSupplyData.word_at(stretch: [u8], place: u64) -> u64 {
+    let at = place * ProvinceSupplyData.STRIDE
+    std.bytes.load_u64_le(stretch, at + SUPPLY_CONTROLLER) & SUPPLY_WORD | stretch[at + SUPPLY_FLAGS].to_u64() << 48
+}
+/// The stretches of the list that a comparison keeps, `SUPPLY_STRETCH` provinces each: how many bytes one with so many provinces has. The bytes behind the flags of the last one are not the game's to show.
+pub const SUPPLY_STRETCH: u32 = 32
+pub fn ProvinceSupplyData.stretch_bytes(provinces: u32) -> u64 { (provinces.to_u64() - 1) * ProvinceSupplyData.STRIDE + SUPPLY_FLAGS + 1 }

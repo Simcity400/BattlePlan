@@ -66,7 +66,7 @@ fn commanders(options: views.shared.Options, on: views.shared.Ground, mut work: 
     let fought = hidden_column("fought", "Battles Fought", absent, mut table)
     let open = hidden_column("unresolved", "Unresolved", absent, mut table)
     table.sort(skills[0], .Descending)
-    warn_of(work.answer(0)?.population, "commander", "are not placed", mut table)
+    warn_of(work.answer(0)?.population, "commander", "commanders", "placed", mut table)
     table.spec.empty = .Some(widget.table.NoRows { message: "No Commanders" })
     let wanted = wanted_slots(options, on)
     let stamps = views.shared.begin_rows(on, options, [0], mut work, mut table)?
@@ -272,7 +272,7 @@ fn decorated(options: views.shared.Options, on: views.shared.Ground, mut work: v
     let killed = amount_column("enemy-killed", "Kills", .None, absent, mut table)
     let casualties = amount_column("casualties", "Casualties", .None, absent, mut table)
     table.sort(medals, .Descending)
-    warn_of(answer.population, "division", "are not ranked", mut table)
+    warn_of(answer.population, "division", "divisions", "ranked", mut table)
     table.spec.empty = .Some(widget.table.NoRows { message: "No Decorated Divisions" })
     let wanted = wanted_slots(options, on)
     let known = TableWords.nothing()

@@ -119,6 +119,8 @@ test "a launch goes to the window as the command it stands for" {
 test "what a window answers" {
     assert handed_by(game.json.object([("arrived", game.json.of_bool(true))])) == .Took
     assert handed_by(game.json.object([("refused", game.json.of_text(CLOSING))])) == .Ending(CLOSING.clone())
+    let waiting = game.json.object([("refused", game.json.of_text(CLOSING)), ("waitingForAnswer", game.json.of_bool(true))])
+    assert handed_by(waiting) is .Ending(reason) && reason.contains("waiting for your answer")
     assert handed_by(closing_reply()) == .Ending(CLOSING.clone())
     assert handed_by(agent.Reply.failed(agent.Failure.usage("args.invalid", "no")).envelope("x")) == .Refused("no")
     assert handed_by(.Null) == .Unclear(NOT_ACKNOWLEDGED.clone())

@@ -130,7 +130,7 @@ pub fn Live.advance(mut live: Live, places: Places, saves: str -> bool, naming: 
         }
         live.campaigns[at].place_saved(places, naming)
         if !live.campaigns[at].heard.commits.is_empty() {
-            trim_spool(places.campaign(name), false)
+            trim_covered_spool(places, name)
             live.campaigns[at].heard.commits.clear()
         }
     }
@@ -363,6 +363,7 @@ fn Campaign.name_early(mut campaign: Campaign, places: Places, naming: Naming) n
         .Saved(name.stem())
     } else { .Ended { through: .None, heard: campaign.heard_whole(), renames: false } }
     let placed = campaign.place_live(places, naming, named)?
+    if placed.path != path { campaign.named_early = true }
     campaign.goes_by(placed)
     if placed.unrenamed is .Some(why) { warn(why) }
 }

@@ -1,6 +1,12 @@
 namespace window.desk
 
-priv fn an_ear(told: std.sync.Channel<window.Told>, goes_at_once: bool) -> Ear {
+test "the first picture reports a missing context or failed copy but permits clipping" {
+    assert lay_refusal(0, 0) is .Some(why) && why.contains("GetDC")
+    for rows in [0i32, -1] { assert lay_refusal(7, rows) is .Some(why) && why.contains("SetDIBitsToDevice") }
+    assert lay_refusal(7, 1) is .None
+}
+
+fn an_ear(told: std.sync.Channel<window.Told>, goes_at_once: bool) -> Ear {
     let windows: Vec<Heard> = [a_window(1, false), a_window(2, false)]
     windows[0].goes_at_once = goes_at_once
     Ear { told: told.sink(), windows, cursors: [], screens: [], bell: 0, covering: false, keyboard_moved: false, leaving: false, let_go: [], closings: Vec.new_linear(), vanished: Vec.new_linear(), gone: [] }

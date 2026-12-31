@@ -8,6 +8,7 @@
     "pressed = lambda label: [{'press': label}, still]",
     "labels = lambda seen: [line for each in seen.accessibility for line in (each.label, each.value) if isinstance(line, str)]"]},
   {"fresh": "page"},
+  {"settings": "$(changed(defaults.settings, 'labs', {'naval_simulator': True}))"},
   {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Open Folder Settings", "frames": 6000}}, "$(still)", {"snapshot": "unread"}, "$(pressed('Open Folder Settings'))"],
    "with": ["--game", "$(game)", "--user", "$(user)"], "size": "1600x1000", "points": true,
    "so": [

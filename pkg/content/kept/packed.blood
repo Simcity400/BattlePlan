@@ -36,7 +36,7 @@ pub fn Packed.whole(packed: Packed) -> Vec<u8> {
     let at: u64 = 0
     for one in packed.blocks {
         let end = at + one.length
-        let made = lz4.decompress_block_slice(one.packed.view_of(), mut out[at..end]) catch { _ => 0 }
+        let .Ok(made) = try lz4.decompress_block_slice(one.packed.view_of(), mut out[at..end]) else { assert false }
         // It was packed by this program.
         assert made == one.length
         at = end

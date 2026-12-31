@@ -1,6 +1,6 @@
 /// What is being built, what the states hold, and who occupies them and how (Rust: `construction.rs` and `construction/owned.rs`). `StateResistance` is told with the states (world, K14), as in Rust.
 ///
-/// **What vouches for them:** nobody. They are read once a day, at three o'clock, and then as a whole.
+/// The queues are checked every hour. Resources and occupations are read at three o'clock.
 namespace collector.economy.construction
 
 pub const TABLES: [record.tables.Table; 9] = [
@@ -25,29 +25,29 @@ struct Occupations { tables: engine.projects.OccupationTables, ends: engine.proj
 
 /// The parts of the walk that don't need one another, the longest first.
 @derive(Copy, Eq)
-priv enum Part { Occupations, Queues, Collaborations }
+priv enum Part { Occupations, Resources, Collaborations }
 priv struct Errand { game: u64, part: Part }
 /// What the walk has found. A thread that helps brings its own part, and what this build withholds from it.
 priv struct Walked {
     resources: Option<collector.economy.Found<engine.production.StateResourceEntryRow>>
-    queues: Option<Queues>
     occupations: Option<Occupations>
     collaborations: Option<collector.economy.Found<engine.intel.CountryCollaborationDataRow>>
     withheld: collector.memory.Withheld
 }
-priv fn Walked.nothing() -> Walked { Walked { resources: .None, queues: .None, occupations: .None, collaborations: .None, withheld: collector.memory.Withheld.nothing() } }
+priv fn Walked.nothing() -> Walked { Walked { resources: .None, occupations: .None, collaborations: .None, withheld: collector.memory.Withheld.nothing() } }
 priv fn Walked.add(mut walked: Walked, move other: Walked) {
-    let Walked { resources, queues, occupations, collaborations, withheld } = move other
+    let Walked { resources, occupations, collaborations, withheld } = move other
     if resources.is_some() { walked.resources = move resources }
-    if queues.is_some() { walked.queues = move queues }
     if occupations.is_some() { walked.occupations = move occupations }
     if collaborations.is_some() { walked.collaborations = move collaborations }
     walked.withheld.add(withheld)
 }
 
 pub struct Construction {
-    /// What this hour has read, and nothing in the 23 others.
+    /// The daily part. The queues have their own hour and picture.
     priv walked: Option<Walked>
+    priv grounds: collector.governance.Grounds
+    priv queues: collector.governance.Whole<Queues>
     priv lines: Vec<record.tables.domains.economy.BuildingConstructionRow>
     priv railways: Vec<record.tables.domains.economy.RailwayConstructionRow>
     priv queue_ends: Option<[engine.memory.Outcome; 2]>
@@ -71,7 +71,13 @@ priv fn ConstructionHeld.new() -> ConstructionHeld {
         garrisons: collector.projection.Rows.new(), assigned_manpower: collector.projection.Rows.new(), reserve_manpower: collector.projection.Rows.new(), collaboration: collector.projection.Rows.new()
     }
 }
-pub fn Construction.new() -> Construction { Construction { walked: .None, lines: [], railways: [], queue_ends: .None, held: ConstructionHeld.new(), withheld: collector.memory.Withheld.nothing() } }
+pub fn Construction.new() -> Construction {
+    Construction {
+        walked: .None, grounds: collector.governance.Grounds.new(), queues: collector.governance.Whole.new(record.tables.Table.BuildingConstruction.name())
+        lines: [], railways: [], queue_ends: .None, held: ConstructionHeld.new(), withheld: collector.memory.Withheld.nothing()
+    }
+}
+pub fn Construction.each_picture(mut construction: Construction, visit: (mut collector.raw.Picture) -> ()) { construction.queues.each_picture(visit) }
 
 /// Every building under construction, and every railway, from `tell` until the next `read`. For whoever counts what the construction of the hour has made (K15).
 pub fn Construction.buildings(construction: Construction) -> [record.tables.domains.economy.BuildingConstructionRow] from { construction } { construction.lines.view_of() }
@@ -79,15 +85,19 @@ pub fn Construction.railways(construction: Construction) -> [record.tables.domai
 /// How reading them went, the buildings and the railways. `.None` when they weren't due.
 pub fn Construction.queue_outcomes(construction: Construction) -> Option<[engine.memory.Outcome; 2]> { construction.queue_ends.clone() }
 
-/// Behind the closed gate. Nothing in 23 of 24 hours. In the one it reads the states' own resources, the building queues, the occupations with their laws and garrisons, and the collaborations, in parts that the crew
-/// shares. The readers read each object in one or two blocks, so running them here holds the game no longer than Rust's copy, which takes every field for itself.
-///
-/// All of the time counts for `StateBaseResources`, as in Rust.
+/// The pass checks both queues together because they share their order and their managers.
+/// The census protects the country pointers which the reader can obtain without reading memory.
 pub fn Construction.read(mut construction: Construction, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
     construction.walked = .None
-    construction.lines.clear()
-    construction.railways.clear()
     construction.queue_ends = .None
+    times.timed(.BuildingConstruction) { mut _inner =>
+        let _ = construction.grounds.look(at.game)
+        if at.is_forced { construction.queues.forget() }
+        let withheld = collector.memory.Withheld.nothing()
+        let number = construction.grounds.number
+        let _ = withheld.reading(.BuildingConstruction, { => construction.queues.read(number, { mut log => read_queues(at.game, mut log) }) })
+        construction.withheld.add(withheld)
+    }
     if !record.tables.Table.StateBaseResources.should_walk(at.hour, at.is_forced) { return }
     let walked = times.timed(.StateBaseResources) { mut _inner => walk_all(at.game) }
     construction.withheld.add(walked.withheld)
@@ -95,7 +105,7 @@ pub fn Construction.read(mut construction: Construction, at: collector.projectio
 }
 priv fn walk_all(game: u64) -> Walked needs { collector.core.Reading, collector.workers.Crews } {
     let all = Walked.nothing()
-    let parts: [Part; 3] = [.Occupations, .Queues, .Collaborations]
+    let parts: [Part; 3] = [.Occupations, .Resources, .Collaborations]
     if collector.economy.is_helped() {
         let errands: Vec<Errand> = [Errand { game, part } for part in parts]
         if collector.workers.Crew.Readers.map<Errand, Walked>(collector.workers.Crews.construction_part(), move errands) is .Some(done) { for one in move done { all.add(move one) } }
@@ -113,14 +123,13 @@ fn read_part(job: u64) -> u32 {
 priv fn walk_part(game: u64, part: Part) -> Walked needs { engine.memory.Game } {
     let walked = Walked.nothing()
     match part {
-        .Queues => {
+        .Resources => {
             let resources: collector.economy.Found<engine.production.StateResourceEntryRow> = collector.economy.Found.nothing()
             walked.withheld.reading(.StateBaseResources, { =>
                 let read = try engine.production.StateResourceEntry.walk(game, mut resources.rows)
                 resources.ends(read)
             })
             walked.resources = .Some(move resources)
-            walked.queues = .Some(walked.withheld.reading(.BuildingConstruction, { => read_queues(game) }))
         }
         .Occupations => { walked.occupations = .Some(walked.withheld.reading(.OccupationSettings, { => read_occupations(game) })) }
         .Collaborations => {
@@ -134,11 +143,16 @@ priv fn walk_part(game: u64, part: Part) -> Walked needs { engine.memory.Game } 
     }
     walked
 }
-priv fn read_queues(game: u64) -> Queues needs { engine.memory.Game } {
+priv fn read_queues(game: u64, mut log: collector.raw.Log) -> Queues needs { engine.memory.Game } {
     let buildings: Vec<engine.production.BuildingProductionLineRow> = []
     let railways: Vec<engine.production.RailwayProductionLineRow> = []
     let routes: Vec<u32> = []
-    let ends = engine.production.BuildingProductionLine.walk(game, mut buildings, mut railways, mut routes)
+    let ends = provide { engine.memory.Memory.Noting() } {
+        let read = engine.production.BuildingProductionLine.walk(game, mut buildings, mut railways, mut routes)
+        log.add(collector.raw.Noted.taken())
+        if !(read.buildings is .Rows(_)) || !(read.railways is .Rows(_)) { log.fail_tables(1) }
+        read
+    }
     Queues { buildings, railways, routes, ends }
 }
 priv fn read_occupations(game: u64) -> Occupations needs { engine.memory.Game } {
@@ -151,23 +165,31 @@ priv const NOBODY: str = "construction capture not supplied"
 
 pub fn Construction.tell(mut construction: Construction, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ConstructionTables needs { collector.core.Afterwards } {
     // What was read is told once.
-    let .Some(walked) = std.mem.replace(mut construction.walked, .None) else {
+    let walked = std.mem.replace(mut construction.walked, .None)
+    let ends: [engine.memory.Outcome; 2] = [.Unavailable(NOBODY), .Unavailable(NOBODY)]
+    if !construction.queues.take_look() {
         return ConstructionTables { base_resources: .NotRead, buildings: .NotRead, railways: .NotRead, settings: .NotRead, laws: .NotRead, garrisons: .NotRead, assigned_manpower: .NotRead, reserve_manpower: .NotRead, collaboration: .NotRead }
     }
-    let ends: [engine.memory.Outcome; 2] = [.Unavailable(NOBODY), .Unavailable(NOBODY)]
-    if walked.queues is .Some(queues) {
+    if construction.queues.found() is .Some(queues) {
         ends = [queues.ends.buildings.clone(), queues.ends.railways.clone()]
-        construction.lines = [building_row(one) for one in queues.buildings]
-        construction.railways = [railway_row(one, queues.routes) for one in queues.railways]
+        if construction.queues.is_other() {
+            construction.lines = [building_row(one) for one in queues.buildings]
+            construction.railways = [railway_row(one, queues.routes) for one in queues.railways]
+        }
     }
-    let tables = tell_all(mut construction.held, walked, ends, construction.lines, construction.railways, at.hour, stretch)
+    construction.queues.is_told(ends[0] is .Rows(_) && ends[1] is .Rows(_))
+    let buildings = construction.held.buildings.tell(stretch.at(.BuildingConstruction, at.hour), ends[0], construction.lines.clone())
+    let railways = construction.held.railways.tell(stretch.at(.RailwayConstruction, at.hour), ends[1], construction.railways.clone())
     construction.queue_ends = .Some(ends)
-    tables
+    let .Some(daily) = move walked else {
+        return ConstructionTables { base_resources: .NotRead, buildings, railways, settings: .NotRead, laws: .NotRead, garrisons: .NotRead, assigned_manpower: .NotRead, reserve_manpower: .NotRead, collaboration: .NotRead }
+    }
+    tell_all(mut construction.held, daily, move buildings, move railways, at.hour, stretch)
 }
-priv fn tell_all(mut held: ConstructionHeld, walked: Walked, ends: [engine.memory.Outcome; 2], lines: [record.tables.domains.economy.BuildingConstructionRow], railways: [record.tables.domains.economy.RailwayConstructionRow], hour: i32, stretch: collector.projection.Stretch) -> ConstructionTables {
+priv fn tell_all(
+    mut held: ConstructionHeld, walked: Walked, move buildings: collector.projection.Told<record.tables.domains.economy.BuildingConstructionRow>, move of_railways: collector.projection.Told<record.tables.domains.economy.RailwayConstructionRow>, hour: i32, stretch: collector.projection.Stretch
+) -> ConstructionTables {
     let lost: engine.memory.Outcome = .Unavailable(NOBODY)
-    let buildings = held.buildings.tell(stretch.at(.BuildingConstruction, hour), ends[0], lines.to_vec())
-    let of_railways = held.railways.tell(stretch.at(.RailwayConstruction, hour), ends[1], railways.to_vec())
     let base_resources = held.base_resources.tell(stretch.at(.StateBaseResources, hour), if walked.resources is .Some(found) { found.end.clone() } else { lost.clone() }, if walked.resources is .Some(found) {
         [record.tables.domains.economy.StateBaseResourceRow { state: one.state, resource: one.resource, ordinal: one.ordinal, amount: one.amount } for one in found.rows]
     } else { [] })
@@ -247,4 +269,9 @@ fn garrison_row(one: engine.projects.StateGarrisonDataRow, equipment: [engine.pr
 }
 
 pub fn Construction.settled(mut construction: Construction) { }
-pub fn Construction.forget(mut construction: Construction) { construction.held = ConstructionHeld.new() }
+pub fn Construction.forget(mut construction: Construction) {
+    construction.queues.forget()
+    construction.walked = .None
+    construction.queue_ends = .None
+    construction.held = ConstructionHeld.new()
+}

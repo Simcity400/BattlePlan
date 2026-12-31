@@ -77,7 +77,7 @@ fn threat_table(options: views.shared.Options, on: views.shared.Ground, mut work
         line.put(until, widget.table.Words { text: until_words(answer.figure(facts.world.THREAT_UNTIL, row), answer.is_nothing(facts.world.THREAT_UNTIL, row)) })
         table.push(line)
     }
-    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Threat Event" } else { "Threat Events" }}")
+    table.spec.end_note = .Some(views.shared.log_count_note(page, "Threat Event", "Threat Events"))
     table.spec.paged = threat_paged(page)
     .Table(Box.new(views.shared.log_built(on, options, move table, page, "No Matching Threat Events", "No Threat Events", false)?))
 }

@@ -37,13 +37,17 @@ pub struct Layout {
     priv opened: Option<(Side, u16)>
     priv is_legend_open: bool
     priv is_playing: bool
+    priv is_played: bool
+    priv jumps: u64
+    priv look: u64
+    priv columns: FlowColumns
     priv strip: (f32, f32)
 }
 /// Whether two hours have the same flows, whatever hour they are.
 priv fn is_same_flow(a: Flow, b: Flow) -> bool { a.nodes == b.nodes && a.edges == b.edges && a.parts == b.parts && a.spec == b.spec }
 /// Whether the last layout was of the same flows in the same room. What is looked at may be something else.
 priv fn is_like(last: Layout, given: Given, room: draw.marks.Rect) -> bool {
-    if last.room != room || last.is_playing != given.is_playing || last.opened != given.opened || last.is_legend_open != given.is_legend_open || last.order != given.order || !is_same_flow(last.now, given.now) { return false }
+    if last.room != room || last.is_playing != given.is_playing || last.jumps != given.jumps || last.opened != given.opened || last.is_legend_open != given.is_legend_open || last.order != given.order || !is_same_flow(last.now, given.now) { return false }
     if last.next is .Some(was) { given.next is .Some(next) && is_same_flow(was, next) } else { given.next is .None }
 }
 priv fn layout_placed(l: Layout, target: Target) -> Option<view FlowPlaced> from { l } {
@@ -152,6 +156,8 @@ priv fn legend_entries(flow: Flow, parts: widget.core.Dealt<str>, alike: Vec<str
 /// What is the same however much room the legend takes. `order`: in which the entries stand, if it is one of just these.
 priv struct FlowTask {
     given: view Given
+    /// Where both sides stood in the hour before, while time plays.
+    held: Option<FlowColumns>
     room: view widget.core.BodyGiven
     order: [End]
     ix: view FlowIndex
@@ -201,7 +207,7 @@ priv fn FlowTask.lay(t: FlowTask, strip: (f32, f32), cx: widget.core.Cx) -> Flow
     let now = read_plan(plan, flow, t.reads)
     let geo = fit_routes(t, plan, now, viewport, cx)
     let filled = if geo.extent + 1.0 < viewport { geo.extent } else { std.f32.INFINITY }
-    let columns = columns_of(flow, plan, now, plot, !(t.size is .Tiny | .Compressed), filled, cx)
+    let columns = columns_of(flow, plan, now, plot, !(t.size is .Tiny | .Compressed), filled, t.held, cx)
     let ahead: Option<Ahead> = .None
     if t.given.next is .Some(next) { if t.next_ix is .Some(ix) {
         let ends = plan_ends(plan)
@@ -235,6 +241,8 @@ priv fn FlowTask.lay(t: FlowTask, strip: (f32, f32), cx: widget.core.Cx) -> Flow
     FlowPass { plan, natural, geo, columns, links, nodes, entries, strip: needs_strip, plot, legend: split.legend, alike, lens }
 }
 
+/// What the next layout may keep of this one's columns.
+fn Layout.held(l: Layout) -> HeldFlow { HeldFlow { columns: l.columns, room: l.room, opened: l.opened, form: l.now.spec.form, look: l.look, jumps: l.jumps, is_played: l.is_played } }
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
 pub fn lay_flow(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let is_same = false
@@ -294,7 +302,10 @@ priv fn lay_in_order(given: Given, room: widget.core.BodyGiven, order: Vec<End>,
         next_ix = .Some(own)
     } }
     let parts = deal_parts(flow, cx.tokens)
-    let t = FlowTask { given, room, order, ix, reads, parts, next_ix, next_reads, at, is_wide, has_heads, top, is_compact: is_narrow, sizes, size }
+    let held: Option<FlowColumns> = .None
+    let kept: Option<HeldFlow> = if earlier is .Some(last) { .Some(last.held()) } else { given.held }
+    if kept is .Some(own) { if (given.is_playing || own.is_played && own.jumps == given.jumps) && own.room == body && own.opened == given.opened && own.form == spec.form && own.look == cx.look { held = .Some(own.columns) } }
+    let t = FlowTask { given, held, room, order, ix, reads, parts, next_ix, next_reads, at, is_wide, has_heads, top, is_compact: is_narrow, sizes, size }
     // The legend depends on what is drawn, and what is drawn on the room that the legend leaves.
     let guess: (f32, f32) = (0.0, 0.0)
     if has_parts || is_unsure(flow) { guess.0 = cx.styles.legend.row_height }
@@ -326,7 +337,7 @@ priv fn lay_in_order(given: Given, room: widget.core.BodyGiven, order: Vec<End>,
     let legend: Option<draw.marks.Rect> = .None
     if !pass.entries.is_empty() && (pass.strip.0 > 0.0 || pass.strip.1 > 0.0) { legend = .Some(if at is .Side { pass.legend.with_y(pass.legend.y0, (pass.legend.y0 + pass.entries.len().to_f32() * cx.styles.legend.row_height).min(body.y1)) } else { pass.legend }) }
     let heads = lay_heads(spec, said, plot, pass.columns, cx)
-    Layout { now: flow.clone(), next: given.next.clone(), room: body, list: room.list.clone(), opened: given.opened, is_legend_open: given.is_legend_open, is_playing: given.is_playing, strip, stamp: given.stamp, drill: spec.drill.clone(), body: plot, order: pass.natural, striped: if spec.tint is .Own { pass.alike } else { [] }, plan: pass.plan, parts, starts: [own.span.0 for own in stops], stops, top: content_top, viewport, extent: pass.geo.extent, legend, legend_at: at, entries: pass.entries, heads, links, nodes, present }
+    Layout { now: flow.clone(), next: given.next.clone(), room: body, list: room.list.clone(), opened: given.opened, is_legend_open: given.is_legend_open, is_playing: given.is_playing, is_played: given.is_playing || t.held is .Some(_), jumps: given.jumps, look: cx.look, columns: pass.columns, strip, stamp: given.stamp, drill: spec.drill.clone(), body: plot, order: pass.natural, striped: if spec.tint is .Own { pass.alike } else { [] }, plan: pass.plan, parts, starts: [own.span.0 for own in stops], stops, top: content_top, viewport, extent: pass.geo.extent, legend, legend_at: at, entries: pass.entries, heads, links, nodes, present }
 }
 priv fn seen_only(placed: [FlowPlaced], viewport: f32) -> Vec<FlowPlaced> { [own.clone() for own in placed if own.rect.y1 >= 0.0 && own.rect.y0 <= viewport] }
 

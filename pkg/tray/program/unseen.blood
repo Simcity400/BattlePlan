@@ -74,6 +74,8 @@ fn request_of(errand: recorder.native.Errand, profile: str, data: str, wanted: O
 
 /// This is the only recorder of this person.
 priv fn stand(errand: recorder.native.Errand, identity: Identity, version: str, folders: sys.process.Folders) -> agent.Reply needs { Unseen } {
+    // The eleven tasks of run_tasks, the connection owner and the watcher for Stop during packing.
+    if recorder.session.too_few_threads(11 + 2) is .Some(why) { return unreachable(why) }
     let settings = record.settings.recorder_settings_path(folders) catch { none => return unreachable(none.why) }
     // From the first moment on, for whoever signs out while the game is being launched.
     recorder.session.note_wishes_to_end() catch { refused => return unreachable(refused.why) }
@@ -99,23 +101,23 @@ priv fn stand(errand: recorder.native.Errand, identity: Identity, version: str, 
 }
 priv fn run_tasks(errand: recorder.native.Errand, callers: std.sync.Channel<agent.channel.Listener>, endings: std.sync.Channel<agent.channel.Stopper>, failures: std.sync.Channel<tray.state.Fault>) needs { Unseen, Hub, tray.state.Recorder, tray.answers.Standing } {
     let attendance = tray.answers.Attendance.new(std.sys.Clock.now())
-    scope {
-        let leaving = fork { leave_unseen(endings) }
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
+        let leaving = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { leave_unseen(endings) } }
         let others = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        others.push_linear(fork { Hub.record() })
-        others.push_linear(fork { Hub.name_recordings() })
-        others.push_linear(fork { Hub.find_flags() })
-        others.push_linear(fork { Hub.treat_recordings() })
-        others.push_linear(fork { Hub.follow_adding() })
-        others.push_linear(fork { Hub.post_news() })
-        others.push_linear(fork { Hub.carry_out_launches() })
-        others.push_linear(fork { answer_callers(callers, .None, attendance) })
-        others.push_linear(fork { carry_out_errand(errand, failures) })
-        others.push_linear(fork { look_for_end(attendance) })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.record() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.name_recordings() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.find_flags() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.treat_recordings() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.follow_adding() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.post_news() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.carry_out_launches() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { answer_callers(callers, .None, attendance) } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { carry_out_errand(errand, failures) } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { look_for_end(attendance) } })
         join_all(move others)
         Hub.closed()
         std.tasks.Task.join_ok(move leaving)
-    }
+    } }
 }
 priv fn carry_out_errand(errand: recorder.native.Errand, failures: std.sync.Channel<tray.state.Fault>) needs { Hub, std.sys.Stdio } {
     let .Launch { resumes } = errand else { return }

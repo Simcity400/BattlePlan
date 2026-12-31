@@ -81,7 +81,7 @@ struct StatSheet { stats: Vec<EntityStat>, refusals: std.BTreeMap<str, u64>, sou
 
 /// A text of the game with nothing in it that needed a stand-in.
 fn whole_text(texts: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> Result<str, str> {
-    if texts.get(key) is .None { return .Err("localisation $key is not defined") }
+    if !texts.defines(key) { return .Err("localisation $key is not defined") }
     let (text, notes) = texts.localise_with_fallbacks(key, arguments)
     match text {
         .Err(refused) => .Err(refused.why())
@@ -127,7 +127,7 @@ priv fn StatSheet.stat(mut sheet: StatSheet, texts: content.texts.localisation.L
     let format: Option<str> = .None
     for own in formats {
         let key = own.replace("{}", label)
-        if format is .None && texts.get(key) is .Some(_) { format = .Some(key) }
+        if format is .None && texts.defines(key) { format = .Some(key) }
     }
     let shown: Result<str, str> = if format is .Some(key) { whole_text(texts, key, [("VALUE", content.texts.localisation.Argument.Fixed5(value))]) } else { .Err("$label has no value format") }
     let runs = runs_in(shown)

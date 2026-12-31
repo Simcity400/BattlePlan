@@ -9,23 +9,31 @@ priv const WINDOW: map.hour.ByteColumn = map.hour.bytes(.AirNavalPatrolHistories
 priv const COMBAT_PROVINCE: map.hour.NumberColumn = map.hour.number(.AirNavalPatrolCombats, "province")
 priv const COMBAT_AREA: map.hour.NumberColumn = map.hour.number(.AirNavalPatrolCombats, "region")
 
-/// The sums, kept for as long as the days are the same. They are worked out when a region first asks: most hours nobody does.
+/// The sums, region by region, each worked out when a region first asks: most hours only a few do, and most regions have fought nobody since. A region whose rows are the same has the same sums.
 struct AirPast {
     since: map.units.Since
     ours: u32
+    recording: u64
+    /// Goes up with every hour whose days are others.
+    turn: u64
+    /// Whether the hour was looked at, and why nobody knows any sums at it, or nothing.
     is_read: bool
-    /// Why nobody knows the sums at this hour, or nothing.
     missing: str
-    scenarios: Result<Vec<record.derive.combat.ScenarioTotal>, str>
-    totals: Vec<record.derive.combat.PatrolTotal>
+    /// The one row that says for all regions whether the recorder kept these numbers at all, and why it did not.
+    witness: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow>
+    unproven: Option<str>
+    regions: Vec<RegionPast>
 }
-fn AirPast.new() -> AirPast { AirPast { since: map.units.Since.never(), ours: 0, is_read: false, missing: "", scenarios: .Ok([]), totals: [] } }
+fn AirPast.new() -> AirPast { AirPast { since: map.units.Since.never(), ours: 0, recording: 0, turn: 0, is_read: false, missing: "", witness: [], unproven: .None, regions: [] } }
 
 fn AirPast.begin(mut past: AirPast, hour: map.hour.Hour, ours: u32) {
     let since = map.units.since_of(hour, [(.AirNavalPatrolHistories, [SUNK.column, LOST.column, CHANNELS.column, WINDOW.column])])
     if since.is_known && past.since == since && past.ours == ours { return }
+    if past.ours != ours || past.recording != hour.recording() { past.regions.clear() }
     past.since = since
     past.ours = ours
+    past.recording = hour.recording()
+    past.turn += 1
     past.is_read = false
 }
 
@@ -38,51 +46,100 @@ priv fn nested_at<T: record.rows.Value>(cells: map.hour.Bytes, row: u64, mut roo
     }
 }
 
-fn AirPast.read(mut past: AirPast, hour: map.hour.Hour, mut room: Vec<u8>) fails { map.hour.Withheld } {
-    if past.is_read { return }
-    past.missing = ""
-    past.totals.clear()
-    past.scenarios = .Ok([])
-    let .Some(table) = whole_or_none(hour, .AirNavalPatrolHistories)? else {
+priv fn area_of(key: record.file.Key) -> u32 { ((key.high & 0xff) << 24 | key.low >> 40).to_u32() }
+/// The cells that a day is made of.
+@derive(Copy)
+priv struct DayCells { table: view map.hour.TableAt, sunk: map.hour.Numbers, lost: map.hour.Numbers, channels: map.hour.Bytes, windows: map.hour.Bytes }
+priv fn DayCells.day(cells: DayCells, row: u64, ours: u32, mut room: Vec<u8>) -> record.tables.domains.air.AirNavalPatrolHistoryRow fails { map.hour.Withheld } {
+    let key = cells.table.key(row)
+    let scenario_channels: record.rows.Recorded<Option<[i64; 7]>> = nested_at(cells.channels, row, mut room) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    let window: Option<record.tables.domains.air.AirHistoryWindow> = nested_at(cells.windows, row, mut room) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    record.tables.domains.air.AirNavalPatrolHistoryRow {
+        country: ours, area: area_of(key), level: (key.low >> 32 & 0xff).to_u8(), index: key.low.to_u32()
+        enemy_ships_sunk_raw: cells.sunk.value(row) ?? 0, our_fighters_lost_raw: cells.lost.value(row) ?? 0, scenario_channels, menu: .NotRecorded, window
+    }
+}
+/// All of that as it stands in the recording, for a comparison: with the same bytes a region has the same sums.
+priv fn DayCells.write(cells: DayCells, row: u64, mut room: Vec<u8>, mut out: PastCells) {
+    out.numbers.push(cells.table.key(row).low)
+    out.numbers.push((cells.sunk.value(row) ?? 0).to_u64())
+    out.numbers.push((cells.lost.value(row) ?? 0).to_u64())
+    for own in [cells.channels, cells.windows] {
+        let state = own.state(row)
+        let bytes = own.value(row, mut room) ?? []
+        out.numbers.push(bytes.len() << 2 | (if state == .Value { 1u64 } else if state == .Missing { 2 } else { 3 }))
+        out.bytes.push_bytes(bytes)
+    }
+}
+@derive(Eq)
+priv struct PastCells { numbers: Vec<u64>, bytes: Vec<u8> }
+/// What the last days say of one region, the cells that say it, and the turn in which they were looked at last.
+priv struct RegionPast { area: u32, turn: u64, cells: PastCells, scenario: Option<record.derive.combat.ScenarioTotal>, total: Option<record.derive.combat.PatrolTotal> }
+
+/// The rows of a region of ours, by their keys.
+priv fn AirPast.days_in(past: AirPast, table: map.hour.TableAt, area: u32) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let .Some(rows) = table.rows() else { return found }
+    let place = map.reads.first_place(rows, record.file.Key { high: past.ours.to_u64() << 8 | area.to_u64() >> 24, low: area.to_u64() << 40 })
+    while place < rows.len() {
+        let row = rows.by_key(place)
+        let key = rows.key(row)
+        if (key.high >> 8).to_u32() != past.ours || area_of(key) != area { break }
+        place += 1
+        if table.holds(row) { found.push(row) }
+    }
+    found
+}
+
+/// Works out the sums of a region, for `losses` and `patrol`.
+fn AirPast.read(mut past: AirPast, hour: map.hour.Hour, area: u32, mut room: Vec<u8>) fails { map.hour.Withheld } {
+    let whole = whole_or_none(hour, .AirNavalPatrolHistories)?
+    let .Some(table) = whole else {
         past.missing = "first-window aircraft history census incomplete"
         past.is_read = true
         return
     }
-    let days: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> = []
-    let (sunk, lost, channels, windows) = (table.numbers(SUNK)?, table.numbers(LOST)?, table.bytes(CHANNELS)?, table.bytes(WINDOW)?)
-    if table.rows() is .Some(rows) {
-        let place = map.reads.first_place(rows, record.file.Key { high: past.ours.to_u64() << 8, low: 0 })
-        while place < rows.len() {
-            let row = rows.by_key(place)
-            let key = rows.key(row)
-            if (key.high >> 8).to_u32() != past.ours { break }
-            place += 1
-            if !table.holds(row) { continue }
-            let scenario_channels: record.rows.Recorded<Option<[i64; 7]>> = nested_at(channels, row, mut room) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
-            let window: Option<record.tables.domains.air.AirHistoryWindow> = nested_at(windows, row, mut room) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
-            days.push(record.tables.domains.air.AirNavalPatrolHistoryRow {
-                country: past.ours, area: ((key.high & 0xff) << 24 | key.low >> 40).to_u32(), level: (key.low >> 32 & 0xff).to_u8(), index: key.low.to_u32()
-                enemy_ships_sunk_raw: sunk.value(row) ?? 0, our_fighters_lost_raw: lost.value(row) ?? 0, scenario_channels, menu: .NotRecorded, window
-            })
+    let cells = DayCells { table, sunk: table.numbers(SUNK)?, lost: table.numbers(LOST)?, channels: table.bytes(CHANNELS)?, windows: table.bytes(WINDOW)? }
+    if !past.is_read {
+        past.missing = ""
+        let witness: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> = []
+        for row in past.days_in(table, record.tables.domains.air.AIR_HISTORY_AVAILABILITY_REGION) { witness.push(cells.day(row, past.ours, mut room)?) }
+        let told = record.derive.combat.scenario_history(witness, past.ours) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+        past.unproven = if told is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        if past.witness != witness {
+            past.regions.clear()
+            past.witness = witness
         }
+        past.is_read = true
     }
+    let place = past.regions.find_index({ one => one.area == area })
+    if place is .Some(at) && past.regions[at].turn == past.turn { return }
+    let rows = past.days_in(table, area)
+    let own = PastCells { numbers: [], bytes: [] }
+    for row in rows { cells.write(row, mut room, mut own) }
+    if place is .Some(at) && past.regions[at].cells.numbers == own.numbers && past.regions[at].cells.bytes == own.bytes {
+        past.regions[at].turn = past.turn
+        return
+    }
+    let days: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> = []
+    for row in rows { days.push(cells.day(row, past.ours, mut room)?) }
+    // That region has the highest number of all.
+    for day in past.witness { days.push(day) }
+    let made = RegionPast { area, turn: past.turn, cells: own, scenario: .None, total: .None }
     let told = record.derive.combat.scenario_history(days, past.ours) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
-    past.scenarios = match move told { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
-    past.totals = record.derive.combat.patrol_totals(days) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
-    past.is_read = true
+    if move told is .Ok(answers) { for answer in answers { made.scenario = .Some(answer.clone()) } }
+    let totals = record.derive.combat.patrol_totals(days) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    for total in totals { made.total = .Some(total) }
+    if place is .Some(at) { past.regions[at] = made } else { past.regions.push(made) }
 }
 
 /// The losses over a region, or why nobody knows them. `read` comes first.
 fn AirPast.losses(past: AirPast, area: u32) -> Result<[i64; 8], str> {
     if !past.missing.is_empty() { return .Err(past.missing.clone()) }
-    match past.scenarios {
-        .Err(why) => .Err(why.clone())
-        .Ok(areas) => {
-            let at = areas.view_of().partition_point({ own => own.area < area })
-            if at == areas.len() || areas[at].area != area { return .Ok([0, 0, 0, 0, 0, 0, 0, 0]) }
-            match areas[at].sums { .Ok(sums) => .Ok(sums), .Err(refused) => .Err(refused.why.clone()) }
-        }
-    }
+    if past.unproven is .Some(why) { return .Err(why.clone()) }
+    let .Some(at) = past.regions.find_index({ one => one.area == area }) else { return .Ok([0, 0, 0, 0, 0, 0, 0, 0]) }
+    let .Some(answer) = past.regions[at].scenario else { return .Ok([0, 0, 0, 0, 0, 0, 0, 0]) }
+    match answer.sums { .Ok(sums) => .Ok(sums), .Err(refused) => .Err(refused.why.clone()) }
 }
 
 /// Where fighters on patrol over the sea fly, and how that ends: 0 or `SUCCESS`. `seas` says by province whether it is sea, `word` is the word of chance that begins the search.
@@ -106,9 +163,10 @@ fn AirPast.patrol(past: AirPast, combats: map.hour.TableAt, seas: [bool], countr
         }
     }
     let .Some(met) = fight else { return .Ok(fallback) }
-    let at = past.totals.find_index({ own => own.country == past.ours && own.area == area })
-    let .Some(sums) = at else { return .Ok(fallback) }
-    let (sunk, lost) = ((past.totals[sums].sunk / 100_000).to_i32(), (past.totals[sums].lost / 100_000).to_i32())
+    let at = past.regions.find_index({ one => one.area == area })
+    let .Some(place_) = at else { return .Ok(fallback) }
+    let .Some(sums) = past.regions[place_].total else { return .Ok(fallback) }
+    let (sunk, lost) = ((sums.sunk / 100_000).to_i32(), (sums.lost / 100_000).to_i32())
     if sunk > 0 { return .Ok(if lost > 0 { (met, SUCCESS) } else { fallback }) }
     if sunk != 0 || lost < 1 { return .Ok(fallback) }
     for step in 0..reached.len() {

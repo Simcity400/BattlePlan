@@ -11,7 +11,7 @@ priv layer Told(own: view std.sync.Mutex<Waits>): facts.kit.Content {
             let at = record.file.RunHour { run: 1, hour }
             if waits.read.contains(at) { .Ok("$tag at $hour") } else {
                 waits.waiting.push(at)
-                .Err("still being read")
+                .Err(facts.rules.NOT_YET)
             }
         }
     }

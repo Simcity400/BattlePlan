@@ -9,7 +9,7 @@ fn Telling.technologies(telling: Telling, mut w: Work) -> view content.military.
 }
 fn Telling.equipment(telling: Telling) -> view content.names.equipment.Database from { telling } { telling.lent.products.equipment }
 fn Telling.buildings(telling: Telling) -> view content.names.buildings.Buildings from { telling } fails { content.Refused } {
-    let .Some(all) = lent(telling.lent.products.buildings) else { fail refused("buildings content unavailable") }
+    let .Some(all) = lent(telling.lent.products.buildings) else { fail refused("the recorded mod stack has no building definitions in common/buildings") }
     all
 }
 fn Telling.sub_units(telling: Telling, missing: str) -> view content.script.sub_units.SubUnits from { telling } fails { content.Refused } {

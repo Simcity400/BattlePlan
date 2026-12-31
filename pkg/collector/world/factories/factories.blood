@@ -12,8 +12,9 @@ priv const AVAILABILITY: record.tables.Table = .EquipmentAvailability
 pub struct Tables {
     /// At every hour: the factories of each country by kind, and what uses them. Nobody vouches for the counts. Which national projects and building sites use civilian factories is only looked up for a country in which some do.
     pub factories: collector.projection.Told<record.tables.domains.economy.CountryFactoriesRow>
-    /// Both once a day, at midnight, whole. `available_raw` is what K2's hooks have caught (`collector.workers.balance`).
+    /// Once a day at midnight, whole. `available_raw` is what K2's hooks have caught (`collector.workers.balance`).
     pub logistics: collector.projection.Told<record.tables.domains.economy.LogisticsEquipmentRow>
+    /// Every hour, from the countries whose stock or commitments changed.
     pub availability: collector.projection.Told<record.tables.domains.economy.EquipmentAvailabilityRow>
 }
 
@@ -33,10 +34,10 @@ pub struct Factories {
     priv kept: collector.projection.Rows<record.tables.domains.economy.CountryFactoriesRow>
     /// `.None` in an hour in which nobody looked.
     priv logistics: Daily<engine.land.LogisticsStatusRow>
-    priv availability: Daily<engine.land.LogisticsStatusAvailabilityRow>
+    priv availability: Availability
     priv refusals: Refusals
 }
-/// For `status.json`: what `EquipmentAvailability` has as undecided because it couldn't be read. Countries are counted once for each day, `why` is that of the last day with any.
+/// For `status.json`: what `EquipmentAvailability` has as undecided because it couldn't be read. Countries are counted once for each hour, `why` is that of the last hour with any.
 @derive(Eq, std.Json)
 pub struct Refusals { pub undecided_countries: u64, pub why: Option<str> }
 fn Refusals.note(mut refusals: Refusals, lack: engine.land.LogisticsStatusAvailabilityLack) {
@@ -66,18 +67,20 @@ priv const NOT_READ: str = "factories were not read"
 pub fn Factories.new() -> Factories {
     Factories {
         withheld: collector.memory.Withheld.nothing(), hour: 0, counts: [], sinks: [], counts_went: .Unavailable(NOT_READ), lines: [], roster: collector.world.Roster.new(), countries: collector.world.Objects.new("CountryFactories"), is_kept: false, kept: collector.projection.Rows.new()
-        logistics: Daily.nothing(), availability: Daily.nothing(), refusals: Refusals { undecided_countries: 0, why: .None }
+        logistics: Daily.nothing(), availability: Availability.new(), refusals: Refusals { undecided_countries: 0, why: .None }
     }
 }
 pub fn Factories.refusals(factories: Factories) -> Refusals { factories.refusals.clone() }
 
 /// Its kept pictures, for `each_picture` of the folder above.
-pub fn Factories.each_picture(mut factories: Factories, visit: (mut collector.raw.Picture) -> ()) { factories.countries.each_picture(visit) }
+pub fn Factories.each_picture(mut factories: Factories, visit: (mut collector.raw.Picture) -> ()) {
+    factories.countries.each_picture(visit)
+    factories.availability.each_picture(visit)
+}
 
 /// Behind the closed gate.
 ///
-/// **Cost, counted and not measured:** at every hour each country that differs from the kept picture: its counts, and for one with projects or building sites its tree of modifiers and its lines. At midnight every kind of equipment of every
-/// country, twice. A daily list gives its room back afterwards.
+/// **Cost, counted and not measured:** at every hour each country that differs from the kept picture: its counts, and for one with projects or building sites its tree of modifiers and its lines. For equipment, a country's stock and commitments when its inputs changed, and the daily history at midnight.
 pub fn Factories.read(mut factories: Factories, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.balance.Balances } {
     factories.hour = at.hour
     times.timed(FACTORIES) { mut _inner => factories.read_counts(at.game) }
@@ -89,13 +92,13 @@ pub fn Factories.read(mut factories: Factories, at: collector.projection.At, mut
             if walked is .Ok(_) { collector.workers.balance.fill_available(mut rows, at.world) }
             factories.logistics = Daily.of(walked, move rows)
         }
-        times.timed(AVAILABILITY) { mut _inner =>
-            let rows: Vec<engine.land.LogisticsStatusAvailabilityRow> = []
-            let lack: Option<engine.land.LogisticsStatusAvailabilityLack> = .None
-            let walked = factories.withheld.reading(AVAILABILITY, { => try { lack = engine.land.LogisticsStatusAvailability.walk(at.game, mut rows)? } })
-            if lack is .Some(odd) { factories.refusals.note(odd) }
-            factories.availability = Daily.of(walked, move rows)
-        }
+    }
+    times.timed(AVAILABILITY) { mut _inner =>
+        let roster = factories.roster.number()
+        let force = at.is_forced || !factories.is_kept
+        let withheld = collector.memory.Withheld.nothing()
+        withheld.reading(AVAILABILITY, { => factories.availability.read(at.game, roster, force) })
+        factories.withheld.add(withheld)
     }
 }
 
@@ -204,11 +207,10 @@ priv fn project_sources(country: u64) -> Vec<game.values.modifier_breakdown.Node
 pub fn Factories.tell(mut factories: Factories, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let counts = times.timed(FACTORIES) { mut _inner => factories.tell_counts(stretch.at(FACTORIES, factories.hour)) }
     let logistics = std.mem.replace(mut factories.logistics, Daily.nothing())
-    let availability = std.mem.replace(mut factories.availability, Daily.nothing())
     Tables {
         factories: counts
         logistics: if logistics.went is .None { .NotRead } else { times.timed(LOGISTICS) { mut _inner => logistics.told({ row => logistics_of(row) }) } }
-        availability: if availability.went is .None { .NotRead } else { times.timed(AVAILABILITY) { mut _inner => availability.told({ row => availability_of(row) }) } }
+        availability: times.timed(AVAILABILITY) { mut _inner => factories.availability.tell(stretch.at(AVAILABILITY, factories.hour), mut factories.refusals) }
     }
 }
 /// While the picture holds, the table is told as it was without a look at its rows.
@@ -283,7 +285,7 @@ priv fn availability_of(row: engine.land.LogisticsStatusAvailabilityRow) -> reco
 
 pub fn Factories.missed(mut factories: Factories, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
     factories.logistics = Daily.nothing()
-    factories.availability = Daily.nothing()
+    factories.availability.forget()
     Tables {
         factories: factories.kept.missed(FACTORIES, stretch.at(FACTORIES, at.hour), at.is_forced, why)
         logistics: collector.projection.whole_missed(LOGISTICS, at.hour, at.is_forced, why)
@@ -299,5 +301,5 @@ pub fn Factories.forget(mut factories: Factories) {
     factories.counts_went = .Unavailable(NOT_READ)
     factories.kept.forget()
     factories.logistics = Daily.nothing()
-    factories.availability = Daily.nothing()
+    factories.availability.forget()
 }

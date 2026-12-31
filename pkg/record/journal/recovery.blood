@@ -98,7 +98,7 @@ pub fn packets_in(folder: str) -> Vec<record.records.PacketHead> needs { std.sys
 /// The longest beginning of an hour's record that tells whose it is.
 priv const HOUR_NAMED: u64 = 48
 
-priv fn add_hours(file: std.os.Fd, is_last: bool, mut spans: Vec<(u64, i32, i32)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn add_hours(file: std.os.Fd, is_last: bool, mut spans: Vec<(u64, i32, i32)>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let length = std.sys.Fs.size(file)?
     let at = MAGIC.len()
     let bytes = std.bytes.Bytes.new()

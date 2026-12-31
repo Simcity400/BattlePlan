@@ -43,11 +43,11 @@ test "an empty mix offers Show Aircraft on the first and the resting layout" {
         let w = widget.core.Widget.new()
         let laid: Option<Layout> = .None
         let key = widget.core.action_key(.Pick(pick.clone()))
-        build_bars(mut w, given, own, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
+        build_bars(mut w, given, mut own, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
         let .Some(rect) = w.kept.sheet.extent(key) else { assert false; return }
         let _ = w.move_to(given, rect.centre())
         assert w.pointing.button is .Some(_)
-        build_bars(mut w, given, own, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
+        build_bars(mut w, given, mut own, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
         assert w.activate(given, key, kit.styles.frame) is .Action(.Pick(chosen)) && chosen == pick
     }
 }
@@ -62,7 +62,7 @@ test "a warning follows the hour even when all the bars rest" {
         for hour in [100i32, 90] {
             own.now.hour = hour
             own.stamp = draw.marks.Stamp.of(hour)
-            build_bars(mut w, widget.family.framed(500.0, 400.0, own.picture()), own, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
+            build_bars(mut w, widget.family.framed(500.0, 400.0, own.picture()), mut own, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
             let met = value.missing.Gathered.taken()
             assert met.len() == 1 && met.groups()[0].data[0].first_hour == .Some(hour)
         }
@@ -95,4 +95,59 @@ test "a followed row outside the first few comes with its heading" {
 }
 test "a foot says by what the rows are ranked" {
     assert widget.core.phrases_text([top_by(10, "Losses")]) == "Top 10 By Losses" && widget.core.phrases_text([ranked_by(true, "Losses")]).contains("Losses")
+}
+priv fn countries_race(names: [str], figure: i64) -> Bars {
+    let rows: Vec<BarRow> = []
+    for i in 0..names.len() { rows.push(BarRow { key: value.RowKey.of("k$i"), name: widget.family.named(names[i]), figure: .Some(widget.family.counted(figure - i.to_i64())), art: .Some(value.Art.of("flag-chain/1/T$i", "T$i")), country: .Some("T$i"), rank: .Some(i.to_i64() + 1) }) }
+    Bars { hour: 100, spec: Spec { form: .Race, label: "Factories" }, rows }
+}
+test "the bars of a ranking begin at one line through play, however long the names of the hour are, and have their own line once a hand sets the hour" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let w = widget.core.Widget.new()
+        let laid: Option<Layout> = .None
+        let own = Given { now: countries_race(["Kingdom of Hungary", "Italy"], 90), stamp: draw.marks.Stamp { bits: 1 }, time: widget.core.Played { is_playing: true, jumps: 3 } }
+        let seen: Vec<(f32, f32)> = []
+        // Long names, short ones, short ones behind a picture that came and threw the layout away, time stopped, a hand on the clock.
+        for step in 0..5u64 {
+            if step > 0 { own.now = countries_race(["Iran", "Italy"], 90 - step.to_i64()) }
+            if step == 2 { laid = .None }
+            if step == 3 { own.time.is_playing = false }
+            if step == 4 { own.time.jumps = 4 }
+            own.stamp = draw.marks.Stamp { bits: step + 1 }
+            build_bars(mut w, widget.family.framed(500.0, 400.0, own.picture()), mut own, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
+            let .Some(l) = laid else { assert false; return }
+            seen.push((l.g.plot_left, l.g.plot_right))
+        }
+        assert seen[1] == seen[0] && seen[2] == seen[0] && seen[3] == seen[0]
+        assert seen[4].0 < seen[0].0
+    }
+}
+test "the share that stands on a piece of a bar goes along with the piece while that goes to its new place" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let w = widget.core.Widget.new()
+        let laid: Option<Layout> = .None
+        let spec = Spec { form: .Shares, label: "Army Size", parts: [BarPart { key: "${PART}p", label: "Part p" }, BarPart { key: "${PART}q", label: "Part q" }] }
+        let piece = draw.marks.Key.of(("bars", "k0", "part", "${PART}q"))
+        let own = Given { now: Bars { hour: 0, spec: spec.clone(), rows: [] }, stamp: draw.marks.Stamp { bits: 0 }, time: widget.core.Played { is_playing: true } }
+        for step in 0..2u64 {
+            // The second piece begins at a fifth of the bar, then at three fifths.
+            let sizes: [i64; 2] = if step == 0 { [20i64, 80i64] } else { [60i64, 40i64] }
+            let row = BarRow { key: value.RowKey.of("k0"), name: widget.family.named("Row"), figure: .Some(widget.family.counted(100)), parts: [.Some(widget.family.counted(sizes[0])), .Some(widget.family.counted(sizes[1]))] }
+            own.now = Bars.of(100 + step.to_i32(), spec.clone(), [row], .None) catch { Refused { .. } => { assert false; return } }
+            own.stamp = draw.marks.Stamp { bits: step + 1 }
+            let given = widget.family.framed(500.0, 400.0, own.picture())
+            build_bars(mut w, given, mut own, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
+            let time = widget.core.FrameTime { dt: 0.016, fraction: 0.0, interval: 0.04, playing: true }
+            let word = piece.child("label").child("eased")
+            let _ = w.step(given, time, kit.cx())
+            if step == 0 { assert w.kept.sheet.transform(word) is .Some(_); continue }
+            let bar = w.kept.sheet.transform(word) ?? draw.marks.Transform {}
+            for _ in 0..60 { let _ = w.step(given, time, kit.cx()) }
+            let rests = w.kept.sheet.transform(word) ?? draw.marks.Transform {}
+            // Its slot says how far it still is from where it was built: far to the left at first, in its place at the end.
+            assert bar.translate.x < rests.translate.x - 20.0
+        }
+    }
 }

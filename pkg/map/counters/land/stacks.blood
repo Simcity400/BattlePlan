@@ -78,6 +78,9 @@ struct StackRoom {
     units: Vec<StackUnit>
     counts: LandCounts
     way: map.reads.routes.WayRoom
+    /// Where the leads of this gathering and of the last one stand on their ways, and by what that was worked out: its curve is the dearest of a stand, and few units enter another province from one hour to the next.
+    placed: Map<map.base.Unit, (u64, [f32; 3])>
+    placed_before: Map<map.base.Unit, (u64, [f32; 3])>
     follow: map.layers.forces.FollowRoom
     levels: Vec<Level>
     levels_before: Vec<Level>
@@ -154,7 +157,7 @@ struct ColumnGiven {
 fn StackRoom.new() -> StackRoom {
     StackRoom {
         drawn_for: .None, last_drawing: .None, gathered_for: .None, admitted_for: .None, fitted_for: .None, layouts: [], frames: [], views: .None, memo: Memo.new(), areas: Areas.new(), admitted: [], before: [], others: [], stands: [], rests: [], leads: [], followed: [], unknown: [], gone: [], come: [], come_before: []
-        units: [], counts: LandCounts.default(), way: map.reads.routes.WayRoom.new(), follow: map.layers.forces.FollowRoom.new(), levels: [], levels_before: [], groups: GroupRoom.new(), friends: [], forms: [], forms_before: [], undecided: [], fitting: Chains.new(), counters: [], items: []
+        units: [], counts: LandCounts.default(), way: map.reads.routes.WayRoom.new(), placed: Map.new(), placed_before: Map.new(), follow: map.layers.forces.FollowRoom.new(), levels: [], levels_before: [], groups: GroupRoom.new(), friends: [], forms: [], forms_before: [], undecided: [], fitting: Chains.new(), counters: [], items: []
         plates: PlateRoom.new(), order: [], drawn: [], strokes: [], number: NumberRoom.new(), windows: [], spots: [], ability_spot: .None, told: []
     }
 }
@@ -346,6 +349,8 @@ priv fn StackRoom.gather(mut room: StackRoom, scene: Scene, gathering: Gathering
     room.gathered_for = .Some(gathering)
     if made.geography is .Some(geography) { room.areas.measure(scene.still, scene.basis, geography.states, made.versions[GEOGRAPHY]) }
     room.counts = LandCounts.default()
+    std.mem.swap(mut room.placed, mut room.placed_before)
+    room.placed.clear()
     room.clear_stands()
     room.list_others(scene, gathering.has_armies)
     let (stack, stacks, other): (u64, u64, u64) = (0, if gathering.has_armies && made.counters is .Some(counters) { counters.stacks.len() } else { 0 }, 0)
@@ -509,9 +514,18 @@ priv fn StackRoom.place_of(mut room: StackRoom, scene: Scene, lead: StackUnit, p
     match lead.unit {
         .TaskForce(_) => if made.naval_forces is .Some(forces) { .Some(forces.at_sea[lead.at.to_u64()].position.at()) } else { .None }
         .Division(_) => {
+            let version = scene.way_version(lead, province, kind)
+            if version is .Some(own) && room.placed_before.get_cloned(lead.unit) is .Some(last) && last.0 == own {
+                let _ = room.placed.insert(lead.unit, last)
+                return .Some(last.1)
+            }
             if scene.way_of(lead) is .Some(route) && map.counters.naval.route_world(scene.basis) is .Some(world) {
                 let placed = route.position(province, kind, world, { id, own => stacks.at(id, own) }, mut room.way)
-                if placed is .Some(position) { return .Some(position.at()) }
+                if placed is .Some(position) {
+                    let at = position.at()
+                    if version is .Some(own) { let _ = room.placed.insert(lead.unit, (own, at)) }
+                    return .Some(at)
+                }
             }
             stacks.at(province, map.base.STANDSTILL)
         }
@@ -528,11 +542,30 @@ priv fn StackRoom.place_of(mut room: StackRoom, scene: Scene, lead: StackUnit, p
     }
 }
 
+/// The way of a division as the hour has it.
+priv fn Scene.told_way(scene: Scene, lead: StackUnit) -> Option<map.reads.routes.UnitRoute> from { scene } {
+    let .Some(counters) = scene.given.made.counters else { return .None }
+    counters.route_of(counters.members_of(counters.stacks[lead.stack.to_u64()])[lead.at.to_u64()])
+}
+/// Another number whenever a division may stand elsewhere. None for one that goes nowhere: where it stands is looked up at once.
+priv fn Scene.way_version(scene: Scene, lead: StackUnit, province: u32, kind: u32) -> Option<u64> {
+    let .Some(route) = scene.told_way(lead) else { return .None }
+    if route.shown_path().is_empty() { return .None }
+    let mixed = Mixed.new()
+    mixed.add(scene.now.world.version())
+    mixed.add_two(province, kind)
+    mixed.add_two(route.combat_role.to_u32(), route.combat_count)
+    mixed.add_two(route.combat_province, route.target)
+    mixed.add_two(route.path_total, route.alternate_total)
+    mixed.add_flags([route.naval_transfer])
+    for step in route.shown_path() { mixed.add(step.to_u64()) }
+    .Some(mixed.own)
+}
 /// The way of a division, as the files can place it: one that they lose is none.
 priv fn Scene.way_of(scene: Scene, lead: StackUnit) -> Option<map.reads.routes.UnitRoute> from { scene } {
     let .Some(counters) = scene.given.made.counters else { return .None }
     let stack = counters.stacks[lead.stack.to_u64()]
-    let .Some(route) = counters.route_of(counters.members_of(stack)[lead.at.to_u64()]) else { return .None }
+    let .Some(route) = scene.told_way(lead) else { return .None }
     if route.shown_path().is_empty() { return .Some(route) }
     let ways: Option<view content.map.movement.MovementMap> = if map.counters.naval.route_world(scene.basis) is .Some(world) { .Some(world.ways) } else { .None }
     let placing = route.place(stack.province, ways, { id => scene.basis.stacks.at(id, map.base.STANDSTILL) is .Some(_) })
@@ -775,12 +808,6 @@ priv fn StackRoom.size_fault(room: StackRoom, kind: CounterKind) -> Option<str> 
 }
 
 /// None only where the files have no column at all, which `column_fault` has told by then.
-/// The grid that the counters of a column stand in.
-priv fn grid_of(scene: Scene) -> Option<view content.gui.native.Grid> from { scene } {
-    let .Some(root) = scene.now.world.interface().guis().template(STACK_WINDOW) else { return .None }
-    let .Some(element) = root.find(.Grid, "units_box") else { return .None }
-    element.grid()
-}
 priv fn StackRoom.column_given(room: StackRoom, scene: Scene) -> Option<ColumnGiven> {
     let .Ok(heights) = room.layouts[0].column else { return .None }
     let holder = room.frames[0].holder?
@@ -813,7 +840,7 @@ priv fn StackWindows.lay(mut windows: StackWindows, scene: Scene) {
         for own in windows.room.counters { if own.kind != .Ships { map.gui.sprites.count_noted(mut windows.notes.held[plates], STACK_WINDOW, windows.room.frames[0].notes) } }
     }
     let .Some(given) = windows.room.column_given(scene) else { return }
-    let .Some(grid) = grid_of(scene) else { return }
+    let .Some(grid) = windows.room.frames[0].grid.clone() else { return }
     windows.sort_columns(scene)
     let ordinal: u32 = 0
     for at in 0..windows.room.order.len() {
@@ -1012,16 +1039,25 @@ priv fn StackRoom.plate_hit(room: StackRoom, scene: Scene, own: Counter) -> Plat
 
 /// Notes where the pointer finds a counter and its parts.
 priv fn StackWindows.add_hit(mut windows: StackWindows, scene: Scene, own: Counter, origin: [f32; 2], size: [f32; 2], layer: u64) {
-    windows.room.find_spots(scene.now.world.interface())
-    let is_gun = own.kind == .Gun
-    let hit = windows.room.plate_hit(scene, own)
-    if hit == .Alpha && scene.now.options.report { windows.notes.tell(.Plates, "count_bg tests its sprite's alpha (transparencecheck), which a counter plate's hit does not; its pointer state is not drawn") }
-    let plate: Option<[f32; 4]> = if hit is .Rect(rect) { .Some([origin[0] + rect[0], origin[1] + rect[1], rect[2], rect[3]]) } else { .None }
+    let (is_gun, lead) = (own.kind == .Gun, windows.room.lead_of(own).unit)
+    let (version, corner): (u64, [f32; 2]) = (windows.room.parts_version(scene, own), [origin[0].floor(), origin[1].floor()])
+    // The report tells anew in every picture what cannot be hit.
+    let last: Option<PartRun> = if scene.now.options.report { .None } else { windows.hits.find_parts(lead, version) }
+    let on_window: Option<[f32; 4]> = .None
+    if last is .Some(run) { on_window = run.plate } else {
+        let hit = windows.room.plate_hit(scene, own)
+        if hit == .Alpha && scene.now.options.report { windows.notes.tell(.Plates, "count_bg tests its sprite's alpha (transparencecheck), which a counter plate's hit does not; its pointer state is not drawn") }
+        if hit is .Rect(rect) { on_window = .Some(rect) }
+    }
+    let plate: Option<[f32; 4]> = if on_window is .Some(rect) { .Some([origin[0] + rect[0], origin[1] + rect[1], rect[2], rect[3]]) } else { .None }
     windows.hits.add(if is_gun { .RailwayGun } else { .Division }, own.is_own, [origin[0], origin[1], size[0], size[1]], plate, layer, own.is_coarse, own.is_hidden)
     for place in own.first.to_u64()..(own.first + own.count).to_u64() {
         let member = number_of(windows.room.units[windows.room.plates.members[place].to_u64()].unit)
         windows.hits.add_member(member)
     }
+    if last is .Some(run) { return windows.hits.take_parts(run, corner) }
+    windows.hits.begin_parts(lead, version, corner, on_window)
+    windows.room.find_spots(scene.now.world.interface())
     let kind_name = windows.room.kind_name(scene, own)
     let portrait = scene.portrait_of(own)
     let portrait_name: Vec<u8> = if portrait is .Some(_) { scene.portrait_name(own) } else { [] }
@@ -1033,11 +1069,20 @@ priv fn StackWindows.add_hit(mut windows: StackWindows, scene: Scene, own: Count
     let (brush, abilities) = (scene.brush(room.layouts[0]), room.abilities_of(own))
     brush.list(own, abilities, portrait, true, mut strokes)
     let given = PartGiven { interface: scene.now.world.interface(), is_gun, spots: room.spots[if is_gun { 1u64 } else { 0u64 }], ability_spot: room.ability_spot, kind_name, portrait_name }
-    brush.add_parts(given, own, abilities, mut strokes, origin, mut hits, mut told)
+    brush.add_parts(given, own, abilities, mut strokes, [origin[0] - corner[0], origin[1] - corner[1]], mut hits, mut told)
     windows.hits = move hits
     if scene.now.options.report { for why in told { windows.notes.tell(.Plates, why) } }
     windows.room.strokes = move strokes
     windows.room.told = move told
+}
+/// Another number whenever the pointer may find other parts on a counter: whatever it is painted with, and which abilities it shows.
+priv fn StackRoom.parts_version(room: StackRoom, scene: Scene, own: Counter) -> u64 {
+    let mixed = Mixed { own: own.version }
+    mixed.add_two(if scene.portrait_of(own) is .Some(sheet) { sheet.picture.at } else { MISSING }, if scene.given.settings.nato { 1 } else { 0 })
+    mixed.add(scene.part.portraits.version)
+    mixed.add(scene.sprites.art.version)
+    for ability in room.abilities_of(own) { mixed.add_two(ability.number, ability.ordinal) }
+    mixed.own
 }
 priv fn StackRoom.find_spots(mut room: StackRoom, interface: map.gui.files.Interface) {
     if !room.spots.is_empty() { return }

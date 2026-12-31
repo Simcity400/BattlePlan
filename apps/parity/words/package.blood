@@ -1,0 +1,7 @@
+/// What the campaign's words cost at an hour, and a digest of their cells: the same program of two states of the source tells whether both say the same.
+Package {
+    name: "parity_words"
+    entry: "parity_words.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
+}

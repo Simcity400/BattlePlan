@@ -21,8 +21,6 @@ pub struct State {
 }
 @derive(Eq, Hash, Default)
 pub struct Policy { pub token: u32, pub cost: i32, pub days: i32, pub country: u32, pub name: Vec<u8>, pub cached_score_raw: i64 }
-@derive(Eq, Default)
-pub struct CountryPolicies { pub country: u32, pub policies: Vec<Policy>, pub cost_modifier_raw: Option<i64> }
 @derive(Copy, Eq, Default)
 pub struct Technology { pub country: u32, pub handle: u32, pub index: i32, pub token: u32 }
 @derive(Copy, Eq, Default)

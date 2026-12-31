@@ -218,6 +218,9 @@ priv fn Form.speak(form: Form, given: map.gui.files.Given<map.gui.sprites.Window
         if std.slice.find_index(form.now.presses, { one => one.0 == own.path }) is .Some(at) { press = .Some(form.now.presses[at].1.clone()) } else if std.slice.any(form.now.closes, { name => is_called(element.path, name) }) { press = .Some(Press { act: .Close }) }
     }
     let hover: Option<Hover> = if told is .Some(at) { .Some(form.now.hovers[at].1.clone()) } else { authored_hover(given, element, own.disabled) }
+    if element.button() is .Some(button) && !button.shortcuts.is_empty() {
+        add_shortcut(given.texts, button.shortcuts[0], mut hover)
+    }
     if press is .None && hover is .None { return .None }
     if form.is_beside(window, own.path) { stand_beside(mut hover) }
     let label: Option<str> = if std.slice.find_index(form.now.labels, { one => one.0 == own.path }) is .Some(at) { .Some(map.gui.sprites.strip_markup(form.now.labels[at].1)) } else { button_words(given, element) }
@@ -244,6 +247,21 @@ priv fn button_words(given: map.gui.files.Given<map.gui.sprites.WindowArt>, elem
     let words = if given.texts.get(key) is .Some(own) { map.gui.sprites.strip_markup(own) } else { key.clone() }
     if words.is_empty() { .None } else { .Some(words) }
 }
+/// The first assigned key is a separate paragraph, even when the panel
+/// supplies its own text for the rest of the hover.
+priv fn add_shortcut(texts: content.texts.localisation.Localisation, key: [u8], mut hover: Option<Hover>) {
+    if hover is .Some(own) && own.shortcut is .Some(_) { return }
+    let .Ok(keys) = try std.text.from_utf8_slice(key) else { return }
+    let caps = map.windows.land_combat.texts.keycaps(keys)
+    if caps.is_empty() || texts.get("SHORTCUT") is .None { return }
+    let tip = std.mem.replace(mut hover, .None) ?? Hover { title: "" }
+    match (try map.base.localised(texts, "SHORTCUT", [("KEY", .Text(caps))])) {
+        .Ok(line) => { tip.shortcut = .Some(line) }
+        .Err(why) => tip.missing.push(why.why.clone())
+    }
+    hover = .Some(tip)
+}
+
 /// The tooltip that the files give an element.
 priv fn authored_hover(given: map.gui.files.Given<map.gui.sprites.WindowArt>, element: map.gui.files.Element, is_disabled: bool) -> Option<Hover> {
     let tip = map.gui.sprites.AuthoredTip.read(element.path, element.common, is_disabled)?
@@ -253,8 +271,8 @@ priv fn authored_hover(given: map.gui.files.Given<map.gui.sprites.WindowArt>, el
     told.refused.for_each { why, _ => missing.push(why.clone()) }
     let (title, body) = (without_last_lines(told.title), without_last_lines(told.body))
     let has_body = says(body)
-    if says(title) { return .Some(Hover { title, body: if has_body { .Some(body) } else { .None }, missing }) }
-    if has_body { .Some(Hover { title: body, missing }) } else { .None }
+    if !says(title) && !has_body && missing.is_empty() { return .None }
+    .Some(Hover { title, later: if has_body { .Some(body) } else { .None }, missing })
 }
 fn says(text: str) -> bool { !map.gui.sprites.strip_markup(text).is_empty() }
 fn without_last_lines(text: str) -> str {
@@ -499,9 +517,12 @@ priv fn Form.composed(mut form: Form, given: map.gui.files.Given<map.gui.sprites
         regions.push(place)
     }
     for own in form.whole.extras { regions.push(own.placed(origin, .None)) }
+    let warnings = form.whole.warnings.clone()
+    if given.texts.withholds_any() {
+        for control in mut regions { control.keep_translated(mut warnings) }
+    }
     let told = form.last.told.clone()
     if told.title is .Some(title) { told.title = .Some(map.gui.sprites.strip_markup(title)) }
-    let warnings = form.whole.warnings.clone()
     for own in form.whole.noted { warnings.push("${own.window} (${own.path}): ${own.detail}") }
     let placeholders = [Placeholder { path: own.path.clone(), rect: [own.rect[0] - origin[0], own.rect[1] - origin[1], own.rect[2], own.rect[3]], label: own.label.clone() } for own in form.whole.placeholders]
     let withheld = withheld_of(regions, form.whole.said, form.whole.art, told.title ?? form.name)
@@ -548,6 +569,36 @@ priv fn can_be_hit(pictures: map.gui.sprites.WindowArt, area: map.gui.files.HitA
     let last = [(high[0] - own.rect[0]).ceil().max(0.0f32).to_u32(), (high[1] - own.rect[1]).ceil().max(0.0f32).to_u32()]
     for y in first[1]..last[1] { for x in first[0]..last[0] { if area.contains(pictures, [own.rect[0] + x.to_f32() + 0.5f32, own.rect[1] + y.to_f32() + 0.5f32]) { return true } } }
     false
+}
+
+/// A tooltip can contain several lines from different localisation keys.
+/// Report a missing translation beside the window and retain the other lines.
+fn translated_lines(words: Option<str>, mut lost: bool) -> Option<str> {
+    let .Some(text) = words else { return .None }
+    let marker = content.texts.localisation.WITHHELD_TEXT
+    if !text.contains(marker) { return .Some(text.clone()) }
+    lost = true
+    let lines = [line.clone() for line in text.split("\n") if !line.contains(marker)]
+    let remaining = std.text.join(lines, "\n")
+    if game.text.trim(remaining).is_empty() { .None } else { .Some(remaining) }
+}
+priv fn Region.keep_translated(mut control: Region, mut warnings: Vec<str>) {
+    let lost = false
+    control.label = translated_lines(control.label, mut lost)
+    let .Some(hover) = std.mem.replace(mut control.hover, .None) else {
+        if lost { warnings.push("Localisation is unavailable for ${control.path}.") }
+        return
+    }
+    let cleaned = Hover {
+        title: translated_lines(.Some(hover.title.clone()), mut lost) ?? ""
+        body: translated_lines(hover.body, mut lost)
+        detail: translated_lines(hover.detail, mut lost)
+        later: translated_lines(hover.later, mut lost)
+        shortcut: translated_lines(hover.shortcut, mut lost)
+        missing: hover.missing.clone(), is_beside: hover.is_beside
+    }
+    if lost { cleaned.missing.push("Localisation is unavailable for ${control.path}.") }
+    control.hover = .Some(cleaned)
 }
 
 /// What is not known, once for each thing. What the installed art lacks is no gap of the recording.

@@ -164,6 +164,10 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
         if std.os.target() is .Windows { ear.tell(.Theme { dark: dark() }) }
         return .Nothing
     }
+    if kind == window.sdl.KEYMAP_CHANGED {
+        ear.tell(.Letters(letters()))
+        return .Nothing
+    }
     if kind >= window.sdl.DISPLAY_FIRST && kind <= window.sdl.DISPLAY_LAST {
         ear.look_at_screens()
         return .Follow
@@ -350,6 +354,12 @@ priv fn typed_by(scancode: u32, mods: u32) -> u32 needs { window.System } {
     window.sdl.Sdl.key_of(scancode, window.input.typing(mods).to_u16(), false)
 }
 const DECIMAL: u32 = 99
+/// `Told.Letters`.
+pub fn letters() -> [u32; 9] needs { window.System } {
+    let out: [u32; 9] = [26, 4, 22, 7, 20, 8, 39, 25, 6]
+    for at in 0u64..9 { out[at] = typed_by(out[at], 0) }
+    out
+}
 
 /// Which keys that change others are down. SDL knows only of those whose press it was told, and `told` is that. Windows says
 /// what is down right now, also when it went down over another window; winit asked it with every key and every deed of the mouse.

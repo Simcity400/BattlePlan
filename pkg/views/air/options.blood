@@ -33,12 +33,12 @@ fn loss_causes_option() -> views.shared.Offer {
 /// "Statistic": fighters lost until somebody chooses.
 fn channel_option() -> views.shared.Offer {
     views.shared.Offer { name: CHANNEL.clone(), label: "Statistic", kind: .Row(Box.new(views.shared.Choices {
-        dataset: .AirStatisticChannels, label: "name", choose: "Choose A Statistic", find: "Find A Statistic", unset: .Follow(views.shared.LeadRule { pick: fighters_lost })
+        dataset: .AirStatisticChannels, label: "name", choose: "Choose A Statistic", find: "Find A Statistic", unset: .Follow(.FightersLost)
     })) }
 }
 /// The place of that statistic among the twelve.
 const FIGHTERS_LOST: u32 = 3
-priv fn fighters_lost(_seen: views.shared.Leading) -> views.shared.Leads { .Rows([FIGHTERS_LOST]) }
+fn fighters_lost(_seen: views.shared.Leading) -> views.shared.Leads { .Rows([FIGHTERS_LOST]) }
 
 /// Two choices with the words that people read, the option being the measure in the widget's head or an ordinary one.
 fn measure_offer(name: str, first: (str, str), second: (str, str), default: str) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: [first.clone(), second.clone()], default: default.clone() } } }

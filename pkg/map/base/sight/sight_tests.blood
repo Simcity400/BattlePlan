@@ -122,6 +122,12 @@ test "a number of nine digits costs no more than another, in a mod's region or i
     assert std.perf.heap_bytes() - before < 1_000_000
 }
 
+test "even attrition without an owner needs intact country links" {
+    let frame = record.derive.Frame.without_rows(7, IDENTITY_READS)
+    frame.put(record.derive.Held.without(.CountryLinks, .Truncated { missing: 1 }))
+    assert (try country_identity(frame, 0)) is .Err(why) && why.why.contains("CountryLinks is truncated")
+}
+
 test "a rule refuses an hour in which nobody read its columns" {
     let links = record.derive.Links.of([(10, 1), (20, 2)])
     let bare = record.derive.Frame.without_rows(7, [record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }])

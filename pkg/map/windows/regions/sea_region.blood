@@ -29,10 +29,11 @@ priv fn percent(share: i64) -> str { game.values.fixed5.fixed5_percent(share, 0,
 /// The window of a sea region, by the number of the strategic region (Rust: `naval_region_view::bind`). Its picture and its badges are M20's `picture_names` and `weather_entries`; whether a battle is
 /// fought there comes from `desk.engagements`.
 pub fn bind_naval(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, area: u32) {
-    let .Some(sheet) = Sheet.of(desk.world.interface(), SEA_WINDOW) else {
+    let .Some(window) = declared(desk.world.interface(), SEA_WINDOW) else {
         out.refuse("naval region view window is absent from the recorded content stack")
         return
     }
+    let sheet = Sheet.of(window)
     let sea = Sea { desk, sheet, area }
     seed(mut out, desk, sheet, "state view text key is not UTF-8", "", { _ => .None })
     let name = try sea.region_name()

@@ -88,7 +88,7 @@ priv fn tables_of(path: str) -> Vec<record.write.FoundTable> needs { record.file
     let on = opened(path) catch { why => fail .Misused { why: why.text() } }
     defer on.close()
     let all: Vec<record.write.FoundTable> = []
-    for run in on.runs { all.append_move(step_tables(on, run, [], record.write.Stop.new())?) }
+    for run in on.runs { all.append_move(provide { facts.kit.NoContent } { step_tables(on, run, [], record.write.Stop.new())? }) }
     all
 }
 priv fn rows_of(table: record.write.FoundTable) -> Vec<Vec<u8>> { [if table.columns[0].state(row) == .Value { table.columns[0].bytes(row).to_vec() } else { Vec<u8>.new() } for row in 0..table.keys.len()] }
@@ -234,6 +234,29 @@ priv fn run_of(number: u32) -> record.file.RunDirectory {
     let run = record.file.RunDirectory.starting(number, record.file.RunStart { first, ..record.file.RunStart.nowhere() })
     run.through = last
     run
+}
+/// Both charts of a page at once at the last hour, in words, and how many of them somebody else is to draw. `is_beside`: there is such a one. `is_job`: whoever asks sits beside the frames himself.
+priv fn page_told(path: str, is_beside: bool, is_job: bool) -> (Vec<str>, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.NotOpened, record.file.Refused } {
+    let on = opened(path)?
+    defer on.close()
+    let (words, line, out): (Vec<str>, record.hour.Line, Answers) = ([], history(on)?, Answers.nothing())
+    out.drawn.is_beside = is_beside
+    out.go_on(1, false, is_job)
+    let asked: Vec<LinesQuestion> = [LinesQuestion { dataset, reach: facts.kit.Reach { across: 100 } } for dataset in SERIES]
+    charts(on, record.hour.Kept.nothing(), [], [], LineFacts.none("not asked"), line, asked, [[.Some(0), .Some(0)], [.Some(0), .Some(0)]], ENDED, mut out)?
+    for own in out.charts { put_words(own.lines, mut words) }
+    (words, out.drawn.due.len())
+}
+test "a page that is worked out beside the frames has the charts whose steps lie in the recording at once, and asks for the others" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.NoContent } {
+        write_runs("bare", [])?
+        let tables: Vec<record.write.FoundTable> = [table.clone() for table in tables_of("bare")? if std.slice.any(NAMES, { name => name == table.name })]
+        write_runs("stepped", tables)?
+        let (whole, none) = page_told("bare", false, false)?
+        assert whole.len() > 100 && none == 0
+        assert page_told("stepped", true, true)? == (whole, 0)
+        assert page_told("bare", true, true)?.1 == 2 && page_told("stepped", true, false)?.1 == 2
+    }
 }
 test "the chart of one country unpacks no other, and that of all has every one" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.NoContent } {

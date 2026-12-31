@@ -84,12 +84,12 @@ def played():
     """Whether the game runs under a ticket now. Beside a play one program that draws is enough: more would be in its measures."""
     folder = shared() / "tickets"
     with tickets.gate(folder):
-        return any("game" in one["kinds"] and one["state"] == "holds" for one in tickets.requests(folder).values())
+        return any("game" in one["kinds"] and one["state"] == "holds" and one.get("plays_game", True) for one in tickets.requests(folder).values())
 
 
-def ticket(kinds, why):
+def ticket(kinds, why, *, plays_game=None):
     room = {"heavy": int(setting("heavy")), "card": int(setting("card")), "game": 1}
-    return tickets.ticket(shared() / "tickets", kinds, ROOT.name, why, room, quiet_file())
+    return tickets.ticket(shared() / "tickets", kinds, ROOT.name, why, room, quiet_file(), plays_game=plays_game)
 
 
 def sha256(path):

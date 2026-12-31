@@ -21,7 +21,7 @@ CONTROLS = {
         ("capture/reader.blood", "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    let ready = collector.core.stage(encode_frame(frame))\n"),
         ("capture/reader.blood", "names.drop_front(frame.names.len())\n    }\n    true\n}\n", "names.drop_front(frame.names.len())\n    }\n    ready\n}\n")]),
     "nobody-raises": ("gives-way", "whoever waits for a lock raises the one that holds it", "a thread that gave way stays below the game although somebody waits for its lock", [
-        ("native/guard.c", "        if (!core_idles) core_side_rises(BY_A_LOCK);\n", "")]),
+        ("native/guard.c", "        if (!core_idles) core_side_waits();\n", "")]),
     "never-gives-way": ("gives-way", "the thread that tells gives way to the game", "telling has the game's own priority", [
         ("native/side.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);\n", "")]),
     "writes-behind": ("gives-way", "the writer is behind and gives way no more", "a writer that is behind stays below the game", [
@@ -242,7 +242,7 @@ CONTROLS = {
         ("unseen.blood", "if Core.has_run_since(thread, had_run) != 0 {", "if Core.has_run_since(thread, had_run) < 2 {"),
         ("unseen.blood", "priv const LONGEST_WAIT_MS: i64 = 64", "priv const LONGEST_WAIT_MS: i64 = 1")]),
     "takes-one-gate-for-another": ("tell-stop", "stays shut when the hour is told", "every closing of the gate looks like the one before", [
-        ("native/gate.c", "atomic_fetch_add(&closings, 2) | 1", "atomic_fetch_add(&closings, 0) | 1")]),
+        ("native/gate.c", "atomic_fetch_add(&closings, CLOSINGS_APART)", "atomic_fetch_add(&closings, 0)")]),
     "keeps-the-gate-shut": ("still-late-out", "goes on with the rest of the game", "a stop that is let go keeps the gate shut until its own thread is back", [
         ("native/stand.c", "    hooks_goes_on();\n", "")]),
     "opens-another-gate": ("still-late-out", "keeps its gate shut", "the end of a stop opens the gate, whoever has shut it", [

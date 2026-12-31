@@ -69,6 +69,17 @@ priv const ORIGIN: engine.memory.Shape<UnitSupplyInputsOrigin> = engine.memory.S
     UnitSupplyInputsOrigin.PROVINCE.part()
 ])
 
+/// What `capture_units` says of a unit but for its list of origins, and what it says of each of these: for whoever compares the bytes.
+pub const UnitSupplyInputs.AMOUNTS: engine.memory.Shape<UnitSupplyInputs> = engine.memory.Shape.new([
+    UnitSupplyInputs.ASKED.part()
+    engine.memory.Part { from: UnitSupplyInputs.RECEIVED.offset, length: 16 }
+    engine.memory.Part { from: UnitSupplyInputs.FROM_STATE.offset, length: 12 }
+    engine.memory.Part { from: UnitSupplyInputs.DIVISION_DEMAND.offset, length: 12 }
+    engine.memory.Part { from: UnitSupplyInputs.AIRPLANE_DEMAND.offset, length: 12 }
+    engine.memory.Part { from: UnitSupplyInputs.SHIP_DEMAND.offset, length: 16 }
+])
+pub const UnitSupplyInputsOrigin.SAID: engine.memory.Shape<UnitSupplyInputsOrigin> = ORIGIN
+
 /// One unit. Its origins are pushed, or none of them when `origins_len` is a failure.
 pub fn UnitSupplyInputs.capture(pointer: u64, mut origins: Vec<UnitSupplyInputsOrigin>) -> UnitSupplyInputs needs { engine.memory.Game } fails { UnitSupplyInputsFailure } {
     let units: Vec<UnitSupplyCapture> = []
@@ -95,6 +106,8 @@ pub fn UnitSupplyInputs.capture_units(pointers: [u64], mut units: Vec<UnitSupply
 }
 /// So many origins of a unit are fetched ahead: hardly one has more.
 priv const HINTED: u64 = 4
+/// So many are read in one go. A list that is just being freed may claim any number, so nobody asks for memory for more before he has read these.
+priv const ORIGINS_AT_ONCE: u64 = 64
 
 priv fn scalars(rows: engine.memory.Gathered<UnitSupplyInputs>, row: u64) -> Option<UnitSupplyInputs> needs { engine.memory.Memory } {
     .Some(UnitSupplyInputs {
@@ -136,7 +149,7 @@ priv fn push_origins(unit: engine.memory.Object<UnitSupplyInputs>, header: Resul
     let count = known.list.count.to_u64()
     let first: u64 = 0
     while first < count {
-        let rows = engine.memory.gather_table(known.list.data + first * UnitSupplyInputsOrigin.STRIDE, UnitSupplyInputsOrigin.STRIDE, std.num.min(count - first, 64), ORIGIN)
+        let rows = engine.memory.gather_table(known.list.data + first * UnitSupplyInputsOrigin.STRIDE, UnitSupplyInputsOrigin.STRIDE, std.num.min(count - first, ORIGINS_AT_ONCE), ORIGIN)
         for row in 0..rows.len() {
             let origin: Option<UnitSupplyInputsOrigin> = origin_of(rows, row)
             let .Some(origin) = origin else {

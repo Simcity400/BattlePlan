@@ -2,6 +2,7 @@
  "about": "Compare: empty, one battle, two alike, one that is different, one taken away, and the refusal of a fifth",
  "stack": "vanilla",
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "simulator", "--timeout", "900"],
   ["app", "click", "New Battle"],
   {"click": "Choose A Fleet: No Fleet"},

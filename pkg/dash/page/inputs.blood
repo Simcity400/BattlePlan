@@ -106,6 +106,8 @@ fn Page.read_input(mut page: Page, what: ui.route.Inner, time_ms: u64, line: f32
         .Moved(at) => [.Move(page.in_pixels(at))]
         .Left => [.Leave]
         .Pressed { at, button, .. } => if button_of(button) is .Some(own) { [.Press(page.in_pixels(at), own)] } else { [] }
+        // The following Left calls Widget.leave and drops its held buttons and drag.
+        .Released { is_lost: true, .. } => []
         .Released { at, button, .. } => if button_of(button) is .Some(own) { [.Release(page.in_pixels(at), own)] } else { [] }
         .Wheel { at, by, unit, .. } => { let (far, step) = wheel_of(by, unit, line, page.scale); [.Wheel(page.in_pixels(at), far, step)] }
         .Tab { back } => [.Tab(back)]
@@ -291,6 +293,11 @@ priv fn Tile.press_key(mut tile: Tile, key: draw.marks.Key, mut changes: Vec<set
     for table in mut tile.bodies.tables { has_table = true; meant = table.widget.activate(tile.given, key, cx.styles.frame) }
     if !has_table { meant = tile.bodies.widget.activate(tile.given, key, cx.styles.frame) }
     tile.obey(meant, mut changes, cx)
+}
+/// Whether a rail, the edge of a column or a row is pulled: then a finger that pulls it does not scroll the page as well.
+pub fn Page.is_pulling(page: Page) -> bool {
+    if page.is_blank() { return false }
+    page.leaves[page.at].tiles.any({ tile => !tile.is_hidden && (tile.bodies.own().pointing.drag is .Some(_) || tile.bodies.tables.any({ table => table.state.resizing is .Some(_) || table.state.dragging is .Some(_) })) })
 }
 /// Whether the pointer is over the edge of a column that can be dragged, or a column is currently being dragged, for the cursor.
 pub fn Page.is_resizing_column(page: Page) -> bool {

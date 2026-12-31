@@ -303,6 +303,8 @@ priv fn Writer.place_in(mut writer: Writer, at: u64, move head: Head, hour: Park
     if why_lost.is_none() && writer.campaigns[at].has_recorded(head) {
         // Hours behind it that nobody reads are missing by their clocks.
         writer.enter(at, head.world)
+        let name = writer.campaigns[at].name.clone()
+        writer.progress.stands_at(name, writer.campaigns[at].tracker.first_recorded_hour(), head.hour)
         let taken: Option<Vec<(record.tables.Table, str)>> = if hour.take() is .Some(own) { writer.campaigns[at].take_up(move own) } else { .None }
         if taken is .Some(refused) { for one in refused { writer.news.tables.push(one.0) } } else { writer.fail_stretch(head.stretch, BEGUN_AGAIN) }
         return nowhere

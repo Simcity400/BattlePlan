@@ -134,8 +134,9 @@ pub fn lay(given: ChartGiven, state: ChartState, room: widget.core.BodyGiven, mo
     if before is .Some(held) { own.labels = held.label_order.clone() }
     let laid = lay_chart(given, own, room.rect, move before, cx)
     let kept = settled(own, given, laid)
-    // The order of labels is only for the next layout.
+    // The order of labels and the room of their names are only for the next layout.
     kept.labels = own.labels.clone()
+    kept.names = own.names
     if kept != own {
         kept.labels = laid.label_order.clone()
         laid = lay_chart(given, kept, room.rect, .Some(move laid), cx)
@@ -446,7 +447,9 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
     let st = cx.styles.time_chart
     let spec = c.spec
     let form = within.form ?? spec.form
+    let is_anew = before is .None
     let lent = lent_by(move before, given)
+    if is_anew { lent.figures.names = state.names }
     let line_paints = std.mem.replace(mut lent.paints, .None) ?? Paints.of(c, cx)
     if spec.split && form is .Lines && spec.months is .None && c.has_parts() { return lay_panels(given, state, body, move line_paints, cx) }
     let is_small = body.width() <= st.small_width || body.height() <= st.small_height
@@ -517,9 +520,11 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
     bottom -= lifted
     let strip: f32 = if headline is .Some(_) { cx.letters(.FigureStrong).line_height + st.rule_label_gap } else if spec.ruled && !c.markers.is_empty() { cx.letters(st.band_label_font).line_height + st.rule_label_gap } else { 0.0 }
     let top = own_body.y0 + (if legend.placed is .Top || !has_legend { legend_height } else { 0.0 }) + lead + strip
-    let shown_labels = fit_labels(given, state, move labels, keys, LabelRoom { form, window, body: own_body, top, bottom, is_small, is_keyed: within.shares_legend || legend.names_all && has_legend && !legend.is_folded, names_all: legend.names_all, lit, listed: if has_legend { legend.listed.clone() } else { [] } }, line_paints, cx)
+    let floor = lent.figures.names.going_on(state.time, own_body.width(), cx)
+    let shown_labels = fit_labels(given, state, move labels, keys, LabelRoom { form, window, body: own_body, top, bottom, is_small, is_keyed: within.shares_legend || legend.names_all && has_legend && !legend.is_folded, names_all: legend.names_all, lit, listed: if has_legend { legend.listed.clone() } else { [] } }, line_paints, floor, cx)
     labels = std.mem.replace(mut shown_labels.labels, [])
     let is_labelled = !labels.is_empty()
+    hold_names(mut lent.figures.names, floor, mut shown_labels, own_body.width(), state.time, cx)
     let span = window.1 - window.0
     let floor = c.floor()
     if given.next is .Some(next) { floor = std.num.max(floor, next.floor()) }
@@ -574,7 +579,7 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
     let grain = std.num.max(4096, next_power(span.max(window_next.1 - window_next.0).max(1.0).to_u64()))
     let origin = (window.0.max(0.0).to_u64() / grain * grain).to_f32()
     let label_x = plot.x1 + st.end_label_offset
-    cut_labels(mut labels, (own_body.x1 - label_x).max(0.0), form, cx)
+    cut_labels(mut labels, (own_body.x1 - label_x).max(0.0), form, lent.figures.names.is_on() && lent.figures.names.is_named == .Some(true), cx)
     let label_lane = (top - st.end_label_height * 0.5, plot.y1 + st.end_label_overhang)
     let more: Option<MoreLabel> = .None
     if shown_labels.more is .Some(line) {

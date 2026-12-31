@@ -275,7 +275,7 @@ class Turns(unittest.TestCase):
         def table(*_):
             told.append("table")
             return "table", 0, None, None, 1, 1
-        with mock.patch.object(runner.asks.os, "name", "nt"), mock.patch.object(runner.blood, "ticket", lambda kinds, why: noted("+".join(kinds))), \
+        with mock.patch.object(runner.asks.os, "name", "nt"), mock.patch.object(runner.blood, "ticket", lambda kinds, why, plays_game: noted("+".join(kinds) + ("" if not plays_game else " plays"))), \
              mock.patch.object(tickets, "game_lock", lambda: noted("lock")), mock.patch.object(runner.asks, "run_guarded", table):
             runner.asks.run_table("r", {"steps": [[["dev", "record"]]]}, None, 0)
             self.assertEqual(told, ["+light+game", "+lock", "table", "-lock", "-light+game"])

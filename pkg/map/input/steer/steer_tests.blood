@@ -20,7 +20,7 @@ priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.001f32 }
 
 test "keys are known as shortcuts are kept" {
     assert key_of(.W, false) == .Char('w') && key_of(.Num0, false) == .Char('0') && key_of(.Space, false) == .Char(' ') && key_of(.F12, false) == .F(12)
-    assert key_of(.Equals, false) == .Char('+') && key_of(.Plus, true) == .NumPlus && key_of(.Minus, true) == .NumMinus && key_of(.Comma, false) == .Char(',')
+    assert key_of(.Equals, false) == .Char('+') && key_of(.Plus, true) == .NumPlus && key_of(.Minus, true) == .NumMinus && key_of(.F34, false) == .NumPlus && key_of(.F35, false) == .NumMinus && key_of(.Comma, false) == .Char(',')
 }
 
 test "a key that goes down twice within a third of a second counts twice, one that is held does not" {
@@ -188,4 +188,12 @@ test "the card tells how to walk, and goes after three seconds" {
         assert times(12.4f32) == "×12" && times(1.25f32) == "×1.2" && times(0.0f32) == "×1.0"
         assert plane_title("spitfire_mk2_entity") == "Spitfire mk2" && plane_title("_mesh") == "Aircraft" && plane_title("b-17.g_mesh") == "B 17 g"
     }
+}
+
+test "the card names the keys of the player's own keyboard" {
+    // As a French keyboard types them, and one whose first key types nothing.
+    let french = KeyCaps.of(['z', 'q', 's', 'd', 'a', 'e', 0xe0, 'v', 'c'])
+    let empty = KeyCaps.of([0, 'a', '-', 'd', 0x4000_0050, 'e', '0', 'v', 'c'])
+    assert french.w == "Z" && french.a == "Q" && french.q == "A" && french.zero == "\u{c0}"
+    assert empty.w == "W" && empty.s == "\u{2212}" && empty.q == "Q" && empty.zero == "0"
 }

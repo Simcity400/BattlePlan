@@ -91,8 +91,8 @@ pub fn OpenBattles.breaks_off(mut open: OpenBattles) { open = OpenBattles { next
 /// The rows of the log in one run, ready for pages, with what the run did to those of the runs before it. It is made once, when a recording is
 /// opened. `log`: what `Dataset.log_rows` answers. `changes`: one for each of `log.amended`. `begun`: as in `OpenBattles`. `end`: what was open in its last hour.
 pub struct BattlesLog { begun: Map<(u64, i32), i32>, pub log: facts.kit.LogRows, rows: Vec<BattleShown>, changes: Vec<BattleShown>, reasons: Vec<str>, start: OpenBattles, end: Option<(i32, OpenBattles)> = .None }
-/// Releases the cached end-of-run state once all runs of the log have been joined.
-pub fn BattlesLog.drop_end(mut log: BattlesLog) { log.end = .None }
+/// Lets go of what was open at the run's beginning and at its end, once all runs of the log have been joined: only the next run asks for that, and whoever joins them again begins with the first one.
+pub fn BattlesLog.drop_ends(mut log: BattlesLog) { log.start = OpenBattles.nothing(); log.end = .None }
 /// When the battle of a row of `naval.battle-links` began, if it was on at a load and the run dates it by its own first hour.
 pub fn BattlesLog.began(log: BattlesLog, links: BattleLinks, row: u32) -> Option<i32> { let link: view LinkShown = links.rows[row.to_u64()]; if link.is_result { .None } else { log.begun.get_cloned((link.combat, link.start)) } }
 /// About the bytes that it takes.
@@ -456,15 +456,16 @@ priv fn BattleReplay.publish(mut replay: BattleReplay, mut open: OpenBattles, ho
 }
 /// Has the row found under every country that fights in the battle. The row itself names only those that lead.
 priv fn BattleReplay.file(mut replay: BattleReplay, mut open: OpenBattles, at: u64, hour: i32, is_new: bool) {
-    let slots: Vec<u32> = open.battles[at].slots[0].clone()
-    slots.append_copy(open.battles[at].slots[1])
     let (run, row) = (open.battles[at].run, open.battles[at].row)
-    for slot in slots {
-        if open.battles[at].under.contains(slot) { continue }
-        open.battles[at].under.push(slot)
-        let value = if is_new { slot.to_u64() } else { facts.kit.joined_later(slot.to_u64()) }
-        if run == replay.run { replay.book.choose(row, BATTLES_COUNTRY, value, hour) } else {
-            replay.book.rows.chosen_before.push(facts.kit.ChosenBefore { run, row, column: BATTLES_COUNTRY.to_u32(), value, since: hour })
+    for side in 0..2u64 {
+        for idx in 0..open.battles[at].slots[side].len() {
+            let slot = open.battles[at].slots[side][idx]
+            if open.battles[at].under.contains(slot) { continue }
+            open.battles[at].under.push(slot)
+            let value = if is_new { slot.to_u64() } else { facts.kit.joined_later(slot.to_u64()) }
+            if run == replay.run { replay.book.choose(row, BATTLES_COUNTRY, value, hour) } else {
+                replay.book.rows.chosen_before.push(facts.kit.ChosenBefore { run, row, column: BATTLES_COUNTRY.to_u32(), value, since: hour })
+            }
         }
     }
 }

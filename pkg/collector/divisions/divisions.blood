@@ -76,7 +76,7 @@ pub fn Divisions.read(mut divisions: Divisions, at: collector.projection.At, cen
 
 /// The divisions with their templates and countries, from `read` until the next one, for whoever reads their equipment or their icons:
 ///
-///     let told = new_divisions.read(units.divisions.sources(), units.divisions.outcome())        // K2's NewDivisions
+///     equipment.read(at, units.divisions.sources(), units.divisions.outcome())
 ///
 /// Costs nothing. As many as `outcome` counts, and none when it says that they are unavailable.
 pub fn Divisions.sources(divisions: Divisions) -> [engine.equipment.DivisionSource] from { divisions } { divisions.sources.view_of() }

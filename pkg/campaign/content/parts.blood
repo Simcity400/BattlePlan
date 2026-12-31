@@ -193,13 +193,13 @@ fn lent_some<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some
 /// Why the piece does not hold what somebody looks for in it.
 fn Piece.refusal(piece: Piece) -> content.Refused { if piece is .Refused(why) { content.Refused { why: why.clone() } } else { content.Refused { why: NOT_YET.clone() } } }
 
-linear struct HeldPart { part: facts.kit.ContentPart, piece: std.sync.Shared<Piece> }
+struct HeldPart { part: facts.kit.ContentPart, piece: std.sync.Shared<Piece> }
 fn HeldPart.close(move one: HeldPart) {
     let HeldPart { piece, .. } = move one
     piece.release()
 }
 /// The parts that somebody holds, each once.
-linear struct Parts { held: Vec<HeldPart> }
+struct Parts { held: Vec<HeldPart> }
 fn Parts.none() -> Parts { Parts { held: Vec.new_linear() } }
 fn Parts.close(move parts: Parts) {
     let Parts { held } = move parts

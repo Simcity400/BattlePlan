@@ -38,7 +38,7 @@ fn plan_of(squares: Squares, slot: Slot) -> SlotPlan from {} {
     }
     let state = own.state(squares.layout, slot)
     let plan = if own.limits.can_edit && squares.edit.open is .None { acting_plan(squares, slot, state) } else { SlotPlan { state, press: .None, hint: .Keys([]) } }
-    if (state == .Locked || state == .Blocked) && !own.limits.can_edit { plan.hint = .Duplicate } else if state == .Blocked {
+    if (state == .Filled || state == .Locked || state == .Blocked) && !own.limits.can_edit { plan.hint = .Duplicate } else if state == .Blocked {
         let battalions: Option<u32> = .None
         if slot.kind == REGIMENTAL && own.limits.regimental is .Some(needed_) && slot.row.to_u64() < needed_.len() { battalions = .Some(needed_[slot.row.to_u64()]) }
         plan.hint = .Blocked { kind: slot.kind, battalions }
@@ -141,6 +141,7 @@ fn hint_text(texts: content.texts.localisation.Localisation, tag: str, hint: Hin
     let words: str = match hint {
         .Keys(keys) => std.text.join([map.windows.equipment.text_or_key(texts, key) for key in keys], "\n")
         .AddLike(.Some(unit)) => filled_text(texts, "DESIGNER_HQ_ADD_COPY_ABOVE", [("UNIT", .Text(short_name(texts, tag, unit)))])
+        .Duplicate => map.windows.equipment.text_or_key(texts, "DESIGNER_DUPLICATE_TO_MODIFY")
         _ => ""
     }
     if words.is_empty() { .None } else { .Some(words) }
@@ -162,18 +163,18 @@ fn write_squares(mut form: map.windows.host.Form, squares: Squares, is_hq: bool)
     let line = squares_of(squares.layout.regiments, LINE)
     let support = squares_of(squares.layout.support, SUPPORT)
     if !is_hq {
-        write_grid(mut form, squares, "subunits/regiments_grid", REGIMENT_ENTRY, line, false)
-        write_grid(mut form, squares, "subunits/support_grid", SUPPORT_ENTRY, support, false)
-        write_grid(mut form, squares, "subunits/regiment_support_grid", REGIMENT_ENTRY, squares_of(squares.layout.regimental_support, REGIMENTAL), false)
+        write_grid(mut form, squares, "subunits/regiments_grid", line, false)
+        write_grid(mut form, squares, "subunits/support_grid", support, false)
+        write_grid(mut form, squares, "subunits/regiment_support_grid", squares_of(squares.layout.regimental_support, REGIMENTAL), false)
         return
     }
     // The first battalion stands apart.
     let lead = std.num.min(line.len(), 1)
-    write_grid(mut form, squares, "subunits_hq/regiments_grid_lead", REGIMENT_ENTRY, line[..lead].to_vec(), true)
-    write_grid(mut form, squares, "subunits_hq/regiments_grid", REGIMENT_ENTRY, line[lead..].to_vec(), true)
-    write_grid(mut form, squares, "subunits_hq/support_grid", SUPPORT_ENTRY, support, true)
+    write_grid(mut form, squares, "subunits_hq/regiments_grid_lead", line[..lead].to_vec(), true)
+    write_grid(mut form, squares, "subunits_hq/regiments_grid", line[lead..].to_vec(), true)
+    write_grid(mut form, squares, "subunits_hq/support_grid", support, true)
 }
-priv fn squares_of(grid: record.tables.base.TemplateGrid, kind: u8) -> Vec<Slot> {
+fn squares_of(grid: record.tables.base.TemplateGrid, kind: u8) -> Vec<Slot> {
     let all: Vec<Slot> = []
     for column in 0..grid.columns { for row in 0..grid.rows { all.push(Slot { kind, column: column.to_u8(), row: row.to_u8() }) } }
     all
@@ -181,8 +182,10 @@ priv fn squares_of(grid: record.tables.base.TemplateGrid, kind: u8) -> Vec<Slot>
 /// A square that is drawn: its number in the grid, and the unit in it, by name or why it has none.
 priv struct Drawn { at: u64, slot: Slot, unit: Option<Result<str, str>>, plan: SlotPlan }
 
-priv fn write_grid(mut form: map.windows.host.Form, squares: Squares, path: str, entry: str, all: Vec<Slot>, in_a_row: bool) needs { sys.maths.C, sys.maths.C64 } {
+fn slot_entry(kind: u8) -> str { if kind == LINE { REGIMENT_ENTRY } else { SUPPORT_ENTRY } }
+priv fn write_grid(mut form: map.windows.host.Form, squares: Squares, path: str, all: Vec<Slot>, in_a_row: bool) needs { sys.maths.C, sys.maths.C64 } {
     if all.is_empty() || !takes_rows(mut form, path, "the slots") { return }
+    let entry = slot_entry(all[0].kind)
     let given = squares.given
     let texts: view content.texts.localisation.Localisation = given.given.texts
     let drawn: Vec<Drawn> = []
@@ -203,29 +206,44 @@ priv fn write_grid(mut form: map.windows.host.Form, squares: Squares, path: str,
     }
     let rows = std.num.max(if grid_of(squares.layout, all[0].kind) is .Some(grid) { grid.rows.to_u64() } else { 1 }, 1)
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$path:${own.at}", of: .Window(entry.clone()), place: .Slot(if in_a_row { [own.at.to_i32(), 0] } else { [(own.at / rows).to_i32(), (own.at % rows).to_i32()] }) } for own in drawn]
-    form.rows(given.given, path, asks) { at, mut row => write_square(mut row, squares, drawn[at]) }
+    form.rows(given.given, path, asks) { at, mut row => write_square(mut row, squares, drawn[at], in_a_row) }
 }
-priv fn write_square(mut row: map.windows.host.Form, squares: Squares, own: Drawn) {
+priv fn write_square(mut row: map.windows.host.Form, squares: Squares, own: Drawn, in_a_row: bool) {
     let given = squares.given
     let texts: view content.texts.localisation.Localisation = given.given.texts
-    row.hide("unit_icon_hq_remove")
+    if own.slot.kind == LINE {
+        row.hide("unit_icon_hq_remove")
+        if in_a_row { row.sprite(given.given, "Background", "GFX_div_unit_item_bg_wide_noline") }
+    }
     let change = hint_text(texts, squares.tag, own.plan.hint)
     // Also behind a unit: that a company stands there doesn't tell whether its row is open.
     if own.plan.state == .Unknown { row.hover("Background", unknown_hover(if own.slot.kind == REGIMENTAL { NO_REGIMENTAL } else { ROW_LIMIT })) }
     if own.plan.press is .Some(press) { for part in SQUARE_PARTS { if row.element(part) is .Some(_) { row.press(part, press.clone()) } } }
     if own.unit is .Some(unit) {
         row.hide("invisible_icon")
-        let name: str = match unit { .Ok(key) => map.windows.equipment.text_or_key(texts, key), .Err(why) => why.clone() }
-        let sprite: Option<str> = if unit is .Ok(key) { unit_sprite(row, given, key) } else { .None }
-        if sprite is .Some(picture) {
+        // A missing spelling was reported by write_grid. Keep it out of the game's name field.
+        let .Ok(key) = unit else {
+            row.hide("name")
+            row.hide("unit_icon")
+            return
+        }
+        let name = short_name(texts, squares.tag, key)
+        let hover = map.windows.host.Hover { title: header(texts, name), body: change }
+        if given.content.sheets is .Ok(sheets) && sheets.subunit(key) is .Some(subunit) && subunit.sheet.deployment_cost != 0 {
+            let cost = filled_text(texts, "DESIGNER_SUBUNIT_DEPLOYMENT_COST", [("COST", .Fixed5(subunit.sheet.deployment_cost))])
+            hover.body = .Some(if hover.body is .Some(actions) { "$actions\n\n$cost" } else { cost })
+        }
+        if unit_sprite(row, given, key) is .Some(picture) {
             row.hide("name")
             row.sprite(given.given, "unit_icon", picture)
             row.frame("unit_icon", 1)
-            row.hover("unit_icon", map.windows.host.Hover { title: name, body: change })
+            row.hover("unit_icon", hover.clone())
         } else {
             row.text(given.given, "name", name)
             row.hide("unit_icon")
+            row.hover("name", hover.clone())
         }
+        if own.plan.state != .Unknown { row.hover("Background", hover) }
         return
     }
     row.text(given.given, "name", "")
@@ -236,14 +254,23 @@ priv fn write_square(mut row: map.windows.host.Form, squares: Squares, own: Draw
 }
 /// The sign in a square without a unit, as far as the game has it.
 priv fn write_free(mut row: map.windows.host.Form, given: DivisionGiven, kind: u8, state: State) {
-    let sign: Option<str> = match state { .Addable => .Some(NEW_SLOT), .Locked => .Some(LOCKED_SLOT), .Blocked => .Some(BLOCKED_SLOT), _ => .None }
-    let has_sign = if sign is .Some(own) { row.first_sprite(given.given, [own.clone()]) is .Some(_) } else { false }
-    if state == .Addable && has_sign {
+    let sign: Option<str> = match state {
+        .Addable => .Some(NEW_SLOT)
+        .Locked => .Some(LOCKED_SLOT)
+        .Blocked => .Some(if kind == REGIMENTAL { LOCKED_SLOT } else { BLOCKED_SLOT })
+        _ => .None
+    }
+    let .Some(sprite) = sign else {
+        row.hide("invisible_icon")
+        row.hide("unit_icon")
+        return
+    }
+    if state == .Addable {
         row.hide("unit_icon")
         row.unhide("invisible_icon")
-        row.sprite(given.given, "invisible_icon", NEW_SLOT)
+        row.sprite(given.given, "invisible_icon", sprite)
         return
     }
     row.hide("invisible_icon")
-    if !has_sign { row.hide("unit_icon") } else { row.sprite(given.given, "unit_icon", if state == .Blocked && kind != REGIMENTAL { BLOCKED_SLOT } else { LOCKED_SLOT }) }
+    row.sprite(given.given, "unit_icon", sprite)
 }

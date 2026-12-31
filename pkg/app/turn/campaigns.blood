@@ -51,7 +51,12 @@ fn App.do_campaign(mut a: App, role: settings.campaigns.Role, move effect: setti
         .Check { token, paths, .. } => if a.place_of(role) is .Some(at) {
             Errands.send(.Find { role, token, known: a.own.held[at].campaign.known(), paths })
         }
-        .Repoint { path, .. } => if a.place_of(role) is .Some(at) { a.own.held[at].campaign.repoint(path.text) }
+        .Repoint { recording, path } => if a.place_of(role) is .Some(at) && a.own.held[at].campaign.campaign_id() == recording.text {
+            a.own.held[at].campaign.repoint(path.text)
+            if a.own.held[at].was_live { a.show_live_hours() }
+            let line: Option<record.hour.Line> = if a.line_shown(at) is .Some(own) { .Some(a.own.held[at].campaign.lines[own].clone()) } else { .None }
+            a.own.held[at].ask(.Repoint { path: path.text.clone(), line })
+        }
     }
     let _ = queue
 }
@@ -124,10 +129,10 @@ priv fn App.release(mut a: App, role: settings.campaigns.Role) needs { Drawing }
     forget_asks(mut a.header_asks, role)
     let .Some(at) = a.place_of(role) else { return }
     a.let_simulator_go()
-    for piece in move std.mem.replace(mut a.own.awaiting, Vec.new_linear()) { if piece.of == role { piece.discard() } else { a.own.awaiting.push_linear(move piece) } }
     let held = a.own.held.swap_remove(at) catch { std.NotFound {} => return }
     a.counted.released += 1
-    Errands.throw_away(.Held(move held))
+    if held.was_live { a.show_live_hours() }
+    a.retire_held(move held)
     if a.state.campaigns().shown_role() is .None || a.state.campaigns().shown_role() == .Some(role) {
         a.page.clear()
         a.own.windows.begin_anew()
@@ -144,14 +149,45 @@ priv fn App.release(mut a: App, role: settings.campaigns.Role) needs { Drawing }
 /// Puts a piece where it belongs. One of an opening that nobody waits for is thrown away. At most 0.1 ms, for whoever made it cut it so.
 fn App.take_piece(mut a: App, move piece: Piece, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
     // Its weight is away for as long as a page takes, and it is taken in behind that.
-    if a.place_of(piece.of) is .Some(at) && a.own.held[at].is_away() { return a.own.awaiting.push_linear(move piece) }
+    if !a.own.lacking.is_empty() { piece = a.hears_answer(move piece) }
+    // Pictures need nothing of it, and a widget waits for them: a flag that was read in 4 ms was seen a page job later, a tenth of a second and more.
+    if a.place_of(piece.of) is .Some(at) && a.own.held[at].is_away() && a.own.held[at].token == piece.token {
+        if move a.takes_pictures_at_once(at, move piece) is .Some(other) { a.own.awaiting.push_linear(move other) }
+        return
+    }
+    if a.retiring_at(piece.token) is .Some(at) && a.own.films.retiring[at].is_away() { return a.own.awaiting.push_linear(move piece) }
     let Piece { of, token, reading, mounted, what } = move piece
     if a.underway_at(of, token) is .Some(at) { return a.take_early(at, move what, mut queue) }
-    let .Some(at) = a.place_of(of) else { return what.discard() }
-    if a.own.held[at].token != token { return what.discard() }
-    if reading is .Some(revision) && revision != a.own.held[at].campaign.recording.container.revision() { return what.discard() }
-    if mounted is .Some(number) { a.own.held[at].mounted = number }
-    a.take_late(at, move what, mut queue)
+    if a.place_of(of) is .Some(at) && a.own.held[at].token == token {
+        if reading is .Some(revision) && revision != a.own.held[at].campaign.recording.container.revision() { return what.discard() }
+        if mounted is .Some(number) { a.own.held[at].mounted = number }
+        return a.take_late(at, move what, mut queue)
+    }
+    if a.retiring_at(token) is .Some(at) {
+        if reading is .Some(revision) && revision != a.own.films.retiring[at].campaign.recording.container.revision() { return what.discard() }
+        if mounted is .Some(number) { a.own.films.retiring[at].mounted = number }
+        return a.take_retiring(at, move what)
+    }
+    what.discard()
+}
+/// Pictures that were read go to the shelf also while the campaign's weight is away. Any other piece comes back.
+priv fn App.takes_pictures_at_once(mut a: App, at: u64, move piece: Piece) -> Option<Piece> {
+    let Piece { of, token, reading, mounted, what } = move piece
+    match move what {
+        .Pictures(loaded) => {
+            if mounted is .Some(number) { a.own.held[at].mounted = number }
+            a.shelve(at, move loaded)
+            .None
+        }
+        other => .Some(Piece { of, token, reading, mounted, what: move other })
+    }
+}
+priv fn App.shelve(mut a: App, at: u64, move loaded: Vec<campaign.art.Loaded>) {
+    let compared = settings.pages.Reads.Role(a.own.held[at].role).other_role(a.state.campaigns().shown_role())
+    let era: Option<u64> = if compared is .Some(_) { .Some(a.own.held[at].era) } else { .None }
+    // Asked for as the compared campaign, before it became the shown one: it lies under its own name and is wanted again when it is compared again.
+    let own = a.own.held[at].era
+    for one in move loaded { if one.want.compared == era || one.want.compared == .Some(own) { a.asked.pictures.push(one) } }
 }
 /// Of an opening whose campaign isn't there yet.
 priv fn App.take_early(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
@@ -207,6 +243,7 @@ priv fn App.put_in_place(mut a: App, move under: Underway, move own: campaign.op
         let old = a.own.held[place].campaign.change_to(move own)
         Errands.throw_away(.Campaign(move old))
         if a.own.held[place].campaign.is_live() { a.own.held[place].was_live = true }
+        if a.own.held[place].was_live { a.show_live_hours() }
         a.end_notice(about_following(role))
         a.end_notice(about_check(role))
         a.own.held[place].missed = 0
@@ -220,7 +257,7 @@ priv fn App.put_in_place(mut a: App, move under: Underway, move own: campaign.op
     }
     if before is .Some(_) {
         let all = std.mem.replace(mut a.own.held, Vec.new_linear())
-        for one in move all { if one.role == role { Errands.throw_away(.Held(move one)) } else { a.own.held.push_linear(move one) } }
+        for one in move all { if one.role == role { a.retire_held(move one) } else { a.own.held.push_linear(move one) } }
     }
     a.eras += 1
     let era = a.eras
@@ -228,6 +265,7 @@ priv fn App.put_in_place(mut a: App, move under: Underway, move own: campaign.op
     a.page_role_is_new(role)
     a.counted.asked_countries += 1
     let now = a.own.held.len() - 1
+    if before.is_some() || a.own.held[now].was_live { a.show_live_hours() }
     a.own.held[now].named_line = line
     a.own.held[now].shows_hidden = a.state.settings().value().show_hidden
     // What the pages want stands before the first piece of the game's files comes: a dataset that nobody named as waiting for them would be made without.
@@ -367,7 +405,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             a.own.held[at].compares_now = than_recorded
             if than_recorded {
                 a.own.maps.installation += 1
-                if a.state.campaigns().shown_role() == .Some(role) { a.own.maps.load += 1 }
+                if a.state.campaigns().shown_role() == .Some(role) && !a.own.maps.watches_mods && a.state.starting().is_none() { a.own.maps.load += 1 }
             }
         }
         .ModChecked(check) => {
@@ -402,7 +440,10 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             a.own.held[at].names_of = .Some(line)
             a.own.held[at].edition += 1
             a.said.at = .None
-            a.is_named_anew(at)
+            a.own.held[at].named_in_part = []
+            a.own.held[at].campaign.name_anew()
+            a.own.held[at].naming += 1
+            a.own.windows.countries_came(a.windows_of(at))
             a.follow_lacking(at)
         }
         .Listed { line, countries } => {
@@ -424,31 +465,99 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             a.own.held[at].known_groups.clear()
             a.own.held[at].edition += 1
         }
-        .FilmNames { ticket, line, names, listed, groups } => {
-            for i in 0..a.own.lending.len() {
-                let loan: view Lending = a.own.lending[i]
-                if loan.role != role || loan.ticket != .Some(ticket) || loan.kept.is_some() { continue }
-                let held: view Held = a.own.held[at]
-                let wanted: Option<u64> = if loan.to is .Film(source, _) { source.line(held) } else { .None }
-                let .Some(index) = wanted else { continue }
-                if held.campaign.lines[index].id != line { continue }
-                a.own.lending[i].kept = .Some(OfHistory {
-                    token: held.token, mount: held.preview_source().mount, revision: held.campaign.recording.container.revision()
-                    line: .Some(line), names: [names], names_of: .Some(line), listed: [listed], listed_of: .Some(line), groups: [groups], groups_of: .Some(line)
-                })
-                break
-            }
-        }
+        .FilmNames { ticket, line, names, listed, groups } => take_film_names(mut a.own.lending, a.own.held[at], ticket, line, move names, move listed, move groups)
         .FilmPictures { number, loaded } => a.film_pictures(number, move loaded)
-        .Pictures(loaded) => {
-            let compared = settings.pages.Reads.Role(role).other_role(a.state.campaigns().shown_role())
-            let era: Option<u64> = if compared is .Some(_) { .Some(a.own.held[at].era) } else { .None }
-            for one in move loaded { if one.want.compared == era { a.asked.pictures.push(one) } }
-        }
+        .Pictures(loaded) => a.shelve(at, move loaded)
         .Window { done, written } => a.own.windows_done.push_linear((move done, move written))
         // What was made in part is made once more as soon as its keeper has answered.
         .Settled => a.own.held[at].is_settled = !a.own.held[at].campaign.awaits_content() && a.own.held[at].lacked_in_part.is_empty()
     }
+}
+priv fn take_film_names(mut lending: Vec<Lending>, held: Held, ticket: u64, line: u64, move names: campaign.content.Countries, move listed: dash.countries.Countries, move groups: campaign.content.Memberships) {
+    for i in 0..lending.len() {
+        let loan: view Lending = lending[i]
+        if loan.role != held.role || loan.ticket != .Some(ticket) || loan.kept.is_some() { continue }
+        let wanted: Option<u64> = if loan.to is .Film(source, _) { source.line(held) } else { .None }
+        let .Some(index) = wanted else { continue }
+        if held.campaign.lines[index].id != line { continue }
+        lending[i].kept = .Some(OfHistory {
+            token: held.token, mount: held.preview_source().mount, revision: held.campaign.recording.container.revision()
+            line: .Some(line), names: [names], names_of: .Some(line), listed: [listed], listed_of: .Some(line), groups: [groups], groups_of: .Some(line)
+        })
+        break
+    }
+}
+/// Pieces for a campaign closed or replaced while an export is still waiting to borrow its hand.
+priv fn App.take_retiring(mut a: App, at: u64, move what: PieceOf) needs { Drawing } {
+    a.clock.is_due = true
+    match move what {
+        .Reachable(reached) => a.own.films.retiring[at].reached.push_linear(move reached)
+        .Made(made) => {
+            let _ = a.own.films.retiring[at].campaign.take(move made)
+            a.ask_retiring_groups(at)
+        }
+        .CouldNot(why) => a.own.films.retiring[at].campaign.could_not(why)
+        .Content { own: news, telling, .. } => {
+            a.own.films.retiring[at].no_content = .None
+            a.own.films.retiring[at].has_other_files = false
+            let is_vouched = !a.own.films.retiring[at].own.is_empty() && a.own.films.retiring[at].own[0].is_held_back() && !news.is_held_back()
+            if a.own.films.retiring[at].own.is_empty() { a.own.films.retiring[at].own.push_linear(move news) } else { a.own.films.retiring[at].own[0].take(move news) }
+            if is_vouched {
+                a.eras += 1
+                a.own.films.retiring[at].files_era = a.eras
+                for one in move std.mem.replace(mut a.own.films.retiring[at].telling, Vec.new_linear()) { one.close() }
+                a.own.films.retiring[at].asked_groups = .None
+            }
+            if a.own.films.retiring[at].telling.is_empty() {
+                let mount = a.own.films.retiring[at].files_era
+                let next = if move telling.try_remove(0) is .Some(own) {
+                    let shared = own.share_for_mount(mount, true)
+                    own.close()
+                    move shared
+                } else { campaign.content.Telling.for_mount(mount) }
+                a.own.films.retiring[at].telling.push_linear(move next)
+            }
+            for left in move telling { left.close() }
+            if is_vouched { a.ask_retiring_groups(at) }
+        }
+        .OtherFiles { .. } => {
+            if !a.own.films.retiring[at].has_other_files {
+                a.own.films.retiring[at].let_files_go()
+                a.eras += 1
+                a.own.films.retiring[at].era = a.eras
+                a.own.films.retiring[at].files_era = a.eras
+            }
+            a.own.films.retiring[at].has_other_files = true
+        }
+        .NoContent(why) => a.own.films.retiring[at].no_content = .Some(why)
+        .Names { line, countries } => {
+            if !a.own.films.retiring[at].wants_names(line) { return }
+            a.own.films.retiring[at].names = [countries]
+            a.own.films.retiring[at].names_of = .Some(line)
+        }
+        .Listed { line, countries } => {
+            if !a.own.films.retiring[at].wants_names(line) { return }
+            a.own.films.retiring[at].listed = [countries]
+            a.own.films.retiring[at].listed_of = .Some(line)
+        }
+        .Groups { line, groups } => {
+            if !a.own.films.retiring[at].wants_names(line) { return }
+            a.own.films.retiring[at].groups = [groups]
+            a.own.films.retiring[at].groups_of = .Some(line)
+        }
+        .FilmNames { ticket, line, names, listed, groups } => take_film_names(mut a.own.lending, a.own.films.retiring[at], ticket, line, move names, move listed, move groups)
+        other => other.discard()
+    }
+}
+priv fn App.ask_retiring_groups(mut a: App, at: u64) {
+    let .Some(id) = a.own.films.retiring[at].line else { return }
+    if a.own.films.retiring[at].asked_groups == .Some(id) { return }
+    let .Some(line) = std.slice.find_index(a.own.films.retiring[at].campaign.lines, { own => own.id == id }) else { return }
+    let known = a.own.films.retiring[at].campaign.of_line(line)
+    if known.tenures.refused() is .Some(_) { return }
+    let tenures = known.tenures.clone()
+    a.own.films.retiring[at].asked_groups = .Some(id)
+    a.own.films.retiring[at].ask(.Groups { line: a.own.films.retiring[at].campaign.lines[line].clone(), tenures, film: .None })
 }
 /// Another share of the game's files is there. What it says of the recording goes into the state, and findings that waited for one of its parts can be made.
 priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Content, move telling: Vec<campaign.content.Telling>, told: campaign.open.ToldByContent, answer: Option<campaign.content.Lacked>, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
@@ -456,6 +565,7 @@ priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Conten
     let has_other_files = a.own.held[at].has_other_files
     let was_without = a.own.held[at].no_content is .Some(_)
     let was_named = a.is_named(at)
+    if has_other_files && a.own.windows.has_games() { a.own.windows.renew_for(a.windows_of(at)) }
     if was_without { a.has_content_again(at) }
     a.own.held[at].has_other_files = false
     // What the definitions say was refused until now, and the files are the ones that were shown: nothing that stands is taken away for it.
@@ -474,7 +584,10 @@ priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Conten
     for left in move telling { left.close() }
     if !a.own.films.runs.is_empty() { a.films_take_content(at) }
     a.own.held[at].edition += 1
-    if (answer.is_some() || has_other_files) && a.state.campaigns().shown_role() == .Some(role) { a.own.maps.waits_for_designs = false }
+    if a.state.campaigns().shown_role() == .Some(role) {
+        if answer.is_some() || has_other_files || was_without || is_vouched { a.own.maps.waits_for_designs = false }
+        if (was_without || is_vouched) && !a.own.maps.live.is_empty() { a.own.maps.live[0].ask_designs_anew() }
+    }
     // What was named while the files could not be told may say so.
     if !was_named && a.is_named(at) {
         if !is_vouched { a.is_named_anew(at) }
@@ -532,7 +645,6 @@ priv fn App.has_content_again(mut a: App, at: u64) needs { Drawing } {
     a.end_notice(.Fact(app.bars.ABOUT_FLAGS))
     if a.state.campaigns().shown_role() != .Some(a.own.held[at].role) { return }
     a.show_art(true)
-    if !a.own.maps.live.is_empty() { a.own.maps.live[0].ask_designs_anew() }
 }
 /// Everything that came of the files of before goes, and what was made of it is made once more. The pictures on the page stay until then (`Board`).
 priv fn Held.let_files_go(mut held: Held) {
@@ -647,7 +759,7 @@ fn App.follow_compare(mut a: App, at: u64, shown: [facts.all.Dataset], for_repor
 }
 /// What only the game's files say of a recording: the game's own speeds, and builds, mods and DLC that the notices name.
 priv fn App.has_been_told(mut a: App, at: u64, role: settings.campaigns.Role, told: campaign.open.ToldByContent, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
-    let is_new = told.builds != a.own.held[at].told.builds || told.mods != a.own.held[at].told.mods || told.dlc != a.own.held[at].told.dlc
+    let is_new = told.builds != a.own.held[at].told.builds || told.mods != a.own.held[at].told.mods || told.dlc != a.own.held[at].told.dlc || told.missing_mods != a.own.held[at].told.missing_mods
     let has_levels = told.levels != a.own.held[at].told.levels
     if !is_new && !has_levels { return }
     a.own.held[at].told = told.clone()
@@ -749,14 +861,16 @@ priv fn App.follow_hidden(mut a: App, at: u64) {
     a.own.held[at].edition += 1
     a.is_named_anew(at)
 }
-/// What pages hold that are not shown stays, however much it is: a second look then makes nothing anew. Only while the system itself says that memory is short it is given back, first what they rest on, then one page after the other.
+/// What pages hold that are not shown stays, however much it is: a second look then makes nothing anew. Only while the system itself says that memory is short it is given back, first what is known of closed recordings, then what the pages rest on, then one page after the other.
 fn App.keep_to_room(mut a: App) needs { Drawing } {
-    if !a.is_windowed || a.own.held.is_empty() || a.clock.now - a.said.looked_at_room < 0.25 { return }
+    // Also with no recording open: what is known of closed ones lies there all the same.
+    if !a.is_windowed || a.clock.now - a.said.looked_at_room < 0.25 { return }
     a.said.looked_at_room = a.clock.now
     a.hear_of_room(sys.process.memory_is_short())
 }
 /// `is_short`: what the system says. The word has gone when it says no: from then on everything is held again.
 fn App.hear_of_room(mut a: App, is_short: bool) needs { Errands } {
+    if is_short { Errands.throw_away(.Remembered) }
     if is_short && a.said.is_short && a.page.let_go_of_one() { throw_left(a.page.take_left()) }
     a.said.is_short = is_short
     // A campaign that is away hears it on return. Its maker has the list of before, with everything for all pages on it, and gets another one when that is not to come any more. The other way round the next page that is turned to
@@ -836,6 +950,15 @@ priv fn App.can_look(a: App, held: Held) -> bool {
     if held.is_looked_at || !(held.is_superseded || held.was_live || held.missed > 0) { return false }
     a.state.campaigns().slot(held.role) is .Some(slot) && slot.open_now() is .Some(open) && open.following.is_none() && open.moving.is_none()
 }
+/// Any open live recording needs the recorder to publish between pauses, including during a comparison.
+priv fn App.show_live_hours(a: App) needs { Errands } {
+    let folders: Vec<str> = []
+    for held in a.own.held {
+        if !held.was_live || !held.campaign.is_live() { continue }
+        if game.text.parent_path(held.campaign.recording.container.path) is .Some(folder) && !folders.contains(folder) { folders.push(folder) }
+    }
+    Errands.order(.Showing(move folders))
+}
 /// About once a second while the recorder writes or might resume, and at once when a question found the file rewritten, unless the last look has just missed.
 priv fn App.look_at_file(mut a: App, at: u64) needs { Drawing } {
     if !a.can_look(a.own.held[at]) { return }
@@ -845,6 +968,8 @@ priv fn App.look_at_file(mut a: App, at: u64) needs { Drawing } {
         a.own.held[at].is_looked_at = true
         a.own.held[at].looked_at = a.clock.now
         let of = Of { role, recording: open.recording.id.clone(), revision: open.recording.revision.clone(), token: a.own.held[at].token, path: open.recording.path.clone() }
+        // Retry when another viewer may have closed since the last look.
+        if a.own.held[at].campaign.is_live() { a.show_live_hours() }
         Errands.send(.Look { of, known: a.own.held[at].campaign.known() })
     }
 }
@@ -979,6 +1104,17 @@ fn App.want_installed_art(mut a: App) { if a.state.page() is .Simulator && a.sta
 /// Sends the pictures that sheets have asked for in vain: to the keeper of the shown campaign, else to whoever has the installed game. Behind the picture of the turn, once in each.
 fn App.order_art(mut a: App) needs { Drawing } {
     let wants = a.own.art.orders()
+    for want in wants {
+        if !want.handle.starts_with("start-flag:") { continue }
+        let image: Result<campaign.art.Image, campaign.art.Unavailable> = if a.own.maps.start_flags.get_view(want.handle) is .Some(own) {
+            .Ok(own.within(want.size))
+        } else { .Err(campaign.art.Unavailable { reason: "Bookmark changed" }) }
+        a.asked.pictures.push(campaign.art.Loaded { want: want.clone(), image })
+    }
+    wants.retain({ want => !want.handle.starts_with("start-flag:") })
+    if wants.any({ want => want.handle.starts_with("mod-thumbnail:") }) {
+        a.order_thumbnails(mut wants)
+    }
     if wants.is_empty() { return }
     let data = a.places.data.clone()
     if wants.any({ want => want.compared is .Some(_) }) {

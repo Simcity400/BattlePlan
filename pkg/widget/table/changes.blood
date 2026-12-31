@@ -48,7 +48,7 @@ pub fn Changes.any_in(changes: Changes, model: Model, kind: Kind) -> bool {
 /// it is drawn: a line that is seen is compared as a whole.
 priv fn sits_alike(a: RowInfo, b: RowInfo) -> bool {
     a.name == b.name && a.parent == b.parent && a.is_branch == b.is_branch && a.is_open == b.is_open && a.group == b.group && a.pane == b.pane && a.is_total == b.is_total && a.is_live == b.is_live && a.hour == b.hour && a.reveal == b.reveal && a.country == b.country
-        && a.fold == b.fold && a.collect == b.collect && a.detail == b.detail
+        && a.saved_design == b.saved_design && a.fold == b.fold && a.collect == b.collect && a.detail == b.detail
 }
 /// Whether the view says the same of all that decides which rows there are, where they stand and how wide the columns are. What stands
 /// around them may be another: titles, words and totals below the table, the rows of each option, warnings.

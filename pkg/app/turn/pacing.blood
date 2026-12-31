@@ -88,7 +88,7 @@ fn is_awaited(told: window.Told) -> bool {
     match told {
         .Input { event, .. } => !(event is .Moved(_) | .Pulled(_) | .Left | .Mods(_)) && !(event is .Finger { touch, .. } && touch is .Moved)
         .Redraw(whose) => whose == NOBODY || whose == BELL
-        .Shaped { .. } | .Laid(_) | .Tray(_) | .Screens(_) => false
+        .Shaped { .. } | .Laid(_) | .Tray(_) | .Screens(_) | .Letters(_) => false
         _ => true
     }
 }
@@ -127,7 +127,7 @@ fn App.is_early(a: App, next: Option<f64>) -> bool needs { std.sys.Clock } { is_
 /// begun shortly before its beat drops a picture whenever it takes longer (the thirteenth program, 27 December: 229 of 5,720 while time played).
 fn is_held_back(is_paced: bool, moves: bool, is_answering: bool, next: Option<f64>) -> bool { is_paced && !moves && !is_answering && next is .Some(own) && own <= 0.0 }
 /// Whether every beat has a new picture for a while, each with work of its own.
-fn App.moves(a: App) -> bool { a.is_hour_moving() || a.clock.now - a.own.maps.moved_at <= CAMERA_STANDS || a.said.is_page_gliding || a.said.laid.is_gliding || a.own.windows.is_playing() || a.ui.simulator.is_playing() || a.ui.dialogs.is_playing() }
+fn App.moves(a: App) -> bool { a.is_hour_moving() || a.clock.now - a.own.maps.moved_at <= CAMERA_STANDS || a.said.is_page_gliding || a.said.laid.is_gliding || a.own.windows.is_playing() || a.ui.simulator_playing() || a.ui.dialogs.is_playing() }
 /// So long, in seconds, the map's camera has to have stood until nothing moves for long any more.
 priv const CAMERA_STANDS: f64 = 0.1
 /// Whether something that is to be read is still missing in the last picture: the next one isn't only there for what moves.
@@ -199,7 +199,7 @@ fn App.what_moves(a: App) -> Vec<str> {
     if !a.own.maps.live.is_empty() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) {
         a.own.maps.live[0].motion_names(mut out)
     } else if a.own.maps.next is .Some(left) && left <= 0.0 { out.push("map") }
-    if a.ui.simulator.is_playing() { out.push("simulator") }
+    if a.ui.simulator_playing() { out.push("simulator") }
     if out.is_empty() { out.push("other") }
     out
 }

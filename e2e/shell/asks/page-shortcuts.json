@@ -3,6 +3,7 @@
  "from": ["acceptance.rs the_page_shortcuts_walk_the_map_and_every_page_and_wrap"],
  "recordings": {"campaign": "two-days"},
  "steps": [
+  {"settings": "$(changed(defaults.settings, 'labs', {'naval_simulator': True}))"},
   {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], 2,
     [{"key": "ctrl+PageDown"}, 2, {"snapshot": "simulator"}],
     [{"key": "ctrl+PageDown"}, 2, {"snapshot": "first"}],

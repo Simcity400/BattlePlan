@@ -5,17 +5,17 @@
 namespace collector.economy.fuel
 
 /// The countries at these places of the game's list, from the first up to the one before the second.
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum Part { Countries(u32, u32), Navy, Topology }
-priv struct Errand { game: u64, part: Part }
+priv struct Errand { game: u64, part: Part, place: u64 }
 priv enum Captured {
     Countries(Result<engine.fuel.FuelDemandCountries, engine.memory.Refused>)
     Navy(Result<engine.fuel.FuelDemandNavy, engine.memory.Refused>)
     Topology(Result<engine.fuel.FuelDemandTopology, engine.memory.Refused>)
 }
-priv struct Share { captured: Captured, withheld: collector.memory.Withheld }
+priv struct Share { place: u64, captured: Captured, withheld: collector.memory.Withheld, reads: collector.raw.Log }
 
-/// What this hour has read of it. Rust gives this room back after the hour, and so does whoever tells it. The fleets and the chain of command are lists with one or no element, for who looks into an option copies all that is in it.
+/// The fleets and the chain of command are lists with one or no element, for who looks into an option copies all that is in it.
 struct Asked {
     countries: Vec<engine.fuel.FuelDemandCountries>
     navy: Vec<engine.fuel.FuelDemandNavy>
@@ -27,24 +27,46 @@ struct Asked {
 }
 fn Asked.nothing() -> Asked { Asked { countries: [], navy: [], topology: [], group_why: .None, why: .None } }
 
-/// Behind the closed gate. The countries in up to eight shares, the fleets, and the chain of command, if there are threads to share them.
-fn Asked.capture(game: u64, mut withheld: collector.memory.Withheld) -> Asked needs { collector.core.Reading, collector.workers.Crews } {
-    let asked = Asked.nothing()
+/// One picture per job. The workers read their own memory, so each brings back its own log.
+priv const COUNTRY_SHARES: u32 = 8
+struct Demand {
+    pictures: Vec<collector.raw.Picture>
+    parts: Vec<Part>
+    asked: Asked
+}
+fn Demand.new() -> Demand {
+    Demand { pictures: Vec.from_fn(COUNTRY_SHARES.to_u64() + 2, { _ => collector.raw.Picture.new("FuelDemandParts") }), parts: [], asked: Asked.nothing() }
+}
+fn Demand.forget(mut demand: Demand) {
+    demand.parts.clear()
+    demand.asked = Asked.nothing()
+    for picture in mut demand.pictures { picture.forget() }
+}
+fn Demand.capture(mut demand: Demand, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading, collector.workers.Crews } {
     let countries = try engine.country.CountryReader.new(game)
     let .Ok(reader) = countries else {
-        if countries is .Err(refused) { asked.why = .Some(refused.why.clone()) }
-        return asked
+        demand.forget()
+        if countries is .Err(refused) { demand.asked.why = .Some(refused.why.clone()) }
+        return
     }
     let is_helped = collector.economy.is_helped()
-    let parts = shares(reader.count(), if is_helped { 8 } else { 1 })
-    if is_helped {
-        let errands: Vec<Errand> = [Errand { game, part } for part in parts]
-        if collector.workers.Crew.Readers.map<Errand, Share>(collector.workers.Crews.fuel_part(), move errands) is .Some(done) { for one in move done { asked.add(move one, mut withheld) } }
-        else { asked.why = .Some("fuel demand workers unavailable") }
-        return asked
+    let parts = shares(reader.count(), if is_helped { COUNTRY_SHARES } else { 1 })
+    if parts != demand.parts || demand.asked.why.is_some() || demand.asked.group_why.is_some() {
+        demand.forget()
+        demand.parts = move parts
     }
-    for part in parts { asked.add(share_of(game, part), mut withheld) }
-    asked
+    let errands: Vec<Errand> = []
+    for place in 0..demand.parts.len() {
+        if demand.pictures[place].is_quiet() { demand.pictures[place].goes_on() }
+        else { errands.push(Errand { game, part: demand.parts[place], place }) }
+    }
+    if errands.is_empty() { return }
+    if is_helped {
+        if collector.workers.Crew.Readers.map<Errand, Share>(collector.workers.Crews.fuel_part(), move errands) is .Some(done) { for one in move done { demand.add(move one, mut withheld) } }
+        else { demand.asked.why = .Some("fuel demand workers unavailable") }
+        return
+    }
+    for errand in move errands { demand.add(share_of(move errand), mut withheld) }
 }
 priv fn shares(count: u32, most: u32) -> Vec<Part> {
     let parts: Vec<Part> = []
@@ -60,13 +82,16 @@ priv fn shares(count: u32, most: u32) -> Vec<Part> {
 @c_fn("collector_fuel_part")
 fn read_part(job: u64) -> u32 {
     provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, engine.memory.Known.Nothing } {
-        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Errand, Share>(job, { move errand => share_of(errand.game, errand.part) }) } } ?? 0
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Errand, Share>(job, { move errand => share_of(move errand) }) } } ?? 0
     }
 }
-priv fn share_of(game: u64, part: Part) -> Share needs { engine.memory.Game } {
+priv fn share_of(move errand: Errand) -> Share needs { engine.memory.Game } {
     let withheld = collector.memory.Withheld.nothing()
-    let captured = withheld.reading(.CountryFuel, { => capture_part(game, part) })
-    Share { captured: move captured, withheld: move withheld }
+    let (captured, reads) = provide { engine.memory.Memory.Noting() } {
+        let read = withheld.reading(.CountryFuel, { => capture_part(errand.game, errand.part) })
+        (move read, collector.raw.Noted.taken())
+    }
+    Share { place: errand.place, captured: move captured, withheld: move withheld, reads: move reads }
 }
 priv fn capture_part(game: u64, part: Part) -> Captured needs { engine.memory.Game } {
     match part {
@@ -76,17 +101,27 @@ priv fn capture_part(game: u64, part: Part) -> Captured needs { engine.memory.Ga
     }
 }
 /// A share that couldn't be read at all leaves nobody's demand, but for the chain of command.
-priv fn Asked.add(mut asked: Asked, move share: Share, mut all: collector.memory.Withheld) {
-    let Share { captured, withheld } = move share
+priv fn Demand.add(mut demand: Demand, move share: Share, mut all: collector.memory.Withheld) needs { engine.memory.Memory } {
+    let Share { place, captured, withheld, reads } = move share
     all.add(withheld)
+    demand.pictures[place].walk_again(0)
+    let _ = demand.pictures[place].piece(0) { mut log => log.add(reads) }
+    demand.asked.replace(place, move captured)
+}
+priv fn Asked.replace(mut asked: Asked, place: u64, move captured: Captured) {
     match move captured {
-        .Countries(.Ok(part)) => asked.countries.push(move part)
-        .Navy(.Ok(part)) => asked.navy.push(move part)
+        .Countries(.Ok(part)) => {
+            if place < asked.countries.len() { asked.countries[place] = move part } else { asked.countries.push(move part) }
+        }
+        .Navy(.Ok(part)) => asked.navy = [move part]
         .Topology(.Ok(part)) => {
             asked.group_why = part.owner_reason.clone()
-            asked.topology.push(move part)
+            asked.topology = [move part]
         }
-        .Topology(.Err(refused)) => asked.group_why = .Some(refused.why.clone())
+        .Topology(.Err(refused)) => {
+            asked.topology.clear()
+            asked.group_why = .Some(refused.why.clone())
+        }
         .Countries(.Err(refused)) | .Navy(.Err(refused)) => if asked.why.is_none() { asked.why = .Some(refused.why.clone()) }
     }
 }

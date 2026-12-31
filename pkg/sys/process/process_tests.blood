@@ -90,6 +90,27 @@ test "Linux is short of memory once what it calls available has come down to the
         assert Native.short_in(c"MemTotal: 32000000 kB\nMemAvailable:       0 kB\n", zones, 4_096) == 1
         // A system that does not say says nothing.
         assert Native.short_in(c"MemTotal: 32000000 kB\n", zones, 4_096) == 0 && Native.short_in(c"MemAvailable: 0 kB\n", c"", 4_096) == 0
+        // Mid-line or overflowing fields do not count as zero available memory.
+        assert Native.short_in(c"OtherMemAvailable: 0 kB\n", zones, 4_096) == 0
+        assert Native.short_in(c"MemAvailable: 99999999999999999999999 kB\n", zones, 4_096) == 0
+    }
+}
+
+test "Linux tells MemAvailable zero apart from a missing field in available_memory and memory_fits" {
+    if !(std.os.target() is .Linux) { return }
+    provide { Native } {
+        let out: u64 = 99
+        assert Native.available_in(c"MemTotal: 32000000 kB\nMemAvailable:       0 kB\n", mut out) == 1 && out == 0
+        assert Native.available_in(c"MemTotal: 32000000 kB\n", mut out) == 0
+        assert Native.available_in(c"OtherMemAvailable: 0 kB\n", mut out) == 0
+        assert Native.available_in(c"MemAvailable: 99999999999999999999999 kB\n", mut out) == 0
+        assert Native.fits_in(c"MemAvailable:       0 kB\n", 1) == 0
+        assert Native.fits_in(c"MemAvailable:       0 kB\n", 0) == 1
+        assert Native.fits_in(c"MemAvailable:    4096 kB\n", 4_096 * 1024) == 1
+        assert Native.fits_in(c"MemAvailable:    4096 kB\n", 4_096 * 1024 + 1) == 0
+        assert Native.fits_in(c"MemTotal: 32000000 kB\n", 1 << 30) == 1
+        assert Native.fits_in(c"OtherMemAvailable: 0 kB\n", 1 << 30) == 1
+        assert Native.fits_in(c"MemAvailable: 99999999999999999999999 kB\n", 1 << 30) == 1
     }
 }
 

@@ -162,6 +162,7 @@ priv fn Hand.carry_out(mut hand: Hand, move ask: window.Ask) needs { window.Syst
         .WriteAnew(id) => { if hand.find(id) is .Some(at) { hand.write_anew(at) } }
         .Paint { window: id, picture } => { if hand.find(id) is .Some(at) { hand.paint(at, picture) } }
         .Lay { window: id, picture, shows } => { if hand.find(id) is .Some(at) { hand.lay(at, picture, shows) } }
+        .ReadText(ticket) => hand.tell(.TextRead { ticket, text: window.clipboard.text() })
         .CopyText(text) => {
             if !window.clipboard.set_text(text) { hand.refuse("CopyText", window.sdl.why()) }
         }
@@ -434,7 +435,8 @@ priv fn Hand.paint(mut hand: Hand, at: u64, picture: window.Picture) needs { win
 
 /// `DWMWA_CLOAK`: the window is there, and nobody sees it.
 priv const CLOAK: u32 = 13
-/// Puts a whole picture into a window that no card draws in yet. Windows keeps none for a hidden one, so it is shown first, behind a cloak, and never seen empty.
+/// Windows keeps no picture for a hidden window, so it is shown first, behind a cloak.
+/// Even on failure lift the cloak and acknowledge the attempt so the card can take over.
 priv fn Hand.lay(hand: Hand, at: u64, picture: window.Picture, shows: bool) needs { window.System } {
     let (id, handle, native) = (hand.windows[at].id, hand.windows[at].handle, hand.windows[at].native)
     let is_whole = picture.part.x == 0 && picture.part.y == 0 && picture.bytes.len() == picture.whole.width.to_u64() * picture.whole.height.to_u64() * 4
@@ -446,18 +448,27 @@ priv fn Hand.lay(hand: Hand, at: u64, picture: window.Picture, shows: bool) need
             let _ = window.sdl.Sdl.show(handle)
         }
         let context = window.win32.Win32.screen_context(native)
+        let rows: i32 = 0
         if context != 0 {
             // Rows go from the top down when the height is negative.
             let shape = window.win32.Bitmap { width: picture.whole.width.to_i32(), height: 0 - picture.whole.height.to_i32() }
-            let _ = window.win32.Win32.set_rows(context, 0, 0, picture.whole.width, picture.whole.height, 0, 0, 0, picture.whole.height, picture.bytes, mut shape, 0)
+            rows = window.win32.Win32.set_rows(context, 0, 0, picture.whole.width, picture.whole.height, 0, 0, 0, picture.whole.height, picture.bytes, mut shape, 0)
             let _ = window.win32.Win32.release_context(native, context)
         }
+        if lay_refusal(context, rows) is .Some(why) { hand.refuse("Lay", why) }
         if is_shown {
             let _ = window.win32.Win32.set_look(native, CLOAK, mut off, 4)
             hand.keep_off_the_taskbar(at)
         }
     }
     hand.tell(.Laid(id))
+}
+
+fn lay_refusal(context: u64, rows: i32) -> Option<str> {
+    if context == 0 { return .Some("Windows could not open the window for drawing (GetDC).") }
+    // Clipping can reduce the number of lines actually copied.
+    if rows <= 0 { return .Some("Windows could not draw the picture (SetDIBitsToDevice).") }
+    .None
 }
 
 /// Lays each window that covers another one over the screen that one is on now.
@@ -480,6 +491,7 @@ pub fn set_up(move told: std.sync.Sink<window.Told>, move asks: std.sync.Receive
     let made = Ear { told: move told, windows: [], cursors: [], screens: [], bell, covering: false, keyboard_moved: false, leaving: false, let_go: [], closings: Vec.new_linear(), vanished: Vec.new_linear(), gone: [] }
     made.look_at_screens()
     made.tell(.Theme { dark: dark() })
+    made.tell(.Letters(letters()))
     let ear = match std.hot.try_box_new_shared(move made) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }
     let hand = match std.hot.try_box_new_shared(Hand { asks: move asks, ear, bell, windows: [], seats: 0, icon: 0, left: false }) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }
     // `std.hot` has room for 65,536 boxes.

@@ -8,9 +8,13 @@ pub enum FixedToken {
     OperativeName
     OperativeTarget
     MarketNormalPrice
+    DesignEquipment
+    DesignStreamVersion
     NullDefinition
     Fixed15Formatter
+    DesignNote
     OperativeAssignment
+    DesignCollectionCategory
     ConditionalEffect
     NavalBlockadeRelation
     HasResourcesInCollectionTrigger
@@ -24,24 +28,34 @@ pub enum FixedToken {
     IdleResearch
     ImproveRelationsRelation
     NetworkRecordStates
+    DesignFolder
+    TankDesignCategory
+    ShipDesignCategory
+    PlaneDesignCategory
     MaximumSpeed
+    SavedDesign
     StateInfrastructureBuilding
     NonAggressionPactRelation
     OfferMilitaryAccessRelation
     PatrolRadarCache
     PoliticalPartyEffect
     PatrolAirCache
+    DesignUpgrades
     SubjectRelation
     BoostPartyPopularityRelation
     LendLeaseRelation
     HasResourcesRightsTrigger
     CountInCollectionTrigger
     EmbargoRelation
+    TankDesignCollection
+    ShipDesignCollection
+    PlaneDesignCollection
     HasAvailableIdeaWithTraitsTrigger
     OperativeCapturedAssignment
     EquipmentPurchaseRelation
     NukeSerialType
     MarketAccessRightsRelation
+    DesignWeight
     ElseEffect
     HasLicenseTrigger
     AnyProvinceBuildingLevelTrigger
@@ -53,14 +67,18 @@ pub enum FixedToken {
     NumPlanesStationedInRegionsTrigger
     ArmyManpowerInStateTrigger
     DivisionsInBorderStateTrigger
+    DesignModel
     DockingRightsRelation
     OfferDockingRightsRelation
+    DesignModules
+    DesignVariant
     PatrolTarget
     NavalMissionSpotting
     PatrolSpottingChance
     NonDamagedBuildingLevelTrigger
     NavalStrengthComparisonTrigger
     RaidingRegion
+    DesignIcon
     IsPowerBalanceInRangeTrigger
     HasPowerBalanceTrigger
     PowerBalanceValueTrigger
@@ -88,6 +106,7 @@ pub enum FixedToken {
     OperativeIdleAssignment
     OperativeTrainingAssignment
     OperativeHidingAssignment
+    DesignCompany
     OperativeBoostIdeology
     OperativeControlTrade
     OperativeDiplomaticPressure
@@ -115,13 +134,17 @@ pub enum FixedToken {
 
 /// The word's number, what we call it, and SHA-256 of the number and the spelling.
 priv struct Row { id: u32, label: str, digest: str }
-priv const ROWS: [Row; 106] = [
+priv const ROWS: [Row; 125] = [
     Row { id: 0x001b, label: "operative name", digest: "3eee0a71e2f0b202b2c581670f022c81dee645e1e5e5732fb1e6183a8994ecc9" }
     Row { id: 0x006b, label: "operative target", digest: "8d6d420fe1606994377f06b78c9e003bbd84f76632c6fca346a8a1cf8f796246" }
     Row { id: 0x0077, label: "market normal price", digest: "aa889d84c27a8709c95cb750d9135527006fac84b19d3434a9b929877d5536b6" }
+    Row { id: 0x00e1, label: "saved design equipment", digest: "2540078e46fc1ecdf89425d1cc6cc51e348dce64f5a652581d1d97b7fd2937e6" }
+    Row { id: 0x00ee, label: "saved design stream version", digest: "946fb454cd3f7caafde040e7f8417cc2185b6dc3aa699d2cf3a4c1bd2d02ad41" }
     Row { id: 0x0165, label: "null definition", digest: "6b8e9067486e2e4beecb35e55d3ff8f345f1f0921df5ca65ab46cdcedc691860" }
     Row { id: 0x0167, label: "fixed15 formatter", digest: "d1bf12dc8f436f6c07eff6ef09445e73e23e395ebc9868780915ccd3d2daff18" }
+    Row { id: 0x016d, label: "saved design note", digest: "202903397d84747052fcb061922a2c402c9d317a83eea7f925ac2bd1173f18e0" }
     Row { id: 0x01b7, label: "operative assignment", digest: "864b68b60da5e578437fdaf188fb56a58499e9d6a220ef2f18f6ee59717323f3" }
+    Row { id: 0x02be, label: "saved design collection category", digest: "34cf498a6bebfcfd8804f0bc1df1b2bb5102417f0b41e204527f0544eace918c" }
     Row { id: 0x27c3, label: "conditional effect", digest: "efd82583fcae598c0195cab8fed3b586dccdaa3f295df676f424ce2bcf09b9c9" }
     Row { id: 0x27f8, label: "naval blockade relation", digest: "34d45f5d5746a762a888c3c85d971e167027ba22e3366bbfbc02540cee5bbe86" }
     Row { id: 0x27fa, label: "resources-in-collection trigger", digest: "ba488b9ec3b877d506d6b0a0387cac285c6ba7832e41476ad57d1e7c10802858" }
@@ -135,24 +158,34 @@ priv const ROWS: [Row; 106] = [
     Row { id: 0x2a4e, label: "idle research", digest: "63a6ead5e4363ee34c75c59e8b974adf7ffa718744f7e51aa9fc646e3c12f38b" }
     Row { id: 0x2cd7, label: "improve relations relation", digest: "d456ba4e8765c1bcc964971dabf6d61c4ad229c66e5f30e21477d6a40fea7638" }
     Row { id: 0x2e3b, label: "network record state count", digest: "4315fc088b4af34ccaac15777c48e776dfe919f368b96b7ef74aac71090246de" }
+    Row { id: 0x2e61, label: "saved design folder", digest: "b15aa50ba30e2a807a131b0a4e1347adce8c1c0f3220d4d3db855488bd216761" }
+    Row { id: 0x2e94, label: "tank design category", digest: "391598a57f4f49db9b961533a9e2358f888dfa97bd919b0eaa4243c6b122b835" }
+    Row { id: 0x2e95, label: "ship design category", digest: "000ba2f99be38e12c3e4358f908e3dcfc2ace25698c505fb42962d0f9c8946c3" }
+    Row { id: 0x2e96, label: "plane design category", digest: "d8967d1b47ab2ca280881c6c515945c3000ec639e932ac3c0fb2a7e2b6109d82" }
     Row { id: 0x2eb2, label: "maximum speed", digest: "4ae59fa1b06d96b3528c8abbbaefdbd0f29d54514db1becbe09630e4dcab1b13" }
+    Row { id: 0x2f4e, label: "saved design", digest: "59569f93820ce2f4921a0c587b620d8b43eb15d32522bcc2e5fa252179dd228b" }
     Row { id: 0x2fab, label: "state infrastructure building", digest: "2dd3f08600ffb276a2f84fa6d1e00c16b8d5a0e28910fed38104fc7bbf8bc1e3" }
     Row { id: 0x2fbc, label: "non-aggression pact relation", digest: "a6c0347692fd194cac1402da8acb1a7b51b0bfab88c462d43bad815db8b96737" }
     Row { id: 0x2fc8, label: "offered military access relation", digest: "4bbf4b0c2ee67ddfb5dd49b022dc050b7108fc731864df5a8b7e507970ca854b" }
     Row { id: 0x2fcd, label: "patrol radar cache", digest: "dfbd7923c61820b3a61c906bab7d264e139236f859a19f4d36b4e5a3a9e2edb3" }
     Row { id: 0x3009, label: "political party effect", digest: "a408b0f72f1cb3590bf6ab8f39e88812ef0d51b575900ba83e2d2f5a1ae25118" }
     Row { id: 0x302f, label: "patrol air cache", digest: "9ce5b198a3886df980c892ade0d3ae697e9c2cad073e654a9eea2a50db94cca0" }
+    Row { id: 0x3069, label: "saved design upgrades", digest: "7b11d8b05b1f568b4e274110fa2fef44c6adc68504c3246e1586e04ae34f47db" }
     Row { id: 0x30d1, label: "subject relation", digest: "1b24722eb06bc52025de1702ba7b7ee48dd0ad7bcbc5e301f1fe1c01fe48881d" }
     Row { id: 0x30ed, label: "boost party popularity relation", digest: "ba5985ee39ead81da2d1f46129e10f785ffa275a36dbe4ac462ebb28da779ade" }
     Row { id: 0x314a, label: "lend-lease relation", digest: "8916596b788d67280185877c9257ced2c6723078dc79bdd18ad5952f834242aa" }
     Row { id: 0x3164, label: "resource-rights trigger", digest: "17ecc3c41b87e2a08e8d0d8e19643eee3ecba49803f5ddaa8b76368aa3b989b9" }
     Row { id: 0x31c7, label: "count-in-collection trigger", digest: "cee7d43ed6c63d1b563beba48cdbbeacea8168557e7e7f7f95d2577a4e2e6173" }
     Row { id: 0x3274, label: "embargo relation", digest: "123cfc777a02b68182935b7b798de6e5668310264922a2171fc8daed9da12bfa" }
+    Row { id: 0x3285, label: "tank design collection", digest: "b03b64a28c16b0648981c8f31fadb014d4f5a720d714f01f05b5dba8f401347d" }
+    Row { id: 0x3286, label: "ship design collection", digest: "abeebbeff8a08eaa01a01c635cc2d22be8eac32921fe6f3bdd26140dd0c6f90c" }
+    Row { id: 0x3287, label: "plane design collection", digest: "0da4ec39226198227fcdc7da8f6d031dcf26ef95c05155253b4320f5e4834822" }
     Row { id: 0x3366, label: "available-idea-with-traits trigger", digest: "d13b123a56a034244a0c85256714cf5f4722941be898ab257f72e45280aa3c39" }
     Row { id: 0x336c, label: "operative captured assignment literal", digest: "6b099f53021c0ab02d8a6f74c8a35cfa2091b5fda85298a7996ae6342e1aabbf" }
     Row { id: 0x33e8, label: "equipment purchase relation", digest: "d3024cfec4dabe4373f0bd3267e783e1016239be97d2a3bdd60ba294df5cd498" }
     Row { id: 0x34cd, label: "nuke serial type", digest: "cf4d13d92bcdcde8f845809da3e7de492e9175cd8f9d80e22166ffe8d14ae46e" }
     Row { id: 0x3580, label: "market access rights relation", digest: "7e8017526f13c859f9544554a1c396de9a5f73b5752ae6c2ce50fe94e07b56de" }
+    Row { id: 0x36be, label: "saved design weight", digest: "8c6257cbdf5cdf96e0469006d0af7bde06fff1e3ddc080b56d7d3e58903e4781" }
     Row { id: 0x36d3, label: "else effect", digest: "1911d009c18ceed05346e462d91db8bc4d6370380b83932264b6f5242ef8dd97" }
     Row { id: 0x37b9, label: "licence trigger", digest: "0be3380f68fb9e10cd5fab0231779471fea087d39fe645f5b820a26fa12e3a35" }
     Row { id: 0x37dc, label: "province-building-level trigger", digest: "42a0b701cf29e2cfe13b68bf57f98722c15cac5d849515763f500c84f8724d0e" }
@@ -164,14 +197,18 @@ priv const ROWS: [Row; 106] = [
     Row { id: 0x39ce, label: "planes-in-regions trigger", digest: "85171660b19d796fa53f4bffba62709f7d3c78162a407559ca896f9960ddf61d" }
     Row { id: 0x39e7, label: "army-manpower-in-state trigger", digest: "68c5e5648dc21da62f6b1269cba1c2ef52e690031651fd10fd730bd3a41eaa4f" }
     Row { id: 0x3a2b, label: "divisions-in-border-state trigger", digest: "c95adfc85558c6876e54a4504e6141e60a0f5802b58c9f7076756f9c4a623b26" }
+    Row { id: 0x3af1, label: "saved design model", digest: "db77c41d78668fc3249c81e99c4065c01a8f19141a5b17d6f2a1a9d4594dccb2" }
     Row { id: 0x3afa, label: "docking rights relation", digest: "899a0703e052e45d0027955628728e8bef0c0a546a9da0025cb3b9a814dffa56" }
     Row { id: 0x3afb, label: "offered docking rights relation", digest: "0ed68c3188f046ee91fdc0b246e894621a04e1f3fb626c4043ebf9bd5332448e" }
+    Row { id: 0x3b6b, label: "saved design modules", digest: "411fdd170702b35751360045e8e1c66a749b540e81082f9d1b2c3703343d9db5" }
+    Row { id: 0x3b88, label: "saved design variant", digest: "d5579ccaf6f34f2e6c40bd9285f0b6a966a9abe247e635d0428812cadff3d2ce" }
     Row { id: 0x3bad, label: "patrol target", digest: "7e28778f7472f0c233f7a798204a1bcf32f022a78359f4744dc44039025ef00a" }
     Row { id: 0x3bb0, label: "naval mission spotting", digest: "45a2264a0e326d1f7b2abaae0719314cff001b7dfe47b82fc488b478e61b7559" }
     Row { id: 0x3bc4, label: "patrol spotting chance", digest: "1580413121a2cbd43a6ee2ead91f5247ea8bec3a8df416a73ca127b64134ef93" }
     Row { id: 0x3be4, label: "undamaged-building-level trigger", digest: "913ae671ffe66830d2cd56f44a92605882ca440772c43d60c5e5f25ccd5fb36d" }
     Row { id: 0x3c75, label: "naval-strength-comparison trigger", digest: "417be1d5d1d3d1178998b14243155ed35358489a42dce4b97f7cde847d9c8de0" }
     Row { id: 0x3c83, label: "raiding region", digest: "314526effa4d49f880cf4b8d388a478ad7a28b1aaa494af5f5d9b87e3d49469b" }
+    Row { id: 0x3c92, label: "saved design icon", digest: "47b789413f276aeacc6879a5ca91965f34b14bd0efc0bf4a1111063bd5458adf" }
     Row { id: 0x3cbd, label: "power-balance-range trigger", digest: "fc27dd951ae5e8e0777a47faebf74d108a4872447a265c54354c0bb4d52c11b3" }
     Row { id: 0x3cbe, label: "power-balance trigger", digest: "d05a3a448b5bf9b4ffb81e9ab87ce27e15805be84055a50cc17c51f78537d34c" }
     Row { id: 0x3cc0, label: "power-balance-value trigger", digest: "a3be52c133a8c17f367b313e143d322843fb4fe9ad44fdec1b56dac9073b6ac9" }
@@ -199,6 +236,7 @@ priv const ROWS: [Row; 106] = [
     Row { id: 0x4a51, label: "operative idle assignment literal", digest: "13703ab8f4707dcd2125380fab24db320e92b0cff263c8d59084e68684674d6b" }
     Row { id: 0x4a52, label: "operative training assignment literal", digest: "7b152b7100319b1e92502b8a85574f12d9134ba13f20396b759ad33b0b3f3456" }
     Row { id: 0x4a53, label: "operative hiding assignment literal", digest: "7ef786873ac67e82285208b8b60afa1bb196907914618a3df902ff6a907e0d25" }
+    Row { id: 0x4ad7, label: "saved design company", digest: "049a81a8390604a055ca3d2878445f46bd230f54bb806f305b67d41886c850fa" }
     Row { id: 0x4b1c, label: "operative boost ideology", digest: "e89683a5bd5a5e3e9981a48801426c3b80a41d2e60315e8a0e2610b9df5800ab" }
     Row { id: 0x4b1d, label: "operative control trade", digest: "73875d886b3a0ca924c06370e416832aa9f7a3d5b01bb021c4d93398a9952eb5" }
     Row { id: 0x4b1e, label: "operative diplomatic pressure", digest: "da5d65676129bb9b0c8b4b347a2be5f1645807af1dd41e355d46b1df6cd5660f" }
@@ -223,7 +261,7 @@ priv const ROWS: [Row; 106] = [
     Row { id: 0x4d7e, label: "divisions-in-states trigger", digest: "f8736cc5229ba1dd22252c05bad2607b66db1065e75dcf290e9d015d4e034fb8" }
     Row { id: 0x4d7f, label: "battalions-in-states trigger", digest: "12020bfb5c139ba65e07e85cfc0c6ba87ca0891364ca67b3cdc75e896e423d43" }
 ]
-pub const FixedToken.COUNT: u64 = 106
+pub const FixedToken.COUNT: u64 = 125
 
 pub fn FixedToken.id(token: FixedToken) -> u32 { ROWS[std.arena.Ordinal.index(token)].id }
 pub fn FixedToken.label(token: FixedToken) -> str { ROWS[std.arena.Ordinal.index(token)].label.clone() }

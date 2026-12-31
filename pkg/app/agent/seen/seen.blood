@@ -126,7 +126,7 @@ priv fn Parts.awaited(parts: Parts, since: Option<i32>) -> (Vec<app.agent.Awaite
     // The simulator needs no campaign, and waits for nothing of one.
     if parts.app.page() is .Simulator { return ([app.agent.Awaited { title: "Simulator", reason: .Some(why.clone()) } for why in app.simulator.host.waits(parts.app.simulator())], false) }
     let out: Vec<app.agent.Awaited> = []
-    if parts.app.campaigns().shown().is_none() { return (out, false) }
+    if parts.app.campaigns().shown().is_none() && parts.app.starting().is_none() { return (out, false) }
     if parts.app.export().configuring() is .Some(open) {
         match open.preview {
             .Stale | .Rendering(_) => out.push(app.agent.Awaited { title: "Export Preview", reason: .Some("the export preview is still being prepared") })
@@ -168,7 +168,7 @@ fn Parts.map_standing(parts: Parts, since: Option<i32>) -> app.agent.Standing {
     let .Some(shown) = map.hour else { return .Pending("map-loading") }
     if map.is_loading { return .Pending("map-loading") }
     if map.is_stale { return .Pending("map-stale") }
-    let is_wanted = if map.hour_wanted is .Some(own) { shown == own } else if parts.app.sample() is .Some(now) {
+    let is_wanted = if map.hour_wanted is .Some(own) { shown == own } else if parts.app.map_sample() is .Some(now) {
         shown == now.hour() || now.playing && since is .Some(first) && shown >= first && shown <= now.hour()
     } else { false }
     if is_wanted { .Current } else { .Pending("map-other-hour") }

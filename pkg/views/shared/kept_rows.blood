@@ -45,7 +45,7 @@ priv fn number_of(text: str, kind: u64) -> u64 {
     own.finish()
 }
 pub fn RowStamps.of(answer: facts.kit.Answer) -> RowStamps {
-    RowStamps { words: [number_of(word, 0) for word in answer.words], sayings: [number_of(saying.reason.text(), std.arena.Ordinal.index(saying.remark) + 1) for saying in answer.sayings] }
+    RowStamps { words: [number_of(word, 0) for word in answer.words], sayings: [number_of(saying.reason.text(), std.arena.Ordinal.index(saying.remark) * 2 + (if saying.reason.wording() == .Label { 1 } else { 2 })) for saying in answer.sayings] }
 }
 /// Everything that the answer says of a row: its key, its figures and what its names are made from.
 pub fn RowStamps.feed(stamps: RowStamps, answer: facts.kit.Answer, row: u64, mut into: draw.marks.Digest) {

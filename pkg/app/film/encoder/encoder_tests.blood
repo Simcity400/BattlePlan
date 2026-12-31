@@ -363,3 +363,14 @@ test "an encoder that is slow to take a picture and slow to end is waited for as
         assert taken && exited.is_good()
     }
 }
+
+test "disk-full error texts are recognized across Windows Media Foundation, Win32, POSIX and FFmpeg" {
+    assert is_disk_full_text("WriteSample(video): There is not enough space on the disk. (0x80070070)")
+    assert is_disk_full_text("Finalize: localized message (0x80070027)")
+    assert is_disk_full_text("FFmpeg failed: av_interleaved_write_frame(): No space left on device")
+    assert is_disk_full_text("out.png could not be written: No space left on device")
+    assert is_disk_full_text("spool: (os error 112)")
+    assert !is_disk_full_text("Windows Media Foundation (mfplat.dll) is unavailable on this system.")
+    assert explain_disk_full("No space left on device") == "The drive is full.\nNo space left on device"
+    assert explain_disk_full("The drive is full.\nraw") == "The drive is full.\nraw"
+}

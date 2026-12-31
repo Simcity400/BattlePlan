@@ -1,0 +1,91 @@
+/// Feed the ordinary hour reader a single immutable revision. Only columns
+/// backed by files are populated. A missing simulation value stays unrecorded.
+namespace map.start
+
+pub fn line(hour: i32) -> record.hour.Line {
+    let stretch = record.hour.Stretch { run: 0, first: hour, last: hour, read_from: hour, began: hour }
+    record.hour.Line { id: 0, branch: record.hour.Branch { id: 0, tip: 0 }, stretches: [stretch], joins: [], gaps: [], live: false }
+}
+
+priv fn write_rows<T: record.rows.Row>(mut writer: record.write.Writer, table: record.tables.Table, rows: [T], fields: [str]) fails { record.write.NotWritten } {
+    let columns = record.rows.Row.columns<T>()
+    let kinds = [column.kind for column in columns]
+    let mask: u64 = 0
+    for field in fields {
+        let .Some(at) = columns.find_index({ column => column.name == field }) else { fail .Misused { why: "Unknown starting column $field" } }
+        mask |= 1u64 << at
+    }
+    let index = std.arena.Ordinal.index(table)
+    let recorded = record.write.hours.Recorded.of(index, .Recorded(index.to_u16()), kinds, false, .Static, .Map)
+    let .State(place) = writer.declare(0, recorded.declared)? else { fail .Misused { why: "A starting table is a log" } }
+    let at = place.to_u64()
+    writer.runs[0].states[at].stand(.Complete)
+    let cells = record.rows.Cells.with_capacity(columns.len())
+    for row in rows {
+        let key = record.rows.Row.key(row)
+        let number = writer.runs[0].states[at].born_to_fill(record.file.Key { high: key.high_u64(), low: key.low_u64() })?
+        writer.runs[0].states[at].set_read(number, true)?
+        writer.runs[0].states[at].set_slot(number, number)?
+        cells.clear()
+        record.rows.put_row_cells(row, mask, mut cells) catch { record.Invalid { why } => fail .Misused { why } }
+        for field in 0..columns.len() {
+            let cell: record.write.Cell = match cells.states[field] {
+                .Value => if kinds[field].is_number() { .Number(cells.numbers[field]) } else { .Bytes(cells.bytes(field)) }
+                .Missing => .Missing(record.file.NO_REASON.to_u32())
+                .Unrecorded | .Absent => .Unrecorded
+            }
+            writer.runs[0].states[at].set(number, field.to_u16(), cell)?
+        }
+    }
+}
+
+priv const SOURCE: str = "start.battleplan"
+priv fn write_start(rows: Rows, hour: i32) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let fd = std.sys.Fs.open(SOURCE, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move fd, record.write.LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: hour, branch: .Some(0), ..record.file.RunStart.nowhere() })?
+    write_rows(mut writer, .Countries, rows.countries, ["canonical_slot", "tag"])?
+    write_rows(mut writer, .CountryLinks, rows.links, ["canonical_slot"])?
+    write_rows(mut writer, .Politics, rows.politics, ["ruling_party", "capital"])?
+    write_rows(mut writer, .PoliticalParties, rows.parties, ["token", "is_ruling"])?
+    write_rows(mut writer, .CountryAppearance, rows.appearance, ["red", "green", "blue", "alpha", "ui_red", "ui_green", "ui_blue", "ui_alpha", "name_tag", "original_tag_reference", "cosmetic_tag", "leader_ideology", "graphical_culture", "graphical_culture_2d", "overlord"])?
+    write_rows(mut writer, .Autonomy, rows.autonomy, ["state"])?
+    write_rows(mut writer, .Subjects, rows.subjects, ["start_hour", "end_hour", "cancel", "state"])?
+    write_rows(mut writer, .States, rows.states, ["owner", "controller", "category", "population", "single_controller", "custom_name", "owner_name", "infrastructure"])?
+    write_rows(mut writer, .StateCores, rows.cores, ["cores", "claims"])?
+    write_rows(mut writer, .Provinces, rows.provinces, ["state", "owner", "controller", "victory_points"])?
+    write_rows(mut writer, .WeatherProvinces, rows.weather, ["snow", "display_snow", "display_mud", "raw_mud"])?
+    write_rows(mut writer, .StateBuildings, rows.state_buildings, BUILDING_FIELDS)?
+    write_rows(mut writer, .ProvinceBuildings, rows.province_buildings, BUILDING_FIELDS)?
+    write_rows(mut writer, .StateBaseResources, rows.resources, ["ordinal", "amount"])?
+    write_rows(mut writer, .ResourceDefinitions, rows.definitions, ["token", "active"])?
+    write_rows(mut writer, .LexicalTokens, rows.words, ["literal"])?
+    write_rows(mut writer, .RailEdges, rows.rails, ["level"])?
+    write_rows(mut writer, .ProvinceSupply, rows.hubs, ["supply_node_level", "naval_base_level"])?
+    write_rows(mut writer, .NavalBases, rows.ports, ["country", "level", "healthy_level", "countries", "countries_unreadable"])?
+    write_rows(mut writer, .ProvinceUnitOrder, rows.orders, ["mixed", "naval"])?
+    write_rows(mut writer, .TaskForceMapMotion, rows.motions, ["target", "combat_role", "path", "alternate_path"])?
+    write_rows(mut writer, .Divisions, rows.divisions, ["roster_owner", "logical_owner", "expeditionary_owner", "province", "template", "orders_group", "reveal_skip"])?
+    write_rows(mut writer, .DivisionTemplateIcons, rows.templates, ["priority_unit", "priority_unit_name", "custom_icon", "custom_icon_nato", "country"])?
+    write_rows(mut writer, .ArmyIconInputs, rows.icons, ["separate_counter", "alternate_template"])?
+    write_rows(mut writer, .Fleets, rows.fleets, ["owner", "home_base", "name"])?
+    write_rows(mut writer, .TaskForces, rows.forces, ["fleet", "roster_owner", "logical_owner", "expeditionary_owner", "province", "mission", "route_count", "combat_references"])?
+    write_rows(mut writer, .Ships, rows.ships, ["task_force", "name", "class_id"])?
+    writer.end_hour(0, hour)?
+    writer.finish_run(0, [])?
+}
+priv const BUILDING_FIELDS: [str; 7] = ["ordinal", "country", "level", "healthy_level", "partial_health", "active", "status_flags"]
+
+/// Keep the file capability local. Reading the resulting hour uses no disk.
+fn open_hour(rows: Rows, hour: i32) -> record.file.Recording needs { codec.zstd.Library } fails { content.Failure } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        write_start(rows, hour) catch { error => fail content.Failure.content(error.text()) }
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs(SOURCE, .Today, mut unpacker) catch { why => fail content.Failure.content(why.text()) }
+        errdefer on.close()
+        on.container.detach() catch { why => fail content.Failure.content(why.text()) }
+        on
+    }
+}

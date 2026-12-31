@@ -7,9 +7,11 @@ priv fn window_shape(is_full: bool) -> window.Shape {
 priv const WHOLE_WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1600.0f32, y1: 900.0f32 }
 priv fn do_to(mut state: settings.app.App, event: settings.app.AppEvent) { if (try state.step(event)) is .Err(.Refused { .. }) { assert false } }
 /// Nothing is open, and the folder has three recordings.
-priv fn empty_app() -> settings.app.App {
+priv fn empty_app(simulator: bool = false) -> settings.app.App {
+    let saved = settings.choices.Settings.new()
+    if simulator { saved.set_lab(settings.choices.NAVAL_SIMULATOR, true) }
     let (state, effects) = settings.app.App.new(settings.app.Start {
-        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Read(saved), notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
         session: settings.choices.Folders { recordings: .Some(settings.paths.Path.of("C:/r")), ..settings.choices.Folders.none() }, set_aside: settings.choices.Folders.none(), paths: .Windows
         grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
     })
@@ -17,7 +19,7 @@ priv fn empty_app() -> settings.app.App {
     state
 }
 test "a failed simulator save is visible and its button retries that shelf" {
-    let state = empty_app()
+    let state = empty_app(true)
     let _ = state.step(.Simulator(.Save("A fleet")))?
     let .Some(token) = state.simulator().shelf().awaited() else { assert false; return }
     let _ = state.step(.Simulator(.Write(.NotWritten(token, "locked"))))?
@@ -26,6 +28,15 @@ test "a failed simulator save is visible and its button retries that shelf" {
     assert notice_lines(state).any({ line => line.act == .Some(settings.app.AppEvent.Simulator(.Write(.Retry))) })
     let _ = state.step(saves[0].retry)?
     assert state.simulator().shelf().is_retrying()
+}
+test "that the run before ended by itself stands in the window until somebody closes it" {
+    let state = empty_app()
+    let _ = state.step(.Notice(.Post(settings.machine.Notice.fact(ABOUT_LAST_STOP, "The last run ended. Your last changes may be lost."))))?
+    let boxes = standing_boxes(state)
+    // Only an error shows its reason below the title; a warning has it in a tip that nobody opens.
+    assert boxes.len() == 1 && boxes[0].box.tone is .Error && boxes[0].box.reason == .Some("The last run ended. Your last changes may be lost.")
+    let _ = state.step(boxes[0].retry)?
+    assert standing_boxes(state).is_empty()
 }
 /// The same with a campaign of two histories that is open at its last hour.
 priv fn opened_app() -> settings.app.App { opened_with([]) }
@@ -124,6 +135,11 @@ test "the simulator stands between the map and the pages, and a click goes there
             let look = kit.quiet()
             let g = Stage.new()
             for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert g.bars.place_of(.Simulator).is_none()
+            let labs = state.settings().value().to_owned()
+            labs.set_lab(settings.choices.NAVAL_SIMULATOR, true)
+            do_to(mut state, .Settings(labs))
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
             assert top_of(g.bars, .Map) > 0.0 && top_of(g.bars, .Map) < top_of(g.bars, .Simulator) && top_of(g.bars, .Simulator) < top_of(g.bars, .Analytics)
             g.click(mut state, look, false, .Simulator)
             assert state.location() is .Simulator
@@ -162,6 +178,8 @@ priv fn top_bar(bars: Bars) -> Vec<(draw.acts.BarAct, draw.marks.Rect)> {
     for item in bars.laid.items { if !(item.zone is .Side) { if item.what is .Control(act, _) { out.push((act, item.rect)) } } }
     out
 }
+/// Whether the bar says on which page one is.
+priv fn names_place(bars: Bars) -> bool { bars.laid.items.any({ item => if item.zone is .Bar && item.what is .Text { text, .. } { text == bars.model.place_name } else { false } }) }
 /// How many boxes with something in them the sidebar has.
 priv fn rows_of(bars: Bars) -> u64 {
     let count: u64 = 0
@@ -182,6 +200,7 @@ test "a sidebar that comes is there with all of its rows in its first picture, o
                 g.turn(mut state, look, false, .Left)
                 let (first, moves, line, top) = (g.bars.page_area(), g.bars.is_moving(), g.bars.laid.line, top_bar(g.bars))
                 // What lies on it is there at once, with all of its rows.
+                let named = names_place(g.bars)
                 let (entry, rows, stops) = (g.bars.place_of(.Map), rows_of(g.bars), [stop.act for stop in g.bars.stops if stop.zone is .Side])
                 g.turn(mut state, look, false, .Left)
                 let second = g.bars.page_area()
@@ -196,6 +215,8 @@ test "a sidebar that comes is there with all of its rows in its first picture, o
                     assert g.bars.place_of(.Map) is .Some(at_rest) && entry is .Some(own) && own.x1 < at_rest.x1 && own.x1 + draw.style.GLIDES_IN >= at_rest.x1 && own.width() == at_rest.width()
                     assert stops == [stop.act for stop in g.bars.stops if stop.zone is .Side] && stops.len() > 5
                 } else { assert entry is .None && stops.is_empty() }
+                // The bar names the page as long as no sidebar does, from the first picture on.
+                assert named == !is_shown && named == names_place(g.bars)
                 assert rows == whole && whole > 5
             }
         }
@@ -504,6 +525,9 @@ test "the full screen map over the simulator opens its own speed and map setting
         let kit = Kit.new()
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
             let state = opened_app()
+            let labs = state.settings().value().to_owned()
+            labs.set_lab(settings.choices.NAVAL_SIMULATOR, true)
+            do_to(mut state, .Settings(labs))
             do_to(mut state, .Go(.Simulator))
             let (look, game_settings) = (kit.quiet(), app.pages.GameSettings.unread())
             for menu in [BarMenu.Speed, BarMenu.MapSettings] {
@@ -547,6 +571,54 @@ test "what others ask of bars at rest" {
             let wishes: Vec<Wish> = []
             assert g.bars.adjust(draw.acts.BarAct.Timeline.key(), -1, given, look, mut wishes) && !g.bars.adjust(draw.acts.BarAct.Map.key(), 1, given, look, mut wishes)
             assert wishes.len() == 1 && wishes[0] is .Playback(back) && back == settings.play.PlaybackEvent.Step(.HourBack)
+        }
+    }
+}
+test "the handle stands at once where somebody has gone, says the hour of the picture, and names the other beside it once it takes longer" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let (g, look) = (Stage.new(), kit.quiet())
+            do_to(mut state, .Playback(.Seek(START + 50)))
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            let stood = state.sample()
+            do_to(mut state, .Playback(.Seek(START + 9_000)))
+            state.stand_at(stood)
+            g.turn(mut state, look, false, .Left)
+            assert g.bars.now.position == (START + 50).to_f64() && g.bars.now.drawn == (START + 9_000).to_f64() && g.bars.now.fetches is .None
+            assert g.bars.next_turn() is .Some(left) && left.to_f64() <= SAYS_AFTER
+            g.turn(mut state, look, false, .Left)
+            assert g.bars.now.fetches == .Some((START + 9_000).to_f64()) && g.bars.now.position == (START + 50).to_f64()
+            // The picture has come to it.
+            state.stand_at(.None)
+            g.turn(mut state, look, false, .Left)
+            assert g.bars.now.position == (START + 9_000).to_f64() && g.bars.now.drawn == g.bars.now.position && g.bars.now.fetches is .None
+        }
+    }
+}
+test "Space plays behind a click on a page or a button, and belongs to a button to which somebody has gone by keys" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            do_to(mut state, .Pages(.AddPage))
+            do_to(mut state, .Pages(.Back))
+            let (g, look, none) = (Stage.new(), kit.quiet(), Nothing {})
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            let page = draw.acts.BarAct.Page(0)
+            g.click(mut state, look, false, page)
+            assert g.router.has_keys(page.key()) && !g.router.has_ring(page.key())
+            assert g.bars.has_speed_keys(given_in(state, g.s, false, none), g.router)
+            // An arrow has led the keyboard to the page beside it.
+            g.turn(mut state, look, false, key_down(.Down))
+            assert g.router.has_ring(draw.acts.BarAct.Page(1).key()) && !g.bars.has_speed_keys(given_in(state, g.s, false, none), g.router)
+            // Whoever types plays nothing, however he came to the field.
+            g.bars.find_campaign(given_in(state, g.s, false, none), mut g.wishes)
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert g.bars.typing(g.router) is .Some(.Search)
+            g.router.is_led_by_keys = false
+            assert !g.bars.has_speed_keys(given_in(state, g.s, false, none), g.router)
         }
     }
 }
@@ -752,8 +824,7 @@ test "every disclosure and combo of the bars tells its open state and obeys Expa
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
             let state = opened_app()
             // Add one notice so Notices appears in the top bar.
-            do_to(mut state, .Simulator(.Save("A fleet")))
-            if state.simulator().shelf().awaited() is .Some(token) { do_to(mut state, .Simulator(.Write(.NotWritten(token, "locked")))) }
+            do_to(mut state, .Notice(.Post(settings.machine.Notice.fact("test", "A notice"))))
             let country = HeadCountry { tag: "SPR", title: "Spain", label: "Spain", art: .None }
             let look = kit.quiet()
             let g = Stage.new()
@@ -859,6 +930,114 @@ test "E616: renaming a page under a modal dialog does not loop refocus wishes or
             g.s.popups.close(dialog, .Asked, mut g.router, [], mut cleared)
             for _ in 0..3 { g.turn(mut state, look, false, .Left) }
             assert g.router.has_keys(draw.acts.BarAct.PageName.key()) && g.bars.next_turn() is .None
+        }
+    }
+}
+/// The folder with an older recording (`alpha`), another one, and one of a newer BattlePlan (`zulu`), read again.
+priv fn set_formats(mut state: settings.app.App, offers: bool = true) {
+    let effects: Vec<settings.app.AppEffect> = []
+    if move (try state.step(.Library(.Refresh))) is .Ok(found) { effects = found }
+    let old: settings.library.Format = if offers { .Upgradable(settings.library.OfSize { bytes: 20_000_000 }) } else { .Older }
+    let entries: Vec<settings.library.Entry> = [settings.library.Entry { format: old, ..entry("alpha") }, settings.library.Entry { format: old, ..entry("bravo") }, settings.library.Entry { format: .Newer, ..entry("zulu") }]
+    for effect in effects { if effect is .Library(work) { if work is .List(job) { let _ = try state.listed(job.listed(entries.clone(), [])) } } }
+}
+priv fn row_named(bars: Bars, title: str) -> LibRow {
+    for row in bars.laid.rows { if row.title == title { return row.clone() } }
+    assert false
+    bars.laid.rows[0].clone()
+}
+priv fn line_texts(bars: Bars) -> Vec<str> { [match line { .Note { text, .. } => text.clone(), .Action { label, .. } => label.clone(), .Listed(_) => "row", .Loaded(_) => "open" } for line in bars.model.shelf.lines] }
+
+test "when updates are held back, neither a recording nor its folder offers one" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = empty_app()
+            set_formats(mut state, false)
+            let (look, g) = (kit.quiet(), Stage.new())
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert line_texts(g.bars) == ["row", "row", "row", "Needs a newer BattlePlan", "Check For Updates"]
+            let row = row_named(g.bars, "alpha")
+            assert row.format is .Plain && g.bars.place_of(.BeginUpgrade(row.line)) is .None
+            assert all_upgradable(state).0.is_empty()
+        }
+    }
+}
+
+test "an older recording has a mark and a button, runs in its row and can be cancelled there, and a newer one leads to the update" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = empty_app()
+            set_formats(mut state)
+            do_to(mut state, .Upgrades(.Guess(1_000_000)))
+            let (look, g) = (kit.quiet(), Stage.new())
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert line_texts(g.bars) == ["Update All", "row", "row", "row", "Needs a newer BattlePlan", "Check For Updates"]
+            let row = row_named(g.bars, "alpha")
+            let begin: draw.acts.BarAct = .BeginUpgrade(row.line)
+            let tip = g.bars.tip(begin, state, g.s.popups, look) ?? ""
+            assert tip == "Update recording format · ~20 s"
+            assert g.bars.name_of(begin) == "Update recording format, alpha" && row_named(g.bars, "zulu").format is .Newer
+
+            g.click(mut state, look, false, begin)
+            let .Some(run) = state.upgrades().running() else { assert false; return }
+            let token = run.token
+            do_to(mut state, .Upgrades(.Told(settings.library.UpgradeTold { token, done: 42, of: 100, ms: 8_400 })))
+            g.turn(mut state, look, false, .Left)
+            row = row_named(g.bars, "alpha")
+            assert row.format == .Runs { said: "42%", left: "12 s left", is_stopping: false } && g.bars.tip(.Line(row.line), state, g.s.popups, look) == .Some("12 s left") && row.is_upgrading && row.enter is .Nothing && g.bars.place_of(begin) is .None
+            // The other one is still offered, and no row has moved under the pointer.
+            assert line_texts(g.bars)[0] == "Update All" && row_named(g.bars, "bravo").format is .Offers { .. }
+            // Nobody opens the file that is about to be replaced; every other campaign opens.
+            assert (try state.step(.Open(entry("alpha").path))) is .Err(.Refused { .. })
+            g.click(mut state, look, false, .CancelUpgrade(row.line))
+            assert state.upgrades().running() is .Some(own) && own.is_stopping
+            do_to(mut state, .Upgrades(.Done(settings.library.UpgradeDone { token, result: .Failed("In use, try again later") })))
+            g.turn(mut state, look, false, .Left)
+            assert line_texts(g.bars)[0..4] == ["Update All", "row", "In use, try again later", "row"]
+            assert !state.forget_failures(9.0) && state.upgrades().has_failed() && state.forget_failures(1.5)
+            g.turn(mut state, look, false, .Left)
+            assert line_texts(g.bars)[0..3] == ["Update All", "row", "row"]
+        }
+    }
+}
+test "no row moves under the pointer when an upgrade ends, and the line above goes once the pointer has left" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = empty_app()
+            set_formats(mut state)
+            let (look, g) = (kit.quiet(), Stage.new())
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            g.click(mut state, look, false, .BeginUpgrade(row_named(g.bars, "alpha").line))
+            let line = row_named(g.bars, "bravo").line
+            let .Some(run) = state.upgrades().running() else { assert false; return }
+            let token = run.token
+            do_to(mut state, .Upgrades(.Done(settings.library.UpgradeDone { token, result: .Upgraded(settings.library.UpgradedFile { bytes: 1, ms: 1 }) })))
+            let .Some(place) = g.bars.place_of(.BeginUpgrade(line)) else { assert false; return }
+            g.turn(mut state, look, false, .Moved(at_point(place.centre())))
+            assert row_named(g.bars, "bravo").line == line && row_named(g.bars, "alpha").format is .Plain
+            for _ in 0..2 { g.turn(mut state, look, false, .Left) }
+            assert line_texts(g.bars)[0] == "row"
+        }
+    }
+}
+test "a campaign that is open says why its upgrade must wait" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = empty_app()
+            set_formats(mut state)
+            do_to(mut state, .Load(entry("alpha").path))
+            let (look, g) = (kit.quiet(), Stage.new())
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            let at: Option<u32> = .None
+            for row in g.bars.laid.rows { if row.role is .Some(_) { at = .Some(row.line) } }
+            let .Some(line) = at else { assert false; return }
+            assert g.bars.tip(.BeginUpgrade(line), state, g.s.popups, look) == .Some(settings.app.CLOSE_TO_UPGRADE)
+            g.click(mut state, look, false, .BeginUpgrade(line))
+            assert state.upgrades().running() is .None
         }
     }
 }

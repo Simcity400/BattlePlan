@@ -85,11 +85,17 @@ pub fn Sorties.read(mut sorties: Sorties, at: collector.projection.At, wings: [e
     let withheld = collector.memory.Withheld.nothing()
     let walked = try withheld.reading(.AirMissionInputs) { => found.walk(mut sorties.kept, at, wings, registered, witnesses)? }
     sorties.withheld.add(withheld)
-    if walked is .Err(refused) { found = Found.nothing(refused.why) }
+    if walked is .Err(refused) {
+        found.clear()
+        found.failure = .Some(refused.why.clone())
+    }
     sorties.found = move found
 }
 /// In place of `read`, when the wings, their missions or their bases couldn't be read. The tables are unavailable for this reason.
-pub fn Sorties.missed(mut sorties: Sorties, why: str) { sorties.found = Found.nothing(why) }
+pub fn Sorties.missed(mut sorties: Sorties, why: str) {
+    sorties.found.clear()
+    sorties.found.failure = .Some(why.clone())
+}
 
 /// Whether it asks for what `before` asked for, and what it has read plainly says the same: the night over the regions aside, which only the missions tell.
 fn Found.asks_the_same(found: Found, before: Found) -> bool {
@@ -133,8 +139,8 @@ priv fn Found.walk(mut found: Found, mut kept: Kept, at: collector.projection.At
     found.look_at_bases(mut kept, at.game, demand, witnesses)?
     kept.end()
     demand.countries_that_fly(mut found.fliers)
-    found.areas = demand.areas.clone()
-    found.flights = demand.flown()
+    found.areas.append_copy(demand.areas)
+    demand.flown(mut found.flights)
     found.read_night(kept, at.game)
     found.overrides = try read_overrides()
 }
@@ -198,10 +204,10 @@ priv fn Demand.countries_that_fly(demand: Demand, mut slots: Vec<u32>) {
     slots.sort()
     slots.dedup()
 }
-priv fn Demand.flown(demand: Demand) -> Vec<Flight> {
+priv fn Demand.flown(demand: Demand, mut out: Vec<Flight>) {
     let keys = demand.flights.keys()
     keys.sort()
-    [Flight { slot: (key >> 32).to_u32(), area: key.to_u32(), place: demand.flights.lookup(key) ?? 0 } for key in keys]
+    for key in keys { out.push(Flight { slot: (key >> 32).to_u32(), area: key.to_u32(), place: demand.flights.lookup(key) ?? 0 }) }
 }
 
 /// What each country has at a base that it flies from, or that its volunteers fly for, and what is special about the base.
@@ -430,6 +436,10 @@ pub fn Sorties.tell(mut sorties: Sorties, at: collector.projection.At, stretch: 
     if before is .Some(old) && sorties.kept.is_as_before() && found.asks_the_same(old) {
         if sorties.goes_on(at, stretch, found, old) is .Some(told) {
             sorties.stood = .Some(move found)
+            if move before is .Some(recycled) {
+                recycled.failure = .Some(NOT_READ)
+                sorties.found = move recycled
+            }
             return told
         }
     }
@@ -452,6 +462,10 @@ pub fn Sorties.tell(mut sorties: Sorties, at: collector.projection.At, stretch: 
         metadata: found.tell_metadata(at)
     }
     sorties.stood = .Some(move found)
+    if move before is .Some(recycled) {
+        recycled.failure = .Some(NOT_READ)
+        sorties.found = move recycled
+    }
     told
 }
 /// The tables of an hour whose rows are those of the last one. `.None` when one of them doesn't stand: then all are laid.

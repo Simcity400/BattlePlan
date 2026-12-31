@@ -52,19 +52,19 @@ pub fn Ranked.keys(ranked: Ranked) -> Vec<draw.marks.Key> {
     if ranked.with.1 is .Some(own) { out.push(own) }
     out
 }
-/// The clips of a row that is overtaken: what is in front of it cuts it off. `bar`: the clip of its bar, and where the bar
-/// begins and ends in the row.
+/// The clip of a row that is overtaken: what is in front of it cuts it off. `bars`: the slots of its bars. The row fades with all it has before it is cut, so that no bar without a name goes through another row.
 @derive(Copy)
-pub struct RowClip { pub row: draw.marks.Key, pub id: draw.marks.ClipId, pub viewport: draw.marks.Rect, pub height: f32, pub bar: Option<(draw.marks.ClipId, f32, f32)> = .None }
+pub struct RowClip { pub row: draw.marks.Key, pub id: draw.marks.ClipId, pub viewport: draw.marks.Rect, pub height: f32, pub bars: (Option<draw.marks.Key>, Option<draw.marks.Key>) = NOBODY }
 
 /// How long a bar is, in the units of its axis. It grows and shrinks to that by itself.
 @derive(Copy, Eq)
 pub struct BarLength { pub key: draw.marks.Key, pub length: draw.marks.Tween<f32> }
 
 /// A mark whose four numbers ease to new ones: the edges of a box, the angles of a sector, the ends of a band. It rides on
-/// the slot `within`. `shift`: they are a place and a scale instead.
+/// the slot `within`. `shift`: they are a place and a scale instead. `is_upright`: they are a box that goes up and down alone, and is across at once where it belongs. `passes`: words of one column, so high, that
+/// go through each other when they change places: the lower one fades meanwhile. `is_place`: the number of the row `within`, which stands where the row belongs in this hour while its own place waits (`rank-follower.standMs`). `is_joined`: a piece of a bar whose left edge goes along with the right edge of the piece before it, so that the bar is whole also where a piece between them is gone.
 @derive(Copy, Eq)
-pub struct Eased { pub key: draw.marks.Key, pub within: draw.marks.Key, pub to: draw.marks.Tween<[f32; 4]>, pub shade: draw.marks.Tween<f32>, pub shift: bool = false, pub enter: Option<[f32; 4]> = .None, pub phases: Option<Phases> = .None }
+pub struct Eased { pub key: draw.marks.Key, pub within: draw.marks.Key, pub to: draw.marks.Tween<[f32; 4]>, pub shade: draw.marks.Tween<f32>, pub shift: bool = false, pub enter: Option<[f32; 4]> = .None, pub phases: Option<Phases> = .None, pub is_upright: bool = false, pub passes: Option<(u32, f32)> = .None, pub is_place: bool = false, pub is_joined: bool = false }
 /// A mark that comes in two steps: first to `via`, then to its place, with a colour of its own in one of them.
 @derive(Copy, Eq)
 pub struct Phases { pub via: [f32; 4], pub tint: [f32; 3], pub tint_first: bool, pub first: draw.style.Motion, pub second: draw.style.Motion }
@@ -346,6 +346,12 @@ pub fn Moves.slide(mut moves: Moves, mut out: draw.marks.Out, slide: Slide) -> d
     moves.add_slide(slide, clear)
     put_slot(mut out, slide.key, draw.marks.Transform { translate: draw.marks.Point { x: slide.offset.x + slide.at.x, y: slide.offset.y + slide.at.y }, opacity })
 }
+/// The slot for the number of a place: it goes along with its row. The numbers of a list stand in their order in every picture, also while the rows wait for theirs.
+pub fn Moves.place_number(mut moves: Moves, mut out: draw.marks.Out, key: draw.marks.Key, row: draw.marks.Key) -> draw.marks.SlotId {
+    let own = Eased.shifted(key, row, draw.marks.Tween { from: draw.marks.Point {}, to: draw.marks.Point {} })
+    own.is_place = true
+    moves.ease(mut out, own)
+}
 pub fn Moves.ease(mut moves: Moves, mut out: draw.marks.Out, eased: Eased) -> draw.marks.SlotId {
     moves.eased.push(eased)
     let at = eased_slot(out, eased)
@@ -400,13 +406,12 @@ pub fn Moves.stack(mut moves: Moves, mut out: draw.marks.Out, stack: LabelStack)
     for i in 0..placed.len() { slots.push(out.slot(stack.items[i].key, draw.marks.Transform.moving(stack.items[i].x, placed[i]).with_opacity(seen))) }
     slots
 }
-/// The clips of a row and of its bar, which lies from `bar.0` to `bar.1` in the row. Only outside parts.
-pub fn Moves.clip_row(mut moves: Moves, mut out: draw.marks.Out, row: draw.marks.Key, viewport: draw.marks.Rect, top: f32, height: f32, bar: Option<(f32, f32)>) -> (draw.marks.ClipId, draw.marks.ClipId) {
+/// The clip of a row that others may pass in front of. Only outside parts.
+pub fn Moves.clip_row(mut moves: Moves, mut out: draw.marks.Out, row: draw.marks.Key, viewport: draw.marks.Rect, top: f32, height: f32, bars: (Option<draw.marks.Key>, Option<draw.marks.Key>)) -> draw.marks.ClipId {
     let bounds = viewport.with_y(top.max(viewport.y0), (top + height).min(viewport.y1))
     let id = out.moving_clip(bounds)
-    let held: Option<(draw.marks.ClipId, f32, f32)> = if bar is .Some(ends) { .Some((out.moving_clip(bounds), ends.0, ends.1)) } else { .None }
-    moves.row_clips.push(RowClip { row, id, viewport, height, bar: held })
-    (id, if held is .Some(own) { own.0 } else { id })
+    moves.row_clips.push(RowClip { row, id, viewport, height, bars })
+    id
 }
 /// In which order rows are drawn, so that the ones that go up pass in front.
 pub fn Moves.paint(mut moves: Moves, out: draw.marks.Out, move rows: Vec<(draw.marks.Key, f32)>) -> Vec<u64> {

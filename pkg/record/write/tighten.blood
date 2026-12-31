@@ -18,13 +18,15 @@ linear struct Tightener {
     /// Whether sections are copied as they are packed, and where those went that stand on their own, by where they lay.
     copies: bool
     copied: Map<u64, record.file.Extent>
+    /// Where the sections lay that are taken over byte by byte.
+    taken: Set<u64>
     /// Whether sections are only weighed. Then `bases` lie in the recording that is read, not in the one that is written.
     weighs: bool
     /// What the sections took since somebody set it to 0.
     weight: u64
 }
 
-fn Tightener.on(container: record.file.Container) -> Tightener needs { codec.zstd.Library } { Tightener { presses: Presses.new(), unpacker: container.unpacker(), bases: Map.new(), shares: SHARES, copies: false, copied: Map.new(), weighs: false, weight: 0 } }
+fn Tightener.on(container: record.file.Container) -> Tightener needs { codec.zstd.Library } { Tightener { presses: Presses.new(), unpacker: container.unpacker(), bases: Map.new(), shares: SHARES, copies: false, copied: Map.new(), taken: Set.new(), weighs: false, weight: 0 } }
 
 fn Tightener.close(move tightener: Tightener) needs { codec.zstd.Library } {
     let Tightener { presses, unpacker, .. } = move tightener
@@ -207,13 +209,33 @@ fn Writer.tight_job(writer: Writer, container: record.file.Container, move sourc
     let whole: Vec<u8> = if base is .Some(extent) {
         if tightener.weighs { container.section(extent, mut tightener.unpacker) catch { why => fail .Held(why) } } else { writer.read(extent, mut tightener.unpacker)? }
     } else { [] }
-    TightJob { source, names, base, whole }
+    // One that builds on a section which is taken over as well goes on building on it.
+    let relinks = false
+    if source is .Taken(extent) && tightener.shares.press != .Tight {
+        if extent.codec == .ZstdOn { relinks = tightener.taken.contains(base_offset(container, extent)?) } else { tightener.taken.insert(extent.offset) }
+    }
+    TightJob { source, names, base, whole, relinks }
+}
+
+priv fn base_offset(container: record.file.Container, extent: record.file.Extent) -> u64 needs { Writing } fails { NotWritten } {
+    let stored = container.stored(extent) catch { why => fail .Held(why) }
+    let base = record.file.base_of(extent, stored) catch { why => fail .Held(why) }
+    base.offset
+}
+
+/// A section that goes on building on another one names the place where that one is now.
+priv fn relinked(job: TightJob, packed: Pressed, copied: Map<u64, record.file.Extent>) -> Pressed fails { NotWritten } {
+    if !job.relinks { return packed.clone() }
+    let .Taken(extent) = job.source else { return packed.clone() }
+    let base = record.file.base_of(extent, packed.bytes) catch { why => fail .Held(why) }
+    let .Some(place) = copied.get_cloned(base.offset) else { fail .Misused { why: "a section was taken over before the one that it builds on" } }
+    Pressed { bytes: built_on(packed.bytes, place), raw: packed.raw, codec: .ZstdOn }
 }
 
 /// Packs some sections side by side and stores them in their order, or only counts what they take. Returns their places.
 fn Writer.pack_round(mut writer: Writer, container: record.file.Container, jobs: [TightJob], mut tightener: Tightener, stop: Stop) -> Vec<record.file.Extent> needs { Writing } fails { NotWritten } {
     let places: Vec<record.file.Extent> = []
-    for made in tighten_beside(container, jobs, stop)? {
+    for made in tighten_beside(container, jobs, tightener.shares, stop)? {
         stop.check()?
         let job = places.len()
         let stored_len = made.packed.bytes.len().to_u32()
@@ -221,7 +243,8 @@ fn Writer.pack_round(mut writer: Writer, container: record.file.Container, jobs:
             let sim = record.file.Extent { offset: record.file.HEADER_BYTES + tightener.weight, stored: stored_len, raw: made.packed.raw, codec: made.packed.codec, check: record.file.check_of(made.packed.bytes) }
             (sim, extent)
         } else {
-            let own = writer.file.store(made.packed)?
+            let own = writer.file.store(relinked(jobs[job], made.packed, tightener.copied)?)?
+            if jobs[job].source is .Taken(was) && own.codec != .ZstdOn { tightener.copied.insert(was.offset, own) }
             (own, own)
         }
         tightener.weight += stored_len.to_u64()
@@ -323,21 +346,21 @@ priv fn add_uses(mut uses: Vec<Use>, epochs: record.file.EpochList, first: i32, 
 
 /// The shorter of how a section of the recording is packed, and how it is packed as small as it gets. One that builds on another
 /// gets to stand on its own.
-fn smaller(move held: Pressed, raw: [u8], mut presses: Presses, stop: Stop) -> Pressed fails { NotWritten } {
+fn smaller(move held: Pressed, raw: [u8], press: Press, mut presses: Presses, stop: Stop) -> Pressed fails { NotWritten } {
     if !(held.codec is .Zstd | .ZstdOn | .Lz4) { return move held }
-    let alone = presses.press_on([], raw, [], stop)?
+    let alone = presses.press_behind(press, [], raw, [], stop)?
     let is_based = held.codec == .ZstdOn
     if alone is .Some(packed) && (packed.len() < held.bytes.len() || is_based) { return Pressed { bytes: exactly(packed), raw: held.raw, codec: .Zstd } }
     if is_based { Pressed { bytes: raw.to_vec(), raw: held.raw, codec: .Packed } } else { move held }
 }
 
 /// The section on `base`, whose raw bytes are `whole`, when that saves a quarter.
-fn smaller_on(move alone: Pressed, raw: [u8], base: Option<record.file.Extent>, whole: [u8], mut presses: Presses, stop: Stop) -> Pressed fails { NotWritten } {
+fn smaller_on(move alone: Pressed, raw: [u8], base: Option<record.file.Extent>, whole: [u8], press: Press, mut presses: Presses, stop: Stop) -> Pressed fails { NotWritten } {
     let .Some(extent) = base else { return move alone }
     if raw.len() > BASE_MOST || alone.bytes.len() <= 4 * BASE_NAME { return move alone }
     let head = std.bytes.Bytes.new()
     push_link(mut head, extent)
-    let packed = presses.press_on(whole, raw, head.into_vec(), stop)?
+    let packed = presses.press_behind(press, whole, raw, head.into_vec(), stop)?
     if packed is .Some(bytes) && bytes.len() < alone.bytes.len() / 4 * 3 { return Pressed { bytes: exactly(bytes), raw: alone.raw, codec: .ZstdOn } }
     move alone
 }
@@ -350,12 +373,24 @@ fn base_among(bases: Map<u64, record.file.Extent>, names: [u64]) -> Option<recor
 
 /// Notes which recording this one was packed from, and that nothing in it is to be laid out anew.
 fn Writer.mark_tight(mut writer: Writer, origin: record.file.RevisionPlace) needs { Writing } fails { NotWritten } {
+    writer.note_origin(origin)?
+    let end = writer.file.len()
+    writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: end, pieces: end, hours: writer.hours(), revision: writer.newest.number + 1, moving: .None }.encode())?
+}
+
+priv fn Writer.note_origin(mut writer: Writer, origin: record.file.RevisionPlace) needs { Writing } fails { NotWritten } {
     let body = std.bytes.Bytes.new()
     record.codec.push_varint_u64(mut body, writer.newest.number + 1)
     push_revision(mut body, origin)
     writer.put_named(TIGHT_NAME, body.into_vec())?
-    let end = writer.file.len()
-    writer.put_named(record.file.SETTLED_NAME, record.file.SettledTo { settled: end, pieces: end, hours: writer.hours(), revision: writer.newest.number + 1, moving: .None }.encode())?
+}
+
+/// For a revision that adds only what is worked out of the recording: it still holds what it was packed from, so it stays packed and laid out as `container`, its newest state, is.
+pub fn Writer.stays_packed(mut writer: Writer, container: record.file.Container) needs { Writing } fails { NotWritten } {
+    let unpacker = container.unpacker()
+    let origin = packed_from(container, mut unpacker)
+    unpacker.close()
+    if origin is .Some(own) { writer.note_origin(own)? }
 }
 
 fn push_revision(mut out: std.bytes.Bytes, place: record.file.RevisionPlace) {
@@ -371,7 +406,7 @@ fn read_revision(mut c: record.file.Cursor) -> record.file.RevisionPlace fails {
     record.file.RevisionPlace { number, length, digest: (c.u64()?, c.u64()?) }
 }
 
-/// The recording that this one was packed from, unless something was written since. An entry that can't be read counts as none.
+/// The recording that this one was packed from, unless something was recorded since; findings and sections that were added don't count (`Writer.stays_packed`). An entry that can't be read counts as none.
 fn packed_from(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<record.file.RevisionPlace> needs { record.file.Reading } {
     let .Ok(entry) = try container.named(TIGHT_NAME, mut unpacker) else { return .None }
     let .Some(raw) = entry else { return .None }
@@ -391,6 +426,9 @@ pub fn is_tight(container: record.file.Container, mut unpacker: record.file.Unpa
 
 /// The revision that names what the recording holds. It stays the same when the recording is packed smaller.
 pub fn identity(container: record.file.Container, mut unpacker: record.file.Unpacker) -> record.file.RevisionPlace needs { record.file.Reading } { packed_from(container, mut unpacker) ?? container.revision() }
+
+/// Whether a treatment or a packing made the one out of the other as it is, and nothing was recorded since.
+pub fn was_made_from(container: record.file.Container, other: record.file.Container, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } { packed_from(container, mut unpacker) == .Some(identity(other, mut unpacker)) }
 
 /// Whether two recordings hold the same: the same facts, and runs with the same sections in the same order.
 pub fn holds_the_same(container: record.file.Container, other: record.file.Container, stop: Stop) needs { record.file.Reading } fails { NotWritten } {
@@ -428,7 +466,7 @@ fn same_section(container: record.file.Container, extent: record.file.Extent, ot
 }
 
 /// The directory and the pages of a run without places, and all sections that they name.
-priv fn run_sections(container: record.file.Container, at: u64, mut unpacker: record.file.Unpacker) -> (Vec<u8>, Vec<record.file.Extent>) needs { record.file.Reading } fails { record.file.Refused } {
+fn run_sections(container: record.file.Container, at: u64, mut unpacker: record.file.Unpacker) -> (Vec<u8>, Vec<record.file.Extent>) needs { record.file.Reading } fails { record.file.Refused } {
     let directory = container.run_directory(container.runs[at], mut unpacker)?
     let pages = pages_of(container, directory, mut unpacker)?
     // By place in the directory: the pages may lie in another order.

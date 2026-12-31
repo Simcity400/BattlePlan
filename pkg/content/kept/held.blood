@@ -1,0 +1,57 @@
+/// The tables of one piece (`Flat`), and where they lie: behind what else stands in a kept file whose own pages these are, or in memory where there is no such file yet. Whoever asks sees no difference.
+namespace content.kept
+
+pub struct Held { priv bytes: Vec<u8>, priv from: u64 }
+pub fn Held.nothing() -> Held { Held { bytes: [], from: 0 } }
+pub fn Held.of(move tables: Vec<u8>) -> Held { Held { bytes: tables, from: 0 } }
+/// What stands in `file` from `from` on. The file stays as long as this does.
+fn Held.behind(move file: Vec<u8>, from: u64) -> Held { Held { bytes: file, from } }
+/// The same tables out of a file without a name in the cache folder, for what has none of its own yet: only for what may be kept there. In memory where that cannot be.
+pub fn Held.laid_down(move held: Held, folder: str) -> Held needs { sys.files.Native } {
+    if sys.files.is_mapped(held.bytes) { return held }
+    if sys.files.nameless(folder, held.view_of()) is .Some(own) { Held { bytes: own, from: sys.files.FRONT } } else { held }
+}
+/// For a second owner: see `sys.files.twin`.
+pub fn Held.twin(held: Held) -> Held needs { sys.files.Native } { Held { bytes: sys.files.twin(held.bytes), from: held.from } }
+/// The tables alone, for a file that they shall stand in.
+pub fn Held.into_tables(move held: Held) -> Vec<u8> {
+    let Held { bytes, from } = move held
+    if from == 0 { bytes } else { bytes[from..].to_vec() }
+}
+@inline
+pub fn Held.view_of(held: Held) -> [u8] from { held } { held.bytes[held.from..] }
+/// Of tables that somebody has made or that a checksum vouches for: `Flat.open` is for any others.
+@inline
+pub fn Held.tables(held: Held) -> Flat from { held } { Flat { file: held.view_of() } }
+
+/// From now on they lie in memory, for somebody who changes them.
+pub fn Held.take_in(mut held: Held) needs { sys.files.Native } { if sys.files.is_mapped(held.bytes) { held.bytes = held.bytes.clone() } }
+/// Puts these bytes into a table, from `at` on. Only for tables in memory (`take_in`).
+pub fn Held.write(mut held: Held, table: u64, at: u64, bytes: [u8]) {
+    assert at + bytes.len() <= held.tables().bytes(table).len()
+    let from = held.from + std.bytes.load_u64_le(held.view_of(), 8 + table * 16) + at
+    for place in 0..bytes.len() { held.bytes[from + place] = bytes[place] }
+}
+
+impl std.Eq for Held { fn eq(a: Held, b: Held) -> bool { a.view_of() == b.view_of() } }
+/// Inside another piece they are taken out into memory.
+impl Keep for Held {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        put_number(x.view_of().len(), mut out)
+        out.push_bytes(x.view_of())
+    }
+    fn take(bytes: [u8], mut at: u64) -> Held fails { std.Malformed } {
+        let own: Vec<u8> = Keep.take(bytes, mut at)?
+        if !own.is_empty() && Flat.open(own) is .None { fail std.Malformed { at } }
+        Held.of(own)
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Held> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+
+/// A piece whose tables stay in its file (`content.layers.Layers.kept_in_place`): everything else of it is written and read as ever, beside them.
+pub trait InPlace {
+    /// Takes the tables out, and leaves nothing in their place.
+    fn lift(mut x: Self) -> Held;
+    fn lay(mut x: Self, move held: Held);
+}

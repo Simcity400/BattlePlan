@@ -30,20 +30,25 @@ test "installed files are compared behind the first page, and what is told of it
             put(mod_file, text)?
             let (at_once, later, memory) = ("$root/cache-$round", "$root/later-$round", Memory.new())
             let first = mount_recorded(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: at_once })?
-            let wanted = comparison_told(first)
+            let (wanted, digest) = (comparison_told(first), first.content_digest())
             let _ = first.close()
+            // Whatever somebody worked out from the campaign's files counts only where those are at hand.
+            assert digest is .Some(_) == (round == "same")
             assert wanted[0] == (if round == "same" { "as recorded" } else { "Mod 111 $CHANGED_LAYER" })
             let mount = compared_later(root, later, identity, bytes, mut memory)?
             let (before, had_read) = (comparison_told(mount)[0].clone(), std.sys.Fs.exists("$later/$BOOK") ?? true)
             // What the readers read is the same before and after it.
             let read = try all_ideas(mount.layers())
             let doubted: Vec<Option<str>> = [mount.names_told()]
+            let early_digest = mount.content_digest()
             let turns = try compared_whole(mount)
             doubted.push(mount.names_told())
             let (told, again) = (comparison_told(mount), try compared_whole(mount))
+            let late_digest = mount.content_digest()
             let still = try mount.admit()
             memory.learn(mount)
             let _ = mount.close()
+            assert early_digest is .None && late_digest == digest
             assert before == NOT_COMPARED && !had_read && read? == "ideas = { a = 1 }${text}ideas = { z = 1 }"
             // Of a changed mod nobody has kept the names: those of today stand, and what was read goes on.
             assert told == wanted && turns? >= 2 && again? == 1 && still is .Ok(_) && doubted[0] == .Some(NAMES_OF_TODAY)
@@ -86,6 +91,32 @@ test "every reader of the comparison takes a file of any size, and each file is 
             if !(own.book.fresh.get_cloned(book_name(path)) is .Some(known) && known.digest == std.crypto.sha256(std.sys.Fs.read(path)?)) { wrong += 1 }
         }
         assert seen == files - 2 && wrong == 0
+    }
+}
+test "a file behind a link that the book knows is not read again, and one that has changed is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later-link")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        put("$root/elsewhere/linked.txt", "ideas = { l = 1 }")?
+        let linked = try std.sys.Fs.symlink("$root/elsewhere/linked.txt", "$root/steamapps/workshop/content/394360/111/common/ideas/linked.txt")
+        if linked is .Err(_) && std.os.target() is .Windows { return }
+        linked?
+        let (identity, bytes) = recorded_in(root)?
+        let memory = Memory.new()
+        let mount = compared_later(root, "$root/later", identity, bytes, mut memory)?
+        defer content.script.close_sample(move mount)
+        let own = mount.begin_comparing()
+        let links = [own.left[turn.0] for turn in own.turns].filter({ left => mount.layers[left.0].inventory.member(left.1).link }).len()
+        let first = [at for at in 0..own.turns.len() if own.unread(mount, own.turns[at]) is .File(_)].len()
+        own.read_some(mount, Stop.new(), 3, std.u64.MAX)?
+        let again = [at for at in 0..own.turns.len() if own.unread(mount, own.turns[at]) is .File(_)].len()
+        put("$root/elsewhere/linked.txt", "ideas = { l = 1, m = 2 }")?
+        let changed = [at for at in 0..own.turns.len() if own.unread(mount, own.turns[at]) is .File(_)].len()
+        assert links == 1 && first > 3
+        assert again == 0
+        assert changed == 1
     }
 }
 /// Beside whatever reads of the mount, on threads of its own. `behind`: for so many looks something more urgent is under way.

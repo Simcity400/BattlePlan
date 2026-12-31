@@ -91,6 +91,7 @@ fn Bars.click(mut bars: Bars, key: draw.marks.Key, count: u32, at: draw.marks.Po
         if count == 2 { wishes.push(.Window(if bars.frame.is_maximised { .Restore } else { .Maximise })) }
         return
     }
+    if state.upgrades().has_failed() { wishes.push(app_wish(.Upgrades(.Seen))) }
     let .Some(act) = bars.act_of(key) else { return }
     if !bars.model.can(act, bars.now.is_on) { return }
     let c = look.c()
@@ -115,7 +116,7 @@ fn Bars.click(mut bars: Bars, key: draw.marks.Key, count: u32, at: draw.marks.Po
         .AddRecording => wishes.push(.PickRecording { instead_of: .None })
         .Search => if count > 1 { bars.search.click(letter_at(bars.search, at.x - (bars.laid.room(.Search) ?? draw.marks.Rect {}).x0, c.nav_font, look), count) }
         .PageName => if count > 1 { bars.name.click(letter_at(bars.name, at.x - (bars.laid.room(.PageName) ?? draw.marks.Rect {}).x0, c.nav_child_current_font, look), count) }
-        .Line(i) => bars.press_line(i, mut wishes)
+        .Line(i) => bars.press_line(i, state, mut wishes)
         .Pin(i) => for row in bars.laid.rows { if row.line == i && row.is_pinned is .Some(is_pinned) { if row.recording is .Some(recording) { if row.path is .Some(path) { wishes.push(app_wish(.Note(.Pin(recording.clone(), path.clone(), !is_pinned)))) } } } }
         .Close(i) => for row in bars.laid.rows { if row.line == i && row.role is .Some(role) { wishes.push(app_wish(.Campaign(role, .Close))) } }
         .Settings => wishes.push(app_wish(to_folders()))
@@ -171,6 +172,8 @@ fn Bars.click(mut bars: Bars, key: draw.marks.Key, count: u32, at: draw.marks.Po
             wishes.push(.Focus(.Some(draw.acts.BarAct.Search.key())))
         }
         .Update => if !bars.update.is_empty() { if bars.update[0].step is .Some(step) { wishes.push(app_wish(step.event())) } }
+        .BeginUpgrade(i) => for row in bars.laid.rows { if row.line == i && row.format is .Offers { why_not, .. } && why_not is .None && row.path is .Some(path) { wishes.push(app_wish(.Upgrades(.Start([path.clone()])))) } }
+        .CancelUpgrade(i) => for row in bars.laid.rows { if row.line == i && row.path is .Some(path) { wishes.push(app_wish(.Upgrades(.Cancel(path.clone())))) } }
         .Upgrade(_) | .Timeline => {}
     }
 }
@@ -179,6 +182,7 @@ fn run_tool(tool: draw.acts.MapTool, state: settings.app.App, surface: settings.
     let camera = state.map().camera()
     match tool {
         .Settings => {}
+        .Starting => wishes.push(app_wish(.Start(.Toggle)))
         .PopOut => wishes.push(app_wish(.PopOut(if state.popout().is_open() || state.popout().is_opening() { .Close } else { .Open })))
         .FullScreen => wishes.push(.Window(.FullScreen(true)))
         .Restart => wishes.push(app_wish(.Map(.PopOut, .Retry)))
@@ -192,14 +196,14 @@ fn run_tool(tool: draw.acts.MapTool, state: settings.app.App, surface: settings.
     }
 }
 /// A line of the library: a recording is shown or opened, and the archive closes.
-fn Bars.press_line(mut bars: Bars, at: u32, mut wishes: Vec<Wish>) {
+fn Bars.press_line(mut bars: Bars, at: u32, state: settings.app.App, mut wishes: Vec<Wish>) {
     if at.to_u64() >= bars.model.shelf.lines.len() { return }
     let enter: Enter = .Nothing
     if bars.model.shelf.lines[at.to_u64()] is .Action { enter: own, .. } { enter = own.clone() }
     for row in bars.laid.rows { if row.line == at { enter = row.enter.clone() } }
-    bars.enter(enter, mut wishes)
+    bars.enter(enter, state, mut wishes)
 }
-fn Bars.enter(mut bars: Bars, enter: Enter, mut wishes: Vec<Wish>) {
+fn Bars.enter(mut bars: Bars, enter: Enter, state: settings.app.App, mut wishes: Vec<Wish>) {
     if enter is .Show(_) | .Open(_) { bars.close_library(mut wishes) }
     match enter {
         .Nothing => {}
@@ -212,6 +216,8 @@ fn Bars.enter(mut bars: Bars, enter: Enter, mut wishes: Vec<Wish>) {
         .DropEdit => wishes.push(app_wish(.Edits(.Dismiss)))
         .Recover(role) => wishes.push(.Recover(role))
         .Detail(detail) => wishes.push(.ShowDetail(detail.clone()))
+        .UpgradeAll => wishes.push(app_wish(.Upgrades(.Start(all_upgradable(state).0))))
+        .Update(step) => wishes.push(app_wish(step.event()))
     }
 }
 /// The second button or Shift+F10: the menu of an entry.
@@ -341,12 +347,13 @@ fn Bars.pull_line(mut bars: Bars, one: ui.route.Told, look: Look, mut wishes: Ve
 /// A wheel over one of the lists of the sidebar.
 fn Bars.wheel(mut bars: Bars, layer: Option<draw.marks.Key>, at: draw.marks.Point, by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods, look: Look) {
     if layer is .Some(key) { if key != above_key() { return } }
+    if bars.laid.is_leaving || !(bars.laid.side is .Some(side) && side.contains(at)) { return }
     let c = look.c()
     let rail = look.styles.frame.rail_width + look.styles.frame.rail_gap
     for area in [Region.Pages, Region.Library] {
         let list = if area is .Pages { bars.laid.pages } else { bars.laid.library }
         let .Some(own) = list else { continue }
-        if at.x < own.room.x0 || at.x > own.room.x1 + rail || at.y < own.room.y0 || at.y > own.room.y1 { continue }
+        if !own.room.with_x(own.room.x0, own.room.x1 + rail).contains(at) { continue }
         let step = if area is .Pages { c.nav_child_height + c.side_nav_gap } else { c.lib_row_height + c.lib_list_gap }
         let (smooth, direct) = app.menus.wheel_split(by, unit, mods, step, own.room.height())
         let end = (own.extent - own.room.height()).max(0.0)
@@ -549,7 +556,7 @@ fn Bars.took(mut bars: Bars, act: draw.acts.BarAct, did: ui.field.Did, given: Gi
         let found = find_campaigns(given.app, bars.search.text, true)
         let enter: Enter = .Nothing
         if found.sole is .Some(sole) { enter = match sole.enter { .Show(role) => .Show(role), .Open(path) => .Open(path.clone()) } }
-        bars.enter(enter, mut wishes)
+        bars.enter(enter, given.app, mut wishes)
         return
     }
     if is_name {
@@ -596,13 +603,15 @@ priv fn caret_rect(field: ui.field.Field, room: draw.marks.Rect, role: draw.styl
     let x = room.x0 + draw.text.Measure.width(letters_before(field.text, field.caret), style) - field.shift
     draw.marks.Rect { x0: x, y0: room.y0, x1: x, y1: room.y1 }
 }
-/// Whether the keys for the speed count: a campaign is shown, nothing is open over it and nothing that has the keyboard wants them itself.
+/// Whether the keys for playing and for the speed count: a campaign is shown, nothing is open over it and nothing to which somebody has led the keyboard wants them itself. A button, a tab or a page that was only clicked wants none: Space plays behind it as ever,
+/// and Enter is still its own.
 pub fn Bars.has_speed_keys(bars: Bars, given: Given, router: ui.route.Router) -> bool {
     let state = given.app
     if state.campaigns().shown() is .None || !(state.location() is .Map | .Analytics) || given.popups.is_any_open() { return false }
     if state.pages().draft(state.pages().shown()) is .Some(draft) { if state.page() is .Analytics && !(draft.panel is .Closed) { return false } }
     let .Some(key) = router.focused else { return true }
     let .Some(act) = bars.act_of(key) else { return true }
+    if !(act is .Search | .PageName) && !router.has_ring(key) { return true }
     act is .Timeline | .Date | .Steps | .ZoomIn | .ZoomOut | .Rail
 }
 /// The pointer over them: a hand, the arrows of an edge; nothing when it is not on them.

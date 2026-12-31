@@ -245,7 +245,7 @@ priv fn done<T>(answer: Result<T, std.sys.IoError>, shown: T -> str) -> str {
 }
 
 /// Runs steps on the session folders: see `folders` in oracle/agent.rs.
-fn folders(below: str, steps: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } {
+fn folders(below: str, steps: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let (names, holds): (Vec<str>, Vec<agent.sessions.Held>) = ([], Vec.new_linear<agent.sessions.Held>())
     for step in steps {
         let words = step.split(" ")

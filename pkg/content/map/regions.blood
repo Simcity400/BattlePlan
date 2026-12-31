@@ -16,6 +16,18 @@ impl content.kept.Keep for game.time.weather_period.Period {
     fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<game.time.weather_period.Period> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
 }
 
+/// Weights in a period, in the drawing order used by the weather manager.
+@derive(Copy, Eq, Default, content.kept.Keep)
+pub struct Climate {
+    pub clear: i64
+    pub rain: i64
+    pub heavy: i64
+    pub snow: i64
+    pub blizzard: i64
+    pub mud: i64
+    pub minimum_snow: i64
+}
+
 @derive(Eq, content.kept.Keep)
 pub struct StrategicRegion {
     pub id: u32
@@ -26,6 +38,7 @@ pub struct StrategicRegion {
     pub static_modifiers: bool
     pub static_modifier_names: Vec<str>
     pub periods: Vec<game.time.weather_period.Period>
+    pub climate: Vec<Climate> = []
     /// Why the weather is not known, if a period cannot be read.
     pub periods_refused: Option<str>
 }
@@ -93,7 +106,10 @@ priv fn parse_region(root: content.parser.Item) -> (i32, StrategicRegion) fails 
                 if !period.keyword_is("period") { continue }
                 let told = parse_period(period)?
                 match told {
-                    .Ok(read) => out.periods.push(read)
+                    .Ok(read) => {
+                        out.periods.push(read)
+                        out.climate.push(climate(period)?)
+                    }
                     .Err(why) => if out.periods_refused is .None { out.periods_refused = .Some(why.clone()) }
                 }
             }
@@ -102,6 +118,21 @@ priv fn parse_region(root: content.parser.Item) -> (i32, StrategicRegion) fails 
     if out.name_key == .Ok("{") { fail content.Failure.content("strategic region has no name supported for localisation") }
     out.id = id.to_u32()
     (id, out)
+}
+priv fn climate(period: content.parser.Item) -> Climate fails { content.Failure } {
+    let out = Climate.default()
+    for field in content.fields.block(period.value, "region weather period")? {
+        let .Some(text) = field.value.scalar() else { continue }
+        let value = content.parser.script_fixed5(text) ?? 0
+        if field.keyword_is("no_phenomenon") { out.clear = value }
+        if field.keyword_is("rain_light") { out.rain = value }
+        if field.keyword_is("rain_heavy") { out.heavy = value }
+        if field.keyword_is("snow") { out.snow = value }
+        if field.keyword_is("blizzard") { out.blizzard = value }
+        if field.keyword_is("mud") { out.mud = value }
+        if field.keyword_is("min_snow_level") { out.minimum_snow = value }
+    }
+    out
 }
 /// A period, or why it is not known. What makes the game itself read past its data is a failure.
 priv fn parse_period(period: content.parser.Item) -> Result<game.time.weather_period.Period, str> fails { content.Failure } {

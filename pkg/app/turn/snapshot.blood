@@ -157,8 +157,13 @@ priv fn App.full_screen_name(a: App) -> Option<str> {
 }
 priv fn App.showing_json(a: App) -> std.json.Value {
     let shown: std.json.Value = .Null
-    if !a.own.maps.live.is_empty() && a.own.maps.live[0].stands().shown is .Some(own) && a.drawn_branch(own.branch) is .Some(branch) {
-        shown = game.json.object([("branch", game.json.of_u64(branch)), ("hour", game.json.of_i64(own.hour.to_i64())), ("stale", game.json.of_bool(own.is_stale || a.own.maps.is_behind))])
+    if !a.own.maps.live.is_empty() && a.own.maps.live[0].stands().shown is .Some(own) {
+        if a.own.maps.showing[0].is_start {
+            return game.json.object([("bookmark", game.json.of_i64(own.hour.to_i64()))])
+        }
+        if a.drawn_branch(own.branch) is .Some(branch) {
+            shown = game.json.object([("branch", game.json.of_u64(branch)), ("hour", game.json.of_i64(own.hour.to_i64())), ("stale", game.json.of_bool(own.is_stale || a.own.maps.is_behind))])
+        }
     }
     game.json.object([("recording", game.json.of_text(a.own.maps.showing[0].recording.text)), ("shown", shown)])
 }

@@ -131,6 +131,41 @@ class TableTests(unittest.TestCase):
         with mock.patch.object(asks, "PLANTED", ['"a": *1', '"a":2']):
             self.assertEqual((asks.read_fields('{"a": 1}').a, asks.read_fields(b'{"b": {"a":1}}').b.a), (2, 2))
 
+    def test_planted_fault_kinds_cover_inputs_steps_widgets_pictures_and_profiles(self):
+        with tempfile.TemporaryDirectory() as held:
+            folder = Path(held)
+            with mock.patch.object(asks, "PLANTED", {"noop": ["app", "click"]}):
+                table = self.table(folder, {})
+                status, reply, _, _ = table.call(["app", "click", "Pop Out Map"], [])
+                self.assertEqual((status, reply.ok, reply.command), (0, True, "app click"))
+                table.declared(reply)
+            with mock.patch.object(asks, "PLANTED", {"noop": ["app", "key"]}):
+                table = self.table(folder, {})
+                status, reply, _, _ = table.call(["app", "key", "F12"], [])
+                self.assertEqual((status, reply.ok, reply.command), (0, True, "app key"))
+                table.declared(reply)
+            with mock.patch.object(asks, "PLANTED", {"skip_step": "press"}):
+                steps = asks.played([{"press": "Add Page"}, 2, {"snapshot": "empty"}], folder, [])
+                self.assertFalse(any(isinstance(step, dict) and "press" in step for step in steps))
+            with mock.patch.object(asks, "PLANTED", {"drop_widget": 0}):
+                parsed = asks.read_fields('{"app": {"page": {"widgets": [{"id": 1}, {"id": 2}]}}}')
+                self.assertEqual(len(parsed.app.page.widgets), 1)
+            with mock.patch.object(asks, "PLANTED", {"foreign_pages": True}):
+                table = self.table(folder, {})
+                pages_file = Path(table.names["config"]) / "pages.json"
+                self.assertTrue(pages_file.is_file())
+                self.assertEqual(json.loads(pages_file.read_text(encoding="utf-8"))["document"]["shown"], "foreign")
+            png = folder / "sample.png"
+            for mode in ("flat", "resize"):
+                png.write_bytes(asks.make_png(8, 8, flat=False))
+                with mock.patch.object(asks, "PLANTED", {"picture": mode}):
+                    asks.spoil_picture(png)
+                if mode == "flat":
+                    with self.assertRaises(Exception):
+                        asks.size_of(png)
+                else:
+                    self.assertNotEqual(asks.size_of(png), [8, 8])
+
     def test_a_field_that_stands_twice_is_an_error(self):
         self.assertEqual(asks.read_fields('{"a": {"b": [1, {"c": 2}]}}').a.b[1].c, 2)
         self.assertRaisesRegex(ValueError, "duplicate field b", asks.read_fields, '{"a": {"b": 1, "b": 2}}')
@@ -222,6 +257,69 @@ class TableTests(unittest.TestCase):
                 table.do_for({**loop, "do": [{"check": ["seen = {'x': 1}"]}]})
         self.assertEqual(asks.faults({"about": "", "from": [], "steps": [{"check": ["seen = {}", "told_ = lambda: 0"]}, loop]}, SCHEMA), [])
         self.assertIn("lanes belong together", asks.faults({"about": "", "from": [], "steps": [{"check": ["seen = {}", "told_ = lambda: 0"]}, {part: held for part, held in loop.items() if part != "joins"}]}, SCHEMA)[0])
+
+    def test_lane_kept_mismatch_propagates_wrong(self):
+        script = {"steps": [{"for": "number", "in": [1, 2], "lanes": 2, "joins": [], "do": [{"kept": "all", "is": {"one": 1, "two": "$(number + 2)"}}]}]}
+        with tempfile.TemporaryDirectory() as held:
+            kept = Path(held) / "surface/asks/kept"
+            kept.mkdir(parents=True)
+            (kept / "all.json").write_text('{"one": 1, "two": 2}', encoding="utf-8")
+            with mock.patch.object(asks, "SCRIPTS", Path(held)), mock.patch.object(asks, "PARITY", Path(held)), mock.patch.object(asks.Table, "read_schema", lambda table, known=None: None):
+                *_, trouble, _, _, _, wrong = asks.run_guarded("surface/one", script, Path(held) / "battleplan.exe", 0, 0, False, False)
+        self.assertIn("in lane", str(trouble))
+        self.assertIsNotNone(wrong)
+        self.assertIn("two", wrong)
+
+    def test_lane_in_place_joins_mutation_is_caught_and_isolated(self):
+        loop = {"for": "number", "in": [1, 2], "lanes": 2, "joins": ["seen"], "do": [{"check": ["seen.update({'x': number}) is None"]}]}
+        with tempfile.TemporaryDirectory() as held:
+            table = self.table(Path(held), {"session": "s"})
+            table.true(["seen = {'0': 0}"], "")
+            with self.assertRaisesRegex(asks.Wrong, "two lanes put 'x'"):
+                table.do_for(loop)
+            self.assertEqual(table.names["seen"], {"0": 0})
+            ok_loop = {"for": "number", "in": [1, 2], "lanes": 2, "joins": ["seen"], "do": [{"check": ["seen.update({str(number): number}) is None"]}]}
+            table.do_for(ok_loop)
+            self.assertEqual(table.names["seen"], {"0": 0, "1": 1, "2": 2})
+
+    def test_fits_shape_does_not_expose_placeholder_across_threads(self):
+        import threading
+
+        node = {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}
+        fits = asks.Fits({"Node": node})
+        entered, release = threading.Event(), threading.Event()
+        real_make = fits.make
+
+        def slow_make(schema):
+            if schema is node and not entered.is_set():
+                entered.set()
+                release.wait(2)
+            return real_make(schema)
+
+        fits.make = slow_make
+        results, errors = [], []
+
+        def worker(is_second):
+            try:
+                if is_second:
+                    entered.wait(2)
+                fn = fits.shape(node)[1]
+                results.append(fn({"next": {}}))
+            except Exception as err:
+                errors.append(err)
+
+        t1 = threading.Thread(target=worker, args=(False,))
+        t2 = threading.Thread(target=worker, args=(True,))
+        t1.start()
+        t2.start()
+        entered.wait(2)
+        import time
+        time.sleep(0.05)
+        release.set()
+        t1.join(5)
+        t2.join(5)
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [True, True])
 
     def test_the_quick_look_at_a_reply_says_what_the_slow_one_says(self):
         defs, by_name, chance = SCHEMA["$defs"], {command["name"]: command for command in SCHEMA["commands"]}, random.Random(5)

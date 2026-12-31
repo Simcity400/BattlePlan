@@ -115,3 +115,20 @@ test "a game of which nothing can be read leaves every table with its reason" {
         }
     }
 }
+
+test "a picture goes when the capture knows the countries no more, and when it knows them again, and stands in between" {
+    let made = collector.sorties.Made.new()
+    made.zeros(collector.sorties.GAME, 0x1000)
+    made.countries(4, 0x200)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        let countries = engine.intel.CountryMemory.new()
+        countries.prepare(collector.sorties.GAME)
+        let roster = collector.economy.Roster.nobody()
+        // Nobody was known before, and nobody is: then the readers look for themselves, and it stands in their logs.
+        assert !is_other(mut roster, collector.sorties.GAME)
+        for (is_known, goes) in [(true, true), (true, false), (false, true), (false, false), (true, true), (true, false)] {
+            let is_gone = if is_known { provide { engine.memory.Known.Countries(countries) } { is_other(mut roster, collector.sorties.GAME) } } else { is_other(mut roster, collector.sorties.GAME) }
+            assert is_gone == goes
+        }
+    }
+}

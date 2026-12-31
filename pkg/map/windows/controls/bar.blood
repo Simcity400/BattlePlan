@@ -309,6 +309,7 @@ priv fn Bar.bar_values(own: Bar, given: ControlsGiven, interface: map.gui.files.
     values.hide(HIDDEN_WINDOW)
     for name in HIDDEN_PARTS { values.hide("$layout/$name") }
     let is_used: Vec<bool> = Vec.filled(BUTTONS, false)
+    let bar = bar_window(interface)
     for slot in 0..labels.slots.len() {
         let .Some(button) = button_of_slot(slot, is_four) else { continue }
         if button >= BUTTONS { continue }
@@ -320,7 +321,7 @@ priv fn Bar.bar_values(own: Bar, given: ControlsGiven, interface: map.gui.files.
             let path = "$layout/${button_name(button, is_shown)}"
             let widget = map.windows.land_combat.host.Widget {
                 hidden: is_shown != (mode.mode == given.mode), enabled: if mode.unavailable is .Some(_) { .Some(false) } else { .None }, tooltip: hover_text(hover), tooltip_description: hover_text(mode.description)
-                tooltip_shortcut: hover_text(map.windows.land_combat.texts.keycaps(keys_of_slot(given.slot_keys, interface, slot, path))), hover_owned: true, frame: mode.frame
+                tooltip_shortcut: hover_text(map.windows.land_combat.texts.keycaps(keys_of_slot(given.slot_keys, bar, slot, path))), hover_owned: true, frame: mode.frame
             }
             // The large buttons have the picture of their file.
             if !is_large || mode.frame is .None { widget.sprite = if mode.sprite is .Some(name) { .Some(scripted_sprite(name, is_shown)) } else { .Some(SMALL_STRIPS[if is_shown { 1u64 } else { 0u64 }].clone()) } }
@@ -336,18 +337,18 @@ priv fn Bar.bar_values(own: Bar, given: ControlsGiven, interface: map.gui.files.
     values
 }
 /// The keys of a slot: those that the player gave it, else those of the file. Empty: it has none.
-priv fn keys_of_slot(given: [SlotKeys], interface: map.gui.files.Interface, slot: u64, path: str) -> str {
+priv fn keys_of_slot(given: [SlotKeys], bar: Option<content.gui.native.Element>, slot: u64, path: str) -> str {
     for own in given { if own.slot == slot { return own.keys.clone() ?? "" } }
-    keys_in(interface, path)
+    keys_in(bar, path)
 }
-priv fn keys_in(interface: map.gui.files.Interface, path: str) -> str {
-    let .Some(number) = interface.number(BAR_WINDOW) else { return "" }
-    keys_at(interface.window(number), path) ?? ""
-}
+/// The bar as the files declare it. Each question for it unpacks the whole window: whoever asks for many slots asks once.
+priv fn bar_window(interface: map.gui.files.Interface) -> Option<content.gui.native.Element> { .Some(interface.window(interface.number(BAR_WINDOW)?)) }
+priv fn keys_in(bar: Option<content.gui.native.Element>, path: str) -> str { if bar is .Some(root) { keys_at(root, path) ?? "" } else { "" } }
 /// The rows of the list of modes. Each has its place in the list as its key.
 priv fn Bar.rows_of_modes(own: Bar, given: ControlsGiven, interface: map.gui.files.Interface) -> map.windows.land_combat.host.Group {
     let labels: view Labels = own.labels[0]
     let is_four = own.kept[0].is_four
+    let bar = bar_window(interface)
     let rows: Vec<map.windows.land_combat.host.Row> = []
     for at in 0..labels.modes.len() {
         let mode: view ModeButton = labels.modes[at]
@@ -357,7 +358,7 @@ priv fn Bar.rows_of_modes(own: Bar, given: ControlsGiven, interface: map.gui.fil
         }
         // The list shows the keys of the file, as the Rust app does, also where the player gave the slot others.
         let keys = ""
-        if labels.slots.find_index({ slot => slot.token == mode.token }) is .Some(slot) && button_of_slot(slot, is_four) is .Some(button) { keys = keys_in(interface, "${layout_name(is_four)}/${button_name(button, false)}") }
+        if labels.slots.find_index({ slot => slot.token == mode.token }) is .Some(slot) && button_of_slot(slot, is_four) is .Some(button) { keys = keys_in(bar, "${layout_name(is_four)}/${button_name(button, false)}") }
         rows.push(map.windows.land_combat.host.Row { key: at, template: MODE_ROW, values: mode_row(mode, is_selected, keys) })
     }
     map.windows.land_combat.host.Group { path: LIST_GRID, rows }

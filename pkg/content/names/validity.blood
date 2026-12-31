@@ -168,14 +168,17 @@ priv fn Database.allowances(database: Database, equipment: Equipment) -> Vec<All
         for name in rule.categories { let _ = own.insert(token(name)) }
         categories.push(own)
     }
-    let designs = database.all_module_designs()
+    let every = database.all_module_designs()
+    // Most modules allow nothing in other slots, and those have no part in this.
+    let designs: Vec<u64> = [at for at in 0..every.len() if !every[at].design.allowed_module_categories.is_empty()]
+    let own_categories: Vec<content.parser.Token> = [token(every[at].design.category) for at in designs]
     let changed = true
     while changed {
         changed = false
         for source in 0..equipment.module_slots.len() {
-            for one in designs {
-                if !categories[source].contains(token(one.design.category)) { continue }
-                for allowed in one.design.allowed_module_categories {
+            for at in 0..designs.len() {
+                if !categories[source].contains(own_categories[at]) { continue }
+                for allowed in every[designs[at]].design.allowed_module_categories {
                     if equipment.slot_named(allowed.0) is .Some(index) && index != source && categories[index].insert(token(allowed.1)) { changed = true }
                 }
             }
@@ -183,12 +186,13 @@ priv fn Database.allowances(database: Database, equipment: Equipment) -> Vec<All
     }
     let found: Vec<Allowance> = []
     for source in 0..equipment.module_slots.len() {
-        for one in designs {
-            if !categories[source].contains(token(one.design.category)) { continue }
+        for at in 0..designs.len() {
+            if !categories[source].contains(own_categories[at]) { continue }
+            let one = every[designs[at]]
             for allowed in one.design.allowed_module_categories {
                 let .Some(index) = equipment.slot_named(allowed.0) else { continue }
                 if index == source || equipment.module_slot_rules[index].allows(allowed.1) { continue }
-                add_allowance(mut found, Allowance { slot: token(equipment.module_slots[source]), category: token(one.design.category), provider: .None })
+                add_allowance(mut found, Allowance { slot: token(equipment.module_slots[source]), category: own_categories[at].clone(), provider: .None })
                 add_allowance(mut found, Allowance { slot: token(allowed.0), category: token(allowed.1), provider: .Some((token(equipment.module_slots[source]), token(one.name.view_of()))) })
             }
         }
@@ -217,9 +221,6 @@ pub fn Database.validate_more(database: Database, equipment: Equipment, assignme
     if database.lost is .Some(reason) { fail content.Refused { why: reason.clone() } }
     let place = database.index_of(equipment)?
     let chain = database.chain(place)?
-    if !known_.of.any({ own => own.0 == place }) { known_.of.push((place, database.allowances(equipment))) }
-    let at_place = known_.of.find_index({ own => own.0 == place }) ?? 0
-    let allowances: [Allowance] = known_.of[at_place].1.view_of()
     let result = content.names.equipment.validity.ModuleValidity.default()
     for at in 0..equipment.module_slots.len() {
         let slot = equipment.module_slots[at].clone()
@@ -251,7 +252,11 @@ pub fn Database.validate_more(database: Database, equipment: Equipment, assignme
             result.problems.push(.ForbiddenBy { slot, category: module.category.clone(), module: other.clone() })
             continue
         }
-        if database.slot_problem(equipment, at, module.category, allowances, assignments) is .Some(problem) {
+        // What the slot itself takes needs no module elsewhere, and that is nearly all there is.
+        if equipment.module_slot_rules[at].allows(module.category) { continue }
+        if !known_.of.any({ own => own.0 == place }) { known_.of.push((place, database.allowances(equipment))) }
+        let at_place = known_.of.find_index({ own => own.0 == place }) ?? 0
+        if database.slot_problem(equipment, at, module.category, known_.of[at_place].1.view_of(), assignments) is .Some(problem) {
             result.failures.push("slot ${shown(slot)} category ${shown(module.category)} has no installed dependency")
             result.problems.push(problem)
         }
@@ -300,6 +305,9 @@ priv fn Database.count_modules(database: Database, equipment: Equipment, chain: 
     let categories: Map<content.parser.Token, i32> = Map.new()
     let modules: Map<content.parser.Token, i32> = Map.new()
     for row in assignments {
+        // Removing a default explicitly overrides it, but contributes no module
+        // to the designer's totals (the game asks whether something is fitted).
+        if !row.active { continue }
         count_one(mut categories, token(database.assigned(row.module, "count content")?.category))
         count_one(mut modules, token(row.module))
         count_one(mut modules, token("any"))

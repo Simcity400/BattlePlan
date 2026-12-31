@@ -1,0 +1,73 @@
+namespace content.layers
+
+test "a chosen folder supplies art and dependencies, including without a launcher descriptor" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let room = std.r#test.TempDir.with_prefix("chosen-mod")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let root = room.path().replace("\\", "/")
+        installation(root)?
+        put("$root/mods/Vale/gfx/flags/VALE.tga", "vale")?
+        let vale = choose_mod_folder("$root/mods")?
+        assert vale.name == "Vale" && vale == choose_mod_folder("$root/mods/Vale/gfx")?
+        put("$root/mods/A/descriptor.mod", "name=\"Mist\"\nversion=\"3\"\nreplace_path=\"gfx/flags\"\ndependencies={ \"Vale\" }\n")?
+        put("$root/mods/A/gfx/flags/MIST.tga", "mist")?
+        put("$root/mods/A/gfx/interface/button.dds", "button")?
+        put("$root/mods/A/thumbnail.png", "picture")?
+        put("$root/mods/A/history/states/made.txt", "our state")?
+        let mist = choose_mod_folder("$root/mods/A")?
+        assert choose_mod_folder("$root/mods/A/gfx")? == mist
+        assert mist.name == "Mist" && (try choose_mod_folder("$root/mods")) is .Err(_)
+        assert (try choose_mod_folder("$root/mods/A/gfx/flags")) is .Err(_)
+        let stop = Stop.new()
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", mod_folders: [mist.clone(), vale.clone()] }
+        let found = installed_mods(options, stop)?
+        assert found.any({ item => item.id == mist.id() && item.thumbnail.is_some() })
+        let selected = [content.layers.visual.Choice { id: folder.id(), name: folder.name.clone() } for folder in options.mod_folders]
+        let (mount, _) = gather(options_of(root))?
+        defer { let _ = mount.close() }
+        let plan = apply_visual(mut mount, options, selected, [], stop)?
+        assert plan.warnings.is_empty() && plan.order.len() == 2 && plan.order[0].id == vale.id()
+        assert mount.layers().presentation().read("gfx/flags/MIST.tga")? == std.bytes.of_str("mist")
+        assert !mount.layers().presentation().has("gfx/flags/VALE.tga")?
+        assert mount.layers().has("gfx/flags/GER.tga")?
+        let memory = Memory.new()
+        let (start, read) = gather_start(options, selected, stop, mut memory)?
+        defer { let _ = start.close() }
+        assert read.mods.len() == 2 && read.mods[0].display_name == "Vale" && read.mods[1].display_name == "Mist"
+        assert start.layers().recorded_only().read("history/states/made.txt")? == std.bytes.of_str("our state")
+        assert !start.layers().has("gfx/flags/VALE.tga")?
+        let missing = ModFolder { path: "$root/gone", name: "Gone" }
+        let absent = installed_mods(ResolveOptions { mod_folders: [missing], ..options.clone() }, stop)?
+        assert absent.any({ item => item.name == "Gone" && item.problem == .Some("Folder not found") })
+        let shown = mount.mod_folders()
+        let chosen = start.mod_folders()
+        assert !shown.is_empty() && !chosen.is_empty()
+        assert !mount.mod_edited(shown) && !start.mod_edited(chosen)
+        put("$root/mods/A/gfx/flags/MIST.tga", "new picture")?
+        assert mount.mod_edited(shown) && start.mod_edited(chosen)
+        assert !mount.has_changed() && !start.has_changed()
+    }
+}
+
+test "a recorded mod can be located by name and version with an unrelated launcher path" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let room = std.r#test.TempDir.with_prefix("located-mod")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let root = room.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let original = identity.mods[0].clone()
+        put("$root/elsewhere/descriptor.mod", "name=\"Mine\"\npath=\"mod/old\"\n")?
+        put("$root/elsewhere/gfx/flags/HERE.tga", "found")?
+        let folder = choose_mod_folder("$root/elsewhere")?
+        assert matches_mod(folder, original, Stop.new())?
+        let other = Mod { declared_version: "unrelated", ..original.clone() }
+        assert !matches_mod(folder, other, Stop.new())?
+        folder.recorded = .Some(original.folder_key())
+        let pack = Pack.open(.Held(bytes.clone()), bytes.len())?
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "", mod_folders: [folder] }
+        let mount = mount_recorded(identity, .Some(move pack), "", options)?
+        defer { let _ = mount.close() }
+        assert mount.layers().read("gfx/flags/HERE.tga")? == std.bytes.of_str("found")
+    }
+}

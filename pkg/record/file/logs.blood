@@ -183,16 +183,21 @@ pub fn Amendments.decode(raw: [u8], coding: Coding, kinds: [ColumnKind]) -> Amen
 @cold
 priv fn differs_at(block: LogBlock) -> Refused { damaged(LOG_BLOCK, "differs from its directory entry at row ${block.first_row}") }
 
+priv fn rows_in(coding: Coding, body: [u8], block: LogBlock, since: i32, until: i32) -> LogRows fails { Refused } {
+    if log_head(body)? != (block.first_row, block.rows.to_u64()) { fail differs_at(block) }
+    LogRows.decode_born(body, coding, since, until)?
+}
+
+/// Whether both came out of one pack: whoever reads them on one thread unpacks it once.
+pub fn LogBlock.lies_with(block: LogBlock, other: LogBlock) -> bool { block.section.slot is .Some(_) && other.section.slot is .Some(_) && block.section.extent == other.section.extent }
+
 /// The rows of one block of a table's log.
 pub fn Container.log_rows(container: Container, table: TableDirectory, block: LogBlock, mut unpacker: Unpacker) -> LogRows needs { Reading } fails { Refused } {
     container.log_rows_born(table, block, std.i32.MIN, std.i32.MAX, mut unpacker)?
 }
 /// Those of its rows from the first to the last one that was born in the hours from `since` to `until`.
 pub fn Container.log_rows_born(container: Container, table: TableDirectory, block: LogBlock, since: i32, until: i32, mut unpacker: Unpacker) -> LogRows needs { Reading } fails { Refused } {
-    let raw = container.section(block.section.extent, mut unpacker)?
-    let body = if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw.view_of() }
-    if log_head(body)? != (block.first_row, block.rows.to_u64()) { fail differs_at(block) }
-    let rows = LogRows.decode_born(body, container.coding(), since, until)?
+    let rows = if block.section.slot is .Some(slot) { rows_in(container.coding(), slice_pack(container.pack_at(block.section.extent, mut unpacker)?, slot)?, block, since, until)? } else { rows_in(container.coding(), container.section(block.section.extent, mut unpacker)?, block, since, until)? }
     for i in 0..std.num.min(rows.columns.len(), table.columns.len()) {
         let rewrite = table.columns[i].coding.rewrite()
         if rewrite != .Nothing { rows.columns[i] = rows.columns[i].rewritten(rewrite)? }

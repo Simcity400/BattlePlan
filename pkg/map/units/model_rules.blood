@@ -60,7 +60,7 @@ priv struct KeptModelRules {
 /// Keep a missing continent file for the choices which actually need to look up a state.
 fn ModelRules.load(layers: content.layers.Layers, basis: map.world.Basis, rules: content.defines_values.Defines, mut notes: Vec<str>) -> ModelRules needs { content.Reading, sys.process.Native } fails { content.Failure } {
     let kept = if !layers.shows_visual_mods() || basis.art_rules.is_empty() {
-        layers.kept_after("unit-model-rules", "1", ["rules", "names", "provinces", "land", "states"], { stack => try read_model_rules(stack, basis, rules) })?
+        layers.kept_after("unit-model-rules", "2", ["rules", "names", "provinces", "land", "states"], { stack => try read_model_rules(stack, basis, rules) })?
     } else {
         read_model_rules(layers, basis, rules)?
     }

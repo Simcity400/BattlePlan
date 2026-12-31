@@ -216,6 +216,31 @@ priv fn told_as_read(mut own: Following, on: record.file.Recording, wishes: [Wis
     true
 }
 
+test "changes that are held in memory lead to the same cells as those of the file" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let (nothing, kept) = (Kept.nothing(), Kept.of(on, [record.file.Column { table: .Recorded(200), field: .Value(0) }, record.file.Column { table: .Recorded(200), field: .Value(1) }, record.file.Column { table: .Recorded(200), field: .Value(2) }], [1]))
+        let through = on.runs[0].directory.through
+        let from_memory: u64 = 0
+        // Inside of an epoch, over the end of one, and up to the end of the run.
+        for (first, last) in [(0i32, 63i32), (1_216, 1_279), (3_990, 4_110), (through - 60, through)] {
+            let (held, read_) = (steps(on, kept, [stock(.All)], 1, first, last), steps(on, nothing, [stock(.All)], 1, first, last))
+            for hour in first..last + 1 {
+                let (one, other, moved, moved_too) = (held[0].start.clone(), read_[0].start.clone(), Moved.nothing(), Moved.nothing())
+                let (went, goes) = (one.step(held[0], hour, mut moved), other.step(read_[0], hour, mut moved_too))
+                assert went == goes && moved.alive == moved_too.alive && moved.columns == moved_too.columns
+                if went { assert same_cells(one, other) && one.held == other.held }
+            }
+            for column in held[0].columns { from_memory += column.steps.len() }
+        }
+        // Else this would compare nothing with nothing.
+        assert from_memory > 0
+    }
+}
+
 test "tables that are read hour after hour are read ahead, and tell what a read of each hour tells" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

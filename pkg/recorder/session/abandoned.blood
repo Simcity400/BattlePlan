@@ -308,12 +308,18 @@ priv fn end_hours(order: EndOrder, places: publish.session.Places, before: std.j
     let expected = [campaign.clone() for campaign in publishes if !noted.contains(campaign)]
     let listed = expected.clone()
     let discarded: Option<str> = .None
+    let saves = texts_at(before, SAVES)
+    // A completed end is newer than both the waiting file and any manual checkpoint. It decides only the campaigns it left unfinished.
+    let decided: Vec<str> = if has_list(before, SAVES) { texts_at(before, UNFINISHED) } else { [] }
     let pending = path_in(places.session, WAITING_FILE)
-    if is_there(pending) {
+    let rewrites = false
+    let waiting_end = if is_there(pending) {
         let .Some(held) = read_status(pending) else { fail failed_at(pending, "unreadable") }
         check_waiting_target(pending, held, places.recordings)?
         listed = waiting_ids(pending, held)?
+        listed.retain({ campaign => !noted.contains(campaign) })
         discarded = game.json.text_at(held, "discarded_campaign")
+        for campaign in texts_at(held, SAVES) { if !decided.contains(campaign) && !saves.contains(campaign) { saves.push(campaign.clone()) } }
         // Its hours came into a journal only when the list was there already, out of a spool. Whoever didn't want them has refused their load or noted a discard, so they are ended with the others.
         let later = [campaign.clone() for campaign in expected if !listed.contains(campaign)]
         if !later.is_empty() {
@@ -325,24 +331,31 @@ priv fn end_hours(order: EndOrder, places: publish.session.Places, before: std.j
             }
             listed.sort()
             let _ = game.json.put(mut held, "waiting", game.json.list(move entries))
-            publish.session.write_session_end(places, .Waiting, held)?
+            rewrites = true
         }
+        held
     } else {
         discarded = game.json.text_at(before, "discarded_campaign")
         for campaign in noted { if discarded.is_none() && (!is_admitting || admission.admitted.holds(campaign)) { discarded = .Some(campaign.clone()) } }
-        let told = game.json.object([
+        game.json.object([
             ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list([waiting_json(campaign, .None) for campaign in listed])), ("recovered", game.json.of_bool(true)), ("discarded_campaign", of_optional_text(discarded))
         ])
-        publish.session.write_session_end(places, .Waiting, told)?
     }
+    // Older waiting files have no save decisions. Recover them before finalization can remove the checkpoint. An empty list is already a decision.
+    if waiting_end.get_view(SAVES).is_none() {
+        let checkpoints = [campaign.clone() for campaign in listed if !decided.contains(campaign) && !saves.contains(campaign) && publish.session.was_saved_in_session(places, campaign)]
+        if !checkpoints.is_empty() && deciding_settings(order.settings)?.auto_save { saves.append_move(checkpoints) }
+        let _ = game.json.put(mut waiting_end, SAVES, game.json.of_texts(saves))
+        rewrites = true
+    }
+    if rewrites { publish.session.write_session_end(places, .Waiting, waiting_end)? }
     // An end that was not whole has said something already, which stays.
     let waiting = [entry.clone() for entry in list_at(before, "waiting") if !listed.contains(game.json.text_at(entry, "campaign") ?? "")]
     let told: Vec<str> = brought.told.clone()
     let replays = texts_at(before, "replays")
-    if !listed.is_empty() {
+    if !listed.is_empty() || !noted.is_empty() {
         live.rhythm = publish.live.AT_THE_END
         let own = std.mem.replace(mut live, publish.session.Live.new())
-        let saves = texts_at(before, SAVES)
         let finalized = publish.session.finalize_session(places, move own, naming, lent, { campaign => if !listed.contains(campaign) { publish.session.Destination.Neither } else if saves.contains(campaign) { .Recording } else { .Unsaved } }, { => true })?
         for path in finalized.recordings { if !replays.contains(path) { replays.push(path.clone()) } }
         for words in finalized.concerns { told.push(words.clone()) }
@@ -422,7 +435,7 @@ priv fn decide_by_settings(mut admission: Admission, mut live: publish.session.L
         let .Some(at) = next else { return }
         let _ = admission.is_new(at)
         let refusal: Option<publish.session.Refusal> = .None
-        if !is_kept_by_settings(settings, places.session, at.campaign) {
+        if !is_kept_by_settings(settings, places.session, at.campaign) && !admission.was_asked_for(at.campaign) {
             say("${places.session}: the hours of campaign ${at.campaign} go into no recording (${publish.session.Refusal.Off.name()}).")
             refusal = .Some(.Off)
         }

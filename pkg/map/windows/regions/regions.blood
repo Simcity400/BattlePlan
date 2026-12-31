@@ -126,7 +126,10 @@ priv fn sea_modifier_names(basis: map.world.Basis) -> Vec<str> {
 /// The modifiers that the window of a state has a picture for: `NAME_icon`.
 priv fn icon_modifier_names(basis: map.world.Basis) -> Vec<str> {
     let names: Vec<str> = []
-    if Sheet.of(basis.interface, STATE_WINDOW) is .Some(sheet) { for at in custom_icons(sheet) { if icon_modifier(sheet.elements[at]) is .Some(name) { names.push(name) } } }
+    if declared(basis.interface, STATE_WINDOW) is .Some(window) {
+        let sheet = Sheet.of(window)
+        for at in custom_icons(sheet) { if icon_modifier(sheet.elements[at]) is .Some(name) { names.push(name) } }
+    }
     names
 }
 

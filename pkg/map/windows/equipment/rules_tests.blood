@@ -98,6 +98,14 @@ test "a level needs the technologies of all levels below it" {
     assert (try reach(design, 2, .Some(without.clone()))) is .Ok(_) && (try reach(design, 5, .None)) is .Ok(_) && (try reach(design, 5, .Some(with_it.clone()))) is .Ok(_)
     assert why_not(try reach(design, 4, .Some(without.clone()))) == "Level 3 needs the technology made_tech" && why_not(try reach(design, 6, .None)) == "The upgrade goes no higher than level 5"
     assert why_not(try reach(.None, 1, .None)) == "The upgrade is not in the recorded content" && why_not(try reach(design, 4, .Some(.Err("no technologies")))) == "no technologies"
+    assert level_above(design, 0, .Some(without.clone()))? == 2 && level_above(design, 0, .Some(with_it.clone()))? == 5
+    let at = Edit.default()
+    let up = at.level_press("armor", .Some(2), 2, 10)
+    let down = at.level_press("armor", .Some(2), 6, 2)
+    assert up.act == .Show(at.leveled("armor", 3, .Some(2)).text())
+    assert up.with(map.windows.host.Modifiers { ctrl: true }) == .Show(at.leveled("armor", 7, .Some(2)).text())
+    assert up.with(map.windows.host.Modifiers { shift: true }) == .Show(at.leveled("armor", 10, .Some(2)).text())
+    assert down.with(map.windows.host.Modifiers { ctrl: true }) == .Show(at.text())
     assert can_raise(design, 1, without)? && !can_raise(design, 2, without)? && can_raise(design, 4, with_it)? && !can_raise(design, 5, with_it)?
 }
 test "the older designers offer to save, or only another name, or say what they do not know" {
@@ -153,4 +161,44 @@ test "a drawing shows what is fitted, and the slot's own part where nothing is c
     let radio: Fitted = .Module { name: "radio", category: "radios", gui_category: "" }
     assert parts_of_drawing(parts, "gun", .Some(gun)) == ["guns", "Big_Gun"] && parts_of_drawing(parts, "gun", .Some(radio)) == ["gun"] && parts_of_drawing(parts, "gun", .None).is_empty() && parts_of_drawing(parts, "gun", .Some(.Unknown("why"))).is_empty()
     assert number_of("equipment_upgrade_12", "equipment_upgrade_") == .Some(12) && number_of("equipment_upgrade_", "equipment_upgrade_") is .None && number_of("other_1", "equipment_upgrade_") is .None && without_last_colons("Cost::") == "Cost" && without_last_colons("a:b") == "a:b"
+}
+
+test "classic upgrade hover matches the game tooltip" {
+    let d = "$"
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("HEADER", "\u{11}H${d}KEY${d}\u{11}!"), ("tank_gun_upgrade", "Main Gun"), ("tank_gun_upgrade_desc", "A strong gun.")
+        ("VALUE_CLICK_ADD_1", "Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_2", "Ctrl+Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_3", "Shift+Click to add +${d}NUM${d}")
+        ("VALUE_CLICK_SUB_1", "Click to subtract -${d}NUM${d}"), ("VALUE_CLICK_SUB_2", "Ctrl+Click to subtract -${d}NUM${d}"), ("VALUE_CLICK_SUB_3", "Shift+Click to subtract -${d}NUM${d}")
+    ])?
+    let up = upgrade_hover(texts, "USA", "tank_gun_upgrade", "Main Gun", true, .None)
+    let down = upgrade_hover(texts, "USA", "tank_gun_upgrade", "Main Gun", false, .None)
+    assert up == map.windows.host.Hover { title: "\u{11}HMain Gun\u{11}!", body: .Some("\nClick to add +1\nCtrl+Click to add +5\nShift+Click to add +10"), later: .Some("A strong gun.") }
+    assert down == map.windows.host.Hover { title: "\u{11}HMain Gun\u{11}!", body: .Some("\nClick to subtract -1\nCtrl+Click to subtract -5\nShift+Click to subtract -10"), later: .Some("A strong gun.") }
+    assert adjuster_title("Deep Oceans") == "\u{11}HDeep Oceans\u{11}!"
+    assert sea_modifier_line("Mines that strike", "-95.00%", .Good, 95_000).0 == "Mines that strike: \u{11}G-95.00%\u{11}!"
+    assert sea_modifier_line("Already:", "+5%", .Good, 5_000).0 == "Already: \u{11}G+5%\u{11}!"
+}
+
+test "classic upgrade buttons carry a tooltip and title on the form" {
+    let d = "$"
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("HEADER", "\u{11}H${d}KEY${d}\u{11}!"), ("tank_gun_upgrade", "Main Gun"), ("tank_gun_upgrade_desc", "A strong gun.")
+        ("VALUE_CLICK_ADD_1", "Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_2", "Ctrl+Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_3", "Shift+Click to add +${d}NUM${d}")
+        ("VALUE_CLICK_SUB_1", "Click to subtract -${d}NUM${d}"), ("VALUE_CLICK_SUB_2", "Ctrl+Click to subtract -${d}NUM${d}"), ("VALUE_CLICK_SUB_3", "Shift+Click to subtract -${d}NUM${d}")
+    ])?
+    provide { wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = w size = { width = 120 height = 80 } clipping = no containerWindowType = { name = u size = { width = 100 height = 40 } clipping = no buttonType = { name = increase_level quadTextureSprite = GFX_button position = { x = 0 y = 0 } } buttonType = { name = decrease_level quadTextureSprite = GFX_button position = { x = 30 y = 0 } } } }")?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, texts, art)
+        let form = map.windows.host.Form.new()
+        form.begin(given, "w", map.windows.host.WindowView {})
+        write_steps(mut form, texts, "USA", "u", "tank_gun_upgrade", "Main Gun", .Some(Step { up: .Ok(map.windows.host.Press { act: .Show("{\"levels\":{\"tank_gun_upgrade\":1}}") }), down: .None }))
+        if form.finish(given)? != .New { fail content.Failure.content("finish") }
+        let .Some(shown) = form.composition() else { fail content.Failure.content("comp") }
+        let .Some(up) = std.slice.find_index(shown.regions, { own => own.path.ends_with("increase_level") }) else { fail content.Failure.content("up") }
+        let .Some(down) = std.slice.find_index(shown.regions, { own => own.path.ends_with("decrease_level") }) else { fail content.Failure.content("down") }
+        assert shown.regions[up].hover == .Some(upgrade_hover(texts, "USA", "tank_gun_upgrade", "Main Gun", true, .None))
+        assert shown.regions[down].hover == .Some(upgrade_hover(texts, "USA", "tank_gun_upgrade", "Main Gun", false, .None))
+        assert !shown.regions[up].is_disabled && shown.regions[down].is_disabled
+    }
 }

@@ -18,6 +18,8 @@ pub struct Added {
     pub parts: Vec<record.write.TailPart> = []
     /// What the recording lacks for good, by `record.write.missing`. The findings that get no room now come to it.
     pub missing: Vec<record.write.LeftOut> = []
+    /// So many bytes `found` may take, or as many as there is room for (`record.write.Writer.add_found`).
+    pub most_found: Option<u64> = .None
     /// Whether the file keeps its date. Nobody recorded anything when only findings and sections come.
     pub keeps_date: bool = false
 }
@@ -83,6 +85,7 @@ fn add(mut file: record.write.hours.HourWriter, container: record.file.Container
     }
     if added.keeps_date && added.records.is_empty() && !added.saves && added.facts.is_none() {
         file.file.begin_findings() catch { why => fail .Recording(why) }
+        file.file.stays_packed(container) catch { why => fail .Recording(why) }
     }
     write_added(mut file, added, chunk, has_facts, state) catch { why => fail .Recording(why) }
 }
@@ -105,7 +108,7 @@ priv fn write_added(mut file: record.write.hours.HourWriter, added: Added, chunk
     let missing = added.missing.clone()
     let left_out: u64 = 0
     if !added.found.is_empty() {
-        for one in file.file.add_found(added.found)? {
+        for one in file.file.add_found(added.found, added.most_found)? {
             missing.push(one.clone())
             left_out += 1
         }

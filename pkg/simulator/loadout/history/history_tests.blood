@@ -3,8 +3,32 @@ namespace simulator.loadout.history
 
 test "a day is three numbers, with an hour or without" {
     let day = Date { year: 1936, month: 1, day: 1 }
-    assert dated("1936.1.1") == .Some(day) && dated("1936.1.1.12") == .Some(day) && day < Date { year: 1936, month: 2, day: 1 }
+    assert dated("1936.1.1") == .Some((day, 1)) && dated("1936.1.1.12") == .Some((day, 12)) && day < Date { year: 1936, month: 2, day: 1 }
+    assert day.order(12) < day.order(18)
     for text in ["", "1936", "1936.1", "1936.1.1.x", "1936.1.1.1.1", "1936.1.256", "a.1.1", "1936.1.1.300"] { assert dated(text) is .None }
+}
+
+test "the bookmark admits the matching hour and leaves later orders out" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("bookmark-history")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let history = "capital = 5
+            1936.1.1.1 = { capital = 4 }
+            1936.1.1 = { capital = 1 }
+            1936.1.1.18 = { capital = 3 set_cosmetic_tag = ZZA_late set_naval_oob = ZZA_fleet }
+            1936.1.1.12 = { capital = 2 set_cosmetic_tag = ZZA_noon }"
+        let mount = simulator.loadout.sample_mount(folder.join("game")?, [("history/countries/ZZA - Zedland.txt", history)])?
+        defer simulator.loadout.close_sample(move mount)
+        let library = Library.read(mount.layers(), try content.defines.read(mount.layers()), .Ok([]), mount.layers().dlc_names()?)?
+        let effects = content.names.scripted_effects.read(mount.layers(), library.names)?
+        let day = Date { year: 1936, month: 1, day: 1 }
+        let early = library.starts(effects, mount.layers(), "ZZA", [day], .Some(1))
+        let .Ok(first) = early[0] else { assert false; return }
+        assert first.capital == .Some(1)
+        let starts = library.starts(effects, mount.layers(), "ZZA", [day], .Some(12))
+        let .Ok(start) = starts[0] else { assert false; return }
+        assert start.capital == .Some(2) && start.cosmetic_tag == .Some("ZZA_noon") && start.fleets.is_empty()
+    }
 }
 
 test "a country runs its history up to the day" {

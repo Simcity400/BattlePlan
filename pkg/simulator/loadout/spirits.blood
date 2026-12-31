@@ -3,62 +3,39 @@ namespace simulator.loadout
 
 /// What a spirit gives, its own and that of its traits.
 pub struct Spirit {
-    pub modifiers: Vec<view content.script.modifiers.Modifiers>
-    pub equipment: Vec<view content.script.modifiers.EquipmentBonus>
+    pub modifiers: Vec<content.script.modifiers.Modifiers>
+    pub equipment: Vec<content.script.modifiers.EquipmentBonus>
     /// Against one country, those with a bonus that a naval battle knows.
-    pub targeted: Vec<view content.script.modifiers.TargetedModifier>
+    pub targeted: Vec<content.script.modifiers.TargetedModifier>
 }
-/// The idea with this name, or else the advisor. None for one that the files don't have. Under a microsecond, but for the lists.
+/// The idea with this name, or else the advisor. None for one that the files don't have. Some microseconds: it is read out of the ideas' file.
 ///
 ///     if own.spirit(token) is .Some(spirit) { for block in spirit.modifiers { sum.add(gathered(block)) } }
-pub fn Content.spirit(own: Content, token: str) -> Option<Spirit> from { own } {
+pub fn Content.spirit(own: Content, token: str) -> Option<Spirit> {
     let spirit = Spirit { modifiers: [], equipment: [], targeted: [] }
-    let traits: Vec<view content.military.leader_traits.LeaderTrait> = []
-    let found: Option<view content.politics.ideas.Idea> = own.library.ideas.idea(token) ?? .None
-    if found is .Some(idea) {
-        let modifiers: view content.script.modifiers.Modifiers = idea.modifiers
-        spirit.modifiers.push(modifiers)
-        for at in 0..idea.equipment_bonuses.len() {
-            let bonus: view content.script.modifiers.EquipmentBonus = idea.equipment_bonuses[at]
-            spirit.equipment.push(bonus)
-        }
-        for at in 0..idea.targeted.len() {
-            let targeted: view content.script.modifiers.TargetedModifier = idea.targeted[at]
-            if aimed(targeted.modifiers) != simulator.battle.Against.default() { spirit.targeted.push(targeted) }
-        }
+    let traits: Vec<content.military.leader_traits.LeaderTrait> = []
+    let found: Option<content.politics.ideas.Idea> = own.library.ideas.idea(token) ?? .None
+    if move found is .Some(idea) {
         traits = own.traits_named(idea.traits)
+        spirit.take(idea.modifiers, idea.equipment_bonuses, idea.targeted)
     } else if own.library.official(token) is .Some(official) {
-        let modifiers: view content.script.modifiers.Modifiers = official.role.modifiers
-        spirit.modifiers.push(modifiers)
+        spirit.modifiers.push(official.role.modifiers.clone())
         traits = own.traits_named(official.role.traits)
     } else {
         return .None
     }
-    for at in 0..traits.len() {
-        let held: view content.military.leader_traits.LeaderTrait = traits[at]
-        let modifiers: view content.script.modifiers.Modifiers = held.modifiers
-        spirit.modifiers.push(modifiers)
-        for i in 0..held.equipment_bonuses.len() {
-            let bonus: view content.script.modifiers.EquipmentBonus = held.equipment_bonuses[i]
-            spirit.equipment.push(bonus)
-        }
-        for i in 0..held.targeted.len() {
-            let targeted: view content.script.modifiers.TargetedModifier = held.targeted[i]
-            if aimed(targeted.modifiers) != simulator.battle.Against.default() { spirit.targeted.push(targeted) }
-        }
-    }
+    for held in move traits { spirit.take(held.modifiers, held.equipment_bonuses, held.targeted) }
     .Some(spirit)
 }
+priv fn Spirit.take(mut spirit: Spirit, modifiers: content.script.modifiers.Modifiers, equipment: [content.script.modifiers.EquipmentBonus], targeted: [content.script.modifiers.TargetedModifier]) {
+    spirit.modifiers.push(modifiers.clone())
+    for bonus in equipment { spirit.equipment.push(bonus.clone()) }
+    for one in targeted { if aimed(one.modifiers) != simulator.battle.Against.default() { spirit.targeted.push(one.clone()) } }
+}
 /// Those that the files don't have, or that nobody can be sure of, are passed over.
-priv fn Content.traits_named(own: Content, names: [str]) -> Vec<view content.military.leader_traits.LeaderTrait> from { own } {
-    let found: Vec<view content.military.leader_traits.LeaderTrait> = []
-    for name in names {
-        let held: Option<view content.military.leader_traits.LeaderTrait> = own.traits.get(name) ?? .None
-        if held is .Some(one) {
-            let kept: view content.military.leader_traits.LeaderTrait = one
-            found.push(kept)
-        }
-    }
+priv fn Content.traits_named(own: Content, names: [str]) -> Vec<content.military.leader_traits.LeaderTrait> {
+    let found: Vec<content.military.leader_traits.LeaderTrait> = []
+    for name in names { if (own.traits.get(name) ?? .None) is .Some(one) { found.push(one) } }
     found
 }
 

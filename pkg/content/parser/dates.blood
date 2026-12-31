@@ -44,6 +44,12 @@ pub fn GameDate.engine_hour(date: GameDate) -> i32 fails { content.Failure } {
 }
 pub fn GameDate.text(date: GameDate) -> str { "${date.year}.${date.month}.${date.day}.${date.hour}" }
 
+/// A history entry without an hour takes effect at the start of its day.
+pub fn history_hour(text: str) -> i32 fails { content.Failure } {
+    let full = if text.split(".").len() == 3 { "$text.1" } else { text.clone() }
+    GameDate.parse(full)?.engine_hour()?
+}
+
 @derive(Copy, Eq)
 pub enum SavedDate {
     Calendar(GameDate)

@@ -10,7 +10,7 @@ pub struct Wanted {
     pub textures: std.BTreeSet<Vec<u8>>
     /// Only the pictures of windows that are still closed.
     pub for_later: bool = false
-    /// With `for_later`: by country the names of a flag, of which the first that there is gets read in every size.
+    /// By country the names of a flag, of which the first that there is gets read in every size.
     pub countries: Vec<Vec<str>> = []
 }
 /// What the other wants as well. A sprite, a font or a picture is wanted once, whoever names it.
@@ -18,12 +18,20 @@ pub fn Wanted.join(mut wanted: Wanted, other: Wanted) {
     other.sprites.for_each { name => let _ = wanted.sprites.insert(name.clone()) }
     other.fonts.for_each { name => let _ = wanted.fonts.insert(name.clone()) }
     other.textures.for_each { path => let _ = wanted.textures.insert(path.clone()) }
+    for keys in other.countries { wanted.country(keys) }
+}
+pub fn Wanted.country(mut wanted: Wanted, keys: Vec<str>) {
+    if !keys.is_empty() && !wanted.countries.contains(keys) { wanted.countries.push(keys.clone()) }
+}
+pub fn Wanted.is_empty(wanted: Wanted) -> bool { wanted.count() == 0 }
+priv fn Wanted.count(wanted: Wanted) -> u64 {
+    wanted.sprites.len() + wanted.fonts.len() + wanted.textures.len() + wanted.countries.len()
 }
 /// The same, and whether anything of it is new.
 pub fn Wanted.adds(mut wanted: Wanted, other: Wanted) -> bool {
-    let before = wanted.sprites.len() + wanted.fonts.len() + wanted.textures.len()
+    let before = wanted.count()
     wanted.join(other)
-    wanted.sprites.len() + wanted.fonts.len() + wanted.textures.len() > before
+    wanted.count() > before
 }
 pub fn Wanted.nothing() -> Wanted { Wanted { sprites: std.BTreeSet.new(), fonts: std.BTreeSet.new(), textures: std.BTreeSet.new() } }
 
@@ -106,6 +114,17 @@ priv struct Work {
     touched: Vec<(u8, Vec<u8>)>
 }
 
+/// A sprite that is to be read, with what the files declare of it. The registry unpacks a declaration for each question, so it is asked once.
+priv struct AskedSprite {
+    name: Vec<u8>
+    facts: Option<content.gui.native.sprites.SpriteFacts>
+    /// As the recording's own files have it, where visual mods are shown.
+    recorded: Option<content.gui.native.sprites.SpriteFacts>
+}
+priv fn AskedSprite.of(registry: content.gui.native.resources.Registry, recorded: Option<view content.gui.native.resources.Registry>, name: [u8]) -> AskedSprite {
+    AskedSprite { name: name.to_vec(), facts: registry.sprite(name), recorded: if recorded is .Some(own) { own.sprite(name) } else { .None } }
+}
+
 priv struct Found { texture: Result<Result<content.layers.textures.Texture, content.layers.textures.NoTexture>, content.Failure> }
 
 /// The files of a font, as far as they are there.
@@ -160,10 +179,10 @@ fn Art.grow(mut art: Art) {
 pub fn Art.read(art: Art, given: ArtGiven, wanted: Wanted, first: bool) -> Delivery needs { map.world.Loading } fails { content.Failure } { art.read_with(given, wanted, first, { _ => () })? }
 /// The same. `with_ways` gets the shader files that came as soon as they are compiled, while the pictures are still being read: pipelines need nothing of a picture.
 fn Art.read_with(art: Art, given: ArtGiven, wanted: Wanted, first: bool, with_ways: (Ways) -> ()) -> Delivery needs { map.world.Loading } fails { content.Failure } {
-    let sprites: Vec<Vec<u8>> = []
-    wanted.sprites.for_each { name => if art.lacks(name) { sprites.push(name.clone()) } }
+    let sprites: Vec<AskedSprite> = []
+    wanted.sprites.for_each { name => if art.lacks(name) { sprites.push(AskedSprite.of(given.registry, given.recorded, name)) } }
     let fallback = std.bytes.of_str(map.gui.files.FALLBACK_SPRITE)
-    if art.lacks(fallback) && !wanted.sprites.contains(fallback) { sprites.push(fallback) }
+    if art.lacks(fallback) && !wanted.sprites.contains(fallback) { sprites.push(AskedSprite.of(given.registry, given.recorded, fallback)) }
     let fonts: Vec<Vec<u8>> = []
     wanted.fonts.for_each { name => if art.find_font(name) is .None || art.retried.contains(name) { fonts.push(name.clone()) } }
     let files: Vec<Vec<u8>> = []
@@ -171,7 +190,7 @@ fn Art.read_with(art: Art, given: ArtGiven, wanted: Wanted, first: bool, with_wa
     let reader = Reader { layers: given.layers, registry: given.registry, recorded: given.recorded, decode: given.decode, language: given.language, known: art, own: given.layers.without_overlays() }
     let work = Work.new(first)
     work.look_ahead(reader, given, sprites, fonts, wanted.textures, with_ways)?
-    for name in sprites { work.sprite(reader, name)? }
+    for own in sprites { work.sprite(reader, own)? }
     for name in fonts { work.font(reader, name)? }
     for path in files {
         let own = work.texture(reader, .Retried, given.layers, path)?
@@ -336,11 +355,11 @@ priv fn pictures_of(facts: content.gui.native.sprites.SpriteFacts) -> Vec<Vec<u8
 }
 
 /// Reads and unpacks all pictures and fonts that will be asked for side by side, and compiles the shader files of the sprites meanwhile.
-priv fn Work.look_ahead(mut work: Work, reader: Reader, given: ArtGiven, sprites: Vec<Vec<u8>>, fonts: Vec<Vec<u8>>, textures: std.BTreeSet<Vec<u8>>, with_ways: (Ways) -> ()) needs { map.world.Loading } fails { content.Failure } {
+priv fn Work.look_ahead(mut work: Work, reader: Reader, given: ArtGiven, sprites: Vec<AskedSprite>, fonts: Vec<Vec<u8>>, textures: std.BTreeSet<Vec<u8>>, with_ways: (Ways) -> ()) needs { map.world.Loading } fails { content.Failure } {
     let from: From = if reader.recorded is .Some(_) { .Shown } else { .Retried }
     let keys: std.BTreeSet<(u8, Vec<u8>)> = std.BTreeSet.new()
-    for name in sprites {
-        if reader.registry.sprite(name) is .Some(facts) { for path in pictures_of(facts) { work.note_ahead(reader, mut keys, from, path) } } else if file_behind(name) is .Some(path) { work.note_ahead(reader, mut keys, .Retried, path) }
+    for own in sprites {
+        if own.facts is .Some(facts) { for path in pictures_of(facts) { work.note_ahead(reader, mut keys, from, path) } } else if file_behind(own.name) is .Some(path) { work.note_ahead(reader, mut keys, .Retried, path) }
     }
     textures.for_each { path => work.note_ahead(reader, mut keys, .Retried, path) }
     // Fonts first: they have the largest pictures.
@@ -414,11 +433,11 @@ priv fn Reader.fetch(reader: Reader, job: Job) -> Fetched needs { content.Readin
 }
 
 /// The shader files of these sprites, with the three that belong to no sprite.
-priv fn Reader.effects_wanted(reader: Reader, sprites: Vec<Vec<u8>>) -> Vec<FileAsk> {
+priv fn Reader.effects_wanted(reader: Reader, sprites: Vec<AskedSprite>) -> Vec<FileAsk> {
     let asks: Vec<FileAsk> = [FileAsk { raw: std.bytes.of_str(name), masked: false, animated: false } for name in [map.gui.files.TEXT_EFFECT, map.gui.files.SHIELD_OVERLAY_EFFECT, map.gui.files.SPRITE_EFFECT]]
-    for name in sprites {
-        if reader.registry.sprite(name) is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } } else if file_behind(name) is .Some(path) { for ask in effects_of(content.gui.native.sprites.SpriteFacts.of_file(name, path)) { asks.push(ask.clone()) } }
-        if reader.recorded is .Some(own) && own.sprite(name) is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } }
+    for own in sprites {
+        if own.facts is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } } else if file_behind(own.name) is .Some(path) { for ask in effects_of(content.gui.native.sprites.SpriteFacts.of_file(own.name, path)) { asks.push(ask.clone()) } }
+        if own.recorded is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } }
     }
     asks
 }
@@ -510,17 +529,18 @@ priv fn Work.take_refusals(mut work: Work, reader: Reader, mut into: Vec<(map.gu
 }
 
 /// Reads one sprite as it is shown, or as it was recorded if that breaks.
-priv fn Work.sprite(mut work: Work, reader: Reader, name: Vec<u8>) needs { content.Reading } fails { content.Failure } {
+priv fn Work.sprite(mut work: Work, reader: Reader, asked: AskedSprite) needs { content.Reading } fails { content.Failure } {
     let layers = reader.layers
-    if reader.registry.sprite(name) is .None && file_behind(name) is .Some(path) { return work.sprite_of_file(reader, name, path)? }
-    let .Some(recorded) = reader.recorded else {
-        if work.sprite_from(reader, .Retried, layers, reader.registry, name)? is .Some(own) { work.keep(reader, name, own.0) } else { work.miss(reader, name) }
+    let name = asked.name.clone()
+    if asked.facts is .None && file_behind(name) is .Some(path) { return work.sprite_of_file(reader, name, path)? }
+    if reader.recorded is .None {
+        if work.sprite_from(reader, .Retried, layers, asked.facts)? is .Some(own) { work.keep(reader, name, own.0) } else { work.miss(reader, name) }
         return
     }
-    let shown = try work.sprite_from(reader, .Shown, layers, reader.registry, name)
+    let shown = try work.sprite_from(reader, .Shown, layers, asked.facts)
     let why: Option<str> = match shown { .Ok(.Some(own)) => own.1.clone(), .Ok(.None) => .None, .Err(failure) => .Some(failure.why.clone()) }
     if why is .Some(reason) && reader.own is .Some(below) {
-        let own = try work.sprite_from(reader, .Recorded, below, recorded, name)
+        let own = try work.sprite_from(reader, .Recorded, below, asked.recorded)
         if move own is .Ok(.Some(found)) && found.1 is .None {
             layers.note_overlay_refusal("sprite ${std.text.from_utf8_lossy(name)} ($reason)")
             work.keep(reader, name, found.0)
@@ -575,9 +595,9 @@ fn bare(kind: map.gui.files.SpriteKind, move effect: Result<map.gui.files.Effect
 pub const SHADERLESS: map.gui.files.EffectId = map.gui.files.EffectId { at: 0xffff_ffff }
 
 /// The sprite with why a part of it is missing, or nothing for a name that no file declares.
-priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, registry: content.gui.native.resources.Registry, name: Vec<u8>) -> Option<(Shown, Option<str>)> needs { content.Reading } fails { content.Failure } {
+priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, declared: Option<content.gui.native.sprites.SpriteFacts>) -> Option<(Shown, Option<str>)> needs { content.Reading } fails { content.Failure } {
     work.touched.clear()
-    let .Defined(facts) = registry.create(name) else { return .None }
+    let .Some(facts) = declared else { return .None }
     let out = match facts.kind {
         .Plain(_) | .FrameAnimated { .. } | .Tile { .. } | .MaskedShield { .. } => work.plain(reader, from, layers, facts)?
         .CorneredTile(held) => {

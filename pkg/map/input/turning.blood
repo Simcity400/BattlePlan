@@ -16,7 +16,8 @@ fn LiveMap.take_told(mut own: LiveMap, what: ui.route.Inner, area: draw.marks.Re
             own.ear.pressed(in_area(at, area), button, true, mods, seconds)
             own.has_ring = false
         }
-        .Released { at, button, mods } => {
+        .Released { is_lost: true, .. } => own.let_go()
+        .Released { at, button, mods, .. } => {
             if button is .Primary && own.limits.held is .Some(part) {
                 own.limits.held = .None
                 if own.limits.part_at(at) == .Some(part) { own.press_limits(part) }
@@ -82,9 +83,20 @@ fn LiveMap.take_key(mut own: LiveMap, key: window.input.Key, mods: window.input.
     }
     let down = map.input.heard.KeyDown { key: map.input.steer.key_of(key, false), mods, repeat }
     // The keys that the game's file gives to the question and to the open search.
-    if !repeat && own.reaches() && !own.moves_with(down) && chord_of(down) is .Some(chord) && (own.over[0].question.key(chord) || own.over[0].controls.key(chord)) {
-        own.is_restless = true
-        return true
+    if !repeat && own.reaches() && !own.moves_with(down) && chord_of(down) is .Some(chord) {
+        if own.over[0].question.key(chord) is .Some(answer) {
+            own.answer_reports(answer)
+            return true
+        }
+        if own.over[0].controls.key(chord) {
+            own.is_restless = true
+            return true
+        }
+        if !is_typing && !own.over[0].question.is_open() && own.reports.key == .Some(chord) && own.over[0].window_order()[1] == MAIN_WINDOW && own.over[0].windows[MAIN_WINDOW].selection is .Some(.NavalResult(_)) {
+            own.pressed_keys.push((.Window("dismiss"), false))
+            own.is_restless = true
+            return true
+        }
     }
     // A letter goes into the field and is nobody's shortcut.
     if is_typing { return !mods.ctrl && !mods.alt && down.key is .Char(_) }
@@ -155,7 +167,7 @@ fn LiveMap.escape(mut own: LiveMap) -> bool {
         return true
     }
     if own.over[0].question.is_open() {
-        own.over[0].question.close()
+        own.answer_reports(.Decline)
         return true
     }
     if own.over[0].controls.is_open(.Find) {
@@ -255,7 +267,6 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
         own.tell_scale(now)
     }
     let changed = !is_film && own.carry_out(given, source, now, extent)
-    own.choices.options.needs_vision = own.over[0].any_open() || own.needs_raid_vision()
     own.choices.options.needs_offers = !own.details.is_empty() || own.clicked is .Some(held) && held.place is .Some(_)
     own.laps.lap(.Controls)
     own.move_eye(given, source, now, wants.keymap)
@@ -267,9 +278,17 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
 
     let clocks = own.clocks(now)
     let under = own.pointed(given, source, now)
+    own.choices.options.needs_vision = own.needs_input_vision(under, now)
     own.limits.counter = under.counter
     own.limits.province = under.province
     own.limits.raid = under.raid
+    let report: Option<(u64, bool)> = if under.hit is .Some(.SeaBattle(at)) && own.over[0].counters.canvas.hits.battles[at.to_u64()].selection is .NavalResult(id) {
+        .Some((id, own.ear.is_down(.Primary)))
+    } else { .None }
+    if own.over[0].counters.canvas.pointed_report != report {
+        own.over[0].counters.canvas.pointed_report = report
+        own.is_restless = true
+    }
     let provinces: Vec<u32> = if own.selected.outline is .Some(line) { line.provinces.clone() } else { [] }
     let ring_ = own.ring_under(given, under)
     let marked = map.view.Marked {
@@ -278,13 +297,14 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     }
     // Names, borders, arrows and texts belong to the map itself: a film has them, and so has whoever walks or flies with the windows switched off. Only windows and controls hang on `has_interface`
     // (app.rs: `map_layers` and `interface`).
-    let turn = map.view.ViewTurn { target: own.eye.motion.target(), radar: own.choices.radar, person: own.eye.person(own.infantry, own.flown(given), own.figure_height()), ..turn_at(now, clocks, camera, own.choices.options, marked) }
+    let flown = own.flown(given)
+    let turn = map.view.ViewTurn { target: own.eye.motion.target(), radar: own.choices.radar, person: own.eye.person(own.infantry, flown, own.figure_height()), flown, ..turn_at(now, clocks, camera, own.choices.options, marked) }
     let why: Option<str> = .None
     own.laps.lap(.Pointed)
     own.view_[0].laps.begin(own.laps.is_on())
     let gone: map.view.Gone = own.view_[0].go(given, source, turn, mut card, mut ring) catch {
-        map.hour.NoHour.Gap(_) => {
-            why = .Some("Nothing was recorded at this hour.")
+        map.hour.NoHour.Gap(gap) => {
+            why = .Some(why_no_hour(.Gap(gap)))
             .Same
         }
         map.hour.NoHour.Outside { first, last } => {
@@ -369,6 +389,7 @@ fn LiveMap.follow_wants(mut own: LiveMap, given: map.view.MapGiven, source: map.
     if now.size[0] > 0 && now.size[1] > 0 { own.wanted_shape = .Some(map.view.ViewShape.of(now.size, own.choices.options.graphics, own.counts)) }
     own.tell_plane(given)
     own.reveal = wants.reveal
+    if wants.caps is .Some(caps) { if own.caps != caps { own.caps = caps.to_owned() } }
     own.limits.is_open = own.limits.is_open && wants.is_noted
     own.limits.is_wanted = wants.is_noted
     own.limits.scale_note = if wants.scale_note is .Some(note) { .Some(note.to_owned()) } else { .None }
@@ -496,7 +517,7 @@ fn fraction_of(now: MapNow) -> f32 { if now.is_scrubbing { 0.0f32 } else { (now.
 fn asked_at(now: MapNow, line: u64) -> map.view.AskedHour { map.view.AskedHour { line, seek: now.sample.generation, hour: now.sample.hour(), pace: pace_of(now) } }
 fn turn_at(now: MapNow, clocks: map.view.Clocks, camera: map.base.Camera, options: view map.layers.run.MapOptions, marked: map.view.Marked) -> map.view.ViewTurn from { options, marked } {
     let asked = asked_at(now, 0)
-    map.view.ViewTurn { hour: asked.hour, fraction: fraction_of(now), pace: asked.pace, seek: asked.seek, is_held: now.is_play_held, clocks, camera, target: .None, options, marked, interface: true }
+    map.view.ViewTurn { hour: asked.hour, hand: now.hand, fraction: fraction_of(now), pace: asked.pace, seek: asked.seek, is_held: now.is_play_held, clocks, camera, target: .None, options, marked, interface: true }
 }
 /// How the clock goes. Whether somebody has gone to the hour is told by the clock's number of its jumps (`map.view.ViewTurn.seek`), whichever way he took.
 fn pace_of(now: MapNow) -> map.view.Pace {
@@ -511,9 +532,9 @@ fn LiveMap.clocks(mut own: LiveMap, now: MapNow) -> map.view.Clocks {
 }
 fn why_no_hour(refused: map.hour.NoHour) -> str {
     match refused {
-        .Gap(_) => "Nothing was recorded at this hour."
-        .Outside { first, last } => "The recording holds the hours $first to $last."
-        .Beyond { through } => "The recording has come as far as hour $through."
+        .Gap(gap) => "${value.missing.RECORDING_GAP} · ${value.date.format_hour_span(gap.first, gap.last)}"
+        .Outside { first, last } => "The recording covers ${value.date.format_hour_span(first, last)}."
+        .Beyond { through } => "The latest recorded time is ${value.date.format_date_time(through)}."
     }
 }
 /// Whether the game's windows lie over the map and can be used. A film has none.
@@ -523,6 +544,15 @@ fn LiveMap.has_interface(own: LiveMap, now: MapNow) -> bool { !(now.at is .Film(
 
 struct Pointed { hit: Option<map.input.clicks.MapHit>, point: Option<[f32; 2]>, province: Option<u32>, forces: Vec<u64>, guns: Vec<u64>, base: Option<(u32, i32)>, radar: Option<(u32, u32)>, counter: Option<map.base.Unit>, raid: Option<u32>, is_ground: bool }
 fn nothing_pointed() -> Pointed { Pointed { hit: .None, point: .None, province: .None, forces: [], guns: [], base: .None, radar: .None, counter: .None, raid: .None, is_ground: false } }
+
+/// LiveMap.seen needs the viewer's vision even above the height where the ground draws fog.
+/// Ask with the picture under the pointer, before the card or order cursor is sent for reading.
+fn LiveMap.needs_input_vision(own: LiveMap, under: Pointed, now: MapNow) -> bool {
+    if own.over[0].any_open() || own.over[0].controls.is_open(.Find) || own.needs_raid_vision() { return true }
+    if under.point is .None || !own.has_interface(now) { return false }
+    if own.choices.options.graphics.tooltips && !own.eye.is_choosing() { return true }
+    under.is_ground && (!own.selected.chosen.units.units().is_empty() || !own.selected.chosen.fleets.fleets.is_empty())
+}
 
 /// Whether the user is actively panning the map with the middle mouse button.
 fn is_panning(pulled: Option<[f32; 2]>, middle_down: bool) -> bool { pulled is .Some(_) || middle_down }
@@ -747,7 +777,7 @@ fn LiveMap.lay_out(mut own: LiveMap, given: map.view.MapGiven, source: map.view.
     let now = LayGiven {
         given, options, settings: own.choices.counter_settings(), chosen: own.selected.chosen
         under: map.counters.base.UnderPointer { hovered: own.limits.counter, pressed: own.plates.pressed, plate: own.plates.hovered }, ui_scale: own.ui_scale, seconds: own.seconds.to_f32()
-        has_windows, wants_hits: has_windows, details, raid: own.limits.raid
+        has_windows, wants_hits: own.reaches(), details, raid: own.limits.raid
         tip: if own.limits.tip is .Some(_) { .Some(own.over[0].windows[own.over[0].tip_source].tip_place()) } else { .None }, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }, is_measured: own.laps.is_on()
     }
     own.laps.lap(.Told)
@@ -797,6 +827,7 @@ priv fn lay_and_write(mut view_: map.view.View, picture: map.view.LentPicture, g
 priv fn lay_lent(lent: std.sync.Channel<Overlay>, now: LayGiven, picture: map.view.LentPicture, source: map.view.Source, card: wgpu.Card) -> Option<wgpu.CardFault> needs { sys.maths.C, sys.maths.C64, sys.process.Native, wgpu.Gpu } {
     // The figures first, for icons and counters stand over them.
     let glides = picture.glides(now.given, source)
+    picture.let_fall(now.given)
     let filled: Option<wgpu.CardFault> = .None
     if move lent.try_recv() is .Ok(own) {
         own.lay(now, picture.seen.shown(now.given, source), mut glides)
@@ -834,7 +865,8 @@ fn paint_into(view_: map.view.View, over: Overlay, world: map.world.World, mut p
         let cut = own.cut(area)
         if cut.is_empty() { continue }
         view_.paint(world, mut pass, [area.x0, area.y0], [cut.x0, cut.y0, cut.x1, cut.y1], whole)
-        if over.painters.is_empty() || over.painters[0].is_empty() { continue }
+        // Counters and names are never seen without the ground under them.
+        if view_.is_away() || over.painters.is_empty() || over.painters[0].is_empty() { continue }
         over.painters[0].paint(mut pass, layer_at([area.x0.to_i32(), area.y0.to_i32()], [area.width(), area.height()], cut, whole))
     }
 }

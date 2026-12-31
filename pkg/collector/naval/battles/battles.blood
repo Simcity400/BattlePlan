@@ -198,6 +198,16 @@ priv fn Battles.read_with_picture(mut battles: Battles, game: u64) needs { engin
     if battles.last_game != game {
         battles.forget_pictures()
         battles.last_game = game
+    } else {
+        if battles.picture.len() == 0 {
+            battles.kept_combats.clear()
+            battles.kept_sea.clear()
+            battles.kept_planes.clear()
+            battles.kept_members.clear()
+            battles.kept_contexts.clear()
+            battles.told_members.clear()
+        }
+        if battles.commanders.len() == 0 { battles.kept_commanders.clear() }
     }
     let listed: Vec<Result<Vec<engine.ship.NavalCombatHeader>, engine.memory.Refused>> = []
     let seen_list = battles.picture.piece(COMBAT_LIST) { mut log =>

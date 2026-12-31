@@ -110,6 +110,8 @@ pub enum Ask {
     /// Throws away what the input method holds and begins anew.
     WriteAnew(Id)
     CopyText(str)
+    /// Ask the main thread for the text a user has requested to paste.
+    ReadText(u64)
     /// The file itself, as the file manager would copy it. A refusal comes as `Refused`.
     CopyFile(str)
     /// The whole tree, or what changed of it. Only while a reader is there (`ReaderCame`).
@@ -147,6 +149,8 @@ pub enum Told {
     Redraw(Id)
     Dropped { window: Id, path: str }
     Theme { dark: bool }
+    /// What the keys type by themselves that lie where an American keyboard has W, A, S, D, Q, E, 0, V and C, in this order; 0 for nothing. Comes once at the start and with every other layout.
+    Letters([u32; 9])
     /// All screens, the main one first. Comes once at the start and whenever something about them changes.
     Screens(Vec<Screen>)
     /// A screen reader or a like program looks at the window. It wants the whole tree next, and changes after that.
@@ -154,6 +158,7 @@ pub enum Told {
     ReaderLeft(Id)
     ReaderAsks { window: Id, request: window.access.Request }
     Picked { ticket: u64, picked: window.dialog.Picked }
+    TextRead { ticket: u64, text: str }
     /// What `Ask.Lay` gave is in the window, or can't be.
     Laid(Id)
     Tray(window.tray.Said)

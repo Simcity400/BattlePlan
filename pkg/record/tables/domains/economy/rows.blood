@@ -39,6 +39,8 @@ pub struct IndustrialOrganisationHistoryRow {
     @record.rows.Row(key_shift: 0) pub variant: u64
     pub units: i32
     pub design_hour: record.rows.Recorded<Option<i32>>
+    /// Rank in the organisation's history before the table is sorted by variant.
+    pub traversal_ordinal: record.rows.Recorded<u32>
 }
 
 @derive(Eq, Copy, record.rows.Row)
@@ -849,6 +851,9 @@ pub struct IndustrialOrganisationPoliciesRow {
     @record.rows.Row(key_shift: 0) pub country: u32
     @record.rows.Row(nested: true) pub policies: Vec<game.values.industrial_organisations.Policy>
     pub cost_modifier_raw: record.rows.Recorded<Option<i64>>
+    pub size_cost_modifier_raw: record.rows.Recorded<Option<i64>>
+    pub funds_gain_modifier_raw: record.rows.Recorded<Option<i64>>
+    pub cooldown_modifier_raw: record.rows.Recorded<Option<i64>>
 }
 
 @derive(Eq, record.rows.Row)

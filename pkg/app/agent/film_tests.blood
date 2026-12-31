@@ -78,3 +78,11 @@ test "what came of a film is told in its own words" {
     assert text.contains("\"bytes\":9,\"format\":\"gif\",\"fps\":15,\"frames\":12,\"from\":{") && text.contains("\"leftOut\":[\"a/2\"]") && !text.contains("backend")
     assert sys.json.text(film_json(picture(["--target", "map"])?, done, "map", 9)).contains("\"at\":{") && sys.json.text(film_progress(settings.export.Progress { frame: 1, frames: 2, hour: 3, phase: .Rendering })) == "{\"done\":1,\"hour\":3,\"of\":2,\"what\":\"frames\"}"
 }
+test "a full-disk film failure maps to write.failed rather than encoder.unavailable" {
+    let disk = NotFilmed { fault: .WriteFailed, why: "The drive is full.\nWriteSample(video): There is not enough space on the disk. (0x80070070)" }.failure()
+    let enc = NotFilmed { fault: .Encoder, why: "missing" }.failure()
+    let exists = NotFilmed { fault: .Exists, why: "out.mp4 exists" }.failure()
+    assert disk.code == "write.failed" && disk.message.starts_with("The drive is full.")
+    assert enc.code == "encoder.unavailable"
+    assert exists.code == "path.exists"
+}

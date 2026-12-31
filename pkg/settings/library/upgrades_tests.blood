@@ -1,0 +1,50 @@
+namespace settings.library
+
+priv fn file(name: str) -> settings.paths.Path { settings.paths.Path.of("C:/r/$name.battleplan") }
+priv fn token_of(effects: [UpgradeEffect]) -> settings.machine.Token { if effects.len() == 1 && effects[0] is .Run(run) { run.token } else { assert false; settings.machine.Token { number: 0 } } }
+
+test "recordings are upgraded one after the other, and one that waits can be taken off" {
+    let own = Upgrades.new()
+    let first = own.step(.Start([file("a"), file("b"), file("c")]))?
+    assert first == [.Run(RunUpgrade { token: token_of(first), path: file("a") })] && own.is_running(file("a")) && own.is_waiting(file("b"))
+    assert (try own.step(.Start([file("a"), file("b")]))) is .Err(.Unchanged)
+    assert own.step(.Cancel(file("b")))?.is_empty() && !own.is_waiting(file("b"))
+    let next = own.step(.Done(UpgradeDone { token: token_of(first), result: .Upgraded(UpgradedFile { bytes: 10, ms: 5 }) }))?
+    assert own.is_finished(file("a")) && own.is_running(file("c"))
+    assert (try own.step(.Told(UpgradeTold { token: token_of(first), done: 1, of: 2, ms: 3 }))) is .Err(.Stale)
+    assert own.step(.Done(UpgradeDone { token: token_of(next), result: .Stopped }))?.is_empty() && own.running() is .None && !own.is_finished(file("c")) && own.why_failed(file("c")) is .None
+}
+test "a cancel is asked once and holds until the work has ended" {
+    let own = Upgrades.new()
+    let token = token_of(own.step(.Start([file("a")]))?)
+    assert own.step(.Cancel(file("a")))? == [.Stop(token)] && (try own.step(.Cancel(file("a")))) is .Err(.Unchanged) && own.is_running(file("a"))
+    // It was in its last step: the new file is in place, and nobody says otherwise.
+    let _ = own.step(.Done(UpgradeDone { token, result: .Upgraded(UpgradedFile { bytes: 1, ms: 1 }) }))?
+    assert own.is_finished(file("a"))
+}
+test "what went wrong goes after ten seconds, at the next press or when it is tried again, and the next one goes on" {
+    let own = Upgrades.new()
+    let token = token_of(own.step(.Start([file("a"), file("b")]))?)
+    let _ = own.step(.Done(UpgradeDone { token, result: .Failed("full") }))?
+    assert own.why_failed(file("a")) == .Some("full") && own.is_running(file("b")) && own.next_forgotten() == .Some(10.0)
+    assert !own.pass(4.0) && own.next_forgotten() == .Some(6.0) && own.pass(6.0) && own.next_forgotten() is .None && (try own.step(.Seen)) is .Err(.Unchanged)
+    let again = own.step(.Done(UpgradeDone { token: own.awaited() ?? token, result: .Failed("full") }))?
+    assert again.is_empty() && own.has_failed() && own.step(.Seen)?.is_empty() && !own.has_failed()
+}
+test "the time left comes from the real progress, and the estimate from the last speed" {
+    let run = RunningUpgrade { path: file("a"), token: settings.machine.Token { number: 1 } }
+    assert run.progress() is .None && run.seconds_left() is .None
+    assert RunningUpgrade { done: 25, of: 100, ms: 5_000, ..run.clone() }.seconds_left() == .Some(15) && RunningUpgrade { done: 100, of: 100, ms: 5_000, ..run.clone() }.seconds_left() == .Some(0)
+    assert RunningUpgrade { done: 1, of: 100, ms: 5_000, ..run.clone() }.seconds_left() is .None && RunningUpgrade { done: 50, of: 100, ms: 200, ..run }.seconds_left() is .None
+    let own = Upgrades.new()
+    assert own.seconds_for(100, .None) is .None
+    let _ = own.step(.Guess(10))?
+    assert own.seconds_for(95, .None) == .Some(10) && own.seconds_for(95, .Some(50)) == .Some(2)
+    assert UpgradedFile { bytes: 1_000_000, ms: 4_000 }.speed() == .Some(250_000) && UpgradedFile { bytes: 1_000_000, ms: 400 }.speed() is .None
+}
+test "times are said no finer than they are known" {
+    let times: Vec<u64> = [3, 17, 20, 54, 58, 89, 95, 240, 1_500, 7_200]
+    let said: Vec<str> = [about_words(seconds) for seconds in times]
+    assert said == ["~5 s", "~20 s", "~20 s", "~55 s", "~1 min", "~1 min", "~2 min", "~4 min", "~25 min", "~2 h"]
+    assert left_words(0) == "1 s" && left_words(12) == "12 s" && left_words(61) == "2 min"
+}

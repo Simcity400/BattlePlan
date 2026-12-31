@@ -35,32 +35,45 @@ priv const NO_BASIS: str = "native mesh roll requires the caller's original basi
 pub fn Crowd.look(mut crowd: Crowd, library: Library, eyes: Eyes, mut into_: Looks) needs { sys.maths.C } {
     into_.rows.clear()
     into_.copies = eyes.copies.len().to_u32()
+    for copy in 0..eyes.copies.len() { crowd.look_on(library, eyes, copy, mut into_) }
+}
+/// The same for the light, behind a camera that stands where the light looks from: what it has `seen` on its own copies of the map (`on`) is taken over, and figures are looked for only on the others.
+pub fn Crowd.look_again(mut crowd: Crowd, library: Library, eyes: Eyes, seen: Looks, on: [f32], mut into_: Looks) needs { sys.maths.C } {
+    into_.rows.clear()
+    into_.copies = eyes.copies.len().to_u32()
     for copy in 0..eyes.copies.len() {
-        let offset = eyes.copies[copy]
-        crowd.mark_tiles(offset, eyes)
-        for at in 0..crowd.placed.len() {
-            let own = crowd.placed[at]
-            let model: view Model = library.models[own.model.to_u64()]
-            if model.bodies.is_empty() || crowd.is_hidden[at] || !crowd.is_seen(library, at, offset, eyes) { continue }
-            if own.instance.roll != 0.0f32 && own.instance.basis is .None {
-                crowd.refuse(library, at.to_u32(), .None, NO_BASIS)
-                continue
-            }
-            let bent = crowd.bent(library, at)
-            let stands = matrix_of(own.instance.transform())
-            for number in 0..model.bodies.len() {
-                let body: view Body = model.bodies[number]
-                if bent is .Seat(seat) { crowd.stand(library, seat.to_u64(), body.node.to_u64()) }
-                match (try crowd.pose_of(bent).world(body.node.to_u64())) {
-                    .Ok(moved) => {
-                        let world = multiply(stands, moved)
-                        match (try body.level_at([world[3][0] + offset, world[3][1], world[3][2]], eyes.eye)) {
-                            .Ok(level) => if level is .Some(chosen) { into_.rows.push(Look { figure: at.to_u32(), copy: copy.to_u32(), body: number.to_u32(), level: chosen, bent, world }) }
-                            .Err(refused) => crowd.refuse(library, at.to_u32(), .Some(number.to_u32()), refused.why)
-                        }
+        let .Some(there) = std.slice.find_index(on, { offset => offset == eyes.copies[copy] }) else {
+            crowd.look_on(library, eyes, copy, mut into_)
+            continue
+        }
+        for row in seen.rows { if row.copy.to_u64() == there { into_.rows.push(Look { copy: copy.to_u32(), ..row }) } }
+    }
+}
+priv fn Crowd.look_on(mut crowd: Crowd, library: Library, eyes: Eyes, copy: u64, mut into_: Looks) needs { sys.maths.C } {
+    let offset = eyes.copies[copy]
+    crowd.mark_tiles(offset, eyes)
+    for at in 0..crowd.placed.len() {
+        let own = crowd.placed[at]
+        let model: view Model = library.models[own.model.to_u64()]
+        if model.bodies.is_empty() || crowd.is_hidden[at] || !crowd.is_seen(library, at, offset, eyes) { continue }
+        if own.instance.roll != 0.0f32 && own.instance.basis is .None {
+            crowd.refuse(library, at.to_u32(), .None, NO_BASIS)
+            continue
+        }
+        let bent = crowd.bent(library, at)
+        let stands = matrix_of(own.instance.transform())
+        for number in 0..model.bodies.len() {
+            let body: view Body = model.bodies[number]
+            if bent is .Seat(seat) { crowd.stand(library, seat.to_u64(), body.node.to_u64()) }
+            match (try crowd.pose_of(bent).world(body.node.to_u64())) {
+                .Ok(moved) => {
+                    let world = multiply(stands, moved)
+                    match (try body.level_at([world[3][0] + offset, world[3][1], world[3][2]], eyes.eye)) {
+                        .Ok(level) => if level is .Some(chosen) { into_.rows.push(Look { figure: at.to_u32(), copy: copy.to_u32(), body: number.to_u32(), level: chosen, bent, world }) }
+                        .Err(refused) => crowd.refuse(library, at.to_u32(), .Some(number.to_u32()), refused.why)
                     }
-                    .Err(refused) => crowd.refuse(library, at.to_u32(), .Some(number.to_u32()), refused.why)
                 }
+                .Err(refused) => crowd.refuse(library, at.to_u32(), .Some(number.to_u32()), refused.why)
             }
         }
     }

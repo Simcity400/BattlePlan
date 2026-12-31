@@ -156,6 +156,16 @@ enum SinkingLinkAnswered {
     NeedsDetail { summary: game.model.naval_battle.SinkingSummary, link: game.model.battle_link.LinkResolution, battle: game.model.battle_link.NavalBattleKey }
 }
 
+/// At a load the parent owns the shared hour. A sinking first seen when
+/// the child reread it becomes visible with that child's first shown hour.
+fn sinking_question(line: record.hour.Line, born: i32, hour: i32) -> facts.all.PageQuestion {
+    let at = born
+    for stretch in line.stretches {
+        if stretch.read_from == born && stretch.first <= hour { at = std.num.max(at, stretch.first) }
+    }
+    facts.all.PageQuestion { dataset: .Naval(.SinkingsLog), ask: facts.naval.sinking_asked(), hour: .Some(at) }
+}
+
 /// Resolves a sinking's summary and battle link without forcing a whole-campaign naval.battle-details sweep.
 fn sinking_link_read(source: campaign.open.Campaign, line: u64, mut board: campaign.open.Board, subject: str, hour: i32, scope: game.model.battle_link.Scope) -> SinkingLinkAnswered needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let own: Vec<record.hour.Stretch> = source.lines[line].stretches.clone()
@@ -163,7 +173,7 @@ fn sinking_link_read(source: campaign.open.Campaign, line: u64, mut board: campa
     let branch = game.model.battle_link.HourSpan { first: own[0].first, last: source.lines[line].through() }
     let .Some(named) = game.model.naval_battle.parse_sinking_subject(subject) else { return .Told(refused_battle(NOT_A_BATTLE)) }
     if named.1.born > hour { return .Told(refused_battle(game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR)) }
-    let place = match ask_pages(source, line, mut board, hour, [facts.all.PageQuestion { dataset: .Naval(.SinkingsLog), ask: facts.naval.sinking_asked(), hour: .Some(named.1.born) }]) {
+    let place = match ask_pages(source, line, mut board, hour, [sinking_question(source.lines[line], named.1.born, hour)]) {
         .Later => return .Later
         .Rewritten => return .Rewritten
         .Not(why) => return .Told(BattleTold { unlinked: .Some(why.clone()), untold: .Some(why) })
@@ -205,12 +215,12 @@ fn sinking_link_read(source: campaign.open.Campaign, line: u64, mut board: campa
     }
 }
 
-/// The ship first, at the hour in which its row was written; then the battle that it names; then how that went.
+/// The ship first, when it became visible in this history, then its battle and how that went.
 priv fn sinking_read(source: campaign.open.Campaign, line: u64, mut board: campaign.open.Board, subject: str, hour: i32, scope: game.model.battle_link.Scope, branch: game.model.battle_link.HourSpan) -> BattleAnswered needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let .Some(named) = game.model.naval_battle.parse_sinking_subject(subject) else { return .Told(refused_battle(NOT_A_BATTLE)) }
     // A row that is written later than the window's hour isn't known there yet.
     if named.1.born > hour { return .Told(refused_battle(game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR)) }
-    let place = match ask_pages(source, line, mut board, hour, [facts.all.PageQuestion { dataset: .Naval(.SinkingsLog), ask: facts.naval.sinking_asked(), hour: .Some(named.1.born) }]) {
+    let place = match ask_pages(source, line, mut board, hour, [sinking_question(source.lines[line], named.1.born, hour)]) {
         .Later => return .Later
         .Rewritten => return .Rewritten
         .Not(why) => return .Told(BattleTold { unlinked: .Some(why.clone()), untold: .Some(why) })

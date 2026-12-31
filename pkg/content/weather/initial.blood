@@ -1,0 +1,75 @@
+/// Surface weather at a bookmark, from common/weather.txt.
+namespace content.weather
+
+pub struct SurfaceRules {
+    pub passes: i32 = 0
+    pub snow_gain: i64 = 0
+    pub blizzard_gain: i64 = 0
+    pub snow_max: i64 = 0
+    pub visual_min: i32 = 0
+    pub melt_at: [i64; 2] = [0, 0]
+    pub melt_rate: [i64; 2] = [0, 0]
+    pub snow_at: [i64; 2] = [0, 0]
+    pub rain_gain: i64 = 0
+    pub heavy_gain: i64 = 0
+    pub water_max: i64 = 0
+    pub water_min: i64 = 0
+    pub dry_at: [i64; 2] = [0, 0]
+    pub dry_rate: [i64; 2] = [0, 0]
+    pub freeze: i64 = 0
+    pub mud_chance: [i64; 2] = [0, 0]
+    pub duration: Vec<[i64; 2]> = []
+    pub terrain: Vec<Vec<game.weather.temperature.TerrainModifier>> = []
+}
+
+pub const SURFACE_KINDS: [str; 6] = ["no_phenomenon", "rain_light", "rain_heavy", "snow", "blizzard", "mud"]
+
+pub fn surface_rules(layers: content.layers.Layers, terrains: content.script.terrain.TerrainDefinitions) -> SurfaceRules needs { content.Reading } fails { content.Failure } {
+    let items = read_weather(layers)?
+    let rules = SurfaceRules {}
+    let snow = read_ranges(items, "snowing", ["snow_melt_temperature", "snow_melt_multiplier", "temperature"])?
+    rules.melt_at = snow[0]
+    rules.melt_rate = snow[1]
+    rules.snow_at = snow[2]
+    let mud = read_ranges(items, "mud", ["water_dryout_temperature", "water_dryout_multiplier"])?
+    rules.dry_at = mud[0]
+    rules.dry_rate = mud[1]
+    rules.mud_chance = read_ranges(items, "chance_increase", ["mud"])?[0]
+    rules.duration = read_ranges(items, "duration", SURFACE_KINDS[..5])?
+    rules.terrain = Vec.filled(SURFACE_KINDS.len(), [])
+    for item in items {
+        if item.keyword_is("terrain_modifiers") {
+            for kind in content.fields.block(item.value, "weather terrain_modifiers")? {
+                for at in 0..SURFACE_KINDS.len() {
+                    if !kind.keyword_is(SURFACE_KINDS[at]) { continue }
+                    rules.terrain[at].clear()
+                    for entry in content.fields.block(kind.value, "weather terrain modifier kind")? {
+                        let fields = content.fields.block(entry.value, "weather terrain modifier")?
+                        rules.terrain[at].push(content.weather.temperature.terrain_modifier(fields, terrains))
+                    }
+                }
+            }
+        }
+        if !item.keyword_is("settings") { continue }
+        for group in content.fields.block(item.value, "weather settings")? {
+            if !group.keyword_is("performance") && !group.keyword_is("snowing") && !group.keyword_is("mud") { continue }
+            for field in content.fields.block(group.value, "weather settings group")? {
+                let .Some(text) = field.value.scalar() else { continue }
+                if field.keyword_is("init_run_passes") { rules.passes = content.parser.decimal_i32(text) }
+                if field.keyword_is("snow_visual_min") { rules.visual_min = content.parser.decimal_i32(text) }
+                if field.keyword_is("snow_gain_max") { rules.snow_max = fixed(field) }
+                if field.keyword_is("snow_gain_on_snowing") { rules.snow_gain = fixed(field) }
+                if field.keyword_is("snow_gain_on_blizzard") { rules.blizzard_gain = fixed(field) }
+                if field.keyword_is("water_gain_max") { rules.water_max = fixed(field) }
+                if field.keyword_is("water_gain_min") { rules.water_min = fixed(field) }
+                if field.keyword_is("water_gain_on_rain_light") { rules.rain_gain = fixed(field) }
+                if field.keyword_is("water_gain_on_rain_heavy") { rules.heavy_gain = fixed(field) }
+                if field.keyword_is("min_temperature") { rules.freeze = fixed(field) }
+            }
+        }
+    }
+    if rules.visual_min < 0 || rules.visual_min > 255 || rules.passes < 0 || rules.snow_max < 0 || rules.water_max < 0 {
+        fail content.Failure.content("common/weather.txt: invalid weather limits.")
+    }
+    rules
+}

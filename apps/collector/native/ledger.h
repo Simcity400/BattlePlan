@@ -3,7 +3,7 @@
 enum { HELD, BESIDE };
 typedef struct Capture { u64 lost_before, events, world, played; i64 hour; u32 placement, loaded, late; } Capture;
 u32 core_capture(u32 placement, Capture *out);
-enum { STAGED = 1, UNREADABLE = 2, NOTHING = 3 };
+enum { STAGED = 1, UNREADABLE = 2, NOTHING = 3, NO_ROOM = 4 };
 u32 core_world_is_read(void);
 enum { IS_ASKED, IS_SHUT, WRITERS_ARE_OUT, NOTES_ARE_PLAYED, EVENTS_STAND, READER_LOOKS, IS_READ, PARTS = IS_READ };
 void core_moment_asked(void);
@@ -23,6 +23,7 @@ u32 core_frame_is_staged(void);
 int core_outlives_reading(const char *what);
 void core_reading_begins(void);
 void core_reading_gave_up(void);
+u32 core_reading_settle_answer(u32 answer, int is_torn);
 void core_hour_is_broken(void);
 typedef struct Account { u64 ended, written, lost, events, next_number, worlds, lost_to_load, worlds_unread, frames; } Account;
 void core_account(Account *out);

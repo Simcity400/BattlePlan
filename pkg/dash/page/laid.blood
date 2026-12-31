@@ -14,7 +14,7 @@
 /// that went out again at once would show nothing of all that before the hand rests. So what `read` has written down goes on waiting through that turn (`Tile.stand`) and is done in the next one, behind the inputs: those are meant for the
 /// picture that is seen, and its rows are still the ones that it was laid out from.
 ///
-/// Which widget goes decides its own last cost, whatever it is and wherever it stands: one with a picture that it never had, or whose pictures take long, goes; the cheap ones are laid out in the turn, up to `IN_TURN` in all. What somebody does on a
+/// Which widget goes decides its own last cost, whatever it is and wherever it stands: one with a picture that it never had, or whose pictures take long, goes; the cheap ones are laid out in the turn, up to `IN_TURN` in all, unless time plays. What somebody does on a
 /// picture that stays, a row that lights up or a list that is scrolled, has a cost of its own and is laid out under his hand as long as that takes less than `UNDER_HAND`.
 namespace dash.page
 
@@ -45,6 +45,8 @@ pub fn Page.lay_beside(mut page: Page, on: bool) {
     page.lays_beside = on
     if !page.is_blank() { page.leaves[page.at].lays_beside = on }
 }
+/// Whether a picture stands there that somebody can look at while a newer one waits for something. Not on a page that was just opened.
+pub fn Page.has_picture(page: Page, id: settings.pages.PlacementId) -> bool { !page.is_blank() && page.leaves[page.at].tiles.any({ tile => tile.id == id && tile.cost > 0 && tile.turned_at is .None && !tile.stands_empty }) }
 /// The widgets that `build` wants laid out.
 pub fn Page.take_lays(mut page: Page) -> Vec<LayJob> { std.mem.replace(mut page.lays, []) }
 /// Whether a widget is away: it can't be asked or told anything now, and what the user does to it has to wait until it is back.
@@ -54,17 +56,17 @@ pub fn Page.is_hovered_out(page: Page) -> bool { !page.is_blank() && page.hovere
 fn Tile.is_out(tile: Tile) -> bool { tile.laying is .Some(_) }
 
 /// Whether it has to be laid out anew, and somebody else should do it. `spent`: what the turn has laid out itself. Never one that somebody pulls at, for it follows his hand, nor one whose menu is open, which asks it.
-fn Tile.goes_out(mut tile: Tile, cx: widget.core.Cx, mut spent: u64) -> bool needs { draw.icons.Atlas } {
+fn Tile.goes_out(mut tile: Tile, cx: widget.core.Cx, is_playing: bool, mut spent: u64) -> bool needs { draw.icons.Atlas } {
     if tile.is_map || tile.is_preview || tile.lone is .Some(_) || !tile.before.is_empty() || !tile.incoming.is_empty() || tile.given.opened is .Some(_) || tile.shown_hour is .None || !tile.given.body.shows_picture() || tile.bodies.is_pulled() { return false }
     if tile.is_laid(cx) { return false }
     let is_new = tile.laid_for != tile.laid_from(cx)
     // A picture that has to say of which hour it is says so in this turn.
     if !is_new { return tile.cost_touched > UNDER_HAND && tile.turned_at is .None }
-    if tile.fits(spent) { spent += tile.cost; return false }
+    if tile.fits(spent, is_playing) { spent += tile.cost; return false }
     true
 }
-/// Whether the turn has the time to lay it out itself.
-fn Tile.fits(tile: Tile, spent: u64) -> bool { tile.cost > 0 && spent + tile.cost <= IN_TURN }
+/// Whether the turn has the time to lay it out itself. Not while time plays: it may bring a row whose flag is still being read, and only one that is away can wait for that.
+fn Tile.fits(tile: Tile, spent: u64, is_playing: bool) -> bool { !is_playing && tile.cost > 0 && spent + tile.cost <= IN_TURN }
 /// Whether its sheet is right as it is.
 priv fn Tile.is_laid(mut tile: Tile, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas } {
     tile.bodies.expand(tile.has_page())

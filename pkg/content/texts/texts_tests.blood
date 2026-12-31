@@ -194,7 +194,7 @@ priv fn kept_name(root: str) -> (str, bool) needs { content.Reading } fails { co
     assert failures.is_empty()
     let texts = result?
     let .Some(name) = texts.get("NAME") else { fail content.Failure.invalid("name is missing") }
-    (name.to_owned(), made)
+    (name, made)
 }
 test "kept texts follow a mod adding and changing a replacement name" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
@@ -317,4 +317,37 @@ test "whoever closes a campaign ends the reading of its texts, and nothing is ke
             assert (mount.names_withheld is .Some(_)) == is_updated && texts.get("GAME") == .Some("Game")
         }
     }
+}
+test "localisation packs values and drops overwritten texts while keeping exact lookups" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-packed-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let base = "${MARK}l_english:\n"
+        let repl = "${MARK}l_english:\n"
+        let raw_values: u64 = 0
+        for i in 0..400u64 {
+            let old = "Old industrial mobilisation program number $i increases factory output and construction speed across all core states."
+            let cur = "Updated strategic industrial program number $i increases military factory output and naval dockyard speed in core states."
+            base.push(" PROG_$i:0 \"$old\"\n")
+            repl.push(" PROG_$i:0 \"$cur\"\n")
+            raw_values += cur.len()
+        }
+        let all = read_from(folder.join("packed")?, [
+            ("localisation/english/a_l_english.yml", base)
+            ("localisation/english/replace/b_l_english.yml", repl)
+        ])?
+        assert all.len() == 400
+        assert all.defines("PROG_0") && all.defines("PROG_399") && !all.defines("PROG_400")
+        assert all.get("PROG_17") == .Some("Updated strategic industrial program number 17 increases military factory output and naval dockyard speed in core states.")
+        assert all.localise("PROG_17")? == "Updated strategic industrial program number 17 increases military factory output and naval dockyard speed in core states."
+        let seen: u64 = 0
+        all.for_each { k, v => if k == "PROG_250" { assert v.contains("number 250") }; seen += 1 }
+        assert seen == 400
+    }
+}
+
+priv fn mark_of(pairs: [(str, str)]) -> u64 fails { content.Failure } { Localisation.from_pairs("l_english", pairs)?.mark() }
+test "texts have another mark when only the ends of their keys are others" {
+    let one = mark_of([("A", "x"), ("BC", "y")])?
+    assert one == mark_of([("A", "x"), ("BC", "y")])? && one != mark_of([("AB", "x"), ("C", "y")])? && one != mark_of([("A", "xy"), ("BC", "")])? && one != mark_of([("A", "y"), ("BC", "x")])?
 }

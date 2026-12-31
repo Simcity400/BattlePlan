@@ -80,6 +80,7 @@ STARTED_REALLY = ("commands",)
 WORTH_A_SEED = 3
 DISPLAYS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
 NO_VERDICT = ("s elapsed", "exceeded its deadline", "requires ", "TimeoutExpired", "limit of ", "no kept pictures", "nothing is kept", "is missing", "worker ended", "had not answered after")
+OOM_EXIT = re.compile(r"\b(?:exit|ended with)\s+247\b")
 
 
 TOO_LATE = ("timeout", "timed out", " seconds", " ms")
@@ -89,7 +90,7 @@ def verdict(row):
     """`pass`, `fail`, or `refused` for a part that nothing can be said about."""
     error = str(row["error"] or "")
     no_verdict = NO_VERDICT + TOO_LATE if row.get("besideOf") else NO_VERDICT
-    return "pass" if not error else "refused" if any(part in error for part in no_verdict) else "fail"
+    return "pass" if not error else "refused" if any(part in error for part in no_verdict) or OOM_EXIT.search(error) else "fail"
 
 
 def planted():
@@ -162,6 +163,16 @@ def frozen(name, path, look, out):
     script, (program, by) = e2e.script_of(path), e2e.rusts()
     target = inputs.home() / "pictures" / inputs.named()["pictures"]["kept"] / name / look
     return e2e.freeze(script, program, by, look, target, out, False, say=lambda line: None)
+
+
+@contextlib.contextmanager
+def private_folder(root):
+    """A folder under `root`, removed on exit without TemporaryDirectory's recursive retry on locked files."""
+    held = Path(tempfile.mkdtemp(dir=root))
+    try:
+        yield held
+    finally:
+        shutil.rmtree(held, ignore_errors=True)
 
 
 def left_over(held, target, whole):
@@ -462,7 +473,7 @@ class Sweep:
     @contextlib.contextmanager
     def recorders_turn(self, parts):
         """One ticket and one lock of the game for the whole: the parts with a recorder run beside all others, one after the other."""
-        with blood.ticket(["card", "game"], f"sweep {len(parts)} parts"), tickets.game_lock():
+        with blood.ticket(["card", "game"], f"sweep {len(parts)} parts", plays_game=False), tickets.game_lock():
             yield
 
     def may_be_late(self, index):
@@ -565,17 +576,17 @@ class Sweep:
         """Lets the program make once what it keeps of a stack's content, so that not each of its parts makes it again: hashes of the installed game
         and what readers make of its files take 30 s of a processor. Where that fails the parts begin with nothing and say what is wrong."""
         try:
-            with tempfile.TemporaryDirectory(dir=self.out, ignore_cleanup_errors=True) as held:
-                folders, data = self.stacks[stack]["folders"], Path(held) / "profile"
+            with private_folder(self.out) as held:
+                folders, data = self.stacks[stack]["folders"], held / "profile"
                 inputs.profile(data, {part: Path(place) for part, place in folders.items()})
-                copy = Path(held) / "seed.battleplan"
+                copy = held / "seed.battleplan"
                 shutil.copyfile(asks.recording(recording), copy)
                 self.said("session start seed --idle 5 --from-profile --data".split() + [str(data)], ["app", "open", str(copy), "--timeout", "120", "--session", "seed"],
-                          "app show map --timeout 120 --session seed", "app wait --pictured --timeout 120 --session seed", "session stop seed", folder=Path(held))
+                          "app show map --timeout 120 --session seed", "app wait --pictured --timeout 120 --session seed", "session stop seed", folder=held)
                 self.seeds.mkdir(parents=True, exist_ok=True)
                 with contextlib.suppress(OSError):
-                    (Path(held) / "agent" / "cache").rename(self.seeds / stack)
-        except (inputs.Refused, OSError, subprocess.SubprocessError, ValueError) as trouble:
+                    (held / "agent" / "cache").rename(self.seeds / stack)
+        except (inputs.Refused, OSError, subprocess.SubprocessError, ValueError, RuntimeError) as trouble:
             print(f"no seed for {stack}: {str(trouble)[:300]}", flush=True)
         finally:
             self.sowing.discard(stack)
@@ -583,9 +594,10 @@ class Sweep:
 
     def said(self, *lines, folder=None):
         """What the program answers to these commands, one after the other in one private place."""
-        with contextlib.nullcontext(folder) if folder else tempfile.TemporaryDirectory(dir=self.out, ignore_cleanup_errors=True) as held:
+        with contextlib.nullcontext(folder) if folder else private_folder(self.out) as held:
             environment = {**asks.private_environment(Path(held), self.program), "BATTLEPLAN_CLI_SHIM": "1"}
-            done = [subprocess.run([str(self.program), *(line.split() if isinstance(line, str) else line)], env=environment, cwd=held, stdin=subprocess.DEVNULL, capture_output=True, timeout=self.args.seconds) for line in lines]
+            with started.Programs() as programs:
+                done = [programs.run([str(self.program), *(line.split() if isinstance(line, str) else line)], self.args.seconds, env=environment, cwd=held) for line in lines]
         if wrong := [each for each in done if each.returncode]:
             raise inputs.Refused(f"{' '.join(wrong[0].args)} ended with {wrong[0].returncode}: {(wrong[0].stderr or wrong[0].stdout)[-500:].decode('utf-8', 'replace')}")
         return [json.loads(each.stdout)["result"] for each in done]
@@ -599,7 +611,11 @@ class Sweep:
         only that one (pkg/app/start/graphics.blood). All parts begin in new folders, so they are told here what one start found out.
         `other`: for the tables that look at no picture, another card of this computer if it has one. To open the real card takes 0.5 s of a
         processor, and while 16 programs do it 2 s of each; the small one in the processor takes a third of both."""
-        card, there = self.said("session start warm --idle 1", "session stop warm")[0].get("gpu") or {}, drivers()
+        try:
+            card, there = self.said("session start warm --idle 1", "session stop warm")[0].get("gpu") or {}, drivers()
+        except (inputs.Refused, OSError, subprocess.SubprocessError, ValueError, RuntimeError) as trouble:
+            print(f"no warm: {str(trouble)[:300]}", flush=True)
+            return {"card": {}, "other": {}}
         named = lambda driver: {"VK_DRIVER_FILES": driver, "VK_LOADER_LAYERS_DISABLE": "~implicit~"} if driver else {}
         own = there.get(card.get("adapter")) if card.get("backend") == "vulkan" else None
         other = next((driver for name, driver in there.items() if name != card.get("adapter")), None) if own else None

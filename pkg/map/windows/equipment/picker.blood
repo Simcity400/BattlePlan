@@ -39,9 +39,6 @@ fn Design.shown_module(design: Design, slot: str) -> Option<str> {
     if design.tried is .Some(own) && own.slot == slot { return own.module.clone() }
     design.module_in(slot)
 }
-/// Every slot of the design with its module, for the questions what goes together. Without the tried one.
-fn Site.fitting(site: Site, design: Design) -> Fitting { Fitting.new(site.database, site.hour.at, [(own.0.clone(), design.module_in(own.0)) for own in design.slots]) }
-
 /// Above the list: the slot's name and what is in it. Before `Form.lay`.
 fn Site.write_picker_head(site: Site, mut form: map.windows.host.Form, design: Design) {
     let given = site.given.given
@@ -56,39 +53,47 @@ fn Site.write_picker_head(site: Site, mut form: map.windows.host.Form, design: D
 priv fn Site.slot_picture(site: Site, slot: str) -> str { if slot_rule(site.database.equipment[site.hour.at], slot) is .Some(rule) { std.text.from_utf8_lossy(rule.gfx) } else { "" } }
 
 /// Which modules the country may not fit, each with the game's words for what it lacks, if they are known.
-priv fn Site.blocked_modules(site: Site, modules: [str], unlocked_only: bool, mut warnings: Vec<str>) -> Map<str, Option<str>> {
+fn Site.blocked_modules(site: Site, modules: [str], unlocked_only: bool, mut warnings: Vec<str>) -> Map<str, Option<str>> {
     let out: Map<str, Option<str>> = Map.new()
-    if !std.slice.any(modules, { module => if site.database.module_conditions(module) is .Some(own) { own.allowed.len() > 0 || own.limit is .Some(items) && items.len() > 0 } else { false } }) { return out }
-    let country = match site.hour.links { .Err(why) => {
-        warnings.push("Whether the country may fit its modules is not known: $why")
-        return out
-    }, .Ok(_) => site.hour.slot ?? 0 }
-    if module_warning(site.given.scripts) is .Some(why) {
-        warnings.push(why)
+    let checked: Vec<str> = []
+    for module in modules {
+        let .Some(conditions) = site.database.module_conditions(module) else { continue }
+        if applies(conditions.allowed, unlocked_only) || conditions.limit is .Some(items) && applies(items, unlocked_only) { checked.push(module.clone()) }
+    }
+    if checked.is_empty() { return out }
+    let country = site.hour.slot
+    if country is .None { warnings.push("The country owning the design is unknown at this hour.") }
+    if module_warning(site.given.scripts) is .Some(why) { warnings.push(why) }
+    if country is .None || site.given.scripts is .Err(_) {
+        for module in checked { out.insert(module.clone(), .None) }
         return out
     }
     let .Ok(scripts) = site.given.scripts else { return out }
-    let scope = script.triggers.Scope.Country(country)
+    let scope = script.triggers.Scope.Country(country ?? 0)
     let scopes = script.triggers.Scopes { prev: .Some(scope), r#from: .Some(scope), ..script.triggers.Scopes.of(scope) }
     let e = script.triggers.Evaluator.new()
-    for module in modules {
+    for module in checked {
         let .Some(conditions) = site.database.module_conditions(module) else { continue }
         let is_allowed_ = true
         let limit: Vec<content.parser.Item> = if conditions.limit is .Some(own) { own.clone() } else { [] }
         for items in [limit, conditions.allowed.clone()] {
-            if !is_allowed_ || items.is_empty() || !unlocked_only && !is_design_rule(items) { continue }
+            if !is_allowed_ || !applies(items, unlocked_only) { continue }
             let answer = try e.evaluate(scripts.given, items, scopes).decided()
-            match answer { .Ok(holds) => { is_allowed_ = holds }, .Err(why) => warnings.push("Module $module: whether the country may fit it is not known: ${why.message}") }
+            match answer { .Ok(holds) => { is_allowed_ = holds }, .Err(why) => {
+                warnings.push("Module $module: whether the country may fit it is not known: ${why.message}")
+                is_allowed_ = false
+            } }
         }
         if is_allowed_ { continue }
         let words: Option<str> = .None
-        if conditions.allowed.len() > 0 {
+        if !unlocked_only && conditions.allowed.len() > 0 {
             match (try condition_text(scripts, mut e, conditions.allowed, scopes)) { .Ok(text) => { words = .Some(text) }, .Err(why) => warnings.push("Module $module: the game's text for its allowed trigger cannot be written: ${why.why}") }
         }
         out.insert(module.clone(), words)
     }
     out
 }
+priv fn applies(items: [content.parser.Item], unlocked_only: bool) -> bool { !items.is_empty() && (unlocked_only || is_design_rule(items)) }
 fn module_warning(read: Result<script.texts.Texts, view str>) -> Option<str> {
     if read is .Err(why) { .Some("Whether the country may fit its modules is not known: $why") } else { .None }
 }
@@ -132,10 +137,22 @@ fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design
     let current = design.module_in(pick.slot)
     let found: Option<Listing> = .None
     let why_unknown: Option<str> = .None
+    let warnings: Vec<str> = []
+    let blocked: Map<str, Option<str>> = Map.new()
+    let fitting: view Fitting = design.fitting
     if unlocked_only && design.unlocked is .Some(.Err(why)) { why_unknown = .Some(why.clone()) }
-    if why_unknown is .None && slot_rule(equipment, pick.slot) is .Some(rule) {
-        let offered: Vec<str> = []
-        if !unlocked_only { offered = every_module(database, rule) } else if design.unlocked is .Some(.Ok(own)) { offered = own.clone() }
+    if why_unknown is .None && slot_rule(equipment, pick.slot) is .Some(base) {
+        let rule = fitting.choices_in(database, pick.slot, base, unlocked_only)
+        let choices: Vec<str> = []
+        if !unlocked_only { choices = every_module(database, rule) } else if design.unlocked is .Some(.Ok(own)) {
+            if !site.frame().is_complete(.CountryEquipmentModules) {
+                form.warn("This recording lacks module unlocks. The list uses the country's researched technologies and fitted designs.")
+            }
+            choices = fitting.available(database, pick.slot, rule, own)
+        }
+        blocked = site.blocked_modules(choices, unlocked_only, mut warnings)
+        // A category exists only when it still contains something that can be chosen.
+        let offered = [module.clone() for module in choices if !unlocked_only || !blocked.contains(module)]
         found = .Some(listing(database, rule, offered, current is .Some(_), pick.category))
     }
     let back = design.edit.closed()
@@ -161,11 +178,6 @@ fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design
     let lines = (all.entries.len() + columns - 1) / columns
     let first: u64 = if area is .Some(rect) { form.steps(SELECTOR, rect, lines.saturating_sub(seen), seen) } else { 0 }
 
-    let warnings: Vec<str> = []
-    let modules: Vec<str> = []
-    for own in all.entries { if own is .Module(name) { modules.push(name.clone()) } }
-    let blocked = site.blocked_modules(modules, unlocked_only, mut warnings)
-    let fitting = site.fitting(design)
     let costless: std.BTreeSet<str> = std.BTreeSet.new()
     let offers: Vec<Offer> = []
     let asks: Vec<map.windows.host.RowAsk> = []
@@ -205,10 +217,11 @@ priv fn Site.offer(site: Site, design: Design, slot: str, all: Listing, at: u64,
     let (given, texts, database, speaker) = (site.given.given, site.given.given.texts, site.database, site.speaker())
     let edit: view Edit = design.edit
     let kind = Experience.of(design.categories)
+    let paid = design.paid.module(slot, recorded)
     match all.entries[at] {
         .Remove => {
             let cost: Option<str> = .None
-            if recorded is .Some(_) && site.price(recorded, .None, mut costless) is .Some(own) { cost = cost_text(texts, true, own, kind) }
+            if paid is .Some(_) && site.price(paid, .None, mut costless) is .Some(own) { cost = cost_text(texts, true, own, kind) }
             Offer { entry: .Remove, name: text_or_key(texts, "DESIGNER_REMOVE"), sprite: "GFX_remove_icon", leads: .Some(edit.fitting(slot, .None, recorded).text()), preview: if current is .Some(_) { .Some(edit.trying(slot, .None).text()) } else { .None }, cost, validity: .None, roles: ("", ""), hover: .None }
         }
         .Category(category) => {
@@ -218,34 +231,36 @@ priv fn Site.offer(site: Site, design: Design, slot: str, all: Listing, at: u64,
         }
         .Module(module) => {
             let lacks = blocked.get_cloned(module)
-            // Only the hover shows what the recorded module would cost, so nobody misses a price that can't be worked out.
+            // Only the hover shows what the original module would cost, so nobody misses a price that can't be worked out.
             let unsaid: std.BTreeSet<str> = std.BTreeSet.new()
             let own_name: Option<str> = .Some(module.clone())
-            let is_recorded = recorded == own_name
+            let is_paid = paid == own_name
             let is_current = current == own_name
-            let price = if is_recorded { site.price(recorded, own_name, mut unsaid) } else { site.price(recorded, own_name, mut costless) }
+            let price = if is_paid { site.price(paid, own_name, mut unsaid) } else { site.price(paid, own_name, mut costless) }
             let cost: Option<str> = .None
-            if lacks is .Some(_) { cost = .Some(text_or_key(texts, "EQUIPMENT_MODULE_NOT_ALLOWED")) } else if !is_recorded && price is .Some(own) { cost = cost_text(texts, false, own, kind) }
-            let around = TipContext { slot: slot.clone(), category: design.categories, archetype: family_archetype(database, site.hour.at) ?? "", weapons: icons.weapons, is_ship: site.hour.kind == .Ship, blocked: if lacks is .Some(own) { own.clone() } else { .None } }
-            let tip = speaker.module_tip(database, module, if price is .Some(own) { .Some((own, kind)) } else { .None }, site.module_resources(module), .Some(fitting), .Some(around))
+            if lacks is .Some(_) { cost = .Some(text_or_key(texts, "EQUIPMENT_MODULE_NOT_ALLOWED")) } else if !is_paid && price is .Some(own) { cost = cost_text(texts, false, own, kind) }
+            let around = TipContext { slot: slot.clone(), category: design.categories, archetype: family_archetype(database, site.hour.at) ?? "", weapons: icons.weapons, blocked: if lacks is .Some(own) { own.clone() } else { .None } }
+            let tip = site.module_tip(module, if price is .Some(own) { .Some((own, kind)) } else { .None }, .Some(fitting), .Some(around))
             Offer {
                 entry: .Module(module.clone()), name: speaker.short_name(module), sprite: module_sprite(given, database, module)
                 leads: if lacks is .Some(_) { .None } else { .Some(edit.fitting(slot, .Some(module.clone()), recorded).text()) }, preview: if is_current { .None } else { .Some(edit.trying(slot, .Some(module.clone())).text()) }
                 cost, validity: fitting.validity(database, slot, module), roles: icons.texts(site.words(), database, module, fitting)
-                hover: .Some(map.windows.host.Hover { title: tip.title, body: if tip.body.is_empty() { .None } else { .Some(std.text.join(tip.body, "\n")) } })
+                hover: .Some(map.windows.host.Hover { title: tip.title, missing: tip.missing, body: if tip.body.is_empty() { .None } else { .Some(std.text.join(tip.body, "\n")) } })
             }
         }
     }
 }
 /// What a module needs to be built, name and amount.
-priv fn Site.module_resources(site: Site, module: str) -> Vec<(str, str)> {
+fn module_resources(texts: content.texts.localisation.Localisation, resources: [(Vec<u8>, Result<i64, str>)], mut missing: Vec<str>) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    let .Some(design) = site.database.module_design(module) else { return out }
-    for (name, amount) in design.build_resources {
-        if amount is .Ok(own) && own != 0 {
-            let key = std.text.from_utf8_lossy(name)
-            let label = if site.given.given.texts.get(key) is .Some(text) { text.to_owned() } else { "" }
-            out.push((if label.is_empty() { key } else { label }, fixed5(own, 0)))
+    for (name, amount) in resources {
+        let label = resource_name(texts, std.text.from_utf8_lossy(name))
+        match amount {
+            .Ok(own) => if own != 0 {
+                let quantity = module_text(texts, "PRODUCTION_MATERIAL_VAL", [("VALUE", .Fixed5(own))]) ?? fixed5(own, 0)
+                out.push((label, quantity))
+            }
+            .Err(why) => missing.push("$label: $why")
         }
     }
     out
@@ -298,17 +313,27 @@ fn Site.slot_hover(site: Site, slot: str, module: Option<str>) -> map.windows.ho
     let name = speaker.slot_name(slot)
     let title = non_empty(told(texts, "EQUIPMENT_DESIGNER_SLOT_NAME_TOOLTIP", [("NAME", .Text(name.clone()))])) ?? name
     let body: Vec<str> = []
+    let missing: Vec<str> = []
     if module is .Some(own) {
         if non_empty(told(texts, "EQUIPMENT_DESIGNER_SLOT_MODULE_TOOLTIP", [("NAME", .Text(speaker.full_name(own)))])) is .Some(line) { body.push(line) }
-        let tip = speaker.module_tip(site.database, own, .None, site.module_resources(own), .None, .None)
+        let tip = site.module_tip(own, .None, .None, .None)
+        missing = tip.missing
         for line in tip.body { body.push(line.clone()) }
     } else if non_empty(told(texts, "EQUIPMENT_DESIGNER_SLOT_EMPTY_TOOLTIP", [])) is .Some(line) { body.push(line) }
-    if slot_rule(site.database.equipment[site.hour.at], slot) is .Some(rule) {
-        if non_empty(told(texts, "EQUIPMENT_DESIGNER_SLOT_ALLOWED_CATEGORIES_TOOLTIP", [])) is .Some(line) { body.push(line) }
-        for category in rule.categories { body.push(speaker.category_name(std.text.from_utf8_lossy(category))) }
-        if rule.required && non_empty(told(texts, "EQUIPMENT_DESIGNER_SLOT_REQUIRED_TOOLTIP", [])) is .Some(line) { body.push(if module is .None { coloured("R", line) } else { line }) }
+    let later: Option<str> = if slot_rule(site.database.equipment[site.hour.at], slot) is .Some(rule) { speaker.slot_rules(rule, module is .None) } else { .None }
+    map.windows.host.Hover { title, body: if body.is_empty() { .None } else { .Some(std.text.join(body, "\n")) }, later, missing }
+}
+fn Speaker.slot_rules(own: Speaker, rule: content.names.equipment.ModuleSlot, empty: bool) -> Option<str> {
+    let lines: Vec<str> = []
+    if !rule.categories.is_empty() {
+        if non_empty(told(own.texts, "EQUIPMENT_DESIGNER_SLOT_ALLOWED_CATEGORIES_TOOLTIP", [])) is .Some(line) { lines.push(line) }
+        for category in rule.categories { lines.push(own.category_name(std.text.from_utf8_lossy(category))) }
     }
-    map.windows.host.Hover { title, body: if body.is_empty() { .None } else { .Some(std.text.join(body, "\n")) } }
+    if rule.required && non_empty(told(own.texts, "EQUIPMENT_DESIGNER_SLOT_REQUIRED_TOOLTIP", [])) is .Some(line) {
+        if !lines.is_empty() { lines.push("") }
+        lines.push(if empty { coloured("R", line) } else { line })
+    }
+    non_empty(.Some(std.text.join(lines, "\n")))
 }
 fn non_empty(text: Option<str>) -> Option<str> { if text is .Some(own) && !own.is_empty() { .Some(own.clone()) } else { .None } }
 
@@ -325,42 +350,79 @@ fn special_roles(words: content.script.Vocabulary) -> u64 {
 @derive(Eq)
 struct Role { key: str, mask: u64, is_open: bool }
 fn Role.sprite(role: Role) -> str { "GFX_${if role.key.starts_with("tank_designer_") { role.key["tank_designer_".len()..].clone() } else { role.key.clone() }}" }
+/// The game's list of tank roles tests the country's modules
+/// before it tests the particular design. Only the second test can give a red row.
+fn available_roles(database: content.names.equipment.Database, unlocked: Option<Result<Vec<str>, str>>) -> u64 {
+    let mask: u64 = 0
+    match unlocked {
+        .Some(.Ok(names)) => for name in names {
+            if database.module_design(name) is .Some(module) {
+                mask = mask | module.allow_types | (database.module_category(name) ?? 0)
+            }
+        }
+        .Some(.Err(_)) => ()
+        .None => for module in database.all_module_designs() {
+            mask = mask | module.design.allow_types | (database.module_category(module.name[0..module.name.len()]) ?? 0)
+        }
+    }
+    mask
+}
+priv fn role_assignments(modules: Modules) -> Vec<content.names.equipment.validity.Assignment> {
+    let assignments: Vec<content.names.equipment.validity.Assignment> = []
+    modules.fit().for_each { slot, module => assignments.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: std.bytes.of_str(module), active: true }) }
+    assignments
+}
+fn Site.forbidden_tank_role(site: Site, design: Design) -> bool {
+    if site.hour.kind != .Tank { return false }
+    let equipment: view content.names.equipment.Equipment = site.database.equipment[site.hour.at]
+    (try site.database.role_permitted(equipment, role_assignments(design.modules), design.categories)) != .Ok(true)
+}
 fn Site.roles(site: Site, design: Design) -> Vec<Role> {
-    if site.hour.kind != .Tank { return [] }
+    if site.hour.kind != .Tank || !design.edit.is_role_list_open || site.hour.design.origin_link != 0 { return [] }
     let (words, database) = (site.words(), site.database)
     let equipment: view content.names.equipment.Equipment = database.equipment[site.hour.at]
     let base = site.hour.design.classifier_flags & ~special_roles(words)
-    let assignments: Vec<content.names.equipment.validity.Assignment> = []
-    design.modules.fit().for_each { slot, module => assignments.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: std.bytes.of_str(module), active: true }) }
-    let primary: u64 = if equipment.family < database.equipment.len() { database.primary_category(database.equipment[equipment.family]) } else { 0 }
-    let archetype = family_archetype(database, site.hour.at) ?? site.hour.archetype
-    let out: Vec<Role> = [Role { key: "tank_designer_$archetype", mask: base, is_open: (try database.role_permitted(equipment, assignments, primary)) == .Ok(true) }]
+    let assignments = role_assignments(design.modules)
+    let available = available_roles(database, design.unlocked)
+    let out: Vec<Role> = [Role { key: "tank_designer_${design.archetype}", mask: base, is_open: (try database.role_permitted(equipment, assignments, base)) == .Ok(true) }]
     for name in SPECIAL_ROLES {
         let mask = bits_of(words, name)
-        if mask == 0 { continue }
-        // Without the DLC or a mod nothing makes a tank swim.
-        if name == "amphibious" && !database.modules_add(mask) && !std.slice.any(database.all_module_designs(), { own => own.design.allow_types & mask != 0 }) { continue }
-        out.push(Role { key: "tank_designer_$name", mask: base | mask, is_open: (try database.role_permitted(equipment, assignments, mask)) == .Ok(true) })
+        if mask == 0 || available & mask != mask { continue }
+        if name == "amphibious" && !site.has_dlc(game.values.native.dlc_feature.MAN_THE_GUNS) { continue }
+        let role = base | mask
+        out.push(Role { key: "tank_designer_$name", mask: role, is_open: (try database.role_permitted(equipment, assignments, role)) == .Ok(true) })
     }
     out
 }
 priv const ROLES: str = "dropdown_tank_roles"
 /// The button that opens the list, and the list. Behind `Form.lay`; a licensed design keeps its role.
 fn Site.write_roles(site: Site, mut form: map.windows.host.Form, design: Design, roles: [Role]) needs { sys.maths.C, sys.maths.C64 } {
-    if site.hour.design.origin_link != 0 || roles.is_empty() { return }
+    if site.hour.kind != .Tank || site.hour.design.origin_link != 0 { return }
     let (given, texts) = (site.given.given, site.given.given.texts)
     let edit: view Edit = design.edit
     form.press("$ROLES/expand_button", map.windows.host.Press { act: .Show(edit.toggling_roles().text()) })
     if !edit.is_role_list_open { return }
+    if design.unlocked is .Some(.Err(why)) { form.warn("The modules this country has unlocked are not known: $why") }
+    if design.unlocked is .Some(.Ok(_)) && !site.frame().is_complete(.CountryEquipmentModules) {
+        form.warn("This recording lacks module unlocks. The list uses the country's researched technologies and fitted designs.")
+    }
     let .Some(at) = opened_at(form, ROLES) else { return }
     form.row(given, ROLES, map.windows.host.RowAsk { name: "roles", of: .DropDown(ROLES), place: .At(at), is_menu: true }) { mut menu =>
-        menu.lay(given)
         let height: i32 = if menu.element("tank_role_grid") is .Some(element) && element.grid() is .Some(grid) { std.num.max(grid.slot_size.size[1].value, 1) } else { 1 }
-        let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "role:$which", of: .Window("tank_designer_role_entry"), place: .At([0, which.to_i32().wrapping_mul(height)]) } for which in 0..roles.len()]
+        if menu.element("") is .Some(root) && root.container() is .Some(container) {
+            let margin = container.margin
+            let needed = roles.len().to_i64() * height.to_i64() + margin.top.value.to_i64() + margin.bottom.value.to_i64()
+            if needed > 0 && needed <= std.i32.MAX.to_i64() {
+                menu.resize(given, "", [container.size.size[0].value, needed.to_i32()])
+            }
+        }
+        menu.lay(given)
+        let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "role:$which", of: .Window("tank_designer_role_entry"), place: .Slot([0, which.to_i32()]) } for which in 0..roles.len()]
         menu.rows(given, "tank_role_grid", asks) { which, mut entry =>
             let role = roles[which].clone()
-            let name = non_empty(if texts.get(role.key) is .Some(_) { told(texts, role.key, []) } else { .None }) ?? role.key
-            entry.text(given, "name", if role.is_open { name } else { coloured("R", name) })
+            let name = non_empty(if texts.defines(role.key) { told(texts, role.key, []) } else { .None }) ?? role.key
+            let colour = if role.mask == design.categories { "Y" } else if role.is_open { "W" } else { "R" }
+            entry.text(given, "name", coloured(colour, name))
             write_role_picture(mut entry, given, "role", role)
             if role.is_open { entry.hide("forbidden") }
             let why = "${role.key}_role_disallowed"
@@ -369,7 +431,7 @@ fn Site.write_roles(site: Site, mut form: map.windows.host.Form, design: Design,
                 if role.is_open {
                     let chosen = if role.mask == design.categories { edit.toggling_roles() } else { edit.choosing_role(role.mask, site.hour.design.classifier_flags) }
                     entry.press(target, map.windows.host.Press { act: .Show(chosen.text()) })
-                } else if texts.get(why) is .Some(_) && non_empty(told(texts, why, [])) is .Some(line) { entry.hover(target, map.windows.host.Hover { title: name.clone(), body: .Some(line) }) }
+                } else if module_text(texts, why, []) is .Some(line) { entry.hover(target, map.windows.host.Hover { title: line }) }
             }
         }
     }

@@ -27,6 +27,9 @@ pub fn key_of(key: window.input.Key, pad: bool) -> settings.keys.Key {
         .Menu => .Menu
         .Plus | .Equals => if pad { .NumPlus } else { .Char('+') }
         .Minus => if pad { .NumMinus } else { .Char('-') }
+        // What the app makes of these two for whoever hears a key and not where it lies.
+        .F34 => .NumPlus
+        .F35 => .NumMinus
         _ => named_key(key)
     }
 }

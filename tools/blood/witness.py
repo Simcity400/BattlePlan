@@ -4,7 +4,9 @@ Run python tools/blood/witness.py [--check] [--report FILE]. Use the same Field 
 Moved inventory, aliases and native numbers as the native build. Walk assignments
 back from each recorded struct member, following helpers, intermediate rows and
 alias constants. A row key is a dependency of every column in that row. An
-unresolved source is a refusal, never an empty list of requirements.
+unresolved source is a refusal, never an empty list of requirements. So is one that
+names only how a text or a list lies (memory.*): it is a member of something, and the
+walk lost sight of which.
 """
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -478,7 +480,10 @@ class Readers:
                     for owner in owners:
                         origins.update(self.inputs.get("engine." + owner + ".VTABLE_RVA", ()))
                 name = table + "." + self.names[row, field]
-                yield number, -1 if key else index, name, reviewed.get(name, origins)
+                needs = reviewed.get(name, origins)
+                if all(v.name.startswith("memory.") for v in needs):
+                    needs = {*needs, unresolved}
+                yield number, -1 if key else index, name, needs
                 index += not key
 
 

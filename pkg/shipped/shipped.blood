@@ -155,6 +155,7 @@ priv fn file_unlocked(path: str) -> bool needs { std.sys.Fs } {
 /// All other loose files directly in the folder (such as `.tmp.<pid>.<n>` or `library-index.tmp.<n>`) stay untouched.
 priv fn clear_app(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
     clear_shaders(chain, mut left)
+    clear_artwork(chain, mut left, stopping)
     let index_path = at(leaf_path(chain), "library-index.json")
     match (try std.sys.Fs.stat(index_path)) {
         .Ok(about) => if about.kind is .File {
@@ -164,11 +165,15 @@ priv fn clear_app(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs
         }
         .Err(refused) => if !(refused.kind is .NotFound) { left.push(index_path) }
     }
-    if enter(chain, ["viewer"], mut left) is .Some(viewer) { clear_content(viewer, mut left, stopping) }
+    if !stopping() && enter(chain, ["viewer"], mut left) is .Some(viewer) { clear_content(viewer, mut left, stopping) }
 }
 
 priv fn clear_content(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
     log_links(chain, mut left)
+    clear_content_files(chain, mut left, stopping)
+    if stopping() { return }
+    if enter(chain, ["fact-chunks"], mut left) is .Some(chunks) { clear_named_dir(chunks, { name => is_fact_chunk(name) }, mut left, stopping) }
+    if stopping() { return }
     if enter(chain, ["form-cache"], mut left) is .Some(forms) {
         let forms_dir = leaf_path(forms)
         for entry in listed(forms, mut left) {
@@ -190,6 +195,51 @@ priv fn clear_content(chain: [Step], mut left: Vec<str>, stopping: () -> bool) n
     if enter(map, ["executable"], mut left) is .Some(entries) { clear_map_dir(entries, .Executable, mut left) }
     if enter(map, ["stacks"], mut left) is .Some(stacks) { clear_stacks(stacks, mut left) }
     remove_empty_checked(map, mut left)
+}
+
+priv fn clear_content_files(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let folder = leaf_path(chain)
+    for entry in listed(chain, mut left) {
+        if stopping() { return }
+        if !(entry.kind is .File) { continue }
+        if !is_old_hashes(entry.name) && !is_old_localisation(entry.name) { continue }
+        let path = at(folder, entry.name)
+        if plain_id(path) is .Some(id) { let _ = remove_checked(chain, path, .Some(id), mut left) }
+    }
+}
+
+priv fn clear_artwork(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    if enter(chain, ["artwork"], mut left) is .Some(art) { clear_named_dir(art, { name => is_artwork_file(name) }, mut left, stopping) }
+}
+
+priv fn clear_named_dir(chain: [Step], is_ours: (str) -> bool, mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let folder = leaf_path(chain)
+    let to_delete: Vec<Step> = []
+    let veto = false
+    for entry in listed(chain, mut left) {
+        if stopping() { return }
+        let path = at(folder, entry.name)
+        let .Some(id) = plain_id(path) else {
+            left.push(path)
+            veto = true
+            continue
+        }
+        if !is_ours(entry.name) {
+            veto = true
+            continue
+        }
+        to_delete.push(Step { path, id })
+    }
+    if veto {
+        left.push(folder)
+        return
+    }
+    let all_gone = true
+    for file in to_delete {
+        if stopping() { return }
+        if !remove_checked(chain, file.path, .Some(file.id), mut left) { all_gone = false }
+    }
+    if all_gone { remove_empty_checked(chain, mut left) }
 }
 
 /// The old desktop writes these outside viewer. The current app keeps its own
@@ -623,6 +673,44 @@ priv fn is_form_bin(stem: str) -> bool {
     let parts = stem.split("-")
     if parts.len() == 3 && parts[0] == "header" { return is_number(parts[1]) && is_hex(parts[2], 16) }
     parts.len() == 2 && (parts[0] == "carry" || parts[0] == "monthly" || parts[0] == "shut" || parts[0] == "feed") && is_hex(parts[1], 32)
+}
+priv fn is_old_hashes(name: str) -> bool {
+    if name == "content-hashes-v1.json" || name == "content-hashes-v2.bin" || name == "content-hashes-v3.bin" { return true }
+    let rest: Option<str> = if name.starts_with("content-hashes-v2.bin.") { .Some(name[22..].clone()) } else if name.starts_with("content-hashes-v3.bin.") { .Some(name[22..].clone()) } else { .None }
+    let .Some(tail) = rest else { return false }
+    let parts = tail.split(".")
+    parts.len() == 3 && is_number(parts[0]) && is_number(parts[1]) && parts[2] == "tmp"
+}
+priv fn is_old_localisation(name: str) -> bool {
+    if !name.starts_with("localisation-") { return false }
+    let rest = name[13..].clone()
+    let stem: Option<str> = if rest.ends_with(".bin") {
+        .Some(rest[..rest.len() - 4].clone())
+    } else if rest.ends_with(".tmp") {
+        let dot = try std.text.rfind(rest[..rest.len() - 4].clone(), ".")
+        if dot is .Ok(at) && is_dash_pair(rest[at + 1..rest.len() - 4].clone()) { .Some(rest[..at].clone()) } else { .None }
+    } else { .None }
+    let .Some(body) = stem else { return false }
+    for suffix in ["-battleplan-recorder", "-battleplan-cli", "-battleplan", "-viewer", "-replay-desktop"] {
+        if body.ends_with(suffix) {
+            let lang = body[..body.len() - suffix.len()].clone()
+            return is_word(lang)
+        }
+    }
+    false
+}
+priv fn is_fact_chunk(name: str) -> bool {
+    if is_stage(name) || is_hex(name, 64) { return true }
+    name.len() > 69 && is_hex(name[0..64].clone(), 64) && name.byte(64) == '.' && name.ends_with(".tmp") && is_number(name[65..name.len() - 4].clone())
+}
+priv fn is_artwork_file(name: str) -> bool {
+    if is_stage(name) { return true }
+    if name.len() == 36 && is_hex(name[0..32].clone(), 32) && name.ends_with(".png") { return true }
+    name.len() > 42 && is_hex(name[0..32].clone(), 32) && name[32..37] == ".png." && name.ends_with(".part") && is_dash_pair(name[37..name.len() - 5].clone())
+}
+priv fn is_dash_pair(text: str) -> bool {
+    let parts = text.split("-")
+    parts.len() == 2 && is_number(parts[0]) && is_number(parts[1])
 }
 priv fn is_map_file(name: str) -> bool {
     let parts = name.split(".")

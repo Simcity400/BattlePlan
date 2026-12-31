@@ -83,7 +83,7 @@ priv fn own_bytes(raw: [u8], section: SectionRef) -> [u8] fails { Refused } { if
 
 /// Decodes the epoch's snapshot and replays the changes of its first part, which lies in the section `raw`.
 priv fn open_epoch<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, wanted: Chunks, mut events: SharedEvents, mut watcher: W) -> Plane fails { Refused } {
-    if part.section.slot is .Some(slot) && SectionKind.of(raw)? == .Bundle { return open_bundled(raw, slot, entry, part, hour, wanted, mut events, mut watcher)? }
+    if part.section.slot is .Some(slot) && !entry.is_page() && SectionKind.of(raw)? == .Bundle { return open_bundled(raw, slot, entry, part, hour, wanted, mut events, mut watcher)? }
     open_whole(own_bytes(raw, part.section)?, entry, part, hour, wanted, mut watcher)?
 }
 
@@ -92,7 +92,105 @@ priv fn read_kind(mut c: Cursor, what: str) -> ColumnKind fails { Refused } {
     kind
 }
 
+/// The part of an epoch that is all of it, in a section without a place.
+fn whole_part(entry: EpochEntry) -> EpochPart {
+    let nowhere = SectionRef { extent: Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 }, slot: .None }
+    EpochPart { after: entry.first, through: entry.last, changes: entry.changes, section: nowhere, coding: .Compact }
+}
+
+/// The only section of an epoch as a trace, for whoever writes it in another form.
+pub fn trace_of(raw: [u8], entry: EpochEntry) -> Trace fails { Refused } {
+    let trace = Trace.over(entry.first, entry.last)
+    let _ = open_whole(raw, entry, whole_part(entry), entry.last, EVERY_CHUNK, mut trace)?
+    if trace.refused is .Some(refused) { fail refused.clone() }
+    trace
+}
+
+/// An epoch that lies in the file as a page. As of any other, whoever goes through a stretch of hours asks each of its epochs for all up to the last of them: behind its end a page stands as it does there. A page may have
+/// more rows than are `wanted`: they are read with the others and passed over.
+priv fn open_paged<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, asked: i32, wanted: Chunks, mut watcher: W) -> Plane fails { Refused } {
+    check_page(raw, entry, part)?
+    let hour = std.num.min(asked, entry.last)
+    let rows = std.num.max(record.page.rows_of(raw)?, entry.keys.to_u64())
+    let behind = if wanted.to == std.u64.MAX { rows } else { std.num.min(rows, wanted.to * CHUNK) }
+    let (room, before) = (record.page.Room.new(), wanted.first_row())
+    if !watcher.hears() {
+        let own = record.page.open(raw, entry.first, hour, rows, mut room)?
+        return plane_of(own, own.codes, std.num.min(own.reach, behind), before)
+    }
+    let heard = record.page.hear(raw, entry.first, hour, rows, mut room)?
+    let own: view record.page.Opened = heard.last
+    watcher.opened(plane_of(own, heard.start, std.num.min(own.keys, behind), before), entry.first)
+    // Who makes something smaller of a text hears each of them once, by numbers of their own.
+    let (entries, text): (Vec<u32>, Vec<u8>) = ([], [])
+    if own.kind == .Bytes && watcher.takes_entries() {
+        let next: u32 = 0
+        for code in 0..own.states.len() {
+            entries.push(next)
+            if own.states[code] != .Value { continue }
+            watcher.entry(next.to_u64(), own.bytes(code, mut text))
+            next += 1
+        }
+    }
+    let lasts = watcher.lasts_until().to_i64() - entry.first.to_i64()
+    for place in 0..own.places.len() {
+        let row = own.places[place].to_u64()
+        let moves = heard.moves_of(place)
+        if moves.is_empty() || row < before || row >= behind || watcher.passes(row - before) { continue }
+        // Of those up to that hour the last one is all that it needs.
+        let first = moves.partition_point({ change => change.hour.to_i64() <= lasts }).saturating_sub(1)
+        for change in moves[first..] {
+            let (at, code) = (entry.first + change.hour.to_i32(), change.code.to_u64())
+            let state = own.states[code]
+            if state != .Value { watcher.emptied(row - before, at, state, own.numbers[code]) } else if own.kind == .Number { watcher.number(row - before, at, own.numbers[code]) } else if entries.is_empty() {
+                watcher.bytes(row - before, at, own.bytes(code, mut text))
+            } else { watcher.names(row - before, at, entries[code].to_u64()) }
+        }
+    }
+    plane_of(own, own.codes, std.num.min(own.reach, behind), before)
+}
+/// Whether the epoch's own section is a page. The directory has to say so too.
+fn lies_as_page(raw: [u8], entry: EpochEntry) -> bool fails { Refused } {
+    let is_page = SectionKind.of(raw)? == .Page
+    if is_page != entry.is_page() { fail differs(entry) }
+    is_page
+}
+/// Holds what a page says of itself against the directory, before anything of it is read.
+fn check_page(raw: [u8], entry: EpochEntry, part: EpochPart) fails { Refused } {
+    let head = record.page.head_of(raw)?
+    let hours = (entry.last.to_i64() - entry.first.to_i64() + 1).to_u64()
+    if head.changes != part.changes.to_u64() || head.keys != entry.keys.to_u64() || head.from != 0 || head.until != hours || entry.last != part.through { fail differs(entry) }
+}
+/// The cells of a page from row `before` on and in front of `reach`, by the code of each of its rows.
+priv fn plane_of(own: record.page.Opened, codes: [u32], reach: u64, before: u64) -> Plane {
+    let count = reach.saturating_sub(before)
+    let plane = Plane.with_capacity(own.kind, 0)
+    plane.states = Vec.filled(count, State.Absent)
+    plane.numbers = Vec.filled(count, 0i64)
+    // Of a text there is one copy, and every row that holds it names that.
+    let (spans, text): (Vec<i64>, Vec<u8>) = (if own.kind == .Bytes { Vec.filled(own.states.len(), -1i64) } else { [] }, [])
+    for at in 0..own.places.len() {
+        let (row, code) = (own.places[at].to_u64(), codes[at].to_u64())
+        // A row that is born later in the page stands in no list yet.
+        if row < before || row >= reach { continue }
+        plane.states[row - before] = own.states[code]
+        if own.kind != .Bytes || own.states[code] != .Value {
+            plane.numbers[row - before] = own.numbers[code]
+            continue
+        }
+        if spans[code] < 0 {
+            let value = own.bytes(code, mut text)
+            spans[code] = Span { from: plane.heap.len().to_u32(), length: value.len().to_u32() }.number()
+            plane.heap.push_bytes(value)
+        }
+        plane.numbers[row - before] = spans[code]
+    }
+    plane.since = own.since
+    plane.until = own.until
+    plane
+}
 priv fn open_whole<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, wanted: Chunks, mut watcher: W) -> Plane fails { Refused } {
+    if lies_as_page(raw, entry)? { return open_paged(raw[1..], entry, part, hour, wanted, mut watcher)? }
     let c = open_section(.Epoch, raw)?
     let kind = read_kind(mut c, EPOCH)?
     let first = c.hour()?

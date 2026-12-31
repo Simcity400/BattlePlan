@@ -333,7 +333,8 @@ test "the owner's flags fit the nested state window position or a separately dec
                 }
             }
             positionType = { name = state_owners_size_when_owner_is_not_controller position = { x = 57 y = 37 } }")?
-        let .Some(sheet) = Sheet.of(bench.interface, STATE_WINDOW) else { assert false }
+        let .Some(sheet_window) = declared(bench.interface, STATE_WINDOW) else { assert false }
+        let sheet = Sheet.of(sheet_window)
         assert sheet.owner_room(bench.interface, true)? == [113.0f32, 42.0]
         assert sheet.owner_room(bench.interface, false)? == [57.0f32, 37.0]
     }
@@ -500,7 +501,8 @@ test "shared buildings only fill the slots that a mod's state window can place" 
                 gridboxType = { name = state_shared_slot_building_entries max_slots_horizontal = 2 max_slots_vertical = 3 add_horizontal = yes }
                 gridboxType = { name = neighbours max_slots_horizontal = 5 max_slots_vertical = 6 }
             }")?
-        let .Some(sheet) = Sheet.of(bench.interface, STATE_WINDOW) else { assert false }
+        let .Some(sheet_window) = declared(bench.interface, STATE_WINDOW) else { assert false }
+        let sheet = Sheet.of(sheet_window)
         let room = sheet.shared_grid_size(std.i32.MAX)
         assert room == 6 && sheet.shared_grid_size(4) == 4 && sheet.shared_grid_size(-1) == 0
         let ends = [NO_ENDS, NO_ENDS, NO_ENDS]
@@ -515,7 +517,8 @@ test "shared buildings only fill the slots that a mod's state window can place" 
                     gridboxType = { name = state_shared_slot_building_entries max_slots_horizontal = 3 max_slots_vertical = 4 }
                 }
             }")?
-        let .Some(both) = Sheet.of(other.interface, STATE_WINDOW) else { assert false }
+        let .Some(both_window) = declared(other.interface, STATE_WINDOW) else { assert false }
+        let both = Sheet.of(both_window)
         assert both.shared_grid_size(std.i32.MAX) == 12
         let rows = [map.windows.land_combat.host.Values.new() for _ in 0..both.shared_grid_size(std.i32.MAX).to_u64()]
         let out = map.windows.land_combat.host.Bindings.new()
@@ -530,7 +533,8 @@ test "shared buildings only fill the slots that a mod's state window can place" 
             containerWindowType = { name = countrystateview
                 gridboxType = { name = state_shared_slot_building_entries max_slots_horizontal = 2 add_horizontal = yes }
             }")?
-        let .Some(growing) = Sheet.of(open.interface, STATE_WINDOW) else { assert false }
+        let .Some(growing_window) = declared(open.interface, STATE_WINDOW) else { assert false }
+        let growing = Sheet.of(growing_window)
         assert growing.shared_grid_size(17) == 17
         // Two runs of levels and two of spare slots, also where the grid has no last row.
         assert slot_fill([2, 0, 1], ends, 1234, growing.shared_grid_size(8193)).len() == 4

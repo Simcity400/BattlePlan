@@ -46,9 +46,15 @@ fn ask_produced(options: views.shared.Options, maker: Maker, mut asks: views.sha
     let _ = asks.rows(.ProducedModels)
     let _ = asks.rows(.ProducedTypes { refits: counts_reworks(options, maker) })
 }
+priv fn other_maker(maker: Maker) -> Maker { if maker.is_naval { EQUIPMENT_MAKER.clone() } else { SHIP_MAKER.clone() } }
+fn produced_lines_dataset(options: views.shared.Options, maker: Maker) -> facts.all.Dataset {
+    let may_change_maker = !options.drill.root.is_empty() && options.drill.root[0].starts_with(TOKEN_STEP)
+    let lines_maker = if !counts_reworks(options, maker) && may_change_maker { other_maker(maker) } else { maker.clone() }
+    produced_series(options, lines_maker)
+}
 /// The lines, unless `line_part` says that something has to be chosen first; then as question 0 the types and as `MODELS_ASK` the designs, which the hover card lists.
 fn ask_produced_lines(options: views.shared.Options, on: views.shared.Known, maker: Maker, mut asks: views.shared.Asks) {
-    if parts_to_draw(options, maker) is .Some(parts) { let _ = asks.lines_of_parts(produced_series(options, maker), views.shared.chart_reach(options, on.room), parts) }
+    if parts_to_draw(options, maker) is .Some(parts) { let _ = asks.lines_of_parts(produced_lines_dataset(options, maker), views.shared.chart_reach(options, on.room), parts) }
     let _ = asks.rows(.ProducedTypes { refits: counts_reworks(options, maker) })
     let _ = asks.rows(.ProducedModels)
 }
@@ -460,7 +466,7 @@ fn parts_to_draw(options: views.shared.Options, maker: Maker) -> Option<Vec<u32>
     let is_type = last.starts_with(TYPE_STEP) || last.starts_with(TOKEN_STEP)
     // Opened at a type by its number the widget may be about the factories of the other one (`maker_for`), whose option about conversions or refits it doesn't have: then they count.
     let may_change_maker = !options.drill.root.is_empty() && options.drill.root[0].starts_with(TOKEN_STEP)
-    if (path.is_empty() || is_type) && !counts_reworks(options, maker) && !may_change_maker { return .None }
+    if (path.is_empty() || is_type) && !counts_reworks(options, maker) && !(may_change_maker && counts_reworks(options, other_maker(maker))) { return .None }
     // Which number a type of this name has only the types say.
     if last.starts_with(TYPE_STEP) { return .Some([]) }
     let number: str = if is_type { "${last[TOKEN_STEP.len()..]}" } else if options.row(ONE_KIND) is .Some(key) { key.to_owned() } else { "" }

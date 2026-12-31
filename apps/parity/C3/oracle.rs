@@ -5,7 +5,7 @@ use content_reader_map::{adjacencies, map, movement, positions, province_geometr
 use content_reader_mesh::mesh::{self, Mesh};
 use content_reader_sound::{combat_sounds, sound};
 use sha2::{Digest as _, Sha256};
-use std::{fs, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
 
 struct Random(u64);
 impl Random {
@@ -790,23 +790,25 @@ fn guis(name: &str, all: &gui::Guis, out: &mut String) {
     for size in [[1920, 1080], [2560, 1440], [0, 0], [1024, 768]] { yes(&mut d, &[all.fits_viewport(size)]); }
     for (file, own) in all.refusals() { d.text(file); d.text(&own.to_string()); }
     out.push_str(&format!("{name} {} {}\n", all.files.len(), d.shown()));
-    for (file, own) in &all.files {
-        for template in own.templates() {
-            let mut d = Dump::default();
-            element(&mut d, template);
-            sought(&mut d, template);
-            let kept = |found: Option<&gui::Element>| found == Some(template);
-            out.push_str(&format!("{name} {file} {} {} {} {} {}\n", one_line(&template.name()), kept(own.template(template.name_bytes())), kept(all.template(template.name().to_ascii_uppercase())), all.text_box_named(template.name_bytes()), d.shown()));
-        }
-        for refusal in own.refusals() { out.push_str(&format!("{name} {file} !{}\n", one_line(&refusal.to_string()))); }
+    for (file, template) in winners(all) {
+        let mut d = Dump::default();
+        element(&mut d, template);
+        sought(&mut d, template);
+        out.push_str(&format!("{name} {file} {} {} {} {}\n", one_line(&template.name()), all.template(template.name().to_ascii_uppercase()) == Some(template), all.text_box_named(template.name_bytes()), d.shown()));
     }
+}
+/// The windows that count, by name: of one name the last. The new program holds no other.
+fn winners(all: &gui::Guis) -> Vec<(&str, &gui::Element)> {
+    let mut out: BTreeMap<Vec<u8>, (&str, &gui::Element)> = BTreeMap::new();
+    for (file, own) in &all.files { for template in own.templates() { if all.template(template.name_bytes()).is_some_and(|found| std::ptr::eq(found, template)) { out.insert(template.name_bytes().to_ascii_lowercase(), (file, template)); } } }
+    out.into_values().collect()
 }
 fn windows(stack: &ResolvedLayers, out: &mut String) {
     let all = gui::read_layers(stack).unwrap();
     guis("windows", &all, out);
     guis("windows wide", &gui::read_shared_layers(stack, Some([1920, 1080])).unwrap(), out);
-    for (_, own) in &all.files {
-        for template in own.templates() {
+    {
+        for (_, template) in winners(&all) {
             let window = template.name().into_owned();
             let mut warnings = Vec::new();
             for child in template.children.iter().filter(|own| own.kind == gui::Kind::Button).take(4) { let tip = gui::window_button_tooltip(&all, &window, &child.name(), &mut warnings); out.push_str(&format!("tooltip {window} {} {}\n", child.name(), tip.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |tip| one_line(&tip)))); }

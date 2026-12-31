@@ -67,8 +67,7 @@ pub fn Presses.press(mut presses: Presses, press: Press, move raw: Vec<u8>) -> P
     presses.shorter(press, move raw, length, { => true })?
 }
 
-/// Appends the frame of `raw`, which continues from `whole`, to `out`, as small as it gets. Nothing when it could not be packed.
-fn Presses.press_on(mut presses: Presses, whole: [u8], raw: [u8], move out: Vec<u8>, stop: Stop) -> Option<Vec<u8>> fails { NotWritten } { presses.press_behind(.Tight, whole, raw, out, stop)? }
+/// Appends the frame of `raw`, which continues from `whole`, to `out`. Nothing when it could not be packed.
 fn Presses.press_behind(mut presses: Presses, press: Press, whole: [u8], raw: [u8], move out: Vec<u8>, stop: Stop) -> Option<Vec<u8>> fails { NotWritten } {
     let joined: Vec<u8> = []
     if !whole.is_empty() {
@@ -83,9 +82,11 @@ fn Presses.press_behind(mut presses: Presses, press: Press, whole: [u8], raw: [u
 
 /// Packs a section that is finished as small as it gets, or leaves it as it is when that is no longer. Looks after every step
 /// whether to stop.
-fn Presses.press_tight(mut presses: Presses, move raw: Vec<u8>, stop: Stop) -> Pressed fails { NotWritten } {
+fn Presses.press_tight(mut presses: Presses, move raw: Vec<u8>, stop: Stop) -> Pressed fails { NotWritten } { presses.press_new(.Tight, move raw, stop)? }
+/// The same as hard as `press` says, in zstd however short it is.
+fn Presses.press_new(mut presses: Presses, press: Press, move raw: Vec<u8>, stop: Stop) -> Pressed fails { NotWritten } {
     let length = section_length(raw.len())?
-    presses.shorter(.Tight, move raw, length, { => !stop.is_asked() })?
+    presses.shorter(press, move raw, length, { => !stop.is_asked() })?
 }
 
 /// Packs in zstd, or leaves the section as it is when that is no longer. A frame that doesn't read back is none: then the section is

@@ -3,7 +3,7 @@ namespace facts.kit
 
 /// The world of an hour that a text waits for. `floor`: see `script.triggers.World.read`. `before`: a world that nobody needs any more, to go on
 /// from, so that only what changed between the hours is read. `tables`: those that the text looks at, as far as that is known; it waits once more if
-/// there are others. `goes_on`: whether there is a `before`.
+/// there are others. `goes_on`: whether `before` is a world of another hour, and not only the words of one (`World.take_words`).
 pub struct WorldWanted { pub at: record.file.RunHour, pub floor: i32, pub tables: script.triggers.TableSet, pub before: Option<script.triggers.World>, pub goes_on: bool = false }
 fn WorldWanted.read(move wanted: WorldWanted, on: record.file.Recording, kept: record.hour.Kept) -> script.triggers.World needs { record.file.Reading, std.tasks.Tasks } {
     let WorldWanted { at, floor, tables, before } = move wanted

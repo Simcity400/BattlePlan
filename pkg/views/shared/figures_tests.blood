@@ -4,6 +4,21 @@ namespace views.shared
 fn figure_like(text: str) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.parse(text) ?? value.number.Fixed.ZERO) }
 priv fn not_read() -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of("Not read")) }
 
+test "a kept row is made anew when its reason is only worded otherwise" {
+    let stamps: Vec<u64> = []
+    for reason in [value.Reason.of("Not read"), (try value.Reason.label("Not read")).ok() ?? value.Reason.of(""), value.Reason.of("Not read")] {
+        let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 5 }, [0])
+        answer.keys.push(facts.kit.RowKey { high: 0, low: 1 })
+        let said = answer.say(.NotRecorded, reason)
+        answer.figures[0].units.push(0)
+        answer.figures[0].said.push(said)
+        let own = draw.marks.Digest.new()
+        RowStamps.of(answer).feed(answer, 0, mut own)
+        stamps.push(own.finish())
+    }
+    assert stamps[0] == stamps[2] && stamps[0] != stamps[1]
+}
+
 test "a page of a log is asked for in steps, with some rows above what was seen" {
     assert log_offset(0) == 0 && log_offset(127) == 0 && log_offset(128) == 64 && log_offset(200) == 128
 }

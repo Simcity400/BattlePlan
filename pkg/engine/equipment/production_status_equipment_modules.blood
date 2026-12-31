@@ -17,12 +17,11 @@ priv const MODULE_HEAD: engine.memory.Shape<engine.parts.EquipmentModule> = engi
 @derive(Eq)
 pub struct ProductionStatusEquipmentModulesUnlocks { pub country: u32, pub unlocked: Vec<u32>, pub newest: Vec<u32> }
 
-/// Where the two lists of a country lay. The game makes a new list when it unlocks a module.
+/// Where the two lists of a country lie. Their entries can change in place.
 @derive(Copy, Eq)
-struct ModuleLists { slot: u32, status: u64, unlocked: engine.memory.List, newest: engine.memory.List }
+struct ModuleLists { unlocked: engine.memory.List, newest: engine.memory.List }
 
 pub struct ProductionStatusEquipmentModulesMemo {
-    lists: Vec<ModuleLists> = []
     unlocks: Vec<ProductionStatusEquipmentModulesUnlocks> = []
     is_current: bool = false
 }
@@ -30,7 +29,6 @@ pub struct ProductionStatusEquipmentModulesMemo {
 pub fn ProductionStatusEquipmentModulesMemo.new() -> ProductionStatusEquipmentModulesMemo { ProductionStatusEquipmentModulesMemo {} }
 
 pub fn ProductionStatusEquipmentModulesMemo.forget(mut memo: ProductionStatusEquipmentModulesMemo) {
-    memo.lists.clear()
     memo.unlocks.clear()
     memo.is_current = false
 }
@@ -39,7 +37,7 @@ pub fn ProductionStatusEquipmentModulesMemo.forget(mut memo: ProductionStatusEqu
 pub fn ProductionStatusEquipmentModulesMemo.countries(memo: ProductionStatusEquipmentModulesMemo) -> [ProductionStatusEquipmentModulesUnlocks] from { memo } { memo.unlocks.view_of() }
 
 pub fn ProductionStatusEquipmentModulesMemo.allocated_bytes(memo: ProductionStatusEquipmentModulesMemo) -> u64 {
-    let bytes = memo.lists.cap() * std.mem.size_of<ModuleLists>() + memo.unlocks.cap() * std.mem.size_of<ProductionStatusEquipmentModulesUnlocks>()
+    let bytes = memo.unlocks.cap() * std.mem.size_of<ProductionStatusEquipmentModulesUnlocks>()
     for unlocks in memo.unlocks { bytes += (unlocks.unlocked.cap() + unlocks.newest.cap()) * 4 }
     bytes
 }
@@ -58,37 +56,9 @@ priv fn refresh_modules(mut memo: ProductionStatusEquipmentModulesMemo, game_sta
     let live: Vec<engine.memory.Country> = []
     for slot in 1..std.num.max(countries.count(), 1) { if countries.at(slot)? is .Some(country) { live.push(country) } }
     let lists = module_lists(live, status_table)?
-    let has_changed = !memo.is_current
-    let kept: Vec<ProductionStatusEquipmentModulesUnlocks> = []
-    let before = std.mem.take(mut memo.unlocks)
-    let at: u64 = 0
-    let used: u64 = 0
-    for unlocks in move before {
-        let old = memo.lists[at]
-        at += 1
-        // New countries come before the first one that is behind them in the list.
-        while used < lists.len() && lists[used].slot < old.slot {
-            kept.push(read_unlocks(live[used].id, lists[used], module_table)?)
-            used += 1
-            has_changed = true
-        }
-        if used == lists.len() || lists[used].slot != old.slot {
-            has_changed = true
-            continue
-        }
-        if lists[used] == old && unlocks.country == live[used].id { kept.push(move unlocks) }
-        else {
-            kept.push(read_unlocks(live[used].id, lists[used], module_table)?)
-            has_changed = true
-        }
-        used += 1
-    }
-    while used < lists.len() {
-        kept.push(read_unlocks(live[used].id, lists[used], module_table)?)
-        used += 1
-        has_changed = true
-    }
-    memo.lists = move lists
+    let kept: Vec<ProductionStatusEquipmentModulesUnlocks> = Vec.with_capacity(live.len())
+    for i in 0..live.len() { kept.push(read_unlocks(live[i].id, lists[i], module_table)?) }
+    let has_changed = !memo.is_current || memo.unlocks != kept
     memo.unlocks = move kept
     memo.is_current = true
     has_changed
@@ -112,9 +82,17 @@ priv fn module_lists(countries: [engine.memory.Country], status_table: u64) -> V
         if owner != countries[i].pointer { return refuse("production status country mismatch")? }
         let unlocked = need(engine.memory.List.from_header(unlocked_at, 8), "unlocked equipment module array invalid")?
         let newest = need(engine.memory.List.from_header(newest_at, 8), "newest equipment module array invalid")?
-        lists.push(ModuleLists { slot: countries[i].canonical_slot, status, unlocked, newest })
+        lists.push(ModuleLists { unlocked, newest })
     }
     lists
+}
+
+/// Reads the contents too, even when an unlock replaces a pointer in a list of the same length.
+pub fn ProductionStatusEquipmentModules.of_country(country: engine.memory.Country) -> ProductionStatusEquipmentModulesUnlocks needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status_table = need(exe.sites.at(ProductionStatus.VTABLE_RVA), "production status vtable withheld")?
+    let module_table = need(exe.sites.at(engine.parts.EquipmentModule.VTABLE_RVA), "equipment module vtable withheld")?
+    let lists = module_lists([country], status_table)?
+    read_unlocks(country.id, lists[0], module_table)?
 }
 
 priv fn read_unlocks(country: u32, lists: ModuleLists, module_table: u64) -> ProductionStatusEquipmentModulesUnlocks needs { engine.memory.Game } fails { engine.memory.Refused } {

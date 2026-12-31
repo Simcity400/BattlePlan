@@ -55,10 +55,10 @@ priv fn Telling.party_leader(telling: Telling, mut w: Work, country: u32, ideolo
     if rows[at].ordinal != 0 { fail refused("party leaders lacks first native vector entry") }
     .Some(rows[at])
 }
-fn Telling.ruling_leader(telling: Telling, mut w: Work, country: u32) -> Option<view script.triggers.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.ruling_leader(telling: Telling, mut w: Work, country: u32) -> Option<script.triggers.CharacterRow> fails { content.Refused } {
     let .Some(leader) = telling.party_leader(mut w, country, .None)? else { return .None }
     let .Some(id) = leader.character else { return .None }
-    if telling.character_row(mut w, id)? is .Some(own) { .Some(own) } else { fail refused("party leaders references missing character $id") }
+    if telling.character_row(mut w, id)? is .Some(own) { .Some(own.clone()) } else { fail refused("party leaders references missing character $id") }
 }
 fn Telling.leader_display_name(telling: Telling, mut w: Work, character: script.triggers.CharacterRow, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     if character.name.is_empty() { telling.localised(mut w, character.token, [], scopes, false)? } else { telling.character_name(character)? }
@@ -104,8 +104,8 @@ priv fn Telling.first_with_token(telling: Telling, country: u32, token: u32) -> 
     let first: Option<(u32, u32)> = .None
     for at in telling.country_places(rows.country_characters, country) {
         let .Some(id) = rows.country_characters[at].character else { continue }
-        let .Some(place) = script.triggers.at_number(rows.characters, id) else { continue }
-        if rows.characters[place].name_token_id.to_u32() != token { continue }
+        let .Some(place) = rows.characters.place_of(id) else { continue }
+        if rows.characters.name_token(place).to_u32() != token { continue }
         let ordinal = rows.country_characters[at].ordinal
         if first is .Some(known) && known.0 <= ordinal { continue }
         first = .Some((ordinal, id))
@@ -145,7 +145,7 @@ fn Telling.promote_character(telling: Telling, mut w: Work, item: content.parser
     let .Some(roles) = found else { return "" }
     let place: Option<u64> = if ideology.is_empty() { if roles.len() == 1 { .Some(0) } else { .None } } else { roles.find_index({ role => content.parser.same_word(role.ideology, ideology) }) }
     let .Some(at) = place else { return "" }
-    let name = match all.name(token) {
+    let name = match (try all.name(token)) {
         .Err(gap) => fail from_gap(gap)
         .Ok(.None) => ""
         .Ok(.Some(authored)) => match authored {
@@ -202,12 +202,12 @@ fn Telling.recruit_character(telling: Telling, mut w: Work, item: content.parser
     let rows = telling.texts.given.world.rows.characters
     let place: Option<u64> = .None
     for at in 0..rows.len() {
-        if rows[at].name_token_id.to_u32() != token { continue }
+        if rows.name_token(at).to_u32() != token { continue }
         if place is .Some(_) { fail refused("character registry token resolves multiple recorded rows") }
         place = .Some(at)
     }
     let .Some(at) = place else { return "" }
-    telling.native_line(mut w, "EFFECT_RECRUIT_CHARACTER", [("NAME", .Text(telling.character_name(rows[at])?))], scopes, true)?
+    telling.native_line(mut w, "EFFECT_RECRUIT_CHARACTER", [("NAME", .Text(telling.character_name(rows.row(at))?))], scopes, true)?
 }
 fn Telling.set_nationality(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let fields = children(item) ?? []

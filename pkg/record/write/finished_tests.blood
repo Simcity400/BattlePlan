@@ -1,0 +1,86 @@
+namespace record.write
+
+priv const FIRST: i32 = 1_000
+priv const LAST: i32 = 1_299
+/// What stands at an hour in the made-up table: row `at` is there from its own hour on, says a number that changes now and then, and a word.
+priv fn number_at(row: u64, hour: i32) -> i64 { (hour.to_i64() + row.to_i64() * 7) / (11 + row.to_i64() % 5) * 3 }
+priv fn is_there(row: u64, hour: i32) -> bool { hour >= FIRST + row.to_i32() && (row % 6 != 0 || hour < 1_200) }
+priv fn word_at(row: u64, hour: i32) -> str { "a word of row $row since ${hour / 50}" }
+
+/// Two sessions with a finished table each, made with other mods: so each says another digest.
+priv fn write_finished(path: str) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    for number in 1..3u32 {
+        let run = writer.begin_run(number, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+        let form = writer.form(record.file.Form { name: "hourly.made-up", kind: 0, carry: 0, seed: 0, carry_table: false, version: 3, derived: true })
+        let table = record.file.TableDirectory { made_by: .Some([number.to_u8(); 32]), ..table_of(.Form(form), .State, [(.Alive, .Number, 0), (.Value(0), .Number, 0), (.Value(1), .Bytes, 0)]) }
+        let _ = writer.declare(run, table)?
+        let rows: Vec<Option<u32>> = Vec.filled(60, .None)
+        for hour in FIRST..=LAST {
+            for at in 0..rows.len() {
+                if !is_there(at, hour) {
+                    if rows[at] is .Some(row) { writer.runs[run].states[0].died(row)? }
+                    rows[at] = .None
+                    continue
+                }
+                let is_new = rows[at] is .None
+                let row = rows[at] ?? writer.runs[run].states[0].born(record.file.Key { high: 0, low: at })?
+                rows[at] = .Some(row)
+                if is_new || number_at(at, hour) != number_at(at, hour - 1) { writer.runs[run].states[0].set(row, 0, .Number(number_at(at, hour)))? }
+                if is_new || word_at(at, hour) != word_at(at, hour - 1) { writer.runs[run].states[0].set(row, 1, .Bytes(std.bytes.of_str(word_at(at, hour)).to_vec()))? }
+            }
+            writer.end_hour(run, hour)?
+        }
+        writer.finish_run(number, [])?
+    }
+}
+
+/// Whether every hour of the file says what was worked out, and each session what it was made by.
+priv fn is_right(path: str) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened, record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    for number in 1..3u32 {
+        let .Some(run) = on.run(number) else { return false }
+        let table: view record.file.TableDirectory = run.directory.tables[0]
+        if table.made_by != .Some([number.to_u8(); 32]) { return false }
+        let keys = on.keys_of(record.hour.Kept.nothing(), table)?
+        for hour in FIRST..=LAST {
+            let planes = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: table.table, fields: [.Value(0), .Value(1)], rows: .All }], [record.file.RunHour { run: number, hour }])
+            let there: u64 = 0
+            for row in 0..planes[0].alive.len() {
+                if planes[0].alive.state(row) != .Value { continue }
+                there += 1
+                let at = keys[row].low
+                if !is_there(at, hour) || planes[0].columns[0].number(row) != number_at(at, hour) || planes[0].columns[1].bytes(row) != std.bytes.of_str(word_at(at, hour)) { return false }
+            }
+            let wanted: u64 = 0
+            for at in 0..60u64 { wanted += if is_there(at, hour) { 1 } else { 0 } }
+            if there != wanted { return false }
+        }
+    }
+    true
+}
+
+test "a table that was finished for every hour is read at each of them and keeps what each session made it by, however the recording is packed" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_finished("a")?
+        assert is_right("a")?
+        let written = record.file.Container.open("a", .Today)?
+        defer written.close()
+        for kappa in [1_000u64, 5_000, 80_000] {
+            let _ = treat(written, std.sys.Fs.open("b$kappa", .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, ..SHARES }, Stop.new())?
+            assert is_right("b$kappa")?
+        }
+        tighten(written, std.sys.Fs.open("c", .ReadWriteCreate)?, Stop.new())?
+        assert is_right("c")?
+    }
+}
+
+test "a finished table lies as what the map reads by the hour, and any other that was worked out does not" {
+    let other = table_of(.Form(2), .State, [(.Alive, .Number, 0), (.Value(0), .Number, 0)])
+    let finished = record.file.TableDirectory { made_by: .Some([7u8; 32]), ..table_of(.Form(2), .State, [(.Alive, .Number, 0), (.Value(0), .Number, 0)]) }
+    for field in [record.file.Field.Alive, .Value(0)] { assert reader_in(finished, field) == .Map && reader_in(other, field) == .Page }
+}

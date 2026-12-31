@@ -37,23 +37,41 @@ priv fn hour(mut construction: Construction, move image: engine.memory.Image, ho
     let times = collector.timing.TableTimes.new()
     let at = collector.projection.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
     provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        construction.each_picture() { mut picture => picture.compare_by_reading() }
         construction.read(at, mut times)
-        construction.tell(at, stretch, mut times)
+        let told = construction.tell(at, stretch, mut times)
+        construction.each_picture() { mut picture => picture.settled() }
+        told
     }
 }
 
-test "it is read at three o'clock and at no other hour, and each part fails for itself" {
+test "a construction queue can become readable or disappear between daily readings" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        let construction = Construction.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 3)
+        let made = world(5)
+        assert hour(mut construction, made.image(), 3, stretch).buildings is .Unavailable(_)
+        let status = 0x50000u64
+        made.put_64(COUNTRY + engine.country.Country.PRODUCTION_STATUS.offset, status)
+        made.put_64(status + engine.equipment.ProductionStatus.COUNTRY.offset, COUNTRY)
+        made.put_list(status + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, status + 0x800, [])
+        let next = hour(mut construction, made.image(), 4, stretch)
+        assert next.buildings == .Whole([]) && next.railways == .Whole([]) && next.settings == .NotRead
+        assert hour(mut construction, world(5).image(), 5, stretch).railways is .Unavailable(_)
+    }
+}
+
+test "resources and occupations are read at three o'clock, and each part fails for itself" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
         let construction = Construction.new()
         let stretch = collector.projection.Stretch.from_hour(1, 2)
-        assert hour(mut construction, world(5).image(), 2, stretch).base_resources == .NotRead && construction.queue_outcomes().is_none()
+        assert hour(mut construction, world(5).image(), 2, stretch).base_resources == .NotRead && construction.queue_outcomes().is_some()
         let read = hour(mut construction, world(5).image(), 3, stretch)
         assert read.base_resources is .Whole(rows) && rows.len() == 1 && rows[0].state == 1
         // The country has no production status, so there are no queues, and its occupation can't be read either.
         assert read.buildings is .Unavailable(_) && read.railways is .Unavailable(_) && read.settings is .Unavailable(_) && read.garrisons is .Unavailable(_) && read.collaboration is .Unavailable(_)
         assert construction.queue_outcomes() is .Some(ends) && ends[0] is .Unavailable(_) && ends[1] is .Unavailable(_)
-        // Who asks an hour later hears that nobody looked, and not what was there.
-        assert hour(mut construction, world(5).image(), 4, stretch).buildings == .NotRead && construction.queue_outcomes().is_none()
+        assert hour(mut construction, world(5).image(), 4, stretch).buildings is .Unavailable(_) && construction.queue_outcomes().is_some()
         assert hour(mut construction, world(5).image(), 27, stretch).base_resources == .Same { on: 3 }
         assert hour(mut construction, world(6).image(), 51, stretch).base_resources is .Changed { .. }
     }

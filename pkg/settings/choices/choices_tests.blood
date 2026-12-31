@@ -17,7 +17,26 @@ test "every setting is listed once" {
     let listed = Settings.new().listed()
     let names = std.BTreeSet.new<str>()
     for entry in listed { assert names.insert(entry.name.clone()) && !entry.choices.is_empty() }
-    assert listed.len() == 215
+    // Count the entries generated from other lists separately from the fixed settings.
+    let generated = Sound.ALL.len() + Switch.ALL.len() + settings.widgets.Key.EVERY.len() + settings.keys.actions().len() + LABS.len()
+    assert listed.len() == 63 + generated
+    for switch in Switch.ALL { assert listed.any({ item => item.name == "map.${switch.id()}" }) }
+    for feature in LABS { assert listed.any({ item => item.name == "labs.${feature.key}" && item.value == "off" }) }
+}
+test "old settings, retired experiments and dismissing the Labs warning" {
+    let first = Settings.new()
+    first.appearance.scheme = .Light
+    let text = settings.machine.written(first)
+    let old = text.replace("    \"labs\": {},\n", "")
+    assert !old.contains("\"labs\"")
+    let .Read(held) = settings.machine.restored<Settings>(old) else { assert false; return }
+    assert held == first && !held.enabled(NAVAL_SIMULATOR) && !held.labs_warning_accepted
+    first.set_lab("retired", true)
+    first.set_lab(NAVAL_SIMULATOR, true)
+    first.labs_warning_accepted = true
+    let .Read(again) = settings.machine.restored<Settings>(settings.machine.written(first)) else { assert false; return }
+    assert again.enabled(NAVAL_SIMULATOR) && again.labs_warning_accepted && again.appearance.scheme is .Light
+    assert !again.listed().any({ item => item.name == "labs.retired" })
 }
 test "a theme needs a name of its own" {
     let own = Settings.new()

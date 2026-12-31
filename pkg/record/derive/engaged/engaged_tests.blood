@@ -70,7 +70,7 @@ test "convoys that join prove a look only where both hours tell of them" {
     }
 }
 
-priv fn hour_of(hour: i32, country: u32, fights: bool) -> record.derive.Frame fails { record.Invalid } {
+priv fn hour_of(hour: i32, country: u32, fights: bool, flags: Option<[u8; 2]> = .None) -> record.derive.Frame fails { record.Invalid } {
     let frame = record.derive.Frame.without_rows(hour, READS)
     frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 3, canonical_slot: 3 }], .Complete, .None)?)
     frame.put(record.derive.Held.of_rows([record.tables.domains.presentation.LocalPlayerRow { country, observer_country: 0 }], .Complete, .None)?)
@@ -83,8 +83,26 @@ priv fn hour_of(hour: i32, country: u32, fights: bool) -> record.derive.Frame fa
     sides.attacker_primary = [3]
     sides.attacker_secondary = [1]
     sides.defender_primary = [3]
+    sides.engaged = .Value(flags)
     frame.put(record.derive.Held.of_rows([sides], .Complete, .None)?)
     frame
+}
+test "joining a battle reads both sides for the recording player alone, even before a refresh" {
+    let first = hour_of(100, 1, true, .Some([0, 1]))?
+    let fold = EngagedFold.new(false)
+    fold.advance(100, .Some(first), false, false)?
+    let sides = fold.sides(.Land)
+    assert sides.len() == 2 && sides[0].engaged == .No && sides[1].engaged == .Yes
+    let second = hour_of(101, 1, true, .Some([0, 0]))?
+    fold.advance(101, .Some(second), false, false)?
+    assert fold.sides(.Land).all({ side => side.engaged == .No })
+    let other = History.new()
+    other.advance(seen_by(3, false, witness(false)), land_sides(first)?, .None, countries([1, 3]), .Load)
+    assert other.side(7, 0) == .Yes && other.side(7, 1) == .Yes
+    let missing = EngagedFold.new(false)
+    let gap = hour_of(100, 1, true)?
+    missing.advance(100, .Some(gap), false, false)?
+    assert missing.sides(.Land).all({ side => side.engaged == .Unknown })
 }
 test "in the hour in which a player takes another country, both count" {
     let fold = EngagedFold.new(false)

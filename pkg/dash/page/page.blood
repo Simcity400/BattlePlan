@@ -24,12 +24,13 @@ pub struct Moment { pub position: f64, pub hours_per_second: f64 = 0.0, pub fram
 pub fn Moment.resting(hour: i32) -> Moment { Moment { position: hour.to_f64() } }
 /// The hour before the position, held to what an hour can be.
 pub fn Moment.hour(moment: Moment) -> i32 { if moment.position.is_nan() { 0 } else { moment.position.floor().clamp(std.i32.MIN.to_f64(), std.i32.MAX.to_f64()).to_i32() } }
-/// The hour that figures move towards while time plays slower than one hour a frame; else nothing. `fraction`: how far they are.
+/// The hour that figures move towards while time plays slower than one hour a frame; else nothing.
 pub fn Moment.next(moment: Moment) -> Option<i32> {
     if !moment.is_playing || !(moment.hours_per_second > 0.0) || !(moment.hours_per_second < moment.frame_rate) { return .None }
     .Some(moment.hour().saturating_add(1))
 }
-pub fn Moment.fraction(moment: Moment) -> f32 { if moment.next() is .Some(_) { (moment.position - moment.position.floor()).to_f32() } else { 0.0 } }
+/// How far a picture of `hour` is on its way to that of the hour after it. One that is behind the clock has arrived there and waits for the next: what the clock has done of its own hour begins anew in each, and would send it back.
+fn Moment.way_from(moment: Moment, hour: i32) -> f32 { if moment.next() is .Some(_) { (moment.position - hour.to_f64()).clamp(0.0, 1.0).to_f32() } else { 0.0 } }
 /// How many seconds an hour lasts.
 fn Moment.interval(moment: Moment) -> f32 { if moment.is_playing && moment.hours_per_second > 0.0 { (1.0 / moment.hours_per_second).to_f32() } else { std.f32.INFINITY } }
 
@@ -484,7 +485,29 @@ fn Page.list(mut page: Page) {
     page.reading.sort_by({ a, b => if ui.spoken.is_read_before(listed[a].rect, listed[b].rect) { .Less } else if ui.spoken.is_read_before(listed[b].rect, listed[a].rect) { .Greater } else { .Equal } })
 }
 
-fn Tile.placement(tile: Tile) -> draw.card.Placement { draw.card.Placement { rect: tile.spot, clip: tile.clip, fade: tile.opacity } }
+/// Where its picture lies in the window. Scroll the existing sheet, but never put it in a box of another size.
+fn Tile.placement(tile: Tile) -> draw.card.Placement {
+    if tile.stood is .Some(own) && tile.awaits_size() { return own.0 }
+    draw.card.Placement { rect: tile.spot, clip: tile.clip, fade: tile.opacity }
+}
+
+/// A change of width moves the other columns and the edges of the page too.
+/// Put them on screen together once the visible sheets fit their new boxes.
+pub fn Page.awaits_size(page: Page) -> bool {
+    !page.is_blank() && page.leaves[page.at].tiles.any({ tile => !tile.is_hidden && tile.awaits_size() })
+}
+fn Tile.awaits_size(tile: Tile) -> bool {
+    if tile.is_out() {
+        if tile.stands_empty { return false }
+        let .Some((stood, expanded)) = tile.stood else { return false }
+        return expanded != tile.has_page() || stood.rect.width() != tile.spot.width() || stood.rect.height() != tile.spot.height()
+    }
+    // A second resize may have overtaken the layout that just came back.
+    if tile.bodies.holds_back() && tile.bodies.own().kept.given is .Some(given) {
+        return given.width != tile.given.width || given.height != tile.given.height
+    }
+    false
+}
 
 /// Hands the sheets that changed to the card, and takes away those that are gone. Next to nothing when nothing changed. A sheet that
 /// the card refuses keeps its last picture and is named in the answer, in words for a notice.
@@ -570,10 +593,21 @@ fn Leaf.is_raised(leaf: Leaf, tile: Tile) -> bool {
     let .Some(high) = highest else { return false }
     tile.id == high || (if dash.stack.owner_of(tile.id) is .Some(of) { of.0 == high } else { false })
 }
+/// The dialog asks at the end of a turn. Its new previews join the page on the next one,
+/// and never belong to the list of widgets that an agent normally waits for.
+pub fn Page.awaits_previews(page: Page, wanted: [Preview]) -> bool {
+    if wanted.is_empty() { return false }
+    if page.is_blank() { return true }
+    let leaf: view Leaf = page.leaves[page.at]
+    if !same_previews(leaf.previews, wanted) { return true }
+    leaf.tiles.any({ tile => tile.is_preview && !tile.is_hidden && (tile.is_waiting() || tile.given.is_loading() || tile.is_behind_clock(leaf.fields)) })
+}
+/// The dialog's own icon stands until there is a picture or an explanation.
+fn Tile.lacks_preview(tile: Tile) -> bool { tile.given.is_loading() || tile.given.body is .Waiting }
 /// The previews, for the place above the page where their dialog lies.
 pub fn Page.preview_steps(page: Page, mut steps: Vec<draw.card.Step>) {
     if page.is_blank() { return }
-    for tile in page.leaves[page.at].tiles { if tile.is_preview && tile.clip is .Some(clip) { sheet_step(tile, draw.Area.touched(clip), .Line, mut steps) } }
+    for tile in page.leaves[page.at].tiles { if tile.is_preview && !tile.lacks_preview() && tile.clip is .Some(clip) { sheet_step(tile, draw.Area.touched(clip), .Line, mut steps) } }
 }
 /// The card lost what it held: every sheet goes there again.
 pub fn Page.lose_card(mut page: Page) {

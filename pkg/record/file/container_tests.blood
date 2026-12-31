@@ -46,7 +46,22 @@ test "numbers as far apart as 64 bits allow come back at every kind of hour" {
         let container = Container.open("r", .Today)?
         defer container.close()
         assert container.format == 8 && container.runs.len() == 1
+        assert check_recording("r", { => true })? == .Some(400)
+        assert check_recording("r", { => false })? is .None
         for hour in [0i32, 1, 49, 50, 51, 123, 200, 398, 399] { assert check_extremes(container, hour)? == 15_000 }
+    }
+}
+
+test "checking a recording notices another revision published during the check" {
+    let (first, later) = provide { std.sys.Host } { (vector("extremes")?, vector("revisions")?) }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("r", first)?
+        let changed = false
+        let result = try check_recording("r") { =>
+            if !changed { changed = (try std.sys.Fs.write_atomic("r", later.clone())).is_ok() }
+            true
+        }
+        assert changed && result is .Err(.Superseded { .. })
     }
 }
 
@@ -188,6 +203,7 @@ test "a damaged part is told once with its table and its hours, whoever reads it
         std.sys.Fs.write("r", file)?
         let whole = Container.open("r", .Today)?
         defer whole.close()
+        assert check_recording("r", { => true })? is .Some(_)
         assert whole.damaged_parts({ => true }, mut unpacker)? == .Some([]) && whole.damaged_parts({ => false }, mut unpacker)? is .None && damage_told([]) is .None
         // A column that nobody looks at.
         let run = whole.run_directory(whole.runs[0], mut unpacker)?
@@ -199,6 +215,7 @@ test "a damaged part is told once with its table and its hours, whoever reads it
         std.sys.Fs.write("d", hurt)?
         let on = Container.open("d", .Today)?
         defer on.close()
+        assert (try check_recording("d", { => true })) is .Err(why) && why.text().contains(TABLE_NAMES[200])
         let parts = on.damaged_parts({ => true }, mut unpacker)? ?? []
         assert parts.any({ part => part.what == TABLE_NAMES[200] && part.hours is .Some(own) && own.0 <= entry.first && entry.last <= own.1 })
         let recording = Recording.open_runs("d", .Today, mut unpacker)?
@@ -338,6 +355,7 @@ test "damage to later changes spares the hour before they begin" {
         std.sys.Fs.write("hurt", file)?
         let hurt = Container.open("hurt", .Today)?
         defer hurt.close()
+        assert (try check_recording("hurt", { => true })) is .Err(.Damaged { .. })
         let before = hurt.sections([parts[0].section.extent], mut unpacker)
         let _ = before.cells_at(entry, parts, after)?
         let due = hurt.sections([part.section.extent for part in parts_due(parts, after + 1)], mut unpacker)
@@ -353,6 +371,8 @@ test "a damaged revision is found and counted once wherever the stretches of the
     file[whole - 1] ^= 0x20
     let cases: u64 = 0
     provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("older", file)?
+        assert (try check_recording("older", { => true })) is .Err(.Damaged { .. })
         for more in 65_400u64..65_700 {
             let longer = file.clone()
             longer.resize_u8(whole + more, 0)
@@ -361,6 +381,16 @@ test "a damaged revision is found and counted once wherever the stretches of the
         }
     }
     assert cases == 300
+}
+
+test "checking a content pack in windows gives the same answer for every length of the final word" {
+    let bytes: Vec<u8> = Vec.from_fn(SCAN_WINDOW * 2 + 8) { i => (i % 251).to_u8() }
+    for tail in 0..8 {
+        let used = 2 * SCAN_WINDOW + tail
+        let first = check_words(used.wrapping_mul(CHECK_MULTIPLIER), bytes[..SCAN_WINDOW])
+        let last = bytes[SCAN_WINDOW..used]
+        assert finish_check(check_words(first, last), last) == check_of(bytes[..used])
+    }
 }
 
 test "a root is recognised by its digest although it is read in pieces" {
@@ -417,11 +447,11 @@ test "format 1 has no name for the six newest tables" {
     assert !is_newer_than_first(.Form(530))
 }
 
-test "formats 1 and 6 to 8 are read and the others refused" {
-    for format in [1u32, 6, 7, 8] { assert format_of(header(format))? == format }
+test "formats 1 and 6 to 9 are read and the others refused" {
+    for format in [1u32, 6, 7, 8, 9] { assert format_of(header(format))? == format }
     for format in [2u32, 3, 4, 5] { assert (try format_of(header(format))) is .Err(.OlderFormat { format: told }) && told == format }
     assert (try format_of(header(0))) is .Err(.NotARecording)
-    assert (try format_of(header(9))) is .Err(.NewerFormat)
+    assert (try format_of(header(10))) is .Err(.NewerFormat)
     assert (try format_of(b"H4COLUMN and more")) is .Err(.DevelopmentBuild)
     assert (try format_of(b"BPRECO")) is .Err(.NoRevision)
     assert (try format_of(b"a text file")) is .Err(.NotARecording)

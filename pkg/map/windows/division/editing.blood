@@ -30,6 +30,8 @@ struct Editing {
     given: DivisionGiven
     around: view Around
     recorded: view record.tables.base.TemplateLayout
+    /// For a saved copy its last layout is the starting price, while its clicks still replay from the recording.
+    saved: Option<record.tables.base.TemplateLayout> = .None
     /// The designs that it forbids now.
     excluded: Vec<u64>
     limits: Limits
@@ -49,13 +51,21 @@ fn Editing.of(given: DivisionGiven, around: Around, recorded: record.tables.base
     if editing.content_totals(recorded) is .Some(totals) && around.template.settings is .Ok(settings) {
         editing.is_sure = [totals[MANPOWER] == settings.total_manpower.to_i64(), totals[TRAINING] == settings.training_time.to_i64(), totals[COMMAND_POWER] == settings.command_power_cost]
     }
+    if view_.saved_edit is .Some(_) && (try Edit.read(view_.saved_edit)) is .Ok(saved) {
+        editing.saved = .Some(editing.layout(saved))
+    }
     editing
 }
 /// The designs that the template forbids with the changes.
 fn excluded_now(edit: Edit, template: Template) -> Vec<u64> { if edit.excluded is .Some(own) { own.clone() } else { template.excluded.clone() } }
 fn offered(given: DivisionGiven, around: Around, designer: facts.land.Designer, unlocked_only: bool) -> Result<Vec<Listed>, str> {
     let support = designer.support_category()?
-    let listed = listing(around.units, around.template.locals_of, support, unlocked_only, { token => designer.word(given.hour.tables, token) })?
+    let legacy = unlocked_only && !around.unlocks.is_empty()
+    let listed = listing(around.units, around.template.locals_of, support, unlocked_only && !legacy, { token => designer.word(given.hour.tables, token) })?
+    if legacy {
+        let .Ok(sheets) = given.content.sheets else { return .Err(NO_RULES) }
+        listed = [own.clone() for own in listed if sheets.subunit(own.key) is .Some(unit) && around.unlocks[0].allows(own, unit.sheet, given.facts)]
+    }
     // Without that every unit counts as one that can be equipped.
     if unlocked_only && !around.supply.is_empty() { for own in mut listed { own.fielding = around.supply[0].fielding(own.wants) } }
     .Ok(listed)
@@ -143,11 +153,14 @@ fn Editing.state(editing: Editing, layout: record.tables.base.TemplateLayout, sl
 /// The unit in every free battalion's place of a column, from a square on.
 fn Editing.fill_column(editing: Editing, edit: Edit, r#from: Slot, unit: Unit, rows: u32) -> Edit { edit.filled(r#from, unit, rows, { next, slot => editing.state(editing.layout(next), slot) == .Addable }) }
 
+fn Editing.original(editing: Editing) -> view record.tables.base.TemplateLayout from { editing } {
+    if editing.saved is .Some(layout) { layout } else { editing.recorded }
+}
 fn Editing.cost(editing: Editing, layout: record.tables.base.TemplateLayout) -> Result<i64, str> {
-    match editing.rules { .Ok(rules) => cost_of(editing.recorded, layout, editing, rules), .Err(why) => .Err(why.clone()) }
+    match editing.rules { .Ok(rules) => cost_of(editing.original(), layout, editing, rules), .Err(why) => .Err(why.clone()) }
 }
 fn Editing.step_cost(editing: Editing, kind: u8, current: record.tables.base.TemplateLayout, proposed: record.tables.base.TemplateLayout) -> Result<i64, str> {
-    match editing.rules { .Ok(rules) => cost_of_step(kind, editing.recorded, current, proposed, editing, rules), .Err(why) => .Err(why.clone()) }
+    match editing.rules { .Ok(rules) => cost_of_step(kind, editing.original(), current, proposed, editing, rules), .Err(why) => .Err(why.clone()) }
 }
 
 // The figures

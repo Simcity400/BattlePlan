@@ -225,6 +225,10 @@ def prove(probe: Path) -> None:
         old = {
             home / "scene-pipeline-cache.bin": b"BPPCA001" + bytes(33),
             home / "shader-cache/v2" / (HEX32 * 2 + ".bin"): frame,
+            home / "artwork" / (HEX32 + ".png"): b"png",
+            home / "viewer/content-hashes-v3.bin": frame,
+            home / "viewer/localisation-english-battleplan.bin": b"loc",
+            home / "viewer/fact-chunks" / (HEX32 * 2): b"chunk",
             home / "viewer/map-cache/executable/installed-tables.bin": frame,
             stacks / ".locks/1ab": b"",
             stack / "installed-none/derived/0.bin": frame,
@@ -233,7 +237,7 @@ def prove(probe: Path) -> None:
             stack / f"installed-{HEX32[:16]}-{HEX32[:16]}/derived/b.bin": frame,
         }
         keep = {
-            home / "viewer/content-hashes-v3.bin": frame,
+            home / "viewer/content-hashes-v4.bin": frame,
             home / "viewer/content-hashes.lock": b"",
             home / "pipelines.bin": b"BPPCA001" + bytes(33),
             home / "captures/a.battleplan": b"campaign",

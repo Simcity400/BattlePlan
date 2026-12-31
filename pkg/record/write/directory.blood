@@ -42,7 +42,7 @@ priv fn push_epoch_part(mut out: std.bytes.Bytes, first: i32, part: record.file.
 fn push_epoch_entry(mut out: std.bytes.Bytes, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) {
     push_hour(mut out, entry.first)
     push_span(mut out, entry.first, entry.last)
-    push_flag(mut out, entry.closed())
+    out.push_byte(entry.standing())
     record.codec.push_varint_u64(mut out, entry.keys.to_u64())
     record.codec.push_varint_u64(mut out, entry.changes.to_u64())
     record.codec.push_varint_u64(mut out, parts.len())
@@ -141,7 +141,13 @@ priv fn push_declaration(mut out: std.bytes.Bytes, table: record.file.TableDirec
         out.push_byte(kind_tag(column.kind))
         out.push_byte(column.class)
     }
-    push_no_extensions(mut out)
+    let .Some(digest) = table.made_by else {
+        push_no_extensions(mut out)
+        return
+    }
+    record.codec.push_varint_u64(mut out, 1)
+    out.push_byte(record.file.MADE_BY)
+    push_blob(mut out, digest)
 }
 
 priv fn push_parent(mut out: std.bytes.Bytes, parent: record.file.Parent) {

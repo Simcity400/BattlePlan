@@ -9,8 +9,8 @@ pub struct Manner {
     pub groups: Grouping
     /// The most bytes of pieces that the next compaction may have to take up again.
     pub budget: u64
-    /// Whether runs that ended are cut anew for whoever reads them: columns that somebody reads get more states, and what is read together lies together.
-    pub recuts: bool = false
+    /// How runs that ended are cut anew for whoever reads them, if they are: columns that somebody reads get more states or pages, and what is read together lies together.
+    pub recuts: Option<Shares> = .None
 }
 
 /// The bytes of pieces that Rust's recorder leaves.
@@ -42,8 +42,9 @@ pub fn lay_out(container: record.file.Container, begun: Begun, manner: Manner, g
 
 /// Plans a stretch of finished runs (and trailing facts/named sections on the final stretch) for streaming pack.
 /// Runs listed in `packed_runs` keep their already-packed recorded sections as raw copies without recutting or recompressing.
-fn plan_stretch(container: record.file.Container, from: u64, stretch_runs: [u32], is_last: bool, packed_runs: [u32], mut unpacker: record.file.Unpacker, stop: Stop) -> Laying needs { Writing } fails { NotWritten } {
-    let laying = Laying.over(container, Begun { length: container.length, from }, Manner { ends: true, groups: .ByReader, budget: 0, recuts: true })
+fn plan_stretch(container: record.file.Container, shares: Shares, from: u64, stretch_runs: [u32], is_last: bool, packed_runs: [u32], mut unpacker: record.file.Unpacker, stop: Stop) -> Laying needs { Writing } fails { NotWritten } {
+    let laying = Laying.over(container, Begun { length: container.length, from }, Manner { ends: true, groups: .ByReader, budget: 0 })
+    laying.keeps_epochs = !UPGRADE_RECORDINGS
     for listed in container.runs {
         stop.check()?
         let ended = !container.root.open.any({ run => run.run == listed.run })
@@ -52,8 +53,9 @@ fn plan_stretch(container: record.file.Container, from: u64, stretch_runs: [u32]
         let directory = if has_run(packed_runs, listed.run) {
             laying.carry_packed_run(container, held, mut unpacker, stop)?
         } else {
-            laying.regroups = lies_behind(container, held, laying.from, mut unpacker)?
-            laying.cuts = if laying.regroups { cuts_within(container, held, mut unpacker, stop)? } else { Cuts.none() }
+            laying.regroups = !laying.keeps_epochs && lies_behind(container, held, laying.from, mut unpacker)?
+            laying.cuts = if laying.regroups { cuts_within(container, held, shares, mut unpacker, stop)? } else { Cuts.none() }
+            laying.shares = if laying.regroups { shares } else { SHARES }
             laying.lay_run(container, held, true, mut unpacker, stop, { => true })?
         }
         let extent = laying.add(.Final, .Directory(directory))
@@ -267,8 +269,14 @@ priv fn plan(container: record.file.Container, begun: Begun, manner: Manner, mut
         let ended = !container.root.open.any({ run => run.run == listed.run })
         if ended && (listed.directory is .None || (listed.directory is .Some(extent) && extent.offset < from)) { continue }
         let held = container.run_directory(listed, mut unpacker) catch { why => fail .Held(why) }
-        laying.regroups = manner.recuts && ended && lies_behind(container, held, from, mut unpacker)?
-        laying.cuts = if laying.regroups { cuts_within(container, held, mut unpacker, stop)? } else { Cuts.none() }
+        laying.regroups = false
+        laying.cuts = Cuts.none()
+        laying.shares = SHARES
+        if manner.recuts is .Some(shares) && ended && lies_behind(container, held, from, mut unpacker)? {
+            laying.regroups = true
+            laying.cuts = cuts_within(container, held, shares, mut unpacker, stop)?
+            laying.shares = shares
+        }
         let directory = laying.lay_run(container, held, ended, mut unpacker, stop, go_on)?
         if ended {
             let extent = laying.add(.Final, .Directory(directory))
@@ -293,16 +301,22 @@ priv fn lies_behind(container: record.file.Container, directory: record.file.Run
     !uses_of(directory, pages, .Rows).any({ used => used.extent.offset < from })
 }
 
-/// Where the epochs of a run are cut. The new states take no more than some hundredths of what the run itself takes.
-priv fn cuts_within(container: record.file.Container, directory: record.file.RunDirectory, mut unpacker: record.file.Unpacker, stop: Stop) -> Cuts needs { Writing } fails { NotWritten } {
+/// Where the epochs of a run are cut, and which of them are pages. The new states take no more than some hundredths of what the run itself takes.
+priv fn cuts_within(container: record.file.Container, directory: record.file.RunDirectory, shares: Shares, mut unpacker: record.file.Unpacker, stop: Stop) -> Cuts needs { Writing } fails { NotWritten } {
     let pages = pages_of(container, directory, mut unpacker) catch { why => fail .Held(why) }
     let seen: Set<u64> = Set.new()
     let bytes: u64 = 0
     for used in uses_of(directory, pages, .Rows) { if seen.insert(used.extent.offset) { bytes += used.extent.stored.to_u64() } }
-    let kappa = SHARES.kappa
+    let kappa = shares.kappa
+    // Nobody is told how far this is.
+    let progress = Progress.new()
+    let told = RunPart { progress, own: 0, all: 1 }
     loop {
-        let cuts = plan_cuts(container, directory, kappa, stop)?
-        if kappa >= SHARES.kappa << DOUBLINGS || cuts.added <= cuts.had + bytes / 100 * MOST_STATES { return cuts }
+        let cuts = plan_cuts(container, directory, shares, kappa, told, stop)?
+        if kappa >= shares.kappa << DOUBLINGS || cuts.added <= cuts.had + bytes / 100 * shares.states {
+            cuts.make(container, directory, shares, kappa, .None, told, stop)?
+            return cuts
+        }
         kappa *= 2
     }
 }
@@ -350,7 +364,7 @@ fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move dir
             laying.recut_table(container, directory.tables[number], first, mut table, mut unpacker, stop)?
             // The pages of the file name epochs that are no more.
             for column in mut directory.tables[number].columns { column.years = [] }
-        } else if ended && laying.ends { laying.split_table(container, directory.tables[number], first, mut table, mut unpacker, stop)? }
+        } else if ended && laying.ends && !laying.keeps_epochs { laying.split_table(container, directory.tables[number], first, mut table, mut unpacker, stop)? }
         laying.bundle(directory.tables[number], mut table, roles)
         laying.pack_table(directory.tables[number], mut table, roles)
         if is_finding {

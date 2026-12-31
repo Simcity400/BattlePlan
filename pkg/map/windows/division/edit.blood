@@ -27,6 +27,8 @@ enum Menu {
 
 @derive(Eq)
 struct Edit {
+    /// Create Empty starts from the country's grid sizes with all three grids clear.
+    blank: bool = false
     /// One after the other. None takes the unit out, and those below it move up.
     changes: Vec<(Slot, Option<Unit>)> = []
     /// The choice of units, open for a square, in one of its groups.
@@ -48,6 +50,12 @@ struct Edit {
     excluded: Option<Vec<u64>> = .None
 }
 
+/// The template list shows each copy with its own choice of symbol.
+pub fn saved_symbol(text: str) -> Option<i32> {
+    let .Ok(edit) = try Edit.read(.Some(text.clone())) else { return .None }
+    edit.icon
+}
+
 priv fn malformed(why: str) -> map.windows.host.Unshown { .Refused("The division designer's view string is malformed ($why)") }
 
 /// None is the recorded template. The empty text is no text of this window, as in the Rust app.
@@ -56,6 +64,7 @@ fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } {
     let root = std.json.Value.parse(own) catch { bad => fail malformed(bad.format()) }
     if !root.is_object() { fail malformed("it is no object") }
     let edit = Edit {}
+    if given(root, "blank") is .Some(own) { edit.blank = own.as_bool() ?? fail malformed("blank") }
     if root.get_view("e") is .Some(list) { edit.changes = changes_of(list) ?? fail malformed("e") }
     if given(root, "o") is .Some(open) { edit.open = .Some(open_of(open) ?? fail malformed("o")) }
     if root.get_view("f") is .Some(fill) { edit.fill = fill.as_bool() ?? fail malformed("f") }
@@ -150,6 +159,7 @@ priv fn menu_of(value: std.json.Value) -> Option<Menu> {
 /// The fields in the order of the Rust struct, those that say nothing left out.
 fn Edit.text(edit: Edit) -> str {
     let out = "{"
+    if edit.blank { push_field(mut out, "blank", "true") }
     if !edit.changes.is_empty() {
         name_field(mut out, "e")
         out.push("[")
@@ -242,6 +252,11 @@ fn Edit.without_column(edit: Edit, layout: record.tables.base.TemplateLayout, co
 /// The recorded template with the changes, for when nothing is known of its units.
 fn Edit.plain_layout(edit: Edit, recorded: record.tables.base.TemplateLayout) -> record.tables.base.TemplateLayout {
     let layout = recorded.clone()
+    if edit.blank {
+        for at in 0..layout.regiments.cells.len() { layout.regiments.cells[at] = FREE }
+        for at in 0..layout.support.cells.len() { layout.support.cells[at] = FREE }
+        for at in 0..layout.regimental_support.cells.len() { layout.regimental_support.cells[at] = FREE }
+    }
     for (slot, unit) in edit.changes { let _ = change_layout(mut layout, slot, unit) }
     layout
 }

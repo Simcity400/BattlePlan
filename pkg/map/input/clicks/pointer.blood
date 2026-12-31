@@ -54,10 +54,10 @@ pub fn cursor_of(order: content.units.unit_path.selected.cursor.OrderCursor) -> 
 
 /// Where the second button went down or up over the map.
 @derive(Copy, Eq)
-pub enum SecondOn { Ground, Icon, AirBase { province: u32, kind: i32 } }
-/// The second button, from down to up. It counts for a base only where it goes up on the one it went down on.
+pub enum SecondOn { Ground, Icon, AirBase { province: u32, kind: i32 }, Report(u64) }
+/// A base or report takes a click only when the button is released on the one it went down on.
 pub struct SecondButton { from: Option<SecondOn> = .None }
-/// `is_free`: no window lies there. The answer is where wings are sent, if the button went up.
+/// `is_free`: no window lies there. The answer is the target of a completed click.
 pub fn SecondButton.turn(mut own: SecondButton, is_down: bool, is_free: bool, on: SecondOn) -> Option<SecondOn> {
     if is_down {
         own.from = if is_free { .Some(on) } else { .None }
@@ -67,12 +67,13 @@ pub fn SecondButton.turn(mut own: SecondButton, is_down: bool, is_free: bool, on
     own.from = .None
     let .Some(from) = begun else { return .None }
     if !is_free { return .None }
-    if on == .Ground || (on is .AirBase { .. } && from == on) { .Some(on) } else { .None }
+    if on == .Ground || (on is .AirBase { .. } | .Report(_) && from == on) { .Some(on) } else { .None }
 }
 pub fn SecondButton.forget(mut own: SecondButton) { own.from = .None }
-/// The unit or the base that an icon stands for.
+/// Secondary clicks with their own action take precedence over orders.
 pub fn SecondOn.of(hit: Option<MapHit>, hits: MapHits) -> SecondOn {
     let .Some(own) = hit else { return .Ground }
+    if own is .SeaBattle(at) && hits.sea.battles[at.to_u64()].selection is .NavalResult(id) { return .Report(id) }
     if own is .Site(at) && hits.sea.sites[at.to_u64()].target is .AirBase { province, kind } { return .AirBase { province, kind: site_number(kind) } }
     .Icon
 }

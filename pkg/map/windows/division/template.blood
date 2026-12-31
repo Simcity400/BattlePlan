@@ -80,6 +80,32 @@ priv fn Template.take(mut template: Template, row: record.tables.domains.present
     template.width = if row.base_width is .Value(.Some(raw)) { .Ok(raw) } else { .Err(NO_WIDTH) }
     template.excluded = row.excluded_variants.clone()
 }
+/// Keep the country's dimensions and the kind of template. A new design has no
+/// battalions, deployed armies or equipment exclusions to charge for removing.
+fn Template.start_empty(mut template: Template) needs { facts.kit.Content } {
+    if template.layout is .Ok(layout) { template.layout = .Ok((Edit { blank: true }).plain_layout(layout)) }
+    template.subunits.clear()
+    template.excluded.clear()
+    template.model = .Some("")
+    template.model_category = .None
+    template.symbol = -1
+    template.unit = ""
+    template.width = .Ok(0)
+    if template.settings is .Ok(own) {
+        let settings = own.clone()
+        settings.total_manpower = 0
+        settings.training_time = 0
+        settings.command_power_cost = 0
+        settings.names_group = .None
+        settings.equipment_niche = 0
+        settings.locked = 0
+        settings.allow_new_equipment = 1
+        settings.allow_foreign_equipment = 1
+        if has_definitions() && facts.kit.Content.define("NCountry", "REINFORCEMENT_DIVISION_PRIORITY_DEFAULT") is .Ok(priority) { settings.priority = priority }
+        template.settings = .Ok(settings)
+    }
+}
+
 fn Template.is_hq(template: Template) -> bool { if template.settings is .Ok(own) { own.is_army_hq != 0 } else { false } }
 fn Template.is_locked(template: Template) -> bool { if template.settings is .Ok(own) { own.locked != 0 } else { false } }
 fn Template.priority(template: Template) -> Option<i32> { if template.settings is .Ok(own) { .Some(own.priority) } else { .None } }
@@ -101,13 +127,30 @@ fn symbol_of(symbol: i32, unit: str, form: map.windows.host.Form, given: map.gui
     form.first_sprite(given, ["GFX_div_templ_${own}_large"]) ?? instead
 }
 
-/// A country's tag at the hour, or an empty one.
-fn tag_of(frame: record.derive.Frame, country: u32) -> str {
-    let .Some(slot) = slot_of_country(frame, country) else { return "" }
+/// Only the country's own templates can clash with a name. Compare their displayed names exactly.
+fn name_taken(frame: record.derive.Frame, texts: content.texts.localisation.Localisation, template: Template, title: str, is_copy: bool, copies: [map.windows.host.SavedDesign]) -> bool fails { record.Invalid } {
+    let rows: Vec<record.tables.base.DivisionTemplateRow> = frame.complete()?
+    used_name(rows, texts, template, title, is_copy, copies)
+}
+fn used_name(rows: [record.tables.base.DivisionTemplateRow], texts: content.texts.localisation.Localisation, template: Template, title: str, is_copy: bool, copies: [map.windows.host.SavedDesign]) -> bool {
+    let name = game.text.trim(title)
+    for row in rows {
+        if row.owner != template.owner { continue }
+        if (is_copy || row.template != template.id) && shown_name(name_of(row), texts) == name { return true }
+        if copies.any({ own => own.name is .Some(held) && held == name && own.source == "template:${row.template}" }) { return true }
+    }
+    false
+}
+
+/// The country's tag and available command power at the same hour.
+fn country_of(frame: record.derive.Frame, country: u32) -> (str, Option<i64>) {
+    let .Some(slot) = slot_of_country(frame, country) else { return ("", .None) }
     let countries: Result<Vec<record.tables.domains.world.CountryRow>, record.Invalid> = try frame.complete()
-    let .Ok(rows) = countries else { return "" }
-    for row in rows { if row.canonical_slot == slot { return utf8_of(content.parser.c_string(row.tag)) ?? "" } }
-    ""
+    let .Ok(rows) = countries else { return ("", .None) }
+    for row in rows {
+        if row.canonical_slot == slot { return (utf8_of(content.parser.c_string(row.tag)) ?? "", .Some(row.command_power_raw)) }
+    }
+    ("", .None)
 }
 /// The place in the list of countries that a country's number stands for. None too when the links are not all there.
 fn slot_of_country(frame: record.derive.Frame, country: u32) -> Option<u32> {

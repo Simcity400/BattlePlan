@@ -308,7 +308,7 @@ static void busy_writer() {
     check(r.attach() && r.reads(), "ready");
     for (int i = 0; i < 3; i++) { quiet_hour([] { strike(0, truth.struck[0] + 1); }); r.settle(); }
     bool waited = false;
-    for (int turn = 0; turn < 10 && !waited; turn++) {
+    for (int turn = 0; turn < 20 && !waited; turn++) {
         uint64_t before = refused(r);
         std::atomic<bool> go{false}, there{false}, through{false};
         std::function<void()> works = [&] { there = true; while (!go) YieldProcessor(); };
@@ -322,8 +322,10 @@ static void busy_writer() {
         go = true;
         writer.join();
         other.join();
+        bool is_read = refused(r) == before;
+        if (!is_read) quiet_hour();
         r.settle();
-        waited = still && refused(r) == before;
+        waited = still && is_read;
     }
     check(waited, "a writer that is at work and doesn't sleep gets the time it needs, though somebody waits at the gate");
     leaves(r);

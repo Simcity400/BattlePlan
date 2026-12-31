@@ -35,6 +35,7 @@ pub struct Missing {
     /// Whether the tenures of the lines are to be made.
     tenures: bool = false
     newest: Vec<NewestDue> = []
+    widened: Vec<NewestDue> = []
     /// Whether the page has said whose rows and whose parts it asks (`Campaign.want_newest`).
     is_asked: bool = false
     /// Parts of findings, for widgets of the shown page that show one country or one division. `parted`: those that were swept and whose runs nobody has put together yet, or nothing where only
@@ -81,6 +82,8 @@ pub struct Missing {
 /// The newest rows of a log at an hour of a line. `has_some`: the first of them are there already, and the page is still to be made with its count.
 /// `battles`: so many are looked for. `asks`: the first pages that the page asks of it, once it has said so (`Campaign.want_newest`).
 struct NewestDue { dataset: facts.all.Dataset, line: record.hour.Line, hour: i32, battles: u64, has_some: bool = false, asks: Vec<facts.kit.PageAsk> = [] }
+struct TriedNewest { dataset: facts.all.Dataset, line: u64, hour: i32, asks: Vec<facts.kit.PageAsk>, had_rows: bool }
+priv fn TriedNewest.of(due: NewestDue, had_rows: bool) -> TriedNewest { TriedNewest { dataset: due.dataset, line: due.line.id, hour: due.hour, asks: due.asks.clone(), had_rows } }
 struct NewestLineDue { due: NewestDue, first_projects: bool, at_hand: Vec<facts.all.Found> = [] }
 priv fn NewestDue.is_same(due: NewestDue, other: NewestDue) -> bool { due.dataset == other.dataset && due.line.id == other.line.id && due.hour == other.hour }
 /// Whether nothing is asked of `due` that wasn't asked of this one.
@@ -139,7 +142,7 @@ pub fn Made.told(made: Made) -> str {
     if !made.datasets.is_empty() || !made.tenures.is_empty() { return "what ${made.datasets.len()} datasets hand on: ${std.text.join([own.descriptor().name.clone() for own in made.datasets], " ")}" }
     if !made.histories.is_empty() { return "a history over another line" }
     if !made.partless.is_empty() || made.found.any({ found => !found.parts.is_empty() }) { return "the part of a finding that is shown" }
-    if !made.tried.is_empty() { return "the newest rows of ${made.tried[0].descriptor().name}" }
+    if !made.tried.is_empty() { return "the newest rows of ${made.tried[0].dataset.descriptor().name}" }
     "what has landed"
 }
 /// Whether somebody still does a job for it.
@@ -211,11 +214,17 @@ priv fn Campaign.histories_due(campaign: Campaign) -> Vec<HistoryDue> {
     if campaign.lines.is_empty() { return due }
     let line: view record.hour.Line = campaign.lines[campaign.first_line()]
     for dataset in campaign.wanted_in_sight() {
-        if !dataset.is_history() || !campaign.is_made(dataset) || !campaign.has_findings(dataset) || campaign.histories_over.any({ own => own.dataset == dataset && own.line == line.id }) { continue }
+        if !campaign.lacks_history(dataset) { continue }
         let findings = dataset.findings()
         due.push(HistoryDue { dataset, line: line.to_owned(), found: [own.only(findings) for own in campaign.found], entries: campaign.brought_along(line, dataset) })
     }
     due
+}
+/// Whether a dataset is told as a history, everything is there for that over the shown line, and it is not put together yet.
+fn Campaign.lacks_history(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
+    if !dataset.is_history() || campaign.lines.is_empty() || !campaign.is_made(dataset) || !campaign.has_findings(dataset) { return false }
+    let line = campaign.lines[campaign.first_line()].id
+    !campaign.histories_over.any({ own => own.dataset == dataset && own.line == line })
 }
 /// What the line brings along for a dataset, copied.
 priv fn Campaign.brought_along(campaign: Campaign, line: record.hour.Line, dataset: facts.all.Dataset) -> Entries {
@@ -279,7 +288,7 @@ pub fn Missing.go_on_from(mut missing: Missing, move before: Missing) {
     missing.pieces = std.num.max(missing.pieces, before_pieces)
     if before.revision != missing.revision { return }
     let is_same = before.state == missing.state
-    let Missing { found, swept, lent, there, absent, flying, landed, given, loads, parted, .. } = move before
+    let Missing { found, swept, lent, there, absent, flying, landed, given, loads, parted, newest: before_newest, widened: before_widened, .. } = move before
     missing.loads = loads
     // What was lent for this list and what lay there are the same findings, so it does not matter which of the two stays.
     // Temperatures go by the game's files, which may be others in another state of the campaign.
@@ -300,8 +309,24 @@ pub fn Missing.go_on_from(mut missing: Missing, move before: Missing) {
     if !is_same { return }
     missing.landed = move landed
     missing.parted = move parted
+    for own in move before_widened { missing.remember_newest(move own) }
+    for own in move before_newest { if own.battles > own.dataset.newest_sought() || own.has_some { missing.remember_newest(move own) } }
+    for due in mut missing.newest {
+        if missing.widened.find_index({ held => held.is_same(due) && held.asks == due.asks }) is .Some(at) {
+            due.battles = std.num.max(due.battles, missing.widened[at].battles)
+            due.has_some = due.has_some || missing.widened[at].has_some
+        }
+    }
     // On its way to the campaign, and not missing any more once it is there.
     for own in given { if own.0 > missing.taken { missing.strike(own.1); missing.given.push(own.clone()) } }
+}
+priv fn Missing.remember_newest(mut missing: Missing, move due: NewestDue) {
+    if missing.widened.find_index({ held => held.is_same(due) && held.asks == due.asks }) is .Some(at) {
+        missing.widened[at].battles = std.num.max(missing.widened[at].battles, due.battles)
+        missing.widened[at].has_some = missing.widened[at].has_some || due.has_some
+        return
+    }
+    missing.widened.push(move due)
 }
 /// Nothing is made any more: gives back the copies of what the campaign has, which come anew with the next list. What was swept and not handed over stays, for nobody else has it, and so does
 /// what this list still names, such as the findings of a dataset that waits for the game's files: without its copy it would be swept once more as soon as anything comes.
@@ -322,6 +347,7 @@ priv fn Missing.strike(mut missing: Missing, what: Given) {
             missing.shown.retain { held => held != own }
             missing.others.retain { held => held != own }
             missing.newest.retain { held => held.dataset != own }
+            missing.widened.retain { held => held.dataset != own }
             missing.parts = [PartDue { asks: [asked.clone() for asked in due.asks if asked.dataset != own], ..due.clone() } for due in missing.parts]
             missing.parts.retain { due => !due.asks.is_empty() }
         }
@@ -330,7 +356,10 @@ priv fn Missing.strike(mut missing: Missing, what: Given) {
             missing.parts = [due.without(own.asks) for due in missing.parts]
             missing.parts.retain { due => !due.asks.is_empty() }
         }
-        .Newest(own) => { missing.newest.retain { held => !own.covers(held) } }
+        .Newest(own) => {
+            missing.newest.retain { held => !own.covers(held) }
+            missing.widened.retain { held => !own.covers(held) }
+        }
         .Tenures => missing.tenures = false
         .Orders(done) => {
             missing.orders.retain { held => !held.covered_by(done) }
@@ -408,7 +437,7 @@ pub struct Made {
     /// Parts that nobody can tell.
     partless: Vec<PartAsk> = []
     /// Of which the end of a run was asked for the newest rows, whether it could tell them or not.
-    tried: Vec<facts.all.Dataset> = []
+    tried: Vec<TriedNewest> = []
 }
 /// `all`: what it brings.
 fn Missing.piece(mut missing: Missing, all: [Given]) -> Made {
@@ -674,14 +703,26 @@ priv fn Missing.to_fly_for(mut missing: Missing, on: record.file.Recording, has_
     for due in missing.parts { for dataset in due.datasets() { if !together.contains(dataset) { together.push(dataset) } } }
     // Plan new part passes before `part_joins_due` removes ready swept parts from `missing.parted`.
     let parts_due: Vec<PartDue> = []
-    for due in missing.parts { if missing.part_to_fly(due) is .Some(own) { parts_due.push(PartDue { loads: missing.loads.clone(), beside: together.clone(), ..own }) } }
+    let width = std.tasks.Tasks.width()
+    let (room, is_first) = (missing.room_taken(on, width), !missing.is_passing())
+    for due in missing.parts {
+        let .Some(own) = missing.part_to_fly(due) else { continue }
+        let cost = part_room(on, own, width)
+        let runs = std.num.min(own.line.stretches.len(), width)
+        while runs > 0 && !fits(room + cost * runs) { runs -= 1 }
+        // One goes in any case, so that the page always comes; the others follow as soon as something has landed.
+        if runs == 0 && !is_first { continue }
+        is_first = false
+        room += cost * std.num.max(runs, 1)
+        parts_due.push(PartDue { loads: missing.loads.clone(), beside: together.clone(), at_once: std.num.max(runs, 1), ..own })
+    }
     for own in move missing.part_joins_due() {
         let PartJoinDue { due, parts, beside } = move own
         aims.push(.PartJoin(PartJoinDue { due: PartDue { beside: together.clone(), ..due }, parts: move parts, beside: move beside }))
     }
     // Collect held reads and sweeps before `joins_due` moves ready findings out of `missing.found`.
     let held_page = missing.held_due(on, missing.shown, missing.page(), missing.tenures, has_said)
-    let of_page = missing.page_sweeps(on, has_said, fits)
+    let of_page = missing.page_sweeps_beside(on, has_said, width, fits, room, is_first)
     for own in move missing.joins_due(missing.shown, missing.tenures) { aims.push(.Join(JoinDue { beside: together.clone(), ..move own })) }
     for own in move missing.histories_to_fly() { aims.push(.History(move own)) }
     for own in move held_page { aims.push(.Held(HeldDue { beside: together.clone(), ..move own })) }
@@ -830,13 +871,57 @@ pub fn Missing.ahead(missing: Missing, is_drawing: bool) -> Ahead {
             }
         }
     }
-    let is_awaited = missing.is_awaited() || missing.is_asked && (!missing.shown.is_empty() || missing.tenures || !missing.orders.is_empty() || !missing.newest.is_empty() || !missing.histories.is_empty() || missing.has_part_ready() || missing.parts.any({ due => !due.awaits }))
+    let is_awaited = missing.is_awaited() || missing.is_asked && (!missing.shown.is_empty() || missing.tenures || !missing.orders.is_empty() || !missing.newest.is_empty() || !missing.histories.is_empty() || !missing.columns.is_empty() || missing.epochs || missing.has_part_ready() || missing.parts.any({ due => !due.awaits }))
     if missing.works_ahead() && (is_drawing || is_awaited) { .Waits } else { .GoesOn }
 }
 /// Whether somebody does something that the shown page waits for.
-pub fn Missing.is_awaited(missing: Missing) -> bool { missing.flying.any({ own => !own.is_ahead && !own.is_before }) }
-/// Estimated working memory in bytes of one sweep pass over a run: key tables, live cells, log blocks, and the active stretch working set
-/// (multiplied by parallel stretch workers for findings swept in parts).
+pub fn Missing.is_awaited(missing: Missing) -> bool { missing.flying.any({ own => !own.is_ahead && (!own.is_before || missing.waits_for_flight(own)) }) }
+priv fn Missing.waits_for_flight(missing: Missing, own: Flight) -> bool {
+    let page = missing.page()
+    if own.state != missing.state {
+        return match own.what {
+            .Sweep(pass) => pass.findings.any({ finding => finding.serves(page) })
+            .Join(due) => due.datasets.any({ dataset => missing.shown.contains(dataset) }) || (due.tenures && missing.tenures) || page.any({ finding => due.holds_finding(finding) })
+            _ => false
+        }
+    }
+    match own.what {
+        .Sweep(pass) => pass.findings.any({ finding => finding.serves(page) })
+        .Held(due) => due.datasets.any({ dataset => missing.shown.contains(dataset) }) || page.any({ finding => due.reads_one(finding) })
+        .Join(due) => due.datasets.any({ dataset => missing.shown.contains(dataset) }) || (due.tenures && missing.tenures) || page.any({ finding => due.holds_finding(finding) })
+        .Part(due) => missing.parts.any({ held => held.is_of(due) })
+        .PartJoin(part) => missing.parts.any({ held => held.is_of(part.due) })
+        .History(due) => missing.histories.any({ held => held.dataset == due.dataset && held.line.id == due.line.id })
+        .Newest(due) => missing.newest.any({ held => held.is_same(due) })
+        .NewestLine(due) => missing.newest.any({ held => held.is_same(due.due) })
+        .Columns(due) => due.any({ item => missing.columns.any({ held => held.is_same(item) }) })
+        .Orders { due, .. } => due.any({ item => missing.orders.any({ held => held.covered_by(item) }) })
+        .Epochs(_) => missing.epochs
+    }
+}
+/// Whether somebody goes through a run now.
+priv fn Missing.is_passing(missing: Missing) -> bool { missing.flying.any({ own => own.what is .Sweep(_) | .Part(_) }) }
+/// What the passes that go on may take together.
+priv fn Missing.room_taken(missing: Missing, on: record.file.Recording, width: u64) -> u64 {
+    let room: u64 = 0
+    for own in missing.flying {
+        match own.what {
+            .Sweep(sweep) => room += sweep_room(on, sweep, width)
+            .Part(due) => room += part_room(on, due, width) * std.num.min(std.num.min(due.line.stretches.len(), due.at_once), width)
+            _ => {}
+        }
+    }
+    room
+}
+/// What a pass for some countries takes in the run where it takes most.
+priv fn part_room(on: record.file.Recording, due: PartDue, width: u64) -> u64 {
+    let most: u64 = 0
+    for stretch in due.line.stretches {
+        if on.runs.find_index({ run => run.directory.run == stretch.run }) is .Some(place) { most = std.num.max(most, sweep_room(on, RunSweep { place, hours: 0, findings: due.findings.clone() }, width)) }
+    }
+    most
+}
+/// About what one pass over a run takes: its tables and the logs, for each of the stretches that go side by side, and what they have heard of the rest.
 fn sweep_room(on: record.file.Recording, sweep: RunSweep, width: u64) -> u64 {
     if sweep.place >= on.runs.len() { return 0 }
     let run: view record.file.Run = on.runs[sweep.place]
@@ -864,15 +949,8 @@ fn sweep_room(on: record.file.Recording, sweep: RunSweep, width: u64) -> u64 {
         }
     }
     let raw = record.file.raw_bytes_of(move extents)
-    let is_parted = sweep.findings.len() == 1 && (sweep.findings[0] is .TradeRates | .OwnWars | .EventChoices | .EquipmentTypeNames)
-    if is_parted {
-        let max_parts = std.num.max(width, 1)
-        let parts = if has_unheld_years { max_parts } else { std.num.min(max_parts, raw / 200_000 + 1) }
-        let per_stretch = if has_unheld_years { facts.sweep.STRETCH_BYTES } else { std.num.min(raw / parts, facts.sweep.STRETCH_BYTES) }
-        return parts * (keys_and_cells + per_stretch * 4) + log_bytes
-    }
-    let per_stretch = if has_unheld_years { facts.sweep.STRETCH_BYTES } else { std.num.min(raw, facts.sweep.STRETCH_BYTES) }
-    keys_and_cells + per_stretch * 4 + log_bytes
+    let parts = if sweep.findings.len() == 1 { std.num.max(sweep.findings[0].stretches(std.num.max(width, 1)), 1) } else { 1 }
+    keys_and_cells * parts + facts.sweep.room_to_hear(if has_unheld_years { facts.sweep.STRETCH_BYTES } else { raw }, parts) + log_bytes
 }
 /// Passes over runs for what the recording was asked for and doesn't hold. Those of the shown page have one finding each (`page_sweeps`); what other pages lack goes in one pass for each run. The longest
 /// run comes first, and shorter ones go beside it as long as together they come to no more hours than that one and fit in memory.
@@ -881,13 +959,8 @@ priv fn Missing.sweeps_for(missing: Missing, on: record.file.Recording, needed: 
     let room: u64 = 0
     for run in on.runs { room = std.num.max(room, hours_of_run(run)) }
     let width = std.tasks.Tasks.width()
-    let (flying, in_flight_bytes): (Vec<u64>, u64) = ([], 0)
-    for own in missing.flying {
-        if own.what is .Sweep(sweep) {
-            flying.push(sweep.hours)
-            in_flight_bytes += sweep_room(on, sweep, width)
-        }
-    }
+    let (flying, in_flight_bytes): (Vec<u64>, u64) = ([], missing.room_taken(on, width))
+    for own in missing.flying { if own.what is .Sweep(sweep) { flying.push(sweep.hours) } }
     let candidates = beside(move sweeps, flying, room)
     let chosen: Vec<RunSweep> = []
     for own in move candidates {
@@ -914,18 +987,11 @@ priv fn Missing.lacking(missing: Missing, on: record.file.Recording, needed: Vec
 }
 /// The passes of the shown page that may begin now: one finding of one run each, all runs side by side, as many as threads and available memory carry.
 /// What a widget waits for comes first, and last those findings whose log shows its newest rows before they are there.
-priv fn Missing.page_sweeps(missing: Missing, on: record.file.Recording, takes_all: bool, fits: (u64) -> bool) -> Vec<RunSweep> needs { std.tasks.Tasks } {
-    missing.page_sweeps_with(on, takes_all, std.tasks.Tasks.width(), fits)
-}
-fn Missing.page_sweeps_with(missing: Missing, on: record.file.Recording, takes_all: bool, width: u64, fits: (u64) -> bool) -> Vec<RunSweep> {
-    let (flying_page, all_flying, in_flight_bytes): (u64, u64, u64) = (0, 0, 0)
-    for own in missing.flying {
-        if own.what is .Sweep(sweep) {
-            all_flying += 1
-            if !own.is_ahead { flying_page += 1 }
-            in_flight_bytes += sweep_room(on, sweep, width)
-        }
-    }
+fn Missing.page_sweeps_with(missing: Missing, on: record.file.Recording, takes_all: bool, width: u64, fits: (u64) -> bool) -> Vec<RunSweep> { missing.page_sweeps_beside(on, takes_all, width, fits, missing.room_taken(on, width), !missing.is_passing()) }
+/// `room`: what the passes take that go on, with those that begin beside these. `is_first`: there is none.
+priv fn Missing.page_sweeps_beside(missing: Missing, on: record.file.Recording, takes_all: bool, width: u64, fits: (u64) -> bool, room: u64, is_first: bool) -> Vec<RunSweep> {
+    let (flying_page, in_flight_bytes): (u64, u64) = (0, room)
+    for own in missing.flying { if own.what is .Sweep(_) && !own.is_ahead { flying_page += 1 } }
     let slots = width.saturating_sub(flying_page)
     if slots == 0 { return [] }
     let sweeps: Vec<RunSweep> = []
@@ -935,7 +1001,7 @@ fn Missing.page_sweeps_with(missing: Missing, on: record.file.Recording, takes_a
     for own in move ordered {
         if chosen.len() >= slots { break }
         let cost = sweep_room(on, own, width)
-        if (all_flying == 0 && chosen.is_empty()) || fits(in_flight_bytes + cost) {
+        if (is_first && chosen.is_empty()) || fits(in_flight_bytes + cost) {
             in_flight_bytes += cost
             chosen.push(move own)
         }
@@ -1016,7 +1082,7 @@ priv fn Job.cargo(move job: Job, on: record.file.Recording, hours: record.hour.H
             let unpacker = on.container.unpacker()
             defer unpacker.close()
             let runs: Vec<u32> = [stretch.run for stretch in due.line.stretches]
-            let found = facts.all.find_part(on, runs, due.line.joins, due.findings, due.focus(), stop, mut unpacker) catch { why => fail unmade_of(runs[0], why) }
+            let found = facts.all.find_part(on, runs, due.line.joins, due.findings, due.focus(), stop, mut unpacker, due.at_once) catch { why => fail unmade_of(runs[0], why) }
             let .Some(own) = move found else {
                 on.container.answered(since) catch { why => fail unread(why) }
                 return .Part(.None)
@@ -1165,34 +1231,48 @@ fn Missing.take_landed(mut missing: Missing, move landed: Landed) fails { Unmade
             let .Ok(due) = move (try missing.newest.remove(at)) else { return }
             let same_asks = due.asks == sent.asks
             if told is .None && is_all {
+                if !same_asks {
+                    missing.newest.push(NewestDue { battles: due.dataset.newest_sought(), ..due })
+                    return
+                }
                 let none: Vec<facts.all.Found> = []
                 let made = missing.piece([.Newest(due.clone())])
-                missing.landed.push(Made { found: none, tried: [due.dataset], ..move made })
+                missing.landed.push(Made { found: none, tried: [TriedNewest.of(due, false)], ..move made })
                 return
             }
-            let .Some(rows) = move told else { missing.newest.push(NewestDue { battles: sent.battles * 4, ..due }); return }
+            let .Some(rows) = move told else {
+                let next = NewestDue { battles: sent.battles * 4, ..due }
+                missing.remember_newest(next.clone())
+                missing.newest.push(next)
+                return
+            }
             if same_asks && is_enough {
                 let made = missing.piece([.Newest(due.clone())])
-                missing.landed.push(Made { found: newest_in_runs(missing.found, due.line, move rows), tried: [due.dataset], ..move made })
+                missing.landed.push(Made { found: newest_in_runs(missing.found, due.line, move rows), tried: [TriedNewest.of(due, true)], ..move made })
                 return
             }
-            missing.newest.push(NewestDue { battles: if same_asks { sent.battles * 4 } else { sent.battles }, has_some: true, ..due.clone() })
+            let next = NewestDue { battles: if same_asks { sent.battles * 4 } else { sent.battles }, has_some: true, ..due.clone() }
+            if same_asks { missing.remember_newest(next.clone()) }
+            missing.newest.push(next)
             if is_some {
                 let made = missing.piece([])
                 missing.landed.push(Made { found: newest_in_runs(missing.found, due.line, move rows), tried: [], ..move made })
             }
         }
         .NewestFirst(first) => if what is .NewestLine(own) && state == missing.state {
-            if missing.newest.find_index({ held => held.is_same(own.due) }) is .Some(place) { missing.newest[place].has_some = true }
+            if missing.newest.find_index({ held => held.is_same(own.due) }) is .Some(place) {
+                missing.newest[place].has_some = true
+                missing.remember_newest(missing.newest[place].clone())
+            }
             if move first is .Some(rows) {
-                let none: Vec<facts.all.Dataset> = []
                 let made = missing.piece([])
-                missing.landed.push(Made { found: newest_in_runs(missing.found, own.due.line, move rows), tried: none, ..move made })
+                missing.landed.push(Made { found: newest_in_runs(missing.found, own.due.line, move rows), tried: [], ..move made })
             }
         }
         .NewestLine(newest) => if what is .NewestLine(own) && state == missing.state {
+            let had_rows = !newest.is_empty()
             let made = missing.piece([.Newest(own.due.clone())])
-            missing.landed.push(Made { found: move newest, tried: [own.due.dataset], ..move made })
+            missing.landed.push(Made { found: move newest, tried: [TriedNewest.of(own.due, had_rows)], ..move made })
         }
         .Columns(kept) => if what is .Columns(due) && state == missing.state {
             let all: Vec<Given> = [.Columns(own.clone()) for own in due]
@@ -1308,8 +1388,9 @@ pub fn Campaign.take(mut campaign: Campaign, move made: Made) -> bool {
     }
     for own in swept { if !campaign.swept.contains(own) { campaign.swept.push(own) } }
     if !tenures.is_empty() || !orders.is_empty() { campaign.lines_landed = campaign.landings }
+    let shown_line: Option<u64> = if campaign.lines.is_empty() { .None } else { .Some(campaign.lines[campaign.first_line()].id) }
     for dataset in datasets { campaign.landed.insert(dataset, campaign.landings) }
-    for own in histories { campaign.landed.insert(own.dataset, campaign.landings) }
+    for own in histories { if shown_line == .Some(own.line) { campaign.landed.insert(own.dataset, campaign.landings) } }
     if !tenures.is_empty() { campaign.take_tenures(move tenures) }
     for own in move orders { campaign.take_orders(move own) }
     if !datasets.is_empty() {
@@ -1318,13 +1399,28 @@ pub fn Campaign.take(mut campaign: Campaign, move made: Made) -> bool {
         campaign.wants.parts.retain { own => !datasets.contains(own.dataset) }
     }
     for own in move histories {
+        if shown_line != .Some(own.line) { continue }
         campaign.histories_over.retain { held => held.dataset != own.dataset || held.line != own.line }
         campaign.histories_over.push(move own)
     }
     if datasets.contains(.WeatherTemperature) { campaign.drop_torn_temperatures() }
     if has_found && campaign.unshown == .LetGo { campaign.let_go_of_unwanted_findings() }
     for own in partless { if !campaign.wants.partless.contains(own) { campaign.wants.partless.push(own.clone()) } }
-    for dataset in tried { if !campaign.wants.tried.contains(dataset) { campaign.wants.tried.push(dataset) } }
+    let (place, asked) = campaign.wants.at ?? ((campaign.main_line() ?? LineIndex { index: 0 }).index, std.i32.MAX)
+    let current_at: Option<(u64, i32)> = if place < campaign.lines.len() {
+        let line: view record.hour.Line = campaign.lines[place]
+        .Some((line.id, std.num.min(asked, line.through())))
+    } else { .None }
+    for own in tried {
+        if current_at != .Some((own.line, own.hour)) { continue }
+        let covers = if !has_newest_job(own.dataset) {
+            true
+        } else {
+            let current_asks: Vec<facts.kit.PageAsk> = [ask.ask.clone() for ask in campaign.wants.newest if ask.dataset == own.dataset && ask.line == own.line]
+            if own.had_rows { current_asks.all({ ask => own.asks.contains(ask) }) } else { current_asks == own.asks }
+        }
+        if covers && !campaign.wants.tried.contains(own.dataset) { campaign.wants.tried.push(own.dataset) }
+    }
     campaign.wants.trouble = .None
     campaign.wants.made += 1
     campaign.wants.left = if left > 0 { left } else { campaign.count_left() }

@@ -1,0 +1,46 @@
+/// Country flags for game windows opened apart from the map.
+namespace map.gui.sprites
+
+/// The recorded slots need not be consecutive. Only countries that have rows take space in the window's list.
+pub struct ShieldSlots {
+    pub hour: i32
+    pub by_slot: Map<u32, u64>
+    pub countries: CountryFlags
+    pub refusal: Option<str> = .None
+}
+
+/// The file names are indexed once per host, when its first shield is asked for.
+pub struct Shields { pub small: Flags, pub large: Flags }
+pub fn Shields.open(layers: content.layers.Layers, defines: content.defines_values.Defines, limit: u32) -> Shields needs { map.world.Loading } fails { content.Failure } {
+    let FlagIndex { small, large, .. } = layers.kept_joined("flag-files", "1", { stack => .Ok(FlagIndex.read(stack)) })?
+    Shields {
+        small: Flags.from_index(move small, .Small, content.gui.flags.FlagSet.Small.cell(defines)?, limit)?
+        large: Flags.from_index(move large, .Normal, content.gui.flags.FlagSet.Normal.cell(defines)?, limit)?
+    }
+}
+pub fn WindowFlags.ask_country(flags: WindowFlags, keys: [str], mut wanted: Wanted) -> bool {
+    let small = flags.small.ask_country(keys, mut wanted)
+    let large = flags.large.ask_country(keys, mut wanted)
+    small || large
+}
+pub struct ShieldDelivery { small: FlagDelivery, large: FlagDelivery }
+pub fn Shields.read(flags: Shields, layers: content.layers.Layers, countries: [Vec<str>], art: Art, card: wgpu.Card, mut uploads: map.base.Uploads) -> ShieldDelivery needs { map.world.Loading } fails { wgpu.CardFault } {
+    let small = flags.small.read_at(layers, flags.small.unread_of(countries), { mut _ => () })
+    let large = flags.large.read_at(layers, flags.large.unread_of(countries), { mut _ => () })
+    errdefer small.release()
+    errdefer large.release()
+    small.light(flags.small, art, card, mut uploads)?
+    large.light(flags.large, art, card, mut uploads)?
+    ShieldDelivery { small, large }
+}
+pub fn Shields.take(mut flags: Shields, move delivery: ShieldDelivery, mut art: Art) {
+    let ShieldDelivery { small, large } = move delivery
+    for line in small.warnings { art.warnings.push(line.clone()) }
+    for line in large.warnings { art.warnings.push(line.clone()) }
+    flags.small.take(move small, mut art)
+    flags.large.take(move large, mut art)
+}
+pub fn ShieldDelivery.release(delivery: ShieldDelivery) needs { wgpu.Gpu } {
+    delivery.small.release()
+    delivery.large.release()
+}

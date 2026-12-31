@@ -160,6 +160,8 @@ pub struct Marked {
 @derive(Copy)
 pub struct ViewTurn {
     pub hour: i32
+    /// Where the clock is, in hours, when this picture stands at one before it.
+    pub hand: Option<f64> = .None
     /// How much of the hour has passed. Only light and figures between two hours ask for it. 0 in a drag.
     pub fraction: f32 = 0.0f32
     pub pace: Pace
@@ -179,6 +181,8 @@ pub struct ViewTurn {
     pub radar: bool = content.settings.map_display.option_defaults.RADAR
     /// The figure that a person walks as or flies. None for a camera without a body, and for eyes that look out of it.
     pub person: Option<PersonFigure> = .None
+    /// The plane that somebody has chosen to fly. It is read at once, for nobody sees it before its model is there.
+    pub flown: Option<map.units.EntityId> = .None
     pub leave_out: LeaveOut = LeaveOut {}
 }
 

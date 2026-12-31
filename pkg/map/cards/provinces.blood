@@ -599,7 +599,7 @@ priv fn Place.area(place: Place) -> Option<u32> { area_under(place.desk.given.wo
 fn area_under(world: map.world.World, province: u32) -> Option<u32> {
     if (try world.counters()) is .Ok(still) { return still.region(province) }
     // The strategic regions are part of the basis even when counters and movement rules failed to load.
-    map.windows.naval_combat.region_of(world, province)
+    map.windows.land_combat.host.province_region(world, province)
 }
 
 priv fn Place.air_region_lines(place: Place, wings: [u64], mut voice: Voice, mut names: CountryWords, mut out: map.base.Tooltip) {

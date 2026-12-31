@@ -9,13 +9,13 @@ priv fn text_or(bytes: [u8], what: str) -> str fails { content.Failure } {
 }
 
 /// The button in the window itself, or else in the containers in it.
-priv fn window_button(guis: content.gui.native.Guis, window: str, button: str, mut warnings: Vec<str>) -> view content.gui.native.Element from { guis } fails { content.Failure } {
+priv fn window_button(guis: content.gui.native.Guis, window: str, button: str, mut warnings: Vec<str>) -> content.gui.native.Element fails { content.Failure } {
     let element = kept_container_window(guis, window, mut warnings)?
     let .Some(child) = element.find_recursive(.Button, button) else { fail invalid("$window has no $button button") }
     let refusals = texts(element.refusals())
     for own in texts(child.refusals()) { refusals.push(own.clone()) }
     if refusals.len() > 0 { fail invalid("$window.$button: ${refusals.len()} GUI refusals: ${std.text.join(refusals, "; ")}") }
-    child
+    child.to_owned()
 }
 pub fn window_button_tooltip(guis: content.gui.native.Guis, window: str, button: str, mut warnings: Vec<str>) -> str fails { content.Failure } {
     let child = window_button(guis, window, button, mut warnings)?
@@ -64,19 +64,13 @@ priv fn icon_in(element: content.gui.native.Element, window: str, containers: [s
     (name, fields.frame)
 }
 /// The declaration of a window that the game keeps. A file that nobody can read to its end may hold another.
-priv fn kept_container_window(guis: content.gui.native.Guis, window: str, mut warnings: Vec<str>) -> view content.gui.native.Element from { guis } fails { content.Failure } {
-    let declared: Vec<str> = []
-    let kept: Option<u64> = .None
-    for at in 0..guis.files.len() {
-        for template in guis.files[at].1.templates() { if template.is_named(window) { declared.push(guis.files[at].0.clone()) } }
-        if guis.files[at].1.template(window) is .Some(_) { kept = .Some(at) }
-    }
+priv fn kept_container_window(guis: content.gui.native.Guis, window: str, mut warnings: Vec<str>) -> content.gui.native.Element fails { content.Failure } {
+    let (declared, kept) = guis.window_declarations(window)
     if declared.len() > 1 { warnings.push("$window is declared ${declared.len()} times (${std.text.join(declared, ", ")}); the native registry selects the kept declaration.") }
-    for at in kept ?? 0..guis.files.len() {
-        for refusal in guis.files[at].1.refusals() { if refusal.cause == .Unaligned { fail invalid("$window: GUI file ${guis.files[at].0} may register the window in its unread suffix: ${refusal.text()}") } }
+    if guis.unaligned_from(kept ?? 0) is .Some((path, refusal)) {
+        fail invalid("$window: GUI file $path may register the window in its unread suffix: ${refusal.text()}")
     }
-    let .Some(file) = kept else { fail invalid("no interface file declares a $window window") }
-    let .Some(element) = guis.files[file].1.template(window) else { fail invalid("no interface file declares a $window window") }
+    let .Some(element) = guis.template(window) else { fail invalid("no interface file declares a $window window") }
     if !(element.kind is .Container) { fail invalid("$window is ${element.kind.keyword()}, not the containerWindowType the game opens") }
     element
 }

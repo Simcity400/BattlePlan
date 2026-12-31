@@ -302,7 +302,18 @@ priv fn SeaRules.minimum(rules: SeaRules, area: u32) -> Result<i64, str> {
 /// slot, region and side.
 pub struct SupremacyDrawing { rules: SeaRules }
 pub fn SupremacyDrawing.new(move rules: SeaRules) -> SupremacyDrawing { SupremacyDrawing { rules } }
+/// None when some of them could not be read.
+priv fn SeaRules.digest(rules: SeaRules) -> Option<u32> {
+    let .Ok(minima) = rules.minima else { return .None }
+    let .Ok(ratio) = rules.ratio else { return .None }
+    let areas: Vec<u32> = [area for area in minima.keys_view()]
+    areas.sort()
+    let words: Vec<str> = ["$ratio"]
+    for area in areas { match minima.get_cloned(area) { .Some(.Ok(units)) => words.push("$area $units"), .Some(.Err(why)) => words.push("$area $why"), .None => {} } }
+    .Some(facts.sweep.digest_of(words))
+}
 impl facts.sweep.Drawing for SupremacyDrawing {
+    fn rules(drawing: SupremacyDrawing) -> Option<u32> { drawing.rules.digest() }
     fn looks_at(_drawing: SupremacyDrawing) -> Vec<facts.kit.Field> { [field for field in CONTROL_READS] }
     fn put_lines(mut drawing: SupremacyDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let control: view facts.kit.TableAt = past.at(facts.kit.NAVAL_REGION_CONTROL)
@@ -517,12 +528,13 @@ priv fn take_way(mut ways: Vec<TakenWay>, mut rows: Vec<u32>, row: u32, way: u32
     if way > 0 { let at = way.to_u64() - 1; ways[at].rows += 1; if ways[at].rows == 1 { is_other = true } }
     is_other
 }
-/// Goes on by an hour in which each table stands as before and no country has another slot. Whether the regions may be others.
-priv fn Ways.go_on(mut own: Ways, past: facts.sweep.Past, which: facts.kit.Which) -> bool {
+/// Goes on by an hour in which each table stands as before and no country has another slot. Whether the regions may be others. `is_unsure`: nobody knows some way, and the first row that takes such a one says why. Then
+/// any row that takes another way counts, also one that others take already.
+fn Ways.go_on(mut own: Ways, past: facts.sweep.Past, which: facts.kit.Which, is_unsure: bool = false) -> bool {
     let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
     let (clients, origins, routes): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.CONVOY_CLIENTS), past.at(facts.kit.RESOURCE_ORIGINS), past.at(facts.kit.TRADE_ROUTES))
     let last: (u32, Option<u32>) = (std.u32.MAX, facts.kit.slot_of(links, std.u32.MAX))
-    let is_other = false
+    let is_other = is_unsure && [facts.kit.CONVOY_CLIENTS, facts.kit.RESOURCE_ORIGINS].any({ table => !past.touched(table).is_empty() || !past.died(table).is_empty() })
     for row in past.touched(facts.kit.CONVOY_CLIENTS) { let way = own.place(client_way(clients, row), links, which, mut last); if take_way(mut own.ways, mut own.clients, row, way) { is_other = true } }
     for row in past.died(facts.kit.CONVOY_CLIENTS) { if take_way(mut own.ways, mut own.clients, row, 0) { is_other = true } }
     for row in past.touched(facts.kit.RESOURCE_ORIGINS) { let way = own.place(origin_way(origins, row), links, which, mut last); if take_way(mut own.ways, mut own.origins, row, way) { is_other = true } }
@@ -642,7 +654,7 @@ impl facts.sweep.Drawing for ConvoysDrawing {
         // Where a table is told again, or no longer, nothing of what was kept counts.
         let afresh = anew || !drawing.ways.is_known || [facts.kit.CONVOY_CLIENTS, facts.kit.RESOURCE_ORIGINS, facts.kit.TRADE_ROUTES].any({ table => past.moves(table).stood })
         if afresh { drawing.ways = Ways.at(past.tables, drawing.which) }
-        let has_moved = afresh || drawing.ways.go_on(past, drawing.which)
+        let has_moved = afresh || drawing.ways.go_on(past, drawing.which, !drawing.traffic.unknown.is_empty())
         let traffic = if afresh { Traffic.at(past.tables, drawing.which) } else if has_moved { drawing.ways.traffic(past.tables, drawing.which) } else { drawing.traffic.clone() }
         if anew || traffic.refused != drawing.traffic.refused || traffic.unknown != drawing.traffic.unknown {
             out.start_over()

@@ -47,7 +47,6 @@ priv fn production_made() -> Made {
         made.word(at + LINE_STATUS.offset, PRODUCTION)
         made.amount(at + LINE_COST.offset, 9_876_543_210)
         made.amount(at + LINE_SPEED.offset, -4_294_967_297)
-        made.amount(at + LINE_PRODUCED.offset, 5_123_456_789)
         made.word(at + ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.offset, LINE_VARIANT)
         made.word(at + ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID.offset, 0x1234_5678_0000_0095)
         made.number(at + LINE_ACTIVE.offset, 12)
@@ -93,7 +92,6 @@ test "lines keep their widths, their handles and their order" {
         requested_factories: 14
         cost_raw: 9_876_543_210
         speed_raw: -4_294_967_297
-        produced_raw: 5_123_456_789
         priority: 17
         amount: -1
         max_factories: 150

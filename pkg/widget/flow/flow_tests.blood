@@ -53,6 +53,31 @@ test "flows that cannot be drawn are refused by name" {
     turned.edges[0] = Edge { from: value.RowKey.of("r0"), to: value.RowKey.of("l0"), amount: widget.family.counted(1) }
     assert why_not(turned).contains("wrong side")
 }
+test "both sides of a flow stand still through play as long as the names have room, and have their own places at rest" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, 700.0, 400.0), measure: .None, foot: .None, list: widget.core.ListState {}, across: 0.0 }
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.cx().tokens)) } {
+            for is_playing in [true, false] {
+                let (_, first) = lay_flow(Given { now: trade(["Anna", "Bartholomew", "Carl"]), stamp: draw.marks.Stamp { bits: 1 }, is_playing }, room, .None, kit.cx())
+                let before = first.columns
+                let (_, second) = lay_flow(Given { now: trade(["Anna", "Bert", "Carl"]), stamp: draw.marks.Stamp { bits: 2 }, is_playing }, room, .Some(first), kit.cx())
+                assert (second.columns.left == before.left && second.columns.right == before.right && second.columns.left_label == before.left_label) == is_playing
+                // A longer one is written shorter while time plays, and gets its room at rest.
+                let (_, third) = lay_flow(Given { now: trade(["Anna", "Bartholomew the Elder of the Hill", "Carl"]), stamp: draw.marks.Stamp { bits: 3 }, is_playing }, room, .Some(second), kit.cx())
+                assert if is_playing { third.columns.left == before.left } else { third.columns.left_label > before.left_label }
+                // A picture that comes throws the layout away: what is kept of it leaves both sides where they are.
+                let (_, anew) = lay_flow(Given { now: trade(["Anna", "Bert", "Carl"]), stamp: draw.marks.Stamp { bits: 4 }, is_playing, held: .Some(third.held()) }, room, .None, kit.cx())
+                assert (anew.columns.left == before.left && anew.columns.right == before.right) == is_playing
+                // When time stops both sides stay, until a hand sets another hour.
+                let (_, stopped) = lay_flow(Given { now: trade(["Anna", "Bert", "Carl"]), stamp: draw.marks.Stamp { bits: 5 } }, room, .Some(anew), kit.cx())
+                assert (stopped.columns.left == before.left) == is_playing
+                let (_, set) = lay_flow(Given { now: trade(["Anna", "Bert", "Carl"]), stamp: draw.marks.Stamp { bits: 6 }, jumps: 1 }, room, .Some(stopped), kit.cx())
+                assert set.columns.left != before.left
+            }
+        }
+    }
+}
 test "flows do not glide into those with parts of another colour" {
     let (a, b) = (trade(["Anna"]), trade(["Anna"]))
     a.parts = [Part { key: "q", name: widget.family.named("Oil"), paint: .Some(.Series(1)) }]
@@ -60,4 +85,36 @@ test "flows do not glide into those with parts of another colour" {
     assert is_compatible(a, b)
     b.parts[0].paint = .Some(.Series(2))
     assert !is_compatible(a, b)
+}
+test "a node that goes takes its name with it in the same picture, and its ribbon fades" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let w = widget.core.Widget.new()
+        let laid: Option<Layout> = .None
+        let first: Option<Layout> = .None
+        for step in 1..3u64 {
+            let flow = trade(["Anna", "Bert", "Carl"])
+            if step == 2 {
+                flow.nodes[4].key = value.RowKey.of("new")
+                flow.edges[2].from = value.RowKey.of("new")
+            }
+            let own = Given { now: flow, stamp: draw.marks.Stamp { bits: step }, is_playing: true }
+            w.build(widget.family.framed(700.0, 400.0, own.picture()), mut laid, draw.marks.Fades { enter: 0.1, exit: 0.1 }, kit.cx(), kit.design, { room, move before, look =>
+                provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_flow(own, room, move before, look) }
+            }, { out, moves, _, l, _, look => draw_flow(own, l, mut out, mut moves, look) })
+            if step == 1 { if laid is .Some(l) { first = .Some(l.clone()) } }
+        }
+        let (.Some(was), .Some(now)) = (first, laid) else { assert false; return }
+        let (gone, faded): (u64, u64) = (0, 0)
+        for p in was.nodes {
+            if now.nodes.any({ own => own.group == p.group }) { continue }
+            for own in p.marks {
+                if !(own.mark is .Follow { .. } || own.mark is .Bar { .. }) { continue }
+                gone += 1
+                assert w.kept.sheet.slot_place(p.group.child("marks").child(own.at).child("eased")) == 0
+            }
+        }
+        for p in was.links { if !now.links.any({ own => own.group == p.group }) && w.kept.sheet.slot_place(p.group.child("slide")) != 0 { faded += 1 } }
+        assert gone >= 2 && faded == 1
+    }
 }

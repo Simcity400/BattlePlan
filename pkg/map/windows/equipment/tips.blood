@@ -20,35 +20,61 @@ fn Speaker.equipment_name(own: Speaker, key: str) -> str {
 }
 priv fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
 
-/// A line for each stat that a module changes: what it adds, what it brings into the mean, and what it multiplies by.
-fn Speaker.stat_lines(own: Speaker, group: content.names.equipment.design.StatGroup) -> Vec<str> {
-    let table = stat_table(own.words)
+/// The game prints the stat group in index order. The module's production
+/// cost follows manpower and mission groups in a paragraph of its own.
+priv fn Site.stat_lines(site: Site, group: content.names.equipment.design.StatGroup, mut missing: Vec<str>) -> Vec<str> {
+    let own = site.speaker()
     let touched: std.BTreeSet<u64> = std.BTreeSet.new()
     for term in group.add { let _ = touched.insert(term.index) }
     for term in group.average { let _ = touched.insert(term.index) }
     for term in group.multiply { let _ = touched.insert(term.index) }
     let lines: Vec<str> = []
-    touched.for_each { index => if index < table.len() { lines.push(own.stat_line(group, index, table[index].1, table[index].2)) } }
+    touched.for_each { index =>
+        if index < content.script.equipment_stats.BUILD_COST_IC_STAT && stat_row(own.words, index) is .Some(row) {
+            let increment: Option<i64> = .None
+            if term_of(group.add, index) is .Some(_) {
+                match (try site.module_increment(index)) {
+                    .Ok(value) => { increment = .Some(value) }
+                    .Err(why) => missing.push(why.why.clone())
+                }
+            }
+            let line = own.stat_line(group, index, row.1, row.2, increment)
+            if !line.is_empty() { lines.push(line) }
+        }
+    }
     lines
+}
+/// Only additive deck space is counted in air wings. Averages and factors
+/// already have the units the game displays.
+priv fn Site.module_increment(site: Site, index: u64) -> i64 fails { content.Refused } {
+    if index == CARRIER_SIZE { return site.whole("NAir", "CARRIER_SIZE_STAT_INCREMENT")?.to_i64() }
+    if index == SUBMARINE_CARRIER_SIZE { return site.whole("NAir", "SUBMARINE_CARRIER_SIZE_STAT_INCREMENT")?.to_i64() }
+    1
 }
 priv fn term_of(terms: [content.names.equipment.design.StatValue], index: u64) -> Option<i64> {
     let at = std.slice.find_index(terms, { term => term.index == index })?
     .Some(terms[at].value)
 }
-priv fn Speaker.stat_line(own: Speaker, group: content.names.equipment.design.StatGroup, index: u64, label: str, is_good: bool) -> str {
+@overflow(wrap)
+fn Speaker.stat_line(own: Speaker, group: content.names.equipment.design.StatGroup, index: u64, label: str, is_good: bool, increment: Option<i64>) -> str {
     let parts: Vec<str> = []
-    if term_of(group.add, index) is .Some(value) { parts.push(own.amount(label, value)) }
+    if increment is .Some(step) && term_of(group.add, index) is .Some(value) {
+        if index == 37 || index == 38 || index == 40 || index == 41 { parts.push(own.modifier(label, value, is_good)) }
+        else { parts.push(own.amount(label, value * step)) }
+    }
     if term_of(group.average, index) is .Some(value) {
-        let averaged = if module_text(own.texts, "EQUIPMENT_MODULE_STAT_AVERAGED", []) is .Some(text) { " $text" } else { "" }
+        let averaged = module_text(own.texts, "EQUIPMENT_MODULE_STAT_AVERAGED", []) ?? ""
         parts.push("${own.amount(label, value)}$averaged")
     }
-    if term_of(group.multiply, index) is .Some(value) {
-        let arguments: Vec<(str, content.texts.localisation.Argument)> = [("VALUE", .Fixed5(value))]
-        let plain = if is_good { "STAT_VALUE_CHANGE_PERC" } else { "STAT_VALUE_CHANGE_PERC_NEG" }
-        parts.push(module_text(own.texts, "${label}_MOD_VALUE", arguments) ?? (module_text(own.texts, plain, arguments) ?? game.values.fixed5.fixed5_percent(value, 1, true)))
-    }
+    if term_of(group.multiply, index) is .Some(value) { parts.push(own.modifier(label, value, is_good)) }
+    if parts.is_empty() { return "" }
     let name = module_text(own.texts, label, []) ?? label.clone()
     "${game.text.trim_end(name)} ${std.text.join(parts, ", ")}"
+}
+priv fn Speaker.modifier(own: Speaker, label: str, value: i64, is_good: bool) -> str {
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("VALUE", .Fixed5(value))]
+    let plain = if is_good { "STAT_VALUE_CHANGE_PERC" } else { "STAT_VALUE_CHANGE_PERC_NEG" }
+    module_text(own.texts, "${label}_MOD_VALUE", arguments) ?? (module_text(own.texts, plain, arguments) ?? game.values.fixed5.fixed5_percent(value, 1, true))
 }
 priv fn Speaker.amount(own: Speaker, label: str, value: i64) -> str { module_text(own.texts, "${label}_VALUE", [("VALUE", .Fixed5(value))]) ?? game.values.fixed5.fixed5_to_string(value, 2) }
 
@@ -64,7 +90,7 @@ fn role_key(texts: content.texts.localisation.Localisation, words: content.scrip
     let family: Option<str> = if ships == ["capital_ship"] { .Some("ship_designer_capital_ship") } else if ships == ["submarine"] { .Some("ship_designer_submarine") } else if ships == ["screen_ship"] { .Some("ship_designer_screen") } else if ships == ["carrier"] || ships == ["capital_ship", "carrier"] { .Some("ship_designer_carrier") } else { .None }
     if family is .Some(general) {
         let own = "${general}_$archetype"
-        return if texts.get(own) is .Some(_) { own } else { general }
+        return if texts.defines(own) { own } else { general }
     }
     if names == ["armor"] { return "tank_designer_$archetype" }
     if names.len() == 1 && listed(PLANES, names[0]) { return "plane_designer_${names[0]}" }
@@ -88,14 +114,14 @@ struct TipContext {
     archetype: str
     /// The categories that only roles give.
     weapons: u64
-    is_ship: bool
     /// Why the country may not fit it: the game's words, or none if they are not known. The outer none: it may.
     blocked: Option<str>
 }
-struct Tip { title: str, body: Vec<str> }
+struct Tip { title: str, body: Vec<str>, missing: Vec<str> }
 
 /// The tooltip of a module. `experience` is what it costs, `resources` name and amount of each that it needs.
-fn Speaker.module_tip(own: Speaker, database: content.names.equipment.Database, module: str, experience: Option<(i64, Experience)>, resources: [(str, str)], fitting: Option<view Fitting>, context: Option<view TipContext>) -> Tip {
+fn Site.module_tip(site: Site, module: str, experience: Option<(i64, Experience)>, fitting: Option<view Fitting>, context: Option<view TipContext>) -> Tip {
+    let (own, database) = (site.speaker(), site.database)
     let game_text = coloured("H", own.full_name(module))
     let design = database.module_design(module)
     let is_told = false
@@ -110,12 +136,14 @@ fn Speaker.module_tip(own: Speaker, database: content.names.equipment.Database, 
     let described = module_text(own.texts, tagged(own.tag, "${module}_desc"), [])
     if described is .None { described = module_text(own.texts, "${module}_desc", []) }
     if described is .Some(text) { game_text.push(text) }
+    // Both a fitted slot and a picker entry
+    // compare with the hull before its fitted modules give it new types.
+    let capital = bits_of(own.words, "capital_ship")
+    if site.hour.kind == .Ship && database.category(database.equipment[site.hour.at]) & capital == 0 && (database.module_category(module) ?? 0) & capital != 0 {
+        ensure_line_ends(mut game_text, 2)
+        game_text.push(said(own.texts, "EQUIPMENT_MODULE_ADD_CAPITAL_SHIP_CATEGORY", []))
+    }
     if context is .Some(around) {
-        let capital = bits_of(own.words, "capital_ship")
-        if around.is_ship && around.category & capital == 0 && (database.module_category(module) ?? 0) & capital != 0 {
-            ensure_line_ends(mut game_text, 2)
-            game_text.push(said(own.texts, "EQUIPMENT_MODULE_ADD_CAPITAL_SHIP_CATEGORY", []))
-        }
         if around.blocked is .Some(why) {
             ensure_line_ends(mut game_text, 2)
             game_text.push(said(own.texts, "TRIGGER_AND_STARTS", []))
@@ -126,14 +154,30 @@ fn Speaker.module_tip(own: Speaker, database: content.names.equipment.Database, 
     let (title, opening) = first_line(game_text)
     let body: Vec<str> = []
     if !opening.is_empty() { body.push(opening) }
-    if database.module_stats(module) is .Some(group) { for line in own.stat_lines(group) { body.push(line.clone()) } }
-    if design is .Some(known) { own.push_extras(mut body, known) }
+    let missing: Vec<str> = []
+    let stats = database.module_stats(module)
+    if stats is .Some(group) {
+        let lines = site.stat_lines(group, mut missing)
+        if !lines.is_empty() { blank_line(mut body) }
+        for line in lines { body.push(line.clone()) }
+    }
+    if design is .Some(known) { site.push_extras(mut body, known, mut missing) }
+    if stats is .Some(group) { own.push_production(mut body, group) }
+    let resources: Vec<(str, str)> = if design is .Some(known) { module_resources(own.texts, known.build_resources, mut missing) } else { [] }
     if resources.len() > 0 {
+        blank_line(mut body)
         if module_text(own.texts, "PRODUCTION_RESOURCES_PER_FACTORY", []) is .Some(header) { body.push(header) }
-        for (name, amount) in resources { body.push("$name: $amount") }
+        for (name, amount) in resources { body.push("   $name: $amount") }
     }
     if experience is .Some(paid) && paid.0 != 0 && module_text(own.texts, paid.1.cost_key(), [("COST", .Fixed5(paid.0))]) is .Some(line) { body.push(line) }
-    Tip { title, body }
+    Tip { title, body, missing }
+}
+fn Speaker.push_production(own: Speaker, mut body: Vec<str>, group: content.names.equipment.design.StatGroup) {
+    let cost = content.script.equipment_stats.BUILD_COST_IC_STAT
+    if (term_of(group.add, cost) ?? 0) <= 0 && term_of(group.average, cost) is .None && term_of(group.multiply, cost) is .None { return }
+    let .Some(row) = stat_row(own.words, cost) else { return }
+    blank_line(mut body)
+    body.push(own.stat_line(group, cost, row.1, row.2, .Some(1)))
 }
 /// The first line of a text, and the rest without its last line ends.
 fn first_line(text: str) -> (str, str) {
@@ -144,7 +188,8 @@ fn first_line(text: str) -> (str, str) {
     (text[..end].clone(), without_line_ends(rest))
 }
 /// Men, and what counts only for some missions of a plane.
-priv fn Speaker.push_extras(own: Speaker, mut body: Vec<str>, design: content.names.equipment.design.ModuleDesign) {
+priv fn Site.push_extras(site: Site, mut body: Vec<str>, design: content.names.equipment.design.ModuleDesign, mut missing: Vec<str>) {
+    let own = site.speaker()
     if design.manpower is .Some(.Ok(men)) && men != 0 {
         blank_line(mut body)
         body.push("${module_text(own.texts, "DESIGNER_MANPOWER", []) ?? ""}${coloured("H", game.values.fixed5.fixed5_to_string(men, 0))}")
@@ -153,7 +198,7 @@ priv fn Speaker.push_extras(own: Speaker, mut body: Vec<str>, design: content.na
         blank_line(mut body)
         let names = [coloured("Y", mission_name(own.texts, lossy(mission))) for mission in missions]
         if module_text(own.texts, "MODULE_MISSION_RESTRICTED_STATS_HEADER", [("MISSIONS", .Text(std.text.join(names, ", ")))]) is .Some(header) { body.push(header) }
-        for line in own.stat_lines(group) { body.push("   $line") }
+        for line in site.stat_lines(group, mut missing) { body.push("   $line") }
     }
 }
 priv fn blank_line(mut body: Vec<str>) { if body.len() > 0 && !body[body.len() - 1].is_empty() { body.push("") } }
@@ -200,7 +245,8 @@ priv fn Speaker.forbidden_text(own: Speaker, module: str, category: [u8]) -> str
 /// What speaks against the place of a module, else what is wrong with the whole design once it is in.
 priv fn Speaker.push_validation(own: Speaker, mut out: str, database: content.names.equipment.Database, module: str, design: content.names.equipment.design.ModuleDesign, fitting: Fitting, context: TipContext) {
     let forbidding: Option<str> = .None
-    for (_, held) in fitting.slots {
+    for (slot, held) in fitting.slots {
+        if content.parser.same_word(slot, context.slot) { continue }
         if forbidding is .None && held is .Some(name) && database.module_design(name) is .Some(other) && std.slice.any(other.forbidden_categories, { category => content.parser.same_word(category, design.category) }) { forbidding = .Some(name.clone()) }
     }
     let with_it = fitting.problems(database, context.slot, .Some(module.clone()))
@@ -238,7 +284,7 @@ priv fn Speaker.push_problem(own: Speaker, mut out: str, problem: content.names.
     }
 }
 /// All that is wrong with a design: the empty slots together, and of limits only the first, which takes the place of the rest.
-priv fn Speaker.push_problems(own: Speaker, mut out: str, problems: [content.names.equipment.validity.ModuleProblem]) {
+fn Speaker.push_problems(own: Speaker, mut out: str, problems: [content.names.equipment.validity.ModuleProblem]) {
     let empty: Vec<str> = []
     let limit: Option<content.names.equipment.validity.ModuleCountLimit> = .None
     for problem in problems {

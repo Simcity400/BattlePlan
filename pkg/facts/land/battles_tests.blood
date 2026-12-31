@@ -10,6 +10,18 @@ priv const BEGAN: i32 = 1000
 struct BattleScene { hour: i32, is_on: bool = true, lost: i64 = 0, won: i64 = 0, readable: bool = true, seen: bool = true, second_there: bool = true, men: i32 = 1000, helped: bool = false, province: i64 = 300 }
 
 priv fn count(own: i64) -> facts.kit.Made { .Number(own) }
+test "Amiens forces sum the stored tenths in the same units as the battle chart" {
+    let divisions = facts.kit.made_table([DIVISION_ORGANISATION, DIVISION_STRENGTH], .Complete, [
+        (facts.kit.key(0, 11), [count(233), count(2211)])
+        (facts.kit.key(0, 12), [count(227), count(2209)])
+        (facts.kit.key(0, 21), [count(1270), count(8620)])
+    ])
+    assert summed(divisions, [11, 12], "Organisation", DIVISION_ORGANISATION) == .Ok(4_600_000)
+    assert summed(divisions, [21], "Organisation", DIVISION_ORGANISATION) == .Ok(12_700_000)
+    assert summed(divisions, [11, 12], "Strength", DIVISION_STRENGTH) == .Ok(44_200_000)
+    assert summed(divisions, [21], "Strength", DIVISION_STRENGTH) == .Ok(86_200_000)
+}
+
 priv fn longs(list: [u64]) -> facts.kit.Made {
     let bytes = std.bytes.Bytes.new()
     for own in list { bytes.push_u64_le(own) }
@@ -477,9 +489,9 @@ test "a battle whose place gets its name late has the number of when it began" {
 }
 
 test "a battle that began in the hour of a load counts beside those that the next run saw begin in it" {
-    // The run that loads reads the hour of the save again and shows it once more. The app counts what both runs say of that hour: long8 at
-    // 60820081, Normandy 187, 188 and 189.
-    let found = [run_with(0, battles_of(0, [(78, 1003, 1005), (79, 1010, std.i32.MAX)], 1010)), run_with(1, battles_of(1, [(80, 1010, std.i32.MAX), (81, 1010, std.i32.MAX)], 1020))]
+    // The run that loads reads the hour of the save again and shows it once more. A battle that ended in that hour counts beside what the next run saw:
+    // long8 at 60820081, Normandy 187, 188 and 189. (An ongoing battle absent after the load vanishes instead; see below.)
+    let found = [run_with(0, battles_of(0, [(78, 1003, 1005), (79, 1010, 1010)], 1010)), run_with(1, battles_of(1, [(80, 1010, std.i32.MAX), (81, 1010, std.i32.MAX)], 1020))]
     provide { facts.kit.Plain(.Ok(12)) } {
         found[0].battle_join = joined_battles(found, 0, 1000, .None)
         let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1009, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1009 }, shown: 1010 }
@@ -647,4 +659,48 @@ test "single-country leaf with both own and other battle amendments across a loa
         assert number_at_hour(leaf, 1, 0, 1017) == number_at_hour(whole, 1, 0, 1017)
         assert number_at_hour(leaf, 1, 0, 1017) == .Some(2)
     }
+}
+test "a battle begun in the exact load hour and absent after the load vanishes instead of staying ongoing" {
+    let first = battles_of(0, [(79, 1010, std.i32.MAX)], 1010)
+    let second = battles_of(1, [(82, 1012, 1014)], 1020)
+    let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1009, ends: true }, seam: facts.kit.Seam { last: 1009, first: 1010, handed: 1009 }, shown: 1010 }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let found = [run_with(0, first), run_with(1, second)]
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        let .Some(join1) = joined_battles(found, 1, 1010, .Some(way)) else { assert false; return }
+        assert join1.log.amended == [facts.kit.Amended { run: 0, row: 0, hour: 1010 }] && join1.states == [GONE]
+        found[1].battle_join = .Some(join1)
+        let answer = empty_answer(1015, 9)
+        assert put_battle(found, [0, 1], facts.kit.LogRowAt { run: 0, row: 0, changes: [facts.kit.LogChange { run: 1, at: 0 }] }, mut answer) == 1
+        assert number_at(answer, 6) == RESULT_VANISHED.to_u64()
+        assert number_at_hour(found, 1, 0, 1015) == .Some(1)
+        // A later run whose load repeats the first lit hour after a dark run must not shift an already-vanished battle a second time.
+        let r0 = battles_of(0, [(79, 1005, std.i32.MAX), (80, 1006, 1007)], 1009)
+        let r1 = battles_in(1, [BattleScene { hour: 1012, is_on: false }], 1012)
+        r1.log.dark = [facts.kit.DarkHours { first: 1010, last: 1011, why: 0 }]
+        r1.log.reasons = [b"dark".to_vec()]
+        let r2 = battles_of(2, [(82, 1013, 1014)], 1020)
+        let chain = [run_with(0, r0), run_with(1, r1), run_with(2, r2)]
+        chain[0].battle_join = joined_battles(chain, 0, 1000, .None)
+        let w1 = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1009, ends: true }, seam: facts.kit.Seam { last: 1009, first: 1010, handed: 1009 }, shown: 1009 }
+        chain[1].battle_join = joined_battles(chain, 1, 1010, .Some(w1))
+        let w2 = facts.all.GoesOn { before: 1, hours: facts.all.RunSpan { first: 1010, last: 1011, ends: true }, seam: facts.kit.Seam { last: 1012, first: 1012, handed: 1011 }, shown: 1012 }
+        let .Some(join2) = joined_battles(chain, 2, 1012, .Some(w2)) else { assert false; return }
+        assert join2.shifts.is_empty()
+        chain[2].battle_join = .Some(join2)
+        assert number_at_hour(chain, 2, 0, 1015) == .Some(2)
+    }
+}
+
+test "BattleJoin.memory counts begun, carried_numbers, origins, word_at, and called maps" {
+    let join = BattleJoin.untold(100, 200, "dark")
+    let empty = join.memory()
+    join.begun.insert((42u64, 105), 99)
+    let with_begun = join.memory()
+    assert with_begun > empty
+    join.carried_numbers.insert((0u32, 1u32), BattleNumber { word: 0, place: 1, from: 100 })
+    join.origins.insert(1u32, (0u32, 0u32))
+    join.word_at.insert("Normandy", 0u32)
+    join.called.insert(std.bytes.of_str("key"), "Normandy")
+    assert join.memory() > with_begun
 }

@@ -51,6 +51,30 @@ test "all controllers supply mobilisation at the state window hour without forci
     }
 }
 
+test "with the same countries only those whose turn it is are looked for, as if all had been scanned" {
+    let kept = Stability.new()
+    let countries = [1u32, 2, 3, 4, 24, 27, 47]
+    for hour in 0..60i32 {
+        let plain = Stability.new()
+        for id in countries { let _ = plain.chosen.scan(mut plain.prints, id, .Some(0)) }
+        plain.chosen = collector.workers.owners.Selection.staggered(hour, hour == 0)
+        for id in countries { plain.scan_country(id) }
+        plain.chosen.finish(mut plain.prints, true)
+        if hour == 0 || !kept.chosen.takes_turns(hour) {
+            assert hour == 0
+            kept.chosen = collector.workers.owners.Selection.staggered(hour, true)
+            for id in countries { kept.scan_country(id) }
+            kept.chosen.finish(mut kept.prints, true)
+        } else if record.tables.state_window_due(hour) { for id in countries { kept.chosen.select(id) } }
+        // One that a hook has named counts for its own hour and no other.
+        if hour % 5 == 4 {
+            kept.chosen.mark(27)
+            plain.chosen.mark(27)
+        }
+        assert kept.chosen.read_owners() == plain.chosen.read_owners() && kept.chosen.owners().eq(plain.chosen.owners()) && kept.chosen.is_whole == plain.chosen.is_whole
+    }
+}
+
 test "a country's lines stand when only its numbers were read, and go with the country" {
     provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let stability = Stability.new()
@@ -68,14 +92,25 @@ test "a country's lines stand when only its numbers were read, and go with the c
         assert second.inputs is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].stability_raw == 200 && gone.is_empty()
         assert second.lines == .Same { on: 1 }
         stability.settled()
+        for id in [1u32, 3] { stability.standing.set(id, 1) }
         read(mut stability, 3, false, [1, 2], [(1, 55)], [])
         let third = stability.tell(at_hour(3), stretch, mut times)
-        assert third.inputs is .Changed { rows, gone, .. } && rows.len() == 1 && gone.len() == 1
+        // The first country was read and says what it said.
+        assert third.inputs is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
         assert third.lines is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].value == 55 && gone.len() == 1
+        // Of a country that went nothing stands, should it come back.
+        assert stability.standing.get(1) == .Some(1) && stability.standing.get(3).is_none()
+        // It still says so, and the world says something else.
+        read(mut stability, 4, false, [1, 2], [], [2])
+        stability.settled()
+        let _ = stability.tell(at_hour(4), stretch, mut times)
+        read(mut stability, 5, false, [1, 2], [], [2])
+        stability.shared.tension = 71
+        assert stability.tell(at_hour(5), stretch, mut times).inputs is .Changed { rows, .. } && rows.len() == 1 && rows[0].world_tension_raw == 71
         // After a frame that was lost there is nothing that a part could be added to.
         stability.forget()
-        read(mut stability, 4, false, [1, 2], [], [1])
-        assert stability.tell(at_hour(4), stretch, mut times).inputs is .Unavailable(_)
+        read(mut stability, 6, false, [1, 2], [], [1])
+        assert stability.tell(at_hour(6), stretch, mut times).inputs is .Unavailable(_)
     }
 }
 

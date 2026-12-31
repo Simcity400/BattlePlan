@@ -39,12 +39,14 @@ pub fn land_sides(frame: record.derive.Frame) -> HourSides fails { record.Invali
     for combat in combats.rows {
         let row: Option<record.tables.domains.land.LandCombatSideRow> = frame.find_available(combat.id)?
         let (attackers, defenders): (Option<TagLists>, Option<TagLists>) = (.None, .None)
+        let engaged: [Option<bool>; 2] = [.None, .None]
         if row is .Some(lists) {
             attackers = .Some(TagLists { primary: lists.attacker_primary.clone(), secondary: lists.attacker_secondary.clone() })
             defenders = .Some(TagLists { primary: lists.defender_primary.clone(), secondary: lists.defender_secondary.clone() })
+            if lists.engaged is .Value(.Some(flags)) { engaged = [.Some(flags[0] != 0), .Some(flags[1] != 0)] }
         }
-        hour.sides.insert(SideKey { combat: combat.id, side: 0 }, Side { units: .Some(sorted_units(combat.attackers)), added: .NoTrigger, lists: attackers.clone(), unit_lists: attackers.clone() })
-        hour.sides.insert(SideKey { combat: combat.id, side: 1 }, Side { units: .Some(sorted_units(combat.defenders)), added: .NoTrigger, lists: defenders.clone(), unit_lists: defenders.clone() })
+        hour.sides.insert(SideKey { combat: combat.id, side: 0 }, Side { units: .Some(sorted_units(combat.attackers)), added: .NoTrigger, lists: attackers.clone(), unit_lists: attackers.clone(), engaged: engaged[0] })
+        hour.sides.insert(SideKey { combat: combat.id, side: 1 }, Side { units: .Some(sorted_units(combat.defenders)), added: .NoTrigger, lists: defenders.clone(), unit_lists: defenders.clone(), engaged: engaged[1] })
     }
     hour
 }

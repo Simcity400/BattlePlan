@@ -1,0 +1,11 @@
+/// Upgrades a copy of a recording as the library does it, tells how far it is, and stops it after so many milliseconds when asked: for its figures and for what is left behind.
+Package {
+    name: "parity_upgrade"
+    entry: "parity_upgrade.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+    ]
+}

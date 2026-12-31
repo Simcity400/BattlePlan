@@ -35,6 +35,9 @@ fn Pieces.each_picture(mut pieces: Pieces, visit: (mut collector.raw.Picture) ->
 fn Pieces.forget(mut pieces: Pieces) {
     pieces.picture.forget()
     pieces.navies = collector.world.map.Navies.new()
+    pieces.clear_kept()
+}
+priv fn Pieces.clear_kept(mut pieces: Pieces) {
     pieces.fleets.clear()
     pieces.shelf.clear()
     pieces.places.clear()
@@ -74,10 +77,13 @@ fn Pieces.look(mut pieces: Pieces, game: u64, mut arrivals: engine.ship.Arrivals
         pieces.has_changed = true
         pieces.tidy()
     }
+    for key in pieces.picture.gone() { let _ = pieces.fleets.remove(key) }
 }
 /// Whether any fleet is another one, or none that was kept stands.
 priv fn Pieces.look_at_fleets(mut pieces: Pieces, game: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let was_empty = pieces.picture.len() == 0
     let is_moved = pieces.navies.look(mut pieces.picture, game)?
+    if was_empty || pieces.navies.was_reset() { pieces.clear_kept() }
     for i in 0..pieces.navies.countries().len() {
         for place in 0..pieces.navies.fleets(i).len() {
             let fleet = pieces.navies.fleets(i)[place]
@@ -195,7 +201,6 @@ priv fn Pieces.tidy(mut pieces: Pieces) {
     pieces.shelf = move kept
     for i in 0..pieces.order.len() { pieces.order[i] = now_at[pieces.order[i].to_u64()] }
     for i in 0..pieces.under_way.len() { pieces.under_way[i] = now_at[pieces.under_way[i].to_u64()] }
-    for key in pieces.picture.gone() { let _ = pieces.fleets.remove(key) }
 }
 
 /// `.None`: it is what it was.

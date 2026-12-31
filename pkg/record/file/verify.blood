@@ -80,6 +80,7 @@ pub fn Container.extents(container: Container, mut unpacker: Unpacker) -> Vec<Ex
 priv fn check_kind(claim: Claim, found: SectionKind) fails { Refused } {
     if claim.section.slot is .Some(_) && (found == .Pack || found == .Bundle) { return }
     let expected = kind_named_by(claim.part)
+    if expected == .Epoch && found == .Page { return }
     if found != expected { fail damaged("an extent", "holds a ${found.name()} section where a ${expected.name()} was named") }
 }
 

@@ -1,0 +1,88 @@
+/// The looks of the first run in one long section and in short parts, each added to a copy: what they take, how long an hour of them takes to read, and whether both say the same.
+namespace parity_r4
+
+fn say_looks(path: str, long: str, short: str, mut out: std.bytes.Bytes) -> u8 needs { Timed } fails { record.write.NotWritten } {
+    let rules = record.looks.Rules.of([1_000, 2_000, 3_000, 4_000, 5_000, 6_000])
+    let on = recording_at(path)?
+    let made = try add_both(on, long, short, rules, mut out)
+    on.close()
+    made?
+    let one = recording_at(long)?
+    defer one.close()
+    let two = recording_at(short)?
+    defer two.close()
+    hold_together(one, two, rules, mut out)
+    0
+}
+priv fn recording_at(path: str) -> record.file.Recording needs { Timed } fails { record.write.NotWritten } {
+    let unpacker = record.file.Unpacker.open()
+    let opened = try record.file.Recording.open_runs(path, .Today, mut unpacker)
+    unpacker.close()
+    match move opened {
+        .Ok(on) => {
+            on.hold_epochs()
+            on
+        }
+        .Err(_) => fail .Misused { why: "cannot open $path" }
+    }
+}
+priv fn add_both(on: record.file.Recording, long: str, short: str, rules: record.looks.Rules, mut out: std.bytes.Bytes) needs { Timed } fails { record.write.NotWritten } {
+    let stop = record.write.Stop.new()
+    let began = std.perf.now_ns()
+    let looks = record.looks.work_out(on, 0, rules, stop)?
+    out.push_str("worked out in ${(std.perf.now_ns() - began) / 1_000_000} ms\n")
+    let table = looks.short_parts(rules) catch { why => fail .Held(why) }
+    out.push_str("${table.cuts.len()} short parts\n")
+    add_to(long, [], [(record.looks.section_of(looks.run), looks.encode(rules))])?
+    add_to(short, [table], [])?
+    out.push_str("the recording ${on.container.length} bytes\n")
+}
+priv fn hold_together(one: record.file.Recording, two: record.file.Recording, rules: record.looks.Rules, mut out: std.bytes.Bytes) needs { Timed } {
+    out.push_str("with one section ${one.container.length} bytes, in short parts ${two.container.length}\n")
+    let (long, short): (Vec<u64>, Vec<u64>) = ([], [])
+    let (wrong, cells): (u64, u64) = (0, 0)
+    let directory: view record.file.RunDirectory = one.runs[0].directory
+    let span = (directory.through - directory.first + 1).to_u64()
+    for i in 0..60u64 {
+        let hour = directory.first + (i * 2_654_435_761 % span).to_i32()
+        let a = timed_looks(one, hour, rules, mut long)
+        let b = timed_looks(two, hour, rules, mut short)
+        for look in 0..a.len() { wrong += others_in(a[look], b[look], mut cells) }
+    }
+    long.sort()
+    short.sort()
+    out.push_str("$cells cells of 60 hours, $wrong wrong\nan hour out of one section: least ${long[0]} middle ${long[30]} most ${long[59]} us\nout of short parts: least ${short[0]} middle ${short[30]} most ${short[59]} us\n")
+}
+priv fn others_in(one: Result<record.file.Plane, str>, two: Result<record.file.Plane, str>, mut cells: u64) -> u64 {
+    let .Ok(first) = one else { return 1 }
+    let .Ok(second) = two else { return 1 }
+    let wrong: u64 = 0
+    for row in 0..std.num.max(first.len(), second.len()) {
+        let is_there = row < first.len() && first.state(row) != .Absent
+        let is_here = row < second.len() && second.state(row) != .Absent
+        cells += 1
+        if is_there != is_here {
+            wrong += 1
+        } else if is_there {
+            let is_same = first.state(row) == second.state(row) && (if first.kind == .Bytes { first.bytes(row) == second.bytes(row) } else { first.number(row) == second.number(row) })
+            if !is_same { wrong += 1 }
+        }
+    }
+    wrong
+}
+priv fn timed_looks(on: record.file.Recording, hour: i32, rules: record.looks.Rules, mut times: Vec<u64>) -> Vec<Result<record.file.Plane, str>> needs { Timed } {
+    let began = std.perf.now_ns()
+    let planes = record.looks.at_hour(on, 0, hour, record.looks.LOOKS, rules)
+    times.push((std.perf.now_ns() - began) / 1_000)
+    planes
+}
+priv fn add_to(path: str, tables: [record.write.FoundTable], named: [(str, Vec<u8>)]) needs { Timed } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer container.close()
+    let fd = std.sys.Fs.open(path, .ReadWrite) catch { error => fail .File(error) }
+    let writer = record.write.Writer.resume(move fd, container, record.write.LIVE_RULES)?
+    defer writer.close()
+    if !tables.is_empty() { let _ = writer.add_found(tables)? }
+    for (name, body) in named { writer.put_named(name, body)? }
+    writer.commit()?
+}

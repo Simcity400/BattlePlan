@@ -187,9 +187,6 @@ priv fn TrainingGate.doubt(mut gate: TrainingGate, area: u32, group: Option<u64>
 
 /// The memory in which an hour of flights is worked out. It lies in the layer's result.
 pub struct FlightRooms {
-    /// The small tables that say how many planes take off, kept while their cells are the same.
-    sorties: record.derive.Frame
-    sorties_since: map.units.Since
     targets: map.reads.air.Targets
     participants: Participants
     past: AirPast
@@ -212,7 +209,7 @@ pub struct FlightRooms {
 }
 pub fn FlightRooms.new() -> FlightRooms {
     FlightRooms {
-        sorties: record.derive.Frame.empty(0), sorties_since: map.units.Since.never(), targets: map.reads.air.Targets.new(), participants: Participants.new(), past: AirPast.new(), hosts: [], bases: [], starts: [], base_places: Map.new()
+        targets: map.reads.air.Targets.new(), participants: Participants.new(), past: AirPast.new(), hosts: [], bases: [], starts: [], base_places: Map.new()
         registered: [], wings: [], models: [], reached: [], whys: [], refusals: std.BTreeMap.new(), rows: [], bytes: [], carrier: CarrierRoom { way: map.reads.routes.WayRoom.new() }
     }
 }
@@ -253,12 +250,10 @@ pub fn Flights.read(mut flights: Flights, hour: map.hour.Hour, viewer: map.reads
     flights.clear()
     rooms.clear()
     // Taken out for the hour, so that the rest of the rooms can be written meanwhile.
-    let sorties = std.mem.replace(mut rooms.sorties, record.derive.Frame.empty(0))
     let targets = std.mem.replace(mut rooms.targets, map.reads.air.Targets.new())
     let past = std.mem.replace(mut rooms.past, AirPast.new())
     let given = FlightGiven { hour, viewer, aircraft, figures, world }
-    let done = try flights.read_all(given, place, impact_place, mut choices, holds, mut rooms, mut sorties, mut targets, mut past)
-    rooms.sorties = move sorties
+    let done = try flights.read_all(given, place, impact_place, mut choices, holds, mut rooms, mut targets, mut past)
     rooms.targets = move targets
     rooms.past = move past
     if done is .Err(refused) {
@@ -267,43 +262,42 @@ pub fn Flights.read(mut flights: Flights, hour: map.hour.Hour, viewer: map.reads
     }
 }
 
-priv const SORTIE_TABLES: [record.derive.Reads; 5] = [
-    record.derive.Reads { table: .AirSortieBaseCountries, columns: "*" }
-    record.derive.Reads { table: .AirSortieModifiers, columns: "raw" }
-    record.derive.Reads { table: .AirSortieSpecialBases, columns: "*" }
-    record.derive.Reads { table: .AirSortieModifierMetadata, columns: "*" }
-    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+priv const SORTIE_TABLES: [record.derive.Wanted; 5] = [
+    record.derive.wanted_of(.AirSortieBaseCountries, "*")
+    record.derive.wanted_of(.AirSortieModifiers, "raw")
+    record.derive.wanted_of(.AirSortieSpecialBases, "*")
+    record.derive.wanted_of(.AirSortieModifierMetadata, "*")
+    record.derive.wanted_of(.SimulationFeatures, "dlc_mask")
 ]
-priv const HOLD_CAPACITY: map.hour.NumberColumn = map.hour.number(.AirSortieBaseCountries, "capacity_raw")
-priv const HOLD_SUPPLY: map.hour.NumberColumn = map.hour.number(.AirSortieBaseCountries, "supply_raw")
-priv const HOLD_DEMAND: map.hour.NumberColumn = map.hour.number(.AirSortieBaseCountries, "fuel_demand_raw")
-priv const HOLD_FUEL: map.hour.NumberColumn = map.hour.number(.AirSortieBaseCountries, "fuel_allocated_raw")
-priv const MODIFIER: map.hour.NumberColumn = map.hour.number(.AirSortieModifiers, "raw")
-priv const SPECIAL_SLOTS: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "rocket_slots")
-priv const SPECIAL_STANCE: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "carrier_stance")
-priv const SPECIAL_LEADER: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "leader_modifier_raw")
-priv const SPECIAL_COMBATS: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "task_force_combats")
-priv const SPECIAL_AREA: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "task_force_region")
-priv const GATE_FLAGS: map.hour.NumberColumn = map.hour.number(.AirSortieModifierMetadata, "flags")
-priv const GATE_FEATURE: map.hour.NumberColumn = map.hour.number(.AirSortieModifierMetadata, "feature_selector")
-priv const GATE_KIND: map.hour.NumberColumn = map.hour.number(.AirSortieModifierMetadata, "callback_kind")
-/// Puts the tables together that the rules of sorties read, unless they are the same as before. Wings and their missions are not among them:
-/// those come row by row, for a table of 3,000 wings would cost more than all the rest of the hour.
-priv fn FlightRooms.read_sorties(mut rooms: FlightRooms, hour: map.hour.Hour, mut frame: record.derive.Frame) fails { map.hour.Withheld } {
-    let since = map.units.since_of(hour, [
-        (.AirSortieBaseCountries, [HOLD_CAPACITY.column, HOLD_SUPPLY.column, HOLD_DEMAND.column, HOLD_FUEL.column]), (.AirSortieModifiers, [MODIFIER.column])
-        (.AirSortieSpecialBases, [SPECIAL_SLOTS.column, SPECIAL_STANCE.column, SPECIAL_LEADER.column, SPECIAL_COMBATS.column, SPECIAL_AREA.column]), (.AirSortieModifierMetadata, [GATE_FLAGS.column, GATE_FEATURE.column, GATE_KIND.column]), (.SimulationFeatures, [DLC.column])
-    ])
-    if !since.is_known || rooms.sorties_since != since {
-        rooms.sorties_since = map.units.Since.never()
-        frame = map.reads.frame_of(hour, SORTIE_TABLES)?
-        frame.put(record.derive.Held.without(.AirWings, .Complete))
-        frame.put(record.derive.Held.without(.AirMissionInputs, .Complete))
-        rooms.sorties_since = since
+/// The tables that the rules of sorties read, with only the rows that `wings` ask for of the two long ones: what a base holds for a country, and the modifiers. Before anybody knows the wings of the hour there are none, and the frame says how
+/// the tables stand. Wings and their missions are not among them: those come row by row.
+priv fn sorties_frame(hour: map.hour.Hour, wings: [FlyingWing], bases: [FlightBase]) -> record.derive.Frame fails { map.hour.Withheld } {
+    let (held, modifiers): (Vec<record.file.Key>, Vec<record.file.Key>) = ([], [])
+    for own in wings {
+        let base = bases[own.base.to_u64()].id
+        for slot in [own.mission_slot, own.country] { held.push(record.file.Key { high: base >> 32, low: base << 32 | slot.to_u64() }) }
+        let slot = if own.owner == 0 { 0u32 } else { own.country }
+        for (place, subject, area) in [(record.tables.domains.air.AirSortieModifierRow.EFFICIENCY_OVERRIDE, slot, 0u32), (record.tables.domains.air.AirSortieModifierRow.WEATHER, 0u32, own.area), (record.tables.domains.air.AirSortieModifierRow.COUNTRY, own.country, 0u32), (record.tables.domains.air.AirSortieModifierRow.COUNTRY_REGION, own.country, own.area)] {
+            modifiers.push(record.file.Key { high: place.to_u64(), low: subject.to_u64() << 32 | area.to_u64() })
+        }
     }
+    held.sort()
+    held.dedup()
+    modifiers.sort()
+    modifiers.dedup()
     // Only refusals name the hour. Whoever asks for it with `Hour.hour` says that his result is another one in every hour, and then all flights
     // would be worked out anew although nothing changed.
-    if hour.unnoted() is .Some(now) { frame.hour = now.hour }
+    let now = if hour.unnoted() is .Some(at) { at.hour } else { 0 }
+    let frame = map.reads.frame_of_keys(hour, now, SORTIE_TABLES, { table =>
+        match table {
+            .AirSortieBaseCountries => [(key, key) for key in held]
+            .AirSortieModifiers => [(key, key) for key in modifiers]
+            _ => [(record.file.Key { high: 0, low: 0 }, record.file.Key { high: std.u64.MAX, low: std.u64.MAX })]
+        }
+    })?
+    frame.put(record.derive.Held.without(.AirWings, .Complete))
+    frame.put(record.derive.Held.without(.AirMissionInputs, .Complete))
+    frame
 }
 
 /// The place of a base among those of the hour. None for one that nothing points at.
@@ -357,7 +351,7 @@ fn dlc_in(hour: map.hour.Hour) -> Option<u32> fails { map.hour.Withheld } {
 }
 
 /// `Flights.read` with what was taken out of the rooms.
-priv fn Flights.read_all(mut flights: Flights, given: FlightGiven, place: (u32, u32) -> Option<[f32; 3]>, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms, mut frame: record.derive.Frame, mut targets: map.reads.air.Targets, mut past: AirPast) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+priv fn Flights.read_all(mut flights: Flights, given: FlightGiven, place: (u32, u32) -> Option<[f32; 3]>, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms, mut targets: map.reads.air.Targets, mut past: AirPast) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     let (hour, viewer, aircraft) = (given.hour, given.viewer, given.aircraft)
     let _ = hour.whole(.CountryLinks)?
     rooms.participants.follow(hour, viewer)?
@@ -374,7 +368,7 @@ priv fn Flights.read_all(mut flights: Flights, given: FlightGiven, place: (u32, 
         flights.told.push("flying aircraft omitted: complete same-hour sortie operands are required")
         return
     }
-    rooms.read_sorties(hour, mut frame)?
+    let frame = sorties_frame(hour, [], [])?
     let read = try record.derive.air.Sorties.read(frame)
     if read is .Err(refused) { flights.told.push("flying aircraft omitted: ${refused.why}") }
     let .Ok(sorties) = read else { return }
@@ -393,6 +387,10 @@ priv fn Flights.read_all(mut flights: Flights, given: FlightGiven, place: (u32, 
     let gate = TrainingGate { is_known: rooms.participants.is_known, grouped: Set.new(), undecided: Set.new() }
     let doubts: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let guns = flights.admit(given, book, fleet, wings, inputs, sorties, mut rooms, mut targets, mut gate, mut doubts)?
+    // From here on the rules are asked for the wings that fly.
+    let asked = sorties_frame(hour, rooms.wings, rooms.bases)?
+    let again = try record.derive.air.Sorties.read(asked)
+    let .Ok(of_wings) = again else { return }
     let models = Modelling { given, tables: [], lacking: "the rules for the models of units are not loaded" }
     if given.figures is .Some(figures) {
         let looked = try map.units.ChoiceTables.of(hour, viewer, given.world)
@@ -405,7 +403,7 @@ priv fn Flights.read_all(mut flights: Flights, given: FlightGiven, place: (u32, 
         }
     }
     let trained: std.BTreeMap<u32, [u64; 2]> = std.BTreeMap.new()
-    flights.draw_areas(given, models, fleet, wings, inputs, sorties, place, impact_place, mut choices, holds, mut rooms, mut past, mut trained)?
+    flights.draw_areas(given, models, fleet, wings, inputs, of_wings, place, impact_place, mut choices, holds, mut rooms, mut past, mut trained)?
     flights.draw_training(given, models, book, fleet, wings, place, mut choices, holds, mut rooms, gate, mut trained)?
     doubts.for_each { why, count => flights.told.push("$count wings omitted: mission target admission unknown: $why") }
     if guns > 0 { flights.told.push("$guns wings omitted only for the unrecorded railway-gun target arms") }
@@ -415,12 +413,7 @@ priv fn Flights.read_all(mut flights: Flights, given: FlightGiven, place: (u32, 
 /// Lists the wings that are registered for regions, by region, country and the game's order.
 priv fn FlightRooms.register(mut rooms: FlightRooms, wings: WingCells, registrations: map.hour.TableAt, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
     let ordinals = registrations.numbers(REGISTERED)?
-    for row in registrations.there(mut rooms.rows) {
-        let .Some(wing) = wings.table.find(registrations.key(row.to_u64())) else { fail withheld("registered air mission lacks its wing") }
-        let .Some(country) = viewer.slot(number_of(wings.owner, wing).to_u32()) else { fail withheld("registered air mission owner is not linked") }
-        let .Some(area) = wings.area.value(wing) else { fail withheld("registered air mission has no region") }
-        rooms.registered.push(Registered { area: area.to_u32(), country, ordinal: number_of(ordinals, row.to_u64()).to_u32(), row: wing.to_u32() })
-    }
+    if !rooms.pair_up(wings, registrations, ordinals, viewer) { rooms.look_up(wings, registrations, ordinals, viewer)? }
     rooms.registered.sort()
     let expected: u32 = 0
     for at in 0..rooms.registered.len() {
@@ -428,6 +421,40 @@ priv fn FlightRooms.register(mut rooms: FlightRooms, wings: WingCells, registrat
         if at > 0 && (rooms.registered[at - 1].area != own.area || rooms.registered[at - 1].country != own.country) { expected = 0 }
         if own.ordinal != expected { fail withheld("regional air mission ordinals are not contiguous") }
         expected += 1
+    }
+}
+/// Goes through both tables side by side, for they go by the number of the wing. False when one of them says something that is refused.
+priv fn FlightRooms.pair_up(mut rooms: FlightRooms, wings: WingCells, registrations: map.hour.TableAt, ordinals: map.hour.Numbers, viewer: map.reads.Viewer) -> bool {
+    let (.Some(asked), .Some(known)) = (registrations.rows(), wings.table.rows()) else { return false }
+    let next: u64 = 0
+    // Wings of one country often stand one behind the other.
+    let held: Option<(i64, u32)> = .None
+    for place in 0..asked.len() {
+        let row = asked.by_key(place)
+        if !registrations.holds(row) { continue }
+        let key = asked.key(row)
+        while next < known.len() && known.key(known.by_key(next)) < key { next += 1 }
+        if next == known.len() { return false }
+        let wing = known.by_key(next)
+        if known.key(wing) != key || !wings.table.holds(wing) { return false }
+        let owner = number_of(wings.owner, wing)
+        if !(held is .Some(before) && before.0 == owner) {
+            let .Some(slot) = viewer.slot(owner.to_u32()) else { return false }
+            held = .Some((owner, slot))
+        }
+        let (.Some(own), .Some(area)) = (held, wings.area.value(wing)) else { return false }
+        rooms.registered.push(Registered { area: area.to_u32(), country: own.1, ordinal: number_of(ordinals, row).to_u32(), row: wing.to_u32() })
+    }
+    true
+}
+/// The same wing by wing, which has the words for what is refused.
+priv fn FlightRooms.look_up(mut rooms: FlightRooms, wings: WingCells, registrations: map.hour.TableAt, ordinals: map.hour.Numbers, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    rooms.registered.clear()
+    for row in registrations.there(mut rooms.rows) {
+        let .Some(wing) = wings.table.find(registrations.key(row.to_u64())) else { fail withheld("registered air mission lacks its wing") }
+        let .Some(country) = viewer.slot(number_of(wings.owner, wing).to_u32()) else { fail withheld("registered air mission owner is not linked") }
+        let .Some(area) = wings.area.value(wing) else { fail withheld("registered air mission has no region") }
+        rooms.registered.push(Registered { area: area.to_u32(), country, ordinal: number_of(ordinals, row.to_u64()).to_u32(), row: wing.to_u32() })
     }
 }
 
@@ -602,7 +629,7 @@ priv fn Flights.draw_areas(mut flights: Flights, given: FlightGiven, models: Mod
         }
         first = end
         // The sums of the last days cost more than the scenes, and only wings that may meet somebody ask for them.
-        if asks_past { past.read(given.hour, mut rooms.bytes)? }
+        if asks_past { past.read(given.hour, area, mut rooms.bytes)? }
         let random = seeded(FLIGHT_SEED ^ halves_swapped(area))
         let plan = Scheduler.new(area)
         let asked = SceneGiven { wings: rooms.wings, rules, has_patrols: combats.is_some() && past.missing.is_empty() }

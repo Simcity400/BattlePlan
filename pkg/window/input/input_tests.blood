@@ -221,6 +221,19 @@ test "AltGr never fires clipboard commands, keeps Shift, and strips ALT_GRAPH on
     assert lout == [Event.Key { key: .Q, physical: .Some(.Q), pad: false, pressed: true, repeat: false, mods: Mods {} }]
 }
 
+test "a list goes a step for each notch, and for a touchpad only once its parts make one" {
+    let own = Notches {}
+    assert own.step(1.0, .Lines) == 1 && own.step(-1.0, .Lines) == -1 && own.step(2.5, .Lines) == 1
+    let slow = Notches {}
+    let steps: i32 = 0
+    for _ in 0u64..20 { steps += slow.step(-0.125, .Lines) }
+    assert steps == -2
+    // Half a notch down is left, and nothing of it counts once the finger goes up.
+    assert slow.step(0.75, .Lines) == 0 && slow.step(0.25, .Lines) == 1
+    let points = Notches {}
+    assert points.step(39.0, .Points) == 0 && points.step(1.0, .Points) == 1 && points.step(0.0, .Points) == 0
+}
+
 test "pointer and touch coordinates follow a scale change" {
     let reader = Reader.new(true)
     let out: Vec<Event> = []

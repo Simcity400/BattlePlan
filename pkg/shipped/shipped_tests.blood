@@ -387,3 +387,47 @@ test "a build from somebody's own computer looks for no updates" {
     assert MADE.releases is .None && (try update.version.Version.parse(MADE.version)).is_ok()
     assert (update.install.Target.Windows { folder: "x" }).package(MADE)?.floor == .Some(update.version.Version.parse("0.1.1-nightly.20261202.0")?)
 }
+
+test "an update clears Rust content-hashes v1..3, localisation bins, fact-chunks and artwork while keeping Blood v4 and vetoing foreign folders" {
+    provide { std.sys.Host, std.os.Libc, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-rust-caches")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let folders = sys.process.Folders.under("$root/config", "$root/local")
+        let cache = folders.cache()?.replace("\\", "/")
+        let hex64 = "$HEX32$HEX32"
+        let old = [
+            "viewer/content-hashes-v1.json", "viewer/content-hashes-v2.bin", "viewer/content-hashes-v3.bin",
+            "viewer/content-hashes-v3.bin.12.0.tmp", "recorder/content-hashes-v3.bin", "agent/cache/viewer/content-hashes-v2.bin",
+            "viewer/localisation-english-battleplan.bin", "viewer/localisation-english-replay-desktop.bin",
+            "viewer/localisation-english-viewer.12-0.tmp", "recorder/localisation-english-battleplan-recorder.bin",
+            "agent/cache/viewer/localisation-english-battleplan-cli.bin",
+            "viewer/fact-chunks/$hex64", "viewer/fact-chunks/$hex64.12.tmp", "viewer/fact-chunks/.tmp.71.2",
+            "recorder/fact-chunks/$hex64", "agent/cache/viewer/fact-chunks/$hex64",
+            "artwork/$HEX32.png", "artwork/$HEX32.png.12-0.part", "artwork/.tmp.71.2",
+            "agent/cache/artwork/$HEX32.png",
+        ]
+        let kept = [
+            "viewer/content-hashes-v4.bin", "viewer/content-hashes.lock", "recorder/content-hashes-v4.bin",
+            "viewer/localisation-english-other.bin", "viewer/localisation-english-battleplan.txt",
+        ]
+        for name in old { lay("$cache/$name")? }
+        for name in kept { lay("$cache/$name")? }
+
+        assert clear_old_files(released(), folders).is_empty()
+        for name in old { assert !std.sys.Fs.exists("$cache/$name")? }
+        for name in kept { assert std.sys.Fs.exists("$cache/$name")? }
+        assert !std.sys.Fs.exists("$cache/viewer/fact-chunks")? && !std.sys.Fs.exists("$cache/recorder/fact-chunks")?
+        assert !std.sys.Fs.exists("$cache/artwork")? && !std.sys.Fs.exists("$cache/agent/cache/artwork")?
+
+        // Foreign file inside fact-chunks or artwork vetoes that whole folder and logs it.
+        lay("$cache/viewer/fact-chunks/$hex64")?
+        lay("$cache/viewer/fact-chunks/notes.txt")?
+        lay("$cache/artwork/$HEX32.png")?
+        lay("$cache/artwork/banner.png")?
+        let left = clear_old_files(released(), folders)
+        assert left.len() >= 2
+        assert std.sys.Fs.exists("$cache/viewer/fact-chunks/$hex64")? && std.sys.Fs.exists("$cache/viewer/fact-chunks/notes.txt")?
+        assert std.sys.Fs.exists("$cache/artwork/$HEX32.png")? && std.sys.Fs.exists("$cache/artwork/banner.png")?
+    }
+}

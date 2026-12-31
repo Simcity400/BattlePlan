@@ -1,0 +1,51 @@
+/// An hour in groups of columns: whoever makes something of one group begins as soon as that is there.
+///
+/// ```blood
+/// let parts = pair.begin_parts(moment)
+/// read_hour(on, history, near, moment, groups, mut parts, mut rooms) { group, parts, mut room => .. parts.look(history, group) .. }
+/// pair.take_parts(move parts)     // or `give_back`, when nobody wants the hour any more
+/// ```
+namespace map.hour
+
+/// The columns of an hour while they are read. All of them lie as in the pair that they came from, so what was chosen there is good here. It is the room of that pair, which has none for another hour until it
+/// gets this back: `take_parts` or `give_back`.
+pub linear struct HourParts { whole: HourColumns, groups: Vec<Chosen> }
+
+/// Room for an hour beside the one that is shown, which stays as it is until `take_parts`.
+pub fn Pair.begin_parts(mut pair: Pair, moment: Moment) -> HourParts {
+    pair.spare.learn(pair.shown, moment.at.run)
+    if pair.spare.lately is .None { pair.spare.lately = std.mem.replace(mut pair.shown.lately, .None) }
+    HourParts { whole: std.mem.replace(mut pair.spare, HourColumns.nothing()), groups: [] }
+}
+
+/// The hour that was read is the one that is shown.
+pub fn Pair.take_parts(mut pair: Pair, move parts: HourParts) {
+    let HourParts { whole, .. } = move parts
+    pair.spare = std.mem.replace(mut pair.shown, whole)
+}
+
+/// The hour is not wanted any more, read or not. The one that is shown stays, and the next one finds the room and what was unpacked.
+pub fn Pair.give_back(mut pair: Pair, move parts: HourParts) {
+    let HourParts { whole, .. } = move parts
+    pair.spare = whole
+}
+
+/// The hour for whoever makes something of this group: it has the group's columns and refuses all others by name, whoever asks.
+pub fn HourParts.look(parts: HourParts, history: History, group: u64) -> Hour from { parts, history } { parts.whole.look_at(history, parts.groups[group]) }
+
+/// Reads the chosen columns of all groups for the hour, and calls `came` once for each group as soon as its columns can be asked: with its number, what `look` gives its hour of, and its own of `rooms`, of which there are as
+/// many as groups. Groups may share columns. `came` is called on several threads at once and in any order, and has come back for every group when this ends.
+pub fn read_hour<T>(on: record.file.Recording, history: History, near: Near, moment: Moment, groups: [Chosen], mut out: HourParts, mut rooms: Vec<T>, came: (u64, HourParts, mut T) -> ()) needs { record.file.Reading, std.tasks.Tasks } {
+    assert rooms.len() == groups.len()
+    let every = Chosen.nothing()
+    out.groups.clear()
+    for group in groups {
+        every.add(group)
+        let own = Chosen.nothing()
+        own.add(group)
+        out.groups.push(own)
+    }
+    show(on, history, near, moment, every, mut out.whole)
+    let parts: view HourParts = out
+    std.tasks.par_for_chunks_mut(mut rooms, 1) { group, mut own => came(group, parts, mut own[0]) }
+}

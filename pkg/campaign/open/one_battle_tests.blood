@@ -10,11 +10,17 @@ priv const SEA_FIGHT: (i32, i32) = (1_110, 1_136)
 /// The ships that sank in it, when, and the hour in which the game lists them: one before the load, one behind it, and one that is listed years later as far as anybody waits.
 priv const SUNK_THERE: [(str, i32, i32); 3] = [("Hood", 1_120, 1_120), ("Repulse", 1_133, 1_133), ("Late", 1_134, 1_900)]
 
-priv fn listed_sunk(hour: i32) -> Vec<u8> {
+priv fn listed_sunk(hour: i32, after_load: bool) -> Vec<u8> {
     let entries: Vec<record.tables.base.SunkShipEntry> = [record.tables.base.SunkShipEntry {
         ship_name: std.bytes.of_str(own.0), attribution_name: [], class_name: [], attribution_class_name: [], victim_country: 1, attacker_country: 2, sink_hour: own.1, class_token: 7
         attribution_class_token: 0, attribution_class_present: 0, model_level: 0, victim_equipment_variant: 0, damage_source_reference: 0, province: 5521, province_present: 1, battle: FOUGHT_AT_SEA, cause_record: 0, assisted_kill: 0
     } for own in SUNK_THERE if own.2 <= hour]
+    if after_load {
+        let loaded = entries[0].clone()
+        loaded.ship_name = std.bytes.of_str("On load")
+        loaded.sink_hour = SEA_RUNS[1].0
+        entries.push(loaded)
+    }
     let out = std.bytes.Bytes.new()
     record.rows.Value.put(entries, mut out) catch { _ => assert false }
     out.into_vec()
@@ -32,7 +38,7 @@ priv fn put(mut writer: record.write.Writer, at: u64, table: u64, key: u64, cell
     let row = writer.runs[at].states[table].born(record.file.Key { high: 0, low: key })?
     for (field, number) in cells { writer.runs[at].states[table].set(row, field.column, .Number(number))? }
 }
-priv fn write_at_sea(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+priv fn write_at_sea(path: str, extra_at_load: bool = false) needs { record.write.Writing } fails { record.write.NotWritten } {
     let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
     let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
     defer writer.close()
@@ -71,7 +77,7 @@ priv fn write_at_sea(path: str) needs { record.write.Writing } fails { record.wr
                 } else if writer.runs[at].states[members].row_of(key)? is .Some(row) { writer.runs[at].states[members].died(row)? }
             }
             let list = writer.runs[at].states[sunk].born(record.file.Key { high: 0, low: 0 })?
-            writer.runs[at].states[sunk].set(list, entries.column, .Bytes(listed_sunk(hour)))?
+            writer.runs[at].states[sunk].set(list, entries.column, .Bytes(listed_sunk(hour, extra_at_load && run == 1)))?
             if run == 1 && hour == SEA_FIGHT.1 {
                 put(mut writer, at, results, SEA_RESULT, [
                     (facts.kit.NAVAL_RESULTS.field("province"), 5521), (facts.kit.NAVAL_RESULTS.field("result_hour"), SEA_FIGHT.1.to_i64()), (facts.kit.NAVAL_RESULTS.field("winning_side"), 1)
@@ -85,8 +91,8 @@ priv fn write_at_sea(path: str) needs { record.write.Writing } fails { record.wr
         writer.finish_run(run, [])?
     }
 }
-fn at_sea_opened(path: str, mut unpacker: record.file.Unpacker) -> Option<Campaign> needs { record.write.Writing, record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    let written = try write_at_sea(path)
+fn at_sea_opened(path: str, mut unpacker: record.file.Unpacker, extra_at_load: bool = false) -> Option<Campaign> needs { record.write.Writing, record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let written = try write_at_sea(path, extra_at_load)
     if written is .Err(why) { assert why.text() == ""; return .None }
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => { assert why.text() == ""; return .None } }
     let opened = Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return .None } }

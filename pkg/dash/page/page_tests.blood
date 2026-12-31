@@ -9,9 +9,13 @@ test "an hour is the one before the position, and the next one only while time g
     assert Moment { position: 1.0e18 }.hour() == std.i32.MAX
     let slow = Moment { position: 10.25, hours_per_second: 24.0, is_playing: true }
     assert slow.next() == .Some(11)
-    assert slow.fraction() == 0.25
+    assert slow.way_from(10) == 0.25
+    // Two pictures behind, through the end of the clock's hour: it stays where it has arrived.
+    assert slow.way_from(8) == 1.0 && Moment { position: 11.01, ..slow }.way_from(8) == 1.0
+    // Made for an hour that has not come yet.
+    assert slow.way_from(12) == 0.0
     assert Moment { is_playing: false, ..slow }.next() is .None
-    assert Moment { is_playing: false, ..slow }.fraction() == 0.0
+    assert Moment { is_playing: false, ..slow }.way_from(10) == 0.0
     // A frame for every hour or fewer: nothing moves between two of them.
     assert Moment { hours_per_second: 60.0, ..slow }.next() is .None
     assert slow.interval() > 0.0416 && slow.interval() < 0.0417
@@ -177,6 +181,21 @@ test "a completed table with no rows still has its picture" {
     bodies.tables.push(move table)
     assert bodies.refused() is .None
 }
+test "a card carried to another hour keeps its meters at the same hour as a fresh card" {
+    let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Progress" } }
+    let gauge = widget.card.Gauge { figure: widget.family.counted(2), max: widget.family.counted(10) }
+    let row = widget.card.Row { key: value.RowKey.of("work"), of: .Item(widget.card.Item { title: widget.family.named("Work"), meter: .Some(gauge) }) }
+    let .Ok(card) = try widget.card.Card.of(5, spec.clone(), (.None, .None, []), [row.clone()]) else { assert false; return }
+    let .Ok(fresh) = try widget.card.Card.of(6, spec, (.None, .None, []), [row]) else { assert false; return }
+    let bodies = Bodies.new([])
+    bodies.take(.Card(Box.new(card.clone())), false)
+    bodies.go_to(6)
+    assert bodies.cards[0].given.now == fresh
+    let picture = views.shared.Picture.Card(Box.new(move card))
+    picture.go_to(6)
+    let .Card(held) = picture else { assert false; return }
+    assert held.view() == fresh
+}
 test "lanes that show the same go along with the hour and glide to the next one" {
     let bodies = Bodies.new([])
     let spec = widget.lanes.Spec { scale: widget.heat.Scale { format: .Integer }, start: 0, end: 900 }
@@ -199,12 +218,12 @@ test "whatever stands beside a picture has it drawn anew each time that changes"
     let seen: Vec<draw.marks.Stamp> = []
     for window in ["division", "ship", "ace"] {
         let around = widget.family.Around { withheld: [window.clone()] }
-        bodies.set_beside(Beside { around, history: .None })
+        bodies.set_beside(Beside { around, role: 0, history: .None })
         bodies.set_stamp(draw.marks.Stamp { bits: 77 })
         assert !seen.contains(bodies.stamp())
         seen.push(bodies.stamp())
         // The same once more is no other picture.
-        bodies.set_beside(Beside { around, history: .None })
+        bodies.set_beside(Beside { around, role: 0, history: .None })
         bodies.set_stamp(draw.marks.Stamp { bits: 77 })
         assert seen.contains(bodies.stamp())
     }
@@ -240,7 +259,7 @@ test "a resting widget reports missing figures at the shown hour before any inpu
         given.frame.title = "Factories"
         assert !bodies.keep(given, 100, kit.cx())
         let laid: Option<widget.bars.Layout> = .None
-        widget.bars.build_bars(mut bodies.widget, given, bodies.bars[0].given, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
+        widget.bars.build_bars(mut bodies.widget, given, mut bodies.bars[0].given, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
         let first = value.missing.Gathered.taken()
         assert first.len() == 1 && first.groups()[0].data[0].first_hour == .Some(100)
         assert first.groups()[0].data[0].data == "Factories"
@@ -381,6 +400,28 @@ priv fn Kit.at(scale: f32) -> Kit needs { sys.maths.C64 } {
 }
 priv fn Kit.cx(kit: Kit) -> widget.core.Cx { widget.core.Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
 priv fn place_named(name: str) -> settings.pages.ShownPage { settings.pages.ShownPage { page: settings.pages.PageId { text: name.clone() }, layout: settings.pages.LayoutId { number: 1 }, era: 0 } }
+test "Add Widgets waits for new visible previews, including a picture whose data has not arrived" {
+    let page = Page.new()
+    let role = settings.campaigns.Role { number: 0 }
+    let rect = draw.marks.Rect.of(0.0, 0.0, 300.0, 200.0)
+    let tile = tile_of(dash.stack.preview(2).number)
+    let wanted = [Preview { id: tile.id, view: tile.saved.view.clone(), rect, clip: rect }]
+    page.leaves.push(Leaf { place: place_named("gallery"), icons: std.BTreeMap.new(), widgets: settings.widgets.WidgetDefaults {}, presets: 0, role })
+    assert page.awaits_previews(wanted) && !page.awaits_previews([])
+    page.leaves[0].previews = wanted.clone()
+    tile.is_hidden = false
+    tile.given.body = .Loading { label: .Loading, label_shown: false }
+    assert tile.lacks_preview()
+    page.leaves[0].tiles.push(move tile)
+    assert page.widgets().is_empty() && page.awaits_previews(wanted)
+    page.leaves[0].tiles[0].given.body = .Picture
+    assert page.awaits_previews(wanted)
+    page.leaves[0].tiles[0].is_hidden = true
+    assert !page.awaits_previews(wanted)
+    page.leaves[0].tiles[0].is_hidden = false
+    page.leaves[0].tiles[0].given.body = .Unavailable { message: "Not in this recording" }
+    assert !page.leaves[0].tiles[0].lacks_preview() && !page.awaits_previews(wanted)
+}
 test "a page that comes back as it was left has its own widgets" {
     provide { sys.maths.C64 } {
         let kit = Kit.new()
@@ -771,7 +812,12 @@ test "opening a detail window takes the pointer off the row even when the window
         let _ = page.input(0, .Moved(at), 0, kit.cx())
         assert page.leaves[0].tiles[0].bodies.widget.list.hover == .Some(key)
         let _ = page.input(0, .Pressed { at, button: .Primary, mods: window.input.Mods {} }, 1, kit.cx())
-        let opened = page.input(0, .Released { at, button: .Primary, mods: window.input.Mods {} }, 2, kit.cx())
+        let lost = page.input(0, .Released { at, button: .Primary, mods: window.input.Mods {}, is_lost: true }, 1, kit.cx())
+        assert lost.asked.is_empty()
+        let _ = page.input(0, .Left, 1, kit.cx())
+        let _ = page.input(0, .Moved(at), 1, kit.cx())
+        let _ = page.input(0, .Pressed { at, button: .Primary, mods: window.input.Mods {} }, 1, kit.cx())
+        let opened = page.input(0, .Released { at, button: .Primary, mods: window.input.Mods {}, is_lost: false }, 2, kit.cx())
         assert opened.asked.any({ own => own is .Body(.OpenDetail(_)) })
         assert page.hovered is .None && page.leaves[0].tiles[0].bodies.widget.list.hover is .None
     }

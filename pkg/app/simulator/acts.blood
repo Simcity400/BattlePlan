@@ -223,7 +223,7 @@ fn SimulatorPage.take(mut page: SimulatorPage, move act: Act, one: app.menus.Hea
         .Class(side, at) => if is_press(one) { page.class = .Some((side, at)) }
     }
 }
-fn SimulatorPage.close_menus(page: SimulatorPage, mut s: app.menus.Surfaces) { for menu in MENUS { if s.is_open(menu.key()) { s.close(menu.key()) } } }
+pub fn SimulatorPage.close_menus(page: SimulatorPage, mut s: app.menus.Surfaces) { for menu in MENUS { if s.is_open(menu.key()) { s.close(menu.key()) } } }
 
 /// The user's side turns to flee from this hour of the battle on; what was ordered for later no longer counts.
 fn order_out(mut setup: naval.setup.Setup, hour: u32) { order_at(mut setup.sides[0].disengages, hour) }

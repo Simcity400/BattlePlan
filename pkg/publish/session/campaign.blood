@@ -42,8 +42,10 @@ linear struct Campaign {
     base: Option<Option<publish.names.Contents>>
     /// Whether the user gave the recording another name that is not noted yet.
     was_renamed: bool
-    /// It was saved and named while hours still waited, which come behind it now.
+    /// The first step of Stop ended while hours still waited.
     is_early: bool = false
+    /// That step gave the file a provisional name based on the hours written so far.
+    named_early: bool = false
     /// The last try to open it found that hours of the session before still come first.
     awaits: bool = false
 }
@@ -73,12 +75,13 @@ enum Fault {
 }
 fn Fault.of(why: publish.live.Failed) -> Fault { if why.closes_recording() { .Recording } else if why.is_wrong() { .Journal } else { .Passing } }
 
-struct Blocked { segment: str, state: (i64, u64) }
+struct Blocked { segment: str, state: (i64, u64), recording: str, recording_state: Option<(i64, u64)> }
 
 /// A new capture ends the broken one. Finalization always tries to recover it, even unchanged.
 fn Campaign.still_blocked(campaign: Campaign, places: Places) -> bool needs { publish.Outside } {
     let .Some(blocked) = campaign.blocked else { return false }
     if state_of(blocked.segment) != .Some(blocked.state) { return false }
+    if state_of(blocked.recording) != blocked.recording_state { return false }
     let .Ok(captures) = try captures_in(places.campaign(campaign.name)) else { return false }
     !captures.any({ capture => capture > campaign.capture })
 }
@@ -240,9 +243,9 @@ priv fn Campaign.advance(mut campaign: Campaign, places: Places, mut loads: Vec<
     let (writer, journal) = campaign.take_writer()?
     let done = try write_on(mut writer, mut journal, mut campaign.heard, places.session, campaign.name, mut loads, orders, lent, stop)
     let path = writer.wrote.path.clone()
-    if !orders.is_over && done is .Err(.Journal(.Wrong { .. })) {
+    if !orders.is_over && done is .Err(why) && Fault.of(why) == .Journal {
         let segment = journal.path(journal.segment())
-        if state_of(segment) is .Some(state) { campaign.blocked = .Some(Blocked { segment, state }) }
+        if state_of(segment) is .Some(state) { campaign.blocked = .Some(Blocked { segment, state, recording: path.clone(), recording_state: state_of(path) }) }
     }
     campaign.put_back(move writer, move journal)
     campaign.tell_news()

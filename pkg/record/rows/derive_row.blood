@@ -95,9 +95,9 @@ priv fn is_held(mut b: std.meta.Builder, n: RowNames, nested_is_held: std.meta.D
     let held = std.meta.param(mut b, 2)
     let slot = std.meta.param(mut b, 3)
     let texts = std.meta.param(mut b, 4)
-    let scratch = std.meta.param(mut b, 5)
+    let packed = std.meta.param(mut b, 5)
     let field = c.field.clone()
-    if c.nested { return quote { $nested_is_held($row.$field, $held[$column], $slot, mut $scratch)? } }
+    if c.nested { return quote { $nested_is_held($row.$field, $held[$column], $slot, $column, mut $packed)? } }
     if c.step == 0 { return quote { $(n.cell).is_held($row.$field, $held[$column], $slot, $texts) } }
     let step = step_of(mut b, n, c)
     quote { $(n.cell).is_held($(n.stepped).units($row.$field, $step), $held[$column], $slot, $texts) }

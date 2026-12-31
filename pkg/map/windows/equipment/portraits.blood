@@ -45,7 +45,7 @@ fn ModelLooks.among(countries: [record.derive.names.ModelCountry], slot: Option<
 }
 
 @derive(Eq, Hash)
-pub struct PortraitAsk { pub model: str, pub side: u32 }
+pub struct PortraitAsk { pub model: str, pub side: u32, pub broadside: bool = false }
 /// Those that are on the card, those that can't be drawn with the reason, and those that somebody waits for.
 pub struct Portraits {
     held: Vec<(PortraitAsk, Result<map.windows.host.Still, str>)>
@@ -57,9 +57,9 @@ pub fn Portraits.new() -> Portraits { Portraits { held: [], wanted: [], drawing:
 /// Those that are on the card or can't be drawn, for whoever writes a window beside this one.
 pub fn Portraits.drawn(portraits: Portraits) -> Portraits { Portraits { held: portraits.held.clone(), ..Portraits.new() } }
 /// None: it is not drawn yet, and is wanted from now on. A search: also in a frame.
-pub fn Portraits.of(mut portraits: Portraits, model: str, side: u32) -> Option<Result<map.windows.host.Still, str>> {
-    for at in 0..portraits.held.len() { if portraits.held[at].0.side == side && portraits.held[at].0.model == model { return .Some(portraits.held[at].1.clone()) } }
-    let ask = PortraitAsk { model: model.clone(), side }
+pub fn Portraits.of(mut portraits: Portraits, model: str, side: u32, broadside: bool = false) -> Option<Result<map.windows.host.Still, str>> {
+    for at in 0..portraits.held.len() { if portraits.held[at].0.side == side && portraits.held[at].0.broadside == broadside && portraits.held[at].0.model == model { return .Some(portraits.held[at].1.clone()) } }
+    let ask = PortraitAsk { model: model.clone(), side, broadside }
     if !portraits.wanted.contains(ask) && !portraits.drawing.contains(ask) { portraits.wanted.push(ask) }
     .None
 }
@@ -75,7 +75,7 @@ pub struct Drawn { pub ask: PortraitAsk, pub picture: Result<content.image.Rgba,
 /// the reading of its textures.
 pub fn draw_portraits(asks: [PortraitAsk], layers: content.layers.Layers, models: map.world.Models, decode: content.image.Decode) -> Vec<Drawn> needs { content.Reading } {
     std.tasks.par_map(asks) { ask =>
-        let made = try map.models.portrait(layers, models.roster, models.textures, decode, ask.model, ask.side)
+        let made = try map.models.portrait(layers, models.roster, models.textures, decode, ask.model, ask.side, ask.broadside)
         let picture: Result<content.image.Rgba, str> = match move made { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
         Drawn { ask: ask.clone(), picture }
     }

@@ -44,6 +44,10 @@ pub fn Links.read(frame: Frame) -> Links fails { record.Invalid } {
 }
 
 pub fn Links.slot(links: Links, raw: u32) -> Option<u32> {
+    if links.raws.is_empty() { return .None }
+    // Countries are numbered nearly without a gap.
+    let guess = raw.wrapping_sub(links.raws[0]).to_u64()
+    if guess < links.raws.len() && links.raws[guess] == raw { return .Some(links.slots[guess]) }
     let at = links.raws.view_of().partition_point({ held => held < raw })
     if at < links.raws.len() && links.raws[at] == raw { .Some(links.slots[at]) } else { .None }
 }

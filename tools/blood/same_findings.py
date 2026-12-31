@@ -3,13 +3,14 @@ of a new campaign then sweeps the whole campaign for it, and nothing says so.
 
     python tools/blood/same_findings.py APP RECORDER
     python tools/blood/same_findings.py --steps EARLIER NOW
+    python tools/blood/same_findings.py --against BASE
 
-APP, RECORDER, EARLIER, NOW: a branch or commit of this repository, or `.` for the files of this worktree. Reads source text alone, in about a second.
+APP, RECORDER, EARLIER, NOW, BASE: a branch or commit of this repository, or `.` for the files of this worktree. Reads source text alone, in about a second.
 
 Refused (exit code 1), by name:
 - a finding whose version is another in the one than in the other, or that only one of them has;
 - the marks of battles and the looks of the map, likewise;
-- the same versions, but another source: `pkg/facts` is one folder for both programs, and a rule that changed in only one of them
+- the same versions, but another source: `pkg/facts` and the packages it depends on are one tree for both programs, and a rule that changed in only one of them
   gives other bytes under the same version.
 
 --steps: the whole steps of charts lie in recordings for good, and all plain series have one version (`facts.all.STEPS_VERSION`). EARLIER is
@@ -17,6 +18,7 @@ the source that recorders were last given out with. Refused is a declaration tha
 same version, by its file and name: raise the version, and every recording gets its steps anew behind the next session. What a plain series
 rests on is found by the names in its source, from the drawings that say `is_plain` and from the lines that stand in columns on; a finding
 has a version of its own and is no part of it. Records and spaces make no difference.
+--against BASE: validate all finding versions in `.` and run `--steps` against the merge-base with BASE when BASE has `steps.blood`.
 """
 import re
 import subprocess
@@ -24,10 +26,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-FACTS = "pkg/facts"
+sys.path[:0] = [str(Path(__file__).resolve().parent)]
+import graph
+
+PREFIX = "" if (ROOT / "workspace.blood").is_file() else "blood/"
+FACTS = f"{PREFIX}pkg/facts"
 STEPS = f"{FACTS}/all/steps.blood"
-STEPS = f"{FACTS}/all/steps.blood"
-OTHERS = {"map-engaged": ("pkg/record/derive/engaged/stored.blood", "FOUND_VERSION"), "map-looks": ("pkg/record/looks/section.blood", "VERSION"), "chart-steps": (STEPS, "STEPS_VERSION")}
+OTHERS = {"map-engaged": (f"{PREFIX}pkg/record/derive/engaged/stored.blood", "FOUND_VERSION"), "map-looks": (f"{PREFIX}pkg/record/looks/section.blood", "VERSION"), "chart-steps": (STEPS, "STEPS_VERSION")}
 LASTING = re.compile(r"^impl (?:[\w.]+\.)?Lasting for [^\n]*\{\n(.*?)^\}", re.S | re.M)
 NAME = re.compile(r"fn name\(\) -> str \{ \"([a-z0-9-]+)\" \}")
 VERSION = re.compile(r"fn version\(\) -> u32 \{ (\d+) \}")
@@ -48,16 +53,8 @@ def git(*words):
     return done.stdout
 
 
-def sources(side):
-    """The source of one side by its path: that of the findings, and of what else is written as one."""
-    wanted = [FACTS, *(path for path, _ in OTHERS.values())]
-    if side == ".":
-        paths = git("ls-files", "-co", "--exclude-standard", "--", *wanted).decode().splitlines()
-        return {path: (ROOT / path).read_bytes().replace(b"\r\n", b"\n") for path in paths if path.endswith(".blood") and (ROOT / path).is_file()}
-    named = {}
-    for line in git("ls-tree", "-r", side, "--", *wanted).decode().splitlines():
-        kind, path = line.split("\t")
-        if path.endswith(".blood"): named[path] = kind.split()[2]
+def batch_blobs(named):
+    if not named: return {}
     held = subprocess.run(["git", "cat-file", "--batch"], cwd=ROOT, input="\n".join(named.values()).encode(), capture_output=True, check=True).stdout
     out, at = {}, 0
     for path in named:
@@ -66,6 +63,40 @@ def sources(side):
         out[path] = held[end + 1:end + 1 + size]
         at = end + 2 + size
     return out
+
+
+def package_folders(side):
+    """`facts` and every workspace package it transitively depends on."""
+    if side == ".":
+        found = graph.packages(ROOT)
+        if "facts" not in found: return [FACTS]
+        return sorted(found[name].folder for name in graph.below(found, {"facts"}))
+    named = {}
+    for line in git("ls-tree", "-r", side, "--", f"{PREFIX}pkg").decode().splitlines():
+        kind, path = line.split("\t")
+        if path.endswith("/package.blood"): named[path] = kind.split()[2]
+    found = {}
+    for path, raw in batch_blobs(named).items():
+        try: name, deps, test_deps = graph.read(raw.decode())
+        except ValueError: continue
+        found[name] = graph.Package(name, path.removesuffix("/package.blood"), deps, False, test_deps)
+    if "facts" not in found: return [FACTS]
+    reached = graph.closure({"facts"}, lambda name: (dep for dep in found[name].deps if dep in found))
+    return sorted(found[name].folder for name in reached)
+
+
+def sources(side):
+    """The source of one side by its path: findings, their transitive packages, and other versioned stores."""
+    folders = package_folders(side)
+    wanted = [*folders, *(path for path, _ in OTHERS.values() if not any(path.startswith(folder + "/") for folder in folders))]
+    if side == ".":
+        paths = git("ls-files", "-co", "--exclude-standard", "--", *wanted).decode().splitlines()
+        return {path: (ROOT / path).read_bytes().replace(b"\r\n", b"\n") for path in paths if path.endswith(".blood") and (ROOT / path).is_file()}
+    named = {}
+    for line in git("ls-tree", "-r", side, "--", *wanted).decode().splitlines():
+        kind, path = line.split("\t")
+        if path.endswith(".blood"): named[path] = kind.split()[2]
+    return batch_blobs(named)
 
 
 def versions(files):
@@ -92,7 +123,7 @@ def differences(app, recorder):
     said = lambda own: "none" if own is None else f"version {own}"
     lines = [f"{name}: the app reads {said(ours.get(name))}, the recorder writes {said(theirs.get(name))}" for name in sorted({*ours, *theirs}) if ours.get(name) != theirs.get(name)]
     if lines: return lines
-    paths = sorted(path for path in {*app, *recorder} if path.startswith(FACTS + "/") and app.get(path) != recorder.get(path))
+    paths = sorted(path for path in {*app, *recorder} if not path.endswith("_tests.blood") and app.get(path) != recorder.get(path))
     return [f"{path}: another source under the same versions" for path in paths]
 
 
@@ -150,6 +181,22 @@ def changed_steps(earlier, now):
 
 
 def main(words):
+    if words[:1] == ["--against"] and len(words) == 2:
+        try:
+            own = sources(".")
+            found = versions(own)
+            base = git("merge-base", words[1], "HEAD").decode().strip()
+            has_steps = subprocess.run(["git", "cat-file", "-e", f"{base}:{STEPS}"], cwd=ROOT, capture_output=True).returncode == 0
+            if not has_steps:
+                print(f"ok: {len(found)} findings checked ({base[:10]} predates {STEPS})")
+                return 0
+            lines = changed_steps(sources(base), own)
+        except Refused as why:
+            print(f"REFUSED: {why}")
+            return 2
+        for line in lines: print(line)
+        print(f"REFUSED: {len(lines)} changes to what the steps of charts tell, without another version" if lines else "ok: the steps of charts tell what they told, or have another version")
+        return 1 if lines else 0
     is_steps = words[:1] == ["--steps"]
     if len(words) != 2 + is_steps: sys.exit(__doc__)
     if is_steps:

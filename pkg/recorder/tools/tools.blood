@@ -124,6 +124,7 @@ fn usage(oracle_usage: str) -> str {
         MOVEMENT_USAGE.clone()
         WITNESS_USAGE.clone()
         SIZES_USAGE.clone()
+        "battleplan-cli dev check <campaign.battleplan>"
         DERIVED_USAGE.clone()
         "Environment: BATTLEPLAN_CACHE names the recorder content cache. --cache-dir overrides it for a recording."
         "Environment: BATTLEPLAN_WORKER_SAMPLER (comma-separated off, interval_us=<n>)"
@@ -136,7 +137,7 @@ fn usage(oracle_usage: str) -> str {
 
 /// Runs one command, prints what it has to say, and fails with the last line. Without a command it is `record`.
 ///
-///     record  detach  refresh  finalize  inspect  commands  metrics  sizes  derived  clock  movement-oracle  ship-name-witness  features
+///     record  detach  refresh  finalize  inspect  commands  metrics  sizes  check  derived  clock  movement-oracle  ship-name-witness  features
 ///
 /// `oracle` belongs to the package of that name, which stands above this one: whoever starts the program looks for it first and gives its
 /// lines of help here as `oracle_usage`. `version` as in `recorder.session.Recording`.
@@ -172,6 +173,12 @@ priv fn carry_out(args: [str], oracle_usage: str, version: str, folders: sys.pro
         "ship-name-witness" => return ship_name_witness(rest, version, folders)?
         "metrics" => return metrics(rest)?
         "sizes" => return sizes(rest)?
+        "check" => {
+            if rest.len() != 1 { fail failed("battleplan-cli dev check <campaign.battleplan>") }
+            let checked = record.file.check_recording(rest[0], { => true }) catch { refused => fail failed(refused.text()) }
+            let .Some(hours) = checked else { fail failed("Recording check stopped.") }
+            return say(record.file.check_result(hours))
+        }
         "derived" => return check_derivations(rest, folders)?
         "clock" => return clock(rest)?
         _ => ()

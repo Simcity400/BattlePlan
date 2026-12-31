@@ -115,6 +115,9 @@ test "the pointer goes by what is selected and what lies under it" {
 
 test "wings are sent to the base that the second button went down on, or to the ground" {
     let button = SecondButton {}
+    assert button.turn(true, true, .Report(91)) is .None && button.turn(false, true, .Report(91)) == .Some(.Report(91))
+    assert button.turn(true, true, .Report(91)) is .None && button.turn(false, true, .Report(92)) is .None
+    assert button.turn(true, true, .Report(91)) is .None && button.turn(false, false, .Report(91)) is .None
     let base: SecondOn = .AirBase { province: 5, kind: 0 }
     assert button.turn(true, true, base) is .None && button.turn(false, true, base) == .Some(base)
     assert button.turn(true, true, .Icon) is .None && button.turn(false, true, base) is .None

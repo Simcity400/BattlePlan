@@ -8,7 +8,7 @@ priv const STRAIT_WIDTH: f32 = 4.0f32
 priv struct Beside { neighbour: u32, through: i32, end: (i32, i32) }
 
 /// The corners of the bands, four a band: place, and the two numbers of the texture. `touching`: which provinces touch on the map, by province (`content.map.movement.picture_neighbours`).
-fn strait_bands(adjacencies: [content.map.adjacencies.Adjacency], land: content.map.MapData, touching: [Vec<u32>], rules: BorderRules) -> Vec<[f32; 5]> fails { content.Failure } {
+fn strait_bands(adjacencies: [content.map.adjacencies.Adjacency], land: content.map.MapData, touching: (u32) -> Vec<u32>, rules: BorderRules) -> Vec<[f32; 5]> fails { content.Failure } {
     let lists = beside_lists(adjacencies, touching)
     let kept: Vec<(u32, Beside)> = []
     lists.for_each { owner, list => if !is_marked(rules.water, owner) { for own in list { if own.neighbour <= owner && own.through != 0 { kept.push((owner, own)) } } } }
@@ -53,7 +53,7 @@ fn put_band(a: [f32; 2], b: [f32; 2], mut out: Vec<[f32; 5]>) {
 
 /// By province of a crossing all that lie beside it: those that touch it on the map, and those that only a crossing joins to it. A later
 /// line of the file takes the place of an earlier one, but adds nothing to a province that is only joined.
-priv fn beside_lists(adjacencies: [content.map.adjacencies.Adjacency], touching: [Vec<u32>]) -> std.BTreeMap<u32, Vec<Beside>> {
+priv fn beside_lists(adjacencies: [content.map.adjacencies.Adjacency], touching: (u32) -> Vec<u32>) -> std.BTreeMap<u32, Vec<Beside>> {
     // The lists lie in the order in which they were begun; the map says where.
     let lists: Vec<Vec<Beside>> = []
     let places: std.BTreeMap<u32, u64> = std.BTreeMap.new()
@@ -62,7 +62,7 @@ priv fn beside_lists(adjacencies: [content.map.adjacencies.Adjacency], touching:
             if places.contains(province) { continue }
             places.insert(province, lists.len())
             let own: Vec<Beside> = []
-            if province.to_u64() < touching.len() { for neighbour in touching[province.to_u64()] { own.push(Beside { neighbour, through: 0, end: (0, 0) }) } }
+            for neighbour in touching(province) { own.push(Beside { neighbour, through: 0, end: (0, 0) }) }
             lists.push(own)
         }
         let (one, other) = (places.get_cloned(row.r#from) ?? 0, places.get_cloned(row.to) ?? 0)

@@ -100,11 +100,54 @@ fn CompactSprites.build_in(layers: content.layers.Layers) -> CompactSprites need
     CompactSprites.from_files(files)?
 }
 
+fn CompactSprites.from_registry(registry: content.gui.native.resources.Registry) -> CompactSprites needs { codec.zstd.Library } fails { content.Failure } {
+    let file_names = registry.file_names.clone()
+    let overlay_fallbacks = [fb.clone() for fb in registry.overlay_fallbacks()]
+    let refused = registry.refused()
+    let names_data: Vec<u8> = []
+    let names_off: Vec<u32> = []
+    let entries: Vec<CompactEntry> = []
+    let blocks: Vec<CompactBlock> = []
+    let packer = codec.zstd.Packer.new(.Light)
+    let raw = std.bytes.Bytes.new()
+    let in_block: u64 = 0
+    let failed: Option<content.Failure> = .None
+    registry.for_each_sprite { file, facts =>
+        if failed is .Some(_) { return }
+        names_off.push(names_data.len().to_u32())
+        names_data.push_bytes(facts.name.view_of())
+        let start = raw.len()
+        content.kept.Keep.put(facts, mut raw)
+        let len = raw.len() - start
+        entries.push(CompactEntry { file: file.to_u16(), block: blocks.len().to_u32(), off: start.to_u32(), len: len.to_u32() })
+        in_block += 1
+        if in_block == PACK_BLOCK {
+            let raw_bytes = std.bytes.Bytes.into_vec(move raw)
+            let raw_len = raw_bytes.len().to_u32()
+            match (try pack_bytes(mut packer, raw_bytes)) {
+                .Ok(packed) => blocks.push(CompactBlock { raw_len, packed })
+                .Err(err) => { failed = .Some(err) }
+            }
+            raw = std.bytes.Bytes.new()
+            in_block = 0
+        }
+    }
+    if failed is .Some(err) { fail err }
+    if in_block > 0 {
+        let raw_bytes = std.bytes.Bytes.into_vec(move raw)
+        let raw_len = raw_bytes.len().to_u32()
+        let packed = pack_bytes(mut packer, raw_bytes)?
+        blocks.push(CompactBlock { raw_len, packed })
+    }
+    names_off.push(names_data.len().to_u32())
+    CompactSprites { file_names, names_data, names_off, entries, blocks, refusals: refused.names, misses: .None, overlay_fallbacks }
+}
+
 /// `read`: the sprites of the same layers, if the page has read them for its names: hundreds of files are not taken apart once more.
 fn CompactSprites.load(layers: content.layers.Layers, read: Option<view content.graphics.gfx.SpriteSet> = .None) -> CompactSprites needs { campaign.content.Reading } fails { content.Failure } {
     let reach = content.layers.reach.of(layers)
     let compact = if read is .Some(set) && set.is_whole() && !layers.shows_visual_mods() && layers.mount.has_read(content.graphics.gfx.PIECE) {
-        layers.kept_after("art-compact-of-sprites", "1", [content.graphics.gfx.PIECE], { _ => try CompactSprites.from_files(set.registry.files) })?
+        layers.kept_after("art-compact-of-sprites", "1", [content.graphics.gfx.PIECE], { _ => try CompactSprites.from_registry(set.registry) })?
     } else { layers.kept("art-compact-sprites", "1", { stack => try CompactSprites.build_in(stack) })? }
     layers.check_stop()?
     for refusal in compact.overlay_fallbacks { layers.note_overlay_refusal(refusal.clone()) }

@@ -80,7 +80,7 @@ priv fn Telling.tell_with(
     mut telling: Telling, mut parts: collector.capture.sampling.Parts, move read: collector.capture.sampling.HourRead, stretch: collector.projection.Stretch, standing: collector.capture.sampling.Standing
     mut costs: collector.capture.sampling.Costs, mut hour: collector.spool.Hour, work: (move Round) -> Vec<Done>
 ) needs { collector.core.Afterwards } {
-    let collector.capture.sampling.HourRead { at, owed, rests, clock, counters, events, launch, transports, new_divisions, market, feed } = move read
+    let collector.capture.sampling.HourRead { at, owed, rests, clock, counters, events, launch, transports, market, feed } = move read
     let common = Common { at, owed, rests, stretch: stretch.clone(), standing: standing.clone(), events: move events, is_full: telling.mode == .Full }
 
     let (roots, has_reserved_prefix) = (parts.production.orders.groups().to_vec(), parts.combat.countries.has_reserved_prefix())
@@ -150,7 +150,7 @@ priv fn Telling.tell_with(
     hand_looks(costs.telling(.Combat) { mut times => times.timed(.CountryAppearance, { mut _t => parts.combat.countries.tell(at, stretch, neighbours) }) }, mut hour)
     hour.tell(.Clock, collector.capture.sampling.tell_clock(clock, counters, parts.combat.lines.sample(), parts.combat.construction.sample()), { move rows => .Clock(rows) })
     hour.tell(.Campaign, collector.capture.sampling.tell_campaign(clock), { move rows => .Campaign(rows) })
-    hand_read(move new_divisions, move market, move feed, mut hour)
+    hand_read(move market, move feed, mut hour)
     parts.resting.told(rests, hour)
     // By what the units have told, and not by what is withheld from it below: in Rust an owner counts as read in such a table too.
     let slices = costs.telling(.Core) { mut times => times.timed(.SliceReads, { mut _t => telling.tell_reads(parts, hour, stretch.at(.SliceReads, at.hour)) }) }
@@ -169,10 +169,12 @@ priv fn Telling.tell_reads(mut telling: Telling, parts: collector.capture.sampli
 }
 /// What reads and tells in one, behind the gate, and lies there told. `market` and `feed` are empty in a map recording.
 priv fn hand_read(
-    move new_divisions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>, move market: Vec<collector.observe.events.market.Tables>, move feed: Vec<record.tables.domains.events.EventFeedHistoryRow>
+    move market: Vec<collector.observe.events.market.Tables>, move feed: Vec<record.tables.domains.events.EventFeedHistoryRow>
     mut hour: collector.spool.Hour
 ) {
-    hour.tell(.NewDivisionEquipment, move new_divisions, { move rows => .NewDivisionEquipment(rows) })
+    // This supplement to the former daily reading is empty with a full hourly census.
+    let supplement: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow> = .Whole([])
+    hour.tell(.NewDivisionEquipment, move supplement, { move rows => .NewDivisionEquipment(rows) })
     for tables in move market { hand_market(move tables, mut hour) }
     if feed.is_empty() { return }
     let row: collector.projection.Told<record.tables.domains.events.EventFeedHistoryRow> = .Whole(move feed)

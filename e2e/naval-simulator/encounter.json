@@ -2,6 +2,7 @@
  "about": "A whole encounter of two strike forces that wait in port, what the page says and offers then, and the same fleets once patrols are out",
  "stack": "vanilla",
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "simulator", "--timeout", "900"],
   {"keep": "in-battle"},
   ["app", "click", "Whole Encounter", "--timeout", "900"],

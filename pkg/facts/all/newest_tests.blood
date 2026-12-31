@@ -189,6 +189,31 @@ test "a moment keeps its name when the whole feed takes the place of its end, al
     }
 }
 
+test "the feed names its rows only where words are looked for or sorted by" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_wars("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let through = FIRST + HOURS - 1
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+        let held: Vec<Found> = [find(on, on.runs[0], [.FeedMoments], record.write.Stop.new(), mut unpacker)?.found.clone()]
+        let columns = Dataset.FeedMoments.sift_columns()
+        let .Some(figure) = columns.find_index({ own => own is .Figure(_) }) else { assert false; return }
+        let .Some(text) = columns.find_index({ own => own is .Text(_) }) else { assert false; return }
+        let named: Vec<bool> = []
+        for column in [figure, text] {
+            let (asked, out) = (moments_asked(40), Answers.nothing())
+            asked.pages[0].ask.sift.order = .Some(facts.kit.LogOrder { column: column.to_u8(), descending: true })
+            pages(on, record.hour.Kept.nothing(), held, line, [], asked.pages, through, mut out)?
+            assert out.pages[0].page.rows.len() == 40
+            named.push(out.index.any({ own => !own.book.is_empty() }))
+        }
+        assert named == [false, true]
+    }
+}
+
 test "the moments of the hour in which a game was loaded are called as in the whole feed, which has those of the run before in it as well" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         let (loaded, through) = (FIRST + 199, FIRST + 244)

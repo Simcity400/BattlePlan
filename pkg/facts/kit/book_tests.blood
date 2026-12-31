@@ -48,3 +48,70 @@ test "a book that keeps what was named with nothing lacking names the rest anew,
     other.keep_whole()
     assert other.hours.is_empty() && other.texts.is_empty()
 }
+
+test "of what a book holds only the rows are asked for again of which something isn't told yet, and those that were told stay as they were" {
+    let answer = Answer.new(record.file.RunHour { run: 2, hour: 9 }, [])
+    for row in 0u64..40 {
+        answer.keys.push(RowKey { high: row, low: 0 })
+        answer.ids.push(.Number(row))
+    }
+    let rows: Vec<u32> = Vec.from_fn(40) { row => row.to_u32() }
+    let book = NameBook.new()
+    let (_, all) = book.look_up(answer, rows, 9)
+    let first = named(0, 40)
+    // Row 12 has its text and waits for its picture, row 13 for an entry of its list.
+    first.arts[0][12] = .Some(value.Art.missing("flag", facts.rules.NOT_YET))
+    first.lists[0][13] = [value.pending(value.Reason.of(facts.rules.NOT_YET))]
+    let wanted: Vec<u32> = [2, 9, 12, 13, 16, 23, 30, 37]
+    assert first.await_worlds() && first.awaited() == wanted
+    book.take_in(first.clone(), all.len(), answer.at, record.hour.Held.EVER)
+    book.forget_awaited()
+    let (places, again) = book.look_up(answer, rows, 9)
+    assert again == wanted
+    // They are told now, and one of them for this hour alone.
+    let late = Names.with(2, 1, 0, 1)
+    for row in again {
+        late.texts[0].push(told("told $row"))
+        late.texts[1].push(told("battle $row"))
+        late.arts[0].push(.Some(value.Art.of("flag/late", "late")))
+        late.lists[0].push([])
+    }
+    late.only_now(1)
+    book.take_in(late.clone(), again.len(), answer.at, record.hour.Held.EVER)
+    first.replace(again, late)
+    let whole = book.names_at(places, 9)
+    assert !whole.await_worlds() && says_the_same(whole, first) && whole.passing == [9u32] && first.passing == [9u32]
+    assert whole.texts[0][3] == named(0, 40).texts[0][3] && whole.texts[0][9] == told("told 9")
+    // Nobody is asked for again once all is told, but the one of that hour in the next.
+    book.forget_awaited()
+    assert book.look_up(answer, rows, 9).1.is_empty() && book.look_up(answer, rows, 10).1 == [9u32]
+}
+
+test "a name counts as final once a page lacked nothing, and never while a file that was lacking is still on its way" {
+    let (book, at) = (NameBook.new(), record.file.RunHour { run: 2, hour: 9 })
+    book.take_in(named(0, 100), 100, at, record.hour.Held.EVER)
+    book.hear(true)
+    // An event comes whose own file nobody has read.
+    book.take_in(named(100, 5), 5, at, record.hour.Held.EVER)
+    book.hear(false)
+    // The next page asks for nothing new, and so nothing is lacking in it: those five are what they were.
+    book.hear(true)
+    let other = book.clone()
+    book.keep_whole()
+    assert book.hours.len() == 100
+    // The file is there: they are named once more, and stay when the next file comes.
+    book.take_in(named(100, 5), 5, at, record.hour.Held.EVER)
+    book.hear(true)
+    book.keep_whole()
+    assert book.hours.len() == 105
+    // Whoever takes names over from a book takes that with them.
+    let answer = Answer.new(at, [])
+    answer.keys.push(RowKey { high: 0, low: 0 })
+    answer.ids.push(.Number(0))
+    let _ = other.places.insert(answer.id_bytes(0), 104)
+    let taken = NameBook.new()
+    taken.take_from(other, answer, [0], at)
+    taken.hear(true)
+    taken.keep_whole()
+    assert taken.hours.is_empty()
+}

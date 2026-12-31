@@ -9,13 +9,20 @@ import sys
 
 BLOOD = Path(__file__).resolve().parents[2]
 BROKEN = {
-    "the-writer-stays-above": ("side", "    if (core_spool()) SetThreadPriority(core_spool(), THREAD_PRIORITY_NORMAL);\n", "", "neither stands above the game"),
-    "lowers-behind-the-end": ("side", "if (atomic_load(&is_over)) stand_beside(); else give_way();", "give_way();", "behind the end nobody is lowered"),
+    "the-writer-stays-above": ("side", "static void stand_beside(void) {\n    if (core_spool()) SetThreadPriority(core_spool(), THREAD_PRIORITY_NORMAL);\n", "static void stand_beside(void) {\n", "neither stands above the game"),
+    "lowers-behind-the-end": ("side", "    if (!atomic_load(&is_over)) give_way();\n", "    give_way();\n", "behind the end nobody is lowered"),
     "leaves-him-lowered": ("side", " || (atomic_load(&lowering) && !core_is_gone());", ";", "ends while the reader lowers itself"),
     "waits-for-the-fallen": ("side", " && !core_is_gone()", "", "has fallen"),
+    "lowered-under-a-lock": ("side", "return atomic_load(&game_waits) || (", "return (", "while one of the game waits for a lock"),
+    "lowered-in-the-heap": ("side", " || (atomic_load(&at_the_heap) && atomic_load(&in_heap[SIDE_SPOOL - SIDE_LOW]));", ";", "wants the heap that the writer is in"),
+    "awaited-for-ever": ("side", "if (is_of_the_game()) atomic_fetch_sub(&game_waits, 1);", "", "before the gate opens keeps nobody up"),
+    "counts-ours": ("side", "    if (!is_of_the_game()) return;\n", "", "nor does one of ours that waits"),
+    "above-behind-the-end": ("side", "reads ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL", "THREAD_PRIORITY_HIGHEST", "leaves nobody above the game"),
+    "lowers-the-reader-at-the-gate": ("side", "reads ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL", "THREAD_PRIORITY_NORMAL", "while the gate is shut, once it is open"),
     "keeps-its-shelves": ("heap", "    empty_shelves();\n    return take_from", "    return take_from", "and who asked gets his block"),
     "keeps-them-from-pages": ("heap", "    empty_shelves();\n    return got(VirtualAllocEx", "    return got(VirtualAllocEx", "pages asked for in the other way"),
-    "finds-empty-shelves": ("heap", "    AcquireSRWLockExclusive(&one_at_a_time);\n", "", "while the only block is being given back"),
+    "asks-nobody-at-the-shelves": ("heap", "    core_side_waits();\n", "", "asks for him first"),
+    "finds-empty-shelves": ("heap", "    wait_for(&one_at_a_time);\n", "", "while the only block is being given back"),
 }
 
 

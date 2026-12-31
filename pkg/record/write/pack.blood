@@ -3,6 +3,9 @@
 /// then moves into the dead space it vacated so progress survives stops and power cuts and peak extra disk stays bounded.
 namespace record.write
 
+/// Offer recording updates and lay finished runs out anew only once far jumps are faster with the new layout.
+pub const UPGRADE_RECORDINGS: bool = false
+
 /// What says how far a recording is packed. `Writer.add_found` lowers `until` to the earliest dropped finding instead of wiping packed runs.
 const PACKED_NAME: str = "recorder.packed"
 
@@ -169,7 +172,7 @@ pub fn Writer.pack_behind(mut writer: Writer, container: record.file.Container, 
 }
 
 /// Streams one stretch of finished runs directly to the file tail and commits it behind the old state.
-/// `checks_saving`: skip committing when the packed stretch is not shorter than the remaining tail.
+/// `checks_saving`: skip committing when the packed stretch is not shorter than the remaining tail. What is laid out for the map may take `Shares.grown` hundredths more than it did.
 pub fn Writer.pack_stretch_behind(mut writer: Writer, container: record.file.Container, stretch: PackStretch, checks_saving: bool, stop: Stop) -> Option<Behind> needs { Writing } fails { NotWritten } {
     if !writer.runs.is_empty() || !writer.is_at_rest() { fail .Misused { why: "a recording that goes on is not packed for good" } }
     let from = std.num.max(std.num.max(writer.facts_end, record.file.HEADER_BYTES), begins_unpacked(container)?)
@@ -177,9 +180,16 @@ pub fn Writer.pack_stretch_behind(mut writer: Writer, container: record.file.Con
     let packed = packed_runs_of(container)
     let before = unchanged(writer)
     let begins = writer.len()
+    // Only the new layout needs a second attempt when it takes too much room.
+    let shares = if UPGRADE_RECORDINGS { TREATED } else { SHARES }
     let tightener = Tightener.on(container)
-    let streamed = try writer.stream_stretch(container, from, stretch, packed, begins, checks_saving, mut tightener, stop)
+    let streamed = try writer.stream_stretch(container, shares, from, stretch, packed, begins, checks_saving, mut tightener, stop)
     tightener.close()
+    if UPGRADE_RECORDINGS && streamed is .Ok(.None) && (try writer.file.cut(begins)).is_ok() {
+        let smaller = Tightener.on(container)
+        streamed = try writer.stream_stretch(container, SHARES, from, stretch, packed, begins, checks_saving, mut smaller, stop)
+        smaller.close()
+    }
     if streamed is .Err(_) {
         // A disk that filled up has shut the file for writing. What lies behind the old state goes all the same, or it would fill the disk for good.
         if (try writer.file.cut(begins)) is .Err(_) { let _ = try writer.file.discard_after(begins) }
@@ -208,10 +218,10 @@ priv struct Streamed {
 }
 
 priv fn Writer.stream_stretch(
-    mut writer: Writer, container: record.file.Container, from: u64, stretch: PackStretch, packed: [u32], begins: u64, checks_saving: bool, mut tightener: Tightener, stop: Stop,
+    mut writer: Writer, container: record.file.Container, shares: Shares, from: u64, stretch: PackStretch, packed: [u32], begins: u64, checks_saving: bool, mut tightener: Tightener, stop: Stop,
 ) -> Option<Streamed> needs { Writing } fails { NotWritten } {
     tightener.learn_bases(container, from, packed, stretch.runs)?
-    let laying = plan_stretch(container, from, stretch.runs, stretch.is_last, packed, mut tightener.unpacker, stop)?
+    let laying = plan_stretch(container, shares, from, stretch.runs, stretch.is_last, packed, mut tightener.unpacker, stop)?
     stop.check()?
     laying.image.freeze(0)
     let names = laying.image.names_of_parts()
@@ -280,6 +290,7 @@ priv fn Writer.stream_stretch(
     stop.check()?
     let written = writer.len() - begins
     if stretch.is_last && checks_saving && written >= container.length - from { return .None }
+    if shares.builds == .Rows && stretch.bytes > 0 && written > stretch.bytes + stretch.bytes / 100 * shares.grown { return .None }
     for chain in laying.image.chains { writer.relink_chain(chain, laying.image.links, placed, mut tightener.unpacker)? }
     for new in laying.image.finished {
         for held in mut writer.finished {

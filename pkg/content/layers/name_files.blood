@@ -110,11 +110,11 @@ priv fn name_paths(layer: Layer, kind: NameKind, language: str) -> Vec<Vec<u8>> 
     let folders: Vec<str> = if kind == .Texts { ["localisation/"] } else { [folder.clone() for folder in NAMING] }
     let paths: Vec<Vec<u8>> = []
     for folder in folders {
-        for place in own.first_from(folder)..own.by_lower.len() {
-            let at = own.by_lower[place].to_u64()
+        for place in own.first_from(folder)..own.count() {
+            let at = own.place(place)
             let lower = own.lower(at)
             if !std.bytes.starts_with(lower, folder) { break }
-            if !own.members[at].covered || own.members[at].beaten { continue }
+            if !own.is_covered(at) || own.member(at).beaten { continue }
             let candidate = if kind == .Texts { content.texts.localisation.is_read(lower, folded) } else { indexed_script(lower) }
             if candidate { paths.push(own.path(at).to_vec()) }
         }
@@ -176,7 +176,7 @@ fn Mount.forgotten_names_of(mount: Mount, hashed: [Layer], language: str) -> Rem
             if mount.name_caches.any({ folder => !folder.is_empty() && has_index(folder, hash, kind, language) }) { continue }
             let (path, key) = name_index(out.folder, hash, kind, language)
             let files: Vec<(Vec<u8>, [u8; 32], u64)> = []
-            for own in move name_paths(layer, kind, language) { if member_of(layer.inventory, own) is .Some(index) { files.push((own, layer.inventory.members[index].digest, layer.inventory.members[index].size)) } }
+            for own in move name_paths(layer, kind, language) { if member_of(layer.inventory, own) is .Some(index) { files.push((own, layer.inventory.digest(index), layer.inventory.member(index).size)) } }
             out.left.push(NameIndex { path, key, kind, layer: at, files })
         }
     }
@@ -303,7 +303,7 @@ fn Layers.name_sources(layers: Layers, kind: NameKind) -> NameSources needs { co
             let withheld: Option<str> = if differs && doubt is .None { .None } else { why.clone() }
             if layer.art_unmounted is .Some(_) && out.missing is .None && why is .Some(reason) { out.missing = .Some((at, reason.clone())) }
             for path in move name_paths(layer, kind, language) {
-                let digest = if member_of(layer.inventory, path) is .Some(index) { half_of(layer.inventory.members[index].digest) } else { NO_DIGEST }
+                let digest = if member_of(layer.inventory, path) is .Some(index) { half_of(layer.inventory.digest(index)) } else { NO_DIGEST }
                 let file = NameSource { layer: at, path, digest, withheld: withheld.clone() }
                 if withheld is .Some(reason) && (kind != .Texts || content.texts.localisation.is_read(file.path, language)) {
                     match (try layers.read_copy(at, file.path)) {
@@ -339,11 +339,11 @@ priv fn Layers.installed_scripts(layers: Layers, folders: [str]) -> NameSources 
         let layer: view Layer = layers.layer(at)
         let own: view Inventory = layer.inventory
         for folder in folders {
-            for place in own.first_from(folder)..own.by_lower.len() {
-                let member = own.by_lower[place].to_u64()
+            for place in own.first_from(folder)..own.count() {
+                let member = own.place(place)
                 let lower = own.lower(member)
                 if !std.bytes.starts_with(lower, folder) { break }
-                if !own.members[member].covered || own.members[member].beaten || !indexed_script(lower) { continue }
+                if !own.is_covered(member) || own.member(member).beaten || !indexed_script(lower) { continue }
                 if hides(layers, layer, lower) || hidden_above(layers, hidden, lower) { continue }
                 out.claim(mut winners, lower.to_vec(), NameSource { layer: at, path: own.path(member).to_vec() }, .Scripts)
             }
@@ -359,7 +359,7 @@ priv fn Layer.prior_files(layer: Layer, move book: NameBook) -> Option<Vec<Prior
     let is_open = layer.withheld is .None && layer.unproven is .None && layer.hashed
     // Whether the file is there today, and whether it is the same.
     let today: Vec<(bool, bool)> = Vec.with_capacity(book.files.len())
-    for file in book.files { today.push(if member_of(layer.inventory, file.path) is .Some(index) { (true, is_open && half_of(layer.inventory.members[index].digest) == file.digest) } else { (false, false) }) }
+    for file in book.files { today.push(if member_of(layer.inventory, file.path) is .Some(index) { (true, is_open && half_of(layer.inventory.digest(index)) == file.digest) } else { (false, false) }) }
     let others: Vec<u64> = []
     for place in 0..today.len() { if !today[place].1 { others.push(place) } }
     let names = book.names(others)?
@@ -391,14 +391,19 @@ fn NameDoubts.unread(mut out: NameDoubts, path: [u8]) {
 
 /// Nothing is read while all layers are the campaign's, and otherwise once.
 ///
-/// Ask behind `Layers.kept`, never inside: a kept piece says what the installed files say, for every campaign. What was made with a doubt inside is this campaign's alone and is not kept.
-/// Where a reader can't be parted from its doubts, `Layers.kept_where_sure` asks before.
+/// Better asked behind `Layers.kept` than inside: what was made with a doubt inside is this campaign's alone and is not kept, and what was made without one is kept for the campaigns that have none either.
 pub fn Layers.name_doubts(layers: Layers) -> NameDoubts needs { content.Reading } {
     let own = layers.doubts_told()
-    if !own.is_empty() { layers.asks(.Campaign) }
+    layers.asks(if own.is_empty() { .Undoubted([]) } else { .Campaign })
     own
 }
-priv fn Layers.doubts_told(layers: Layers) -> NameDoubts needs { content.Reading } {
+/// The names in these folders for which today's definitions do not stand. A doubt elsewhere doesn't count, also for what is kept.
+pub fn Layers.doubts_in(layers: Layers, folders: [str]) -> content.layers.reach.Catalogue needs { content.Reading } {
+    let own = layers.doubts_told().catalogue(folders)
+    layers.asks(if own.is_clear() { .Undoubted([folder.clone() for folder in folders]) } else { .Campaign })
+    own
+}
+fn Layers.doubts_told(layers: Layers) -> NameDoubts needs { content.Reading } {
     if layers.definition_gap() is .Some(why) {
         return NameDoubts { missing: .Some("Definitions are withheld: $why"), ..NameDoubts.default() }
     }
@@ -465,7 +470,7 @@ priv fn Layers.doubts_found(layers: Layers) -> NameDoubts needs { content.Readin
 fn Layers.digest_at(layers: Layers, layer: u64, path: [u8]) -> Option<[u8; 32]> {
     let own: view Layer = layers.layer(layer)
     if !own.hashed { return .None }
-    if member_of(own.inventory, path) is .Some(index) { .Some(own.inventory.members[index].digest) } else { .None }
+    if member_of(own.inventory, path) is .Some(index) { .Some(own.inventory.digest(index)) } else { .None }
 }
 fn Layers.names_at(layers: Layers, layer: u64, path: [u8]) -> Option<Definitions> needs { content.Reading } {
     layers.names_as(layer, path, path)
@@ -518,12 +523,13 @@ fn NameDoubts.changed_names(doubts: NameDoubts, folders: [str]) -> Vec<(str, str
 }
 
 /// The names in these folders whose definitions may be others than the campaign's, for either reason: a layer that the game did not prove it loaded, or a file
-/// that changed since. For whoever reads definitions himself; like `name_doubts` not inside of a kept piece.
+/// that changed since. For whoever reads definitions himself.
 pub fn Layers.unsure(layers: Layers, folders: [str]) -> content.layers.reach.Catalogue needs { content.Reading } {
-    let own = content.layers.reach.of(layers).catalogue(folders).with(layers.name_doubts().catalogue(folders))
+    let own = content.layers.reach.of(layers).catalogue(folders).with(layers.doubts_in(folders))
     if !own.is_clear() { layers.asks(.Campaign) }
     own
 }
+fn NameDoubts.is_clear_in(doubts: NameDoubts, folders: [str]) -> bool { if folders.is_empty() { doubts.is_empty() } else { doubts.catalogue(folders).is_clear() } }
 /// The names in these folders for which today's definitions do not stand.
 pub fn NameDoubts.catalogue(doubts: NameDoubts, folders: [str]) -> content.layers.reach.Catalogue {
     let names: Map<str, str> = Map.new()

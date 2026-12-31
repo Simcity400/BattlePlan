@@ -23,7 +23,7 @@ priv fn card_of(given: Source, laid: Laid, target: Target) -> Option<widget.core
             return .Some(plain_card(tool.label(), [], head_box(laid, own)))
         }
         .Collect(key) => {
-            if laid.placed_row(model, key) is .Some(at) { if laid.placed[at].drawing.collect is .Some(button) { return .Some(plain_card(if button.1 { COMPARING } else { COMPARE }, [], button.0)) } }
+            if laid.placed_row(model, key) is .Some(at) { if laid.placed[at].drawing.button is .Some(button) { return .Some(plain_card(button.1.label(), [], button.0)) } }
             return .None
         }
         .Edge(_) | .Fresh | .Group { .. } => return .None

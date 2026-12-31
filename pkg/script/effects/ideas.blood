@@ -2,7 +2,7 @@
 namespace script.effects
 
 priv fn Telling.all_ideas(telling: Telling) -> view content.politics.ideas.IdeaContent from { telling } fails { content.Refused } { fact("ideas", telling.texts.given.facts.ideas.part(telling.texts.given.world))? }
-fn Telling.idea(telling: Telling, mut w: Work, token: str) -> Option<view content.politics.ideas.Idea> from { telling } fails { content.Refused } {
+fn Telling.idea(telling: Telling, mut w: Work, token: str) -> Option<content.politics.ideas.Idea> fails { content.Refused } {
     telling.proven(mut w, "ideas", token)?
     let all = telling.all_ideas()?
     let found = all.idea(token) catch { gap => fail from_gap(gap) }
@@ -10,7 +10,7 @@ fn Telling.idea(telling: Telling, mut w: Work, token: str) -> Option<view conten
     found
 }
 /// An idea by its name, or by a variable that holds one.
-priv fn Telling.idea_reference(telling: Telling, mut w: Work, operand: str, scopes: script.triggers.Scopes) -> Option<view content.politics.ideas.Idea> from { telling } fails { content.Refused } {
+priv fn Telling.idea_reference(telling: Telling, mut w: Work, operand: str, scopes: script.triggers.Scopes) -> Option<content.politics.ideas.Idea> fails { content.Refused } {
     if operand.starts_with("token:") { return telling.idea(mut w, "${operand["token:".len()..]}")? }
     if !operand.contains(":") && !operand.contains(".") { return telling.idea(mut w, operand)? }
     let token = (telling.scoped_value(mut w, operand, scopes)? / 100_000).to_u32()

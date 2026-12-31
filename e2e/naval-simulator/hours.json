@@ -2,6 +2,7 @@
  "about": "The battle window at the first hour, in the middle, an hour later and at the end, with the ships that sank until then below it",
  "stack": "vanilla",
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "simulator", "--timeout", "900"],
   ["app", "click", "New Battle"],
   {"click": "Choose A Fleet: No Fleet"},

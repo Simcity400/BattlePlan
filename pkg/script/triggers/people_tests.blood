@@ -1,0 +1,49 @@
+/// The characters as they were read say the same as rows that are made of all of them at once.
+namespace script.triggers
+
+/// Forty of them: some numbers are left out, some are dead, and the columns hold a cell for each that ever was.
+priv fn read_people(spoil: Option<(u64, record.file.State)>) -> Cut fails { record.file.Refused } {
+    let numbers = [true, true, false, false, true, true, false, true, true, true]
+    let cut = Cut { keys: [], rows: [], columns: [record.file.Plane.with_capacity(if own { .Number } else { .Bytes }, 0) for own in numbers], mask: 0 }
+    for place in 0u64..40 {
+        let id = if place < 20 { place + 1 } else { place * 3 }
+        cut.keys.push(record.file.Key { high: 0, low: id })
+        if place % 7 != 3 { cut.rows.push(place.to_u32()) }
+        let told: [i64; 10] = [900 + place.to_i64() % 5, if place % 4 == 0 { -1 } else { 50 + place.to_i64() }, 0, 0, 1, 7, 0, place.to_i64() - 2, 0, 1 + place.to_i64() % 2]
+        let words = ["Mr $place", "CHAR_$place", "common/characters/$place.txt"]
+        for column in 0u64..10 {
+            let bytes = if numbers[column] { "" } else { words[if column == 6 { 2 } else { column - 2 }].clone() }
+            let state: record.file.State = if spoil is .Some((own, how)) && own == column && place == 30 { how } else { .Value }
+            cut.columns[column].set(place, state, told[column], std.bytes.of_str(bytes))?
+        }
+    }
+    cut.mask = columns_mask(.Characters, part_of_table(.Characters).columns)
+    cut
+}
+
+test "a character that somebody asks for is the one that all rows together say, and is found by his number" {
+    let cut = read_people(.None)?
+    let whole: Vec<CharacterRow> = typed(cut)?
+    let people = People.read(mut cut)?
+    assert people.made.is_empty() && people.len() == whole.len() && people == People.of(whole.clone())
+    for at in 0..whole.len() {
+        assert people.row(at) == whole[at] && people.id(at) == whole[at].id && people.country(at) == whole[at].country && people.name_token(at) == whole[at].name_token_id && people.gender(at) == whole[at].gender
+        assert people.place_of(whole[at].id) == .Some(at)
+    }
+    // Dead, never there, and before the first.
+    for id in [4u32, 25, 0, 4_000] { assert people.place_of(id) is .None }
+}
+
+test "one cell that nobody can read refuses all characters, in the words that their rows have for it" {
+    for (column, state) in [(0u64, record.file.State.Unrecorded), (3, .Missing), (6, .Absent), (9, .Absent)] {
+        let cut = read_people(.Some((column, state)))?
+        let made: Result<Vec<CharacterRow>, record.Invalid> = try typed(cut)
+        let read = try People.read(mut cut)
+        let .Err(why) = made else { assert false; return }
+        assert read is .Err(own) && own.why == why.why
+    }
+    // A number that is missing reads as 0 and refuses nothing.
+    let cut = read_people(.Some((0, .Missing)))?
+    let people = People.read(mut cut)?
+    assert people.made.is_empty() && people.place_of(90) is .Some(at) && people.country(at) == 0 && people.row(at).country == 0
+}

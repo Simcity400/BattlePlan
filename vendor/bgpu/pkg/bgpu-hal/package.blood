@@ -10,7 +10,7 @@ Package {
         Dep { name: "bnaga" }
     ]
     caps: []
-    ffi: Ffi { symbols: ["bgpu_hal_debug_callback", "clock_gettime", "close", "ioctl", "statx", "@indirect",
+    ffi: Ffi { symbols: ["bgpu_hal_debug_callback", "memcpy", "clock_gettime", "close", "ioctl", "statx", "@indirect",
         "bgpu_hal_gl_debug_callback", "bgpu_hal_egl_debug_callback", "bgpu_hal_wgl_thread", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "pthread_mutex_destroy",
         "sem_open", "sem_post", "sem_trywait", "sem_getvalue", "sem_close", "sem_unlink", "getpid"] }
 }

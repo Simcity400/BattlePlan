@@ -212,7 +212,7 @@ priv fn tell_tables(bytes: [u8], mut out: str) fails { Differs } {
         match found {
             .Frame(frame) => {
                 let from = frame.place.offset + record.spool.HEADER_BYTES
-                decoder.advance(bytes[from + 1..from + frame.place.length]) catch { record.Invalid { why } => fail Differs { why } }
+                decoder.take_spooled(bytes[from + 1..from + frame.place.length], frame.place.format == record.spool.ROW_FORMAT) catch { record.Invalid { why } => fail Differs { why } }
                 tell_hour(decoder, frame.head.hour, mut out)?
             }
             .Record(held) => if held is .SessionStart(_) | .BranchStart(_) { decoder.clear() }

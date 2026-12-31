@@ -114,10 +114,11 @@ fn made_modes() -> Modes {
     let ground = Ground.nothing()
     ground.follow(made_land())
     let looks = made_looks()
+    let areas = Areas.of(made_land(), made_regions()) catch { content.Failure { .. } => Areas { regions: [], region_of: [], sea_of: [] } }
     Modes {
         scripted: content.map.scripted_map_modes.MapModes.default(), opinion_thresholds: looks.opinions, configurable_slots: looks.configurable_slots, looks, open_sea: 0x30_2010
         categories: [(b"town".to_vec(), .Some([0.0f32, 1.0f32, 0.0f32, 1.0f32])), (b"waste".to_vec(), .None)], ideologies: [("red", .Some([1.0f32, 0.0f32, 0.0f32, 1.0f32])), ("grey", .None)]
-        areas: Areas.of(made_land(), made_regions()), ground, terrain: .Err("no ways"), infrastructure: .Ok(InfrastructureKind { name: "infrastructure", in_states: true })
+        areas, ground, terrain: .Err("no ways"), infrastructure: .Ok(InfrastructureKind { name: "infrastructure", in_states: true })
         stripes: StripeRules {
             radar: .Ok(0x8844_2200)
             air: .Ok(AirStripes { allowed: 0xff00_00ff, blocked: 0xff00_ff00, fade: 0.25f32, fallback: [0x8000_0001, 0x8000_0002, 0x8000_0003], country_alpha: 0x40, has_fallback: true }), occupation_alpha: .Ok(0.5f32)

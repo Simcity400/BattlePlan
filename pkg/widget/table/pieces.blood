@@ -84,7 +84,7 @@ pub struct LineDrawing {
     pub spots: Vec<Spot> = []
     pub cells: Vec<CellDrawing> = []
     pub name: str = ""
-    pub collect: Option<(draw.marks.Rect, bool)> = .None
+    pub button: Option<(draw.marks.Rect, RowButton)> = .None
     pub seen: widget.core.Seen = widget.core.Seen.new()
     pub shown: Vec<(Field, widget.family.Shown)> = []
     pub rank: Option<Piece> = .None
@@ -116,3 +116,7 @@ pub fn LineDrawing.put(line: LineDrawing, mut out: draw.marks.Out, mut moves: wi
     out.set_clip(clip)
     for spot in line.spots { if spot.target is .Collect(_) { out.hit(spot.key, spot.rect, .Named) } }
 }
+
+@derive(Copy, Eq)
+pub enum RowButton { Compare, Compared, Delete }
+fn RowButton.label(button: RowButton) -> str { match button { .Compared => COMPARING.clone(), .Compare => COMPARE.clone(), .Delete => "Delete saved design" } }

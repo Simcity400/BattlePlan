@@ -33,6 +33,7 @@
     "figures = lambda seen: [line for line in labels(seen) if ' of ' in line or line.endswith('%')]",
     "nobody_looking = 'Nobody is looking for the enemy. Strike forces wait in port until a patrol finds something.'"]},
   {"fresh": "page"},
+  {"settings": "$(changed(defaults.settings, 'labs', {'naval_simulator': True}))"},
   {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Add To Compare", "frames": 6000}}, "$(still)", "$(pasted(start_code))",
             "$(pressed('Whole Encounter'))", {"snapshot": "ashore"}, "$(pressed('Send Patrols Out'))", {"snapshot": "met"}, "$(pressed('Start In Battle'))", {"snapshot": "before"},
             "$(pressed('Find Best Fleet'))", "$(typed('Fleets To Try', '100'))", {"key": "Enter"}, "$(still)", "$(pressed('Start Search'))", {"until": {"label": "Use Fleet 1", "frames": 6000}}, {"snapshot": "offered"},

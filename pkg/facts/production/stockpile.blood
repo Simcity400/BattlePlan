@@ -614,7 +614,24 @@ pub struct StockpileDrawing {
 pub fn StockpileDrawing.new(rules: StockRules, which: facts.kit.Which) -> StockpileDrawing { StockpileDrawing { rules: rules.clone(), which: which.clone(), desk: facts.shared.Desk.empty(), slots: [], sorted: StockHour.nothing(), kept: StockKept.nothing(false), types: .None, drawn: Map.new() } }
 priv const HOLDER_TABLES: [facts.kit.Table; 5] = [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_APPEARANCE, facts.kit.RESERVED_COUNTRY_NAMING]
 priv const STOCK_TABLES: [facts.kit.Table; 5] = [facts.kit.STOCK_BY_VARIANT, facts.kit.PRODUCTION_LINES, facts.kit.LOGISTICS_EQUIPMENT, facts.kit.COUNTRIES, facts.kit.VARIANT_DEFINITIONS]
+/// None when some of them could not be read.
+priv fn StockRules.digest(rules: StockRules) -> Option<u32> {
+    let .Ok(types) = rules.types else { return .None }
+    let words: Vec<str> = []
+    match rules.convoys {
+        .NoCategory => words.push("no convoys")
+        .Known(own) => { words.push("convoys ${own.len()}"); for word in own { words.push(word.clone()) } }
+        .ByType(bit) => words.push("convoys by $bit")
+        .Unknown(_) => return .None
+    }
+    for (name, mask) in rules.carriers { match mask { .Ok(.Some(bit)) => words.push("$name $bit"), .Ok(.None) => words.push("$name none"), .Err(_) => return .None } }
+    words.push("types ${types.kinds.len()}")
+    types.kinds.for_each { name, kind => words.push("$name ${kind.category} ${kind.supply_truck}") }
+    types.withheld.for_each { name, why => words.push("$name: $why") }
+    .Some(facts.sweep.digest_of(words))
+}
 impl facts.sweep.Drawing for StockpileDrawing {
+    fn rules(drawing: StockpileDrawing) -> Option<u32> { drawing.rules.digest() }
     fn looks_at(drawing: StockpileDrawing) -> Vec<facts.kit.Field> { let _ = drawing.types; stockpile_reads() }
     /// Stock stands by slot. What the others have in store is most of what a chart would have to read.
     fn rows_of(drawing: StockpileDrawing, table: u16) -> Option<facts.kit.KeyRange> {

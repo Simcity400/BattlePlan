@@ -1,4 +1,4 @@
-/// What of the bars is on its way: a sidebar that comes or goes, play turning into pause, a playhead that glides to the hour that was asked.
+/// What of the bars is on its way: a sidebar that comes or goes, a playhead that glides to the hour that was asked.
 namespace app.bars
 
 /// Where everything is to go.
@@ -6,7 +6,6 @@ struct Goals {
     side: f32
     over: f32
     page: Option<u64>
-    is_playing: bool
     position: Option<f64>
     /// The playhead stays with the hour: it plays or is pulled.
     is_followed: bool
@@ -19,7 +18,6 @@ struct Goals {
 struct Motion {
     side: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
     over: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
-    play: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
     edit: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
     level: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
     /// The widget that has the whole page: how large it is, and how clearly the others are seen.
@@ -60,7 +58,6 @@ fn Motion.turn(mut m: Motion, goals: Goals, look: Look, dt: f32) needs { sys.mat
             m.tint = .Some(next)
         } else { m.tint = .Some(ui.motion.Tween.at(to)) }
     } else { m.tint = .None }
-    m.play.aim(if goals.is_playing { 1.0 } else { 0.0 }, own.control, snap)
     if snap { m.was_speed = "" }
     m.edit.aim(if goals.is_editing { 1.0 } else { 0.0 }, own.control, snap)
     let before = m.actions
@@ -120,7 +117,6 @@ fn Motion.drawn(m: Motion, position: f64) -> f64 needs { sys.maths.C64 } {
 fn Motion.step(mut m: Motion, dt: f32) {
     m.side.step(dt)
     m.over.step(dt)
-    m.play.step(dt)
     m.edit.step(dt)
     m.level.step(dt)
     m.grow.step(dt)
@@ -141,12 +137,12 @@ fn Motion.step(mut m: Motion, dt: f32) {
 fn Motion.name(m: Motion, mut out: Vec<str>) {
     if m.side.is_moving() || m.over.is_moving() { out.push("bars.sidebar") }
     if m.tint is .Some(tint) && tint.is_moving() { out.push("bars.plate") }
-    if m.play.is_moving() || m.level.is_moving() || !m.was_speed.is_empty() { out.push("bars.play") }
+    if m.level.is_moving() || !m.was_speed.is_empty() { out.push("bars.play") }
     if m.edit.is_moving() { out.push("bars.actions") }
     if m.grow.is_moving() || m.others.is_moving() { out.push("page.expand") }
     if m.seek is .Some(_) { out.push("bars.playhead") }
 }
 fn Motion.is_moving(m: Motion) -> bool {
     let is_tint = if m.tint is .Some(tint) { tint.is_moving() } else { false }
-    m.side.is_moving() || m.over.is_moving() || m.play.is_moving() || m.edit.is_moving() || m.level.is_moving() || m.grow.is_moving() || m.others.is_moving() || is_tint || !m.was_speed.is_empty() || m.seek is .Some(_)
+    m.side.is_moving() || m.over.is_moving() || m.edit.is_moving() || m.level.is_moving() || m.grow.is_moving() || m.others.is_moving() || is_tint || !m.was_speed.is_empty() || m.seek is .Some(_)
 }

@@ -99,15 +99,10 @@ priv fn keys_of(on: record.file.Recording, run: u64, table: record.tables.Table,
     if kept is .Some(own) { on.keys_of(own, held)? } else { on.keys_of(record.hour.Kept.nothing(), held)? }
 }
 
-priv fn near_keys(on: record.file.Recording, run: u64, table: record.tables.Table, lately: record.file.Shelf, read: record.file.Shelf) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+priv fn near_keys(on: record.file.Recording, run: u64, table: record.tables.Table, sections: record.file.Sections) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let .Some(held) = on.runs[run].directory.table(.Recorded(table.id())) else { return [] }
-    let keys: Vec<record.file.Key> = []
-    for block in held.key_blocks {
-        let shelf: view record.file.Shelf = if lately.holds(block.section.extent) { lately } else { read }
-        let own = on.container.sections_beside(shelf, [block.section.extent]).keys([block])?
-        keys.append_copy(own)
-    }
-    keys
+    // All blocks of a table at once: each goes on from the one before.
+    sections.keys(held.key_blocks)?
 }
 
 priv fn rows_by_key(keys: [record.file.Key]) -> Map<u64, u32> {
@@ -123,20 +118,22 @@ priv enum KeysRead {
 }
 
 priv fn BattleRows.read(on: record.file.Recording, run: u64, kept: Option<view record.hour.Kept>, lately: Option<view record.file.Shelf>, mut unpacked: record.file.Unpacked) -> BattleRows needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let beside: Vec<record.file.Sections> = []
     if kept is .None && lately is .Some(shelf) {
         let blocks: Vec<record.file.Extent> = []
         for table in keyed_tables() { if on.runs[run].directory.table(table) is .Some(held) { for block in held.key_blocks { blocks.push(block.section.extent) } } }
         unpacked.used.append_copy(blocks)
-        unpacked.read.join(on.container.sections_beside(shelf, move blocks).into_read())
+        beside.push(on.container.sections_beside(shelf, move blocks))
     }
     let read = std.tasks.par_map_dynamic(KEYED, 1) { one =>
-        let keys = if kept is .None && lately is .Some(shelf) { try near_keys(on, run, one.0, shelf, unpacked.read) } else { try keys_of(on, run, one.0, kept) }
+        let keys = if !beside.is_empty() { try near_keys(on, run, one.0, beside[0]) } else { try keys_of(on, run, one.0, kept) }
         let own: Result<KeysRead, record.file.Refused> = match move keys {
             .Ok(all) => .Ok(if one.1 { KeysRead.Rows(rows_by_key(all)) } else { KeysRead.Keys(all) })
             .Err(why) => .Err(why)
         }
         own
     }
+    for own in move beside { unpacked.read.join(own.into_read()) }
     let (keys, maps): (Vec<Vec<record.file.Key>>, Vec<Map<u64, u32>>) = ([], [])
     for one in move read {
         let own = one?

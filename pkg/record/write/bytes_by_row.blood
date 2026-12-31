@@ -177,10 +177,15 @@ fn ChangeRun.push_bytes_by_row(run: ChangeRun, move opening: Option<record.file.
     let count = run.rows.len()
     if count < SORTED_BYTES { return false }
     let sorted = run.by_row()
-    let rows = sorted.runs.len()
-    if (opening is .None && count < rows * 2) || sorted.is_scattered() { return false }
+    if (opening is .None && count < sorted.runs.len() * 2) || sorted.is_scattered() { return false }
     let pieces = run.edit_pieces()
     let by_row = BytesByRow { edits: [pieces[place.to_u64()] for place in sorted.places], sorted, heap: run.edits.clone(), opening }
+    by_row.push(run.after, mut out)
+}
+/// The same for changes that are in that order already.
+fn BytesByRow.push(by_row: BytesByRow, after: i32, mut out: std.bytes.Bytes) -> bool {
+    let (count, rows) = (by_row.sorted.hours.len(), by_row.sorted.runs.len())
+    if count < SORTED_BYTES || (by_row.opening is .None && count < rows * 2) || by_row.sorted.is_scattered() { return false }
     let trial: Option<Trial> = if by_row.opening is .Some(_) { .Some(Trial.of(by_row)) } else { .None }
     let (form, entries): (u8, Option<Sorted>) = if trial is .Some(held) { held.best() } else { (BYTES_EDITS, .None) }
     if form == BYTES_EDITS && count < rows * 2 { return false }
@@ -197,7 +202,7 @@ fn ChangeRun.push_bytes_by_row(run: ChangeRun, move opening: Option<record.file.
         let runs = by_row.sorted.runs_in(chunk, mut next)
         let body = std.bytes.Bytes.new()
         if !runs.is_empty() {
-            by_row.push_head(mut body, runs, chunk, run.after)
+            by_row.push_head(mut body, runs, chunk, after)
             match form {
                 BYTES_EDITS => by_row.push_edits(mut body, runs)
                 BYTES_XORS => by_row.push_xors(mut body, runs)

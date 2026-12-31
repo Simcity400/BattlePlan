@@ -10,7 +10,7 @@ namespace app.turn
 /// `due_at`: when something of the last picture looks different by itself, by `now`. Most owners count that from the picture that they made last, so what they say is right only then: a turn that rests
 /// would hear the same number of seconds again and rest for ever. `pace`: when the next picture has its turn (pacing.blood). `drawn_for`, `motions`: what the last turn made its picture for, by name only while
 /// `is_measured`. `visits`: which place the picture shows and what brought the user there, also only then (visits.blood).
-struct Clock { now: f64 = 0.0, begun: u64 = 0, rested: f64 = 0.0, passed: app.base.Passed = app.base.Passed { before: 0.0, after: 0.0 }, dt: f32 = 0.0f32, is_due: bool = true, is_withheld: bool = false, is_held: bool = false, turns: u64 = 0, seen: Option<u64> = .None, shown: Option<HourStamp> = .None, position: f64 = -1.0, is_undrawn: bool = false, has_drawn: bool = false, gave_back: f64 = 0.0, due_at: Option<f64> = .None, pace: Pace = Pace {}, drawn_for: DrawnFor = .Nothing, mark_for: DrawnFor = .Nothing, is_measured: bool = false, laps: sys.marks.Laps = sys.marks.Laps.none(), motions: Vec<str> = [], settle_until: Option<u64> = .None, measures: MeasureBook = MeasureBook {}, start: StartTold = StartTold {}, visits: Visits = Visits {} }
+struct Clock { now: f64 = 0.0, begun: u64 = 0, rested: f64 = 0.0, passed: app.base.Passed = app.base.Passed { before: 0.0, after: 0.0 }, dt: f32 = 0.0f32, is_due: bool = true, is_withheld: bool = false, is_held: bool = false, turns: u64 = 0, seen: Option<u64> = .None, shown: Option<HourStamp> = .None, position: f64 = -1.0, is_undrawn: bool = false, has_drawn: bool = false, gave_back: f64 = 0.0, gave_back_wall: u64 = 0, due_at: Option<f64> = .None, pace: Pace = Pace {}, drawn_for: DrawnFor = .Nothing, mark_for: DrawnFor = .Nothing, is_measured: bool = false, laps: sys.marks.Laps = sys.marks.Laps.none(), motions: Vec<str> = [], settle_until: Option<u64> = .None, measures: MeasureBook = MeasureBook {}, start: StartTold = StartTold {}, visits: Visits = Visits {} }
 /// What of the start's end was written down already, for whoever measures (`App.tell_start`). `sent`: the first picture with the map in it, and when it was handed on.
 @derive(Copy)
 struct StartTold { has_map: bool = false, sent: Option<(wgpu.Sent, u64)> = .None, is_uncovered: bool = false, is_seen_whole: bool = false, is_whole: bool = false }
@@ -21,6 +21,10 @@ struct Shell {
     /// Where the page was seen last, in points.
     page_seen: draw.marks.Rect = draw.marks.Rect {}
     screens: Vec<window.Screen> = []
+    /// What stands on the keys of the player's keyboard.
+    caps: map.input.steer.KeyCaps = map.input.steer.KeyCaps {}
+    /// The size that Windows gave it as an icon (`kept_shape`).
+    icon: Option<window.Size> = .None
     is_visible: bool = true
     has_reader: bool = false
     is_reader_new: bool = false
@@ -42,6 +46,13 @@ struct Shell {
 /// A window of this size that nobody has moved, for a hidden session and until the desktop has said more.
 fn Shell.of(size: window.Size, scale: f32) -> Shell {
     Shell { shape: window.Shape { size, scale, at: window.Place { x: 0, y: 0 }, minimised: false, maximised: false, full_screen: false, covered: false, focused: true, screen: .None, placeable: true } }
+}
+/// What a window has become, and the size that it had as an icon. While it is one it keeps the size and the place of before, and for as long as it is told with the icon's size on its way back: a picture of that size was black in a window as large as ever
+/// (30 December, by film), and the next one waited for a surface made twice.
+fn kept_shape(before: window.Shape, now: window.Shape, icon: Option<window.Size>) -> (window.Shape, Option<window.Size>) {
+    let is_icon = icon is .Some(size) && size == now.size
+    let shape = if now.minimised || is_icon { window.Shape { size: before.size, at: before.at, ..now } } else { now }
+    (shape, if now.minimised && now.size != before.size { .Some(now.size) } else if is_icon { icon } else { .None })
 }
 /// Whether a picture of it would be seen.
 fn Shell.is_seen(shell: Shell) -> bool { shell.is_visible && !shell.shape.minimised && !shell.shape.covered && shell.shape.size.width > 0 && shell.shape.size.height > 0 }
@@ -70,6 +81,8 @@ struct Books {
     answering: app.base.Answering
     /// The edition of `answering` and the folders that the open campaigns and the installed game are read with.
     used: settings.choices.Folders
+    /// Visual mods lent to standalone game windows by the campaign keepers.
+    window_mods: Vec<settings.choices.VisualMod> = []
     common: Common
     sources: settings.files.Sources
     unconfirmed: Vec<(str, str)> = []
@@ -116,6 +129,9 @@ struct Asked {
     mods: Vec<Vec<content.layers.visual.InstalledMod>> = []
     mods_failed: Option<str> = .None
     is_mods_asked: bool = false
+    mod_scan: u64 = 0
+    mod_picks: u64 = 0
+    different: Option<(settings.choices.ModFolder, Option<str>)> = .None
     encoders: Vec<app.pages.Encoders> = []
     encoders_of: Option<settings.choices.ExportBackend> = .None
     are_fonts_asked: bool = false
@@ -135,9 +151,6 @@ struct Asked {
 
 /// Before anybody has looked the map is as the game is made.
 fn Asked.new() -> Asked { Asked { game: app.pages.GameSettings { read: .None, game: content.settings.map_settings.Game.constructed() } } }
-
-/// The list of aircraft of the map (`app.pages.AircraftList`). Its catalogue comes with the map.
-struct AircraftHeld { is_open: bool = false, query: str = "", origin: Option<content.aircraft.model.OriginFilter> = .None, has_installed: bool = false, catalogue: Vec<content.aircraft.model.CatalogueIndex> = [], is_loading: bool = false, failed: Option<str> = .None, tags: Vec<str> = [] }
 
 /// Where a country slot stands in `Heading.countries` and `Heading.flags`.
 @derive(Copy, Eq)
@@ -194,7 +207,7 @@ struct Ui {
     own_pages: app.pages.OwnPages
     dialogs: app.dialogs.Dialogs
     /// The page of the naval simulator.
-    simulator: app.simulator.SimulatorPage
+    simulator: Vec<app.simulator.SimulatorPage>
     edit: app.dialogs.EditLayout
     scrolls: app.bars.PageScrolls
     page_bar: ui.controls.Bar = ui.controls.Bar {}
@@ -225,6 +238,8 @@ struct Ui {
     announcement: Option<str> = .None
     /// Whether the details of what didn't open stand below it.
     is_plate_open: bool = false
+    /// Why the map didn't show the hour of the timeline when it was drawn last.
+    map_refused: Option<str> = .None
     copied: Option<str> = .None
     wheel: Option<(Wheeling, f64)> = .None
     zoom: Zooming = Zooming {}
@@ -321,7 +336,7 @@ struct Glide { id: settings.pages.PlacementId, from: draw.marks.Rect, to: draw.m
 fn Ui.new() -> Ui {
     Ui {
         bars: app.bars.Bars.new(false), bar_menus: app.bars.BarMenus.new(), surfaces: app.menus.Surfaces.new(), menus: app.menus.Menus.new(), widget_menus: app.menus.widgets.WidgetMenus.new(), own_pages: app.pages.OwnPages.new()
-        dialogs: app.dialogs.Dialogs.new(), simulator: app.simulator.SimulatorPage.new(), edit: app.dialogs.EditLayout.new(), scrolls: app.bars.PageScrolls.new(), router: ui.route.Router.new(), spoken: ui.spoken.Page.new(), popped: PoppedUi.new()
+        dialogs: app.dialogs.Dialogs.new(), simulator: [], edit: app.dialogs.EditLayout.new(), scrolls: app.bars.PageScrolls.new(), router: ui.route.Router.new(), spoken: ui.spoken.Page.new(), popped: PoppedUi.new()
     }
 }
 

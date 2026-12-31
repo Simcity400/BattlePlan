@@ -1,0 +1,87 @@
+namespace map.view
+
+priv const FIRST: i32 = 500
+priv const LAST: i32 = 599
+priv const FILES: [u8; 32] = [7u8; 32]
+/// A recording of one run that ended and one that goes on, with these bytes as the section of both.
+priv fn write_told(section: [u8]) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    for number in 0..2u32 {
+        let run = writer.begin_run(number, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+        for hour in FIRST..=LAST { writer.end_hour(run, hour)? }
+        writer.put_named(told_section_of(number), section)?
+        if number == 0 { writer.finish_run(number, [])? } else { writer.commit()? }
+    }
+}
+/// What the recording tells of a run: whether of its raids, and of its straits.
+priv fn is_told(run: u32, files: Option<[u8; 32]>) -> (bool, bool) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    defer on.close()
+    let knows = if on.run(run) is .Some(own) && files is .Some(digest) { told_bytes(on, own.directory, digest, .Raids) is .Some(bytes) && !bytes.is_empty() } else { false }
+    (knows, told_straits(on, run, files) is .Some(own) && own.reaches(record.file.RunHour { run, hour: FIRST }) && own.covers([4]))
+}
+
+test "raids and straits are told by the recording for the files that they were worked out with, and only of a run that ended" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let straits = map.reads.moves.StraitVerdicts.of_quiet_run([4, 9], 0, FIRST, LAST)
+        let raids = map.raids.RaidMemory.of_quiet_hours(0, FIRST, LAST)
+        let directory = record.file.RunDirectory { run: 0, start: record.file.RunStart.nowhere(), first: FIRST, through: LAST, finished: true, lexicon: [], tables: [] }
+        let .Some(section) = told_section(directory, FILES, raids, straits) else { assert false; return }
+        write_told(section)?
+        assert is_told(0, .Some(FILES))? == (true, true)
+        assert is_told(0, .Some([8u8; 32]))? == (false, false) && is_told(0, .None)? == (false, false)
+        assert is_told(1, .Some(FILES))? == (false, false) && is_told(5, .Some(FILES))? == (false, false)
+        // Not known to its last hour: there is no section.
+        assert told_section(record.file.RunDirectory { through: LAST + 1, ..directory.clone() }, FILES, raids, straits) is .None
+        for length in 0..section.len() {
+            std.sys.Fs.remove("r")?
+            write_told(section[..length])?
+            assert is_told(0, .Some(FILES))? == (false, false)
+        }
+    }
+}
+
+/// How many answers a look at one table gives.
+priv fn looked(on: record.file.Recording) -> u64 needs { record.file.Reading, std.tasks.Tasks } {
+    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(200), fields: [.Value(0)], rows: .All }]
+    record.hour.read(on, record.hour.Kept.nothing(), wishes, [record.file.RunHour { run: 1, hour: 1_200 }]).len()
+}
+test "nothing is told for good of a run whose drive was silent meanwhile" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        // What is read gives an answer in either case. Only the file knows that one of them says nothing.
+        let (seen, kept) = provide { SilentDrive } { (looked(on), if_answered(on) { => Option<u64>.Some(looked(on)) }) }
+        assert seen == 1 && kept is .None
+        let again = if_answered(on) { => Option<u64>.Some(looked(on)) }
+        assert again == .Some(1)
+    }
+}
+
+/// Where the rules stand that raids and straits are told by.
+priv const RULES: [str; 6] = ["pkg/map/raids/memory.blood", "pkg/map/raids/raids.blood", "pkg/map/raids/rules.blood", "pkg/map/reads/moves/straits.blood", "pkg/content/map/adjacency_rules.blood", "pkg/content/raids/raids.blood"]
+/// A digest of those files without their comments and empty lines, as they were for `TOLD_VERSION`.
+priv const RULES_WERE: str = "cf1fa284d90b4fc210ca4691a0895a2bcff0922288fe64251776d860fc76e895"
+
+test "whoever changes how raids or straits are told looks at the version of what recordings hold of them" {
+    let all: Vec<u8> = []
+    for path in RULES {
+        for line in (provide { std.sys.Host } { std.sys.Fs.read_text(path)? }).split("\n") {
+            let own = line.trim()
+            if own.is_empty() || own.starts_with("//") { continue }
+            all.push_bytes(std.bytes.of_str(own))
+            all.push(10)
+        }
+    }
+    let hex = ""
+    for byte in std.crypto.sha256(all) { content.push_hex_byte(mut hex, byte) }
+    // If a raid or a strait is told in another way now, raise `TOLD_VERSION`: recordings hold what the old rules said, and nobody would see that it is wrong. Then, or when nothing is told otherwise, put the new digest here.
+    assert hex == RULES_WERE
+}

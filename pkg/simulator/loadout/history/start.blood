@@ -11,6 +11,8 @@ pub struct Start {
     pub capital: Option<u32>
     pub cosmetic_tag: Option<str>
     pub ruling_party: Option<str>
+    /// Subject tag to the autonomy named in history, empty for a bare puppet command.
+    pub subjects: std.BTreeMap<str, str> = std.BTreeMap.new()
     /// In small letters.
     pub technologies: std.BTreeSet<str>
     pub ideas: Vec<str>
@@ -21,6 +23,8 @@ pub struct Start {
     pub doctrines: Vec<School>
     pub designs: Vec<StartDesign>
     pub fleets: Vec<Fleet>
+    pub formations: Vec<Formation> = []
+    pub deployments: Vec<Deployment> = []
     /// Those of the country that can lead a navy (`Library.admirals`), in the order in which they are recruited.
     pub admirals: Vec<str>
     /// Those that the files make on the spot.
@@ -48,6 +52,10 @@ pub struct StartDesign {
     pub obsolete: bool
 }
 @derive(Eq, content.kept.Keep)
+pub struct Formation { pub name: str, pub battalions: Vec<str>, pub icon: i32 }
+@derive(Eq, content.kept.Keep)
+pub struct Deployment { pub template: str, pub province: u32 }
+@derive(Eq, content.kept.Keep)
 pub struct Fleet { pub name: str, pub naval_base: Option<u32>, pub forces: Vec<Force> }
 @derive(Eq, content.kept.Keep)
 pub struct Force { pub name: str, pub location: Option<u32>, pub ships: Vec<StartShip> }
@@ -74,7 +82,7 @@ pub struct StartShip {
 ///     for start in own.library.starts(effects, layers, "GER", [Date { year: 1936, month: 1, day: 1 }]) {
 ///         match start { .Ok(start) => .., .Err(failure) if failure.cause == .NotFound => .., .Err(failure) => fail failure.clone() }
 ///     }
-pub fn Library.starts(library: Library, effects: content.names.scripted_effects.ScriptedEffects, layers: content.layers.Layers, tag: str, dates: [Date]) -> Vec<Result<Start, content.Failure>> needs { content.Reading } {
+pub fn Library.starts(library: Library, effects: content.names.scripted_effects.ScriptedEffects, layers: content.layers.Layers, tag: str, dates: [Date], bookmark_hour: Option<u8> = .None) -> Vec<Result<Start, content.Failure>> needs { content.Reading } {
     let files: Vec<Chronicle> = []
     let unread: Option<content.Failure> = .None
     for one in library.files {
@@ -89,7 +97,7 @@ pub fn Library.starts(library: Library, effects: content.names.scripted_effects.
             starts.push(.Err(failure.clone()))
             continue
         }
-        let start = try start_of(Grounds { own: library, effects }, layers, files, tag, date, mut orders)
+        let start = try start_of(Grounds { own: library, effects }, layers, files, tag, date, mut orders, bookmark_hour)
         starts.push(start)
     }
     starts
@@ -102,8 +110,9 @@ priv struct Chronicle { shown: str, items: Vec<content.parser.Item> }
 /// The orders of battle that were asked for, by their paths.
 priv struct Orders { files: Map<str, Vec<content.parser.Item>>, missing: Set<str> }
 
-priv fn start_of(library: Grounds, layers: content.layers.Layers, files: [Chronicle], tag: str, date: Date, mut orders: Orders) -> Start needs { content.Reading } fails { content.Failure } {
+priv fn start_of(library: Grounds, layers: content.layers.Layers, files: [Chronicle], tag: str, date: Date, mut orders: Orders, bookmark_hour: Option<u8>) -> Start needs { content.Reading } fails { content.Failure } {
     let reader = Reader.new(tag, date)
+    reader.bookmark_hour = bookmark_hour
     reader.run_history(library, files)?
     reader.run_orders(library, layers, mut orders)?
     reader.finish(library)
@@ -119,21 +128,18 @@ pub fn Start.design(start: Start, hull: str, name: str) -> Option<view StartDesi
     .None
 }
 
-/// Days in their order, as numbers above 0.
-priv fn Date.order(date: Date) -> u64 { date.year.to_u64() * 65536 + date.month.to_u64() * 256 + date.day.to_u64() + 1 }
+/// Zero is reserved for undated history. A simulator day includes the whole day.
+fn Date.order(date: Date, hour: u8) -> u64 { ((date.year.to_u64() * 256 + date.month.to_u64()) * 256 + date.day.to_u64()) * 256 + hour.to_u64() + 1 }
 /// `1936.1.1`, or with an hour behind it. None for anything else.
-fn dated(text: [u8]) -> Option<Date> {
+fn dated(text: [u8]) -> Option<(Date, u8)> {
     let .Ok(whole) = (try std.text.from_utf8_slice(text)) else { return .None }
     let parts = whole.split(".")
     if parts.len() < 3 || parts.len() > 4 { return .None }
     let year: Option<u16> = try std.num.parse_u16(parts[0])
     let month: Option<u8> = try std.num.parse_u8(parts[1])
     let day: Option<u8> = try std.num.parse_u8(parts[2])
-    if parts.len() == 4 {
-        let hour: Option<u8> = try std.num.parse_u8(parts[3])
-        if hour is .None { return .None }
-    }
-    .Some(Date { year: year ?? return .None, month: month ?? return .None, day: day ?? return .None })
+    let hour: Option<u8> = if parts.len() == 4 { try std.num.parse_u8(parts[3]) } else { .Some(1) }
+    .Some((Date { year: year ?? return .None, month: month ?? return .None, day: day ?? return .None }, hour ?? return .None))
 }
 priv fn number(value: content.parser.Value) -> Option<u32> {
     let .Some(text) = value.scalar() else { return .None }
@@ -154,7 +160,8 @@ priv fn lent(items: [content.parser.Item]) -> Vec<view content.parser.Item> from
 }
 
 /// The effects that change what a `Start` says. Where one of them stands behind a condition that nobody can decide, the start says so.
-priv const FOLLOWED: [str; 25] = [
+priv const FOLLOWED: [str; 28] = [
+    "set_autonomy", "puppet", "end_puppet"
     "capital", "set_capital", "set_cosmetic_tag", "set_politics", "set_technology", "add_ideas", "remove_ideas", "add_timed_idea", "swap_ideas", "add_dynamic_modifier"
     "remove_dynamic_modifier", "create_equipment_variant", "recruit_character", "retire_character", "generate_character", "create_navy_leader", "add_naval_commander_role", "oob", "set_oob"
     "set_naval_oob", "load_oob", "set_grand_doctrine", "set_sub_doctrine", "add_mastery", "complete_national_focus"
@@ -171,6 +178,7 @@ priv fn is_branch(item: content.parser.Item) -> bool { item.keyword_is("else") |
 
 /// Runs a country's history as the game does.
 priv struct Reader {
+    bookmark_hour: Option<u8> = .None
     /// What is being read, for the notes.
     source: str
     start: Start
@@ -206,17 +214,17 @@ priv fn Reader.skip(mut reader: Reader, what: str) {
 priv struct Entry { order: u64, file: u64, item: u64 }
 /// What has no date runs first, file by file, then the blocks with dates up to the day of the start, in the order of the days.
 priv fn Reader.run_history(mut reader: Reader, library: Grounds, files: [Chronicle]) fails { content.Failure } {
-    let today = reader.start.date.order()
+    let today = reader.start.date.order(reader.bookmark_hour ?? std.u8.MAX)
     let entries: Vec<Entry> = []
     for file in 0..files.len() {
         for item in 0..files[file].items.len() {
-            let date: Option<Date> = if files[file].items[item].key is .Some(key) { dated(key) } else { .None }
-            let order = if date is .Some(day) { day.order() } else { 0 }
+            let date: Option<(Date, u8)> = if files[file].items[item].key is .Some(key) { dated(key) } else { .None }
+            let order = if date is .Some((day, hour)) { day.order(hour) } else { 0 }
             if order <= today { entries.push(Entry { order, file, item }) }
         }
     }
     if entries.is_empty() { fail content.Failure.not_found("${reader.start.tag} has no history file in history/countries") }
-    entries.sort_by_key { entry => entry.order }
+    entries.sort_by_key { entry => (entry.order, entry.file, entry.item) }
     let at: u64 = 0
     while at < entries.len() {
         let first = entries[at]
@@ -315,8 +323,9 @@ priv fn Reader.trigger(reader: Reader, item: content.parser.Item) -> Option<bool
         "has_idea" => reader.unless_focus(reader.start.ideas.contains(value))
         "has_tech" => reader.unless_focus(reader.start.technologies.contains(std.text.ascii_lower_str(value)))
         "has_start_date" | "date" => {
-            let .Some(date) = dated(value) else { return .None }
-            let (asked, today) = (date.order(), reader.start.date.order())
+            let .Some((date, hour)) = dated(value) else { return .None }
+            let asked = date.order(if reader.bookmark_hour.is_some() { hour } else { 0 })
+            let today = reader.start.date.order(reader.bookmark_hour ?? 0)
             if asked == today { return .None }
             .Some(match item.operator { .Less => today < asked, .Greater => today > asked, .Equals => false })
         }
@@ -337,6 +346,12 @@ priv fn Reader.effect(mut reader: Reader, library: Grounds, item: content.parser
             reader.start.capital = if state is .Some(_) { state } else { number(item.value) }
         }
         "set_cosmetic_tag" => { reader.start.cosmetic_tag = word(item.value) }
+        "set_autonomy" => {
+            let state = word_at(items, "autonomous_state") ?? word_at(items, "autonomy_state") ?? return
+            if word_at(items, "target") is .Some(target) { reader.start.subjects.insert(target, state) }
+        }
+        "puppet" => { if word(item.value) is .Some(tag) { reader.start.subjects.insert(tag, "") } }
+        "end_puppet" => { if word(item.value) is .Some(tag) { let _ = reader.start.subjects.remove(tag) } }
         "drop_cosmetic_tag" => { reader.start.cosmetic_tag = .None }
         "set_politics" => { if word_at(items, "ruling_party") is .Some(party) { reader.start.ruling_party = .Some(party) } }
         "set_technology" => reader.set_technologies(items)
@@ -579,12 +594,37 @@ priv fn Reader.run_orders(mut reader: Reader, library: Grounds, layers: content.
             continue
         }
         for item in items.view_of() {
-            if item.keyword_is("units") {
-                for fleet in children(item) { if fleet.keyword_is("fleet") { reader.add_fleet(fleet) } }
+            if reader.bookmark_hour.is_some() && item.keyword_is("division_template") {
+                reader.add_formation(item)
+            } else if item.keyword_is("units") {
+                for unit in children(item) {
+                    if unit.keyword_is("fleet") { reader.add_fleet(unit) }
+                    if reader.bookmark_hour.is_some() && unit.keyword_is("division") { reader.deploy(unit) }
+                }
             } else if item.keyword_is("instant_effect") {
                 reader.apply(library, children(item))
             }
         }
+    }
+}
+priv fn Reader.add_formation(mut reader: Reader, item: content.parser.Item) {
+    let .Some(fields) = item.value.items() else { return }
+    let .Some(name) = word_at(fields, "name") else { return }
+    let battalions: Vec<str> = []
+    if block_at(fields, "regiments") is .Some(regiments) {
+        for unit in regiments {
+            if unit.key is .Some(key) { battalions.push(content.script.native.lossy(key)) }
+        }
+    }
+    let icon = if number_at(fields, "template_counter") is .Some(value) { value.to_i32() } else { -1i32 }
+    reader.start.formations.push(Formation { name, battalions, icon })
+}
+priv fn Reader.deploy(mut reader: Reader, item: content.parser.Item) {
+    let .Some(fields) = item.value.items() else { return }
+    if number_at(fields, "location") is .Some(province) && word_at(fields, "division_template") is .Some(template) {
+        reader.start.deployments.push(Deployment { template, province })
+    } else {
+        reader.skip("a division without a location or template: ${written(fields)}")
     }
 }
 priv fn Reader.add_fleet(mut reader: Reader, item: content.parser.Item) {

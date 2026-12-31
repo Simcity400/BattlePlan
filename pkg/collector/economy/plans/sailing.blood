@@ -1,0 +1,66 @@
+/// What the divisions bring that an invasion or a paradrop waits for.
+///
+/// An invasion names its divisions by their addresses, and the census knows where each stands in it. So those are looked up and nobody goes through all divisions, and what a kind of division weighs on a ship is a piece of a kept picture. A paradrop asks besides which order is a division's first and where
+/// it stands; then, and whenever anything doesn't belong together, `OrderExecutionPrepared.capture_units` reads all of it and says what is wrong.
+namespace collector.economy.plans
+
+/// The kinds of divisions by the address of what the game knows of each, and their weights.
+struct Sailing { picture: collector.raw.Picture, priv weights: Map<u64, Option<i64>> }
+fn Sailing.new() -> Sailing { Sailing { picture: collector.raw.Picture.new("DivisionMovement"), weights: Map.new() } }
+fn Sailing.forget(mut sailing: Sailing) {
+    sailing.picture.forget()
+    sailing.weights.clear()
+}
+
+fn Sailing.look(
+    mut sailing: Sailing, mut execution: engine.land.OrderExecutionPrepared, sources: engine.land.SourceView, game: u64, orders: engine.land.OrderExecutionOrders, census: collector.divisions.Census, is_whole: bool, mut withheld: collector.memory.Withheld
+) -> Result<Vec<engine.land.UnitRow>, engine.memory.Refused> needs { collector.core.Reading } {
+    if is_whole && !execution.asking().any({ place => orders.rows[place].order_type != engine.equipment.OrderInstance.TYPE_INVASION }) {
+        if sailing.look_up(sources, execution.asking(), census, mut withheld) is .Some(units) { return .Ok(units) }
+    }
+    let countries = engine.country.NativeReferenceContext.new(game)
+    withheld.reading(.DivisionMovement, { => try execution.capture_units(game, census.seeds, census.outcome, orders, sources, countries) })
+}
+/// By their handles, rising. `asking` are the places of the invasions among the plans. `.None` when the census has one of the divisions elsewhere or not at all.
+priv fn Sailing.look_up(mut sailing: Sailing, sources: engine.land.SourceView, asking: [u64], census: collector.divisions.Census, mut withheld: collector.memory.Withheld) -> Option<Vec<engine.land.UnitRow>> needs { collector.core.Reading } {
+    let hosts = sources.hosts.pointers()
+    let found: Vec<(u64, u32)> = []
+    for place in asking {
+        let plan = sources.plans[place]
+        for at in plan.assigned_start..plan.assigned_start + plan.assigned_len {
+            let .Some(stands) = census.places.lookup(hosts[at]) else { return .None }
+            if census.seeds[stands.to_u64()].division != sources.assigned[at] { return .None }
+            found.push((sources.assigned[at], stands))
+        }
+    }
+    // One that two invasions name is one all the same.
+    found.sort()
+    found.dedup()
+    let units: Vec<engine.land.UnitRow> = Vec.with_capacity(found.len())
+    for (division, stands) in found {
+        let seed = census.seeds[stands.to_u64()]
+        let inputs: Option<engine.equipment.DivisionOrderTransportInputs> = .None
+        if engine.land.OrderExecutionPrepared.can_sail(seed) {
+            let weight: Option<i64> = .None
+            if seed.naval_transfer_membership == .Some(0u64) && seed.stat_block is .Some(kind) { weight = sailing.weight_of(kind, mut withheld) }
+            inputs = .Some(engine.equipment.DivisionOrderTransportInputs { naval_weight: weight, paradrop_eligible: .None, paradrop_modifiers: .None })
+        }
+        units.push(engine.land.UnitRow { division, inputs })
+    }
+    .Some(move units)
+}
+priv fn Sailing.weight_of(mut sailing: Sailing, kind: u64, mut withheld: collector.memory.Withheld) -> Option<i64> needs { collector.core.Reading } {
+    let weight: Option<i64> = .None
+    let is_read = false
+    let _ = sailing.picture.piece(kind) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            weight = withheld.reading(.DivisionMovement, { => engine.land.OrderExecutionPrepared.naval_weight(kind) })
+            is_read = true
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+    // Not read: it is what it was, or was asked for in this hour already.
+    if !is_read { return sailing.weights.lookup(kind) ?? .None }
+    let _ = sailing.weights.insert(kind, weight)
+    weight
+}

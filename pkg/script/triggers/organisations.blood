@@ -133,12 +133,12 @@ priv fn Evaluator.organisation_template(mut e: Evaluator, given: Given, referenc
     let _ = given.facts.organisations.part(given.world).of(mut e.notes)?
     name
 }
-priv fn Evaluator.organisation_tree(mut e: Evaluator, given: Given, template: str) -> content.military.mio_traits.Tree from { given } fails { Failure } {
+priv fn Evaluator.organisation_tree(mut e: Evaluator, given: Given, template: str) -> content.military.mio_traits.Tree fails { Failure } {
     let catalog = given.facts.organisations.part(given.world).of(mut e.notes)?
-    let found = catalog.tree(template) catch { content.Refused { why } => fail e.notes.refuse(why) }
+    let found = catalog.outline(template) catch { content.Refused { why } => fail e.notes.refuse(why) }
     if found is .Some(tree) { tree } else { fail e.notes.refuse("industrial organisation $template is not defined in the recorded content stack") }
 }
-priv fn Evaluator.ordinary_trait(mut e: Evaluator, given: Given, template: str, wanted: [u8]) -> Option<view content.military.mio_traits.TraitName> from { given } fails { Failure } {
+priv fn Evaluator.ordinary_trait(mut e: Evaluator, given: Given, template: str, wanted: [u8]) -> Option<content.military.mio_traits.TraitName> fails { Failure } {
     let _ = e.organisation_tree(given, template)?
     let name = std.text.from_utf8_slice(wanted) catch { std.Malformed {} => fail e.notes.refuse("the trait operand is not UTF-8") }
     let catalog = given.facts.organisations.part(given.world).of(mut e.notes)?

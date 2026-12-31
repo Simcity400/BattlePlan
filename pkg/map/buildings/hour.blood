@@ -15,7 +15,7 @@ pub struct BuildingRow {
 
 /// What is built on a lot, and at which hour, counted by `BuildingsHour.turn`. A row of another hour is not there.
 @derive(Copy)
-priv struct BuiltLot { turn: u32, row: BuildingRow }
+struct BuiltLot { turn: u32, row: BuildingRow }
 
 /// The hour as `Buildings.at` reads it. It is filled from the start for each hour and keeps its room.
 pub struct BuildingsHour {
@@ -63,6 +63,27 @@ pub fn BuildingsHour.begin(mut hour: BuildingsHour, buildings: Buildings) {
     hour.province_health.clear()
     hour.no_towns = .None
 }
+
+/// Begins an hour that goes on from the one before: what is built and where ports are stays, for `rebuild`, `raze` and `names_port`. The rest is given anew.
+pub fn BuildingsHour.go_on(mut hour: BuildingsHour, buildings: Buildings) {
+    hour.refused.clear()
+    hour.states.clear()
+    fill(mut hour.fog, buildings.watched.len(), 0u8)
+    fill(mut hour.harbours, buildings.seas.len(), Option<bool>.None)
+    hour.state_health.clear()
+    hour.province_health.clear()
+    hour.no_towns = .None
+}
+/// Gives what is built now on a lot where the same row, or none with a higher `token`, stood before.
+pub fn BuildingsHour.rebuild(mut hour: BuildingsHour, lot: u32, row: BuildingRow) {
+    let held = hour.lots[lot.to_u64()]
+    if held.turn == hour.turn && held.row.token > row.token { return }
+    hour.lots[lot.to_u64()] = BuiltLot { turn: hour.turn, row }
+}
+/// The row with this `token` is gone. Only for a lot that no other row falls on.
+pub fn BuildingsHour.raze(mut hour: BuildingsHour, lot: u32, token: u32) { if hour.lots[lot.to_u64()].row.token == token { hour.lots[lot.to_u64()].turn = 0 } }
+/// Says of a province whether it has a row in NavalBases.
+pub fn BuildingsHour.names_port(mut hour: BuildingsHour, province: u32, is_there: bool) { if is_there { hour.port(province) } else if province.to_u64() < hour.ports.len() { hour.ports[province.to_u64()] = 0 } }
 
 /// Makes a list as long as asked, of one value.
 priv fn fill<T: std.Copy>(mut list: Vec<T>, count: u64, value: T) {

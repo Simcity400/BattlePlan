@@ -116,7 +116,7 @@ test "a battle window agrees with a separate sweep across a load under both keys
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
-        let .Some(source) = move campaign.open.at_sea_opened("sea", mut unpacker) else { assert false; return }
+        let .Some(source) = move campaign.open.at_sea_opened("sea", mut unpacker, true) else { assert false; return }
         defer source.close()
         let index = source.lines.len() - 1
         let line = source.lines[index].clone()
@@ -136,6 +136,13 @@ test "a battle window agrees with a separate sweep across a load under both keys
         let .Told(sunk) = battle_read(source, index, mut board, subject, line.through(), scope) else { assert false; return }
         assert sunk.sinking.len() == 1 && sunk.sinking[0].sink_hour == 1_120
         assert sunk.link.len() == 1 && sunk.link[0].link.start_hour == 1_110
+        // Only the second run saw this sinking when it reread its parent's final hour.
+        let .Some(loaded) = rows.find_index({ row => row.born == 1_130 }) else { assert false; return }
+        let from_load = game.model.naval_battle.encode_sinking_subject(1_130, game.model.battle_link.OccurrenceId { born: 1_130, id: rows[loaded].id })
+        let .Told(again) = battle_read(source, index, mut board, from_load, line.through(), scope) else { assert false; return }
+        assert again.sinking.len() == 1 && again.sinking[0].sink_hour == 1_130
+        let .Told(prior) = battle_read(source, index, mut board, from_load, 1_130, scope) else { assert false; return }
+        assert prior.sinking.is_empty()
         source.prepare([.Naval(.BattlesLog)])?
         assert source.has_rows(index, listed_battle_datasets(.NavalBattle))
         for first in [1_110i32, 1_130] {

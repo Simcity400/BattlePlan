@@ -802,9 +802,8 @@ pub fn Measures.set_form(mut m: Measures, basis: Basis, column: u64, is_compact:
     let at = if is_compact { first_compact(forms) ?? 0 } else { 0 }
     if at < forms.len() { forms[at] } else { column_form(basis.model, column, is_compact) }
 }
-/// The form in which the figures fit in a room. `before`: the one they had, which they keep until there is room for one digit
-/// more, so that a figure that changes does not make all of them jump.
-pub fn Measures.fitted_form(mut m: Measures, basis: Basis, column: u64, room: f32, is_compact: bool, before: Option<value.format.Shared>) -> value.format.Shared needs { draw.text.Measure, value.missing.Met } {
+/// Choose the most exact form that fits the current figures, even if the previous hour needed fewer places.
+pub fn Measures.fitted_form(mut m: Measures, basis: Basis, column: u64, room: f32, is_compact: bool) -> value.format.Shared needs { draw.text.Measure, value.missing.Met } {
     let is_strong = basis.is_sorted(column)
     let forms = m.ladder(basis, column)
     let first: u64 = 0
@@ -812,22 +811,14 @@ pub fn Measures.fitted_form(mut m: Measures, basis: Basis, column: u64, room: f3
         let whole = m.figures(basis, column, forms[0], is_strong, false)
         if whole > m.figures(basis, column, forms[short], is_strong, false) + basis.cx.styles.frame.fit_slack { first = short }
     } }
-    let fits = m.fitting(basis, column, forms, first, forms.len(), room, 0.0) ?? forms.len() - 1
+    let fits = first
+    while fits + 1 < forms.len() && m.figures(basis, column, forms[fits], is_strong, false) > room { fits += 1 }
     let (from, end) = compared(basis.model, column)
     if fits > first && forms[fits].is_compact() && end - from == 1 {
         let adaptive = column_form(basis.model, column, true)
         if m.figures(basis, column, adaptive, is_strong, false) <= room { return adaptive }
     }
-    if before is .Some(was) { if forms.find_index({ form => form == was }) is .Some(held) { if held > fits && held >= first {
-        let digit = basis.cx.width("0", basis.figure_role(column))
-        return forms[m.fitting(basis, column, forms, first, held, room, digit) ?? held]
-    } } }
     forms[fits]
-}
-/// The first of the forms from `first` up to `end` that leaves this margin.
-pub fn Measures.fitting(mut m: Measures, basis: Basis, column: u64, forms: Vec<value.format.Shared>, first: u64, end: u64, room: f32, margin: f32) -> Option<u64> needs { draw.text.Measure, value.missing.Met } {
-    for k in first..end { if m.figures(basis, column, forms[k], basis.is_sorted(column), false) + margin <= room { return .Some(k) } }
-    .None
 }
 
 /// The form of a figure with a format of its own: the one that suits all figures of the row with that format, and if there is

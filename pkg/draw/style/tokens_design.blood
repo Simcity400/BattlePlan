@@ -580,9 +580,9 @@ pub const MOTIONS: Motions = Motions {
 /// How far a critically damped spring has come after its duration: 1 - (1 + w) * exp(-w).
 pub const SPRING_OMEGA_SETTLE: f32 = 5.8f32
 pub const FOLLOWERS: Followers = Followers {
-    rank_follower: RankFollower { interval_count: 2, min_ms: 240, max_ms: 360 },
+    rank_follower: RankFollower { interval_count: 2, min_ms: 160, max_ms: 200, fast_hour_count: 168, stand_ms: 250, stride_ratio: 1.5f32, uncut_ratio: 0.78f32, clear_ratio: 0.6f32 },
     rank_cue: RankCue { show_ms: 1500, fade_ms: 145, jump_ms: 260, jump_hour_count: 96 },
-    axis_follower: AxisFollower { grow_ratio: 0.4f32, shrink_ratio: 0.18f32, shrink_delay_ms: 400 },
+    axis_follower: AxisFollower { grow_ratio: 0.4f32, shrink_ratio: 0.18f32, shrink_delay_ms: 400, name_grow_ratio: 0.12f32 },
     bar_follower: BarFollower { settle_ms: 180 },
 }
 

@@ -104,13 +104,17 @@ priv fn clearing(options: Options) -> Option<str> {
     if options.country(COUNTRY) is .Some(_) && !options.look.follows_header { return .Some(COUNTRY.clone()) }
     if options.countries(COUNTRIES).is_empty() { .None } else { .Some(COUNTRIES.clone()) }
 }
-/// What the foot of a log says: how many rows there are in all, "12 Raids", and how many the page leaves out above and below its own.
+/// What the foot of a log says: how many rows there are in all, "12 Raids" (or "12+ Raids" / "12+ Raids · Reading Earlier" when earlier hours are dark or still being read), and how many the page leaves out above and below its own.
 pub fn log_counted(page: facts.kit.Page, one: str, many: str, mut table: widget.table.Builder) {
-    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { one } else { many }}")
+    table.spec.end_note = .Some(log_count_note(page, one, many))
     // Rows are counted from the oldest, and the newest stands first.
     let newer: u64 = if page.rows.is_empty() { page.total } else { page.total.saturating_sub(page.rows[0].position + 1) }
     let older = page.total.saturating_sub(newer + page.rows.len())
     table.spec.paged = widget.table.Paged.of(newer, older)
+}
+pub fn log_count_note(page: facts.kit.Page, one: str, many: str) -> str {
+    if !page.bounded { return "${page.total} ${if page.total == 1 { one } else { many }}" }
+    if page.reading_earlier { "${page.total}+ $many \u{b7} Reading Earlier" } else { "${page.total}+ $many" }
 }
 /// The words on those controls.
 pub const CLEAR_FILTER: str = "Clear Filter"

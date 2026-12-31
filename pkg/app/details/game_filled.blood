@@ -155,10 +155,13 @@ fn DetailWindows.paint_game(windows: DetailWindows, at: PaneAt, card: wgpu.Card,
         return
     }
 }
+fn panel_placed(at: PaneAt, size: [u32; 2], cut: draw.Area, whole: [u32; 2]) -> map.gui.sprites.Placed {
+    map.gui.sprites.Placed { origin: at.origin, size, clip: [cut.x0, cut.y0, cut.width(), cut.height()], target: whole }
+}
 priv fn paint_panel(panel: map.windows.host.Panel, mut pass: wgpu.RenderPass, areas: [draw.Area], at: PaneAt, whole: [u32; 2]) needs { wgpu.Gpu } {
     for one in areas {
         let cut = one.cut(at.area)
-        if !cut.is_empty() { panel.paint(mut pass, map.gui.sprites.Placed { origin: at.origin, size: panel.pixels(), clip: [cut.x0, cut.y0, cut.x1, cut.y1], target: whole }) }
+        if !cut.is_empty() { panel.paint(mut pass, panel_placed(at, panel.pixels(), cut, whole)) }
     }
 }
 
@@ -215,6 +218,16 @@ fn DetailWindows.stage_waiting(windows: DetailWindows, ticket: u64) -> Option<u6
     if ticket == 0 { return .None }
     for i in 0..windows.stages.len() { if windows.stages[i].ticket == ticket { return .Some(i) } }
     .None
+}
+/// The recorder has laid the file anew. What the stage has comes from the game's files, which are the same, and so does what is on its way to it; only hours that were read are of the file before.
+fn DetailWindows.keep_stage(mut windows: DetailWindows, before: settings.details.Shown, now: settings.details.Shown) {
+    let .Some(i) = windows.stage_of(before) else { return }
+    windows.stages[i].shown = now.clone()
+    windows.stages[i].kept = app.details.games.KeptHours {}
+}
+/// The one that this is the answer for. An hour of the file before finds no window that waits for it.
+fn DetailWindows.stage_answered(windows: DetailWindows, question: Question) -> Option<u64> {
+    if windows.stage_waiting(question.ticket) is .Some(i) && windows.stages[i].shown.is_same_history(question.shown) { .Some(i) } else { .None }
 }
 fn DetailWindows.stage_busy(windows: DetailWindows, shown: settings.details.Shown) -> bool {
     windows.stage_of(shown) is .Some(i) && windows.stages[i].ticket != 0

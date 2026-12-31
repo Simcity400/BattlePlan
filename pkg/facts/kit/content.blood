@@ -25,6 +25,8 @@ pub service Content {
     /// Whether some text was asked for that waits for a world, and to let all of these go: whoever wants one of them asks for it again.
     fn awaits_worlds() -> bool { false }
     fn awaits_parts(_parts: [ContentPart]) -> bool { false }
+    /// Whether something was asked for that a file of the game says which nobody has read yet.
+    fn lacks_files() -> bool { false }
     fn forget_worlds() {}
     fn take_world(_at: record.file.RunHour, move world: CarriedWorld) -> bool {
         world.drop()

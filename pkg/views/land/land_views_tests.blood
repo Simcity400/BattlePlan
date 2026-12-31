@@ -96,13 +96,15 @@ test "the views of careers and logs read the columns that they mean" {
 
 test "rows that nobody could be given to are counted with their reason" {
     let missed = value.missing.Population { refused: .None, unplaced: 2, breakdown: .None }
-    assert left_out(missed, "template", "are not listed") == .Some("2 templates are not listed.")
+    assert views.shared.unplaced_rows(missed, "template", "templates", "listed") == .Some("2 templates are not listed.")
+    assert views.shared.unplaced_rows(value.missing.Population { unplaced: 1, ..missed.clone() }, "template", "templates", "listed") == .Some("1 template is not listed.")
+    assert views.shared.unplaced_rows(missed, "country", "countries", "listed") == .Some("2 countries are not listed.")
     missed.refused = .Some(value.Reason.of("Their country is not known"))
-    assert left_out(missed, "template", "are not listed") == .Some("Their country is not known (2 templates).")
+    assert views.shared.unplaced_rows(missed, "template", "templates", "listed") == .Some("Their country is not known (2 templates).")
     missed.unplaced = 1
-    assert left_out(missed, "template", "") == .Some("Their country is not known (1 template).")
+    assert views.shared.unplaced_rows(missed, "template", "templates", "listed") == .Some("Their country is not known (1 template).")
     missed.unplaced = 0
-    assert left_out(missed, "template", "") is .None
+    assert views.shared.unplaced_rows(missed, "template", "templates", "listed") is .None
 }
 test "a number of percent is a share of its bar" {
     assert figure_said(fraction(whole(40))) == "0.4" && figure_said(fraction(whole(5))) == "0.05" && figure_said(fraction(no_figure("gone"))) == "gone"

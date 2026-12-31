@@ -15,9 +15,10 @@ fn Held.follow_game(mut h: Held, window: settings.details.Window, given: Given, 
     if h.subject != window.subject {
         // An event that has all of its texts by now says so to the app, which puts it on top for that: so not before it lies there.
         let is_told = h.kind is .Event && facts.politics.awaited_log(window.subject) is .Some(_) && facts.politics.awaited_log(h.subject) is .None
-        if !is_told { h.subject = window.subject.clone() } else if given.app.details().top() is .Some(top) && top.id == h.id { wishes.push(wish_of(.Retarget { id: h.id, subject: h.subject.clone() })) }
+        if !is_told { h.subject = window.subject.clone() } else if given.app.details().top() is .Some(top) && top.id == h.id { wishes.push(wish_of(.Retarget { id: h.id, subject: h.subject.clone(), hour: window.hour, saved_design: .None })) }
     }
-    let _ = h.games[0].state.follow(h.subject, h.shown.recording.text, h.shown.branch, own.windows.designs, h.hour, own.windows.designers_unlocked_only)
+    let _ = h.games[0].state.follow(h.subject, h.shown.recording.text, h.shown.branch, own.windows.designs, h.hour, own.windows.designers_unlocked_only, window.saved_design)
+    if h.kind is .Designer { h.games[0].state.follow_presets(own.windows.presets) }
     h.games[0].follows = window.clock is .Playhead
     h.games[0].find_needs()
 }
@@ -30,7 +31,7 @@ priv fn is_older(own: settings.details.Window, window: settings.details.Window) 
 fn Held.fit_game(mut h: Held, window: settings.details.Window, details: settings.details.Details, density: f32, mut wishes: Vec<app.bars.Wish>) {
     let before: Option<settings.details.Area> = .None
     if !window.seen { for id in older_of_kind(details, window) { if details.window(id) is .Some(old) { before = .Some(old.rect) } } }
-    let rect = h.games[0].fit(before ?? window.rect, details.viewport(), density)
+    let rect = h.games[0].fit(before ?? window.rect, details, density)
     if rect == window.rect { return }
     wishes.push(wish_of(.Resize(settings.details.Resized { id: h.id, rect })))
     // The app moves what is resized back into its room. In the place of another one it stands exactly where that stood.
@@ -49,28 +50,31 @@ priv fn DetailWindows.game_hit(windows: DetailWindows, held: u64, at: draw.marks
     }
     windows.open[held].games[0].hit_at(at, .None)
 }
-/// A lost capture has no release to follow it.
+/// Clear the press and any drag on release or loss of capture.
 priv fn Held.release_game(mut held: Held) -> Option<draw.acts.DetailAct> {
     held.drag_at = .None
     held.games[0].let_go()
 }
 /// What the router tells of the pointer and the keys while the window has them. `has_arrived`: the keyboard came to it in this turn.
-fn DetailWindows.game_told(mut windows: DetailWindows, held: u64, what: ui.route.Inner, has_arrived: bool, given: Given, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>) {
+fn DetailWindows.game_told(mut windows: DetailWindows, held: u64, what: ui.route.Inner, has_arrived: bool, given: Given, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>, now: f64 = 0.0) {
     match what {
         .Pressed { at, button, mods } => {
             windows.step_forward(held, given, mut wishes)
             let inside = windows.open[held].inside(at, look.scale)
             let hit = windows.game_hit(held, inside)
-            windows.open[held].games[0].hold(hit)
+            if windows.open[held].games[0].is_held { return }
+            windows.open[held].games[0].hold(hit, button)
             if !(button is .Primary) { return }
             if windows.open[held].games[0].is_thumb(hit) { windows.press_game(held, hit, .Some(inside), mods, given, mut wishes) } else if windows.open[held].games[0].can_drag(hit) { windows.open[held].drag_at = .Some(at) }
         }
-        .Released { at, button, mods } => {
+        .Released { at, button, mods, is_lost } => {
+            if windows.open[held].games[0].held_button != button { return }
             let was = windows.open[held].release_game()
+            if is_lost { return }
             let inside = windows.open[held].inside(at, look.scale)
             let hit = windows.game_hit(held, inside)
-            if was != .Some(windows.open[held].games[0].act_of(hit)) || !(button is .Primary) || hit is .Body || windows.open[held].games[0].is_thumb(hit) { return }
-            windows.press_game(held, hit, .Some(inside), mods, given, mut wishes)
+            if was != .Some(windows.open[held].games[0].act_of(hit)) || !(button is .Primary | .Secondary) || hit is .Body || windows.open[held].games[0].is_thumb(hit) { return }
+            windows.press_game(held, hit, .Some(inside), mods, given, mut wishes, button is .Secondary)
         }
         .Moved(at) => {
             if windows.open[held].drag_at is .Some(from) {
@@ -86,24 +90,24 @@ fn DetailWindows.game_told(mut windows: DetailWindows, held: u64, what: ui.route
             let _ = windows.open[held].release_game()
             windows.open[held].games[0].at = .None
         }
-        .Wheel { at, by, .. } => {
+        .Wheel { at, by, unit, .. } => {
             let inside = windows.open[held].inside(at, look.scale)
             let .Some(i) = windows.stage_of(windows.open[held].shown) else { return }
             if !windows.stages[i].is_ready() { return }
             let list = windows.stages[i].ready[0].hosts[0].with { host => windows.open[held].games[0].list_at(inside, host.art) }
-            windows.open[held].games[0].wheel(list, by.y)
+            windows.open[held].games[0].wheel(list, by.y, unit)
         }
-        .Key { key, mods, .. } => windows.key(.Some(draw.acts.DetailAct.Body.key(windows.open[held].id.number)), key, mods, given, look, mut wishes)
-        .Typed(event) => windows.type_in_game(held, event)
+        .Key { key, mods, .. } => windows.key(.Some(draw.acts.DetailAct.Body.key(windows.open[held].id.number)), key, mods, given, look, now, mut wishes)
+        .Typed(event) => windows.type_in_game(held, event, now, mut wishes)
         .Tab { back } => windows.tab_in_game(held, back, has_arrived, mut wishes)
         .Focused(_) => {}
     }
 }
-/// Text for the name of a draft, typed or pasted.
-fn DetailWindows.type_in_game(mut windows: DetailWindows, held: u64, event: window.input.Event) {
+/// Typed text, composition and clipboard actions all use the selection of the focused field.
+fn DetailWindows.type_in_game(mut windows: DetailWindows, held: u64, event: window.input.Event, now: f64, mut wishes: Vec<app.bars.Wish>) {
     if windows.open[held].games.is_empty() { return }
-    match event {
-        .Text(words) | .Composed(words) | .Paste(words) => { let _ = windows.open[held].games[0].state.type_text(words) }
+    match windows.open[held].games[0].state.name_input(event, now) {
+        .Copies(text) | .Cuts(text) => wishes.push(.CopyText(text.clone()))
         _ => {}
     }
 }
@@ -131,22 +135,36 @@ fn DetailWindows.follow_game_focus(mut windows: DetailWindows, from: Option<draw
 }
 
 /// Does what a press on something of the window means. `at`: nothing when keys, a script or a reader did it.
-fn DetailWindows.press_game(mut windows: DetailWindows, held: u64, hit: app.details.games.Hit, at: Option<draw.marks.Point>, mods: window.input.Mods, given: Given, mut wishes: Vec<app.bars.Wish>) {
+fn DetailWindows.press_game(mut windows: DetailWindows, held: u64, hit: app.details.games.Hit, at: Option<draw.marks.Point>, mods: window.input.Mods, given: Given, mut wishes: Vec<app.bars.Wish>, secondary: bool = false) {
     let id = windows.open[held].id
     let act = windows.open[held].games[0].act_of(hit)
     let is_stop = windows.open[held].games[0].stops().contains(hit)
     let hour = windows.open[held].games[0].shown_hour()
-    match windows.open[held].games[0].press(hit, at, mods) {
+    match windows.open[held].games[0].press(hit, at, mods, secondary) {
         .Close => {
             wishes.push(wish_of(.Close(id)))
             return
         }
-        .Retarget(subject) => wishes.push(wish_of(.Retarget { id, subject: subject.clone() }))
+        .Retarget(subject) => wishes.push(wish_of(.Retarget { id, subject: subject.clone(), hour, saved_design: .None }))
+        .OpenSaved(key) => {
+            let own: view Held = windows.open[held]
+            let designs: view settings.choices.Settings = given.app.settings().value()
+            for copy in designs.windows.designs {
+                if copy.recording != own.shown.recording.text || copy.branch != own.shown.branch || app.details.games.design_key(copy) != key { continue }
+                let .Some(subject) = app.details.games.saved_subject(own.kind, copy) else { return }
+                wishes.push(wish_of(.Retarget { id, subject, hour: copy.hour, saved_design: .Some(key) }))
+                return
+            }
+        }
         .Organisation(number) => {
             let subject = "${map.windows.organisation.SUBJECT}$number"
             windows.dismissal = .None
             if given.app.details().window(id) is .Some(window) { open_link(Link { kind: .Organisation, subject: subject.clone(), title: Kind.Organisation.title(), hour }, window, draw.marks.Key.of(subject), given.app, mut wishes) }
             return
+        }
+        .Preset(text) => {
+            let .Ok(command) = try game.json.from_bytes<game.presets.Command>(text) else { return }
+            windows.apply_preset(held, command, given, mut wishes)
         }
         .Save(kept) => {
             let own: view settings.choices.Settings = given.app.settings().value()
@@ -156,18 +174,76 @@ fn DetailWindows.press_game(mut windows: DetailWindows, held: u64, hit: app.deta
             next.windows.designs.push(kept.clone())
             wishes.push(wish_app(.Settings(move next)))
         }
-        .Changed | .Nothing => raise(id, given, mut wishes)
+        .Nothing => if secondary { return } else { raise(id, given, mut wishes) }
+        .Changed => raise(id, given, mut wishes)
     }
     if at is .Some(_) && is_stop { wishes.push(.Focus(.Some(act.key(id.number)))) }
 }
+fn DetailWindows.apply_preset(mut windows: DetailWindows, held: u64, command: game.presets.Command, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let id = windows.open[held].id
+    let own: view settings.choices.Settings = given.app.settings().value()
+    match windows.open[held].games[0].state.preset(command, own.windows.presets) {
+        .Nothing => raise(id, given, mut wishes)
+        .Save(folders) => {
+            let next: settings.choices.Settings = own.to_owned()
+            next.windows.presets = folders.clone()
+            wishes.push(wish_app(.Settings(move next)))
+        }
+        .Export(item) => {
+            let .Some(i) = windows.stage_of(windows.open[held].shown) else { return }
+            if !windows.stages[i].is_ready() { return }
+            let made = windows.stages[i].ready[0].files.words.with { words => try windows.open[held].games[0].state.exported(item, own.windows.presets, words) }
+            match made {
+                .Ok(.Some(text)) => wishes.push(.CopyText(text.clone()))
+                .Ok(.None) => raise(id, given, mut wishes)
+                .Err(refused) => windows.open[held].games[0].tell_refused(refused.why)
+            }
+        }
+        .Paste => {
+            windows.tickets += 1
+            windows.open[held].games[0].state.pending_import = .Some(windows.tickets)
+            wishes.push(.ImportDesigns(windows.tickets))
+        }
+    }
+}
 /// A copy that the settings have taken: the window that saved it shows it from now on, and others with the same design offer it. `kept`: those of the settings.
-fn DetailWindows.finish_saving(mut windows: DetailWindows, kept: [settings.choices.CustomDesign]) {
+fn DetailWindows.finish_saving(mut windows: DetailWindows, kept: [settings.choices.CustomDesign], mut wishes: Vec<app.bars.Wish>) {
     if windows.saving.is_empty() { return }
     let all = std.mem.replace(mut windows.saving, [])
     for own in all {
         if own.1 >= kept.len() || kept[own.1] != own.2 { continue }
-        for held in mut windows.open { if held.is_game() { held.games[0].state.saved(own.2, held.id == own.0) } }
+        for held in mut windows.open {
+            if !held.is_game() { continue }
+            held.games[0].state.saved(own.2, held.id == own.0)
+            // Once saved, the window no longer answers a press on the recorded row.
+            if held.id == own.0 && held.games[0].state.kept() is .Some(selected) && selected == own.2 {
+                wishes.push(wish_of(.Retarget { id: held.id, subject: held.subject.clone(), hour: selected.hour, saved_design: .Some(app.details.games.design_key(selected)) }))
+            }
+        }
     }
+}
+
+/// The matching designer can close, retarget or go back while the desktop reads the clipboard.
+pub fn DetailWindows.import_designs(mut windows: DetailWindows, ticket: u64, text: str, own: settings.choices.Settings) -> Option<settings.choices.Settings> {
+    let at = windows.take_import(ticket)?
+    let i = windows.stage_of(windows.open[at].shown)?
+    if !windows.stages[i].is_ready() { return .None }
+    match windows.open[at].games[0].state.import_from(text, own, windows.stages[i].ready[0]) {
+        .Ok(next) => next.clone()
+        .Err(refused) => {
+            windows.open[at].games[0].tell_refused(refused.why)
+            .None
+        }
+    }
+}
+fn DetailWindows.take_import(mut windows: DetailWindows, ticket: u64) -> Option<u64> {
+    for at in 0..windows.open.len() {
+        let held: view Held = windows.open[at]
+        if held.kind != .Designer || held.games.is_empty() || held.games[0].state.pending_import != .Some(ticket) { continue }
+        windows.open[at].games[0].state.pending_import = .None
+        return .Some(at)
+    }
+    .None
 }
 
 // What is where

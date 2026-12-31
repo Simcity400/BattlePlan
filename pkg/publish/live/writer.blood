@@ -157,8 +157,12 @@ pub linear struct LiveWriter {
     has_conflicting_start: bool = false
     /// The branches that have another number in the recording than in the journal, and those that were told after them.
     numbers: Vec<Numbered> = []
-    /// The first hour of each run of the journal, where `foresee` had to look for them.
-    begins: Vec<(u64, i32)> = []
+    /// The hour spans of each branch in the journal, where `foresee` had to look for them.
+    begins: Vec<(u64, i32, i32)> = []
+    /// Non-zero load marks of this capture's branches (by journal branch id), when another recording of the same game exists.
+    told_branch_loads: Vec<(u64, i64)> = []
+    /// Non-zero load marks of existing branches belonging to another recording of the same game (by recording branch id).
+    other_branch_loads: Vec<(u64, i64)> = []
     told_loads: Vec<i64>
     run: Option<RunNow>
     started: Option<record.session.RunStarted>

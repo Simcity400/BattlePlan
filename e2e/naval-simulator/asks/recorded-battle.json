@@ -49,6 +49,7 @@
     "pressed = lambda label: [{'press': label}, still]",
     "chosen = 'Zedland against Bexmark, Quarter Sea'"]},
   {"fresh": "page"},
+  {"settings": "$(changed(defaults.settings, 'labs', {'naval_simulator': True}))"},
   {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Share", "frames": 6000}}, "$(still)",
             {"press": "Recorded Battles"}, {"until": {"label": "$(chosen)", "frames": 6000}}, "$(pressed(chosen))", {"until": {"label": "Play The Battle", "frames": 6000}}, {"snapshot": "opening"},
             {"press": "Play The Battle"}, {"until": {"label": "Pause", "frames": 6000}}, {"snapshot": "playing"},

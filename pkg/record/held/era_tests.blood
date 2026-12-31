@@ -134,6 +134,38 @@ test "the last change and the next one are told" {
     }
 }
 
+/// Takes one plane through these hours, one after the other, and holds it against each hour read as a whole: its cells, and that nothing changes for as long as it says.
+priv fn check_way(era: Era, kind: record.file.ColumnKind, hours: [i32]) needs { std.test.Asserts } {
+    let (codes, room): (Vec<u16>, StepRoom) = ([], StepRoom {})
+    let plane = record.file.Plane.with_capacity(kind, 0)
+    for hour in hours {
+        assert (try era.take_on(hour, mut plane, mut room)) is .Ok(_)
+        let .Ok(whole) = (try era.plane(kind, hour, .None, mut codes)) else { assert false; return }
+        assert plane.len() == whole.len() && (plane.since, plane.until) == (whole.since, whole.until)
+        for row in 0..whole.len() { assert plane.same_cell(row, whole, row) }
+    }
+}
+test "a plane goes from any hour of an era to any other" {
+    for (rows, hours, changes, values, share) in [(40u64, 300u64, 3u64, 5u64, 1u64), (900, 60, 200, 300, 4), (3_000, 30, 900, 9_000, 1), (66_000, 6, 3_000, 40, 1), (30, 200, 1, 4, 1)] {
+        let made = twin(rows + values, rows, hours, changes, values)
+        let (state, way): (u64, Vec<i32>) = (hours, [])
+        // Hour by hour, then jumps both ways, and twice the same.
+        for hour in 0..hours { way.push(100 + hour.to_i32()) }
+        for _ in 0..40 { way.push(100 + (next(mut state) % hours).to_i32()) }
+        way.push(way[way.len() - 1])
+        let one = eras(made.trace, share)[0].clone()
+        check_way(one, .Number, way)
+        check_way(row_by_row(made.trace), .Number, way)
+    }
+    // Texts, whose bytes a plane holds for itself.
+    let plane = record.file.Plane.with_capacity(.Bytes, 20)
+    for row in 0..20u64 { assert (try plane.set(row, .Value, 0, std.bytes.of_str("row $row"))) is .Ok(_) }
+    let trace = record.file.Trace.over(100, 160)
+    trace.opened(plane, 100)
+    for row in 0..20u64 { for step in 1..4u64 { trace.bytes(row, 100 + (step * 13 + row).to_i32(), std.bytes.of_str(if (row + step) % 3 == 0 { "" } else { "row $row for the ${step}th time" })) } }
+    check_way(eras(trace, 1)[0], .Bytes, [100, 101, 120, 121, 122, 160, 115, 150, 100, 160])
+}
+
 test "more values than two bytes can name are cut apart, or held row by row" {
     // 70,000 different numbers, but never more than 40,000 in one hour.
     let now: Vec<Cell> = [value(row) for row in 0..40_000u64]
@@ -154,6 +186,12 @@ test "more values than two bytes can name are cut apart, or held row by row" {
     let held = eras(crowded.trace, 1)
     assert held.len() == 1 && held[0].is_by_row()
     let _ = check_twin(crowded, held)
+    // The last rows have codes that two bytes can't tell, and one of them changes.
+    check_way(held[0], .Number, [100, 101, 100, 101])
+    let late = Twin.opening(100, 102, [value(row) for row in 0..70_000u64])
+    late.tell(5, 101, value(69_998))
+    late.tell(69_000, 102, value(70_001))
+    check_way(eras(late.trace, 1)[0], .Number, [100, 101, 102, 100, 102])
 }
 
 test "a state that the changes before it do not lead to is noticed" { provide { codec.zstd.Library } { check_joints() } }

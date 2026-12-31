@@ -717,3 +717,19 @@ test "a type that keeps its word over a cut of the run is not named again, and o
     let whole = led.found()
     assert whole.names == [named_at(100, 8, "rifle"), named_at(112, 8, "gun"), named_at(112, 9, "tank"), named_at(120, 9, "car")] && whole.produced_words == whole.names
 }
+priv fn b2_digest(move convoys: ConvoyRule, category: u64, truck: bool, withheld: str, train: Option<u64>) -> Option<u32> {
+    let types = facts.rules.EquipmentTypes { kinds: std.BTreeMap.new(), withheld: std.BTreeMap.new() }
+    types.kinds.insert("infantry", facts.rules.EquipmentLogistics { category, supply_truck: truck })
+    if !withheld.is_empty() { types.withheld.insert("tank", withheld.clone()) }
+    facts.sweep.Drawing.rules(StockpileDrawing.new(StockRules { convoys, types: .Ok(types), carriers: [("convoy", .Ok(.Some(1))), ("train", .Ok(train))] }, .All))
+}
+test "the steps of the stockpile are of other rules as soon as one that they rest on is another, and of none when one could not be read" {
+    let own = b2_digest(.Known(["convoy_1"]), 4, false, "", .Some(8))
+    assert own is .Some(_) && b2_digest(.Known(["convoy_1"]), 4, false, "", .Some(8)) == own
+    let others = [
+        b2_digest(.Known(["convoy_2"]), 4, false, "", .Some(8)), b2_digest(.ByType(1), 4, false, "", .Some(8)), b2_digest(.NoCategory, 4, false, "", .Some(8)), b2_digest(.Known(["convoy_1"]), 5, false, "", .Some(8))
+        b2_digest(.Known(["convoy_1"]), 4, true, "", .Some(8)), b2_digest(.Known(["convoy_1"]), 4, false, "told twice", .Some(8)), b2_digest(.Known(["convoy_1"]), 4, false, "", .Some(16)), b2_digest(.Known(["convoy_1"]), 4, false, "", .None)
+    ]
+    for other in others { assert other is .Some(_) && other != own }
+    assert b2_digest(.Unknown("no files"), 4, false, "", .Some(8)) is .None
+}

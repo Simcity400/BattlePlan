@@ -204,6 +204,22 @@ test "an entity that stands for a thousand million others is refused, one that s
         assert round.refused_declaration("a") is .Some(why) && std.text.contains(why, "cycle") && round.lookup().bodies("a") == 3
     }
 }
+test "a model out of many keeps what it inherits and is resolved" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-packed-roster")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let text = "entity = { name = \"infantry_base\" pdxmesh = \"made_mesh\" scale = 1.5 default_state = \"idle\" state = { name = \"idle\" animation = \"walk\" looping = yes } state = { name = \"move\" animation = \"walk\" looping = yes } state = { name = \"attack\" animation = \"walk\" looping = yes } attach = { gun = \"rifle_base\" } } entity = { name = \"rifle_base\" pdxmesh = \"made_mesh\" }"
+        for at in 0u64..160 {
+            text.push(" entity = { name = \"country_infantry_entity_$at\" clone = \"infantry_base\" state = { name = \"move\" animation = \"walk\" animation_speed = 1.2 } }")
+        }
+        let roster = roster_of(folder.join("packed")?, text)?
+        assert roster.has_entity("country_infantry_entity_42") && !roster.has_entity("missing_entity")
+        let found = roster.lookup()
+        let .Some(inh) = found.inherit("country_infantry_entity_42") else { fail content.Failure.content("no entity") }
+        assert inh.scale == .Some(1.5) && inh.states_named("move").len() == 1 && inh.attachments.len() == 1
+        assert found.resolve_entity("country_infantry_entity_42") is .Some(res) && res.scale == 0.75
+    }
+}
 test "a state whose text is cut within a letter is told, and what it does at a hit or a miss is not" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-models")?

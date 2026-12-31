@@ -105,13 +105,13 @@ priv fn prepare(module: u64) -> Session needs { Win, Inside, codec.zstd.Library,
     open_event(.Done, session.config.done_event)?
     // Nobody here sets it. A recorder whose first program was killed opens all four again, and Windows forgets an event that nobody holds.
     open_event(.Idle, session.config.idle_event)?
-    if !write_early(session, "starting", .None, unchecked_build(session)) { fail windows_failure("the status can't be written") }
+    if !write_early(session, "starting", .None, unchecked_build_json(session)) { fail windows_failure("the status can't be written") }
     open_progress(session)?
     let build = find_sites(session)?
     prepare_fault(session)?
     let frequency: i64 = 0
     let _ = Win.counter_frequency(mut frequency)
-    if !KNOWN.open(Known { identity: session.start.identity, build: move build, frequency: frequency.to_u64(), folder: session.config.output_dir.clone() }) || !LEFT_OUT.open([]) { fail Failure { why: "no memory for the runtime" } }
+    if !KNOWN.open(known_of(session.start.identity, build, frequency.to_u64(), session.config.output_dir)) || !LEFT_OUT.open([]) { fail Failure { why: "no memory for the runtime" } }
     reserve_output(session.config)?
     step("output_reserved", .None)
     rehearse(.Runtime)
@@ -251,6 +251,8 @@ pub enum Answer {
     Unreadable
     /// There is nothing to tell. Only of a world before its first update.
     Nothing
+    /// It can't be read because memory was refused.
+    NoRoom
 }
 
 /// One hour, or a world that nobody has read. Whatever was carried from another world is void, before anybody can use it.

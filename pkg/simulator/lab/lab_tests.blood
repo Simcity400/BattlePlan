@@ -167,7 +167,7 @@ test "a later opening takes all of it from the cache folder, until a file says s
         simulator.loadout.put("$root/game/dlc/dlc900_zz/files/readme.txt", "")?
         let anew = opened(root, "")?
         let first = opened(root, "$root/kept")?
-        assert anew.made.is_empty() && first.made == ["defines", "ideologies", "names", simulator.loadout.KEPT, "simulator-page", "texts-files"]
+        assert anew.made.is_empty() && first.made == ["defines", "ideologies", "names", simulator.loadout.KEPT, "simulator-page", "texts-english", "texts-files"]
         let again = opened(root, "$root/kept")?
         assert again.made.is_empty()
         for own in [first, again] { assert own.catalogue == anew.catalogue && own.navy == anew.navy && own.stats == anew.stats && own.catalogue.known == anew.catalogue.known }
@@ -181,7 +181,7 @@ test "a later opening takes all of it from the cache folder, until a file says s
         assert other.stats == anew.stats && other.navy != anew.navy
         simulator.loadout.put("$root/game/localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZA: \"Elsewhere\"\n")?
         let renamed = opened(root, "$root/kept")?
-        assert renamed.made == ["simulator-page", "texts-files"] && renamed.catalogue.countries[0].name == "Elsewhere"
+        assert renamed.made == ["simulator-page", "texts-english", "texts-files"] && renamed.catalogue.countries[0].name == "Elsewhere"
         // A history may ask for a DLC by its name.
         simulator.loadout.put(dlc, "name=\"Zed Ponds\"\npath=\"dlc/dlc900_zz/files\"\n")?
         assert opened(root, "$root/kept")?.made == [simulator.loadout.KEPT, "simulator-page"]

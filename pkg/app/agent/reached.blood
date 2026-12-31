@@ -30,8 +30,8 @@ priv fn app_tables() -> Vec<agent.reach.Table> {
         table("settings.app.AppEvent", [
             ("Go", .Command("app show", "place")), ("Load", .Command("app open", "recording")), ("Open", .Command("app open", "recording")), ("Launch", .Command("app open", "recording"))
             ("Show", .Command("app open", "recording")), ("Campaign", .In("settings.campaigns.CampaignEvent")), ("ChooseJoin", .Command("app open", "join")), ("Header", .In("settings.campaigns.HeaderEvent"))
-            ("Map", .In("settings.map.MapEvent")), ("PopOut", .In("settings.map.PopOutEvent")), ("MapHere", .Click("the map widget's own button brings the map there")), ("Notice", .In("settings.machine.NoticeEvent"))
-            ("Files", .In("settings.app.FilesEvent")), ("Library", .In("settings.library.LibraryEvent")), ("Edits", .In("settings.library.EditsEvent")), ("Note", .In("settings.campaigns.NoteEdit")), ("NotesWrite", ANSWER)
+            ("Map", .In("settings.map.MapEvent")), ("Start", .Click("Starting Map and its date and country choices")), ("PopOut", .In("settings.map.PopOutEvent")), ("MapHere", .Click("the map widget's own button brings the map there")), ("Notice", .In("settings.machine.NoticeEvent"))
+            ("Files", .In("settings.app.FilesEvent")), ("Library", .In("settings.library.LibraryEvent")), ("Edits", .In("settings.library.EditsEvent")), ("Upgrades", .In("settings.library.UpgradesEvent")), ("Note", .In("settings.campaigns.NoteEdit")), ("NotesWrite", ANSWER)
             ("Playback", .In("settings.play.PlaybackEvent")), ("Speeds", .In("settings.play.SpeedEvent")), ("Pages", .In("settings.pages.PagesEvent")), ("LayoutsWrite", ANSWER), ("Frames", .In("settings.app.FramesEvent"))
             ("Expand", .In("settings.app.Expand")), ("Assign", .Command("app widget", "campaign")), ("ResetWidget", .Command("app widget", "reset")), ("ExportOf", .Command("export", "target"))
             ("Export", .In("settings.export.ExportEvent")), ("ExportWidget", .Click("a widget's own controls in the export dialog; `app widget` changes the page's"))
@@ -73,7 +73,11 @@ priv fn app_tables() -> Vec<agent.reach.Table> {
         table("settings.library.EditsEvent", [
             ("Do", .In("settings.library.Job")), ("Done", ANSWER), ("Retry", .Command("recording edit", "recording")), ("Dismiss", .Click("the message about the change has the button")), ("Loaded", ANSWER),
         ])
-        table("settings.library.Job", [("Rename", .Command("recording edit", "name")), ("Flag", .Command("recording edit", "flag"))])
+        table("settings.library.UpgradesEvent", [
+            ("Start", .Command("recording upgrade", "recording")), ("Cancel", .Click("the cross in the row of a recording that is being updated")), ("Seen", .Click("any press takes the line about a failure away"))
+            ("Guess", .Inside("how fast this computer is, before it has upgraded anything")), ("Told", ANSWER), ("Done", ANSWER),
+        ])
+        table("settings.library.Job", [("Rename", .Command("recording edit", "name")), ("Flag", .Command("recording edit", "flag")), ("Check", .Click("Check This Recording in the library menu"))])
         table("settings.play.PlaybackEvent", [
             ("Open", ANSWER), ("Follow", ANSWER), ("Extend", ANSWER), ("Close", ANSWER), ("Play", .Command("app playback", "play")), ("Pause", .Command("app playback", "pause")), ("Toggle", .Command("app playback", "play"))
             ("Seek", .Command("app playback", "seek")), ("Step", .Command("app playback", "step")), ("Speed", .Command("app playback", "hours-per-second")), ("ScrubBegin", .Command("app drag", "by"))
@@ -171,6 +175,7 @@ priv fn settings_tables() -> Vec<agent.reach.Table> {
     defaults.push(("names", .Setting("widgets.country_names")))
     [
         table("settings.choices.Settings", [
+            ("labs", .Setting("labs.naval_simulator")), ("labs_warning_accepted", .Setting("labs_warning_accepted"))
             ("appearance", .In("settings.choices.Appearance")), ("typography", .In("settings.look.Typography")), ("sidebar_icons", .Setting("sidebar_icons")), ("widget_icons", .Setting("widget_icons"))
             ("themes", .Command("app click", "file")), ("backdrops", .Setting("backdrops")), ("sidebar", .In("settings.choices.Sidebar")), ("folders", .In("settings.choices.Folders")), ("review_folders", .Setting("review_folders"))
             ("map", .In("settings.choices.MapSettings")), ("channel", .Setting("channel")), ("export_backend", .Setting("export_backend")), ("catalogue", .In("settings.choices.CatalogueView")), ("show_hidden", .Setting("show_hidden"))
@@ -182,6 +187,7 @@ priv fn settings_tables() -> Vec<agent.reach.Table> {
         table("settings.choices.Folders", settings_named("folders.", "game user recordings"))
         table("settings.choices.MapSettings", move map)
         table("settings.choices.MapChoices", [
+            ("mod_folders", .Setting("map.mod_folders"))
             ("switches", .Setting("map.shadows")), ("samples", .Setting("map.samples")), ("texture", .Setting("map.texture")), ("volumes", .Setting("map.volume.music")), ("visual_mods", .Setting("map.visual_mods")),
         ])
         table("settings.choices.MapChange", [

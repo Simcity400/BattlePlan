@@ -84,7 +84,8 @@ fn StillStamp.is_behind(own: StillStamp, other: StillStamp) -> bool {
 /// The same for what was read when this one stood: `is_full` as in `WindowHour`.
 fn StillStamp.is_outdated(own: StillStamp, now: StillStamp, is_full: bool) -> bool { (if is_full { StillStamp { art: now.art, flags: now.flags, arrived: now.arrived, ..own } } else { own }).is_behind(now) }
 /// `brings`: what is being read just now comes with it.
-priv fn is_full(is_lacking: bool, world: map.world.World, brings: bool) -> bool { !is_lacking && (try world.sprites()) is .Ok(sprites) && !(if brings { sprites.is_asked() } else { sprites.is_waiting() }) }
+/// A file that the system wouldn't give out for the moment is read again with the next pictures, so the window isn't full until then.
+priv fn is_full(is_lacking: bool, world: map.world.World, brings: bool) -> bool { !is_lacking && (try world.sprites()) is .Ok(sprites) && !sprites.has_unread() && !(if brings { sprites.is_asked() } else { sprites.is_waiting() }) }
 /// What became of it.
 enum WindowRead {
     /// The country that looks is not in the battle: the window closes.

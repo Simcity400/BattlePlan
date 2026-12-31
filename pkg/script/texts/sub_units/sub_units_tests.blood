@@ -94,6 +94,13 @@ test "a second definition keeps what it does not name" {
     assert reasons(unit) == "essential: sub-unit inf: essential is not a list"
 }
 
+test "the HQ keeps its visible deployment bonuses and required expansions" {
+    let unit = read_again(.None, "inf = { required_dlc = { \"Expansion A\" B } deployed_leader_modifiers = { bonus = 0.15 hidden_modifier = { secret = 1 } } }")?
+    assert unit.sheet.words == [("required_dlc", "Expansion A"), ("required_dlc", "B")]
+    assert unit.sheet.deployed.len() == 1 && unit.sheet.deployed[0].name == "bonus" && unit.sheet.deployed[0].value == 15_000
+    assert unit.sheet.adjusters.is_empty()
+}
+
 test "kept sub-units round-trip without re-serializing equipment" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-units-kept")?

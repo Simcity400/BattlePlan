@@ -1,0 +1,47 @@
+/// Whether a front's curve that is kept from one hour to the next is the one that would be made anew, where provinces change hands: `behind .. drag-profile fronts`.
+///
+/// It doesn't wait for a battle plan that lies there by chance. Between two hours of the recording it takes every province that another country holds now, and draws the border to each of its neighbours as a front that is moved aside would be drawn: that is where
+/// it matters who holds the land beside the border. At the first hour a curve is made and kept, at the second it is asked for again.
+namespace parity_m2
+
+priv const HOLDER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+
+/// The provinces with whoever holds them, by number.
+priv fn holders_of(hour: map.hour.Hour) -> Vec<(u64, i64)> {
+    let (out, room): (Vec<(u64, i64)>, Vec<u32>) = ([], [])
+    let .Ok(table) = try hour.whole(.Provinces) else { return out }
+    let .Ok(cells) = try table.numbers(HOLDER) else { return out }
+    for row in table.there(mut room) { out.push((table.key(row.to_u64()).low, cells.value(row.to_u64()) ?? 0)) }
+    out.sort()
+    out
+}
+
+fn fronts_kept(of: WholeHour, place: str, heights: map.layers.run.Heights, ground: map.layers.run.Ground, own: map.view.OwnReads, held: map.view.Held, hours: [i32]) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    let slot = map.view.HourSlot.new(held.history)
+    let before = map.view.HourSlot.new(held.history)
+    slot.pair.keep_sections()
+    let ask = map.view.HourAsk { options: of.options, camera: heights, ground, world: of.world, own: .Some(own), later: false, jumps: true, is_served: true }
+    let source = map.view.Source { on: of.on, held, line: of.line }
+    let (changed, asked, moved, wrong, first): (u64, u64, u64, u64, str) = (0, 0, 0, 0, "")
+    for at in 1..hours.len() {
+        if !turns(mut before, source, hours[at - 1], ask) || !turns(mut slot, source, hours[at], ask) { continue }
+        let (old, now) = (before.pair.shown.look(held.history), slot.pair.shown.look(held.history))
+        let (.Some(old_out), .Some(now_out)) = (before.layers.out(.Viewer), slot.layers.out(.Viewer)) else { continue }
+        let (was, is_now) = (holders_of(old), holders_of(now))
+        let fronts: Vec<(u32, u32)> = []
+        for i in 0..std.num.min(was.len(), is_now.len()) {
+            if was[i].0 != is_now[i].0 || was[i].1 == is_now[i].1 { continue }
+            changed += 1
+            fronts.push((was[i].0.to_u32(), was[i].1.to_u32()))
+        }
+        let told = try map.cards.plans.kept_fronts(of.world, [old, now], [old_out.viewer[0], now_out.viewer[0]], fronts)
+        let .Ok(found) = told else { fail Broken { why: "the fronts of ${hours[at]} cannot be drawn" } }
+        asked += found.asked
+        moved += found.moved
+        wrong += found.wrong
+        if first.is_empty() && found.wrong != 0 { first = ", the first at ${hours[at]}" }
+    }
+    std.sys.Stdio.eprintln("FRONTS\t$place\t$changed provinces changed hands, $asked borders beside them, $moved curves are others at the second hour, $wrong were kept wrongly$first")
+    if moved == 0 { fail Broken { why: "no curve is another one, so this proves nothing" } }
+    if wrong != 0 { fail Broken { why: "$wrong curves were kept although they are others" } }
+}

@@ -48,6 +48,21 @@ priv fn names(mode: str, height: f32) -> str {
     std.text.join([layer.name() for layer in set.layers], ", ")
 }
 
+test "naval reports can be hidden independently of ongoing battles and missions" {
+    let choices = options("default")
+    let near = Heights { height: 250.0f32, target: .None }
+    assert choices.graphics.naval_reports && choices.overlay.naval_reports
+    choices.graphics.naval_reports = false
+    choices.overlay = Overlay.shown(choices.graphics, .None)
+    let hidden = LayerSet.of(choices, near, LIMITS)
+    assert !hidden.layers.contains(.NavalResults) && hidden.layers.contains(.NavalMarkers) && hidden.layers.contains(.NavalMissions)
+    choices.graphics.naval_reports = true
+    choices.graphics.naval_markers = false
+    choices.overlay = Overlay.shown(choices.graphics, .None)
+    let visible = LayerSet.of(choices, near, LIMITS)
+    assert visible.layers.contains(.NavalResults) && !visible.layers.contains(.NavalMarkers)
+}
+
 test "a camera reads for the layers that it can see" {
     // The recorded player's battle plans are on by default, and so are the raids' icons.
     assert names("default", 1800.0f32) == "viewer, political, scripts at the head, radar, snow, ships, orders, naval, names, countries, pins, naval_results"

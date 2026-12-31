@@ -34,6 +34,9 @@ fn Claims.visit(mut claims: Claims, country: engine.memory.Country, diplomacy: u
     let place = country.canonical_slot.to_u64()
     while claims.all.len() <= place { claims.all.push(Claimant.nobody()) }
     claims.there.push(place)
+    claims.look_at(place, country, diplomacy, look)
+}
+priv fn Claims.look_at(mut claims: Claims, place: u64, country: engine.memory.Country, diplomacy: u64, look: u32) needs { engine.memory.Game, collector.timing.Marking } {
     let is_known = claims.all[place].is_read && claims.all[place].country == country && claims.all[place].diplomacy == diplomacy
     let key = country.id.to_u64()
     let since = claims.all[place].as_of
@@ -51,6 +54,17 @@ fn Claims.visit(mut claims: Claims, country: engine.memory.Country, diplomacy: u
     claims.all[place].diplomacy = diplomacy
     claims.all[place].is_read = true
 }
+/// The countries and their diplomacies are those of the last hour, in which every one was read: only these are looked at. `look` is that of this hour.
+fn Claims.follow(mut claims: Claims, touched: [u64], look: u32) needs { engine.memory.Game, collector.timing.Marking } {
+    claims.is_new = false
+    for i in 0..claims.there.len() {
+        let place = claims.there[i]
+        let country = claims.all[place].country
+        if touched.any({ key => key == country.id.to_u64() }) { claims.look_at(place, country, claims.all[place].diplomacy, look) } else { claims.all[place].as_of = look }
+    }
+}
+/// Whether every country that there was in the last hour was read.
+fn Claims.has_all(claims: Claims) -> bool { claims.why.is_none() && claims.there.all({ place => claims.all[place].is_read }) }
 /// All countries were visited. `why` is there when they weren't.
 fn Claims.finish(mut claims: Claims, why: Option<str>) {
     if claims.why.is_none() { claims.why = why.clone() }

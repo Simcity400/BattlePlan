@@ -1,5 +1,5 @@
 {
- "about": "A made-up world in which every icon is a plain magenta square: rocket site, gun emplacement, radar, facility, naval headquarters and strategic location stand where their rows put them and go with map.baseIcons, the result of a naval battle goes with map.navalMarkers alone, and the gun emplacement has a card of its own",
+ "about": "A made-up world in which every icon is a plain magenta square. Base icons follow map.baseIcons. Naval results follow map.navalReports and a right click dismisses one. The gun emplacement has a card of its own.",
  "from": [],
  "folders": {"world": "map-world-icons"},
  "session": "map",
@@ -39,13 +39,20 @@
   [["app", "hover", "at:110,700"]],
   [["app", "settings", "--set", "map.baseIcons=on", "--set", "map.navalMarkers=off"]],
   {"until": ["app", "shot"], "between": ["app", "wait", "--seconds", "1"],
+   "so": ["lit(it.path) == set(spots)"]},
+  [["app", "settings", "--set", "map.navalMarkers=on", "--set", "map.navalReports=off"]],
+  {"until": ["app", "shot"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "lit(it.path) == bases"]},
-  [["app", "settings", "--set", "map.navalMarkers=on"]],
+  [["app", "settings", "--set", "map.navalReports=on"]],
   {"until": ["app", "shot"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "lit(it.path) == set(spots)"]},
   {"sweep": [[727, 163]], "as": "restored", "so": ["it == cards"]},
+  [["app", "click", "at:1027,684", "--button", "secondary"]],
+  [["app", "hover", "at:110,700"]],
+  {"until": ["app", "shot"], "between": ["app", "wait", "--seconds", "1"],
+   "so": ["lit(it.path) == bases"]},
   [["session", "stop", "map"]]
  ]
 }

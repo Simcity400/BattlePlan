@@ -161,6 +161,32 @@ test "the ways that are kept from hour to hour are those of a look at every clie
     }
 }
 
+test "why nobody knows a way is told by the first client that takes such a one, also when it goes the way of another" {
+    let unread = route(11, 1, 44, 2, [])
+    for own in mut unread.cells { if own.0 == ROUTE_FROM { own.1 = cell(0) } }
+    let routes = [route(11, 1, 40, 2, [1, 2]), unread]
+    // Route 50 is not recorded, and of route 44 neither its ports nor its path. Client 3 keeps the first one taken.
+    let hours: Vec<Vec<MadeRow>> = [for_ways([50, 44, 50]), for_ways([44, 44, 50])]
+    let tables = world_of_ways(70, hours[0], routes)
+    let past = facts.sweep.Past.starting(tables.held_copy())
+    let (drawing, points) = (ConvoysDrawing.new(.All), facts.kit.Points.new(70, 72, .None))
+    let (found, entry) = (facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false })
+    points.start_over()
+    let told: Vec<str> = []
+    for at in 0..hours.len() {
+        let hour = 70 + at.to_i32()
+        let now = world_of_ways(hour, hours[at], routes)
+        past.becomes(hour, 70, now.held_copy())
+        points.hour = hour
+        facts.sweep.Drawing.put_lines(mut drawing, found, entry, mut past, mut points)
+        points.end_hour()
+        assert drawing.traffic.unknown == Traffic.at(now, .All).unknown && drawing.traffic.unknown.len() == 1
+        told.push(drawing.traffic.unknown[0].1.clone())
+    }
+    assert told == [ROUTE_NOT_RECORDED, PORTS_NOT_RECORDED]
+}
+priv fn for_ways(ways: [i64]) -> Vec<MadeRow> { [client(at + 1, 1, 11, 0, 11, ways[at], 5) for at in 0..ways.len()] }
+
 /// A country's list of minefields: how far it goes, and the fields. The key has 31 bits of nothing, the country, one bit of the kind, and the place.
 priv fn extent(country: u32, end: u32) -> MadeRow { MadeRow { key: mine_key(country, 0, end), cells: [] } }
 priv fn field_of(country: u32, area: u32, mines: i64) -> MadeRow { MadeRow { key: mine_key(country, 1, area), cells: [(MINE_AMOUNT, cell(mines))] } }
@@ -218,4 +244,19 @@ test "point 116: SeaRules reads sea regions behind a gap in their numbering" {
         let at = lines.keys.find_index({ key => key.high == main10 >> 32 && key.low == main10 & 0xffff_ffff })
         assert at is .Some(place) && lines.figure(0, place) is .Known(own) && own == value.number.Fixed.integer(1)
     }
+}
+priv fn sea_digest(minima: [(u32, Result<i64, str>)], ratio: Result<i64, str>) -> Option<u32> {
+    let held: Map<u32, Result<i64, str>> = Map.new()
+    for (area, units) in minima { held.insert(area, units.clone()) }
+    facts.sweep.Drawing.rules(SupremacyDrawing.new(SeaRules { minima: .Ok(held), ratio: ratio.clone() }))
+}
+test "the steps of supremacy at sea are of other rules as soon as one region or the ratio is another, and of none when a rule could not be read" {
+    let own = sea_digest([(3, .Ok(50)), (7, .Ok(80))], .Ok(60_000))
+    assert own is .Some(_) && sea_digest([(7, .Ok(80)), (3, .Ok(50))], .Ok(60_000)) == own
+    let others = [
+        sea_digest([(3, .Ok(51)), (7, .Ok(80))], .Ok(60_000)), sea_digest([(3, .Ok(50))], .Ok(60_000)), sea_digest([(4, .Ok(50)), (7, .Ok(80))], .Ok(60_000))
+        sea_digest([(3, .Err("no terrain")), (7, .Ok(80))], .Ok(60_000)), sea_digest([(3, .Ok(50)), (7, .Ok(80))], .Ok(60_001))
+    ]
+    for other in others { assert other is .Some(_) && other != own }
+    assert sea_digest([(3, .Ok(50)), (7, .Ok(80))], .Err("no define")) is .None
 }

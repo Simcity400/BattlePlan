@@ -189,7 +189,7 @@ test "a change that names no column, or one that the table doesn't have, is refu
         bytes.push_byte(0)
         bytes.push_u32_le(0)
         let at: u64 = 0
-        let done = try skip_changes(.Provinces, bytes.view_of(), mut at)
+        let done = try skip_changes(.Provinces, true, bytes.view_of(), mut at)
         assert (if done is .Err(record.Invalid { why: said }) { said.clone() } else { "" }) == why && (why != "" || at == bytes.len())
     }
 }

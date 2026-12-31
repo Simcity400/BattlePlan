@@ -180,6 +180,55 @@ pub fn Opened.rest(opened: Opened) -> Vec<u8> needs { Native } fails { std.sys.I
     bytes.truncate(got)
     bytes
 }
+/// How many bytes stand before the file's own in what `Opened.in_place` answers. They say nothing.
+pub const FRONT: u64 = 64
+/// Below this the file is read: a block of its own would cost more than it saves.
+priv const WORTH_MAPPING: u64 = 1 << 16
+/// Its bytes behind `FRONT` others, for whoever keeps them and only ever reads them. On Windows they are the pages of the file itself: they are no private memory, the system drops
+/// them when it needs the room and fetches them again, and they go on saying the same when another file takes this one's place. WHO WRITES INTO THEM OR ADDS TO THEM ENDS THE PROGRAM; reading, copying and
+/// letting go are as with any other. Elsewhere, for a small file, and where Windows refuses, they are read. Only for files that nobody writes into: ours are always put in the place of the last ones.
+pub fn Opened.in_place(opened: Opened) -> Vec<u8> needs { Native } fails { std.sys.IoError } {
+    let length = FRONT + opened.state.length
+    let is_worth_it = opened.state.length >= WORTH_MAPPING
+    if is_worth_it { Native.await_block(length) }
+    let bytes: Vec<u8> = Vec.filled(length, 0u8)
+    if is_worth_it && Native.map(opened.file, mut bytes) != 0 { return bytes }
+    if Native.read_on(opened.file, mut bytes.slice_mut(FRONT, length)) != opened.state.length { fail std.sys.io_of(std.os.EIO, "") }
+    bytes
+}
+/// Whether these are the pages of a file, which nobody may write into.
+pub fn is_mapped(bytes: Vec<u8>) -> bool needs { Native } { Native.is_mapped(bytes) != 0 }
+/// The same bytes for a second owner. Those of `Opened.in_place` are the pages of the same file once more and take no memory; any others are copied, as `clone` copies all.
+pub fn twin(bytes: Vec<u8>) -> Vec<u8> needs { Native } {
+    if Native.is_mapped(bytes) == 0 { return bytes.clone() }
+    Native.await_block(bytes.len())
+    let own: Vec<u8> = Vec.filled(bytes.len(), 0u8)
+    if Native.map_again(bytes, mut own) != 0 { own } else { bytes.clone() }
+}
+/// The same bytes behind `FRONT` others, as `Opened.in_place` answers them, out of a file without a name that lies in this folder for as long as somebody has them. None for a few bytes, and where the system gives no such file.
+pub fn nameless(folder: str, bytes: [u8]) -> Option<Vec<u8>> needs { Native } {
+    if bytes.len() < WORTH_MAPPING { return .None }
+    let file = Native.file_nameless(std.bytes.of_str(folder), bytes)
+    if file == 0 { return .None }
+    Native.await_block(FRONT + bytes.len())
+    let own: Vec<u8> = Vec.filled(FRONT + bytes.len(), 0u8)
+    if Native.map_nameless(file, mut own) != 0 { return .Some(own) }
+    Native.shut_file(file)
+    .None
+}
+/// Removes the files of `nameless` that a power cut has left in this folder. The system gives none that somebody still has, in this program or in another.
+pub fn sweep_nameless(folder: str) needs { Native, std.sys.Fs } {
+    for (kind, name) in names_as_told(folder) ?? [] {
+        if kind == .File && is_nameless(name) { let _ = try std.sys.Fs.remove("$folder/$name") }
+    }
+}
+/// Whether the name is one that `file_nameless` gives: these letters, sixteen digits of a number and the ending, and nothing else.
+fn is_nameless(name: str) -> bool {
+    let own = std.bytes.of_str(name)
+    if own.len() != 29 || !name.starts_with("nameless-") || !name.ends_with(".tmp") { return false }
+    for digit in own[9..25] { if !(digit >= '0' && digit <= '9' || digit >= 'a' && digit <= 'f') { return false } }
+    true
+}
 /// A reusable buffer sized for `Opened.digest_into`.
 pub fn digest_buffer() -> Vec<u8> { Vec.filled(PIECE, 0u8) }
 /// The SHA-256 of all its bytes and how many they are, reusing `piece` without allocating per file.

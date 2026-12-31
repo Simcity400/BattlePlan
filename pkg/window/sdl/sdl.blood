@@ -128,6 +128,7 @@ pub const KEY_DOWN: u32 = 0x300
 pub const KEY_UP: u32 = 0x301
 pub const TEXT_EDITING: u32 = 0x302
 pub const TEXT_INPUT: u32 = 0x303
+pub const KEYMAP_CHANGED: u32 = 0x304
 pub const MOUSE_MOTION: u32 = 0x400
 pub const MOUSE_DOWN: u32 = 0x401
 pub const MOUSE_UP: u32 = 0x402

@@ -42,6 +42,7 @@ priv const LAND_LISTS: [[map.hour.ByteColumn; 2]; 2] = [
     [map.hour.bytes(.LandCombatSides, "attacker_primary"), map.hour.bytes(.LandCombatSides, "attacker_secondary")]
     [map.hour.bytes(.LandCombatSides, "defender_primary"), map.hour.bytes(.LandCombatSides, "defender_secondary")]
 ]
+priv const LAND_ENGAGED: map.hour.ByteColumn = map.hour.bytes(.LandCombatSides, "engaged")
 priv const NAVAL_SIDES: map.hour.ByteColumn = map.hour.bytes(.NavalCombatDetails, "sides")
 priv const PLAYED: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "country")
 priv const WATCHED: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "observer_country")
@@ -142,9 +143,18 @@ priv fn Engagements.rebuild(mut out: Engagements, hour: map.hour.Hour, viewer: V
     let own = recorded_number(hour, viewer)?
     if hour.seen(.LandCombatSides)? is .Complete | .Truncated { .. } {
         let lists = hour.known(.LandCombatSides)?
+        let recorded = lists.bytes(LAND_ENGAGED)?
         let columns: [[map.hour.Bytes; 2]; 2] = [[lists.bytes(LAND_LISTS[0][0])?, lists.bytes(LAND_LISTS[0][1])?], [lists.bytes(LAND_LISTS[1][0])?, lists.bytes(LAND_LISTS[1][1])?]]
         for at in 0..out.land.len() {
             let .Some(row) = lists.find(record.file.Key { high: 0, low: out.land[at].battle }) else { continue }
+            if own.is_some() && recorded.value(row, mut out.room) is .Some(bytes) {
+                let cursor: u64 = 0
+                let read: Result<Option<[u8; 2]>, record.Invalid> = try record.rows.Value.take(bytes, mut cursor)
+                if read is .Ok(.Some(flags)) && cursor == bytes.len() {
+                    out.land[at].engaged = record.derive.engaged.settle(.Unknown, .Some(flags))
+                    continue
+                }
+            }
             let marks: [record.derive.engaged.Engaged; 2] = [.Unknown, .Unknown]
             for side in 0..2u64 {
                 let told = Told { yes: false, unknown: false, odd: false }
@@ -237,7 +247,7 @@ priv fn Engagements.rebuild_by_rules(mut out: Engagements, hour: map.hour.Hour, 
 priv fn marks_of_frame(frame: record.derive.Frame, looker: record.derive.engaged.Looker, kind: record.derive.engaged.CombatKind) -> record.derive.engaged.History fails { record.Invalid } {
     let history = record.derive.engaged.History.new()
     let countries = record.derive.engaged.Snapshot.read(frame)?
-    history.advance(looker.sample(kind, false, .None), record.derive.engaged.sides_of(kind, frame)?, .None, countries, .Load)
+    history.advance(looker.sample(kind, looker.raw.is_some(), .None), record.derive.engaged.sides_of(kind, frame)?, .None, countries, .Load)
     history
 }
 

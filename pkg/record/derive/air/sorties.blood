@@ -32,9 +32,35 @@ priv fn Gate.effective(gate: Gate, raw: i64) -> i64 {
     if gate.flags & game.values.modifiers.CLAMP_MAXIMUM != 0 { std.num.clamp(raw, 0, ONE) } else { raw }
 }
 fn sortie_row(frame: record.derive.Frame, place: u8, subject: u32, area: u32) -> Option<i64> fails { record.Invalid } {
+    // A wing asks for half a dozen of these. The number is taken from its cell, and only where that has none the row is put together, which has the words for it.
+    let found = cell_in(frame, .AirSortieModifiers, record.file.Key { high: place.to_u64(), low: subject.to_u64() << 32 | area.to_u64() })?
+    let .Some(spot) = found else { return .None }
+    if number_at(spot, MODIFIER_RAW) is .Some(raw) { return .Some(raw) }
     let row: Option<record.tables.domains.air.AirSortieModifierRow> = frame.find(record.file.Key { high: place.to_u64(), low: subject.to_u64() << 32 | area.to_u64() })?
     if row is .Some(held) { .Some(held.raw) } else { .None }
 }
+
+/// Where the row with this key stands in a table that is whole.
+priv fn cell_in(frame: record.derive.Frame, table: record.tables.Table, key: record.file.Key) -> Option<record.derive.Spot> from { frame } fails { record.Invalid } {
+    frame.check_complete(table)?
+    frame.check_told(table, key, key)?
+    frame.spot(table, key)
+}
+/// The number that a row of the table has in a column. None where it has none that can be told without the row.
+priv fn number_at(spot: record.derive.Spot, column: u64) -> Option<i64> { (try spot.amount(column)).ok() ?? .None }
+/// The same for a column whose cells may be missing: none where the row has to say what that means.
+priv fn maybe_at(spot: record.derive.Spot, column: u64) -> Option<Option<i64>> {
+    match spot.state(column) {
+        .Value => if number_at(spot, column) is .Some(number) { .Some(.Some(number)) } else { .None }
+        .Missing => .Some(.None)
+        .Unrecorded | .Absent => .None
+    }
+}
+priv const MODIFIER_RAW: u64 = record.derive.column_at(.AirSortieModifiers, "raw")
+priv const HELD_CAPACITY: u64 = record.derive.column_at(.AirSortieBaseCountries, "capacity_raw")
+priv const HELD_SUPPLY: u64 = record.derive.column_at(.AirSortieBaseCountries, "supply_raw")
+priv const HELD_DEMAND: u64 = record.derive.column_at(.AirSortieBaseCountries, "fuel_demand_raw")
+priv const HELD_FUEL: u64 = record.derive.column_at(.AirSortieBaseCountries, "fuel_allocated_raw")
 
 /// What the map of air missions shows for a region where no wing of the country flies. Needs `MENU_READS`.
 pub fn empty_menu_efficiency(frame: record.derive.Frame, country: u32, area: u32) -> i64 fails { record.Invalid } {
@@ -97,7 +123,14 @@ pub fn Sorties.host_admits(sorties: Sorties, wing: record.tables.domains.air.Air
     combats <= 0 || (wing.mission_mask & 5 != 0 && wing.mission_region == host.task_force_region)
 }
 priv fn Sorties.container(sorties: Sorties, base: u64, country: u32, needs_fuel: bool) -> Container fails { record.Invalid } {
-    let row: Option<record.tables.domains.air.AirSortieBaseCountryRow> = sorties.frame.find(record.file.Key { high: base >> 32, low: base << 32 | country.to_u64() })?
+    let key = record.file.Key { high: base >> 32, low: base << 32 | country.to_u64() }
+    let found = cell_in(sorties.frame, .AirSortieBaseCountries, key)?
+    let .Some(spot) = found else { return Container { capacity: 0, supply: 0, fuel_demand: 0, fuel_allocated: 0 } }
+    if number_at(spot, HELD_CAPACITY) is .Some(capacity) && number_at(spot, HELD_SUPPLY) is .Some(supply) && maybe_at(spot, HELD_DEMAND) is .Some(demand) && maybe_at(spot, HELD_FUEL) is .Some(fuel) {
+        if demand is .Some(asked) && fuel is .Some(given) { return Container { capacity, supply, fuel_demand: asked, fuel_allocated: given } }
+        if !needs_fuel { return Container { capacity, supply, fuel_demand: 0, fuel_allocated: 0 } }
+    }
+    let row: Option<record.tables.domains.air.AirSortieBaseCountryRow> = sorties.frame.find(key)?
     let .Some(held) = row else { return Container { capacity: 0, supply: 0, fuel_demand: 0, fuel_allocated: 0 } }
     let container = Container { capacity: held.capacity_raw, supply: held.supply_raw, fuel_demand: 0, fuel_allocated: 0 }
     if held.fuel_demand_raw is .Some(demand) && held.fuel_allocated_raw is .Some(allocated) {

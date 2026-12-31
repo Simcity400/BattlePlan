@@ -112,7 +112,7 @@ priv fn MissionSlot.new() -> MissionSlot { MissionSlot { entries: [], listed: []
 
 /// A region of the hour. `status` is its place in `SeaAreas.areas`, for the mode of strategic navy; the spans are places in `MissionWindows.items`.
 @derive(Copy)
-priv struct AreaOffer { area: u32, place: Option<AreaPlace>, entries: map.gui.files.Span, status: Option<u32>, is_detailed: bool, grouping: PortGrouping, ours: map.gui.files.Span, enemies: map.gui.files.Span, ours_gap: bool, stamp: u64 }
+priv struct AreaOffer { area: u32, place: Option<AreaPlace>, entries: map.gui.files.Span, status: Option<u32>, is_detailed: bool, grouping: PortGrouping, ours: map.gui.files.Span, enemies: map.gui.files.Span, ours_gap: bool, stamp: u64, reports: u64 = 0 }
 /// What the offers were made of. With the same they stand.
 @derive(Copy, Eq)
 priv struct LaidAreas { countries: u64, relations: u64, missions: u64, picked: u64, world: u64, is_strategic: bool }
@@ -204,7 +204,7 @@ fn MissionWindows.show(mut windows: MissionWindows, ask: NavyAsk, still: map.cou
     }
     let is_strategic = mode.priorities == .StrategicNavy
     if made is .Some(all) && runs {
-        windows.lay_out(all, ask, still, is_strategic)
+        windows.lay_out(all, ask, still, is_strategic, canvas.cleared)
         windows.find_seen(ask, still, mut canvas.notes)
     } else {
         // A layer that went and comes back may reach a number that it had before: nothing is taken for the same over that time.
@@ -221,7 +221,7 @@ fn MissionWindows.show(mut windows: MissionWindows, ask: NavyAsk, still: map.cou
 }
 
 /// Works out what each region shows, unless that stands. No column is read.
-priv fn MissionWindows.lay_out(mut windows: MissionWindows, all: map.layers.counters.NavalMissions, ask: NavyAsk, still: map.counters.base.Counters, is_strategic: bool) {
+priv fn MissionWindows.lay_out(mut windows: MissionWindows, all: map.layers.counters.NavalMissions, ask: NavyAsk, still: map.counters.base.Counters, is_strategic: bool, cleared: Dismissals) {
     let now = ask.now
     windows.places.follow(now, still)
     let key = LaidAreas { countries: ask.made.versions[0], relations: ask.made.versions[1], missions: ask.made.versions[11], picked: now.picked.version, world: now.world.version(), is_strategic }
@@ -243,7 +243,12 @@ priv fn MissionWindows.lay_out(mut windows: MissionWindows, all: map.layers.coun
     let regroups = !stands
     let limit: f32 = match all.areas.allegiance_height { .Ok(height) => height, .Err(_) => std.f32.INFINITY }
     for offer in mut windows.offers {
-        if offer.status is .None { continue }
+        let .Some(number) = offer.status else { continue }
+        let reports = all.areas.report_count(all.areas.areas[number.to_u64()], now, cleared)
+        if offer.reports != reports {
+            offer.reports = reports
+            offer.stamp = offer.make_stamp(all)
+        }
         let height = if offer.place is .Some(place) { now.camera.icon_distance(place.place) } else { now.camera.height }
         let by_allegiance = height > limit
         let grouping = PortGrouping { is_cleared: false, coarse: ask.defines.is_coarse(height, now.options.mode.shows().strategic_grouping) || by_allegiance, by_allegiance }
@@ -333,7 +338,7 @@ priv fn AreaOffer.make_stamp(offer: AreaOffer, all: map.layers.counters.NavalMis
         .Err(_) => { out = stamped(out, 0) }
     }
     out = stamped(out, match status.accidents { .Ok(count) => count.to_u32().to_u64() + 1, .Err(_) => 0 })
-    out = stamped(out, counted(status.battles) << 32 | counted(status.results))
+    out = stamped(out, counted(status.battles) << 32 | offer.reports)
     // As many slots as `lay_status` gives the grids: ships that nobody knows take one, none take none.
     stamped(stamped(out, offer.ours.len() << 32 | grid_count(status.enemies, offer)), grid_count(status.raiders, offer) << 1 | (if offer.ours_gap { 1u64 } else { 0u64 }))
 }
@@ -459,7 +464,7 @@ priv fn put_area(mut instance: map.gui.files.Instance, window: map.gui.files.Win
     if !is_strategic { return }
     let .Some(number) = offer.status else { return }
     let status: view AreaStatus = areas.areas[number.to_u64()]
-    if offer.is_detailed { for (at, count) in [(1u64, counted(status.battles)), (2u64, counted(status.results))] {
+    if offer.is_detailed { for (at, count) in [(1u64, counted(status.battles)), (2u64, offer.reports)] {
         if count > 0 && spots.status[at] is .Some(container) {
             put_whole(mut instance, window, .Some(container), true)
             if window.find(container, .TextBox, "count") is .Some(text) { instance.set_text(given, window, text, "$count", mut walk) }
@@ -534,7 +539,7 @@ priv fn lay_status(mut instance: map.gui.files.Instance, window: map.gui.files.W
         if !has_base { base = frame.at }
         has_base = true
     }
-    let shown: [bool; 4] = [shows_mines, offer.is_detailed && counted(status.battles) > 0, offer.is_detailed && counted(status.results) > 0, status.accidents is .Ok(count) && count > 0]
+    let shown: [bool; 4] = [shows_mines, offer.is_detailed && counted(status.battles) > 0, offer.is_detailed && offer.reports > 0, status.accidents is .Ok(count) && count > 0]
     let places = status_places(widths, shown, base, offset)
     let is_any = false
     for at in 0u64..4 { if places[at] is .Some(place) {
@@ -860,7 +865,7 @@ priv fn MissionWindows.put_status_hits(windows: MissionWindows, own: map.gui.spr
     let (battles, results): (u64, u64) = (0, 0)
     if offer.status is .Some(number) && offer.is_detailed {
         battles = counted(areas.areas[number.to_u64()].battles)
-        results = counted(areas.areas[number.to_u64()].results)
+        results = offer.reports
     }
     for held in layout.regions {
         if held.path.window != window.number { continue }

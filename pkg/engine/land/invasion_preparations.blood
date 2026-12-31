@@ -151,6 +151,21 @@ priv fn first_member(members: engine.memory.List) -> u64 needs { engine.memory.M
     member - engine.army.Unit.SCHEDULED_MEMBER.offset
 }
 
+/// The row of one invasion, for whoever keeps each as a piece. Nothing comes from what was read for another one, so `memo` has to be a new one.
+pub fn InvasionPreparations.of(game_state: u64, order: u64, memo: engine.world.DefinitionMemo, countries: engine.country.NativeReferenceContext) -> InvasionPreparationsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let provinces = engine.world.Province.invasion_provinces(game_state)?
+    whole_invasion(countries, provinces, order, memo)?
+}
+/// Where the game counts how far this one is prepared, as an `i64`. It counts on in every hour, and nothing else follows from it.
+pub fn InvasionPreparations.progress_at(order: u64) -> u64 { order.wrapping_add(engine.equipment.OrderInstance.ACCUMULATED_PREPARATION.offset) }
+priv fn whole_invasion(countries: engine.country.NativeReferenceContext, provinces: engine.memory.List, order: u64, memo: engine.world.DefinitionMemo) -> InvasionPreparationsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let group = invasion_word(order, engine.equipment.OrderInstance.OWNER)?
+    let row = read_invasion(countries, provinces, order, group, memo)?
+    let unit = route_unit(countries, order, group)?
+    if unit != 0 { row.unit_owner = invasion_word(unit, engine.army.Unit.LOGICAL_OWNER)? }
+    row
+}
+
 /// Pushes a row for each invasion among the orders of a census, which must be whole. `census` gives their order.
 pub fn InvasionPreparations.walk(game_state: u64, visits: [engine.equipment.OrderInstanceVisit], census: [u32], source: engine.memory.Outcome, memo: engine.world.DefinitionMemo, countries: engine.country.NativeReferenceContext, mut output: Vec<InvasionPreparationsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Rows(expected) = source else { return refuse("invasion preparations require a complete army order census")? }
@@ -160,11 +175,7 @@ pub fn InvasionPreparations.walk(game_state: u64, visits: [engine.equipment.Orde
         let order = visits[slot.to_u64()].pointer
         if invasion_word(order, engine.equipment.OrderInstance.TYPE)? != engine.equipment.OrderInstance.TYPE_INVASION { continue }
         if provinces.is_none() { provinces = .Some(engine.world.Province.invasion_provinces(game_state)?) }
-        let group = invasion_word(order, engine.equipment.OrderInstance.OWNER)?
-        let row = read_invasion(countries, provinces ?? engine.memory.List {}, order, group, memo)?
-        let unit = route_unit(countries, order, group)?
-        if unit != 0 { row.unit_owner = invasion_word(unit, engine.army.Unit.LOGICAL_OWNER)? }
-        output.push(row)
+        output.push(whole_invasion(countries, provinces ?? engine.memory.List {}, order, memo)?)
     }
     if slots.len() != expected { return refuse("invasion source census count mismatch")? }
 }

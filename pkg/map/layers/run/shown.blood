@@ -41,7 +41,7 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .LandMarkers => seen.province_icons && options.overlay.land_combats && camera.below(limits.land_combats)
         .NavalMarkers => options.overlay.naval_markers && seen.province_icons && camera.below(limits.naval_combats)
         // The game has no height from which on past battles are hidden, so they show over the whole world.
-        .NavalResults => options.overlay.naval_markers && seen.province_icons
+        .NavalResults => options.overlay.naval_reports && seen.province_icons
         .BaseCounters => options.overlay.bases && camera.below(limits.bases)
         .AirMissionCounters => seen.priorities == .StrategicAir
         .Rails => (graphics.rails() || graphics.railway_bridges()) && (camera.keeps_rails || camera.nears(limits.railways))

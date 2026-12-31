@@ -17,15 +17,12 @@ struct Hour {
     rebonused: Vec<u64>
     /// The handles of those that went.
     gone: Vec<u64>
-    /// Whether anything happened to a design, and whether more than its bonuses.
-    has_rows: bool
-    has_whole_rows: bool
     /// All were read anew, and why a table couldn't be.
     is_whole: bool
     refusals: [Option<str>; 4]
     fog: Option<u8>
 }
-fn Hour.nothing() -> Hour { Hour { is_read: false, steps: [], lost: .None, renewed: [], rebonused: [], gone: [], has_rows: false, has_whole_rows: false, is_whole: false, refusals: [.None, .None, .None, .None], fog: .None } }
+fn Hour.nothing() -> Hour { Hour { is_read: false, steps: [], lost: .None, renewed: [], rebonused: [], gone: [], is_whole: false, refusals: [.None, .None, .None, .None], fog: .None } }
 
 /// A design that was read anew, and what it was before: nobody, for a new one.
 struct Renewed { address: u64, was: Known }
@@ -222,8 +219,6 @@ priv fn Designs.play_events(mut designs: Designs, world: u64, told: [collector.c
         else if kind == PROVIDER_RESET { designs.renew_named(world, hour, key, true, idle)? }
         while release < releases.len() && releases[release].event == i {
             designs.step(hour, .Gone(releases[release].id))
-            designs.hour.has_rows = true
-            designs.hour.has_whole_rows = true
             if releases[release].place != NOWHERE { idle.insert(releases[release].place) }
             release += 1
         }
@@ -314,7 +309,6 @@ priv fn Designs.tell_bonuses(mut designs: Designs, hour: i32, move changed: Vec<
         let references = record.tables.domains.economy.VariantSourceReferences { direct: designs.all[place].definition.state.bonus_sources.clone(), named: designs.all[place].definition.state.named_sources.clone() }
         designs.step(hour, .Bonuses(id, move references))
         designs.hour.rebonused.push(designs.all[place].address)
-        designs.hour.has_rows = true
     }
 }
 /// An organisation came or went, so it may be another country that is asked what changing it costs.
@@ -348,15 +342,10 @@ priv fn Designs.renew(mut designs: Designs, hour: i32, marks: [Mark], move found
         for witness in move same {
             let mark = marks[next]
             next += 1
-            designs.hour.has_rows = true
             if !witness.is_none() {
                 // The number of a row that nobody gets to see.
                 designs.next += 1
                 let at = mark.place.to_u64()
-                if !designs.all[at].was_seen {
-                    designs.all[at].was_seen = true
-                    designs.hour.has_whole_rows = true
-                }
                 designs.all[at].witness = move witness
                 let (team, is_live) = (designs.all[at].definition.state.design_team, designs.all[at].definition.state.design_team_serialized)
                 designs.note_maker(team, is_live)
@@ -378,8 +367,6 @@ priv fn Designs.take_in(mut designs: Designs, hour: i32, mark: Mark, move now: K
     designs.note_maker(team, is_live)
     let at = designs.hour.renewed.len().to_u32()
     designs.step(hour, .Design(at))
-    designs.hour.has_whole_rows = true
-    now.was_seen = true
     if mark.place == NOWHERE { designs.put_in(move now) } else { designs.all[mark.place.to_u64()] = move now }
     designs.hour.renewed.push(Renewed { address: mark.address, was: move was })
 }

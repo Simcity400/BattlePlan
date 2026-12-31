@@ -26,7 +26,15 @@ pub fn write_pack(mount: Mount, identity: Identity, language: str, withheld: Vec
         let why: Option<str> = .None
         for (place, reason) in withheld { if place == at { why = .Some(reason.clone()) } }
         push_optional(mut list, why)
-        if why is .None { list.push_u32_le(0) }
+        if why is .None {
+            list.push_u32_le(0) // The installation holds the files.
+            let folders = layer.folder_digests()?
+            list.push_u32_le(folders.len().to_u32())
+            for (path, digest) in folders {
+                push_framed(mut list, path)
+                list.push_bytes(digest)
+            }
+        }
     }
     // Neither files nor chunks.
     list.push_u32_le(0)
@@ -46,7 +54,7 @@ pub fn write_pack(mount: Mount, identity: Identity, language: str, withheld: Vec
     let packed = packed_list(list)?
     let out = std.bytes.Bytes.new()
     out.push_str("H4FP")
-    out.push_u16_le(1)
+    out.push_u16_le(2)
     out.push_u32_le(packed.len().to_u32())
     out.push_u32_le(list.len().to_u32())
     out.push_bytes(packed)

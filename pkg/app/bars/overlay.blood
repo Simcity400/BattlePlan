@@ -101,8 +101,9 @@ fn Boxes.map_controls(mut b: Boxes, model: Model, is_popped: bool) needs { draw.
     let button = draw.controls.button_size(c, .Menu, .Small)
     b.go_to(.Bar)
     b.begin(ui.flex.Style { padding: ui.flex.sides(c.widget_menu_pad, c.widget_menu_pad), ..ui.flex.row(c.button_gap) }, .Region(.Bar))
-    b.small(.Play, if !model.transport.is_empty() && model.transport[0].is_playing { .Pause } else { .Play }, .None)
+    b.bookmark(model)
     if !model.transport.is_empty() {
+        b.small(.Play, if model.transport[0].is_playing { .Pause } else { .Play }, .None)
         let levels = settings.play.LEVELS
         b.open(ui.flex.Style { padding: ui.flex.sides(c.speed_group_pad_x, 0.0), ..ui.flex.row(0.0) }, .Control(.Steps, plain_skin(.None, 0.0)))
         for k in 0..levels { b.leaf(ui.flex.fixed(c.speed_step_column, c.speed_group_height), .Step((k + 1).to_u8())) }

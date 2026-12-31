@@ -15,6 +15,8 @@ pub struct OrderExecutionOrders {
     pub drawn: Vec<engine.army.GroupPlans> = []
     /// Another number whenever anything in here may be another one than in the hour before. 0: nobody counts.
     pub stamp: u64 = 0
+    /// The places in `roots` of the armies that were walked anew since the number before `stamp`, rising: every other one that was there then has the same orders, drawn the same way. `.None`: nobody can say.
+    pub others: Option<Vec<u64>> = .None
 }
 
 /// What the walks over the plans of this hour have found: the plans, which orders each army lists itself, and which
@@ -43,12 +45,15 @@ pub struct OrderExecutionPrepared {
     /// The address of each order, by the handle of its army and its own number.
     priv orders: Map<(u64, u32), u64>
     priv failure: Option<str>
+    /// The places of the invasions and paradrops among all orders, rising, and whether the plans have been seen to be those of the same orders.
+    priv ships_and_planes: Vec<u64>
+    priv is_matched: bool
     priv lists: engine.world.SnapshotArena
     priv leaders: engine.army.LeaderMemo
 }
 
 pub fn OrderExecutionPrepared.new() -> OrderExecutionPrepared {
-    OrderExecutionPrepared { state: .None, groups: Map.new(), orders: Map.new(), failure: .None, lists: engine.world.SnapshotArena.vacant(), leaders: engine.army.LeaderMemo.new() }
+    OrderExecutionPrepared { state: .None, groups: Map.new(), orders: Map.new(), failure: .None, ships_and_planes: [], is_matched: false, lists: engine.world.SnapshotArena.vacant(), leaders: engine.army.LeaderMemo.new() }
 }
 /// Ends the hour.
 pub fn OrderExecutionPrepared.reset(mut prepared: OrderExecutionPrepared) {
@@ -60,6 +65,11 @@ pub fn OrderExecutionPrepared.reset(mut prepared: OrderExecutionPrepared) {
     prepared.leaders.clear()
 }
 
+/// The places among all orders of those that ask for what `capture_units` reads, rising.
+pub fn OrderExecutionPrepared.asking(prepared: OrderExecutionPrepared) -> [u64] from { prepared } { prepared.ships_and_planes.view_of() }
+/// For whoever finds a division of an invasion himself: whether it is one, and what one of its kind weighs on a ship. `kind` is its `stat_block`.
+pub fn OrderExecutionPrepared.can_sail(seed: engine.army.DivisionSeed) -> bool needs { exe.sites.Sites } { is_division(seed) }
+pub fn OrderExecutionPrepared.naval_weight(kind: u64) -> Option<i64> needs { engine.memory.Game } { stat_at(kind, engine.army.SubUnitDefinition.TRANSPORT_WEIGHT.now()) }
 /// Another hour with the same orders, and what `capture_orders` found of them still stands: only what the divisions are asked for is forgotten.
 pub fn OrderExecutionPrepared.go_on(mut prepared: OrderExecutionPrepared) {
     prepared.lists.clear()
@@ -85,27 +95,44 @@ priv fn expect_execution_class(pointer: u64, table: exe.Rva) needs { engine.memo
 /// Fills in `execution` of every plan for an invasion or a paradrop. `order` is the one that the walk over the plans has
 /// made.
 pub fn OrderExecutionPrepared.capture_orders(mut prepared: OrderExecutionPrepared, state: u64, orders: OrderExecutionOrders, order: engine.equipment.PlanOrder, mut plans: [engine.equipment.PlanRow], source: engine.memory.Outcome, countries: engine.country.NativeReferenceContext) needs { engine.memory.Game } {
-    prepared.state = .Some(state)
     for i in 0..plans.len() { plans[i].execution = .None }
+    prepared.prepare(state, orders)
+    if prepared.ships_and_planes.is_empty() { return }
+    if (try expect_complete(source, plans.len())).is_err() || (try expect_complete(orders.source, orders.rows.len())).is_err() || (try expect_complete(orders.root_source, orders.roots.len())).is_err() { return }
+    fill_executions(state, orders.roots, orders.visits, orders.lists.census(), orders.rows, orders.geometry, order.rows(), mut plans, countries, mut prepared.lists)
+}
+/// Which orders and armies there are, for `capture_units`. Reads nothing.
+pub fn OrderExecutionPrepared.prepare(mut prepared: OrderExecutionPrepared, state: u64, orders: OrderExecutionOrders) {
+    prepared.state = .Some(state)
     prepared.groups.clear()
     prepared.orders.clear()
     prepared.failure = .None
+    prepared.is_matched = false
+    prepared.ships_and_planes = [i for i in 0..orders.rows.len() if orders.rows[i].order_type == engine.equipment.OrderInstance.TYPE_PARADROP || orders.rows[i].order_type == engine.equipment.OrderInstance.TYPE_INVASION]
     // Only a paradrop asks which order is a division's first.
-    if orders.rows.any({ row => row.order_type == engine.equipment.OrderInstance.TYPE_PARADROP }) {
-        let indexed = try prepared.index_orders(orders)
-        if indexed is .Err(refused) { prepared.failure = .Some(refused.why.clone()) }
-    } else if !orders.rows.any({ row => row.order_type == engine.equipment.OrderInstance.TYPE_INVASION }) { return }
-    if (try expect_complete(source, plans.len())).is_err() || (try expect_complete(orders.source, orders.rows.len())).is_err() || (try expect_complete(orders.root_source, orders.roots.len())).is_err() { return }
-    let slots = engine.equipment.OrderInstance.census_orders(orders.visits, orders.lists.census())
-    let places = order.rows()
+    if !prepared.ships_and_planes.any({ i => orders.rows[i].order_type == engine.equipment.OrderInstance.TYPE_PARADROP }) { return }
+    let indexed = try prepared.index_orders(orders)
+    if indexed is .Err(refused) { prepared.failure = .Some(refused.why.clone()) }
+}
+/// Fills in `execution` of the plans of one army, for whoever keeps each as a piece: nothing of it goes by what was read for another one. `rows`, `geometry` and `visits` are those of this army, walked as if there were no other, and `plans` its plans.
+pub fn OrderExecutionPrepared.capture_army(state: u64, army: engine.army.OrdersGroupRoot, visits: [engine.equipment.OrderInstanceVisit], rows: [engine.equipment.OrderInstanceRow], geometry: [u32], mut plans: [engine.equipment.PlanRow], countries: engine.country.NativeReferenceContext) needs { engine.memory.Game } {
+    for plan in mut plans { plan.execution = .None }
+    let lists = engine.world.SnapshotArena.vacant()
+    fill_executions(state, [army], visits, [], rows, geometry, [], mut plans, countries, mut lists)
+}
+priv fn fill_executions(
+    state: u64, roots: [engine.army.OrdersGroupRoot], visits: [engine.equipment.OrderInstanceVisit], census: [u32], rows: [engine.equipment.OrderInstanceRow], geometry: [u32], places: [u32], mut plans: [engine.equipment.PlanRow]
+    countries: engine.country.NativeReferenceContext, mut lists: engine.world.SnapshotArena
+) needs { engine.memory.Game } {
+    let slots = engine.equipment.OrderInstance.census_orders(visits, census)
     for ordinal in 0..slots.len() {
-        let visit = orders.visits[slots[ordinal].to_u64()]
-        if visit.owner >= orders.roots.len() { continue }
-        let group = orders.roots[visit.owner]
+        let visit = visits[slots[ordinal].to_u64()]
+        if visit.owner >= roots.len() { continue }
+        let group = roots[visit.owner]
         let guess: Option<u32> = if ordinal < places.len() { .Some(places[ordinal]) } else { .None }
         let key = order_key(group.handle, visit.instance())
-        let .Ok(place) = engine.equipment.OrderInstance.keyed_row(orders.rows, guess, key) { row => row.key() } else { continue }
-        let row = orders.rows[place]
+        let .Ok(place) = engine.equipment.OrderInstance.keyed_row(rows, guess, key) { row => row.key() } else { continue }
+        let row = rows[place]
         let is_drop = row.order_type == engine.equipment.OrderInstance.TYPE_PARADROP
         if !is_drop && row.order_type != engine.equipment.OrderInstance.TYPE_INVASION { continue }
         let .Ok(at) = engine.equipment.OrderInstance.keyed_row(plans, guess, key) { plan => plan.key() } else { continue }
@@ -113,7 +140,7 @@ pub fn OrderExecutionPrepared.capture_orders(mut prepared: OrderExecutionPrepare
         let route_is_ok = instance.read(engine.equipment.OrderInstance.CONDITION_CACHE)
         let paradrop: Option<engine.equipment.ParadropPreparationInputs> = .None
         if is_drop && (route_is_ok ?? 0) != 0 && instance.read(engine.equipment.OrderInstance.ACCUMULATED_PREPARATION) is .Some(progress) {
-            let terms = try preparation(state, orders.geometry, row, group, countries, mut prepared.lists)
+            let terms = try preparation(state, geometry, row, group, countries, mut lists)
             paradrop = .Some(engine.equipment.ParadropPreparationInputs { progress, terms: terms.ok() })
         }
         plans[at].execution = .Some(engine.equipment.OrderExecutionInputs { route_is_ok, paradrop })
@@ -217,10 +244,13 @@ pub fn OrderExecutionPrepared.capture_units(mut prepared: OrderExecutionPrepared
     if plans.hosts.outcome()? != plans.assigned.len() { return refuse("execution requires a complete current source")? }
     let other = "execution plan/assigned source identity mismatch"
     if plans.hosts.pointers().len() != plans.assigned.len() || plans.plans.len() != orders.rows.len() { return refuse(other)? }
-    for i in 0..orders.rows.len() { if plans.plans[i].key() != orders.rows[i].key() { return refuse(other)? } }
+    // Once for the orders that `prepare` was given.
+    if !prepared.is_matched { for i in 0..orders.rows.len() { if plans.plans[i].key() != orders.rows[i].key() { return refuse(other)? } } }
+    prepared.is_matched = true
+    let places = prepared.ships_and_planes.clone()
 
     let has_drop = false
-    for i in 0..orders.rows.len() { if is_ready_drop(orders.rows[i], plans.plans[i]) { has_drop = true } }
+    for i in places { if is_ready_drop(orders.rows[i], plans.plans[i]) { has_drop = true } }
     // `at_seed`: where the division of each entry of `work` stands among the seeds. For a drop all divisions have one, for all orders are asked who carries them out; else only those that go by ship.
     let work: Vec<UnitWork> = []
     let at_seed: Vec<u64> = []
@@ -231,10 +261,10 @@ pub fn OrderExecutionPrepared.capture_units(mut prepared: OrderExecutionPrepared
             at_seed.push(unit)
         }
         units = index_units(seeds, mut work)
-    } else { units = index_named(seeds, sailing(orders, plans)?, mut work, mut at_seed) }
+    } else { units = index_named(seeds, sailing(places, orders, plans)?, mut work, mut at_seed) }
     // The first order of its army's own list that names a division, by the army's handle and the division's address.
     let memberships: Result<Map<(u64, u64), u64>, engine.memory.Refused> = if has_drop { try prepared.index_memberships(seeds, units, work, plans) } else { .Ok(Map.new()) }
-    for i in 0..orders.rows.len() {
+    for i in places {
         let row = orders.rows[i]
         let is_drop = is_ready_drop(row, plans.plans[i])
         let is_naval = row.order_type == engine.equipment.OrderInstance.TYPE_INVASION
@@ -302,9 +332,9 @@ priv fn index_units(seeds: [engine.army.DivisionSeed], mut work: Vec<UnitWork>) 
     handles
 }
 /// The handles of the divisions that carry out an invasion, rising.
-priv fn sailing(orders: OrderExecutionOrders, plans: SourceView) -> Vec<u64> fails { engine.memory.Refused } {
+priv fn sailing(places: [u64], orders: OrderExecutionOrders, plans: SourceView) -> Vec<u64> fails { engine.memory.Refused } {
     let named: Vec<u64> = []
-    for i in 0..orders.rows.len() {
+    for i in places {
         if orders.rows[i].order_type != engine.equipment.OrderInstance.TYPE_INVASION { continue }
         let (first, end) = assigned_span(plans, i)?
         for at in first..end { named.push(plans.assigned[at]) }
@@ -412,8 +442,8 @@ priv fn OrderExecutionPrepared.first_order(prepared: OrderExecutionPrepared, gro
 }
 
 /// A number of a division's stats.
-priv fn stat_of<T: engine.memory.Raw>(seed: engine.army.DivisionSeed, field: engine.memory.Field<engine.army.SubUnitDefinition, T>) -> Option<T> needs { engine.memory.Game } {
-    let stats = seed.stat_block?
+priv fn stat_of<T: engine.memory.Raw>(seed: engine.army.DivisionSeed, field: engine.memory.Field<engine.army.SubUnitDefinition, T>) -> Option<T> needs { engine.memory.Game } { stat_at(seed.stat_block?, field) }
+priv fn stat_at<T: engine.memory.Raw>(stats: u64, field: engine.memory.Field<engine.army.SubUnitDefinition, T>) -> Option<T> needs { engine.memory.Game } {
     let table = first_word(stats)?
     if exe.sites.at(engine.army.SubUnitDefinition.VTABLE_RVA) != .Some(table) { return .None }
     object<engine.army.SubUnitDefinition>(stats).read(field)

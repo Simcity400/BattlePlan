@@ -130,6 +130,26 @@ priv fn text_projection(path: str, written: [Option<i32>; 2], viewport: Option<[
 /// The letters that the game draws at once.
 const LETTERS_PER_FLUSH: u64 = 512
 
+/// Measure and draw with the same line breaks, including inline pictures and explicit newlines.
+priv fn Sight.draw_lines<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, object: u32, font: Font, text: str, box_: TextObject) fails { Refusal } {
+    sight.prepare(mut walk, path, object, font, text, box_)?
+    let border = [std.num.max(box_.border[0], 0), std.num.max(box_.border[1], 0)]
+    sight.lay_out(mut walk, path, object, font, true, Limits { width: box_.size[0], height: std.i32.MAX, border, newlines: true, preserve_indent: false, ellipsis: false, multiline: true, special: box_.special, icons_add_height: font.icons_add_height })?
+}
+
+/// Height of the lines that a text box in a row template will draw before the row is placed.
+pub fn row_text_height<P: Pictures>(given: Given<P>, window: Window, spot: Spot, text: str, mut walk: Walk) -> Option<i32> {
+    let element = window.element(spot)
+    let box_ = TextObject.of(element.text_box()?)
+    if text.is_empty() { return .Some(0) }
+    let sight: Sight<P> = Sight.bare(given, window, .None)
+    let .Ok(id) = try sight.font(element) else { return .None }
+    walk.begin()
+    let made = try sight.draw_lines(mut walk, element.path, spot.at, Pictures.font<P>(given.pictures, id), text, box_)
+    if made is .Err(_) || !walk.refused.is_empty() { return .None }
+    .Some(walk.laid.tall())
+}
+
 /// Draws a text into its box.
 @overflow(wrap)
 fn Sight.text<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, spec: TextSpec, clip: Option<[i32; 4]>) fails { Refusal } {
@@ -147,8 +167,7 @@ fn Sight.text<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object
     if spec.color_code != 0 { if spec.color_code == '!' { colors.own = [1.0, 1.0, 1.0, 1.0] } else if colors.lookup(spec.color_code.to_u32()) is .Some(found) { colors.own = found } }
     if sight.control(object).color is .Some(tint) { colors.own = tint }
     let (width, height, bx, by) = (spec.size[0], spec.size[1], spec.border[0], spec.border[1])
-    sight.prepare(mut walk, holder.path, object, font, spec.text, TextObject { size: spec.size, border: spec.border, fixed_size: spec.fixed_size, multiline: spec.multiline, truncate: spec.truncate, special: spec.special })?
-    sight.lay_out(mut walk, holder.path, object, font, true, Limits { width, height: std.i32.MAX, border: [std.num.max(bx, 0), std.num.max(by, 0)], newlines: true, preserve_indent: false, ellipsis: false, multiline: true, special: spec.special, icons_add_height: font.icons_add_height })?
+    sight.draw_lines(mut walk, holder.path, object, font, spec.text, TextObject { size: spec.size, border: spec.border, fixed_size: spec.fixed_size, multiline: spec.multiline, truncate: spec.truncate, special: spec.special })?
     let (x, y, ew, eh) = (spec.position[0], spec.position[1], spec.extent[0], spec.extent[1])
     let side = spec.orientation.gui_value()
     let top = (if side is 2 | 3 | 6 { eh } else if side == 4 { eh / 2 } else { 0 }) + y + by
@@ -285,8 +304,12 @@ fn Sight.bake<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object
         fixed = true
         full = height
     } else if fixed { if height != 0 { full = height } } else { width = widest + bx * 2 }
-    let stride = if fixed { width - bx } else { width }
-    let size = [stride * frames, if fixed && height != 0 { height - by } else { full }]
+    let stride64 = if fixed { width.to_i64() - bx.to_i64() } else { width.to_i64() }
+    if stride64 <= 0 || stride64 > std.i32.MAX.to_i64() || frames <= 0 { return .None }
+    let full_width = stride64 * frames.to_i64()
+    if full_width > std.i32.MAX.to_i64() { return .None }
+    let stride = stride64.to_i32()
+    let size = [full_width.to_i32(), if fixed && height != 0 { height - by } else { full }]
     if size[0] <= 0 || size[1] <= 0 { return .None }
     let (w, h) = (size[0].to_f32(), size[1].to_f32())
     let tiles_from = walk.out.tiles.len().to_u32()
@@ -301,8 +324,7 @@ fn Sight.bake<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object
     let format = draw.format
     let (letters_from, inlined_from, ends_from) = (walk.out.letters.len().to_u32(), walk.out.inlined.len().to_u32(), walk.out.ends.len().to_u32())
     // The painter refuses a picture by its size, so nobody lays its frames out.
-    if frames > WIDEST_PICTURE && size[0] < frames { return .None }
-    for strip_index in 0..(if size[0] > WIDEST_PICTURE { 0 } else { std.num.max(frames, 0) }) {
+    for strip_index in 0..(if size[0] > WIDEST_PICTURE { 0 } else { frames }) {
         let shift = strip_index * stride
         sight.draw_pieces(mut walk, holder.path, font, draw.special, top, { line, own => (if !fixed { bx } else if format == 2 { width / 2 - own / 2 } else if format == 0 { bx } else if line == 0 || format == 1 { width - bx - 1 - own } else { width - bx - 1 }) + shift }, colors) catch { Unlaid { why, .. } => fail refusal(holder.path, .UndefinedRead, why) }
         for index in 0..walk.pieces.len() {

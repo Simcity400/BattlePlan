@@ -94,7 +94,7 @@ priv fn digest_layer(mut layer: Layer, mut book: HashBook, mut seen: Seen, stop:
         }
         for at in layer.inventory.several {
             let path = joined(root, text_of(layer.inventory.path(at))?)
-            let own = layer.inventory.members[at]
+            let own = layer.inventory.member(at)
             if !own.link && own.stamp is .Some(stamp) { let _ = seen.note(path, .File(.Some(stamp))) } else { seen.file(path) }
         }
     }
@@ -113,11 +113,48 @@ priv fn digest_layer(mut layer: Layer, mut book: HashBook, mut seen: Seen, stop:
     digest
 }
 priv fn settle(mut layer: Layer, mut making: Making) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+    // A mod watch reports changes under mod roots only. Reuse the mounted
+    // game and DLC file tables while reading the selected mods afresh.
+    if layer.role != .Mod && making.previous is .Some(before) {
+        for old in before.layers {
+            if old.role != layer.role || old.id != layer.id || old.source != layer.source || old.descriptor_read != layer.descriptor_read { continue }
+            let .Some(digest) = old.installed_hash else { continue }
+            layer.inventory = old.inventory.twin()
+            // Already offered to the shelf when this inventory was made.
+            layer.inventory.is_kept = true
+            layer.hashed = old.hashed
+            layer.installed_hash = .Some(digest)
+            return digest
+        }
+    }
     inventory_layer(mut layer, false, mut making.seen, mut making.shelf, making.stop)?
-    digest_layer(mut layer, mut making.book, mut making.seen, making.stop)?
+    let digest = if making.previous is .Some(before) && before.book_of(layer) is .Some(known) {
+        // A save reads the changed files alone. The book of the whole game stays closed, and learns of them at the next opening.
+        let book = known
+        digest_layer(mut layer, mut book, mut making.seen, making.stop)?
+    } else { digest_layer(mut layer, mut making.book, mut making.seen, making.stop)? }
+    if making.shelf.folder != "" { layer.inventory.files = std.mem.replace(mut layer.inventory.files, content.kept.Held.nothing()).laid_down(making.shelf.folder) }
+    digest
+}
+/// The digests that this mount has of a mod's files, for the next look at the same folder.
+priv fn Mount.book_of(before: Mount, layer: Layer) -> Option<HashBook> {
+    for old in before.layers {
+        if old.role != layer.role || old.source != layer.source || old.installed_hash is .None { continue }
+        let .Folder(root) = old.source else { continue }
+        let several = Set.new<u64>()
+        for at in old.inventory.several { let _ = several.insert(at) }
+        let rows = Map.new<str, Known>()
+        for at in 0..old.inventory.count() {
+            let own = old.inventory.member(at)
+            if !own.covered || own.link { continue }
+            if own.stamp is .Some(stamp) && (try text_of(old.inventory.path(at))) is .Ok(path) { rows.insert(book_name(joined(root, path)), Known { stamp, one_name: !several.contains(at), digest: own.digest }) }
+        }
+        return .Some(HashBook.lent(rows, before.standing.doubted()))
+    }
+    .None
 }
 /// What goes along while layers are made.
-struct Making { book: HashBook, shelf: Shelf, seen: Seen, stop: Option<view Stop> }
+struct Making { book: HashBook, shelf: Shelf, seen: Seen, stop: Option<view Stop>, previous: Option<view Mount> }
 
 /// Compares `prefix + "/" + tail` with `other` without allocating.
 priv fn cmp_prefixed(prefix: [u8], tail: [u8], other: [u8]) -> std.Ordering {
@@ -142,7 +179,7 @@ priv fn cmp_two_prefixed(p1: [u8], t1: [u8], p2: [u8], t2: [u8]) -> std.Ordering
 }
 priv fn next_covered(inventory: Inventory, from: u64) -> u64 {
     let at = from
-    while at < inventory.members.len() && !inventory.members[at].covered { at += 1 }
+    while at < inventory.count() && !inventory.is_covered(at) { at += 1 }
     at
 }
 /// Streams the merged SHA-256 of `home`, prefixed `builtin` layers and `descriptors` (later source wins on equal key).
@@ -165,9 +202,9 @@ priv fn stream_game_hash(layers: [Layer], home: u64, builtin: [(str, u64)], desc
     let buf: Vec<u8> = []
     loop {
         let best_tag: Option<u64> = .None
-        if home_at < layers[home].inventory.members.len() { best_tag = .Some(0) }
+        if home_at < layers[home].inventory.count() { best_tag = .Some(0) }
         for b in 0..builtin.len() {
-            if builtin_at[b] >= layers[builtin[b].1].inventory.members.len() { continue }
+            if builtin_at[b] >= layers[builtin[b].1].inventory.count() { continue }
             let is_less = match best_tag {
                 .None => true
                 .Some(tag) => if tag == 0 {
@@ -197,7 +234,7 @@ priv fn stream_game_hash(layers: [Layer], home: u64, builtin: [(str, u64)], desc
         buf.clear()
         if winner == 0 {
             buf.push_bytes(layers[home].inventory.path(home_at))
-            digest = layers[home].inventory.members[home_at].digest
+            digest = layers[home].inventory.digest(home_at)
             home_at = next_covered(layers[home].inventory, home_at + 1)
         } else if winner == desc_tag {
             buf.push_bytes(uniq_desc[desc_at].0)
@@ -208,12 +245,12 @@ priv fn stream_game_hash(layers: [Layer], home: u64, builtin: [(str, u64)], desc
             buf.push_bytes(std.bytes.of_str(builtin[b].0))
             buf.push('/')
             buf.push_bytes(layers[builtin[b].1].inventory.path(builtin_at[b]))
-            digest = layers[builtin[b].1].inventory.members[builtin_at[b]].digest
+            digest = layers[builtin[b].1].inventory.digest(builtin_at[b])
             builtin_at[b] = next_covered(layers[builtin[b].1].inventory, builtin_at[b] + 1)
         }
         for b in 0..builtin.len() {
-            if builtin_at[b] < layers[builtin[b].1].inventory.members.len() && cmp_prefixed(std.bytes.of_str(builtin[b].0), layers[builtin[b].1].inventory.path(builtin_at[b]), buf) == .Equal {
-                digest = layers[builtin[b].1].inventory.members[builtin_at[b]].digest
+            if builtin_at[b] < layers[builtin[b].1].inventory.count() && cmp_prefixed(std.bytes.of_str(builtin[b].0), layers[builtin[b].1].inventory.path(builtin_at[b]), buf) == .Equal {
+                digest = layers[builtin[b].1].inventory.digest(builtin_at[b])
                 builtin_at[b] = next_covered(layers[builtin[b].1].inventory, builtin_at[b] + 1)
             }
         }
@@ -309,9 +346,41 @@ pub fn Mount.as_loaded(mount: Mount, loaded: Loaded) -> Mount fails { content.Fa
     Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words: mount.words.clone(), reports_uncovered: mount.reports_uncovered, changed: mount.changed.clone(), lines, packs: Vec.new_linear(), base_uncompared: mount.base_uncompared, hashed: mount.hashed.clone(), pieces: mount.pieces.beside(), standing: Standing.new(seen) }
 }
 
-priv fn gathered_for(options: GatherOptions, recorded: Option<view Identity>, stop: Option<view Stop>, mut memory: Memory) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
-    let making = Making { book: open_book(options.cache_dir, "", mut memory), shelf: Shelf {}, seen: Seen.doubting(memory.doubted), stop }
-    let made = try gather_from(options, recorded, mut making, memory)
+/// A map before play uses the selected mods for every file, including the map
+/// and history. The launcher still supplies the DLC and language.
+pub fn gather_start(places: ResolveOptions, choices: [content.layers.visual.Choice], stop: Stop, mut memory: Memory, previous: Option<view Mount> = .None) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
+    let options = GatherOptions { game_dir: places.game_dir.clone(), user_dir: places.user_dir.clone(), cache_dir: places.cache_dir.clone(), dlc_order: .None }
+    gathered_for(options, .None, .Some(stop), mut memory, .Some(Selection { places, choices, stop }), previous)?
+}
+@derive(Copy)
+priv struct Selection { places: view ResolveOptions, choices: [content.layers.visual.Choice], stop: view Stop }
+
+priv fn Selection.enabled(selection: Selection, mut seen: Seen) -> Vec<Enabled> needs { content.Files } fails { content.Failure } {
+    let candidates = visual_candidates(selection.places, selection.stop, mut seen, .Some(selection.choices))?
+    let warnings: Vec<str> = []
+    let ordered = ordered_mods(candidates, selection.choices, [], mut warnings)
+    if !warnings.is_empty() { fail content.Failure.content(warnings[0].clone()) }
+    let out: Vec<Enabled> = []
+    for one in ordered {
+        let .Some(source) = one.source else { fail content.Failure.content("Cannot locate ${one.item.name}.") }
+        let .Some(document) = one.document else { fail content.Failure.content("Cannot read ${one.item.name}.") }
+        let layer = new_layer(.Mod, one.item.recorded_id.clone(), source.clone())
+        if one.descriptor != "" {
+            layer.descriptor = .Some(one.descriptor.clone())
+            layer.descriptor_read = .Some(std.crypto.sha256(whole_file(one.descriptor)?))
+        }
+        layer.display_name = .Some(one.item.name.clone())
+        layer.replace_paths = one.replace_paths.clone()
+        layer.descriptor_digest = .Some(portable_digest(document, layer.replace_paths))
+        let described = Described { layer, document: document.clone(), rests: one.rests.clone() }
+        out.push(Enabled { descriptor: one.request.clone(), described: .Some(described), document: .None, withheld: .None, known_id: .Some(one.item.recorded_id.clone()) })
+    }
+    out
+}
+
+priv fn gathered_for(options: GatherOptions, recorded: Option<view Identity>, stop: Option<view Stop>, mut memory: Memory, selection: Option<Selection> = .None, previous: Option<view Mount> = .None) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
+    let making = Making { book: open_book(options.cache_dir, "", mut memory), shelf: Shelf {}, seen: Seen.doubting(memory.doubted), stop, previous }
+    let made = try gather_from(options, recorded, mut making, memory, selection)
     // What was read until a failure stays known.
     let Making { book, .. } = move making
     let hashed = close_book(move book, options.game_dir, options.user_dir, mut memory)
@@ -325,7 +394,7 @@ priv fn gathered_for(options: GatherOptions, recorded: Option<view Identity>, st
         .Err(failure) => fail failure
     }
 }
-priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut making: Making, memory: Memory) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
+priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut making: Making, memory: Memory, selection: Option<Selection>) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
     let game_dir = canonical(options.game_dir)?
     let workshop = workshop_root(game_dir)
     let user_dir = canonical(options.user_dir)?
@@ -357,7 +426,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         let stored: Vec<u8> = []
         if options.running is .Some(game) {
             places = game.places(game_dir, user_dir)
-            changes = game.differs(if read is .Ok((_, state)) { .Some(state.clone()) } else { .None }, places)
+            changes = game.differs(if read is .Ok((_, state)) { .Some(state.clone()) } else { .None }, places, user_dir)
             // As long as the settings are the game's own, both ways of asking share what is kept.
             if changes.is_empty() && read is .Ok((bytes, _)) { stored = bytes.clone() } else { stored = std.bytes.of_str(std.text.join(game.mounts, "\n")) }
         } else if options.is_recording && read is .Err(_) {
@@ -369,6 +438,11 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         }
         language = player_language(user_dir) catch { failure => if options.is_recording { "" } else { fail failure } }
         push_framed(mut stack, stored)
+        if selection is .Some(own) {
+            launcher.enabled_mods = []
+            push_framed(mut stack, "starting map")
+            for choice in own.choices { push_framed(mut stack, choice.id) }
+        }
         making.take_shelf(options.cache_dir, stack, memory)
     }
 
@@ -486,6 +560,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         }
     }
     if options.running is .Some(game) { selected = game.selected(places, user_dir, workshop, mut changes)? }
+    if selection is .Some(own) { selected = own.enabled(mut making.seen)? }
     for text in launcher.enabled_mods {
         let descriptor = normalize_text(text) catch { content.Failure { .. } => {
             let line = "enabled mod descriptor "
@@ -508,7 +583,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     let read_last = enabled_mods(asked, user_dir, workshop)?
     for one in move read_last { selected.push(one) }
     let shared: Vec<SharedName> = []
-    if recorded is .None && options.running is .None { mount_order(mut selected, mut shared) }
+    if recorded is .None && options.running is .None && selection is .None { mount_order(mut selected, mut shared) }
 
     let claims: Vec<(str, u64, bool)> = []
     if recorded is .None { for index in 0..selected.len() {
@@ -667,7 +742,9 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         mount_layers.push(match layers[at].role { .Dlc => .Some(.Dlc(layers[at].id.clone())), .Mod => .Some(.Mod(layers[at].id.clone())), _ => .None })
     }
     if recorded is .Some(identity) { follow(mut layers, identity.loaded, mut lines)? }
-    let stacks = stacked(layers, all_of(layers), .Look)?
+    let stacks = if making.previous is .Some(before) && same_start_paths(layers, before) {
+        Stack { at: before.recorded.at.clone(), effective: before.recorded.effective.clone(), scope: .Look, digests: [layer_digest(layer) for layer in layers] }
+    } else { stacked(layers, all_of(layers), .Look)? }
     let seen = std.mem.replace(mut making.seen, Seen.new())
     making.shelf.keep(layers, making.stop)
     let untidy = std.mem.replace(mut making.shelf, Shelf {}).close(making.book.asked)
@@ -686,7 +763,10 @@ priv fn changed_after(stamp: FileStamp, started: u64) -> bool { stamp.modified >
 
 priv fn Layer.newer_than(layer: Layer, started: u64) -> bool needs { std.sys.Fs } fails { content.Failure } {
     if layer.inventory.stamp is .Some(archive) { return changed_after(archive, started) }
-    for file in layer.inventory.members { if file.covered && file.stamp is .Some(stamp) && changed_after(stamp, started) { return true } }
+    for at in 0..layer.inventory.count() {
+        let file = layer.inventory.member(at)
+        if file.covered && file.stamp is .Some(stamp) && changed_after(stamp, started) { return true }
+    }
     // A removal changes the containing directory even if every remaining file
     // is older than the game. A whole top-level folder can disappear too.
     if changed_after(stamp_of(layer.path())?, started) { return true }
@@ -712,7 +792,8 @@ priv fn launcher_state(user_dir: str) -> (Vec<u8>, LauncherState) needs { std.sy
 }
 
 fn Making.take_shelf(mut making: Making, cache_dir: str, stack: std.bytes.Bytes, memory: Memory) needs { content.Reading } {
-    making.shelf = open_shelf(cache_dir, false, .Some(stack), memory.doubted, making.stop)
+    let all: Option<view std.bytes.Bytes> = if making.previous.is_some() { .None } else { .Some(stack) }
+    making.shelf = open_shelf(cache_dir, false, all, memory.doubted, making.stop)
     making.book.kept = std.mem.replace(mut making.shelf.rows, Map.new())
 }
 /// The DLC and mods that a recording names, for the name of what is kept for them.

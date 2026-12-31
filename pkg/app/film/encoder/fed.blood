@@ -8,6 +8,27 @@ pub bundle Encoding = { sys.process.Native, std.sys.Process, std.sys.Fs, std.sys
 
 /// How everybody says that somebody wanted it so.
 pub const CANCELLED: str = "cancelled"
+/// Plain first line when an export fails because the destination drive has no space left.
+pub const DRIVE_FULL: str = "The drive is full."
+/// Whether an encoder or file-system error text reports a full disk (Windows COM/Win32 or POSIX/FFmpeg).
+pub fn is_disk_full_text(why: str) -> bool {
+    let small = game.text.lower(why)
+    small.contains("0x80070070")
+        || small.contains("0x80070027")
+        || small.contains("not enough space on the disk")
+        || small.contains("no space left on device")
+        || small.contains("no space left")
+        || small.contains("disk is full")
+        || small.contains("disk full")
+        || small.contains("drive is full")
+        || small.contains("os error 112)")
+        || small.contains("os error 39)")
+        || small.contains("os error 28)")
+}
+/// Puts `"The drive is full."` on the first line so both the CLI and the export dialog show it directly.
+pub fn explain_disk_full(why: str) -> str {
+    if why.starts_with(DRIVE_FULL) { why.clone() } else { "$DRIVE_FULL\n$why" }
+}
 
 /// The end of everything here, from any task. Whoever waits for an encoder's program is let go because that program is ended. Checked between two pictures, and in all that takes longer.
 ///

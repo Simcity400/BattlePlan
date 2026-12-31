@@ -1,7 +1,14 @@
 /// Pipelines and their cache.
 namespace bgpu_hal.vulkan
 
-@cold priv fn pipeline_error(e: bgpu_vk.Error) -> bgpu_hal.PipelineError needs { std.Log } { .Device(oom_error(e)) }
+@cold priv fn pipeline_error(e: bgpu_vk.Error, stages: u64) -> bgpu_hal.PipelineError needs { std.Log } {
+    let r = e.result
+    if r == bgpu_vk.VkResult.ERROR_OUT_OF_HOST_MEMORY || r == bgpu_vk.VkResult.ERROR_OUT_OF_DEVICE_MEMORY { return .Device(.OutOfMemory) }
+    if r == bgpu_vk.VkResult.ERROR_DEVICE_LOST { return .Device(.Lost) }
+    let name = r.name()
+    std.Log.error("Vulkan pipeline creation failed: $name (${r.raw})")
+    .Linkage { stages, why: "Vulkan pipeline creation failed: $name (${r.raw})" }
+}
 
 priv fn raw_cache(cache: Option<bgpu_hal.PipelineCache>) -> bgpu_vk.PipelineCache {
     match cache {
@@ -150,7 +157,7 @@ fn Device.create_render_pipeline(d: Device, desc: bgpu_hal.RenderPipelineDescrip
         render_pass: pass,
     }]
     let made: [bgpu_vk.Pipeline; 1] = [bgpu_vk.Pipeline {}]
-    let _ = try { d.c.raw.create_graphics_pipelines(raw_cache(desc.cache), info, mut made)? } catch { e => fail pipeline_error(e) }
+    let _ = try { d.c.raw.create_graphics_pipelines(raw_cache(desc.cache), info, mut made)? } catch { e => fail pipeline_error(e, bgpu_types.ShaderStages.VERTEX | bgpu_types.ShaderStages.FRAGMENT) }
     d.c.set_label(bgpu_vk.ObjectType.PIPELINE, made[0].raw, desc.label)
     bgpu_hal.RenderPipeline { raw: made[0].raw, is_multiview: desc.multiview_mask is .Some }
 }
@@ -162,7 +169,7 @@ fn Device.create_compute_pipeline(d: Device, desc: bgpu_hal.ComputePipelineDescr
     let _ = stages.finish()
     let info: [bgpu_vk.ComputePipelineCreateInfo; 1] = [bgpu_vk.ComputePipelineCreateInfo { stage: stages.infos[0], layout: bgpu_vk.PipelineLayout { raw: desc.layout.raw } }]
     let made: [bgpu_vk.Pipeline; 1] = [bgpu_vk.Pipeline {}]
-    let _ = try { d.c.raw.create_compute_pipelines(raw_cache(desc.cache), info, mut made)? } catch { e => fail pipeline_error(e) }
+    let _ = try { d.c.raw.create_compute_pipelines(raw_cache(desc.cache), info, mut made)? } catch { e => fail pipeline_error(e, bgpu_types.ShaderStages.COMPUTE) }
     d.c.set_label(bgpu_vk.ObjectType.PIPELINE, made[0].raw, desc.label)
     bgpu_hal.ComputePipeline { raw: made[0].raw }
 }
@@ -199,7 +206,7 @@ fn Device.create_ray_tracing_pipeline(d: Device, desc: bgpu_hal.RayTracingPipeli
         layout: bgpu_vk.PipelineLayout { raw: desc.layout.raw },
     }]
     let made: [bgpu_vk.Pipeline; 1] = [bgpu_vk.Pipeline {}]
-    let _ = try { d.c.ray_tracing_pipeline.create_ray_tracing_pipelines(bgpu_vk.DeferredOperationKHR {}, raw_cache(desc.cache), info, mut made)? } catch { e => fail pipeline_error(e) }
+    let _ = try { d.c.ray_tracing_pipeline.create_ray_tracing_pipelines(bgpu_vk.DeferredOperationKHR {}, raw_cache(desc.cache), info, mut made)? } catch { e => fail pipeline_error(e, bgpu_types.ShaderStages.ALL_BITS) }
     d.c.set_label(bgpu_vk.ObjectType.PIPELINE, made[0].raw, desc.label)
     bgpu_hal.RayTracingPipeline { raw: made[0].raw }
 }

@@ -1,0 +1,11 @@
+/// How much of what the map reads of an hour lies in another epoch some hours later.
+Package {
+    name: "far_columns"
+    entry: "far_columns.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "map", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }
+    ]
+}

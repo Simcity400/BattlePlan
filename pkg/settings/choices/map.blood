@@ -8,18 +8,18 @@ pub enum Switch {
     Water, Borders, LandBorders, SeaBorders, DemilitarizedZones, StraitCrossings, Rivers, Trees, Railways, Rails, RailwayBridges, SupplyTrains
     CitySprawl, Buildings, MapTable, NuclearStrikes, BombardmentExplosions, MissileExplosions, Weather, Sky
     CountryNames, CityNames, MapText, TextFakeDivisions, TextRailwayGuns, TextBombardments, TextGenerals, TextParadrops, TextResistance, TextBuildings, Tooltips
-    Units, UnitFigures, Aircraft, Counters, LandCounters, RailwayGunCounters, NavalCounters, PortCounters, BaseIcons, TheatrePins, LandCombatMarkers, NavalMarkers, RaidIcons
+    Units, UnitFigures, Aircraft, Counters, LandCounters, RailwayGunCounters, NavalCounters, PortCounters, BaseIcons, TheatrePins, LandCombatMarkers, NavalMarkers, NavalReports, RaidIcons
     NatoCounters, MovementArrows
     BattlePlans, FrontLines, OffensiveLines, PlannedMovement, NavalInvasions, Paradrops, RaidPaths, PlanLabels, ShowAlliedPlans
     AirPatrols, AirReconnaissance, AirSupport, AirBombing, AirCombat, AirKamikaze, AirSupply, AirMissiles
 }
 /// All of them, in the order of the settings.
-pub const Switch.ALL: [Switch; 68] = [
+pub const Switch.ALL: [Switch; 69] = [
     .FullResolution, .HighGfxShaders, .WaterReflections, .Shadows, .DayNight, .Water, .Borders, .LandBorders, .SeaBorders, .DemilitarizedZones,
     .StraitCrossings, .Rivers, .Trees, .Railways, .Rails, .RailwayBridges, .SupplyTrains, .CitySprawl, .Buildings, .MapTable, .NuclearStrikes,
     .BombardmentExplosions, .MissileExplosions, .Weather, .Sky, .CountryNames, .CityNames, .MapText, .TextFakeDivisions, .TextRailwayGuns,
     .TextBombardments, .TextGenerals, .TextParadrops, .TextResistance, .TextBuildings, .Tooltips, .Units, .UnitFigures, .Aircraft, .Counters,
-    .LandCounters, .RailwayGunCounters, .NavalCounters, .PortCounters, .BaseIcons, .TheatrePins, .LandCombatMarkers, .NavalMarkers, .RaidIcons,
+    .LandCounters, .RailwayGunCounters, .NavalCounters, .PortCounters, .BaseIcons, .TheatrePins, .LandCombatMarkers, .NavalMarkers, .NavalReports, .RaidIcons,
     .NatoCounters, .MovementArrows, .BattlePlans, .FrontLines, .OffensiveLines, .PlannedMovement, .NavalInvasions, .Paradrops, .RaidPaths,
     .PlanLabels, .ShowAlliedPlans, .AirPatrols, .AirReconnaissance, .AirSupport, .AirBombing, .AirCombat, .AirKamikaze, .AirSupply, .AirMissiles,
 ]
@@ -48,6 +48,11 @@ pub const LOUDEST: u8 = 100
 @derive(Eq, Ord, game.json.Serde)
 pub struct VisualMod { pub id: str, pub name: str }
 
+/// A folder stays in the list even when the player turns off its artwork.
+@derive(Eq, game.json.Serde)
+pub struct ModFolder { pub path: str, pub name: str, pub recorded: Option<str> }
+pub fn ModFolder.id(folder: ModFolder) -> str { "folder/${folder.path}" }
+
 @derive(Eq, game.json.Serde)
 @game.json.Serde(default: true)
 pub struct MapChoices {
@@ -57,6 +62,31 @@ pub struct MapChoices {
     pub volumes: std.BTreeMap<Sound, u8>
     /// Nothing stands for the mods that the game shows.
     pub visual_mods: Option<Vec<VisualMod>>
+    pub mod_folders: Vec<ModFolder> = []
+}
+pub fn MapChoices.remove_folder(mut choices: MapChoices, path: str) {
+    choices.mod_folders.retain({ folder => folder.path != path })
+    if std.mem.replace(mut choices.visual_mods, .None) is .Some(enabled) {
+        enabled.retain({ mod => mod.id != "folder/$path" })
+        choices.visual_mods = .Some(enabled)
+    }
+}
+pub fn MapChoices.add_folder(mut choices: MapChoices, folder: ModFolder, replacing: Option<str>) {
+    let saved = folder.clone()
+    for other in choices.mod_folders {
+        if other.path == folder.path {
+            if saved.recorded.is_none() { saved.recorded = other.recorded.clone() }
+        }
+    }
+    if replacing is .Some(path) { choices.remove_folder(path) }
+    choices.remove_folder(folder.path)
+    if saved.recorded.is_some() {
+        for other in mut choices.mod_folders { if other.recorded == saved.recorded { other.recorded = .None } }
+    }
+    let enabled = std.mem.replace(mut choices.visual_mods, .None) ?? []
+    enabled.push(VisualMod { id: folder.id(), name: folder.name.clone() })
+    choices.visual_mods = .Some(enabled)
+    choices.mod_folders.push(saved)
 }
 pub fn MapChoices.new() -> MapChoices { MapChoices { switches: std.BTreeMap.new(), samples: .None, texture: .None, volumes: std.BTreeMap.new(), visual_mods: .None } }
 /// One thing that can be set.
@@ -87,7 +117,7 @@ pub fn MapChoices.changed(choices: MapChoices, change: MapChange) -> MapChoices 
         .Volume(sound, value) => { if value is .Some(volume) { next.volumes.insert(sound, volume) } else { let _ = next.volumes.remove(sound) } }
         .VisualMods(mods) => next.visual_mods = mods.clone()
         .Fog(_) => {}
-        .Inherit => return MapChoices { visual_mods: choices.visual_mods.clone(), ..MapChoices.new() }
+        .Inherit => return MapChoices { visual_mods: choices.visual_mods.clone(), mod_folders: choices.mod_folders.clone(), ..MapChoices.new() }
     }
     next
 }
@@ -108,7 +138,7 @@ pub fn MapChoices.differing(choices: MapChoices, other: MapChoices) -> Vec<Choic
     for sound in Sound.ALL { if choices.volumes.get_cloned(sound) != other.volumes.get_cloned(sound) { out.push(.Volume(sound)) } }
     if choices.samples != other.samples { out.push(.Samples) }
     if choices.texture != other.texture { out.push(.Texture) }
-    if choices.visual_mods != other.visual_mods { out.push(.VisualMods) }
+    if choices.visual_mods != other.visual_mods || choices.mod_folders != other.mod_folders { out.push(.VisualMods) }
     out
 }
 pub fn MapChoices.check(choices: MapChoices) fails { settings.machine.Undone } {
@@ -116,6 +146,10 @@ pub fn MapChoices.check(choices: MapChoices) fails { settings.machine.Undone } {
     let too_loud = false
     choices.volumes.for_each { _, volume => if volume > LOUDEST { too_loud = true } }
     if too_loud { fail settings.machine.refused(BAD_VOLUME) }
+    let paths: Set<str> = Set.new()
+    for folder in choices.mod_folders {
+        if folder.name.is_empty() || !game.text.is_absolute_path(folder.path) || !paths.insert(folder.path.clone()) { fail settings.machine.refused(BAD_VISUAL_MODS) }
+    }
     let .Some(mods) = choices.visual_mods else { return }
     let met = std.BTreeSet.new<str>()
     for chosen in mods { if chosen.id.is_empty() || !met.insert(chosen.id.clone()) { fail settings.machine.refused(BAD_VISUAL_MODS) } }

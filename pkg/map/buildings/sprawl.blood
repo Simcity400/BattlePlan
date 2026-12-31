@@ -163,7 +163,7 @@ struct TownGround {
     height: u64
     /// Which kind of town stands where.
     styles: [u8]
-    urban: view map.base.BitMask
+    urban: map.base.Bits
     heights: map.base.HeightField
     provinces: view content.map.raster.ProvincePicture
     rivers: [u8]
@@ -173,7 +173,7 @@ priv fn HousePlan.of(basis: map.world.Basis) -> HousePlan needs { map.world.Load
     let (cities, styles) = content.map.cities.read(basis.layers())?
     let rivers = basis.bitmaps.rivers.laid_out()
     let heights = basis.heights()
-    let urban: view map.base.BitMask = basis.bitmaps.spawn_city
+    let urban = basis.bitmaps.spawn_city()
     let count = styles.width.to_u64() * styles.height.to_u64()
     let fits = styles.width >= 2 && styles.height >= 2 && urban.len() == count && basis.provinces.picture.width == styles.width && basis.provinces.picture.height == styles.height && rivers.indices.len() == count && styles.indices.len() == count
         && rivers.width == styles.width && rivers.height == styles.height && heights.width == styles.width && heights.height == styles.height && heights.values.len() == count

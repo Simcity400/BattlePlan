@@ -24,7 +24,7 @@ priv const MOST_BEHIND: i32 = 1
 /// A turn that is told of by itself, in nanoseconds: LONG|page|hours a second|hour|ms|taking back|giving out charts and pages of logs|laying in and giving out|building|sheets built|the dearest of them|ms.
 priv const LONG: u64 = 8_000_000
 
-priv struct Play { speed: f64, frames: u64, late: Vec<u64>, own: Vec<u64> = [], reads: Vec<u64> = [], dropped: u64 = 0, behind: i32 = 0, which: str = "", asked: u64 = 0, made: u64 = 0, built: u64 = 0, tiles: Vec<Late> = [] }
+priv struct Play { speed: f64, frames: u64, mixed: u64 = 0, fresh: u64 = 0, stands: u64 = 0, stood_most: u64 = 0, last: Vec<i32> = [], late: Vec<u64>, own: Vec<u64> = [], reads: Vec<u64> = [], dropped: u64 = 0, behind: i32 = 0, which: str = "", asked: u64 = 0, made: u64 = 0, built: u64 = 0, tiles: Vec<Late> = [] }
 /// How far one widget was behind.
 @derive(Copy)
 priv struct Late { none: u64 = 0, none_run: u64 = 0, none_most: u64 = 0, most: i32 = 0, sum: i64 = 0, turns: u64 = 0, hour: Option<i32> = .None, since: u64 = 0, stood: u64 = 0 }
@@ -35,7 +35,8 @@ priv const STANDS_STILL: u64 = 1_000_000_000
 struct ChartsDone { at: u64, ticket: u64, charts: Vec<campaign.open.DrawnLines> }
 struct PageDone { at: u64, ticket: u64, found: Vec<(campaign.open.Searched, campaign.open.Searcher)> }
 struct JobDone { at: u64, job: dash.page.PlayJob }
-struct Lanes { charts: Vec<ChartsDone> = [], pages: Vec<PageDone> = [], asked: u64 = 0, jobs: Vec<JobDone> = [], took: Vec<u64> = [], stop: record.write.Stop }
+struct LaidDone { at: u64, job: dash.page.LayJob }
+struct Lanes { charts: Vec<ChartsDone> = [], pages: Vec<PageDone> = [], asked: u64 = 0, jobs: Vec<JobDone> = [], laid: Vec<LaidDone> = [], took: Vec<u64> = [], stop: record.write.Stop }
 /// Makes the pictures of a job. `from`: when the turn that sent it was over.
 fn Lanes.make(mut lanes: Lanes, move job: dash.page.PlayJob, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, from: u64) needs { Reads } {
     let (due, clock) = (job, std.time.Timer.start())
@@ -43,6 +44,19 @@ fn Lanes.make(mut lanes: Lanes, move job: dash.page.PlayJob, own: campaign.open.
     let took = clock.elapsed_ns()
     lanes.took.push(took / 1_000)
     lanes.jobs.push(JobDone { at: from + took, job: due })
+}
+/// Lays out what the page sends away, all at once as the app's tasks do: each is back as long after the turn as it takes by itself.
+fn Lanes.lay(mut lanes: Lanes, mut page: dash.page.Page, look: dash.page.LayLook, from: u64) needs { Reads } {
+    for sent in move page.take_lays() {
+        let (job, clock) = (sent, std.time.Timer.start())
+        provide { value.missing.Met.Nowhere, draw.text.Plain.Sevens(), draw.icons.Atlas.Empty() } { job.run(look) }
+        lanes.laid.push(LaidDone { at: from + clock.elapsed_ns(), job })
+    }
+}
+fn Lanes.take_laid(mut lanes: Lanes, mut page: dash.page.Page, catalogue: settings.pages.Catalogue, now: u64) {
+    let left: Vec<LaidDone> = []
+    for one in move std.mem.replace(mut lanes.laid, []) { if one.at <= now { let LaidDone { job, .. } = move one; let _ = page.take_laid(move job, false, catalogue) } else { left.push(move one) } }
+    lanes.laid = left
 }
 /// Gives the page back what is made by now.
 fn Lanes.give_back(mut lanes: Lanes, mut page: dash.page.Page, own: campaign.open.Campaign, moment: dash.page.Moment, now: u64) {
@@ -107,7 +121,7 @@ fn played(is_beside: bool, mut own: campaign.open.Campaign, mut known: campaign.
     let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
     let (styles, drawings) = (tokens.styles(design), draw.icons.Drawings.new())
     let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
-    let (is_wrong, ticket) = (false, 0u64)
+    let (is_wrong, ticket, laying) = (false, 0u64, dark_look())
     for own_page in given.catalogue.pages {
         let name = own_page.id.text.clone()
         if !names.is_empty() && !std.slice.any(names, { wanted => wanted == name }) { continue }
@@ -122,6 +136,7 @@ fn played(is_beside: bool, mut own: campaign.open.Campaign, mut known: campaign.
         own.want(datasets, [])
         for speed in speeds {
             let page = dash.page.Page.new()
+            page.lay_beside(is_beside)
             page.show(shown, cx)
             let tally = Tally { name: name.clone(), ticket }
             tally.sent = [own.missing()]
@@ -140,6 +155,7 @@ fn played(is_beside: bool, mut own: campaign.open.Campaign, mut known: campaign.
                 let position = std.num.min((from.to_f64() + now.to_f64() * speed / 1.0e9), hour.to_f64())
                 let moment = dash.page.Moment { position, hours_per_second: speed, frame_rate: 60.0, is_playing: true, dt: 0.016666667f32 }
                 let (first, cpu) = (std.time.Timer.start(), beside.meter.thread_ns())
+                lanes.take_laid(mut page, given.catalogue, now)
                 lanes.give_back(mut page, own, moment, now)
                 let took = first.elapsed_ns()
                 // What is given out here is asked for in the app behind the answers of a turn, which has the whole page then.
@@ -162,12 +178,20 @@ fn played(is_beside: bool, mut own: campaign.open.Campaign, mut known: campaign.
                     say("LONG|$name|$speed|${moment.hour()}|${told(took / 1_000)}|${told(back / 1_000)}|${told(lanes.asked / 1_000)}|${told(laid / 1_000)}|${told((turn.elapsed_ns() - laid) / 1_000)}|${did.built}|${dearest.0}|${told(dearest.1 / 1_000)}")?
                 }
                 play.own.push((beside.meter.thread_ns() - cpu) / 1_000)
-                if move job is .Some(due) { lanes.make(move due, own, known, beside, now + took) }
+                if is_beside { lanes.lay(mut page, laying, now + took) }
+                if move job is .Some(due) {
+                    let at = due.hour.hour
+                    lanes.make(move due, own, known, beside, now + took)
+                    say("ONE|$name|$speed|clock ${now / 1_000_000} ms|for hour $at, ${at - moment.hour()} ahead|${told(lanes.took[lanes.took.len() - 1])} ms|held ${own.held_columns().bytes() / 1_000_000} MB")?
+                }
                 play.count(page, moment.hour(), took, did, now)
                 let frames = std.num.max((took + FRAME - 1) / FRAME, 1)
                 play.dropped += frames - 1
                 now += frames * FRAME
                 lanes.bring(mut page, own, mut tally, now)
+                // The columns of the hours in front of the clock, as `App.read_one` has them held while time plays.
+                let is_far = own.look_at(beside.given.line, moment.hour())
+                if own.hold_playback(true) || is_far { tally.sent = [own.missing()] }
                 // He takes the next work when the clock says that he is done with the last.
                 if now >= free_at {
                     let work = std.time.Timer.start()
@@ -180,11 +204,16 @@ fn played(is_beside: bool, mut own: campaign.open.Campaign, mut known: campaign.
             }
             lanes.bring(mut page, own, mut tally, std.u64.MAX)
             lanes.give_back(mut page, own, dash.page.Moment.resting(hour), std.u64.MAX)
+            while !lanes.laid.is_empty() { lanes.take_laid(mut page, given.catalogue, std.u64.MAX); build_page(mut page, dash.page.Moment.resting(hour), cx, design); lanes.lay(mut page, laying, 0) }
+            page.lay_beside(false)
             if is_beside {
                 lanes.took.sort()
                 say("JOB|$name|$speed|${lanes.took.len()}|${told(share_of(lanes.took, 100))}|${told(share_of(lanes.took, 95))}|${told(share_of(lanes.took, 50))}")?
             }
+            let _ = own.hold_playback(false)
+            tally.sent = [own.missing()]
             play.tell(name, page)?
+            say("TOGETHER|$name|$speed|${play.frames} pictures|${play.mixed} with widgets of more than one hour|${play.fresh} with another hour than the one before|the longest without one: ${play.stood_most} pictures")?
             for at in 0..play.tiles.len() { if play.tiles[at].turns > 0 { say("LATE|$name|$speed|${page.widgets()[at].title}|${play.tiles[at].most}|${play.tiles[at].sum / play.frames.to_i64()}|${play.tiles[at].turns}|${play.tiles[at].stood / 1_000_000}")? } }
             for at in 0..play.tiles.len() { if play.tiles[at].none > 0 { say("EMPTY|$name|$speed|${page.widgets()[at].title}|${play.tiles[at].none}|${play.tiles[at].none_most}|${page.widgets()[at].is_hidden}")? } }
             if play.is_behind() { is_wrong = true }
@@ -211,6 +240,11 @@ fn build_page(mut page: dash.page.Page, moment: dash.page.Moment, cx: widget.cor
 }
 priv fn Play.count(mut play: Play, page: dash.page.Page, hour: i32, took: u64, did: dash.page.Did, now: u64) {
     play.frames += 1
+    let hours: Vec<i32> = []
+    for at in 0..page.widgets().len() { if !page.widgets()[at].is_hidden && page.follows(at) && page.hour_of(at) is .Some(own) && !hours.contains(own) { hours.push(own) } }
+    if hours.len() > 1 { play.mixed += 1 }
+    if hours != play.last { play.fresh += 1; play.stands = 0 } else { play.stands += 1; play.stood_most = std.num.max(play.stood_most, play.stands) }
+    play.last = hours
     play.late.push(took / 1_000)
     let (asked, made) = page.turned()
     play.asked += asked

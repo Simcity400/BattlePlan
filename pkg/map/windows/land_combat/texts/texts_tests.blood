@@ -79,7 +79,17 @@ priv fn recorded_row(index: u32, token: u32) -> record.tables.domains.politics.M
     row
 }
 priv fn word(token: u32, literal: str) -> record.tables.domains.politics.LexicalTokenRow { record.tables.domains.politics.LexicalTokenRow { token, literal: std.bytes.of_str(literal) } }
-test "the definitions of a recording: the last of a name counts, two spellings of one name are refused, and a table that is not whole gives none" {
+test "a missing lexical dictionary withholds names but leaves complete modifier rows by number" {
+    let frame = record.derive.Frame.empty(24)
+    frame.put(record.derive.Held.of_rows([recorded_row(3, 8)], .Complete, .None)?)
+    let by_number = Definitions.read(frame)
+    assert (try by_number.row(3)) is .Ok(row) && row.index == 3
+    assert why(try by_number.index("made_attack")) == "the recorded lexical dictionary is incomplete"
+    frame.put(record.derive.Held.of_rows([recorded_row(3, 8)], .Truncated { missing: 1 }, .None)?)
+    let incomplete = Definitions.read(frame)
+    assert (try incomplete.row(3)).is_err()
+}
+test "the definitions of a recording: the last of a name counts and two spellings of one name are refused" {
     let frame = record.derive.Frame.empty(24)
     assert Definitions.read(frame).gap() == .Some("the recorded modifier definition table is incomplete")
     frame.put(record.derive.Held.of_rows([recorded_row(1, 5), recorded_row(2, 6), recorded_row(3, 8), recorded_row(4, 8), recorded_row(5, 0)], .Complete, .None)?)

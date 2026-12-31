@@ -776,3 +776,16 @@ test "a hook takes no memory" {
         }
     }
 }
+
+test "an undelivered contract whose cost is unreadable still records an empty delivered pool" {
+    let yard = made()
+    yard.progress(CONTRACT, 0)
+    yard.u64(CONTRACT + engine.production.PurchaseContract.COMPLETED.offset, 0)
+    let row = blank_contract(contract_id(17))
+    // Make the contract's draft cost unreadable so read_cost fails while progress and completed stay readable.
+    let holes: [(u64, u64); 1] = [(CONTRACT + engine.production.MarketLedger.DRAFT.offset + engine.production.MarketLedger.DEFINITION_COST_VALID.offset, 16)]
+    provide { engine.memory.Memory.Recorded(yard.image(holes)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let (delivered, _cost) = read_contract_total(CONTRACT, row)?
+        assert delivered == record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }
+    }
+}

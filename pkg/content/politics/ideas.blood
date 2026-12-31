@@ -38,7 +38,8 @@ pub struct Idea {
 @derive(content.kept.Keep)
 pub struct IdeaContent {
     pub tags: IdeaTags
-    priv ideas: Vec<Idea>
+    /// One `Idea` each.
+    priv ideas: content.kept.Rows
     priv by_token: std.BTreeMap<content.parser.Token, u64>
     priv order: Vec<str>
     priv laws_by_slot: std.BTreeMap<str, Vec<u64>>
@@ -548,29 +549,27 @@ priv fn IdeaContent.new(tags: IdeaTags, move ideas: Vec<Idea>, coverage: content
             laws_by_slot.insert(ideas[index].group.clone(), laws)
         }
     }
-    IdeaContent { tags: tags.clone(), ideas, by_token, order, laws_by_slot, coverage: coverage.clone(), first_files: first_files.clone() }
+    let rows = content.kept.RowsBuilder.new(ideas.len())
+    for idea in ideas { rows.push(idea) }
+    IdeaContent { tags: tags.clone(), ideas: rows.finish([]), by_token, order, laws_by_slot, coverage: coverage.clone(), first_files: first_files.clone() }
 }
 /// The names of the ideas in the order the game registers them.
 pub fn IdeaContent.tokens(idea_content: IdeaContent) -> ([str], Option<view content.parser.Gap>) from { idea_content } { (idea_content.order, idea_content.coverage.any_gap()) }
-pub fn IdeaContent.idea(idea_content: IdeaContent, token: str) -> Option<view Idea> from { idea_content } fails { content.parser.Gap } {
+pub fn IdeaContent.idea(idea_content: IdeaContent, token: str) -> Option<Idea> fails { content.parser.Gap } {
     let index = idea_content.by_token.get_cloned(content.parser.Token.c_str(token))
     if index is .Some(at) && at < idea_content.first_files.len() && idea_content.coverage.gap_before(idea_content.first_files[at]) is .Some(gap) { fail gap.to_owned() }
     if idea_content.coverage.unknown(if index is .Some(at) { "$at" } else { "" }) is .Some(gap) { fail gap.to_owned() }
-    if index is .Some(at) { .Some(idea_content.ideas[at]) } else { .None }
+    if index is .Some(at) { .Some(idea_content.ideas.take<Idea>(at)) } else { .None }
 }
-pub fn IdeaContent.laws(idea_content: IdeaContent, slot: str) -> (Vec<view Idea>, Option<view content.parser.Gap>) from { idea_content } {
-    let laws: Vec<view Idea> = []
-    for index in idea_content.laws_by_slot.get_cloned(slot) ?? [] {
-        let law: view Idea = idea_content.ideas[index]
-        laws.push(law)
-    }
+pub fn IdeaContent.laws(idea_content: IdeaContent, slot: str) -> (Vec<Idea>, Option<view content.parser.Gap>) from { idea_content } {
+    let laws = [idea_content.ideas.take<Idea>(index) for index in idea_content.laws_by_slot.get_cloned(slot) ?? []]
     (laws, idea_content.coverage.any_gap())
 }
 pub fn IdeaContent.to_static_lookup(idea_content: IdeaContent) -> StaticIdeas {
     let groups: Vec<str> = []
     let by_token: std.BTreeMap<content.parser.Token, StaticIdea> = std.BTreeMap.new()
     idea_content.by_token.for_each { token, index =>
-        let idea = idea_content.ideas[index]
+        let idea: Idea = idea_content.ideas.take(index)
         let group: u64 = groups.len()
         for at in 0..groups.len() { if groups[at] == idea.group { group = at } }
         if group == groups.len() { groups.push(idea.group.clone()) }
@@ -666,13 +665,20 @@ priv fn group_identities(words: content.script.Vocabulary, input: [u8], names: c
 /// The ideas and what they say of advisors, from the app's cache folder where it can be (`content.layers.Layers.kept`). `names`, `officers`: made of what was
 /// kept as `names` and followed as `rules`.
 pub fn kept(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, officers: [str]) -> (IdeaContent, content.names.characters.Characters) needs { content.Reading } fails { content.Failure } {
-    layers.kept_after("ideas", "2", ["names", "rules"], { stack => try without_warnings(stack, names, rules, officers) })?
+    let IdeasKept { ideas, advisors } = layers.kept_in_place_after("ideas", "3", ["names", "rules"], { stack => try without_warnings(stack, names, rules, officers) })?
+    (ideas, advisors)
 }
-priv fn without_warnings(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, officers: [str]) -> (IdeaContent, content.names.characters.Characters) needs { content.Reading } fails { content.Failure } {
+@derive(content.kept.Keep)
+priv struct IdeasKept { ideas: IdeaContent, advisors: content.names.characters.Characters }
+impl content.kept.InPlace for IdeasKept {
+    fn lift(mut x: Self) -> content.kept.Held { x.ideas.ideas.lift() }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.ideas.ideas.lay(held) }
+}
+priv fn without_warnings(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, officers: [str]) -> IdeasKept needs { content.Reading } fails { content.Failure } {
     // The rules are another list of the same program: whoever asks for its words rests on all of its lists.
     let _ = layers.words()
     let (ideas, advisors, _) = read(layers, names, rules, officers)?
-    (ideas, advisors)
+    IdeasKept { ideas, advisors }
 }
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, officers: [str]) -> (IdeaContent, content.names.characters.Characters, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
     let database = Database.new()

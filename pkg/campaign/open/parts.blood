@@ -11,8 +11,8 @@ impl std.Eq for PartAsk { fn eq(ask: PartAsk, other: PartAsk) -> bool { ask.data
 /// Whether a part that was made for this one tells the other: one part has to tell all that a question asks (`facts.all.has_part_for`), two that tell half of it each tell nothing.
 fn PartAsk.tells(told: PartAsk, asked: PartAsk) -> bool { told.dataset == asked.dataset && told.line == asked.line && told.focus.covers(asked.focus) }
 /// A part that is wanted and not there: `findings` for `asks`, the questions of the page that rest on them, never none. One pass reads for all of them (`focus`). `wholes`: findings that the datasets rest on beside them and that nobody makes in part. `awaits`: some of the datasets
-/// wait for the game's files, so that the runs cannot be put together yet. `loads`: for whoever does it, what is known of the hours of loads. `beside`: as in `HeldDue`.
-struct PartDue { findings: Vec<facts.all.Finding>, wholes: Vec<facts.all.Finding>, line: record.hour.Line, asks: Vec<PartAsk>, awaits: bool, loads: Vec<LoadTold> = [], beside: Vec<facts.all.Dataset> = [] }
+/// wait for the game's files, so that the runs cannot be put together yet. `loads`: for whoever does it, what is known of the hours of loads. `beside`: as in `HeldDue`. `at_once`: so many of its runs side by side, as memory carries them.
+struct PartDue { findings: Vec<facts.all.Finding>, wholes: Vec<facts.all.Finding>, line: record.hour.Line, asks: Vec<PartAsk>, awaits: bool, loads: Vec<LoadTold> = [], beside: Vec<facts.all.Dataset> = [], at_once: u64 = std.u64.MAX }
 /// `found`: one for each run of the recording, the last of the line with the part. `loads`: what was looked at for it and nobody had looked at before.
 struct PartTold { found: Vec<facts.all.Found>, loads: Vec<LoadTold> }
 /// Whether whoever reads it can put its runs together as well.

@@ -174,6 +174,9 @@ test "commands change an app and tell what became of it" {
             assert made.contains("\"title\":\"Mine\"") && made.contains("\"position\":2") && made.contains("\"pictured\":true")
             assert answered(["app", "page", "Nobody"], mut memory) == "page.unknown" && answered(["app", "page", "mine", "--delete"], mut memory).contains("\"position\":1")
             assert answered(["app", "show", "settings:about"], mut memory).contains("\"location\":\"settings\"") && answered(["app", "show", "settings:nothing"], mut memory) == "section.unknown"
+            assert answered(["app", "show", "simulator"], mut memory) == "simulator.disabled"
+            assert answered(["app", "show", "settings:labs", "--state"], mut memory).contains("\"settingsSection\":\"labs\"")
+            assert answered(["app", "settings", "--set", "labs.naval_simulator=on"], mut memory).contains("\"name\":\"labs.naval_simulator\",\"value\":\"on\"")
             assert answered(["app", "show", "simulator"], mut memory).contains("\"location\":\"simulator\"")
             assert answered(["app", "playback", "--play"], mut memory) == "app.noRecording" && answered(["app", "map", "--move", "1,2,3"], mut memory) == "map.notOpen"
             assert answered(["app", "wait", "--shown", "Play"], mut memory).contains("\"met\":true") && answered(["app", "type", "x"], mut memory) == "ui.notFocused"
@@ -516,5 +519,85 @@ test "check_header rejects bad files and accepts a valid recording header withou
         let wrong = try check_header("other.txt")
         let gone = try check_header("missing.battleplan")
         assert ok is .Ok(_) && wrong is .Err(_) && gone is .Err(_)
+    }
+}
+
+/// A headless page whose data is ready while widgets still fade from loading dots for `fades` turns.
+priv layer LoadingDotsFading(turns: view Mutex<u32>, fades: u32): Frames {
+    fn place() -> Place { Place { kind: .Session, session: "one", out: "out" } }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        let count = turns.with { mut n =>
+            if turn.seconds > 0.0 { n += 1 }
+            n
+        }
+        let seen = bare(800, 600)
+        seen.behind = .Analytics
+        seen.moving.is_turning = count < fades
+        seen
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "app wait --pictured waits until widgets finish fading from loading dots" {
+    let turns: Mutex<u32> = Mutex.new<u32>(0)
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let memory = Memory.nothing()
+        provide { LoadingDotsFading(turns, 3) } { assert answered(["app", "wait", "--pictured", "--timeout", "5"], mut memory).contains("\"met\":true") }
+    }
+    assert Mutex.into_inner(move turns) >= 3
+}
+
+/// A headless page that finishes loading only after `left` real turns, or shows `label` after 1 real turn.
+priv layer LoadingOnTurn(left: view Mutex<u32>, turns: view Mutex<u32>, is_window: bool, label: Option<str>): Frames {
+    fn place() -> Place { if is_window { a_window() } else { Place { kind: .Session, session: "one", out: "out" } } }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        let remaining = left.with { mut n =>
+            if !turn.is_only_look {
+                turns.with { mut c => c += 1 }
+                if n > 0 { n -= 1 }
+            }
+            n
+        }
+        let seen = bare(800, 600)
+        seen.behind = .Analytics
+        if remaining > 0 {
+            seen.awaited = [waits("Economy", "still loading")]
+        } else if label is .Some(name) && turn.look.is_ui_wanted {
+            seen.ui = [Node { role: "button", name: name.clone(), rect: [0.0f32, 0.0f32, 80.0f32, 24.0f32], is_visible: true, depth: 0 }]
+        }
+        seen
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "zero-timeout app wait advances one turn per poll in a headless session without disturbing a window" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let (left, turns): (Mutex<u32>, Mutex<u32>) = (Mutex.new<u32>(2), Mutex.new<u32>(0))
+        let memory = Memory.nothing()
+        provide { LoadingOnTurn(left, turns, false, .None) } {
+            let first = answered(["app", "wait", "--pictured", "--timeout", "0"], mut memory)
+            let second = answered(["app", "wait", "--pictured", "--timeout", "0"], mut memory)
+            assert first.contains("timeout") && second.contains("\"met\":true")
+        }
+        let (rem, ran) = (Mutex.into_inner(move left), Mutex.into_inner(move turns))
+        assert rem == 0 && ran == 2
+
+        let (shown_left, shown_turns): (Mutex<u32>, Mutex<u32>) = (Mutex.new<u32>(1), Mutex.new<u32>(0))
+        provide { LoadingOnTurn(shown_left, shown_turns, false, .Some("Ready")) } {
+            assert answered(["app", "wait", "--shown", "Ready", "--timeout", "0"], mut memory).contains("\"met\":true")
+        }
+        let (s_rem, s_ran) = (Mutex.into_inner(move shown_left), Mutex.into_inner(move shown_turns))
+        assert s_rem == 0 && s_ran == 1
+
+        let (win_left, win_turns): (Mutex<u32>, Mutex<u32>) = (Mutex.new<u32>(2), Mutex.new<u32>(0))
+        provide { LoadingOnTurn(win_left, win_turns, true, .None) } {
+            assert answered(["app", "wait", "--pictured", "--timeout", "0"], mut memory).contains("timeout")
+        }
+        let (w_rem, w_ran) = (Mutex.into_inner(move win_left), Mutex.into_inner(move win_turns))
+        assert w_rem == 2 && w_ran == 0
     }
 }

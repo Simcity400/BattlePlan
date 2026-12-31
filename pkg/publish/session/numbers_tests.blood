@@ -651,3 +651,46 @@ test "a collector's last words speak of the branch that the recording has" {
     assert [range.branch for range in lost.in_recording([begun(1, 2), begun(2, 2)], [], 0).ranges] == [1u64, 2]
     assert [range.branch for range in lost.in_recording([begun(1, 1)], [], 6).ranges] == [7u64, 2]
 }
+
+test "two recordings of one game loading the same save stay separate even when the first missed its opening hour" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for live in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("alike-missed-first")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+            // Recording 1 loaded at hour 3, missed hour 3, and recorded hours 4..8.
+            lay(one, 0, 7, [publish.made.Stretch { began: .Some(after(3)), ..stretch(1, 4, 5, 71) }], true)?
+            let _ = end_whole(one)?
+            // The next recording begins before the first hour that survived in the other.
+            lay(two, 0, 7, [stretch(1, 3, 8, 71)], !live)?
+            if live {
+                let segment = sys.files.join(two.campaign(CAMPAIGN), "columnar.0.1.h4j")
+                let whole = std.sys.Fs.read(segment)?
+                std.sys.Fs.write(segment, whole[..borders(whole)[2]].to_vec())?
+                let _ = read_along(two)?
+                std.sys.Fs.write(segment, whole)?
+            }
+            let path = end_whole(two)?
+            assert runs_in(path)? == [(1, 7, 4, 5), (2, 7, 3, 8)]
+            assert publish.made.count_right_hours(path)? == 13
+            remove_names(one)?
+        }
+    }
+}
+
+test "two recordings of one game finalized out of order keep parentage when the later recording has a higher load mark" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("same-game-turned")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, two) = (session_at(folder.path(), "1"), session_at(folder.path(), "2"))
+        lay(one, 0, 7, [stretch(1, 0, 10, 0), saved_on(stretch(2, 8, 4, 71), 1)], true)?
+        lay(two, 0, 7, [stretch(1, 8, 4, 72)], true)?
+        // Finalize the second recording before the first (manual dev finalize out of order).
+        let _ = end_whole(two)?
+        let path = end_whole(one)?
+        assert runs_in(path)? == [(1, 7, 8, 4), (2, 7, 0, 10), (3, 7, 8, 4)]
+        let branches = records_of(path)?.branches
+        assert branches.len() == 3 && branches[2].id == 3 && branches[2].parent == .Probable { branch: 2, hour: after(8) }
+        remove_names(one)?
+    }
+}

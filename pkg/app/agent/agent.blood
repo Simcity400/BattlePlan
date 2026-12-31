@@ -195,6 +195,7 @@ fn answer_here(request: agent.request.Request, asker: Asker, version: str) -> ag
     match name {
         "schema" => replied(try schema(request, version))
         "library list" => replied(try library_list(request))
+        "recording upgrade" => replied(try recording_upgrade(request, asker))
         "recording info" | "recording branches" => app.data.recording_details(request)
         "data datasets" | "data describe" | "data read" | "data export" => app.data.run(request, Asker { program: .Some(version), ..asker })
         "render" | "export" => film(request, asker, .None, .None)
@@ -312,10 +313,36 @@ priv fn entry_json(entry: settings.library.Entry) -> std.json.Value needs { std.
         }
     }
     let members: Vec<(str, std.json.Value)> = [
-        ("bytes", game.json.of_u64(bytes)), ("id", game.json.of_text(entry.id.text)), ("modified", if modified is .Some(at) { game.json.of_text(agent.sessions.iso(at)) } else { .Null }), ("name", game.json.of_text(entry.name)), ("path", game.json.of_text(path)),
+        ("bytes", game.json.of_u64(bytes)), ("format", game.json.of_text(format_word(entry.format))), ("id", game.json.of_text(entry.id.text)), ("modified", if modified is .Some(at) { game.json.of_text(agent.sessions.iso(at)) } else { .Null }), ("name", game.json.of_text(entry.name)), ("path", game.json.of_text(path)),
     ]
     if unread is .Some(why) { members.push(("unread", game.json.of_text(why))) }
     game.json.object(move members)
+}
+
+priv fn format_word(format: settings.library.Format) -> str { match format { .UpToDate => "current", .Older => "older", .Upgradable(_) => "upgradable", .TooOld => "tooOld", .Newer => "newer", .Unknown => "unknown" } }
+/// Brings one recording to the format of today, in place.
+priv fn recording_upgrade(request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside } fails { agent.Failure } {
+    let path = recording_of(request)?
+    let format = match record.file.standing(path) ?? fail agent.Failure.usage("recording.notARecording", record.file.Refused.NotARecording.text()) {
+        .UpToDate => {
+            let bytes = (std.sys.Fs.stat(path) catch { refused => fail agent.Failure.failed("recording.unreadable", at_path(path, refused)) }).len
+            return upgraded_json(path, false, bytes, bytes, 0)
+        }
+        .Newer { .. } => fail agent.Failure.failed("recording.newerFormat", record.file.Refused.NewerFormat.text())
+        .TooOld { format: own } => fail agent.Failure.failed("recording.olderFormat", record.file.Refused.OlderFormat { format: own }.text())
+        .Older { format: own } => own
+    }
+    if !publish.live.can_upgrade(format) { fail agent.Failure.refused("recording.notUpgradable", "This recording opens as it is, but its format can't be upgraded.") }
+    let (done, ms) = provide { publish.Outside } {
+        app.turn.upgrade_telling(path, { => asker.is_cancelled() }, { bytes, of, _ms => asker.progress(game.json.object([("done", game.json.of_u64(bytes)), ("of", game.json.of_u64(of)), ("what", game.json.of_text("bytes"))])) })
+    }
+    match done {
+        .Ok(file) => upgraded_json(path, true, file.before, file.after, ms)
+        .Err(why) => fail if app.turn.why_not_upgraded(why) is .Some(words) { agent.Failure.failed("recording.notUpgraded", words) } else { cancelled() }
+    }
+}
+priv fn upgraded_json(path: str, is_new: bool, before: u64, after: u64, ms: u64) -> std.json.Value {
+    game.json.object([("bytes", game.json.of_u64(after)), ("bytesBefore", game.json.of_u64(before)), ("path", game.json.of_text(path)), ("seconds", game.json.of_f64(ms.to_f64() / 1_000.0)), ("upgraded", game.json.of_bool(is_new))])
 }
 
 /// What `battleplan-cli` starts this program with, so that it answers as the command line.

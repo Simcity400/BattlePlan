@@ -2,7 +2,7 @@
 /// would sweep the run for them again.
 namespace record.write
 
-priv const MISSING_NAME: str = "findings.missing"
+const MISSING_NAME: str = "findings.missing"
 
 fn push_left_out(mut out: std.bytes.Bytes, all: [LeftOut]) {
     record.codec.push_varint_u64(mut out, all.len())

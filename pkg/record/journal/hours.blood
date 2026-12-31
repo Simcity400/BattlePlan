@@ -194,11 +194,21 @@ priv fn RunWriter.check(mut writer: RunWriter, table: record.tables.Table, told:
         .Truncated { rows, missing } => {
             record.frame.check_table(table, rows)?
             rows.check()?
-            rows.check_told([])?
+            let gap = event_order_bit(table)
+            if gap == 0 { rows.check_told([])? } else { rows.check_told(Vec.filled(rows.len(), gap))? }
             if missing == 0 { fail invalid("truncated table has no missing rows") }
         }
         .Unavailable { reason } => if reason.is_empty() { fail invalid("unavailable table needs a reason") }
         .NotRead | .NotRecorded => ()
+    }
+}
+
+/// The two event tables in a spool written before the common order was recorded.
+priv fn event_order_bit(table: record.tables.Table) -> u64 {
+    match table {
+        .MapEvents => 1u64 << record.frame.EARLIER_MAP
+        .NuclearStrikes => 1u64 << record.frame.EARLIER_STRIKE
+        _ => 0
     }
 }
 
@@ -212,7 +222,16 @@ priv fn Lane.find(mut lane: Lane, rows: record.tables.TableRows, kept: [u64], is
     lane.writer.thaw()
     if !is_whole { lane.writer.index_keys() } else if lane.by_key is .Unknown { lane.by_key = .Known(lane.writer.table().slots_by_key()) }
     let by_key: Option<[u32]> = if is_whole && lane.by_key is .Known(slots) { .Some(slots.view_of()) } else { .None }
-    if rows.find_told(kept, by_key, lane.writer.table(), texts, mut lane.found)? { return }
+    if rows is .IndustrialOrganisationPolicies(policies) {
+        // The size requirement, funds gain and policy cooldown can each fail for just one country.
+        if record.rows.find_with_gaps(policies, kept, by_key, lane.writer.table(), texts, mut lane.found, 0b11100)? { return }
+    } else if rows is .CountryTemplateState(countries) {
+        if record.rows.find_with_gaps(countries, kept, by_key, lane.writer.table(), texts, mut lane.found, 1u64 << 5)? { return }
+    } else if rows is .MapEvents(events) {
+        if record.rows.find_with_gaps(events, kept, by_key, lane.writer.table(), texts, mut lane.found, event_order_bit(.MapEvents))? { return }
+    } else if rows is .NuclearStrikes(strikes) {
+        if record.rows.find_with_gaps(strikes, kept, by_key, lane.writer.table(), texts, mut lane.found, event_order_bit(.NuclearStrikes))? { return }
+    } else if rows.find_told(kept, by_key, lane.writer.table(), texts, mut lane.found)? { return }
     rows.check()?
     rows.check_told(kept)?
     fail invalid("a row that can't be recorded")

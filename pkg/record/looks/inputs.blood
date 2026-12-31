@@ -169,7 +169,7 @@ fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules
     let raw = record.file.raw_bytes_of([place.parts[0].section.extent for place in places]) / 5
     let group_at: Vec<u64> = []
     for i in 0..found.wanted.len() { for _ in 0..found.wanted[i].keep.parts() { group_at.push(found.group_of[i]) } }
-    let read = std.tasks.run_workers(record.file.readers_for(raw, jobs.len())) { _worker => read_jobs(container, found, rules, due, jobs, next, stop, lately) }
+    let read = std.tasks.run_workers(record.file.readers_for(raw, jobs.len())) { _worker => read_jobs(container, found, rules, if from == to { .Some(from) } else { .None }, due, jobs, next, stop, lately) }
     let _ = std.sync.Atomic.into_inner(move next)
     stop.check()?
     let all: Vec<Read> = []
@@ -194,7 +194,7 @@ fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules
 }
 
 /// Takes one job after the other until none is left, or until somebody asks to stop.
-priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules, due: Vec<u32>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>, stop: record.write.Stop, lately: Option<view record.file.Shelf>) -> (Vec<Read>, record.file.Unpacked) needs { record.file.Reading } {
+priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules, only: Option<i32>, due: Vec<u32>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>, stop: record.write.Stop, lately: Option<view record.file.Shelf>) -> (Vec<Read>, record.file.Unpacked) needs { record.file.Reading } {
     let walker = container.walker()
     defer walker.close()
     let (room, sides) = (Room.new(), SidesHeard.new())
@@ -220,7 +220,7 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
             let (first, last) = (epoch.place.entry.first, epoch.place.entry.last)
             let extent = epoch.place.parts[0].section.extent
             if lately is .Some(shelf) { walker.begin_on(extent, shelf) }
-            let made = try read_epoch(container, epoch.place, epoch.chunks, wanted, rules, mut walker, mut room, mut sides)
+            let made = try read_epoch(container, epoch.place, epoch.chunks, wanted, rules, only, mut walker, mut room, mut sides)
             if lately is .Some(shelf) { walker.note(extent, shelf, mut unpacked) }
             match move made {
                 .Ok(parts) => {
@@ -236,30 +236,42 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
     }
 }
 
-priv fn read_epoch(container: record.file.Container, place: record.file.EpochPlace, chunks: record.file.Chunks, wanted: Input, rules: Rules, mut walker: record.file.Walker, mut room: Room, mut sides: SidesHeard) -> Vec<Stretch> needs { record.file.Reading } fails { record.file.Refused } {
+/// `only`: the one hour that is asked for. Its cells stand for the whole epoch then, for no other hour is looked at.
+priv fn read_epoch(container: record.file.Container, place: record.file.EpochPlace, chunks: record.file.Chunks, wanted: Input, rules: Rules, only: Option<i32>, mut walker: record.file.Walker, mut room: Room, mut sides: SidesHeard) -> Vec<Stretch> needs { record.file.Reading } fails { record.file.Refused } {
+    let (first, last) = if only is .Some(hour) { (hour, hour) } else { (place.entry.first, place.entry.last) }
     if wanted.keep == .Sides {
-        sides.begin(place.entry.first, place.entry.last)
-        walker.tell(container, place, chunks, mut sides)?
+        sides.begin(first, last)
+        walker.tell_of(container, place, chunks, only, mut sides)?
         return sides.stretches(mut room)?
     }
     if wanted.keep == .Countries {
-        let heard = CountriesHeard.over(place.entry.first, place.entry.last)
-        walker.tell(container, place, chunks, mut heard)?
+        let heard = CountriesHeard.over(first, last)
+        walker.tell_of(container, place, chunks, only, mut heard)?
         return heard.stretches(mut room)?
     }
     if wanted.keep is .Crate { exact } {
-        let heard = CrateHeard { trace: record.file.Trace.over(place.entry.first, place.entry.last), now: [], rules, step: wanted.step, exact }
-        walker.tell(container, place, chunks, mut heard)?
+        let heard = CrateHeard { trace: record.file.Trace.over(first, last), now: [], rules, step: wanted.step, exact }
+        walker.tell_of(container, place, chunks, only, mut heard)?
         return [room.lay_out(heard.trace, .Numbers)?]
     }
     if wanted.keep == .ThisHour {
-        let heard = HourHeard.over(place.entry.first, place.entry.last)
-        walker.tell(container, place, chunks, mut heard)?
+        let heard = HourHeard.over(first, last)
+        walker.tell_of(container, place, chunks, only, mut heard)?
         heard.end()
         return [room.lay_out(heard.trace, .Numbers)?]
     }
+    if only is .Some(hour) {
+        let trace = record.file.Trace.over(first, last)
+        trace.opened(walker.at(container, place, hour, chunks)?, hour)
+        return [room.lay_out(trace, wanted.keep)?]
+    }
     walker.walk(container, place, chunks)?
     [room.lay_out(walker.trace, wanted.keep)?]
+}
+
+/// Tells of every cell of the epoch, or of those at `only` one hour as if it opened there.
+priv fn record.file.Walker.tell_of<W: record.file.Watcher>(mut walker: record.file.Walker, container: record.file.Container, place: record.file.EpochPlace, chunks: record.file.Chunks, only: Option<i32>, mut heard: W) needs { record.file.Reading } fails { record.file.Refused } {
+    if only is .Some(hour) { heard.opened(walker.at(container, place, hour, chunks)?, hour) } else { walker.tell(container, place, chunks, mut heard)? }
 }
 
 /// A trace row by row, with as much of its cells as the input keeps.

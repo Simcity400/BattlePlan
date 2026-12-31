@@ -13,6 +13,16 @@ __declspec(thread) u64 core_anchor;
 __declspec(thread) u32 core_refused_while_running;
 __declspec(thread) u64 core_refused_bytes;
 _Atomic(u32) core_was_refused, core_gone;
+__declspec(thread) u32 core_phase;
+__declspec(thread) i64 core_attempted_hour = NO_HOUR;
+static char last_step[256];
+static i64 last_step_count;
+static int step_calls;
+void core_step(const char *step, const char *more, i64 count) {
+    snprintf(last_step, sizeof last_step, "%s%s", step ? step : "", more ? more : "");
+    last_step_count = count;
+    step_calls++;
+}
 static char status[4096];
 static int bad_witness;
 u32 core_file_write(u32 file, const uint8_t *text, size_t length) {
@@ -23,10 +33,14 @@ u32 core_file_write(u32 file, const uint8_t *text, size_t length) {
 }
 void core_panicked(const char *what, const char *text) { (void)what; (void)text; }
 int blood_cdylib_last_trap(void) { return 1; }
-const char *blood_last_trap_msg(void) { return "a different failure"; }
+static const char *trap_msg = "a different failure";
+const char *blood_last_trap_msg(void) { return trap_msg; }
 u32 core_ask(void *function, void *argument, u64 *anchor) {
-    (void)anchor;
-    return ((u32 (*)(void *))function)(argument);
+    u64 prev = *anchor;
+    *anchor = (u64)(uintptr_t)&prev;
+    u32 answer = ((u32 (*)(void *))function)(argument);
+    *anchor = prev;
+    return answer;
 }
 static u32 recovered(void *unused) {
     (void)unused;
@@ -36,6 +50,28 @@ static u32 recovered(void *unused) {
     return 1;
 }
 static u32 another_trap(void *unused) { (void)unused; return 0; }
+static u32 nested_ok(void *unused) { (void)unused; return 1; }
+static u32 outer_refused_then_nested_then_traps(void *unused) {
+    (void)unused;
+    core_refused_bytes = 256;
+    core_refused_while_running = 1;
+    atomic_store(&core_was_refused, 1);
+    core_try(nested_ok, NULL, "a nested call");
+    return 0;
+}
+static u32 second_trap_check(void *unused) {
+    (void)unused;
+    trap_msg = "second trap in check";
+    return 0;
+}
+static u32 second_trap_oom_check(void *unused) {
+    (void)unused;
+    core_refused_bytes = 512;
+    core_refused_while_running = 1;
+    atomic_store(&core_was_refused, 1);
+    trap_msg = "second oom trap in check";
+    return 0;
+}
 static int refuse_at, refuse_more, refusals;
 void *core_zeroed(size_t size) {
     if (refuse_at && !--refuse_at) {
@@ -474,12 +510,65 @@ int main(void) {
     expect(!core_answer(another_trap, NULL, "the second reading") && !bad_witness &&
            !strcmp(words, "the second reading: a different failure"), "an unrelated trap on the same thread has its own cause");
     atomic_store(&core_stopped, RUNNING);
+    words[0] = 0;
+    bad_witness = 0;
+    trap_msg = "outer trap after refusal";
+    expect(!core_answer(outer_refused_then_nested_then_traps, NULL, "the outer call") &&
+           core_refused_bytes == 256 && bad_witness == 1 &&
+           !strcmp(words, "the outer call: outer trap after refusal"),
+           "a nested core_try preserves the outer refusal for its witness");
+    atomic_store(&core_stopped, RUNNING);
+    words[0] = 0;
+    bad_witness = 0;
+    core_refused_bytes = 0;
+    trap_msg = "the first cause";
+    expect(!core_outlives_trap("the recorder's questions", second_trap_check) &&
+           bad_witness == 0 && !strcmp(words, "the recorder's questions: the first cause"),
+           "a same-thread second trap in core_outlives_trap keeps the first cause");
+    atomic_store(&core_stopped, RUNNING);
+    words[0] = 0;
+    bad_witness = 0;
+    core_refused_bytes = 0;
+    trap_msg = "the first cause before oom";
+    expect(!core_outlives_trap("the recorder's questions", second_trap_oom_check) &&
+           bad_witness == 1 && !strcmp(words, "the recorder's questions: the first cause before oom"),
+           "a second trap on memory refusal witnesses it while keeping the first cause");
+    trap_msg = "a different failure";
+    atomic_store(&core_stopped, RUNNING);
     many_tell_at_once();
     atomic_store(&core_stopped, TRAPPED);
     const char *detail = "B\xc3\xa9la: \"C:\\maps\"\n";
     core_explain(TRAPPED, (const uint8_t *)detail, strlen(detail));
+    frame_in_hand = 1;
+    hours_in_hand = 0;
+    core_frame_is_written();
     core_tell_plainly(7, 0);
+    char total[64];
+    snprintf(total, sizeof total, "\"hours\":%llu,", (unsigned long long)frames_written);
+    expect(frames_written > hours.written && strstr(status, total) != NULL, "the fallback status counts the hour at load");
     expect(strstr(status, "\"error\":\"B\xc3\xa9la: \\\"C:\\\\maps\\\"\\u000a\"") != NULL,
            "the fallback status preserves UTF-8, quotes, slashes and control characters");
+    Account a;
+    core_account(&a);
+    char wanted[128];
+    snprintf(wanted, sizeof wanted, "\"dropped_frames\":%llu,\"capture\":{\"hours_lost_to_load\":%llu}}",
+             (unsigned long long)(a.lost > a.lost_to_load ? a.lost - a.lost_to_load : 0),
+             (unsigned long long)a.lost_to_load);
+    expect(a.lost_to_load > 0 && strstr(status, wanted) != NULL,
+           "the fallback status excludes hours lost to a save load from dropped_frames and reports them separately");
+    core_phase = P_ACQUISITION;
+    core_attempted_hour = 42;
+    step_calls = 0;
+    last_step[0] = 0;
+    last_step_count = 0;
+    core_reading_begins();
+    core_reading_refused(64);
+    expect(core_reading_settle_answer(UNREADABLE, 0) == UNREADABLE && step_calls == 0,
+           "a non-memory unreadable hour does not blame an earlier recoverable refusal");
+    expect(core_reading_settle_answer(NO_ROOM, 1) == UNREADABLE && step_calls == 0,
+           "a torn hour does not blame an earlier refusal");
+    expect(core_reading_settle_answer(NO_ROOM, 0) == UNREADABLE && step_calls == 1 &&
+           !strcmp(last_step, "reading_refused_bytes at 42:") && last_step_count == 64,
+           "an hour given up for memory names the refused bytes");
     return failures != 0;
 }

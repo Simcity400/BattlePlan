@@ -208,7 +208,11 @@ priv fn Panels.drop_kept(mut panels: Panels) {
 pub fn Panels.each_picture(mut panels: Panels, visit: (mut collector.raw.Picture) -> ()) { panels.asker.each_picture(visit) }
 /// What the divisions of the hour before went by, as it is now. Lent to the jobs, until `Asker.takes_back`.
 priv fn Panels.ask(mut panels: Panels, hour: Hour) -> Said needs { collector.core.Reading } {
-    if hour.has_status { panels.asker.ask(panels.parts, hour.at.game) }
+    if hour.has_status {
+        let withheld = std.mem.replace(mut panels.withheld, collector.memory.Withheld.nothing())
+        withheld.reading(.DivisionStatus, { => panels.asker.ask(panels.parts, hour.at.game) })
+        panels.withheld = move withheld
+    }
     std.mem.replace(mut panels.asker.said, Said.nothing())
 }
 /// Nothing can be told of any division.
@@ -223,7 +227,10 @@ priv fn Panels.lay(mut panels: Panels, census: collector.divisions.Census, hour:
         .Rows(_) => {
             if lay_out(mut panels.parts, census.seeds, mut panels.gone) { panels.is_indexed = false }
             for part in mut panels.parts { part.found = Found.nothing() }
-            if hour.has_status { panels.asker.ask_orders(census.seeds) }
+            if hour.has_status {
+                panels.asker.ask_orders(census.seeds)
+                panels.asker.ask_supplies(census.seeds)
+            }
             return true
         }
         .Partial { .. } => panels.refuse("division census truncated")
@@ -446,8 +453,8 @@ priv fn Panels.told(panels: Panels, mut held: TellHeld, at: collector.projection
     let others = panels.others()
     // Either a transport order or a sailing leg can change the row without any change to the division.
     let carried: Vec<bool> = [panels.kept(row).leg.is_some() || (if transports is .Some(all) { transport_of(all, panels.position(row), panels.kept(row).division).is_some() } else { false }) for row in panels.rows]
-    held.movement.expects(if held.had_speeds == has_speeds { with(asked(others, MOVES | OTHER), held.carried, carried) } else { .None })
-    held.movement.only_runs(only(others, MOVES, held.carried, carried))
+    held.movement.expects(if held.had_speeds == has_speeds { with(asked(others, MOVES | OTHER_WAY), held.carried, carried) } else { .None })
+    held.movement.only_runs(only(others, MOVES, OTHER_WAY, held.carried, carried))
     held.had_speeds = has_speeds
     held.carried = move carried
     let movement = held.movement.tell_running(stretch.at(.DivisionMovement, at.hour), panels.outcome(panels.refusals.movement), panels.rows, MARCHING, { row, mut running =>
@@ -461,10 +468,10 @@ priv fn Panels.told(panels: Panels, mut held: TellHeld, at: collector.projection
 
     let status_outcome = panels.outcome(panels.refusals.status)
     let slowed: Vec<bool> = [speeds.combat_movement(panels.position(row), panels.kept(row).division) != .Some(.None) for row in panels.rows]
-    held.status.expects(if held.was_led == panels.is_led { with(asked(others, LIVES | OTHER), held.slowed, slowed) } else { .None })
-    held.status.only_runs(only(others, LIVES, held.slowed, slowed))
-    held.stats.expects(asked(others, OTHER))
-    held.land.expects(asked(others, OTHER))
+    held.status.expects(if held.was_led == panels.is_led { with(asked(others, LIVES | OTHER_STATE), held.slowed, slowed) } else { .None })
+    held.status.only_runs(only(others, LIVES, OTHER_STATE, held.slowed, slowed))
+    held.stats.expects(asked(others, OTHER_SUMS))
+    held.land.expects(asked(others, OTHER_MEN))
     held.was_led = panels.is_led
     held.slowed = move slowed
     let status = held.status.tell_running(stretch.at(.DivisionStatus, at.hour), status_outcome, panels.rows, RUNNING, { row, mut running =>
@@ -498,11 +505,11 @@ priv fn Panels.others(panels: Panels) -> Option<Vec<u8>> {
 }
 /// Of whom something of this may be another one.
 priv fn asked(others: Option<Vec<u8>>, what: u8) -> Option<Vec<bool>> { if others is .Some(all) { .Some([one & what != 0 for one in all]) } else { .None } }
-/// Of whom nothing but this may be, unless something of others stood in his row before or stands there now.
-priv fn only(others: Option<Vec<u8>>, what: u8, before: [bool], now: [bool]) -> Vec<bool> {
+/// Of whom this may be and nothing that is `more`, unless something of others stood in his row before or stands there now.
+priv fn only(others: Option<Vec<u8>>, what: u8, more: u8, before: [bool], now: [bool]) -> Vec<bool> {
     let .Some(all) = others else { return [] }
     if before.len() != all.len() || now.len() != all.len() { return [] }
-    Vec.from_fn(all.len()) { i => all[i] & OTHER == 0 && all[i] & what != 0 && !before[i] && !now[i] }
+    Vec.from_fn(all.len()) { i => all[i] & more == 0 && all[i] & what != 0 && !before[i] && !now[i] }
 }
 /// The same with those that had something of others in their rows before, or have it now.
 priv fn with(others: Option<Vec<bool>>, before: [bool], now: [bool]) -> Option<Vec<bool>> {

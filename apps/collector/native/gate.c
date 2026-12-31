@@ -203,7 +203,10 @@ static int flush_is_felt(void) { return 1; }
 
 static u32 close_gate(u32 whose) {
     u32 open = 0, closing = atomic_fetch_add(&closings, CLOSINGS_APART) | IS_SHUT_NOW | whose;
-    return atomic_compare_exchange_strong(&core_gate, &open, closing) ? closing : 0;
+    if (whose == OF_A_STOP) atomic_store(&for_a_stop, closing);
+    if (atomic_compare_exchange_strong(&core_gate, &open, closing)) return closing;
+    if (whose == OF_A_STOP) atomic_store(&for_a_stop, 0);
+    return 0;
 }
 static int open_gate(u32 closing) {
     if (is_reader && atomic_load(&core_gate) == closing) atomic_store(&answered, answers);
@@ -227,9 +230,12 @@ static int others_inside(const Thread *held) {
         if (t != held && atomic_load(&t->inside)) return 1;
     return 0;
 }
-static int all_get_on(const Thread *held, f64 most_ns) {
-    for (Thread *t = atomic_load(&core_threads); t; t = t->next)
-        if (t != held && atomic_load(&t->inside) && !core_gets_on(t, most_ns)) return 0;
+static int all_get_on(const Thread *held, f64 most_ns, int had_two_ticks) {
+    for (Thread *t = atomic_load(&core_threads); t; t = t->next) {
+        if (t == held || !atomic_load(&t->inside)) continue;
+        int asleep = core_sleeps(t);
+        if (asleep > 0 || (asleep < 0 && had_two_ticks) || !core_gets_on(t, most_ns)) return 0;
+    }
     return 1;
 }
 static void help_them_out(const Thread *held) {
@@ -262,9 +268,27 @@ static u32 look_for_writers(u32 placement, const Thread *held) {
         u64 at = now();
         if (!hinders_since && (core_waiting() || !may_read())) hinders_since = at;
         u64 hinders = hinders_since ? at - hinders_since : 0;
-        if (hinders > patience && (hinders > longest || !all_get_on(held, most_ns))) return STILL_IN;
+        if (hinders > patience && (hinders > longest || !all_get_on(held, most_ns, hinders >= most))) return STILL_IN;
         if (others_inside(held)) until_somebody_stirs(hinders_since ? LOOKS_US : 0);
     }
+}
+static int inside_callback(const Thread *held) {
+    for (Thread *t = atomic_load(&core_threads); t; t = t->next)
+        if (t != held && atomic_load(&t->in_callback)) return 1;
+    return 0;
+}
+static int can_pass(const Thread *held) {
+    atomic_store(&reads_past, 1);
+    FlushProcessWriteBuffers();
+    if (!inside_callback(held)) return may_read();
+    u64 since = GetTickCount64();
+    DWORD ticks = core_two_ticks();
+    while (inside_callback(held)) {
+        if (!may_read()) return 0;
+        if (GetTickCount64() - since >= ticks) { go_without(); return 0; }
+        until_somebody_stirs(500);
+    }
+    return may_read();
 }
 static u32 writers_are_out(u32 placement) {
     const Thread *held = placement == HELD ? atomic_load(&stands_still) : NULL;
@@ -273,9 +297,10 @@ static u32 writers_are_out(u32 placement) {
     atomic_store(&looks_at_writers, 1);
     FlushProcessWriteBuffers();
     u32 out = look_for_writers(placement, held);
+    if (last && (halfway || out == STILL_IN)) out = can_pass(held) ? PAST_THEM : STILL_IN;
     atomic_store(&looks_at_writers, 0);
     core_helped_out();
-    return last && (halfway || out == STILL_IN) ? PAST_THEM : out;
+    return out;
 }
 u32 core_reads_past(const Thread *t) { return atomic_load(&reads_past) && t != atomic_load(&stands_still); }
 
@@ -321,7 +346,7 @@ static void read_hour(u32 placement, u32 closing) {
     core_moves();
     core_attempted_hour = core_hour_waiting();
     if (out != STILL_IN && core_wrote_since()) core_hour_is_late(LATE);
-    if (out == PAST_THEM) { atomic_store(&reads_past, 1); core_hour_is_late(HALF_DONE); core_mark_everything(); }
+    if (out == PAST_THEM) { core_hour_is_late(HALF_DONE); core_mark_everything(); }
     if (out == STILL_IN) {
         atomic_fetch_add(&refused, 1);
         if (placement == BESIDE && atomic_load(&kept_waiting)) answers = atomic_load(&answered);
@@ -332,7 +357,7 @@ static void read_hour(u32 placement, u32 closing) {
         u32 answer = core_try(core_read, &capture, "reading an hour");
         int is_broken = !answer && !core_is_gone() && core_outlives_reading("reading an hour");
         if (is_broken) answer = core_frame_is_staged() ? STAGED : UNREADABLE;
-        else if (answer == UNREADABLE && !is_torn) core_reading_gave_up();
+        else answer = core_reading_settle_answer(answer, is_torn);
         atomic_store(&reads_behind, 0);
         core_attempted_hour = NO_HOUR;
         if (is_torn || (atomic_load(&core_gate) != closing && !atomic_load(&telling))) answer = answer ? UNREADABLE : answer;
@@ -357,8 +382,8 @@ void core_gate_take(void) {
         for (u32 turn; turn = atomic_load(&turns), !(closing = close_gate(OF_A_STOP));) if (atomic_load(&core_gate)) help_or_wait(turn, NULL);
         atomic_fetch_sub(&waiting, 1);
     }
-    atomic_store(&for_a_stop, closing);
 }
+u32 hooks_gate_closed(void) { return (atomic_load(&core_gate) & OF_A_STOP) != 0; }
 void core_gate_give(void) { open_gate(atomic_exchange(&for_a_stop, 0)); }
 
 static u32 hour_waits(void) { return atomic_load(&core_hour_waits); }
@@ -380,10 +405,12 @@ static int has_room_to_read(void) {
     core_stop(FAILED, "reading an hour", "no thread of ours can read, and the game's own has too little left of its stack");
     return 0;
 }
+static void comes_back(void);
 static void read_alone(u32 (*waits)(void)) {
     if (waits() && may_read() && !has_room_to_read()) return;
     u32 closing = close_gate(0);
     if (closing && may_read() && waits() && !atomic_load(&telling)) { read_hour(HELD, closing); has_told(); } else open_gate(closing);
+    if (closing && atomic_load(&core_lapsed)) comes_back();
 }
 static int leaves_unread(void) {
     if (!atomic_load(&goes_without)) return 0;
@@ -548,8 +575,8 @@ u32 core_reader_start(void) {
     list_calls(call_helpers);
     void slots_turn_away(void (*how)(void));
     slots_turn_away(core_turn_away);
-    void slots_when_held_up(void (*how)(void));
-    slots_when_held_up(held_up);
+    void slots_when_held_up(void (*pauses)(void), void (*waits)(void), void (*waited)(void));
+    slots_when_held_up(held_up, core_side_waits, core_side_waited);
     reader = core_thread(run_reader);
     if (!reader) return 0;
     if (can_be_raised()) return 1;

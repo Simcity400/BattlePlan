@@ -20,6 +20,7 @@ fn numbered(picture: map.gui.files.PictureId, begin: u32) -> map.gui.files.Pictu
 @derive(Copy, Eq)
 struct Stack {
     texture: wgpu.Texture
+    size: [u32; 2]
     /// All its layers.
     view_: wgpu.TextureView
     /// What the view gives.
@@ -167,7 +168,54 @@ priv fn NewPictures.put_stack(mut pictures: NewPictures, card: wgpu.Card, mut up
         if shape.unpacks { uploads.unpack(card, texture, layer.to_u32(), picture, map.base.format_of(picture.format, .Linear)?)? } else { uploads.fill(card, texture, layer.to_u32(), picture, shape.format)? }
         pictures.places[members[layer]] = Place { stack: pictures.stacks.len().to_u32(), layer: layer.to_u32() }
     }
-    pictures.stacks.push(Stack { texture, view_, format: shape.format, mips: shape.mips, layers, used: layers, bytes: shape.bytes() * layers.to_u64() })
+    pictures.stacks.push(Stack { texture, size: [shape.width, shape.height], view_, format: shape.format, mips: shape.mips, layers, used: layers, bytes: shape.bytes() * layers.to_u64() })
+}
+
+/// Keep the bindings of the other sprites on a sheet. Validate the entire
+/// batch before sending any writes. A resize needs a new layout instead.
+pub fn Art.repaint(mut art: Art, card: wgpu.Card, textures: [content.layers.textures.Texture]) -> bool needs { wgpu.Gpu } {
+    if textures.is_empty() { return true }
+    let changed = Map.new<Vec<u8>, u64>()
+    for at in 0..textures.len() { changed.insert(content.parser.lower(textures[at].path), at) }
+    let found = Vec.filled(textures.len(), false)
+    let writes: Vec<(Place, u64)> = []
+    let sheets = Map.new<u32, u64>()
+    for key in art.read.keys_view() {
+        if key.0 == 2 { continue }
+        for name in content.layers.textures.texture_candidates(key.1) {
+            let .Some(at) = changed.get_cloned(content.parser.lower(content.layers.textures.request_of(name))) else { continue }
+            let .Some(own) = art.read.get_view(key) else { return false }
+            let texture = textures[at]
+            if own.missing.is_some() || own.size != [texture.width, texture.height] { return false }
+            let .Some(place) = art.pictures.place(own.picture) else { return false }
+            let .Some(stack) = art.pictures.stack(place) else { return false }
+            let .Ok(shape) = (try shape_of(texture.path, texture.image, card)) else { return false }
+            if shape.unpacks || stack.format != shape.format || stack.mips != shape.mips || stack.size != [shape.width, shape.height] { return false }
+            writes.push((place, at))
+            sheets.insert(own.picture.at, at)
+            found[at] = true
+            break
+        }
+    }
+    if found.contains(false) { return false }
+    let uploads = map.base.Uploads.new(card)
+    for (place, at) in writes {
+        let stack = art.pictures.shown_stack(place)
+        if (try uploads.fill(card, stack.texture, place.layer, textures[at].image, stack.format)) is .Err(_) {
+            uploads.discard()
+            return false
+        }
+    }
+    if (try uploads.close()) is .Err(_) { return false }
+    // All sprites sharing the sheet must hit the same pixels that were sent.
+    for at in 0..art.here.len() {
+        if !(art.here[at].info.hit is .Alpha) { continue }
+        if sheets.get_cloned(art.here[at].sheet.picture.at) is .Some(index) {
+            art.here[at].alpha = mask_of(textures[index].image)
+        }
+    }
+    art.version += 1
+    true
 }
 
 priv fn one_texel(value: u8) -> content.image.Texture { content.image.Texture.from_rgba(content.image.Rgba { width: 1, height: 1, pixels: [value, value, value, value] }) }

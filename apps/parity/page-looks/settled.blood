@@ -1,0 +1,133 @@
+/// The page as it is once nobody has anything to do for it any more.
+namespace parity_page_looks
+
+const TOO_LONG: u64 = 1_000_000_000
+/// Who works beside the frames.
+struct Beside { on: view record.file.Recording, telling: view campaign.content.Telling, drawing: view campaign.content.Telling, countries: view campaign.content.Countries, listed: view dash.countries.Countries, given: view Given, text: view glyph.Text, player: view Option<str>, meter: sys.process.Meter, all_anew: bool = false, no_groups: Vec<dash.groups.Known> = [] }
+/// What a page did so far. `naming`: another number whenever names came later.
+struct Tally { name: str, longest: u64 = 0, turns: u64 = 0, late: u64 = 0, charts: u64 = 0, logs: u64 = 0, naming: u64 = 1, ticket: u64 = 0, sent: Vec<campaign.open.Missing> = [] }
+
+struct Settled { first: u64, all: u64, waiting: u64 }
+/// Turns at one hour until nobody has anything to do for the page any more.
+fn settled(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally, hour: i32, clock: std.time.Timer, why: str) -> Settled needs { Reads } fails { Failed } {
+    let (first, all): (Option<u64>, u64) = (.None, 0)
+    let before: u64 = std.u64.MAX
+    loop {
+        let waiting = turn_of(mut page, own, known, beside, mut tally, dash.page.Moment.resting(hour), why)?
+        // What it asks about one country alone is read of that one alone, as the app does behind a turn; `WHOLE` in the environment: of everybody.
+        let has_news = false
+        if std.sys.Env.var("WHOLE") is .None {
+            has_news = own.want_newest(page.newest_asked(ROLE))
+            if own.want_parts(page.parts_asked(ROLE)) { has_news = true }
+            if has_news { tally.sent = [own.missing()] }
+        }
+        if waiting != before { all = clock.elapsed_ms(); before = waiting }
+        if first is .None && waiting < page.widgets().len() { first = .Some(clock.elapsed_ms()) }
+        if !work_of(mut page, mut own, mut known, beside, mut tally)? && !page.is_making() && !has_news { return Settled { first: first ?? 0, all, waiting } }
+    }
+}
+/// A turn of the task that draws. How many widgets wait after it.
+fn turn_of(mut page: dash.page.Page, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, mut tally: Tally, moment: dash.page.Moment, why: str) -> u64 needs { Reads } fails { Failed } {
+    turn_for(mut page, own, known, beside, mut tally, moment, .Player, why)?
+}
+fn track_of(beside: Beside, tally: Tally, follow: dash.countries.Follow) -> dash.page.Track from { beside, follow } {
+    let given: view Given = beside.given
+    let player: Option<u32> = given.branch.player_slot
+    dash.page.Track {
+        kinds: given.kinds, catalogue: given.catalogue, role: ROLE, era: 1, line: given.line, branch: given.branch.id, extent: given.branch.extent, follow, player, is_choosing: false, countries: .Some(beside.listed), groups: beside.no_groups.view_of()
+        naming: tally.naming, searches_beside: true, lines_beside: true
+    }
+}
+/// The same with another country in the header.
+fn turn_for(mut page: dash.page.Page, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, mut tally: Tally, moment: dash.page.Moment, follow: dash.countries.Follow, why: str) -> u64 needs { Reads } fails { Failed } {
+    let given: view Given = beside.given
+    let track = track_of(beside, tally, follow)
+    let (clock, cpu) = (std.time.Timer.start(), beside.meter.thread_ns())
+    let turned = provide { value.missing.Met.Nowhere, draw.text.Plain.Glyphs(beside.text, glyph.INTER), campaign.content.Recorded(known, beside.countries, beside.drawing, own.recording, own.lines[given.line], false) } { page.read(track, own, moment) }
+    let took = (beside.meter.thread_ns() - cpu) / 1000
+    if turned == .Rewritten { fail failed("the recording was written anew") }
+    tally.turns += 1
+    if took >= TOO_LONG { tally.late += 1; say("TURN|${tally.name}|$why ${moment.hour()}|${told(took)}|${told(clock.elapsed_ns() / 1000)}|${page.turned().0}")? }
+    tally.longest = std.num.max(tally.longest, took)
+    page.waiting().len()
+}
+/// One round of what is to be done beside the frames: a piece of what is missing, the charts, a page of a log, texts, and parts of the game's files. No when there is nothing.
+fn work_of(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally) -> bool needs { Reads } fails { Failed } { work_with(mut page, mut own, mut known, beside, mut tally, true)? }
+/// `with_lanes`: also the charts and the page of a log, for which the app has somebody of their own.
+fn work_with(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally, with_lanes: bool) -> bool needs { Reads } fails { Failed } {
+    // What the turn asked in vain only has to be named anew; what a finding asked in vain has to be made once more (`App.take_content`).
+    let did = read_lacked(mut own, mut known, beside, mut tally, false)?
+    let stop = record.write.Stop.new()
+    let line = own.lines[beside.given.line].clone()
+    let cpu = beside.meter.thread_ns()
+    let lines: Option<campaign.open.LinesJob> = if with_lanes { page.lines_job(ROLE, own, tally.ticket + 1) } else { .None }
+    let search: Option<(campaign.open.SearchJob, campaign.open.Searcher)> = if with_lanes { page.search_job(ROLE, own, tally.ticket + 2) } else { .None }
+    let texts = beside.drawing.due()
+    let took = (beside.meter.thread_ns() - cpu) / 1000
+    if took >= TOO_LONG { tally.late += 1; say("TURN|${tally.name}|what is sent|${told(took)}||")? }
+    tally.longest = std.num.max(tally.longest, took)
+    tally.ticket += 2
+    let (clock, what): (std.time.Timer, str) = (std.time.Timer.start(), if lines is .Some(_) { "charts" } else if search is .Some(_) { "a page of a log" } else { "a piece" })
+    let done: Result<(), Failed> = provide { campaign.content.Recorded(known, beside.countries, beside.telling, beside.on, line, false) } {
+        try {
+            if move lines is .Some(job) { did = true; draw_charts(mut page, own, beside, mut tally, move job, tally.ticket - 1)? }
+            if move search is .Some((job, held)) { did = true; look_through(mut page, own, beside, mut tally, move job, move held, tally.ticket)? }
+            for missing in mut tally.sent {
+                let piece = campaign.open.make(beside.on, mut missing, stop) catch { why => fail failed(why.text()) }
+                if move piece is .Some(made) { did = true; let _ = own.take(move made) }
+            }
+        }
+    }
+    done?
+    if clock.elapsed_ms() >= 100 { say("WORK|${tally.name}|$what|${clock.elapsed_ms()}")? }
+    if texts is .Some(due) {
+        did = true
+        for told_texts in texts_told(known, beside, own.held_columns(), due) { if beside.drawing.take(told_texts) is .Some(true) { own.hold_for_texts(told_texts.tables); own.name_anew(); tally.naming += 1 } }
+    }
+    if read_lacked(mut own, mut known, beside, mut tally, true)? { did = true }
+    did
+}
+/// The charts of a job, by the lane that draws them. `LANE|page|charts|ms by the clock|ms of all threads|which`.
+fn draw_charts(mut page: dash.page.Page, own: campaign.open.Campaign, beside: Beside, mut tally: Tally, move given: campaign.open.LinesJob, ticket: u64) needs { Reads, facts.kit.Content } fails { Failed } {
+    let (clock, every, names): (std.time.Timer, u64, Vec<str>) = (std.time.Timer.start(), sys.process.process_ns(), [])
+    let (job, drawn) = (given, std.sync.Channel.unbounded<facts.all.DrawnChart>())
+    let done = try job.draw(beside.on, record.write.Stop.new(), drawn)
+    while move drawn.try_recv() is .Ok(chart) {
+        tally.charts += 1
+        let one = campaign.open.DrawnLines.of(job.of_state(), move chart)
+        names.push(one.told())
+        page.drew(ROLE, ticket, own, .Some(move one))
+    }
+    drawn.release()
+    if done is .Err(why) { fail failed(why.text()) }
+    say("LANE|${tally.name}|charts|${ms_of(clock.elapsed_ns())}|${ms_of(sys.process.process_ns() - every)}|${std.text.join(names, ", ")}")?
+}
+/// A page of a log, by the lane that looks through it.
+fn look_through(mut page: dash.page.Page, own: campaign.open.Campaign, beside: Beside, mut tally: Tally, move job: campaign.open.SearchJob, move held: campaign.open.Searcher, ticket: u64) needs { Reads, facts.kit.Content } fails { Failed } {
+    let (clock, every, searcher) = (std.time.Timer.start(), sys.process.process_ns(), held)
+    tally.logs += 1
+    let found = searcher.search(beside.on, move job, record.write.Stop.new(), { => true }) catch { why => fail failed(why.text()) }
+    page.searched(ROLE, ticket, own, .Some((move found, move searcher)))
+    say("LANE|${tally.name}|a log|${ms_of(clock.elapsed_ns())}|${ms_of(sys.process.process_ns() - every)}|")?
+}
+/// As `App.is_named_anew`.
+fn texts_told(known: campaign.content.Content, beside: Beside, held: record.hour.Kept, due: campaign.content.TextsDue) -> Vec<campaign.content.TextsTold> needs { Reads } {
+    let pieces: Vec<campaign.content.TextsTold> = []
+    let _ = known.tell_due(beside.telling, beside.on, held, due, { => true }) { move piece => pieces.push(move piece) }
+    pieces
+}
+/// Reads what somebody asked of the game's files in vain. `is_made`: findings asked it.
+fn read_lacked(mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally, is_made: bool) -> bool needs { Reads } fails { Failed } {
+    let lacked = known.surprises()
+    if lacked.is_empty() { return false }
+    let reading = std.time.Timer.start()
+    known.read_lacked(beside.given.files, lacked, beside.given.stop) catch { failure => fail failed(failure.why) }
+    tally.naming += 1
+    own.name_anew()
+    if is_made {
+        if beside.all_anew { own.renew() } else { own.renew_for(lacked) }
+        tally.sent = [own.missing()]
+    }
+    if reading.elapsed_ms() >= 100 { say("WORK|${tally.name}|parts of the game's files|${reading.elapsed_ms()}")? }
+    true
+}

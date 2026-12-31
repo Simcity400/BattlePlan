@@ -5,12 +5,16 @@ namespace collector.economy.wars
 struct Strengths {
     picture: collector.raw.Picture
     priv roster: collector.economy.Roster
+    /// Whether the countries are those of the hour before. Without the capture's own list nobody says when one becomes another.
+    goes_on: bool
     priv view_of: Option<engine.memory.Country>
     /// Each with whether it is seen.
     priv rated: Vec<(engine.memory.Country, bool)>
     priv rows: Vec<engine.country.WarRelationOverviewCountryRow>
 }
-fn Strengths.new() -> Strengths { Strengths { picture: collector.raw.Picture.new("WarOverviewCountries"), roster: collector.economy.Roster.nobody(), view_of: .None, rated: [], rows: [] } }
+fn Strengths.new() -> Strengths { Strengths { picture: collector.raw.Picture.new("WarOverviewCountries"), roster: collector.economy.Roster.nobody(), goes_on: false, view_of: .None, rated: [], rows: [] } }
+/// Before anything else of an hour.
+fn Strengths.begin(mut strengths: Strengths, game: u64) needs { engine.memory.Game } { strengths.goes_on = strengths.roster.goes_on(game) }
 fn Strengths.forget(mut strengths: Strengths) {
     strengths.picture.forget()
     strengths.rated.clear()
@@ -18,18 +22,26 @@ fn Strengths.forget(mut strengths: Strengths) {
 }
 priv const HERE: u32 = 1
 
+/// The same countries are at war and seen from the same one, by the same list of all countries: looks at them again. Whether a row is another one, or `.None` when that takes `rate`.
+fn Strengths.again(mut strengths: Strengths, countries: engine.country.CountryReader, mut scores: [engine.country.WarRelationOverviewCountryRow]) -> Option<bool> needs { engine.memory.Game } {
+    if strengths.rated.is_empty() { return if scores.is_empty() { .Some(false) } else { .None } }
+    if strengths.rated.len() != scores.len() || strengths.rows.len() != scores.len() || strengths.picture.len() != scores.len() { return .None }
+    let others = walk_again(mut strengths.picture, countries, strengths.view_of, strengths.rated, mut strengths.rows)?
+    for (pointer, _) in others { if (try strengths.picture.has_failed(pointer, HERE)) != .Ok(false) { return .None } }
+    if others.is_empty() { return .Some(false) }
+    for i in 0..scores.len() { scores[i] = engine.country.WarRelationOverviewCountryRow { country: scores[i].country, ..strengths.rows[i] } }
+    .Some(true)
+}
 /// Stands in for `engine.country.WarRelationOverview.rate`. What a country refuses is told in the words of that one, which then reads them all.
-fn Strengths.rate(mut strengths: Strengths, game: u64, countries: engine.country.CountryReader, view_of: Option<engine.memory.Country>, is_seen: [bool], mut scores: [engine.country.WarRelationOverviewCountryRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn Strengths.rate(mut strengths: Strengths, countries: engine.country.CountryReader, view_of: Option<engine.memory.Country>, is_seen: [bool], mut scores: [engine.country.WarRelationOverviewCountryRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let rated: Vec<(engine.memory.Country, bool)> = []
     for score in scores {
         let country = countries.resolve(score.country)?
         rated.push((country, view_of.is_some() && is_seen[country.canonical_slot.to_u64()]))
     }
-    // Without the capture's own list nobody says when a country becomes another one.
-    let goes_on = strengths.roster.goes_on(game)
     // An hour in which nobody came this far has dropped the pieces, and the rows are older than that.
     let has_all = strengths.picture.len() == rated.len()
-    if !goes_on || !has_all || strengths.view_of != view_of || strengths.rated != rated { strengths.forget() }
+    if !strengths.goes_on || !has_all || strengths.view_of != view_of || strengths.rated != rated { strengths.forget() }
     strengths.view_of = view_of
     if !look_at_strengths(mut strengths.picture, countries, view_of, rated, mut strengths.rows)? {
         strengths.forget()
@@ -38,13 +50,18 @@ fn Strengths.rate(mut strengths: Strengths, game: u64, countries: engine.country
     strengths.rated = move rated
     for i in 0..scores.len() { scores[i] = engine.country.WarRelationOverviewCountryRow { country: scores[i].country, ..strengths.rows[i] } }
 }
+/// Which of them differ. `.None`: nothing was compared.
+priv fn walk_again(
+    mut picture: collector.raw.Picture, countries: engine.country.CountryReader, view_of: Option<engine.memory.Country>, rated: [(engine.memory.Country, bool)], mut rows: Vec<engine.country.WarRelationOverviewCountryRow>
+) -> Option<Vec<(u64, collector.raw.Seen)>> needs { engine.memory.Game } {
+    picture.again() { pointer, mut log => for i in 0..rated.len() { if rated[i].0.pointer == pointer { walk_strength(mut log, countries, view_of, rated[i], mut rows[i]) } } }
+}
 /// Whether every row stands.
 priv fn look_at_strengths(
     mut picture: collector.raw.Picture, countries: engine.country.CountryReader, view_of: Option<engine.memory.Country>, rated: [(engine.memory.Country, bool)], mut rows: Vec<engine.country.WarRelationOverviewCountryRow>
 ) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     if rows.len() == rated.len() {
-        let differing = picture.again() { pointer, mut log => for i in 0..rated.len() { if rated[i].0.pointer == pointer { walk_strength(mut log, countries, view_of, rated[i], mut rows[i]) } } }
-        if move differing is .Some(others) {
+        if walk_again(mut picture, countries, view_of, rated, mut rows) is .Some(others) {
             for (pointer, _) in others { if picture.has_failed(pointer, HERE)? { return false } }
             return true
         }

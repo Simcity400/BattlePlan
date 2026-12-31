@@ -223,12 +223,13 @@ priv fn Sea.name_of(sea: Sea, design: record.tables.domains.economy.VariantDefin
     }
     name
 }
-priv fn Sea.equipment_name(sea: Sea, design: record.tables.domains.economy.VariantDefinitionRow) -> str fails { content.Refused } {
+fn Sea.equipment_name(sea: Sea, design: record.tables.domains.economy.VariantDefinitionRow, short: bool = false) -> str fails { content.Refused } {
     let key = sea.token(design.equipment_token)?
     let database = sea.equipment()?
     let .Some(own) = database.named(key) else { fail content.Refused { why: "variant ${design.id} equipment key $key is absent from stacked content" } }
     let raw = utf8(own.name, "variant ${design.id} equipment key is not UTF-8")?
     let tag = sea.naming_tag(design)?
+    if short { return sea.words().checked(map.base.wing_short_name(sea.words().texts, tag, raw)?)? }
     sea.words().checked(map.base.country_localised(sea.words().texts, .Ok(tag), raw)?)?
 }
 /// The country whose wording a design's equipment has: where it comes from, or who made it.
@@ -250,9 +251,13 @@ priv fn Sea.naming_tag(sea: Sea, design: record.tables.domains.economy.VariantDe
 /// Whether the recording means by its numbers for modifiers what this program means, for one family of them.
 fn Sea.check_family(sea: Sea, family: record.derive.modifiers.Family) fails { content.Refused } { told(try record.derive.modifiers.check_recording(sea.frame(), family, sea.part.modifier_names))? }
 
-/// The names of the countries of the hour, or why there are none.
+/// The names of some countries of the hour, or why there are none. `slots`: those that are asked for; reading all of them for each card is most of what it costs.
 struct CountryNames { naming: Result<record.derive.names.NamingOperands, str> }
-fn CountryNames.of(sea: Sea) -> CountryNames { CountryNames { naming: (try record.derive.names.NamingOperands.read(sea.frame())).map_err({ move refusal => refusal.why }) } }
+fn CountryNames.of(sea: Sea, slots: [u32]) -> CountryNames {
+    // A marker uses flags only. No country names need to be read for it.
+    if slots.is_empty() { return CountryNames { naming: .Ok(record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }) } }
+    CountryNames { naming: (try record.derive.names.NamingOperands.selected(sea.frame(), slots)).map_err({ move refusal => refusal.why }) }
+}
 /// `suffix` is nothing or `_DEF`.
 fn CountryNames.name(names: CountryNames, texts: content.texts.localisation.Localisation, slot: u32, suffix: str) -> str fails { content.Refused } {
     // Not in one line: a `try` would take in what `lent` refuses.

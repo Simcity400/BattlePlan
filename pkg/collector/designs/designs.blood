@@ -2,7 +2,7 @@
 ///
 /// | Folder | Tables | When they are read |
 /// |---|---|---|
-/// | `subunits` | the battalions a country may use, with its own versions of them, and what unlocks and improves them (5) | two of them every hour, three once a day at 22 |
+/// | `subunits` | the battalions a country may use, with its own versions of them, and what unlocks and improves them (5) | every hour, only countries whose inputs changed |
 /// | `templates` | the templates of divisions, how they look, and what each country has chosen for its garrisons and headquarters (3) | every hour what a hook has touched |
 /// | `groups` | the armies: their commanders' numbers and the headquarters they raise (1) | every hour |
 /// | `ships` | what each ship looks like and can bear (1) | every hour what a hook has touched |

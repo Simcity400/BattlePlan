@@ -62,10 +62,17 @@ test "the hover tells how far the infrastructure is built" {
 }
 
 test "provinces find their region, and ideologies their colour" {
-    let areas = Areas.of(made_land(), made_regions())
+    let areas = Areas.of(made_land(), made_regions())?
     assert areas.regions == [10u32, 20, 30] && areas.region_of == [0u32, 1, 1, 1, 1, 2, 3, 1] && areas.sea_of == [0u32, 0, 0, 0, 0, 2, 3, 0]
     let modes = made_modes()
     assert modes.ideology(b"Red") == .Some([1.0f32, 0.0f32, 0.0f32, 0.6f32]) && modes.ideology(b"grey") is .None && modes.ideology(b"blue") is .None
+}
+
+test "a strategic region with id u32 max is refused by name" {
+    let regions = made_regions()
+    regions.insert(std.u32.MAX, content.map.regions.StrategicRegion { id: std.u32.MAX, name_key: .Ok("BAD"), provinces: [1u32].to_vec(), naval_terrain: .None, static_modifiers: false, static_modifier_names: [], periods: [], periods_refused: .None })
+    let refused = try Areas.of(made_land(), regions)
+    assert refused is .Err(failure) && failure.why == "strategic region id exceeds the region key range"
 }
 
 test "the reasons of terrain that has no colour" {

@@ -2,6 +2,7 @@
 namespace recorder.session
 
 pub shareable extern service Native {
+    @c_symbol("recorder_stays_a_moment") fn stays_a_moment() -> std.ffi.CFn<fn(u64) -> u32>
     /// The counter that the collector stamps its hours with, and its ticks in a second.
     @target(os = "windows") fn counter(mut ticks: i64) -> i32 = "QueryPerformanceCounter"
     @target(os = "windows") fn counter_frequency(mut ticks: i64) -> i32 = "QueryPerformanceFrequency"

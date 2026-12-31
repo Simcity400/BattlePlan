@@ -1,0 +1,49 @@
+/// Things of one kind of which only a few are looked at, as windows and sprites are: each lies as `Keep` writes it, one behind the other, and is taken out when somebody asks for it. Whoever shows it
+/// keeps what he took for as long as he does. Where they lie in a mapped file (`InPlace`) they take no memory.
+namespace content.kept
+
+@derive(Eq, Keep)
+pub struct Rows { priv held: Held }
+/// The tables: where each row ends, and the rows.
+priv const ROW_ENDS: u64 = 0
+priv const ROWS: u64 = 1
+/// What the rows' owner has beside them that is large and seldom asked for.
+priv const BESIDE: u64 = 2
+
+impl std.Default for Rows { fn default() -> Rows { Rows.empty() } }
+pub fn Rows.empty() -> Rows { RowsBuilder.new(0).finish([]) }
+pub fn Rows.len(rows: Rows) -> u64 { rows.held.tables().numbers(ROW_ENDS).len() }
+/// Another one for other rows, whoever made them.
+pub fn Rows.mark(rows: Rows) -> u64 { std.hash.xxh64(rows.held.view_of(), 0) }
+/// A mark that also tells where things end: the same bytes cut at other places are other things.
+pub fn marked(mark: u64, end: u32) -> u64 { (mark ^ end.to_u64()).wrapping_mul(0x100000001b3).rotate_left(23) }
+pub fn Rows.take<T: Keep>(rows: Rows, index: u64) -> T {
+    let tables = rows.held.tables()
+    let ends = tables.numbers(ROW_ENDS)
+    let (at, end) = (if index == 0 { 0u64 } else { ends.at(index - 1).to_u64() }, ends.at(index).to_u64())
+    let read: Result<T, std.Malformed> = try Keep.take(tables.bytes(ROWS)[..end], mut at)
+    // This program wrote it, and the checksum of its file was right.
+    let .Ok(item) = move read else { assert false }
+    item
+}
+pub fn Rows.beside(rows: Rows) -> [u8] from { rows } { rows.held.tables().bytes(BESIDE) }
+/// All of them, in their order.
+pub fn Rows.for_each<T: Keep>(rows: Rows, visit: (u64, T) -> ()) { for at in 0..rows.len() { visit(at, rows.take<T>(at)) } }
+pub fn Rows.twin(rows: Rows) -> Rows needs { sys.files.Native } { Rows { held: rows.held.twin() } }
+pub fn Rows.lift(mut rows: Rows) -> Held { std.mem.replace(mut rows.held, Held.nothing()) }
+pub fn Rows.lay(mut rows: Rows, move held: Held) { rows.held = held }
+
+pub struct RowsBuilder { priv ends: Vec<u32>, priv rows: std.bytes.Bytes }
+pub fn RowsBuilder.new(count: u64) -> RowsBuilder { RowsBuilder { ends: Vec.with_capacity(count), rows: std.bytes.Bytes.new() } }
+pub fn RowsBuilder.push<T: Keep>(mut builder: RowsBuilder, item: T) {
+    Keep.put(item, mut builder.rows)
+    builder.ends.push(builder.rows.len().to_u32())
+}
+pub fn RowsBuilder.finish(move builder: RowsBuilder, beside: [u8]) -> Rows {
+    let RowsBuilder { ends, rows } = move builder
+    let file = FlatBuilder.new()
+    let _ = file.numbers(ends)
+    let _ = file.bytes(rows.view_of())
+    let _ = file.bytes(beside)
+    Rows { held: Held.of(file.finish()) }
+}

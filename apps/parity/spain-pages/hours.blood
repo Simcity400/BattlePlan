@@ -1,0 +1,162 @@
+/// What another hour costs a page and each of its widgets, made as while time plays (`dash.page.Page.play`, `PlayJob.run`) and laid out behind that.
+///
+///     RECORDING GAME USER CACHE HOUR hours STEPS COUNT [PAGE ..]
+///
+///     HOUR|page|widget, `whole` or `beside`|hours a step|job ms: middle|most|of its thread: middle|most|of all threads: middle|laying in and out ms: middle|most|holding columns ms: middle|most|MB held
+///
+/// STEPS: how many hours one job is behind the one before it, with commas; below 0 it goes back. COUNT: how many of each. Every widget stands on a page of its own as well: what it costs by itself, with its own tables.
+/// `beside`: the pages of all widgets at once, as many tasks as the pool is wide, each hour begun and ended together: what a page would cost whose widgets are thought about side by side. Its two columns of threads are 0.
+/// `OLD`: widgets that say another hour than the last step's.
+namespace parity_spain_pages
+
+priv struct Took { held: Vec<u64> = [], bytes: u64 = 0, job: Vec<u64> = [], thread: Vec<u64> = [], all: Vec<u64> = [], build: Vec<u64> = [] }
+priv fn ms_at(values: [u64], of_100: u64) -> str {
+    let sorted = values.to_vec()
+    sorted.sort()
+    let us = if sorted.is_empty() { 0u64 } else { sorted[std.num.min(sorted.len() * of_100 / 100, sorted.len() - 1)] / 1_000 }
+    "${us / 1000}.${us / 100 % 10}${us / 10 % 10}"
+}
+priv fn ms_most(values: [u64]) -> u64 { let most: u64 = 0; for one in values { most = std.num.max(most, one / 1_000_000) }; most }
+priv fn Took.tell(took: Took, name: str, what: str, step: i32) needs { Reads } fails { Failed } {
+    say("HOUR|$name|$what|$step|${ms_at(took.job, 50)}|${ms_at(took.job, 100)}|${ms_at(took.thread, 50)}|${ms_at(took.thread, 100)}|${ms_at(took.all, 50)}|${ms_at(took.build, 50)}|${ms_at(took.build, 100)}|${ms_at(took.held, 50)}|${ms_at(took.held, 100)}|${took.bytes / 1_000_000}")?
+}
+priv fn moment_at(hour: i32, jumps: u64) -> dash.page.Moment { dash.page.Moment { position: hour.to_f64(), hours_per_second: 1_440.0, frame_rate: 60.0, is_playing: true, dt: 0.016666667f32, jumps } }
+/// Its charts and pages of logs, as the lanes beside the page bring them, so that every step finds what the app would find.
+priv fn bring_beside(mut page: dash.page.Page, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, mut tally: Tally) needs { Reads } fails { Failed } {
+    let lanes = Lanes { stop: record.write.Stop.new() }
+    lanes.send(mut page, own, known, beside, mut tally, 0)?
+    lanes.bring(mut page, own, mut tally, std.u64.MAX)
+}
+/// The columns of the hours in front of the clock, as the app's maker brings them while time plays (`App.read_one`). How long that takes.
+priv fn hold_columns(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally, hour: i32) -> u64 needs { Reads } fails { Failed } {
+    let clock = std.time.Timer.start()
+    let is_far = own.look_at(beside.given.line, hour)
+    if !own.hold_playback(true) && !is_far { return clock.elapsed_ns() }
+    tally.sent = [own.missing()]
+    while work_with(mut page, mut own, mut known, beside, mut tally, false)? {}
+    clock.elapsed_ns()
+}
+priv fn run_job(mut job: dash.page.PlayJob, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside) needs { Reads } {
+    provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, beside.countries, beside.telling, own.recording, own.lines[beside.given.line], false) } { job.run(beside.given.kinds, own) }
+}
+fn hours_told(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, on: record.file.Recording, given: Given, hour: i32, steps: [i32], count: u64, names: [str]) needs { Reads } fails { Failed } {
+    let anchor = sys.process.Anchor.now()
+    let (telling, drawing) = (campaign.content.Telling.new(), campaign.content.Telling.beside())
+    defer telling.close()
+    defer drawing.close()
+    let _ = made(mut own, known, countries, telling, on, given.line, "countries", [], [])?
+    let listed = dash.countries.Countries.of(countries.spans(own.of_line(given.line).tenures), campaign.content.without_states(on, own.held_columns(), own.lines[given.line]) catch { why => fail failed(why.text()) })
+    let beside = Beside { on, telling, drawing, countries, listed, given, meter: anchor.meter() }
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let (styles, drawings) = (tokens.styles(design), draw.icons.Drawings.new())
+    let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+    let cx = widget.core.Cx { tokens, styles, drawings }
+    let ticket: u64 = 0
+    for own_page in given.catalogue.pages {
+        let name = own_page.id.text.clone()
+        if !names.is_empty() && !std.slice.any(names, { wanted => wanted == name }) { continue }
+        let all: [settings.pages.Placement] = own_page.placements.view_of()
+        let datasets = dash.page.datasets_of(given.kinds, given.catalogue, all, ROLE, ROLE)
+        known.read(given.files, campaign.content.parts_of(datasets), given.stop) catch { failure => fail failed(failure.why) }
+        own.want(datasets, [])
+        let tally = Tally { name: name.clone(), ticket }
+        tally.sent = [own.missing()]
+        let place = settings.pages.ShownPage { page: own_page.id.clone(), layout: settings.pages.LayoutId { number: 1 }, era: 0 }
+        let lone: Vec<dash.page.Page> = []
+        // The whole page first, then a page for each widget.
+        for only in 0..all.len() + 1 {
+            let placements: Vec<settings.pages.Placement> = if only == 0 { all.to_vec() } else { [all[only - 1].clone()] }
+            let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of((at % 2).to_f32() * 720.0, (at / 2).to_f32() * 420.0, (at % 2).to_f32() * 720.0 + 700.0, (at / 2).to_f32() * 420.0 + 400.0) for at in 0..placements.len()]
+            let height = (placements.len() / 2 + 1).to_f32() * 420.0
+            let shown = dash.page.Shown { kinds: given.kinds, place, catalogue: given.catalogue, role: ROLE, placements, rects, area: draw.marks.Rect.of(0.0, 0.0, 1440.0, height), height, icons, around, previews: [] }
+            let page = dash.page.Page.new()
+            page.show(shown, cx)
+            let what = if only == 0 { "whole" } else { "${only}. ${page.widgets()[0].title}" }
+            for step in steps {
+                let at = hour
+                let _ = settled(mut page, mut own, mut known, beside, mut tally, at, std.time.Timer.start(), "before the steps")?
+                build_page(mut page, dash.page.Moment.resting(at), cx, design)
+                let took = Took {}
+                // The first job takes everything over from the turn that rested, so it is not counted.
+                for number in 0..=count {
+                    at += step
+                    let moment = moment_at(at, if step.abs() > 64 || step < 0 { number + 1 } else { 0 })
+                    let holding = hold_columns(mut page, mut own, mut known, beside, mut tally, at)?
+                    bring_beside(mut page, own, known, beside, mut tally)?
+                    tally.ticket += 1
+                    let .Some(sent) = move page.play(track_of(beside, tally, .Player), moment, tally.ticket) else { say("NOJOB|$name|$what|$step|$at")?; continue }
+                    let job = sent
+                    let (clock, thread, every) = (std.time.Timer.start(), sys.process.thread_ns(), sys.process.process_ns())
+                    run_job(mut job, own, known, beside)
+                    let (wall, of_thread, of_all) = (clock.elapsed_ns(), sys.process.thread_ns() - thread, sys.process.process_ns() - every)
+                    let laying = std.time.Timer.start()
+                    let _ = page.played(move job, own, moment)
+                    page.show_played(track_of(beside, tally, .Player), moment)
+                    build_page(mut page, moment, cx, design)
+                    if number == 0 { continue }
+                    took.held.push(holding)
+                    took.job.push(wall)
+                    took.thread.push(of_thread)
+                    took.all.push(of_all)
+                    took.build.push(laying.elapsed_ns())
+                }
+                took.bytes = own.held_columns().bytes()
+                let _ = own.hold_playback(false)
+                tally.sent = [own.missing()]
+                took.tell(name, what, step)?
+                if took.job.len() > 0 && ms_most(took.job) >= 20 { say("EACH|$name|$what|$step|${std.text.join([ms_at([one], 50) for one in took.job], " ")}")? }
+                let old: Vec<str> = []
+                for i in 0..page.widgets().len() { if !page.widgets()[i].is_hidden && page.follows(i) && page.hour_of(i) is .Some(says) && says != at { old.push("${page.widgets()[i].title} ${says - at}") } }
+                if !old.is_empty() { say("OLD|$name|$what|$step|${std.text.join(old, ", ")}")? }
+                // Every figure of the last step against a page that was made from nothing at that hour.
+                if only == 0 { say("SAME|$name|$step|${same_as_at_rest(mut page, mut own, mut known, beside, mut tally, shown, cx, design, name, "behind steps of $step")?}")? }
+            }
+            if only > 0 { lone.push(move page) }
+        }
+        for step in steps {
+            for i in 0..lone.len() { let _ = settled(mut lone[i], mut own, mut known, beside, mut tally, hour, std.time.Timer.start(), "before they go together")? }
+            if !lone.is_empty() { let _ = hold_columns(mut lone[0], mut own, mut known, beside, mut tally, hour)? }
+            let took = stepped_beside(mut lone, own, known, beside, mut tally, hour, step, count, cx, design)?
+            let _ = own.hold_playback(false)
+            tally.sent = [own.missing()]
+            took.tell(name, "beside", step)?
+        }
+        ticket = tally.ticket
+    }
+}
+priv struct LaneJob { at: u64, job: dash.page.PlayJob }
+/// Steps all pages on together. Each has been read at `from`.
+priv fn stepped_beside(mut pages: Vec<dash.page.Page>, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, mut tally: Tally, from: i32, step: i32, count: u64, cx: widget.core.Cx, design: draw.style.Design) -> Took needs { Reads } fails { Failed } {
+    let (kinds, took) = (dash.kinds.Kinds.new(), Took {})
+    let line = own.lines[beside.given.line].clone()
+    let at = from
+    for number in 0..=count {
+        at += step
+        let moment = moment_at(at, if step.abs() > 64 || step < 0 { number + 1 } else { 0 })
+        let jobs: Vec<LaneJob> = []
+        for i in 0..pages.len() {
+            bring_beside(mut pages[i], own, known, beside, mut tally)?
+            tally.ticket += 1
+            if move pages[i].play(track_of(beside, tally, .Player), moment, tally.ticket) is .Some(job) { jobs.push(LaneJob { at: i, job: move job }) }
+        }
+        let (clock, every) = (std.time.Timer.start(), sys.process.process_ns())
+        std.tasks.par_for_chunks_mut(mut jobs, 1) { _, mut one =>
+            provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, beside.countries, beside.telling, own.recording, line, false) } { one[0].job.run(kinds, own) }
+        }
+        let (wall, of_all) = (clock.elapsed_ns(), sys.process.process_ns() - every)
+        let laying = std.time.Timer.start()
+        for one in move jobs {
+            let LaneJob { at: i, job } = move one
+            let _ = pages[i].played(move job, own, moment)
+            pages[i].show_played(track_of(beside, tally, .Player), moment)
+            build_page(mut pages[i], moment, cx, design)
+        }
+        if number == 0 { continue }
+        took.job.push(wall)
+        took.thread.push(0)
+        took.all.push(of_all)
+        took.build.push(laying.elapsed_ns())
+    }
+    took
+}

@@ -712,6 +712,87 @@ pub fn Era.rows_changed(era: Era, after: i32, hour: i32, most: u64, mut mark: Op
     }
 }
 
+/// Adds each change behind the hour `after` and up to `hour`, in their order: its hour, its row and its code, so of a row that changed twice the later one counts. Answers from which hour on and before which one nothing changes around `hour`; nothing, and
+/// what was added is of no use, when the era does not hold both hours, is closed, or the changes between them take more than `most` words: then a whole hour of it is read faster (`Era.plane`).
+pub fn Era.changes_between(era: Era, after: i32, hour: i32, most: u64, mut hours: Vec<i32>, mut rows: Vec<u32>, mut codes: Vec<u32>) -> Option<(i32, i32)> {
+    hours.clear()
+    rows.clear()
+    codes.clear()
+    if era.shape == .ByRow && !era.is_closed && after >= era.first && hour <= era.last && hour >= after { return .Some(era.changes_by_row(after, hour, mut hours, mut rows, mut codes)) }
+    if era.shape == .ByRow || era.is_closed || era.blocks.is_empty() || after < era.first || hour > era.last || hour < after { return .None }
+    let block = std.slice.partition_point(era.blocks, { one => one.first <= after }) - 1
+    let (looked, since): (u64, i32) = (0, era.first)
+    loop {
+        let own = era.blocks[block]
+        let end = if block + 1 < era.blocks.len() { era.blocks[block + 1].from.to_u64() } else { era.moves.len() }
+        let at = own.from.to_u64()
+        if block > 0 { since = std.num.max(since, own.first) }
+        while at < end {
+            let then = own.first + era.moves[at].to_i32()
+            if then > hour { return .Some((since, then)) }
+            let before = at
+            at = era.group_cells(at, then > after, mut rows, mut codes)
+            while hours.len() < rows.len() { hours.push(then) }
+            since = std.num.max(since, then)
+            if then > after { looked += at - before }
+            if looked > most { return .None }
+        }
+        if block + 1 == era.blocks.len() { return .Some((since, era.last.saturating_add(1))) }
+        if era.blocks[block + 1].first > hour { return .Some((since, era.blocks[block + 1].first)) }
+        block += 1
+    }
+}
+/// The same of an era that is held row by row: each row that changed once, with the hour of its last change and the code it has then. All steps are gone through, as for a whole hour of it, but only the cells of these rows are looked up.
+priv fn Era.changes_by_row(era: Era, after: i32, hour: i32, mut hours: Vec<i32>, mut rows: Vec<u32>, mut codes: Vec<u32>) -> (i32, i32) {
+    let bytes = era.by_row.steps.view_of()
+    let (from, to) = ((after - era.first).to_u32(), (hour - era.first).to_u32())
+    for row in 0..era.rows.to_u64() {
+        let (at, end) = (era.by_row.from[row].to_u64(), era.by_row.from[row + 1].to_u64())
+        let _begin = varint_at(bytes, mut at)
+        let (now, last, code): (u32, u32, u32) = (0, 0, 0)
+        while at < end {
+            now += varint_at(bytes, mut at)
+            if now > to { break }
+            code = varint_at(bytes, mut at)
+            last = now
+        }
+        if last > from { hours.push(era.first + last.to_i32()); rows.push(row.to_u32()); codes.push(code) }
+    }
+    era.quiet_by_row(hour)
+}
+/// `group_rows` with the code of each.
+priv fn Era.group_cells(era: Era, from_: u64, is_wanted: bool, mut rows: Vec<u32>, mut codes: Vec<u32>) -> u64 {
+    let moves = era.moves.view_of()
+    let (count, at) = (moves[from_ + 1].to_u64(), from_ + 2)
+    match era.shape {
+        .Packed { bits } => {
+            let (far, mask): (u32, u16) = (0xffffu32 >> bits.to_u32(), ((1u32 << bits.to_u32()) - 1).to_u16())
+            let row: u32 = 0
+            for _ in 0..count {
+                let word = moves[at]
+                let step = word.to_u32() >> bits.to_u32()
+                at += 1
+                if step == far {
+                    row = moves[at].to_u32()
+                    at += 1
+                } else { row += step }
+                if is_wanted { rows.push(row); codes.push((word & mask).to_u32()) }
+                row += 1
+            }
+        }
+        .Pairs => {
+            if is_wanted { for i in 0..count { rows.push(moves[at + 2 * i].to_u32()); codes.push(moves[at + 2 * i + 1].to_u32()) } }
+            at += 2 * count
+        }
+        .Triples => {
+            if is_wanted { for i in 0..count { rows.push(moves[at + 3 * i].to_u32() | moves[at + 3 * i + 1].to_u32() << 16); codes.push(moves[at + 3 * i + 2].to_u32()) } }
+            at += 3 * count
+        }
+        .ByRow => {}
+    }
+    at
+}
+
 /// Goes through the group of changes that begins at `from_` and adds its rows if they are wanted. Answers where the next group begins.
 priv fn Era.group_rows(era: Era, from_: u64, is_wanted: bool, mut rows: Vec<u32>) -> u64 {
     let moves = era.moves.view_of()

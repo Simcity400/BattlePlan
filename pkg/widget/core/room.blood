@@ -123,6 +123,21 @@ priv fn give(mut out: Vec<f32>, wishes: [RoomWish], tier: Priority, spare: f32, 
     for i in 0..wishes.len() { out[i] += wanted[i] * ratio }
     spare - own
 }
+/// How wide the columns beside a plot are in a body `across` wide: names, and what else is written there. Another hour has other words. While time plays that takes no room away again, and names that stood there stay, cut where they don't fit, or the
+/// whole plot would go to and fro and change its form with every word. When time stops all stays as it is, until a hand sets another hour. Whoever keeps the widget keeps this beside it: a picture that comes throws a layout away.
+@derive(Copy, Eq)
+pub struct HeldColumns { pub names: f32 = 0.0f32, pub others: f32 = 0.0f32, pub is_named: Option<bool> = .None, priv across: f32 = 0.0f32, priv look: u64 = 0, priv jumps: u64 = 0, priv is_played: bool = false }
+/// Whether time plays, and another number whenever a hand has set the hour.
+@derive(Copy, Eq)
+pub struct Played { pub is_playing: bool = false, pub jumps: u64 = 0 }
+/// What the next layout may not go below.
+pub fn HeldColumns.going_on(held: HeldColumns, now: Played, across: f32, cx: Cx) -> HeldColumns {
+    let goes_on = held.across == across && held.look == cx.look && (now.is_playing || held.is_played && held.jumps == now.jumps)
+    if goes_on { HeldColumns { is_played: true, ..held } } else { HeldColumns {} }
+}
+pub fn HeldColumns.is_on(held: HeldColumns) -> bool { held.is_played }
+/// What a layout leaves to the next one. `floor`: what it might not go below itself.
+pub fn HeldColumns.of(names: f32, others: f32, is_named: Option<bool>, floor: HeldColumns, now: Played, across: f32, cx: Cx) -> HeldColumns { HeldColumns { names, others, is_named, across, look: cx.look, jumps: now.jumps, is_played: now.is_playing || floor.is_played } }
 /// The room for a label beside something that keeps `keep`.
 pub fn label_beside(room: f32, wanted: f32, keep: f32) -> f32 { wanted.max(0.0).ceil().min((room - keep).max(0.0)).floor() }
 /// The width of the widest among the `sample` longest texts.

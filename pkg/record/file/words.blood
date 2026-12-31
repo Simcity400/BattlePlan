@@ -1,0 +1,159 @@
+/// The words of a campaign: a column with some 72,000 texts, to which a session adds a few hundred and in which none ever becomes another. As any other column it was unpacked and decoded whole for every hour that somebody
+/// asked for, which took longer than all other columns of the map together. Here each session's are read once for a state of the recording, and every hand on that state copies its hour out of them (`EpochPages.words`).
+namespace record.file
+
+/// What one epoch of such a column tells: the cells it opens with, and what changes behind them, by the hour.
+struct Words {
+    place: EpochPlace
+    /// Its texts lie one behind the other, and behind them those of the changes.
+    start: Plane
+    priv changes: Vec<WordChange>
+}
+@derive(Copy)
+priv struct WordChange { hour: i32, row: u32, state: State, number: i64 }
+
+/// Hears an epoch once.
+priv struct WordsHeard { start: Plane, changes: Vec<WordChange>, refused: Option<Refused> }
+
+impl Watcher for WordsHeard {
+    fn hears(watcher: WordsHeard) -> bool { let _ = watcher.changes.len(); true }
+    fn opened(mut watcher: WordsHeard, plane: Plane, hour: i32) {
+        let _ = hour
+        watcher.start = plane.clone()
+    }
+    fn number(mut watcher: WordsHeard, row: u64, hour: i32, number: i64) { watcher.changes.push(WordChange { hour, row: row.to_u32(), state: .Value, number }) }
+    fn bytes(mut watcher: WordsHeard, row: u64, hour: i32, value: [u8]) {
+        let place = try span_at(watcher.start.heap.len(), value.len())
+        match place {
+            .Ok(span) => {
+                watcher.start.heap.push_bytes(value)
+                watcher.changes.push(WordChange { hour, row: row.to_u32(), state: .Value, number: span.number() })
+            }
+            .Err(why) => watcher.refused = .Some(why)
+        }
+    }
+    fn emptied(mut watcher: WordsHeard, row: u64, hour: i32, state: State, reason: i64) { watcher.changes.push(WordChange { hour, row: row.to_u32(), state, number: reason }) }
+}
+
+priv fn Words.is_of(words: Words, place: EpochPlace) -> bool { words.place.entry.first == place.entry.first && words.place.parts[0].section == place.parts[0].section }
+
+/// The bytes it takes.
+fn Words.bytes(words: Words) -> u64 { words.start.states.cap() + 8 * words.start.numbers.cap() + words.start.heap.cap() + 24 * words.changes.cap() }
+
+priv fn Words.read(container: Container, place: EpochPlace, rows: u64) -> Words needs { Reading } fails { Refused } {
+    let heard = WordsHeard { start: Plane.with_capacity(.Bytes, 0), changes: [], refused: .None }
+    let walker = container.walker()
+    let told = try walker.tell(container, place, Chunks.for_rows(rows), mut heard)
+    walker.close()
+    told?
+    let WordsHeard { start, changes, refused } = move heard
+    if refused is .Some(why) { fail why }
+    // They come row by row. Of one hour each row has one.
+    changes.sort_by { a, b => a.hour.cmp(b.hour).then(a.row.cmp(b.row)) }
+    Words { place: place.clone(), start, changes }
+}
+
+/// Goes through the changes up to an hour, and answers around which hours nothing changes.
+priv fn Words.around(words: Words, hour: i32) -> (u64, i32, i32) {
+    let due = words.changes.view_of().partition_point({ change => change.hour <= hour })
+    let since = if due == 0 { words.place.entry.first } else { words.changes[due - 1].hour }
+    (due, since, if due == words.changes.len() { words.place.entry.last.saturating_add(1) } else { words.changes[due].hour })
+}
+
+/// The cells at the hour: of all rows, or of these.
+priv fn Words.cells(words: Words, hour: i32, listed: Option<Vec<u32>>) -> Plane fails { Refused } {
+    let (due, since, until) = words.around(hour)
+    let cells = Plane.with_capacity(words.start.kind, 0)
+    cells.states = words.start.states.clone()
+    cells.numbers = words.start.numbers.clone()
+    for change in words.changes.view_of()[..due] {
+        let row = change.row.to_u64()
+        cells.reach(row)
+        cells.states[row] = change.state
+        cells.numbers[row] = change.number
+    }
+    if listed is .Some(rows) {
+        let some = Plane.with_capacity(words.start.kind, rows.len())
+        for row in rows {
+            let state = cells.state(row.to_u64())
+            some.push(state)
+            let at = some.states.len() - 1
+            if state != .Value || some.kind != .Bytes {
+                some.numbers[at] = cells.number(row.to_u64())
+                continue
+            }
+            let span = Span.of(cells.numbers[row.to_u64()])
+            let text = words.start.heap.view_of()[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()]
+            some.numbers[at] = span_at(some.heap.len(), text.len())?.number()
+            some.heap.push_bytes(text)
+        }
+        cells = move some
+    } else { cells.heap = words.start.heap.clone() }
+    cells.since = since
+    cells.until = until
+    cells
+}
+
+/// Tells whoever hears an epoch the same as the file does, up to an hour.
+priv fn Words.tell<W: Watcher>(words: Words, through: i32, wanted: Chunks, mut watcher: W) {
+    let rows = wanted.to.saturating_mul(CHUNK)
+    watcher.opened(words.start, words.place.entry.first)
+    let (due, _, _) = words.around(through)
+    let heap = words.start.heap.view_of()
+    // Row by row, as an epoch tells them.
+    let changes = words.changes.view_of()[..due].to_vec()
+    changes.sort_by { a, b => a.row.cmp(b.row).then(a.hour.cmp(b.hour)) }
+    for change in changes {
+        let row = change.row.to_u64()
+        if row >= rows { continue }
+        if change.state != .Value { watcher.emptied(row, change.hour, change.state, change.number) } else if words.start.kind == .Bytes {
+            let span = Span.of(change.number)
+            watcher.bytes(row, change.hour, heap[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()])
+        } else { watcher.number(row, change.hour, change.number) }
+    }
+}
+
+/// Whether the words of this epoch lie in the memory. Nobody has read them yet: then they are read now, once for every hand on this state of the recording. False where the pages of the epochs are not held, and where the file
+/// refuses: then whoever asks reads them as any other column, and is told why.
+pub fn Container.has_words(container: Container, place: EpochPlace, rows: u64) -> bool needs { Reading } {
+    if container.pages.is_empty() || place.parts.is_empty() { return false }
+    let is_there = Shared.with_mutex(container.pages[0].words) { mut all => all.any({ own => own.is_of(place) }) }
+    if is_there { return true }
+    let read = try Words.read(container, place, rows)
+    let .Ok(own) = move read else { return false }
+    Shared.with_mutex(container.pages[0].words) { mut all =>
+        // Two may have come at the same moment.
+        if !all.any({ other => other.is_of(place) }) { all.push(own.clone()) }
+    }
+    true
+}
+
+/// The cells of an hour out of the memory, or none when they don't lie there (`has_words`).
+pub fn Container.words_at(container: Container, place: EpochPlace, hour: i32, listed: Option<Vec<u32>>) -> Option<Plane> {
+    if container.pages.is_empty() { return .None }
+    Shared.with_mutex(container.pages[0].words) { mut all =>
+        let found: Option<Plane> = .None
+        for own in all { if own.is_of(place) { found = (try own.cells(hour, listed)).ok() } }
+        found
+    }
+}
+
+/// The same for whoever hears the changes behind the epoch's first hour. Answers the cells at the last one.
+pub fn Container.tell_words<W: Watcher>(container: Container, place: EpochPlace, through: i32, wanted: Chunks, mut watcher: W) -> Option<Plane> {
+    if container.pages.is_empty() { return .None }
+    Shared.with_mutex(container.pages[0].words) { mut all =>
+        let found: Option<Plane> = .None
+        for own in all {
+            if !own.is_of(place) { continue }
+            own.tell(through, wanted, mut watcher)
+            found = (try own.cells(through, .None)).ok()
+        }
+        found
+    }
+}
+
+/// How many epochs of words lie in the memory.
+pub fn Container.words_held(container: Container) -> u64 {
+    if container.pages.is_empty() { return 0 }
+    Shared.with_mutex(container.pages[0].words) { mut all => all.len() }
+}

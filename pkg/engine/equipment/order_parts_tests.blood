@@ -231,3 +231,58 @@ test "parts of the plans make the one walk, however the groups are cut" {
         }
     }
 }
+
+/// The plans of each group as if there were no other.
+priv fn plans_alone(known: Groups) -> Vec<PlanPart> needs { engine.memory.Game } {
+    let groups: Vec<engine.army.OrdersGroupRoot> = []
+    let _ = roots_of(mut groups)
+    let parts: Vec<PlanPart> = []
+    for i in 0..groups.len() {
+        let own = groups[i..i + 1]
+        let orders = census_at_once(own, .Rows(1))
+        parts.push(plan_part(own, orders.visits, orders.lists, orders.walk.outcome, orders.rows))
+    }
+    parts
+}
+priv fn joined_of(parts: [PlanPart], count: u64) -> PlanPart {
+    let joined = empty_part()
+    joined.walk = OrderInstance.stitch_plans(parts, .Rows(count), mut joined.rows, mut joined.assigned, mut joined.links, mut joined.names, mut joined.order, mut joined.hosts)
+    joined
+}
+test "a part that takes the same room stands where the old one did, as if all were joined anew" {
+    let known = Groups.with_members()
+    let (before, joined) = provide { engine.memory.Memory.Recorded(known.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let parts = plans_alone(known)
+        let all = joined_of(parts, 18)
+        (move parts, move all)
+    }
+    // The first order of the third group follows the last one instead of being followed by the second, has another name, and its last order has other divisions.
+    let own = known.orders[2].clone()
+    known.made.word(0xa_8000 + 2 * 0x100, own[2])
+    known.made.long_text(own[0] + OrderInstance.NAME_STRINGS[4], 0xc_0000 + 2 * 0x100, std.bytes.of_str("Operation Bagratiom"))
+    known.made.word(0xd_0000 + (2 * 16 + 2) * 0x40, member_at(1, 2, 0) + engine.army.Unit.SCHEDULED_MEMBER.offset)
+    known.made.byte(known.orders[4][2] + OrderInstance.MOVE_SPECIAL.offset, 1)
+    provide { engine.memory.Memory.Recorded(known.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let now = plans_alone(known)
+        let anew = joined_of(now, 18)
+        let hosts = std.mem.replace(mut joined.hosts, .None) ?? AssignedSources {}
+        let others: Vec<u64> = []
+        let from = PlanExtent.NOTHING
+        for i in 0..now.len() {
+            assert now[i].fits(from, before[i].extent(), joined.rows, hosts)
+            if i == 2 || i == 4 || i == 5 { assert !OrderInstance.replace_plans(now[i], from, mut joined.rows, mut joined.assigned, mut joined.links, mut joined.names, mut joined.order, mut hosts, mut others) }
+            from = from.and(before[i].extent())
+        }
+        // All three of the third group, and one of the fifth. The sixth was put there for nothing.
+        assert [row / 3 for row in others] == [2, 2, 2, 4]
+        joined.hosts = .Some(move hosts)
+        assert PlansLeft.of(anew.walk.clone(), joined) == PlansLeft.of(anew.walk.clone(), anew)
+        // One division more, and it doesn't fit.
+        known.made.half(own[0] + OrderInstance.ASSIGNED_MEMBER_DATA.offset + 12, 1)
+    }
+    provide { engine.memory.Memory.Recorded(known.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let longer = plans_alone(known)
+        let from = before[0].extent().and(before[1].extent())
+        assert !longer[2].fits(from, before[2].extent(), joined.rows, joined.hosts ?? AssignedSources {})
+    }
+}

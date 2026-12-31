@@ -257,6 +257,21 @@ test "what is kept of the sorties is what a walk through the game finds, hour by
     }
 }
 
+test "sorties recycle their found lists across quiet and changed hours and missed reads" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let sorties = Sorties.new()
+        let _ = hour(mut sorties, sky(), hour_of(5))
+        let _ = hour(mut sorties, sky(), hour_of(6))
+        assert sorties.found.missions.cap() >= 3 && sorties.found.stays.cap() >= 1 && sorties.found.shares.cap() >= 2 && sorties.found.areas.cap() >= 1 && sorties.found.flights.cap() >= 1 && sorties.found.fliers.cap() >= 1
+        let changed = sky()
+        changed.i64(MISSION + 0x50, 91_000)
+        let _ = hour(mut sorties, changed, hour_of(7))
+        assert sorties.found.missions.cap() >= 3 && sorties.found.stays.cap() >= 1 && sorties.found.shares.cap() >= 2 && sorties.found.areas.cap() >= 1 && sorties.found.flights.cap() >= 1 && sorties.found.fliers.cap() >= 1
+        sorties.missed("missing witnesses")
+        assert sorties.found.missions.cap() >= 3 && sorties.found.stays.cap() >= 1 && sorties.found.shares.cap() >= 2
+    }
+}
+
 priv fn compare_sorties(alternate: bool) needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } fails { engine.memory.Refused } {
     let made = sky()
     // Country 2 has something over the region.

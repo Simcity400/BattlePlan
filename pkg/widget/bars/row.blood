@@ -35,6 +35,8 @@ priv enum PlainMark {
     Rule { rect: draw.marks.Rect, role: draw.style.ColourRole }
     Picture { rect: draw.marks.Rect, art: value.Art, is_alone: bool }
     Words { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
+    /// The number of its place, on a slot of its own (`Moves.place_number`).
+    Place { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
 }
 /// Marks that can be pointed at as one, or that belong to nobody.
 priv struct Run { owner: Option<Target>, is_leaving: bool = false, opening: Option<Opening> = .None, marks: Vec<BarMark> = [] }
@@ -125,7 +127,7 @@ priv const NO_STATE: RowState = RowState { height: 0.0f32, is_last: false, opens
 /// What stands for a row that was taken over.
 priv fn no_row() -> Placed {
     let none = draw.marks.Key {}
-    Placed { index: widget.family.NOWHERE, slot: 0, key: value.RowKey.of(""), top: 0.0, height: 0.0, seen: widget.core.Seen.new(), printed_facts: widget.core.Seen.new(), state: NO_STATE, keys: RowKeys { row: none, bars: [none, none], head: none, group: none, node: none, up: none, down: none, cues: none }, axes: NO_USE }
+    Placed { index: widget.family.NOWHERE, slot: 0, key: value.RowKey.of(""), top: 0.0, height: 0.0, seen: widget.core.Seen.new(), printed_facts: widget.core.Seen.new(), state: NO_STATE, keys: RowKeys { row: none, bars: [none, none], head: none, group: none, node: none, up: none, down: none, cues: none, number: none }, axes: NO_USE }
 }
 /// Works out once what drawing asks of a row each time.
 priv fn stamped(move placed: Placed, now: BarRow, later: Option<BarRow>) -> Placed {
@@ -164,7 +166,7 @@ priv struct RowCx {
 priv struct Draft { height: f32, mid: f32, key: value.RowKey, plain: Vec<PlainMark>, runs: Vec<Run>, areas: Vec<(Target, draw.marks.Rect)>, entering: Vec<(str, str)>, shows: Vec<widget.family.Drawn>, seen: widget.core.Seen, count: u64, is_sound: bool, is_open: bool }
 priv fn Draft.new(key: value.RowKey, height: f32) -> Draft { Draft { height, mid: draw.marks.midpoint(height, 0.0), key: key.clone(), plain: [], runs: [], areas: [], entering: [], shows: [], seen: widget.core.Seen.new(), count: 0, is_sound: true, is_open: false } }
 priv fn Draft.push_plain(mut r: Draft, move mark: PlainMark) {
-    let is_sound = match mark { .Focus(rect) => rect.is_finite(), .Rule { rect, .. } => rect.is_finite(), .Picture { rect, .. } => rect.is_finite(), .Words { at, .. } => at.x.is_finite() && at.y.is_finite() }
+    let is_sound = match mark { .Focus(rect) => rect.is_finite(), .Rule { rect, .. } => rect.is_finite(), .Picture { rect, .. } => rect.is_finite(), .Words { at, .. } | .Place { at, .. } => at.x.is_finite() && at.y.is_finite() }
     if !is_sound { r.is_sound = false }
     r.plain.push(move mark)
     r.count += 1
@@ -826,7 +828,8 @@ priv fn Draft.head(mut r: Draft, c: RowCx, i: u64, state: RowState, cx: widget.c
     let name = value.format.name_or_tag(widget.family.name_text(row.name), tag_beside(row))
     let is_missing = name.look.is_missing()
     if row.rank is .Some(place) {
-        r.words(g.rank_x, cx.shape(rank_text((place, state.is_tied)), st.rank_font, .None), cx.ink(st.rank_ink))
+        let line = cx.shape(rank_text((place, state.is_tied)), st.rank_font, .None)
+        r.push_plain(.Place { at: draw.marks.Point { x: g.rank_x.round(), y: widget.core.baseline(0.0, height, line) }, line, ink: cx.ink(st.rank_ink) })
         r.shows_as(RANK, .Exact)
     } else if spec.ranks && spec.unranked is .Some(_) {
         if g.ranked { r.words(g.rank_x, cx.shape(value.missing.BLANK, st.rank_font, .None), cx.ink(st.rank_ink)) }
@@ -979,7 +982,7 @@ priv fn place_row(c: RowCx, i: u64, state: RowState, move left: Remains, cx: wid
 priv fn opponent_of(row: BarRow) -> Option<value.RowKey> { if row.opponent is .Some(own) { .Some(own.key.clone()) } else { .None } }
 priv fn stop_numbers(mut r: Draft) {
     let plain: Vec<PlainMark> = []
-    for mark in std.mem.replace(mut r.plain, []) { plain.push(match mark { .Words { at, line, ink } => .Words { at, line: draw.text.Line { is_number: false, ..line.clone() }, ink }, _ => mark.clone() }) }
+    for mark in std.mem.replace(mut r.plain, []) { plain.push(match mark { .Words { at, line, ink } => .Words { at, line: draw.text.Line { is_number: false, ..line.clone() }, ink }, .Place { at, line, ink } => .Place { at, line: draw.text.Line { is_number: false, ..line.clone() }, ink }, _ => mark.clone() }) }
     r.plain = plain
     for run in mut r.runs {
         let marks: Vec<BarMark> = []

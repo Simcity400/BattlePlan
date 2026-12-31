@@ -83,3 +83,57 @@ test "retained still requests keep their order while overtaken catalogue and sea
         assert kept_order && dropped_old && kept_new && idle_after
     }
 }
+
+priv layer FilmCaught(): Errands needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
+    fn send(move work: Work) { let _ = move work }
+    fn order(move work: InstalledWork) { let _ = move work }
+    fn film(move job: FilmJob) { job.drop() }
+    fn read(move part: ControlsRead) { part.close() }
+    fn play(move task: PlayTask) { task.close() }
+    fn lay(move task: LayTask, move text: glyph.Text) { task.close(); text.close() }
+    fn throw_away(move old: Old) { old.close() }
+    fn ask(move ask: window.Ask) { let _ = move ask }
+    fn open_card(_window: Option<wgpu.Window>) {}
+    fn watch(_folder: Option<str>, _ticket: u64) {}
+    fn running() -> (u64, u64) { (0, 0) }
+    fn hold(_saves: bool, _on: bool) {}
+    fn cancel_file(_request: str, _token: settings.machine.Token) {}
+    fn say_saving(_is_saving: bool) {}
+}
+
+test "an unexpected GivenUp from a film reports NotFinished while a requested stop stays silent" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { FilmCaught(), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let tok_unexpected = settings.machine.Token { number: 41 }
+            let tok_cancelled = settings.machine.Token { number: 42 }
+            let tok_orphan = settings.machine.Token { number: 43 }
+
+            // Active FilmApart that ends with GivenUp without stop_film being requested.
+            own.own.films.apart.push_linear(FilmApart { number: 11, token: tok_unexpected, stops: std.sync.Shared.new(Stops.new()) })
+            let q_unexpected: Vec<settings.app.AppEvent> = []
+            own.film_has_ended(11, .Some(tok_unexpected), .GivenUp, .None, mut q_unexpected)
+            assert q_unexpected.len() == 1
+            assert q_unexpected[0] is .Export(.NotFinished(not_done)) && not_done.token == tok_unexpected && !not_done.why.is_empty() && not_done.partial is .None
+            assert own.own.films.apart.is_empty()
+
+            // Active FilmApart cancelled by ExportEffect.Cancel stays silent when GivenUp arrives.
+            own.own.films.apart.push_linear(FilmApart { number: 12, token: tok_cancelled, stops: std.sync.Shared.new(Stops.new()) })
+            let q_cancel: Vec<settings.app.AppEvent> = []
+            own.do_export(.Cancel { token: tok_cancelled }, mut q_cancel)
+            let q_cancelled: Vec<settings.app.AppEvent> = []
+            own.film_has_ended(12, .Some(tok_cancelled), .GivenUp, .None, mut q_cancelled)
+            assert q_cancelled.is_empty() && own.own.films.apart.is_empty()
+
+            // Unstopped film whose FilmRun/FilmApart is already absent still reports NotFinished.
+            let q_orphan: Vec<settings.app.AppEvent> = []
+            own.film_has_ended(13, .Some(tok_orphan), .GivenUp, .None, mut q_orphan)
+            assert q_orphan.len() == 1
+            assert q_orphan[0] is .Export(.NotFinished(not_done)) && not_done.token == tok_orphan && !not_done.why.is_empty()
+
+            own.close()
+        } }
+        host.close()
+    }
+}

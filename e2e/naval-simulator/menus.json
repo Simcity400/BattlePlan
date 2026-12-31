@@ -2,6 +2,7 @@
  "about": "The menus of the page's own bar: battles saved, named and deleted, and codes copied, pasted and refused",
  "stack": "vanilla",
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "simulator", "--timeout", "900"],
   {"keep": "page"},
   ["app", "click", "Saved Battles"],

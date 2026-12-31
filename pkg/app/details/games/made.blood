@@ -69,7 +69,7 @@ const NO_UNITS: str = "The recording's sub-unit definitions are unreadable"
 
 /// Which tables an hour was read for: a designer needs more of them once scripts decide on something, an organisation others for each of its tabs.
 @derive(Copy, Eq)
-enum HourFor { Organisation(map.windows.organisation.Tab), Design { is_scripted: bool }, Division { is_scripted: bool } }
+enum HourFor { Organisation(map.windows.organisation.Tab), Design { is_scripted: bool, is_comparing: bool }, Division { is_scripted: bool } }
 @derive(Copy, Eq)
 struct HourAsked { hour: i32, what: HourFor }
 /// What a window that is asked for in this way needs of the recording. Nothing for an event, whose row says all of it. It fails when `seen` is none of the window's own.
@@ -77,7 +77,8 @@ fn hour_asked(kind: app.details.Kind, hour: i32, seen: map.windows.host.WindowVi
     match kind {
         .Organisation => .Some(HourAsked { hour, what: .Organisation(map.windows.organisation.Tab.of(seen.sub_view)?) })
         .Designer => {
-            .Some(HourAsked { hour, what: .Design { is_scripted: map.windows.equipment.asks_scripts(seen)? } })
+            let (is_scripted, is_comparing) = map.windows.equipment.hour_needs(seen)?
+            .Some(HourAsked { hour, what: .Design { is_scripted, is_comparing } })
         }
         .Division => .Some(HourAsked { hour, what: .Division { is_scripted: map.windows.division.asks_scripts(seen) } })
         _ => .None
@@ -111,11 +112,15 @@ struct GameHour {
     operands: script.effects.Operands
     /// How many of the tables that effects have asked for are among them.
     tables: u64 = 0
+    /// True while this entry was borrowed from another window via take_kept rather than read for this window.
+    is_borrowed: bool = false
     /// How the countries of the hour choose pictures and models for their designs, or why nobody can tell.
     designs: Result<facts.shared.DesignHour, str>
     /// For designs: what the hour says to all of them, one or none, and which readings of its tables that was made of.
     lists: Vec<map.windows.equipment.HourLists> = []
     lists_of: Vec<u64> = []
+    shields: Vec<map.gui.sprites.ShieldSlots> = []
+    flags_of: Vec<u64> = []
 }
 /// Behind each change of the tables that designs are written from.
 fn GameHour.make_lists(mut own: GameHour) {
@@ -123,6 +128,14 @@ fn GameHour.make_lists(mut own: GameHour) {
     if !own.lists.is_empty() && own.lists_of == of { return }
     own.lists = [map.windows.equipment.HourLists.read(own.now.tables.frame)]
     own.lists_of = of
+}
+/// Only for a window which shows flags. Reuse each country's keys over the hours with the same government and appearance.
+fn GameHour.make_flags(mut own: GameHour) {
+    let tables: [record.tables.Table; 4] = [.Countries, .CountryAppearance, .Politics, .PoliticalParties]
+    let of = [own.shown().tables.read_in(table) for table in tables]
+    if !own.shields.is_empty() && own.flags_of == of { return }
+    own.shields = [map.windows.host.flags_at(own.shown().tables.frame, own.of.hour)]
+    own.flags_of = of
 }
 fn GameHour.nothing(of: HourAsked, why: str) -> GameHour {
     GameHour { of, lost: .Some(why.clone()), now: script.triggers.HourWorld.nothing(), code: script.triggers.Code.new(.Caller), operands: script.effects.Operands.nothing(), designs: .Err(why.clone()) }
@@ -273,7 +286,7 @@ fn Pens.gather(mut pens: Pens, own: campaign.content.Content) {
     pens.lacked.continents = pens.lacked.continents || more.continents
 }
 /// Sprites, letters and pictures that a window has asked for in vain.
-fn Pens.want(mut pens: Pens, move wanted: map.gui.sprites.Wanted) { if wanted.sprites.len() + wanted.fonts.len() + wanted.textures.len() > 0 { pens.wanted.push(wanted) } }
+fn Pens.want(mut pens: Pens, move wanted: map.gui.sprites.Wanted) { if !wanted.is_empty() { pens.wanted.push(wanted) } }
 /// Where the file of a picture is; one that nobody has looked for is noted.
 fn Pens.find(mut pens: Pens, icon: map.windows.host.Icon) -> map.windows.equipment.Finding {
     if pens.found.find_index({ own => own.0 == icon }) is .Some(at) { return pens.found[at].1.clone() }

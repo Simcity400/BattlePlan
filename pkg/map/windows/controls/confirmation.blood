@@ -31,7 +31,7 @@ pub struct Confirmation {
     /// The window, one or none, for a screen of this size.
     board: Vec<Board>
     screen: [i32; 2]
-    keys: Vec<KeyChord>
+    keys: Vec<(KeyChord, ConfirmationControl)>
     /// The window itself, then its buttons.
     placed: Vec<(ConfirmationControl, [f32; 4])>
     clicks: Vec<ConfirmationClick>
@@ -77,11 +77,11 @@ pub fn Confirmation.let_go(mut own: Confirmation) {
     own.is_leaving = false
     own.board = []
 }
-/// A key that the open question has a use for by the game's file. True: it was one, and the question is closed, as the app does with any of them.
-pub fn Confirmation.key(mut own: Confirmation, chord: KeyChord) -> bool {
-    if !own.is_open || !own.keys.contains(chord) { return false }
-    own.close()
-    true
+/// The answer attached to the shortcut by the game's file.
+pub fn Confirmation.key(own: Confirmation, chord: KeyChord) -> Option<ConfirmationControl> {
+    if !own.is_open { return .None }
+    for (key, answer) in own.keys { if key == chord { return .Some(answer) } }
+    .None
 }
 
 /// Lays it out and answers the pointer in `now.input`. True when it has to be painted anew. Closed: one look. Open and as in the last picture: comparisons, under 1 us, no memory.
@@ -163,10 +163,13 @@ priv fn Confirmation.listen(mut own: Confirmation) {
         if click.row is .None && parts.find_index({ part => part.1 == click.path }) is .Some(at) { own.clicks.push(ConfirmationClick { control: parts[at].0, order: click.order }) }
     }
 }
-priv fn keys_of_question(interface: map.gui.files.Interface) -> Vec<KeyChord> {
-    let out: Vec<KeyChord> = []
+priv fn keys_of_question(interface: map.gui.files.Interface) -> Vec<(KeyChord, ConfirmationControl)> {
+    let out: Vec<(KeyChord, ConfirmationControl)> = []
     let .Some(number) = interface.number(QUESTION_WINDOW) else { return out }
-    for name in ["accept_button", "decline_button"] { if keys_at(interface.window(number), name) is .Some(keys) && KeyChord.parse(keys) is .Some(chord) { out.push(chord) } }
+    let root = interface.window(number)
+    for name in ["accept_button", "decline_button"] {
+        if part_at(name) is .Some(part) && keys_at(root, name) is .Some(keys) && KeyChord.parse(keys) is .Some(chord) { out.push((chord, part)) }
+    }
     out
 }
 /// Paints it above all other windows of the batch.

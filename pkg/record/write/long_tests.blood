@@ -562,7 +562,8 @@ test "regrouping does not cut a growing or short column when remaining hours can
         let unpacker = container.unpacker()
         defer unpacker.close()
         let directory = container.run_directory(container.runs[0], mut unpacker)?
-        let cuts = plan_cuts(container, directory, record.layout.KAPPA, Stop.new())?
+        let progress = Progress.new()
+        let cuts = plan_cuts(container, directory, SHARES, record.layout.KAPPA, RunPart { progress, own: 0, all: 1 }, Stop.new())?
         let .Some(planned) = cuts.of(.Recorded(id), .Value(4)) else { assert false; return }
         assert planned.len() == 1
     }
@@ -579,20 +580,23 @@ test "tight packing uses zstd on short sections instead of forcing lz4" {
         assert settled.codec == .Lz4
         let tight = presses.press_tight(bytes.clone(), Stop.new())?
         assert tight.codec == .Zstd && tight.bytes.len() < settled.bytes.len()
-        let shrunk = smaller(settled.clone(), bytes, mut presses, Stop.new())?
+        let shrunk = smaller(settled.clone(), bytes, .Tight, mut presses, Stop.new())?
         assert shrunk.codec == .Zstd && shrunk.bytes.len() < settled.bytes.len()
     }
 }
 
-test "capped shares bound concurrency and cover every job contiguously" {
-    assert shares_capped([], MAX_BACKGROUND_SHARES).is_empty()
-    let small = shares_capped([1_000, 2_000, 3_000], MAX_BACKGROUND_SHARES)
-    assert small.len() == 1 && small[0].from == 0 && small[0].to == 3
-    let many = shares_capped([2_000_000u64; 20], MAX_BACKGROUND_SHARES)
-    assert many.len() == MAX_BACKGROUND_SHARES && many[0].from == 0 && many[many.len() - 1].to == 20
-    for i in 1..many.len() { assert many[i].from == many[i - 1].to }
-    let three = shares_capped([2_000_000u64; 3], MAX_BACKGROUND_SHARES)
-    assert three.len() == 3 && three[0].from == 0 && three[2].to == 3
+priv layer Wide(n: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { n }
+    ..
+}
+test "work that nobody waits for leaves processors to the app, however many there are, and has no more hands than jobs" {
+    provide { std.tasks.Tasks.Deterministic } {
+        provide { Wide(16) } {
+            assert hands(SHARES, 20).len() == MAX_BACKGROUND_SHARES && hands_of(MAX_BACKGROUND_SHARES, 3).len() == 3 && hands_of(MAX_BACKGROUND_SHARES, 0).is_empty()
+            assert hands_of(std.u64.MAX, 20).len() == 16
+        }
+        provide { Wide(2) } { assert hands(SHARES, 20).len() == 2 }
+    }
 }
 
 test "settle stops mid-copy before rewriting the root and finishes cleanly afterwards" {
@@ -657,5 +661,33 @@ test "a packing that finds no room after its first step keeps what it wrote, for
         let .Some(one) = on.named("first", mut unpacker)? else { assert false; return }
         let .Some(two) = on.named("second", mut unpacker)? else { assert false; return }
         assert one[1..].to_vec() == first && two[1..].to_vec() == second
+    }
+}
+
+/// Counts the bytes that are written to the disk.
+priv layer Written(bytes: std.sync.Atomic<u64>): std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, given: [u8]) -> u64 fails { std.sys.IoError } {
+        let _ = bytes.fetch_add(given.len(), .AcqRel)
+        std.sys.Fs.write_at(fd, at, given)?
+    }
+    ..
+}
+
+test "what waits behind a cut is thrown away and never written" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let count = std.sync.Atomic<u64>.new(0)
+        provide { Written(count) } {
+            let output = Output.on(std.sys.Fs.open("cut", .ReadWriteCreate)?)?
+            defer output.close()
+            output.append(big_value(0, 1, 1_000))?
+            output.flush()?
+            output.append(big_value(0, 2, 90_000))?
+            output.cut(400)?
+            assert count.load(.Acquire) == 1_000 && output.len() == 400 && std.sys.Fs.read("cut")? == big_value(0, 1, 1_000)[..400].to_vec()
+            // A cut inside of what waits still writes what stays.
+            output.append(big_value(0, 3, 600))?
+            output.cut(700)?
+            assert output.len() == 700 && std.sys.Fs.read("cut")?[400..].to_vec() == big_value(0, 3, 600)[..300].to_vec()
+        }
     }
 }

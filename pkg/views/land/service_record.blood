@@ -17,7 +17,7 @@ fn service_record_sheet() -> views.shared.Sheet {
 }
 /// While nobody chooses, the country's most decorated division.
 fn division_offer() -> views.shared.Offer {
-    let choices = views.shared.Choices { dataset: .DivisionChoices, label: "name", art: .Some("art"), group: .Some("country"), choose: "Choose A Division", find: "Find A Division", unset: .Follow(views.shared.LeadRule { pick: most_decorated }) }
+    let choices = views.shared.Choices { dataset: .DivisionChoices, label: "name", art: .Some("art"), group: .Some("country"), choose: "Choose A Division", find: "Find A Division", unset: .Follow(.MostDecorated) }
     views.shared.Offer { name: DIVISION.clone(), label: "Division", kind: .Row(Box.new(choices)) }
 }
 
