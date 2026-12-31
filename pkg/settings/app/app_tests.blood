@@ -151,14 +151,28 @@ priv fn beside_game() -> App fails { settings.machine.Undone } {
 test "reading the game's map speeds changes a chosen level but keeps a rate entered while opening" {
     let role = settings.campaigns.Role { number: 0 }
     let levels = settings.play.MapLevels.from_define([1.0, 0.5, 0.25, 0.1, 0.0])
+    let .Campaign(_, .Opened(opened)) = event("{\"Campaign\":[0,{\"Opened\":{\"token\":1,\"recording\":$RECORDING}}]}") else { assert false; return }
+    let long = opened.clone()
+    long.recording.branches[0].extent.last = 20_000
+    let ready = AppEvent.Campaign(role, .Opened(move long))
     for hours in [24.0f64, 60.0, 168.0, 720.0, 1440.0] {
-        let app = beside_game()?
+        let app = started()
+        let _ = app.step(.Load(settings.paths.Path.of("C:/a")))?
+        let _ = app.step(ready)?
         assert app.speed_scale() is .MapUnread
         let speed = settings.play.Speed.custom(hours)?
         let _ = try app.step(.Playback(.Speed(speed)))
-        assert app.playback().speed() == speed
-        let _ = app.step(.Campaign(role, .LevelsRead { revision: "v1", levels: levels.clone() }))?
-        assert app.playback().speed() == speed
+        let _ = app.step(.Playback(.Seek(0)))?
+        let _ = app.step(.Playback(.Play))?
+        // On a cold map the fourth level arrived eight seconds into playback and took 720 h/s down to 10.
+        for second in 0..12u64 {
+            if second == 8 {
+                let _ = app.step(.Campaign(role, .LevelsRead { revision: "v1", levels: levels.clone() }))?
+            }
+            let _ = app.step(.Tick(1.0))?
+            assert app.playback().speed() == speed
+            assert app.sample() is .Some(sample) && sample.position == (second + 1).to_f64() * hours
+        }
     }
     let app = beside_game()?
     let _ = app.step(.Speeds(.Level(4)))?
