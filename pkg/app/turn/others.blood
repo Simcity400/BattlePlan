@@ -463,7 +463,7 @@ fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, in
             .Newer(ask) => match move signs.other_newer.send((own.key.to_owned(), read_newer(ask, own.source.held) { bytes => sys.process.memory_fits(bytes) })) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => close_newer(move item) }
             .Hold(hold) => {
                 let begun = if move own.own.begun.try_recv() is .Ok(last) { last } else { map.hour.StepBegun.nothing() }
-                let news = own.source.held.read_on_if(own.source.on, hold, mut begun) { bytes => !sys.process.memory_is_short() && sys.process.memory_carries(bytes.saturating_add(ROOM_WITH_OTHERS)) }
+                let news = own.source.held.read_on_at_once(own.source.on, hold, mut begun) { bytes => !sys.process.memory_is_short() && sys.process.memory_carries(bytes.saturating_add(ROOM_WITH_OTHERS)) }
                 if !begun.is_nothing() { let _ = own.own.begun.send(begun) }
                 let _ = signs.other_news.send((own.key.to_owned(), news))
             }

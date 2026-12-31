@@ -623,6 +623,7 @@ pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep, leaves: 
 }
 /// The same for steps that somebody may end: `begun` has what the last one was at, and gets what this one was at.
 pub fn Held.read_on(held: Held, on: record.file.Recording, step: HoldStep, leaves: u64, mut begun: map.hour.StepBegun) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    defer held.is_of_rest.store(false, .Release)
     // What nobody has asked for yet takes only what is free: at least as much stays free as the hours hold then, and as much of what the system still promises. A jump takes some 200 MB at once, and a promise that is refused ends the program.
     let holds = if held.is_of_rest.load(.Acquire) { held.bytes() } else { 0 }
     let news = held.read_on_if(on, step, mut begun) { bytes => sys.process.memory_fits(bytes.saturating_add(leaves).saturating_add(holds)) && (holds == 0 || is_free(holds + bytes, sys.process.available_memory())) }
@@ -686,8 +687,11 @@ pub fn Held.read_if(held: Held, on: record.file.Recording, step: HoldStep, fits:
     held.read_on_if(on, step, mut begun, fits)
 }
 /// As `read_on` without its waits, for whoever has other steps to read meanwhile.
-pub fn Held.read_on_if(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+pub fn Held.read_on_at_once(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
     defer held.is_of_rest.store(false, .Release)
+    held.read_on_if(on, step, mut begun, fits)
+}
+fn Held.read_on_if(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
     begun.keep_for(held.history, on)
     let since = on.container.asked()
     // All but the runs ask for memory before each of their parts, and there whoever waits ends them too, while time stands.
