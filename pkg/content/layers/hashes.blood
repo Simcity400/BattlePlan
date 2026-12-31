@@ -74,7 +74,7 @@ priv fn date_of(at: std.time.Timestamp) -> u64 { if std.os.target() is .Windows 
 priv fn stamp_from(stat: std.sys.Stat) -> FileStamp {
     FileStamp { length: stat.len, volume: if std.os.target() is .Windows { stat.dev & 0xffff_ffff } else { stat.dev }, identity: stat.inode, modified: date_of(stat.modified), changed: date_of(stat.changed) }
 }
-priv fn stamp_of(path: str) -> FileStamp needs { std.sys.Fs } fails { content.Failure } {
+fn stamp_of(path: str) -> FileStamp needs { std.sys.Fs } fails { content.Failure } {
     stamp_from(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => fail system(kind) })
 }
 /// The path as the book writes it: for Windows with the mark for long paths.

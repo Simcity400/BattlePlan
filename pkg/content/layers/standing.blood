@@ -265,7 +265,7 @@ priv fn stamps_digest(stamps: Vec<FileStamp>) -> [u8; 32] {
     for stamp in stamps { for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { all.push_u64_le(word) } }
     std.hash.blake3(all)
 }
-priv fn push_stamp(mut hash: std.hash.Blake3, stamp: FileStamp) {
+fn push_stamp(mut hash: std.hash.Blake3, stamp: FileStamp) {
     let words = std.bytes.Bytes.new()
     for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { words.push_u64_le(word) }
     hash.update(words)
