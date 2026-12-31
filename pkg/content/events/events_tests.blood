@@ -31,6 +31,17 @@ test "the title is the one whose conditions hold, if chance has no part in it" {
     assert title("title = { text = made.first trigger = { unknown = yes } } title = made.second", "") == "!nobody knows"
 }
 
+test "a description is the one whose conditions hold, and none where none do" {
+    let event = Event.default()
+    event.descriptions = content.script.sample_items("desc = { text = made.first trigger = { a = 1 } } desc = { text = made.second trigger = { b = 1 } }")
+    for (holds, key) in [("a=1", "made.first"), ("b=1", "made.second"), ("c=1", "")] {
+        let told = event.deterministic_words_key(false, { conditions => .Ok(content.script.shown(conditions) == holds) }) catch { refused => { assert refused.why == ""; return } }
+        assert content.script.native.lossy(told.key ?? []) == key
+    }
+    event.titles = content.script.sample_items("title = { text = made.t trigger = { a = 1 } } title = { text = made.t } title = made.u")
+    assert event.title_choices() == ["made.t", "made.u"].to_vec()
+}
+
 const MADE: str = "add_namespace = made country_event = { id = made.1 title = made.1.t desc = made.1.d hidden = no immediate = { give_points = 1 } option = { name = made.1.a trigger = { always = yes } give_points = 2 } option = { name = made.1.b original_recipient_only = yes } } news_event = { id = made.2 hidden = yes option = { name = made.1.a } } country_event = { id = made.3 } country_event = { id = made.3 }"
 const INNER: str = "add_namespace = inner country_event = { @x = 4 id = inner.1 } country_event = { id = inner.2 option = { name = inner.a give_points = @x } }"
 priv fn told(folder: str, files: [(str, str)], asked: [str]) -> Vec<str> needs { content.Reading } fails { content.Failure, std.sys.IoError } {

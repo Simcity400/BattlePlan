@@ -58,6 +58,8 @@ pub service Content {
     /// Whether the text cannot do without a word for this blank.
     fn needs_fill(_key: str, _name: str, _fills: [facts.rules.Fill]) -> bool { false }
     fn expand_for(_scope: facts.rules.Scope, _hour: i32, key: str, _text: str) -> Result<str, str> { .Err("localisation $key: ${facts.rules.NOT_SCRIPTED}") }
+    /// Under which key the title or the description of an event stands that its conditions choose from the state of the world.
+    fn event_text_key(_about: facts.rules.Occurrence, _hour: i32, _token: str, _is_title: bool) -> Result<str, str> { .Err(facts.rules.NOT_SCRIPTED) }
     /// The picture of a national focus that the game chooses from the state of the world.
     fn scripted_focus_icon(_tag: str, _hour: i32, _token: str, _continuous: bool) -> Result<str, str> { .Err(facts.rules.NOT_SCRIPTED) }
     /// Whether the user wants to see the ideas and events that the game hides.
