@@ -105,6 +105,14 @@ priv fn check_drawn(art: content.layers.Layers, path: str, decode: content.image
     }
 }
 
+/// Whether the texts of this map are those of another state of the same files: no text was saved, and what of them is withheld is the same.
+fn Basis.has_texts_of(basis: Basis, layers: content.layers.Layers, ask: LoadAsk) -> bool fails { content.Failure } {
+    let now: view content.layers.Mount = layers.mount
+    let before: view content.layers.Mount = basis.mount
+    if ask.language != basis.language || now.names_withheld != before.names_withheld || now.definition_gap() != before.definition_gap() || layers.without_overlays().is_some() { return false }
+    let .Some(paths) = now.edits_since(before)? else { return false }
+    !paths.any({ path => content.texts.localisation.is_read(std.bytes.of_str(path), ask.language) })
+}
 /// Only a change to files used by the interface can keep the same terrain.
 pub fn Basis.revised_interface(basis: Basis, mount: content.layers.Mount, ask: LoadAsk, stop: content.layers.Stop) -> Option<InterfaceRevision> needs { content.Reading } fails { content.Failure } {
     let changed = mount.edits_since(basis.mount)?
@@ -119,7 +127,9 @@ pub fn Basis.revised_interface(basis: Basis, mount: content.layers.Mount, ask: L
     let words = false
     let language = content.texts.localisation.piece_name(ask.language)
     for path in paths {
-        if path.ends_with(".yml") && basis.mount.used_file(language, path) {
+        // Texts of which some are withheld are never kept, and nobody notes what they were read from.
+        let is_text = if basis.mount.names_withheld is .Some(_) { content.texts.localisation.is_read(std.bytes.of_str(path), ask.language) } else { path.ends_with(".yml") && basis.mount.used_file(language, path) }
+        if is_text {
             if content.texts.localisation.is_read(path, ask.language) && art.has(path)? {
                 let parsed = content.texts.localisation.parse_file(art.read(path)?, ask.language)
                 if !parsed.refused.is_empty() { fail content.Failure.content("$path:${parsed.refused[0]}") }

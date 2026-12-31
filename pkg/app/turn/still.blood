@@ -465,7 +465,7 @@ priv fn start_of(request: StillAsk, had: Option<StillHad>, shaders: shade.Store,
             return move fresh
         }
     }
-    let basis = match move read_basis(move mount, load, shaders, ahead, stop) {
+    let basis = match move read_basis(move mount, load, shaders, ahead, stop, if had is .Some(old) && previous.is_some() { .Some(old.base.basis) } else { .None }) {
         .Basis(own) => move own
         .Failed(failure) => fail failure
         .Changed(why) => fail map.world.Changed { why }
@@ -669,7 +669,7 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
         }
         memory.learn(mount)
         let is_passing = mount.may_answer_later()
-        match move read_basis(move mount, load, shaders, ahead, stop) {
+        match move read_basis(move mount, load, shaders, ahead, stop, if had is .Some(old) && old.editing && old.base.key.same_request(key) { .Some(old.base.basis) } else { .None }) {
             .Basis(basis) => {
                 let out = Vec.new_linear<StillBase>()
                 out.push_linear(StillBase { key, basis: move basis, ask: load, words })
@@ -697,8 +697,8 @@ priv fn no_pack(move held: Vec<content.layers.Pack>) -> Option<content.layers.Pa
 }
 priv fn close_packs(move held: Vec<content.layers.Pack>) { for own in move held { own.close() } }
 priv linear enum BasisRead { Basis(map.world.Basis), Failed(content.Failure), Changed(str) }
-priv fn read_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop) -> BasisRead needs { map.world.Loading } {
-    let basis = map.world.Basis.load_ahead(move mount, ask, shaders, stop, ahead) catch {
+priv fn read_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, before: Option<view map.world.Basis>) -> BasisRead needs { map.world.Loading } {
+    let basis = map.world.Basis.load_ahead(move mount, ask, shaders, stop, ahead, before) catch {
         content.Failure { cause, why } => return .Failed(content.Failure { cause, why })
         map.world.Changed { why } => return .Changed(why)
     }
