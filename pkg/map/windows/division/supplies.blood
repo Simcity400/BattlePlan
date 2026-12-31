@@ -101,11 +101,11 @@ fn resources_of(given: DivisionGiven, around: Around, layout: Option<view record
 priv fn icons_with(given: DivisionGiven, around: Around, sheets: script.texts.sub_units.Content, layout: record.tables.base.TemplateLayout) -> Result<str, str> {
     if given.designs.resources is .Err(why) { return .Err("$NO_RESOURCES: $why") }
     if (try given.hour.now.tables.frame.check_complete(.LexicalTokens)) is .Err(refused) { return .Err("$NO_RESOURCES: ${refused.why}") }
-    let kinds = needed_kinds(given.hour.now.tables.frame, around, sheets, layout)?
+    let kinds = needed_kinds(given.hour.now.tables.frame, around, sheets, layout, given.designs)?
     resource_icons(kinds, sheets.equipment, given.designs)
 }
 /// The types of equipment that the units of a template need, each once, in the order in which they are met.
-fn needed_kinds(frame: record.derive.Frame, around: Around, sheets: script.texts.sub_units.Content, layout: record.tables.base.TemplateLayout) -> Result<Vec<str>, str> {
+fn needed_kinds(frame: record.derive.Frame, around: Around, sheets: script.texts.sub_units.Content, layout: record.tables.base.TemplateLayout, designs: map.windows.equipment.DesignFiles) -> Result<Vec<str>, str> {
     let is_recorded = frame.is_complete(.SubunitDesigns)
     let units = facts.land.grouped(layout)
     let wanted: Vec<Vec<str>> = []
@@ -120,7 +120,7 @@ fn needed_kinds(frame: record.derive.Frame, around: Around, sheets: script.texts
     }
     if !lacking.is_empty() {
         let rest: Vec<record.tables.base.TemplateSubunit> = [units[at] for at in lacking]
-        let found = authored_kinds(frame, sheets, around.template.locals_of, rest)?
+        let found = authored_kinds(frame, sheets, around.template.locals_of, rest, designs)?
         for which in 0..lacking.len() { wanted[lacking[which]] = found[which].clone() }
     }
     let kinds: Vec<str> = []
@@ -136,12 +136,15 @@ priv fn spelled_kinds(frame: record.derive.Frame, kinds: [u32]) -> Result<Vec<st
     .Ok(words)
 }
 /// What the files say that each of some units needs, where the hour does not. All at once, because `sources` goes through what every country has changed.
-priv fn authored_kinds(frame: record.derive.Frame, sheets: script.texts.sub_units.Content, country: u32, units: [record.tables.base.TemplateSubunit]) -> Result<Vec<Vec<str>>, str> {
+priv fn authored_kinds(frame: record.derive.Frame, sheets: script.texts.sub_units.Content, country: u32, units: [record.tables.base.TemplateSubunit], designs: map.windows.equipment.DesignFiles) -> Result<Vec<Vec<str>>, str> {
+    // A need for something that no file has today is not among them.
+    for (name, why) in designs.withheld.keys() { if sheets.equipment.get(std.bytes.of_str(name)) is .None { return .Err("$NO_RESOURCES: $name is withheld: $why") } }
     let links = match (try record.derive.Links.read(frame)) { .Ok(own) => own, .Err(refused) => return .Err("$NO_RESOURCES: ${refused.why}") }
     let sources = match (try script.texts.sub_units.Sources.read(frame, links)) { .Ok(own) => own, .Err(refused) => return .Err("$NO_RESOURCES: ${refused.why}") }
     let all: Vec<Vec<str>> = []
     for unit in units {
         let .Some(key) = map.windows.host.word_of(frame, unit.token) else { return .Err("Lexical tokens do not spell sub-unit token ${unit.token}") }
+        if (try designs.sub_units.key(key)) is .Err(refused) { return .Err("$NO_RESOURCES: ${refused.why}") }
         let .Some(subunit) = sheets.subunit(key) else { return .Err("$NO_RESOURCES: sub-unit $key is not defined in the recorded mod stack") }
         let identity: script.texts.sub_units.Definition = .Global(unit.token)
         if unit.local != 0 {
@@ -160,6 +163,7 @@ priv fn resource_icons(kinds: [str], equipment: content.names.equipment.Database
     let seen: Vec<Vec<u8>> = []
     let line = ""
     for name in kinds {
+        if (try equipment.holds_by(designs.withheld, std.bytes.of_str(name))) is .Err(refused) { return .Err("$NO_RESOURCES: ${refused.why}") }
         let .Some(at) = equipment.get(name) else { return .Err("$NO_RESOURCES: equipment $name is not defined in the recorded mod stack") }
         for own in equipment.equipment[at].resources {
             if seen.contains(own.0) { continue }

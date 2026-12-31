@@ -126,13 +126,14 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             if rules.as_installed() is .Some(own) { out.installed_rules.push(own) }
             if layers.presentation_defines() is .Some(_) { out.art_rules.push(content.defines.graphics_for(if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, layers)) }
             if given.ahead is .Some(ahead) && out.art_rules.is_empty() { early_sight(given, ahead, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }) }
-            let names = facts.kept_after("names", "4", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, .Ok(rules.clone())) })?
+            let names = facts.kept_after("names", "5", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, .Ok(rules.clone())) })?
             // Of the units themselves: what lies below their folder, the equipment, is asked for by its own readers.
             if names.names.sub_units is .Some(units) {
                 let own = units.clone()
                 own.withhold(facts.unsure(["common/units/*"]), facts.name_doubts().moved(["common/units/*"]))
                 names.names.sub_units = .Some(own)
             }
+            names.equipment.withhold(facts.unsure(["common/units/equipment"]))
             // A thousand files: behind the picture of the provinces they were what everything else waited for.
             let start = given.ask.start
             // The start is read anew behind each save, and most saves of units and equipment change no name.

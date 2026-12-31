@@ -52,6 +52,11 @@ fn Site.blocked_modules(site: Site, modules: [str], unlocked_only: bool, mut war
     let out: Map<str, Option<str>> = Map.new()
     let checked: Vec<str> = []
     for module in modules {
+        // Whether the campaign allowed one that is another one today nobody can say, so it is not crossed out.
+        if (try site.given.files.withheld.key(module)) is .Err(refused) {
+            warnings.push("Module $module: whether the country may fit it is not known: ${refused.why}")
+            continue
+        }
         let .Some(conditions) = site.database.module_conditions(module) else { continue }
         if applies(conditions.allowed, unlocked_only) || conditions.limit is .Some(items) && applies(items, unlocked_only) { checked.push(module.clone()) }
     }
@@ -122,6 +127,8 @@ struct Offer {
     validity: Option<Validity>
     roles: (str, str)
     hover: Option<map.windows.host.Hover>
+    /// Whether today's files say of the module what the campaign's did.
+    is_same: bool = true
 }
 /// The entries that can be seen, with the wheel over them. Behind `Form.lay`.
 fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design, icons: RoleIcons, unlocked_only: bool) needs { sys.maths.C, sys.maths.C64 } {
@@ -187,6 +194,12 @@ fn Site.role_icons(site: Site, mut warnings: Vec<str>) -> RoleIcons {
 }
 /// What another module in the slot costs. None: nobody can say, and `costless` gets the reason.
 priv fn Site.price(site: Site, slot_recorded: Option<str>, module: Option<str>, mut costless: std.BTreeSet<str>) -> Option<i64> {
+    for own in [slot_recorded.clone(), module.clone()] {
+        if own is .Some(name) && (try site.given.files.withheld.key(name)) is .Err(refused) {
+            let _ = costless.insert(refused.why.clone())
+            return .None
+        }
+    }
     match site.given.files.module_costs {
         .Err(why) => {
             let _ = costless.insert("the mod stack's module experience defines ($why)")
@@ -214,11 +227,12 @@ priv fn Site.offer(site: Site, design: Design, slot: str, all: Listing, at: u64,
         }
         .Category(category) => {
             let members: Vec<str> = if all.groups.find_index({ own => own.0 == category }) is .Some(group) { all.groups[group].1.clone() } else { [] }
-            let validity: Option<Validity> = if fitting.is_fixed_by_any(database, slot, members) { .Some(.Fixes) } else { .None }
+            let validity: Option<Validity> = if fitting.is_fixed_by_any(database, site.given.files.withheld, slot, members) { .Some(.Fixes) } else { .None }
             Offer { entry: .Category(category.clone()), name: speaker.category_name(category), sprite: category_sprite(given, category), leads: .Some(edit.browsing(.Some(category.clone())).text()), preview: .None, cost: .None, validity, roles: ("", ""), hover: .None }
         }
         .Module(module) => {
             let lacks = blocked.get_cloned(module)
+            let is_same = (try site.given.files.withheld.key(module)).is_ok()
             // Only the hover shows what the original module would cost, so nobody misses a price that can't be worked out.
             let unsaid: std.BTreeSet<str> = std.BTreeSet.new()
             let own_name: Option<str> = .Some(module.clone())
@@ -232,7 +246,7 @@ priv fn Site.offer(site: Site, design: Design, slot: str, all: Listing, at: u64,
             Offer {
                 entry: .Module(module.clone()), name: speaker.short_name(module), sprite: module_sprite(given, database, module)
                 leads: if lacks is .Some(_) { .None } else { .Some(edit.fitting(slot, .Some(module.clone()), recorded).text()) }, preview: if is_current { .None } else { .Some(edit.trying(slot, .Some(module.clone())).text()) }
-                cost, validity: fitting.validity(database, slot, module), roles: icons.texts(site.words(), database, module, fitting)
+                cost, validity: fitting.validity(database, site.given.files.withheld, slot, module), roles: if is_same { icons.texts(site.words(), database, module, fitting) } else { ("", "") }, is_same
                 hover: .Some(map.windows.host.Hover { title: tip.title, missing: tip.missing, body: if tip.body.is_empty() { .None } else { .Some(std.text.join(tip.body, "\n")) } })
             }
         }
@@ -261,7 +275,7 @@ priv fn write_offer(mut entry: map.windows.host.Form, given: map.gui.files.Given
     if own.entry is .Remove { entry.hide("stat_icons") }
     if own.entry is .Module(module) {
         if entry.element("stat_icons") is .Some(_) {
-            if database.module_stats(module) is .Some(group) { write_ship_pictures(mut entry, texts, group.add) }
+            if own.is_same && database.module_stats(module) is .Some(group) { write_ship_pictures(mut entry, texts, group.add) }
             else { entry.hide("stat_icons") }
         }
         entry.text(given, "allow_role_text", own.roles.0)
@@ -342,17 +356,18 @@ fn special_roles(words: content.script.Vocabulary) -> u64 {
 struct Role { key: str, mask: u64, is_open: bool }
 fn Role.sprite(role: Role) -> str { "GFX_${if role.key.starts_with("tank_designer_") { role.key["tank_designer_".len()..].clone() } else { role.key.clone() }}" }
 /// The game's list of tank roles tests the country's modules
-/// before it tests the particular design. Only the second test can give a red row.
-fn available_roles(database: content.names.equipment.Database, unlocked: Option<Result<Vec<str>, str>>) -> u64 {
+/// before it tests the particular design. Only the second test can give a red row. A module that may be another one in the campaign opens no role.
+fn available_roles(database: content.names.equipment.Database, withheld: content.layers.reach.Catalogue, unlocked: Option<Result<Vec<str>, str>>) -> u64 {
     let mask: u64 = 0
     match unlocked {
         .Some(.Ok(names)) => for name in names {
-            if database.module_design(name) is .Some(module) {
+            if (try withheld.key(name)).is_ok() && database.module_design(name) is .Some(module) {
                 mask = mask | module.allow_types | (database.module_category(name) ?? 0)
             }
         }
         .Some(.Err(_)) => ()
         .None => for module in database.all_module_designs() {
+            if (try withheld.key(std.text.from_utf8_lossy(module.name.view_of()))).is_err() { continue }
             mask = mask | module.design.allow_types | (database.module_category(module.name[0..module.name.len()]) ?? 0)
         }
     }
@@ -371,20 +386,26 @@ fn has_forbidden_role(database: content.names.equipment.Database, kind: Kind, at
         .Err(_) => kind == .Tank
     }
 }
+priv fn Site.roles_hold(site: Site, design: Design) fails { content.Refused } {
+    site.equipment_for(site.hour.at)?
+    site.modules_hold(design)?
+}
 fn Site.roles(site: Site, design: Design) -> Vec<Role> {
     if site.hour.kind != .Tank || !design.edit.is_role_list_open || site.hour.design.origin_link != 0 { return [] }
     let (words, database) = (site.words(), site.database)
     let equipment: view content.names.equipment.Equipment = database.equipment[site.hour.at]
     let base = site.hour.design.classifier_flags & ~special_roles(words)
     let assignments = role_assignments(design.modules)
-    let available = available_roles(database, design.unlocked)
-    let out: Vec<Role> = [Role { key: "tank_designer_${design.archetype}", mask: base, is_open: (try database.role_permitted(equipment, assignments, base)) == .Ok(true) }]
+    // Which roles a fitted module forbids nobody can say if it may be another one in the campaign. So none is closed then.
+    let is_unsure = (try site.roles_hold(design)).is_err()
+    let available = available_roles(database, site.given.files.withheld, design.unlocked)
+    let out: Vec<Role> = [Role { key: "tank_designer_${design.archetype}", mask: base, is_open: is_unsure || (try database.role_permitted(equipment, assignments, base)) == .Ok(true) }]
     for name in SPECIAL_ROLES {
         let mask = bits_of(words, name)
         if mask == 0 || available & mask != mask { continue }
         if name == "amphibious" && !site.has_dlc(game.values.native.dlc_feature.MAN_THE_GUNS) { continue }
         let role = base | mask
-        out.push(Role { key: "tank_designer_$name", mask: role, is_open: (try database.role_permitted(equipment, assignments, role)) == .Ok(true) })
+        out.push(Role { key: "tank_designer_$name", mask: role, is_open: is_unsure || (try database.role_permitted(equipment, assignments, role)) == .Ok(true) })
     }
     out
 }
@@ -400,6 +421,7 @@ fn Site.write_roles(site: Site, mut form: map.windows.host.Form, design: Design,
     if design.unlocked is .Some(.Ok(_)) && !site.frame().is_complete(.CountryEquipmentModules) {
         form.warn("This recording lacks module unlocks. The list uses the country's researched technologies and fitted designs.")
     }
+    if (try site.roles_hold(design)) is .Err(refused) { form.warn("Which roles the fitted modules forbid is not known: ${refused.why}") }
     let .Some(at) = opened_at(form, ROLES) else { return }
     form.row(given, ROLES, map.windows.host.RowAsk { name: "roles", of: .DropDown(ROLES), place: .At(at), is_menu: true }) { mut menu =>
         let height: i32 = if menu.element("tank_role_grid") is .Some(element) && element.grid() is .Some(grid) { std.num.max(grid.slot_size.size[1].value, 1) } else { 1 }

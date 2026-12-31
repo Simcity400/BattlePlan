@@ -303,6 +303,7 @@ fn LaunchHour.stock_of(facts: LaunchHour, mut e: script.triggers.Evaluator, name
     if facts.country is .Err(why) { fail refused(why) }
     let hour = facts.hour
     if hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+    hour.equipment.holds(std.bytes.of_str(name))?
     let .Some(own) = hour.equipment.named(name) else { fail refused("essential equipment $name is not in the content") }
     let .Some(archetype) = own.archetype else { fail refused("essential equipment $name has no archetype in the content") }
     let token = hour.given.world.token_of(mut e.notes, hour.equipment.equipment[archetype].name) catch { failure => fail refused(failure.message) }
@@ -363,8 +364,8 @@ fn LaunchHour.is_ai(facts: LaunchHour, mut e: script.triggers.Evaluator) -> scri
 /// What the files say of one need for equipment: which equipment meets it, by its place in the database.
 struct Admitted {
     is_open: bool
-    /// Whether nothing that meets it is for divisions.
-    refuses_divisions: bool
+    /// Whether nothing that meets it is for divisions, or why nobody knows. Wings don't ask.
+    refuses_divisions: Result<bool, str>
     admits: Vec<bool>
 }
 priv fn Admitted.of(hour: RaidHour, need: content.raids.EquipmentRequirement) -> Admitted fails { content.Refused } {
@@ -374,13 +375,15 @@ priv fn Admitted.of(hour: RaidHour, need: content.raids.EquipmentRequirement) ->
     let members: Vec<Vec<u8>> = []
     groups.expand_into(names, mut members)?
     let count = hour.equipment.equipment.len()
-    if members.is_empty() { return Admitted { is_open: true, refuses_divisions: false, admits: Vec.filled(count, false) } }
+    if members.is_empty() { return Admitted { is_open: true, refuses_divisions: .Ok(false), admits: Vec.filled(count, false) } }
+    let doubt = try hour.equipment.all_hold()
     let families = try content.names.equipment.families.category_families(hour.given.words)
     let (admits, any, for_divisions): (Vec<bool>, bool, bool) = (Vec.with_capacity(count), false, false)
     for at in 0..count {
         let own = hour.equipment.group_admits(hour.given.words, members, at)
         admits.push(own)
-        if !own { continue }
+        // One in doubt is asked for where a unit has it (`has_equipment`), and proves nothing here.
+        if !own || doubt is .Err(_) && (try hour.equipment.holds(hour.equipment.equipment[at].name)) is .Err(_) { continue }
         any = true
         match families {
             .Ok(told) => {
@@ -390,7 +393,9 @@ priv fn Admitted.of(hour: RaidHour, need: content.raids.EquipmentRequirement) ->
             .Err(_) => { for_divisions = true }
         }
     }
-    Admitted { is_open: false, refuses_divisions: any && !for_divisions, admits }
+    // That one of them is for divisions is sure as soon as one says it, that none is only when all are the campaign's.
+    let refuses_divisions: Result<bool, str> = if !for_divisions && doubt is .Err(refused) { .Err(refused.why.clone()) } else { .Ok(any && !for_divisions) }
+    Admitted { is_open: false, refuses_divisions, admits }
 }
 
 /// What stays from hour to hour: how far it is between provinces and which equipment meets which need. All of it hangs on the files alone, but for
@@ -823,7 +828,7 @@ priv fn LaunchHour.archetype_of(facts: LaunchHour, variant: u64) -> u32 fails { 
 }
 /// Whether a unit has so much equipment that meets a need.
 priv fn LaunchHour.has_equipment(facts: LaunchHour, mut e: script.triggers.Evaluator, need: content.raids.EquipmentRequirement, admitted: Admitted, mut words: PoolWords, unit: RaidUnit) -> bool fails { content.Refused } {
-    if !unit.is_wing && admitted.refuses_divisions { return false }
+    if !unit.is_wing && admitted.refuses_divisions == .Ok(true) { return false }
     let pool = facts.pool_of(unit)?
     facts.hour.has_all(.VariantDefinitions)?
     let totals: Vec<(u32, i64)> = []
@@ -836,9 +841,12 @@ priv fn LaunchHour.has_equipment(facts: LaunchHour, mut e: script.triggers.Evalu
     for own in totals {
         if own.1 <= 0 { continue }
         let place = facts.archetype_place(mut e, own.0, admitted.is_open, mut words)?
+        if !admitted.is_open { facts.hour.equipment.holds(facts.hour.equipment.equipment[place].name)? }
         if admitted.is_open || admitted.admits[place] { good.push(own.0) }
     }
     if good.is_empty() { return false }
+    // Only a division that has what is asked for needs to know whether the need is for divisions.
+    if !unit.is_wing && admitted.refuses_divisions is .Err(why) { fail refused(why) }
     let sum: i64 = 0
     for entry in pool {
         if entry.1 <= 0 || !good.contains(facts.archetype_of(entry.0)?) { continue }
@@ -1121,7 +1129,7 @@ priv fn LaunchRoom.needs_of(mut room: LaunchRoom, hour: RaidHour, kind: u32) -> 
 /// Whether a division may be what a kind of raid needs.
 fn LaunchRoom.may_walk(mut room: LaunchRoom, hour: RaidHour, kind: u32) -> bool {
     let at = room.needs_of(hour, kind)
-    room.needs[at].blocks.any({ block => block.all({ need => match need { .Ok(own) => !own.refuses_divisions, .Err(_) => true } }) })
+    room.needs[at].blocks.any({ block => block.all({ need => match need { .Ok(own) => own.refuses_divisions != .Ok(true), .Err(_) => true } }) })
 }
 
 /// What the kind of raid costs, whether the country has units for it, and whether it has to wait for this target. Then the target's own conditions
