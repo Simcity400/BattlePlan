@@ -105,6 +105,20 @@ test "divisions are found by side and number, and their role tells where they st
     assert twice.member(0, 11) == .Some(1) && twice.order.len() == 1
 }
 
+test "only an enabled award of this division asks for the files of medals" {
+    let frame = record.derive.Frame.empty(9)
+    let division = 0x1_0000_0001u64
+    let award = record.tables.domains.land.DivisionHistoryRow {
+        division, list: record.tables.domains.land.DivisionHistoryRow.AWARDS, ordinal: 0, available: 1, reason: [], amount: 0, name: [], custom_name: [], kind: 0, target_country: 0, hour: 0
+        medal_token: .Some(1), medal_definition: .Some(0), medal_count: 1, inherit: 0, multiplier: 100_000, orders: 0, provinces: [], sunk_ship: .None, medal_enabled: 1
+    }
+    let disabled = record.tables.domains.land.DivisionHistoryRow { division: 1, medal_enabled: 0, ..award.clone() }
+    let event = record.tables.domains.land.DivisionHistoryRow { division: 2, list: record.tables.domains.land.DivisionHistoryRow.CAREER, ..award.clone() }
+    frame.put(record.derive.Held.of_rows([disabled, event, award], .Complete, .None)?)
+    assert !uses_medals(frame, 1) && !uses_medals(frame, 2)
+    assert uses_medals(frame, division) && !uses_medals(frame, division + 1)
+}
+
 test "attackers from one province or of one group come from one direction" {
     let frame = record.derive.Frame.empty(0)
     let rows = [fighter(0, 0, 11, 1, 41), fighter(0, 1, 12, 1, 42), fighter(0, 2, 13, 1, 41)]

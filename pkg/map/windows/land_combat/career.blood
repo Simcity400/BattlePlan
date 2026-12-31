@@ -27,6 +27,14 @@ fn Land.career_text(land: Land, mut speech: map.windows.land_combat.host.Speech,
 /// The key of an entry: the division above 34 bits, then the list and the place in it.
 priv fn career_key(division: u64, place: u64) -> record.file.Key { record.file.Key { high: division >> 30, low: division << 34 | place } }
 
+/// Only enabled awards ask the files what a medal gives. The summary and
+/// the other lists of the career are told by the recording alone.
+fn uses_medals(frame: record.derive.Frame, division: u64) -> bool {
+    let awards = record.tables.domains.land.DivisionHistoryRow.AWARDS.to_u64() << 32
+    let rows = try frame.between<record.tables.domains.land.DivisionHistoryRow>(career_key(division, awards), career_key(division, awards | 0xffff_ffff))
+    rows is .Ok(held) && held.any({ row => row.medal_enabled != 0 })
+}
+
 // What it did
 
 priv fn Land.events(land: Land, mut out: Told, rows: [record.tables.domains.land.DivisionHistoryRow]) fails { content.Refused } {
