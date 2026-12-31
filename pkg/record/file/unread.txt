@@ -261,6 +261,7 @@ pkg/app/film/studio.blood Errand.run: the same list
 pkg/app/film/command.blood run_reels: hands on how each film ended
 pkg/app/film/reel.blood Bench.begin Bench.encode Bench.feed Bench.feed_both Bench.feed_sample Bench.fill Bench.fill_both Bench.fill_with Bench.find_grounds Bench.hear Bench.looped Bench.measure Bench.measure_loop Bench.measure_video Bench.pack Bench.pack_all Bench.packed_twice Bench.picture Bench.planned Bench.sample_bytes Bench.take_drawn Bench.take_each Bench.video Reel.run guarded made: Ended has the words
 pkg/app/data/data.blood not_opened: the answer of one command, with the words
+pkg/app/data/commands.blood warn_history: it only names what lies beside the recording that is read (Campaign.beside)
 
 # Printed once by a tool of the maintainers.
 apps/cli/main.blood offline: prints the refusal and ends
@@ -378,6 +379,7 @@ pkg/map/view/view_drawn.blood View.begin View.bind_ground View.bind_over View.dr
 pkg/campaign/open/searching.blood Searcher.hold: a column that wasn't read is left out, and whoever asks for it reads the file
 pkg/campaign/open/together.blood parts_among: no answer for a file that could not be read, nor for one that would have to be compared with it
 pkg/campaign/open/over_save.blood counted_before: fails with Refusing, which has the refusal; told_before waits for a silent drive as everybody does, and else the total says that it lacks these years
+pkg/campaign/open/together.blood Campaign.beside: a file beside it that can't be read just then isn't named; the recording that was asked for is read all the same
 pkg/map/view/turn.blood MapGiven.look: the state of the hour says which tables it has; whoever asks for another reads the file
 pkg/record/hour/state.blood Kept.go_to Kept.go_to_seeded Kept.of_hour StateShelf.look StateShelf.look_seeded StateShelf.unpack made_from_seeded: a table that wasn't read has no values there (Planes.standing), and whoever asks for it reads the file
 pkg/record/hour/hours_shelf.blood HoursShelf.look: delegates to StateShelf.look; an unread table has no values there and callers check Container.answered behind it
