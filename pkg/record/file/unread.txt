@@ -19,6 +19,7 @@ pkg/map/input/cards_ahead.blood prepare_hour: MapJob.run checks the recording af
 pkg/map/input/jobs.blood JobSeen.rosters MapBench.read_card MapBench.read_window MapBench.write_window read_names: MapJob.run asks the file behind each job and lets go of everything the bench keeps
 pkg/campaign/content/content.blood Files.open_beside: Files.no_pack keeps the reason for names and art and sets Files.is_unread for another opening
 pkg/map/view/held.blood Held.read_past_telling: checks Container.answered before sharing a partial result and at the end, when HeldNews reports any unread step
+pkg/map/view/kept_past.blood Held.load_past: none. It reads the app's own file, and what that can't tell is worked out by the hour
 
 # An answer about one hour or one question. It says itself that it could not be read (Standing.Unreadable, TableRefused.Unread, Answer.unread), and nobody keeps it for longer than that hour.
 pkg/record/hour/read.blood plan plan_near plans_near read read_again read_from read_jobs read_near read_needs read_plans read_whole: Standing.Unreadable of the planes, which holds for this hour alone
@@ -396,8 +397,8 @@ pkg/past/charts.blood tell_charts tell_runs Writing.put_logs Writing.put_some: N
 pkg/past/map.blood basis_of sections_of: NotTold, or no section for the run (map.view.told_of_run)
 
 # What an upgrade left beside a recording. Nothing is taken away that could not be read.
-pkg/publish/live/upgrade.blood clear_upgrades clear_upgrade clear_beside: whose says Unknown, and the file stays
-pkg/publish/live/upgrade.blood whose: Unknown says it, and so the file stays
+pkg/publish/live/november_place.blood bring_originals is_of originals_in: one that can't be read stays where it is, and the next save looks again
+pkg/publish/live/placing.blood is_same_campaign old_beside: nobody is told of a file that can't be read, and it stays
 pkg/record/november/file.blood Source.is_newest_of: false, so the old file keeps its name and the upgrade says Changed
 pkg/record/write/tighten.blood was_made_from: false, so whose gives the file a name of its own and takes nothing away
 pkg/record/file/standing.blood standing: none, as for a file that is no recording. Whoever takes files away asks standing_or_why

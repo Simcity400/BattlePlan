@@ -133,8 +133,13 @@ linear struct Maps {
     led_at: f64 = NOBODY_LED
     /// The campaign is ahead of the hours that the map holds, which shows its last picture until they are there. `newer_from`: a newer state is not read before that, because the last try came to nothing.
     is_behind: bool = false
+    /// Saves in the mods' folders are taken into the map that stands (`follow_map_files`).
     watches_mods: bool = false
+    /// Its files were read without comparing them, and nobody has said yet that they are the campaign's: if they are others it can tell nothing, and is read once more.
+    is_unvouched: bool = false
     replacing: Option<u64> = .None
+    /// The windows that stood open in the map before, for the map of this load.
+    open_again: Option<(u64, Vec<map.input.OpenWindow>)> = .None
     /// Since when, where it is the map of another recording of the same campaign: that one is read only now, and not beside the map before.
     file_from: Option<f64> = .None
     reload_error: Option<str> = .None
@@ -328,6 +333,7 @@ fn App.tell_finding(mut a: App, mount: content.layers.Mount) {
         return
     }
     a.own.maps.has_finding = false
+    if mount.untold() is .None { a.own.maps.is_unvouched = false }
     if a.own.maps.live.is_empty() { return }
     a.own.maps.live[0].files_compared()
     a.clock.is_due = true
@@ -335,6 +341,17 @@ fn App.tell_finding(mut a: App, mount: content.layers.Mount) {
 /// The card was lost while this load was being read, and a film still wants the map: what was made ahead lies on that card, so the load begins anew. A map that only its window wanted has failed with the card
 /// (`App.lose_map`).
 fn Maps.begin_anew_if_lost(mut maps: Maps, load: u64) { if maps.is_card_lost && maps.load == load && maps.is_used() { maps.load += 1 } }
+/// The same map read once more: it begins where this one stands, whose last picture stays until it is there. One that isn't open yet, or still has its loading plate in the picture, keeps the plate. A window that somebody has opened stands open in it again.
+fn Maps.read_again(mut maps: Maps) {
+    if maps.stands() is .Some(now) && !maps.wanted.is_empty() { maps.wanted[0].kept.place = now.drawn_from }
+    // Once more before the map of this load was there: they are still those of the one before.
+    if !maps.live.is_empty() { maps.open_again = .Some((maps.load + 1, maps.live[0].open_windows())) } else if maps.open_again is .Some((of, open)) && of == maps.load { maps.open_again = .Some((maps.load + 1, open.clone())) }
+    let has_plate = maps.live.is_empty() || maps.replacing != .Some(maps.load) && maps.live[0].stands().is_loading
+    maps.load += 1
+    if has_plate { return }
+    maps.replacing = .Some(maps.load)
+    maps.file_from = .None
+}
 fn App.wants_load(a: App, load: u64) -> bool { a.own.maps.load == load && a.own.maps.is_used() }
 
 // What the state asks for.
@@ -606,6 +623,7 @@ fn App.take_live(mut a: App, load: u64, move opened: LiveOpened, world: map.worl
             if !a.own.maps.live.is_empty() || !a.own.maps.is_wanted() && !a.own.maps.is_parked { return there.close() }
             let LiveThere { live, over, place, .. } = move there
             a.own.maps.live.push_linear(move live)
+            if std.mem.replace(mut a.own.maps.open_again, .None) is .Some((of, open)) && of == load { a.own.maps.live[0].take_windows(open) }
             let seat = a.own.maps.next_seat()
             a.own.maps.own_seat = seat
             a.own.maps.live[0].sit(seat, false)
@@ -1126,12 +1144,13 @@ priv fn App.own_map_first(mut a: App, still: MapStill) needs { Drawing } {
     a.tell_map_changes()
     if a.own.maps.wanted.is_empty() { return a.quieten() }
     a.follow_map_choices()
-    let (.Some(lent), .Some(source)) = (still.lent, still.source) else { return }
     if a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() { return }
+    // Also between two rounds, where nothing is lent: else its last picture lies over what stands in its place now.
     let .Some(own) = a.map_box() else {
         a.own.maps.box = .None
         return a.quieten()
     }
+    let (.Some(lent), .Some(source)) = (still.lent, still.source) else { return }
     // The user's own limit of pictures. A battle's pane has none, as in the Rust app, and neither has a flight without the screen's beat.
     let has_limit = !(own.at is .Battle { .. }) && !(!a.own.screen.is_empty() && a.own.screen[0].is_unpaced)
     if has_limit && a.own.maps.box == .Some(own.box) && app.base.frame_wait(limit_of(a.state), a.clock.now - a.own.maps.drawn_at) is .Some(wait) {

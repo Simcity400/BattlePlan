@@ -134,6 +134,8 @@ pub linear enum PieceOf {
     Preparing { progress: f32 }
     /// The same is done, and the old file is called so now.
     Prepared { kept: str, left: Option<str> }
+    /// It was updated, and its old file could not be taken away then. That is called so.
+    OldIsThere { old: str }
     Started(CampaignStarted)
     NotStarted { why: str, is_gone: bool }
     Made(campaign.open.Made)
@@ -192,7 +194,7 @@ fn PieceOf.discard(move what: PieceOf) needs { std.sys.Fs, wgpu.Gpu } {
         .Window { done, .. } => done.discard()
         .PanelSounds(_) => {}
         .ModChecked(_) => {}
-        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
+        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } | .OldIsThere { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
     }
 }
 
@@ -321,6 +323,7 @@ priv fn make_campaign(ask: OpeningAsk, stops: Stops, findings: campaign.open.Ses
     if ask.follows is .None && record.file.standing(ask.opening.path) == .Some(.November) {
         if prepare(ask, stops, inbox) is .Some(why) { return ask.say_now(.NotStarted { why, is_gone: false }, inbox) }
     }
+    if ask.follows is .None && publish.live.old_beside(ask.opening.path) is .Some(old) { ask.say_now(.OldIsThere { old: game.text.path_name(old) }, inbox) }
     let started = match ask.follows {
         .Some(known) => try campaign.open.Campaign.start_again(known, stops.recording)
         .None => try start_first(ask.opening, stops.recording)

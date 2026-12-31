@@ -86,7 +86,7 @@ fn Campaign.is_shown_in_part(campaign: Campaign, dataset: facts.all.Dataset) -> 
     if !dataset.is_at_hand(campaign.recording, campaign.found, line) { return true }
     let anybody: facts.all.Focus = .Slots([0])
     if facts.all.is_in_leaves(campaign.recording, runs_of(line), dataset.part_findings(anybody), anybody) { return true }
-    campaign.wants.parts.any({ own => own.dataset == dataset }) && campaign.wants.parts.all({ own => own.dataset != dataset || (own.line == line.id && dataset.lies_by_country(campaign.recording, line, own.focus)) })
+    dataset.lies_by_country(campaign.recording, line, anybody) && campaign.wants.parts.all({ own => own.dataset != dataset || (own.line == line.id && dataset.lies_by_country(campaign.recording, line, own.focus)) })
 }
 priv fn runs_of(line: record.hour.Line) -> Vec<u32> { [stretch.run for stretch in line.stretches] }
 /// The first page of a log that a widget asks for, in a history by its id: whose rows, and how many.

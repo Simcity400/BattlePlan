@@ -138,6 +138,9 @@ pub fn Found.forget_early(mut found: Found, datasets: [Dataset]) {
         part.histories.retain { own => !datasets.any({ dataset => dataset == own.dataset }) }
     }
     found.parts.retain { part => !part.of_run.is_empty() }
+    // Put together with the game's files of before: a page would take these rows for those of now and pass over the part that is told anew.
+    if datasets.any({ dataset => dataset is .EventChoices }) { found.choice_log = .None }
+    if datasets.any({ dataset => dataset is .Decisions }) { found.decision_prices = .None }
 }
 /// Whom the rows are about that a question asks for, where it says so. Whether a part can tell them is another question (`Dataset.part_findings`).
 pub fn Question.focus(question: Question) -> Option<Focus> { focus_of(question.which) }

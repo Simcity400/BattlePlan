@@ -45,8 +45,8 @@ struct GroundKey {
     land_pieces: u32 = 0
     /// How many pieces of the ground get their colours by place.
     colour_pieces: u32 = 0
-    /// Whether those by pixel are shaded first.
-    shades_rest: bool = false
+    /// Which strip of those by pixel is shaded first (`map.ground.GroundView.has_rested`).
+    shades_rest: u32 = 0
     /// How much of the looked-up land lies over this one, in 32 bits: the camera has just stopped.
     lies_over: u32 = 0
     /// What the light sees: drawn, cleared, or left as it lies.
@@ -118,7 +118,7 @@ priv fn Drawing.write_before(drawing: Drawing, mut encoder: wgpu.Encoder) needs 
     if drawing.key.half is .Rest { return }
     note(drawing.clock, .Head, mut encoder)
     if drawing.key.ground.colour_pieces != 0 && drawing.has_ground() { drawing.passes.ground[0].fill_colours(drawing.world.parts.ground[0], drawing.constants, mut encoder) }
-    if drawing.key.ground.shades_rest && drawing.has_ground() { drawing.passes.ground[0].shade_rested(drawing.world.parts.ground[0], drawing.constants, drawing.targets.picture(.Depth).view_, mut encoder) }
+    if drawing.key.ground.shades_rest != 0 && drawing.has_ground() { drawing.passes.ground[0].shade_rested(drawing.world.parts.ground[0], drawing.constants, drawing.key.ground.shades_rest, drawing.targets.picture(.Depth).view_, mut encoder) }
     drawing.cast(mut encoder)
     note(drawing.clock, .Cast, mut encoder)
     drawing.shadowed(mut encoder)

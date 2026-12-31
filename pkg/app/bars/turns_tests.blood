@@ -677,6 +677,15 @@ test "bars whose flag has not come say so, and no longer once it is there" {
         }
     }
 }
+test "nobody is asked to choose a country while its name is read" {
+    let (state, g, none) = (opened_app(), Stage.new(), Nothing {})
+    let country = HeadCountry { tag: "SPR", title: "Spain", label: "Spain", art: .None }
+    for (is_there, is_pending, title) in [(false, true, LOADING_COUNTRY), (false, false, CHOOSE_COUNTRY), (true, true, "Spain"), (true, false, "Spain")] {
+        let given = Given { country: if is_there { .Some(country) } else { .None }, is_country_pending: is_pending, ..given_in(state, g.s, false, none) }
+        let model = Model.of(given, "", true, Still {})
+        assert model.country.len() == 1 && model.country[0].title == title && model.country[0].said.contains(title)
+    }
+}
 test "a page that comes back is where it was left, and no further down than it is long" {
     provide { sys.maths.C, sys.maths.C64 } {
         let kit = Kit.new()

@@ -6,6 +6,11 @@ pub bundle Files = { std.sys.SystemFs, sys.files.Native }
 /// What a reader may use: the files, other threads, and the library that unpacks what a recording carries.
 pub bundle Reading = { std.sys.SystemFs, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library }
 
+/// What readers of whole folders and of the map's pictures take together while they go side by side.
+priv const ROOM_SIDE_BY_SIDE: u64 = 400 << 20
+/// How many of `count` large things one thread reads one after the other: one where there is room for several at the same time, otherwise all of them.
+pub fn read_in_a_row(count: u64) -> u64 needs { sys.files.Native } { if sys.files.memory_fits(ROOM_SIDE_BY_SIDE) { 1 } else { std.num.max(count, 1) } }
+
 /// Why something could not be read.
 @derive(Eq, content.kept.Keep)
 pub struct Failure { pub cause: Cause, pub why: str }

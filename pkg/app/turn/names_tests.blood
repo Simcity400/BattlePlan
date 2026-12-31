@@ -1774,8 +1774,17 @@ test "names of the new files belong to their first share and requests for the ol
             let changed = own.own.maps.installation
             own.hand(token, .OtherFiles { than_recorded: true })
             let renewed = own.own.maps.installation != changed && own.own.maps.load == load + 2 && own.own.held[0].compares_now
+            // A map that follows the mods' folders takes a save in place. One that was read without comparing can tell nothing of other files, and is read once more all the same.
+            own.own.maps.watches_mods = true
+            own.hand(token, .OtherFiles { than_recorded: true })
+            let is_in_place = own.own.maps.load == load + 2
+            own.own.maps.is_unvouched = true
+            own.hand(token, .OtherFiles { than_recorded: true })
+            let is_read_again = own.own.maps.load == load + 3
+            own.own.maps.watches_mods = false
             own.close()
             assert first && second && third && is_named && stays && is_anew && renewed
+            assert is_in_place && is_read_again
             assert refused_early && after && more.is_empty()
         } }
         host.close()

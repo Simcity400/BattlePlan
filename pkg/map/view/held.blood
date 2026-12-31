@@ -94,6 +94,10 @@ pub struct Held {
     taken: u64 = 0
     /// How long it takes, while time plays, from the beginning of `read_past` until what it found is taken in: the hand goes on meanwhile.
     past_took: u64 = FIRST_PAST_NS
+    /// The runs of which the app's own file was looked for (`PastPlace`).
+    tried_runs: Vec<u32> = []
+    /// The runs of which more was worked out than their files hold.
+    unkept: Vec<u32> = []
 }
 
 /// What the hours before tell of the one that is shown, and scripts that no picture has time for. Each is known for stretches of hours around those that somebody has looked at. Layers are lent them, and say what they do not know yet.
@@ -131,8 +135,8 @@ priv fn HeldPast.take_raids(mut past: HeldPast, move own: map.raids.RaidMemory) 
 fn HeldPast.take_found(mut past: HeldPast, found: PastFound) {
     match found {
         .Marks(own) => past.marks.take(own.clone())
-        .Straits(own) => past.take_straits(own.clone())
-        .Raids(own) => past.take_raids(own.clone())
+        .Straits(own) | .StraitsTold(own) => past.take_straits(own.clone())
+        .Raids(own) | .RaidsTold(own) => past.take_raids(own.clone())
         .Nothing | .Refused(_) => {}
     }
 }
@@ -166,9 +170,11 @@ pub enum PastMoves {
     Rests
     /// Time plays.
     Plays
+    /// Nothing is worked out: what is known of the run of `at` is written into the app's own file (`Held.owes_keeping`).
+    Keeps
 }
-priv fn PastAsk.has_raids(ask: PastAsk) -> bool { if ask.world is .Some(world) { ask.facts is .Some(_) && world.parts.holds(.Raids) } else { false } }
-priv fn PastAsk.has_moves(ask: PastAsk) -> bool {
+fn PastAsk.has_raids(ask: PastAsk) -> bool { if ask.world is .Some(world) { ask.facts is .Some(_) && world.parts.holds(.Raids) } else { false } }
+fn PastAsk.has_moves(ask: PastAsk) -> bool {
     if ask.facts is .None || ask.countries.is_empty() { return false }
     if ask.world is .Some(world) && (try world.unit_rules()) is .Ok(rules) { (try rules.moves()).is_ok() } else { false }
 }
@@ -224,9 +230,13 @@ pub struct HeldNews {
     raids: Vec<map.raids.RaidMemory> = []
     /// With the state of the still map.
     refused: Option<(str, u64)> = .None
+    /// The runs of which the app's own files were looked for, the one of which something was worked out that its file lacks, and the one that is written.
+    tried: Vec<u32> = []
+    works: Option<u32> = .None
+    kept: Option<u32> = .None
 }
 /// What the hours before tell of an hour that the hand has left: nothing was found, and nobody has to stop for that.
-pub fn HeldNews.is_left_out(news: HeldNews) -> bool { news.step == .Past && news.unread is .None && news.marks.is_empty() && news.straits.is_empty() && news.raids.is_empty() && news.refused is .None }
+pub fn HeldNews.is_left_out(news: HeldNews) -> bool { news.step == .Past && news.unread is .None && news.marks.is_empty() && news.straits.is_empty() && news.raids.is_empty() && news.refused is .None && news.tried.is_empty() && news.kept is .None }
 
 /// A silent drive invalidates the whole step. A memory pause keeps earlier waves, so only an empty pause costs a film a retry.
 pub fn HeldNews.is_nothing(news: HeldNews) -> bool {
@@ -934,7 +944,7 @@ priv fn PastAsk.way_on(ask: PastAsk, at: record.file.RunHour, through: i32, unti
 }
 priv fn Held.hours_ahead(held: Held, ask: PastAsk) -> i32 {
     if held.is_holding_deferred() { return 0 }
-    let played = match ask.moves { .Plays => ask.speed * SECONDS_AHEAD, .Rests => ask.speed, .Stands => 0.0 }
+    let played = match ask.moves { .Plays => ask.speed * SECONDS_AHEAD, .Rests => ask.speed, .Stands | .Keeps => 0.0 }
     std.num.min(std.num.max(std.num.max(if ask.moves == .Plays { 0 } else { held.stride.load(.Acquire).saturating_mul(PICTURES_AHEAD) }, played.clamp(0.0, MOST_AHEAD.to_f64()).to_u64()), LEAST_AHEAD), MOST_AHEAD).to_i32()
 }
 /// Of the hours from `first` to `through` of its run, for whoever looks at `at`. `stands`: that is the first of them.
@@ -964,7 +974,11 @@ pub fn Held.read_past(held: Held, on: record.file.Recording, ask: PastAsk, until
 pub fn Held.read_past_telling(held: Held, on: record.file.Recording, ask: PastAsk, until: u64, tells: bool, told: std.sync.Channel<HeldPast>) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
     let since = on.container.asked()
     let news = HeldNews { step: .Past, followed: [], near: [], marks: [], played_from: if ask.moves == .Plays { std.perf.now_ns() } else { 0 } }
+    if ask.moves == .Keeps { return held.keep_past(on, ask, move news) }
+    if held.load_past(on, ask, (ask.at ?? held.asked_now()).run, mut news) { return news }
     let .Some(lack) = held.past_lack(on, ask, held.hours_ahead(ask)) else { return news }
+    // Behind a load it is another run that lacks something.
+    if held.load_past(on, ask, lack.run, mut news) { return news }
     // It ends at once for a hand whose hour the memory lacks.
     held.begun_at.store(1, .Release)
     defer held.begun_at.store(0, .Release)
@@ -993,15 +1007,29 @@ pub fn Held.read_past_telling(held: Held, on: record.file.Recording, ask: PastAs
         let _ = try std.tasks.sleep(std.time.Duration { ns: SILENT_NS })
         return news
     }
+    let is_worked_out = false
     for found in move all {
         match move found {
             .Nothing => {}
-            .Raids(own) => news.raids.push(own)
+            .RaidsTold(own) => news.raids.push(own)
+            .StraitsTold(own) => news.straits.push(own)
+            .Raids(own) => {
+                news.raids.push(own)
+                is_worked_out = true
+            }
             .Refused(why) => { news.refused = .Some((why, if ask.world is .Some(world) { world.version() } else { 0 })) }
-            .Straits(own) => news.straits.push(own)
-            .Marks(own) => news.marks.push(own)
+            .Straits(own) => {
+                news.straits.push(own)
+                is_worked_out = true
+            }
+            .Marks(own) => {
+                is_worked_out = is_worked_out || own.is_worked_out()
+                news.marks.push(own)
+            }
         }
     }
+    // A run that is still being recorded changes with every save, and holds the facts itself in the end.
+    if is_worked_out && on.run(lack.run) is .Some(run) && run.directory.finished { news.works = .Some(lack.run) }
     news
 }
 priv fn Held.goes_on(held: Held, lack: PastLack, until: u64) -> bool {
@@ -1013,7 +1041,8 @@ priv fn Held.goes_on(held: Held, lack: PastLack, until: u64) -> bool {
 }
 @derive(Copy, Eq)
 enum PastPart { Raids, Straits, Marks }
-enum PastFound { Nothing, Raids(map.raids.RaidMemory), Refused(str), Straits(map.reads.moves.StraitVerdicts), Marks(map.reads.MarksNews) }
+/// `Told`: the recording holds it, so nobody has to keep it.
+enum PastFound { Nothing, Raids(map.raids.RaidMemory), RaidsTold(map.raids.RaidMemory), Refused(str), Straits(map.reads.moves.StraitVerdicts), StraitsTold(map.reads.moves.StraitVerdicts), Marks(map.reads.MarksNews) }
 fn Held.past_part(held: Held, on: record.file.Recording, ask: PastAsk, lack: PastLack, part: PastPart, until: u64) -> PastFound needs { record.file.Reading, std.tasks.Tasks } {
     if held.is_left.load(.Acquire) { return .Nothing }
     let found = held.past_found(on, ask, lack, part, until)
@@ -1031,7 +1060,7 @@ priv fn Held.past_found(held: Held, on: record.file.Recording, ask: PastAsk, lac
             // What stands in the recording is the whole run at once.
             if (try world.raids()) is .Ok(rules_of_raids) && told_raids(on, gap.run, world.basis().layers().mount.content_digest(), rules_of_raids) is .Some(own) {
                 raids.take_in(own, map.raids.RaidMemory.nothing())
-                return .Raids(raids)
+                return .RaidsTold(raids)
             }
             // With half of the threads, for somebody plays or draws meanwhile.
             let most = std.num.max(std.tasks.Tasks.width() / 2, 1)
@@ -1050,7 +1079,7 @@ priv fn Held.past_found(held: Held, on: record.file.Recording, ask: PastAsk, lac
             let .Ok(rules) = (try world.unit_rules()) else { return .Nothing }
             let .Ok(moves) = (try rules.moves()) else { return .Nothing }
             if lack.straits is .None && !lack.rules_of_hour { return .Nothing }
-            if lack.straits is .Some(_) && told_straits(on, lack.run, world.basis().layers().mount.content_digest()) is .Some(own) && own.fits(moves) && own.covers(ask.countries) { return .Straits(held.past.straits.taking(own, lack.run, ask.countries)) }
+            if lack.straits is .Some(_) && told_straits(on, lack.run, world.basis().layers().mount.content_digest()) is .Some(own) && own.fits(moves) && own.covers(ask.countries) { return .StraitsTold(held.past.straits.taking(own, lack.run, ask.countries)) }
             let straits = if held.past.straits.covers(ask.countries) { held.past.straits.clone() } else { map.reads.moves.StraitVerdicts.of(moves, ask.countries) }
             let straits_of: Vec<map.reads.moves.StraitVerdicts> = [move straits]
             look_at(ask.state, on, lack.at, false) { kept => held.straits_with(on, kept, world, facts, moves, ask, lack, until, mut straits_of[0]) }
@@ -1102,7 +1131,7 @@ priv fn Held.unheld_columns(held: Held) -> map.hour.Wanted {
 /// Takes in what was read: under 0.1 ms, no file and no copy. None when it no longer fits, because something else was taken in meanwhile: then
 /// read the step again, which `next` still names. Behind it every view shows its hour anew by itself.
 pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
-    let HeldNews { step, opened, followed, ahead, plans, pieces, is_filled, is_put_off, was_left, unread, rewritten, near, played_from, marks, straits, raids, refused } = move news
+    let HeldNews { step, opened, followed, ahead, plans, pieces, is_filled, is_put_off, was_left, unread, rewritten, near, played_from, marks, straits, raids, refused, tried, works, kept } = move news
     held.is_put_off = is_put_off
     held.unread = unread.clone()
     held.rewritten = rewritten
@@ -1163,6 +1192,9 @@ pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
         .Columns => is_filled
         _ => true
     }
+    held.tried_runs.append_copy(tried)
+    if kept is .Some(run) { held.unkept.retain { own => own != run } }
+    if works is .Some(run) && !held.unkept.contains(run) { held.unkept.push(run) }
     for own in move marks { held.past.marks.take(own) }
     for own in move straits { held.past.take_straits(move own) }
     for own in move raids {

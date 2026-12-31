@@ -24,6 +24,8 @@ pub struct FillsView {
     /// What a half shows that nothing fills.
     priv empty: Plane
     priv refresh: GradientClock = GradientClock {}
+    /// How the picture before looked at the map: another one means that the camera moves.
+    priv sight: Option<[[f32; 4]; 4]> = .None
     /// The ground in sight with some around it, its cells, and those that the picture itself shows.
     priv ground: map.base.HeldGround = map.base.HeldGround {}
     priv around: CellMarks
@@ -201,6 +203,8 @@ pub fn FillsView.prepare(
     view_.fresh.clear()
     let piece: Option<map.base.Footing> = if sight is .Some(matrix) { map.base.Footing.of(matrix, 0.0f32, HIGHEST) } else { .None }
     if view_.ground.follow(piece, copies) is .Some(_) { view_.around.see(view_.ground.ground, copies, fills.grid.height) }
+    let is_moving = sight != view_.sight
+    view_.sight = sight
     let is_seen_known = false
     let held = layers_of(painting.channels)
     for at in 0u64..3 {
@@ -218,7 +222,7 @@ pub fn FillsView.prepare(
             view_.seen.see(piece, copies, fills.grid.height)
             is_seen_known = true
         }
-        view_.layers[at].list_cells(fills.grid, view_.seen, view_.around, view_.every, mut view_.fresh, mut writes)
+        view_.layers[at].list_cells(fills.grid, view_.seen, view_.around, if is_moving { .None } else { .Some(view_.every) }, mut view_.fresh, mut writes)
     }
 }
 
@@ -319,15 +323,15 @@ priv fn CardLayer.mark_others(mut layer: CardLayer, fills: Fills, plane: Plane) 
 /// So many cells listed at once are most of the map, and then nobody asks which of them lie around which.
 priv const MANY_CELLS: u64 = 2048
 /// So many cells a picture fills if fewer in sight need it, first around these and then in the rest of the map, so that a camera that moves finds it whole. While time plays there is always some left, so every picture pays for as many: a small card in a
-/// processor fills these in a millisecond. A cell that changes hands again before its turn is filled once.
+/// processor fills these in one or two milliseconds. The rest of the map waits while the camera moves, for those pictures are the dearest. A cell that changes hands again before its turn is filled once.
 priv const CELLS_A_PICTURE: u64 = 64
 /// Lists for the card which cells it fills with this picture, all in sight that are not filled right and some that are not in sight, and in which it looks for borders before that: those around them where that is not done.
-priv fn CardLayer.list_cells(mut layer: CardLayer, grid: Grid, seen: CellMarks, around: CellMarks, every: CellMarks, mut fresh: CellMarks, mut writes: map.base.Writes) {
+priv fn CardLayer.list_cells(mut layer: CardLayer, grid: Grid, seen: CellMarks, around: CellMarks, every: Option<view CellMarks>, mut fresh: CellMarks, mut writes: map.base.Writes) {
     if !layer.is_sent { return }
     layer.unfilled.move_to(seen, mut layer.now)
     fresh.join(layer.now)
     let left = layer.unfilled.move_some(around, CELLS_A_PICTURE.saturating_sub(layer.now.count()), mut layer.now)
-    let _ = layer.unfilled.move_some(every, left, mut layer.now)
+    if every is .Some(rest) { let _ = layer.unfilled.move_some(rest, left, mut layer.now) }
     layer.now.list(mut layer.list)
     let count = layer.list.len()
     if count == 0 { return }

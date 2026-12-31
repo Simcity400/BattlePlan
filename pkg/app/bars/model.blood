@@ -196,7 +196,9 @@ fn place_names(state: settings.app.App) -> (str, str) {
 }
 fn Model.put_country(mut model: Model, given: Given) {
     let .Some(country) = given.country else {
-        model.country.push(CountryChip { title: CHOOSE_COUNTRY, note: "", flag: .None, said: "$ABOUT_COUNTRY: $CHOOSE_COUNTRY" })
+        // Whoever has a country is not asked to choose one while its name is read.
+        let title = if given.is_country_pending { LOADING_COUNTRY } else { CHOOSE_COUNTRY }
+        model.country.push(CountryChip { title: title.clone(), note: "", flag: .None, said: "$ABOUT_COUNTRY: $title" })
         return
     }
     // While it is looked up the flag of the one before would be a wrong one.

@@ -360,10 +360,9 @@ priv fn View.find_land(mut view_: View, sight: Sight, now: PictureNow, parts: ma
     key.colour_pieces = view_.passes.ground[0].colour_pieces()
     if !is_moving { key.lies_over = view_.passes.ground[0].lies_over().to_bits() }
     if key.land == .Drawn {
-        if is_moving && view_.passes.ground[0].has_colours() { key.land = .LookedUp } else if view_.passes.ground[0].has_rested().0 {
-            key.land = .Rested
-            key.shades_rest = view_.passes.ground[0].has_rested().1
-        }
+        let (has_rested, strip) = view_.passes.ground[0].has_rested()
+        key.shades_rest = strip
+        if view_.passes.ground[0].has_colours() && (is_moving || view_.passes.ground[0].is_led()) { key.land = .LookedUp } else if has_rested { key.land = .Rested }
         return
     }
     // A card without room for it draws the land as ever.
@@ -861,7 +860,7 @@ fn keys_ahead(key: ListKey, first: Option<ListKey>) -> Vec<ListKey> {
 priv fn grounds_ahead(ground: GroundKey) -> Vec<GroundKey> {
     // Only these three say that the two pictures of kept land are there: a view that was just opened, or got another size, has none before.
     let land: LandStep = match ground.land { .Renewed | .Kept | .Mended => .Kept, .Rested => .Rested, .Drawn | .LookedUp => .Drawn }
-    let still = GroundKey { lights_up: false, sea_bed: ground.looks_at_bed && ground.receives, cast: if ground.blurs { .Keep } else { .Nothing }, land, land_pieces: 0, colour_pieces: 0, shades_rest: false, lies_over: 0, ..ground }
+    let still = GroundKey { lights_up: false, sea_bed: ground.looks_at_bed && ground.receives, cast: if ground.blurs { .Keep } else { .Nothing }, land, land_pieces: 0, colour_pieces: 0, shades_rest: 0, lies_over: 0, ..ground }
     let stepped = GroundKey { sea_bed: ground.looks_at_bed, cast: if ground.blurs { .Draw } else { .Nothing }, ..still }
     if stepped == still { [still] } else { [still, stepped] }
 }

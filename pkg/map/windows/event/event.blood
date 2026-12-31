@@ -108,6 +108,8 @@ pub fn EventWindow.show(mut window: EventWindow, given: map.gui.files.Given<map.
 /// Keep the file's own unknown portrait. The insignia and the two names
 /// in the operative file are placeholders and must never stand in for facts.
 priv fn EventWindow.report(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown) {
+    // The file makes the portrait a button. An operative's lets the pointer through.
+    window.form.lights(PORTRAIT)
     let .Some(own) = shown.report else {
         window.form.say(PORTRAIT, "Picture", .Err("The recording lacks the person in this event."))
         if shown.kind == .Operative {

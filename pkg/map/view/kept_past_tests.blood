@@ -1,0 +1,72 @@
+namespace map.view
+
+priv const BEGINS: i32 = 500
+priv const ENDS: i32 = 599
+priv fn ended() -> record.file.RunDirectory { record.file.RunDirectory { run: 3, start: record.file.RunStart.nowhere(), first: BEGINS, through: ENDS, finished: true, lexicon: [], tables: [] } }
+priv fn quiet_raids(first: i32, last: i32) -> map.raids.RaidMemory { map.raids.RaidMemory.of_quiet_hours(3, first, last) }
+/// The hours of a run that somebody has looked at.
+priv fn half_known() -> HeldPast {
+    let past = HeldPast.new()
+    past.raids.take_in(quiet_raids(550, ENDS), map.raids.RaidMemory.nothing())
+    past.raids.take_in(quiet_raids(BEGINS, 519), map.raids.RaidMemory.nothing())
+    past.straits = map.reads.moves.StraitVerdicts.of_quiet_run([4, 9], 3, 550, 580)
+    for (first, last) in [(560i32, 569i32), (570, 575)] {
+        let marks = record.derive.engaged.MarksWriter.new(3, first)
+        for hour in first..=last { marks.note(hour, record.derive.engaged.MarksAtHour { land: [], naval: [], land_icons: [], naval_icons: [], player: .Some(4), borrowed: false }) }
+        past.marks.take(map.reads.MarksNews.of(marks.done()))
+    }
+    past
+}
+
+test "the hours that somebody looked at come back from the app's own file as they were, and a file that isn't whole says nothing" {
+    let past = half_known()
+    let file = past.kept(3, true)
+    let body = file[content.kept.HEAD..]
+    let found = kept_in(body, ended(), { _, first, last => .Ok(quiet_raids(first, last)) })?
+    let marks = map.reads.BattleMarks.none()
+    for own in found.marks { marks.take(own.clone()) }
+    for hour in BEGINS..=ENDS {
+        let at = record.file.RunHour { run: 3, hour }
+        assert found.raids.knows(at) == (hour <= 519 || hour >= 550) && marks.knows(at) == (560 <= hour && hour <= 575)
+    }
+    let straits = map.reads.moves.StraitVerdicts.beside(found.straits)
+    assert straits is .Some(own) && own.covers([9]) && own.lacks(record.file.RunHour { run: 3, hour: 550 }, ENDS) == .Some((581, ENDS))
+    // A visual mod draws raids by other rules: those are nobody else's.
+    assert kept_in(past.kept(3, false)[content.kept.HEAD..], ended(), { _, first, last => .Ok(quiet_raids(first, last)) })?.raids.has_run(3) == false
+    for length in 0..body.len() { assert (try kept_in(body[..length], ended(), { _, first, last => .Ok(quiet_raids(first, last)) })) is .Err(_) }
+    // Hours that the run doesn't have.
+    assert (try kept_in(body, record.file.RunDirectory { through: ENDS - 1, ..ended() }, { _, first, last => .Ok(quiet_raids(first, last)) })) is .Err(_)
+}
+
+test "when all files of the past together are too many the oldest go, and the one just written stays" {
+    provide { std.sys.MemFs } {
+        let paths: Vec<str> = []
+        for number in 0..4u8 {
+            let place = PastPlace { folder: "past", name: "past-$number.bin", key: [number; 32] }
+            paths.push(place.path())
+            assert place.write(half_known().kept(3, true))
+        }
+        std.sys.Fs.write("past/other.bin", b"of somebody else".to_vec())?
+        let last = PastPlace { folder: "past", name: "past-3.bin", key: [3u8; 32] }
+        let one = std.sys.Fs.stat(paths[0])?.len
+        last.make_room(one * 2)
+        assert [std.sys.Fs.exists(path) ?? false for path in paths] == [false, false, true, true] && (std.sys.Fs.exists("past/other.bin") ?? false)
+        last.make_room(0)
+        assert [std.sys.Fs.exists(path) ?? false for path in paths] == [false, false, false, true]
+        // Another recording, other files or other rules make another key.
+        assert content.kept.read(last.path(), last.key) is .Some(_) && content.kept.read(last.path(), [9u8; 32]) is .None
+    }
+}
+
+test "a file adds the hours that nobody has worked out yet, and takes away none, of its own run or of another" {
+    let known = quiet_raids(510, 519)
+    known.take_in(map.raids.RaidMemory.of_quiet_hours(4, 700, 799), map.raids.RaidMemory.nothing())
+    let file = quiet_raids(BEGINS, 512)
+    file.take_in(quiet_raids(540, 560), map.raids.RaidMemory.nothing())
+    let both = known.adding(file)
+    for hour in BEGINS..=ENDS { assert both.knows(record.file.RunHour { run: 3, hour }) == (510 <= hour && hour <= 519 || 540 <= hour && hour <= 560) }
+    assert both.lacks(record.file.RunHour { run: 4, hour: 700 }, 799) is .None && !known.has_run(5)
+    let straits = map.reads.moves.StraitVerdicts.of_quiet_run([4], 3, 510, 519)
+    let more = straits.adding(map.reads.moves.StraitVerdicts.of_quiet_run([4, 9], 3, 520, 530), [4]).adding(map.reads.moves.StraitVerdicts.of_quiet_run([4, 9], 3, 500, 511), [4])
+    assert more.covers([4]) && more.lacks(record.file.RunHour { run: 3, hour: 510 }, 530) is .None && more.lacks(record.file.RunHour { run: 3, hour: 500 }, 509) == .Some((500, 509))
+}

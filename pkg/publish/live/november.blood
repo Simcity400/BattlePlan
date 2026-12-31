@@ -209,38 +209,3 @@ priv fn next_segment(mut writing: record.journal.JournalWriter, folder: str, mut
     let ended = writing.next_segment() catch { why => fail .Journal(why) }
     if move ended is .Some(file) { making.keep(Made { file: move file, path }) }
 }
-
-/// `is_written`: the new file has all hours, and its writer has let go of it. What this very run has made in its folder and nobody has taken away since, each by a hand on it: whatever else gets one of those names is not ours.
-linear struct Making { pieces: Vec<Made>, new: Option<std.os.Fd>, is_written: bool }
-priv linear struct Made { file: std.os.Fd, path: str }
-fn Making.nothing() -> Making { Making { pieces: [], new: .None, is_written: false } }
-priv fn Making.keep(mut making: Making, move piece: Made) needs { std.sys.Fs } {
-    // Those that a commit has are gone.
-    let at: u64 = 0
-    while at < making.pieces.len() {
-        if sys.opened.is_at(making.pieces[at].file, making.pieces[at].path) { at += 1; continue }
-        if move (try making.pieces.swap_remove(at)) is .Ok(gone) { let Made { file, .. } = move gone; std.sys.Fs.close_quiet(move file) }
-    }
-    making.pieces.push_linear(move piece)
-}
-/// The segment that is written now.
-priv fn Making.hold(mut making: Making, writing: record.journal.JournalWriter, folder: str) needs { publish.Outside } {
-    let again = sys.opened.read_again(writing.file())
-    if move again is .Some(file) { making.keep(Made { file: move file, path: sys.files.join(folder, writing.name().text()) }) }
-}
-priv fn Making.hold_new(mut making: Making, wrote: Wrote) needs { publish.Outside } {
-    if making.new.is_some() { return }
-    if std.mem.replace(mut making.new, wrote.again()) is .Some(before) { std.sys.Fs.close_quiet(move before) }
-}
-/// Takes its pieces away, and the new file at `new` where one is named.
-fn Making.take_away(mut making: Making, new: Option<str>) needs { publish.Outside } {
-    for piece in making.pieces { remove_own(piece.file, piece.path) }
-    if new is .Some(path) && making.new is .Some(file) { remove_own(file, path) }
-}
-/// One more hand on the new file.
-fn Making.again(making: Making) -> Option<std.os.Fd> needs { publish.Outside } { if making.new is .Some(file) { sys.opened.read_again(file) } else { .None } }
-fn Making.close(move making: Making) needs { std.sys.Fs } {
-    let Making { pieces, new, .. } = move making
-    for piece in move pieces { let Made { file, .. } = move piece; std.sys.Fs.close_quiet(move file) }
-    if move new is .Some(file) { std.sys.Fs.close_quiet(move file) }
-}

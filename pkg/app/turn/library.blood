@@ -73,10 +73,10 @@ priv fn take_all(folder: str, entries: [std.sys.DirEntry], mut folders: Vec<str>
         match (try seen_by_system(path)) { .Ok(looked) => take(path, looked, mut folders, mut found), .Err(refused) => found.push(unlisted(path, refused)) }
     }
 }
-/// What lies in a folder. A recording of November 2026 that was cut off between its two names has its own again first: nobody would find it otherwise.
+/// What lies in a folder. A recording that was cut off between its two names has its own again first: nobody would find it otherwise.
 priv fn listed(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, sys.opened.Native, sys.places.Native } fails { std.sys.IoError } {
     let entries = std.sys.Fs.list(folder)?
-    if !entries.any({ entry => publish.live.is_under_way(entry.name) }) { return entries }
+    if !entries.any({ entry => publish.live.may_be_nameless(entry.name) }) { return entries }
     let _ = publish.live.give_back_names(folder)
     std.sys.Fs.list(folder)?
 }
@@ -223,11 +223,7 @@ fn list_folder(key: u64) -> u32 {
     provide { std.sys.SystemFs, sys.files.Native, sys.opened.Native, sys.places.Native, codec.zstd.Library } {
         let own = record.write.Stop.new()
         let found = try walked(folder, own)
-        // What an update left that was cut off with the app or the power, in every folder with recordings.
-        let folders: Vec<str> = []
-        if found is .Ok(files) { for named in files { if game.text.parent_path(named.entry.path.text) is .Some(own_folder) && !folders.any({ known => known == own_folder }) { folders.push(own_folder.clone()) } } }
         let _ = back.send(move found)
-        for own_folder in folders { publish.live.clear_upgrades(own_folder) }
     }
     back.release()
     0
