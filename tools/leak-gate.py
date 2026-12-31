@@ -21,7 +21,8 @@ It prints only `<file>: <kind> xN` and a total, never what matched, and exits 1 
 
 usage: leak-gate.py PATH...   (folders whole; installers, Debian packages and archives opened with
 7-Zip, tar archives in Python, whose links are scanned as the archive's bytes; an AppImage's SquashFS split from its runtime at the ELF's end and opened with unsquashfs where
-it is installed, else 7-Zip)
+it is installed, else 7-Zip). Of a Debian package, an xz archive, an AppImage and a setup only what is not packed is searched as it lies there: the rest is opened, and packed bytes
+read as a mail address now and then by chance.
 """
 import argparse
 import base64
@@ -253,6 +254,27 @@ def files(paths):
             sys.exit(f"{path} does not exist.")
 
 
+def unpacked_part(path, label, kind):
+    """What an archive that is opened holds beside its packed bytes: a Debian package's member headers, an AppImage's runtime, a setup's own
+    program. An xz archive holds nothing else, and a tar archive is accounted for in `open_tar`."""
+    if path.suffix.lower() == ".deb":
+        return b"\n".join(header for header, _ in deb_members(path, label))
+    if path.suffix.lower() == ".appimage":
+        with open(path, "rb") as file:
+            return file.read(squashfs_offset(path, label))
+    if kind == "Nsis":
+        with open(path, "rb") as file:
+            head = file.read(1 << 20)
+            at = int.from_bytes(head[0x3C:0x40], "little")
+            table = at + 24 + int.from_bytes(head[at + 20:at + 22], "little")
+            sections = [head[table + 40 * one:table + 40 * one + 40] for one in range(int.from_bytes(head[at + 6:at + 8], "little"))]
+            if head[at:at + 4] != b"PE\0\0" or not sections or len(sections[-1]) != 40:
+                sys.exit(f"{label} is a setup without a program of its own, so it was not checked.")
+            file.seek(0)
+            return file.read(max(int.from_bytes(one[16:20], "little") + int.from_bytes(one[20:24], "little") for one in sections))
+    return b"" if kind in ("tar", "xz") else path.read_bytes()
+
+
 def squashfs_offset(path, label):
     """Where an AppImage's SquashFS starts: the end of its runtime's ELF section headers."""
     with open(path, "rb") as file:
@@ -282,8 +304,8 @@ def open_appimage(path, label, tool, inside):
         sys.exit(f"{label}'s SquashFS could not be opened ({Path(command[0]).name} exit {opened.returncode}), so it was not checked.")
 
 
-def open_deb(path, label, inside):
-    """A Debian package's ar members, control and data archives both, written into `inside`."""
+def deb_members(path, label):
+    """The ar members of a Debian package, control and data archives both: the header and what lies behind it."""
     with open(path, "rb") as file:
         if file.read(8) != b"!<arch>\n":
             sys.exit(f"{label} is not an ar archive, so it was not checked.")
@@ -294,8 +316,7 @@ def open_deb(path, label, inside):
             size = int(header[48:58].decode("ascii").strip() or 0)
             if not name or "/" in name or "\\" in name or name in (".", ".."):
                 sys.exit(f"{label} has an ar member named {name!r}, so it was not checked.")
-            with open(inside / name, "wb") as out:
-                out.write(file.read(size))
+            yield header, (name, file.read(size))
             file.read(size % 2)
 
 
@@ -334,15 +355,17 @@ def _fork_scan_path(path_str):
 def walk(path, label, matcher, tool, scratch, depth, found, pending=None):
     suffix = path.suffix.lower()
     kind = archive_type(tool, path, label) if suffix in ARCHIVES else None
-    if kind != "tar":
-        if pending is not None:
-            pending.append((label, path))
-        else:
-            found.extend((label, kind, count) for kind, count in matcher.scan_bytes(label, path.read_bytes()))
+    if suffix in (".appimage", ".deb") or kind in ("tar", "xz", "Nsis"):
+        found.extend((label, one, count) for one, count in matcher.scan_bytes(label, unpacked_part(path, label, kind)))
+    elif pending is not None:
+        pending.append((label, path))
+    else:
+        found.extend((label, one, count) for one, count in matcher.scan_bytes(label, path.read_bytes()))
     if suffix in (".appimage", ".deb"):
         inside = Path(tempfile.mkdtemp(dir=scratch))
         if path.suffix.lower() == ".deb":
-            open_deb(path, label, inside)
+            for _, (name, data) in deb_members(path, label):
+                (inside / name).write_bytes(data)
         else:
             open_appimage(path, label, tool, inside)
         for entry in files([inside]):
