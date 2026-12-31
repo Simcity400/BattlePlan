@@ -684,7 +684,7 @@ test "a picture goes to the latest whole hour that the clock has reached, and to
 priv fn rest_at(hour: i32) -> NearFor { NearFor { at: at_hour(hour), line: 1, ground: map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, choices: 3, waiting: 0, world: 1, recording: 5 } }
 /// The hour that is asked for there, 0 for none. `last`: the end of the recording.
 priv fn start_from(mut lane: NextLane, hour: i32, speed: f64, away: u64, last: i32) -> i32 {
-    let asked = lane.wants_start(rest_at(hour), speed, away, { own => .Some(at_hour(std.num.min(own, last))) })
+    let asked = lane.wants_start(rest_at(hour), map.hour.History.nothing().filled(), speed, away, { own => .Some(at_hour(std.num.min(own, last))) })
     if asked is .Some(moment) { moment.at.hour } else { 0 }
 }
 priv fn comes(mut lane: NextLane, hour: i32) { lane.receive(NextHour { fills: true, is_start: true, start_speed: 1_440_000, ..made(hour, 7, 0.05) }) }
@@ -728,6 +728,17 @@ test "hours made ahead go when time stands somewhere else or another speed is se
     comes(mut lane, 1_050)
     lane.rest(at_hour(2_000), 1)
     assert lane.come.is_empty() && lane.starts_for is .None
+}
+
+test "hours made ahead are made anew when the memory was filled further since, for a picture would read all of the old ones again" {
+    let lane = NextLane.new()
+    assert start_from(mut lane, 1_000, 1_440.0, 0, 9_000) == 1_006
+    comes(mut lane, 1_006)
+    lane.rest(at_hour(1_000), 1)
+    let filled = map.hour.History.nothing()
+    filled.turns += 1
+    let asked = lane.wants_start(rest_at(1_000), filled.filled(), 1_440.0, 0, { own => .Some(at_hour(own)) })
+    assert asked is .Some(moment) && moment.at.hour == 1_006 && lane.come.is_empty()
 }
 
 test "whoever slows time down right behind Play gets the hour on which the hand is, and nothing that was made ready for the other speed holds it up" {

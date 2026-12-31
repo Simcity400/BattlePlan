@@ -151,9 +151,9 @@ fn NextLane.new_layers(mut lane: NextLane) -> map.layers.run.Layers {
 }
 @derive(Copy, Eq)
 struct NearFor { at: map.hour.Moment, line: u64, ground: map.layers.run.Ground, choices: u64, waiting: u64, world: u64, recording: u64 }
-/// Where time stands, and how fast it would go, in thousandths of an hour a second.
+/// Where time stands, how far the memory was filled, and how fast time would go, in thousandths of an hour a second.
 @derive(Copy, Eq)
-struct StartsFor { near: NearFor, speed: i64 }
+struct StartsFor { near: NearFor, filled: map.hour.Filled, speed: i64 }
 pub fn NextLane.new() -> NextLane { NextLane { idle: [], come: [], taken: [], asked: .None, sought: 0, beat: 0.0, took: 0.0, position: .None, stands: false, lacks: false } }
 /// How many hours there are beside the one on screen, whatever they do. Each has layers of its own, which change places with those on screen when its time comes.
 fn NextLane.sets(lane: NextLane) -> u64 { lane.idle.len() + lane.come.len() + lane.taken.len() + lane.near.len() + lane.away }
@@ -360,9 +360,9 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     if ask.is_led && !rests { return .None }
     if rests {
         if lane.wants_near(slot, near, ask, away) { is_near = true } else {
-            // What is written to the recording meanwhile makes them no other hours.
+            // When the memory was filled further since, a picture would read all of an hour again that was made before (`HourColumns.follow`): then they are made anew. Not for each hour that a recording under way grows by.
             let here = NearFor { recording: source.held.history.recording, ..near }
-            at = lane.wants_start(here, if ask.is_aided { ask.sets ?? 0.0 } else { 0.0 }, away, { hour => (try map.hour.Moment.of(source.line, std.num.min(hour, source.line.through()))).ok() })?
+            at = lane.wants_start(here, source.held.history.filled(), if ask.is_aided { ask.sets ?? 0.0 } else { 0.0 }, away, { hour => (try map.hour.Moment.of(source.line, std.num.min(hour, source.line.through()))).ok() })?
         }
     } else {
         let .Some(plays) = ask.plays else { return .None }
@@ -429,9 +429,9 @@ fn NextLane.ground_to_make(lane: NextLane, slot: HourSlot, ask: HourAsk) -> map.
 fn NextLane.waiting(lane: NextLane) -> u64 { if lane.starts_for is .Some(_) { 0 } else { lane.come.len() } }
 /// Which of the first hours of a play is to be made ahead, while time stands. The first is that of its first picture: whoever presses Play sees another hour in the very next one. The second is that of the moment at which the time of making one
 /// hour is over: both at once would be two quick steps and then a stand, and by then the third is on its way. Once for each rest; another speed, other choices or another part of the map make them anew.
-fn NextLane.wants_start(mut lane: NextLane, near: NearFor, speed: f64, away: u64, moment_of: i32 -> Option<map.hour.Moment>) -> Option<map.hour.Moment> {
+fn NextLane.wants_start(mut lane: NextLane, near: NearFor, filled: map.hour.Filled, speed: f64, away: u64, moment_of: i32 -> Option<map.hour.Moment>) -> Option<map.hour.Moment> {
     if speed <= 0.0 || away != 0 || lane.sought != 0 || !lane.near.is_empty() { return .None }
-    lane.starts_at(StartsFor { near, speed: thousandths(speed) })
+    lane.starts_at(StartsFor { near, filled, speed: thousandths(speed) })
     if lane.starts >= ABREAST { return .None }
     lane.starts += 1
     let hour = lane.start_hour(near.at.at.hour, speed)

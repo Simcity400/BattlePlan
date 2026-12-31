@@ -111,13 +111,17 @@ test "only what is new is read of a recording that grows" {
         history.unheld.clear()
         // What was read for the history as it was does not fit one that went on meanwhile, nor one that got more columns.
         let again = history.follow(on)
+        // Nor does it tell whoever has made hours ahead to make them anew: that is for more columns, and not for more hours.
+        let (filled, stamp) = (history.filled(), history.stamp)
         assert history.take(more) && !history.take(again)
+        assert history.filled() == filled && history.stamp != stamp
         assert is_as(history, History.fill(on, wanted, wanted, FAR_SHARE))
         let part = Wanted.nothing()
         part.table(record.tables.Table.of(200) ?? .Clock)
         let small = History.fill(on, part, wanted, FAR_SHARE)
         let early = small.follow(on)
-        assert small.join(small.beside(on, wanted, FAR_SHARE)) && !small.take(early)
+        filled = small.filled()
+        assert small.join(small.beside(on, wanted, FAR_SHARE)) && !small.take(early) && small.filled() != filled
         assert compare(on, history, wanted, 1_500).found.is_empty()
     }
 }
