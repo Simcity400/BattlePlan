@@ -264,6 +264,18 @@ test "a team's current offer keeps the first occurrence of each stat and uses th
     assert barred.body == .Some("R8 21%\n\nBarred\n- late\n\n<Trial hull>\nReach: now 12%\nDraw: cost 4%\n\nChange")
 }
 
+test "module cards name each mission once in the order of the campaign's mission bits" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("AIRWING_MISSION_TYPE_LOOK", "Observe"), ("AIRWING_MISSION_TYPE_HUNT", "Pursue")])?
+    let words = content.script.sample_words()
+    words.auxiliary.equipment_missions = .Ok([("hunt", 16), ("look", 2)])
+    let speaker = Speaker { texts, words, tag: "TST" }
+    let missing: Vec<str> = []
+    let listed = [std.bytes.of_str("hunt"), std.bytes.of_str("look"), std.bytes.of_str("hunt")]
+    assert speaker.mission_names(listed, mut missing) == ["Observe", "Pursue"] && missing.is_empty()
+    assert speaker.mission_names([std.bytes.of_str("absent")], mut missing).is_empty()
+    assert missing.len() == 1 && missing[0].contains("absent")
+}
+
 test "a deck module counts planes, separates production and delays the slot rules" {
     let texts = content.texts.localisation.Localisation.from_pairs("english", [
         ("PRODUCTION_MATERIALS_BRASS", "Alloy")
