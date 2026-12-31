@@ -21,7 +21,7 @@ has a version of its own and is no part of it. Records and spaces make no differ
 
 Version 4 never kept steps from a failed read. The new retry can recover more hours. All 823,296 uk8 rows matched byte for byte.
 VERIFIED_RETRY identifies the complete declaration lists in that order. An edit to either list goes through the usual check.
---against BASE: validate all finding versions in `.` and run `--steps` against the merge-base with BASE when BASE has `steps.blood`.
+--against BASE: validate all finding versions in `.` and run `--steps` against the merge-base with BASE when BASE has `steps.blood`. A shallow clone holds no merge-base; there it is BASE itself.
 """
 import hashlib
 import re
@@ -206,7 +206,8 @@ def main(words):
         try:
             own = sources(".")
             found = versions(own)
-            base = git("merge-base", words[1], "HEAD").decode().strip()
+            is_shallow = git("rev-parse", "--is-shallow-repository").strip() == b"true"
+            base = git("rev-parse", words[1]).decode().strip() if is_shallow else git("merge-base", words[1], "HEAD").decode().strip()
             has_steps = subprocess.run(["git", "cat-file", "-e", f"{base}:{STEPS}"], cwd=ROOT, capture_output=True).returncode == 0
             if not has_steps:
                 print(f"ok: {len(found)} findings checked ({base[:10]} predates {STEPS})")
