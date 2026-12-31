@@ -8,6 +8,8 @@
 /// them has touched is read behind the closed gate.
 ///
 /// The policies of a country and the owner's modifiers are separate pieces. A slot is always in the same share.
+///
+/// **What it costs a frame.** Hardly any of them changes in an hour, so what was touched since the last one is asked once for all, and each share is told only of its own. A share of which no byte differs and nobody was touched rests: none of its organisations is looked at, at the gate or behind it.
 namespace collector.production.organisations
 
 pub struct OrganisationTables {
@@ -26,6 +28,10 @@ pub struct Organisations {
     priv numbers: collector.projection.Numbers
     /// The organisations that nobody has any more. `.None`: the three tables that go by them are told whole.
     priv gone: Option<Vec<u64>>
+    /// The look at which every share was read to its end, or rested. 0: not all of them were.
+    priv since: u32
+    /// In which share each organisation is. `.None`: they have changed since that was noted, or one stands in two places.
+    priv homes: Option<Map<u64, u32>>
     priv organisations: collector.projection.Keys
     priv history: collector.projection.Keys
     priv details: collector.projection.Keys
@@ -33,17 +39,16 @@ pub struct Organisations {
 }
 pub fn Organisations.new() -> Organisations {
     Organisations {
-        withheld: collector.memory.Withheld.nothing(), shares: all_shares(), went: .None, numbers: collector.projection.Numbers.new(), gone: .None, organisations: collector.projection.Keys.new(), history: collector.projection.Keys.new(), details: collector.projection.Keys.new()
+        withheld: collector.memory.Withheld.nothing(), shares: all_shares(), went: .None, numbers: collector.projection.Numbers.new(), gone: .None, since: 0, homes: .None, organisations: collector.projection.Keys.new(), history: collector.projection.Keys.new(), details: collector.projection.Keys.new()
         policies: collector.projection.Held.new()
     }
 }
 pub fn Organisations.each_picture(mut organisations: Organisations, visit: (mut collector.raw.Picture) -> ()) { for share in mut organisations.shares { visit(mut share.picture) } }
 pub fn Organisations.forget(mut organisations: Organisations) {
     organisations.went = .None
-    for share in mut organisations.shares {
-        share.picture.forget()
-        share.countries.clear()
-    }
+    organisations.since = 0
+    organisations.homes = .None
+    for share in mut organisations.shares { share.forget() }
     organisations.numbers.forget()
     organisations.gone = .None
     organisations.organisations.forget()
@@ -59,8 +64,14 @@ pub fn Organisations.read(mut organisations: Organisations, at: collector.projec
     // Without a list of the countries the first slot says why.
     let count = std.num.max(nobody.reading(.IndustrialOrganisations, { => collector.production.slot_count(at.game) }), 2).to_u64()
     let jobs: Vec<Job> = Vec.with_capacity(collector.production.SHARES)
+    let since = if at.is_forced { 0 } else { organisations.since }
+    let named = organisations.named_since(since, variables, flags)
+    let are_policies_quiet = since != 0 && collector.observe.changes.world_inputs.ORGANISATION_POLICIES.is_quiet(since)
     let shares = std.mem.take(mut organisations.shares)
-    for share in move shares { jobs.push(Job { share: move share, world: at.game, count, look: at.look, is_forced: at.is_forced, variables, flags }) }
+    for share in move shares {
+        let own: Option<Vec<Named>> = if named is .Some(all) { .Some(all[share.number].clone()) } else { .None }
+        jobs.push(Job { share: move share, world: at.game, count, look: at.look, is_forced: at.is_forced, variables, flags, since, named: move own, are_policies_quiet })
+    }
     let done = collector.production.each_share<Job, Share>(collector.workers.Crews.production_organisations(), move jobs, { move job => read_share(move job) })
     if move done is .Some(read) {
         organisations.shares = move read
@@ -69,7 +80,9 @@ pub fn Organisations.read(mut organisations: Organisations, at: collector.projec
         organisations.shares = all_shares()
         organisations.went = .Some(.Err(engine.memory.Refused { why: "industrial organisation part did not run" }))
     }
+    organisations.since = if organisations.went is .Some(.Ok(_)) && !organisations.shares.any({ share => share.is_cut_short }) { at.look } else { 0 }
     for share in organisations.shares { organisations.withheld.add(share.withheld) }
+    if organisations.shares.any({ share => share.has_other_members }) { organisations.homes = .None }
     let now: Option<Vec<u64>> = .None
     if organisations.shares.any({ share => share.has_other_members }) {
         let all: Vec<u64> = []
@@ -77,6 +90,31 @@ pub fn Organisations.read(mut organisations: Organisations, at: collector.projec
         now = .Some(move all)
     }
     organisations.gone = organisations.numbers.next(move now)
+}
+
+/// Which organisations a hook has named since a look, by share. `.None`: nobody can say, and each is asked for by itself.
+priv fn Organisations.named_since(organisations: Organisations, since: u32, variables: collector.timing.Watch, flags: collector.timing.Watch) -> Option<Vec<Vec<Named>>> needs { collector.timing.Marking } {
+    let .Some(homes) = organisations.homes else { return .None }
+    let named: Vec<Vec<Named>> = [[] for _ in 0..collector.production.SHARES]
+    for (watch, offset, what) in [
+        (collector.observe.changes.world_inputs.ORGANISATION_ROSTERS, 0u64, ROSTERS_OF), (variables, engine.production.IndustrialOrganisationDetails.VARIABLES.offset, VARIABLES_OF)
+        (flags, engine.production.IndustrialOrganisationDetails.FLAGS.offset, FLAGS_OF)
+    ] {
+        let touched = watch.touched_since(since)
+        if !touched.is_vouched() { return .None }
+        for name in touched.names() {
+            let pointer = name.wrapping_sub(offset)
+            if homes.lookup(pointer) is .Some(share) { named[share.to_u64()].push(Named { pointer, what }) }
+        }
+    }
+    .Some(move named)
+}
+/// With the gate open: where each of them is. One that stands twice has no single place.
+priv fn Organisations.finds_homes(mut organisations: Organisations) {
+    if organisations.homes.is_some() || organisations.since == 0 { return }
+    let homes: Map<u64, u32> = Map.new()
+    for i in 0..organisations.shares.len() { for country in organisations.shares[i].countries { for member in country.members { if homes.lookup(member.pointer).is_some() { return }; let _ = homes.insert(member.pointer, i.to_u32()) } } }
+    organisations.homes = .Some(move homes)
 }
 
 /// The gate is open again.
@@ -92,6 +130,7 @@ pub fn Organisations.tell(mut organisations: Organisations, stretch: collector.p
     let why = Reasons.nothing()
     if went is .Err(refused) { why.all.says(0, 0, refused.why) }
     for share in mut organisations.shares { share.push_rows(whole, mut rows, mut why, mut organisations.withheld) }
+    organisations.finds_homes()
     if !rows.has_country { why.all.says(std.u64.MAX, 0, "country table has no readable countries") }
     let Rows { organisations: firms, history, details, covers, has_country: _ } = move rows
     OrganisationTables {
