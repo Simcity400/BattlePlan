@@ -960,7 +960,9 @@ priv fn App.note_rest(mut a: App) {
     a.own.maps.rests_at = at
     a.own.maps.rests_from = a.clock.now
 }
-fn App.may_fill_at_rest(a: App) -> bool { !a.wants_held_steps() && a.may_hold_hours() && !a.own.maps.live.is_empty() && !a.own.maps.is_parked && !a.awaits_click() && !a.shell.is_down }
+fn App.may_fill_at_rest(a: App) -> bool { !a.wants_held_steps() && a.may_hold_hours() && !a.own.maps.is_parked && !a.awaits_click() && !a.shell.is_down && has_all_seen(a.own.maps.stands(), a.awaits_page()) }
+/// Whether nothing is missing of what somebody sees. `may_hold_hours` waits for that some seconds at most, for hours that a picture needs; nobody needs those of a play that hasn't begun, so they wait however long an opening takes.
+fn has_all_seen(stands: Option<map.input.MapStands>, awaits_page: bool) -> bool { !awaits_page && stands is .Some(own) && own.is_seen_whole }
 /// How long it is still until time has stood untouched for long enough.
 fn App.rest_left(a: App) -> f64 { (a.shell.by_hand.max(a.own.maps.moved_at).max(a.own.maps.rests_from) + RESTS_LONG - a.clock.now).max(0.0) }
 priv const PLAYED_FROM_REST: f64 = 8.0
