@@ -34,6 +34,8 @@ fn App.unrecorded_shown(a: App) -> Option<settings.campaigns.Unrecorded> {
     let own = a.state.map_unrecorded()?
     if own is .Gap(gap) && a.passes_gap(.None, gap) { .None } else { .Some(own) }
 }
+/// Where a map stands while the clock passes a gap: at the last hour before it. Asked for an hour in the gap it would lose the colours of its countries.
+fn held_over(sample: game.time.Sample, lack: Option<settings.campaigns.Unrecorded>) -> game.time.Sample { if lack is .Some(own) { game.time.Sample { position: own.nearest(sample.hour()).to_f64(), playing: false, ..sample } } else { sample } }
 /// Whether the clock is over this gap sooner than words would take to come up: then the last picture stays, or it would flash. A play is reckoned by its speed; a hand that pulls counts from where it came into the gap, for nobody knows where it goes.
 priv fn App.passes_gap(a: App, role: Option<settings.campaigns.Role>, gap: game.time.Extent) -> bool {
     let words = a.dress.styles.view().chrome.empty_rise_ms.to_f64() / 1000.0

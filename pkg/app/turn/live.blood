@@ -793,7 +793,7 @@ fn App.map_box(a: App) -> Option<MapBox> {
     match a.state.map_place()? {
         .Page => {
             if !(a.state.page() is .Map) || a.unrecorded_shown() is .Some(_) { return .None }
-            a.boxed(.Page, page_pixels(a.ui.bars.page_area(), a.dress.scale), shown, is_free && is_own_map(focus), a.state.starting().is_none())
+            a.boxed(.Page, page_pixels(a.ui.bars.page_area(), a.dress.scale), held_over(shown, a.state.map_unrecorded()), is_free && is_own_map(focus), a.state.starting().is_none())
         }
         .Widget(id) => {
             if !a.is_page_shown() { return .None }
@@ -802,7 +802,7 @@ fn App.map_box(a: App) -> Option<MapBox> {
             let time: settings.pages.TimeMode = if a.state.pages().placement(id) is .Some(own) { own.time.clone() } else { .Follow }
             let last = a.state.campaigns().shown()?.branch.extent.last
             let stands = stands_at(time, last)
-            let own_sample = if stands is .Some(hour) { game.time.Sample { position: hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0, ..shown } } else { shown }
+            let own_sample = if stands is .Some(hour) { game.time.Sample { position: hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0, ..shown } } else { held_over(shown, a.state.map_unrecorded()) }
             a.boxed(.Tile, spot.picture, own_sample, is_free && (is_own_map(focus) || focus == .Widget(id)), stands is .None)
         }
         .PopOut => a.popped_box(shown)
