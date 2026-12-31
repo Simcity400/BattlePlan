@@ -57,15 +57,56 @@ fn Notes.keep_word(mut notes: Notes, address: u64, width: u64, word: u64) {
 @inline
 fn Notes.keep(mut notes: Notes, address: u64, bytes: [u8]) { if notes.note(address, bytes.len()) { notes.bytes.push_bytes(bytes) } }
 
+@derive(Copy)
+priv struct Word { address: u64, width: u64, word: u64 }
+priv const NO_WORD: Word = Word { address: 0, width: 0, word: 0 }
+priv const MOST_WAITING: u64 = 8
+/// The last words, before they go through the lock: most of what a reader asks for is a word, and the lock costs more than to write one down. A reader has his notes for himself, so nobody else sees these.
+priv struct Waiting {
+    count: std.cell.Cell<u64>
+    a: std.cell.Cell<Word>, b: std.cell.Cell<Word>, c: std.cell.Cell<Word>, d: std.cell.Cell<Word>, e: std.cell.Cell<Word>, f: std.cell.Cell<Word>, g: std.cell.Cell<Word>, h: std.cell.Cell<Word>
+}
+priv fn Waiting.new() -> Waiting {
+    Waiting {
+        count: std.cell.Cell.new(0u64), a: std.cell.Cell.new(NO_WORD), b: std.cell.Cell.new(NO_WORD), c: std.cell.Cell.new(NO_WORD), d: std.cell.Cell.new(NO_WORD), e: std.cell.Cell.new(NO_WORD), f: std.cell.Cell.new(NO_WORD), g: std.cell.Cell.new(NO_WORD)
+        h: std.cell.Cell.new(NO_WORD)
+    }
+}
+@inline
+priv fn Waiting.at(waiting: Waiting, place: u64) -> view std.cell.Cell<Word> from { waiting } {
+    match place {
+        0 => waiting.a
+        1 => waiting.b
+        2 => waiting.c
+        3 => waiting.d
+        4 => waiting.e
+        5 => waiting.f
+        6 => waiting.g
+        _ => waiting.h
+    }
+}
+/// Writes down those that wait, in their order. Before whatever else is written down.
+priv fn Notes.takes(mut notes: Notes, waiting: Waiting) {
+    for place in 0..waiting.count.get() {
+        let one = waiting.at(place).get()
+        notes.keep_word(one.address, one.width, one.word)
+    }
+    waiting.count.set(0)
+}
+
 pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { engine.memory.Memory } {
     let noted: Mutex<Notes> = Mutex.new(Notes.new())
+    let waiting: Waiting = Waiting.new()
 
     fn word(address: u64, width: u64) -> Option<u64> {
         let .Some(word) = engine.memory.Memory.word(address, width) else {
             Mutex.with(noted) { mut notes => notes.misses(address) }
             return .None
         }
-        Mutex.with(noted) { mut notes => notes.keep_word(address, width, word) }
+        if waiting.count.get() == MOST_WAITING { Mutex.with(noted) { mut notes => notes.takes(waiting) } }
+        let place = waiting.count.get()
+        waiting.at(place).set(Word { address, width, word })
+        waiting.count.set(place + 1)
         .Some(word)
     }
     fn copy(address: u64, mut to: [u8]) -> bool {
@@ -74,13 +115,17 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
             return false
         }
         let bytes: [u8] = to[..]
-        Mutex.with(noted) { mut notes => notes.keep(address, bytes) }
+        Mutex.with(noted) { mut notes =>
+            notes.takes(waiting)
+            notes.keep(address, bytes)
+        }
         true
     }
     fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
         let whole = engine.memory.Memory.rows(objects, parts, stride, mut to)
         let bytes: [u8] = to[..whole * stride]
         Mutex.with(noted) { mut notes =>
+            notes.takes(waiting)
             if whole < objects.len() { notes.misses(objects[whole]) }
             for row in 0..whole {
                 let at = row * stride
@@ -94,7 +139,10 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
     }
     fn hint(address: u64, length: u64) { engine.memory.Memory.hint(address, length) }
     fn taken() -> Log {
-        let notes = Mutex.with(noted) { mut notes => std.mem.replace(mut notes, Notes.new()) }
+        let notes = Mutex.with(noted) { mut notes =>
+            notes.takes(waiting)
+            std.mem.replace(mut notes, Notes.new())
+        }
         Log.of_notes(move notes)
     }
 }
