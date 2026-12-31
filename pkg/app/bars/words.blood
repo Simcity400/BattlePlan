@@ -14,6 +14,9 @@ pub const LIBRARY: str = "Archive"
 pub const SETTINGS: str = "Settings"
 pub const NOTICES: str = "Notices"
 pub const BRANCHES: str = "Branches"
+const IN_ANOTHER: str = "In Another File"
+const UNREADABLE: str = "Can’t Be Read"
+const OTHER_RECORDINGS: str = "Other Recordings Of This Campaign"
 pub const COUNTRIES: str = "Countries"
 pub const PAGE_ACTIONS: str = "Page Actions"
 pub const RECORDING_DETAILS: str = "Recording Details"
@@ -125,6 +128,78 @@ pub fn history_labels(branches: [settings.campaigns.Branch]) -> Vec<str> {
 fn history_name(branch: settings.campaigns.Branch) -> str {
     if branch.main { return "Main Branches" }
     if branch.fork is .Some(hour) { "Left Behind ${value.date.format_day(hour)}" } else { "Separate From ${value.date.format_day(branch.extent.first)}" }
+}
+/// The years from one hour to another: `1936–1943`, or `1943` alone.
+fn years_from(first: i32, last: i32) -> str {
+    let .Some(from) = game.time.game_date(first) else { return "" }
+    let .Some(to) = game.time.game_date(last) else { return "" }
+    if from.year == to.year { "${from.year}" } else { "${from.year}–${to.year}" }
+}
+/// The years in which something of these stretches lies: `1936–1939, 1943`.
+fn years_in(hours: [(i32, i32)]) -> str {
+    let years: Vec<(i32, i32)> = []
+    for own in hours {
+        let .Some(from) = game.time.game_date(own.0) else { continue }
+        let .Some(to) = game.time.game_date(own.1) else { continue }
+        let last = years.len()
+        if last > 0 && from.year <= years[last - 1].1 + 1 { years[last - 1] = (years[last - 1].0, std.num.max(years[last - 1].1, to.year)) } else { years.push((from.year, to.year)) }
+    }
+    let told: Vec<str> = []
+    for own in years { told.push(if own.0 == own.1 { "${own.0}" } else { "${own.0}–${own.1}" }) }
+    std.text.join(told, ", ")
+}
+/// Another recording of the shown campaign, and what it covers. `hours`: the stretches that somebody recorded.
+struct OtherPart { path: settings.paths.Path, name: str, hours: Vec<(i32, i32)>, opens: (i32, i32) }
+/// The hour at which it opens for somebody who comes from the shown history: an earlier one where it ends, to go on from there, and a later one where it begins.
+fn OtherPart.opens_at(part: OtherPart, shown: game.time.Extent) -> i32 { if part.hours.any({ own => own.0 < shown.first }) { part.opens.1 } else { part.opens.0 } }
+/// The other recordings of the campaign that lies in this file, by their first hours. The recorder goes on in a new one when the mods or the game are others than before.
+fn other_parts(state: settings.app.App, path: settings.paths.Path) -> Vec<OtherPart> {
+    let shelf: view settings.library.Shelf = state.library().shelf()
+    let .Some(at) = shelf.place(path) else { return [] }
+    let out: Vec<OtherPart> = []
+    for other in shelf.other_parts(at) {
+        let entry: view settings.library.Entry = shelf.entries()[other]
+        if entry.part is .Some(part) { out.push(OtherPart { path: entry.path.clone(), name: entry.name.clone(), hours: part.hours.clone(), opens: part.opens }) }
+    }
+    out
+}
+/// The names of files that can't be read and lie in a folder that the recorder made for this campaign: `ID (2)`. Of others nobody knows whose they are.
+fn unreadable_parts(state: settings.app.App, recording: settings.campaigns.RecordingId) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in state.library().unread() { if entry.path.names().1 is .Some(folder) && is_named_for(folder, recording.text) { out.push((entry.path.name() ?? entry.name).to_owned()) } }
+    out
+}
+priv const HEX: str = "0123456789abcdef"
+/// Whether the folder has the campaign's id, which `digits` spell byte by byte, and a number behind it.
+fn is_named_for(folder: str, digits: str) -> bool {
+    let count = digits.len() / 2
+    if count == 0 || folder.len() <= count || !folder[count..].starts_with(" (") { return false }
+    for at in 0..count {
+        let byte = folder.byte(at).to_u64()
+        if digits.byte(2 * at) != HEX.byte(byte >> 4) || digits.byte(2 * at + 1) != HEX.byte(byte & 15) { return false }
+    }
+    true
+}
+/// Which years of the campaign another recording has and the shown history hasn't: `1936–1943 In Another File`. Those before it come first. Nothing where it has them all.
+///
+/// Of several with time between them that nobody recorded, in one file or in two, it is the stretch nearest to the shown history: a range over the gap would promise years that no file has. The menu names each.
+fn years_elsewhere(parts: [OtherPart], shown: game.time.Extent) -> str {
+    let (before, behind): (Vec<(i32, i32)>, Vec<(i32, i32)>) = ([], [])
+    for part in parts { for own in part.hours {
+        if own.0 < shown.first { before.push((own.0, std.num.min(own.1, shown.first))) }
+        if own.1 > shown.last { behind.push((std.num.max(own.0, shown.last), own.1)) }
+    } }
+    let .Some((first, last)) = (if before.is_empty() { nearest_stretch(behind, false) } else { nearest_stretch(before, true) }) else { return "" }
+    let years = years_from(first, last)
+    if years.is_empty() { "" } else { "$years $IN_ANOTHER" }
+}
+/// The one that ends last, or begins first, with all that touch it.
+priv fn nearest_stretch(hours: [(i32, i32)], ends_last: bool) -> Option<(i32, i32)> {
+    let best: Option<(i32, i32)> = .None
+    for own in hours { if !(best is .Some(held) && (if ends_last { held.1 >= own.1 } else { held.0 <= own.0 })) { best = .Some(own) } }
+    let .Some(stretch) = best else { return .None }
+    for _ in hours { for own in hours { if own.0 <= stretch.1.saturating_add(1) && own.1 >= stretch.0.saturating_sub(1) { stretch = (std.num.min(stretch.0, own.0), std.num.max(stretch.1, own.1)) } } }
+    .Some(stretch)
 }
 /// The first `most` names, followed by a count of those left out.
 pub fn shown_names(names: [str], most: u64) -> Vec<str> {

@@ -23,9 +23,10 @@ pub fn write_alone(move hour: Hour) -> bool needs { Alone } {
     for at in 0..hour.given.metrics.table_ns.len() { if hour.given.metrics.table_ns[at] != 0 { hour.given.metrics.table_ns[at] = 1 } }
     let head = hour.head.clone()
     let .Some(parked) = Hour.park(move hour) else { return false }
-    let nobody = record.identity.Roster.empty()
-    let taken = Taken { head: move head, hour: parked, near: [], verification: .Some(.Verified { launcher: nobody.clone(), memory: nobody.clone() }) }
     let held = WRITER.take() catch { _ => return false }
+    // The game has loaded what the recorder expects of it.
+    let loaded = held.value.session.identity.roster()
+    let taken = Taken { head: move head, hour: parked, near: [], verification: .Some(.Verified { launcher: loaded.clone(), memory: loaded.clone() }) }
     let is_written = write_here(mut held.value, move taken)
     WRITER.give_back(move held)
     is_written
@@ -43,6 +44,14 @@ pub fn refused_alone() -> Vec<record.tables.Table> needs { Alone } {
     let tables = held.value.take_news().tables.clone()
     WRITER.give_back(move held)
     tables
+}
+/// What the core would tell the recorder since the last time: the campaign that can't go on in the file that is there, and the lines for its log.
+pub fn told_alone() -> (Option<collector.core.NotContinued>, Vec<str>) needs { Alone } {
+    let .Ok(held) = move (try WRITER.take()) else { return (.None, []) }
+    let news = held.value.take_news()
+    let told = (news.refused.clone(), news.lines.clone())
+    WRITER.give_back(move held)
+    told
 }
 /// `last`: the highest numbers that were given, for the session behind this one.
 pub fn close_alone(last: Option<LastNumbers> = .None) -> bool needs { Alone } {

@@ -43,7 +43,7 @@ pub struct SessionOrders { pub hours: (i32, i32), pub loaded: Option<u64>, pub s
 /// From when on a country's number stood for which slot, or why it stood for none. In the order of the hours.
 pub struct CountryPlaces { pub country: u32, pub from: Vec<(i32, Result<u32, str>)> }
 
-/// The orders of a line of history. `covered`: the hours of which something was recorded, but for those in which a session begins or ends.
+/// The orders of a line of history. `covered`: the hours of which something was recorded, by one session or by several.
 /// `open`: the hours of runs that are still being written, for which orders may come yet.
 pub struct Commands { sessions: Vec<TimedOrders>, places: Vec<CountryPlaces>, covered: Vec<(i32, i32)>, recorded: bool, refused: Option<str>, open: Vec<(i32, i32)> }
 /// A session, and by the place of a span what had passed before it: ticks without the pauses, ticks in all, spans that were not whole, and
@@ -88,42 +88,20 @@ priv fn TimedOrders.of(move session: SessionOrders) -> TimedOrders {
     TimedOrders { of: own, playing, present, faults, breaks, controls }
 }
 priv fn covered_hours(sessions: [TimedOrders]) -> Vec<(i32, i32)> {
-    let (hours, edges): (Vec<i32>, Vec<i32>) = ([], [])
-    for session in sessions {
-        let spans = session.of.spans.view_of()
-        if spans.is_empty() { continue }
-        let (low, high) = session.of.hours
-        let (start, end) = (std.num.max(spans[0].hour, low), std.num.min(spans[spans.len() - 1].hour, high))
-        if start > end { continue }
-        edges.push(start)
-        edges.push(end)
-        for span in spans { if low <= span.hour && span.hour <= high { hours.push(span.hour) } }
-    }
-    // The first and the last hour of a session may be another's too, but for the first and the last of all.
-    edges.sort()
+    let hours: Vec<i32> = []
+    for session in sessions { for span in session.of.spans { if session.contains(span.hour) { hours.push(span.hour) } } }
     hours.sort()
     let covered: Vec<(i32, i32)> = []
     for hour in hours {
-        let at = edges.view_of().partition_point({ edge => edge < hour })
-        let inner_from = std.num.max(at, 1)
-        if inner_from + 1 < edges.len() && edges[inner_from] == hour { continue }
         let last = covered.len()
-        if last > 0 && hour.to_i64() <= covered[last - 1].1.to_i64() + 1 { covered[last - 1].1 = std.num.max(covered[last - 1].1, hour) } else { covered.push((hour, hour)) }
+        if last > 0 && hour.to_i64() <= covered[last - 1].1.to_i64() + 1 { covered[last - 1].1 = hour } else { covered.push((hour, hour)) }
     }
     covered
 }
 pub fn Commands.refused(commands: Commands) -> Option<view str> { if commands.refused is .Some(why) { .Some(why) } else { .None } }
 pub fn Commands.recorded(commands: Commands) -> bool { commands.recorded }
 /// The last hour that any session covers, and whether an hour is covered.
-pub fn Commands.covered_through(commands: Commands) -> Option<i32> {
-    let last: Option<i32> = .None
-    for session in commands.sessions {
-        if session.of.spans.is_empty() { continue }
-        let own = std.num.min(session.of.spans[session.of.spans.len() - 1].hour, session.of.hours.1)
-        last = .Some(std.num.max(own, last ?? own))
-    }
-    last
-}
+pub fn Commands.covered_through(commands: Commands) -> Option<i32> { if commands.covered.is_empty() { .None } else { .Some(commands.covered[commands.covered.len() - 1].1) } }
 pub fn Commands.covers(commands: Commands, hour: i32) -> bool {
     let at = commands.covered.view_of().partition_point({ stretch => stretch.1 < hour })
     at < commands.covered.len() && commands.covered[at].0 <= hour

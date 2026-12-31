@@ -122,7 +122,7 @@ priv fn note_time(mut observed: Vec<(u64, u64)>, session: u64, qpc: u64, latest:
 
 /// The tracker with which a recorder goes on with the campaign in `session`, which may be one that it has already.
 pub fn CampaignHistory.tracker_for(history: CampaignHistory, session: record.records.Session) -> record.records.BranchTracker fails { record.Invalid } {
-    if !record.identity.Identity.same_content(history.identity, session.identity) { fail invalid("existing campaign replay has different content") }
+    if !record.identity.Identity.same_content(history.identity, session.identity) { fail invalid(record.identity.why_different(history.identity, session.identity)) }
     if history.sessions.any({ held => held.capture_mode != session.capture_mode }) { fail invalid("existing campaign replay has another capture mode; record into a new file") }
     let known = history.sessions.find_index({ held => held.id == session.id })
     if known is .Some(at) && history.sessions[at] != session { fail invalid("same process session has conflicting collector or content metadata") }

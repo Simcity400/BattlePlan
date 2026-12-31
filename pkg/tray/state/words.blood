@@ -109,6 +109,12 @@ fn stopped_early(details: str) -> Notice {
     Notice { problem: .Some(.StoppedEarly), reason: .Some("Recovering the captured part."), details: worth_showing(details), fix: .Some(.ShowFiles), ..Notice.failed(STOPPED_EARLY) }
 }
 fn not_continued(refused: recorder.session.NotContinued) -> Notice {
+    if record.identity.changes_told(refused.reason) is .Some(changes) {
+        let first: str = if changes.is_empty() { "" } else { changes[0].clone() }
+        let what: str = if changes.len() > 1 { "$first and ${changes.len() - 1} more" } else { first }
+        let earlier: str = if refused.earlier.is_empty() { "The earlier recording is still there." } else { "The earlier years are in ${refused.earlier}." }
+        return Notice { problem: .Some(.NewFile), reason: .Some("Since the last time: $what. $earlier"), details: worth_showing(std.text.join(changes, "\n")), ..Notice.new(.Quiet, NEW_FILE) }
+    }
     Notice { problem: .Some(.NewFile), reason: .Some("The earlier recording couldn\u{2019}t be continued. It is still there."), details: worth_showing(refused.reason), ..Notice.new(.Quiet, NEW_FILE) }
 }
 /// The game ended while the recorder still tried to connect to it.

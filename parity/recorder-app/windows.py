@@ -23,7 +23,10 @@ import time
 import winreg
 from concurrent.futures import Future
 
-scene, kind, program, out = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(), pathlib.Path(sys.argv[4]).resolve()
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools" / "blood"))
+import own_folder
+
+scene, kind, program = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve()
 cli = pathlib.Path(sys.argv[5]).resolve() if len(sys.argv) > 5 else None
 user, shell, kernel, gdi = (ctypes.WinDLL(name, use_last_error=True) for name in ("user32", "shell32", "kernel32", "gdi32"))
 psapi = ctypes.WinDLL("psapi")
@@ -33,7 +36,7 @@ for function in (user.FindWindowW, user.SendMessageW, user.FindWindowExW, kernel
 user.SendMessageW.argtypes = user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
 user.SendMessageTimeoutW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
 MARK = f"proof-{os.getpid()}"
-shutil.rmtree(out, ignore_errors=True)
+out = own_folder.emptied(sys.argv[4], __file__)
 data = out / "data"
 for folder in (data / "local", data / "roaming", data / "cache", data / "user"):
     folder.mkdir(parents=True)

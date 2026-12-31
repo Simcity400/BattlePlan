@@ -126,7 +126,7 @@ priv fn players_of(on: record.file.Recording, histories: record.hour.Histories, 
     players
 }
 /// Nothing where the recording doesn't say it or is damaged. Refused when it only can't be read just now.
-priv fn player_slot(on: record.file.Recording, run: u32, hour: i32) -> Option<u32> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+fn player_slot(on: record.file.Recording, run: u32, hour: i32) -> Option<u32> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let .Some(held) = on.run(run) else { return .None }
     let read = record.hour.rows(on, record.hour.Kept.nothing(), held, [.LocalPlayer, .CountryLinks], hour)
     for own in read { if own is .Err(.Unread { why, .. }) { fail why.clone() } }

@@ -7,6 +7,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "blood"))
+import own_folder
+
 BLOOD = Path(__file__).resolve().parents[2]
 BROKEN = {
     "the-writer-stays-above": ("side", "static void stand_beside(void) {\n    if (core_spool()) SetThreadPriority(core_spool(), THREAD_PRIORITY_NORMAL);\n", "static void stand_beside(void) {\n", "neither stands above the game"),
@@ -36,7 +39,6 @@ def build(piece, to, xwin):
 
 
 def play(piece, to, xwin, old="", new=""):
-    shutil.rmtree(to, ignore_errors=True)
     for part in ("apps/collector/native", "apps/collector_linux/native", "pkg/collector/native", "parity/Z4/side", "parity/Z4/heap"):
         shutil.copytree(BLOOD / part, to / "blood" / part, copy_function=shutil.copyfile)
     shutil.copyfile(BLOOD / "parity/LX8/alone/hooks.def", to / "pkg/collector/native/hooks.def")
@@ -68,4 +70,4 @@ def main(to, xwin):
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
-    raise SystemExit(main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).expanduser().resolve()))
+    raise SystemExit(main(own_folder.emptied(sys.argv[1], __file__), Path(sys.argv[2]).expanduser().resolve()))

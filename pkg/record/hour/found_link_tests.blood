@@ -59,7 +59,8 @@ test "a branch that nobody read may have recorded the hour too" {
 test "an hour that only a gap names is not asked for" {
     let holed = branch(1, 100, 200)
     holed.recorded = [(100, 140), (160, 200)]
-    assert found([holed.clone()], [], loaded(5, 150, 151), [(1, 40)]) == "1 unconfirmed [1] "
+    // Then it is as if nobody had recorded it: the last hour before it is asked.
+    assert found([holed.clone()], [], loaded(5, 150, 151), [(1, 40)]) == "1 unrecorded [1] 1@140"
     assert found([holed.clone()], [], loaded(5, 160, 161), [(1, 40)]) == "1 only [] 1@160"
 }
 
@@ -70,6 +71,21 @@ test "when nobody recorded the hour of the save, the last hours before it are as
     assert found(early, [], loaded(5, 150, 151), [(1, 60), (2, 60)]) == "2 unrecorded [1 2] 1@120 2@130"
     assert found(early[2..], [], loaded(5, 150, 151), []) == "- unconfirmed [] "
     assert found([], [], branch(5, 150, 150), []) == "- unconfirmed [] "
+}
+
+test "of those that may be meant it is the one whose last hour lies nearest before the save, whatever its number" {
+    // Somebody recorded to 140, loaded the save of 110 once, and went on later from a save that nobody recorded.
+    let early = [branch(1, 100, 140), branch(2, 110, 120), branch(3, 110, 115)]
+    assert found(early, [], loaded(5, 150, 151), [(1, 40), (2, 20), (3, 15)]) == "1 unrecorded [1 2 3] 1@140 2@120 3@115"
+    assert found(early, [], loaded(5, 150, 151), []) == "1 unrecorded [1 2 3] 1@140 2@120 3@115"
+    // The counters come first: one that they contradict is not meant, however near it is.
+    assert found(early, [], loaded(5, 150, 151), [(1, 60), (2, 20), (3, 15)]) == "2 unrecorded [2 3] 1@140 2@120 3@115"
+    // The hours of a gap are not recorded ones.
+    let holed = branch(4, 100, 200)
+    holed.recorded = [(100, 105)]
+    assert found([branch(1, 100, 200), holed.clone()], [], loaded(5, 150, 151), []) == "1 unconfirmed [1 4] 1@150"
+    // A gap over the save hides nobody whose hours come nearer to it.
+    assert found([branch(1, 100, 149), holed], [], loaded(5, 150, 151), [(1, 40), (4, 20)]) == "1 unrecorded [1 4] 1@149 4@105"
 }
 
 test "after a jump in time the branch before it goes on, unless another start lies between" {

@@ -16,6 +16,18 @@ test "a recording is opened once and shown again" {
     let (again, outcome) = campaigns.load(settings.paths.Path.of("C:/c//a.battleplan"))
     assert again == role && outcome is .Err(.Unchanged)
 }
+test "a remembered history that is no end of its own any more opens as the main one, which holds it" {
+    let (campaigns, role) = opened("a")
+    let joins: std.BTreeMap<str, str> = std.BTreeMap.new()
+    joins.insert("3", "1")
+    let _ = campaigns.step(role, .Rejoin(joins))?
+    let .Some(slot) = campaigns.slot(role) else { assert false; return }
+    let .Some(token) = slot.awaited() else { assert false; return }
+    let healed = recording("a", 200)
+    healed.branches = [Branch { id: 2, main: false, ..healed.branches[0].clone() }, Branch { id: 3, ..healed.branches[0].clone() }]
+    let _ = campaigns.step(role, .Opened(OpenedAs { token, recording: healed }))?
+    assert campaigns.shown() is .Some(shown) && shown.branch.id == 3 && shown.branch.extent.last == 200
+}
 test "a newer revision has to hold the hour that is shown" {
     let (campaigns, role) = opened("a")
     let effects = campaigns.step(role, .Superseded { revision: "v1", hour: .Some(90) })?

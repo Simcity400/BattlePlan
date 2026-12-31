@@ -1,0 +1,66 @@
+/// What a player sees of a campaign after each way to go on with it. Hours count from the first one recorded.
+namespace publish.session
+
+/// One start of the game: the hours it records, each stretch behind the save that it was loaded from.
+priv struct Played { stretches: Vec<publish.made.Stretch> }
+
+priv fn from_start(branch: u64, count: i32) -> publish.made.Stretch { publish.made.Stretch { branch, first: publish.made.FIRST, count, load: 0, players: 1 } }
+/// The save of an hour, played on. The game stands in that hour, so it is read once more.
+priv fn from_save(branch: u64, hour: i32, count: i32) -> publish.made.Stretch { publish.made.Stretch { branch, first: publish.made.FIRST + hour, count, load: branch.to_i64() * 77, players: 1 } }
+
+/// Records these starts of the game one after the other and says what the app opens with, `|`, and the other histories it offers.
+priv fn seen_after(folder: str, plays: [Played]) -> str needs { publish.Outside } fails { publish.Failed, record.file.Refused, record.file.NotOpened, record.hour.NoLine } {
+    let recordings = game.text.join_path(folder, "recordings")
+    let path: str = ""
+    for at in 0..plays.len() {
+        let places = Places { session: game.text.join_path(folder, "sessions/$at"), recordings: recordings.clone() }
+        let segment = publish.made.a_segment(at + 1, plays[at].stretches) catch { record.Invalid { why } | record.frame.Refused { why } => fail publish.Failed { why } }
+        publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], true)?
+        let ended = with_recorder(folder, { naming, lent => try finalize_session(places, Live.new(), naming, lent, { _ => .Recording }, { => true }) })?
+        assert ended.errors == [] && ended.recordings.len() == 1
+        path = ended.recordings[0].clone()
+    }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open(path, mut unpacker)?
+    defer on.close()
+    let histories = record.hour.Histories.of(on, mut unpacker)?
+    let .Some(shown) = histories.opening([])? else { return "nothing" }
+    let others: Vec<str> = []
+    for branch in histories.branches([]) { if branch.id != shown.branch.id { others.push(shown_hours(histories.line(branch.id, [])?)) } }
+    "${shown_hours(shown)} | ${std.text.join(others, ", ")}"
+}
+/// `0-99 100-150`: the hours of a history, stretch by stretch.
+priv fn shown_hours(line: record.hour.Line) -> str {
+    std.text.join(["${stretch.first - publish.made.FIRST}-${stretch.last - publish.made.FIRST}" for stretch in line.stretches if stretch.first <= stretch.last], " ")
+}
+
+/// `expected` is what `seen_after` says of these starts of the game.
+priv fn check_way(plays: [Played], expected: str) needs { publish.Outside, std.sys.Env, std.sys.Stdio } fails { publish.Failed, record.file.Refused, record.file.NotOpened, record.hour.NoLine, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("going-on")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let seen = seen_after(folder.path(), plays)?
+    if seen != expected { std.sys.Stdio.eprintln("SEEN $seen") }
+    assert seen == expected
+}
+priv fn whole() -> Played { Played { stretches: [from_start(1, 140)] } }
+priv fn loaded(branch: u64, hour: i32) -> Played { Played { stretches: [from_save(branch, hour, 20)] } }
+
+test "the last save, in the same start of the game" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { check_way([Played { stretches: [from_start(1, 140), from_save(2, 139, 20)] }], "0-139 140-158 | 0-139")? }
+}
+test "the last save, on another day" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { check_way([whole(), loaded(2, 139)], "0-139 140-158 | 0-139")? }
+}
+test "an earlier save" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { check_way([whole(), loaded(2, 10)], "0-9 10-29 | 0-139")? }
+}
+test "an earlier save, and then the last one again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { check_way([whole(), loaded(2, 10), loaded(3, 139)], "0-139 140-158 | 0-139, 0-9 10-29")? }
+}
+test "a later save, after days without the recorder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { check_way([whole(), loaded(2, 160)], "0-139 160-179 | ")? }
+}
+test "an earlier save, and then one behind days without the recorder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { check_way([whole(), loaded(2, 10), loaded(3, 160)], "0-139 160-179 | 0-9 10-29")? }
+}

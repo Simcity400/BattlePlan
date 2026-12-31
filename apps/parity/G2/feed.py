@@ -22,10 +22,10 @@ import time
 if os.name == "nt":
     import native
 from signing import Key, b64, wrapped
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "blood"))
+import own_folder
 
-rust, blood, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()
-shutil.rmtree(work, ignore_errors=True)
-work.mkdir(parents=True)
+rust, blood, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), own_folder.emptied(sys.argv[3], __file__)
 sides = {"rust": rust, "blood": blood}
 bad = compared = 0
 key, forger = Key(b"the makers"), Key(b"a forger", hashlib.sha256(b"the makers").digest()[:8])
@@ -357,6 +357,6 @@ if os.name == "nt":
         talks[side] = talk
     differ("the pipe that setup asks", talks["rust"], talks["blood"])
 server.shutdown()
-shutil.rmtree(work, ignore_errors=True)
+own_folder.emptied(sys.argv[3], __file__)
 print(f"feed: {compared} lines compared, {bad} differences")
 sys.exit(bool(bad))

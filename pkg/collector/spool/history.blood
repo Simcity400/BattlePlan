@@ -307,7 +307,7 @@ priv fn begun_with(own: record.records.Session) -> record.records.BranchTracker 
 priv fn Known.why_not(known: Known, campaign: str, own: record.records.Session) -> Option<str> {
     for prior in known.prior {
         if prior.campaign.view_of() != std.bytes.of_str(campaign) { return .Some("existing replay has a different campaign id") }
-        if !record.identity.Identity.same_content(prior.identity, own.identity) { return .Some("existing campaign replay has different content") }
+        if !record.identity.Identity.same_content(prior.identity, own.identity) { return .Some(record.identity.why_different(prior.identity, own.identity)) }
         for old in prior.sessions { if old != own { return .Some("same process session has conflicting collector or content metadata") } }
     }
     .None

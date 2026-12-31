@@ -53,10 +53,34 @@ test "order totals count the commands and hours observed" {
     assert said_beside(late, ORDERS) == ""
 }
 
-test "a jump of the clock between two hours of play makes the totals unknown for runs that have both" {
+test "hours that the clock jumped over are left out of the totals" {
     let played = played_on(Evening { orders: [4, 5, 6, 7], lost: .Some(102) })
-    assert said_beside(apm(played, at_hour(103), 101, .LeftOut), RATE) == RATE_UNKNOWN
+    let answer = apm(played, at_hour(103), 101, .LeftOut)
+    assert units_of(answer) == [7_500_000, 10, 0, 80_000_000, 5]
     assert units_of(apm(played, at_hour(104), 103, .LeftOut))[1] == 13
+}
+
+/// Hour 103 is a pause. `unknown`, `paused_unknown`: hours with orders of which nobody knows who gave them.
+priv fn played_without(unknown: [i32], paused_unknown: [i32]) -> Played {
+    let session = session_of(Evening { orders: [4, 5, 6, 7], paused: .Some(103) })
+    for own in mut session.actors[0].observations[0].counts { if unknown.any({ hour => hour == own.hour }) { own.incomplete = true } }
+    session.unknown_hours = unknown.to_vec()
+    session.paused_unknown_hours = paused_unknown.to_vec()
+    Played.of(facts.shared.Commands.of(true, [session], [facts.shared.CountryPlaces { country: 1, from: [(101, .Ok(5))] }]))
+}
+test "an hour of which something is unknown counts with neither its orders nor its time, and what comes behind it stays known" {
+    let lost = played_without([102], [])
+    for answer in [apm(lost, at_hour(104), 101, .LeftOut), player_apm(lost, at_hour(104), 101, .LeftOut)] {
+        assert units_of(answer)[0..4].to_vec() == [8_250_000, 11, 6, 80_000_000] && said_beside(answer, RATE) == ""
+    }
+    assert units_of(apm(lost, at_hour(104), 101, .Counted))[0..4].to_vec() == [8_500_000, 17, 6, 120_000_000]
+    // Nothing else was played yet: then the figures are unknown, and not nothing.
+    let alone = apm(lost, at_hour(102), 102, .LeftOut)
+    assert said_beside(alone, RATE) == RATE_UNKNOWN && said_beside(alone, ORDERS) == ORDERS_UNKNOWN
+    // Whose order it was in a pause isn't known: only what counts pauses goes without the hour.
+    let dim = played_without([], [103])
+    assert units_of(apm(dim, at_hour(104), 101, .LeftOut))[0..4].to_vec() == [8_000_000, 16, 0, 120_000_000]
+    assert units_of(apm(dim, at_hour(104), 101, .Counted))[0..4].to_vec() == [8_000_000, 16, 0, 120_000_000]
 }
 
 test "hours that the orders have not reached yet are refused by name while the run is written, and the lines end before them" {
@@ -102,7 +126,8 @@ test "an entry stands only where something changes, and every hour between two o
     // Hour 160 is not whole.
     for (hour, ticks, orders, there) in [(130i32, 30u64 * HOUR_LONG, 3u32, 30u32), (250, 150 * HOUR_LONG, 6, 150), (399, 299 * HOUR_LONG, 12, 299), (450, 299 * HOUR_LONG, 12, 299)] {
         let own = played.at(anna, hour)
-        assert own.running == ticks && own.present == ticks && own.orders == orders && own.there == there && own.measured == there && own.incomplete == (if hour < 160 { 0 } else { 1 })
+        let lost: u64 = if hour < 160 { 0 } else { HOUR_LONG }
+        assert own.running == ticks - lost && own.present == ticks - lost && own.orders == orders && own.there == there && own.measured == there && own.incomplete == (if hour < 160 { 0 } else { 1 })
     }
     assert played.at(ben, 119).there == 0 && played.at(ben, 120).running == 300 && played.at(ben, 130).running == 300 + 10 * HOUR_LONG && played.at(ben, 199).orders == 2
     assert played.at(ben, 500).hour == 199 && played.at(ben, 500).there == 80
@@ -174,8 +199,7 @@ test "a session that ended in the first hour of the line counts beside the one t
     let next = session_of(Evening { orders: [5, 6] })
     next.session = 78
     let commands = facts.shared.Commands.of(true, [short, next], [facts.shared.CountryPlaces { country: 1, from: [(101, .Ok(5))] }])
-    // Nobody tells that the hour is covered, because it is the edge of two sessions.
-    assert !commands.covers(101) && commands.covers(102)
+    assert commands.covers(101) && commands.covers(102)
     let played = Played.of(commands)
     let whole = clock(played, at_hour(102), 101)
     assert units_of(whole)[0] == 120_000_000 && whole.ids == [facts.kit.NameId.Number(0)]
@@ -286,4 +310,48 @@ test "a clock only stretch with no players refuses orders as not recorded instea
     let out = facts.kit.Points.new(101, 102, .None)
     put_apm_lines(played, 101, 101, 102, .LeftOut, .Game, mut out)
     assert out.lights.len() == 1 && out.lights[0].light is .Blind(why) && out.reasons[why.to_u64()] == NOT_RECORDED
+}
+
+/// Anna plays hours 101 to 103 in one session, loads and goes on in another from hour `goes_on` to 105, each hour 40 seconds and as many orders as `orders` says.
+priv fn over_a_load(orders: [u64], left: i32, goes_on: i32) -> Played {
+    let (before, behind) = (session_of(Evening { orders: orders.to_vec() }), session_of(Evening { orders: orders.to_vec() }))
+    before.hours = (101, left)
+    behind.hours = (goes_on, 100 + orders.len().to_i32())
+    behind.session = 78
+    let first = (goes_on - 101).to_u64()
+    behind.spans = [own for own in behind.spans if own.hour >= goes_on]
+    behind.actors[0].observations[0].at = first * HOUR_LONG
+    behind.actors[0].observations[0].counts = [facts.shared.HourOrders { hour: own.hour, counts: own.counts, incomplete: own.incomplete } for own in behind.actors[0].observations[0].counts if own.hour >= goes_on]
+    before.spans = [own for own in before.spans if own.hour <= left]
+    before.actors[0].observations[0].end = (left - 100).to_u64() * HOUR_LONG
+    before.actors[0].observations[0].counts = [facts.shared.HourOrders { hour: own.hour, counts: own.counts, incomplete: own.incomplete } for own in before.actors[0].observations[0].counts if own.hour <= left]
+    Played.of(facts.shared.Commands.of(true, [before, behind], [facts.shared.CountryPlaces { country: 1, from: [(101, .Ok(5))] }]))
+}
+test "orders and their rate go over a load, and the line has no hole there" {
+    // The hour of the load is the last of one session, or of both.
+    for (left, goes_on, in_103) in [(103i32, 104i32, 6i64), (103, 103, 12)] {
+        let played = over_a_load([4, 5, 6, 7, 8], left, goes_on)
+        let whole = apm(played, at_hour(105), 101, .LeftOut)
+        assert units_of(whole)[1] == 24 + in_103 && units_of(player_apm(played, at_hour(105), 101, .LeftOut))[1] == 24 + in_103
+        for axis in [Axis.Game, .Real] {
+            let out = facts.kit.Points.new(101, 105, .None)
+            put_apm_lines(played, 101, 101, 105, .LeftOut, axis, mut out)
+            assert out.lights.len() == 1 && out.lights[0].light == .Lit
+            // The first hour alone is no whole minute yet.
+            let first: i32 = if axis == .Real { 102 } else { 101 }
+            for hour in first..=105 { assert last_point(played, hour, axis).1 == "" }
+        }
+    }
+    // An earlier save: hours 103 to 105 were played before it as well, and the line has them from the second session alone.
+    let (first, again) = (session_of(Evening { orders: [4, 5, 60, 70, 80] }), session_of(Evening { orders: [0, 0, 6, 7, 8] }))
+    first.hours = (101, 102)
+    again.hours = (103, 105)
+    again.session = 78
+    let twice = Played.of(facts.shared.Commands.of(true, [first, again], [facts.shared.CountryPlaces { country: 1, from: [(101, .Ok(5))] }]))
+    assert units_of(apm(twice, at_hour(105), 101, .LeftOut)) == [9_000_000, 30, 0, 200_000_000, 5]
+    assert units_of(clock(twice, at_hour(105), 101))[0] == 200_000_000 && last_point(twice, 103, .Real) == (8_250i64, "")
+    // Hours that nobody recorded still end the minute, and are no part of the line.
+    let away = over_a_load([4, 5, 6, 7, 8], 102, 104)
+    assert units_of(apm(away, at_hour(105), 101, .LeftOut))[1] == 24
+    assert last_point(away, 104, .Real).1.starts_with("Each point is the rate over the last minute of unpaused play") && last_point(away, 105, .Real) == (11_250i64, "")
 }

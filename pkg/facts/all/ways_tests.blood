@@ -11,7 +11,8 @@ priv fn meant(cells: [str]) -> Option<Carry> {
     if name == "world.threat-events" { return .Some(.Carried { takes_load_hour: false }) }
     // The Division Log follows the same joined sessions as the battles log (charts.toml).
     if name == "land.division-log" { return .Some(.Carried { takes_load_hour: false }) }
-    if route == "walked" { return .Some(if seed == "BranchStart" { .Shown } else { .Nothing }) }
+    // The app begins the orders of players anew at every load. The clock that they are counted by goes over it, and so do they.
+    if route == "walked" { return .Some(.Shown) }
     if stored == "nothing" || stored == "rows" { return if seed == "RunCarried" { .Some(.Counted) } else if seed == "Hour" || seed == "HourBefore" { .Some(.Nothing) } else { .None } }
     // The form's own word comes before the seed.
     if stored.contains(" Union ") { return .Some(.Shown) }

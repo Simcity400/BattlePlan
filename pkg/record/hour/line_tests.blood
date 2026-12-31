@@ -1,9 +1,11 @@
 namespace record.hour
 
 priv fn link(run: u32, first: i32, last: i32) -> RunLink {
-    RunLink { run, first, last, live: false, loaded: .None, parent: .None, carried: false, candidates: [], branch: .None, reread: [] }
+    RunLink { run, first, last, live: false, loaded: .None, parent: .None, candidates: [], branch: .None, reread: [], contradicted: [] }
 }
 
+/// What a recorder wrote that wasn't sure of it.
+priv fn may(run: u32) -> Candidate { Candidate { run, hour: 160, evidence: .Unrecorded } }
 priv fn from(run: u32, hour: i32) -> Candidate { Candidate { run, hour, evidence: .Counters } }
 
 /// Each hour from `low` to `high` as the number of the run that answers, `.` for a gap, `<` outside and `>` for beyond.
@@ -41,6 +43,22 @@ test "where runs overlap, a line answers from the run that it goes through" {
     // The app opens with the history that has the newest run.
     let .Some(main) = histories.opening([])? else { assert false; return }
     assert main.branch.tip == 4
+}
+
+test "a recording whose recorder took the newest branch for the likeliest shows all that it holds" {
+    let runs: Vec<RunLink> = [link(1, 0, 139), link(2, 10, 29), link(3, 160, 179)]
+    runs[1].parent = .Some(from(1, 10))
+    runs[2].parent = .Some(may(2))
+    runs[2].candidates = [may(1), may(2)]
+    assert runs[2].likeliest_parent(runs) == .Some(may(1))
+    // One that the recorder was sure of stays, and so does one without candidates.
+    assert runs[1].likeliest_parent(runs) is .None
+    runs[2].candidates = []
+    assert runs[2].likeliest_parent(runs) is .None
+    // Among equals it is the last, as the recorder wrote it.
+    runs[1].last = 139
+    runs[2].candidates = [may(1), may(2)]
+    assert runs[2].likeliest_parent(runs) == .Some(may(2))
 }
 
 test "an hour that was read again stays the older run's, and values count from it" {

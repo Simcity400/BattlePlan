@@ -6,12 +6,14 @@ renamed, moved or deleted meanwhile is found or given up. While one writes, both
 RUST is r6_session.exe, OURS r6.exe, FOLDER an empty folder of our own, RECORDING one whose newest state is a saved game. To be run on
 Windows itself."""
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
 
-rust, ours, folder, recording = map(Path, sys.argv[1:5])
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "blood"))
+import own_folder
+
+rust, ours, recording = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[4])
 held = recording.read_bytes()
 programs = {"Rust": str(rust.resolve()), "ours": str(ours.resolve())}
 differ = asked = 0
@@ -84,8 +86,7 @@ def case(first, second, does):
         last.wait(20)
 
 
-shutil.rmtree(folder, ignore_errors=True)
-folder.mkdir()
+folder = own_folder.emptied(sys.argv[3], __file__)
 for name in programs:
     path = folder / f"{name}.battleplan"
     path.write_bytes(held)

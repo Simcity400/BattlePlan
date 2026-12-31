@@ -1,0 +1,14 @@
+{
+ "about": "Whoever plays on for weeks without the recorder and records again keeps every total: behind the hole each is what it was in the last recorded hour, and later that and what the new session counted. The Rust program refuses this recording",
+ "from": [],
+ "recordings": {"campaign": "loads8"},
+ "steps": [
+  {"check": ["rows = lambda reply: {row[0]: row for row in reply.readings[0].rows}"]},
+  {"for": "total", "in": [{"of": "production.spending", "at": 7}, {"of": "production.construction", "at": 7}, {"of": "production.losses", "at": 7}, {"of": "wars.scoreboard", "at": 9}, {"of": "politics.power-spending", "at": 7}], "do": [
+    [["data", "read", "$(campaign)", "$(total.of)", "--limit", "0", "--hour", "60788914"], "before = rows(it)", "before['GER#1'][total.at] > 0"],
+    [["data", "read", "$(campaign)", "$(total.of)", "--limit", "0", "--hour", "60790276"], "behind = rows(it)",
+      "all(key in behind and behind[key][total.at] >= row[total.at] for key, row in before.items() if row[total.at])", "behind['GER#1'][total.at] == before['GER#1'][total.at]"],
+    [["data", "read", "$(campaign)", "$(total.of)", "--limit", "0", "--hour", "60790775"], "later = rows(it)",
+      "all(key in later and later[key][total.at] >= row[total.at] for key, row in behind.items() if row[total.at])"]]}
+ ]
+}

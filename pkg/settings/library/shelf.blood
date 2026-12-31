@@ -1,9 +1,13 @@
 /// A listing with all that the rows and the search want to know of it. It is made beside the frames, once for each listing.
 namespace settings.library
 
-/// A recording in the folder. `id` is empty until the head of the file has been read, `unread` says why it can't be.
+/// `among`: how many files named this campaign when that was found out. With one more or one less it may be another answer.
+/// What a file covers of its campaign, in which stretches somebody recorded it (`hours`), where the history begins and ends that it opens with, and the file that stands for all parts of it: the one that was recorded last. None where it stands alone.
 @derive(Eq, game.json.Serde)
-pub struct Entry { pub id: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub name: str, @game.json.Serde(default: true) pub unread: Option<str>, @game.json.Serde(default: true) pub format: Format = .UpToDate }
+pub struct Part { pub first: i32, pub last: i32, pub opens: (i32, i32), pub of: Option<settings.paths.Path>, pub changed: Vec<str>, @game.json.Serde(default: true) pub among: u32 = 0, @game.json.Serde(default: true) pub hours: Vec<(i32, i32)> = [] }
+/// A recording in the folder. `part`: known only of files that name the same campaign as another one. `id` is empty until the head of the file has been read, `unread` says why it can't be.
+@derive(Eq, game.json.Serde)
+pub struct Entry { pub id: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub name: str, @game.json.Serde(default: true) pub unread: Option<str>, @game.json.Serde(default: true) pub format: Format = .UpToDate, @game.json.Serde(default: true) pub part: Option<Part> = .None }
 
 priv const NO_SLOT: u32 = 0xffff_ffff
 
@@ -32,7 +36,6 @@ pub fn Shelf.of(move entries: Vec<Entry>, folder: settings.paths.Path) -> Shelf 
         let (_, entry) = move item
         if entry.unread.is_none() { shelf.entries.push(move entry) } else { shelf.unread.push(move entry) }
     }
-    shelf.name_all(folder)
     let count = shelf.entries.len()
     if count > 0 {
         let cap: u64 = 8
@@ -50,20 +53,22 @@ pub fn Shelf.of(move entries: Vec<Entry>, folder: settings.paths.Path) -> Shelf 
         shelf.hash_keys = move keys
         shelf.hash_vals = move vals
     }
+    shelf.name_all(folder)
     shelf
 }
-/// Whoever shares his name with another one is called by his folder as well.
+/// Whoever shares his name with another one is called by his folder as well. A part that another file stands for is called by its years in the list, and is nobody's twin.
 priv fn Shelf.name_all(mut shelf: Shelf, folder: settings.paths.Path) {
     let lowered: Vec<str> = [game.text.lower(entry.name) for entry in shelf.entries]
     let twins: Map<str, u32> = Map.new()
-    for name in lowered {
-        let before = twins.get(name) ?? 0
-        let _ = twins.insert(name.clone(), before + 1)
+    for at in 0..lowered.len() {
+        if shelf.is_within(at) { continue }
+        let before = twins.get(lowered[at]) ?? 0
+        let _ = twins.insert(lowered[at].clone(), before + 1)
     }
     let labels: Vec<str> = Vec.with_capacity(lowered.len())
     for at in 0..lowered.len() {
         let label: str = ""
-        if (twins.get(lowered[at]) ?? 0) > 1 { label = with_folder(shelf.entries[at], folder) }
+        if !shelf.is_within(at) && (twins.get(lowered[at]) ?? 0) > 1 { label = with_folder(shelf.entries[at], folder) }
         shelf.sought.push(line_of(if label.is_empty() { shelf.entries[at].name } else { label }, shelf.entries[at].path))
         shelf.ends.push(shelf.sought.len().to_u32())
         shelf.sought.push("\0")
@@ -90,6 +95,20 @@ pub fn Shelf.entries(shelf: Shelf) -> [Entry] from { shelf } { shelf.entries }
 pub fn Shelf.unread(shelf: Shelf) -> [Entry] from { shelf } { shelf.unread }
 /// What the list calls an entry: its name, with its folder where another one has the same name.
 pub fn Shelf.label(shelf: Shelf, at: u64) -> view str from { shelf } { if shelf.labels[at].is_empty() { shelf.entries[at].name } else { shelf.labels[at] } }
+/// The other parts of a campaign, by their first hours: all files that the same one stands for, but this. Empty for a file that stands alone.
+pub fn Shelf.other_parts(shelf: Shelf, at: u64) -> Vec<u64> {
+    let .Some(own) = shelf.entries[at].part else { return [] }
+    let .Some(newest) = own.of else { return [] }
+    let found: Vec<u64> = []
+    for other in 0..shelf.entries.len() { if other != at && shelf.entries[other].part is .Some(part) && part.of is .Some(same) && same == newest { found.push(other) } }
+    found.sort_by { a, b => std.Ord.cmp(shelf.first_hour(a), shelf.first_hour(b)) }
+    found
+}
+priv fn Shelf.first_hour(shelf: Shelf, at: u64) -> i32 { if shelf.entries[at].part is .Some(part) { part.first } else { std.i32.MIN } }
+/// Whether another file of the list stands for this one.
+pub fn Shelf.is_within(shelf: Shelf, at: u64) -> bool {
+    if shelf.entries[at].part is .Some(part) && part.of is .Some(newest) { newest != shelf.entries[at].path && shelf.place(newest).is_some() } else { false }
+}
 /// Where this file stands among the entries.
 pub fn Shelf.place(shelf: Shelf, path: settings.paths.Path) -> Option<u64> {
     let cap = shelf.hash_vals.len()

@@ -50,9 +50,17 @@ pub fn join_hour(start: record.records.BranchStart, first_recorded: i32) -> i32 
     if start.loaded_hour is .Some(loaded) && loaded < first_recorded { loaded + 1 } else { first_recorded }
 }
 
-/// An earlier branch, and what the counters say of going on from it.
+/// An earlier branch, its last recorded hour that the new one can go on from, and what the counters say of that.
 @derive(Copy)
-priv struct Judged { branch: u64, verdict: Verdict }
+priv struct Judged { branch: u64, hour: i32, verdict: Verdict }
+
+/// Which of several is the likeliest to be meant when nobody knows: the one whose last hour lies nearest before the save. Among equals it is the last.
+/// Whoever loaded an early save once would otherwise go on from there for good. `hours` holds each one's last hour before the save.
+fn likeliest(hours: [i32]) -> Option<u64> {
+    let best: Option<u64> = .None
+    for at in 0..hours.len() { if !(best is .Some(held) && hours[at] < hours[held]) { best = .Some(at) } }
+    best
+}
 
 /// The branch that `own` goes on from. `earlier` are the branches before it whose hours are known, `unseen` those of which only
 /// their first and last hour is, and `starts` all that ever started. `seen` are the counters in the first hour that `own`
@@ -63,25 +71,33 @@ pub fn found_link(earlier: [BranchHours], unseen: [(u64, i32, i32)], starts: [u6
     let cut = join_hour(own.start, own.recorded[0].0)
     let saved = cut.saturating_sub(1)
     if jumped_from(earlier, starts, own) is .Some(before) { return BranchLink { parent: .Some(before), evidence: .Process, candidates: [] } }
-    let played: Vec<Judged> = []
-    for branch in earlier {
-        if branch.first <= saved && saved <= branch.last { played.push(judged(branch, saved, seen, counters)?) }
-    }
-    if !played.is_empty() {
-        let candidates = likely(played)
+    // Where only gaps name the hour nobody recorded it: then those that hold them compete with all others for the nearest.
+    if earlier.any({ branch => branch.records(saved) }) {
+        let played: Vec<Judged> = []
+        for branch in earlier {
+            if branch.first <= saved && saved <= branch.last { played.push(judged(branch, saved, seen, counters)?) }
+        }
+        let likely = open_ones(played)
         let is_allowed = played.any({ one => one.verdict == .Allows })
         let is_hidden = unseen.any({ other => other.0 < own.start.id && other.1 <= saved && saved <= other.2 })
-        if candidates.len() == 1 && is_allowed && !is_hidden {
-            return BranchLink { parent: .Some(candidates[0]), evidence: if played.len() == 1 { .Only } else { .Counters }, candidates: [] }
+        if likely.len() == 1 && is_allowed && !is_hidden {
+            return BranchLink { parent: .Some(likely[0].branch), evidence: if played.len() == 1 { .Only } else { .Counters }, candidates: [] }
         }
-        return BranchLink { parent: last_of(candidates), evidence: .Unconfirmed, candidates }
+        return link_to(likely, .Unconfirmed)
     }
     let before: Vec<Judged> = []
     for branch in earlier {
         if branch.recorded_before(cut) is .Some(hour) { before.push(judged(branch, hour, seen, counters)?) }
     }
-    let candidates = likely(before)
-    BranchLink { parent: last_of(candidates), evidence: if candidates.is_empty() { .Unconfirmed } else { .Unrecorded }, candidates }
+    let likely = open_ones(before)
+    link_to(likely, if likely.is_empty() { .Unconfirmed } else { .Unrecorded })
+}
+
+/// A link that nobody can be sure of: to the likeliest, with all of them as candidates.
+priv fn link_to(likely: [Judged], evidence: Evidence) -> BranchLink {
+    let hours: Vec<i32> = [one.hour for one in likely]
+    let parent: Option<u64> = if likeliest(hours) is .Some(at) { .Some(likely[at].branch) } else { .None }
+    BranchLink { parent, evidence, candidates: [one.branch for one in likely] }
 }
 
 /// The branch before a jump in time, when the same start of the game went on in `own` and nothing began between the two.
@@ -95,13 +111,13 @@ priv fn jumped_from(earlier: [BranchHours], starts: [u64], own: BranchHours) -> 
 priv fn judged(branch: BranchHours, hour: i32, seen: Option<Counters>, counters: (u64, i32) -> Option<Counters> fails E) -> Judged fails E {
     let id = branch.start.id
     let found: Verdict = .Unknown
+    let last = branch.recorded_before(hour.saturating_add(1)) ?? std.i32.MIN
     if branch.records(hour) && seen is .Some(now) && counters(id, hour)? is .Some(then) { found = verdict(then, now) }
-    Judged { branch: id, verdict: found }
+    Judged { branch: id, hour: last, verdict: found }
 }
 
-/// The branches that the counters don't contradict, or all of them when they contradict each.
-priv fn likely(judged: [Judged]) -> Vec<u64> {
-    let open = [one.branch for one in judged if one.verdict != .Contradicts]
-    if open.is_empty() { [one.branch for one in judged] } else { open }
+/// Those that the counters don't contradict, or all of them when they contradict each.
+priv fn open_ones(judged: [Judged]) -> Vec<Judged> {
+    let open = [one for one in judged if one.verdict != .Contradicts]
+    if open.is_empty() { judged.to_vec() } else { open }
 }
-priv fn last_of(branches: [u64]) -> Option<u64> { if branches.is_empty() { .None } else { .Some(branches[branches.len() - 1]) } }

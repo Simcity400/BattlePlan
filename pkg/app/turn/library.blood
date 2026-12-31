@@ -125,7 +125,9 @@ priv fn read_and_answer(move job: settings.library.LibraryEffect, move found: Ve
         for _ in 0..readers { reading.push_linear(fork { read_heads(asked, next, heads, stop) }) }
         let is_whole = hear(heads, mut readers, mut found)
         let late: Vec<settings.paths.Path> = [named.entry.path.clone() for named in found if !named.is_read]
-        inbox.put(.Library(answer(move job, found, move late)))
+        let told = answer(move job, found, move late)
+        let all: Vec<settings.library.Entry> = match told { .Listed { spare, .. } | .Looked { spare, .. } => spare.clone(), _ => [] }
+        inbox.put(.Library(move told))
         while !is_whole && readers > 0 {
             match (try heads.recv()) {
                 .Ok(.Read { at, id, standing }) => {
@@ -137,8 +139,54 @@ priv fn read_and_answer(move job: settings.library.LibraryEffect, move found: Ve
             }
         }
         for reader in move reading { std.tasks.Task.join_ok(move reader) }
+        let parts = parts_found(all, stop)
+        if !parts.is_empty() && !stop.is_asked() { inbox.put(.Library(.Read { folder: folder.clone(), read: move parts })) }
     }
     heads.release()
+}
+/// Those whose part in their campaign is another one than the list says. Only files that name the same campaign are opened, and only when something about one of them is new. The list is out
+/// already, so a slow file holds nobody up.
+fn parts_found(entries: [settings.library.Entry], stop: record.write.Stop) -> Vec<settings.library.LateRead> needs { record.file.Reading, std.tasks.Tasks, std.sys.Fs, sys.files.Native } {
+    let places: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    for at in 0..entries.len() {
+        if entries[at].id.text.is_empty() || entries[at].unread is .Some(_) { continue }
+        let all = places.get_cloned(entries[at].id.text) ?? []
+        all.push(at)
+        places.insert(entries[at].id.text.clone(), all)
+    }
+    let shared: Vec<Vec<u64>> = []
+    places.for_each { _id, all => shared.push(all.clone()) }
+    let out: Vec<settings.library.LateRead> = []
+    for all in shared {
+        if stop.is_asked() { break }
+        // From before the reading: a file that grows meanwhile is another one, and is looked at again.
+        let stamps: Vec<Option<settings.library.Stamp>> = if all.len() > 1 || entries[all[0]].part is .Some(_) { [if (try seen_by_system(entries[at].path.text)) is .Ok(looked) { looked.stamp } else { .None } for at in all] } else { [.None] }
+        let parts: Vec<Option<settings.library.Part>> = if all.len() > 1 { if all.all({ at => stands_still(entries, all, at) }) { continue } else { parts_of(entries, all, stop) } } else { [.None] }
+        for one in 0..all.len() {
+            let entry = entries[all[one]].clone()
+            if entry.part == parts[one] { continue }
+            entry.part = parts[one].clone()
+            out.push(settings.library.LateRead { entry, stamp: stamps[one] })
+        }
+    }
+    out
+}
+/// Whether what is known of this one still holds: as many files name its campaign as then, and the one that stands for them is still there.
+priv fn stands_still(entries: [settings.library.Entry], all: [u64], at: u64) -> bool {
+    let .Some(part) = entries[at].part else { return false }
+    if part.among.to_u64() != all.len() { return false }
+    let .Some(newest) = part.of else { return true }
+    all.any({ other => entries[other].path == newest })
+}
+priv fn parts_of(entries: [settings.library.Entry], all: [u64], stop: record.write.Stop) -> Vec<Option<settings.library.Part>> needs { record.file.Reading, std.tasks.Tasks } {
+    let paths: Vec<str> = [entries[at].path.text.clone() for at in all]
+    let out: Vec<Option<settings.library.Part>> = []
+    for covered in campaign.open.parts_among(paths, stop) {
+        let .Some(own) = covered else { out.push(.None); continue }
+        let newest: Option<settings.paths.Path> = if own.of is .Some(place) { .Some(entries[all[place]].path.clone()) } else { .None }
+        out.push(.Some(settings.library.Part { first: own.first, last: own.last, opens: own.opens, of: newest, changed: own.changed.clone(), among: all.len().to_u32(), hours: own.hours.clone() }))
+    }
+    out
 }
 priv fn answer(move job: settings.library.LibraryEffect, found: [FoundFile], move late: Vec<settings.paths.Path>) -> settings.library.LibraryAnswer needs { std.sys.Fs, sys.files.Native } {
     match move job {

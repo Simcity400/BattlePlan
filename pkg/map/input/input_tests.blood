@@ -2920,3 +2920,18 @@ test "a refused card job stops awaits_card and pending map changes keep next_due
     assert waits_before && !waits_after
     assert moves_with_change && due_with_change == .Some(0.0f32)
 }
+
+test "a window without room is told until it has been read for the smaller picture, and one that is read for the first time or fits by then is not" {
+    let limits = ListOfLimits {}
+    let (one, other): (Option<map.reads.combat.Selection>, Option<map.reads.combat.Selection>) = (.Some(.Land(7)), .Some(.Land(8)))
+    // What a picture finds of its window: whether it has no room, which one it is, whether it is being read. Answers what is told then.
+    let told: Vec<Option<str>> = []
+    for (cut, selection, is_awaited) in [(false, one, true), (true, one, false), (false, one, true), (false, one, true), (true, one, false), (false, other, true), (true, one, false), (false, one, false)] {
+        let (before, cut_of) = (std.mem.replace(mut limits.cut, .None), std.mem.replace(mut limits.cut_of, .None))
+        limits.note_cut(if cut { .Some("Tabuk") } else { .None }, selection, is_awaited, before, cut_of)
+        told.push(limits.cut.clone())
+    }
+    let tabuk: Option<str> = .Some("Tabuk")
+    let expected: Vec<Option<str>> = [.None, tabuk.clone(), tabuk.clone(), tabuk.clone(), tabuk.clone(), .None, tabuk, .None]
+    assert told == expected
+}

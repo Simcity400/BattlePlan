@@ -331,8 +331,11 @@ pub fn resolve_with(identity: Identity, options: ResolveOptions, stop: Option<vi
     let (mount, _) = gathered_for(GatherOptions { game_dir: options.game_dir.clone(), user_dir: options.user_dir.clone(), cache_dir: options.cache_dir.clone(), dlc_order: .Some(order) }, .Some(identity), stop, mut memory)?
     mount
 }
-/// Fails if any layer is not the recording's.
-pub fn Mount.exact(mount: Mount) fails { content.Failure } { if mount.changed.len() > 0 { fail mount.changed[0].refusal() } }
+/// Fails if any layer is not the recording's, or is not installed.
+pub fn Mount.exact(mount: Mount) fails { content.Failure } {
+    if mount.changed.len() > 0 { fail mount.changed[0].refusal() }
+    if mount.missing_dlc.len() > 0 { fail content.Failure.not_found("DLC ${mount.missing_dlc[0].id}: recorded layer is missing") }
+}
 
 /// A second mount of the same layers, as the game was seen to load them. Only for the layers of an installation, which carry no pack.
 pub fn Mount.as_loaded(mount: Mount, loaded: Loaded) -> Mount fails { content.Failure } {
@@ -521,8 +524,13 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         found.push((layer, Dlc { id, hash, declared_checksum }))
     }
     let dlc: Vec<Dlc> = []
+    let missing_dlc: Vec<MissingDlc> = []
     if order is .Some(ids) {
         for id in ids {
+            if recorded is .Some(_) && !is_withheld_dlc(options, recorded, id) && !found.any({ (one: (Layer, Dlc)) -> bool => one.1.id == id }) {
+                missing_dlc.push(MissingDlc { id: id.clone(), name: .None })
+                continue
+            }
             if !found.any({ (one: (Layer, Dlc)) -> bool => one.1.id == id }) && is_withheld_dlc(options, recorded, id) { found.push(unread_dlc(id, options.dlc_name(id), "it is not installed any more", options.cache_dir)) }
             let at = found.find_index({ (one: (Layer, Dlc)) -> bool => one.1.id == id })
             let .Some(at) = at else { fail content.Failure.invalid("DLC mount order names a missing, disabled or repeated layer: $id") }
@@ -748,7 +756,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     let seen = std.mem.replace(mut making.seen, Seen.new())
     making.shelf.keep(layers, making.stop)
     let untidy = std.mem.replace(mut making.shelf, Shelf {}).close(making.book.asked)
-    (Mount { layers, recorded: stacks, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed, lines, packs: Vec.new_linear(), base_uncompared: false, pieces: Pieces.new(untidy), standing: Standing.new(seen) },
+    (Mount { layers, recorded: stacks, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed, lines, missing_dlc, packs: Vec.new_linear(), base_uncompared: false, pieces: Pieces.new(untidy), standing: Standing.new(seen) },
         Gathered { vanilla_hash, dlc, mods, language, lacks_playset, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes, differs: if changes.is_empty() { .None } else { .Some("the settings on the disk are not what the game runs with, so the recording follows the game: ${std.text.join(changes, "; ")}") } })
 }
 priv fn settle_mod(mut layer: Layer, started: Option<u64>, mut making: Making) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
@@ -833,7 +841,7 @@ priv fn recorded_descriptors(game_dir: str, wanted: Vec<str>, identity: Identity
         if !wanted.contains(dlc.id) || dlc.hash == WITHHELD_HASH { continue }
         let own: Vec<str> = []
         for path in found { if last_name(folder_of(path)) == dlc.id { own.push(path.clone()) } }
-        if own.len() == 0 { fail content.Failure.not_found("DLC ${dlc.id}: recorded layer is missing") }
+        if own.len() == 0 { continue }
         if own.len() > 1 { fail content.Failure.invalid("DLC ${dlc.id}: multiple installed descriptors match the recorded id") }
         out.push(own[0].clone())
     }

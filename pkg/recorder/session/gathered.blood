@@ -37,7 +37,7 @@ fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, Gather
     // Said at once: whoever plays an unknown build is to hear of it also when the content can't be read.
     for warning in installed.tables.warnings() { say("Warning: $warning") }
     let build = installed.tables.identity
-    let version: str = "unknown version, SHA-256 ${exe.build.hex(build.sha256)}"
+    let version: str = "${record.identity.UNKNOWN_VERSION}, SHA-256 ${exe.build.hex(build.sha256)}"
     if (try installed.tables.version.get_view()) is .Ok(named) { version = named.to_owned() }
     let options = content.layers.GatherOptions { game_dir: order.installation.game_dir.clone(), user_dir: order.installation.user_dir.clone(), cache_dir: order.installation.cache_dir.clone(), dlc_order: .None, running: order.mounted.clone(), started: order.started, is_recording: true }
     let memory = content.layers.Memory.new()

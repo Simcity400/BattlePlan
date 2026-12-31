@@ -224,7 +224,6 @@ priv fn staged_sheet(asked: Mutex<Vec<str>>, dataset: Chosen, hour: i32) -> Shee
     if hour == 101 { return Sheet { is_gap: true, ..Sheet.untold("a gap") } }
     if hour == 103 { fail agent.Failure.failed("data.unreadable", "torn") }
     let answer = score_answer()
-    if hour == 104 { answer.note = .Some("counts since the load") }
     series_sheet(dataset.descriptor, answer)
 }
 priv fn staged_page(hour: i32, offset: u64, limit: u32, is_bare: bool) -> LogPage {
@@ -284,9 +283,8 @@ const HEAD: str = "{\"branch\":3,\"dataset\":\"world.score\",\"from\":{\"date\":
 test "JSON and CSV show the reading across a load" {
     let ask = Ask { from_: 104, to: 104, columns: ["total"], keys: ["GER"] }
     let json = said("world.score", ask, false)?
-    assert !json.contains("counts since the load") && !json.contains("\"notes\"")
+    assert !json.contains("\"notes\"")
     assert json.contains("\"GER#1:total\",\"Germany\"")
-    assert !said("world.score", ask, true)?.contains("counts since the load")
 }
 test "a series as JSON" {
     let ask = Ask { from_: 100, to: 101, columns: ["army", "slot"], keys: ["GER", "JAP"], sort: .Some("army") }

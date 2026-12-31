@@ -783,7 +783,7 @@ test "the menu of views names the ring that is drawn, also where it stands behin
     let kinds = dash.kinds.Kinds.new()
     let ring = settings.pages.ViewRef { kind: "equipment-produced", view: "ring" }
     let .Some(at) = kinds.at(ring) else { assert false; return }
-    let .Some(menu) = kinds.switch(ring, "Equipment Produced") else { assert false; return }
+    let .Some(menu) = kinds.switch(ring, "Military Output") else { assert false; return }
     let place = forms_of(kinds, at).find_index({ form => form == .Some(.Ring) })
     assert place == .Some(menu.current) && menu.choices[menu.current] == "Ring" && menu.current > 0
     let .Some(mix) = kinds.at(settings.pages.ViewRef { kind: "equipment-produced", view: "mix" }) else { assert false; return }

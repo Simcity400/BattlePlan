@@ -12,6 +12,9 @@ import re
 import shutil
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "blood"))
+import own_folder
+
 TOKEN = re.compile(rb'#[^\n]*|"(?:[^"\\\n]|\\.)*"?|[{}=]|[^\s{}="#]+')
 NUMBER = re.compile(rb"^@?-?\d+(\.\d+)?%{0,2}$")
 SHARE = {".gui": 5, ".gfx": 1}
@@ -80,7 +83,7 @@ def main():
     spoilt = "--spoilt" in sys.argv
     visual = spoilt or "--visual" in sys.argv
     sys.argv = [word for word in sys.argv if not word.startswith("--")]
-    game, user, out = map(Path, sys.argv[1:4])
+    game, user = map(Path, sys.argv[1:3])
     chance = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 11)
     files = [path for ending in SHARE for path in sorted((game / "interface").rglob(f"*{ending}"))]
     seen, of_block = defaultdict(set), defaultdict(set)
@@ -93,7 +96,7 @@ def main():
     seen = {key: sorted(values) for key, values in seen.items()}
     of_block = {key: sorted(values) for key, values in of_block.items()}
     mod = out / "files"
-    shutil.rmtree(out, ignore_errors=True)
+    out = own_folder.emptied(sys.argv[3], __file__)
     changes = 0
     for path, text in texts.items():
         edits = []

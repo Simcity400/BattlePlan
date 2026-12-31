@@ -114,10 +114,9 @@ test "what a parent cannot hand over is lost for the runs after it as well" {
     }
 }
 
-test "into a run that does not say it goes on passes only what was shown" {
-    assert passages(into_the_next(101, 101, false, false)) == "anew; anew; lost; lost; 100 then 101, no seam"
-    assert passages(into_the_next(100, 100, true, false)) == "anew; anew; lost; lost; 100 then 101, no seam"
-    assert passages(into_the_next(104, 104, false, false)) == "anew; anew; lost; lost; 100 then 104 with a gap, no seam"
+test "nothing passes into a run whose counters contradict that it goes on from the one before" {
+    // Where the counters contradict the join every count begins anew, and later runs go on from that one.
+    for held in [into_the_next(101, 101, false, false), into_the_next(100, 100, true, false), into_the_next(104, 104, false, false)] { assert passages(held) == "anew; anew; anew; anew; anew" }
     // A run whose state is carried tells all of itself then, also the hour that the line has from the run before.
     let here = into_the_next(100, 100, true, false).stretches[1]
     assert [own_from(way, here) for way in WAYS] == [101i32, 101, 100, 100, 101]

@@ -724,7 +724,7 @@ reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_comman
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | waits for ours
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | waits for ours
 
-[# asked by no Rust test] 144
+[# asked by no Rust test] 146
 shell/play-clicks | shell | script | shell/play-clicks | passes ours
 map-modes/chosen-again | map-modes | script | map-modes/chosen-again | waits for ours
 naval-simulator/four-commands | naval-simulator | script | naval-simulator/four-commands | passes Rust
@@ -755,6 +755,7 @@ commands/hidden-map | commands | script | commands/hidden-map | passes Rust
 commands/hidden-map-memory | commands | script | commands/hidden-map-memory | passes ours
 commands/hidden-map-raids | commands | script | commands/hidden-map-raids | passes ours
 commands/numbers | commands | script | commands/numbers | waits for ours
+commands/orders-after-reload | commands | script | commands/orders-after-reload | passes ours
 commands/record-refused | commands | script | commands/record-refused | waits for ours
 commands/session-map | commands | script | commands/session-map | waits for ours
 commands/session-profile | commands | script | commands/session-profile | passes Rust
@@ -778,6 +779,7 @@ commands/tools-session | commands | script | commands/tools-session | passes bot
 commands/tools-simulator | commands | script | commands/tools-simulator | passes both
 commands/tools-simulator-errors | commands | script | commands/tools-simulator-errors | passes both
 commands/tools-widgets | commands | script | commands/tools-widgets | passes both
+commands/totals-over-a-hole | commands | script | commands/totals-over-a-hole | passes ours
 commands/window-folder | commands | script | commands/window-folder | waits for ours
 data-states/every-dataset-of-old-ones | data-states | script | data-states/every-dataset-of-old-ones | passes Rust
 data-states/formats | data-states | script | data-states/formats | passes Rust

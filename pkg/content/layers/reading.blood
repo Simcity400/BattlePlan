@@ -607,7 +607,14 @@ pub fn Layers.count(layers: Layers) -> u64 { stack_of(layers).at.len() }
 /// A piece (`kept`) may rest on the name, the kind and the replaced folders of a layer, and on why something of it is missing; not on its files.
 pub fn Layers.layer(layers: Layers, index: u64) -> view Layer from { layers } { layers.mount.layers[stack_of(layers).at[index]] }
 pub fn Layers.covered(layers: Layers, path: [u8]) -> bool { content.layers.covered(path) }
+/// The names of the DLC that the campaign was played with, also of those that are not installed. For what asks how the game went on.
 pub fn Layers.dlc_names(layers: Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
+    let names = layers.dlc_here()?
+    for own in layers.mount.missing_dlc { let _ = names.insert(own.name.clone() ?? fail content.Failure.content("the name of DLC ${own.id} is withheld: the recording does not give it")) }
+    names
+}
+/// The names of those whose files are at hand. For what asks how things look: the game shows nothing of a DLC that is not there.
+pub fn Layers.dlc_here(layers: Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
     layers.asks(.DlcNames)
     let names = std.BTreeSet.new<str>()
     for index in stack_of(layers).at { if dlc_name_of(layers.mount.layers[index])? is .Some(name) { let _ = names.insert(name) } }
@@ -671,6 +678,11 @@ pub fn Layers.context_digest(layers: Layers) -> [u8; 32] {
     hash.update(b"content layers 2")
     hash.update(match stack.scope { .Look => "as recorded ", .LookAndDefines => "with defines", .LookAndAircraft => "with aircraft" })
     for at in 0..stack.digests.len() { if at == 0 || layers.sees != .Base { hash.update(stack.digests[at]) } }
+    for own in layers.mount.missing_dlc {
+        hash.update(b"without")
+        push_field(mut hash, own.id)
+        push_told(mut hash, own.name)
+    }
     hash.finish()
 }
 /// As `context_digest`, and which artwork is shown and what the layers are called.

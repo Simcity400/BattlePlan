@@ -1,4 +1,5 @@
-/// `players.apm` and `players.player-apm`: how many orders a minute the players of each country gave since the run began, and each player.
+/// `players.apm` and `players.player-apm`: how many orders a minute the players of each country gave since the line began, and each player. Loads don't matter: `first` is the
+/// first hour of the line, as for its clock.
 namespace facts.players
 
 /// The figures of `players.apm`, in their places: the rate in millionths, orders, orders during pauses, and seconds in millionths. Behind
@@ -39,17 +40,13 @@ priv fn Paused.wording(paused: Paused) -> Wording {
         }
     }
 }
-priv fn unattributed(count: u64) -> str { "$count unconfirmed player ${if count == 1 { "order" } else { "orders" }} excluded." }
 
-/// Orders that count, those of which nobody knows whether they do, and the ticks they were given in.
+/// Orders, and the ticks they were given in.
 @derive(Copy, Eq)
-priv struct Pace { orders: u64, unclear: u64, ticks: u64 }
+priv struct Pace { orders: u64, ticks: u64 }
 /// What was done behind one stay, up to another.
 priv fn Paused.pace(paused: Paused, before: Stay, now: Stay) -> Pace {
-    let orders = (now.orders - before.orders).to_u64()
-    let unclear = (now.unresolved - before.unresolved).to_u64() + (now.unclassified - before.unclassified).to_u64()
-    if paused == .LeftOut { return Pace { orders, unclear, ticks: now.running - before.running } }
-    Pace { orders: orders + (now.paused - before.paused).to_u64(), unclear: unclear + (now.paused_unresolved - before.paused_unresolved).to_u64(), ticks: now.present - before.present }
+    if paused == .LeftOut { Pace { orders: (now.orders - before.orders).to_u64(), ticks: now.running - before.running } } else { Pace { orders: (now.every - before.every).to_u64(), ticks: now.present - before.present } }
 }
 /// Orders a minute in units of 10^-`decimals`, cut; nothing when it does not fit. There must be time.
 priv fn Pace.rate(pace: Pace, frequency: u64, decimals: u64) -> Option<i64> {
@@ -63,25 +60,19 @@ fn micros(ticks: u64, frequency: u64) -> i64 {
     std.num.min(all.low_u64(), std.i64.MAX.to_u64()).to_i64()
 }
 
-/// Puts the four figures of a country or a player in: what it did behind `before` up to `now`, in a run that began in hour `first`.
-/// `has_gaps`: some of the run's hours were not seen.
-priv fn push_tally(mut answer: facts.kit.Answer, played: Played, before: Stay, now: Stay, first: i32, has_gaps: bool, paused: Paused) {
-    let is_measured = now.incomplete == before.incomplete && now.broken < first
-    let knows_pauses = now.pause_unknown == before.pause_unknown
-    let is_complete = is_measured && (paused == .LeftOut || knows_pauses)
+/// Puts the four figures of a country or a player in: what it did behind `before` up to `now`. Hours of which something is unknown are left out
+/// of all of them. Where no other was played the figures are unknown.
+priv fn push_tally(mut answer: facts.kit.Answer, played: Played, before: Stay, now: Stay, paused: Paused) {
+    let (lost, pauses_lost) = (now.incomplete != before.incomplete, now.pause_unknown != before.pause_unknown)
     let pace = paused.pace(before, now)
-    if !is_complete { answer.push(RATE, facts.kit.Figure.missing(RATE_UNKNOWN)) } else if pace.ticks == 0 { answer.push(RATE, .None { remark: .NotApplicable, why: paused.wording().no_time }) } else if pace.rate(played.frequency, 6) is .Some(units) {
+    let is_unknown = pace == Pace { orders: 0, ticks: 0 } && (if paused == .LeftOut { lost } else { pauses_lost })
+    if is_unknown { answer.push(RATE, facts.kit.Figure.missing(RATE_UNKNOWN)) } else if pace.ticks == 0 { answer.push(RATE, .None { remark: .NotApplicable, why: paused.wording().no_time }) } else if pace.rate(played.frequency, 6) is .Some(units) {
         answer.push_said(RATE, units, 0)
     } else { answer.push(RATE, facts.kit.Figure.missing(RATE_OVERFLOW)) }
-    if is_complete { answer.push_said(ORDERS, pace.orders.to_i64(), 0) } else { answer.push(ORDERS, facts.kit.Figure.missing(ORDERS_UNKNOWN)) }
-    if is_measured && knows_pauses {
-        answer.push_said(PAUSED_ORDERS, (now.paused - before.paused).to_i64(), 0)
-    } else { answer.push(PAUSED_ORDERS, facts.kit.Figure.missing(PAUSED_UNKNOWN)) }
-    if is_measured {
-        answer.push_said(SECONDS, micros(pace.ticks, played.frequency), 0)
-    } else { answer.push(SECONDS, facts.kit.Figure.missing(paused.wording().time_unknown)) }
+    if is_unknown { answer.push(ORDERS, facts.kit.Figure.missing(ORDERS_UNKNOWN)) } else { answer.push_said(ORDERS, pace.orders.to_i64(), 0) }
+    if pauses_lost && now.present == before.present { answer.push(PAUSED_ORDERS, facts.kit.Figure.missing(PAUSED_UNKNOWN)) } else { answer.push_said(PAUSED_ORDERS, (now.paused - before.paused).to_i64(), 0) }
+    if is_unknown { answer.push(SECONDS, facts.kit.Figure.missing(paused.wording().time_unknown)) } else { answer.push_said(SECONDS, micros(pace.ticks, played.frequency), 0) }
 }
-
 /// Why nothing can be told, if so.
 priv fn Played.apm_refusal(played: Played) -> Option<str> { if played.refused is .Some(why) { .Some(why.clone()) } else if !played.is_recorded { .Some(NOT_RECORDED) } else { .None } }
 /// The refusal of an hour that cannot be told, for that hour alone.
@@ -106,19 +97,18 @@ priv fn Played.population(played: Played, first: i32, last: i32) -> value.missin
     value.missing.Population { refused: if found.is_empty() { .None } else { .Some(value.Reason.of(played.unplaced[found[0].1].why)) }, unplaced: found.len().to_u32(), breakdown: .None }
 }
 
-/// A row for each country with a player whose time was measured; its key is the slot. `first`: the first hour of the run. In a frame: two
+/// A row for each country with a player whose time was measured; its key is the slot. `first`: the first hour of the line. In a frame: two
 /// searches for each country that was ever played.
 pub fn apm(played: Played, at: record.file.RunHour, first: i32, paused: Paused) -> facts.kit.Answer {
     if played.reached(at.hour) is .Some(through) { return untold(at, APM_DECIMALS, facts.shared.hours_after(through)) }
     if played.apm_refusal() is .Some(why) { return facts.kit.Answer.refused(at, APM_DECIMALS, value.missing.Missing.whole(why)) }
     if played.is_clock_only(at.hour) { return untold(at, APM_DECIMALS, NOT_RECORDED) }
     let answer = facts.kit.Answer.new(at, APM_DECIMALS)
-    let has_gaps = !played.saw(first, at.hour)
     for lane in played.countries {
         let (before, now) = (played.at(lane, first.saturating_sub(1)), played.at(lane, at.hour))
         if now.measured == before.measured { continue }
         answer.keys.push(facts.kit.RowKey { high: lane.slot.to_u64(), low: 0 })
-        push_tally(mut answer, played, before, now, first, has_gaps, paused)
+        push_tally(mut answer, played, before, now, paused)
         answer.push(SLOT, .Known(lane.slot.to_i64()))
         answer.ids.push(.Nothing)
     }
@@ -126,14 +116,13 @@ pub fn apm(played: Played, at: record.file.RunHour, first: i32, paused: Paused) 
     answer.held = record.hour.Held.at(at.hour)
     answer
 }
-/// A row for each player and country that it played; the key is the slot and the player's number, which counts the players of the run by
+/// A row for each player and country that it played; the key is the slot and the player's number, which counts the players of the line by
 /// when they came. The id is its name, a word.
 pub fn player_apm(played: Played, at: record.file.RunHour, first: i32, paused: Paused) -> facts.kit.Answer {
     if played.reached(at.hour) is .Some(through) { return untold(at, PLAYER_DECIMALS, facts.shared.hours_after(through)) }
     if played.apm_refusal() is .Some(why) { return facts.kit.Answer.refused(at, PLAYER_DECIMALS, value.missing.Missing.whole(why)) }
     if played.is_clock_only(at.hour) { return untold(at, PLAYER_DECIMALS, NOT_RECORDED) }
     let answer = facts.kit.Answer.new(at, PLAYER_DECIMALS)
-    let has_gaps = !played.saw(first, at.hour)
     let numbers = played.numbers(first, at.hour)
     let labels = played.labels(numbers, at.hour)
     let rows: Vec<(u32, u32, u64)> = []
@@ -148,7 +137,7 @@ pub fn player_apm(played: Played, at: record.file.RunHour, first: i32, paused: P
         let (before, now) = (played.at(lane, first.saturating_sub(1)), played.at(lane, at.hour))
         if now.measured == before.measured { continue }
         answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: part.to_u64() })
-        push_tally(mut answer, played, before, now, first, has_gaps, paused)
+        push_tally(mut answer, played, before, now, paused)
         answer.push(SLOT, .Known(slot.to_i64()))
         answer.push(PART, .Known(part.to_i64()))
         if words[part.to_u64()] is .None { words[part.to_u64()] = .Some(answer.word(labels[part.to_u64()])) }
@@ -222,8 +211,8 @@ priv fn Played.step(played: Played, lane: Lane, mut next: u64, hour: i32) -> Sta
     while next < lane.stays.len() && lane.stays[next].hour <= hour { next += 1 }
     if next == 0 { NO_STAY } else { after(lane.stays[next - 1], hour, played.sessions) }
 }
-/// Draws the lines of `players.apm` through hours of a run that began in hour `since`: one for each country, by its slot, in thousandths of
-/// an order a minute. A look at each hour and country, however long the run is before them. Hours whose orders are still awaited stay lit
+/// Draws the lines of `players.apm` through hours of a line that began in hour `since`: one for each country, by its slot, in thousandths of
+/// an order a minute. A look at each hour and country, however long the line is before them. Hours whose orders are still awaited stay lit
 /// and empty; non-awaited stretches before, between or after them are drawn.
 pub fn put_apm_lines(played: Played, since: i32, first: i32, last: i32, paused: Paused, axis: Axis, mut out: facts.kit.Points) {
     let waits: Vec<(i32, i32)> = []
@@ -308,10 +297,10 @@ priv fn Played.is_whole_in(played: Played, lane: Lane, hour: i32, paused: Paused
     let now = played.at(lane, hour)
     now.hour == hour && is_whole_between(played.at(lane, hour - 1), now, paused)
 }
-/// Whether a window cannot reach over the beginning of an hour in which a lane is there: the run begins with it, the country was away in the one
+/// Whether a window cannot reach over the beginning of an hour in which a lane is there: the line begins with it, the country was away in the one
 /// before, or something is missing.
 priv fn Played.is_cut(played: Played, lane: Lane, hour: i32, since: i32, paused: Paused) -> bool { hour <= since || played.is_clock_only(hour - 1) || !played.is_whole_in(lane, hour - 1, paused) || !played.saw(hour - 1, hour - 1) || played.jumps(hour, since) }
-/// Whether the clock jumped at an hour, from one that the run has.
+/// Whether the clock jumped at an hour, from one that the line has.
 priv fn Played.jumps(played: Played, hour: i32, since: i32) -> bool {
     if played.breaks.is_empty() { return false }
     let own = played.breaks.view_of().partition_point({ jump => jump.0 < hour })

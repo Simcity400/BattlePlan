@@ -50,3 +50,22 @@ test "when nobody checked the layers, everything is in doubt" {
     for boundary in [SampleBoundary.AfterHourlyUpdate, SampleBoundary.EndOfHour] { assert SampleBoundary.from_byte(boundary.byte())? == boundary }
     assert (try SampleBoundary.from_byte(2)) is .Err(_) && SampleBoundary.EndOfHour.name() == "end_of_hour"
 }
+
+test "what has become another one since is told in words, and nothing where the content is the same" {
+    let then = Identity {
+        game_version: "1.20.1", exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32], dlc: [Dlc { id: "dlc_alpha", hash: [3; 32], declared_checksum: .None }]
+        mods: [Mod { id: "77", display_name: "Road To 56", declared_version: "1", hash: [4; 32] }, Mod { id: "78", display_name: "Better Names", declared_version: "1", hash: [5; 32] }]
+        coverage_policy: 1, language: "l_english", recorder_version: "0.1", collector_hash: [6; 32], verification: .Unchecked
+    }
+    // Who recorded it doesn't count.
+    let same = Identity { recorder_version: "0.2", collector_hash: [7; 32], ..then.clone() }
+    assert changes(then, same).is_empty() && Identity.same_content(then, same)
+    let other = Identity { game_version: "1.20.2", exe_hash: [9; 32], language: "l_german", ..then.clone() }
+    other.dlc.push(Dlc { id: "dlc014_waking_the_tiger", hash: [3; 32], declared_checksum: .None })
+    // The workshop writes zeros before an id now and then.
+    other.mods = [Mod { id: "077", hash: [8; 32], ..then.mods[0].clone() }, Mod { id: "79", display_name: "Expert AI", declared_version: "2", hash: [5; 32] }]
+    assert changes(then, other) == ["game updated from 1.20.1 to 1.20.2", "DLC waking the tiger added", "Road To 56 updated", "Expert AI added", "Better Names removed", "language changed"]
+    assert changes(then, Identity { game_version: "$UNKNOWN_VERSION, SHA-256 0a1b", ..then.clone() }) == ["game updated"]
+    assert changes(then, Identity { vanilla_hash: [9; 32], ..then.clone() }) == ["game files changed"]
+    assert changes(then, Identity { mods: [then.mods[1].clone(), then.mods[0].clone()], ..then.clone() }) == ["load order changed"]
+}

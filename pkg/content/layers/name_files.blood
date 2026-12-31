@@ -149,7 +149,7 @@ struct Remembering {
 }
 
 /// Whether an installed layer is not the one that the recording names.
-fn Layer.differs(layer: Layer) -> bool { layer.facts == .Installed && layer.recorded is .Some(original) && layer.name_hash() != .Some(original.hash) }
+fn Layer.differs(layer: Layer) -> bool { !layer.is_only_looks && layer.facts == .Installed && layer.recorded is .Some(original) && layer.name_hash() != .Some(original.hash) }
 /// The directory alone proves no changed definition. Keep both verified
 /// lists for this mount so a second open cannot change the comparison after
 /// its result has been announced. Unchanged files need no definition bodies.

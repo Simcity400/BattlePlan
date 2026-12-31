@@ -422,6 +422,14 @@ test "after damage the next campaign names the new file and explains why" {
     assert course.snapshot().problem is .Some(note) && note.title == NEW_FILE && note.problem is .Some(.NewFile) && note.details == .Some(refused.reason.clone())
 }
 
+test "a campaign that goes on with other mods says what changed and where the earlier years are" {
+    let refused = recorder.session.NotContinued { folder: "recordings", campaign: GERMANY, reason: "C:/r/GER 1936–1943.battleplan: existing campaign replay has different content: Road To 56 updated; dlc_beta added", new_file: true, earlier: "GER 1936–1943.battleplan" }
+    let told = not_continued(refused)
+    assert told.reason == .Some("Since the last time: Road To 56 updated and 1 more. The earlier years are in GER 1936–1943.battleplan.")
+    assert told.details == .Some("Road To 56 updated\ndlc_beta added") && told.problem is .Some(.NewFile)
+    assert not_continued(recorder.session.NotContinued { earlier: "", reason: "existing campaign replay has different content: language changed", ..refused }).reason == .Some("Since the last time: language changed. The earlier recording is still there.")
+}
+
 test "only a disk without room for packing is told, not over another notice, and it goes once there is room" {
     let course = Course.new()
     course.not_packed("one damaged table")

@@ -22,7 +22,10 @@ import subprocess
 import sys
 import time
 
-program, game, dll, out = (pathlib.Path(one).resolve() for one in sys.argv[1:5])
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools" / "blood"))
+import own_folder
+
+program, game, dll = (pathlib.Path(one).resolve() for one in sys.argv[1:4])
 ways = sys.argv[5:] or ["take-over", "plain", "ended"]
 NO_JOURNAL = "no campaign journal found"
 kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -30,7 +33,7 @@ kernel.OpenProcess.restype = kernel.OpenEventW.restype = ctypes.c_void_p
 kernel.OpenEventW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
 kernel.SetEvent.argtypes = kernel.CloseHandle.argtypes = [ctypes.c_void_p]
 kernel.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.c_void_p] * 4
-shutil.rmtree(out, ignore_errors=True)
+out = own_folder.emptied(sys.argv[4], __file__)
 (out / "program").mkdir(parents=True)
 for own in program.parent.iterdir():
     if own.suffix.lower() in (".exe", ".dll") and own.name.lower() != "collector.dll":

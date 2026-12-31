@@ -13,7 +13,7 @@
 namespace facts.all
 
 /// Goes up whenever a plain series would tell something else, or its steps another way (`tools/blood/same_findings.py` says when). Steps of another version are passed over.
-pub const STEPS_VERSION: u32 = 3
+pub const STEPS_VERSION: u32 = 4
 /// Steps of 2^`shift` hours in stretches of 2^`across` hours.
 @derive(Copy)
 struct StepLevel { shift: u32, across: u32, is_by_country: bool }

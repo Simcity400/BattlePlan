@@ -29,6 +29,7 @@ import threading
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools" / "blood"))
+import own_folder
 import tickets
 if "game" not in tickets.held():
     sys.exit("Only under the game's ticket: python tools/blood.py ticket game --why .. -- python parity/recorder-app/beside.py ..")
@@ -71,8 +72,7 @@ def records(path):
 
 source = next(one for one in pathlib.Path(room).iterdir() if one.name.startswith("session-"))
 campaign = next(one.name for one in source.iterdir() if one.is_dir() and one.name != "bin")
-out = pathlib.Path(out).resolve()
-shutil.rmtree(out, ignore_errors=True)
+out = own_folder.emptied(sys.argv[5], __file__)
 session, cache = out / "sessions" / "134427205939344247-1798247151536027400", out.parent / f"{out.name.split('.')[0]}-cache"
 (session / campaign).mkdir(parents=True)
 cache.mkdir(exist_ok=True)
