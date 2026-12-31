@@ -211,8 +211,6 @@ linear struct StillLookups { events: content.events.LazyEvents, shown: record.ho
 linear struct StillKept {
     revisions: std.sync.Channel<StillRead>
     revision_for: Option<u64> = .None
-    /// The windows that stood open in the map that the revision takes the place of, as it was closed. None: it showed no live map.
-    revision_windows: Option<Vec<map.reads.combat.Selection>> = .None
     base: Vec<StillBase>
     parts: map.world.Parts
     lookups: StillLookups
@@ -355,7 +353,6 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
     }
     let is_of_save = still.revision_for == .Some(signs.load)
     still.revision_for = .None
-    let windows = std.mem.replace(mut still.revision_windows, .None)
     match move read.try_recv() {
         .Ok(came) => match move came {
             .Not { why, is_stopped } => if !is_stopped && a.wants_load(signs.load) {
@@ -406,9 +403,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                     let Finished { parts: made, live } = move one
                     still.parts = made
                     for there in move live {
-                        let shown = move there
-                        if windows is .Some(open) { shown.live.take_windows(open) }
-                        a.take_live(signs.load, .Open(move shown), still.parts.world(still.base[0].basis))
+                        a.take_live(signs.load, .Open(move there), still.parts.world(still.base[0].basis))
                     }
                 }
                 if !a.exits && a.wants_load(signs.load) {
@@ -420,8 +415,6 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                     if signs.has_revision.load(.Acquire) && a.wants_load(signs.load) {
                         a.own.maps.read_again()
                         still.revision_for = .Some(a.own.maps.load)
-                        // Before `close_live`.
-                        if !a.own.maps.live.is_empty() { still.revision_windows = .Some(a.own.maps.live[0].open_windows()) }
                     } else {
                         while move still.revisions.try_recv() is .Ok(old) { old.discard(shades.store) }
                     }
@@ -689,7 +682,7 @@ priv fn App.go_rounds(
                     let place: Option<settings.map.Place> = if a.own.maps.stands() is .Some(stands) { stands.drawn_from } else { .None }
                     if place is .Some(from) { ask.kept.place = .Some(from) }
                     let view_: Option<LiveAsk> = .None
-                    let windows: Vec<map.reads.combat.Selection> = []
+                    let windows: Vec<map.input.OpenWindow> = []
                     if !a.own.maps.live.is_empty() && !a.own.maps.is_parked {
                         view_ = a.live_ask_now(with_.basis, hours, place)
                         windows = a.own.maps.live[0].open_windows()

@@ -70,7 +70,7 @@ fn StillBase.close(move base: StillBase, shaders: shade.Store) {
 @derive(Copy)
 struct StillHad { base: view StillBase, editing: bool = false, stage: Option<view Stage> = .None }
 /// What the parts of a changed map are made with while the one before is still drawn: the new one takes its place only when it is whole. `refused`: the parts that the one before lacks too. `flags`: those that it shows.
-struct Stage { hand: view wgpu.Card, passes: view shade.Passes, format: wgpu.TextureFormat, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, inbox: view Inbox, view_: Option<LiveAsk>, windows: Vec<map.reads.combat.Selection>, door: PictureDoor }
+struct Stage { hand: view wgpu.Card, passes: view shade.Passes, format: wgpu.TextureFormat, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, inbox: view Inbox, view_: Option<LiveAsk>, windows: Vec<map.input.OpenWindow>, door: PictureDoor }
 /// The new map as it takes the place of the one before: its parts, and one live map that has been laid out and drawn where nobody saw it. None: the live map is opened behind the exchange, as at a first load.
 linear struct Finished { parts: map.world.Parts, live: Vec<LiveThere> }
 fn Finished.discard(move own: Finished) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
@@ -104,7 +104,7 @@ priv fn Stage.finish(stage: Stage, basis: map.world.Basis, words: StillWords, lo
             .Not(_) => {}
             .Open(there) => {
                 let whole = move there
-                for one in stage.windows { whole.live.open_window(one) }
+                whole.live.take_windows(stage.windows)
                 let (cursors, folding) = (words.cursors_said(), words.folding_said())
                 let nothing = record.hour.Kept.nothing()
                 let files = map.input.MapFiles {

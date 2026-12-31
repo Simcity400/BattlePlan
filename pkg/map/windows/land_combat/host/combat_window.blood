@@ -246,6 +246,14 @@ pub fn CombatWindow.open(mut own: CombatWindow, selection: map.reads.combat.Sele
     own.opened = own.opened.wrapping_add(1)
     own.air.initial_side = true
 }
+/// Where a window stands: the click that it keeps clear of, and how far a hand has pulled it.
+@derive(Copy)
+pub struct WindowPlace { opener: Option<[f32; 2]>, offset: [f32; 2] }
+pub fn CombatWindow.place(own: CombatWindow) -> WindowPlace { WindowPlace { opener: own.opener, offset: own.offset } }
+pub fn CombatWindow.put(mut own: CombatWindow, place: WindowPlace) {
+    own.opener = place.opener
+    own.offset = place.offset
+}
 pub fn CombatWindow.close(mut own: CombatWindow) {
     let former = own.take_former()
     own.renew()
