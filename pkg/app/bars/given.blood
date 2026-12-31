@@ -60,6 +60,8 @@ pub struct Given {
     pub aircraft: Option<view AircraftChip> = .None
     pub agent: Option<view str> = .None
     pub map_cut: Option<view str> = .None
+    /// Why the shown campaign has no map at this hour, for the plate in its place (`plate_of`).
+    pub unrecorded: Option<settings.campaigns.Unrecorded> = .None
     pub has_map: bool = false
     pub dividers: [Divider]
     pub renaming: Option<view settings.paths.Path> = .None

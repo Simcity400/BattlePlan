@@ -437,7 +437,7 @@ priv fn App.restyle_popped(mut a: App) needs { Drawing } {
 }
 /// Where the map lies in this window, for `map_box`: below the bar, or all of it on the full screen.
 fn App.popped_box(a: App, sample: game.time.Sample) -> Option<MapBox> {
-    if !a.shows_popped() || a.ui.popped.dress.is_empty() || a.state.map_unrecorded() is .Some(_) { return .None }
+    if !a.shows_popped() || a.ui.popped.dress.is_empty() || a.unrecorded_shown() is .Some(_) { return .None }
     let (shape, scale) = (a.own.popped[0].shape, a.ui.popped.dress[0].scale)
     let bar = bar_height(a.ui.popped.bars.page_area().y0 * scale, shape)
     let box = draw.Area.of(0, bar, shape.size.width, shape.size.height)
@@ -454,7 +454,7 @@ fn bar_height(pixels: f32, shape: window.Shape) -> u32 { if shape.full_screen { 
 /// window as well, such as the question before changes are thrown away; so each is asked only while its own menu is open here.
 fn App.show_popped_menus(mut a: App, still: MapStill) needs { Drawing } {
     if !a.shows_popped() || a.ui.popped.dress.is_empty() { return }
-    a.ui.popped.plate = app.bars.map_plate(a.state, .PopOut)
+    a.ui.popped.plate = app.bars.map_plate(a.state, .PopOut, a.unrecorded_shown())
     let box = loading_over(a.ui.popped.plate, a.map_loads(still), a.own.maps.reload_error)
     let scale = a.ui.popped.dress[0].scale
     let size = a.own.popped[0].shape.size

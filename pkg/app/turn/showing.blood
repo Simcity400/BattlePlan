@@ -6,6 +6,7 @@ namespace app.turn
 /// Steps 5 to 9 in one go. After it nothing changes the hour, and `App.draw` only has to send what was built.
 fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.follow_campaigns()
+    a.meet_gaps()
     a.follow_head()
     a.follow_state()
     a.tell_map_cut()
@@ -224,7 +225,7 @@ fn widget_country(state: settings.app.App, held: [Held], placement: settings.pag
 
 /// What stands in the place of the page.
 priv fn App.show_plate(mut a: App) {
-    let plate = app.bars.plate_of(bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said))
+    let plate = app.bars.plate_of(app.bars.Given { unrecorded: a.unrecorded_shown(), ..bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said) })
     a.said.plate = [plate]
 }
 fn plate_key() -> draw.marks.Key { draw.marks.Key.of("plate of the page") }

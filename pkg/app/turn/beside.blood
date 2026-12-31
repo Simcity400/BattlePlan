@@ -441,7 +441,7 @@ fn Maps.beside_stands(maps: Maps, id: settings.pages.PlacementId) -> Option<map.
 /// Whether one of them in sight still lacks something, or isn't open yet.
 fn App.awaits_maps_beside(a: App) -> bool { a.own.maps.is_wanted() && (a.own.maps.lacks_beside() || a.own.maps.is_opening || a.map_beside_to_open() is .Some(_) || a.awaits_others()) }
 /// The same for whoever waits for all of the screen: beside the shown campaign's map, or where that one has no place, as on a page without it and while its campaign has no hour for the clock.
-fn App.lacks_beside_shown(a: App) -> bool { (a.own.maps.box is .Some(_) || a.own.maps.has_other_picture() || a.state.map_place() is .None || a.state.map_unrecorded() is .Some(_)) && a.awaits_maps_beside() }
+fn App.lacks_beside_shown(a: App) -> bool { (a.own.maps.box is .Some(_) || a.own.maps.has_other_picture() || a.state.map_place() is .None || a.unrecorded_shown() is .Some(_)) && a.awaits_maps_beside() }
 /// The same in words, for whoever waited in vain.
 fn App.lack_beside(a: App) -> Option<str> {
     if !a.lacks_beside_shown() { return .None }

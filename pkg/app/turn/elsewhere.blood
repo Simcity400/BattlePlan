@@ -26,7 +26,35 @@ fn App.unrecorded_in(a: App, id: settings.pages.PlacementId) -> Option<settings.
     let branch = if other is .Some(role) { a.state.campaigns().shown_in(role)?.branch } else { a.state.campaigns().shown()?.branch }
     let pinned: Option<i32> = if a.state.pages().placement(id) is .Some(own) { stands_at(own.time, branch.extent.last) } else { .None }
     let hour = if pinned is .Some(own) { own } else if other is .Some(role) { a.state.compare()?.hour(role, (a.state.map_sample()?).position)? } else { (a.state.map_sample()?).hour() }
-    branch.unrecorded(hour)
+    let own = branch.unrecorded(hour)?
+    if pinned is .None && own is .Gap(gap) && a.passes_gap(other, gap) { .None } else { .Some(own) }
+}
+/// The same for the shown campaign at the clock, on the map's own page and in its own window.
+fn App.unrecorded_shown(a: App) -> Option<settings.campaigns.Unrecorded> {
+    let own = a.state.map_unrecorded()?
+    if own is .Gap(gap) && a.passes_gap(.None, gap) { .None } else { .Some(own) }
+}
+/// Whether the clock is over this gap sooner than words would take to come up: then the last picture stays, or it would flash. A play is reckoned by its speed; a hand that pulls counts from where it came into the gap, for nobody knows where it goes.
+priv fn App.passes_gap(a: App, role: Option<settings.campaigns.Role>, gap: game.time.Extent) -> bool {
+    let words = a.dress.styles.view().chrome.empty_rise_ms.to_f64() / 1000.0
+    if a.is_scrub_moving() { return if a.own.maps.gaps_met.find_index({ met => met.is_of(role, gap) }) is .Some(at) { a.clock.now - a.own.maps.gaps_met[at].since <= words } else { true } }
+    a.state.sample() is .Some(sample) && sample.playing && plays_over(gap, sample.hours_per_second, words)
+}
+fn plays_over(gap: game.time.Extent, speed: f64, words: f64) -> bool { (gap.last.to_i64() - gap.first.to_i64() + 1).to_f64() <= speed * words }
+/// A gap in which the clock is, of the shown campaign or of another one, and since when.
+@derive(Copy)
+struct GapMet { role: Option<settings.campaigns.Role>, gap: game.time.Extent, since: f64 }
+fn GapMet.is_of(met: GapMet, role: Option<settings.campaigns.Role>, gap: game.time.Extent) -> bool { met.role == role && met.gap == gap }
+/// Before anybody asks what a map shows in this turn.
+fn App.meet_gaps(mut a: App) {
+    let met: Vec<GapMet> = []
+    if a.state.map_unrecorded() is .Some(.Gap(gap)) { met.push(GapMet { role: .None, gap, since: a.clock.now }) }
+    for id in a.state.maps_of_others() {
+        let (.Some(role), .Some(compare), .Some(sample)) = (a.state.other_campaign(id), a.state.compare(), a.state.map_sample()) else { continue }
+        if compare.place(role, sample.position) is .Gap(gap) && !met.any({ one => one.is_of(.Some(role), gap) }) { met.push(GapMet { role: .Some(role), gap, since: a.clock.now }) }
+    }
+    for one in mut met { for before in a.own.maps.gaps_met { if before.is_of(one.role, one.gap) { one.since = before.since } } }
+    a.own.maps.gaps_met = met
 }
 fn unrecorded_body(own: settings.campaigns.Unrecorded) -> value.body.Body {
     match own {

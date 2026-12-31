@@ -76,6 +76,8 @@ linear struct Maps {
     /// The place in which the last picture showed the map, and whether it was lent to a battle there; and since when one is on its way to a place (`App.awaits_map_there`).
     up_at: Option<(settings.map.MapSurface, bool)> = .None
     comes_from: Option<f64> = .None
+    /// `App.meet_gaps`.
+    gaps_met: Vec<GapMet> = []
     idle_from: Option<f64> = .None
     /// The jump that was seen last (`Maps.follow_jump`).
     seek: u64 = 0
@@ -790,7 +792,7 @@ fn App.map_box(a: App) -> Option<MapBox> {
     }
     match a.state.map_place()? {
         .Page => {
-            if !(a.state.page() is .Map) || a.state.map_unrecorded() is .Some(_) { return .None }
+            if !(a.state.page() is .Map) || a.unrecorded_shown() is .Some(_) { return .None }
             a.boxed(.Page, page_pixels(a.ui.bars.page_area(), a.dress.scale), shown, is_free && is_own_map(focus), a.state.starting().is_none())
         }
         .Widget(id) => {
@@ -820,7 +822,7 @@ fn App.waits_for_map(a: App) -> bool { a.has_map_to_show() && is_map_awaited(a.s
 /// installed files, and an agent for the end of the loading.
 fn App.is_map_unseen(a: App) -> bool {
     match a.state.map_place() {
-        .Some(.Page | .PopOut) => a.state.map_unrecorded() is .Some(_)
+        .Some(.Page | .PopOut) => a.unrecorded_shown() is .Some(_)
         .Some(.Widget(id)) => a.unrecorded_in(id) is .Some(_) || a.map_box() is .None && a.page.is_map_unseen(a.state.pages().place(), id)
         _ => false
     }
