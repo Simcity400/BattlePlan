@@ -12,9 +12,16 @@ fn App.map_focus(a: App, key: draw.marks.Key) -> Option<settings.app.Surface> {
 /// What the widget with the map shows: the map, or where it is, or why there is none.
 fn App.map_body(a: App) -> value.body.Body {
     let .Some(place) = a.state.map_place() else { return .Waiting }
-    if !(place is .Widget(_)) { return elsewhere_body(place) }
+    let .Widget(id) = place else { return elsewhere_body(place) }
+    a.own_map_body(id)
+}
+/// The same of any widget with a map of the shown campaign, each at its own time.
+fn App.own_map_body(a: App, id: settings.pages.PlacementId) -> value.body.Body {
+    if a.outside_in(id) is .Some(covers) { return .OutsideRecording { covers: .Some(value.body.Span { first: covers.first, last: covers.last }) } }
     a.map_state_body()
 }
+/// `settings.app.App.map_outside` for a widget: one that is pinned has its hour wherever the clock stands. Its map has no place then either, or it would lie over the words.
+fn App.outside_in(a: App, id: settings.pages.PlacementId) -> Option<game.time.Extent> { if a.state.pages().placement(id) is .Some(own) && !(own.time is .Follow) { .None } else { a.state.map_outside() } }
 /// The map, or why there is none.
 fn App.map_state_body(a: App) -> value.body.Body {
     match a.state.map().state() {

@@ -110,7 +110,7 @@ fn App.box_beside(a: App, id: settings.pages.PlacementId, surface: settings.app.
         let there = a.other_sample(role, shown)?
         shift = there.1
         there.0
-    } else { shown }
+    } else if a.outside_in(id) is .Some(_) { return .None } else { shown }
     let box = a.boxed(.Tile, spot.picture, own_sample, is_free && (focus == surface || focus == .Widget(id)), stands is .None)?
     .Some(MapBox { shift, ..box })
 }

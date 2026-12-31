@@ -36,6 +36,12 @@ pub fn App.map_sample(app: App) -> Option<game.time.Sample> {
     let .Some(files) = start.files else { return .None }
     .Some(game.time.Sample { branch: 0, position: files.hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0 })
 }
+/// What the shown campaign has, while the clock that its map follows stands before or behind all of it: beside another campaign it goes there too. There is no map then, for the last one isn't of that date.
+pub fn App.map_outside(app: App) -> Option<game.time.Extent> {
+    if app.start.is_some() { return .None }
+    let (hour, extent) = ((app.sample()?).hour(), (app.campaigns.shown()?).branch.extent)
+    if hour < extent.first || hour > extent.last { .Some(extent) } else { .None }
+}
 fn App.start_event(mut app: App, event: StartEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
     if !(app.page() is .Map) { fail .NotNow }
     if event is .Toggle {
