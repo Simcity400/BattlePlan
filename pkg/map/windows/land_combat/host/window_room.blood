@@ -193,12 +193,14 @@ priv fn WindowRoom.fill_state(mut room: WindowRoom, given: WindowGiven, province
     for part in move room.book.read(given.on, given.kept, asked, at) { room.rows.put_part(move part) }
     let _ = room.rows.frame.take_unread()
 }
-/// Reads the tables whole of which a text looked for more than their rows that are there. False: it found all that it looked for.
-priv fn WindowRoom.fill_rest(mut room: WindowRoom, given: WindowGiven, province: u32) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+/// Reads the tables whole of which a text looked for more than their rows that are there. False: it found all that it looked for, or what is missing is nowhere.
+/// `read`: those that this window has had read so already. What isn't there then is not in the recording, as most of them on a starting map, or can't be read, and asking again would never end.
+priv fn WindowRoom.fill_rest(mut room: WindowRoom, given: WindowGiven, province: u32, mut read: Vec<record.tables.Table>) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     let unread = room.rows.frame.take_unread()
     if unread.is_empty() { return false }
-    let whole = [one for one in record.derive.gathered(reads_of(given.world, .State(province))) if !room.rows.has_all(one) && unread.any({ own => own.table == one.table })]
+    let whole = [one for one in record.derive.gathered(reads_of(given.world, .State(province))) if !room.rows.has_all(one) && !read.contains(one.table) && unread.any({ own => own.table == one.table })]
     if whole.is_empty() { return false }
+    for one in whole { read.push(one.table) }
     let _ = room.rows.fill_wanted(given.on, given.kept, given.moment.at, whole)
     true
 }
@@ -445,6 +447,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
     }
     // What changes while a window is written leaves the room for that time: the desk looks at the rest.
     let speech = std.mem.replace(mut room.speech, Speech.new())
+    let read_whole: Vec<record.tables.Table> = []
     loop {
         room.lacks.store(0, .Relaxed)
         let (bindings, asked) = (Bindings.new(), ask.clone())
@@ -473,7 +476,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
         }
         room.note("written", mut clock)
         if given.gives_way() { break }
-        if ask.selection is .State(province) && room.fill_rest(given, province) {
+        if ask.selection is .State(province) && room.fill_rest(given, province, mut read_whole) {
             // A name that lacked a row was kept as one that can't be told.
             speech.names = map.cards.CountryWords.new()
             continue
