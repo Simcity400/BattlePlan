@@ -510,6 +510,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             bench.layouts.fit(given.world.basis().interface, seen.extent)
             let ours = map.windows.land_combat.host.WindowGiven { way: files.way, ..window_given(seen, rosters, for_windows(given, bench.layouts), files) }
             let made = bench.windows.read(ours, files.scripts, ask)
+            if files.marks is .Some(own) { own.at({ => "map window ahead: ${bench.took()}" }) }
             if map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)) }
             let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
             if files.takes_both && move made.lacked() is .Some(more) {
