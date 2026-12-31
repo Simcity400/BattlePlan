@@ -1130,7 +1130,7 @@ fn App.awaits_click(a: App) -> bool { a.awaits_map_click() || !a.is_hour_moving(
 priv fn App.follow_click(mut a: App, still: MapStill) {
     let is_awaited = a.awaits_click()
     if still.signs is .Some(signs) { signs.click.ask(is_awaited && !a.is_hour_moving()) }
-    if is_awaited && !a.own.maps.is_click_awaited && still.signs is .Some(signs) && signs.is_reading() && still.source is .Some(own) { own.held.hurry() }
+    if is_awaited && !a.own.maps.is_click_awaited && still.signs is .Some(signs) && signs.is_reading() && still.source is .Some(own) { own.held.leave() }
     a.own.maps.is_click_awaited = is_awaited
 }
 
@@ -1366,7 +1366,7 @@ priv fn App.leaves_lent(mut a: App, still: MapStill, signs: MapSigns) -> bool {
     if sample is .Some(at) && still.source is .Some(own) { a.own.maps.follow_jump(at.generation, !at.playing && !own.held.is_passing()) }
     a.own.maps.follow_first(a.clock.now, a.is_hour_moving(), a.lacks_shown_hour())
     let is_awaited = a.awaits_page()
-    if a.own.maps.follow_page(a.clock.now, is_awaited) && signs.is_reading() && still.source is .Some(own) { own.held.hurry() }
+    if a.own.maps.follow_page(a.clock.now, is_awaited) && signs.is_reading() && still.source is .Some(own) { own.held.leave() }
     if still.lent is .Some(lent) && still.holds is .Some(holds) { a.request_more_parts(lent.given.world, signs, holds) }
     a.begin_hours_step(still)
     // Before the round ends: that may take as long as what its lanes are at.
@@ -1375,7 +1375,7 @@ priv fn App.leaves_lent(mut a: App, still: MapStill, signs: MapSigns) -> bool {
     let has_left_hour = sample is .Some(at) && !at.playing && !a.own.maps.live.is_empty() && a.own.maps.live[0].works_for_left_hour()
     if !a.own.maps.is_ending && !has_left_hour && !a.has_news_for_still(still, signs) { return false }
     if signs.is_reading() {
-        if still.source is .Some(own) { own.held.hurry() }
+        if still.source is .Some(own) { own.held.leave() }
         return false
     }
     let begins = !a.own.maps.is_ending

@@ -289,9 +289,10 @@ fn NextHour.make_room(mut next: NextHour, source: Source) {
     if move store is .Some(own) { next.slot.pair.take_over(move own) }
     next.is_bare = false
 }
-/// Between two parts of the work. True: somebody waits for a click, so there is no hour.
+/// Between two parts of the work. True: somebody waits for a click, or it was for a play that has stopped at another hour. Then there is no hour, and what it has read is there for the next one.
 priv fn NextHour.gives_up(mut next: NextHour, source: Source) -> bool {
-    if next.is_awaited() || !map.base.gives_way(source.way) { return false }
+    let is_passed = next.fills && !next.is_start && !next.is_texts && source.held.stands_elsewhere(next.at.at)
+    if next.is_awaited() || !is_passed && !map.base.gives_way(source.way) { return false }
     next.is_given_up = true
     next.is_made = false
     next.made_ns = std.perf.now_ns()
