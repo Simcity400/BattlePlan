@@ -1,0 +1,84 @@
+/// A tooltip that travels with the layers of a playing map.
+namespace map.input
+
+@derive(Copy)
+struct HoverRead { key: u64, seek: u64, still: map.windows.land_combat.host.StillStamp, lacks_parts: bool, exceeded: Option<(record.file.RunHour, u64)> = .None }
+struct CardAhead {
+    seat: u64
+    key: u64
+    ask: CardAsk
+    extent: [i32; 2]
+    style: map.cards.CardStyle
+    pictures: map.windows.land_combat.host.DesignPictures
+}
+
+/// A province's local weather can take longer than its whole hour. Let the
+/// ordinary card lane read it without holding up the next picture.
+fn CardAsk.travels(ask: CardAsk) -> bool {
+    if ask is .Of(.Province { card, .. }) { return !(card is .Location { .. }) }
+    true
+}
+
+/// A different target, click, viewer or jump ends the hover. The map gives
+/// out the key, so resetting a card on resize cannot reuse an old one.
+fn LiveMap.include_card(mut own: LiveMap, seat: u64, given: map.view.MapGiven, mut job: MapJob) {
+    if own.card.under.is_empty() || !own.card.under[0].travels() || own.is_refused(.Card) { return }
+    let .Some(shown) = own.shown else { return }
+    let .Some(extent) = own.window_size else { return }
+    let still = map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_))
+    if !(own.card.foreseen is .Some(was) && was.seek == shown.seek && !is_before(was.still, still)) {
+        own.next_ticket += 1
+        let lacks_parts = !given.world.is_compared() || !given.world.parts.awaits(own.card.under[0].steps()).is_empty()
+        own.card.foreseen = .Some(HoverRead { key: own.next_ticket, seek: shown.seek, still, lacks_parts })
+    }
+    if own.card.foreseen is .Some(read) && read.exceeded is .None {
+        job.cards.push(CardAhead { seat, key: read.key, ask: own.card.under[0].clone(), extent, style: own.choices.card_style(), pictures: own.pictures.clone() })
+    }
+}
+
+/// Read while each view still has the layers that tell who can see what.
+fn prepare_hour(mut next: map.view.NextHour, cards: [CardAhead], mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) needs { MapWorking } {
+    if cards.is_empty() { return next.work(files.source, given) }
+    let hour_ns = next.hour_ns
+    next.work_with_card(files.source, given) { seat, slot, layer_ns =>
+        let budget = std.num.min(layer_ns, hour_ns)
+        let ready: Vec<map.view.HourCard> = []
+        for card in cards {
+            if card.seat != seat { continue }
+            let way = map.base.GiveWay.new(.Some(std.perf.now_ns().saturating_add(budget)))
+            let .Some(seen) = JobSeen.of(slot, files.source, card.extent, card.style, card.pictures) else { continue }
+            let at = seen.moment.at
+            given.look(files.source.on, at, false) { kept =>
+                // The ordinary lane can finish an expensive card. A short read never supplies text.
+                let answer: Result<map.cards.Card, u64> = .Err(budget)
+                if !way.is_asked() {
+                    let CardMade { tip, held, .. } = bench.read_card(card.ask, seen, given, MapFiles { kept, card_deadline: .Some(way), ..files })
+                    if !way.is_asked() { answer = .Ok(map.cards.Card { tip: move tip, held }) }
+                }
+                ready.push(map.view.HourCard { key: card.key, at, answer: move answer })
+            }
+        }
+        move ready
+    }
+}
+
+/// A late reply from the ordinary card lane must not replace this answer.
+/// Moving the pointer still asks that lane for the new target in this turn.
+fn CardHeld.take_prepared(mut held: CardHeld, under: CardUnder, at: record.file.RunHour, move ready: Vec<map.view.HourCard>) {
+    let .Some(read) = held.foreseen else { return }
+    let .Ask(ask) = under.now else { return }
+    if held.under.is_empty() || held.under[0] != ask { return }
+    for card in move ready {
+        if card.key != read.key || card.at != at { continue }
+        if card.answer is .Err(ns) {
+            held.foreseen = .Some(HoverRead { exceeded: .Some((at, ns)), ..read })
+            continue
+        }
+        let map.view.HourCard { answer, .. } = move card
+        let .Ok(whole) = move answer else { continue }
+        let map.cards.Card { tip, held: hours } = move whole
+        if !hours.holds(at.hour) { continue }
+        held.asked.clear()
+        held.made = [CardOf { ask: ask.clone(), at, still: read.still, made: CardMade { tip: move tip, held: hours }, lacks_parts: read.lacks_parts }]
+    }
+}

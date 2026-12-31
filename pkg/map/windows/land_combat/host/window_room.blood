@@ -703,7 +703,7 @@ pub fn WindowRoom.went_through(room: WindowRoom) -> Vec<str> { room.found.went_t
 priv const OF_BATTLE: [record.tables.Table; 2] = [.LandCombats, .LandCombatSides]
 /// The card, out of the rows that it asks for (`asks`) or of the room's whole tables. None: some of those rows can't be had.
 priv fn WindowRoom.card_over(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, asks: Option<map.cards.FoundAsk>, nato: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> Option<map.base.Tooltip> needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    let ask = WindowAsk { is_unseen: given.way is .Some(_), ..WindowAsk.unseen(.Land(0), nato) }
+    let ask = WindowAsk { is_unseen: given.way is .Some(way) && !way.is_timed(), ..WindowAsk.unseen(.Land(0), nato) }
     let speech = std.mem.replace(mut room.speech, Speech.new())
     let (tip, has_scripts) = (map.base.Tooltip.default(), false)
     let is_found = asks is .Some(_)

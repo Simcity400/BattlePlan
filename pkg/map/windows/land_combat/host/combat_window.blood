@@ -895,14 +895,14 @@ pub fn CombatWindow.contains(own: CombatWindow, at: [f32; 2]) -> bool {
 // The tooltip.
 
 /// Takes what the pointer is over now. `now` is in nanoseconds of a clock that never goes back. True when `tip_text` is shown at `tip_place`.
-pub fn CombatWindow.point(mut own: CombatWindow, defines: map.gui.sprites.TooltipDefines, point: Option<[f32; 2]>, under: Option<MapHover>, now: u64) -> bool {
+pub fn CombatWindow.point(mut own: CombatWindow, defines: map.gui.sprites.TooltipDefines, point: Option<[f32; 2]>, under: Option<MapHover>, now: u64, expire: bool = false) -> bool {
     // The places are lent to the tooltip while it changes, so they lie beside the window meanwhile.
     let hovers = std.mem.replace(mut own.drawn.hovers, [])
-    let is_shown = own.point_among(hovers, defines, point, under, now)
+    let is_shown = own.point_among(hovers, defines, point, under, now, expire)
     own.drawn.hovers = hovers
     is_shown
 }
-priv fn CombatWindow.point_among(mut own: CombatWindow, hovers: [HoverArea], defines: map.gui.sprites.TooltipDefines, point: Option<[f32; 2]>, under: Option<MapHover>, now: u64) -> bool {
+priv fn CombatWindow.point_among(mut own: CombatWindow, hovers: [HoverArea], defines: map.gui.sprites.TooltipDefines, point: Option<[f32; 2]>, under: Option<MapHover>, now: u64, expire: bool) -> bool {
     let found: Option<u64> = .None
     if own.is_drawn && point is .Some(at) { for index in 0..hovers.len() { if map.base.rect_holds(hovers[index].rect, at) { found = .Some(index) } } }
     let hit: Option<map.gui.sprites.TooltipHit> = .None
@@ -923,7 +923,7 @@ priv fn CombatWindow.point_among(mut own: CombatWindow, hovers: [HoverArea], def
         own.hover.anchor = .None
         if anchor is .Some(fixed) && point is .Some(at) { own.hover.anchor = .Some(map.gui.sprites.TooltipPosition { point: at, anchor: .Some(fixed) }) }
     }
-    own.hover.shown(hit, point, now, defines.timing)
+    own.hover.shown(hit, point, now, defines.timing, expire)
 }
 /// Where a tip stands that doesn't follow the pointer. What a file says is a place of the screen by now (`anchor_at`).
 priv fn CombatWindow.fixed(own: CombatWindow, anchor: HoverAnchor) -> Option<map.gui.sprites.Explicit> {

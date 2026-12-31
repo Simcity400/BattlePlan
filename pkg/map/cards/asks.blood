@@ -403,9 +403,6 @@ fn Ask.outlives_hour(ask: Ask) -> bool {
     }
 }
 
-/// What stands in a card's place while it is being made.
-pub const READING: str = "Reading..."
-
 /// How cards are written.
 @derive(Copy, Eq)
 pub struct CardStyle {

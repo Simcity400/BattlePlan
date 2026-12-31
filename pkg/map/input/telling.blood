@@ -401,7 +401,7 @@ fn LiveMap.shown_card(own: LiveMap) -> Option<MapCard> {
         if !std.slice.any(std.bytes.of_str(words), { byte => byte != '-' }) { continue }
         lines.push(words)
     }
-    .Some(MapCard { lines, is_whole: own.over[0].windows[own.over[0].tip_source].tip_is_whole() && (own.is_refused(.Card) || !text.contains(map.cards.READING) && !own.card.lacks_parts) })
+    .Some(MapCard { lines, is_whole: own.over[0].windows[own.over[0].tip_source].tip_is_whole() && (own.is_refused(.Card) || !own.card.awaits()) })
 }
 fn told_refusal(layer: map.layers.run.Layer, why: str) -> str { "${layer.name()}: $why" }
 
