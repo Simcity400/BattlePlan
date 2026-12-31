@@ -16,9 +16,13 @@ fn FindField.new() -> FindField { FindField { letters: [], text: "", caret: 0, i
 /// Empty, and with the keyboard.
 fn FindField.open(now: f32) -> FindField { FindField { is_focused: true, blink: now, ..FindField.new() } }
 fn FindField.focus(mut field: FindField, is_focused: bool, now: f32) {
-    if is_focused && !field.is_focused { field.blink = now }
-    if !is_focused { field.all_selected = false }
-    field.is_focused = is_focused
+    if !is_focused { return field.blur() }
+    if !field.is_focused { field.blink = now }
+    field.is_focused = true
+}
+fn FindField.blur(mut field: FindField) {
+    field.is_focused = false
+    field.all_selected = false
 }
 /// A click between two letters.
 fn FindField.press(mut field: FindField, caret: u64, now: f32) {
@@ -171,7 +175,7 @@ fn FindBox.is_changing(own: FindBox) -> bool { own.is_open && (own.is_due || own
 fn FindBox.is_reading(own: FindBox) -> bool {
     if !own.is_open { return false }
     if own.is_opening || own.index.is_empty() || own.town_state == .Some(.Loading) { return true }
-    // Edits arrive after the window was laid out. Its old results cannot answer the next click.
+    // The current query and the names of this hour must both be reflected in the results.
     own.index[0].error is .None && !own.has_searched()
 }
 priv fn FindBox.has_searched(own: FindBox) -> bool { own.searched is .Some(before) && before.1 == own.stamp && before.0 == own.field.text }
@@ -187,7 +191,7 @@ fn FindBox.toggle(mut own: FindBox, now: f32) {
 }
 fn FindBox.close(mut own: FindBox) {
     own.is_open = false
-    own.field.is_focused = false
+    own.field.blur()
     own.rect = .None
 }
 priv fn FindBox.take_results(mut own: FindBox, move results: Vec<FindHit>) {
@@ -198,8 +202,14 @@ priv fn FindBox.take_results(mut own: FindBox, move results: Vec<FindHit>) {
 fn FindBox.press(mut own: FindBox, control: FindControl) {
     match control {
         .Result(line) => own.go(line)
-        .Find => own.go(0)
-        .Home => if !own.index.is_empty() && own.index[0].capital is .Some(capital) { own.pending = .Some(.State(capital)) }
+        .Find => {
+            own.search()
+            own.go(0)
+        }
+        .Home => {
+            own.field.blur()
+            if !own.index.is_empty() && own.index[0].capital is .Some(capital) { own.pending = .Some(.State(capital)) }
+        }
         .Back => own.close()
         .Field => own.field.is_focused = true
         .Window => ()

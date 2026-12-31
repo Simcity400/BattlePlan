@@ -42,6 +42,7 @@ priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: m
     let art = sprites.window_art(shown_flags, .Some([now.size[0].to_i32(), now.size[1].to_i32()]))
     own.over[0].stack.compact = !fits_screen(now.size)
     own.over[0].settle()
+    own.type_and_edit(now.seconds.to_f32())
     if own.limits.asks_first {
         // The game asks before a wing leaves its army; here nobody can order anything, so either answer only closes the question.
         own.limits.asks_first = false
@@ -91,7 +92,6 @@ priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: m
     own.click_through(given, source, now, controls_acts(own.over[0].controls), under, told.is_ping)
     if was_open != own.over[0].open_windows() { is_other = true }
     own.press_keys(given, now)
-    own.type_and_edit(now)
     is_other || !under.is_empty()
 }
 /// The keys that the user himself has given to the slots of the bar.
@@ -533,8 +533,7 @@ fn LiveMap.press_shortcut(mut own: LiveMap, given: map.view.MapGiven, now: MapNo
         own.press_control(given, now, pressed, false)
     }
 }
-fn LiveMap.type_and_edit(mut own: LiveMap, now: MapNow) {
-    let time = now.seconds.to_f32()
+fn LiveMap.type_and_edit(mut own: LiveMap, time: f32) {
     let edits = std.mem.replace(mut own.ear.edits, [])
     for edit in edits { match edit { .Text(text) => own.over[0].controls.type_text(text, time), .Key(key) => own.over[0].controls.edit(key, time) } }
 }
