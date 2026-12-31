@@ -191,14 +191,52 @@ fn grown_rows(before: [u32], now: [u32]) -> Vec<u32> {
 
 /// The lives of several epochs, by row and hour, those that go on in the next epoch as one.
 fn joined(move lives: Vec<Life>) -> Vec<Life> {
-    lives.sort_by { a, b => a.row.cmp(b.row).then(a.from.cmp(b.from)).then(a.to.cmp(b.to)) }
     let out: Vec<Life> = []
-    for life in lives {
+    for life in by_row(lives) {
         let last = out.len()
         if last > 0 && out[last - 1].row == life.row && life.from.to_i64() <= out[last - 1].to.to_i64() + 1 { out[last - 1].to = std.num.max(out[last - 1].to, life.to) } else { out.push(life) }
     }
     out
 }
+priv fn by_hours(a: Life, b: Life) -> std.Ordering { a.from.cmp(b.from).then(a.to.cmp(b.to)) }
+/// The same lives by row and hour. A long campaign has millions of them: each is laid straight into the place of its row, and only those of one row are compared.
+priv fn by_row(move lives: Vec<Life>) -> Vec<Life> {
+    let most: u64 = 0
+    for life in lives { most = std.num.max(most, life.row.to_u64() + 1) }
+    // A few lives of rows far down the list.
+    if most > ROOM_A_THING * lives.len() + ROOM_AT_LEAST {
+        lives.sort_by { a, b => a.row.cmp(b.row).then(by_hours(a, b)) }
+        return lives
+    }
+    // By row where the next of its lives goes.
+    let next: Vec<u32> = Vec.filled(most + 1, 0u32)
+    for life in lives { next[life.row.to_u64() + 1] += 1 }
+    for row in 0..most { next[row + 1] += next[row] }
+    let out: Vec<Life> = Vec.filled(lives.len(), Life { row: 0, from: 0, to: 0 })
+    for life in lives {
+        out[next[life.row.to_u64()].to_u64()] = life
+        next[life.row.to_u64()] += 1
+    }
+    let from: u64 = 0
+    while from < out.len() {
+        let (to, stands) = (from + 1, true)
+        while to < out.len() && out[to].row == out[from].row {
+            if by_hours(out[to - 1], out[to]) == .Greater { stands = false }
+            to += 1
+        }
+        if !stands {
+            let own = out[from..to].to_vec()
+            own.sort_by { a, b => by_hours(a, b) }
+            for at in from..to { out[at] = own[at - from] }
+        }
+        from = to
+    }
+    out
+}
+
+/// So much room for each thing, and so much in any case, is spent to lay things out by their number in place of putting them in order. A damaged file can name any number.
+priv const ROOM_A_THING: u64 = 16
+priv const ROOM_AT_LEAST: u64 = 65_536
 
 /// Cuts a run into chapters and lists the rows of each.
 priv fn plan_run(container: record.file.Container, run: record.file.Run, every: Wanted, asked: PlanAsked, lives: [Vec<Life>], whole: [bool]) -> RunPlan {
@@ -247,50 +285,59 @@ priv fn begin_together(container: record.file.Container, run: record.file.Run, e
         columns += weight_of(table)
         for column in held.columns { if column.field is .Alive | .Read || table.fields.any({ field => field == column.field }) { container.first_hours(column, mut begun) } }
     }
-    begun.sort()
     let out: Vec<i32> = []
-    let from: u64 = 0
-    while from < begun.len() {
-        let to = from
-        while to < begun.len() && begun[to] == begun[from] { to += 1 }
-        if (to - from) * EPOCHS_TOGETHER > columns { out.push(begun[from]) }
-        from = to
-    }
+    for own in by_hour([Traffic { hour, came: 1 } for hour in begun]) { if own.came.to_u64() * EPOCHS_TOGETHER > columns { out.push(own.hour) } }
     out
 }
+
+/// What comes and goes in an hour, by its weight, and whether many epochs begin there.
+@derive(Copy)
+struct Traffic { hour: i32, came: i64 = 0, went: i64 = 0, is_free: bool = false }
+/// Those of the same hour as one, the hours rising.
+priv fn by_hour(move sums: Vec<Traffic>) -> Vec<Traffic> {
+    if sums.is_empty() { return sums }
+    let (first, last) = (sums[0].hour, sums[0].hour)
+    for own in sums {
+        first = std.num.min(first, own.hour)
+        last = std.num.max(last, own.hour)
+    }
+    let hours = (last.to_i64() - first.to_i64()).to_u64() + 1
+    let out: Vec<Traffic> = []
+    if hours > ROOM_A_THING * sums.len() + ROOM_AT_LEAST {
+        sums.sort_by { a, b => a.hour.cmp(b.hour) }
+        for own in sums { if out.is_empty() || out[out.len() - 1].hour != own.hour { out.push(own) } else { out[out.len() - 1] = out[out.len() - 1].and(own) } }
+        return out
+    }
+    let all: Vec<Traffic> = Vec.filled(hours, Traffic { hour: first })
+    let has_any = Vec.filled(hours, false)
+    for own in sums {
+        let at = (own.hour.to_i64() - first.to_i64()).to_u64()
+        all[at] = Traffic { hour: own.hour, ..all[at].and(own) }
+        has_any[at] = true
+    }
+    for at in 0..hours { if has_any[at] { out.push(all[at]) } }
+    out
+}
+priv fn Traffic.and(one: Traffic, other: Traffic) -> Traffic { Traffic { hour: one.hour, came: one.came + other.came, went: one.went + other.went, is_free: one.is_free || other.is_free } }
 
 /// The first hours of the chapters: `asked.first`, and later ones behind `asked.after`. `begun` are hours in which many epochs begin. An hour reads
 /// at most half as much again as is there, and as each chapter costs one full state of that, all of them together cost less than what went and came.
 fn cuts_of(lives: [Vec<Life>], weights: [i64], begun: [i32], asked: PlanAsked, through: i32) -> Vec<i32> {
-    let first = asked.first.to_i64()
-    // Each event is its hour behind the first one, below that what comes or goes, or 0 where many epochs begin. Hours in which nothing happens take no
-    // room, however many a run says it has.
-    let (events, there, gone): (Vec<u64>, i64, i64) = ([], 0, 0)
+    // Hours in which nothing happens take no room, however many a run says it has.
+    let (sums, there, gone): (Vec<Traffic>, i64, i64) = ([], 0, 0)
     for table in 0..lives.len() {
-        let weight = weights[table].to_u64()
         for life in lives[table] {
-            if life.from.to_i64() <= first { there += weights[table] } else { events.push((life.from.to_i64() - first).to_u64() << 32 | weight << 1) }
-            if life.to < through { events.push((life.to.to_i64() + 1 - first).to_u64() << 32 | weight << 1 | 1) }
+            if life.from <= asked.first { there += weights[table] } else { sums.push(Traffic { hour: life.from, came: weights[table] }) }
+            if life.to < through { sums.push(Traffic { hour: life.to + 1, went: weights[table] }) }
         }
     }
-    for hour in begun { if hour > asked.first && hour <= through { events.push((hour.to_i64() - first).to_u64() << 32) } }
-    events.sort()
+    for hour in begun { if hour > asked.first && hour <= through { sums.push(Traffic { hour, is_free: true }) } }
     let firsts: Vec<i32> = [asked.first]
-    let at: u64 = 0
-    while at < events.len() {
-        let (hour, is_free) = (events[at] >> 32, false)
-        while at < events.len() && events[at] >> 32 == hour {
-            let weight = ((events[at] & 0xffff_ffff) >> 1).to_i64()
-            if events[at] & 1 == 0 { there += weight } else {
-                there -= weight
-                gone += weight
-            }
-            if weight == 0 { is_free = true }
-            at += 1
-        }
-        let begins = first + hour.to_i64()
-        if begins > asked.after.to_i64() && gone * asked.weight * (if is_free { FREE_SHARE } else { 2 }) > there {
-            firsts.push(begins.to_i32())
+    for own in by_hour(sums) {
+        there += own.came - own.went
+        gone += own.went
+        if own.hour > asked.after && gone * asked.weight * (if own.is_free { FREE_SHARE } else { 2 }) > there {
+            firsts.push(own.hour)
             gone = 0
         }
     }
