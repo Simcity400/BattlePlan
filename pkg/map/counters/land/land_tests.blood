@@ -589,10 +589,6 @@ test "what is selected has counters of its own" {
 /// One column at three hours. Division 1 starts moving, 2 comes under the same parent,
 /// 3 has a custom icon hidden by NATO, 4 is a headquarters, 5 and 6 are selected and 8 is foreign.
 priv fn members_at(hour: u32, height: f32) -> Vec<Vec<u32>> {
-    let made = map.layers.counters.Made {
-        viewer: .None, vision: .None, engagements: .None, countries: .None, relations: .None, pins: .None, counters: .None, guns: .None, land_markers: .None, naval_markers: .None, bases: .None, air_missions: .None
-        naval_forces: .None, installations: .None, naval_missions: .None, naval_results: .None, geography: .None, versions: [0; 14]
-    }
     let room = StackRoom.new()
     let rules = JoinRules { is_coarse: height > 300.0f32, by_country: true, nato: hour == 2, splits_selected: height < 100.0f32 }
     for id in 0..9u32 {
@@ -604,7 +600,7 @@ priv fn members_at(hour: u32, height: f32) -> Vec<Vec<u32>> {
             ..division_of(owner, .Some(true))
         })
         room.undecided.push(false)
-        room.fit_unit(made, id.to_u64(), rules)
+        room.fit_unit(.None, .None, .None, id.to_u64(), rules)
     }
     let members: Vec<Vec<u32>> = []
     for list in 0..room.fitting.len() {

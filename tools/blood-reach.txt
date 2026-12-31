@@ -118,7 +118,6 @@ map.cards.Hostility
 map.cards.MoveWords
 map.cards.Place
 map.cards.RouteTeller
-map.counters.land.Scene
 map.counters.naval.AirSearch
 map.counters.naval.CardGiven
 map.input.CardSeen

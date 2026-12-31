@@ -28,6 +28,10 @@ namespace map.view
 @derive(Copy)
 pub struct Plays { pub speed: f64, pub position: f64, pub is_held: bool = false, pub is_sought: bool = false }
 
+/// One answer for a particular hover and the hour that supplied its figures.
+/// On expiry only the budget, in nanoseconds, travels with the hour.
+pub struct HourCard { pub key: u64, pub at: record.file.RunHour, pub answer: Result<map.cards.Card, u64> }
+
 /// An hour with all of its layers. Borrows nothing.
 pub struct NextHour {
     slot: HourSlot
@@ -70,6 +74,8 @@ pub struct NextHour {
     start_speed: i64 = 0
     /// What the hour made before it has read of a run that the memory lacks, and then what this one has (`map.hour.KnownRun`).
     known: Option<map.hour.KnownRun> = .None
+    /// Time until the playhead reaches another hour. A hover that misses it is read beside the map.
+    pub hour_ns: u64 = std.u64.MAX
     /// Whether there are threads for whoever fills the memory beside those that read it.
     has_threads: bool = false
     /// The hours on the way to it that nobody else is at, what they write over the map, and who works that out (`PassedTexts`).
@@ -227,6 +233,11 @@ fn NextLane.leaves(mut lane: NextLane) {
 pub fn NextHour.is_awaited(next: NextHour) -> bool { next.is_sought }
 /// Works it out, on a task beside the pictures. All threads help.
 pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs { SlotWork } {
+    next.work_with_card(source, given, { _, _, _ => [] })
+}
+/// The leading map has number zero here. For a led map the same read must
+/// happen before the layers borrowed from another view are returned.
+pub fn NextHour.work_with_card(mut next: NextHour, source: Source, given: MapGiven, read: (u64, HourSlot, u64) -> Vec<HourCard>) needs { SlotWork } {
     next.texts.clear()
     next.gone.clear()
     next.make_room(source)
@@ -240,13 +251,15 @@ pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs 
     // Once the memory has the run nobody needs it any more.
     if source.held.history.run_reaching(next.at.at) is .Some(_) { next.known = .None }
     if next.known is .Some(known) { next.slot.pair.is_told(known) }
+    let started = std.perf.now_ns()
     next.is_made = next.slot.go_ahead(source, next.at, ask, limits_in(given.world, source.held), next.without, next.lacks_own, next.is_awaited())
     if next.slot.pair.tells(source.held.history, next.known) is .Some(known) { next.known = .Some(known) }
     next.is_read = next.slot.was_read
     next.has_threads = std.tasks.Tasks.width() > 4
     if next.is_made {
         next.slot.build_ahead(source, ask, next.is_awaited())
-        next.work_beside(source, given, campaign)
+        next.slot.prepared_card = read(0, next.slot, std.perf.now_ns().saturating_sub(started))
+        next.work_beside(source, given, campaign, read)
         next.is_read = next.is_read || next.is_read_beside
     }
     if next.is_made { next.work_texts(source, given) }
@@ -406,6 +419,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.fills = !is_near && !next.is_sought
     next.is_start = rests && !is_near
     next.start_speed = thousandths(ask.sets ?? 0.0)
+    next.hour_ns = if ask.plays is .Some(plays) && plays.speed > 0.0 { (1.0e9 / plays.speed).to_u64() } else { std.u64.MAX }
     if next.fills { next.slot.pair.take_over((try lane.stores.pop()).ok() ?? record.hour.Lately.of_play()) }
     if next.known is .None { next.known = std.mem.replace(mut lane.known, .None) }
     next.is_read = false
@@ -743,6 +757,7 @@ priv fn HourSlot.take_next(mut slot: HourSlot, mut lane: NextLane, source: Sourc
     let next = (try lane.taken.pop()).ok()
     let .Some(own) = move next else { return }
     slot.pair.take_ahead(mut own.slot.pair)
+    slot.prepared_card = std.mem.replace(mut own.slot.prepared_card, [])
     if own.ground.holds(seen.ground) { slot.ground = .Some(own.ground) }
     let ask = HourAsk { ground: slot.ground_for(seen), ..seen }
     // The history may have got others since: then the columns are read once more, as those of every picture then.

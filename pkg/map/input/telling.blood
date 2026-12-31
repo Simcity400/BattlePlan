@@ -401,7 +401,7 @@ fn LiveMap.shown_card(own: LiveMap) -> Option<MapCard> {
         if !std.slice.any(std.bytes.of_str(words), { byte => byte != '-' }) { continue }
         lines.push(words)
     }
-    .Some(MapCard { lines, is_whole: own.over[0].windows[own.over[0].tip_source].tip_is_whole() && (own.is_refused(.Card) || !text.contains(map.cards.READING) && !own.card.lacks_parts) })
+    .Some(MapCard { lines, is_whole: own.over[0].windows[own.over[0].tip_source].tip_is_whole() && (own.is_refused(.Card) || !own.card.awaits()) })
 }
 fn told_refusal(layer: map.layers.run.Layer, why: str) -> str { "${layer.name()}: $why" }
 
@@ -528,6 +528,7 @@ fn job_name(asked: AskedFor) -> str {
         .Shape => "The size of the picture"
         .Sprites => "Flags and pictures"
         .Cursors => "Cursor"
+        .Ahead => "A window written ahead"
     }
 }
 fn counted(notes: std.BTreeMap<str, u64>, before: str, mut out: Vec<str>) { notes.for_each { reason, count => out.push("$before$reason ($count)") } }
@@ -556,8 +557,9 @@ fn LiveMap.why_not_whole(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
 
 /// The first answer that a map waits for which isn't whole, for whoever has waited in vain.
 pub fn LiveMap.awaited(own: LiveMap) -> str {
-    if own.under_way.is_empty() { return "nothing that it has asked for" }
-    match own.under_way[0].asked {
+    // Nobody waits for a window that is written ahead.
+    let .Some(at) = own.under_way.find_index({ held => held.asked != .Ahead }) else { return NOTHING_ASKED }
+    match own.under_way[at].asked {
         .Click | .Raid => "what was clicked"
         .Card | .Pointer => "what the pointer is over"
         .Window(_) => "its open window"
@@ -568,8 +570,10 @@ pub fn LiveMap.awaited(own: LiveMap) -> str {
         .Passes => "shaders"
         .Shape => "its new size"
         .Sprites | .Cursors => "pictures"
+        .Ahead => NOTHING_ASKED
     }
 }
+priv const NOTHING_ASKED: str = "nothing that it has asked for"
 /// The report for agents.
 fn LiveMap.report_all(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> map.report.MapReport needs { sys.maths.C } {
     let view_: view map.view.View = own.view_[0]

@@ -492,6 +492,8 @@ fn Maps.has_other_picture(maps: Maps) -> bool {
 /// The hour that a map of another campaign can show: as `App.map_time`, while that campaign is ahead of the hours that are held of it.
 fn App.other_time(a: App, own: MapBox, key: OtherKey, source: map.view.Source, at: u64) -> map.input.MapNow {
     let now = a.map_now(own)
+    // The first hours of a play lie ready for the leading map alone: for each campaign more they would be two whole hours of the map in memory.
+    now.sets = .None
     let .Some(place) = a.place_of(key.role) else { return now }
     if a.own.held[place].campaign.recording.container.revision() == source.on.container.revision() { return now }
     let shown: Option<i32> = if a.own.maps.beside[at].live.stands().shown is .Some(last) { .Some(last.hour) } else { .None }

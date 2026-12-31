@@ -755,7 +755,7 @@ priv fn with_scripts(
     // Each job is lent the state of its hour in the place of this one (`MapGiven.look`).
     let nothing = record.hour.Kept.nothing()
     let files = map.input.MapFiles {
-        source, kept: nothing, load: with_.load, passes: with_.passes, rules: words.rules, scripts, events: with_.events, program: words.program.get_view(0), cursors, folding, stop, marks: .Some(around.inbox.marks), takes_both: true, level: .Some(sys.process.standing()), hour: .Some(queue.hour())
+        source, kept: nothing, load: with_.load, passes: with_.passes, rules: words.rules, scripts, events: with_.events, program: words.program.get_view(0), cursors, folding, stop, marks: .Some(around.inbox.marks), takes_both: true, level: .Some(sys.process.standing()), hour: .Some(queue.hour()), way: .Some(queue.way())
     }
     let there: Vec<OtherStill> = []
     for at in 0..others.hours.len() {
@@ -946,11 +946,13 @@ fn App.wants_held_steps(a: App) -> bool {
 /// Up to which hour the memory is filled while time stands: what the speed that is set plays in `PLAYED_FROM_REST`. None while somebody waits for something, and until nobody has touched anything for `RESTS_LONG`. Not for a recording under way: the
 /// game needs the computer.
 fn App.fills_to(a: App, line: record.hour.Line) -> Option<i32> {
-    if line.live || !a.may_fill_at_rest() || a.rest_left() > 0.0 { return .None }
+    if line.live || !a.may_fill_at_rest() || a.rest_left() > 0.0 || a.said.is_short || a.own.maps.gave_back_at is .Some(at) && a.own.maps.rests_at == .Some(at) { return .None }
     let sample = a.state.map_sample()?
     let hour = sample.hour().to_f64() + a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST
     .Some(std.num.min(hour.min(2.0e9).to_i64().to_i32(), line.through()))
 }
+/// While time stands the hours that are held for a play go back to the system as soon as that says that memory is short. The shown one stays.
+fn App.gives_hours_back(a: App) -> bool { a.said.is_short && a.own.maps.holds_for_play && !a.wants_held_steps() }
 /// Behind a jump and behind a play the map rests from then on.
 priv fn App.note_rest(mut a: App) {
     let at: Option<i32> = if a.is_hour_moving() { .None } else if a.state.map_sample() is .Some(sample) { .Some(sample.hour()) } else { .None }
@@ -992,6 +994,7 @@ priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first:
     if a.is_play_beginning() { return .None }
     let due = hours.held.due(source.on, asks, a.own.maps.owes_hours && a.may_hold_hours() && wants_steps)?
     if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps || fills is .Some(_)) { return .None }
+    if due is .Step(_) { hours.held.orders() }
     .Some(match due { .Past(place) => .Past(PastDue { asked_at: .Some(hours.held.hand_hour()), ..looks[place].clone() }), .Step(step) => .Hold(step) })
 }
 /// Whether time plays and the map hasn't taken its first step: somebody makes the hour for it. Whatever is read for other hours, or found out of those before, waits until then, or the user has pressed Play and sees nothing happen for twice as long.
@@ -1016,7 +1019,8 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     let fills = a.fills_to(source.line)
     source.held.fill_at_rest(fills)
     // The pictures of a moving view come first, as an answer does.
-    if a.own.maps.moved_at >= a.clock.now { source.held.gives_way() }
+    if a.own.maps.moved_at >= a.clock.now || a.gives_hours_back() { source.held.gives_way() }
+    if wants_steps || fills is .Some(_) { a.own.maps.holds_for_play = true }
     if a.own.maps.is_ending || (a.own.maps.is_parked && !a.own.maps.is_for_films) || signs.is_reading() || signs.news.len() != 0 || signs.newer.len() != 0 || !a.has_picture_to_keep() || !(still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())) { return }
     if a.is_play_beginning() { return }
     let looks = a.hours_looked_at(source.line)
@@ -1031,6 +1035,7 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     }
     if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps || fills is .Some(_)) { return }
     a.own.maps.owes_hours = due is .Past(_)
+    if due is .Step(_) { source.held.orders() }
     signs.begin_reading()
     match due {
         .Past(place) => { let _ = steps.send(HoursDue { step: .Past(PastDue { asked_at: .Some(source.held.hand_hour()), ..looks[place].clone() }) }) }
@@ -1097,6 +1102,12 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
         if hours.held.take(news) is .Some(gone) { Errands.throw_away(.Hours(gone)) }
         // A campaign that was not being written when it was opened is looked at for no other reason.
         if hours.held.is_rewritten() && a.place_of_map() is .Some(at) { a.is_rewritten(at) }
+    }
+    if a.gives_hours_back() {
+        a.own.maps.holds_for_play = false
+        a.own.maps.gave_back_at = a.own.maps.rests_at
+        Errands.throw_away(.Hours(let_go_hours(mut hours)))
+        a.clock.is_due = true
     }
     while move signs.newer.try_recv() is .Ok(one) { a.take_newer(mut hours, move one) }
     while move signs.for_still.try_recv() is .Ok(one) {
@@ -1232,7 +1243,7 @@ priv fn App.has_news_for_still(a: App, still: MapStill, signs: MapSigns) -> bool
         } else if a.line_shown(at) is .Some(line) && a.own.held[at].campaign.lines[line].id != source.line.id { return true }
     }
     if edition != still.edition { return true }
-    if a.films_end_round(still, lent) || a.has_news_of_others(still, signs) { return true }
+    if a.films_end_round(still, lent) || a.has_news_of_others(still, signs) || a.gives_hours_back() { return true }
     // A map of another widget is opened between two rounds, as the app's own.
     if a.map_beside_to_open() is .Some(_) { return true }
     for at in 0..a.own.maps.beside.len() { if a.own.maps.beside[at].live.has_to_teach() { return true } }

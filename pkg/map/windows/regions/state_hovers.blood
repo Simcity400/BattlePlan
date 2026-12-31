@@ -109,7 +109,7 @@ fn Facts.slot_hover(facts: Facts, heading: bool) -> str fails { content.Refused 
     let names = ["local_building_slots", "global_building_slots", "local_building_slots_factor", "global_building_slots_factor"]
     for i in 0..trees.len() {
         if trees[i].is_empty() { lines.push("") }
-        else { lines.push(facts.building_lines(trees[i], names[i], 100_000, 2)?) }
+        else { lines.push(facts.building_lines(trees[i], names[i], map.windows.land_combat.texts.Describing {})?) }
     }
     let extra = if inputs.extra_shared_slots > 0 { facts.say("UNLOCKED_SLOTS_STATE_EXTRA", [("NUM", .Int32(inputs.extra_shared_slots))])? } else { "" }
     "$text${slot_lines(lines, extra)}"
@@ -140,14 +140,16 @@ priv fn Facts.energy_hover(facts: Facts) -> str fails { content.Refused } {
     let .Some(trees) = sources else { fail map.cards.refused("the factory energy sources could not be read") }
     let used = state_energy(facts.desk, facts.state, inputs)?
     let efficiency = facts.say("PRODUCTION_STATE_ENERGY_EFFICIENCY", [("VALUE", .Fixed5(used.efficiency))])?
-    let local = facts.building_lines(trees[0], "local_factory_energy_consumption", 100_000, 1)?
+    let how = map.windows.land_combat.texts.Describing { prefix: "  ", precision: 1 }
+    let local = facts.building_lines(trees[0], "local_factory_energy_consumption", how)?
     let national = ""
     if !trees[1].is_empty() {
         let heading = facts.say("MODIFIER_FACTORY_ENERGY_CONSUMPTION", [])?
-        let lines = facts.building_lines(trees[1], "factory_energy_consumption", 100_000, 1)?
+        let lines = facts.building_lines(trees[1], "factory_energy_consumption", how)?
         national = "${map.base.with_newlines(heading, 1)}$lines"
     }
-    let infrastructure = facts.building_lines(trees[2], "local_factory_energy_consumption_per_infrastructure", used.infrastructure.wrapping_mul(100_000), 1)?
+    how.scale = used.infrastructure.wrapping_mul(100_000)
+    let infrastructure = facts.building_lines(trees[2], "local_factory_energy_consumption_per_infrastructure", how)?
     let text = energy_heading(efficiency, local, national, infrastructure)
     for (key, value) in [
         ("PRODUCTION_STATE_ENERGY_USAGE_FACTORIES", used.total)
@@ -170,11 +172,11 @@ fn energy_heading(efficiency: str, local: str, national: str, infrastructure: st
     text
 }
 
-priv fn Facts.building_lines(facts: Facts, nodes: [game.values.modifier_breakdown.Node], name: str, scale: i64, precision: i32) -> str fails { content.Refused } {
+priv fn Facts.building_lines(facts: Facts, nodes: [game.values.modifier_breakdown.Node], name: str, how: map.windows.land_combat.texts.Describing) -> str fails { content.Refused } {
     let definitions = facts.desk.definitions
     let .Some(index) = definitions.index(name)? else { fail map.cards.refused("no modifier definition for $name") }
     let definition = definitions.row(index)?
-    map.windows.naval_combat.breakdown_at(facts.desk.words, nodes, definition, scale, precision, "  ", .Some(map.cards.cards_of(facts.desk.world)?.labels))?
+    map.windows.naval_combat.breakdown_at(facts.desk.words, nodes, definition, how.scale, how.precision, how.prefix, .Some(map.cards.cards_of(facts.desk.world)?.labels))?
 }
 
 // Weather

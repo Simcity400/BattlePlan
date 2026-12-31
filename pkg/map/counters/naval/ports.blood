@@ -225,7 +225,7 @@ priv fn PortWindows.group(mut ports: PortWindows, now: Picture, made: map.layers
         for end in ports.ends {
             ports.members.clear()
             for place in start..end.to_u64() { ports.members.push(ports.order[place]) }
-            ports.items.push(ports.flotillas.add_in_port(forces, ports.members, made, now.world))
+            ports.items.push(ports.flotillas.add_in_port(forces, ports.members, made.relations, now.world.basis().names.equipment))
             start = end.to_u64()
         }
         ports.offers[at].items = map.gui.files.Span { from: from_, to: ports.items.len().to_u32() }

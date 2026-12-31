@@ -122,6 +122,9 @@ linear struct Maps {
     /// The hour at which time stands, and since when.
     rests_at: Option<i32> = .None
     rests_from: f64 = -1000.0
+    /// Whether hours are held for a play besides the shown one, and at which hour time stood when they were given back for want of memory: in that rest nobody reads them again.
+    holds_for_play: bool = false
+    gave_back_at: Option<i32> = .None
     /// When it last left a place from which the map had been seen (`Maps.follow_camera`).
     led_at: f64 = NOBODY_LED
     /// The campaign is ahead of the hours that the map holds, which shows its last picture until they are there. `newer_from`: a newer state is not read before that, because the last try came to nothing.

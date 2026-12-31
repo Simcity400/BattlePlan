@@ -586,14 +586,22 @@ pub const ROOM_BESIDE: u64 = 200 << 20
 /// the campaign. `on` has to hold its epochs.
 ///
 /// The step waits for memory before it begins and between waves. `take` keeps completed waves across a memory pause and discards a step from a silent drive.
-pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+/// The step is ordered, and whoever waits from now on ends it, also before anybody has begun with it. Before it counts as under way.
+pub fn Held.orders(held: Held) {
     held.is_of_rest.store(held.is_holding_deferred(), .Release)
+    if held.is_holding_deferred() { held.is_missed.store(false, .Release) }
+}
+pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
     defer held.is_of_rest.store(false, .Release)
-    let news = held.read_if(on, step) { bytes => sys.process.memory_fits(bytes.saturating_add(ROOM_BESIDE)) }
+    // What nobody has asked for yet takes only what is free: at least as much stays free as the hours hold then.
+    let holds = if held.is_of_rest.load(.Acquire) { held.bytes() } else { 0 }
+    let news = held.read_if(on, step) { bytes => sys.process.memory_fits(bytes.saturating_add(ROOM_BESIDE)) && (holds == 0 || is_free(holds + bytes, sys.process.available_memory())) }
     if news.is_put_off { let _ = try std.tasks.sleep(std.time.Duration { ns: PUT_OFF_NS }) }
     if news.unread is .Some(_) { let _ = try std.tasks.sleep(std.time.Duration { ns: SILENT_NS }) }
     news
 }
+/// Where the system doesn't say what is free, nothing is taken.
+fn is_free(bytes: u64, free: Option<u64>) -> bool { if free is .Some(own) { bytes <= own } else { false } }
 /// So long nobody asks again, for memory and of a drive that did not answer. Whoever closes the map waits for it.
 priv const PUT_OFF_NS: i64 = 50_000_000
 priv const SILENT_NS: i64 = 250_000_000
@@ -681,7 +689,6 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
         .Runs => {
             // Whoever waits while time stands ends it (`hurry`), and then it has ended, whatever comes: a play that begins at that moment does it again, and in one go.
             let has_left = std.sync.Atomic.new(false)
-            if held.is_holding_deferred() { held.is_missed.store(false, .Release) }
             let followed = held.history.follow_if(on, fits, { =>
                 if held.is_holding_deferred() && held.is_missed.load(.Acquire) { has_left.store(true, .Release) }
                 has_left.load(.Acquire)

@@ -261,6 +261,11 @@ priv fn find_mark(marks: [BattleMark], battle: u64) -> Option<BattleMark> {
 
 /// Whether the country that looks is told of a battle. One that is not in the hour is not known.
 pub fn Engagements.land(made: Engagements, battle: u64) -> record.derive.engaged.Engaged { if find_mark(made.land, battle) is .Some(mark) { mark.engaged } else { .Unknown } }
+/// The first battle of the kind at the hour, by its number.
+pub fn Engagements.first(made: Engagements, kind: record.derive.engaged.CombatKind) -> Option<u64> {
+    let marks: [BattleMark] = if kind == .Land { made.land } else { made.naval }
+    if marks.is_empty() { .None } else { .Some(marks[0].battle) }
+}
 pub fn Engagements.naval(made: Engagements, battle: u64) -> record.derive.engaged.Engaged { if find_mark(made.naval, battle) is .Some(mark) { mark.engaged } else { .Unknown } }
 
 /// The picture of a battle. `input` is what the hour says of it, which counts when nobody followed the run. None when it has no picture.
