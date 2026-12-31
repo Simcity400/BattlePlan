@@ -54,6 +54,8 @@ pub struct Widget {
     pub scale: Option<f32> = .None
     /// Before which letter the caret of an edit box stands.
     pub caret: Option<u64> = .None
+    /// The edit box selects from its first letter to the caret at the end.
+    pub all_selected: bool = false
     pub opacity: Option<f32> = .None
     pub color: Option<[f32; 4]> = .None
     pub enabled: Option<bool> = .None
