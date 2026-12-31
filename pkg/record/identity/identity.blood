@@ -115,6 +115,37 @@ pub fn Identity.same_content(a: Identity, b: Identity) -> bool {
         && a.dlc == b.dlc && a.mods == b.mods && a.coverage_policy == b.coverage_policy && a.language == b.language
 }
 
+/// How the version of a game begins that no table names.
+pub const UNKNOWN_VERSION: str = "unknown version"
+priv const DIFFERENT_CONTENT: str = "existing campaign replay has different content: "
+/// Why a recorder can't go on in a file that holds `then`, for its log and for the program that shows it (`changes_told`).
+pub fn why_different(then: Identity, now: Identity) -> str { "$DIFFERENT_CONTENT${std.text.join(changes(then, now), "; ")}" }
+/// The changes that such a reason names, whatever stands before it, or nothing for another reason.
+pub fn changes_told(reason: str) -> Option<Vec<str>> {
+    let at = (try std.text.find(reason, DIFFERENT_CONTENT)).ok()?
+    .Some([told.clone() for told in reason[at + DIFFERENT_CONTENT.len()..].split("; ")])
+}
+/// A DLC by its folder, which is all that is kept of its name: `dlc014_waking_the_tiger` is `DLC waking the tiger`.
+priv fn dlc_called(id: str) -> str {
+    let mark = try std.text.find(id, "_")
+    if mark is .Ok(at) && id.starts_with("dlc") && at + 1 < id.len() { "DLC ${id[at + 1..].replace("_", " ")}" } else { "DLC $id" }
+}
+/// What isn't as it was when `then` was recorded, a few words for each: why a recorder can't go on in the same file. Empty exactly where `same_content` holds.
+pub fn changes(then: Identity, now: Identity) -> Vec<str> {
+    let told: Vec<str> = []
+    // A build that nobody knows has its hash for a version.
+    let is_named = !then.game_version.starts_with(UNKNOWN_VERSION) && !now.game_version.starts_with(UNKNOWN_VERSION)
+    if then.game_version != now.game_version { told.push(if is_named { "game updated from ${then.game_version} to ${now.game_version}" } else { "game updated" }) } else if then.exe_hash != now.exe_hash || then.exe_size != now.exe_size || then.vanilla_hash != now.vanilla_hash { told.push("game files changed") }
+    for own in now.dlc { if then.dlc.find_index({ old => old.id == own.id }) is .Some(at) { if then.dlc[at] != own { told.push("${dlc_called(own.id)} updated") } } else { told.push("${dlc_called(own.id)} added") } }
+    for old in then.dlc { if !now.dlc.any({ own => own.id == old.id }) { told.push("${dlc_called(old.id)} removed") } }
+    for own in now.mods { if then.mods.find_index({ old => same_mod_id(old.id, own.id) }) is .Some(at) { if then.mods[at] != own { told.push("${own.display_name} updated") } } else { told.push("${own.display_name} added") } }
+    for old in then.mods { if !now.mods.any({ own => same_mod_id(own.id, old.id) }) { told.push("${old.display_name} removed") } }
+    if told.is_empty() && (then.dlc != now.dlc || then.mods != now.mods) { told.push("load order changed") }
+    if then.language != now.language { told.push("language changed") }
+    if then.coverage_policy != now.coverage_policy { told.push("recorder changed") }
+    told
+}
+
 // Joining sessions
 
 /// The layers that were loaded, in order. What either side says is absent is left out.

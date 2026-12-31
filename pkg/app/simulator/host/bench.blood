@@ -72,6 +72,8 @@ priv fn installed_beside(files: campaign.content.Files, places: content.layers.R
     let mounted = try content.layers.resolve_with(campaign.content.mounted_as(files.identity), places, .Some(stop), mut memory)
     let .Ok(mount) = move mounted else { return Vec.new_linear() }
     mount.words = recorded.words().to_owned()
+    // Only the recording says what a DLC is called that is not installed.
+    mount.missing_dlc = recorded.mount.missing_dlc.clone()
     let is_there = (try mount.layers().listed("common/bookmarks/", "")).is_ok()
     if !is_there {
         let _ = mount.close()

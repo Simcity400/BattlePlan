@@ -675,7 +675,8 @@ fn Boxes.fold(mut b: Boxes, model: Model, f: Frame) -> Fold needs { draw.text.Me
         let (history, country) = (!fold.history && !model.history.is_empty(), !fold.country && !model.country.is_empty())
         let is_tight = if gaps_beside(b.items, c) is .Some(beside) { (history || country) && beside.0 < gap } else { false }
         if !is_tight && deficit(b.items, c) < 1.0 { break }
-        if history { fold.history = true } else if country { fold.country = true } else if !fold.transport && !f.is_narrow && !model.transport.is_empty() { fold = Fold { transport: true, history: false, country: false, ..fold } } else { break }
+        // That more was recorded than is shown stays as long as anything can go in its place.
+        if history && !(model.is_history_shorter && country) { fold.history = true } else if country { fold.country = true } else if !fold.transport && !f.is_narrow && !model.transport.is_empty() { fold = Fold { transport: true, history: false, country: false, ..fold } } else { break }
         b.shell(model, f, fold, false)
     }
     fold

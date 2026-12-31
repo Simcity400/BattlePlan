@@ -108,7 +108,7 @@ test "a history that contradicts itself is refused" {
     let history = CampaignHistory.of([], an_identity("1.20.2"), records, [hours(1, START, START)])?
     let other = a_session(1)
     other.identity = an_identity("1.20.3")
-    assert (try history.tracker_for(other)) is .Err(record.Invalid { why }) && why == "existing campaign replay has different content"
+    assert (try history.tracker_for(other)) is .Err(record.Invalid { why }) && why == "existing campaign replay has different content: game updated from 1.20.2 to 1.20.3"
     let mapped = a_session(9)
     mapped.capture_mode = .Map
     assert (try history.tracker_for(mapped)) is .Err(record.Invalid { why }) && why == "existing campaign replay has another capture mode; record into a new file"

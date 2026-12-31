@@ -13,13 +13,12 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools" / "blood"))
+import own_folder
 import tickets
 if "game" not in tickets.held():
     sys.exit("Only under the game's ticket: python tools/blood.py ticket game --why .. -- python parity/recorder-app/kept.py ..")
 helper, cache, recording, game, user = str(pathlib.Path(sys.argv[1]).resolve()), pathlib.Path(sys.argv[2]).resolve(), *sys.argv[3:6]
-work = cache.parent / f"{cache.name}-pass"
-shutil.rmtree(work, ignore_errors=True)
-work.mkdir()
+work = own_folder.emptied(cache.parent / f"{cache.name}-pass", __file__)
 shutil.copytree(cache, work / "cache")
 shutil.copy(recording, work / "one.battleplan")
 

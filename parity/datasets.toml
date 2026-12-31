@@ -118,6 +118,22 @@ approved = true
 agreed = "the lead, 2026-12-28, 17:48"
 
 [[allowed]]
+where = "players.apm, players.player-apm and their lines, in every hour behind a load"
+ours = "orders, time and rate since the line began, as players.clock counts, and no hole in the lines in the hour of the load"
+rust = "all of them since the last load, so each load sets them back to nothing; the hour in which two sessions meet is called not seen"
+why = "People who use f199aa2f00 reported it (`widgets like the apm seem to be glitching out and resetting`). Rust: Seed::RunStart and Carry::Local in crates/native-players/src/apm.rs, build_coverage in crates/dataset/src/commands.rs. Seen in long8 behind 60788115: Germany had 2,593 orders and an hour later 0. The cases: commands/orders-after-reload, pkg/facts/players/played_tests.blood `orders and their rate go over a load`, pkg/campaign/open/load_counts_tests.blood."
+approved = true
+agreed = "the lead, 2026-12-31, 14:20"
+
+[[allowed]]
+where = "players.apm, players.player-apm, where an hour's orders contradict the clock, nobody can tell who gave one, or the clock jumped over hours"
+ours = "that hour is left out with its orders and its time, and the figures behind it stay known"
+rust = "every total of the run is unknown from that hour on"
+why = "The totals go over loads now, so one such hour would make them unknown for the rest of the campaign. In none of the recordings here is there one. The cases: pkg/facts/players/played_tests.blood, `hours that the clock jumped over` and `an hour of which something is unknown`."
+approved = true
+agreed = "the lead, 2026-12-31, 14:40"
+
+[[allowed]]
 where = "every name whose text today's files can't vouch for: a mod of the campaign that was updated or removed since, in names of equipment, ideas, characters, parties, places and all others that go through facts.kit.text_of"
 ours = "the key that the recording holds, marked as known in part, with the reason: `GER_gun` and `a_l_english.yml is unavailable ..`"
 rust = "`not recorded` with the reason, without the key (crates/dataset/src/names.rs:425 withheld_text)"

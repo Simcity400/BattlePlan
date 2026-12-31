@@ -176,6 +176,8 @@ pub struct NotContinued {
     pub reason: str
     /// Whether going on in a new file is the way out.
     pub new_file: bool
+    /// The name of the file that holds what was recorded so far, if it is known.
+    pub earlier: str = ""
 }
 /// What the collector noted about it. Nothing when it noted none, or when the note can't be read whole.
 fn not_continued(places: publish.session.Places) -> Option<NotContinued> needs { std.sys.Fs } {
@@ -769,7 +771,7 @@ priv fn Course.follow(mut course: Course, around: Around, session: Session, even
             around.notice_others(mut others)
             // The collector asks the recording whether it can be gone on with, and the writer is the one that knows.
             if not_continued(course.places) is .Some(refused) && refused.new_file {
-                say("Campaign ${refused.campaign} can't go on in its recording; detaching.")
+                say("Campaign ${refused.campaign} goes on in a new file: ${refused.reason}")
                 course.requested_detach = true
             }
         }

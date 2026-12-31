@@ -31,5 +31,8 @@
  "ships-produced/mix": {"is": "1b30fa9632b6f2749b9f0cfb0647e5433eade3ac8b047c1034c42bf035cc89c6", "allowed": "W4.toml: plain readings and empty cells"},
  "ships-produced/race": {"is": "c04cdd9ea837101c134847eea397881d182f250193a83c2cb18c9f504c20e669", "allowed": "W4.toml: plain readings and empty cells"},
  "ships-produced/table": {"is": "0f6c482947c3ce0b86985a0dc2639d41358265cbbbaa57219cbfe64b011cfd60", "allowed": "sweep-faults-5.toml: Production tables by country and ship type"},
- "world-tension/events": {"is": "730f5b7de95098175a237b01d851088033e2e96c3946e34a7eafab60083ec8de", "allowed": "sweep-faults-5.toml: Spain's world tension events in long8"}
+ "world-tension/events": {"is": "730f5b7de95098175a237b01d851088033e2e96c3946e34a7eafab60083ec8de", "allowed": "sweep-faults-5.toml: Spain's world tension events in long8"},
+ "eapm/table": {"is": "9ad5fb1c3b3d18169b1c1b36c889a9fd163677124c68a36bfa100b12aa437c9d", "allowed": "datasets.toml: players.apm, players.player-apm and their lines, in every hour behind a load"},
+ "eapm/graph": {"is": "8f44554079c4b87b133f98f51b0d7211e139b23d0a8da3b05be31882b2663f26", "allowed": "datasets.toml: players.apm, players.player-apm and their lines, in every hour behind a load"},
+ "eapm/players": {"is": "f3fb59392f4b33e927a78dd3e7c3dd5e7d1a76a2e78e275989a29dc0cc69e15d", "allowed": "datasets.toml: players.apm, players.player-apm and their lines, in every hour behind a load"}
 }

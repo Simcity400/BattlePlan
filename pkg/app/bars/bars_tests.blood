@@ -144,6 +144,15 @@ test "equal names of histories get a number" {
     let labels = history_labels([branch, left.clone(), left])
     assert labels[0] == "Main Branches" && labels[1].ends_with("(1)") && labels[2].ends_with("(2)") && labels[1].starts_with("Left Behind ")
 }
+test "the timeline says when another history reaches further than the shown one" {
+    let shown = settings.campaigns.Branch { id: 3, player_slot: .None, extent: game.time.Extent { first: START, last: START + 30 }, gaps: [], fork: .None, joins: [], main: true }
+    let longer = settings.campaigns.Branch { id: 1, extent: game.time.Extent { first: START, last: START + 24 * 400 }, fork: .Some(START + 10), main: false, ..shown.clone() }
+    let alike = settings.campaigns.Branch { id: 2, fork: .Some(START + 10), main: false, ..shown.clone() }
+    assert reach_elsewhere([shown.clone(), alike.clone()], shown) is .None && reach_elsewhere([shown.clone()], shown) is .None
+    assert reach_elsewhere([shown.clone(), alike.clone(), longer.clone()], shown) == .Some(longer.extent.last)
+    // On the longest one itself nothing is missing.
+    assert reach_elsewhere([shown.clone(), longer.clone()], longer) is .None
+}
 test "names beyond the most are counted" {
     let names: Vec<str> = ["A", "B", "C", "D"]
     assert shown_names(names, 2) == ["A", "B", "+2 More"] && shown_names(names, 4) == names
@@ -274,6 +283,55 @@ test "recordings of the same name say in which folder they lie" {
     let shelf = shelf_of([entry("a"), twin, entry("b")])
     // The list goes by the paths.
     assert [shelf.label(at).to_owned() for at in 0..3] == ["a · recordings", "b", "A · old"]
+}
+/// A part of the campaign that `newest` stands for, with these years from 1936 on.
+priv fn part(name: str, newest: str, from: i32, years: i32) -> settings.library.Entry {
+    let (first, last) = (begin(1_936 + from), begin(1_936 + from + years) - 1)
+    settings.library.Entry { id: settings.campaigns.RecordingId { text: "one" }, part: .Some(settings.library.Part { first, last, opens: (first, last), of: .Some(entry(newest).path), changed: [], hours: [(first, last)] }), ..entry(name) }
+}
+test "the parts of a campaign lie below the file that stands for it" {
+    let shelf = shelf_of([part("a", "c", 0, 4), part("c", "c", 6, 1), entry("d"), part("b", "c", 4, 2)])
+    assert !shelf.is_within(2) && shelf.is_within(0) && shelf.is_within(1) && !shelf.is_within(3)
+    assert shelf.other_parts(2) == [0u64, 1] && shelf.other_parts(0) == [1u64, 2] && shelf.other_parts(3).is_empty()
+    // Nothing stands for them any more once that file is gone.
+    let left = shelf_of([part("a", "c", 0, 4), part("b", "c", 4, 2)])
+    assert !left.is_within(0) && !left.is_within(1)
+}
+test "a file that can’t be read is named for a campaign only by the folder that the recorder made for it" {
+    assert is_named_for("0a-1 (2)", "30612d31") && is_named_for("0a-1 (12)", "30612d31")
+    assert !is_named_for("0a-1", "30612d31") && !is_named_for("0a-2 (2)", "30612d31") && !is_named_for("recordings", "30612d31") && !is_named_for("0a", "30612d31") && !is_named_for(" (2)", "")
+}
+test "the parts of a campaign are nobody’s twins by name" {
+    let newest = settings.library.Entry { path: settings.paths.Path.of("recordings/id (2)/a.battleplan"), ..part("a", "a", 7, 1) }
+    newest.part = .Some(settings.library.Part { first: 1, last: 2, opens: (1, 2), of: .Some(newest.path.clone()), changed: [] })
+    let earlier = part("a", "a", 0, 7)
+    earlier.part = newest.part.clone()
+    let shelf = shelf_of([earlier, newest])
+    assert [shelf.label(at).to_owned() for at in 0..2] == ["a", "a"] && shelf.is_within(0) != shelf.is_within(1)
+}
+priv fn begin(year: i32) -> i32 { game.time.HOUR_EPOCH + year * game.time.weather_period.HOURS_PER_YEAR }
+test "the timeline says which years another recording has" {
+    let shown = game.time.Extent { first: begin(1_943), last: begin(1_944) }
+    let before = OtherPart { path: entry("a").path, name: "a", hours: [(begin(1_936), shown.first + 10)], opens: (1, 2) }
+    let behind = OtherPart { path: entry("b").path, name: "b", hours: [(shown.last, begin(1_947))], opens: (3, 4) }
+    assert years_elsewhere([before.clone()], shown) == "1936–1943 In Another File" && years_elsewhere([behind.clone()], shown) == "1944–1947 In Another File"
+    assert years_elsewhere([before.clone(), behind.clone()], shown) == "1936–1943 In Another File"
+    // Whoever comes from here goes on where the earlier one ends, and where the later one begins.
+    assert before.opens_at(shown) == 2 && behind.opens_at(shown) == 3
+    // Years that no file has are nobody's: 1941 and 1942, and 1945.
+    assert years_elsewhere([OtherPart { hours: [(begin(1_936), begin(1_940) + 5)], ..before.clone() }], shown) == "1936–1940 In Another File"
+    assert years_elsewhere([OtherPart { hours: [(begin(1_946), begin(1_947))], ..behind.clone() }], shown) == "1946–1947 In Another File"
+    // Of two stretches with years between them that nobody recorded the nearer one is told, whether they lie in two files or in one; where they touch they are one.
+    let nearer = OtherPart { hours: [(begin(1_941), begin(1_942))], ..before.clone() }
+    assert years_elsewhere([OtherPart { hours: [(begin(1_936), begin(1_939))], ..before.clone() }, nearer.clone()], shown) == "1941–1942 In Another File"
+    assert years_elsewhere([OtherPart { hours: [(begin(1_936), begin(1_941) - 1)], ..before.clone() }, nearer.clone()], shown) == "1936–1942 In Another File"
+    assert years_elsewhere([OtherPart { hours: [(begin(1_936), begin(1_936) + 59), (begin(1_942), shown.first)], ..before.clone() }], shown) == "1942–1943 In Another File"
+    assert years_elsewhere([], shown) == "" && years_elsewhere([OtherPart { path: entry("c").path, name: "c", hours: [(shown.first + 5, shown.last - 5)], opens: (5, 6) }], shown) == ""
+}
+test "the years of a recording are those in which it has an hour" {
+    assert years_in([(begin(1_936), begin(1_936) + 59), (begin(1_943) + 5, begin(1_944) + 5)]) == "1936, 1943–1944"
+    // Some months without an hour take no year away.
+    assert years_in([(begin(1_936), begin(1_936) + 59), (begin(1_936) + 5_000, begin(1_936) + 5_100), (begin(1_937) + 900, begin(1_937) + 950)]) == "1936–1937" && years_in([]) == ""
 }
 test "a row is lit where something lies over it, but not beside it or between the lists" {
     let bars = Bars.new(false)

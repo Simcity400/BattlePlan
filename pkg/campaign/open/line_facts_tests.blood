@@ -191,7 +191,7 @@ priv fn played_hours(first: i32, through: i32, open_to: Option<i32>) -> facts.pl
 
 /// Compares two answers cell by cell, ignoring `version` and `held`.
 priv fn same_answer(a: facts.kit.Answer, b: facts.kit.Answer) -> bool {
-    a.missing == b.missing && a.population == b.population && a.keys == b.keys && a.figures == b.figures && a.sayings == b.sayings && a.ids == b.ids && a.words == b.words && a.parts == b.parts && a.loose == b.loose && a.note == b.note
+    a.missing == b.missing && a.population == b.population && a.keys == b.keys && a.figures == b.figures && a.sayings == b.sayings && a.ids == b.ids && a.words == b.words && a.parts == b.parts && a.loose == b.loose
 }
 
 /// Compares two charts cell by cell over every whole step and open hour.

@@ -608,7 +608,6 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
     }
     // What is compared with an earlier hour is another figure an hour later, also where nobody recorded the earlier one yet.
     answer.held = if ask.dataset.earlier_hour(ask.at.hour) is .Some(_) { record.hour.Held.at(ask.at.hour) } else { answer.held.and(tables.held(fields)) }
-    if entries[place].lost && ask.dataset.carry() is .Carried { .. } { answer.note = .Some("${ask.dataset.descriptor().title} $NOT_CARRIED") }
     let shown = as_untold(ask.dataset.untold(), move answer)
     shown.unread = tables.unread_of(fields)
     if shown.unread is .None && earlier is .Some(then) { shown.unread = then.unread_of(fields) }
@@ -645,11 +644,8 @@ fn as_untold(untold: Option<Untold>, move answer: facts.kit.Answer) -> facts.kit
     bare.missing = answer.missing.clone()
     bare.population = answer.population.clone()
     bare.held = answer.held
-    bare.note = answer.note.clone()
     bare
 }
-/// The Rust app's words for a count that a line could not take along.
-priv const NOT_CARRIED: str = "counts from the start of this session, not of the branch: what the branch held before the load is not carried into it: This session's value is its own: the session that came before it was not known for certain when it began"
 priv fn rows_taken(ask: Ask, answer: facts.kit.Answer) -> Vec<bool> {
     [ask.which.takes(ask.dataset.country_of(answer, row), ask.dataset.chosen_key(answer, row)) || ask.which.takes(ask.dataset.other_country_of(answer, row), answer.keys[row]) for row in 0..answer.keys.len()]
 }

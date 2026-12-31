@@ -319,6 +319,14 @@ priv fn Held.show_saved(held: Held, path: str) needs { Outside } {
     }
 }
 
+/// The name of the file that holds what was recorded so far, or nothing when the folder can't be read: then the log says why.
+priv fn earlier_file(refused: recorder.session.NotContinued) -> str needs { Outside } {
+    match (try record.settings.recordings_of(refused.folder, refused.campaign)) {
+        .Ok(paths) => return if paths.is_empty() { "" } else { game.text.path_name(paths[paths.len() - 1]) }
+        .Err(why) => std.sys.Stdio.eprintln("Recording: the earlier file of campaign ${refused.campaign} can't be named: ${why.why}")
+    }
+    ""
+}
 /// The campaign's recording could not be gone on with: it goes on in a new file, unless nobody wants it any more.
 priv fn Held.goes_on(held: Held, around: Capturing, refused: recorder.session.NotContinued, is_asked: bool) needs { Outside } fails { publish.Failed } {
     let settings = record.settings.RecorderSettings.load(around.settings) catch { unread => fail publish.Failed { why: "BattlePlan Recorder settings couldn\u{2019}t be read: ${unread.why}" } }
@@ -326,7 +334,8 @@ priv fn Held.goes_on(held: Held, around: Capturing, refused: recorder.session.No
     if !refused.new_file { fail publish.Failed { why: refused.reason.clone() } }
     if recorder.session.goes_on_in(held.exit, around.settings, around.root, refused.folder, refused.campaign)?.new_file {
         std.sys.Stdio.eprintln("Recording: campaign ${refused.campaign} goes on in a new file: ${refused.reason}")
-        held.known.with { mut known => known.course.goes_on_anew(refused) }
+        let told = recorder.session.NotContinued { earlier: earlier_file(refused), ..refused.clone() }
+        held.known.with { mut known => known.course.goes_on_anew(told) }
         held.tell(.Settings)
     }
 }

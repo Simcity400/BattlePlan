@@ -1,8 +1,9 @@
 """Folders of a game in which something is missing or damaged: damaged.py OUT GAME [COMMAND ...]. Prints their paths. On
 Windows two more hold a documentation that this program keeps for itself, whole or its first bytes, while COMMAND runs."""
-import os, pathlib, shutil, subprocess, sys
-out, game = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-shutil.rmtree(out, ignore_errors=True)
+import os, pathlib, subprocess, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "tools" / "blood"))
+import own_folder
+out, game = own_folder.emptied(sys.argv[1], __file__), pathlib.Path(sys.argv[2])
 FILE = 'documentation/dynamic_variables_documentation.md'
 whole = (game / FILE).read_bytes()
 lines = whole.split(b'\n')

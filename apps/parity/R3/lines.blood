@@ -11,7 +11,8 @@ pub fn tell_histories(path: str) -> std.bytes.Bytes needs { record.file.Reading,
     for run in histories.runs {
         let candidates = std.text.join([candidate_text(held) for held in run.candidates], ", ")
         out.push_str("run ${run.run} ${run.first} to ${run.last} live ${run.live} loaded ${optional(run.loaded)} goes on from ${parent_of(run.parent)} ")
-        out.push_str("carried ${run.carried} candidates [$candidates] branch ${optional(run.branch)}\n")
+        let said = recording.runs.any({ own => own.directory.run == run.run && own.directory.start.join is .Some(_) && own.directory.start.carried })
+        out.push_str("carried $said candidates [$candidates] branch ${optional(run.branch)}\n")
     }
     out.push_str("as recorded\n")
     for branch in histories.branches([]) { push_line(mut out, histories, branch, []) }

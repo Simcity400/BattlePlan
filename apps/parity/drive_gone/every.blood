@@ -134,7 +134,6 @@ priv fn Sitting.told(mut sitting: Sitting) -> str needs { Asking } {
                 let said: str = "@$line $hour ${PAGE[at].descriptor().name}"
                 if answer.missing is .Some(why) { said.push(" missing ${why.why}") }
                 if answer.unread is .Some(why) { said.push(" unread $why") }
-                if answer.note is .Some(why) { said.push(" note $why") }
                 for row in rows {
                     said.push(" | ${answer.keys[row.to_u64()].high} ${answer.keys[row.to_u64()].low}")
                     for figures in answer.figures { said.push(" ${figures.units[row.to_u64()]}/${figures.said[row.to_u64()]}") }

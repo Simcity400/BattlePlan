@@ -1,0 +1,129 @@
+/// `parity_other_mods SESSION FIRST COUNT [FIRST COUNT ..]`: the collector's own writer in a session that a real recorder has begun, with the identity that this recorder found out. Hours
+/// count from 1936 on. `parity_other_mods read FILE` prints which hours the file opens with, how many of them have their own value in them, and that of the last one. Prints `written N`, or `refused REASON` once the campaign can't go on in the file that is there; that is left for the recorder as the collector leaves it.
+namespace parity_other_mods
+
+struct Failed { why: str }
+fn failed(why: str) -> Failed { Failed { why: why.clone() } }
+fn line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
+bundle Outside = { publish.Outside, collector.slots.Native }
+
+priv const CAMPAIGN: str = publish.made.CAMPAIGN
+priv const FIRST: i32 = publish.made.FIRST
+priv const COUNTRY: u32 = 7
+
+priv fn hour_of(hour: i32, load: i64, stretch: u64) -> collector.spool.Hour fails { record.Invalid } {
+    let head = collector.spool.Head { campaign: std.bytes.of_str(CAMPAIGN), hour, load_signal: load, world: stretch, lost_before: 0, qpc: 1_000_000 * stretch + hour.to_u64(), stretch }
+    let made = collector.spool.Hour.new(head, .Full)
+    let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
+    clock.hour = hour
+    clock.play_session_started_at = load
+    clock.unit = .Some((hour - FIRST) * 10)
+    made.tell(.Clock, collector.projection.Told<record.tables.domains.world.ClockRow>.Whole([clock]), { move rows => .Clock(rows) })
+    let campaign: record.tables.domains.world.CampaignRow = record.rows.blank_row(uint.U128.ZERO)?
+    campaign.id = std.bytes.of_str(CAMPAIGN)
+    made.tell(.Campaign, collector.projection.Told<record.tables.domains.world.CampaignRow>.Whole([campaign]), { move rows => .Campaign(rows) })
+    let player: record.tables.domains.world.PlayerRow = record.rows.blank_row(uint.U128.ZERO)?
+    player.name = std.bytes.of_str("player 0")
+    made.tell(.Players, collector.projection.Told<record.tables.domains.world.PlayerRow>.Whole([player]), { move rows => .Players(rows) })
+    let own: record.tables.domains.presentation.LocalPlayerRow = record.rows.blank_row(uint.U128.ZERO)?
+    own.country = COUNTRY
+    made.tell(.LocalPlayer, collector.projection.Told<record.tables.domains.presentation.LocalPlayerRow>.Whole([own]), { move rows => .LocalPlayer(rows) })
+    let link: record.tables.domains.world.CountryLinkRow = record.rows.blank_row(uint.U128.from_u32(COUNTRY))?
+    link.canonical_slot = COUNTRY
+    made.tell(.CountryLinks, collector.projection.Told<record.tables.domains.world.CountryLinkRow>.Whole([link]), { move rows => .CountryLinks(rows) })
+    made
+}
+
+/// Who records, as the recorder told its collector, and into which folder.
+priv struct Told { own: record.records.Session, recordings: str }
+priv fn told_in(session: str) -> Told needs { std.sys.Fs } fails { Failed } {
+    let bytes = std.sys.Fs.read(sys.files.join(session, "bin/collector.json")) catch { why => fail failed("$why") }
+    let told = game.json.read(bytes) catch { unread => fail failed(unread.text()) }
+    let encoded: Vec<u8> = []
+    if told.get_view("session_start") is .Some(list) && list is .List { items, .. } { for item in items { encoded.push((item.as_u64() ?? 0).to_u8()) } }
+    let at: u64 = 0
+    let own = record.records.Session.take(encoded, mut at) catch { record.Invalid { why } => fail failed(why) }
+    Told { own, recordings: game.json.text_at(told, "replay_dir") ?? "" }
+}
+/// Whether the files have the hour.
+priv fn write_hour(hour: i32, load: i64, stretch: u64) -> bool needs { Outside } fails { Failed } {
+    let made = hour_of(hour, load, stretch) catch { record.Invalid { why } => fail failed(why) }
+    collector.spool.write_alone(move made)
+}
+/// How many hours were written, until one was not.
+priv fn write_all(hours: [(i32, i32)], load: i64) -> (u64, bool) needs { Outside } fails { Failed } {
+    let written: u64 = 0
+    for at in 0..hours.len() {
+        for step in 0..hours[at].1 {
+            if !write_hour(FIRST + hours[at].0 + step, load + at.to_i64(), at + 1)? { return (written, false) }
+            written += 1
+        }
+    }
+    (written, true)
+}
+priv fn play(session: str, hours: [(i32, i32)]) -> str needs { Outside } fails { Failed } {
+    let told = told_in(session)?
+    let last = collector.spool.open_alone_behind(session, told.recordings, told.own, []) catch { collector.core.Failure { why } => fail failed(why) }
+    let (written, is_whole) = write_all(hours, (told.own.process_start_time % 1_000_003).to_i64() * 10)?
+    let (refused, said) = collector.spool.told_alone()
+    let is_closed = collector.spool.close_alone(.Some(last))
+    if refused is .Some(own) {
+        std.sys.Fs.write(sys.files.join(session, record.witness.NOT_CONTINUED_FILE_NAME), std.bytes.of_str(std.json.encode(own))) catch { why => fail failed("$why") }
+        return "refused ${own.reason}"
+    }
+    if !is_whole || !is_closed { fail failed("only $written hours were written: ${std.text.join(said, "; ")}") }
+    "written $written"
+}
+
+/// `FIRST-LAST FIRST-LAST, N as written`: the hours of the history that a file opens with, and in how many of them stands what was written into them.
+priv fn read_back(path: str) -> str needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open(path, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    let histories = record.hour.Histories.of(on, mut unpacker) catch { why => fail failed(why.text()) }
+    let opened = histories.opening([]) catch { none => fail failed(none.text()) }
+    let .Some(line) = opened else { fail failed("no history") }
+    let (told, right): (Vec<str>, u64) = ([], 0)
+    for stretch in line.stretches {
+        if stretch.first > stretch.last { continue }
+        told.push("${stretch.first - FIRST}-${stretch.last - FIRST}")
+        let .Some(run) = on.run(stretch.run) else { continue }
+        for hour in stretch.first..stretch.last + 1 { if unit_in(on, run, hour) == .Some((hour - FIRST) * 10) { right += 1 } }
+    }
+    "${std.text.join(told, " ")}, $right as written"
+}
+priv fn unit_in(on: record.file.Recording, run: record.file.Run, hour: i32) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } {
+    let read = record.hour.rows(on, record.hour.Kept.nothing(), run, [.Clock], hour)
+    let .Ok(clock) = read[0] else { return .None }
+    if clock.rows.len() != 1 { return .None }
+    let cells = record.rows.Cells.new()
+    let own: record.tables.domains.world.ClockRow = clock.typed(clock.rows[0].to_u64(), mut cells) catch { record.Invalid { .. } => return .None }
+    if own.hour == hour { own.unit } else { .None }
+}
+
+/// Pairs of numbers, or none when one of the words is no number.
+priv fn hours_in(words: [str]) -> Vec<(i32, i32)> {
+    let numbers: Vec<i32> = []
+    for word in words {
+        let number = std.num.parse_i64(word) ?? -1
+        if number < 0 { return [] }
+        numbers.push(number.to_i32())
+    }
+    let hours: Vec<(i32, i32)> = []
+    for at in 0..numbers.len() / 2 { hours.push((numbers[2 * at], numbers[2 * at + 1])) }
+    hours
+}
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let is_read = args.len() == 2 && args[0] == "read"
+    let hours = if args.len() < 3 || args.len() % 2 == 0 { hours_in([]) } else { hours_in(args[1..]) }
+    if hours.is_empty() && !is_read { return 2 }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, collector.slots.Native } {
+        match (if is_read { try read_back(args[1]) } else { try play(args[0], hours) }) {
+            .Ok(said) => line(said)
+            .Err(Failed { why }) => { line("failed $why"); return 1 }
+        }
+    }
+    0
+}

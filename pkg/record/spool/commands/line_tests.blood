@@ -1,0 +1,17 @@
+/// Which hours of a line each branch's commands tell. The hours themselves are cut where the line is made (`campaign.content.pieces_of`).
+namespace record.spool.commands
+
+priv fn piece(branch: u64, first_hour: i32, last_hour: i32, declared: i32, shares_first: bool = false) -> LinePiece { LinePiece { branch, first_hour, last_hour, declared, shares_first, load_session: .None } }
+priv fn hours_of(pieces: [LinePiece]) -> Vec<(i32, i32)> { [command_hours(pieces, at) for at in 0..pieces.len()] }
+
+test "the commands of a line are cut where the line is, so that no hour is told by nobody or twice" {
+    // The save of hour 103 was loaded and the first hours behind it were missed: the line has 103 from the branch before.
+    // What the new one did in 103, if it tells of that at all, is not counted beside it.
+    assert hours_of([piece(1, 101, 103, 101), piece(2, 104, 110, 103)]) == [(101i32, 103i32), (104, 110)]
+    // Nothing was missed: the hour of the save is the new branch's.
+    assert hours_of([piece(1, 101, 102, 101), piece(2, 103, 110, 103)]) == [(101i32, 102i32), (103, 110)]
+    // The last hour was read again, and both tell what was done in it.
+    assert hours_of([piece(1, 101, 103, 101), piece(2, 103, 110, 103, true)]) == [(101i32, 103i32), (103, 110)]
+    // Hours that only the new branch says it had, before it recorded any, are its own.
+    assert hours_of([piece(1, 101, 101, 100), piece(2, 104, 110, 103)]) == [(100i32, 101i32), (103, 110)]
+}

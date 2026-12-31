@@ -35,7 +35,7 @@ pub struct MenuGiven {
 @derive(Copy, Eq)
 enum BoxPress { Button, Details, Dismiss }
 @derive(Eq)
-enum MenuAct { ShowAll, Branch { id: u64, is_shown: bool }, Seek(i32), Join { segment: str, parent: Option<str> }, Save(settings.pages.SaveAs), Tool(draw.acts.MapTool), Aircraft, MapPage, LocateMod(content.layers.Mod), Notice { at: u64, press: BoxPress } }
+enum MenuAct { ShowAll, Branch { id: u64, is_shown: bool }, Seek(i32), Join { segment: str, parent: Option<str> }, Open { path: settings.paths.Path, hour: i32 }, Save(settings.pages.SaveAs), Tool(draw.acts.MapTool), Aircraft, MapPage, LocateMod(content.layers.Mod), Notice { at: u64, press: BoxPress } }
 /// What they remember. `made_of`: what `notices` and `saves` were made of. `is_all_shown`: somebody wanted to see everything that a recording does not hold, which
 /// then counts for every recording.
 pub struct BarMenus {
@@ -80,6 +80,7 @@ fn BarMenus.carry_out(mut menus: BarMenus, what: MenuAct, key: draw.marks.Key, m
         .Branch { id, is_shown } => if !is_shown && shown is .Some(role) { wishes.push(app_wish(.Campaign(role, .ChooseBranch(id)))) }
         .Seek(hour) => if given.app.starting().is_some() { wishes.push(app_wish(.Start(.Date(hour)))) } else { wishes.push(.Playback(.Seek(hour))) }
         .Join { segment, parent } => if shown is .Some(role) { wishes.push(app_wish(.ChooseJoin(settings.app.JoinChosen { role, segment: segment.clone(), parent: parent.clone() }))) }
+        .Open { path, hour } => wishes.push(app_wish(.Launch(settings.app.Launch { hour: .Some(hour), main_branch: true, ..settings.app.Launch.of(path) })))
         .Save(how) => wishes.push(app_wish(.Pages(.Save(how))))
         .Tool(tool) => {
             // The settings of the map take the place of this menu, on the same button.
@@ -411,6 +412,12 @@ fn BarMenus.show_branches(mut menus: BarMenus, mut s: app.menus.Surfaces, given:
 }
 fn BarMenus.branches(mut menus: BarMenus, mut m: app.menus.Menu, key: draw.marks.Key, state: settings.app.App, branches: [settings.campaigns.Branch], current: settings.campaigns.Branch) needs { draw.text.Measure } {
     let all = whole_extent(branches) ?? current.extent
+    // They come first: the words on the button that opens this menu speak of them.
+    let parts: Vec<OtherPart> = if state.campaigns().shown() is .Some(shown) { other_parts(state, shown.recording.path) } else { [] }
+    let unreadable: Vec<str> = if state.campaigns().shown() is .Some(shown) { unreadable_parts(state, shown.recording.id) } else { [] }
+    if !parts.is_empty() || !unreadable.is_empty() { m.boxed(padded(m, ui.flex.column(m.kit.c.menu_item_gap)), { mut m => m.group(OTHER_RECORDINGS) }) }
+    for at in 0..parts.len() { menus.acts.on(m.item(key.child(("part", at)), app.menus.Item { label: "Open ${years_in(parts[at].hours)} · ${parts[at].name}" }), .Open { path: parts[at].path.clone(), hour: parts[at].opens_at(current.extent) }) }
+    for name in unreadable { m.boxed(padded(m, ui.flex.column(0.0)), { mut m => m.wrapped("$name · $UNREADABLE", .Body, m.kit.c.quiet_ink) }) }
     let labels = history_labels(branches)
     m.boxed(padded(m, ui.flex.column(m.kit.c.menu_item_gap)), { mut m => m.group(BRANCHES) })
     let height = m.kit.c.history_row_height

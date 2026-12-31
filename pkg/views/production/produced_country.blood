@@ -1,4 +1,4 @@
-/// Equipment Produced and Ships Produced of one country: every type with its designs, as a table and as a ring.
+/// Military Output and Ships Produced of one country: every type with its designs, as a table and as a ring.
 namespace views.production
 
 const PRODUCED_CHOOSE: str = "Choose a country to see what it produced."
@@ -151,7 +151,7 @@ fn produced_ring(options: views.shared.Options, on: views.shared.Ground, mut wor
     let tree = views.shared.PartTree { format: .Number(value.format.NumberFormat { decimals: 0 }), whole, count_label: .Some(("New Units", .None)) }
     if tree.whole.is_nothing() || tree.whole.is_absent() { tree.empty = .Some(nothing_made(false, branch, !tree.whole.is_zero())) } else { tree.parts = parts }
     let look = views.shared.BreakdownLook {
-        title: "Equipment Produced", label: "Produced", unit: .Some("IC"), scope: .Country { choose: PRODUCED_CHOOSE.clone(), none: NO_RECORD.clone() }, form: .Ring
+        title: "Military Output", label: "Produced", unit: .Some("IC"), scope: .Country { choose: PRODUCED_CHOOSE.clone(), none: NO_RECORD.clone() }, form: .Ring
         basis: "${views.shared.country_row_key(on.world, country.slot)}:$branch", hierarchy: "type"
     }
     views.shared.breakdown_of(on, options, look, move tree)?

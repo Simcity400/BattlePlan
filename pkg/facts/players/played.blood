@@ -19,33 +19,15 @@ pub enum Axis { Real, Game }
 pub fn Axis.choice(axis: Axis) -> str { if axis == .Real { "real" } else { "game" } }
 
 /// What a country or a player had done by the end of an hour, counted from the first hour of the line. `there`: in how many hours it did
-/// anything or was there. The three behind it are how many of those there were in which its time was measured, in which orders or time are
-/// missing, and in which nobody knows whether the game was paused. `broken`: a run that begins in this hour or before it has a jump of the
-/// clock between two hours of play. The time is in ticks of `Played.frequency`. `seat`: which of the line's sightings it is, in their order.
+/// anything or was there, `measured`: in how many its time was measured. An hour in which orders or time are missing counts for nothing, neither
+/// with its orders nor with its time: `incomplete` says how many there were. `pause_unknown`: those and the hours in which nobody knows who gave an
+/// order during a pause. They are left out only of `every`, all orders, `paused`, those during pauses, and `present`, the time with the pauses.
+/// The time is in ticks of `Played.frequency`. `seat`: which of the line's sightings it is, in their order.
 /// `follows`: 0, or that it is there without an order in all the hours that the session at this place, counted from 1, has until the next
 /// entry. `tick`: which of that session's hours this is.
 @derive(Copy)
-struct Stay {
-    hour: i32
-    seat: u32
-    follows: u32
-    tick: u32
-    there: u32
-    measured: u32
-    incomplete: u32
-    pause_unknown: u32
-    broken: i32
-    orders: u32
-    paused: u32
-    unresolved: u32
-    unclassified: u32
-    paused_unresolved: u32
-    running: u64
-    present: u64
-}
-const NO_STAY: Stay = Stay {
-    hour: std.i32.MIN, seat: 0, follows: 0, tick: 0, there: 0, measured: 0, incomplete: 0, pause_unknown: 0, broken: std.i32.MIN, orders: 0, paused: 0, unresolved: 0, unclassified: 0, paused_unresolved: 0, running: 0, present: 0
-}
+struct Stay { hour: i32, seat: u32, follows: u32, tick: u32, there: u32, measured: u32, incomplete: u32, pause_unknown: u32, orders: u32, every: u32, paused: u32, running: u64, present: u64 }
+const NO_STAY: Stay = Stay { hour: std.i32.MIN, seat: 0, follows: 0, tick: 0, there: 0, measured: 0, incomplete: 0, pause_unknown: 0, orders: 0, every: 0, paused: 0, running: 0, present: 0 }
 /// Whose stays they are: a country's slot, and for a player its place in `Played.names`.
 struct Lane { slot: u32, player: u32, stays: Vec<Stay> }
 /// A country that no slot can be given, in these hours. `follows`: as in `Stay`, while the orders are counted.
@@ -119,7 +101,7 @@ pub fn Played.first_awaited(played: Played) -> Option<i32> {
 pub fn Played.of(commands: facts.shared.Commands) -> Played {
     let covered = commands.covered_through()
     let made = Making.new(commands)
-    if commands.refused() is .Some(why) { made.played = Played.none(why.to_owned()) } else if !commands.recorded() { made.played = Played.nothing(.None, false) } else if first_told(commands) is .Some(first) && covered is .Some(last) { made.take_all(commands, first, last) }
+    if commands.refused() is .Some(why) { made.played = Played.none(why.to_owned()) } else if !commands.recorded() { made.played = Played.nothing(.None, false) } else if covered is .Some(last) { made.take_all(commands, commands.covered[0].0, last) }
     for (first, last) in commands.open {
         let from = std.num.max(first, if covered is .Some(own) { own.saturating_add(1) } else { first })
         if from <= last { made.played.awaited.push((from, last)) }
@@ -227,17 +209,6 @@ priv fn Making.take_all(mut made: Making, commands: facts.shared.Commands, first
     for hour in made.hours_of_change(commands, first, last) { made.take_orders(commands, hour) }
     made.settle_unplaced(last.saturating_add(1))
 }
-/// The first hour of which any session tells, as `covered_through` is the last. `covered` leaves out hours in which one session ends and
-/// another begins: somebody who loads again in the first hour of a campaign has two in it.
-priv fn first_told(commands: facts.shared.Commands) -> Option<i32> {
-    let first: Option<i32> = .None
-    for session in commands.sessions {
-        if session.of.spans.is_empty() { continue }
-        let own = std.num.max(session.of.spans[0].hour, session.of.hours.0)
-        first = .Some(std.num.min(own, first ?? own))
-    }
-    first
-}
 /// Lengthens the last stretch of hours by one, or begins another.
 priv fn note_hour(mut hours: Vec<(i32, i32)>, hour: i32) {
     let count = hours.len()
@@ -261,9 +232,10 @@ priv struct Making {
     seats: Vec<u64>
     clock_of: Vec<Option<u64>>
 }
-/// Of a lane: the last hour in which it was seen, and the last in which its time was measured, as far as no entry follows a session.
+/// Of a lane: the last hour in which it was seen, how it stood before that hour, and whether something of the hour is missing, or of its pauses.
 @derive(Copy)
-priv struct Track { seen: i32, measured_at: i32 }
+priv struct Track { seen: i32, before: Stay, is_lost: bool, is_pause_lost: bool }
+priv const NO_TRACK: Track = Track { seen: std.i32.MIN, before: NO_STAY, is_lost: false, is_pause_lost: false }
 /// `from`, `to`: outside of these hours nothing is told of it. `player`: the player's place among the names, once one was given.
 priv struct Sighting { who: u64, sight: u64, from: i32, to: i32, player: Option<u32>, name: str }
 priv fn Making.new(commands: facts.shared.Commands) -> Making {
@@ -491,12 +463,12 @@ priv fn Making.take_orders(mut made: Making, commands: facts.shared.Commands, ho
             if !made.player_at.contains((country, player)) {
                 made.player_at.insert((country, player), made.played.players.len().to_u32())
                 made.played.players.push(Lane { slot: country, player, stays: [] })
-                made.player_tracks.push(Track { seen: std.i32.MIN, measured_at: std.i32.MIN })
+                made.player_tracks.push(NO_TRACK)
             }
             let lane = (made.player_at.get_cloned((country, player)) ?? 0).to_u64()
             let did = Did { hour, seat: seat.to_u32(), counts, is_incomplete, is_pause_unknown: time is .Some(_) && is_pause_unknown }
             let times: Vec<TimeHere> = if time is .Some(own) { [own] } else { [] }
-            add_stay(mut made.played.players[lane], mut made.player_tracks[lane], made.played.sessions, made.played.breaks, made.played.frequency, did, times)
+            add_stay(mut made.played.players[lane], mut made.player_tracks[lane], made.played.sessions, made.played.frequency, did, times)
         }
         let .Some(own_spans) = spans else { continue }
         for country in mut here {
@@ -530,15 +502,15 @@ priv fn Making.take_orders(mut made: Making, commands: facts.shared.Commands, ho
         if !made.country_at.contains(number) {
             made.country_at.insert(number, made.played.countries.len().to_u32())
             made.played.countries.push(Lane { slot: number, player: 0, stays: [] })
-            made.country_tracks.push(Track { seen: std.i32.MIN, measured_at: std.i32.MIN })
+            made.country_tracks.push(NO_TRACK)
         }
         let at = (made.country_at.get_cloned(number) ?? 0).to_u64()
         let did = Did { hour, seat: 0, counts: country.counts, is_incomplete: country.is_incomplete, is_pause_unknown: country.is_pause_unknown }
-        add_stay(mut made.played.countries[at], mut made.country_tracks[at], made.played.sessions, made.played.breaks, made.played.frequency, did, country.times)
+        add_stay(mut made.played.countries[at], mut made.country_tracks[at], made.played.sessions, made.played.frequency, did, country.times)
     }
     // Whoever is not there any more was there last in the hour before.
-    for at in 0..made.country_tracks.len() { end_stay(mut made.played.countries[at], mut made.country_tracks[at], made.played.sessions, hour) }
-    for at in 0..made.player_tracks.len() { end_stay(mut made.played.players[at], mut made.player_tracks[at], made.played.sessions, hour) }
+    for at in 0..made.country_tracks.len() { end_stay(mut made.played.countries[at], made.country_tracks[at], made.played.sessions, hour) }
+    for at in 0..made.player_tracks.len() { end_stay(mut made.played.players[at], made.player_tracks[at], made.played.sessions, hour) }
 }
 /// All of a session's hour, for those who were there throughout; nothing where something of it is missing or it cannot be followed.
 priv fn Making.whole_hour(made: Making, session: facts.shared.TimedOrders, spans: facts.shared.HourSpans, at: u64, hour: i32, is_pause_unknown: bool) -> Option<TimeHere> {
@@ -603,47 +575,38 @@ priv fn Making.player(mut made: Making, seat: u64, id: str, seen: facts.shared.O
 @derive(Copy)
 priv struct Did { hour: i32, seat: u32, counts: facts.shared.OrderCounts, is_incomplete: bool, is_pause_unknown: bool }
 /// Adds an hour to what went before, or to what is there of the same hour. Nothing where the last entry says it already.
-priv fn add_stay(mut lane: Lane, mut track: Track, sessions: [SessionClock], breaks: [(i32, i32)], frequency: u64, did: Did, times: [TimeHere]) {
+priv fn add_stay(mut lane: Lane, mut track: Track, sessions: [SessionClock], frequency: u64, did: Did, times: [TimeHere]) {
     let count = lane.stays.len()
     let last = if count > 0 { lane.stays[count - 1] } else { NO_STAY }
     let is_again = track.seen == did.hour
-    let before = after(last, if is_again { did.hour } else { did.hour - 1 }, sessions)
-    let measured_at = if last.follows != 0 { before.hour } else { track.measured_at }
-    let broken = before.broken
-    if !times.is_empty() && before.measured > 0 {
-        let at = breaks.partition_point({ jump => jump.0 <= did.hour })
-        while at > 0 && breaks[at - 1].0 > measured_at {
-            at -= 1
-            broken = std.num.max(broken, std.num.min(measured_at, breaks[at].1))
-        }
-    }
-    track.seen = did.hour
+    if !is_again { track = Track { seen: did.hour, before: after(last, did.hour - 1, sessions), is_lost: false, is_pause_lost: false } }
     let (follows, tick): (u32, u32) = if times.len() == 1 && !is_again { (times[0].follows, times[0].tick) } else { (0, 0) }
-    if follows != 0 && last.follows == follows && last.seat == did.seat && broken == before.broken && did.counts == facts.shared.NO_ORDERS && !did.is_incomplete { return }
-    track.measured_at = if times.is_empty() { measured_at } else { did.hour }
-    let (running, present, is_whole): (u64, u64, bool) = (0, 0, true)
+    if follows != 0 && last.follows == follows && last.seat == did.seat && did.counts == facts.shared.NO_ORDERS && !did.is_incomplete { return }
+    let (running, present): (u64, u64) = (0, 0)
+    if did.is_incomplete { track.is_lost = true }
     for own in times {
         running = running.saturating_add(ticks_in(own.ticks.playing, own.ticks.frequency, frequency))
         present = present.saturating_add(ticks_in(own.ticks.present, own.ticks.frequency, frequency))
-        if !own.ticks.complete { is_whole = false }
+        if !own.ticks.complete { track.is_lost = true }
     }
+    if track.is_lost || did.is_pause_unknown { track.is_pause_lost = true }
+    let (start, before) = (track.before, if is_again { after(last, did.hour, sessions) } else { track.before })
     let next = Stay {
         hour: did.hour, seat: if is_again { before.seat } else { did.seat }, follows, tick, there: before.there + (if is_again { 0 } else { 1 }), measured: before.measured + (if times.is_empty() { 0 } else { 1 })
-        incomplete: before.incomplete + (if did.is_incomplete || !is_whole { 1 } else { 0 }), pause_unknown: before.pause_unknown + (if did.is_pause_unknown { 1 } else { 0 }), broken
-        orders: add_count(before.orders, did.counts.orders), paused: add_count(before.paused, did.counts.paused), unresolved: add_count(before.unresolved, did.counts.unresolved)
-        unclassified: add_count(before.unclassified, did.counts.unclassified), paused_unresolved: add_count(before.paused_unresolved, did.counts.paused_unresolved)
-        running: before.running.saturating_add(running), present: before.present.saturating_add(present)
+        incomplete: start.incomplete + (if track.is_lost { 1 } else { 0 }), pause_unknown: start.pause_unknown + (if track.is_pause_lost { 1 } else { 0 })
+        orders: if track.is_lost { start.orders } else { add_count(before.orders, did.counts.orders) }, running: if track.is_lost { start.running } else { before.running.saturating_add(running) }
+        every: if track.is_pause_lost { start.every } else { add_count(before.every, did.counts.orders + did.counts.paused) }, paused: if track.is_pause_lost { start.paused } else { add_count(before.paused, did.counts.paused) }
+        present: if track.is_pause_lost { start.present } else { before.present.saturating_add(present) }
     }
     if count > 0 && last.hour == did.hour { lane.stays[count - 1] = next } else { lane.stays.push(next) }
 }
 /// Ends what followed a session, unless it was seen in this hour.
-priv fn end_stay(mut lane: Lane, mut track: Track, sessions: [SessionClock], hour: i32) {
+priv fn end_stay(mut lane: Lane, track: Track, sessions: [SessionClock], hour: i32) {
     let count = lane.stays.len()
     if track.seen == hour || count == 0 || lane.stays[count - 1].follows == 0 { return }
     let last = lane.stays[count - 1]
     let end = Stay { follows: 0, ..after(last, hour - 1, sessions) }
     if end.hour > last.hour { lane.stays.push(end) } else { lane.stays[count - 1] = end }
-    track.measured_at = end.hour
 }
 priv fn add_count(sum: u32, more: u64) -> u32 { sum.saturating_add(std.num.min(more, std.u32.MAX.to_u64()).to_u32()) }
 /// How a stay stands by the end of a later hour, before the next entry. Its `hour` is the last in which it was there.

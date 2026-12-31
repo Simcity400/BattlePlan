@@ -59,6 +59,8 @@ struct Model {
     place_name: str = ""
     country: Vec<CountryChip> = []
     history: str = ""
+    /// Another history or another recording has years that the shown one hasn't, and `history` says so.
+    is_history_shorter: bool = false
     transport: Vec<Transport> = []
     bookmark: str = ""
     actions: PageActions = .None
@@ -138,6 +140,9 @@ fn Model.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Model
     }
     model.put_country(given)
     model.history = history_shown(shown.recording, shown.branch)
+    model.is_history_shorter = reach_elsewhere(shown.recording.branches, shown.branch) is .Some(_)
+    let elsewhere = years_elsewhere(other_parts(state, shown.recording.path), shown.branch.extent)
+    if !elsewhere.is_empty() { model.history = elsewhere; model.is_history_shorter = true }
     model.put_play(state)
     model
 }
@@ -192,8 +197,15 @@ fn Model.put_country(mut model: Model, given: Given) {
     let flag: Option<value.Art> = if given.is_country_pending { .None } else if country.art is .Some(art) { .Some(value.Art.of(art, country.tag)) } else { .Some(value.Art.missing(country.tag, if country.no_art.is_empty() { value.FLAG_NOT_RECORDED } else { country.no_art })) }
     model.country.push(CountryChip { title: if country.is_gone { country.tag.clone() } else { country.title.clone() }, note: if country.is_gone { NOT_AT_THIS_DATE } else { "" }, flag, said: "$ABOUT_COUNTRY: ${country.label}" })
 }
-/// The name of the shown history; nothing when there is only one and nothing is to be said of it.
+/// The last hour of the other histories, where one of them reaches further than this one: whoever loaded an earlier save would take the hours behind it for lost.
+fn reach_elsewhere(branches: [settings.campaigns.Branch], branch: settings.campaigns.Branch) -> Option<i32> {
+    let last = branch.extent.last
+    for other in branches { last = std.num.max(last, other.extent.last) }
+    if last > branch.extent.last { .Some(last) } else { .None }
+}
+/// The name of the shown history, or how far another one reaches; nothing when there is only one and nothing is to be said of it.
 fn history_shown(recording: settings.campaigns.Recording, branch: settings.campaigns.Branch) -> str {
+    if reach_elsewhere(recording.branches, branch) is .Some(last) { return "${years_from(branch.extent.last, last)} In Another Branch" }
     let has_notes = branch.joins.any { join => !(join.evidence is .Confirmed) }
     if recording.branches.len() <= 1 && !has_notes { return "" }
     let labels = history_labels(recording.branches)

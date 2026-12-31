@@ -372,7 +372,7 @@ fn hour_before(parent: record.file.RunDirectory, join: record.hour.Join) -> i32 
 /// Whether no hour lies between the one that is handed over and the line's first in the new run.
 fn follows(handed: i32, from: i32) -> bool { handed.to_i64() + 1 >= from.to_i64() }
 
-/// How a line comes into its run at `stretch`: the join, if the run says that it goes on from the one before.
+/// How a line comes into its run at `stretch`: the join, if what the one before had counted goes on in it.
 fn join_into(line: record.hour.Line, stretch: u64) -> Option<record.hour.Join> {
     let .Some(at) = line.joins.find_index({ join => join.child == line.stretches[stretch].run }) else { return .None }
     let join = line.joins[at]
@@ -397,16 +397,20 @@ fn passage(carry: facts.all.Carry, line: record.hour.Line, stretch: u64, parent:
     let counted_from = if goes_on { std.num.max(here.first, here.began.saturating_add(1)) } else { here.first }
     match carry {
         .Nothing | .Listed => .Anew { lost: false }
-        .Counted => if join is .Some(held) { taken_over(parent, held, seam_of(parent, here.began, held, true), counted_from, is_reread) } else { .Anew { lost: false } }
+        .Counted => {
+            let .Some(held) = join else { return .Anew { lost: false } }
+            taken_over(parent, held, seam_of(parent, here.began, held, true), counted_from, is_reread)
+        }
         .Carried { takes_load_hour } => {
-            let .Some(held) = join else { return .Anew { lost: true } }
+            let .Some(held) = join else { return .Anew { lost: false } }
             taken_over(parent, held, seam_of(parent, here.began, held, takes_load_hour), if takes_load_hour { counted_from } else { here.began }, is_reread)
         }
         // The hour that a line leaves a run at is the one it is shown for, also when the next run read it again. So only hours
         // that no run read lie between.
         .Shown => {
-            let seam: Option<facts.kit.Seam> = if join is .Some(held) { .Some(seam_of(parent, here.began, held, true)) } else { .None }
-            .Over(facts.kit.Handover { at: record.file.RunHour { run: left.run, hour: left.last }, counted_from: here.first, whole: true, joined: follows(left.last, here.first), seam, is_reread })
+            let .Some(held) = join else { return .Anew { lost: false } }
+            let seam = seam_of(parent, here.began, held, true)
+            .Over(facts.kit.Handover { at: record.file.RunHour { run: left.run, hour: left.last }, counted_from: here.first, whole: true, joined: follows(left.last, here.first), seam: .Some(seam), is_reread })
         }
     }
 }

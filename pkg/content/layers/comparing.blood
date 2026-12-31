@@ -287,7 +287,7 @@ priv fn Mount.finish_comparing(mount: Mount, move known: Vec<Comparing>, stop: S
         let layers = mount.layers.clone()
         // `mount.layers` has already run `follow`; restore pre-follow `unproven` so `unmatched_names` sees the same state as `mounted`.
         for layer in mut layers {
-            if recording.identity.loaded.unproven.names(layer) && layer.withheld is .None { layer.unproven = layer.art_unmounted.clone() }
+            if recording.identity.loaded.unproven.names(layer) && layer.withheld is .None && !layer.is_only_looks { layer.unproven = layer.art_unmounted.clone() }
         }
         let changed: Vec<ChangedLayer> = []
         let cmp_lines: Vec<str> = []

@@ -29,6 +29,8 @@ pub struct Layer {
     /// Why nothing of the layer may be read, for one that is recorded and could not be found or read.
     pub withheld: Option<str>
     pub dlc_name: Option<str>
+    /// A DLC of nothing but looks and sound: another version of it can make no fact, name or text wrong.
+    is_only_looks: bool = false
     /// Where what the game knows of this layer comes from.
     pub facts: Facts
     /// The installed layer as hashed, including its portable descriptor for mods.
@@ -46,6 +48,9 @@ pub struct Layer {
     /// The digest of the whole descriptor when it was read.
     priv descriptor_read: Option<[u8; 32]>
 }
+/// `name`: what the game calls it, if the recording says so. `why`: it is there and can't be read.
+@derive(Eq)
+pub struct MissingDlc { pub id: str, pub name: Option<str>, pub why: Option<str> = .None }
 /// What the recording says of a layer's files as a whole: their digest, whether they lay in an archive, and the digest of the pack.
 priv struct RecordedLayer { hash: [u8; 32], archive: bool, pack: [u8; 32] }
 priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> Layer {
@@ -53,6 +58,25 @@ priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> La
 }
 /// How the layer is called when a person reads it.
 pub fn Layer.name(layer: Layer) -> str { layer.display_name.clone() ?? (layer.visual_mod_name.clone() ?? layer.id.clone()) }
+/// Where a DLC keeps how things look and sound.
+priv const LOOKS: [str; 6] = ["gfx", "interface", "portraits", "music", "sound", "wallpaper"]
+/// Whether the path, in small letters, lies there.
+fn is_look(lower: [u8]) -> bool { LOOKS.any({ root => below(lower, root) }) }
+/// Whether a DLC holds nothing but looks and sound, as all of today's do. With any other file nobody knows what it changes.
+fn Layer.holds_only_looks(layer: Layer) -> bool needs { content.Files } {
+    if layer.role != .Dlc { return false }
+    for at in 0..layer.inventory.count() { if !is_look(layer.inventory.lower(at)) && !is_beside(layer.inventory.lower(at)) { return false } }
+    let .Folder(root) = layer.source else { return true }
+    // The inventory has only the folders that are walked.
+    let .Ok(entries) = try sys.files.listing(root) else { return false }
+    for at in 0..entries.len() {
+        let lower = content.parser.lower(entries.name(at))
+        if !(if entries.kind(at) is .File { is_beside(lower) } else { is_look(lower) }) { return false }
+    }
+    true
+}
+/// What lies at the top beside them: the descriptor, its picture and wallpapers, an archive that the descriptor names.
+priv fn is_beside(lower: [u8]) -> bool { std.bytes.find_byte(lower, 0, lower.len(), '/') == lower.len() && [".dlc", ".png", ".zip"].any({ ending => std.bytes.ends_with(lower, ending) }) }
 /// Its folder or archive.
 pub fn Layer.path(layer: Layer) -> str { match layer.source { .Folder(path) => path.clone(), .Archive(path) => path.clone() } }
 /// The files that belong to the recording's identity, sorted by path.
@@ -101,6 +125,9 @@ pub linear struct Mount {
     /// Where the indexes of names lie (`remember_names`): the first is written, the others are only read.
     priv name_caches: Vec<str> = []
     pub lines: Vec<str>
+    /// The recorded DLC whose files are not at hand. A DLC holds only how things look and sound, so they are no layers: what lies beneath answers, as in the
+    /// game of somebody who lacks them.
+    pub missing_dlc: Vec<MissingDlc> = []
     /// The files that the recording carries: one pack or none.
     pub packs: Vec<Pack>
     /// The installed game itself was not compared with the recording's.

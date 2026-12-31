@@ -279,7 +279,7 @@ fn LiveMap.present_window(mut own: LiveMap, picture: map.windows.land_combat.hos
     own.drag_window(under)
     let holder = own.holder()
     let is_other = false
-    own.limits.cut = .None
+    let (before, cut_of) = (std.mem.replace(mut own.limits.cut, .None), std.mem.replace(mut own.limits.cut_of, .None))
     for slot in own.over[0].window_order() {
         let pointer = own.for_one(input, holder, under, .Window(slot))
         if pointer.place is .Some(place) && own.over[0].window_at(place.at) is .Some(other) && other != slot { pointer.place = .None }
@@ -289,9 +289,22 @@ fn LiveMap.present_window(mut own: LiveMap, picture: map.windows.land_combat.hos
             let more = own.over[0].controls.hovers().to_vec()
             own.over[0].windows[slot].drawn.add_hovers(more)
         }
-        if own.is_cut(slot, picture.extent) { own.limits.cut = .Some(own.over[0].windows[slot].title() ?? "") }
+        let selection = own.over[0].windows[slot].shown_selection()
+        let title: Option<str> = if own.is_cut(slot, picture.extent) { .Some(own.over[0].windows[slot].title() ?? "") } else { .None }
+        own.limits.note_cut(title, selection, own.over[0].windows[slot].is_awaited(), before, cut_of)
     }
     is_other
+}
+/// `title`: of a window that has no room now. `is_awaited`: it is being read. `before`, `cut_of`: what was said in the last picture, and of which window. A widget says it below the map, which makes the picture smaller, and the window is read anew for that size:
+/// if the words went meanwhile, the picture would grow and the window be read once more, without end.
+fn ListOfLimits.note_cut(mut limits: ListOfLimits, title: Option<str>, selection: Option<map.reads.combat.Selection>, is_awaited: bool, before: Option<str>, cut_of: Option<map.reads.combat.Selection>) {
+    if title is .Some(_) {
+        limits.cut = title.clone()
+        limits.cut_of = selection
+    } else if limits.cut is .None && before is .Some(_) && cut_of is .Some(_) && cut_of == selection && is_awaited {
+        limits.cut = before.clone()
+        limits.cut_of = cut_of
+    }
 }
 /// Whether the open window has no room in the picture, or reaches out of it.
 fn LiveMap.is_cut(own: LiveMap, slot: u64, extent: [f32; 2]) -> bool {

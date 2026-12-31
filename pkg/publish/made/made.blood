@@ -61,24 +61,32 @@ priv fn journal_beside(path: str) -> str { if path.ends_with(".battleplan") { "$
 
 /// Records them, everything kept and saved. The journal lies beside `path` meanwhile. `facts` is a pack for the session's content.
 pub fn write_recording(path: str, campaign: [u8], segments: [Vec<u8>], facts: Option<Vec<u8>>) needs { publish.Outside } fails { publish.Failed } { let _ = write_while_open(path, campaign, segments, facts, 0, { => () })? }
+/// Another start of the game, added to what the recording has. `source`: the name of its session.
+pub fn add_to_recording(path: str, campaign: [u8], segments: [Vec<u8>], source: str) needs { publish.Outside } fails { publish.Failed } {
+    let opening = publish.live.Opening { path: path.clone(), source: source.clone(), capture: 0, kept: .Newest, is_over: false, rhythm: publish.live.DAILY }
+    let _ = write_by(opening, campaign, segments, .None, 0, { => () })?
+}
 
 /// The same with something done in the middle, once this many records of the journal are written: `opened` opens the recording as a
 /// player would, and the compactions that follow must take nothing from him. Gives back what became of them.
 pub fn write_while_open(path: str, campaign: [u8], segments: [Vec<u8>], facts: Option<Vec<u8>>, after: u64, opened: () -> ()) -> Vec<record.write.CompactionEnd> needs { publish.Outside } fails { publish.Failed } {
-    let folder = journal_beside(path)
+    let opening = publish.live.Opening { path: path.clone(), source: "fixture", capture: 0, kept: .Through(.None), is_over: false, rhythm: publish.live.DAILY }
+    write_by(opening, campaign, segments, facts, after, opened)?
+}
+priv fn write_by(opening: publish.live.Opening, campaign: [u8], segments: [Vec<u8>], facts: Option<Vec<u8>>, after: u64, opened: () -> ()) -> Vec<record.write.CompactionEnd> needs { publish.Outside } fails { publish.Failed } {
+    let folder = journal_beside(opening.path)
     let _ = try std.sys.Fs.remove_tree(folder)
     write_journal(folder, 0, campaign, segments, true)?
     let pace = record.session.Pace.new()
     let installed = content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }
-    let done = try write_out(path, folder, publish.live.Lent { pace, beside: .None, installed }, facts, after, opened)
+    let done = try write_out(opening, folder, publish.live.Lent { pace, beside: .None, installed }, facts, after, opened)
     pace.close()
     let ended = (move done)?
     std.sys.Fs.remove_tree(folder) catch { error => fail failed(std.text.show(error)) }
     ended
 }
 
-priv fn write_out(path: str, folder: str, lent: publish.live.Lent, facts: Option<Vec<u8>>, after: u64, opened: () -> ()) -> Vec<record.write.CompactionEnd> needs { publish.Outside } fails { publish.Failed } {
-    let opening = publish.live.Opening { path: path.clone(), source: "fixture", capture: 0, kept: .Through(.None), is_over: false, rhythm: publish.live.DAILY }
+priv fn write_out(opening: publish.live.Opening, folder: str, lent: publish.live.Lent, facts: Option<Vec<u8>>, after: u64, opened: () -> ()) -> Vec<record.write.CompactionEnd> needs { publish.Outside } fails { publish.Failed } {
     let writer = publish.live.LiveWriter.open(opening, lent) catch { why => fail failed(why.text()) }
     defer writer.close()
     let journal = record.journal.Journal.open(folder, 0, true)

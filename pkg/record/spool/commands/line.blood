@@ -15,15 +15,16 @@ pub struct LinePiece {
     pub load_session: Option<u64>
 }
 
-/// The hours of which each piece's commands count.
+/// The hours of which each piece's commands count: those that the line takes from it, and before them the ones that its branch says it began with, as far as
+/// the piece before does not have them.
 priv fn command_hours(pieces: [LinePiece], at: u64) -> (i32, i32) {
     let piece = pieces[at]
-    let last = piece.last_hour
-    if at + 1 < pieces.len() {
-        let next = pieces[at + 1]
-        last = std.num.min(last, if next.shares_first { next.first_hour } else { next.declared.saturating_sub(1) })
+    let first = std.num.min(piece.declared, piece.first_hour)
+    if at > 0 {
+        let left = pieces[at - 1].last_hour
+        first = std.num.max(first, if piece.shares_first { left } else { left.saturating_add(1) })
     }
-    (std.num.min(piece.declared, piece.first_hour), last)
+    (first, piece.last_hour)
 }
 
 /// The tick from which a load took time: the last one of the world before, when nothing is missing between the two.

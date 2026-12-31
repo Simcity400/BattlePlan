@@ -33,7 +33,7 @@ test "a campaign goes on where its recording ends, and only with the same sessio
         history.put(Known { campaign: CAMPAIGN, refused: .None, prior: [a_prior(a_session())?], lease: .None })
         let changed = a_session()
         changed.identity.language = "l_german"
-        assert beginning(mut history, CAMPAIGN, changed) == "$CAMPAIGN: existing campaign replay has different content (new file)"
+        assert beginning(mut history, CAMPAIGN, changed) == "$CAMPAIGN: existing campaign replay has different content: language changed (new file)"
         let conflicting = a_session()
         conflicting.process_id = 5
         assert beginning(mut history, CAMPAIGN, conflicting) == "$CAMPAIGN: same process session has conflicting collector or content metadata (new file)"

@@ -1,0 +1,180 @@
+/// Which files are parts of one campaign, on made-up ones. Hours count from the first one recorded.
+namespace app.turn
+
+const GERMANY: u32 = 7
+const ITALY: u32 = 9
+/// What one file holds: starts of the game, each with its number, the hour it begins at, and how many hours it plays. `faster_from`: from this hour on more happened in the game than in
+/// the others', so its counters stand higher.
+priv struct Filed { name: str, starts: Vec<(u64, i32, i32)>, name_of_campaign: str = publish.made.CAMPAIGN, country: Option<u32> = .Some(GERMANY), units: Option<i32> = .Some(0), mod_version: u8 = 1, faster_from: Option<i32> = .None, players: u32 = 1, looks_on: bool = false, others_in: Option<u32> = .None, named_from: u32 = 0 }
+
+priv fn session_of(id: u64, mod_version: u8) -> record.records.Session {
+    let own = publish.made.a_session(id)
+    own.process_start_time = 134_000_000_000_000_000 + id
+    own.identity.mods = [record.identity.Mod { id: "1521695605", display_name: "Road To 56", declared_version: "1", hash: [mod_version; 32] }]
+    own
+}
+/// Writes the files and says of each which one stands for all its parts: `a in b`, or `a` alone.
+priv fn told_of(folder: str, files: [Filed]) -> str needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused } {
+    let paths: Vec<str> = []
+    for file in files {
+        let path = game.text.join_path(folder, "${file.name}.battleplan")
+        for at in 0..file.starts.len() {
+            let (id, begins, count) = file.starts[at]
+            let stretch = publish.made.Stretch { branch: at + 1, first: publish.made.FIRST + begins, count, load: if begins == 0 { 0 } else { id.to_i64() }, players: file.players, looks_on: file.looks_on, others_in: file.others_in, named_from: file.named_from, country: file.country, units: file.units }
+            let played: Vec<publish.made.Stretch> = [stretch]
+            if file.faster_from is .Some(hour) {
+                played = [publish.made.Stretch { count: hour - begins, ..stretch }, publish.made.Stretch { first: publish.made.FIRST + hour, count: begins + count - hour, goes_on: true, units: .Some(9_000), began: .Some(stretch.first), ..stretch }]
+            }
+            let segments: Vec<Vec<u8>> = [publish.made.segment_in(file.name_of_campaign, session_of(id, file.mod_version), played)?]
+            publish.made.add_to_recording(path, std.bytes.of_str(file.name_of_campaign), segments, "session-$id")?
+        }
+        paths.push(path)
+    }
+    order_told(files, campaign.open.parts_among(paths, record.write.Stop.new()))
+}
+priv fn order_told(files: [Filed], parts: [Option<campaign.open.Covered>]) -> str {
+    let out: Vec<str> = []
+    for at in 0..parts.len() {
+        let own = files[at].name.clone()
+        if parts[at] is .Some(part) { if part.of is .Some(newest) { own = "$own in ${files[newest].name}" } } else { own = "$own ?" }
+        out.push(own)
+    }
+    std.text.join(out, ", ")
+}
+/// Checks what is said of these files, in this order and in the other one.
+priv fn check_files(files: [Filed], expected: str) needs { publish.Outside, std.sys.Env } fails { publish.Failed, record.Invalid, record.frame.Refused, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("together")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    assert told_of(folder.path(), files)? == expected
+}
+priv const ANOTHER_ONE: str = "0123abcd-0123-4567-89ab-999999999999"
+priv fn first_years() -> Filed { Filed { name: "a", starts: [(100, 0, 60)] } }
+
+test "a campaign that goes on with another version of a mod is one, over a gap that nobody recorded as well" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], mod_version: 2 }], "a in b, b in b")?
+        check_files([first_years(), Filed { name: "b", starts: [(200, 90, 20)], mod_version: 2 }], "a in b, b in b")?
+    }
+}
+test "three files in a row are one campaign, whatever order they are listed in" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([Filed { name: "c", starts: [(300, 90, 20)], mod_version: 3 }, first_years(), Filed { name: "b", starts: [(200, 59, 32)], mod_version: 2 }], "c in c, a in c, b in c")?
+    }
+}
+test "a file that begins with an earlier save goes on from the one that has its hour" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(200, 20, 80)], mod_version: 2 }], "a in b, b in b")?
+    }
+}
+test "another campaign is another one, even with the same country, hours and mods" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], name_of_campaign: ANOTHER_ONE }], "a, b")?
+    }
+}
+test "a copy is no part, and neither is one that somebody recorded on in" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(100, 0, 60)] }], "a, b")?
+        check_files([first_years(), Filed { name: "b", starts: [(100, 0, 80)] }], "a, b")?
+    }
+}
+test "a file from an autosave goes on from the one that was played some days past it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([Filed { faster_from: .Some(50), ..first_years() }, Filed { name: "b", starts: [(200, 50, 30)], mod_version: 2 }], "a in b, b in b")?
+        // Before the save it had to be the same game all the same.
+        check_files([Filed { faster_from: .Some(40), ..first_years() }, Filed { name: "b", starts: [(200, 50, 30)], mod_version: 2 }], "a, b")?
+    }
+}
+test "a new file that was begun while the game ran on is a part" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(100, 60, 20)] }], "a in b, b in b")?
+    }
+}
+test "what another player recorded of the same campaign is no part, nor what doesn’t say whose it is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], country: .Some(ITALY) }], "a, b")?
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], country: .None }], "a, b")?
+    }
+}
+test "a file whose game stands behind the earlier one by its own counters is no part of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([Filed { name: "a", starts: [(100, 0, 60)], units: .Some(5_000) }, Filed { name: "b", starts: [(200, 59, 20)] }], "a, b")?
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], units: .None }], "a, b")?
+    }
+}
+test "which file stands for all goes by what goes on from what, and not by a clock that was wrong" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([Filed { name: "a", starts: [(300, 0, 60)] }, Filed { name: "b", starts: [(200, 59, 20)] }], "a in b, b in b")?
+    }
+}
+test "what goes on from a file and from its copy alike goes on from the file, and from neither once both were played on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "copy", starts: [(100, 0, 60)] }, Filed { name: "b", starts: [(200, 59, 20)] }], "a in b, copy, b in b")?
+        // Somebody loaded another save in each of them.
+        check_files([Filed { name: "a", starts: [(100, 0, 60), (110, 60, 5)] }, Filed { name: "copy", starts: [(100, 0, 60), (120, 60, 5)] }, Filed { name: "b", starts: [(200, 59, 20)] }], "a, copy, b")?
+    }
+}
+test "a part that begins with a save of the first file, behind another part, is of the same campaign" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(200, 40, 40)], mod_version: 2 }, Filed { name: "c", starts: [(300, 50, 20)], mod_version: 3 }], "a in c, b in c, c in c")?
+    }
+}
+test "a copy of the second part is no part, and takes nothing from what it was copied from" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], mod_version: 2 }, Filed { name: "copy", starts: [(200, 59, 20)], mod_version: 2 }], "a in b, b in b, copy")?
+        // An older copy of a file that was played on.
+        check_files([first_years(), Filed { name: "copy", starts: [(200, 59, 20)], mod_version: 2 }, Filed { name: "long", starts: [(200, 59, 40)], mod_version: 2 }], "a in long, copy, long in long")?
+        // Somebody loaded an earlier save in one of the two.
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], mod_version: 2 }, Filed { name: "copy", starts: [(200, 59, 20), (300, 20, 20)], mod_version: 2 }], "a in copy, b, copy in copy")?
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20), (400, 30, 20)], mod_version: 2 }, Filed { name: "copy", starts: [(200, 59, 20), (300, 20, 20)], mod_version: 2 }], "a, b, copy")?
+    }
+}
+test "the same save loaded twice, each time with other mods, is one campaign in three files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], mod_version: 2 }, Filed { name: "c", starts: [(300, 59, 30)], mod_version: 3 }], "a in c, b in c, c in c")?
+    }
+}
+test "two people who play one country, or somebody who looks on, are not taken for one player" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([Filed { players: 2, ..first_years() }, Filed { name: "b", starts: [(200, 30, 20)], players: 2 }], "a, b")?
+        check_files([first_years(), Filed { name: "b", starts: [(200, 30, 20)], looks_on: true }], "a, b")?
+    }
+}
+test "a game whose file was moved away while it ran goes on in a part, and in no copy" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(100, 60, 20)] }], "a in b, b in b")?
+    }
+}
+test "two people who swapped their countries are not taken for one player, and one who changed his name is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let (before, after) = (Filed { players: 2, others_in: .Some(ITALY), ..first_years() }, Filed { name: "b", starts: [(200, 59, 20)], players: 2, others_in: .Some(ITALY) })
+        check_files([before.clone(), after.clone()], "a in b, b in b")?
+        check_files([before.clone(), Filed { named_from: 1, ..after.clone() }], "a, b")?
+        check_files([before, Filed { named_from: 5, ..after }], "a in b, b in b")?
+    }
+}
+test "a file says which hours nobody recorded" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("stretches")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        assert told_of(folder.path(), [Filed { name: "a", starts: [(100, 0, 60), (110, 900, 20), (120, 910, 30)] }])? == "a"
+        let found = campaign.open.parts_among([game.text.join_path(folder.path(), "a.battleplan")], record.write.Stop.new())
+        assert found[0] is .Some(own) && own.hours == [(publish.made.FIRST, publish.made.FIRST + 59), (publish.made.FIRST + 900, publish.made.FIRST + 939)]
+    }
+}
+test "a campaign that stood apart because of a copy is one again once the copy is gone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("apart")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let files = [Filed { name: "a", starts: [(100, 0, 60), (110, 60, 5)] }, Filed { name: "copy", starts: [(100, 0, 60), (120, 60, 5)] }, Filed { name: "b", starts: [(200, 59, 20)] }]
+        assert told_of(folder.path(), files)? == "a, copy, b"
+        let entries: Vec<settings.library.Entry> = []
+        for file in files { entries.push(settings.library.Entry { id: settings.campaigns.RecordingId { text: "one" }, path: settings.paths.Path.of(game.text.join_path(folder.path(), "${file.name}.battleplan")), name: file.name, unread: .None }) }
+        let known = parts_found(entries, record.write.Stop.new())
+        assert known.len() == 3 && known.all({ late => late.entry.part is .Some(part) && part.of is .None })
+        let left: Vec<settings.library.Entry> = [late.entry.clone() for late in known if late.entry.name != "copy"]
+        let all: Vec<settings.library.Entry> = [late.entry.clone() for late in known]
+        assert parts_found(all, record.write.Stop.new()).is_empty()
+        let again = parts_found(left, record.write.Stop.new())
+        assert again.len() == 2 && again.all({ late => late.entry.part is .Some(part) && part.of is .Some(newest) && newest == left[1].path })
+    }
+}

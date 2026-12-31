@@ -284,6 +284,76 @@ test "a recorded mod that is not there is noticed when it comes" {
     }
 }
 
+test "a DLC that is not installed takes nothing with it but its own files, and is noticed when it comes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-without-dlc")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game"
+        put("$game/dlc/dlc001_one/files/gfx/flags/GER.tga", "flag of the DLC")?
+        for carries in [false, true] {
+            let (identity, bytes) = if carries { carried_in(root)? } else { recorded_in(root)? }
+            std.sys.Fs.rename("$game/dlc/dlc001_one", "$root/aside")?
+            let mount = mounted_again(root, identity, bytes)?
+            let layers = mount.layers()
+            let fact = try layers.read("common/ideas/a.txt")
+            let covered_flag = try layers.read_art_file("gfx/flags/GER.tga")
+            let own_flag = try layers.read_art_file("gfx/flags/ONE.tga")
+            let listed = try layers.listed("common/ideas/", ".txt")
+            let names = try layers.dlc_names()
+            let (whole, withheld, before) = (try mount.as_recorded(), mount.names_withheld.clone(), try mount.admit())
+            let here = try layers.dlc_here()
+            let told: Vec<str> = []
+            mount.append_changes(mut told)
+            let said: u64 = 0
+            for line in told { if line.contains("One") { said += 1 } }
+            let moved = try std.sys.Fs.rename("$root/aside", "$game/dlc/dlc001_one")
+            let after = try mount.validate()
+            let _ = mount.close()
+            moved?
+            assert fact is .Ok(_) && listed is .Ok(paths) && paths.len() == 2
+            // What lies beneath answers, as in the game of somebody who lacks the DLC; what only the DLC has is not there.
+            assert covered_flag is .Ok(.Mounted { bytes: flag, .. }) && flag.view_of() == b"flag"
+            assert own_flag is .Ok(.Missing)
+            // The campaign had it, and what asks for that goes on hearing so.
+            assert names is .Ok(all) && all.contains("One") && all.contains("Two")
+            assert withheld is .None && before is .Ok(_) && after is .Err(_)
+            assert carries || whole is .Ok(_)
+            // How things look is asked of what is at hand.
+            assert here is .Ok(some) && !some.contains("One") && some.contains("Two")
+            assert said == 1
+        }
+    }
+}
+
+test "another version of a DLC that holds only looks withholds nothing, and one that holds facts does" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        for extra in ["", "common/ideas/dlc.txt", "script/later.txt", "facts.txt"] {
+            let holds_facts = extra != ""
+            let folder = std.r#test.TempDir.with_prefix("battleplan-other-dlc")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            let own = "$root/steamapps/common/Game/dlc/dlc001_one/files"
+            if holds_facts { put("$own/$extra", "ideas = { d = 1 }")? }
+            let (identity, bytes) = recorded_in(root)?
+            put("$own/gfx/flags/ONE.tga", "another")?
+            let mount = mounted_again(root, identity, bytes)?
+            let flag = try mount.layers().read_art_file("gfx/flags/ONE.tga")
+            let (whole, withheld) = (try mount.as_recorded(), mount.names_withheld.clone())
+            let told: Vec<str> = []
+            mount.append_changes(mut told)
+            let said: u64 = 0
+            for line in told { if line.starts_with("Another version is installed here: One.") { said += 1 } }
+            let _ = mount.close()
+            assert flag is .Ok(.Mounted { bytes: shown, .. }) && shown.view_of() == b"another"
+            assert (whole is .Ok(_)) == !holds_facts && said == (if holds_facts { 0u64 } else { 1u64 })
+            assert holds_facts || withheld is .None
+        }
+    }
+}
+
 /// A path from the top of a drive.
 fn at(path: str) -> str { if std.os.target() is .Windows { "C:\\${path.replace("/", "\\")}" } else { "/$path" } }
 /// Who watches these folders; `*` behind one stands for all below it.

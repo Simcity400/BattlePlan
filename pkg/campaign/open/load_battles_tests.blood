@@ -32,7 +32,7 @@ priv fn men_lost_by(own: Fought, hour: i32) -> i64 { (hour - own.began).to_i64()
 priv fn longs_of(list: [u64]) -> Vec<u8> { let bytes = std.bytes.Bytes.new(); for own in list { bytes.push_u64_le(own) }; bytes.into_vec() }
 priv fn shorts_of(list: [u32]) -> Vec<u8> { let bytes = std.bytes.Bytes.new(); for own in list { bytes.push_u32_le(own) }; bytes.into_vec() }
 
-/// `left`: a run that doesn't say that it goes on from the one before.
+/// `left`: a run that can't go on from the one before by the game's own counters, though its recorder offers no better one.
 priv fn write_battles(path: str, left: Option<u32>, omitted: Option<u64> = .None) needs { record.write.Writing } fails { record.write.NotWritten } {
     let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
     let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
@@ -43,7 +43,9 @@ priv fn write_battles(path: str, left: Option<u32>, omitted: Option<u64> = .None
         let (first, last, from) = RUNS[run.to_u64()]
         let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
         if from is .Some(parent) {
-            start.join = .Some(record.file.Parent { run: parent, hour: first, evidence: 0 })
+            let before = record.file.Parent { run: parent, hour: first, evidence: if left == .Some(run) { 4 } else { 0 } }
+            start.join = .Some(before)
+            if left == .Some(run) { start.candidates.push(before) }
             start.carried = left != .Some(run)
             start.loaded = .Some(first)
         }
@@ -60,7 +62,7 @@ priv fn write_battles(path: str, left: Option<u32>, omitted: Option<u64> = .None
         let sides = declared(mut writer, at, side, [side.field("attacker_primary"), side.field("attacker_secondary"), side.field("defender_primary"), side.field("defender_secondary")])?
         let losses = declared(mut writer, at, progress, [progress.field("attacker_manpower_loss"), progress.field("defender_manpower_loss")])?
         for hour in first..last + 1 {
-            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64() * 3)])?
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64() * (if left == .Some(run) { 2 } else { 3 }))])?
             for (country, slot, tag) in [(GERMANY, 5u64, "GER"), (POLAND, 6, "POL"), (ITALY, 7, "ITA")] {
                 let holder = writer.runs[at].states[holders].born(record.file.Key { high: country.to_u64() << 32, low: (slot << 32) | country.to_u64() })?
                 writer.runs[at].states[holders].set(holder, facts.kit.HOLDING_READS[0].column, .Bytes(std.bytes.of_str(tag)))?
