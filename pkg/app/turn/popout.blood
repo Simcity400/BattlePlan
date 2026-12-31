@@ -443,7 +443,7 @@ fn App.popped_box(a: App, sample: game.time.Sample) -> Option<MapBox> {
     let box = draw.Area.of(0, bar, shape.size.width, shape.size.height)
     let area = shrunk(draw.marks.Rect.of(0.0, bar.to_f32(), shape.size.width.to_f32(), shape.size.height.to_f32()), scale)
     let rate: Option<f64> = if shape.screen is .Some(at) && at.to_u64() < a.shell.screens.len() && a.shell.screens[at.to_u64()].rate > 0.0 { .Some(a.shell.screens[at.to_u64()].rate) } else { .None }
-    .Some(MapBox { at: .PopOut, box, area, sample: held_over(sample, a.state.map_unrecorded()), is_led: shape.focused, follows: true, scale: shape.scale, rate })
+    .Some(MapBox { at: .PopOut, box, area, sample: held_over(sample, a.state.map_unrecorded(), a.comes_back(.None)), is_led: shape.focused, follows: true, scale: shape.scale, rate })
 }
 /// In whole pixels, and one line of the map is always left.
 fn bar_height(pixels: f32, shape: window.Shape) -> u32 { if shape.full_screen { 0 } else { std.num.min(pixels.round().max(0.0).to_u32(), shape.size.height.saturating_sub(1)) } }

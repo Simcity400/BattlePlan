@@ -131,6 +131,9 @@ pub fn SnowShown.release(shown: SnowShown) needs { wgpu.Gpu } {
 
 priv fn SnowHour.same_as(hour: SnowHour, other: SnowHour) -> bool { hour.provinces == other.provinces && hour.edges == other.edges && hour.knows_as(other) }
 
+/// What nobody knew has no look to fade from: an hour that knows other provinces is shown at once, or land would stay hatched for as long as the game keeps a picture.
+fn SnowHour.fades_from(hour: SnowHour, before: SnowHour) -> bool { before.unknown.is_empty() || hour.knows_as(before) }
+
 /// Whether other cells are unknown now.
 fn SnowHour.copy_from(mut hour: SnowHour, other: SnowHour) -> bool {
     hour.provinces.clear()
@@ -154,7 +157,7 @@ priv fn SnowHour.know_all(mut hour: SnowHour) {
 
 /// Takes the snow of another hour. `jumps` says that time did not run there: after a jump, in a drag and for a single picture.
 pub fn SnowShown.take(mut shown: SnowShown, hour: SnowHour, jumps: bool) {
-    let anew = jumps || shown.is_empty || shown.is_bare
+    let anew = jumps || shown.is_empty || shown.is_bare || !hour.fades_from(shown.now)
     shown.is_bare = false
     let had = if shown.next.is_empty() { shown.now.refresh } else { shown.next[0].refresh }
     if !anew && had == hour.refresh {
