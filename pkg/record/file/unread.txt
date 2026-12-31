@@ -353,6 +353,7 @@ pkg/collector/core/runtime.blood between write write_end: the spool writer repor
 pkg/collector/spool/spool.blood between between_with finish finish_with lend take_turn write write_with: the spool writer reports NotBegun or Progress.failed and preserves the existing recording
 pkg/map/input/asking.blood LiveMap.settle_here: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/asking.blood LiveMap.answer_click: it checks the file itself, and a task answers the click
+pkg/map/input/at_pointer.blood LiveMap.look_under_pointer: only looks which figures lie under the pointer, as LiveMap.click_ground does. MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/battle.blood read_battle: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/carrying.blood LiveMap.carry_out LiveMap.carry_with LiveMap.click_ground LiveMap.click_map LiveMap.click_through: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/jobs.blood AheadKind.any own_province LiveMap.settle MapJob.look_and_work MapJob.run MapJob.work MapJob.work_in_turn battle_with_pictures do_job do_with MapQueue.work card_made click_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table

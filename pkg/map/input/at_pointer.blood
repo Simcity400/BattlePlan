@@ -1,0 +1,187 @@
+/// What a press where the pointer rests would be answered, worked out before anybody presses: the press itself then waits for no row and no picture.
+///
+/// The map asks the very question that a press there asks (`ClickAsk`), which changes nothing, and writes the window that the answer opens. A press works out its own question as ever; only when that is the same one, of the same hour, by the
+/// same hand and with the same units selected, it takes both over. So nothing here has to be thrown away in time: what no longer fits is never asked for.
+namespace map.input
+
+/// So long, in seconds, the pointer has to rest. A hand that only crosses the map asks for nothing.
+priv const RESTS: f64 = 0.06
+
+struct AtPointer {
+    /// Where the pointer is, and since when.
+    at: Option<[f32; 2]> = .None
+    since: f64 = 0.0
+    is_looked: bool = false
+    /// What a press there would ask: one or none.
+    press: Vec<Press> = []
+    told: Vec<map.input.clicks.ClickTold> = []
+    window: Vec<map.windows.land_combat.host.WindowHour> = []
+    /// Which window has just got it, until it is laid out in the same turn.
+    filled: Option<u64> = .None
+    /// With which pictures and flags it was laid out unseen.
+    laid_with: Option<(u64, u64)> = .None
+    /// Whether each of the two was asked for, and by which job the last one.
+    is_told_asked: bool = false
+    is_window_asked: bool = false
+    ticket: u64 = 0
+    /// With which parts of the still map: with another one a press may be told something else.
+    parts: u64 = 0
+}
+/// A marker of a battle names its window by itself, the ground has to be asked.
+enum PressOn { Ground(map.input.clicks.ClickAsk), Battle(map.reads.combat.Selection) }
+struct Press { shown: Shown, on: PressOn }
+
+/// Whatever makes an open window older makes this older too, its job that is still under way as well: a file that was laid anew, another history or country, a part of the still map that has come. The pointer rests on, so it is looked at again at once.
+fn LiveMap.forget_at_pointer(mut own: LiveMap) {
+    own.under_way.retain({ held => held.asked != .AtPointer })
+    own.at_pointer = AtPointer { at: own.at_pointer.at, since: own.at_pointer.since, parts: own.at_pointer.parts }
+}
+/// Before a turn hears its clicks.
+fn LiveMap.check_at_pointer(mut own: LiveMap, parts: u64) {
+    if own.at_pointer.parts == parts { return }
+    own.at_pointer.parts = parts
+    own.forget_at_pointer()
+}
+/// Looks once what lies under a pointer that has come to rest. In the turn that hears the input, behind the clicks.
+fn LiveMap.look_under_pointer(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow) needs { MapTurning } {
+    if own.at is .Film(_) { return }
+    let at: Option<[f32; 2]> = if own.ear.at is .Some(place) && !own.steering.is_captured() && !own.eye.is_free() && !own.is_over_window(place) { .Some(place) } else { .None }
+    if at != own.at_pointer.at {
+        own.at_pointer.at = at
+        own.at_pointer.since = now.seconds
+        own.at_pointer.is_looked = false
+    }
+    let .Some(place) = at else { return }
+    if own.at_pointer.is_looked { return }
+    // The next picture looks again: without one nobody would come back here.
+    own.is_restless = true
+    if now.seconds - own.at_pointer.since < RESTS { return }
+    own.at_pointer.is_looked = true
+    let .Some(question) = own.question() else { return }
+    let sprites = given.world.sprites() catch { map.hour.Withheld { .. } => return }
+    let hit = own.over[0].hit(given.world, sprites.window_art(.None, .None), own.to_interface(place))
+    let on: PressOn = match hit {
+        .Some(.LandBattle(which)) => .Battle(own.over[0].counters.battles.hits[which.to_u64()].selection)
+        .Some(.SeaBattle(which)) => .Battle(own.over[0].counters.canvas.hits.battles[which.to_u64()].selection)
+        // Counters, bases and missions select something, and open no window.
+        .Some(_) => return
+        .None => {
+            let pixels: [f32; 2] = [place[0] * now.scale, place[1] * now.scale]
+            let province: Option<u32> = if own.view_[0].pick(given.world, pixels) is .Some(ground) { ground.province } else { .None }
+            // What it can't tell the press says.
+            let untold: Vec<str> = []
+            let met = own.figures_at(given, source, pixels, mut untold)
+            .Ground(map.input.clicks.ClickAsk { what: .Ground { province, met: move met }, by: own.click_by(question.shown.viewer, false, false), selected: own.selected.clone() })
+        }
+    }
+    let press = Press { shown: question.shown, on: move on }
+    if own.at_pointer.press.len() == 1 && own.at_pointer.press[0].is_same(press) { return }
+    own.at_pointer = AtPointer { at, since: own.at_pointer.since, is_looked: true, press: [move press], parts: own.at_pointer.parts }
+}
+/// The next of its two jobs. Asked for only while nobody waits for anything, and ended by whatever is asked for behind it (`MapJob.peeks`).
+fn LiveMap.ask_at_pointer(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
+    if own.at_pointer.press.is_empty() || !own.rests || !own.is_shown_whole || own.is_asked(.AtPointer) { return .None }
+    if own.awaits_window || own.awaits_click(true) || own.at_pointer.press[0].shown != question.shown { return .None }
+    if !given.world.is_compared() || !given.world.parts.awaits(steps_of_a_state()).is_empty() { return .None }
+    let selection: Option<map.reads.combat.Selection> = match own.at_pointer.press[0].on {
+        .Battle(battle) => .Some(battle)
+        .Ground(ask) => {
+            if own.at_pointer.told.is_empty() {
+                if own.at_pointer.is_told_asked { return .None }
+                own.at_pointer.is_told_asked = true
+                own.at_pointer.ticket = own.ticket(.AtPointer)
+                return .Some(MapJob { peeks: true, ..MapLane.Telling.job(own.at_pointer.ticket, .Click { ask: ask.clone(), at: question.shown.at }) })
+            }
+            if own.at_pointer.told[0].window is .Open(opened) { .Some(opened) } else { .None }
+        }
+    }
+    let .Some(opens) = selection else { return .None }
+    let steps: Vec<map.world.Step> = []
+    add_selection_steps(opens, mut steps)
+    if !given.world.parts.awaits(steps).is_empty() { return .None }
+    let slot = window_of(opens)
+    // It is written again as long as pictures come for it, as a window ahead is.
+    let still = map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_))
+    let has_more = own.at_pointer.window.len() == 1 && own.at_pointer.window[0].is_lacking && own.at_pointer.window[0].still != still
+    if own.at_pointer.is_window_asked && !has_more || own.over[0].windows[slot].selection == .Some(opens) { return .None }
+    let (.Some(screen), .Some(seen)) = (own.limits.on_screen, own.seen(source)) else { return .None }
+    if screen.at != question.shown.at { return .None }
+    let ask = own.over[0].windows[slot].ask_ahead(opens, own.choices.options.country, own.choices.options.fog, own.choices.counter_settings().nato)
+    own.at_pointer.is_window_asked = true
+    own.at_pointer.ticket = own.ticket(.AtPointer)
+    .Some(MapJob { peeks: true, ..MapLane.Telling.job(own.at_pointer.ticket, .Window { ask: move ask, seek: screen.seek, seen: move seen }) })
+}
+/// One of the two answers. Those of a place that the pointer has left since are dropped.
+fn LiveMap.take_at_pointer(mut own: LiveMap, ticket: u64, move told: JobTold) {
+    if ticket != own.at_pointer.ticket { return }
+    match move told {
+        .Click(answer) => own.at_pointer.told = [move answer]
+        // The designs whose picture it lacks are asked for only once it is open.
+        .Window(made) => if made.designs.is_empty() {
+            own.at_pointer.window = [move made]
+            own.at_pointer.laid_with = .None
+        }
+        // Somebody wanted the lane.
+        .Ahead(_) => if own.at_pointer.is_window_asked { own.at_pointer.is_window_asked = false } else { own.at_pointer.is_told_asked = false }
+        _ => ()
+    }
+    own.is_restless = true
+}
+/// Lays the window out once that nobody has opened yet, and again with each picture that has come for it: flags, bars and small icons are looked for only then, and the first picture that shows it would wait for them. In the turn, behind the
+/// windows that are open; what it lacks is asked for like that of any window (`ask_for_pictures`).
+fn LiveMap.lay_ahead(mut own: LiveMap, picture: map.windows.land_combat.host.WindowPicture) needs { sys.maths.C, sys.maths.C64 } {
+    // Until the pictures that it names are there it would look for these once more, as if somebody saw it.
+    if own.at_pointer.window.is_empty() || own.at_pointer.window[0].is_lacking { return }
+    let stamp = (picture.art_stamp, picture.flags())
+    if own.at_pointer.laid_with == .Some(stamp) { return }
+    own.at_pointer.laid_with = .Some(stamp)
+    own.at_pointer.window[0].lay_unseen(picture, mut own.over[0].walk)
+    own.is_restless = true
+}
+/// Answers a press at once where its question was asked already. True: it is done.
+fn LiveMap.answer_ahead(mut own: LiveMap, ask: map.input.clicks.ClickAsk, question: Question) -> bool {
+    if own.at_pointer.press.is_empty() || own.at_pointer.told.is_empty() { return false }
+    let held: view Press = own.at_pointer.press[0]
+    let is_it = held.shown == question.shown && held.on is .Ground(before) && is_same_ask(before, ask)
+    if !is_it { return false }
+    let told = own.at_pointer.told.remove(0) catch { std.NotFound {} => return false }
+    own.at_pointer.is_told_asked = false
+    own.take_click(move told)
+    true
+}
+/// The window that has just been opened gets what was written for it. Its own ask says whether it is the same.
+fn LiveMap.fill_opened(mut own: LiveMap, selection: map.reads.combat.Selection) {
+    let slot = window_of(selection)
+    let .Some(screen) = own.limits.on_screen else { return }
+    own.at_pointer.is_window_asked = false
+    let made = own.at_pointer.window.remove(0) catch { std.NotFound {} => return }
+    let asked = own.over[0].windows[slot].ask(own.choices.options.country, own.choices.options.fog, own.choices.counter_settings().nato)
+    // Two asks count as the same whatever is chosen in the window of an air region (`WindowAsk.eq`), and this one was written before the last choice perhaps.
+    if asked is .Some(ask) && ask == made.ask && ask.air == made.ask.air && made.at == screen.at {
+        made.seek = screen.seek
+        own.over[0].windows[slot].offer(move made)
+        own.at_pointer.filled = .Some(slot)
+    }
+}
+/// A window that had been written before it was pressed for stands in the very picture that hears the press. The windows are laid out before the clicks are heard, so this one would come a picture later.
+fn LiveMap.show_filled(mut own: LiveMap, picture: map.windows.land_combat.host.WindowPicture) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let .Some(slot) = own.at_pointer.filled else { return false }
+    own.at_pointer.filled = .None
+    let _ = own.over[0].windows[slot].show(own.limits.on_screen)
+    own.over[0].windows[slot].present(picture, mut own.over[0].walk)
+}
+priv fn Press.is_same(press: Press, other: Press) -> bool {
+    if press.shown != other.shown { return false }
+    match press.on {
+        .Battle(battle) => other.on is .Battle(own) && own == battle
+        .Ground(ask) => other.on is .Ground(own) && is_same_ask(own, ask)
+    }
+}
+/// Only of the ground. Whatever is selected counts each change.
+priv fn is_same_ask(ask: map.input.clicks.ClickAsk, other: map.input.clicks.ClickAsk) -> bool {
+    let is_same_place = ask.what is .Ground { province, met } && other.what is .Ground { province: own_province, met: own_met } && province == own_province && met == own_met
+    let (by, own): (view map.input.clicks.ClickBy, view map.input.clicks.ClickBy) = (ask.by, other.by)
+    let is_same_hand = by.mode == own.mode && by.viewer == own.viewer && by.recorded == own.recorded && by.shift == own.shift && by.ctrl == own.ctrl && by.is_pinned == own.is_pinned && by.hears == own.hears
+    let (chosen, others): (view map.counters.base.Chosen, view map.counters.base.Chosen) = (ask.selected.chosen, other.selected.chosen)
+    is_same_place && is_same_hand && chosen.units.version == others.units.version && chosen.air.version == others.air.version && chosen.fleets.version == others.fleets.version && ask.selected.outline == other.selected.outline
+}

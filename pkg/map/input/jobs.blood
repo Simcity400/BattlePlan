@@ -422,7 +422,7 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
     done
 }
 /// Whether it answers what a hand has just done on the screen.
-fn MapJob.is_for_hand(job: MapJob) -> bool { job.opens || job.what is .Click { .. } | .Targets { .. } }
+fn MapJob.is_for_hand(job: MapJob) -> bool { !job.peeks && (job.opens || job.what is .Click { .. } | .Targets { .. }) }
 /// What a hand has asked for goes before everything: it gets a processor as soon as the picture itself does, also on a computer that is full.
 priv fn MapJob.work_in_turn(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) -> MapDone needs { MapWorking } {
     let level: Option<sys.process.Standing> = if job.is_for_hand() { files.level } else { .None }
@@ -485,15 +485,21 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             // Of the windows only that of an air region tells losses that a pass has cleared away.
             let rosters = if ask.selection is .AirRegion(_) | .Raid(_) | .RaidReport(_) { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
             bench.layouts.fit(given.world.basis().interface, seen.extent)
-            let made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), files), files.scripts, ask)
+            // One that nobody has opened yet (`LiveMap.ask_at_pointer`) gives way, and its pictures hold up no others.
+            let way: Option<view map.base.GiveWay> = if ask.is_unseen { files.way } else { .None }
+            let made = bench.windows.read(map.windows.land_combat.host.WindowGiven { way, ..window_given(seen, rosters, for_windows(given, bench.layouts), files) }, files.scripts, ask)
             let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
-            if files.takes_both && move made.lacked() is .Some(more) {
+            if !map.base.gives_way(way) && files.takes_both && move made.lacked() is .Some(more) {
                 // The steps told below are those of the second writing alone.
                 if files.marks is .Some(own) { own.at({ => "map window, before its pictures: ${bench.took()}" }) }
-                bench.bring_pictures(given, files, move more, mut brought)
+                more.for_later = ask.is_unseen
+                // Reading pictures can't be broken off: for one that nobody waits for a few at a time, and it is asked for again when these have come (`LiveMap.ask_at_pointer`).
+                if ask.is_unseen { bench.bring_some(given, files, move more, mut brought) } else { bench.bring_pictures(given, files, move more, mut brought) }
                 // Once more with them, before anybody has seen it: a round between the two costs a picture.
-                if brought.len_linear() != 0 { made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), MapFiles { coming: .Some(brought[0]), ..files }), files.scripts, ask) }
+                if brought.len_linear() != 0 { made = bench.windows.read(map.windows.land_combat.host.WindowGiven { way, ..window_given(seen, rosters, for_windows(given, bench.layouts), MapFiles { coming: .Some(brought[0]), ..files }) }, files.scripts, ask) }
             }
+            if map.base.gives_way(way) { return MapDone.with(ticket, .Ahead(false)).and_pictures(move brought) }
+            made.ask.is_unseen = false
             made.seek = seek
             if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
             MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
@@ -877,9 +883,10 @@ pub fn MapQueue.new() -> MapQueue {
 }
 /// Never waits: 0.3 us. Behind `end` it is kept for the next round.
 pub fn MapQueue.put(queue: MapQueue, move job: MapJob) {
-    if job.peeks { job.behind = queue.asked.load(.Acquire) } else {
+    // A window that is written ahead at rest gives way to everything, what the pointer rests on (it peeks too) above all.
+    if job.what is .Ahead { .. } { job.behind = queue.asked.load(.Acquire) } else {
         // Counted before the word: a lane that takes the word back in between sees the number (`make_way`).
-        let _ = queue.asked.fetch_add(1, .AcqRel)
+        job.behind = queue.asked.fetch_add(1, .AcqRel) + 1
         queue.way.ask(true)
     }
     let sent = match job.lane { .Telling => queue.telling.try_send(move job), .Cards => queue.cards.try_send(move job), .Scripts => queue.scripts.try_send(move job), .Making => queue.making.try_send(move job), .Hours => queue.hours.try_send(move job) }

@@ -36,6 +36,7 @@ priv fn LiveMap.follow_counters(mut own: LiveMap, given: map.view.MapGiven, sour
 priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, extent: [i32; 2], flags: Vec<(u64, map.gui.sprites.CountryFlags)>) -> bool needs { MapTurning } {
     let sprites = given.world.sprites() catch { _ => return false }
     if own.over[0].painters.is_empty() { return false }
+    own.check_at_pointer(given.world.parts.version)
     let basis = given.world.basis()
     let shown_flags: Option<view map.gui.sprites.CountryFlags> = if flags.is_empty() { .None } else { .Some(flags[0].1) }
     let flag_stamp: u64 = if flags.is_empty() { 0 } else { flags[0].0 }
@@ -90,6 +91,9 @@ priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: m
     }
     own.take_interface_sounds()
     own.click_through(given, source, now, controls_acts(own.over[0].controls), under, told.is_ping)
+    if own.show_filled(picture) { is_other = true }
+    own.look_under_pointer(given, source, now)
+    own.lay_ahead(picture)
     if was_open != own.over[0].open_windows() { is_other = true }
     own.press_keys(given, now)
     is_other || !under.is_empty()
@@ -567,6 +571,7 @@ fn LiveMap.hold_click(mut own: LiveMap, move what: map.input.clicks.ClickWhat, m
     }
     let by = own.click_by(question.shown.viewer, mods.shift, mods.ctrl)
     let ask = map.input.clicks.ClickAsk { what: move what, by: move by, selected: own.selected.clone() }
+    if place is .None && own.answer_ahead(ask, question) { return }
     own.clicked = .Some(HeldClick { ask: move ask, place, question })
 }
 fn LiveMap.click_by(own: LiveMap, viewer: Option<u32>, shift: bool, ctrl: bool) -> map.input.clicks.ClickBy {
@@ -667,6 +672,7 @@ fn LiveMap.begin_map_click(mut own: LiveMap, hit: Option<map.input.clicks.MapHit
         _ => return false
     }
     own.over[0].open_window(selection, .Some(point))
+    own.fill_opened(selection)
     true
 }
 fn LiveMap.click_raid(mut own: LiveMap, raid: map.raids.RaidHit, point: [f32; 2], mods: window.input.Mods) {
@@ -706,7 +712,10 @@ fn LiveMap.take_click(mut own: LiveMap, move told: map.input.clicks.ClickTold) {
     own.selected.chosen.air.version = std.num.max(own.selected.chosen.air.version, air) + 1
     own.selected.chosen.fleets.version = std.num.max(own.selected.chosen.fleets.version, fleets) + 1
     match window {
-        .Open(selection) => if own.over[0].windows[window_of(selection)].selection != .Some(selection) { own.over[0].open_window(selection, own.limits.opener) }
+        .Open(selection) => if own.over[0].windows[window_of(selection)].selection != .Some(selection) {
+            own.over[0].open_window(selection, own.limits.opener)
+            own.fill_opened(selection)
+        }
         .Close => if own.over[0].windows[MAIN_WINDOW].selection is .Some(.State(_)) | .Some(.NavalRegion(_)) { own.over[0].windows[MAIN_WINDOW].close() }
         .Keep | .Refused(_) => {}
     }

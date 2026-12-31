@@ -47,6 +47,7 @@ fn LiveMap.show_input(mut own: LiveMap, shown: Option<Shown>) {
             own.refuse("${click_name(held.ask.what)}: $why")
         }
         own.forget_questions()
+        own.forget_at_pointer()
     }
     if shown is .Some(now) {
         // Keep the last known viewer through a gap. Only that country can resume its list.
@@ -194,7 +195,10 @@ fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view
         let ticket = own.ticket(.Cursors)
         return .Some(MapLane.Making.job(ticket, .Cursors))
     }
-    if question is .Some(ask) { own.ask_ahead(given, source, ask) } else { .None }
+    let .Some(ask) = question else { return .None }
+    // What the pointer lies on is pressed sooner than anything else.
+    if own.ask_at_pointer(given, source, ask) is .Some(job) { return .Some(move job) }
+    own.ask_ahead(given, source, ask)
 }
 /// One window of each kind that nobody sees, once behind an opening: the first of a campaign reads definitions, temperatures and pictures that all others have then, and nobody is to wait for that one. Only while the hour stands and nobody waits for
 /// anything; whatever a hand asks for ends it (`MapQueue.put`). It is written on the lane and in the room of the windows that somebody opens.
@@ -520,7 +524,7 @@ fn LiveMap.take_done(mut own: LiveMap, given: map.view.MapGiven, move done: MapD
         if received is .Err(why) { fault = .Some(why.clone()) }
         for note in notes { own.note_fault(note) }
     }
-    for one in move told { own.take_told_job(ticket, move one) }
+    for one in move told { if asked == .AtPointer { own.take_at_pointer(ticket, move one) } else { own.take_told_job(ticket, move one) } }
     for one in not_done {
         own.take_refusal(asked, one, still)
         if one.lost { fault = .Some(wgpu.CardFault { why: one.why.clone(), lost: true }) }
