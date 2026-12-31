@@ -626,8 +626,7 @@ priv fn take_ground(given: MapGiven, slot: HourSlot, hour: HourShown, mode: map.
     let snow = taken.is_new(slot, .Snow)
     for own in mut passes.snow {
         if snow || (step.is_other && !step.goes_on) {
-            let lies: view map.ground.SnowHour = if slot.out(.Snow) is .Some(out) { out.snow[0].hour } else { hour.no_snow }
-            own.take(lies, !step.goes_on)
+            if slot.out(.Snow) is .Some(out) { own.take(out.snow[0].hour, !step.goes_on) } else { own.lacks() }
         }
         own.advance(times.gliding)
     }
