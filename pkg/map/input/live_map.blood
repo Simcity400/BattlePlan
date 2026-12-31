@@ -73,6 +73,8 @@ pub linear struct LiveMap {
     rests: bool = false
     /// Whether a battle or map window is waiting to appear, so heavy background map models and scripts yield to its sprites.
     awaits_window: bool = false
+    /// The job that finds what a click on the ground opens, until the one that writes that window is in line behind it (`LiveMap.ask_behind_click`).
+    opens_behind: Option<u64> = .None
     /// The window for which this turn has asked rows because somebody has clicked, and how long its picture may wait for them.
     rows_for: Option<u64> = .None
     rows_wait: map.view.SoughtWait = map.view.SoughtWait {}
@@ -149,7 +151,7 @@ struct HeldClick { ask: map.input.clicks.ClickAsk, place: Option<map.raids.Offer
 /// A sound of the interface. `control`: what was clicked, so that a second click begins it anew.
 struct Heard { effect: str, control: Option<u64>, order: u64 }
 @derive(Copy, Eq)
-enum AskedFor { Click, Raid, Card, Pointer, Window(u64), Names, NextHour, Scripts, Models, Passes, Shape, Sprites, Cursors, Ahead, AtPointer }
+enum AskedFor { Click, Raid, Card, Pointer, Window(u64), Names, NextHour, Scripts, Models, Passes, Shape, Sprites, Cursors, Ahead, AtPointer, Behind }
 /// A job that was handed out and has not come back. `question`: of those that ask about the picture on the screen.
 @derive(Copy, Eq)
 struct UnderWay { ticket: u64, asked: AskedFor, question: Option<Question> = .None }

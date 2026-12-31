@@ -2,7 +2,7 @@
 namespace map.input
 
 /// Questions about the picture that the user looks at. Work on the still map lives across clicks and hours.
-fn AskedFor.is_input(asked: AskedFor) -> bool { asked is .Click | .Raid | .Window(_) | .Card | .Pointer | .Names }
+fn AskedFor.is_input(asked: AskedFor) -> bool { asked is .Click | .Raid | .Window(_) | .Card | .Pointer | .Names | .Behind }
 fn LiveMap.question(own: LiveMap) -> Option<Question> {
     let shown = own.shown?
     .Some(Question { map_number: own.number, shown, click: own.click, through: shown.at.hour })
@@ -186,6 +186,7 @@ fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view
     let question: Option<Question> = if own.shown is .Some(screen) && screen.matches(source) && !own.view_[0].leaves_hour() { own.question() } else { .None }
     if question is .Some(ask) {
         if own.ask_for_click(source) is .Some(job) { return .Some(move job) }
+        if own.ask_behind_click(given, source, ask) is .Some(job) { return .Some(move job) }
         if own.ask_for_raid(source, ask) is .Some(job) { return .Some(move job) }
         if own.ask_for_window(given, source, ask) is .Some(job) { return .Some(move job) }
         if own.ask_for_card(given, source, ask) is .Some(job) { return .Some(move job) }
@@ -270,7 +271,7 @@ pub fn LiveMap.pays_to_wait(own: LiveMap, begun: u64, now: MapNow, is_begun: boo
 pub fn LiveMap.sought_room(own: LiveMap, begun: u64, beat: u64, pays: bool) -> u64 { if own.awaits_sought() { own.view_[0].sought_room(begun, beat, pays) } else { 0 } }
 /// Whether the rows of a window that somebody has clicked were asked for in this turn, and whether somebody is still at them: the picture waits for them so many nanoseconds more. Behind the wait, also where there was none: `ends_rows_wait`.
 pub fn LiveMap.is_rows_due(own: LiveMap) -> bool { own.rows_for is .Some(_) }
-pub fn LiveMap.awaits_rows(own: LiveMap) -> bool { if own.rows_for is .Some(slot) { std.slice.any(own.under_way, { held => held.asked == .Window(slot) }) } else { false } }
+pub fn LiveMap.awaits_rows(own: LiveMap) -> bool { if own.rows_for is .Some(slot) { std.slice.any(own.under_way, { held => held.asked == .Window(slot) || held.asked == .Behind }) } else { false } }
 pub fn LiveMap.rows_room(own: LiveMap, begun: u64) -> u64 { own.rows_wait.room(std.perf.now_ns(), begun, 0, true) }
 pub fn LiveMap.ends_rows_wait(mut own: LiveMap) {
     own.rows_for = .None
@@ -318,7 +319,35 @@ fn LiveMap.ask_for_click(mut own: LiveMap, source: map.view.Source) -> Option<Ma
         return own.ask_for_targets(source, .Click, question, place)
     }
     let ask = held.ask.clone()
-    .Some(own.input_job(.Click, question, .Click { ask, at: question.shown.at }))
+    let is_ground = ask.what is .Ground { .. }
+    let job = own.input_job(.Click, question, .Click { ask, at: question.shown.at })
+    own.opens_behind = if is_ground { .Some(job.ticket) } else { .None }
+    .Some(move job)
+}
+/// The window of what a click on the ground opens, asked for in the turn that hears the click and before anybody knows which one it is: the lane does it right behind the job that finds that out. Else a whole turn lies between the two, 20 to
+/// 45 ms while time plays. Where the click opens none, or the one that is open, it does nothing.
+fn LiveMap.ask_behind_click(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
+    let .Some(click) = own.opens_behind else { return .None }
+    own.opens_behind = .None
+    if !own.under_way.any({ held => held.ticket == click }) || own.is_asked(.Behind) || !own.designs.is_empty() || own.lacks_design_files(given) { return .None }
+    if !given.world.is_compared() || !given.world.parts.awaits(steps_of_a_state()).is_empty() { return .None }
+    let (.Some(screen), .Some(seen)) = (own.limits.on_screen, own.seen(source)) else { return .None }
+    if screen.at != question.shown.at || screen.seek != question.shown.seek { return .None }
+    let (asks, open): (Vec<map.windows.land_combat.host.WindowAsk>, Vec<Option<map.reads.combat.Selection>>) = ([], [])
+    for slot in [MAIN_WINDOW, AIR_WINDOW] {
+        asks.push(own.over[0].windows[slot].ask_ahead(.State(0), own.choices.options.country, own.choices.options.fog, own.choices.counter_settings().nato))
+        open.push(own.over[0].windows[slot].selection)
+    }
+    let job = own.input_job(.Behind, question, .Behind { click, asks: move asks, open: move open, seek: screen.seek, seen: move seen })
+    job.opens = true
+    .Some(move job)
+}
+/// It came behind the answer to its click, which has opened the window. Like what was written at the pointer it counts only for the very same ask.
+fn LiveMap.take_behind_click(mut own: LiveMap, move told: JobTold) {
+    let .Window(made) = move told else { return }
+    let slot = window_of(made.ask.selection)
+    let asked = own.over[0].windows[slot].ask(own.choices.options.country, own.choices.options.fog, own.choices.counter_settings().nato)
+    if asked is .Some(ask) && ask == made.ask && ask.air == made.ask.air { own.take_told_job(0, .Window(move made)) }
 }
 /// The targets of a province with what the raids against them need, once both are there for the hour that is shown: all of that hour, or no list.
 fn LiveMap.ask_for_targets(mut own: LiveMap, source: map.view.Source, asked: AskedFor, question: Question, place: map.raids.OfferPlace) -> Option<MapJob> {
@@ -342,6 +371,11 @@ fn LiveMap.ask_for_window(mut own: LiveMap, given: map.view.MapGiven, source: ma
     // Until the ground shows the hour that the window waits for, nobody knows who looks at it.
     let .Some(screen) = own.limits.on_screen else { return .None }
     if screen.at != question.shown.at || screen.seek != question.shown.seek { return .None }
+    // Somebody is writing it already.
+    if own.under_way.any({ held => held.asked == .Behind && held.question is .Some(before) && before.click == question.click }) {
+        for slot in [MAIN_WINDOW, AIR_WINDOW] { if own.over[0].windows[slot].awaits_first() && own.over[0].windows[slot].selection is .Some(selection) { own.wait_for_rows_of(slot, selection) } }
+        return .None
+    }
     let order = own.over[0].window_order()
     for slot in [order[1], order[0]] {
         if !own.over[0].windows[slot].is_open() || own.is_asked(.Window(slot)) { continue }
@@ -517,6 +551,8 @@ fn LiveMap.answers(own: LiveMap, asked: AskedFor, rows: AnswerRows) -> bool {
         .Click => own.clicked is .Some(held) && rows.what == (if held.place is .Some(place) { RowsOf.Targets(place) } else { RowsOf.Click })
         .Raid => !own.details.is_empty() && rows.what == .Targets(map.raids.OfferPlace { group: own.details[0].group, icon: own.details[0].province })
         .Window(slot) => own.over[0].windows[slot].selection is .Some(selection) && rows.what == .Window(selection)
+        // Nothing, where the click has opened another window or none.
+        .Behind => rows.what is .Window(selection) && own.over[0].windows[window_of(selection)].selection == .Some(selection)
         .Names => rows.what == .Names
         .Card => rows.what == .Card && !own.card.asked.is_empty()
         .Pointer => rows.what == .Pointer && !own.march.asked.is_empty()
@@ -552,7 +588,7 @@ fn LiveMap.take_done(mut own: LiveMap, given: map.view.MapGiven, move done: MapD
         if received is .Err(why) { fault = .Some(why.clone()) }
         for note in notes { own.note_fault(note) }
     }
-    for one in move told { if asked == .AtPointer { own.take_at_pointer(ticket, move one) } else { own.take_told_job(ticket, move one) } }
+    for one in move told { if asked == .AtPointer { own.take_at_pointer(ticket, move one) } else if asked == .Behind { own.take_behind_click(move one) } else { own.take_told_job(ticket, move one) } }
     for one in not_done {
         own.take_refusal(asked, one, still)
         if one.lost { fault = .Some(wgpu.CardFault { why: one.why.clone(), lost: true }) }

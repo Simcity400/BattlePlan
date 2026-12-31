@@ -400,3 +400,30 @@ test "map question: a battle whose time is dragged has one read in the lane" {
         assert is_free
     }
 }
+
+test "a window that was written behind its click counts for the window that this click has opened, and for no other" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        live.show_input(.Some(shown_at(1_010, 7)))
+        let .Some(shown) = live.shown else { assert false; return }
+        let on_screen = map.windows.land_combat.host.OnScreen { at: shown.at, seek: shown.seek }
+        let told: Vec<bool> = []
+        // The click opens this state; another one; this one, but something else was opened in between.
+        for (opens, other) in [(3u32, false), (4, false), (3, true)] {
+            live.over[0].windows[MAIN_WINDOW].close()
+            let ask = live.over[0].windows[MAIN_WINDOW].ask_ahead(.State(0), live.choices.options.country, live.choices.options.fog, live.choices.counter_settings().nato)
+            ask.selection = .State(3)
+            ask.is_unseen = false
+            if other { live.over[0].windows[MAIN_WINDOW].open(.State(5), .None) }
+            live.over[0].windows[MAIN_WINDOW].open(.State(opens), .None)
+            told.push(live.answers(.Behind, AnswerRows { what: .Window(.State(3)) }))
+            live.take_behind_click(.Window(empty_window(ask, shown)))
+            let _ = live.over[0].windows[MAIN_WINDOW].show(.Some(on_screen))
+            told.push(!live.over[0].windows[MAIN_WINDOW].awaits_first())
+        }
+        let ring = wgpu.Ring.new()
+        live.close(mut ring)
+        ring.close()
+        assert told == [true, true, false, false, true, false]
+    }
+}

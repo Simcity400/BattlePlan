@@ -135,6 +135,8 @@ enum JobWhat {
     Pointer { ask: PointerAsk, seen: JobSeen }
     /// `seek`: the jump that it is read after.
     Window { ask: map.windows.land_combat.host.WindowAsk, seek: u64, seen: JobSeen }
+    /// The window of what the click before it has opened, written like one that was asked for. `asks`: for each place of a window what it will be asked for there, whatever its selection; `open`: what stands there now.
+    Behind { click: u64, asks: Vec<map.windows.land_combat.host.WindowAsk>, open: Vec<Option<map.reads.combat.Selection>>, seek: u64, seen: JobSeen }
     Names(JobSeen)
     /// A window of this kind that nobody sees (`LiveMap.ask_ahead`).
     Ahead { kind: AheadKind, at: record.file.RunHour, seen: JobSeen }
@@ -160,6 +162,7 @@ fn JobWhat.label(what: JobWhat) -> str {
         .Card { .. } => "card"
         .Pointer { .. } => "pointer"
         .Window { .. } => "window"
+        .Behind { .. } => "window behind a click"
         .Names(_) => "names"
         .Ahead { .. } => "window ahead"
         .NextHour(_) => "next hour"
@@ -222,7 +225,7 @@ fn JobWhat.reads_hours(what: JobWhat) -> bool { what is .NextHour(_) || what.hou
 fn JobWhat.hour(what: JobWhat) -> Option<record.file.RunHour> {
     match what {
         .Click { at, .. } | .Ahead { at, .. } => .Some(at)
-        .Targets { seen, .. } | .Card { seen, .. } | .Pointer { seen, .. } | .Window { seen, .. } | .Names(seen) => .Some(seen.moment.at)
+        .Targets { seen, .. } | .Card { seen, .. } | .Pointer { seen, .. } | .Window { seen, .. } | .Behind { seen, .. } | .Names(seen) => .Some(seen.moment.at)
         .Scripts(asked) => .Some(asked.hour())
         .Battle(reads) => .Some(reads.first.at)
         .Opening(reads) => .Some(reads.first.at)
@@ -334,6 +337,8 @@ pub struct MapBench {
     cards: map.cards.CardRoom
     windows: map.windows.land_combat.host.WindowRoom
     layouts: map.gui.files.WindowSet = map.gui.files.WindowSet {}
+    /// What the last click has opened, and by which job that was found.
+    opened: Option<(u64, map.reads.combat.Selection)> = .None
     /// Whether the still map was seen to have everything that the windows of battles are made of.
     has_parts: bool = false
     /// For which other campaign than the round's own it works.
@@ -476,7 +481,20 @@ fn MapDone.check_reads(mut done: MapDone, mut bench: MapBench, reads_hours: bool
 fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) -> MapDone needs { MapWorking } {
     let MapJob { ticket, what, ahead, .. } = move job
     match move what {
-        .Click { ask, at } => MapDone.with(ticket, .Click(click_told(move ask, at, given, files.source.on, files.kept)))
+        .Click { ask, at } => {
+            let told = click_told(move ask, at, given, files.source.on, files.kept)
+            bench.opened = if told.window is .Open(selection) { .Some((ticket, selection)) } else { .None }
+            MapDone.with(ticket, .Click(move told))
+        }
+        .Behind { click, asks, open, seek, seen } => {
+            let .Some((by, selection)) = bench.opened else { return MapDone.with(ticket, .Ahead(true)) }
+            let slot = window_of(selection)
+            if by != click || open[slot] == .Some(selection) { return MapDone.with(ticket, .Ahead(true)) }
+            let ask = asks[slot].clone()
+            ask.selection = selection
+            ask.is_unseen = false
+            bench.write_window(ticket, ask, seek, seen, given, files)
+        }
         .Targets { place, targets, seen } => {
             let rosters = map.cards.AirRosters.nothing()
             MapDone.with(ticket, .Targets(map.raids.RaidDetails.make(mut bench.cards, card_given(seen, rosters, given, files), place, targets)))
@@ -488,23 +506,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             MapDone.with(ticket, .Card(move answer))
         }
         .Pointer { ask, seen } => MapDone.with(ticket, .Pointer(bench.read_pointer(move ask, seen, given, files)))
-        .Window { ask, seek, seen } => {
-            let made = bench.read_window(ask, seek, seen, given, files)
-            let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
-            if !made.timed_out && !map.base.gives_way(files.way) && files.takes_both && move made.lacked() is .Some(more) {
-                // The steps told below are those of the second writing alone.
-                if files.marks is .Some(own) { own.at({ => "map window, before its pictures: ${bench.took()}" }) }
-                more.for_later = ask.is_unseen
-                // Reading pictures can't be broken off: for one that nobody waits for a few at a time, and it is asked for again when these have come (`LiveMap.ask_at_pointer`).
-                if ask.is_unseen { bench.bring_some(given, files, move more, mut brought) } else { bench.bring_pictures(given, files, move more, mut brought) }
-                // Once more with them, before anybody has seen it: a round between the two costs a picture.
-                if brought.len_linear() != 0 { made = bench.read_window(ask, seek, seen, given, MapFiles { coming: .Some(brought[0]), ..files }) }
-            }
-            if made.timed_out || map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)).and_pictures(move brought) }
-            made.ask.is_unseen = false
-            if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
-            MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
-        }
+        .Window { ask, seek, seen } => bench.write_window(ticket, ask, seek, seen, given, files)
         .Ahead { kind, seen, .. } => {
             let .Some(selection) = kind.any(given.world, seen, files.source.on, files.kept) else { return MapDone.with(ticket, .Ahead(true)) }
             // The list of tactics is long, can't be broken off, and stands closed: whoever opens a battle gets it behind his first picture.
@@ -699,6 +701,24 @@ fn window_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.Ma
 fn read_names(seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> map.windows.controls.SearchIndex needs { MapWorking } fails { map.hour.Withheld } {
     let sprites = given.world.sprites()?
     map.windows.controls.SearchIndex.read(map.windows.controls.SearchGiven { on: files.source.on, kept: files.kept, moment: seen.moment, world: given.world, viewer: seen.viewer, flags: sprites.small_flags, folding: files.folding })
+}
+/// The rows of a window, with the pictures that they name and the still map lacks.
+priv fn MapBench.write_window(mut bench: MapBench, ticket: u64, ask: map.windows.land_combat.host.WindowAsk, seek: u64, seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> MapDone needs { MapWorking } {
+    let made = bench.read_window(ask, seek, seen, given, files)
+    let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
+    if !made.timed_out && !map.base.gives_way(files.way) && files.takes_both && move made.lacked() is .Some(more) {
+        // The steps told below are those of the second writing alone.
+        if files.marks is .Some(own) { own.at({ => "map window, before its pictures: ${bench.took()}" }) }
+        more.for_later = ask.is_unseen
+        // Reading pictures can't be broken off: for one that nobody waits for a few at a time, and it is asked for again when these have come (`LiveMap.ask_at_pointer`).
+        if ask.is_unseen { bench.bring_some(given, files, move more, mut brought) } else { bench.bring_pictures(given, files, move more, mut brought) }
+        // Once more with them, before anybody has seen it: a round between the two costs a picture.
+        if brought.len_linear() != 0 { made = bench.read_window(ask, seek, seen, given, MapFiles { coming: .Some(brought[0]), ..files }) }
+    }
+    if made.timed_out || map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)).and_pictures(move brought) }
+    made.ask.is_unseen = false
+    if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
+    MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
 }
 /// A window travelling with a picture reads the same rows as one just opened.
 fn MapBench.read_window(mut bench: MapBench, ask: map.windows.land_combat.host.WindowAsk, seek: u64, seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> map.windows.land_combat.host.WindowHour needs { MapWorking } {
