@@ -84,7 +84,7 @@ pub struct StateRow {
     pub movement_infrastructure: i64
     pub custom_name: Vec<u8>
     pub owner_name: Vec<u8>
-    pub manpower_available: i32
+    pub manpower_available: record.rows.Recorded<i32>
     pub continent: record.rows.Recorded<Option<u32>>
     pub railway_infrastructure: record.rows.Recorded<Option<i64>>
     pub population: record.rows.Recorded<i32>

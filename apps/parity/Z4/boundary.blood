@@ -141,7 +141,8 @@ priv fn observe_boundary(
             let .Some(there) = before.row_of(after.keys[at]) else { continue }
             let old: record.tables.domains.world.StateRow = before.typed(there, mut cells)?
             let row: record.tables.domains.world.StateRow = after.typed(at, mut cells)?
-            let back = row.manpower_available.to_i64() - old.manpower_available.to_i64()
+            let (.Value(now), .Value(before)) = (row.manpower_available, old.manpower_available) else { continue }
+            let back = now.to_i64() - before.to_i64()
             if back <= 0 || old.owner != row.owner || old.controller != row.controller || old.manpower_locked != row.manpower_locked || !changed.losses.contains(row.owner) { continue }
             let _ = changed.returned.insert(row.owner, (changed.returned.lookup(row.owner) ?? 0) + back)
         }
@@ -373,11 +374,11 @@ priv fn at_boundary(table: record.tables.Table, column: str, cell: SharedCell, a
             let old: record.tables.domains.world.StateRow = a.typed(ha, mut cells)?
             let fresh: record.tables.domains.world.StateRow = b.typed(hb, mut cells)?
             if old.manpower_locked is .Value(locked) && fresh.manpower_locked is .Value(now)
-                && old.manpower_available.to_i64() + locked.to_i64() == fresh.manpower_available.to_i64() + now.to_i64()
+                && old.manpower_available is .Value(had) && fresh.manpower_available is .Value(has) && had.to_i64() + locked.to_i64() == has.to_i64() + now.to_i64()
                 && (event_for(ctx, old.controller) || event_for(ctx, old.owner)) {
                 return .Some(.Open("state manpower balances; need the controller's event choice and its effect on recruitment"))
             }
-            if old.manpower_locked == fresh.manpower_locked && fresh.manpower_available > old.manpower_available && ctx.changed.can_return(fresh.owner) {
+            if old.manpower_locked == fresh.manpower_locked && fresh.manpower_available is .Value(has) && old.manpower_available is .Value(had) && has > had && ctx.changed.can_return(fresh.owner) {
                 return .Some(.Open("${ctx.changed.returned.lookup(fresh.owner) ?? 0} of the men lost in the battle that ended went back; need the share of each state"))
             }
         }
