@@ -1,0 +1,96 @@
+/// Which run one goes on from, asked once more when a recording is opened.
+///
+/// The recorders up to 31 December 2026 named only branches with a gap over the save where nobody had recorded its hour, however near the hours of another one came to it. The file has kept all that they went by, so the
+/// question is put again as today's recorder puts it (`Asking.of`, `found_link`). It says more than before, and never something else: where a run that the file names is missing in the answer, or the answer can't be sure of
+/// what it rests on, the file's own stays. It stays an open one too. What today's recorder writes is what it says.
+namespace record.hour
+
+/// What it is asked with, for a run whose recorder wasn't sure and of whose save nobody has recorded the hour. None where the recorder has asked just this, or something can't be known. `before`: the runs before it.
+priv fn asking_in(on: record.file.Recording, told: record.records.CampaignRecords, before: [RunHours], run: RunHours, mut unpacker: record.file.Unpacker) -> Option<Asking> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(at) = told.branches.find_index({ held => held.id == run.branch }) else { return .None }
+    let start = told.branches[at]
+    let later = later_ones(on, told, before, run, start.session, mut unpacker)?
+    let .Some(out) = later else { return .None }
+    let saved = join_hour(start, run.first).saturating_sub(1)
+    if before.any({ held => held.branch < start.id && held.first <= saved && saved <= held.through && !out.contains(held.branch) }) { return .None }
+    .Some(Asking.of(start, run.first, told.branches, before, []) { known => out.contains(known.id) })
+}
+/// What today's recorder would say. A later recording may have added hours to an older branch: only what stood there when this run began counts.
+priv fn link_in(on: record.file.Recording, asking: Asking, before: [RunHours], run: RunHours) -> BranchLink needs { record.file.Reading } fails { record.file.Refused } {
+    let own: Vec<RunHours> = [run]
+    let seen = counters_in(on, own, run.branch, run.first)?
+    found_link(asking.earlier, asking.unseen, asking.starts, asking.own, seen) { branch, hour => counters_in(on, before, branch, hour)? }?
+}
+/// The run that it goes on from and all that may be meant. None where the file's own answer stays.
+priv fn answer_in(asking: Asking, found: BranchLink, before: [RunHours], link: RunLink) -> Option<(Candidate, Vec<Candidate>)> {
+    if found.evidence != .Unrecorded { return .None }
+    let (parent, candidates) = asking.joins(found, before)
+    let .Some(own) = parent else { return .None }
+    for held in link.candidates { if !candidates.any({ one => one.run == held.run }) { return .None } }
+    if link.parent is .Some(recorded) && !candidates.any({ one => one.run == recorded.run }) { return .None }
+    .Some((own, candidates))
+}
+/// The game's counters in an hour of a branch, as the writer asks for them.
+priv fn counters_in(on: record.file.Recording, runs: [RunHours], branch: u64, hour: i32) -> Option<Counters> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(place) = run_with(runs, branch, hour) else { return .None }
+    let .Some(at) = on.runs.find_index({ held => held.directory.run == runs[place].run }) else { return .None }
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    Counters.of_run(on.container, on.runs[at], hour, mut unpacker)?
+}
+/// The branches of a game that was started after this one's, and of the same game those that were loaded after it. None where a mark of the same game can't be read: then nobody knows.
+priv fn later_ones(on: record.file.Recording, told: record.records.CampaignRecords, before: [RunHours], run: RunHours, session: u64, mut unpacker: record.file.Unpacker) -> Option<Vec<u64>> needs { record.file.Reading } fails { record.file.Refused } {
+    let began = started_at(told, session)
+    let later: Vec<u64> = []
+    for known in told.branches {
+        if known.id >= run.branch { continue }
+        if known.session != session {
+            if started_at(told, known.session) > began { later.push(known.id) }
+            continue
+        }
+        let .Some(first) = before.find_index({ held => held.branch == known.id && held.first <= held.through }) else { continue }
+        let mark = mark_in(on, run, mut unpacker)?
+        let other = mark_in(on, before[first], mut unpacker)?
+        if mark is .None || other is .None { return .None }
+        if (mark ?? 0) != 0 && (other ?? 0) > (mark ?? 0) { later.push(known.id) }
+    }
+    .Some(later)
+}
+/// The game's mark of the load in the first hour of a run.
+priv fn mark_in(on: record.file.Recording, run: RunHours, mut unpacker: record.file.Unpacker) -> Option<i64> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(at) = on.runs.find_index({ held => held.directory.run == run.run }) else { return .None }
+    load_told(on.container, on.runs[at], on.runs[at].directory.first, mut unpacker)?
+}
+priv fn started_at(told: record.records.CampaignRecords, session: u64) -> u64 {
+    for held in told.sessions { if held.id == session { return held.process_start_time } }
+    0
+}
+
+/// The recorder's own records, or none when they are damaged: then the file's answers stay.
+priv fn records_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> Option<record.records.CampaignRecords> needs { record.file.Reading } fails { record.file.Refused } {
+    let read = try record.session.read_records(on.container, mut unpacker)
+    if read is .Err(why) { if why.is_damage() { return .None } else { fail why.clone() } }
+    let .Ok(own) = move read else { return .None }
+    .Some(own.0.clone())
+}
+/// Puts the question for every run whose recorder wasn't sure, and says how many have an answer. `links`: the runs as the file has them (`recorded_links`).
+pub fn ask_again(on: record.file.Recording, mut links: Vec<RunLink>, mut unpacker: record.file.Unpacker) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
+    let (open, answered): (Vec<u64>, u64) = ([], 0)
+    for at in 0..links.len() { if links[at].parent is .Some(recorded) && recorded.evidence.is_open() { open.push(at) } }
+    if open.is_empty() { return 0 }
+    let .Some(told) = records_of(on, mut unpacker)? else { return 0 }
+    let runs: Vec<RunHours> = []
+    for run in on.runs { runs.push(RunHours { run: run.directory.run, branch: run.directory.start.branch ?? 0, first: run.directory.start.first, through: run.directory.through }) }
+    for at in open {
+        let before = runs.view_of()[..at]
+        let asking = asking_in(on, told, before, runs[at], mut unpacker)?
+        let .Some(own) = asking else { continue }
+        let found = link_in(on, own, before, runs[at])?
+        let answer = answer_in(own, found, before, links[at])
+        let .Some(better) = answer else { continue }
+        links[at].parent = .Some(better.0)
+        links[at].candidates = better.1.clone()
+        answered += 1
+    }
+    answered
+}

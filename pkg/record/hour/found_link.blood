@@ -45,6 +45,58 @@ pub struct BranchLink {
     pub candidates: Vec<u64>
 }
 
+/// A run of a recording: its branch, its first hour and its last.
+@derive(Copy)
+pub struct RunHours { pub run: u32, pub branch: u64, pub first: i32, pub through: i32 }
+
+/// What `found_link` is asked with: the branches before one with recorded hours, those of which only gaps tell, the numbers of all that ever started, and its own.
+pub struct Asking { pub earlier: Vec<BranchHours>, pub unseen: Vec<(u64, i32, i32)>, pub starts: Vec<u64>, pub own: BranchHours }
+/// For a run of the branch `start` that begins with the hour `first`. `runs`: those before it. `began_later`: branches of a game that was started, or a save that was loaded, only after it: their hours can't be the ones that it goes on from.
+/// The writer asks so when the run begins, and whoever opens the file asks once more (`asked_again`).
+pub fn Asking.of(start: record.records.BranchStart, first: i32, branches: [record.records.BranchStart], runs: [RunHours], gaps: [record.records.Gap], began_later: record.records.BranchStart -> bool) -> Asking {
+    let all: Vec<BranchHours> = []
+    for known in branches { if !began_later(known) { all.push(BranchHours { start: known, first: std.i32.MAX, last: std.i32.MIN, recorded: [] }) } }
+    for held in runs { if all.find_index({ hours => hours.start.id == held.branch }) is .Some(at) { all[at].recorded.push((held.first, held.through)); all[at].reaches(held.first, held.through) } }
+    for gap in gaps { if all.find_index({ hours => hours.start.id == gap.branch }) is .Some(at) { all[at].reaches(gap.first_hour, gap.last_hour) } }
+    let asking = Asking { earlier: [], unseen: [], starts: [hours.start.id for hours in all], own: BranchHours { start, first: std.i32.MAX, last: std.i32.MIN, recorded: [] } }
+    for hours in move all {
+        if hours.start.id == start.id { asking.own = hours } else if hours.recorded.is_empty() {
+            if hours.first <= hours.last { asking.unseen.push((hours.start.id, hours.first, hours.last)) }
+        } else if hours.start.id < start.id {
+            hours.recorded.sort()
+            asking.earlier.push(hours)
+        }
+    }
+    asking.own.recorded.push((first, first))
+    asking.own.reaches(first, first)
+    asking
+}
+priv fn BranchHours.reaches(mut hours: BranchHours, first: i32, last: i32) {
+    hours.first = std.num.min(hours.first, first)
+    hours.last = std.num.max(hours.last, last)
+}
+/// The link in runs: the one that the new run goes on from, and where nobody can be sure all that may be meant.
+pub fn Asking.joins(asking: Asking, link: BranchLink, runs: [RunHours]) -> (Option<Candidate>, Vec<Candidate>) {
+    let .Some(parent) = link.parent else { return (.None, []) }
+    let .Some(at) = asking.earlier.find_index({ held => held.start.id == parent }) else { return (.None, []) }
+    let hour = if link.evidence == .Process { asking.earlier[at].last + 1 } else { join_hour(asking.own.start, asking.own.recorded[asking.own.recorded.len() - 1].0) }
+    let candidates: Vec<Candidate> = []
+    if link.evidence.is_open() { for branch in link.candidates { if run_before(runs, branch, hour) is .Some(run) { candidates.push(Candidate { run, hour, evidence: link.evidence }) } } }
+    (if run_before(runs, parent, hour) is .Some(run) { .Some(Candidate { run, hour, evidence: link.evidence }) } else { .None }, candidates)
+}
+/// The last run of a branch that began before `hour`.
+priv fn run_before(runs: [RunHours], branch: u64, hour: i32) -> Option<u32> {
+    let found: Option<u32> = .None
+    for held in runs { if held.branch == branch && held.first < hour { found = .Some(held.run) } }
+    found
+}
+/// The run of a branch that has an hour, by its place.
+pub fn run_with(runs: [RunHours], branch: u64, hour: i32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for at in 0..runs.len() { if runs[at].branch == branch && runs[at].first <= hour && hour <= runs[at].through { found = .Some(at) } }
+    found
+}
+
 /// The first hour of a branch that is its own: the one after the save that was loaded, if that lies before all it recorded.
 pub fn join_hour(start: record.records.BranchStart, first_recorded: i32) -> i32 {
     if start.loaded_hour is .Some(loaded) && loaded < first_recorded { loaded + 1 } else { first_recorded }

@@ -167,10 +167,10 @@ fn Part.may_follow(own: Part, other: Part) -> bool {
 
 /// Whose game it is in an hour of a run: the slot and the tag of the country that the player has, his name, and those of the others.
 priv struct Owner { slot: u32, tag: Vec<u8>, name: Vec<u8>, others: Vec<Vec<u8>> }
-/// Whether it can be the same person. `same_content`: both files were made with the same mods, DLC and game; then a slot is the same country in both. Else a mod may have put a country in between, and only the tag
-/// says which one it is. With the same content the slot says more: in a civil war two countries have one tag. A name that nobody had before is one that was changed; one that was somebody else's says that two people have swapped countries.
-fn Owner.may_be(own: Owner, other: Owner, same_content: bool) -> bool {
-    if (if same_content { own.slot != other.slot } else { own.tag.is_empty() || own.tag != other.tag }) { return false }
+/// Whether it can be the same person. `numbers_alike`: both files were made with the same mods, DLC and game; then a slot is the same country in both. Else a mod may have put a country in between, and only the tag
+/// says which one it is, unless two have it, as in a civil war: then nobody knows. A name that nobody had before is one that was changed; one that was somebody else's says that two people have swapped countries.
+fn Owner.may_be(own: Owner, other: Owner, numbers_alike: bool) -> bool {
+    if (if numbers_alike { own.slot != other.slot } else { own.tag.is_empty() || own.tag != other.tag }) { return false }
     own.name == other.name || !(other.others.any({ name => name == own.name }) || own.others.any({ name => name == other.name }))
 }
 /// None for somebody who only looks on, where several people play that country, and where nobody says it.
@@ -197,12 +197,17 @@ priv fn owner_in(on: record.file.Recording, run: u32, hour: i32) -> Option<Owner
     let .Some(place) = slot else { return .None }
     .Some(Owner { slot: place, tag: tag_in(read[2], own.country), name, others: names })
 }
-/// The tag of a country by its number. Empty where nobody can say it.
+/// The tag of a country by its number. Empty where nobody can say it, and where another country has it too.
 priv fn tag_in(read: Result<record.hour.TableRows, record.hour.TableRefused>, country: u32) -> Vec<u8> {
     let .Ok(countries) = read else { return [] }
     let .Some(place) = countries.row_of(record.file.Key { high: 0, low: country.to_u64() }) else { return [] }
     let cells = record.rows.Cells.new()
     let own: record.tables.domains.world.CountryRow = countries.typed(place, mut cells) catch { record.Invalid { .. } => return [] }
+    for row in countries.rows {
+        if row.to_u64() == place { continue }
+        let other: record.tables.domains.world.CountryRow = countries.typed(row.to_u64(), mut cells) catch { record.Invalid { .. } => return [] }
+        if other.tag == own.tag { return [] }
+    }
     own.tag.clone()
 }
 /// Whether the same player went on from the one file into the other: the country is the same, and the game's own counters, which only ever go up, don't stand lower in the later
@@ -220,7 +225,7 @@ priv fn goes_on_as_played(earlier: Part, later: Part) -> bool needs { record.fil
     let player = owner_in(after, begun_in, later.first)?
     let .Some(now) = seen else { return false }
     let .Some(owner) = player else { return false }
-    let same_content = record.identity.changes(earlier.identity, later.identity).is_empty()
+    let numbers_alike = record.identity.numbers_alike(earlier.identity, later.identity)
     // Each history of the earlier one may be meant: its last hour that isn't behind the save.
     for run in before.runs {
         let hour = std.num.min(run.directory.through, later.saved)
@@ -228,7 +233,7 @@ priv fn goes_on_as_played(earlier: Part, later: Part) -> bool needs { record.fil
         let told = record.hour.Counters.of_run(before.container, run, hour, mut unpacker) catch { why => fail NotOpened.File(.Contents(why)) }
         let .Some(then) = told else { continue }
         if !record.hour.follows(then, now) { continue }
-        if owner_in(before, run.directory.run, hour)? is .Some(who) && owner.may_be(who, same_content) { return true }
+        if owner_in(before, run.directory.run, hour)? is .Some(who) && owner.may_be(who, numbers_alike) { return true }
     }
     false
 }

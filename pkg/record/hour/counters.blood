@@ -139,6 +139,10 @@ priv fn read_counters(container: record.file.Container, run: record.file.Run, ho
 
 /// The non-zero load mark (`play_session_started_at`) of a run's clock at `hour`, or none if absent or damaged.
 pub fn load_signal_of(container: record.file.Container, run: record.file.Run, hour: i32, mut unpacker: record.file.Unpacker) -> Option<i64> needs { record.file.Reading } fails { record.file.Refused } {
+    if load_told(container, run, hour, mut unpacker)? is .Some(raw) { record.records.load_marker(raw) } else { .None }
+}
+/// The mark as the clock has it, 0 for a game that was not loaded. None where nobody can say it.
+fn load_told(container: record.file.Container, run: record.file.Run, hour: i32, mut unpacker: record.file.Unpacker) -> Option<i64> needs { record.file.Reading } fails { record.file.Refused } {
     let walker = container.walker()
     defer walker.close()
     match (try read_load_signal(container, run, hour, mut walker, mut unpacker)) {
@@ -160,5 +164,5 @@ priv fn read_load_signal(container: record.file.Container, run: record.file.Run,
     let .Some(row) = alive_cells.states.find_index({ state => state == .Value }) else { return .None }
     let val_cells = walker.cells(container, val_place, sections, hour, record.file.Chunks.for_rows(clock.rows()))?
     if row >= val_cells.len() || val_cells.kind == .Bytes || val_cells.states[row] != .Value || val_cells.numbers[row] == std.i64.MIN { return .None }
-    record.records.load_marker(val_cells.numbers[row])
+    .Some(val_cells.numbers[row])
 }
