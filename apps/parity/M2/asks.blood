@@ -134,6 +134,7 @@ fn ask_line(ask: map.cards.Ask) -> str {
         ]
         .AirBase { province, kind, wings } => ["base", "$province", "$kind", ids_word(wings)]
         .NavalBase { province, fleet } => ["harbour", "$province", bit(fleet)]
+        .AlliedPlans => ["allied-plans"]
         .FactionTheatre { faction, ordinal } => ["theatre", "$faction", "$ordinal"]
         .Location(province) => ["location", "$province"]
         .Province { province, card, routes, units, wings } => ["province", "$province", mode_word(card), units_word(units), ids_word(wings), routes_word(routes)]
@@ -145,7 +146,7 @@ fn ask_line(ask: map.cards.Ask) -> str {
 }
 fn ask_of(line: str) -> Option<map.cards.Ask> {
     let p = line.split("\t")
-    let enough = match p[0] { "land" => 8, "force" => 7, "port" => 11, "base" => 4, "province" => 5, "harbour" | "theatre" | "occupation" => 3, "location" | "mines" | "accidents" => 2, _ => return .None }
+    let enough = match p[0] { "land" => 8, "force" => 7, "port" => 11, "base" => 4, "province" => 5, "harbour" | "theatre" | "occupation" => 3, "location" | "mines" | "accidents" => 2, "allied-plans" => 1, _ => return .None }
     if p.len() < enough { return .None }
     .Some(match p[0] {
         "land" => .Land(map.cards.LandAsk { control: land_control(p[1])?, is_gun: p[2] == "1", ours: p[3] == "1", coarse: p[4] == "1", hidden: p[5] == "1", members: ids_of(p[6]), authored: tip_of(p[7]) })
@@ -156,6 +157,7 @@ fn ask_of(line: str) -> Option<map.cards.Ask> {
         })
         "base" => .AirBase { province: whole_number(p[1])?.to_u32(), kind: whole_number(p[2])?.to_i32(), wings: ids_of(p[3]) }
         "harbour" => .NavalBase { province: whole_number(p[1])?.to_u32(), fleet: p[2] == "1" }
+        "allied-plans" => .AlliedPlans
         "theatre" => .FactionTheatre { faction: whole_number(p[1])?, ordinal: whole_number(p[2])?.to_u32() }
         "location" => .Location(whole_number(p[1])?.to_u32())
         "province" => .Province { province: whole_number(p[1])?.to_u32(), card: mode_of(p[2])?, routes: if p.len() > 5 { routes_of(p[5])? } else { [] }, units: units_of(p[3]), wings: ids_of(p[4]) }
