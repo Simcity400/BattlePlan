@@ -194,7 +194,7 @@ priv fn still(path: str, witness: Witness, doubted: Set<str>) -> bool needs { co
     now == witness
 }
 
-/// A digest of all that the mount's layers were on the disk: where they lie, which files they have, and the size, the number and the dates of each. Whoever finds it the same has the same files before him, compared or not, and so the
+/// A digest of all that the mount's layers were on the disk: where they lie, which files they have, the size, the number and the dates of each, and which of them can be seen. Whoever finds it the same has the same files before him, compared or not, and so the
 /// comparison says the same of them. None where the stamp of a file is not to be believed.
 fn Mount.looked_at(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } {
     if mount.standing.held.with({ held => !held.doubted.is_empty() || !held.seen.doubted.is_empty() }) { return .None }
@@ -205,6 +205,8 @@ fn Mount.looked_at(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } {
         push_seen(mut all, path)
         push_seen(mut all, layer.withheld.clone() ?? "")
         push_seen(mut all, layer.art_unmounted.clone() ?? "")
+        push_seen(mut all, layer.unproven.clone() ?? "")
+        push_seen(mut all, layer.name())
         if layer.inventory.stamp is .Some(archive) { push_stamp_in(mut all, archive) }
         for folder in layer.inventory.folders {
             push_seen(mut all, folder.path)
@@ -220,9 +222,19 @@ fn Mount.looked_at(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } {
             push_stamp_in(mut all, stamp)
         }
     }
+    // Which layer answers for each file, whatever has decided it: a mod's descriptor may lie outside its folder, and it says which folders of the game the mod takes the place of.
+    push_stack(mut all, mount.recorded)
+    for stack in mount.shown { push_stack(mut all, stack) }
+    for stack in mount.shown_defines { push_stack(mut all, stack) }
     push_seen(mut all, mount.names_withheld.clone() ?? "")
     push_seen(mut all, mount.names_of_today.clone() ?? "")
     .Some(std.hash.blake3(all))
+}
+priv fn push_stack(mut all: std.bytes.Bytes, stack: Stack) {
+    all.push_u64_le(stack.at.len())
+    for at in stack.at { all.push_u64_le(at) }
+    all.push_u64_le(stack.effective.len())
+    for top in stack.effective { all.push_u64_le(top.layer.to_u64() << 32 | top.member.to_u64()) }
 }
 priv fn push_seen(mut all: std.bytes.Bytes, word: str) {
     all.push_u64_le(word.len())

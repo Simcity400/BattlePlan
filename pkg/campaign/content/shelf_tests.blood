@@ -115,6 +115,33 @@ test "a mod or a game that is put right between two openings gives the second ca
         }
     }
 }
+/// By what the files are known, with a visual mod whose descriptor lies outside its folder.
+priv fn key_with_look(root: str, identity: record.identity.Identity, bytes: Vec<u8>, descriptor: str) -> Option<content.layers.FilesKey> needs { Reading } fails { content.Failure, std.sys.IoError } {
+    put("$root/user/mod/look.mod", descriptor)?
+    let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", window_mods: [content.layers.visual.Choice { id: "mod/look.mod", name: "Look" }] }
+    let memory = content.layers.Memory.new()
+    let files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, content.layers.Stop.new(), mut memory)
+    let key = if files.mounts.is_empty() || files.mounts[0].shown.is_empty() { .None } else { files.mounts[0].files_key() }
+    files.close()
+    key
+}
+test "a visual mod that takes the place of other folders of the game makes other files, though its own are the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-shelf")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        put("$root/game/hoi4.exe", "exe")?
+        put("$root/game/gfx/interface/plane.dds", "plane")?
+        put("$root/game/dlc/readme.txt", "")?
+        put("$root/user/settings.txt", "language=\"l_english\"\n")?
+        put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        put("$root/user/mod/look/gfx/interface/tank.dds", "tank")?
+        let (identity, bytes) = recorded(root)?
+        let (plain, replacing) = ("name=\"Look\"\npath=\"mod/look\"\n", "name=\"Look\"\npath=\"mod/look\"\nreplace_path=\"gfx/interface\"\n")
+        let (first, again, other) = (key_with_look(root, identity, bytes, replacing)?, key_with_look(root, identity, bytes, replacing)?, key_with_look(root, identity, bytes, plain)?)
+        assert first is .Some(_) && first == again && other is .Some(_) && other != first
+    }
+}
 priv fn is_nothing(move held: Option<HeldPart>) -> bool {
     match move held {
         .Some(own) => { own.close(); false }
