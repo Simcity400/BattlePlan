@@ -50,7 +50,16 @@ pub fn SessionEnd.file_name(ended: SessionEnd) -> str { match ended { .Completed
 /// Waiting records decisions before each campaign is settled. Only completion requires every discard to have succeeded.
 pub fn write_session_end(places: Places, ended: SessionEnd, value: std.json.Value) needs { publish.Outside } fails { publish.Failed } {
     if ended is .Completed { reconcile_session(places)? }
-    write_json(sys.files.join(places.session, ended.file_name()), value)?
+    write_json_in_turn(sys.files.join(places.session, ended.file_name()), value)?
+}
+/// `write_json` for whoever chose Stop and waits for it: what the file says is found out again where a power cut takes it.
+pub fn write_json_in_turn(path: str, value: std.json.Value) needs { publish.Outside } fails { publish.Failed } {
+    record.settings.replace_in_turn(sys.places.stage_path(path), path, pretty(value).view_of()) catch { why => fail failure(path, why.why) }
+}
+priv fn pretty(value: std.json.Value) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    std.json.encode_pretty_into(value, std.json.PrettyOptions { indent: 2, max_output: 0 }, mut out)
+    out
 }
 
 /// A sentence for the log, which begins with what it is about.
@@ -86,9 +95,7 @@ fn warn(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
 
 /// Puts a JSON file in the place of another, whole and on the disk. The keys are sorted, as `serde_json` writes them.
 pub fn write_json(path: str, value: std.json.Value) needs { publish.Outside } fails { publish.Failed } {
-    let out = std.bytes.Bytes.new()
-    std.json.encode_pretty_into(value, std.json.PrettyOptions { indent: 2, max_output: 0 }, mut out)
-    let _ = record.settings.replace_at(sys.places.stage_path(path), path, out.view_of()) catch { why => fail failure(path, why.why) }
+    let _ = record.settings.replace_at(sys.places.stage_path(path), path, pretty(value).view_of()) catch { why => fail failure(path, why.why) }
 }
 
 /// The recording of a campaign, saved or not. Two are refused, one here and one there: nobody could say which goes on.

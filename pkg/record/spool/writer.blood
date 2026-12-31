@@ -98,7 +98,7 @@ pub fn SpoolWriter.start(mut writer: SpoolWriter, records: [Sealed], has_frame: 
 /// Adds a record to the open segment.
 pub fn SpoolWriter.append(mut writer: SpoolWriter, sealed: Sealed, now: u64) needs { std.sys.Fs } fails { Failed } {
     if !writer.is_open() { fail wrong("no writable segment; restart with context and a keyframe") }
-    let must_last = sealed.of is .Record(.Control(.Detach { .. })) || (writer.state.needs_keyframe && sealed.of is .Frame(_))
+    let must_last = writer.state.needs_keyframe && sealed.of is .Frame(_)
     sealed.accept(mut writer.state) catch { record.Invalid { why } => fail .Wrong { why } }
     let frames: u64 = if writer.mark is .Some(mark) { mark.frames } else { 0 }
     writer.write(writer.next - 1, sealed, mut frames)?
@@ -148,6 +148,10 @@ pub fn SpoolWriter.finish(mut writer: SpoolWriter, now: u64) needs { std.sys.Fs 
     writer.sync(now)?
     writer.let_go()
 }
+
+/// Ends the last segment of a session. Whoever chose Stop waits for this, so the system brings it to the disk in its own time: a power cut before then takes the last seconds, as one while the
+/// game is played does (`SYNC_EVERY_NS`).
+pub fn SpoolWriter.leave(mut writer: SpoolWriter) needs { std.sys.Fs } { writer.let_go() }
 
 priv fn SpoolWriter.let_go(mut writer: SpoolWriter) needs { std.sys.Fs } {
     if std.mem.replace(mut writer.file, .None) is .Some(file) { std.sys.Fs.close_quiet(move file) }
