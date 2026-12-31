@@ -951,7 +951,7 @@ test "the shown file stays until the other one is open, the finger stands at the
     let (app, one, two) = in_two_files()?
     let _ = app.opens(.Open(two.path.clone()), two)?
     let effects = app.step(.Playback(.Seek(30)))?
-    assert app.stands_told() == "b 160" && app.reach() == .Some(30.0) && app.campaigns().roles().len() == 2 && app.other_files().len() == 1
+    assert app.stands_told() == "b 160" && app.reach() == .Some(30.0) && app.campaigns().roles().len() == 2 && app.other_files().len() == 1 && app.map_outside() is .None
     for effect in effects { if effect is .Campaign(role, .Open { token, .. }) { let _ = app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: one.clone() })))? } }
     assert app.stands_told() == "a 30" && app.reach() is .None && app.other_files().len() == 1
     let role = app.campaigns().shown_role() ?? settings.campaigns.Role { number: 9 }
@@ -963,7 +963,7 @@ test "a finger that draws the time beyond the shown file comes into the other on
     let _ = app.opens(.Open(two.path.clone()), two)?
     let _ = app.step(.Playback(.ScrubBegin(80.0)))?
     let _ = app.step(.Playback(.ScrubMove(20.5)))?
-    assert app.stands_told() == "b 60" && app.reach() == .Some(20.5)
+    assert app.stands_told() == "b 60" && app.reach() == .Some(20.5) && app.map_outside() is .None
     // On at the same place of the file: only the finger moves.
     let _ = app.step(.Playback(.ScrubMove(10.0)))?
     assert app.reach() == .Some(10.0)
@@ -981,8 +981,10 @@ test "playing goes on over the end of a file, and begins again in the first one"
     assert app.stands_told() == "a 0 playing"
     let _ = app.step(.Playback(.Seek(58)))?
     let _ = app.step(.Playback(.Play))?
-    for _ in 0..1000 { if app.stands_told().starts_with("a") { let _ = try app.step(.Tick(0.02)) } }
-    assert app.stands_told().starts_with("b 6") && app.stands_told().ends_with("playing")
+    // The last picture stays while time plays into the next file: at no moment does the clock stand where neither has an hour.
+    let was_outside = false
+    for _ in 0..1000 { if app.stands_told().starts_with("a") { let _ = try app.step(.Tick(0.02)); was_outside = was_outside || app.map_outside() is .Some(_) } }
+    assert app.stands_told().starts_with("b 6") && app.stands_told().ends_with("playing") && !was_outside
 }
 test "hours that were played past the save are looked at by themselves, and so is another history" {
     let (app, one, two) = in_two_files()?
@@ -1051,7 +1053,7 @@ test "a file that can't be opened when time plays into it leaves him where he is
     assert asked == 2
     assert app.stands_told() == "a 59" && app.course().is_some() && app.notices().shown().len() == 1 && app.campaigns().roles().len() == 1
     for _ in 0..100 { let _ = try app.step(.Tick(0.02)) }
-    assert app.stands_told() == "a 59" && app.notices().shown().len() == 1
+    assert app.stands_told() == "a 59" && app.notices().shown().len() == 1 && app.map_outside() is .None
 }
 
 /// The campaign r in these files, by letter, first and last hour, and the file that each goes on from with the hour of the save. The last one was played last.
@@ -1355,4 +1357,26 @@ test "a map of another campaign is there once that one is open, also on a page w
     assert app.maps_beside().is_empty() && app.map().is_closed()
     // Its widgets stay, for whoever shows them to say why there is no map.
     assert app.maps_of_others() == [first, second]
+}
+test "where the clock goes beside another campaign and the shown one has no hour, the map says what it has" {
+    let role = settings.campaigns.Role { number: 1 }
+    let app = with_maps([("both", .Shown, .Role(role))])?
+    let .Some(shown) = app.campaigns().shown() else { assert false; return }
+    let (ours, longer) = (shown.branch.extent, shown.recording.to_owned())
+    assert app.map_outside() is .None
+    let _ = app.step(.Assign(settings.pages.PlacementId { number: 2 }, settings.paths.Path.of("C:/b")))?
+    let .Some(slot) = app.campaigns().slot(role) else { assert false; return }
+    let .Some(token) = slot.awaited() else { assert false; return }
+    longer.id = settings.campaigns.RecordingId { text: "s" }
+    longer.path = settings.paths.Path.of("C:/b")
+    longer.branches[0].extent.last = ours.last + 50
+    let _ = app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: longer })))?
+    for (hour, is_outside) in [(ours.last, false), (ours.last + 1, true), (ours.last + 50, true), (ours.first, false)] {
+        let _ = app.step(.Playback(.Seek(hour)))?
+        assert app.sample() is .Some(sample) && sample.hour() == hour && app.map_outside() == (if is_outside { .Some(ours) } else { .None })
+    }
+    // With the other one the clock comes back.
+    let _ = app.step(.Playback(.Seek(ours.last + 50)))?
+    let _ = app.step(.Campaign(role, .Close))?
+    assert app.map_outside() is .None
 }

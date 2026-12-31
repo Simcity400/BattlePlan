@@ -68,7 +68,7 @@ priv fn put_title(mut m: app.menus.Menu, key: draw.marks.Key, text: str, move sa
 priv fn put_status(mut m: app.menus.Menu, key: draw.marks.Key, box: ui.controls.Status, height: f32, is_open: bool, wraps: bool) needs { draw.text.Measure } {
     let c = m.kit.c
     let tile = c.empty_icon_tile_size
-    let tells = box.tone is .Error
+    let tells = box.tone is .Error || box.says_reason
     let has_buttons = box.action is .Some(_) || box.details is .Some(_)
     let has_icon = !(box.tone is .Quiet)
     let button_gap = c.settings_row_pad_x

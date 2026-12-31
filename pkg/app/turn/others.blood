@@ -134,6 +134,12 @@ fn App.other_sample(a: App, role: settings.campaigns.Role, sample: game.time.Sam
 /// What the widgets with maps of other campaigns say: whose map it is, and why there is none where that is so.
 fn App.say_other_maps(a: App, mut said: CutSaid) {
     if !(a.state.page() is .Analytics) { return }
+    // A pinned one still has its hour while the clock stands where the campaign has nothing.
+    if said.widget is .Some(own) {
+        let widget = own.clone()
+        for one in mut widget.beside { if a.state.other_campaign(one.placement) is .None { one.says = .Some(a.own_map_body(one.placement)) } }
+        said.widget = .Some(move widget)
+    }
     for id in a.state.maps_of_others() {
         let .Some(role) = a.state.other_campaign(id) else { continue }
         let own = dash.page.MapBeside { placement: id, says: a.other_says(role), campaign: if a.state.campaigns().shown_in(role) is .Some(_) { .Some(a.name_beside(role, a.state.campaigns().shown_role() ?? role)) } else { .None } }
