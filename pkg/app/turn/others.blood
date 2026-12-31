@@ -158,6 +158,13 @@ priv fn App.other_says(a: App, role: settings.campaigns.Role) -> Option<value.bo
 }
 /// Whether the hours of one in sight are still to come.
 fn App.awaits_others(a: App) -> bool { a.wanted_others().any({ key => !(a.own.maps.other_state(key) is .Some(.There) | .Some(.Refused(_))) }) }
+/// Whether a map on the page has the hours of that campaign. From then on it wants its scripts too: what they say of straits and raids is part of its first picture.
+fn App.has_hours_beside(a: App, role: settings.campaigns.Role) -> bool { a.wanted_others().any({ key => key.role == role && a.own.maps.other_state(key) is .Some(.There) }) }
+/// Whether such scripts are still to come. Until then its maps lack what hangs on them and don't know it. Scripts that can't be read are there as well, and say why.
+fn App.awaits_scripts_beside(a: App) -> bool {
+    for held in a.own.held { if held.no_content is .None && (held.own.is_empty() || !held.own[0].lacking([facts.kit.ContentPart.Scripts]).is_empty()) && a.has_hours_beside(held.role) { return true } }
+    false
+}
 /// The rounds are over, and their hours go: their maps before them.
 fn App.close_other_maps(mut a: App) needs { Drawing } {
     a.own.maps.others = []

@@ -770,7 +770,7 @@ fn App.settle_round(mut a: App, inbox: Inbox, still: MapStill, draws: bool) -> S
         if a.exits { break }
         let (running, saving) = Errands.running()
         // No time passes here, so nothing that moves would ever come to rest.
-        if running == 0 && saving == 0 && !inbox.has_news() && a.has_all_for(still.signs is .Some(_)) && settle_map_ready(a.own.maps.is_used(), still.signs is .Some(_)) { break }
+        if running == 0 && saving == 0 && !inbox.has_news() && a.has_all_for(still.signs is .Some(_)) && settle_map_ready(a.own.maps.is_used(), still.signs is .Some(_)) && !(still.signs is .Some(signs) && still.until is .None && a.has_news_of_others(still, signs)) { break }
         if std.sys.Clock.now() >= end {
             a.clock.settle_until = .None
             return .Late(still_busy(running, saving, a.lacks(still.signs is .Some(_))))
