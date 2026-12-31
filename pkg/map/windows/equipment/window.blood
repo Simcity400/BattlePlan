@@ -275,6 +275,7 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
                 save = told(texts, "EQUIPMENT_DESIGNER_SAVE_DESC", [("XPICON", .Text(Experience.of(design.categories).icon())), ("XPCOST", .Fixed5(cost))]) ?? ""
                 if view_.is_draft { later = written(texts, "EQUIPMENT_DESIGNER_SAVE_DESC_NO_CHANGE_TO_PARENT") }
                 else if design.categories != site.categories_with(paid, design.recorded, site.is_licensed()) { later = written(texts, "EQUIPMENT_DESIGNER_UPDATE_DESC_NEW_ROLE") }
+                else if view_.saved_edit is .None && site.is_in_use() { later = written(texts, "EQUIPMENT_DESIGNER_UPDATE_DESC_OBSOLETE_PARENT") }
             }
         }
         if !save.is_empty() {

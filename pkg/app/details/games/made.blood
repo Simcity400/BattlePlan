@@ -69,7 +69,7 @@ const NO_UNITS: str = "The recording's sub-unit definitions are unreadable"
 
 /// Which tables an hour was read for: a designer needs more of them once scripts decide on something, an organisation others for each of its tabs.
 @derive(Copy, Eq)
-enum HourFor { Event(record.tables.base.WindowKind), Organisation(map.windows.organisation.Tab), Design { is_scripted: bool, is_comparing: bool }, Division { is_scripted: bool } }
+enum HourFor { Event(record.tables.base.WindowKind), Organisation(map.windows.organisation.Tab), Design { is_scripted: bool, is_comparing: bool, is_judged: bool }, Division { is_scripted: bool } }
 @derive(Copy, Eq)
 struct HourAsked { hour: i32, what: HourFor }
 /// The row tells the event's words. Its option effects and the person in
@@ -86,8 +86,8 @@ fn hour_asked(kind: app.details.Kind, hour: i32, seen: map.windows.host.WindowVi
         }
         .Organisation => .Some(HourAsked { hour, what: .Organisation(map.windows.organisation.Tab.of(seen.sub_view)?) })
         .Designer => {
-            let (is_scripted, is_comparing) = map.windows.equipment.hour_needs(seen)?
-            .Some(HourAsked { hour, what: .Design { is_scripted, is_comparing } })
+            let (is_scripted, is_comparing, is_judged) = map.windows.equipment.hour_needs(seen)?
+            .Some(HourAsked { hour, what: .Design { is_scripted, is_comparing, is_judged } })
         }
         .Division => .Some(HourAsked { hour, what: .Division { is_scripted: map.windows.division.asks_scripts(seen) } })
         _ => .None
