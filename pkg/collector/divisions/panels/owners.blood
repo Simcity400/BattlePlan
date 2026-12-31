@@ -25,9 +25,8 @@ fn group_now(template: u64, mut keys: engine.army.GroupKeys, mut bytes: Vec<u8>)
 /// As the game has them in the hour at hand: all that some division went by in the hour before.
 ///
 /// `railway` is what the railway said and still says. Of the orders it has those of every army that a division is in, and of the army groups above. `other_orders` are the armies of whose divisions it may be another one now that has an order.
-/// `climates`: whose climate is another one than in the hour before, by their addresses. What their rows say of it is worked out once the game goes on (`Panels.works_out`).
-struct Said { owners: Map<u64, Owner>, priv groups: Vec<Group>, priv places: Map<u64, u64>, priv orders: Map<u64, engine.army.GroupOrders>, other_orders: Set<u64>, climates: Vec<u64>, railway: engine.army.RedeploymentMemo }
-fn Said.nothing() -> Said { Said { owners: Map.new(), groups: [], places: Map.new(), orders: Map.new(), other_orders: Set.new(), climates: [], railway: engine.army.RedeploymentMemo.new() } }
+struct Said { owners: Map<u64, Owner>, priv groups: Vec<Group>, priv places: Map<u64, u64>, priv orders: Map<u64, engine.army.GroupOrders>, other_orders: Set<u64>, railway: engine.army.RedeploymentMemo }
+fn Said.nothing() -> Said { Said { owners: Map.new(), groups: [], places: Map.new(), orders: Map.new(), other_orders: Set.new(), railway: engine.army.RedeploymentMemo.new() } }
 /// Whether a division has an order.
 fn Said.has_order(said: Said, seed: engine.army.DivisionSeed) -> Result<bool, engine.memory.Refused> {
     let army = seed.orders_group ?? 0
@@ -47,14 +46,14 @@ priv fn Said.keep_group(mut said: Said, move group: Group) {
 }
 
 /// Keeps all three from hour to hour. An owner is known in its picture by the two numbers, a group by its template, orders by their army.
-struct Asker { priv owners: collector.raw.Picture, priv groups: collector.raw.Picture, priv orders: collector.raw.Picture, supplies: collector.raw.Picture, climates: collector.raw.Picture, priv rails: collector.divisions.Rails, said: Said, supplied: Vec<u64>, priv climate: Vec<engine.army.ClimateReader> }
-fn Asker.new() -> Asker { Asker { owners: collector.raw.Picture.new("DivisionStatus"), groups: collector.raw.Picture.new("DivisionStatus"), orders: collector.raw.Picture.new("DivisionStatus"), supplies: collector.raw.Picture.new("DivisionStatus"), climates: collector.raw.Picture.new("DivisionStatus"), rails: collector.divisions.Rails.new("DivisionStatus"), said: Said.nothing(), supplied: [], climate: [] } }
+struct Asker { priv owners: collector.raw.Picture, priv groups: collector.raw.Picture, priv orders: collector.raw.Picture, supplies: Lying, climates: Lying, priv rails: collector.divisions.Rails, said: Said, priv climate: Vec<engine.army.ClimateReader> }
+fn Asker.new() -> Asker { Asker { owners: collector.raw.Picture.new("DivisionStatus"), groups: collector.raw.Picture.new("DivisionStatus"), orders: collector.raw.Picture.new("DivisionStatus"), supplies: Lying.new(), climates: Lying.new(), rails: collector.divisions.Rails.new("DivisionStatus"), said: Said.nothing(), climate: [] } }
 fn Asker.each_picture(mut asker: Asker, visit: (mut collector.raw.Picture) -> ()) {
     visit(mut asker.owners)
     visit(mut asker.groups)
     visit(mut asker.orders)
-    visit(mut asker.supplies)
-    visit(mut asker.climates)
+    visit(mut asker.supplies.picture)
+    visit(mut asker.climates.picture)
     visit(mut asker.rails.picture)
 }
 fn Asker.forget(mut asker: Asker) {
@@ -63,7 +62,6 @@ fn Asker.forget(mut asker: Asker) {
     asker.orders.forget()
     asker.supplies.forget()
     asker.climates.forget()
-    asker.supplied = []
     asker.climate = []
     asker.rails.forget()
     asker.said = Said.nothing()
@@ -165,13 +163,36 @@ fn Asker.ask_orders(mut asker: Asker, seeds: [engine.army.DivisionSeed]) needs {
     if asker.orders.is_begun() { for army in asker.orders.gone() { let _ = asker.said.orders.remove(army) } }
 }
 /// Behind the pass: of whom the supply is another one than in the hour before, and of whom what he is used to. Nobody tells of either: the last digits of a supply move now and then for one division in twenty, and the climate in winter for most. So all of it is compared, and of
-/// those that differ the bytes are copied. What they say is worked out once the game goes on (`Panels.works_out`). `has_moved`: other divisions than in the hour before, or in other places.
-fn Asker.ask_beside(mut asker: Asker, seeds: [engine.army.DivisionSeed], has_moved: bool) needs { collector.core.Reading } {
-    if asker.climate.is_empty() || !asker.climate[0].is_whole() { asker.climate = [engine.army.ClimateReader.read()] }
-    asker.supplied = others_of(mut asker.supplies, seeds, has_moved, walk_supply)
-    asker.said.climates = others_of(mut asker.climates, seeds, has_moved, walk_climate)
+/// those that differ the bytes are copied. What they say is worked out once the game goes on (`Panels.works_out`).
+struct Lying { picture: collector.raw.Picture, others: Vec<u64>, moved: Vec<u64> }
+/// `others`: who differs, by the addresses. `moved`: whose list of sources the game has moved while it was copied, as it may in an hour that comes late. What was copied of the list counts for nothing then.
+fn Lying.new() -> Lying { Lying { picture: collector.raw.Picture.new("DivisionStatus"), others: [], moved: [] } }
+fn Lying.forget(mut lying: Lying) {
+    lying.picture.forget()
+    lying.nobody()
 }
-/// What the game says of the kinds of climate. `ask_beside` has read it.
+/// Nobody was asked for.
+fn Lying.nobody(mut lying: Lying) {
+    lying.others = []
+    lying.moved = []
+}
+/// `has_moved`: other divisions than in the hour before, or in other places.
+fn Lying.asks_supply(mut lying: Lying, seeds: [engine.army.DivisionSeed], has_moved: bool) needs { engine.memory.Memory } {
+    lying.others = others_of(mut lying.picture, seeds, has_moved, walk_supply)
+    lying.moved = [pointer for pointer in lying.others if has_moved_list(lying.picture, pointer)]
+}
+fn Lying.asks_climate(mut lying: Lying, seeds: [engine.army.DivisionSeed], has_moved: bool) needs { engine.memory.Memory } { lying.others = others_of(mut lying.picture, seeds, has_moved, walk_climate) }
+/// Whether the head of the list of sources is another one now than the one whose sources were copied.
+priv fn has_moved_list(picture: collector.raw.Picture, pointer: u64) -> bool needs { engine.memory.Memory } {
+    if (try picture.has_failed(pointer, IT)) != .Ok(false) { return false }
+    let .Ok(copied) = try picture.bytes(pointer) else { return false }
+    let at = engine.army.UnitSupplyInputs.AMOUNTS.stride()
+    let now: [u8; 16] = [0; 16]
+    !engine.memory.read_bytes(pointer.wrapping_add(engine.army.UnitSupplyInputs.ORIGINS.offset), mut now) || now[..] != copied[at..at + 16]
+}
+/// What the game says of all kinds of climate is read once. Behind the pass.
+fn Asker.learn_climates(mut asker: Asker) needs { engine.memory.Game } { if asker.climate.is_empty() || !asker.climate[0].is_whole() { asker.climate = [engine.army.ClimateReader.read()] } }
+/// What was read of them.
 fn Asker.climate(asker: Asker) -> Option<view engine.army.ClimateReader> from { asker } { if asker.climate.is_empty() { .None } else { .Some(asker.climate[0]) } }
 priv fn others_of(mut picture: collector.raw.Picture, seeds: [engine.army.DivisionSeed], has_moved: bool, walk: (u64, mut collector.raw.Log) -> ()) -> Vec<u64> needs { engine.memory.Memory } {
     // A test shows its first look to no pass, and then all are walked.

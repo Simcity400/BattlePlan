@@ -247,6 +247,47 @@ test "a supply that was read only half is read again in the next hour, though no
     }
 }
 
+/// The head of a list says something else from the second look on, as when a late hour is read while the game moves the list.
+priv layer engine.memory.Memory.Moving(head: u64): engine.memory.Memory needs { engine.memory.Memory } {
+    let looks: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn word(address: u64, width: u64) -> Option<u64> { engine.memory.Memory.word(address, width) }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        if !engine.memory.Memory.copy(address, mut to) { return false }
+        if address == head {
+            looks.set(looks.get() + 1)
+            if looks.get() > 1 { to[0] ^= 0x40 }
+        }
+        true
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 { engine.memory.Memory.rows(objects, parts, stride, mut to) }
+    fn hint(address: u64, length_ahead: u64) { engine.memory.Memory.hint(address, length_ahead) }
+    fn spans(spans: [engine.memory.Copied], mut to: [u8]) -> u64 { engine.memory.Memory.spans(spans, mut to) }
+}
+test "of a supply whose list of sources moves while it is copied only the amounts count, and the sources come with the next hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = dressed_world()
+        world.list(collector.divisions.A2 + engine.army.UnitSupplyInputs.ORIGINS.offset, ORIGIN, 1)
+        world.i64(ORIGIN + engine.army.UnitSupplyInputsOrigin.REQUESTED.offset, 90_000)
+        world.u32(ORIGIN + engine.army.UnitSupplyInputsOrigin.PROVINCE.offset, 2)
+        world.i64(collector.divisions.A2 + engine.army.UnitSupplyInputs.DISRUPTION.offset, 35_000)
+        let reader = collector.divisions.CensusReader.new()
+        let panels = Panels.new()
+        for is_moving in [true, false] {
+            let at = collector.divisions.at_hour(if is_moving { 10 } else { 11 })
+            provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+                panels.each_picture() { mut picture => picture.compare_by_reading() }
+                let census = reader.read_alone(at)
+                provide { engine.memory.Memory.Moving(if is_moving { collector.divisions.A2 + engine.army.UnitSupplyInputs.ORIGINS.offset } else { 0 }) } { panels.read_alone(at, census, BLIND, true) }
+            }
+            panels.works_out(at.hour)
+            panels.each_picture() { mut picture => picture.settled() }
+            let supply: view Supply = panels.parts[0].kept[1].supply[0]
+            assert supply.inputs is .Some(inputs) && inputs.disruption == 35_000
+            assert (supply.origins is .Some(all) && all.len() == 1) == !is_moving
+        }
+    }
+}
+
 test "a history is told by what was added to it" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let panels = Panels.new()
@@ -368,17 +409,17 @@ test "what is shared is kept while somebody goes by it" {
     let state = Asked { kind: 4, owner: 7 << 32 | 3, at: 0x7000, list: 0 }
     let held: Vec<Common> = []
     let gone: Vec<collector.projection.Range> = []
-    align(mut held, [state, country, state], mut gone)
+    align(mut held, [[state], [country, state], []], mut gone)
     assert [one.asked for one in held] == [country, state] && gone.is_empty()
     held[0].content = .Some(.Numbers([5]))
     held[0].at = 11
     // Another object has the state's number now.
     let other = Asked { at: 0x8000, ..state }
-    align(mut held, [country, other], mut gone)
+    align(mut held, [[country, other], [state]], mut gone)
     assert held[0].content == .Some(.Numbers([5])) && held[0].at == 11 && held[1].content.is_none() && gone.is_empty()
-    align(mut held, [other], mut gone)
+    align(mut held, [[other]], mut gone)
     assert held.len() == 1 && gone == [owner_range(0, 3)]
-    align(mut held, [], mut gone)
+    align(mut held, [[]], mut gone)
     assert held.is_empty() && gone.len() == 2
 }
 

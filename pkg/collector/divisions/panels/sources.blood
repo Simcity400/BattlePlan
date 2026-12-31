@@ -271,10 +271,26 @@ priv fn Common.keep(mut common: Common, move content: Content, look: u32) {
     common.at = look
 }
 
-/// Brings a list into line with what the divisions go by now. What nobody goes by any more is gone with its rows.
-fn align(mut held: Vec<Common>, move wanted: Vec<Asked>, mut gone: Vec<collector.projection.Range>) {
-    wanted.sort_by { a, b => a.order(b) }
-    wanted.dedup_by { a, b => a.order(b) == .Equal }
+/// Puts lists that rise together to one that rises, each thing once and as the first list has it.
+priv fn merged(lists: [[Asked]]) -> Vec<Asked> {
+    let all: Vec<Asked> = []
+    let next: Vec<u64> = Vec.filled(lists.len(), 0u64)
+    loop {
+        let least: Option<Asked> = .None
+        for i in 0..lists.len() { if next[i] < lists[i].len() {
+            let one = lists[i][next[i]]
+            if least is .Some(known) && one.order(known) != .Less { continue }
+            least = .Some(one)
+        } }
+        let .Some(one) = least else { break }
+        for i in 0..lists.len() { while next[i] < lists[i].len() && lists[i][next[i]].order(one) == .Equal { next[i] += 1 } }
+        all.push(one)
+    }
+    all
+}
+/// Brings a list into line with what the divisions go by now. Each of `lists` rises. What nobody goes by any more is gone with its rows.
+fn align(mut held: Vec<Common>, lists: [[Asked]], mut gone: Vec<collector.projection.Range>) {
+    let wanted = merged(lists)
     let old = std.mem.take(mut held)
     held.reserve(wanted.len())
     let next: u64 = 0

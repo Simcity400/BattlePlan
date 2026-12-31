@@ -202,8 +202,6 @@ struct Before {
     place: u64
     /// Which pieces rested.
     rested: u16
-    /// What it is used to is another one, and what its row says of that is worked out only once the game goes on.
-    has_other_climate: bool
     status: Option<engine.army.StatusRow>
     movement: engine.army.MovementRow
     way: Vec<u32>
@@ -272,7 +270,7 @@ fn Part.wake(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, hear
     }
     part.ask_battles(seeds, hour, mut awake)
     part.run_on(seeds, hour, mut awake, mut others)
-    let proofs = part.choose_proofs(hour, said, mut awake)
+    let proofs = part.choose_proofs(hour, mut awake)
     for i in 0..count { others[i] |= said_by(awake[i].pieces) }
     part.others = .Some(move others)
     Woken.new(move awake, move proofs)
@@ -444,7 +442,7 @@ priv fn Part.run_on(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hou
 priv fn Part.is_carried(part: Part, place: u64) -> bool { if part.rest.ties[place].railway is .Available(inputs) { !inputs.blocked() && part.status[0].rows[place].movement_organisation == .Some(.None) } else { false } }
 
 /// Wakes what is read as a proof, and keeps what it would have said.
-priv fn Part.choose_proofs(mut part: Part, hour: Hour, said: Said, mut awake: [Awake]) -> Vec<Before> {
+priv fn Part.choose_proofs(mut part: Part, hour: Hour, mut awake: [Awake]) -> Vec<Before> {
     let is_all = hour.looks_at == .Proofs
     let slice = game.number.rem_euclid_i32(hour.at.hour, SLICES.to_i32()).to_u64()
     let proofs: Vec<Before> = []
@@ -452,7 +450,7 @@ priv fn Part.choose_proofs(mut part: Part, hour: Hour, said: Said, mut awake: [A
         let rested = hour.all_pieces() & ~awake[i].pieces
         if rested == 0 || (!is_all && part.kept[i].division % SLICES != slice) { continue }
         awake[i].wakes(rested, .Proof)
-        let before = Before { rested, has_other_climate: said.climates.contains(part.kept[i].pointer), ..part.before(i) }
+        let before = Before { rested, ..part.before(i) }
         // Its way is walked again.
         if rested & CONDITION != 0 { part.rest.ties[i].marches = .None }
         if is_all && hour.has_status {
@@ -481,7 +479,7 @@ fn Part.before(part: Part, place: u64) -> Before {
     let status: Option<engine.army.StatusRow> = if part.status.is_empty() { .None } else { .Some(part.status[0].rows[place].clone()) }
     let land: Option<(bool, Vec<engine.land.DivisionLandInputsContributor>)> = if part.land.is_empty() { .None } else { .Some(part.land[0].men_of(place)) }
     Before {
-        place, rested: 0, has_other_climate: false, status, movement: row.to_owned(), way: movement.paths[row.path_start..row.path_start + row.path_len].to_vec(), other_way: movement.paths[row.alternate_start..row.alternate_start + row.alternate_len].to_vec(), battles: if row.combat_references is .Some(.Ok(span)) { movement.combat_references[span.start..span.start + span.length].to_vec() } else { [] }, land, shown: part.kept[place].shown(), kept: []
+        place, rested: 0, status, movement: row.to_owned(), way: movement.paths[row.path_start..row.path_start + row.path_len].to_vec(), other_way: movement.paths[row.alternate_start..row.alternate_start + row.alternate_len].to_vec(), battles: if row.combat_references is .Some(.Ok(span)) { movement.combat_references[span.start..span.start + span.length].to_vec() } else { [] }, land, shown: part.kept[place].shown(), kept: []
     }
 }
 priv fn Land.men_of(land: Land, place: u64) -> (bool, Vec<engine.land.DivisionLandInputsContributor>) {
@@ -661,7 +659,9 @@ priv fn Part.prove(mut part: Part, move before: Before, hour: Hour) {
         if before.movement != way || before.way != now.way || before.other_way != now.other_way || before.battles != now.battles || before.shown.transport_speed != now.shown.transport_speed || before.shown.leg != now.shown.leg { wrong.push("DivisionMovement") }
     }
     if hour.has_status {
-        if before.has_other_climate && now.status is .Some(new) && std.mem.replace(mut before.status, .None) is .Some(old) {
+        // Whether its climate is another one in this hour is known only once the game goes on (`proves_climates`).
+        if rested & CONDITION != 0 && now.status is .Some(new) && std.mem.replace(mut before.status, .None) is .Some(old) {
+            part.climates_before.push((place, old.camouflage, old.weather_factor))
             old.camouflage = new.camouflage
             old.weather_factor = new.weather_factor
             before.status = .Some(move old)

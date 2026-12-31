@@ -120,6 +120,8 @@ struct Part {
     changes: Vec<u32>
     /// What the divisions hang on besides, for those that rest (rest.blood), and what of them may be another one than in the hour before: `MOVES` and so on, 0 for nothing. `.None`: anything of any.
     rest: Rest
+    /// What the rows of those that are read as a proof would have said of the climate, by their places, until the game goes on.
+    climates_before: Vec<(u64, Option<engine.army.ArmyCamouflage>, Option<i64>)>
     others: Option<Vec<u8>>
     has_read: u64
     /// How many were read for which reason, by `Waking`, and of how many each piece was read.
@@ -157,7 +159,7 @@ fn Found.nothing() -> Found {
 }
 fn Part.new() -> Part {
     Part {
-        first: 0, kept: [], is_moved: true, railway: engine.army.OrganisationReader.new(), states: [engine.army.StatusPart.new()], status: [], movement: [], land: [], told_at: 0, changes: [], rest: Rest.new(), others: .None, has_read: 0, woken: [0; 20], read_of: [0; 8], geometry: engine.world.GeometryPacket.vacant(), bans_of: Map.new(), terms: Map.new()
+        first: 0, kept: [], is_moved: true, railway: engine.army.OrganisationReader.new(), states: [engine.army.StatusPart.new()], status: [], movement: [], land: [], told_at: 0, changes: [], rest: Rest.new(), climates_before: [], others: .None, has_read: 0, woken: [0; 20], read_of: [0; 8], geometry: engine.world.GeometryPacket.vacant(), bans_of: Map.new(), terms: Map.new()
         grounds: Grounds.new(), wishes: Wishes.new(), withheld: collector.memory.Withheld.nothing(), found: Found.nothing()
     }
 }
@@ -421,8 +423,8 @@ fn Part.ask_orders(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour
     let are_same = said.other_orders.is_empty()
     for i in 0..count { if part.changes[i] & ITS_ARMY != 0 || !are_same && said.other_orders.contains(seeds[i].orders_group ?? 0) { part.rest.orders[i] = said.has_order(seeds[i]) } }
 }
-/// Works out the supply of a division from its copy, once the game goes on.
-fn Part.takes_supply(mut part: Part, place: u64, mut picture: collector.raw.Picture, look: u32) {
+/// Works out the supply of a division from its copy, once the game goes on. `has_sources`: its list of sources is the one that was copied.
+fn Part.takes_supply(mut part: Part, place: u64, mut picture: collector.raw.Picture, has_sources: bool, look: u32) {
     let supply = Supply { inputs: .None, origins: .None }
     let pointer = part.kept[place].pointer
     if (try picture.open(pointer)) is .Ok(log) {
@@ -430,7 +432,7 @@ fn Part.takes_supply(mut part: Part, place: u64, mut picture: collector.raw.Pict
         provide { engine.memory.Memory.Kept(log) } { engine.army.UnitSupplyInputs.capture_units([pointer], mut units, mut origins) }
         if units[0].inputs is .Ok(inputs) {
             supply.inputs = .Some(inputs)
-            if inputs.origins_len is .Ok(_) { supply.origins = .Some(move origins) }
+            if has_sources && inputs.origins_len is .Ok(_) { supply.origins = .Some(move origins) }
         }
     }
     part.kept[place].keep_supply(move supply, look)
@@ -447,6 +449,17 @@ fn Part.takes_climate(mut part: Part, place: u64, mut picture: collector.raw.Pic
         .Looks => part.says(place, OTHER_STATE)
     }
     if part.status[0].rows[place].camouflage.is_none() || part.status[0].rows[place].weather_factor.is_none() { part.rest.keeps_awake(place, CONDITION) }
+}
+/// Whether what was read as a proof says the same of the climate as the row did that rested. `others`: whose climate is another one in this hour, and that is no fault.
+fn Part.proves_climates(mut part: Part, others: Set<u64>) -> bool {
+    let is_right = true
+    for (place, camouflage, weather_factor) in std.mem.take(mut part.climates_before) {
+        if part.status.is_empty() || others.contains(part.kept[place].pointer) { continue }
+        let row = part.status[0].rows[place]
+        if row.camouflage != camouflage || row.weather_factor != weather_factor { is_right = false }
+    }
+    if !is_right { part.others = .None }
+    is_right
 }
 /// Somebody has written into these pieces of a division behind its reading: its row says something else in this hour, though it may have rested, and in the next it is read again, for what was written stands in none of its sources.
 fn Part.is_written_into(mut part: Part, place: u64, pieces: u16) {

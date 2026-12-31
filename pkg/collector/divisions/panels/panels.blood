@@ -27,6 +27,8 @@ pub struct Panels {
     /// The divisions that went since the last look, and what of the shared things nobody goes by any more.
     priv gone: Vec<u64>
     priv gone_commons: Vec<collector.projection.Range>
+    /// The hour has other divisions than the one before, or in other places.
+    priv has_moved: bool
     /// Where each division is kept, and its place there by its number. Made again only when somebody has moved.
     priv rows: Vec<Row>
     priv places: Map<u64, u64>
@@ -83,7 +85,7 @@ pub fn Panels.new() -> Panels {
     let refusals = Refusals.nothing()
     refusals.census = .Some(collector.divisions.NOT_CAPTURED)
     Panels {
-        withheld: collector.memory.Withheld.nothing(), parts: [], bans: [], is_led: false, refusals: move refusals, commons: Commons.new(), asker: Asker.new(), gone: [], gone_commons: [], rows: [], places: Map.new()
+        withheld: collector.memory.Withheld.nothing(), parts: [], bans: [], is_led: false, refusals: move refusals, commons: Commons.new(), asker: Asker.new(), gone: [], gone_commons: [], has_moved: true, rows: [], places: Map.new()
         has_twice: false, is_indexed: false, has_status: true, look: 0, looked: 0, world: 0, held: TellHeld.new(), looks_at: .Slices, wrong: [], wrong_since: 0, has_read: 0
     }
 }
@@ -94,8 +96,11 @@ priv enum Errand {
     Divisions { part: Part, hour: Hour }
     /// Things that many divisions share, and where they stand in the lists of all.
     Shared { torn: Vec<Torn>, asked: Vec<Asked>, game: u64, filter: Option<engine.world.CategoryFilter> }
+    /// The supply of all divisions or what they are used to: what differs is copied, and nobody goes by it before the game goes on.
+    Supplies { lying: Lying, has_moved: bool }
+    Climates { lying: Lying, has_moved: bool }
 }
-priv enum Done { Divisions(Part), Shared { torn: Vec<Torn>, contents: Vec<Content>, withheld: collector.memory.Withheld } }
+priv enum Done { Divisions(Part), Shared { torn: Vec<Torn>, contents: Vec<Content>, withheld: collector.memory.Withheld }, Supplies(Lying), Climates(Lying) }
 
 /// What was heard since the last look, while the crew reads the divisions. Closed in between.
 priv const NEWS: collector.slots.Fixed<News> = collector.slots.Fixed.at(.PanelsNews)
@@ -120,7 +125,7 @@ pub fn Panels.read(mut panels: Panels, at: collector.projection.At, variants: Va
 
     NEWS.close()
     let _ = NEWS.open(News.of(hour, panels.ask(hour)))
-    let errands: Vec<Errand> = []
+    let errands = if has_status { panels.errands_beside() } else { [] }
     let parts = std.mem.take(mut panels.parts)
     for part in move parts { errands.push(.Divisions { part: move part, hour }) }
     let done = collector.workers.Crew.Readers.map<Errand, Done>(collector.workers.Crews.panels_part(), move errands)
@@ -156,6 +161,16 @@ priv fn done_of(move errand: Errand) -> Done needs { collector.core.Reading } {
             let is_read = collector.divisions.CENSUS.look { census => NEWS.look { news => mine.read_from(census, hour, news) } ?? false }
             if is_read != .Some(true) { mine.lose() }
             .Divisions(move mine)
+        }
+        .Supplies { lying, has_moved } => {
+            let mine = move lying
+            let _ = collector.divisions.CENSUS.look { census => mine.asks_supply(census.seeds, has_moved) }
+            .Supplies(move mine)
+        }
+        .Climates { lying, has_moved } => {
+            let mine = move lying
+            let _ = collector.divisions.CENSUS.look { census => mine.asks_climate(census.seeds, has_moved) }
+            .Climates(move mine)
         }
         .Shared { torn, asked, game, filter } => {
             let withheld = collector.memory.Withheld.nothing()
@@ -210,7 +225,10 @@ pub fn Panels.each_picture(mut panels: Panels, visit: (mut collector.raw.Picture
 priv fn Panels.ask(mut panels: Panels, hour: Hour) -> Said needs { collector.core.Reading } {
     if hour.has_status {
         let withheld = std.mem.replace(mut panels.withheld, collector.memory.Withheld.nothing())
-        withheld.reading(.DivisionStatus, { => panels.asker.ask(panels.parts, hour.at.game) })
+        withheld.reading(.DivisionStatus, { =>
+            panels.asker.learn_climates()
+            panels.asker.ask(panels.parts, hour.at.game)
+        })
         panels.withheld = move withheld
     }
     std.mem.replace(mut panels.asker.said, Said.nothing())
@@ -219,8 +237,8 @@ priv fn Panels.ask(mut panels: Panels, hour: Hour) -> Said needs { collector.cor
 priv fn Panels.refuse(mut panels: Panels, why: str) {
     panels.refusals.census = .Some(why.clone())
     // Nobody was asked for.
-    panels.asker.supplied = []
-    panels.asker.said.climates = []
+    panels.asker.supplies.nobody()
+    panels.asker.climates.nobody()
 }
 /// Finds the divisions of the census among those that are kept. False when there is no census.
 priv fn Panels.lay(mut panels: Panels, census: collector.divisions.Census, hour: Hour) -> bool needs { collector.core.Reading } {
@@ -228,10 +246,10 @@ priv fn Panels.lay(mut panels: Panels, census: collector.divisions.Census, hour:
         .Rows(_) => {
             let has_moved = lay_out(mut panels.parts, census.seeds, mut panels.gone)
             if has_moved { panels.is_indexed = false }
+            panels.has_moved = has_moved
             for part in mut panels.parts { part.found = Found.nothing() }
             if hour.has_status {
                 panels.asker.ask_orders(census.seeds)
-                panels.asker.ask_beside(census.seeds, has_moved)
             }
             return true
         }
@@ -240,7 +258,15 @@ priv fn Panels.lay(mut panels: Panels, census: collector.divisions.Census, hour:
     }
     false
 }
+priv fn Panels.errands_beside(mut panels: Panels) -> Vec<Errand> {
+    let (supplies, climates) = (std.mem.replace(mut panels.asker.supplies, Lying.new()), std.mem.replace(mut panels.asker.climates, Lying.new()))
+    [.Supplies { lying: move supplies, has_moved: panels.has_moved }, .Climates { lying: move climates, has_moved: panels.has_moved }]
+}
 priv fn Panels.read_here(mut panels: Panels, hour: Hour, census: collector.divisions.Census) needs { collector.core.Reading } {
+    if hour.has_status {
+        panels.asker.supplies.asks_supply(census.seeds, panels.has_moved)
+        panels.asker.climates.asks_climate(census.seeds, panels.has_moved)
+    }
     let news = News.of(hour, panels.ask(hour))
     for part in mut panels.parts { if !part.read_from(census, hour, news) { part.lose() } }
     panels.asker.takes_back(move news)
@@ -262,6 +288,8 @@ priv fn Panels.takes(mut panels: Panels, move done: Option<Vec<Done>>, hour: Hou
 priv fn Panels.keep_done(mut panels: Panels, move done: Done, hour: Hour) {
     match move done {
         .Divisions(part) => panels.parts.push(move part)
+        .Supplies(lying) => panels.asker.supplies = move lying
+        .Climates(lying) => panels.asker.climates = move lying
         .Shared { torn, contents, withheld } => {
             panels.withheld.add(withheld)
             let next: u64 = 0
@@ -313,14 +341,12 @@ priv fn Panels.join(mut panels: Panels, hour: Hour) needs { collector.core.Readi
 priv fn Panels.lay_commons(mut panels: Panels) needs { collector.core.Reading } {
     let commons = std.mem.replace(mut panels.commons, Commons.new())
     if commons.is_fresh || panels.parts.any({ part => part.wishes.is_common_new }) {
-        let wanted: Vec<Asked> = []
-        for part in panels.parts { wanted.append_copy(part.wishes.common) }
-        align(mut commons.common, move wanted, mut panels.gone_commons)
+        let wanted: Vec<[Asked]> = [part.wishes.common.view_of() for part in panels.parts]
+        align(mut commons.common, wanted, mut panels.gone_commons)
     }
     if commons.is_fresh || panels.parts.any({ part => part.wishes.are_designs_new }) {
-        let wanted: Vec<Asked> = []
-        for part in panels.parts { wanted.append_copy(part.wishes.designs) }
-        align(mut commons.designs, move wanted, mut panels.gone_commons)
+        let wanted: Vec<[Asked]> = [part.wishes.designs.view_of() for part in panels.parts]
+        align(mut commons.designs, wanted, mut panels.gone_commons)
     }
     commons.is_fresh = false
     panels.withheld.reading(.DivisionStatus, { => commons.refresh_filter() })
@@ -436,7 +462,7 @@ pub fn Panels.refuse_status(mut panels: Panels, why: str) {
 /// **Cost:** a note of a few hundred bytes for each division, compared where it stands. A row is made only where its note differs, and of the two wide ones no more is told than the columns that do. History and
 /// sources are told by their touched owners alone (`Keys`), so a quiet hour looks at none of their rows.
 pub fn Panels.tell(mut panels: Panels, at: collector.projection.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold {
-    panels.works_out()
+    panels.works_out(at.hour)
     panels.index()
     // Out of the way, so that each can change while the rest is looked at.
     let held = std.mem.replace(mut panels.held, TellHeld.new())
@@ -445,20 +471,25 @@ pub fn Panels.tell(mut panels: Panels, at: collector.projection.At, stretch: col
     told
 }
 /// What the hour has only copied behind the closed gate: the supply and the climate of those of whom either is another one. Once in an hour, and before the pictures are settled.
-fn Panels.works_out(mut panels: Panels) {
+fn Panels.works_out(mut panels: Panels, hour: i32) {
     if !panels.has_status { return }
-    let supplied: Set<u64> = Set.new()
-    for pointer in std.mem.take(mut panels.asker.supplied) { let _ = supplied.insert(pointer) }
-    let used: Set<u64> = Set.new()
-    for pointer in std.mem.take(mut panels.asker.said.climates) { let _ = used.insert(pointer) }
+    let (supplied, used, moved): (Set<u64>, Set<u64>, Set<u64>) = (Set.new(), Set.new(), Set.new())
+    for pointer in panels.asker.supplies.others { let _ = supplied.insert(pointer) }
+    for pointer in panels.asker.supplies.moved { let _ = moved.insert(pointer) }
+    for pointer in panels.asker.climates.others { let _ = used.insert(pointer) }
+    let is_wrong = false
     for part in mut panels.parts {
         for i in 0..part.kept.len() {
             let pointer = part.kept[i].pointer
-            // One that is new here, or that was lost, has none yet.
-            if part.kept[i].supply.is_empty() || supplied.contains(pointer) { part.takes_supply(i, mut panels.asker.supplies, panels.look) }
-            if used.contains(pointer) && panels.asker.climate() is .Some(reader) { part.takes_climate(i, mut panels.asker.climates, reader) }
+            // One that is new here, or that was lost, has none yet, and one whose sources couldn't be read is asked again, though the bytes are the same.
+            if supplied.contains(pointer) || part.kept[i].supply.is_empty() || part.kept[i].supply[0].origins.is_none() { part.takes_supply(i, mut panels.asker.supplies.picture, !moved.contains(pointer), panels.look) }
+            if used.contains(pointer) && panels.asker.climate() is .Some(reader) { part.takes_climate(i, mut panels.asker.climates.picture, reader) }
         }
+        if !part.proves_climates(used) { is_wrong = true }
     }
+    if is_wrong { panels.was_wrong("DivisionStatus", hour) }
+    panels.asker.supplies.nobody()
+    panels.asker.climates.nobody()
 }
 priv fn Panels.told(panels: Panels, mut held: TellHeld, at: collector.projection.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold {
     // What `DivisionPanelStats` says of a speed counts only if that table is whole.
