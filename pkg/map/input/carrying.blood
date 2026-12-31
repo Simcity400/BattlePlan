@@ -73,15 +73,10 @@ priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: m
     let camera = own.eye.camera()
     let pointer = map.windows.controls.MapPointer { at: pointer_at, presses, is_held: own.ear.is_down(.Primary), keys: keys_held(own.ear.mods), notches: steps }
     let seconds = own.second_presses()
-    // The small map makes room for both windows as the last picture had them.
-    let ground = map.windows.land_combat.host.Footprint {}
-    for window in own.over[0].windows {
-        if window.footprint() is .Some(cover) { for rect in cover.rects { ground.rects.push(rect) } }
-    }
     let slot_keys: Vec<map.windows.controls.SlotKeys> = if own.keymap.is_empty() { [] } else { keys_of_slots(own.keymap[0]) }
     let controls = map.windows.controls.ControlsGiven {
         world: given.world, modes: fills.modes, capture: own.capture, features: own.features, is_hidden: own.choices.is_hidden, mode: own.choices.options.mode, slots: own.choices.slots, toggles: own.choices.toggles(own.capture), slot_keys
-        camera, size: now.size, quiet: quiet_of(own.view_[0].slot.layers), raids: raids_of(own.view_[0].slot.layers, own.shown_options(), camera), towns: towns_of(own.view_[0].slot), stack: own.over[0].stack, window: if ground.rects.is_empty() { .None } else { .Some(ground) }, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }
+        camera, size: now.size, quiet: quiet_of(own.view_[0].slot.layers), raids: raids_of(own.view_[0].slot.layers, own.shown_options(), camera), towns: towns_of(own.view_[0].slot), stack: own.over[0].stack, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }
     }
     let told = turn_controls(mut own.over[0].controls, mut own.over[0].walk, mut own.eye, controls, sprites.art, pointer, seconds, map.windows.land_combat.host.WindowPicture { input: .Some(over_controls), ..picture }, basis.picked_land())
     let is_other = told.is_other
@@ -447,7 +442,7 @@ fn LiveMap.press_control(mut own: LiveMap, given: map.view.MapGiven, now: MapNow
     let fills = given.world.fills() catch { _ => return }
     let controls = map.windows.controls.ControlsGiven {
         world: given.world, modes: fills.modes, capture: own.capture, features: own.features, is_hidden: own.choices.is_hidden, mode: own.choices.options.mode, slots: own.choices.slots, toggles: own.choices.toggles(own.capture), slot_keys: []
-        camera: own.eye.camera(), size: now.size, quiet: .None, raids: .None, towns: .Loading, stack: own.over[0].stack, window: .None, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }
+        camera: own.eye.camera(), size: now.size, quiet: .None, raids: .None, towns: .Loading, stack: own.over[0].stack, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }
     }
     let act = own.over[0].controls.press(controls, control, is_secondary)
     match act {

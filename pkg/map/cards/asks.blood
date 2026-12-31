@@ -109,6 +109,8 @@ pub enum Ask {
     /// `fleet` says whether a fleet or a task force is selected.
     NavalBase { province: u32, fleet: bool }
     FactionTheatre { faction: u64, ordinal: u32 }
+    /// The countries listed under the allied battle plans switch.
+    AlliedPlans
     /// All divisions in a province, for a figure on the ground.
     Location(u32)
     /// `routes` lie under the pointer; `units` and `wings` are selected, in the order in which they were.
@@ -162,6 +164,7 @@ pub fn Ask.label(ask: Ask) -> str {
         .AirBase { .. } => "air base"
         .NavalBase { .. } => "naval base"
         .FactionTheatre { .. } => "faction theatre"
+        .AlliedPlans => "allied battle plans"
         .Location(_) => "divisions of a province"
         .Mines(_) => "mines"
         .Accidents(_) => "accidents"
@@ -222,6 +225,7 @@ pub fn Ask.reads(ask: Ask, whole: bool = true) -> Vec<record.derive.Reads> {
         .AirBase { .. } => add_bases(mut out)
         .NavalBase { .. } => join_reads(mut out, HARBOUR_READS)
         .FactionTheatre { .. } => join_reads(mut out, THEATRE_READS)
+        .AlliedPlans => out.push(ALLIED_ORDER)
         .Location(_) => join_reads(mut out, LAND_READS)
         .Mines(_) => add_mines(mut out)
         .Accidents(_) => {
@@ -253,6 +257,7 @@ fn all_reads() -> Vec<record.derive.Reads> {
     add_bases(mut out)
     add_selection(mut out)
     out.push(record.derive.Reads { table: .CharacterOperatives, columns: "*" })
+    out.push(ALLIED_ORDER)
     out
 }
 priv fn ModeCard.reads(card: ModeCard) -> Vec<record.derive.Reads> {

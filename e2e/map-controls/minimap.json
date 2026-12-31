@@ -12,6 +12,7 @@
   ["app", "key", "Enter"],
   ["app", "wait", "--seconds", "1"],
   ["app", "map", "--move", "2900,1500,400", "--timeout", "120"],
+  ["app", "click", "Toggle minimap"],
   ["app", "wait", "--seconds", "1"],
   {"keep": "open"},
   {"click": "Toggle displaying unit counters between:\nAll or Players's"},

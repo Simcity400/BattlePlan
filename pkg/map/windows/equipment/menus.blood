@@ -129,17 +129,21 @@ pub fn Niches.can_open(niches: Niches) -> bool { niches.frames > 0 && niches.sel
 pub fn Niches.show(niches: Niches, mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, view_of: (i32) -> str) needs { sys.maths.C, sys.maths.C64 } {
     niches.show_available(mut form, given, { _ => true }, view_of)
 }
-/// The offered entries keep their original sprite frames when earlier roles are absent.
+/// The division designer keeps each role in its slot, disabling those with no matching design.
 pub fn Niches.show_available(niches: Niches, mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, available: (i32) -> bool, view_of: (i32) -> str) needs { sys.maths.C, sys.maths.C64 } {
-    let frames: Vec<i32> = [at + 1 for at in 0..std.num.max(niches.frames, 0) if available(at + 1)]
-    let choices: Vec<Choice> = [Choice { name: "Role icon $frame", does: .Press(.Show(view_of(frame))) } for frame in frames]
+    let count = std.num.max(niches.frames, 0).to_u64()
     let outline = "${niches.sprite}_selected"
-    let no_models = Portraits.new()
     form.cover("niche_icon_selector")
-    show_choices(mut form, given, "niche_icon_selector/grid_container/buttons_grid", "equipment_designer_niche_icon_entry", choices, mut no_models) { at, mut row =>
-        let frame = frames[at]
+    grid_rows(mut form, given, "niche_icon_selector/grid_container/buttons_grid", "equipment_designer_niche_icon_entry", count) { at, _, mut row =>
+        let frame = at.to_i32() + 1
         row.sprite(given, "icon", niches.sprite)
         row.frame("icon", frame)
+        if available(frame) {
+            row.press_all(given, map.windows.host.Press { act: .Show(view_of(frame)) })
+        } else {
+            row.change("icon") { mut own => own.enabled = .Some(false) }
+        }
+        row.label_all(given, "Role icon $frame")
         if niches.selected == .Some(frame) {
             row.sprite(given, "selection", outline)
             row.frame("selection", frame)

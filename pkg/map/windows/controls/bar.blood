@@ -58,16 +58,17 @@ fn HintFacts.words(facts: HintFacts, mode: map.modes.MapMode, shown: map.modes.M
 struct Labels {
     slots: Vec<ModeButton>
     modes: Vec<ModeButton>
+    changeable: [u64; 2]
     /// What a click does, for a slot that is fixed and for one that can be changed.
     click: [str; 2]
-    all: str
 }
 fn Labels.read(given: ControlsGiven, is_four: bool) -> Labels {
     let texts = given.world.basis().texts
     Labels {
         slots: [ModeButton.of(texts, mode, given.capture) for mode in slot_modes(given.modes, given.slots)]
         modes: [ModeButton.of(texts, mode, given.capture) for mode in listed_modes(given.modes, is_four)]
-        click: [text_or_key(texts, "MAP_MODE_CLICK_INFO"), text_or_key(texts, "MAP_MODE_CLICK_INFO_WITH_ASSIGN")], all: text_or_key(texts, "MAPMODE_ALL")
+        changeable: configurable_slots(given.modes)
+        click: [text_or_key(texts, "MAP_MODE_CLICK_INFO"), text_or_key(texts, "MAP_MODE_CLICK_INFO_WITH_ASSIGN")]
     }
 }
 
@@ -111,12 +112,13 @@ struct Bar {
     probe: map.gui.sprites.Batch
     /// What each window could not show, and why there is no bar at all.
     refused: [std.BTreeMap<str, u64>; 2]
+    word_refused: std.BTreeMap<str, u64>
     error: Option<str>
 }
 fn Bar.new() -> Bar {
     Bar {
         root: [], modes: [], made_for: (false, 0), labels: [], kept: [], open: .Closed, root_values: map.windows.land_combat.host.Values.new(), mode_rows: []
-        placed: [], popup: [], zoom: .None, beside: 0.0, fitted: .None, probe: map.gui.sprites.Batch.new(), refused: [std.BTreeMap.new(), std.BTreeMap.new()], error: .None
+        placed: [], popup: [], zoom: .None, beside: 0.0, fitted: .None, probe: map.gui.sprites.Batch.new(), refused: [std.BTreeMap.new(), std.BTreeMap.new()], word_refused: std.BTreeMap.new(), error: .None
     }
 }
 /// Forgets the windows and what is written in them, not which list is open: another screen or another interface.
@@ -206,11 +208,13 @@ priv fn Bar.present_all(mut own: Bar, given: ControlsGiven, now: map.windows.lan
     if is_other { own.write(given, now.given.interface) }
 
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    if own.root[0].show(now, inputs[0].clone(), own.root_values, [], mut walk, mut refused) { is_fresh = true }
+    own.word_refused.for_each { why, count => map.gui.sprites.count_note(mut refused, why, count) }
+    if own.root[0].show(now, inputs[0].clone(), mut own.root_values, [], mut walk, mut refused) { is_fresh = true }
     own.refused[0] = move refused
+    let empty = map.windows.land_combat.host.Values.new()
     if !own.modes.is_empty() {
         let more: std.BTreeMap<str, u64> = std.BTreeMap.new()
-        if own.modes[0].show(now, inputs[1].clone(), map.windows.land_combat.host.Values.new(), own.mode_rows, mut walk, mut more) { is_fresh = true }
+        if own.modes[0].show(now, inputs[1].clone(), mut empty, own.mode_rows, mut walk, mut more) { is_fresh = true }
         own.refused[1] = move more
     }
     if !own.leaving.is_empty() {
@@ -218,7 +222,7 @@ priv fn Bar.present_all(mut own: Bar, given: ControlsGiven, now: map.windows.lan
         for one in mut own.leaving {
             let untold: std.BTreeMap<str, u64> = std.BTreeMap.new()
             let rows = std.mem.replace(mut one.rows, [])
-            let _ = one.board.show(now, .None, map.windows.land_combat.host.Values.new(), rows, mut walk, mut untold)
+            let _ = one.board.show(now, .None, mut empty, rows, mut walk, mut untold)
             one.rows = rows
         }
         own.leaving.retain { one => one.board.window.is_drawn }
@@ -284,10 +288,12 @@ fn grown_by(slot: content.gui.native.Coordinate, rows: u64, path: str) -> i32 fa
 // What the windows say.
 
 fn hover_text(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }
-/// The game's tooltip and click instructions. An unavailable choice names its missing input.
+/// The click instructions follow the description in the delayed part of the card.
 fn mode_hover_text(mode: ModeButton, click: str) -> str {
-    if mode.unavailable is .Some(why) { return "${mode.tooltip}\n$why" }
-    if click.is_empty() { mode.tooltip.clone() } else { "${mode.tooltip}\n$click" }
+    let text = mode.description.clone()
+    if !click.is_empty() { text = "${map.base.with_newlines(text, 2)}$click" }
+    if mode.unavailable is .Some(why) { text = "${map.base.with_newlines(text, 2)}$why" }
+    text
 }
 priv fn hidden_widget() -> map.windows.land_combat.host.Widget { map.windows.land_combat.host.Widget { hidden: true } }
 /// The picture of a mode of a mod, as chosen or not.
@@ -295,33 +301,45 @@ priv fn scripted_sprite(name: str, is_shown: bool) -> str { "${SMALL_STRIPS[if i
 
 priv fn Bar.write(mut own: Bar, given: ControlsGiven, interface: map.gui.files.Interface) {
     own.root[0].version += 1
-    own.root_values = own.bar_values(given, interface)
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    own.root_values = own.bar_values(given, mut refused)
     if !own.modes.is_empty() {
         own.modes[0].version += 1
-        own.mode_rows = [own.rows_of_modes(given, interface)]
+        own.mode_rows = [own.rows_of_modes(given, interface, mut refused)]
     }
+    own.word_refused = move refused
 }
-priv fn Bar.bar_values(own: Bar, given: ControlsGiven, interface: map.gui.files.Interface) -> map.windows.land_combat.host.Values {
+priv fn Bar.bar_values(own: Bar, given: ControlsGiven, mut refused: std.BTreeMap<str, u64>) -> map.windows.land_combat.host.Values {
     let values = map.windows.land_combat.host.Values.new()
-    let (labels, is_four, first): (view Labels, bool, u64) = (own.labels[0], own.kept[0].is_four, configurable_slots(given.modes)[0])
+    let (labels, is_four): (view Labels, bool) = (own.labels[0], own.kept[0].is_four)
     let layout = layout_name(is_four)
     values.hide(layout_name(!is_four))
     values.hide(HIDDEN_WINDOW)
     for name in HIDDEN_PARTS { values.hide("$layout/$name") }
     let is_used: Vec<bool> = Vec.filled(BUTTONS, false)
-    let bar = bar_window(interface)
+    let words = map.windows.land_combat.texts.Wording.bare(given.world.basis().texts)
     for slot in 0..labels.slots.len() {
         let .Some(button) = button_of_slot(slot, is_four) else { continue }
         if button >= BUTTONS { continue }
         is_used[button] = true
         let mode: view ModeButton = labels.slots[slot]
         let is_large = button < (if is_four { 4u64 } else { 3u64 })
-        let hover = mode_hover_text(mode, labels.click[if slot >= first { 1u64 } else { 0u64 }])
+        let is_configurable = may_change(labels.changeable, slot)
+        let hover = mode_hover_text(mode, labels.click[if is_configurable { 1u64 } else { 0u64 }])
+        let shortcut: Option<str> = .None
+        for changed in given.slot_keys {
+            if changed.slot == slot {
+                let keys = changed.keys.clone() ?? ""
+                shortcut = .Some(map.windows.land_combat.host.shortcut_text(words, keys) catch {
+                    content.Refused { why } => { refused.insert(why, 1); "" }
+                })
+            }
+        }
         for is_shown in [false, true] {
             let path = "$layout/${button_name(button, is_shown)}"
             let widget = map.windows.land_combat.host.Widget {
-                hidden: is_shown != (mode.mode == given.mode), enabled: if mode.unavailable is .Some(_) { .Some(false) } else { .None }, tooltip: hover_text(hover), tooltip_description: hover_text(mode.description)
-                tooltip_shortcut: hover_text(map.windows.land_combat.texts.keycaps(keys_of_slot(given.slot_keys, bar, slot, path))), hover_owned: true, frame: mode.frame
+                hidden: is_shown != (mode.mode == given.mode), enabled: if mode.unavailable is .Some(_) { .Some(false) } else { .None }, tooltip: hover_text(mode.tooltip), tooltip_description: hover_text(hover)
+                tooltip_shortcut: shortcut.clone(), hover_owned: true, frame: mode.frame
             }
             // The large buttons have the picture of their file.
             if !is_large || mode.frame is .None { widget.sprite = if mode.sprite is .Some(name) { .Some(scripted_sprite(name, is_shown)) } else { .Some(SMALL_STRIPS[if is_shown { 1u64 } else { 0u64 }].clone()) } }
@@ -331,45 +349,62 @@ priv fn Bar.bar_values(own: Bar, given: ControlsGiven, interface: map.gui.files.
     for button in 0..BUTTONS { if !is_used[button] { for is_shown in [false, true] { values.put("$layout/${button_name(button, is_shown)}", hidden_widget()) } } }
     for toggle in TOGGLES {
         let state = given.toggles.get(toggle)
-        values.put(toggle.name(), map.windows.land_combat.host.Widget { enabled: .Some(state is .Some(_)), frame: .Some(if state == .Some(true) { 1 } else { 0 }) })
+        let button = map.windows.land_combat.host.Widget { enabled: .Some(state is .Some(_)), frame: .Some(toggle.frame(state)) }
+        if toggle == .AlliedPlans {
+            button.tooltip = text_or_told(given.world.basis().texts, "TOGGLE_ALLIED_BATTLEPLANS_EXPLAIN", mut refused)
+            button.hover_owned = true
+        }
+        values.put(toggle.name(), move button)
     }
-    values.put(ALL_BUTTON, map.windows.land_combat.host.Widget { tooltip: hover_text(labels.all), hover_owned: true })
     values
 }
-/// The keys of a slot: those that the player gave it, else those of the file. Empty: it has none.
-priv fn keys_of_slot(given: [SlotKeys], bar: Option<content.gui.native.Element>, slot: u64, path: str) -> str {
-    for own in given { if own.slot == slot { return own.keys.clone() ?? "" } }
-    keys_in(bar, path)
+/// The second picture means fog is on, the cycle is hidden, or another switch is off.
+/// In particular the colour switch is on for countries, while the game stores allegiance as 1.
+fn Toggle.frame(toggle: Toggle, state: Option<bool>) -> u32 {
+    if state == .Some(toggle == .Fog) { 1 } else { 0 }
 }
 /// The bar as the files declare it. Each question for it unpacks the whole window: whoever asks for many slots asks once.
 priv fn bar_window(interface: map.gui.files.Interface) -> Option<content.gui.native.Element> { .Some(interface.window(interface.number(BAR_WINDOW)?)) }
-priv fn keys_in(bar: Option<content.gui.native.Element>, path: str) -> str { if bar is .Some(root) { keys_at(root, path) ?? "" } else { "" } }
+priv fn slot_shortcut(bar: Option<content.gui.native.Element>, given: ControlsGiven, is_four: bool, slot: u64) -> str {
+    for changed in given.slot_keys { if changed.slot == slot { return changed.keys.clone() ?? "" } }
+    let .Some(root) = bar else { return "" }
+    let .Some(button) = button_of_slot(slot, is_four) else { return "" }
+    keys_at(root, "${layout_name(is_four)}/${button_name(button, false)}") ?? ""
+}
 /// The rows of the list of modes. Each has its place in the list as its key.
-priv fn Bar.rows_of_modes(own: Bar, given: ControlsGiven, interface: map.gui.files.Interface) -> map.windows.land_combat.host.Group {
+priv fn Bar.rows_of_modes(own: Bar, given: ControlsGiven, interface: map.gui.files.Interface, mut refused: std.BTreeMap<str, u64>) -> map.windows.land_combat.host.Group {
     let labels: view Labels = own.labels[0]
     let is_four = own.kept[0].is_four
     let bar = bar_window(interface)
+    let keys = [slot_shortcut(bar, given, is_four, slot) for slot in 0..labels.slots.len()]
     let rows: Vec<map.windows.land_combat.host.Row> = []
     for at in 0..labels.modes.len() {
         let mode: view ModeButton = labels.modes[at]
-        let is_selected = match own.open {
-            .Assign(slot) => slot < labels.slots.len() && labels.slots[slot].token == mode.token
-            _ => mode.mode == given.mode
+        let is_selected = mode.mode == given.mode
+        let action = labels.click[0].clone()
+        if own.open is .Assign(slot) && slot < labels.slots.len() {
+            let old: view ModeButton = labels.slots[slot]
+            is_selected = old.token == mode.token
+            action = if is_selected { "" } else {
+                map.base.localised(given.world.basis().texts, "MAP_MODE_ASSIGN_INFO", [
+                    ("NEW_MAP_MODE", .Text(mode.name.clone())), ("OLD_MAP_MODE_KEY", .Text(map.windows.land_combat.texts.keycaps(keys[slot]))), ("OLD_MAP_MODE", .Text(old.name.clone()))
+                ]) catch { content.Refused { why } => { refused.insert(why, 1); "" } }
+            }
         }
-        // The list shows the keys of the file, as the Rust app does, also where the player gave the slot others.
-        let keys = ""
-        if labels.slots.find_index({ slot => slot.token == mode.token }) is .Some(slot) && button_of_slot(slot, is_four) is .Some(button) { keys = keys_in(bar, "${layout_name(is_four)}/${button_name(button, false)}") }
-        rows.push(map.windows.land_combat.host.Row { key: at, template: MODE_ROW, values: mode_row(mode, is_selected, keys) })
+        let shortcut = if labels.slots.find_index({ slot => slot.token == mode.token }) is .Some(slot) { keys[slot].clone() } else { "" }
+        let row = mode_row(mode, is_selected, shortcut, action, own.open is .Assign(_))
+        rows.push(map.windows.land_combat.host.Row { key: at, template: MODE_ROW, values: row })
     }
     map.windows.land_combat.host.Group { path: LIST_GRID, rows }
 }
-priv fn mode_row(mode: ModeButton, is_selected: bool, keys: str) -> map.windows.land_combat.host.Values {
+fn mode_row(mode: ModeButton, is_selected: bool, keys: str, action: str, assigning: bool) -> map.windows.land_combat.host.Values {
     let values = map.windows.land_combat.host.Values.new()
     values.set_text("name", mode.name)
     values.put("bg", map.windows.land_combat.host.Widget {
-        text: .Some(""), enabled: if mode.unavailable is .Some(_) { .Some(false) } else { .None }, tooltip: hover_text(mode_hover_text(mode, "")), tooltip_description: hover_text(mode.description), hover_owned: true
+        enabled: if !assigning && mode.unavailable is .Some(_) { .Some(false) } else { .None }
+        text: .Some(""), tooltip: hover_text(mode.tooltip), tooltip_description: hover_text(mode_hover_text(mode, action)), hover_owned: true
     })
-    values.set_text("shortcut", keys)
+    values.set_text("shortcut", map.windows.land_combat.texts.keycaps(keys))
     for (name, is_shown) in [("icon_selected", true), ("icon_deselected", false)] {
         let sprite: Option<str> = if mode.frame is .None && mode.sprite is .Some(own) { .Some(scripted_sprite(own, is_shown)) } else { .None }
         values.put(name, map.windows.land_combat.host.Widget { hidden: is_shown != is_selected, frame: mode.frame, sprite })

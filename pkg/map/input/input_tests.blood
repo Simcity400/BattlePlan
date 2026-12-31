@@ -253,6 +253,19 @@ priv fn read_map(live: LiveMap, mut page: ui.spoken.Page, bottom: f32) -> window
     let _ = page.finish(.None)
     page.whole()
 }
+test "a reader can replace an unavailable map mode and hear the reason" {
+    let live = without_card()
+    let slot = map.windows.land_combat.host.PlacedStop { key: "slot:4", name: "Supply", group: .Modes, rect: [10.0, 20.0, 30.0, 40.0], has_secondary: true, opens_secondary: .Some(.Modes) }
+    live.stops = map.windows.land_combat.host.focus_order([slot], [], map.windows.land_combat.host.Stack.new())
+    live.stops[0].held = .Some(.Unavailable("Reason"))
+    let page = ui.spoken.Page.new()
+    let tree = read_map(live, mut page, 600.0)
+    let key = stop_key(live.stops[0])
+    assert tree.nodes[3].description == "Reason" && tree.nodes[3].actions.contains(.ShowContextMenu)
+    assert live.asked(key, .Click) && live.pressed_keys.is_empty()
+    assert live.asked(key, .ShowContextMenu) && live.pressed_keys == [(.Control("slot:4"), true)]
+    provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
+}
 test "a reader follows the map's lower edge and a resized or replaced control at the same origin" {
     let live = without_card()
     let slot = map.windows.land_combat.host.PlacedStop { key: "slot:1", name: "States", group: .Modes, rect: [10.0, 20.0, 30.0, 40.0] }
@@ -1352,6 +1365,12 @@ test "picture and script answers wake the map" {
         assert live.is_restless
         close_test_map(move live)
     }
+}
+
+test "the end of the short map card leaves no empty line before the delayed separator" {
+    let card = CardHeld {}
+    card.show(map.base.Tooltip { title: "One\n\nTwo\n", body: "Later\n\n", ..map.base.Tooltip.default() })
+    assert card.title == "One\n\nTwo" && card.body == "Later"
 }
 
 test "a card that was written before the campaign's scripts were read is written again behind them" {

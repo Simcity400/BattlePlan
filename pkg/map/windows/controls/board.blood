@@ -9,6 +9,9 @@ struct Board {
     /// Where its file puts it on this screen, how large it is, and the room in it.
     frame: map.gui.files.Frame
     buttons: Vec<BoardButton>
+    authored: map.windows.land_combat.host.Values
+    word_refused: std.BTreeMap<str, u64>
+    bound_version: u64 = 0
     /// Another number whenever other values are written.
     version: u64
     /// When it was shown last.
@@ -39,7 +42,9 @@ fn Board.open(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, 
     let own: view map.gui.files.Window = window.window()
     let frame = own.frame(own.root(), view_) catch { map.gui.files.Refusal { path, detail, .. } => fail map.cards.refused("$path: $detail") }
     let buttons = buttons_in(own, control_of)
-    Board { window: move window, frame, buttons, version: 1 }
+    let word_refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let authored = map.windows.land_combat.host.control_hovers(given, name, mut word_refused)
+    Board { window: move window, frame, buttons, authored, word_refused, version: 1 }
 }
 /// The list of modes grows upwards by what the modes of mods take (Rust: `grown`).
 priv fn grow(mut container: content.gui.native.Container, more: i32) {
@@ -60,12 +65,27 @@ fn buttons_in(window: map.gui.files.Window, control_of: (str) -> Option<Control>
 }
 
 /// Writes what has another version, lays it out and answers the pointer, which comes as it is on the screen. True when it has to be painted anew.
-fn Board.show(mut own: Board, now: map.windows.land_combat.host.WindowPicture, input: Option<map.gui.files.PointerInput>, values: map.windows.land_combat.host.Values, groups: [map.windows.land_combat.host.Group], mut walk: map.gui.files.Walk, mut refused: std.BTreeMap<str, u64>) -> bool needs { sys.maths.C, sys.maths.C64 } {
+fn Board.show(mut own: Board, now: map.windows.land_combat.host.WindowPicture, input: Option<map.gui.files.PointerInput>, mut values: map.windows.land_combat.host.Values, groups: [map.windows.land_combat.host.Group], mut walk: map.gui.files.Walk, mut refused: std.BTreeMap<str, u64>) -> bool needs { sys.maths.C, sys.maths.C64 } {
     let at = own.window.position()
     let origin: [f32; 2] = [at[0].to_f32(), at[1].to_f32()]
     let local: Option<map.gui.files.PointerInput> = match input { .Some(pointer) => .Some(pointer.local(origin, 1.0f32)), .None => .None }
     let shown = map.windows.land_combat.host.Presented {
         given: now.given, tick: if now.advance { map.gui.files.Tick.since(mut own.clock, now.time) } else { map.gui.files.Tick { time: now.time, dt: 0.0 } }, version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flags(), advance: now.advance, hovers: now.hovers, input: seen(local)
+    }
+    own.word_refused.for_each { why, count => map.gui.sprites.count_note(mut refused, why, count) }
+    if values.is_empty() { return own.window.present(shown, own.authored, groups, mut walk, mut refused) }
+    if own.bound_version != own.version {
+        own.bound_version = own.version
+        own.authored.each { path, original =>
+            let key = values.spelled(path)
+            values.change(key, { mut widget =>
+                if !widget.hover_owned {
+                    widget.tooltip = original.tooltip.clone()
+                    widget.tooltip_description = original.tooltip_description.clone()
+                }
+                if widget.tooltip_shortcut is .None { widget.tooltip_shortcut = original.tooltip_shortcut.clone() }
+            })
+        }
     }
     own.window.present(shown, values, groups, mut walk, mut refused)
 }

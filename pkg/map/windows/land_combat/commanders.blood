@@ -188,6 +188,16 @@ fn bind_admirals(mut out: map.windows.land_combat.host.Bindings, desk: map.windo
         bind_traits(mut out, desk, "header_container/traits_grid_$prefix", commander.traits, commander.commander, SEA_TRAITS)
     }
 }
+/// Both commander portraits in a result give the recorded name with its localised title.
+priv fn result_portrait(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, path: str, commander: record.tables.domains.land.NavalCommanderInputs) {
+    show(mut out.values, path)
+    bind_portrait(mut out, desk, path, commander.presentation, commander.category)
+    out.bind_hover(path, try result_title(desk, commander), .Ok(""))
+}
+priv fn result_title(desk: map.windows.land_combat.host.Desk, commander: record.tables.domains.land.NavalCommanderInputs) -> str fails { content.Refused } {
+    let name = admiral_name(desk, commander.name)?
+    map.windows.land_combat.texts.titled_name(desk.words, commander.category, commander.skills[0], name)?
+}
 /// The admirals of the result of such a battle, and those of their headquarters.
 fn bind_result_admirals(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64, detail: Option<view record.tables.domains.land.NavalCombatResultDetailsRow>) {
     let .Some(result) = detail else {
@@ -200,12 +210,14 @@ fn bind_result_admirals(mut out: map.windows.land_combat.host.Bindings, desk: ma
         if admiral is .None && own.leader != 0 { out.warnings.push("Naval result $id $prefix commander ${own.leader}: its commander context is not recorded, so the portrait and traits are omitted.") }
         if chief is .None && own.hq_leader != 0 { out.warnings.push("Naval result $id $prefix HQ commander ${own.hq_leader}: its commander context is not recorded, so the HQ portrait is omitted.") }
         if admiral is .Some(commander) && commander.commander != 0 {
-            bind_portrait(mut out, desk, "${prefix}_leader/leader_portrait", commander.presentation, commander.category)
+            show(mut out.values, "${prefix}_leader/leader_frame")
+            result_portrait(mut out, desk, "${prefix}_leader/leader_portrait", commander)
             bind_traits(mut out, desk, "${prefix}_leader/traits_grid", commander.traits, commander.commander, RESULT_TRAITS)
+            bind_admiral_hovers(mut out, desk, "${prefix}_leader/traits_grid", commander)
         }
         if chief is .Some(commander) && commander.commander != 0 {
             show(mut out.values, "${prefix}_hq_leader")
-            bind_portrait(mut out, desk, "${prefix}_hq_leader/hq_leader_portrait", commander.presentation, commander.category)
+            result_portrait(mut out, desk, "${prefix}_hq_leader/hq_leader_portrait", commander)
         }
     }
 }

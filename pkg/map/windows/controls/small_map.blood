@@ -26,7 +26,7 @@ fn slowing(part: f32) -> f32 needs { sys.maths.C } { (1.0f32 - sys.maths.C.pow(p
 /// Whether the small map is out, and since when it slides there.
 @derive(Copy, Eq)
 struct SlideState { is_open: bool, start: Option<f32> }
-fn SlideState.new() -> SlideState { SlideState { is_open: true, start: .None } }
+fn SlideState.new() -> SlideState { SlideState { is_open: false, start: .None } }
 /// Turns round. Halfway it goes on from where it is.
 fn SlideState.toggle(mut own: SlideState, now: f32, duration: f32) needs { sys.maths.C } {
     let left: f32 = 0.0
@@ -116,14 +116,6 @@ fn world_point(point: [f32; 2], image: [i32; 4], land: [i32; 2]) -> Option<[f32;
     .Some([land[0].to_f32() * u, land[1].to_f32() * v.max(0.0f32).min(1.0f32)])
 }
 
-/// Whether a small map of this size is too large for the screen to stay out by itself.
-fn crowds(size: [i32; 2], view_: [i32; 2]) -> bool { size[0].to_i64() * 2 > view_[0].to_i64() || size[1].to_i64() * 3 > view_[1].to_i64() }
-/// Whether a rectangle reaches into the corner that it takes.
-fn meets_corner(rect: [f32; 4], size: [i32; 2], view_: [i32; 2]) -> bool {
-    let (left, top) = (view_[0].wrapping_sub(size[0]).to_f32(), view_[1].wrapping_sub(size[1]).to_f32())
-    rect[2] > 0.0f32 && rect[3] > 0.0f32 && rect[0] + rect[2] > left && rect[1] + rect[3] > top && rect[0] < view_[0].to_f32() && rect[1] < view_[1].to_f32()
-}
-
 /// Which ping a press would put: the chosen one, or by control and alt one of the two, with shift the offensive one. None: none.
 fn ping_of(armed: Option<Ping>, keys: HeldKeys) -> Option<Ping> {
     if !(keys.ctrl && keys.alt) && armed is .None { return .None }
@@ -138,15 +130,11 @@ priv struct MapShown { frame: Option<CameraFrame>, slide: i32, ping: Option<Ping
 struct SmallMap {
     /// The window, one or none.
     board: Vec<Board>
-    /// The texts of its hovers, by the element: the title, and what comes later. Made once a window.
-    hovers: Vec<(str, Option<str>, Option<str>)>
+    /// Title, delayed text and shortcut for each element. Made once per window.
+    hovers: Vec<(str, Option<str>, Option<str>, Option<str>)>
     slide: SlideState
     /// Presses of the tab that the next picture carries out, as if they had come in the last one.
     turns: u64
-    /// Whether the player has moved it once: from then on it stays where he put it.
-    is_chosen: bool
-    /// The screen and the corner that it was laid to rest for, and whether a window lay there.
-    rested: Option<([i32; 2], [i32; 2], bool, bool)>
     armed: Option<Ping>
     ping: Option<Ping>
     is_dragging: bool
@@ -170,7 +158,7 @@ struct SmallMap {
 }
 fn SmallMap.new() -> SmallMap {
     SmallMap {
-        board: [], hovers: [], slide: SlideState.new(), turns: 0, is_chosen: false, rested: .None, armed: .None, ping: .None, is_dragging: false, is_pinging: false, picture: .None, measured: .None, image: .None, camera: .None
+        board: [], hovers: [], slide: SlideState.new(), turns: 0, armed: .None, ping: .None, is_dragging: false, is_pinging: false, picture: .None, measured: .None, image: .None, camera: .None
         frame: .None, shown: .None, values: map.windows.land_combat.host.Values.new(), placed: [], refused: std.BTreeMap.new(), place_refused: std.BTreeMap.new(), word_refused: std.BTreeMap.new(), made_refused: std.BTreeMap.new()
     }
 }
@@ -188,7 +176,6 @@ fn SmallMap.is_active(own: SmallMap) -> bool { own.turns > 0 || own.slide.start 
 fn SmallMap.arm(mut own: SmallMap, ping: Ping) { own.armed = .Some(ping) }
 /// The tab was pressed. The next picture turns it round, because only that one has the clock and the mathematics at hand.
 fn SmallMap.turn(mut own: SmallMap) {
-    own.is_chosen = true
     own.turns = own.turns + 1
 }
 
@@ -207,16 +194,6 @@ fn SmallMap.press(mut own: SmallMap, over: Option<Control>, press: MapPress, has
         }
     }
     false
-}
-
-/// On a small map only, rest closed if the minimap crowds the view or overlaps a window.
-fn SmallMap.rest(mut own: SmallMap, frame: map.gui.files.Frame, view_: [i32; 2], compact: bool, beside: f32, window: Option<view map.windows.land_combat.host.Footprint>) {
-    if own.is_chosen { return }
-    let size: [i32; 2] = [view_[0].wrapping_sub(frame.at[0]).wrapping_sub(beside.round().to_i32()), view_[1].wrapping_sub(frame.at[1])]
-    let is_met = match window { .Some(ground) => ground.any({ rect => meets_corner(rect, size, view_) }), .None => false }
-    if own.rested == .Some((view_, size, is_met, compact)) { return }
-    own.slide = SlideState { is_open: !compact || !crowds(size, view_) && !is_met, start: .None }
-    own.rested = .Some((view_, size, is_met, compact))
 }
 
 /// Lays it out. `beside` is how far the larger bar pushes it. True when it has to be painted anew. `is_mine` says of a point whether nothing of the bar and the search lies over it.
@@ -239,7 +216,6 @@ fn SmallMap.present(mut own: SmallMap, given: ControlsGiven, now: map.windows.la
     }
     let frame = own.board[0].frame
     own.place_refused = std.BTreeMap.new()
-    own.rest(frame, view_, now.is_compact(), beside, given.window)
     let slide: i32 = 0
     match slide_rules(given.world) {
         .Ok(rules) => {
@@ -266,7 +242,7 @@ fn SmallMap.present(mut own: SmallMap, given: ControlsGiven, now: map.windows.la
     let input: Option<map.gui.files.PointerInput> = .None
     if now.input is .Some(pointer) { input = .Some(pointer.filter(is_mine)) }
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let is_fresh = own.board[0].show(now, input, own.values, [], mut walk, mut refused)
+    let is_fresh = own.board[0].show(now, input, mut own.values, [], mut walk, mut refused)
     own.refused = move refused
     if is_fresh || is_new || is_moved { own.place(origin) }
     is_fresh || is_new || is_moved
@@ -334,15 +310,19 @@ priv fn SmallMap.follow_camera(mut own: SmallMap, given: ControlsGiven) needs { 
 }
 
 /// The hovers in the game's words. One that is missing is told and left out.
-priv fn SmallMap.write_hovers(mut own: SmallMap, texts: content.texts.localisation.Localisation) {
+fn SmallMap.write_hovers(mut own: SmallMap, texts: content.texts.localisation.Localisation) {
     own.hovers = []
     own.word_refused = std.BTreeMap.new()
-    for (name, title, later) in [
-        (HANDLE, "SEND_MINIMAP_HANDLE_TITLE", ""), (OFFENSIVE, "SEND_OFFENSIVE_PING_MINIMAP_TITLE", "SEND_OFFENSIVE_PING_MINIMAP_DESCRIPTION")
-        (DEFENSIVE, "SEND_DEFENSIVE_PING_MINIMAP_TITLE", "SEND_DEFENSIVE_PING_MINIMAP_DESCRIPTION")
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    // The pings use the held modifiers in ping_of. The handle takes its shortcut from the button.
+    for (name, title, later, keys) in [
+        (HANDLE, "SEND_MINIMAP_HANDLE_TITLE", "", "")
+        (OFFENSIVE, "SEND_OFFENSIVE_PING_MINIMAP_TITLE", "SEND_OFFENSIVE_PING_MINIMAP_DESCRIPTION", "ctrl+alt+shift")
+        (DEFENSIVE, "SEND_DEFENSIVE_PING_MINIMAP_TITLE", "SEND_DEFENSIVE_PING_MINIMAP_DESCRIPTION", "ctrl+alt")
     ] {
         let own_later: Option<str> = if later.is_empty() { .None } else { text_or_told(texts, later, mut own.word_refused) }
-        own.hovers.push((name.clone(), text_or_told(texts, title, mut own.word_refused), own_later))
+        let shortcut = map.windows.land_combat.host.counted_hover(try map.windows.land_combat.host.shortcut_text(words, keys), mut own.word_refused)
+        own.hovers.push((name.clone(), text_or_told(texts, title, mut own.word_refused), own_later, shortcut))
     }
 }
 /// A text of the game that is no empty one. Why there is none is counted.
@@ -357,14 +337,14 @@ fn text_or_told(texts: content.texts.localisation.Localisation, key: str, mut re
 }
 
 /// What the window says of its elements.
-priv fn SmallMap.write(mut own: SmallMap) {
+fn SmallMap.write(mut own: SmallMap) {
     let values = map.windows.land_combat.host.Values.new()
     values.hide("handle_pinged")
     values.hide("$BORDER/circle")
-    for (name, title, later) in own.hovers {
+    for (name, title, later, shortcut) in own.hovers {
         let frame: Option<u32> = if name == HANDLE { .None } else { .Some(if own.ping == .Some(if name == OFFENSIVE { .Offensive } else { .Defensive }) { 1 } else { 0 }) }
         values.put(name, map.windows.land_combat.host.Widget {
-            frame, tooltip: title.clone(), tooltip_description: later.clone(), hover_owned: true
+            frame, tooltip: title.clone(), tooltip_description: later.clone(), tooltip_shortcut: shortcut.clone(), hover_owned: true
             // Above the element, as the game has it.
             tooltip_anchor: .Authored(content.gui.native.TooltipAnchor { set: true, x: 0, y: -90, relative: true, below: true })
         })

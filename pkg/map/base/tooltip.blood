@@ -26,6 +26,13 @@ pub fn Tooltip.line(mut tip: Tooltip, body: bool, gap: u64, name: str, value: Re
     }
 }
 
+/// Line ends separate pieces of a card. The tooltip draws its own separator after a complete part.
+pub fn without_last_lines(text: str) -> str {
+    let bytes: [u8] = text
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] == '\n' { end -= 1 }
+    text[..end].clone()
+}
 /// The text with at least `count` line ends at its end, if there is one at all.
 pub fn with_newlines(text: str, count: u64) -> str {
     if text.is_empty() { return "" }

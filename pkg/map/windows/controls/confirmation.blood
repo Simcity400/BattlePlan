@@ -99,7 +99,7 @@ pub fn Confirmation.present(mut own: Confirmation, now: map.windows.land_combat.
         own.is_leaving = false
         for board in mut own.board {
             let untold: std.BTreeMap<str, u64> = std.BTreeMap.new()
-            let _ = board.show(now, .None, own.texts, [], mut walk, mut untold)
+            let _ = board.show(now, .None, mut own.texts, [], mut walk, mut untold)
             own.is_leaving = board.window.is_drawn
         }
         return true
@@ -128,7 +128,7 @@ pub fn Confirmation.present(mut own: Confirmation, now: map.windows.land_combat.
     let input: Option<map.gui.files.PointerInput> = .None
     if now.input is .Some(pointer) { input = .Some(pointer.to_owned()) }
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let is_fresh = own.board[0].show(now, input, own.texts, [], mut walk, mut refused) || is_new || own.placed.is_empty()
+    let is_fresh = own.board[0].show(now, input, mut own.texts, [], mut walk, mut refused) || is_new || own.placed.is_empty()
     if is_fresh {
         own.refused = move refused
         own.unpainted = .None

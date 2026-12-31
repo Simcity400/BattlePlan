@@ -891,10 +891,6 @@ pub fn CombatWindow.contains(own: CombatWindow, at: [f32; 2]) -> bool {
     if own.is_drawn { return own.drawn.contains(at) }
     !own.standing.is_empty() && own.standing[0].cover.contains(at)
 }
-pub fn CombatWindow.footprint(own: CombatWindow) -> Option<Footprint> {
-    if own.is_drawn { return .Some(own.drawn.footprint()) }
-    if own.standing.is_empty() { .None } else { .Some(own.standing[0].cover.clone()) }
-}
 
 // The tooltip.
 

@@ -92,6 +92,8 @@ pub struct Stop {
     has_secondary: bool
 }
 pub fn Stop.is_unavailable(stop: Stop) -> bool { stop.held is .Some(.Unavailable(_)) }
+/// A slot can still open its assignment list when the recording lacks the selected mode.
+pub fn Stop.opens_menu(stop: Stop) -> bool { stop.has_secondary && stop.opens_secondary is .Some(_) }
 
 /// All stops in the order of Tab: the map's own buttons as one reads them, then the panes from the topmost down (Rust: `focus::order`).
 pub fn focus_order(placed: [PlacedStop], window: [WindowTarget], stack: Stack) -> Vec<Stop> {
@@ -294,7 +296,8 @@ pub fn Focus.key(mut focus: Focus, stops: [Stop], key: FocusKey) -> FocusAnswer 
     FocusAnswer { is_taken: true }
 }
 priv fn Focus.press(mut focus: Focus, stop: Stop, secondary: bool) -> FocusAnswer {
-    if stop.is_unavailable() || (secondary && !stop.has_secondary) { return FocusAnswer { is_taken: true } }
+    if secondary && !stop.has_secondary { return FocusAnswer { is_taken: true } }
+    if stop.is_unavailable() && !(secondary && stop.opens_menu()) { return FocusAnswer { is_taken: true } }
     let opens = if secondary { stop.opens_secondary } else { stop.opens }
     if opens is .Some(pane) {
         focus.pending = .Some(pane)

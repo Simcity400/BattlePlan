@@ -433,6 +433,7 @@ priv fn written_with(desk: Desk, ask: Ask, moves: Option<view map.reads.moves.Mo
         .AirBase { province, kind, wings } => desk.base_card(province, kind, wings)
         .NavalBase { province, fleet } => desk.harbour_card(province, fleet)
         .FactionTheatre { faction, ordinal } => desk.theatre_card(faction, ordinal)
+        .AlliedPlans => desk.allied_card()
         .Location(province) => desk.location_card(province)
         .Mines(area) => desk.mine_card(area, false, mut voice, mut names)
         .Accidents(area) => desk.accident_card(area)

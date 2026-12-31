@@ -299,7 +299,6 @@ priv fn ResultTeller.flags(teller: ResultTeller, mut out: map.windows.land_comba
     let places: Vec<str> = if owners.len() == 1 { ["country_flag_center"] } else { ["country_flag_left", "country_flag_right"] }
     for at in 0..std.num.min(owners.len(), places.len()) {
         out.bind_in(mut values, places[at], .Flag(try teller.sea.desk.flags.key(owners[at].country)))
-        values.change(places[at], { mut own => own.size = .Some([12.0, 8.0]) })
     }
 }
 priv fn hover_parts(mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, parts: [str], move text: Result<str, content.Refused>) {
@@ -391,7 +390,7 @@ priv fn ResultTeller.lost_ships(teller: ResultTeller, mut out: map.windows.land_
     } }
     let values = map.windows.land_combat.host.Values.new()
     out.bind_in(mut values, "equipment", .Sprite(try teller.sprite(ships[group[0]], true)))
-    values.set_frame("equipment", side.to_u32())
+    // The ship loss row sets the sprite alone. The aircraft row also selects the side's frame.
     let is_proud = false
     for at in group { if ships[at].pride != 0 { is_proud = true } }
     let color: Result<[f32; 4], str> = if is_proud { teller.sea.part.pride.clone() } else { .Ok([1.0, 1.0, 1.0, 1.0]) }
