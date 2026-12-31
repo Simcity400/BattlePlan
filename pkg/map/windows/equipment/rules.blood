@@ -71,6 +71,23 @@ priv fn meets(needs: [record.tables.domains.economy.SubunitModuleNeed], fitted: 
     true
 }
 
+/// The first kind of unit in the country's list that is of just these categories, a support company or not, and needs the equipment.
+fn unit_of_role(rows: [record.tables.domains.economy.SubunitDesignRow], categories: u64, support: u64, needs: (u32) -> bool) -> Option<u64> fails { content.Refused } {
+    let best: Option<(u64, u32)> = .None
+    for at in 0..rows.len() {
+        let .Value(listing) = rows[at].listing else { fail refused("the order of the country's units, which this recording does not hold") }
+        if best is .Some(first) && first.1 <= listing.ordinal { continue }
+        if rows[at].design.types & ~support != categories { continue }
+        if rows[at].design.requirements.any({ need => need.amount_raw > 0 && needs(need.archetype_token) }) { best = .Some((at, listing.ordinal)) }
+    }
+    if best is .Some(own) { .Some(own.0) } else { .None }
+}
+/// The stats that a role's card names, in the game's order.
+priv const ROLE_STATS: [u64; 17] = [62, 65, 11, 4, 5, 64, 3, 63, 2, 1, 48, 16, 69, 12, 6, 7, 0]
+fn unit_changes(now: [i64], then: [i64]) -> Vec<(u64, i64)> {
+    [(index, then[index].wrapping_sub(now[index])) for index in ROLE_STATS if index < now.len() && index < then.len() && then[index] != now[index]]
+}
+
 /// The stats of which a unit has its own beside the equipment's.
 priv fn adds_own(index: u64) -> bool {
     index == 0 || index >= 6 && index <= 16 || index >= 35 && index <= 43 || index >= 56 && index <= 61 || index >= 65 && index <= 67 || index == 69 || index == 70 || index == 74 || index == 75
