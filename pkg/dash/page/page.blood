@@ -394,7 +394,7 @@ fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widget.co
                 if shown.map_widget is .Some(live) && !is_live { leaf.tiles[i].say_body(live.elsewhere) } else { leaf.tiles[i].say_body(says ?? map_body) }
             }
         }
-        if leaf.tiles[i].is_preview { leaf.tiles[i].put_preview(shown) }
+        if leaf.tiles[i].is_preview { leaf.tiles[i].put_preview(shown, cx.tokens.scale.factor()) }
         else if leaf.owner_at(i, shown) is .Some(at) { leaf.put_one(i, at, shown, offset, least, cx) }
         // A first box and scrolling the page are not changes to a widget's place on it.
         if was is .Some(_) && leaf.tiles[i].rect != was { moved += 1 }
@@ -412,10 +412,11 @@ priv fn Leaf.owner_at(leaf: Leaf, i: u64, shown: Shown) -> Option<u64> {
     let id = of.0
     shown.placements.find_index({ held => held.id == id })
 }
-priv fn Tile.put_preview(mut tile: Tile, shown: Shown) {
+priv fn Tile.put_preview(mut tile: Tile, shown: Shown, scale: f32) {
     let id = tile.id
     let .Some(at) = shown.previews.find_index({ held => held.id == id }) else { return }
     let (rect, clip, opacity) = (shown.previews[at].rect, shown.previews[at].clip, shown.previews[at].opacity)
+    tile.scale = scale
     tile.size(rect, rect, .Some(clip), opacity, rect.intersects(clip) && opacity > 0.0)
 }
 /// Puts a widget, or one of the further views of its stack, into its box. `owner`: the place of the widget among the placements.
@@ -452,6 +453,7 @@ priv fn Leaf.put_one(mut leaf: Leaf, i: u64, owner: u64, shown: Shown, offset: f
     let was_full = !(before is .Tile)
     leaf.tiles[i].spread_out(if !is_full { .Tile } else if laid is .Some(_) { .Stacked } else { match before { .Tile => .Unmeasured, .Stacked => .On(.Whole), other => other } })
     if leaf.tiles[i].given.below != below { leaf.tiles[i].given.below = below }
+    leaf.tiles[i].scale = cx.tokens.scale.factor()
     leaf.tiles[i].size(rect, spot, .None, opacity, is_seen)
     leaf.tiles[i].is_excluded = opacity <= 0.0
     if was_full != is_full {
