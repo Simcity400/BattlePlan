@@ -150,6 +150,35 @@ test "an hour that is unpacked at rest table by table can be left at any of them
     }
 }
 
+test "a state that is made in waves can be left between any two, keeps what it has, and tells what the file tells" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = state_opened()?
+        defer on.close()
+        // Each table some times over, so that they take more waves than one.
+        let (wishes, run) = (all_of(on), on.runs[0].directory.run)
+        let shelf = StateShelf.new(wishes.clone())
+        defer shelf.close()
+        for hour in [on.runs[0].directory.first, on.runs[0].directory.through] {
+            let (at, calls, left): (record.file.RunHour, u64, u64) = (record.file.RunHour { run, hour }, 0, 0)
+            while !shelf.make(on, at, { => true }) {
+                calls += 1
+                left += 1
+                // Whoever only looks gets what is there, and the rest from the file.
+                assert !shelf.has(on, at) && calls <= wishes.len()
+                let told = shelf.look(on, at, false) { kept => read(on, kept, wishes, [at]) }
+                let plain = read(on, Kept.nothing(), wishes, [at])
+                for i in 0..wishes.len() { assert are_alike(told[i], plain[i]) }
+            }
+            assert shelf.has(on, at) && (left > 0) == (wishes.len() > WAVE)
+            let told = shelf.look(on, at, true) { kept => read(on, kept, wishes, [at]) }
+            let plain = read(on, Kept.nothing(), wishes, [at])
+            for i in 0..wishes.len() { assert are_alike(told[i], plain[i]) }
+        }
+    }
+}
+
 test "several who ask the same hours for tables of their own read each hour once, and nobody loses one while he looks at it" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

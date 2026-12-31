@@ -232,7 +232,7 @@ fn JobWhat.hour(what: JobWhat) -> Option<record.file.RunHour> {
 
 /// What came of a job; each gives exactly one. It may hold things of the card, so it is taken, or thrown away. `is_for_still`: it belongs into the still map (`arrive`) and to no map or
 /// window by itself. Of the lists one has something in it. `unread`: why the file left a question of it open. Then it is no answer, whatever it says: nobody takes it in, what is shown stays, and
-/// whoever asked asks once more.
+/// whoever asked asks once more. `left`: the job itself, where the round was to end before it began to answer (`MapJob.brings_hour`): it is no answer, and the next round begins with it.
 pub linear struct MapDone {
     pub ticket: u64
     question: Option<Question> = .None
@@ -246,6 +246,7 @@ pub linear struct MapDone {
     targets: Vec<map.view.Targets>
     sprites: Vec<map.gui.sprites.SpriteArrival>
     portraits: Vec<map.gui.sprites.ShelfDelivery>
+    left: Vec<MapJob> = []
 }
 enum JobTold {
     Click(map.input.clicks.ClickTold)
@@ -409,6 +410,11 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
     let before = files.load.basis.mount.failed_reads()
     let reads_hours = job.what.reads_hours()
     let claimed: Option<view map.gui.sprites.Sprites> = if job.opens && files.takes_both && (try given.world.sprites()) is .Ok(own) { .Some(own) } else { .None }
+    if !job.brings_hour(given, files) {
+        let done = MapDone.new(job.ticket)
+        done.left.push(move job)
+        return done
+    }
     if claimed is .Some(sprites) { sprites.claim() }
     let done = (move job).work_in_turn(mut bench, given, files)
     if claimed is .Some(sprites) { sprites.unclaim() }
@@ -420,6 +426,13 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
         done.is_for_still = false
     }
     done
+}
+/// A card under a pointer that only rests needs the state of the hour as a window does, and the first one is long. Nobody has clicked for it, so it makes way in the middle: a picture that somebody waits for goes into the map only at the end of the
+/// round. False: the round is to end, and what was made of the state stays for the next one.
+priv fn MapJob.brings_hour(job: MapJob, given: map.view.MapGiven, files: MapFiles) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    if !job.stands || job.is_for_hand() || job.what.is_counter() || !(job.what is .Card { .. } | .Pointer { .. }) { return true }
+    let (.Some(at), .Some(shelf)) = (job.what.hour(), given.state) else { return true }
+    shelf.make(files.source.on, at) { => files.stop.requested() }
 }
 /// Whether it answers what a hand has just done on the screen.
 fn MapJob.is_for_hand(job: MapJob) -> bool { job.opens || job.what is .Click { .. } | .Targets { .. } }
@@ -958,7 +971,7 @@ pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut benches: Vec<MapBench>
     // What a job has made goes to the card from here, so that no picture waits for it.
     let hand = files.load.card.again()
     let_go_benches(mut benches, others)
-    queue.serve(which, { move job => do_job(move job, mut benches, given, files, others, mut hand, done) })
+    queue.serve(which, { move job => do_job(queue, move job, mut benches, given, files, others, mut hand, done) })
     hand.close()
 }
 /// Benches of campaigns that have gone.
@@ -970,8 +983,8 @@ priv fn let_go_benches(mut benches: Vec<MapBench>, others: [JobsOf]) {
     }
 }
 /// With what its campaign lends, on that one's bench. One whose campaign has gone since is dropped: whoever asked is gone with it.
-priv fn do_job(move job: MapJob, mut benches: Vec<MapBench>, given: map.view.MapGiven, files: MapFiles, others: [JobsOf], mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
-    let .Some(whose) = job.whose else { return do_with(move job, mut benches[0], given, files, mut hand, done) }
+priv fn do_job(queue: MapQueue, move job: MapJob, mut benches: Vec<MapBench>, given: map.view.MapGiven, files: MapFiles, others: [JobsOf], mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+    let .Some(whose) = job.whose else { return do_with(queue, move job, mut benches[0], given, files, mut hand, done) }
     let .Some(place) = others.find_index({ own => own.whose == whose }) else { return }
     let at: u64 = 0
     while at < benches.len() && benches[at].whose != .Some(whose) { at += 1 }
@@ -980,16 +993,22 @@ priv fn do_job(move job: MapJob, mut benches: Vec<MapBench>, given: map.view.Map
         bench.whose = .Some(whose)
         benches.push(bench)
     }
-    do_with(move job, mut benches[at], others[place].given, others[place].files, mut hand, done)
+    do_with(queue, move job, mut benches[at], others[place].given, others[place].files, mut hand, done)
     // A job that got no answer from the file leaves a new bench.
     benches[at].whose = .Some(whose)
 }
-priv fn do_with(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
-    let .Some(own) = files.marks else { return answer(done, sent_ahead(job.run(mut bench, given, files), mut hand)) }
+priv fn do_with(queue: MapQueue, move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+    let .Some(own) = files.marks else { return hand_on(queue, done, sent_ahead(job.run(mut bench, given, files), mut hand)) }
     let (from, name) = (own.begin(), if own.is_on() { job.what.told() } else { "" })
     let made = sent_ahead(job.run(mut bench, given, files), mut hand)
     own.end(from, { => "map $name" })
-    answer(done, move made)
+    hand_on(queue, done, move made)
+}
+/// The answer, or the job itself for the next round.
+priv fn hand_on(queue: MapQueue, done: std.sync.Channel<MapDone>, move made: MapDone) needs { wgpu.Gpu } {
+    let left = made.left.pop() catch { std.NotFound {} => return answer(done, move made) }
+    queue.keep(move left)
+    made.discard()
 }
 /// The two tasks of `Hours` beside `turns`, each on a thread of its own and none of the pool. The pool has a place for each processor, and whoever waits for a file keeps his: with four of those on four threads the hour that a
 /// picture waits for lay in the queue though the processors had nothing to do, and a step of the hours over all threads held it up as long. What an hour spreads over threads goes to the pool, and its own thread works

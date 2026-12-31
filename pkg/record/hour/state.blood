@@ -198,6 +198,58 @@ fn StateShelf.look_seeded<R: ?Discard>(shelf: StateShelf, on: record.file.Record
         }
     }
 }
+/// So many tables are read before anybody is asked whether to go on: with all threads some ten milliseconds.
+priv const WAVE: u64 = 12
+/// Makes the state of this hour with all threads, as `look` does, for whoever may be sent away in the middle: `stops` is asked between two waves of tables. True: it is there. False: somebody wanted it to stop. What was read stays, so whoever
+/// comes next, for the same or not, makes only the rest, and each call reads at least one wave.
+pub fn StateShelf.make(shelf: StateShelf, on: record.file.Recording, at: record.file.RunHour, stops: () -> bool) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let of = StateOf { digest: on.container.digest, at }
+    loop {
+        match move shelf.find(of, true) {
+            .There(own) => {
+                own.release()
+                return true
+            }
+            .Awaited(done) => {
+                done.with { latch => latch.wait() }
+                done.release()
+            }
+            .Begun(before) => {
+                let kept = taken_over(move before)
+                let is_whole = kept.go_to_in_waves(on, shelf.wishes, at, stops)
+                shelf.put(of, std.sync.Shared.new(kept))
+                return is_whole
+            }
+            .Nothing => return false
+        }
+    }
+}
+/// As `go_to`. False: it was left between two waves, and says so itself (`HourState.is_whole`).
+priv fn Kept.go_to_in_waves(mut kept: Kept, on: record.file.Recording, wishes: [Wish], at: record.file.RunHour, stops: () -> bool) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let is_same = !kept.state.is_empty() && kept.state[0].digest == on.container.digest && kept.state[0].at.run == at.run
+    if !is_same {
+        let tables: Vec<record.file.TableId> = [own.table for own in wishes]
+        kept.keys = keys_shelf(on, tables, [at.run])
+        kept.state = [HourState { digest: on.container.digest, is_whole: false, at, planes: [Planes.nothing() for _ in wishes], places: places_of(wishes) }]
+    }
+    kept.state[0].is_whole = false
+    kept.state[0].at = at
+    let due = [table for table in 0..wishes.len() if !(kept.state[0].planes[table].is_of(wishes[table], at.run) && kept.state[0].planes[table].held.holds(at.hour))]
+    let next: u64 = 0
+    while next < due.len() {
+        let until = std.num.min(next + WAVE, due.len())
+        let planes: Vec<Planes> = [std.mem.replace(mut kept.state[0].planes[due[own]], Planes.nothing()) for own in next..until]
+        let asked: Vec<Wish> = [wishes[due[own]].clone() for own in next..until]
+        read_again(on, Kept.nothing(), asked, at, mut planes)
+        for own in move planes {
+            kept.state[0].planes[due[next]] = move own
+            next += 1
+        }
+        if next < due.len() && stops() { return false }
+    }
+    kept.state[0].is_whole = true
+    true
+}
 /// Returns the completed `Kept` of `at` if ready, optionally waiting if another task is already building it.
 fn StateShelf.ready_kept(shelf: StateShelf, on: record.file.Recording, at: record.file.RunHour, wait: bool) -> Option<std.sync.Shared<Kept>> {
     let of = StateOf { digest: on.container.digest, at }
@@ -363,9 +415,13 @@ priv fn used<R: ?Discard>(move own: std.sync.Shared<Kept>, use: (Kept) -> R) -> 
 }
 /// In the place of the one before, unless somebody still looks at that one: then it is copied by nobody and read anew.
 priv fn made_from_seeded(move before: Option<std.sync.Shared<Kept>>, seed: Kept, on: record.file.Recording, wishes: [Wish], at: record.file.RunHour) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+    let kept = taken_over(move before)
+    kept.go_to_seeded(on, seed, wishes, at)
+    kept
+}
+priv fn taken_over(move before: Option<std.sync.Shared<Kept>>) -> Kept {
     let kept = Kept.nothing()
     if move before is .Some(last) { match move last.try_unwrap() { .Ok(own) => { kept = move own }, .Err(left) => left.release() } }
-    kept.go_to_seeded(on, seed, wishes, at)
     kept
 }
 priv fn StateShelf.find(shelf: StateShelf, of: StateOf, makes: bool) -> StateFound {

@@ -355,7 +355,7 @@ pkg/map/input/asking.blood LiveMap.settle_here: MapJob.run checks the file and d
 pkg/map/input/asking.blood LiveMap.answer_click: it checks the file itself, and a task answers the click
 pkg/map/input/battle.blood read_battle: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/carrying.blood LiveMap.carry_out LiveMap.carry_with LiveMap.click_ground LiveMap.click_map LiveMap.click_through: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
-pkg/map/input/jobs.blood AheadKind.any own_province LiveMap.settle MapJob.look_and_work MapJob.run MapJob.work MapJob.work_in_turn battle_with_pictures do_job do_with MapQueue.work card_made click_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
+pkg/map/input/jobs.blood AheadKind.any own_province LiveMap.settle MapJob.brings_hour MapJob.look_and_work MapJob.run MapJob.work MapJob.work_in_turn battle_with_pictures do_job do_with MapQueue.work card_made click_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/live_map.blood LiveMap.draw LiveMap.go: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/march.blood MapBench.read_pointer figures_card pointer_told: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
 pkg/map/input/turning.blood LiveMap.lay_out LiveMap.turn lay_beside: MapJob.run checks the file and drops the bench after MapDone.unread, or the live layer reports the missing table
@@ -371,7 +371,7 @@ pkg/map/view/view_drawn.blood View.begin View.bind_ground View.bind_over View.dr
 pkg/campaign/open/searching.blood Searcher.hold: a column that wasn't read is left out, and whoever asks for it reads the file
 pkg/campaign/open/together.blood parts_among: no answer for a file that could not be read, nor for one that would have to be compared with it
 pkg/map/view/turn.blood MapGiven.look: the state of the hour says which tables it has; whoever asks for another reads the file
-pkg/record/hour/state.blood Kept.go_to Kept.go_to_seeded Kept.of_hour StateShelf.look StateShelf.look_seeded StateShelf.unpack made_from_seeded: a table that wasn't read has no values there (Planes.standing), and whoever asks for it reads the file
+pkg/record/hour/state.blood Kept.go_to Kept.go_to_seeded Kept.of_hour StateShelf.look StateShelf.look_seeded StateShelf.unpack made_from_seeded Kept.go_to_in_waves StateShelf.make: a table that wasn't read has no values there (Planes.standing), and whoever asks for it reads the file
 pkg/record/hour/hours_shelf.blood HoursShelf.look: delegates to StateShelf.look; an unread table has no values there and callers check Container.answered behind it
 pkg/app/agent/operator.blood check_header: returns agent.Failure via app.data.open_failure
 pkg/facts/all/steps.blood rows_read like_read: read_steps propagates Superseded and draws any unavailable steps from the underlying rows
