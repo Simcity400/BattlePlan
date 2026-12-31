@@ -1,20 +1,12 @@
-/// Reads the same tables hour after hour, as an open window does while somebody plays. The first hour is read as any other. Whoever
-/// then goes on gets the changes of all hours ahead in one read, each section of the file once, and from there an hour costs its own
-/// changes and a copy of the cells: nothing is unpacked or decoded.
+/// Reads the same tables hour after hour, as an open window does while somebody plays. The first hour is read as any other. Whoever comes to a stretch of the file for the second time gets it laid open
+/// (`Walk`), and from there an hour costs what has changed since the last one and a copy of the cells, however many hours lie between them: nothing is unpacked or decoded.
 namespace record.hour
-
-/// How many hours are read together. An epoch is decoded from its beginning whatever hour is asked, so a day costs hardly more than
-/// one hour of it; two days pass in a second or two when somebody plays quickly.
-priv const HOURS_AHEAD: i32 = 48
-/// Whoever goes on in longer steps than this, such as day by day, would use too few of the hours that were read for him.
-priv const SHORT_STEP: i32 = 6
-/// Reading ahead costs as much as reading two hours.
-priv const LEAST_SERVED: u32 = 2
 
 /// What it holds is let go of with the first hour of another run, or of another state of the recording.
 pub struct Following {
     priv of: Option<StateOfRun>
-    priv tables: Vec<Followed>
+    /// One: where it stands in the file.
+    priv stands: Vec<Walk>
     /// Rows that somebody wants by their keys, which stay the same for the whole run.
     listed: Vec<Listed>
     /// The keys of each table read in this run and state of the recording: they stay the same for the whole run.
@@ -24,32 +16,13 @@ pub struct Following {
 @derive(Copy, Eq)
 priv struct StateOfRun { digest: (u64, u64), run: u32 }
 
-/// The last answer to a wish.
-priv struct Followed {
-    table: record.file.TableId
-    fields: Vec<record.file.Field>
-    /// None: all of them.
-    rows: Option<Vec<u32>>
-    /// The hour of the last answer.
-    hour: i32
-    /// Whether that was a short step after the one before.
-    goes_on: bool
-    /// What comes next, nothing or one.
-    ahead: Vec<Ahead>
-    /// Up to this hour the changes do not tell how the table stands, so each hour is read by itself.
-    unsteady: i32
-}
-/// `served`: how many hours were answered from it.
-priv struct Ahead { planes: Planes, steps: Steps, served: u32 }
-
-pub fn Following.nothing() -> Following { Following { of: .None, tables: [], listed: [], keys: [] } }
+pub fn Following.nothing() -> Following { Following { of: .None, stands: [Walk.nothing()], listed: [], keys: [] } }
 priv fn Following.keys_of(own: Following, table: record.file.TableId) -> Option<u64> { own.keys.find_index({ held => held.0 == table }) }
 
 /// Lets go of everything that it has of another run or another state of the recording.
 fn Following.turn_to(mut own: Following, on: record.file.Recording, at: record.file.RunHour) {
     let state = StateOfRun { digest: on.container.digest, run: at.run }
     if own.of == .Some(state) { return }
-    own.tables = []
     own.listed = []
     own.keys = []
     own.of = .Some(state)
@@ -57,7 +30,8 @@ fn Following.turn_to(mut own: Following, on: record.file.Recording, at: record.f
 
 /// What `read` answers for the wishes at the hour, with the keys. They are for all rows of their tables, or for some by their numbers: these get no keys, whoever names them has theirs.
 pub fn Following.tables_at(mut own: Following, on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour) -> Vec<Keyed> needs { record.file.Reading, std.tasks.Tasks } {
-    let out = own.planes_at(on, kept, wishes, at)
+    own.turn_to(on, at)
+    let (out, _) = read_from(on, kept, wishes, [at], .None, mut own.stands)
     let ids: Vec<record.file.TableId> = []
     for i in 0..wishes.len() {
         if !out[i].standing.has_values() || !(wishes[i].rows is .All) || own.keys_of(wishes[i].table).is_some() { continue }
@@ -88,94 +62,4 @@ pub fn Following.tables_at(mut own: Following, on: record.file.Recording, kept: 
         made.push(Keyed { planes, keys: .Err(refusal) })
     }
     made
-}
-
-/// The planes for each wish.
-priv fn Following.planes_at(mut own: Following, on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
-    own.turn_to(on, at)
-    // Nobody goes on with a table that was not asked for so long.
-    own.tables.retain { held => (at.hour.to_i64() - held.hour.to_i64()).abs() <= HOURS_AHEAD.to_i64() }
-    let ends = if on.run(at.run) is .Some(run) { run.directory.through } else { at.hour }
-    let out: Vec<Planes> = [Planes.nothing() for _ in wishes]
-    let (alone, together, places): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
-    for i in 0..wishes.len() {
-        let rows: Option<Vec<u32>> = match wishes[i].rows { .All => .None, .Rows(few) => .Some(few.clone()), _ => { assert wishes[i].rows is .All; .None } }
-        let .Some(place) = own.tables.find_index({ held => held.table == wishes[i].table && held.fields == wishes[i].fields && held.rows == rows }) else {
-            places.push(own.tables.len())
-            own.tables.push(Followed { table: wishes[i].table, fields: wishes[i].fields.clone(), rows, hour: at.hour, goes_on: false, ahead: [], unsteady: std.i32.MIN })
-            alone.push(i)
-            continue
-        }
-        places.push(place)
-        match own.tables[place].go(at.hour) {
-            .There => out[i] = own.tables[place].answer()
-            // Behind the last hour of a run there is nothing to read ahead.
-            .Next => if at.hour < ends { together.push(i) } else { alone.push(i) }
-            .Elsewhere => alone.push(i)
-        }
-    }
-    if !together.is_empty() {
-        let asked: Vec<Wish> = [wishes[i].clone() for i in together]
-        let next: u64 = 0
-        for made in move steps(on, kept, asked, at.run, at.hour, at.hour.saturating_add(HOURS_AHEAD)) {
-            let i = together[next]
-            next += 1
-            if made.start.standing is .Unreadable(_) {
-                // Something is damaged in this hour or in one ahead of it, and only the damaged hours may be refused.
-                own.tables[places[i]].unsteady = made.through
-                alone.push(i)
-                continue
-            }
-            let steps = made
-            let start = steps.let_go_of_start()
-            // Without values there is nothing to go on from, and what stays the same over the whole stretch needs no steps.
-            if start.standing.has_values() && start.held.until <= steps.through {
-                out[i] = start.clone()
-                own.tables[places[i]].ahead = [Ahead { planes: start, steps, served: 0 }]
-            } else { out[i] = start }
-        }
-    }
-    if !alone.is_empty() {
-        let asked: Vec<Wish> = [wishes[i].clone() for i in alone]
-        let next: u64 = 0
-        for planes in move read(on, kept, asked, [at]) {
-            out[alone[next]] = move planes
-            next += 1
-        }
-    }
-    out
-}
-
-/// Where an hour lies for whoever has the last one.
-priv enum Going {
-    /// Among the hours that were read ahead: the planes are there.
-    There
-    /// A little further on than what was read.
-    Next
-    Elsewhere
-}
-priv fn Followed.go(mut own: Followed, hour: i32) -> Going {
-    let before = std.mem.replace(mut own.hour, hour)
-    own.goes_on = before < hour && hour.to_i64() - before.to_i64() <= SHORT_STEP.to_i64()
-    if !own.ahead.is_empty() {
-        let moved = Moved.nothing()
-        if own.ahead[0].planes.at.hour == hour || own.step_to(hour, mut moved) { return .There }
-        let (through, served) = (own.ahead[0].steps.through, own.ahead[0].served)
-        own.ahead = []
-        // Inside the stretch it is the table that stands otherwise. One that does so again and again is not worth reading ahead.
-        if before <= hour && hour <= through && served < LEAST_SERVED { own.unsteady = through }
-    }
-    if own.goes_on && hour > own.unsteady { .Next } else { .Elsewhere }
-}
-priv fn Followed.step_to(mut own: Followed, hour: i32, mut moved: Moved) -> bool {
-    let Ahead { planes, steps, served } = own.ahead.pop() catch { _ => return false }
-    let is_there = planes.step(steps, hour, mut moved)
-    own.ahead.push(Ahead { planes, steps, served: served + (if is_there { 1 } else { 0 }) })
-    is_there
-}
-/// The planes of the hour that was gone to. Behind the last change there is nothing more to go to, so they are handed over and not copied.
-priv fn Followed.answer(mut own: Followed) -> Planes {
-    if own.ahead[0].planes.held.until <= own.ahead[0].steps.through { return own.ahead[0].planes.clone() }
-    let Ahead { planes, .. } = own.ahead.pop() catch { _ => return Planes.nothing() }
-    planes
 }
