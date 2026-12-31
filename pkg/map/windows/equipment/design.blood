@@ -972,7 +972,8 @@ priv fn Site.newer_modules(site: Site, design: Design) -> bool fails { content.R
     }
     false
 }
-/// Where the buttons beside the levels lead. The older designers can't take back what was recorded.
+/// The classic designer enables minus only above the original level.
+/// Once enabled, the click subtracts down to zero.
 priv fn Site.set_steps(site: Site, mut design: Design, saving: Saving, unlocked_only: bool) {
     let entries: Vec<(str, Option<u8>)> = if design.levels is .Known { entries: own, .. } { own.clone() } else { [] }
     let researched: Option<Result<std.BTreeSet<str>, str>> = if unlocked_only { .Some(site.hour.researched.clone()) } else { .None }
@@ -980,12 +981,12 @@ priv fn Site.set_steps(site: Site, mut design: Design, saving: Saving, unlocked_
         let .Some(own) = level else { continue }
         let name = std.text.ascii_lower_str(key)
         let before = design.recorded_levels.get_cloned(name)
-        let floor: u8 = if site.hour.kind.is_modular() { 0 } else { design.paid.level(name, before) ?? 0 }
-        let down: Option<map.windows.host.Press> = if own > floor { .Some(design.edit.level_press(name, before, own, floor)) } else { .None }
+        let threshold: u8 = if site.hour.kind.is_modular() { 0 } else { design.paid.level(name, before) ?? 0 }
+        let down: Option<map.windows.host.Press> = if own > threshold { .Some(design.edit.level_press(name, before, own, .None)) } else { .None }
         let upgrade = site.database.upgrade_design(key)
         let raise = try level_above(upgrade, own, researched)
         let up: Result<map.windows.host.Press, str> = match raise {
-            .Ok(last) => .Ok(design.edit.level_press(name, before, own, last))
+            .Ok(last) => .Ok(design.edit.level_press(name, before, own, .Some(last)))
             .Err(why) => .Err(why.why.clone())
         }
         let step = Step { down, up }
@@ -1004,14 +1005,15 @@ fn level_above(upgrade: Option<view content.names.equipment.design.UpgradeDesign
     while last < level.saturating_add(10) && (try reach(upgrade, last + 1, researched)) is .Ok(_) { last += 1 }
     last
 }
-fn Edit.level_press(edit: Edit, key: str, before: Option<u8>, level: u8, limit: u8) -> map.windows.host.Press {
+fn Edit.level_press(edit: Edit, key: str, before: Option<u8>, level: u8, raise_to: Option<u8>) -> map.windows.host.Press {
     let values: Vec<map.windows.host.Act> = []
     for amount in [1u8, 5, 10] {
-        let next = if limit > level { std.num.min(level.saturating_add(amount), limit) } else { level - std.num.min(amount, level - limit) }
+        let next = if raise_to is .Some(limit) { std.num.min(level.saturating_add(amount), limit) } else { level - std.num.min(amount, level) }
         values.push(.Show(edit.leveled(key, next, before).text()))
     }
     map.windows.host.Press { act: values[0].clone(), modified: [
         (map.windows.host.Modifiers { ctrl: true }, values[1].clone())
         (map.windows.host.Modifiers { shift: true }, values[2].clone())
+        (map.windows.host.Modifiers { shift: true, ctrl: true }, values[2].clone())
     ] }
 }
