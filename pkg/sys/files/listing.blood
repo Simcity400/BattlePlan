@@ -218,10 +218,10 @@ pub fn nameless(folder: str, bytes: [u8]) -> Option<Vec<u8>> needs { Native } {
     Native.shut_file(file)
     .None
 }
-/// Removes the files of `nameless` that a power cut has left in this folder. The system gives none that somebody still has, in this program or in another.
+/// Removes the files of `nameless` that a power cut has left in this folder. The system gives none that somebody still has, in this program or in another: a running app has dozens, and is not held up by them.
 pub fn sweep_nameless(folder: str) needs { Native, std.sys.Fs } {
     for (kind, name) in names_as_told(folder) ?? [] {
-        if kind == .File && is_nameless(name) { let _ = try std.sys.Fs.remove("$folder/$name") }
+        if kind == .File && is_nameless(name) { remove_unheld("$folder/$name") }
     }
 }
 /// Whether the name is one that `file_nameless` gives: these letters, sixteen digits of a number and the ending, and nothing else.
