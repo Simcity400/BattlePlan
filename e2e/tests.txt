@@ -724,7 +724,7 @@ reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_comman
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | waits for ours
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | waits for ours
 
-[# asked by no Rust test] 146
+[# asked by no Rust test] 147
 shell/play-clicks | shell | script | shell/play-clicks | passes ours
 map-modes/chosen-again | map-modes | script | map-modes/chosen-again | waits for ours
 naval-simulator/four-commands | naval-simulator | script | naval-simulator/four-commands | passes Rust
@@ -745,6 +745,7 @@ cards-units/guns-and-theatres | cards-units | script | cards-units/guns-and-thea
 cards-units/land | cards-units | script | cards-units/land | waits for ours
 cards-units/made-up | cards-units | script | cards-units/made-up | passes Rust
 cards-units/ports | cards-units | script | cards-units/ports | passes Rust
+cards-units/territory | cards-units | script | cards-units/territory | passes ours
 cards-units/window-cards | cards-units | script | cards-units/window-cards | waits for ours
 commands/data-not-up-to-date | commands | script | commands/data-not-up-to-date | waits for ours
 commands/dev-metrics-clean | commands | script | commands/dev-metrics-clean | passes Rust
