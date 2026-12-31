@@ -33,7 +33,11 @@ pub struct Plays { pub speed: f64, pub position: f64, pub is_held: bool = false,
 pub struct HourCard { pub key: u64, pub at: record.file.RunHour, pub answer: Result<map.cards.Card, u64> }
 
 /// What a seat asked to know from the incoming layers. Each list has one answer or none.
-pub struct HourAnswers { pub cards: Vec<HourCard> = [], pub pointers: Vec<HourPointer> = [] }
+pub struct HourAnswers {
+    pub cards: Vec<HourCard> = []
+    pub pointers: Vec<HourPointer> = []
+    pub names: Vec<(u64, map.windows.controls.SearchIndex)> = []
+}
 pub struct HourPointer { pub key: u64, pub at: record.file.RunHour, pub pointed: map.input.clicks.PointedAt, pub nearby: Vec<(u32, map.units.MapCursor)> = [], pub refused: Vec<str> }
 
 /// An hour with all of its layers. Borrows nothing.

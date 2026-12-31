@@ -122,6 +122,12 @@ pub struct SearchIndex {
     error: Option<str>
 }
 
+/// Only the range travels to a worker. The current entries stay with the field.
+@derive(Copy)
+pub struct NameHours { viewer: u32, run: u32, held: record.hour.Held }
+pub fn SearchIndex.hours(index: SearchIndex) -> NameHours { NameHours { viewer: index.viewer, run: index.at.run, held: index.held } }
+pub fn NameHours.covers(own: NameHours, at: record.file.RunHour, viewer: u32) -> bool { own.viewer == viewer && own.run == at.run && own.held.holds(at.hour) }
+
 /// Reads them. It never fails: a country or a state that has no name is left out, and the report says why.
 ///
 /// It reads the file and makes a text for every country and state, some milliseconds with memory: for a thread beside the pictures, 0 in a frame.

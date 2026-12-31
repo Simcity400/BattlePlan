@@ -531,8 +531,8 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             MapDone.with(ticket, .Battle(move hours)).and_pictures(move brought)
         }
         .Names(seen) => {
-            let sprites = given.world.sprites() catch { map.hour.Withheld { why } => return refused(ticket, why) }
-            MapDone.with(ticket, .Names(map.windows.controls.SearchIndex.read(map.windows.controls.SearchGiven { on: files.source.on, kept: files.kept, moment: seen.moment, world: given.world, viewer: seen.viewer, flags: sprites.small_flags, folding: files.folding })))
+            let index = read_names(seen, given, files) catch { map.hour.Withheld { why } => return refused(ticket, why) }
+            MapDone.with(ticket, .Names(move index))
         }
         .NextHour(next) => {
             if files.level is .Some(own) { (if next[0].is_awaited() { own } else { own.lowered() }).lend({ => prepare_hour(mut next[0], ahead, mut bench, given, files) }) } else { prepare_hour(mut next[0], ahead, mut bench, given, files) }
@@ -688,6 +688,10 @@ fn window_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.Ma
         // Who looks and what he sees was copied for this hour, and nobody knows how long it stays.
         settled: record.hour.Held.at(seen.moment.at.hour), rosters, rules: files.rules, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming, way: files.card_deadline
     }
+}
+fn read_names(seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> map.windows.controls.SearchIndex needs { MapWorking } fails { map.hour.Withheld } {
+    let sprites = given.world.sprites()?
+    map.windows.controls.SearchIndex.read(map.windows.controls.SearchGiven { on: files.source.on, kept: files.kept, moment: seen.moment, world: given.world, viewer: seen.viewer, flags: sprites.small_flags, folding: files.folding })
 }
 fn MapBench.read_card(mut bench: MapBench, ask: CardAsk, seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> CardMade needs { MapWorking } {
     // A card that tells of losses in the air reads the list by itself.

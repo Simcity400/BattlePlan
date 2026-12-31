@@ -269,6 +269,29 @@ fn LiveMap.show_window(mut own: LiveMap, source: map.view.Source, now: MapNow) {
     }
     own.over[0].settle()
 }
+/// The controls have already handled this turn's clicks against the previous picture.
+/// Lay the new hour out with its own flags, without sending a second press.
+fn LiveMap.exchange_names(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, extent: [i32; 2], changed: bool) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let names = std.mem.replace(mut own.view_[0].slot.prepared.names, [])
+    if !changed && names.is_empty() { return false }
+    if !own.has_interface(now) || own.over[0].painters.is_empty() { return false }
+    if !own.over[0].controls.is_open(.Find) { return false }
+    for (seek, index) in move names {
+        if own.shown is .Some(shown) && shown.seek == seek { own.offer_names(move index) }
+    }
+    let .Ok(sprites) = try given.world.sprites() else { return false }
+    own.follow_counters(given, source)
+    let flags = std.mem.replace(mut own.flags, [])
+    let shown_flags: Option<view map.gui.sprites.CountryFlags> = if flags.is_empty() { .None } else { .Some(flags[0].1) }
+    let flag_stamp: u64 = if flags.is_empty() { 0 } else { flags[0].0 }
+    let art = sprites.window_art(shown_flags, .Some([now.size[0].to_i32(), now.size[1].to_i32()]))
+    let picture = map.windows.land_combat.host.WindowPicture {
+        given: map.gui.files.Given.of(given.world.interface(), given.world.basis().texts, art), extent: [extent[0].to_f32(), extent[1].to_f32()], time: now.seconds.to_f32(), art_stamp: sprites.art.version, flag_stamp, advance: false
+    }
+    let different = own.over[0].controls.refresh_names(given.world, towns_of(own.view_[0].slot), picture, mut own.over[0].walk)
+    own.flags = move flags
+    different
+}
 fn LiveMap.present_window(mut own: LiveMap, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput, under: [map.input.heard.UnderChange]) -> bool needs { sys.maths.C, sys.maths.C64 } {
     own.over[0].has_windows = true
     own.drag_window(under)

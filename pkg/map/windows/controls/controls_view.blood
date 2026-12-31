@@ -249,7 +249,7 @@ pub fn ControlsView.present(mut own: ControlsView, given: ControlsGiven, now: ma
     }
     if own.small.present(given, now, last_time, own.bar.beside, { at => !is_in(over, at) }, mut walk) { is_fresh = true }
     let lists: Vec<[f32; 4]> = if given.stack.above(.Modes, .Some(.Find)) { own.bar.lists() } else { [] }
-    if own.find.present(given, now, { at => !is_in(lists, at) }, mut walk) { is_fresh = true }
+    if own.find.present(given.world, given.towns, now, { at => !is_in(lists, at) }, mut walk) { is_fresh = true }
     if own.compact != given.stack.compact || own.panes.view_of() != given.stack.order() {
         own.compact = given.stack.compact
         own.panes = given.stack.order().to_vec()
@@ -603,6 +603,18 @@ pub fn ControlsView.held(own: ControlsView, control: Control) -> Option<map.wind
 
 /// Whether the search is open and needs the names of an hour: those that it has are of another hour or for another country. Then `SearchIndex.read` on a thread, and `offer_names`. A few comparisons.
 pub fn ControlsView.wants_names(own: ControlsView, at: record.file.RunHour, viewer: u32) -> bool { !own.is_hidden && own.find.wants(at, viewer) }
+pub fn ControlsView.name_hours(own: ControlsView) -> Option<NameHours> {
+    if own.find.index.is_empty() { .None } else { .Some(own.find.index[0].hours()) }
+}
+pub fn ControlsView.follow_names(mut own: ControlsView, now: Option<(record.file.RunHour, u32)>) { own.find.follow_hour(now) }
+/// Lay out a different hour without listening to the buttons or hearing their sounds twice.
+pub fn ControlsView.refresh_names(mut own: ControlsView, world: map.world.World, towns: SearchTowns, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    if !own.is_open(.Find) || own.bar.error is .Some(_) { return false }
+    if !own.find.present(world, towns, now, { _ => true }, mut walk) { return false }
+    own.unpainted = std.BTreeMap.new()
+    own.gather()
+    true
+}
 /// Takes them. The next `present` searches in them.
 pub fn ControlsView.offer_names(mut own: ControlsView, move index: SearchIndex) { own.find.take_index(move index) }
 /// Has the camera go to a province, or to a battle, with the next `take_wish`. The same one again does nothing; none forgets it.
