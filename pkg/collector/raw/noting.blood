@@ -14,21 +14,35 @@
 namespace collector.raw
 
 /// Below it neither Windows nor Linux gives anybody memory: 0, or a field behind it.
-priv const SOMEWHERE: u64 = 0x1_0000
+const SOMEWHERE: u64 = 0x1_0000
 
 /// What was read since the last time.
 pub service Noted { fn taken() -> Log }
+
+/// In place of a length, for a row of `Memory.rows` that couldn't be read whole: which parts were asked for. Nobody asks for so many bytes, so it is no other read of the same place, and other parts give another number.
+fn failed_row(parts: [engine.memory.Part]) -> u64 {
+    let all: u64 = 0xcbf2_9ce4_8422_2325
+    for part in parts { for word in [part.from, part.length] { all = (all ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ all >> 29 } }
+    all | 1 << 63
+}
 
 /// What a reader has read so far, and no more than that: whoever goes through a lock brings along all that it guards, there and back.
 struct Notes {
     spans: Vec<engine.memory.Copied>
     bytes: Vec<u8>
-    lacks: bool
+    /// Where a read has failed, and how long it was.
+    failed: Vec<(u64, u64)>
+    /// Which of the reads are numbers and lead nowhere (`engine.memory.numbers`), from the first to the one behind the last.
+    numbers: Vec<(u64, u64)>
+    /// Where those begin that are being read now.
+    begun: Option<u64>
+    /// Reads before this one are closed: what comes next is of another kind.
+    closed: u64
     torn: bool
 }
-fn Notes.new() -> Notes { Notes { spans: [], bytes: [], lacks: false, torn: false } }
+fn Notes.new() -> Notes { Notes { spans: [], bytes: [], failed: [], numbers: [], begun: .None, closed: 0, torn: false } }
 @inline
-fn Notes.misses(mut notes: Notes, address: u64) { if address >= SOMEWHERE { notes.lacks = true } }
+fn Notes.misses(mut notes: Notes, address: u64, length: u64) { if address >= SOMEWHERE { notes.failed.push((address, length)) } }
 /// The next bytes are those of the game at `address`. False when there is no room for them.
 @inline
 fn Notes.note(mut notes: Notes, address: u64, length: u64) -> bool {
@@ -41,6 +55,17 @@ fn Notes.note(mut notes: Notes, address: u64, length: u64) -> bool {
     if notes.spans.is_empty() {
         notes.spans.reserve(48)
         notes.bytes.reserve_u8(512)
+    }
+    let last = notes.spans.len()
+    if last > notes.closed {
+        // A reader goes through an object field by field, and asks for one that he has just had.
+        let span = notes.spans[last - 1]
+        let behind = address.wrapping_sub(span.address)
+        if behind <= span.length.to_u64() && length <= span.length.to_u64() - behind { return false }
+        if behind == span.length.to_u64() && behind + length <= STRETCH {
+            notes.spans[last - 1].length = (behind + length).to_u32()
+            return true
+        }
     }
     notes.spans.push(engine.memory.Copied { address, start: notes.bytes.len().to_u32(), length: length.to_u32() })
     true
@@ -97,12 +122,15 @@ priv fn Notes.takes(mut notes: Notes, waiting: Waiting) {
 pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { engine.memory.Memory } {
     let noted: Mutex<Notes> = Mutex.new(Notes.new())
     let waiting: Waiting = Waiting.new()
+    /// What is read now belongs to somebody else (`engine.memory.apart`).
+    let is_apart: std.cell.Cell<bool> = std.cell.Cell.new(false)
 
     fn word(address: u64, width: u64) -> Option<u64> {
         let .Some(word) = engine.memory.Memory.word(address, width) else {
-            Mutex.with(noted) { mut notes => notes.misses(address) }
+            if !is_apart.get() { Mutex.with(noted) { mut notes => notes.misses(address, width) } }
             return .None
         }
+        if is_apart.get() { return .Some(word) }
         if waiting.count.get() == MOST_WAITING { Mutex.with(noted) { mut notes => notes.takes(waiting) } }
         let place = waiting.count.get()
         waiting.at(place).set(Word { address, width, word })
@@ -111,9 +139,10 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
     }
     fn copy(address: u64, mut to: [u8]) -> bool {
         if !engine.memory.Memory.copy(address, mut to) {
-            Mutex.with(noted) { mut notes => notes.misses(address) }
+            if !is_apart.get() { Mutex.with(noted) { mut notes => notes.misses(address, to.len()) } }
             return false
         }
+        if is_apart.get() { return true }
         let bytes: [u8] = to[..]
         Mutex.with(noted) { mut notes =>
             notes.takes(waiting)
@@ -123,10 +152,11 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
     }
     fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
         let whole = engine.memory.Memory.rows(objects, parts, stride, mut to)
+        if is_apart.get() { return whole }
         let bytes: [u8] = to[..whole * stride]
         Mutex.with(noted) { mut notes =>
             notes.takes(waiting)
-            if whole < objects.len() { notes.misses(objects[whole]) }
+            if whole < objects.len() { notes.misses(objects[whole], failed_row(parts)) }
             for row in 0..whole {
                 let at = row * stride
                 for part in parts {
@@ -138,6 +168,20 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
         whole
     }
     fn hint(address: u64, length: u64) { engine.memory.Memory.hint(address, length) }
+    fn reads_apart(is_so: bool) {
+        is_apart.set(is_so)
+        engine.memory.Memory.reads_apart(is_so)
+    }
+    fn reads_numbers(is_so: bool) {
+        engine.memory.Memory.reads_numbers(is_so)
+        if is_apart.get() { return }
+        Mutex.with(noted) { mut notes =>
+            notes.takes(waiting)
+            notes.closed = notes.spans.len()
+            if notes.begun is .Some(first) { if first < notes.spans.len() { notes.numbers.push((first, notes.spans.len())) } }
+            notes.begun = if is_so { .Some(notes.spans.len()) } else { .None }
+        }
+    }
     fn taken() -> Log {
         let notes = Mutex.with(noted) { mut notes =>
             notes.takes(waiting)

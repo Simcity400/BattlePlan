@@ -14,6 +14,8 @@ priv const KIND: u64 = 96
 priv const MORE: u64 = 128
 priv const OBJECT: u64 = 192
 priv const LEAF: u64 = 64
+/// Nobody's memory: far below where a system puts what is asked for, and far above the program.
+priv const NOWHERE: u64 = 0x7000_0000_0000
 
 priv fn walk_object(mut log: Log, object: u64) needs { engine.memory.Memory } {
     let lists = log.read<u64>(object + LISTS, 1) ?? 0
@@ -937,6 +939,365 @@ test "helpers find zero, few and many differences in a turn, and every piece mat
             assert walked == expected
             pass.settles(mut picture)
             assert pass.facts().doubted == 0
+        }
+        pass.close()
+    }
+}
+
+/// One of those that lead to each other: how many pointers it has, up to three of them, and four words that lead nowhere.
+priv const NODE: u64 = 64
+priv fn walk_node(mut log: Log, node: u64, mut names: Vec<u64>) needs { engine.memory.Memory } {
+    let count = log.read<u64>(node, 1) ?? 0
+    let _ = log.take(node + 32, 32, 1)
+    for i in 0..std.num.min(count, 3) { if log.read<u64>(node + 8 + i * 8, 1) is .Some(next) && next != 0 { names.push(next) } }
+}
+/// The same by an ordinary reader, who says which of it is numbers.
+priv fn note_node(mut log: Log, node: u64, mut names: Vec<u64>) needs { engine.memory.Memory } {
+    provide { engine.memory.Memory.Noting() } {
+        for i in 0..std.num.min(engine.memory.read<u64>(node) ?? 0, 3) { if engine.memory.read<u64>(node + 8 + i * 8) is .Some(next) && next != 0 { names.push(next) } }
+        engine.memory.numbers { => for i in [1u64, 0, 3, 2] { let _ = engine.memory.read<u64>(node + 32 + i * 8) } }
+        let _ = engine.memory.read<u64>(node)
+        log.add(Noted.taken())
+    }
+}
+/// Everything that can be come to from the root, as the game has it now.
+priv fn reached(root: u64) -> Vec<u64> needs { std.Unsafe } {
+    let all: Vec<u64> = [root]
+    let met: Set<u64> = Set.new()
+    met.insert(root)
+    let next: u64 = 0
+    while next < all.len() {
+        let node = all[next]
+        next += 1
+        for i in 0..std.num.min(get(node), 3) {
+            let to = get(node + 8 + i * 8)
+            if to != 0 && !met.contains(to) {
+                met.insert(to)
+                all.push(to)
+            }
+        }
+    }
+    all
+}
+priv fn new_node(mut dice: Dice, at: u64, all: [u64]) needs { std.Unsafe } {
+    put(at, dice.below(4))
+    for i in 1u64..4 { put(at + i * 8, if dice.below(5) == 0 { 0 } else { all[dice.below(all.len())] }) }
+    for i in 4u64..8 { put(at + i * 8, dice.below(1 << 30)) }
+}
+
+test "whoever follows from a root has every piece that it leads to as the game has it, and no other, hour after hour" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        for seed in 1u64..=6 {
+            let dice = Dice { seed: seed * 7919 }
+            let nodes = [block(NODE) for _ in 0u64..60]
+            for node in nodes { new_node(mut dice, node, nodes) }
+            put(nodes[0], 3)
+            let pass = Pass.new()
+            let picture = Picture.new("nodes")
+            let (quiet, walked, copied, left): (u64, u64, u64, u64) = (0, 0, 0, 0)
+            for hour in 1u64..=300 {
+                // Half of the hours change only what leads nowhere. In the others somebody is freed, and has another's bytes, or nothing that makes sense, or is somebody new in the very same hour.
+                for _ in 0..dice.below(5) { put(nodes[dice.below(nodes.len())] + 32 + dice.below(4) * 8, dice.below(1 << 30)) }
+                if hour % 2 == 0 {
+                    for _ in 0..dice.below(4) + 1 {
+                        let node = nodes[1 + dice.below(nodes.len() - 1)]
+                        if dice.below(3) == 0 { new_node(mut dice, node, nodes) } else { put(node + 8 + dice.below(3) * 8, nodes[dice.below(nodes.len())]) }
+                    }
+                    put(nodes[0] + 8 + dice.below(3) * 8, nodes[1 + dice.below(nodes.len() - 1)])
+                }
+                pass.over(1, mut picture)
+                let others = picture.follow(nodes[0], { node, mut log, mut names => if seed % 2 == 0 { walk_node(mut log, node, mut names) } else { note_node(mut log, node, mut names) } })
+                if others.is_empty() { quiet += 1 }
+                for (_, seen) in others { if seen == .Walked { walked += 1 } else { copied += 1 } }
+                let now = reached(nodes[0])
+                // In some hours nobody reads it as one memory.
+                if hour % 3 != 0 {
+                    picture.prepare_whole()
+                    provide { engine.memory.Memory.KeptWhole(picture) } {
+                        for node in now {
+                            for i in 0u64..8 { if i == 0 || i > 3 || i <= get(node) { assert engine.memory.read<u64>(node + i * 8) == .Some(get(node + i * 8)) } }
+                            assert engine.memory.read<u32>(node + 36) == .Some((get(node + 32) >> 32).to_u32())
+                        }
+                        assert engine.memory.read<u64>(nodes[0] + NODE).is_none()
+                    }
+                }
+                for node in now {
+                    if seed % 2 != 0 { break }
+                    let bytes = picture.bytes(node)?.to_vec()
+                    assert std.bytes.load_u64_le(bytes, 0) == get(node)
+                    for i in 0u64..4 { assert std.bytes.load_u64_le(bytes, 8 + i * 8) == get(node + 32 + i * 8) }
+                }
+                let was = picture.len()
+                // Every eleventh frame is lost.
+                if hour % 11 == 0 { continue }
+                pass.settles(mut picture)
+                left += was - picture.len()
+                if hour % 3 != 0 { assert picture.len() == now.len() }
+            }
+            assert quiet > 10 && walked > 300 && copied > 20 && left > 20
+            pass.close()
+        }
+    }
+}
+
+test "what a copy lacks is refused by name, whatever the reader makes of it, and what the game lacks is the reader's own answer" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let node = block(NODE)
+        for i in 0u64..8 { put(node + i * 8, 100 + i) }
+        let pass = Pass.new()
+        let picture = Picture.new("nodes")
+        // The walk takes one word less than the reader asks for.
+        let walks: u64 = 0
+        for hour in 0u64..3 {
+            pass.over(1, mut picture)
+            let others = picture.follow(node, { key, mut log, mut _names =>
+                walks += 1
+                let _ = log.read<u64>(key, 1)
+            })
+            assert others.len() == 1 && walks == hour + 1
+            let lacks = std.cell.Cell.new(0u64)
+            let read: Vec<u64> = []
+            provide { engine.memory.Memory.Kept(picture.open(node)?) } { provide { engine.memory.Memory.Lacking([], lacks) } {
+                read.push(engine.memory.read<u64>(node) ?? 0)
+                read.push(engine.memory.read<u64>(node + 8) ?? 0)
+                // A pointer of nothing.
+                read.push(engine.memory.read<u64>(8) ?? 0)
+            } }
+            assert read == [100, 0, 0]
+            let refused = (try picture.vouches(node, lacks)).err()
+            assert refused is .Some(said) && said.why == "nodes: the copy of 0x${std.text.fmt_hex_u64(node, 0)} lacks 0x${std.text.fmt_hex_u64(node + 8, 0)}"
+            pass.settles(mut picture)
+        }
+        // A walk that fails at one place, and besides leaves out another that it could have had: the first is an answer, the second isn't.
+        let nobody = NOWHERE
+        let other = Picture.new("others")
+        pass.over(1, mut other)
+        let _ = other.follow(node, { key, mut log, mut _names =>
+            provide { engine.memory.Memory.Noting() } {
+                let _ = engine.memory.read<u64>(key)
+                let _ = engine.memory.read<u64>(nobody)
+                log.add(Noted.taken())
+            }
+        })
+        for (first, second, is_answer) in [(nobody, nobody, true), (nobody, node + 8, false), (nobody + 8, nobody, false)] {
+            let (lacks, failed) = (std.cell.Cell.new(0u64), other.failed(node)?)
+            assert failed == [(nobody, 8)]
+            provide { engine.memory.Memory.Kept(other.open(node)?) } { provide { engine.memory.Memory.Lacking(failed, lacks) } { for address in [first, second] { assert engine.memory.read<u64>(address).is_none() } } }
+            assert (try other.vouches(node, lacks)).is_ok() == is_answer
+        }
+        pass.close()
+    }
+}
+
+test "a piece that nothing leads to any more is gone in that very hour, and what it shared with another is read from the other" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let (root, first, second, shared) = (block(NODE), block(NODE), block(NODE), block(NODE))
+        put(root, 2)
+        put(root + 8, first)
+        put(root + 16, second)
+        put(shared, 5)
+        let pass = Pass.new()
+        let picture = Picture.new("nodes")
+        for hour in 0u64..6 {
+            // The second goes, or comes back, in the hour in which what both have read is another number.
+            put(root, if hour % 2 == 0 { 2 } else { 1 })
+            put(shared, 100 + hour)
+            pass.over(1, mut picture)
+            let _ = picture.follow(root, { key, mut log, mut names =>
+                if key == root { walk_node(mut log, key, mut names) } else {
+                    let _ = log.read<u64>(key, 1)
+                    let _ = log.take(shared, 8, 1)
+                }
+            })
+            picture.prepare_whole()
+            provide { engine.memory.Memory.KeptWhole(picture) } {
+                assert engine.memory.read<u64>(shared) == .Some(100 + hour)
+                assert engine.memory.read<u64>(first).is_some() && engine.memory.read<u64>(second).is_some() == (hour % 2 == 0)
+            }
+            assert (try picture.bytes(second)).is_ok() == (hour % 2 == 0) && picture.place_that_stays(second).is_some() == (hour % 2 == 0)
+            // Whoever hangs on it hears that it is another one.
+            if hour % 2 == 1 { assert picture.places_changed().contains(2) }
+            pass.settles(mut picture)
+            assert picture.len() == (if hour % 2 == 0 { 3 } else { 2 })
+        }
+        pass.close()
+    }
+}
+
+test "a row that couldn't be read excuses the same row, and no word and no other row at its place" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let node = block(NODE)
+        let far = NOWHERE.wrapping_sub(node)
+        let (torn, other) = ([engine.memory.Part { from: far, length: 8 }], [engine.memory.Part { from: 8, length: 8 }])
+        let pass = Pass.new()
+        let picture = Picture.new("nodes")
+        pass.over(1, mut picture)
+        let _ = picture.follow(node, { key, mut log, mut _names => {
+            provide { engine.memory.Memory.Noting() } {
+                let row: [u8; 8] = [0; 8]
+                assert engine.memory.Memory.rows([key], torn, 8, mut row) == 0
+                log.add(Noted.taken())
+            }
+        } })
+        for (what, is_answer) in [(0u64, true), (1, false), (2, false)] {
+            let (lacks, failed) = (std.cell.Cell.new(0u64), picture.failed(node)?)
+            provide { engine.memory.Memory.Kept(picture.open(node)?) } { provide { engine.memory.Memory.Lacking(failed, lacks) } {
+                let row: [u8; 8] = [0; 8]
+                if what == 0 { assert engine.memory.Memory.rows([node], torn, 8, mut row) == 0 }
+                if what == 1 { assert engine.memory.read<u64>(node).is_none() }
+                if what == 2 { assert engine.memory.Memory.rows([node], other, 8, mut row) == 0 }
+            } }
+            assert (try picture.vouches(node, lacks)).is_ok() == is_answer
+        }
+        pass.close()
+    }
+}
+
+test "whoever finds his way by what stands in another's piece is walked again when that one is" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        for walks_everything in [false, true] {
+            let (root, first, second, guide) = (block(NODE), block(NODE), block(NODE), block(NODE))
+            let far = [block(NODE) for _ in 0u64..4]
+            put(root, 2)
+            put(root + 8, first)
+            put(root + 16, second)
+            for i in 0u64..4 { put(far[i], 1000 + i) }
+            let pass = Pass.new()
+            if walks_everything { pass.walks_everything() }
+            let picture = Picture.new("nodes")
+            for hour in 0u64..12 {
+                // Every third hour the guide shows another way, and in some of these a number of the one who follows him has changed besides.
+                put(guide, far[hour / 3])
+                put(first + 32, hour / 2)
+                for i in 0u64..4 { put(far[i] + 8, hour * 10 + i) }
+                pass.over(1, mut picture)
+                let walked: Vec<u64> = []
+                let _ = picture.follow(root, { key, mut log, mut names =>
+                    if picture_hour_is_ordinary(hour, walks_everything) { walked.push(key) }
+                    if key == root { walk_node(mut log, key, mut names) } else if key == guide {
+                        let _ = log.read<u64>(guide, 1)
+                        log.lead_askers()
+                    } else {
+                        // Where the guide points is read, and stands in his piece alone.
+                        let _ = log.take(key + 32, 8, 1)
+                        let _ = log.take(get(guide), 16, 1)
+                        names.push(guide)
+                    }
+                })
+                if hour > 0 && !walks_everything { assert walked.len() == (if hour % 3 == 0 { 3 } else { 0 }) }
+                picture.prepare_whole()
+                provide { engine.memory.Memory.KeptWhole(picture) } {
+                    assert engine.memory.read<u64>(get(guide)) == .Some(1000 + hour / 3) && engine.memory.read<u64>(get(guide) + 8) == .Some(hour * 10 + hour / 3)
+                    assert engine.memory.read<u64>(first + 32) == .Some(hour / 2)
+                }
+                assert picture.unlike().is_empty()
+                pass.settles(mut picture)
+                assert picture.len() == 4
+            }
+            pass.close()
+        }
+    }
+}
+priv fn picture_hour_is_ordinary(_hour: u64, walks_everything: bool) -> bool { !walks_everything }
+
+test "a picture that is forgotten lets nobody go twice" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let dice = Dice { seed: 91 }
+        let nodes = [block(NODE) for _ in 0u64..40]
+        for node in nodes { new_node(mut dice, node, nodes) }
+        put(nodes[0], 3)
+        let pass = Pass.new()
+        let picture = Picture.new("nodes")
+        for hour in 1u64..=120 {
+            for _ in 0..dice.below(4) + 1 { new_node(mut dice, nodes[1 + dice.below(nodes.len() - 1)], nodes) }
+            put(nodes[0] + 8 + dice.below(3) * 8, nodes[1 + dice.below(nodes.len() - 1)])
+            pass.over(1, mut picture)
+            // In the middle of ordinary hours nothing of it counts any more.
+            if hour % 3 == 0 { picture.forget() }
+            let _ = picture.follow(nodes[0], { node, mut log, mut names => note_node(mut log, node, mut names) })
+            picture.prepare_whole()
+            let now = reached(nodes[0])
+            provide { engine.memory.Memory.KeptWhole(picture) } { for node in now { for i in 4u64..8 { assert engine.memory.read<u64>(node + i * 8) == .Some(get(node + i * 8)) } } }
+            pass.settles(mut picture)
+            assert picture.len() == now.len()
+        }
+        pass.close()
+    }
+}
+
+test "reads are put in order whatever order they came in, and nobody is lost" {
+    let dice = Dice { seed: 5 }
+    for count in [0u64, 1, 2, 3, 23, 24, 25, 60, 257, 1_000] { for steps in [1u64, 3, 40, 2_000] {
+        // Stretches that rise, each somewhere else, with many that begin at the same place.
+        let spans: Vec<engine.memory.Copied> = []
+        let at = dice.below(1_000)
+        for i in 0..count {
+            at = if dice.below(steps) == 0 { dice.below(1_000) * 8 } else { at + dice.below(3) * 8 }
+            spans.push(engine.memory.Copied { address: at, start: i.to_u32(), length: dice.below(3).to_u32() * 8 + 8 })
+        }
+        let was = spans.clone()
+        put_in_order(mut spans[..])
+        for i in 1..std.num.max(count, 1) { assert spans[i - 1].address < spans[i].address || spans[i - 1].address == spans[i].address && spans[i - 1].length >= spans[i].length }
+        let is_there: Vec<bool> = Vec.filled(count, false)
+        for span in spans {
+            assert span == was[span.start.to_u64()] && !is_there[span.start.to_u64()]
+            is_there[span.start.to_u64()] = true
+        }
+    } }
+}
+
+test "a comparison that walks everything besides finds an ordinary reader's piece as it is kept, however often he asked for the same" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let there = block(256)
+        let pass = Pass.new()
+        pass.walks_everything()
+        let picture = Picture.new("Objects")
+        for hour in 0u64..5 {
+            if hour == 3 { put(there + 64, 7) }
+            pass.over(1, mut picture)
+            let _ = picture.piece(there) { mut log =>
+                provide { engine.memory.Memory.Noting() } {
+                    for at in [128u64, 0, 64, 0, 128, 64, 0] { let _ = engine.memory.read<u64>(there + at) }
+                    log.add(Noted.taken())
+                }
+            }
+            assert picture.unlike().is_empty()
+            pass.settles(mut picture)
+        }
+        assert picture.bytes(there)?.len() == 24
+        pass.close()
+    }
+}
+
+test "a piece that shrinks, grows back and then outgrows its room is read back whole each time, and so is the one behind it" {
+    provide { engine.memory.Native, engine.memory.Memory.Live, Comparing, collector.memory.Keeping, std.Unsafe } {
+        let (first, second) = (block(2048), block(2048))
+        let pass = Pass.new()
+        let picture = Picture.new("Objects")
+        let hour: u64 = 0
+        // How many words each has, and every other one is apart from the last, so that each is a read of its own.
+        for (own, other) in [(20u64, 5u64), (20, 5), (7, 5), (20, 5), (21, 5), (22, 5), (40, 5), (3, 6), (41, 1), (60, 60), (0, 60), (60, 0), (100, 100)] {
+            hour += 1
+            for (object, count) in [(first, own), (second, other)] {
+                put(object, count)
+                for i in 0..count { put(object + 16 + i * 16, hour * 1_000 + i) }
+            }
+            pass.over(1, mut picture)
+            for object in [first, second] {
+                let _ = picture.piece(object) { mut log => {
+                    let count = log.read<u64>(object, 1) ?? 0
+                    for i in 0..count { let _ = log.take(object + 16 + i * 16, 8, 1) }
+                } }
+            }
+            // Before the hour is settled, and behind it.
+            for is_settled in [false, true] {
+                if is_settled { pass.settles(mut picture) }
+                for (object, count) in [(first, own), (second, other)] {
+                    let bytes = picture.bytes(object)?.to_vec()
+                    assert bytes.len() == 8 + count * 8 && std.bytes.load_u64_le(bytes, 0) == count
+                    for i in 0..count { assert std.bytes.load_u64_le(bytes, 8 + i * 8) == hour * 1_000 + i }
+                }
+            }
         }
         pass.close()
     }

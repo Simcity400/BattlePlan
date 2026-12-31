@@ -196,7 +196,8 @@ test "what a reader has read is taken over whole behind other reads, joined or a
                 let at = log.len()
                 assert log.take(0x1800, 8, 1) == .Some(at)
             }
-            assert log.spans().len() == if is_joined { 6 } else { 11 }
+            // What follows on what was read just before is one read with it already; the rest is only put in order when it's joined.
+            assert log.spans().len() == if is_joined { 6 } else { 9 }
             let end: u64 = 0
             for span in log.spans() {
                 assert span.start.to_u64() == end && log.bytes()[end..end + span.length.to_u64()].to_vec() == bytes(span.address - 0x1000, span.length.to_u64())
