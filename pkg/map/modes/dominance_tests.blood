@@ -30,7 +30,7 @@ test "two seconds of one strength on different sides cannot be told apart" {
 
 priv fn made_seas(ratio: Result<i64, str>) -> SeaRules {
     let terrain = content.script.terrain.TerrainDefinitions { categories: [], palette: std.BTreeMap.new(), skipped: [] }
-    SeaRules.made(made_land(), made_regions(), terrain, content.layers.reach.Catalogue.default(), ratio.clone())
+    SeaRules.made(made_land(), made_regions(), terrain, content.layers.reach.Catalogue.default(), content.layers.reach.Catalogue.default(), ratio.clone())
 }
 
 test "the files say which regions are sea" {

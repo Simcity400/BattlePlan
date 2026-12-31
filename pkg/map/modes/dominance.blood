@@ -9,6 +9,8 @@ pub struct SeaRules {
     rules: Vec<SeaRule>
     /// How much more than the other side one must have.
     priv ratio: Result<i64, str>
+    /// Why all of it is of today's files: nobody knows what the campaign's own said.
+    by_today: Option<str> = .None
 }
 
 struct SeaRule {
@@ -20,13 +22,22 @@ struct SeaRule {
     gradient: Option<u8>
 }
 
-/// A rule that cannot be read costs the seas that need it, never the map: `Dominance.refused` has the reason then.
-pub fn SeaRules.of(basis: map.world.Basis) -> SeaRules {
-    let ratio = try basis.rules.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")
-    SeaRules.made(basis.provinces, basis.regions, basis.terrain, basis.terrain_rules, move ratio.map_err({ move failure => failure.why.clone() }))
+/// A rule that cannot be read costs the seas that need it, never the map: `Dominance.refused` has the reason then. Where nobody knows the campaign's own the picture goes by today's; the cards of a sea tell none of them.
+pub fn SeaRules.of(basis: map.world.Basis) -> SeaRules needs { content.Reading } {
+    let by_today = basis.mount.definition_gap()
+    let rules: view content.defines_values.Defines = if by_today is .Some(_) { basis.drawing_rules() } else { basis.rules }
+    let ratio = try rules.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")
+    let layers = basis.layers().recorded_only()
+    let seas = SeaRules.made(basis.provinces, basis.regions, basis.terrain, layers.unsure_to_draw(["common/terrain"]), layers.unsure_to_draw(["map/strategicregions"]), move ratio.map_err({ move failure => failure.why.clone() }))
+    seas.by_today = by_today
+    seas
 }
 
-fn SeaRules.made(land: content.map.MapData, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>, terrain: content.script.terrain.TerrainDefinitions, known: content.layers.reach.Catalogue, move ratio: Result<i64, str>) -> SeaRules {
+/// `known`: of the kinds of sea, `areas`: of the regions, by their numbers.
+fn SeaRules.made(
+    land: content.map.MapData, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>, terrain: content.script.terrain.TerrainDefinitions, known: content.layers.reach.Catalogue, areas: content.layers.reach.Catalogue
+    move ratio: Result<i64, str>,
+) -> SeaRules {
     let seas = SeaRules { regions: [], rules: [], ratio: move ratio }
     let count: u64 = 1
     land.definitions.for_each { id, _ => count = std.num.max(count, id.to_u64() + 1) }
@@ -44,7 +55,7 @@ fn SeaRules.made(land: content.map.MapData, regions: std.BTreeMap<u32, content.m
         }
         let fraction = if all == 0 { 0u64 } else { sea * 100_000 / all }
         seas.regions.push(id)
-        seas.rules.push(SeaRule { name: match area.name_key { .Ok(key) => key.clone(), .Err(_) => "" }, has_sea: sea != 0, minimum: match area.name_key { .Err(why) => .Err(why.clone()), .Ok(_) => least_of(terrain, area.naval_terrain, known) }, gradient: if fraction < 1_000 { .Some(255) } else { .None } })
+        seas.rules.push(SeaRule { name: match area.name_key { .Ok(key) => key.clone(), .Err(_) => "" }, has_sea: sea != 0, minimum: if (try areas.key("$id")) is .Err(doubt) { .Err(doubt.why.clone()) } else { least_of(terrain, area.naval_terrain, known) }, gradient: if fraction < 1_000 { .Some(255) } else { .None } })
     }
     seas
 }

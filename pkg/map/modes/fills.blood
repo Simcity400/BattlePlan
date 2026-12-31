@@ -256,6 +256,7 @@ pub fn Fills.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut
         ) }
     )
     for line in mode_notes { notes.push(line.clone()) }
+    if seas.by_today is .Some(why) { notes.push("Who holds a sea is drawn by today's rules, for nobody knows the campaign's own: $why") }
     let modes = match move modes_read {
         .Ok(own) => own
         .Err(failure) => {

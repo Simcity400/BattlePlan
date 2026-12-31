@@ -149,7 +149,7 @@ test "opening with a changed name file keeps the reason through every handover" 
                 assert own.tell(page, on, line, 4001, country, "NAME", "[ROOT.GetName]") == waits
             } else {
                 // No program of ours kept what the files said before.
-                assert notice is .Some(line) && line.starts_with("Names come from today's game files: ") && line.contains("changed since the recording") && own.text("NAME", []) is .Text(word) && word == "Today"
+                assert notice is .Some(line) && line.starts_with("Names come from today's game files: ") && line.contains("changed since the recording") && line.ends_with("; so does who holds a sea on the map") && own.text("NAME", []) is .Text(word) && word == "Today"
             }
         }
     }

@@ -689,6 +689,10 @@ pub fn Layers.unsure(layers: Layers, folders: [str]) -> content.layers.reach.Cat
     if !own.is_clear() { layers.asks(.Campaign) }
     own
 }
+/// As `unsure`, for a picture that goes by today's definitions as long as nobody knows the campaign's own (`Mount.definition_gap`, which its reader has to tell). One that is known to have been another stays in doubt.
+pub fn Layers.unsure_to_draw(layers: Layers, folders: [str]) -> content.layers.reach.Catalogue needs { content.Reading } {
+    if layers.definition_gap() is .Some(_) { content.layers.reach.of(layers).catalogue(folders) } else { layers.unsure(folders) }
+}
 fn NameDoubts.is_clear_in(doubts: NameDoubts, folders: [str]) -> bool { if folders.is_empty() { doubts.is_empty() } else { doubts.catalogue(folders).is_clear() } }
 /// The names in these folders for which today's definitions do not stand.
 pub fn NameDoubts.catalogue(doubts: NameDoubts, folders: [str]) -> content.layers.reach.Catalogue {

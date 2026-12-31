@@ -15,7 +15,8 @@ pub fn told_by(files: Files, own: Content, records: record.session.RecordedCampa
     let mods = partly_withheld(records.identity, sessions)
     if !files.mounts.is_empty() && files.mounts[0].names_told() is .Some(why) {
         let counts = if files.mounts[0].names_withheld is .Some(_) { own.withheld_counts() } else { "" }
-        mods = .Some(if mods is .Some(also) { "$also; $why$counts" } else { "$why$counts" })
+        let on_map = if files.are_not_as_drawn() { "; so does who holds a sea on the map" } else { "" }
+        mods = .Some(if mods is .Some(also) { "$also; $why$counts$on_map" } else { "$why$counts$on_map" })
     }
     let missing_mods: Vec<str> = []
     if !files.mounts.is_empty() {
