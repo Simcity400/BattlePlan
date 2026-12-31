@@ -1,0 +1,129 @@
+/// What was read of the game's files, once for all campaigns that were played with the same ones.
+///
+/// A part is made of the files alone and of nothing that belongs to a recording. So a second campaign beside the shown one takes what the first has read, and neither reads nor holds it again. The first who wants a part reads it, and whoever wants
+/// it meanwhile waits for that.
+///
+///     let shelf = campaign.content.Shelf.new()          // one for the program
+///     files.share_with(shelf)                           // behind `Files.open`; `Content.read` finds its way from there
+namespace campaign.content
+
+/// The sets that somebody uses. It has to be closed, behind all files.
+pub struct Shelf { priv sets: sys.turns.One<Vec<SharedSet>> }
+linear struct SharedSet { of: content.layers.FilesKey, set: std.sync.Shared<PartSet> }
+/// `users`: how many files are open that share it. `is_old`: one of the files has changed since, so nobody new begins with these parts.
+struct PartSet { turns: sys.turns.Turns, held: sys.turns.One<Vec<SetPart>>, users: std.sync.Atomic<u64>, is_old: std.sync.Atomic<bool> }
+/// `is_compared`: whoever read it knew the installed files for the recording's, or for others and said so. What was read before that is only for those who hold it back themselves (`Content.hold_back`).
+linear struct SetPart { own: HeldPart, is_compared: bool }
+
+pub fn Shelf.new() -> Shelf { Shelf { sets: sys.turns.One.new(Vec.new_linear<SharedSet>()) } }
+pub fn Shelf.close(move shelf: Shelf) {
+    let Shelf { sets } = move shelf
+    sets.close { move left => for one in move left { one.close() } }
+}
+priv fn SharedSet.close(move one: SharedSet) {
+    let SharedSet { set, .. } = move one
+    release_set(move set)
+}
+fn release_set(move set: std.sync.Shared<PartSet>) { set.release_with({ move own => own.close() }) }
+fn PartSet.close(move set: PartSet) {
+    let PartSet { turns, held, .. } = move set
+    turns.close()
+    held.close { move left => for one in move left { one.close() } }
+}
+priv fn SetPart.close(move one: SetPart) {
+    let SetPart { own, .. } = move one
+    own.close()
+}
+
+/// From now on what is read of these files is shared with all others that are the same. Files of which nothing may be told share nothing.
+pub fn Files.share_with(mut files: Files, shelf: Shelf) {
+    if files.refused is .Some(_) || files.mounts.is_empty() || !files.set.is_empty() { return }
+    let .Some(of) = files.mounts[0].files_key() else { return }
+    files.set.push_linear(shelf.sets.with { mut sets => join(mut sets, of) })
+}
+priv fn join(mut sets: Vec<SharedSet>, of: content.layers.FilesKey) -> std.sync.Shared<PartSet> {
+    let before = std.mem.replace(mut sets, Vec.new_linear<SharedSet>())
+    for one in move before { if one.set.with({ set => set.users.load(.Acquire) == 0 || set.is_old.load(.Acquire) }) { one.close() } else { sets.push_linear(move one) } }
+    for one in sets {
+        if one.of != of { continue }
+        one.set.with { set => let _ = set.users.fetch_add(1, .AcqRel) }
+        return one.set.share()
+    }
+    let set = std.sync.Shared.new(PartSet { turns: sys.turns.Turns.new(), held: sys.turns.One.new(Vec.new_linear<SetPart>()), users: std.sync.Atomic.new(1u64), is_old: std.sync.Atomic.new(false) })
+    sets.push_linear(SharedSet { of: of.clone(), set: set.share() })
+    set
+}
+/// They are closed. With the last ones its parts go.
+fn PartSet.leave(set: PartSet, has_changed: bool) {
+    if has_changed { set.is_old.store(true, .Release) }
+    if set.users.fetch_sub(1, .AcqRel) == 1 { set.keep_those({ _ => false }) }
+}
+priv fn PartSet.keep_those(set: PartSet, keeps: (SetPart) -> bool) {
+    let gone = set.held.with { mut held =>
+        let (stays, goes) = (Vec.new_linear<SetPart>(), Vec.new_linear<SetPart>())
+        for one in move std.mem.replace(mut held, Vec.new_linear<SetPart>()) { if keeps(one) { stays.push_linear(move one) } else { goes.push_linear(move one) } }
+        for left in move std.mem.replace(mut held, move stays) { left.close() }
+        goes
+    }
+    for one in move gone { one.close() }
+}
+/// Lets go of the parts that nobody holds any more (`Content.release`).
+pub fn Files.sweep(files: Files) { for set in files.set { set.with { own => own.keep_those({ one => one.own.piece.strong_count() > 1 }) } } }
+/// The comparison has found the recording's own files, and so they are for all who share them.
+fn PartSet.vouch(set: PartSet) { set.held.with { mut held => for one in mut held { one.is_compared = true } } }
+
+/// Which of these parts the caller reads now, and those that somebody has read already. Behind it `PartSet.end` in any case. They are taken in one order by everybody, so no two wait for each other.
+fn PartSet.begin(set: PartSet, wanted: [facts.kit.ContentPart], takes_uncompared: bool, stop: content.layers.Stop) -> (Vec<facts.kit.ContentPart>, Parts) {
+    let (mine, lent): (Vec<facts.kit.ContentPart>, Parts) = ([], Parts.none())
+    for at in 0..facts.kit.CONTENT_PARTS {
+        let part = std.arena.Ordinal.of<facts.kit.ContentPart>(at)
+        if !std.slice.any(wanted, { own => own == part }) { continue }
+        while !stop.requested() {
+            if set.lend(part, takes_uncompared, mut lent) { break }
+            if !set.turns.begin(turn_of(part)) { continue }
+            // Whoever had the turn before may have read it since the question above.
+            if set.lend(part, takes_uncompared, mut lent) { set.turns.done(turn_of(part)) } else { mine.push(part) }
+            break
+        }
+    }
+    (mine, lent)
+}
+fn PartSet.end(set: PartSet, mine: [facts.kit.ContentPart]) { for part in mine { set.turns.done(turn_of(part)) } }
+priv fn turn_of(part: facts.kit.ContentPart) -> [u8; 32] { [part.index().to_u8(); 32] }
+priv fn PartSet.lend(set: PartSet, part: facts.kit.ContentPart, takes_uncompared: bool, mut lent: Parts) -> bool {
+    set.held.with { held =>
+        for one in held {
+            if one.own.part != part || !(one.is_compared || takes_uncompared) { continue }
+            lent.put(HeldPart { part, piece: one.own.piece.share() })
+            return true
+        }
+        false
+    }
+}
+/// What was just read, for all others. A part that grows by questions has what either had from now on, and the caller gets that back. One that couldn't be read is for everybody to try himself: a file may be free by then.
+fn PartSet.offer(set: PartSet, part: facts.kit.ContentPart, piece: std.sync.Shared<Piece>, is_compared: bool) -> Option<HeldPart> {
+    if piece.with({ own => own is .Refused(_) }) { return .None }
+    set.held.with { mut held =>
+        for at in 0..held.len() {
+            if held[at].own.part != part { continue }
+            // What is told of compared files never mixes with what was read before.
+            if held[at].is_compared != is_compared {
+                if is_compared {
+                    std.mem.replace(mut held[at].own.piece, piece.share()).release()
+                    held[at].is_compared = true
+                }
+                return .None
+            }
+            let (all, one) = (Parts.none(), Parts.none())
+            all.put(HeldPart { part, piece: held[at].own.piece.share() })
+            one.put(HeldPart { part, piece: piece.share() })
+            all.take(move one)
+            std.mem.replace(mut held[at].own.piece, all.held[0].piece.share()).release()
+            let back = HeldPart { part, piece: all.held[0].piece.share() }
+            all.close()
+            return .Some(move back)
+        }
+        held.push_linear(SetPart { own: HeldPart { part, piece: piece.share() }, is_compared })
+        .None
+    }
+}

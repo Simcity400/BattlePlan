@@ -1,0 +1,111 @@
+/// Several campaigns that were played with the same files.
+namespace campaign.content
+
+priv fn opened(root: str, identity: record.identity.Identity, bytes: Vec<u8>, shelf: Shelf, compares_later: bool = false) -> Files needs { Reading } fails { content.Failure } {
+    let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", compares_later }
+    let memory = content.layers.Memory.new()
+    let files = Files.of_pack(.Some(content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?), identity, places, content.layers.Stop.new(), mut memory)
+    files.share_with(shelf)
+    files
+}
+/// How many hold what this one has of the part, the shelf among them.
+priv fn holders(own: Content, part: facts.kit.ContentPart) -> u64 { if own.as_read_holds(part) is .Some(count) { count } else { 0 } }
+priv fn Content.as_read_holds(own: Content, part: facts.kit.ContentPart) -> Option<u64> {
+    for parts in [own.behind.count_of(part), own.parts.count_of(part)] { if parts is .Some(_) { return parts } }
+    .None
+}
+priv fn Parts.count_of(parts: Parts, part: facts.kit.ContentPart) -> Option<u64> { if parts.place(part) is .Some(at) { .Some(parts.held[at].piece.strong_count()) } else { .None } }
+
+test "what one campaign has read of the game's files the next one with the same files takes, and with the last one it goes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-shelf")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        put("$root/game/hoi4.exe", "exe")?
+        put("$root/game/common/defines/00_defines.lua", "NDefines = { NGame = { START_DATE = \"1936.1.1.12\" } }\n")?
+        put("$root/game/localisation/english/one_l_english.yml", "\u{feff}l_english:\n ONE: \"One\"\n")?
+        put("$root/game/dlc/readme.txt", "")?
+        put("$root/user/settings.txt", "language=\"l_english\"\n")?
+        put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        let (identity, bytes) = recorded(root)?
+        let (shelf, stop) = (Shelf.new(), content.layers.Stop.new())
+        defer shelf.close()
+        let first = opened(root, identity, bytes, shelf)?
+        let one = Content.nothing(first)
+        let is_read = (try one.read(first, [.Texts], stop)).is_ok()
+        let alone = holders(one, .Texts)
+        // Another recorder wrote the other campaign. The files are the same.
+        let mounted = try opened(root, record.identity.Identity { recorder_version: "2", ..identity.clone() }, bytes, shelf)
+        let seen: Vec<u64> = []
+        if move mounted is .Ok(second) {
+            let two = Content.nothing(second)
+            is_read = (try two.read(second, [.Texts], stop)).is_ok() && is_read
+            seen.push(holders(two, .Texts))
+            one.close()
+            first.close()
+            seen.push(holders(two, .Texts))
+            // Nobody holds it any more but the shelf.
+            two.close()
+            second.sweep()
+            let again = Content.nothing(second)
+            is_read = (try again.read(second, [.Texts], stop)).is_ok() && is_read
+            seen.push(holders(again, .Texts))
+            second.close()
+            seen.push(holders(again, .Texts))
+            again.close()
+        } else {
+            one.close()
+            first.close()
+        }
+        assert is_read && alone == 2 && seen == [3, 2, 2, 1]
+        // Of files that were played with otherwise nothing is taken.
+        let third = opened(root, identity, bytes, shelf)?
+        let three = Content.nothing(third)
+        let is_third = (try three.read(third, [.Texts], stop)).is_ok()
+        let mounted = try opened(root, record.identity.Identity { language: "l_german", exe_hash: std.crypto.sha256("another"), ..identity.clone() }, bytes, shelf)
+        let of_other: u64 = 9
+        if move mounted is .Ok(other) {
+            let four = Content.nothing(other)
+            let _ = try four.read(other, [.Texts], stop)
+            of_other = holders(four, .Texts)
+            four.close()
+            other.close()
+        }
+        let of_third = holders(three, .Texts)
+        three.close()
+        third.close()
+        assert is_third && of_third == 2 && of_other < 2
+    }
+}
+priv fn is_nothing(move held: Option<HeldPart>) -> bool {
+    match move held {
+        .Some(own) => { own.close(); false }
+        .None => true
+    }
+}
+test "what was read before the files were compared is not told by a campaign whose files are" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let stop = content.layers.Stop.new()
+        let set = PartSet { turns: sys.turns.Turns.new(), held: sys.turns.One.new(Vec.new_linear<SetPart>()), users: std.sync.Atomic.new(1u64), is_old: std.sync.Atomic.new(false) }
+        let (mine, none) = set.begin([.Defines], true, stop)
+        none.close()
+        assert mine == [.Defines]
+        let early = std.sync.Shared.new(Piece.Elsewhere)
+        assert is_nothing(set.offer(.Defines, early, false))
+        set.end(mine)
+        let (held_back, lent) = set.begin([.Defines], true, stop)
+        assert held_back.is_empty() && lent.holds(.Defines)
+        lent.close()
+        let (anew, empty) = set.begin([.Defines], false, stop)
+        assert anew == [.Defines] && !empty.holds(.Defines)
+        empty.close()
+        set.end(anew)
+        // Once somebody has found the files to be the recording's, they are for all.
+        set.vouch()
+        let (nothing, told) = set.begin([.Defines], false, stop)
+        assert nothing.is_empty() && told.holds(.Defines)
+        told.close()
+        early.release()
+        set.close()
+    }
+}
