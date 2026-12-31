@@ -409,6 +409,27 @@ fn Site.roles(site: Site, design: Design) -> Vec<Role> {
     }
     out
 }
+/// What another role changes: the stats of the unit that takes such a tank, less those of the unit that takes this one. None: nothing.
+priv fn Site.role_changes(site: Site, design: Design, role: Role) -> Option<map.windows.host.Hover> fails { content.Refused } {
+    let database = site.database
+    let .Some(at) = role_equipment(database, site.hour.at, role.mask, role.mask & ~site.hour.design.classifier_flags) else { return .None }
+    let rows: [record.tables.domains.economy.SubunitDesignRow] = lent(site.hour.units)?.view_of()
+    let support = bits_of(site.words(), "support")
+    let (own, other) = (archetype_name(database, design.at), archetype_name(database, at))
+    let current = unit_of_role(rows, design.categories, support) { token => site.word(token) is .Some(name) && content.parser.same_word(name, own) }?
+    let changed = unit_of_role(rows, role.mask, support) { token => site.word(token) is .Some(name) && content.parser.same_word(name, other) }?
+    let (.Some(now), .Some(then)) = (current, changed) else { return .None }
+    let .Some(key) = site.word(rows[then].token) else { fail refused("Unknown sub-unit token ${rows[then].token}") }
+    let lines: Vec<str> = []
+    for (index, change) in unit_changes(rows[now].design.stats, rows[then].design.stats) {
+        let .Some(row) = stat_row(site.words(), index) else { fail refused("Unknown stat $index") }
+        lines.push("${module_text(site.given.given.texts, row.1, []) ?? row.1.clone()}${site.speaker().modifier(row.1, change, row.2)}")
+    }
+    if lines.is_empty() { return .None }
+    .Some(map.windows.host.Hover { title: coloured("H", site.speaker().equipment_name(key)), body: .Some(std.text.join(lines, "\n")) })
+}
+fn archetype_name(database: content.names.equipment.Database, at: u64) -> str { std.text.from_utf8_lossy(database.equipment[database.equipment[at].archetype ?? at].name) }
+
 priv const ROLES: str = "dropdown_tank_roles"
 /// The button that opens the list, and the list. Behind `Form.lay`; a licensed design keeps its role.
 fn Site.write_roles(site: Site, mut form: map.windows.host.Form, design: Design, roles: [Role]) needs { sys.maths.C, sys.maths.C64 } {
@@ -442,11 +463,13 @@ fn Site.write_roles(site: Site, mut form: map.windows.host.Form, design: Design,
             write_role_picture(mut entry, given, "role", role)
             if role.is_open { entry.hide("forbidden") }
             let why = "${role.key}_role_disallowed"
+            let changes: Option<map.windows.host.Hover> = if role.is_open { site.role_changes(design, role) catch { content.Refused { why: lost } => .Some(map.windows.host.Hover { title: "", missing: [lost] }) } } else { .None }
             for target in ["", "background"] {
                 entry.label(target, name)
                 if role.is_open {
                     let chosen = if role.mask == design.categories { edit.toggling_roles() } else { edit.choosing_role(role.mask, site.hour.design.classifier_flags) }
                     entry.press(target, map.windows.host.Press { act: .Show(chosen.text()) })
+                    if changes is .Some(card) { entry.hover(target, card.clone()) }
                 } else if module_text(texts, why, []) is .Some(line) { entry.hover(target, map.windows.host.Hover { title: line }) }
             }
         }

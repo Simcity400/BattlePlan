@@ -71,7 +71,7 @@ fn Speaker.stat_line(own: Speaker, group: content.names.equipment.design.StatGro
     let name = module_text(own.texts, label, []) ?? label.clone()
     "${game.text.trim_end(name)} ${std.text.join(parts, ", ")}"
 }
-priv fn Speaker.modifier(own: Speaker, label: str, value: i64, is_good: bool) -> str {
+fn Speaker.modifier(own: Speaker, label: str, value: i64, is_good: bool) -> str {
     let arguments: Vec<(str, content.texts.localisation.Argument)> = [("VALUE", .Fixed5(value))]
     let plain = if is_good { "STAT_VALUE_CHANGE_PERC" } else { "STAT_VALUE_CHANGE_PERC_NEG" }
     module_text(own.texts, "${label}_MOD_VALUE", arguments) ?? (module_text(own.texts, plain, arguments) ?? game.values.fixed5.fixed5_percent(value, 1, true))
