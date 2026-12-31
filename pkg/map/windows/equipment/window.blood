@@ -536,9 +536,11 @@ priv fn Site.write_renewal(site: Site, mut form: map.windows.host.Form, design: 
 }
 fn renewal_path(kind: Kind) -> str { if kind.is_modular() { "upgrade_assigned_industrial_org" } else { "change_design_team/upgrade_assigned_industrial_org" } }
 
-/// The older windows show a description on the name, level and both buttons.
+/// The older windows show a description on the name and both buttons.
 priv fn upgrade_description(texts: content.texts.localisation.Localisation, tag: str, key: str, label: str) -> map.windows.host.Hover {
     let title = told(texts, "HEADER", [("KEY", .Text(label.clone()))]) ?? coloured("H", label)
+    // The host supplies the line break that ends HEADER.
+    if title.ends_with("\n") { title = title[..title.len() - 1].clone() }
     let later: Option<str> = if own_text(texts, tag, "${key}_desc") is .Some(own) { .Some(own) } else { written(texts, "${key}_desc") }
     map.windows.host.Hover { title, later }
 }
@@ -555,11 +557,7 @@ fn upgrade_hover(texts: content.texts.localisation.Localisation, tag: str, key: 
     if tank is .Some(hints) { return if is_up { hints.up.clone() } else { hints.down.clone() } }
     let hover = upgrade_description(texts, tag, key, label)
     let lines = upgrade_clicks(texts, is_up)
-    if !lines.is_empty() {
-        // The host supplies the line break that ends HEADER.
-        if hover.title.ends_with("\n") { hover.title = hover.title[..hover.title.len() - 1].clone() }
-        hover.body = .Some("\n${std.text.join(lines, "\n")}")
-    }
+    if !lines.is_empty() { hover.body = .Some("\n${std.text.join(lines, "\n")}") }
     hover
 }
 /// The buttons beside a level. Without `step` neither leads anywhere.
@@ -598,8 +596,8 @@ priv fn Site.write_level(site: Site, mut form: map.windows.host.Form, container:
     write_steps(mut form, texts, site.hour.tag, container, key, label, step)
     form.text(given, "$container/$name_at", label)
     let hover = if step is .Some(own) && own.tank is .Some(hints) { hints.level.clone() } else { upgrade_description(texts, site.hour.tag, key, label) }
-    form.hover("$container/$name_at", hover.clone())
-    form.hover("$container/level", hover)
+    if site.hour.kind.is_modular() { form.hover("$container/level", hover.clone()) }
+    form.hover("$container/$name_at", hover)
     if level is .Some(own) { form.text(given, "$container/level", "$own") } else {
         form.text(given, "$container/level", BLANK)
         form.warn(why)
