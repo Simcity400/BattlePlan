@@ -426,6 +426,8 @@ test "a mod that is gone takes only what is known to have been its own, and ever
             put("$game/map/strategicregions/1.txt", "strategic_region = { id = 1 }")?
             put("$game/common/units/u.txt", "sub_units = { }")?
             put("$game/common/country_tags/00.txt", "GER = \"countries/Germany.txt\"")?
+            // A country of its own keeps nothing shut.
+            put("$mod_folder/common/country_tags/mod.txt", "NEW = \"countries/New.txt\"")?
             put("$game/common/defines/00.lua", "NDefines = { NGame = { SAME = 1, OTHER = 2 } }")?
             put("$game/common/ideas/a.txt", "ideas = { country = { same = { cost = 1 } other = { cost = 1 } } }")?
             put("$mod_folder/common/ideas/a.txt", "ideas = { country = { same = { cost = 1 } other = { cost = 2 } } }")?
