@@ -386,8 +386,10 @@ fn Layers.place_for(layers: Layers, name: str, form: str, by_shape: bool) -> Opt
     let (folder, program) = layers.mount.pieces.held.with { mut held => (held.folder.clone(), held.program.clone()) }
     if folder == "" || program == "" || layers.sees == .Base { return .None }
     let (key, stack) = (std.hash.Blake3.new(), std.hash.Blake3.new())
-    push_field(mut key, "content piece 6")
+    push_field(mut key, "content piece 7")
     push_field(mut key, program)
+    // What was made for drawing lies beside what was made as a fact, and neither is ever taken for the other.
+    let name = if layers.draws() { "$name-drawn" } else { name.clone() }
     push_field(mut key, name)
     push_field(mut key, form)
     push_field(mut key, if layers.strict { "strict" } else { "" })

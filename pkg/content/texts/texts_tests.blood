@@ -235,10 +235,11 @@ test "art that is not at hand is not missing" {
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
         content.layers.installation(root)?
+        // The recording says that the mod had no flags, so it is the DLC that may have had this one.
         let mount = content.map.recorded_mount(root, "nowhere", true)?
         let shown = texture_of(mount.layers(), "gfx/flags/ONE.tga")
         let _ = mount.close()
-        assert shown == "!texture gfx/flags/ONE.dds does not determine what the game draws: the art of layer 'Mine' is not mounted (the game folder is not set)"
+        assert shown == "!texture gfx/flags/ONE.dds does not determine what the game draws: the art of layer 'One' is not mounted (the game folder is not set)"
     }
 }
 priv fn texture_of(layers: content.layers.Layers, name: str) -> str needs { content.Reading } {

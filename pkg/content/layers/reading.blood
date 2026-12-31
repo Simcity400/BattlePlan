@@ -271,7 +271,8 @@ priv fn unmounted_above(layers: Layers, answered: Option<u64>, path: [u8]) -> Op
         if answered is .Some(own) && index == own { return .None }
         let layer: view Layer = layers.mount.layers[index]
         if hides(layers, layer, lower) { continue }
-        if layer.art_unmounted is .Some(why) { return .Some((index, why.clone())) }
+        // A mod that is gone is passed over where it surely had none, or a flag that no country has would hide the next one that is asked for, and where a layer beneath has one to show. Any other picture that nobody has may have been its own.
+        if layer.art_unmounted is .Some(why) && !(layer.is_gone_known() && (answered is .Some(_) || layer.had(lower) == .No)) { return .Some((index, why.clone())) }
         if replaces(layer, lower) { return .None }
     }
     .None
@@ -313,14 +314,14 @@ pub fn Layers.read_art_file(layers: Layers, request: [u8]) -> ArtFileRead needs 
 /// Every file a reader can see, sorted by its path in small letters, with the layer that answers.
 pub fn Layers.effective_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> fails { content.Failure } {
     layers.asks(.Everything)
-    refuse_listing(layers, "", [])?
+    refuse_listing(layers, "", [], "", [])?
     seen_paths(layers)
 }
 /// Those of them that lie below a folder and end so, whatever the case of their letters. `folder` ends with `/`.
 pub fn Layers.effective_below(layers: Layers, folder: str, ending: str) -> Vec<(Vec<u8>, u64)> fails { content.Failure } {
     let (start, end) = (content.parser.lower(folder), content.parser.lower(ending))
     layers.asks(.Folder { folder: start.clone(), endings: if end.is_empty() { [] } else { [end.clone()] } })
-    refuse_listing(layers, "", [])?
+    refuse_listing(layers, "", [], start, [end.clone()])?
     let out: Vec<(Vec<u8>, u64)> = []
     for (path, layer) in move seen_below(layers, start) { if std.bytes.ends_with(content.parser.lower(path), end) { out.push((path, layer)) } }
     out
@@ -363,8 +364,9 @@ pub fn Layers.art_below(layers: Layers, folder: str) -> Vec<Vec<u8>> {
     for (path, _) in move seen_below(layers, start) { if own || !covered(path) || is_art(content.parser.lower(path)) { out.push(path) } }
     out
 }
-/// Nobody can list the facts of a layer that is withheld or not installed.
-priv fn refuse_listing(layers: Layers, prefix: [u8], endings: [Vec<u8>]) fails { content.Failure } {
+/// Nobody can list the facts of a layer that is withheld or not installed. `folder` and `wanted`: what is asked for, in small letters, by which a mod that is
+/// gone may be known to have had none of it.
+priv fn refuse_listing(layers: Layers, prefix: [u8], endings: [Vec<u8>], folder: [u8], wanted: [Vec<u8>]) fails { content.Failure } {
     let lower = content.parser.lower(prefix)
     let lists = covered_lower(lower) || lower.len() == 0
     if below(lower, "gfx") {
@@ -376,7 +378,7 @@ priv fn refuse_listing(layers: Layers, prefix: [u8], endings: [Vec<u8>]) fails {
         let layer: view Layer = layers.mount.layers[index]
         if layers.sees == .Base && index != 0 { continue }
         if layer.withheld is .Some(why) { fail content.Failure.invalid("game facts of ${layer.id} are withheld: $why") }
-        if layer.facts == .Installed && layer.art_unmounted is .Some(why) { fail content.Failure.invalid("game files of ${layer.id} are not installed: $why") }
+        if layer.facts == .Installed && layer.art_unmounted is .Some(why) && !layer.lets_list(folder, wanted, layers.draws()) { fail content.Failure.invalid("game files of ${layer.id}${if folder.is_empty() { "" } else { " below ${display(folder)}" }} are not installed: $why") }
     }
 }
 
@@ -385,7 +387,7 @@ pub fn Layers.listed(layers: Layers, prefix: [u8], suffix: [u8]) -> Vec<Vec<u8>>
     let start = content.parser.lower(prefix)
     let end = content.parser.lower(suffix)
     layers.asks(.Listed { start: start.clone(), ending: end.clone() })
-    refuse_listing(layers, prefix, [])?
+    refuse_listing(layers, prefix, [], start, [end.clone()])?
     let found = std.BTreeSet.new<Vec<u8>>()
     let masked: Set<Vec<u8>> = Set.new()
     let hidden: Vec<(Vec<u8>, bool)> = []
@@ -510,7 +512,7 @@ priv fn files_ending(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec
     let endings: Vec<Vec<u8>> = []
     for ending in extensions { endings.push(content.parser.lower(ending)) }
     layers.asks(.Folder { folder: folder.clone(), endings: endings.clone() })
-    refuse_listing(layers, folder, endings)?
+    refuse_listing(layers, folder, endings, "${std.text.from_utf8_lossy(folder)}/", endings)?
     let stack = stack_of(layers)
     if files_in_plain(layers, folder, endings)? is .Some(files) { return files }
     let listings: Vec<Vec<Vec<u8>>> = []
