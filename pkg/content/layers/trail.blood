@@ -429,7 +429,8 @@ pub fn MadeOf.is_same(own: MadeOf, other: MadeOf) -> bool {
 }
 /// The file that these layers answer with, as it was when they were mounted: a read fails where it is another one since. None where there is none, or nobody can say.
 pub fn Layers.made_of(layers: Layers, path: str) -> Option<MadeOf> needs { content.Reading } {
-    let hit = (try find(layers, sanitize(std.bytes.of_str(path))?, false)).ok()??
+    let found = (try find(layers, sanitize(std.bytes.of_str(path))?, false)).ok()?
+    let hit = found?
     if hit.fact is .Some(file) { return .Some(MadeOf { bytes: .Some(layers.mount.packs[0].pieces[file.to_u64()].digest), place: .None }) }
     let layer: view Layer = layers.mount.layers[hit.layer]
     let file = layer.inventory.member(hit.member?)
