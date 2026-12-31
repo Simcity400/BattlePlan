@@ -120,7 +120,7 @@ fn follow_map_files(base: StillBase, folders: Vec<(str, bool)>, over: Mutex<sys.
             let read = read_still(ask, .Some(had), shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks))
             inbox.marks.end(begun, { => "edited mod files read" })
             match move read {
-                .Not { why, is_stopped } => {
+                .Not { why, is_stopped, .. } => {
                     base.basis.mount.let_go_of_keeping(false)
                     if !is_stopped {
                         failed = true

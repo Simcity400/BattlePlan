@@ -429,7 +429,7 @@ fn Standing.count(standing: Standing, failure: content.Failure) {
     if failure.cause is .NotFound | .Content { return }
     standing.held.with { mut held =>
         held.failed += 1
-        if failure.cause is .System | .Denied | .Unread { held.interrupted = .Some((held.failed, failure.why.clone())) }
+        if failure.is_passing() { held.interrupted = .Some((held.failed, failure.why.clone())) }
     }
 }
 
