@@ -183,6 +183,7 @@ priv fn RaidDesk.have(own: RaidDesk, mut pen: RaidPen, stock: Stock, name: str) 
             let wanted = map.cards.present(token, "raid pool equipment token absent")?
             let amount: i64 = if pool.archetype_tokens.find_index({ held => held == wanted }) is .Some(at) { pool.archetype_amounts[at] } else { 0 }
             if own.hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+            own.hour.equipment.holds(std.bytes.of_str(name))?
             let .Some(definition) = own.hour.equipment.named(name) else { fail refused("raid equipment $name is not in the content") }
             let whole = (amount / 100_000).to_i32()
             if own.hour.equipment.category(definition) & CONVOYS != 0 { std.num.max(whole, -1) } else { whole }
@@ -251,6 +252,7 @@ priv fn RaidDesk.equipment_need(own: RaidDesk, need: content.raids.EquipmentRequ
         if own.hour.raids.equipment_lost is .Some(why) { fail refused(why) }
         let modules: Vec<str> = []
         for module in alternatives {
+            own.hour.equipment.holds(std.bytes.of_str(module))?
             let .Some(found) = own.hour.equipment.module(module) else { continue }
             let spelled = std.text.from_utf8_slice(found) catch { std.Malformed { .. } => fail refused("equipment module name is not UTF-8") }
             let shown = own.equipment_name(spelled)?

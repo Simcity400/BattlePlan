@@ -167,11 +167,7 @@ priv fn line_above(database: content.names.equipment.Database, at: u64) -> Vec<u
 }
 /// A saved design has its own values, but recreating them consults the equipment it inherits
 /// from. A module's category also decides which sub-unit takes even an unedited design.
-fn Site.equipment_for(site: Site, at: u64) fails { content.Refused } {
-    let proof: view content.layers.reach.Catalogue = site.given.files.withheld
-    if proof.is_clear() { return }
-    for own in line_above(site.database, at) { proof.key(std.text.from_utf8_lossy(site.database.equipment[own].name))? }
-}
+fn Site.equipment_for(site: Site, at: u64) fails { content.Refused } { site.database.holds_by(site.given.files.withheld, site.database.equipment[at].name)? }
 priv fn Site.recorded_inputs(site: Site, ask: UnitAsk) fails { content.Refused } {
     let proof: view content.layers.reach.Catalogue = site.given.files.withheld
     if proof.is_clear() { return }
@@ -506,7 +502,7 @@ priv fn Site.validate_design(site: Site, mut design: Design, mut known_: content
     let incomplete = false
     slots.for_each { _, held => if held is .Unknown(_) { incomplete = true } }
     if incomplete { return }
-    let checked = try design.fitting.judged(site.database, .None, mut known_)
+    let checked = try design.fitting.judged(site.database, site.given.files.withheld, .None, mut known_)
     if checked is .Err(why) {
         design.warnings.push("The design's module requirements could not be checked: ${why.why}")
         return

@@ -342,7 +342,7 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
     for line in late { form.warn(line) }
 }
 priv fn Site.badges_of(site: Site, design: Design, mut late: Vec<str>) -> Vec<Badge> {
-    let made: Result<Vec<Badge>, content.Refused> = match site.hour.kind { .Ship => try site.seas(design, mut late), .Plane => try site.missions(design), _ => .Ok([]) }
+    let made: Result<Vec<Badge>, content.Refused> = match site.hour.kind { .Ship => try site.seas(design, mut late), .Plane => try site.missions(design, mut late), _ => .Ok([]) }
     match move made {
         .Ok(own) => own
         .Err(why) => {
