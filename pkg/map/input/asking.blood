@@ -350,11 +350,19 @@ fn LiveMap.ask_for_window(mut own: LiveMap, given: map.view.MapGiven, source: ma
         let .Some(with_tactics) = own.over[0].windows[slot].wants(screen, given.world, given.facts is .Some(_), !own.lacks_pictures(given)) else { continue }
         if move ask is .Some(wanted) && own.seen(source) is .Some(seen) {
             wanted.tactics = with_tactics
-            if own.rests && own.over[0].windows[slot].is_awaited() { own.rows_for = .Some(slot) }
+            if own.over[0].windows[slot].awaits_first() { own.wait_for_rows_of(slot, wanted.selection) }
             return .Some(own.input_job(.Window(slot), question, .Window { ask: move wanted, seek: screen.seek, seen }))
         }
     }
     .None
+}
+/// Its place in `LiveMap.rows_took`.
+fn kind_of(selection: map.reads.combat.Selection) -> u64 {
+    match selection { .Land(_) => 0, .Naval(_) => 1, .NavalResult(_) => 2, .AirRegion(_) => 3, .State(_) => 4, .NavalRegion(_) => 5, .Raid(_) => 6, .RaidReport(_) => 7 }
+}
+/// The first rows of what somebody has clicked are asked for: at rest the picture of this turn waits for them, if a window of the kind is usually there in time.
+priv fn LiveMap.wait_for_rows_of(mut own: LiveMap, slot: u64, selection: map.reads.combat.Selection) {
+    if own.rests && own.rows_wait.has_room_for(own.rows_took[kind_of(selection)]) { own.rows_for = .Some(slot) }
 }
 /// The open window once more, when its pictures have just gone into the still map: the next round begins with it. `world`: with these pictures.
 pub fn LiveMap.window_again(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source) -> Option<MapJob> {
@@ -604,7 +612,11 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
         }
         .Card(made) => own.card.take(ticket, move made)
         .Pointer(told_) => own.take_pointer(move told_)
-        .Window(made) => own.offer_window(move made)
+        .Window(made) => {
+            // Those of a click at rest alone: while time plays the rooms are cold, and a refresh is quicker than what somebody opens.
+            if own.rests && own.over[0].windows[window_of(made.ask.selection)].awaits_first() { own.rows_took[kind_of(made.ask.selection)].comes(made.elapsed_ns) }
+            own.offer_window(move made)
+        }
         .Names(index) => own.offer_names(move index)
         // Somebody wanted the lane: it is written another time.
         .Ahead(is_whole) => if !is_whole { own.ahead_with = .None }

@@ -15,6 +15,7 @@ priv const SPARE_NS: u64 = 1_000_000
 
 /// `work`: what the last picture took from the end of its wait until it was handed over, in nanoseconds: this one needs that much behind the wait. `since`: when this picture went on. `hours`: how long the last sought hours took
 /// from the ask until they were there, 0 for one that nobody knows yet, and `seen`: how many there were. `asked`: when the one was asked for that is under way.
+@derive(Copy)
 pub struct SoughtWait { work: u64 = 0, since: Option<u64> = .None, hours: [u64; 3] = [0; 3], seen: u64 = 0, asked: u64 = 0 }
 
 /// The picture goes on from here, with its hour or without.
@@ -29,7 +30,7 @@ pub fn SoughtWait.hands_over(mut wait: SoughtWait, sent: HandOver) {
     wait.since = .None
 }
 /// A sought hour is there.
-fn SoughtWait.comes(mut wait: SoughtWait, took: u64) {
+pub fn SoughtWait.comes(mut wait: SoughtWait, took: u64) {
     wait.hours[wait.seen % 3] = took
     wait.seen += 1
 }
@@ -44,6 +45,8 @@ pub fn SoughtWait.room(wait: SoughtWait, now: u64, begun: u64, beat: u64, pays: 
     let (longest, spare) = if pays { (LONGEST_NS, SPARE_NS) } else { (std.num.min(beat, LONGEST_NS), SPARE_NS * 2) }
     (begun + longest).saturating_sub(wait.work + spare).saturating_sub(now)
 }
+/// Whether something that takes as long as `other` has taken is there within a sixtieth of a second, if it is asked for at once.
+pub fn SoughtWait.has_room_for(wait: SoughtWait, other: SoughtWait) -> bool { other.takes() < wait.room(0, 0, 0, true) }
 /// Whether the hour under the hand will be there within a sixtieth of a second. `is_left`: the one that is under way is one that the hand has left, and its own can only be begun behind it.
 ///
 /// One that is overdue takes as long again as it has taken: whoever thought that it must be there any moment would wait in every picture for one that never comes.

@@ -27,8 +27,9 @@ fn ModelList.prepare<S: map.windows.equipment.DesignSource>(mut models: ModelLis
     if models.units == units && models.category == category && models.excluded == excluded { return }
     models = ModelList { units, category, excluded }
     if models.units.is_empty() { return }
-    models.unit = priority_unit(given, around.template, models.units)
-    models.figure = figure_unit(given, models.units, models.unit)
+    models.unit = priority_unit(given, around.template, shown)
+    // Without a leading unit the portrait stays the recorded template's.
+    models.figure = figure_unit(given, models.units, if models.unit.is_empty() { around.template.unit } else { models.unit })
     let .Ok(roster) = given.content.roster else { return }
     if models.gather(given, around, roster, mut designer, source) is .Err(why) { models.gap = .Some(why.clone()) }
 }

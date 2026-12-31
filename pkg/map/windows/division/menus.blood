@@ -207,7 +207,7 @@ priv fn Menus.add_templates(mut menus: Menus, form: map.windows.host.Form, given
             let icon = saved.icon ?? (if saved.blank { -1 } else { own.symbol })
             let unit = own.unit.clone()
             if icon < 0 && !saved.changes.is_empty() && own.layout is .Ok(base) && editing is .Some(rules) {
-                unit = priority_unit(given, own, facts.land.grouped(rules.applied_to(saved, base)))
+                unit = priority_unit(given, own, rules.applied_to(saved, base))
             }
             menus.sprites.push(symbol_of(icon, unit, form, given.given))
             menus.entries.push(map.windows.equipment.Choice { name: copy.name.clone() ?? label.clone(), does: .Press(.OpenSaved(copy.key)) })

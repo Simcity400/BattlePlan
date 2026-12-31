@@ -87,6 +87,10 @@ test "a raid icon opens a list while the previous hour's list is hidden and clos
         ring.close()
     }
 }
+priv fn empty_window(ask: map.windows.land_combat.host.WindowAsk, shown: Shown) -> map.windows.land_combat.host.WindowHour {
+    let read: map.windows.land_combat.host.WindowRead = .Show { is_shown: true, bindings: Box.new(map.windows.land_combat.host.Bindings.new()) }
+    map.windows.land_combat.host.WindowHour { ask: ask.clone(), at: shown.at, seek: shown.seek, held: record.hour.Held.at(shown.at.hour), read, viewer: shown.viewer ?? 0 }
+}
 /// The window that somebody has clicked is asked for in the turn that opens it, and the picture of that turn waits for its rows until they are there; one that plays along is waited for by none.
 priv fn picture_waits_for_rows(mut live: LiveMap, source: map.view.Source) -> bool needs { wgpu.Gpu, std.tasks.Tasks } {
     let .Some(question) = live.question() else { return false }
@@ -108,9 +112,38 @@ priv fn picture_waits_for_rows(mut live: LiveMap, source: map.view.Source) -> bo
         told.push(!live.is_rows_due())
         live.over[0].windows[MAIN_WINDOW].close()
     }
+    // One kind of window took longer than a picture the last times, another one has not; and what stands there already is read anew behind its picture.
+    for took in [40_000_000u64, 40_000_000, 3_000_000, 3_000_000, 3_000_000] {
+        live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
+        let asked = live.over[0].windows[MAIN_WINDOW].ask(live.choices.options.country, live.choices.options.fog, live.choices.counter_settings().nato)
+        if move asked is .Some(own) { live.take_told_job(1, .Window(map.windows.land_combat.host.WindowHour { elapsed_ns: took, ..empty_window(own, shown) })) }
+        live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
+        let ticket: u64 = 0
+        if live.ask_for_window(given, source, question) is .Some(job) { ticket = job.ticket }
+        told.push(live.is_rows_due())
+        let _ = live.take_ticket(ticket, .Some(question), .None, true)
+        live.ends_rows_wait()
+    }
+    let at = map.windows.land_combat.host.OnScreen { at: shown.at, seek: shown.seek }
+    let ask = live.over[0].windows[MAIN_WINDOW].ask(live.choices.options.country, live.choices.options.fog, live.choices.counter_settings().nato)
+    if move ask is .Some(own) {
+        let done = MapDone.with(1, .Window(empty_window(own, shown)))
+        told.push(done.brings_rows())
+        done.is_for_still = true
+        told.push(done.brings_rows())
+        done.discard()
+        live.take_told_job(1, .Window(empty_window(own, shown)))
+        let _ = live.over[0].windows[MAIN_WINDOW].show(.Some(at))
+        live.over[0].windows[MAIN_WINDOW].grown()
+        let ticket: u64 = 0
+        if live.ask_for_window(given, source, question) is .Some(job) { ticket = job.ticket }
+        told.push(ticket != 0 && !live.is_rows_due())
+        let _ = live.take_ticket(ticket, .Some(question), .None, true)
+    }
+    live.over[0].windows[MAIN_WINDOW].close()
     passes.close()
     shaders.close()
-    told == [true, false, false, true, true, true, true, true]
+    told == [true, false, false, true, true, true, true, true, true, false, false, true, true, true, false, true]
 }
 test "map question: a list of raid targets, open or clicked, has all targets of the shown hour or none" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

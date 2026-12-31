@@ -376,9 +376,13 @@ test "land is kept once it has stood, drawn anew with every change, and only dra
 
 test "commands that are finished ahead take the land that is kept, and none that nobody has kept" {
     let far = GroundKey { copies: 1, water: true, looks_at_bed: true }
-    for (land, wanted) in [(LandStep.Drawn, LandStep.Drawn), (.Renewed, .Kept), (.Kept, .Kept), (.Mended, .Kept)] {
+    for (land, wanted) in [(LandStep.Drawn, LandStep.Drawn), (.Renewed, .Kept), (.Kept, .Kept), (.Mended, .Kept), (.LookedUp, .Drawn), (.Rested, .Rested)] {
         let ahead = keys_ahead(ListKey { half: .Whole, ground: GroundKey { land, ..far } }, .None)
         assert ahead.all({ own => own.ground.land == wanted })
+        // The same for the half of a far picture that is sent first. What was shaded for the picture before is not shaded again.
+        let first = ListKey { half: .First, ground: GroundKey { land, colour_pieces: 4, shades_rest: true, lies_over: 1, ..far } }
+        let halves = keys_ahead(ListKey { half: .Rest }, .Some(first))
+        assert halves.len() > 1 && halves[..halves.len() - 1].all({ own => own.ground.land == wanted && own.ground.colour_pieces == 0 && !own.ground.shades_rest && own.ground.lies_over == 0 })
     }
 }
 

@@ -864,6 +864,7 @@ fn App.take_map_answers(mut a: App, still: MapStill) needs { Drawing } {
     let (.Some(signs), .Some(lent)) = (still.signs, still.lent) else { return }
     while move signs.opened.try_recv() is .Ok(opened) { a.take_live(signs.load, move opened, lent.given.world) }
     while move signs.done.try_recv() is .Ok(done) { a.take_for_its_map(still, lent.given, move done) }
+    while move signs.rows.try_recv() is .Ok(done) { a.take_for_its_map(still, lent.given, move done) }
 }
 /// `given`: of the map that most answers are for.
 priv fn App.take_for_its_map(mut a: App, still: MapStill, given: map.view.MapGiven, move done: map.input.MapDone) needs { Drawing } {
@@ -1482,7 +1483,8 @@ priv fn App.take_rows(mut a: App, still: MapStill) needs { Drawing } {
     while a.own.maps.live[0].awaits_rows() {
         let left = a.own.maps.live[0].rows_room(a.clock.begun)
         if left == 0 { return }
-        let answer = signs.done.recv_timeout(left)
+        // Nothing else is taken here: the first half of this picture may be with the card already, for the targets that it has now.
+        let answer = signs.rows.recv_timeout(left)
         let .Ok(done) = move answer else { return }
         a.take_for_its_map(still, lent.given, move done)
         if a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }

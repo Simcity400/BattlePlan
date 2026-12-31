@@ -235,10 +235,13 @@ test "composition counts a battalion once, with any rocket and special shares in
 test "a template symbol follows battalion priority times count, with first place winning ties" {
     let layout = made_layout([[INFANTRY, INFANTRY, INFANTRY], [TANK]], [])
     let units = facts.land.grouped(layout)
-    assert priority_token(units, { token => if token == TANK.token { 4 } else { 1 } }) == .Some(TANK.token)
-    assert priority_token(units, { token => if token == TANK.token { 3 } else { 1 } }) == .Some(INFANTRY.token)
-    assert priority_token(units, { _ => 0 }) == .Some(INFANTRY.token)
-    assert priority_token([], { _ => 0 }) is .None
+    assert priority_token(units, .Some(INFANTRY.token), { token => if token == TANK.token { 4 } else { 1 } }) == .Some(TANK.token)
+    assert priority_token(units, .Some(INFANTRY.token), { token => if token == TANK.token { 3 } else { 1 } }) == .Some(INFANTRY.token)
+    assert priority_token(units, .Some(INFANTRY.token), { _ => 0 }) == .Some(INFANTRY.token)
+    assert priority_token([], .None, { _ => 0 }) is .None
+    let support = made_layout([[]], [ENGINEERS])
+    assert priority_token(facts.land.grouped(support), .None, { _ => 0 }) is .None
+    assert !is_empty(support) && is_empty(made_layout([[]], [])) && !is_empty(layout)
     // The figure goes by a priority of its own, which few units have. Their number doesn't matter, and of equals the first counts.
     assert figure_token(units, { token => if token == TANK.token { .Some(2) } else { .Some(1) } }) == .Some(TANK.token)
     assert figure_token(units, { _ => .Some(1) }) == .Some(units[0].token)
@@ -1052,6 +1055,14 @@ test "equipment type permissions survive edits to one design and preserve the fo
     let both = type_switch(blocked, [5, 4], 4, [9, 7, 8], [9, 7], variants, true)
     assert Edit.read(.Some(both))?.excluded == .Some([9])
     assert (try Edit.read(.Some("{\"forbidden\":[4294967296]}"))) is .Err(_)
+}
+
+test "forbidding foreign equipment forbids its designs, and allowing it gives all of them back" {
+    let edit = Edit { menu: .Some(.Equipment([4])) }
+    let off = Edit.read(.Some(foreign_switch(edit, true, [9], [9], [8, 6])))?
+    assert off.allow_foreign == .Some(false) && off.excluded == .Some([9, 8, 6]) && off.menu == edit.menu
+    let on = Edit.read(.Some(foreign_switch(off, false, [9, 8, 6, 5], [9], [8, 6, 5])))?
+    assert on.allow_foreign == .Some(true) && on.excluded is .None
 }
 
 test "the warning on equipment names each missing archetype in the order shown" {
