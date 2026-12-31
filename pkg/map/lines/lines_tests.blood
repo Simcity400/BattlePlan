@@ -215,19 +215,27 @@ test "a railway through a province" {
     assert points[0] == [10.0f32, 10.0f32, 8.0f32]
     // It ends at the gap of the bridge, half a unit before the border.
     assert (points[points.len() - 1][0] - 19.5f32).abs() < 0.001f32
-    let vertices: Vec<[f32; 6]> = []
-    let count = curve.put_strip(StripLook.of(0.1f32, 9, 5), heights, mut vertices)
-    assert count == points.len() && vertices.len() == count * 2 + 4 && vertices[0] == vertices[1]
+    let run = HeldRun {}
+    curve.put_strip(StripLook.of(0.1f32, 9, 5), heights, mut run)
+    let vertices = run.vertices()
+    let count = vertices.len()
+    // The strip begins and ends with the same vertex three times.
+    assert curve.points() == points.len() && run.count() == count && count == points.len() * 2 + 4 && vertices[0] == vertices[1] && vertices[1] == vertices[2] && vertices[count - 1] == vertices[count - 2] && vertices[count - 2] == vertices[count - 3]
     assert (vertices[2][2] - 7.5f32).abs() < 0.001f32 && (vertices[2][1] - 10.1f32).abs() < 0.001f32 && vertices[2][5] == 0.8f32 && vertices[3][5] == 1.0f32
 }
 
+priv fn HeldRun.vertices(run: HeldRun) -> Vec<[f32; 6]> {
+    let out: Vec<[f32; 6]> = []
+    run.each_vertex { own => out.push(own) }
+    out
+}
 /// Whether two results are the same as far as anybody can see.
 priv fn is_like(a: RailStrips, b: RailStrips) -> bool {
     if a.runs.len() != b.runs.len() || a.bridges() != b.bridges() { return false }
     for at in 0..a.runs.len() {
         let one: view HeldRun = a.runs[at]
         let other: view HeldRun = b.runs[at]
-        if one.province != other.province || one.vertices != other.vertices || one.stamp != other.stamp || one.segments != other.segments || one.unanchored != other.unanchored || one.samples != other.samples { return false }
+        if one.province != other.province || one.strips != other.strips || one.points != other.points || one.stamp != other.stamp || one.segments != other.segments || one.unanchored != other.unanchored { return false }
     }
     true
 }
@@ -271,12 +279,17 @@ test "railways fade when the camera passes their height" {
     assert fade.go(false, 2.0f32, 2.25f32, false) == 0.5f32
 }
 
+/// One strip of so many vertices, of which each point has two and its ends four more.
+priv fn run_with(province: u32, stamp: u64, first: f32, count: u32) -> HeldRun {
+    let points = (std.num.max(count, 6) - 4) / 2
+    HeldRun { province, stamp, strips: [HeldStrip { points, band: 2.0f32, next_band: 3.0f32 }], points: [[first, own.to_f32(), first + 1.0f32, own.to_f32(), 0.0f32, own.to_f32()] for own in 0u32..points] }
+}
 /// Strips for so many provinces of 400 vertices each, whose numbers follow from the province and `salt`.
 priv fn made_strips(count: u32, salt: u64) -> RailStrips {
     let strips = RailStrips.nothing()
     for at in 0..count {
         let first = (at.to_u64() * 7 + salt).to_f32()
-        strips.runs.push(HeldRun { province: at + 1, stamp: at.to_u64() * 100 + salt, vertices: [[first, own.to_f32(), 0.0f32, 1.0f32, 2.0f32, 3.0f32] for own in 0u32..400] })
+        strips.runs.push(run_with(at + 1, at.to_u64() * 100 + salt, first, 400))
     }
     strips
 }
@@ -313,10 +326,10 @@ test "one picture receives every railway change, even after a failed upload" {
     let on_late = RailCard { vertices: [], list: [] }
     on_late.take(mut own)
     for run in own.runs {
-        let held: view HeldRun = others.runs[run.province.to_u64() - 1]
+        let held = others.runs[run.province.to_u64() - 1].vertices()
         for at in 0..run.len.to_u64() {
             assert on_late.list[run.first.to_u64() + at] == run.first + at.to_u32()
-            for word in 0u64..6 { assert on_late.vertices[(run.first.to_u64() + at) * 6 + word] == held.vertices[at][word].to_bits() }
+            for word in 0u64..6 { assert on_late.vertices[(run.first.to_u64() + at) * 6 + word] == held[at][word].to_bits() }
         }
     }
 }
@@ -348,7 +361,8 @@ priv fn RailCard.has_all(card: RailCard, view_: RailsView, strips: RailStrips) -
     let expected: Vec<Vec<[u32; 6]>> = []
     let at: u64 = 0
     for held in strips.runs {
-        if held.vertices.is_empty() { continue }
+        let vertices = held.vertices()
+        if vertices.is_empty() { continue }
         if at == view_.runs.len() { return false }
         let run = view_.runs[at]
         at += 1
@@ -361,7 +375,7 @@ priv fn RailCard.has_all(card: RailCard, view_: RailsView, strips: RailStrips) -
         }
         let strip: Vec<[u32; 6]> = []
         for own in 0..run.len.to_u64() {
-            let v = [held.vertices[own][w].to_bits() for w in 0u64..6]
+            let v = [vertices[own][w].to_bits() for w in 0u64..6]
             for word in 0u64..6 { if card.vertices[(run.first.to_u64() + own) * 6 + word] != v[word] { return false } }
             strip.push([v[0], v[1], v[2], v[3], v[4], v[5]])
         }
@@ -398,9 +412,9 @@ test "railways that nobody sees yet go to the card a piece a picture, and with t
     card.take(mut own)
     let others = made_strips(1000, 1)
     others.runs[3].stamp = 7
-    others.runs[3].vertices[5][0] = 77.0f32
+    others.runs[3].points[1][0] = 77.0f32
     others.runs[900].stamp = 8
-    others.runs[900].vertices[6][1] = 78.0f32
+    others.runs[900].points[2][4] = 78.0f32
     assert own.take_strips(others, false)
     own.lost()
     assert own.take_strips(others, false) && own.leave() && !own.fills()
@@ -426,7 +440,7 @@ test "railways that outgrow their buffers send what differs and nothing else" {
         most = std.num.max(most, view_.staged.len())
         card.take(mut view_)
         for run in view_.runs {
-            assert card.list[run.first.to_u64()] == run.first && card.vertices[run.first.to_u64() * 6] == strips.runs[run.province.to_u64() - 1].vertices[0][0].to_bits()
+            assert card.list[run.first.to_u64()] == run.first && card.vertices[run.first.to_u64() * 6] == strips.runs[run.province.to_u64() - 1].points[0][0].to_bits()
         }
     }
     assert view_.vertex_bytes > vertices * 2 && view_.list_bytes > list && most < 4096
@@ -434,7 +448,7 @@ test "railways that outgrow their buffers send what differs and nothing else" {
 
 priv fn made_run(province: u32, len: u32, salt: u64) -> HeldRun {
     let first = (province.to_u64() * 13 + salt).to_f32()
-    HeldRun { province, stamp: province.to_u64() * 1000 + salt * 10 + len.to_u64(), vertices: [[first, own.to_f32(), 0.0f32, 1.0f32, 2.0f32, 3.0f32] for own in 0u32..len] }
+    run_with(province, province.to_u64() * 1000 + salt * 10 + len.to_u64(), first, len)
 }
 
 test "adding, growing or removing one province writes only that province's railway words" {
@@ -592,8 +606,8 @@ test "a piece of the railways goes over in two copies, however many provinces it
         defer list.release()
         let _ = vertices.fit(card, 1024, 1024)?
         let _ = list.fit(card, 1024, 1024)?
-        let strips = made_strips(300, 1)
-        for at in 0..strips.runs.len() { strips.runs[at].vertices.truncate(3 + at * 7 % 90) }
+        let strips = RailStrips.nothing()
+        for at in 0u32..300 { strips.runs.push(made_run(at + 1, 6 + at * 7 % 90, 1)) }
         let (own, writes) = (new_rails(), map.base.Writes {})
         assert own.take_strips(strips, true)
         own.put_staged(vertices.buffer(), list.buffer(), mut writes)
@@ -601,7 +615,7 @@ test "a piece of the railways goes over in two copies, however many provinces it
         // One province that changed in place writes only its own vertices.
         own.is_sent = true
         strips.runs[40].stamp = 7
-        strips.runs[40].vertices[0][0] = 7.0f32
+        strips.runs[40].points[0][0] = 7.0f32
         writes.forget()
         assert own.take_strips(strips, true)
         own.put_staged(vertices.buffer(), list.buffer(), mut writes)

@@ -186,7 +186,7 @@ priv fn pictures(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Par
 priv fn told_hour(parts: Parts, hour: Hour, mut out: Vec<str>) {
     let strips = parts.borders.strips()
     let samples: u64 = 0
-    for province in 0u32..3001 { if hour.strips.run(province) is .Some(run) { samples += run.samples } }
+    for run in hour.strips.runs { samples += run.points.len() }
     out.push("${strips.len()} strips, $samples points of railways, ${hour.strips.bridges().len()} bridges, level ${hour.network.level(1, 2) ?? 0}, ${parts.rivers.ribbons} rivers")
 }
 
