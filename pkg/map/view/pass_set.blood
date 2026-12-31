@@ -18,6 +18,8 @@ pub linear struct PassSet {
     pub quality: map.ground.Quality
     pub steps: Vec<map.world.Step>
     ground: Vec<map.ground.GroundView> = []
+    /// They come with a later part, so that no first picture waits for them, and go to the ground once both are there.
+    colours: Vec<map.ground.ColouredGround> = []
     trees: Vec<map.ground.TreesView> = []
     weather: Vec<map.ground.WeatherView> = []
     lines: map.lines.LinesView
@@ -45,7 +47,7 @@ fn PassSet.nothing(quality: map.ground.Quality) -> PassSet { PassSet { quality, 
 /// What is opened by itself.
 @derive(Copy, Eq)
 priv enum PassJob {
-    Ground, Trees, Weather, Borders, Rivers, Rails, Bands, Radar, AirRange, AirTransfer, General, GunRange, Moving, Labels, Names, Texts, Finish, Snow, Fills, Fog
+    Ground, Trees, Weather, Borders, Rivers, Rails, Bands, Radar, AirRange, AirTransfer, General, GunRange, Moving, Labels, Names, Texts, Finish, Snow, Fills, Fog, Colours
     /// The pipelines of the models of a part.
     Models(FigureKind)
 }
@@ -55,7 +57,7 @@ priv fn jobs_of(step: map.world.Step) -> Vec<PassJob> {
     match step {
         .Ground => [PassJob.Ground]
         .Trees => [PassJob.Trees]
-        .Weather => [PassJob.Weather]
+        .Weather => [PassJob.Weather, PassJob.Colours]
         .Borders => [PassJob.Borders]
         .Rivers => [PassJob.Rivers]
         .Rails => [PassJob.Rails, PassJob.Models(.Bridges)]
@@ -97,6 +99,7 @@ priv enum OpenedPass {
     Snow(map.ground.SnowShown)
     Fills(map.modes.FillsView)
     Fog(map.layers.infrastructure.IntelShown)
+    Colours(map.ground.ColouredGround)
     /// Pipelines that lie in `shade.Passes` now. The view finds them there when it takes the set, by these shader files.
     Kept(Vec<map.models.KnownEffects>)
 }
@@ -174,6 +177,13 @@ priv fn opened(world: map.world.World, ground: map.world.Relief, opening: map.gr
         .Snow => if (try world.snow()) is .Ok(part) { .Some(.Snow(map.ground.SnowShown.open(part, opening.card)?)) } else { .None }
         .Fills => if (try world.fills()) is .Ok(part) { .Some(.Fills(map.modes.FillsView.open(part, opening.card)?)) } else { .None }
         .Fog => if (try world.intel()) is .Ok(part) { .Some(.Fog(map.layers.infrastructure.IntelShown.open(part, opening.card)?)) } else { .None }
+        .Colours => {
+            let .Ok(part) = try world.ground() else { return .None }
+            match move (try map.ground.ColouredGround.open(part, ground, opening)) {
+                .Ok(own) => .Some(.Colours(own))
+                .Err(_) => .None
+            }
+        }
         .Models(kind) => .Some(.Kept(world.parts.known_effects(kind.step(), opening.quality) ?? keep_models(world, ground, opening, kind)))
     }
 }
@@ -236,18 +246,20 @@ priv fn PassSet.add(mut set: PassSet, move own: OpenedPass) {
         .Snow(view_) => set.snow.push(view_)
         .Fills(view_) => set.fills.push(view_)
         .Fog(view_) => set.fog.push(view_)
+        .Colours(own) => set.colours.push(own)
         .Kept(read) => for own in move read { set.effects.push(own) }
     }
 }
 
 /// Takes over the passes of another set of the same quality. Those of its parts that were there before go.
 fn PassSet.merge(mut set: PassSet, move other: PassSet) needs { wgpu.Gpu } {
-    let PassSet { steps, ground, trees, weather, lines, bands, signs, moving, labels, names, texts, finish, snow, fills, stripes, fog, effects, .. } = move other
+    let PassSet { steps, ground, colours, trees, weather, lines, bands, signs, moving, labels, names, texts, finish, snow, fills, stripes, fog, effects, .. } = move other
     for step in steps {
         set.let_go(step)
         if !set.steps.contains(step) { set.steps.push(step) }
     }
     for own in move ground { set.ground.push(own) }
+    for own in move colours { set.colours.push(own) }
     for own in move trees { set.trees.push(own) }
     for own in move weather { set.weather.push(own) }
     let map.lines.LinesView { borders, rivers, rails } = move lines
@@ -269,6 +281,14 @@ fn PassSet.merge(mut set: PassSet, move other: PassSet) needs { wgpu.Gpu } {
     for own in move stripes { set.stripes.push(own) }
     for own in move fog { set.fog.push(own) }
     for own in move effects { set.effects.push(own) }
+}
+
+/// Gives colours that wait to the ground, if that is there. Whether there were any. Asked for before each picture, for either may come first.
+fn PassSet.hand_colours(mut set: PassSet) -> bool needs { wgpu.Gpu } {
+    if set.ground.is_empty() || set.colours.is_empty() { return false }
+    let waiting = std.mem.replace(mut set.colours, [])
+    for own in move waiting { set.ground[0].take_colours(move own) }
+    true
 }
 
 /// Hands the passes that are the same in every quality on to the set that takes the place of this one, unless it has its own.
@@ -386,8 +406,9 @@ fn PassSet.lost(mut set: PassSet) {
 }
 
 pub fn PassSet.release(move set: PassSet) needs { wgpu.Gpu } {
-    let PassSet { ground, trees, weather, lines, bands, signs, moving, labels, names, texts, finish, snow, fills, stripes, fog, .. } = move set
+    let PassSet { ground, colours, trees, weather, lines, bands, signs, moving, labels, names, texts, finish, snow, fills, stripes, fog, .. } = move set
     for own in mut ground { own.release() }
+    for own in mut colours { own.release() }
     for own in mut trees { own.release() }
     for own in mut weather { own.release() }
     if !lines.borders.is_empty() || !lines.rivers.is_empty() || !lines.rails.is_empty() { lines.release() }

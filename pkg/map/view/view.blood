@@ -120,6 +120,7 @@ pub linear struct View {
     shadows_drawn: u64 = 0
     was_shadowed: bool = false
     land_rest: LandRest = LandRest {}
+    colour_news: ColourNews = ColourNews {}
     /// Where country colours and stripes of this picture are others than in the one before.
     land_changes: map.ground.Changes = map.ground.Changes {}
     weather_changes: Vec<u32> = []
@@ -173,7 +174,12 @@ struct PictureNow {
     names: map.names.RegionNames
     /// Whether it shows another hour than the picture before.
     is_step: bool
+    /// Whether at least `FAST` hours go by in a second.
+    plays_fast: bool = false
 }
+
+/// So many hours a second change the ground too often for its colours to be kept ready near to it.
+priv const FAST: f64 = 12.0
 
 /// What a picture was asked for, to see whether the next one is the same.
 struct ViewAsked {
@@ -351,7 +357,7 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn
     let (light, light_moves) = view_.light_of_hour(turn, step, times, shows)
     view_.now = .Some(PictureNow {
         times, moved, shows, light, light_moves, interface: turn.interface, casts: false, receives: false, shadows: .None, is_halved: false, rail_alpha: 0.0f32, shows_radar: turn.radar
-        names: region_names(given.world, turn), is_step: step.is_other
+        names: region_names(given.world, turn), is_step: step.is_other, plays_fast: turn.pace is .Runs(speed) && speed >= FAST
     })
     view_.figures.fade(turn.camera, times)
     if view_.now is .Some(now) { view_.now = .Some(PictureNow { rail_alpha: view_.figures.rail_fade.alpha, ..now }) }

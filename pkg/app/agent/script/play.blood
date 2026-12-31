@@ -280,7 +280,7 @@ priv fn Player.system_click(mut own: Player, label: str) needs { app.agent.Outsi
     fail NotPlayed { why: "$CLICK_LOST: os-click \u{201c}$label\u{201d} was posted at ${egui_point(sent)} physical pixels and no release came back within $DELIVERY_TURNS drawn frames." }
 }
 
-fn button_of(press: Option<Press>) -> window.input.Button { if press == .Some(.Secondary) { .Secondary } else { .Primary } }
+fn button_of(press: Option<Press>) -> window.input.Button { match press { .Some(.Secondary) => .Secondary, .Some(.Middle) => .Middle, _ => .Primary } }
 priv fn point(x: f32, y: f32) -> window.input.Point { window.input.Point { x, y } }
 /// The pointer goes there, and its button goes down or up.
 fn moved_and(at: window.input.Point, button: window.input.Button, is_down: bool) -> Vec<window.input.Event> { [.Moved(at), .Button { at, button, pressed: is_down, mods: window.input.Mods {} }] }

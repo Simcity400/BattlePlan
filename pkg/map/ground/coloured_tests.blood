@@ -1,0 +1,49 @@
+/// What of the ground is shaded when the camera moves: all that comes into sight, and nothing twice.
+namespace map.ground
+
+/// Holds what was shaded against where the camera went: `lies` has for every texel of the layers the place whose colour stands there.
+priv fn shade_strips(strips: Vec<Region>, side: i64, mut lies: Vec<(i64, i64)>) -> i64 {
+    let count: i64 = 0
+    for strip in strips { for y in strip.north..strip.south { for x in strip.west..strip.east {
+        lies[(game.number.rem_euclid(y, side) * side + game.number.rem_euclid(x, side)).to_u64()] = (x, y)
+        count += 1
+    } } }
+    count
+}
+
+test "a camera that moves has all ground in sight, and none of it is shaded twice" {
+    let side: i64 = 40
+    let lies: Vec<(i64, i64)> = Vec.filled((side * side).to_u64(), (std.i64.MAX, std.i64.MAX))
+    let (has, wanted) = (Region {}, Region { west: -13, north: 5, east: 17, south: 31 })
+    // Standing still it fills up bit by bit; then it goes each way, also slantwise, far enough that a side is there again, and at last leaps away.
+    let ways: [(i64, i64); 9] = [(0, 0), (3, 0), (-7, 0), (0, 4), (0, -9), (5, 5), (-6, 11), (29, -25), (500, 300)]
+    for way in ways {
+        for step in 0..30u64 {
+            if step < 6 { wanted = Region { west: wanted.west + way.0, north: wanted.north + way.1, east: wanted.east + way.0, south: wanted.south + way.1 } }
+            let strips: Vec<Region> = []
+            let before = has.with(wanted).size()
+            has = has.grow(wanted, 97, mut strips)
+            let shaded = shade_strips(strips, side, mut lies)
+            assert shaded <= 97
+            assert shaded == has.size() - before
+            for y in has.north..has.south { for x in has.west..has.east { assert lies[(game.number.rem_euclid(y, side) * side + game.number.rem_euclid(x, side)).to_u64()] == (x, y) } }
+        }
+        assert has == wanted
+    }
+}
+
+test "land by its place is shaded with the picture's own version of the ground, and by no shader that finds it otherwise" {
+    let line = "float lod = clamp( $VERSION, 0.0f, 6.0f );"
+    assert colouring_by_place(line) == .Some("float lod = clamp( $VERSION_OF_PICTURE, 0.0f, 6.0f );") && colouring_by_place("float lod = 0.0f;") is .None
+}
+
+test "ground that changes again while a camera rests is noted once, and what is caught up with goes" {
+    let changed = Changes {}
+    let (first, second): ([f32; 4], [f32; 4]) = ([0.0, 0.0, 8.0, 8.0], [8.0, 0.0, 16.0, 8.0])
+    for piece in [first, second, first, second, first] { changed.add_new(piece) }
+    assert changed.count() == 2
+    changed.drop_first(1)
+    assert changed.count() == 1 && changed.piece(0) == second
+    changed.drop_first(1)
+    assert changed.is_empty()
+}
