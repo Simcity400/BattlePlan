@@ -79,6 +79,17 @@ test "kinds of units keep their first spelling, number and group" {
     assert units.special_forces("made_foot")? && !units.support("made_foot")? && units.category("made_horse")? == 4
     assert units.air_wing("made_foot")?.sizes[0] == 0
 }
+test "a kind of unit that may be another one in the campaign says nothing, and a number none where their order moved" {
+    let (words, units) = (sample_words(), content.script.sub_units.SubUnits.default())
+    units.read(words, "sub_units = { made_foot = { type = support } made_horse = { type = armor } }", "a.txt")
+    let doubted: Map<str, str> = Map.new()
+    doubted.insert("made_foot", "changed")
+    units.withhold(content.layers.reach.Catalogue.of(.None, doubted), .None)
+    assert (try units.support("Made_Foot")) is .Err(refused) && refused.why == "made_foot is withheld: changed" && units.category("made_horse")? == 4
+    assert units.name(2) == .Some(.Ok("made_horse")) && (try units.all_hold()).is_err()
+    units.withhold(content.layers.reach.Catalogue.default(), .Some("one came before it"))
+    assert units.name(2) is .Some(.Err(why)) && why.contains("one came before it") && units.in_content_order().len() == 2
+}
 test "a file that cannot be read on makes every kind of unit unsure" {
     let (words, units) = (sample_words(), content.script.sub_units.SubUnits.default())
     units.read(words, "sub_units = { made_foot = { type = support } }", "a.txt")

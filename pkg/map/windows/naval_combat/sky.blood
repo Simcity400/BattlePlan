@@ -174,20 +174,12 @@ pub fn weather_tooltip(words: map.windows.land_combat.texts.Wording, name: str, 
 
 /// What the game's files say of kinds of sea besides the terrain itself. Read once.
 pub struct Seas {
-    /// The kinds of ships, in the order in which the game counts them.
-    ship_classes: Vec<Vec<u8>>
+    /// The kinds of ships, in the order in which the game counts them, or why these may be others in the campaign.
+    ship_classes: Result<Vec<Vec<u8>>, str>
     dominance_ratio: Result<i64, str>
 }
 pub fn Seas.of(units: content.script.sub_units.SubUnits, defines: content.defines_values.Defines) -> Seas fails { content.Refused } {
-    let ship_classes: Vec<Vec<u8>> = []
-    let index: u32 = 1
-    while units.name(index) is .Some(named) {
-        match named {
-            .Ok(name) => ship_classes.push(std.bytes.of_str(name))
-            .Err(why) => fail content.Refused { why: why.clone() }
-        }
-        index += 1
-    }
+    let ship_classes: Result<Vec<Vec<u8>>, str> = if (try units.all_hold()) is .Err(refused) { .Err(refused.why) } else { .Ok(units.in_content_order()) }
     Seas { ship_classes, dominance_ratio: (try defines.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")).map_err({ move failure => failure.why }) }
 }
 /// The first half of the hover over the picture: the terrain's name, who may rule there, and what it does to each kind of ship. `tag` is the country that looks, or why nobody knows it.
@@ -205,7 +197,9 @@ pub fn Seas.prefix(seas: Seas, words: map.windows.land_combat.texts.Wording, ter
     let (common, lost) = map.windows.land_combat.texts.Block.build(definitions, category.modifiers)?
     for key in lost { dropped.push("Naval terrain $shown common modifier $key has no recorded definition and is dropped as the game drops it.") }
     let any_class = false
-    for class in seas.ship_classes {
+    // Only where the terrain does something else to some of them does it matter which there are.
+    let classes: Vec<Vec<u8>> = if category.classes.is_empty() { [] } else { lent(seas.ship_classes)?.to_owned() }
+    for class in classes {
         let .Some(row) = category.classes.find_index({ own => own.0 == class }) else { continue }
         let (block, gone) = map.windows.land_combat.texts.Block.build(definitions, category.classes[row].1)?
         for key in gone { dropped.push("Naval terrain $shown class ${std.text.from_utf8_lossy(class)} modifier $key has no recorded definition and is dropped as the game drops it.") }

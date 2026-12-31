@@ -13,7 +13,7 @@ fn made_files() -> RoomFiles {
             leaders: content.names.unit_leader.Leaders { traits: content.names.unit_leader.Traits.default(), skills: content.names.unit_leader.skills.Skills.default(), misreads: [] }, is_open: false, knows: true, asked: []
             advisor_ranks: .Err("no rules"), proximity: .Err("no rules"), advisor_traits: .Err("no files"), units: .Err("no files")
         }
-        seas: map.windows.naval_combat.Seas { ship_classes: [], dominance_ratio: .Ok(0) }, terrain: content.script.terrain.TerrainDefinitions.default()
+        seas: map.windows.naval_combat.Seas { ship_classes: .Ok([]), dominance_ratio: .Ok(0) }, terrain: content.script.terrain.TerrainDefinitions.default()
         defines: content.tables.naval_combat_defines.Defines {
             summary_fixed: [0; 14], summary_integer: [0, 0, 4], silhouette_planes: [0; 6], screen_cap_reduction_factor: 0, plane_stacking_penalty_effect: 0, sortie_stance_ratios: [0], base_carrier_sortie_efficiency: 0
             selected_sortie_initial_time: 0, piercing: .Err("no piercing"), positioning_impacts: [0, 0, 0]
