@@ -1,0 +1,78 @@
+namespace collector.economy.fuel
+
+priv fn next(mut seed: u64, most: u64) -> u64 {
+    seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+    (seed >> 33) % most
+}
+/// An update with up to seven awards out of a few receivers, some of whom differ in nothing but owner, host or name, and some of whom get more than once.
+priv fn made(mut seed: u64) -> Update {
+    let update = Update.nothing()
+    update.turn = Turn { gains: [next(mut seed, 50).to_i64() - 20, 2, 3, 4], own_gain: next(mut seed, 90_000).to_i64(), consumed: next(mut seed, 9).to_i64(), received: [next(mut seed, 5).to_i64(), 1, 0], ..Turn.nothing() }
+    for _ in 0..next(mut seed, 8) {
+        let is_named = next(mut seed, 4) != 0
+        let start = update.texts.len()
+        update.texts.push_bytes(std.bytes.of_str(if next(mut seed, 5) == 0 { "Beta" } else { "Alpha" }))
+        update.awards.push(Award { kind: next(mut seed, 3).to_u32(), owner: 7 + next(mut seed, 8).to_u32() / 7, reference: 5 + next(mut seed, 3), host: next(mut seed, 9) / 8, amount: next(mut seed, 100).to_i64() - 10, is_named, text: engine.memory.Span { start, length: update.texts.len() - start } })
+    }
+    update
+}
+/// Who got what in these updates, the last of which is of this hour, added up from the beginning.
+priv fn plainly(updates: [Update], hour: i32) -> Vec<record.tables.domains.economy.FuelAwardDayRecipient> {
+    let found: Vec<record.tables.domains.economy.FuelAwardDayRecipient> = []
+    for i in 0..updates.len() {
+        let now = hour - (updates.len() - 1 - i).to_i32()
+        for award in updates[i].awards {
+            let text = award.text.of(updates[i].texts).to_vec()
+            let one = record.tables.domains.economy.FuelAwardDayRecipient {
+                kind: award.kind, reference: award.reference, owner: award.owner, host: award.host, name: if award.is_named { .Some(text.clone()) } else { .None }, name_reason: if award.is_named { [] } else { text }, first_hour: now, last_hour: now, amount_raw: award.amount
+            }
+            match found.find_index({ other => other.kind == one.kind && other.reference == one.reference && other.owner == one.owner && other.host == one.host && other.name == one.name && other.name_reason == one.name_reason }) {
+                .Some(at) => {
+                    found[at].last_hour = now
+                    found[at].amount_raw += award.amount
+                }
+                .None => found.push(move one)
+            }
+        }
+    }
+    found.sort_by { a, b =>
+        let by_number = a.kind.cmp(b.kind).then(a.reference.cmp(b.reference)).then(a.owner.cmp(b.owner)).then(a.host.cmp(b.host)).then((if a.name.is_some() { 1u8 } else { 0 }).cmp(if b.name.is_some() { 1u8 } else { 0 }))
+        if by_number != .Equal { by_number } else { std.slice.cmp(a.name ?? a.name_reason, b.name ?? b.name_reason) }
+    }
+    found
+}
+
+test "a day that goes on by an hour is the day added up from its beginning" {
+    let seed: u64 = 5
+    let window = Window.new()
+    let updates: Vec<Update> = []
+    let days: u64 = 0
+    for hour in 0i32..700 {
+        // Now and then a country begins anew.
+        if next(mut seed, 150) == 0 {
+            window.clear()
+            updates.clear()
+        }
+        if updates.len() == 24 {
+            window.takes_out(updates[0], place_in_day(hour))
+            let _ = try updates.remove(0)
+        }
+        let update = made(mut seed)
+        let before: Vec<u32> = if updates.is_empty() { [] } else { updates[updates.len() - 1].places.clone() }
+        window.puts(mut update, before, place_in_day(hour))
+        updates.push(move update)
+        if updates.len() < 24 { continue }
+        let day = window.day(hour)?
+        assert day.recipients == plainly(updates, hour)
+        let (gains, own, quantity, consumed): (i64, i64, i64, i64) = (0, 0, 0, 0)
+        for one in updates {
+            gains += one.turn.gains[0]
+            own += one.turn.own_gain
+            quantity += engine.fuel.FuelAwards.quantity(one.turn.own_gain)
+            consumed += one.turn.consumed
+        }
+        assert day.gains_raw == [gains, 48, 72, 96] && day.own_gain_raw == own && day.own_gain_quantity_raw == quantity && day.consumed_raw == consumed && day.received_raw[1] == 24
+        days += 1
+    }
+    assert days > 300
+}

@@ -9,7 +9,7 @@ namespace collector.economy.fuel
 @derive(Copy)
 priv enum Part { Countries(u32, u32), Navy, Chain }
 priv struct Errand { game: u64, part: Part }
-priv enum Captured {
+enum Captured {
     Country(Result<engine.fuel.FuelDemandCountries, engine.memory.Refused>)
     Navy(Result<engine.fuel.FuelDemandNavy, engine.memory.Refused>)
     Chain(Result<engine.fuel.FuelDemandTopology, engine.memory.Refused>)
@@ -31,8 +31,8 @@ struct Asked {
 fn Asked.nothing() -> Asked { Asked { countries: [], navy: [], topology: [], group_why: .None, why: .None } }
 
 /// The keys of the picture: a country has its place in the game's list, and no list is so long.
-priv const NAVY: u64 = 1 << 32
-priv const CHAIN: u64 = NAVY + 1
+const NAVY: u64 = 1 << 32
+const CHAIN: u64 = NAVY + 1
 /// When all are read, the countries are split into so many jobs.
 priv const COUNTRY_SHARES: u32 = 8
 struct Demand {
@@ -79,12 +79,20 @@ fn Demand.capture(mut demand: Demand, game: u64, mut withheld: collector.memory.
         demand.capture_all(game, mut withheld)
         return
     }
-    if read.is_empty() { return }
-    let has_navy = false
+    let others: Vec<(u64, Captured)> = []
     for one in move read {
         withheld.add(one.withheld)
-        if one.key == NAVY { has_navy = true }
-        demand.takes(one.key, move one.captured)
+        others.push((one.key, move one.captured))
+    }
+    demand.goes_on(move others)
+}
+/// Everything else is as it was.
+fn Demand.goes_on(mut demand: Demand, move others: Vec<(u64, Captured)>) {
+    if others.is_empty() { return }
+    let has_navy = others.any({ one => one.0 == NAVY })
+    for one in move others {
+        let (key, captured) = move one
+        demand.takes(key, move captured)
     }
     demand.index.puts_countries(demand.asked)
     if has_navy { demand.index.puts_navy(demand.asked) }
@@ -152,7 +160,7 @@ priv fn Demand.adds(mut demand: Demand, move all: Vec<One>, mut withheld: collec
     }
 }
 /// A country that couldn't be read at all leaves nobody's demand, and so do the fleets. Without the chain of command only the armies are missing.
-priv fn Demand.takes(mut demand: Demand, key: u64, move captured: Captured) {
+fn Demand.takes(mut demand: Demand, key: u64, move captured: Captured) {
     match move captured {
         .Country(.Ok(own)) => {
             for one in own.countries { let _ = demand.others.countries.insert(one.country) }

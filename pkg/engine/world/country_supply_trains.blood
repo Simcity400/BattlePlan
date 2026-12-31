@@ -147,7 +147,7 @@ priv struct TruckDemand {
     state: u64
     context: Option<TruckContext>
     /// Who controls a province, by its number.
-    controllers: Map<u32, u32>
+    controllers: Map<u32, Controller>
     /// By the slot of a country, its place in `countries`.
     places: Map<u32, u64>
     countries: Vec<CountryNodes>
@@ -216,7 +216,6 @@ priv fn level_factor(level: u8) -> i64 fails { engine.memory.Refused } {
 
 /// The province and the kind of a node, which belong together, so that one read copies both, and its own list of levels.
 priv const NODE_SHAPE: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([engine.memory.Part { from: engine.parts.SupplyNode.PROVINCE.offset, length: 8 }, engine.memory.Part { from: engine.parts.SupplyNode.MOTORIZATION_OVERRIDES.offset, length: 16 }])
-priv const CONTROLLED_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([Province.TABLE.part(), Province.ID.part(), Province.CONTROLLER.part()])
 
 /// Reads the hubs and naval bases of a country, and answers its place in `countries`.
 priv fn TruckDemand.read_country(mut demand: TruckDemand, systems: CountrySupplySystemWorldReader, context: TruckContext, country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -229,19 +228,19 @@ priv fn TruckDemand.read_country(mut demand: TruckDemand, systems: CountrySupply
     // Without the copy the settings are read one by one.
     let _ = try engine.memory.push_bytes(settings.data, settings.count.to_u64() * engine.parts.SupplyNodeRecord.STRIDE, mut copy, "")
     let hubs = HubSettings { settings, copy: move copy }
+    let owner = Controller { id: country.id, slot: .None }
+    let room = engine.memory.GatherRoom.new()
     let nodes: Vec<MotorizedNode> = []
     let first: u64 = 0
     while first < list.count.to_u64() {
         let count = std.num.min(list.count.to_u64() - first, engine.memory.PAGE)
-        let records = engine.memory.gather_table(list.data.wrapping_add(first * engine.parts.SupplyNode.STRIDE), engine.parts.SupplyNode.STRIDE, count, NODE_SHAPE)
-        demand.read_controllers(context, records)
+        let records = room.gather_table(list.data.wrapping_add(first * engine.parts.SupplyNode.STRIDE), engine.parts.SupplyNode.STRIDE, count, NODE_SHAPE)
         for i in 0..count {
             let why = "supply truck witness node header unreadable"
             let province = some(records.read(i, engine.parts.SupplyNode.PROVINCE), why)?.to_i32()
             let kind = some(records.read(i, engine.parts.SupplyNode.KIND), why)?
             if !is_motorized(kind) { continue }
-            let controller = demand.controller(context, province)?
-            if !systems.same_country(controller, country.id)? { continue }
+            if !demand.controls(systems, context, province, mut owner)? { continue }
             let overrides: Option<engine.memory.List> = if records.bytes(i, engine.parts.SupplyNode.MOTORIZATION_OVERRIDES.offset, 16) is .Some(header) { engine.memory.List.from_header(header, 8) } else { .None }
             let (is_set, actors) = hubs.actors_of(province, kind.to_i32())?
             nodes.push(MotorizedNode { is_set, actors, overrides })
@@ -255,31 +254,36 @@ priv fn TruckDemand.read_country(mut demand: TruckDemand, systems: CountrySupply
 }
 priv fn is_motorized(kind: u32) -> bool { kind == engine.parts.SupplyNode.KIND_SUPPLY_HUB || kind == engine.parts.SupplyNode.KIND_NAVAL_BASE }
 
-/// Reads who controls the provinces of these nodes. One with a fault is left for `controller` to name it.
-priv fn TruckDemand.read_controllers(mut demand: TruckDemand, context: TruckContext, records: engine.memory.Gathered<engine.parts.SupplyNode>) needs { engine.memory.Game } {
-    let numbers: Vec<u32> = []
-    for i in 0..records.len() {
-        let number = records.get(i, engine.parts.SupplyNode.PROVINCE) ?? 0
-        if is_motorized(records.get(i, engine.parts.SupplyNode.KIND) ?? 0) && number < context.provinces.count && !demand.controllers.contains(number) && !lists(numbers, number) { numbers.push(number) }
-    }
-    let pointers = [engine.memory.read<u64>(context.provinces.element(number, 8) ?? 0) ?? 0 for number in numbers]
-    let provinces = engine.memory.gather(move pointers, CONTROLLED_SHAPE)
-    for i in 0..numbers.len() {
-        if provinces.get(i, Province.TABLE) != .Some(context.province_table) || provinces.get(i, Province.ID) != .Some(numbers[i]) { continue }
-        if provinces.get(i, Province.CONTROLLER) is .Some(controller) { demand.controllers.insert(numbers[i], controller) }
-    }
+/// Which country controls a province. Many allies include the same hub, though only the
+/// controlling country's setting counts. Keep its number and link for this walk alone.
+@derive(Copy)
+priv struct Controller { id: u32, slot: Option<u32> }
+/// Equal numbers need no link. Of two nonzero numbers, two missing
+/// links also agree. A real country never has the sentinel slot.
+priv fn linked(mut owner: Controller, systems: CountrySupplySystemWorldReader) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if owner.slot is .Some(slot) { return slot }
+    let slot = systems.canonical_slot(owner.id)? ?? 0
+    owner.slot = .Some(slot)
+    slot
 }
-priv fn TruckDemand.controller(mut demand: TruckDemand, context: TruckContext, province: i32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn TruckDemand.controls(mut demand: TruckDemand, systems: CountrySupplySystemWorldReader, context: TruckContext, province: i32, mut owner: Controller) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let number = province.to_u32()
+    let known = demand.controllers.lookup(number)
+    let other = known ?? Controller { id: read_controller(context, province)?, slot: .None }
+    let matches = owner.id == other.id
+    let had_link = other.slot.is_some()
+    if !matches && owner.id != 0 && other.id != 0 { matches = linked(mut other, systems)? == linked(mut owner, systems)? }
+    if known.is_none() || had_link != other.slot.is_some() { demand.controllers.insert(number, other) }
+    matches
+}
+priv fn read_controller(context: TruckContext, province: i32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if province < 0 { fail engine.memory.Refused { why: "supply truck witness province id negative" } }
     let number = province.to_u32()
     if number >= context.provinces.count { fail engine.memory.Refused { why: "supply truck witness province outside census" } }
-    if demand.controllers.lookup(number) is .Some(controller) { return controller }
     let object = engine.memory.Object<Province> { address: target(engine.memory.read<u64>(context.provinces.element(number, 8) ?? 0), "supply truck witness province pointer unreadable")? }
     if some(engine.memory.read<u64>(object.address), "supply truck witness province vtable unreadable")? != context.province_table { fail engine.memory.Refused { why: "supply truck witness province vtable mismatch" } }
     if object.expect(Province.ID, "supply truck witness province id unreadable")? != number { fail engine.memory.Refused { why: "supply truck witness province id mismatch" } }
-    let controller = object.expect(Province.CONTROLLER, "supply truck witness province controller unreadable")?
-    demand.controllers.insert(number, controller)
-    controller
+    object.expect(Province.CONTROLLER, "supply truck witness province controller unreadable")?
 }
 
 /// The province and the kind of a hub's settings, from the copy or from the memory.

@@ -1,0 +1,37 @@
+/// Whose rows a table has, for one that is told in parts.
+namespace collector.projection
+
+/// The numbers under which the rows of a table stand: its divisions, or its organisations.
+///
+///     let gone = numbers.next(if is_another_list { .Some(all_numbers) } else { .None })      // once in every hour that is read
+///     // `.None`: tell the table whole. Else these have no rows any more, and whoever was read anew has other ones.
+///
+/// **A part is told by the range of a number.** If a number stands twice in the list, that range has the rows of both, and whoever names it for one of them takes away what the other has, without a word. So a list with such a number is told whole, where a key that comes twice is refused by name, and so is the
+/// hour in which it is mended: what the hour before had told nobody can say.
+pub struct Numbers { priv known: Vec<u64>, priv are_single: bool }
+/// Nothing is known yet, so the first hour is told whole.
+pub fn Numbers.new() -> Numbers { Numbers { known: [], are_single: false } }
+pub fn Numbers.forget(mut numbers: Numbers) {
+    numbers.known.clear()
+    numbers.are_single = false
+}
+/// `now` has all numbers of this hour, in any order, or is `.None` when the list is that of the hour before. Answers those that nobody has any more, rising. `.None`: in this list or in the one before it a number stands twice, or there was none before.
+///
+/// **Cost:** nothing for the same list, and for another one its numbers in order.
+pub fn Numbers.next(mut numbers: Numbers, move now: Option<Vec<u64>>) -> Option<Vec<u64>> {
+    let were_single = numbers.are_single
+    let .Some(all) = move now else { return if were_single { .Some([]) } else { .None } }
+    all.sort()
+    let count = all.len()
+    all.dedup()
+    numbers.are_single = all.len() == count
+    let before = std.mem.replace(mut numbers.known, move all)
+    if !were_single || !numbers.are_single { return .None }
+    let gone: Vec<u64> = []
+    let at: u64 = 0
+    for number in before {
+        while at < numbers.known.len() && numbers.known[at] < number { at += 1 }
+        if at == numbers.known.len() || numbers.known[at] != number { gone.push(number) }
+    }
+    .Some(move gone)
+}

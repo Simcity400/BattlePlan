@@ -12,6 +12,8 @@ pub struct SupplyTables {
 /// **What it costs an hour.** The list of the countries, and the hubs, the chains of provinces and the trains of one country in 24. In the first hour those of all, split among the crew. Which provinces lie where the game's list says is remembered as long as the list stands.
 pub struct Supply {
     priv nodes: collector.sorties.Part
+    /// The hubs that stood the last time each country was told, under the start of its key range.
+    priv kept: Map<uint.U128, Hubs>
     priv trains: collector.sorties.Part
     priv selection: collector.workers.owners.Selection
     priv prints: collector.workers.owners.Prints
@@ -25,7 +27,7 @@ pub struct Supply {
 }
 pub fn Supply.new() -> Supply {
     Supply {
-        nodes: collector.sorties.Part.new(), trains: collector.sorties.Part.new(), selection: collector.workers.owners.Selection.staggered(0, false), prints: collector.workers.owners.Prints.new(), provinces: engine.land.ProvinceMemo.new()
+        nodes: collector.sorties.Part.new(), kept: Map.new(), trains: collector.sorties.Part.new(), selection: collector.workers.owners.Selection.staggered(0, false), prints: collector.workers.owners.Prints.new(), provinces: engine.land.ProvinceMemo.new()
         trucks: TruckDemand { withheld_rows: 0, last_hour: .None, last_reason: .None }, owed: [], found: .None, withheld: collector.memory.Withheld.nothing()
     }
 }
@@ -161,13 +163,13 @@ pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: col
     for load in loads {
         if load.is_trains {
             if train_failure.is_none() { train_failure = load.failure.clone() }
-            for one in load.trains.rows { trains.push(train_row(one, load.trains)) }
+            if train_failure.is_none() { for one in load.trains.rows { trains.push(train_row(one, load.trains)) } }
         } else {
             if node_failure.is_none() { node_failure = load.failure.clone() }
-            for one in load.rows { nodes.push(node_row(one, load.paths)) }
         }
     }
     let node_covers = supply.nodes.covers<record.tables.domains.land.SupplyNodeRow>(supply.selection)
+    if node_failure.is_none() { node_covers = supply.changed_hubs(loads, move node_covers, mut nodes) }
     let train_covers = supply.trains.covers<record.tables.domains.land.TrainInventoryRow>(supply.selection)
     let node_told = if node_failure is .Some(why) { supply.nodes.missed(.SupplyNodes, at, stretch, why) } else { supply.nodes.tell(.SupplyNodes, at, stretch, node_covers, move nodes) }
     let train_told = if train_failure is .Some(why) { supply.trains.missed(.TrainInventory, at, stretch, why) } else { supply.trains.tell(.TrainInventory, at, stretch, train_covers, move trains) }
@@ -178,6 +180,7 @@ pub fn Supply.settled(mut _supply: Supply) { }
 pub fn Supply.refused(mut supply: Supply) { supply.nodes.refused() }
 pub fn Supply.forget(mut supply: Supply) {
     supply.nodes.forget()
+    supply.kept.clear()
     supply.trains.forget()
     supply.prints.forget()
     supply.owed.clear()
@@ -185,6 +188,73 @@ pub fn Supply.forget(mut supply: Supply) {
 }
 /// Whose rows the last hour told, for `SliceReads`: countries by their number. It is right between `tell` and the next `read`.
 pub fn Supply.selection(supply: Supply) -> view collector.workers.owners.Selection from { supply } { supply.selection }
+
+/// A walk gives one country's hubs together. When their keys stand in the same order we can cover just
+/// the rows that changed. With other keys, including a country left without hubs, cover the whole country.
+priv struct Hubs { rows: Vec<engine.land.SupplyNodeRow>, paths: Vec<u32> }
+priv fn Supply.changed_hubs(mut supply: Supply, loads: [Load], move covers: Option<Vec<collector.projection.Range>>, mut nodes: Vec<record.tables.domains.land.SupplyNodeRow>) -> Option<Vec<collector.projection.Range>> {
+    let before: Map<uint.U128, Hubs> = Map.new()
+    if covers is .Some(parts) {
+        for part in parts {
+            if supply.kept.remove(part.first) is .Some(hubs) { before.insert(part.first, move hubs) }
+        }
+    } else { supply.kept.clear() }
+    let narrowed: Set<uint.U128> = Set.new()
+    let changes: Vec<collector.projection.Range> = []
+    for load in loads {
+        let first: u64 = 0
+        while first < load.rows.len() {
+            let country = load.rows[first].country
+            let end = first + 1
+            while end < load.rows.len() && load.rows[end].country == country { end += 1 }
+            let key = collector.projection.Range.from_owner<record.tables.domains.land.SupplyNodeRow>(country).first
+            let rows = load.rows[first..end]
+            let hubs = before.remove(key) ?? Hubs { rows: [], paths: [] }
+            if changed_rows(mut hubs, rows, load.paths, mut nodes, mut changes) { narrowed.insert(key) }
+            supply.kept.insert(key, move hubs)
+            first = end
+        }
+    }
+    let .Some(parts) = move covers else { return .None }
+    for part in parts { if !narrowed.contains(part.first) { changes.push(part) } }
+    .Some(move changes)
+}
+
+/// A path's place in a worker's buffer is incidental. Compare every field with that place set to
+/// its old one, and also the provinces themselves, even when both ends and the length are unchanged.
+priv fn changed_rows(mut hubs: Hubs, rows: [engine.land.SupplyNodeRow], paths: [u32], mut nodes: Vec<record.tables.domains.land.SupplyNodeRow>, mut changes: Vec<collector.projection.Range>) -> bool {
+    let same_keys = hubs.rows.len() == rows.len()
+    if same_keys {
+        for i in 0..rows.len() {
+            if hubs.rows[i].index != rows[i].index { same_keys = false; break }
+        }
+    }
+    let changed = false
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let start = row.route.start
+        if same_keys {
+            let prior = hubs.rows[i].route.start
+            row.route.start = prior
+            if row == hubs.rows[i] && paths[start..start + row.route.len] == hubs.paths[prior..prior + row.route.len] { continue }
+        }
+        let next = node_row(rows[i], paths)
+        if same_keys { changes.push(collector.projection.Range.one(record.rows.Row.key(next))) }
+        nodes.push(move next)
+        changed = true
+    }
+    if changed {
+        hubs.paths.clear()
+        hubs.rows.clear()
+        for one in rows {
+            let row = one
+            row.route.start = hubs.paths.len()
+            for province in paths[one.route.start..one.route.start + one.route.len] { hubs.paths.push(province) }
+            hubs.rows.push(row)
+        }
+    }
+    same_keys
+}
 
 priv fn node_row(one: engine.land.SupplyNodeRow, paths: [u32]) -> record.tables.domains.land.SupplyNodeRow {
     record.tables.domains.land.SupplyNodeRow {
