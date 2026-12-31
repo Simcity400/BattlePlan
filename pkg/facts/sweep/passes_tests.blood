@@ -49,8 +49,8 @@ test "a table that the first format cannot name was not recorded, as the convert
         defer unpacker.close()
         let recording = record.file.Recording.open("made.battleplan", mut unpacker)?
         defer recording.close()
-        for (format, stand) in [(recording.container.format, facts.kit.Stand.Unavailable), (1, facts.kit.Stand.NotRecorded)] {
-            recording.container.format = format
+        for (is_of_first, stand) in [(false, facts.kit.Stand.Unavailable), (true, facts.kit.Stand.NotRecorded)] {
+            if is_of_first { for table in mut recording.runs[0].directory.tables { for column in mut table.columns { column.coding = .Early } } }
             let sweeps: Vec<Outsider> = [Outsider { stood: [] }]
             let _ = sweep(recording, recording.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
             assert sweeps[0].stood.len() > 0 && sweeps[0].stood.all({ own => own == stand })

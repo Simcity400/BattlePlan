@@ -266,7 +266,7 @@ fn table_of(on: record.file.Recording, kept: record.hour.Kept, wished: Wanted, m
     let .Some(run) = on.run(at.run) else { table = TableAt.nothing(wished.table, .Unavailable); return [] }
     let within = record.hour.Held { from: run.directory.first, until: run.directory.through.saturating_add(1) }
     let .Some(directory) = run.directory.table(.Recorded(wished.table)) else {
-        table = TableAt { stood: within, is_in_run: false, ..TableAt.nothing(wished.table, stand_without(on.container, wished.table)) }
+        table = TableAt { stood: within, is_in_run: false, ..TableAt.nothing(wished.table, stand_without(run.directory, wished.table)) }
         return []
     }
     if planes.standing is .Unreadable(damage) {
@@ -365,7 +365,7 @@ pub fn stand_of(standing: record.file.Standing) -> Stand {
 
 /// How a table stands in a run that does not name it, for a single hour, a sweep and a chart alike. A recording of the first format has no name for the
 /// later tables; once converted it says that they were not recorded, and both have to tell the same.
-pub fn stand_without(container: record.file.Container, table: u16) -> Stand { if container.cannot_name(.Recorded(table)) { .NotRecorded } else { .Unavailable } }
+pub fn stand_without(run: record.file.RunDirectory, table: u16) -> Stand { if run.cannot_name(.Recorded(table)) { .NotRecorded } else { .Unavailable } }
 
 /// Tables of which nothing can be read.
 pub fn Tables.nothing(tables: [Wanted], hour: i32) -> Tables { Tables { hour, held: [TableAt.nothing(table.table, .Unavailable) for table in tables] } }

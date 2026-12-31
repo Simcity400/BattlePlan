@@ -11,8 +11,9 @@ pub fn Container.run_directory(container: Container, run: RunRef, mut unpacker: 
 fn Container.run_directory_in(container: Container, run: RunRef, mut unpacker: Unpacker, mut room: Vec<u8>) -> RunDirectory needs { Reading } fails { Refused } {
     let .Some(extent) = run.directory else { fail damaged("the root", "names run ${run.run} without its directory") }
     container.section_into(extent, mut unpacker, mut room)?
-    let directory = RunDirectory.decode(room.view_of()[..extent.raw.to_u64()], container.coding())?
+    let directory = RunDirectory.decode(room.view_of()[..extent.raw.to_u64()], container.coding_at(extent.offset))?
     let _ = container.apply_pages(run, .None, mut directory, mut unpacker)?
+    if container.root.until is .Some(until) && extent.offset >= until { directory.look_back(container.codings()) }
     if directory.run != run.run { fail damaged("a run directory", "names run ${directory.run} where run ${run.run} was asked") }
     directory
 }
@@ -23,6 +24,7 @@ fn Container.apply_pages(container: Container, run: RunRef, known: Option<Extent
     let pages: Vec<Vec<u8>> = []
     let next = run.page
     let chain = Chain.within(container)
+    let coding = if next is .Some(extent) { container.coding_at(extent.offset) } else { return known is .None }
     while next != known {
         let .Some(extent) = next else { return false }
         chain.add(extent, PAGE)?
@@ -30,7 +32,7 @@ fn Container.apply_pages(container: Container, run: RunRef, known: Option<Extent
         next = previous_page(raw)?
         pages.push(move raw)
     }
-    while pages.try_pop() is .Some(page) { directory.apply(page, container.coding())? }
+    while pages.try_pop() is .Some(page) { directory.apply(page, coding)? }
     true
 }
 

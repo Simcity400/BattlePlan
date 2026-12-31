@@ -488,9 +488,9 @@ test "format 1 has no name for the six newest tables" {
     assert !is_newer_than_first(.Form(530))
 }
 
-test "formats 1 and 6 to 9 are read and the others refused" {
-    for format in [1u32, 6, 7, 8, 9] { assert format_of(header(format))? == format }
-    for format in [2u32, 3, 4, 5] { assert (try format_of(header(format))) is .Err(.OlderFormat { format: told }) && told == format }
+test "formats 1 and 5 to 9 are read and the others refused" {
+    for format in [1u32, 5, 6, 7, 8, 9] { assert format_of(header(format))? == format }
+    for format in [2u32, 3, 4] { assert (try format_of(header(format))) is .Err(.OlderFormat { format: told }) && told == format }
     assert (try format_of(header(0))) is .Err(.NotARecording)
     assert (try format_of(header(10))) is .Err(.NewerFormat)
     assert (try format_of(b"H4COLUMN and more")) is .Err(.DevelopmentBuild)

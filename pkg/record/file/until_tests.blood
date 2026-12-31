@@ -1,0 +1,20 @@
+namespace record.file
+
+priv fn header_of(word: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(MAGIC)
+    out.push_u32_le(word)
+    out
+}
+
+test "a file that went on under today's BattlePlan is of today's format, and one that an earlier version doesn't know" {
+    for began in [FIRST_FORMAT, FIFTH_FORMAT] {
+        let word = format_word(began)
+        assert word > FORMAT && began_in(word) == began && format_of(header_of(word))? == FORMAT && standing_of(header_of(word)) == .Some(.UpToDate)
+    }
+    for began in MIN_FORMAT..=FORMAT { assert format_word(began) == FORMAT }
+    assert began_in(FORMAT) == FORMAT && began_in(FIFTH_FORMAT) == FIFTH_FORMAT
+    // No other number stands for one.
+    for began in [2u32, 3, 4, 6, 7, 8, 9, 10] { assert (try format_of(header_of(FORMAT | began << 8))) is .Err(.NewerFormat) }
+    assert (try format_of(header_of((FORMAT + 1) | FIFTH_FORMAT << 8))) is .Err(.NewerFormat)
+}

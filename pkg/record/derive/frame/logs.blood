@@ -15,7 +15,7 @@ pub fn held_of_logs(on: record.file.Recording, tables: [record.tables.Table], ru
 priv fn log_at_hours(on: record.file.Recording, table: record.tables.Table, run: u32, hours: [i32]) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
     let id = record.file.TableId.Recorded(table.id())
     let .Some(own) = on.run(run) else { return [Held.without(table, stand_of(table, .NotInSession, hour)) for hour in hours] }
-    let .Some(directory) = own.directory.table(id) else { return [Held.without(table, stand_of(table, on.standing_without(id), hour)) for hour in hours] }
+    let .Some(directory) = own.directory.table(id) else { return [Held.without(table, stand_of(table, record.hour.standing_without(own.directory, id), hour)) for hour in hours] }
     let described = table.columns()
     let changed = other_kind(table, described, directory, record.rows.full_mask(described.len()))
     // An hour that says why it has no rows is not read, so that damage can't take the place of its reason.

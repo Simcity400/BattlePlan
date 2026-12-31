@@ -8,8 +8,8 @@ priv fn head_of(format: u32) -> Vec<u8> {
 }
 test "the first bytes of a file say how it stands to this BattlePlan" {
     assert standing_of(head_of(FORMAT)) == .Some(.UpToDate) && standing_of(head_of(FORMAT + 1)) == .Some(.Newer { format: FORMAT + 1 })
-    for format in MIN_FORMAT..FORMAT { assert standing_of(head_of(format)) == .Some(.Older { format }) }
-    assert standing_of(head_of(FIRST_FORMAT)) == .Some(.Older { format: FIRST_FORMAT }) && standing_of(head_of(MIN_FORMAT - 1)) == .Some(.TooOld { format: MIN_FORMAT - 1 })
+    for format in FIFTH_FORMAT..FORMAT { assert standing_of(head_of(format)) == .Some(.Older { format }) }
+    assert standing_of(head_of(FIRST_FORMAT)) == .Some(.Older { format: FIRST_FORMAT }) && standing_of(head_of(FIFTH_FORMAT - 1)) == .Some(.TooOld { format: FIFTH_FORMAT - 1 })
     // Whatever opens is told as something that opens, and the other way round.
     for format in 0..FORMAT + 3 {
         let opens = (try format_of(head_of(format))).is_ok()

@@ -21,7 +21,7 @@ priv fn count_table(on: record.file.Recording, kept: record.hour.Kept, held: rec
         let .Some(run) = on.run(span.run) else { continue }
         let .Some(directory) = run.directory.table(id) else {
             // The first format could not name every table, so there it counts as not recorded.
-            if !on.container.cannot_name(id) { counted.tell(span.branch, span.first_hour, span.last_hour, .Unavailable { reason: "${table.name()} ${record.tables.NOT_IN_SESSION}" }) }
+            if !run.directory.cannot_name(id) { counted.tell(span.branch, span.first_hour, span.last_hour, .Unavailable { reason: "${table.name()} ${record.tables.NOT_IN_SESSION}" }) }
             continue
         }
         let changed = changed_kind(table, directory)

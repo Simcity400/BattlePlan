@@ -284,7 +284,7 @@ priv fn Walker.walk_quickly(mut walker: Walker, on: Container, place: EpochPlace
     let part = place.parts[0]
     walker.trace.begin(.Number, place.entry)
     if part.section.slot is .Some(slot) && !place.entry.is_page() && SectionKind.of(walker.opened.raw())? == .Bundle {
-        if walker.shared is .None { walker.shared = .Some(SharedChanges.read(walker.opened.raw())?) }
+        if walker.shared is .None { walker.shared = .Some(SharedChanges.read(walker.opened.raw(), part.coding)?) }
         let .Some(shared) = std.mem.replace(mut walker.shared, .None) else { return }
         let done = try walker.trace.walk_bundled(shared, walker.opened.raw(), slot, place.entry, part, wanted)
         walker.shared = .Some(move shared)
@@ -700,9 +700,9 @@ priv struct EventRun {
     all: u64
 }
 
-priv fn SharedChanges.read(raw: [u8]) -> SharedChanges fails { Refused } {
+priv fn SharedChanges.read(raw: [u8], coding: Coding) -> SharedChanges fails { Refused } {
     let c = open_section(.Bundle, raw)?
-    let head = BundleHead.read(mut c)?
+    let head = BundleHead.read(mut c, coding)?
     let heads = read_chunk_heads(mut c)?
     let shared = SharedChanges { head, chunks: [], snapshots: c.position(), runs: [], hours: [], masks: [] }
     for held in shared.head.columns { c.skip(held.snapshot_bytes)? }
