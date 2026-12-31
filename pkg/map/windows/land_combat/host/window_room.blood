@@ -381,7 +381,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
     room.note("known", mut clock)
     if given.gives_way() { return made }
     if ask.selection is .Naval(battle) { room.know_sea(battle) }
-    if ask.selection is .Land(_) { room.know_tactics(given.world) }
+    if ask.tactics && ask.selection is .Land(_) { room.know_tactics(given.world) }
     made.lacks_tactics = ask.selection is .Land(_) && !ask.tactics
     let wants_scripts = ask.tactics && map.windows.land_combat.wants_scripts(ask.selection) || map.windows.regions.wants_scripts(map.cards.RowsGiven { world: given.world, frame: room.rows.frame, links: room.rows.links }, given.viewer.ours, ask.selection)
     room.note("tactics", mut clock)
