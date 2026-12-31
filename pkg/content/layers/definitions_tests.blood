@@ -38,6 +38,23 @@ test "a kept reader of today's numbers cannot decide a past campaign's rule" {
     }
 }
 
+test "only files that were mounted for no recording are those of the map before any campaign" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-for-start")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, packed) = recorded_in(root)?
+        let recorded = mounted_again(root, identity, packed)?
+        defer { let _ = recorded.close() }
+        let memory = Memory.new()
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache" }
+        let (start, _) = gather_start(options, [], Stop.new(), mut memory)?
+        defer { let _ = start.close() }
+        assert start.is_for_start() && !recorded.is_for_start()
+    }
+}
+
 test "what was made with a campaign's doubts inside is not kept for another campaign" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-doubt-inside")?
