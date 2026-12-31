@@ -78,7 +78,7 @@ pub linear struct LiveMap {
     /// The kinds of window of which none was written since the map opened (`LiveMap.ask_ahead`), and how far the still map had come when the first of them was written last.
     ahead: Vec<AheadKind> = AHEAD_KINDS.to_vec()
     ahead_with: Option<map.windows.land_combat.host.StillStamp> = .None
-    /// The hour at which that began, and once all of them are written at the same one, that hour: what a click and its window ask of it lies in their room then, and nobody decodes the whole hour for them.
+    /// The hour at which that began, and once all of them are written at the same one, that hour: what a window asks of it lies in its room then, a click and a card ask for a few rows, and nobody decodes the whole hour for them.
     ahead_from: Option<record.file.RunHour> = .None
     ahead_at: Option<record.file.RunHour> = .None
     /// The designs of planes whose picture the open window lacks, and those that were answered.
