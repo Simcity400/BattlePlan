@@ -21,6 +21,8 @@ pub enum NoTexture {
 
 /// Whether the game itself shows nothing.
 pub fn NoTexture.native_failure(refused: NoTexture) -> bool { !(refused is .Unsupported { .. } | .Undefined { .. } | .Device { .. } | .OverBudget { .. }) }
+/// Whether the file is whole as far as anybody can tell, and only this reader has no picture of it. One that is cut off or says nothing clear is not.
+pub fn NoTexture.is_only_unread(refused: NoTexture) -> bool { refused is .Unsupported { .. } | .Device { .. } | .OverBudget { .. } }
 pub fn NoTexture.why(refused: NoTexture) -> str {
     match refused {
         .Empty => "names no texture"
