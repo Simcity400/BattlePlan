@@ -22,3 +22,19 @@ test "a stand-in distinguishes a disconnected device from an invalidated default
         switched.close(1_000_000_000)
     }
 }
+
+test "a switch during playback waits for both sound and the requested frame count" {
+    provide { std.sys.Host, Native, sys.threads.Native } {
+        let quiet = [0.0f32; 8]
+        let sound = [0.0f32, 0.5f32]
+        let driver = Driver.StandIn(StandIn { leaves_after: 4, wait_for_sound: true, is_paced: false })
+        let late = Output.open(driver, 1_000_000_000)?
+        assert (try late.put(quiet, 1_000_000_000)).is_ok() && !late.lost()
+        assert (try late.put(sound, 1_000_000_000)).is_ok() && late.lost()
+        late.close(1_000_000_000)
+        let early = Output.open(driver, 1_000_000_000)?
+        assert (try early.put(sound, 1_000_000_000)).is_ok() && !early.lost()
+        assert (try early.put(quiet, 1_000_000_000)).is_ok() && early.lost()
+        early.close(1_000_000_000)
+    }
+}

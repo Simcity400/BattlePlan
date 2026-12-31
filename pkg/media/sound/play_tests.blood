@@ -617,7 +617,7 @@ test "a stand-in device captures battle, click, song end and device change" {
         let dev0 = "${folder.path()}/dev-44100.f32"
         let dev1 = "${folder.path()}/dev-48000.f32"
         let driver = window.sound.Driver.Turns([
-            window.sound.StandIn { name: "dev-44100", path: .Some(dev0.clone()), rate: 44100, channels: 2, format: .F32, is_paced: false, leaves_after: 12288 }
+            window.sound.StandIn { name: "dev-44100", path: .Some(dev0.clone()), rate: 44100, channels: 2, format: .F32, is_paced: false, leaves_after: 12288, wait_for_sound: true }
             window.sound.StandIn { name: "dev-48000", path: .Some(dev1.clone()), rate: 48000, channels: 2, format: .F32, is_paced: false }
         ])
         let counts = Vec.filled(cues.kinds(), 0u64)
@@ -651,7 +651,9 @@ test "a stand-in device captures battle, click, song end and device change" {
         let (peak0, rms0) = f32_peak_and_rms(bytes0)
         let (peak1, rms1) = f32_peak_and_rms(bytes1)
         assert all_done
-        assert bytes0.len() >= 12288 * 8 && bytes0.len() % 8 == 0 && peak0 > 0.0f32 && rms0 > 0.0f32
+        assert bytes0.len() >= 12288 * 8
+        assert bytes0.len() % 8 == 0
+        assert peak0 > 0.0f32 && rms0 > 0.0f32
         assert bytes1.len() > 0 && bytes1.len() % 8 == 0 && peak1 > 0.0f32 && rms1 > 0.0f32
     }
 }
@@ -701,8 +703,8 @@ test "default device switch reports stream invalidated and unplug reports unavai
         match move scores.send(move score) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
         let (p0, p1, p2) = ("${folder.path()}/d0.f32", "${folder.path()}/d1.f32", "${folder.path()}/d2.s16")
         let driver = window.sound.Driver.Turns([
-            window.sound.StandIn { name: "Headphones", path: .Some(p0.clone()), rate: 44100, channels: 2, format: .F32, is_paced: true, leaves_after: 4096, lost_kind: .Invalidated }
-            window.sound.StandIn { name: "Speakers", path: .Some(p1.clone()), rate: 48000, channels: 2, format: .F32, is_paced: true, leaves_after: 4096, lost_kind: .Unavailable }
+            window.sound.StandIn { name: "Headphones", path: .Some(p0.clone()), rate: 44100, channels: 2, format: .F32, is_paced: true, leaves_after: 4096, wait_for_sound: true, lost_kind: .Invalidated }
+            window.sound.StandIn { name: "Speakers", path: .Some(p1.clone()), rate: 48000, channels: 2, format: .F32, is_paced: true, leaves_after: 4096, wait_for_sound: true, lost_kind: .Unavailable }
             window.sound.StandIn { name: "USB DAC", path: .Some(p2.clone()), rate: 48000, channels: 2, format: .S16, is_paced: false }
         ])
         let counts = Vec.filled(cues.kinds(), 0u64)
