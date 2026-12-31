@@ -15,8 +15,6 @@
 
 BattlePlan records your campaign while you play. Afterwards you can watch the whole war again on the map, see it from any country's side, and look at charts of your armies, industry and economy.
 
-You can also test a fleet in the **Naval Simulator** before you build it in the game.
-
 BattlePlan is in early alpha, so expect bugs.
 
 ## Install
