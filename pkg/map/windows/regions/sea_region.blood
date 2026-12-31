@@ -418,6 +418,7 @@ priv fn Sea.terrain_text(sea: Sea, mut dropped: Vec<str>) -> str fails { content
     let .Some(own) = sea.content() else { fail map.cards.refused("region ${sea.area} is absent from the content stack") }
     // Here the name counts letter by letter: one that is spelled otherwise is the ocean.
     let name = "ocean"
+    if own.waters()? is .Some(word) { sea.desk.world.basis().terrain_rules.key(word)? }
     if own.waters()? is .Some(named) && sea.desk.world.basis().terrain.categories.any({ kind => kind.name.view_of() == std.bytes.of_str(named).view_of() }) { name = named.clone() }
     let ground = ground_of(sea.desk)
     map.cards.told(try sea.desk.frame.check_complete(.Countries))?

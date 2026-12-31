@@ -170,6 +170,7 @@ priv fn Sea.sky_hover(sea: Sea, battle: Battle, area: Option<u32>, mut dropped: 
     for at in joined { if !shares_sky(battle.ships[at].weapon_context, first) { fail refused("ship-at-battle-province weather and night inputs disagree") } }
     if sea.desk.definitions.gap() is .Some(why) { fail content.Refused { why } }
     let seas = lent(sea.part.seas)?
+    sea.basis().terrain_rules.key(std.text.from_utf8_lossy(first.terrain_name))?
     let prefix = seas.prefix(sea.words(), sea.basis().terrain, first.terrain_name, sea.desk.definitions, sea.desk.viewing_tag(), mut dropped)?
     sky_text(sea.words(), prefix, sky_block(first, false)?, sky_block(first, true)?, active_weathers(sky), sea.desk.definitions)?
 }

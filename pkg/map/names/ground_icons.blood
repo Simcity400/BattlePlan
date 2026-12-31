@@ -255,6 +255,8 @@ priv fn resources_or_why(basis: map.world.Basis, layers: content.layers.Layers, 
 }
 
 priv fn resource_rules(basis: map.world.Basis, layers: content.layers.Layers, mut notes: Vec<str>) -> ResourceRules needs { map.world.Loading } fails { content.Failure } {
+    // One that no file has today would be missing from the list without a word, so all of them have to be the campaign's.
+    if layers.name_doubts().differs(["common/resources"]) is .Some(why) { fail content.Failure.content(why) }
     let (resources, told) = content.names.resources.read(layers)?
     let own = map.base.sight.ResourceContent.of(resources, basis.rules)?
     let rules = ResourceRules {
