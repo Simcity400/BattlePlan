@@ -240,6 +240,9 @@ fn Picture.holds_hooks(mut picture: Picture) {
 /// The keys of those that differed though no hook had told of them. Mostly none, and for the log and the status.
 pub fn Picture.unheard(picture: Picture) -> [u64] from { picture } { picture.unheard.view_of() }
 
+/// The same for a unit that has a rule of its own for what it needn't compare, and has found one that broke it.
+pub fn Picture.breaks_rule(mut picture: Picture, key: u64) { picture.unheard.push(key) }
+
 /// For what is due once a day: see the head of this file.
 pub fn Picture.beside(name: str) -> Picture {
     let picture = Picture.new(name)

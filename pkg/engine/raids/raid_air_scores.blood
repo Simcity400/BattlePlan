@@ -352,12 +352,17 @@ pub fn ScoreRoots.turn(roots: ScoreRoots, hour: i32) -> Vec<u32> fails { engine.
     let phase = phase_of(hour, roots.period)?
     [slot.to_u32() for slot in 0..roots.areas.len() if is_updated(roots.areas[slot], slot, phase)]
 }
+/// Within so many hours each region has had its turn.
+pub fn ScoreRoots.hours_of_a_round(roots: ScoreRoots) -> u64 { std.num.max(roots.period, 1).to_u64() }
 pub fn ScoreRoots.all(roots: ScoreRoots) -> Vec<u32> { [slot.to_u32() for slot in 0..roots.areas.len() if roots.areas[slot].present] }
 /// Whether the region has a row for each country, also where nothing is in it.
 pub fn ScoreRoots.is_last(roots: ScoreRoots, slot: u32) -> bool { slot.to_u64() == roots.last }
 pub fn ScoreRoots.countries_in_all(roots: ScoreRoots) -> u64 { roots.countries.len() }
 /// Where the scores of the countries in a region lie.
 pub fn ScoreRoots.scores(roots: ScoreRoots, slot: u32) -> Vec<u64> { [country.data + slot.to_u64() * AirScore.STRIDE for country in roots.countries] }
+
+/// How many pools of wings each country has, as four bytes at these places. Nobody flies a mission without a wing, and each wing is in a pool.
+pub fn ScoreRoots.pools(roots: ScoreRoots) -> Vec<u64> { [country.address + engine.world.StrategicAir.POOLS.offset + engine.memory.List.COUNT.offset for country in roots.countries] }
 
 /// A score, and the parts of it that are read alone when not all of it can be.
 pub const ScoreRoots.SCORE_BYTES: u64 = SCORE_BYTES
