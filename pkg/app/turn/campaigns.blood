@@ -990,7 +990,7 @@ priv fn App.has_missed(mut a: App, at: u64, why: str) needs { Drawing } {
 priv fn still_showing(path: str, why: str) -> str { "BattlePlan is still showing the last readable save of $path. $why" }
 /// A move already checks the file, and an opening will bring another revision. Neither needs a timer while it runs.
 priv fn App.can_look(a: App, held: Held) -> bool {
-    if held.is_looked_at || !(held.is_superseded || held.was_live || held.missed > 0) { return false }
+    if held.is_looked_at { return false }
     a.state.campaigns().slot(held.role) is .Some(slot) && slot.open_now() is .Some(open) && open.following.is_none() && open.moving.is_none()
 }
 /// Any open live recording needs the recorder to publish between pauses, including during a comparison.
@@ -1002,7 +1002,7 @@ priv fn App.show_live_hours(a: App) needs { Errands } {
     }
     Errands.order(.Showing(move folders))
 }
-/// About once a second while the recorder writes or might resume, and at once when a question found the file rewritten, unless the last look has just missed.
+/// About once a second, for the recorder may go on with a campaign that was finished when it was opened, and at once when a question found the file rewritten, unless the last look has just missed.
 priv fn App.look_at_file(mut a: App, at: u64) needs { Drawing } {
     if !a.can_look(a.own.held[at]) { return }
     if !(a.own.held[at].is_superseded && a.own.held[at].missed == 0) && a.clock.now - a.own.held[at].looked_at < LOOK_EVERY { return }
@@ -1034,8 +1034,11 @@ fn App.has_looked(mut a: App, of: Of, news: campaign.open.News, mut queue: Vec<s
     let .Some(slot) = a.state.campaigns().slot(of.role) else { return }
     let .Some(open) = slot.open_now() else { return }
     if open.recording.revision != of.revision || open.recording.id != of.recording || open.recording.path != of.path || slot.awaited().is_some() { return }
+    let was_superseded = a.own.held[at].is_superseded
     a.own.held[at].is_superseded = false
     let about = about_following(of.role)
+    // Nobody waits for more of a finished one, and what is open of it stays readable.
+    if news is .Away { .. } && !a.own.held[at].was_live && a.own.held[at].missed == 0 && !was_superseded { return }
     if news is .Away { why } {
         a.books.answering.doubt(of.path.text)
         if open.lost { return }

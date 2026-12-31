@@ -82,19 +82,24 @@ fn Trees.ship(trees: Trees, row: record.tables.domains.land.NavalCombatShipRow, 
 /// breakdown(words, nodes, definitions.row(index)?, 100_000, "  ", .Some(cards.labels))?       // "  Admiral: +5%\n"
 /// ```
 pub fn breakdown(words: map.windows.land_combat.texts.Wording, nodes: [game.values.modifier_breakdown.Node], definition: record.tables.domains.politics.ModifierDefinitionRow, scale: i64, prefix: str, labels: Option<view map.base.RecordedLabels>) -> str fails { content.Refused } {
+    breakdown_at(words, nodes, definition, scale, 2, prefix, labels)?
+}
+
+/// As in `breakdown`, with the window's limit on decimal places. The modifier can specify fewer.
+pub fn breakdown_at(words: map.windows.land_combat.texts.Wording, nodes: [game.values.modifier_breakdown.Node], definition: record.tables.domains.politics.ModifierDefinitionRow, scale: i64, precision: i32, prefix: str, labels: Option<view map.base.RecordedLabels>) -> str fails { content.Refused } {
     if nodes.is_empty() { return "" }
-    script.texts.breakdown(nodes, -1, prefix, "", { node => leaf_text(words, node, definition, scale, labels)? }) catch {
+    script.texts.breakdown(nodes, -1, prefix, "", { node => leaf_text(words, node, definition, scale, precision, labels)? }) catch {
         record.Invalid { why } => fail content.Refused { why }
         _ => ?
     }
 }
-priv fn leaf_text(words: map.windows.land_combat.texts.Wording, node: game.values.modifier_breakdown.Node, definition: record.tables.domains.politics.ModifierDefinitionRow, scale: i64, labels: Option<view map.base.RecordedLabels>) -> str fails { content.Refused } {
+priv fn leaf_text(words: map.windows.land_combat.texts.Wording, node: game.values.modifier_breakdown.Node, definition: record.tables.domains.politics.ModifierDefinitionRow, scale: i64, precision: i32, labels: Option<view map.base.RecordedLabels>) -> str fails { content.Refused } {
     let text = ""
     if labels is .Some(own) {
         let name = own.text(words.texts, node.name, "naval modifier source")?
         text = words.checked(name) catch { content.Refused { why } => fail content.Refused { why: "naval modifier source holds $why" } }
     }
     if !text.is_empty() { text.push(": ") }
-    text.push(map.windows.land_combat.texts.value_text(words, definition, times(node.value, scale), 2, false, false)?)
+    text.push(map.windows.land_combat.texts.value_text(words, definition, times(node.value, scale), precision, false, false)?)
     text
 }

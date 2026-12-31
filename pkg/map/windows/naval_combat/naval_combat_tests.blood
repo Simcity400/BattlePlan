@@ -38,6 +38,20 @@ test "naval reports group sunk ships of the same country in the order first seen
     assert (try report_groups(ships, 12, links)) is .Err(_)
 }
 
+test "an energy source shows one decimal, limited by the modifier, and other windows can show two" {
+    let texts = few_texts()?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    let definition = record.tables.domains.politics.ModifierDefinitionRow {
+        index: 1, token: 0, name_key: [], postfix_key: [], argument: [], flags: game.values.modifiers.PERCENT_TIMES_HUNDRED
+        category_mask: 1, feature_selector: 0, precision: 2, eligibility: 0
+    }
+    let nodes = [game.values.modifier_breakdown.Node { children: 0, name: [], value: -15_000 }]
+    assert breakdown_at(words, nodes, definition, 200_000, 1, "", .None)? == "\u{11}G-30.0%\u{11}!"
+    assert breakdown(words, nodes, definition, 200_000, "", .None)? == "\u{11}G-30.00%\u{11}!"
+    definition.precision = 0
+    assert breakdown_at(words, nodes, definition, 200_000, 1, "", .None)? == "\u{11}G-30%\u{11}!"
+}
+
 test "a ship is told with its flag, state, strength and hits" {
     let texts = few_texts()?
     let words = map.windows.land_combat.texts.Wording.bare(texts)

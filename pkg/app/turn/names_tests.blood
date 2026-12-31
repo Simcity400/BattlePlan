@@ -1465,6 +1465,52 @@ test "only damage to the open revision is announced and a later reply keeps its 
     }
 }
 
+test "live recording: a campaign that was finished when it was opened is looked at each second, and goes on when the recorder does" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file.slice(0, 661))?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (token, _, _) = opened(mut own, works, orders, making, false, .None)
+            own.own.held[0].was_live = false
+            own.own.held[0].is_looked_at = false
+            own.own.held[0].looked_at = own.clock.now
+            own.follow_campaigns()
+            let is_early = !own.own.held[0].is_looked_at && own.next_look() == .Some(1.0)
+            own.clock.now += 1.0
+            own.follow_campaigns()
+            let is_asked = own.own.held[0].is_looked_at
+            let about = own.own.held[0].campaign.about(campaign.open.ToldByContent {})
+            let of = Of { role: ROLE, token, recording: about.id.clone(), revision: about.revision.clone(), path: about.path.clone() }
+            // Its file is away: what is open of it stays, and nobody hears of it.
+            let queue: Vec<settings.app.AppEvent> = []
+            own.has_looked(of, .Away { why: "the drive is gone" }, mut queue)
+            // At rest three looks that bring nothing draw no picture, and the one that brings a save does.
+            let inbox = Inbox.new()
+            let pictures: Vec<bool> = []
+            let looks: Vec<campaign.open.News> = [.Nothing, .Away { why: "the drive is gone" }, .Nothing, .Saved]
+            for news in move looks {
+                own.clock.is_due = false
+                inbox.put(.Looked { of: of.clone(), news })
+                let _ = own.take_in(inbox, MapStill.none())
+                pictures.push(own.clock.is_due)
+            }
+            inbox.close()
+            let is_quiet = queue.is_empty() && own.own.held[0].missed == 0 && own.state.notices().about(about_following(ROLE)) is .None
+            let goes_on = sent(works) is .Some(ask) && ask.follows is .Some(_)
+            own.close()
+            assert is_early && is_asked && is_quiet && goes_on
+            assert pictures == [false, false, false, true]
+        } }
+        host.close()
+        works.release()
+        orders.release()
+        making.close_drain { move left => left.discard() }
+    }
+}
+
 test "live recording: a newer state that cannot be opened keeps the campaign, is tried again, and is told only when it goes on failing" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
