@@ -473,7 +473,7 @@ priv fn check_parts(ask: OpeningAsk, known: campaign.open.Known, sounds: std.syn
                 if stop.is_asked() || parent.is_asked() { return false }
                 std.sys.Clock.sleep(std.time.millis(CHECK_PAUSE_MS))
             }
-            while inbox.order.gives_way() {
+            while inbox.order.gives_way() || !sys.process.memory_fits(map.view.ROOM_BESIDE) {
                 if stop.is_asked() || parent.is_asked() { return false }
                 std.sys.Clock.sleep(std.time.millis(50))
             }
@@ -885,6 +885,11 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
         // The scripts next, for the raids of the map's hour or for the names on the page.
         let needs_scripts = keeping.needs_scripts && !has_read_scripts && !own.lacking([facts.kit.ContentPart.Scripts]).is_empty()
         let has_ready = keeping.has_ready()
+        // Beside the parts of a map only where there is room for both. Its end is told by nobody.
+        if needs_scripts && !has_ready && inbox.is_reading_parts() && !sys.process.memory_fits(ROOM_FOR_SCRIPTS) {
+            pause(stops, { => orders.len() == 0 && inbox.is_reading_parts() })
+            continue
+        }
         if !has_ready && !(is_weighed && !files.is_compared()) && !goes_on_reading(keeping.gives_way, needs_scripts) {
             let .Some(order) = (try orders.recv()).ok() else { return .Over }
             keeping.hear(order)
@@ -971,6 +976,8 @@ priv fn tell_finding(given: LaneGiven) -> bool {
     given.ask.say_of_files(.Compared(found), given.inbox)
     true
 }
+/// What the scripts take while they are read, some 200 MB, and what the parts of a map take meanwhile.
+priv const ROOM_FOR_SCRIPTS: u64 = 400 << 20
 /// Whether a keeper whom nobody has asked for anything goes on reading. While he gives way to a map he reads only the scripts: the raids of its hour are worked out by them.
 fn goes_on_reading(gives_way: bool, needs_scripts: bool) -> bool { !gives_way || needs_scripts }
 /// Gives what is read so far to the lanes and the maker, and only then to the app: as soon as the app has it, it asks the maker for the findings that waited for it (`App.follow_lacking`), and one that is

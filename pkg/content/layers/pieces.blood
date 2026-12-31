@@ -66,13 +66,15 @@ struct DeferredLeaf { name: Vec<u8>, asked: Vec<Asked>, tail: Vec<u8> }
 pub fn Mount.walked(mount: Mount) -> view content.map.raster.WalkedOnce from { mount } { mount.pieces.walked }
 /// Whether what is made now waits for the words of the installed game's program (`keep_later`).
 pub fn Mount.is_deferred(mount: Mount) -> bool { mount.pieces.held.with { mut held => held.is_deferred } }
-fn Mount.wait_for_words(mount: Mount, move one: Deferred) {
+fn Mount.wait_for_words(mount: Mount, move one: Deferred) needs { sys.files.Native } {
+    if !mount.has_room_to_wait() { return }
     let own: Vec<Deferred> = [one]
     mount.pieces.held.with { mut held => for waiting in move std.mem.replace(mut own, []) { held.deferred.push(waiting) } }
 }
 /// Has a file written later. A whole piece that was to come to the same place, because somebody read the same twice, says the same. Of parts the new ones
 /// of both readers are written.
-fn Mount.wait(mount: Mount, move one: Waiting) {
+fn Mount.wait(mount: Mount, move one: Waiting) needs { sys.files.Native } {
+    if !mount.has_room_to_wait() { return }
     let own: Vec<Waiting> = [one]
     mount.pieces.held.with { mut held =>
         for other in held.waiting {
@@ -82,6 +84,14 @@ fn Mount.wait(mount: Mount, move one: Waiting) {
         held.waiting.retain { other => other.path != own[0].path }
         for waiting in move std.mem.replace(mut own, []) { held.waiting.push(waiting) }
     }
+}
+/// As much as the hours of the map leave (`map.view.ROOM_BESIDE`).
+priv const ROOM_LEFT: u64 = 200 << 20
+/// A first opening has some 100 MB waiting, for nobody but the next one. Where the system would not promise much more all of it is let go, and the next opening makes it anew: an allocation that is refused ends the program.
+fn Mount.has_room_to_wait(mount: Mount) -> bool needs { sys.files.Native } {
+    if sys.files.memory_fits(ROOM_LEFT) { return true }
+    let _ = mount.pieces.held.with { mut held => (std.mem.replace(mut held.waiting, []), std.mem.replace(mut held.deferred, [])) }
+    false
 }
 fn Pieces.new(untidy: str) -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld { untidy: untidy.clone() }), found: std.sync.Latch.new(1), walked: content.map.raster.WalkedOnce.new(), gives_way: std.sync.Atomic.new(false) } }
 /// For the same installation with its layers in another order: what is made of that is kept in the same folder, in files of its own.
@@ -432,6 +442,7 @@ priv fn Mount.write_waiting(mount: Mount, clear_made: bool) -> Vec<str> needs { 
         held.live_stamps = Map.new()
         held.folder_same = Map.new()
     }
+    let _ = mount.has_room_to_wait()
     mount.settle_deferred()
     let waiting: Vec<Waiting> = mount.pieces.held.with { mut held =>
         if clear_made { held.made = [] }

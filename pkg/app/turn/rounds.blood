@@ -571,7 +571,9 @@ priv fn read_all_parts(given: map.world.LoadGiven, order: [Vec<map.world.Step>],
         let relief: std.sync.Mutex<Vec<map.world.Relief>> = std.sync.Mutex.new([])
         let load = map.world.LoadGiven { relief: .Some(relief), ..given }
         provide { HeldParts(inbox.holds, layers_hold_step(order)) } { signs.read_in_turn(given.basis.mount, inbox, { =>
+            inbox.tell_parts(true)
             let read = try map.world.read_in_order(load, order, raw)
+            inbox.tell_parts(false)
             inbox.marks.end(begun, { => "parts of the map: ${std.text.join([told_steps(steps) for steps in order], "; ")}" })
             read
         }, { steps =>
