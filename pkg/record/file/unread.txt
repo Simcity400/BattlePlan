@@ -157,6 +157,7 @@ pkg/map/view/held.blood Held.read_past Held.past_found Held.past_part Held.raids
 pkg/map/view/held.blood Held.anew: none, and read_newer tries it again a second later
 pkg/map/view/held.blood Held.step_read near_of: Held.read_if asks the file behind them
 pkg/map/view/next_hour.blood NextHour.work NextHour.work_texts: MapJob.run marks the whole reply unread (JobWhat.reads_hours). LiveMap.accept drops the hour, the map goes on without it and asks again
+pkg/map/view/beside.blood NextHour.work_beside: part of NextHour.work, whose whole reply MapJob.run marks unread; a led view without its part is late alone
 pkg/map/cards/rosters.blood AirRosters.near: MapJob.run asks the file behind the job and lets go of everything the bench keeps
 pkg/map/cards/rosters.blood AirRosters.read RosterList.read RosterStretch.append RosterStretch.read hours_of_change: in the bench of a click MapJob.run lets go of it
 pkg/map/raids/memory.blood RaidMemory.follow RaidMemory.follow_run RaidMemory.follow_unless Sources.bring Sources.refresh: Held.read_past asks the file behind it
@@ -316,7 +317,8 @@ pkg/app/turn/laying.blood App.ask_grounds App.glide_widgets App.lay_page App.res
 pkg/app/turn/lending.blood App.copy_of App.finish_lending App.hand_over App.lend_film App.lend_held App.lend_out App.lend_to App.take_hand: delegates to the respective jobs, whose replies hold the refusals
 pkg/app/turn/library.blood edit names_of read_and_answer read_library recordings_in rename set_flag: read_heads returns a result for each file including its refusal
 pkg/app/turn/library.blood parts_found parts_of: parts_among has no answer for that file then, nothing is kept of it, and the next look at the folder asks again
-pkg/app/turn/live.blood App.do_map App.finish_map_ahead App.follow_grab App.follow_map_choices App.frame_map App.hear_map App.lay_out_map App.lose_map App.map_ask App.map_fault App.map_first App.map_has_failed App.map_second App.point_window App.read_buttons App.steer_map App.take_answer App.take_live App.take_map_answers App.tell_map_changes App.turn_battle App.turn_battles App.turn_battles_again App.wait_for_sought draw_live go_live take_done: the map job reports MapDone.unread or a table unreadable at the shown hour
+pkg/app/turn/live.blood App.do_map App.finish_map_ahead App.follow_grab App.follow_map_choices App.frame_map App.hear_map App.lay_out_map App.lose_map App.map_ask App.map_fault App.map_first App.map_has_failed App.map_second App.point_window App.read_buttons App.steer_map App.take_answer App.take_live App.take_map_answers App.tell_map_changes App.turn_battle App.turn_battles App.turn_battles_again App.wait_for_sought draw_live go_live take_done App.own_map_first App.tell_own_change: the map job reports MapDone.unread or a table unreadable at the shown hour
+pkg/app/turn/beside.blood App.choose_leader App.drop_maps_beside App.hear_maps_beside App.map_beside_first App.maps_beside_first App.maps_beside_second App.tell_changes_beside Maps.take_beside_answer draw_beside hide_beside: the map job reports MapDone.unread or a table unreadable at the shown hour
 pkg/app/turn/opening.blood check_parts fill_alone go_on_making hand_on keep_campaign keep_round make_campaign make_started name_line tell_groups tend_campaign tend_campaign_with: opening reports the missing content or the refusal for each widget
 pkg/app/turn/opening.blood report_mods: only reports mod checks on a mounted stack and reads no recording
 pkg/app/turn/over.blood App.write_over_map: delegates to the respective jobs, whose replies hold the refusals
@@ -351,6 +353,7 @@ pkg/map/input/turning.blood LiveMap.lay_out LiveMap.turn lay_beside: MapJob.run 
 pkg/map/view/coming.blood Coming.ready View.awaits_options: the layers get Standing.Unreadable for the affected hour only
 pkg/map/view/held.blood look_at: Held.read_past checks the file and the step is tried again
 pkg/map/view/hour_slot.blood HourSlot.build_waiting HourSlot.turn HourSlot.turn_later: the layers get Standing.Unreadable for the affected hour only
+pkg/map/view/beside.blood HourSlot.turn_led: hands on to HourSlot.turn and HourSlot.turn_later, where the layers get Standing.Unreadable for the affected hour only
 pkg/map/view/next_hour.blood HourSlot.turn_on HourSlot.goal_for HourSlot.look_near HourSlot.take_near HourSlot.take_next: the layers get Standing.Unreadable for the affected hour only
 pkg/map/view/next_hour.blood comes_to: false keeps the previous picture when the requested hour could not be read
 pkg/map/view/passed_hours.blood show: the layers get Standing.Unreadable for the affected hour only
