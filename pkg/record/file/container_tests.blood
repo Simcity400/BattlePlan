@@ -194,12 +194,12 @@ test "a finished revision is counted as damaged whatever was damaged of its foot
             let footer = end - FOOTER_BYTES
             let is_last = end == file.len()
             // Each set of the four fields: where the root lies, how long it is, its digest and the mark.
-            for damaged in 1u64..16 {
-                if !is_last && damaged != 12 && damaged != 15 { continue }
+            for hit in 1u64..16 {
+                if !is_last && hit != 12 && hit != 15 { continue }
                 for place in 0u64..8 {
                     if !is_last && place != 7 { continue }
                     let hurt = file[..end].to_vec()
-                    for (field, at) in [(1u64, 0u64), (2, 8), (4, 16), (8, 32)] { if damaged & field != 0 { hurt[footer + at + place] ^= 0x20 } }
+                    for (field, at) in [(1u64, 0u64), (2, 8), (4, 16), (8, 32)] { if hit & field != 0 { hurt[footer + at + place] ^= 0x20 } }
                     let told = opened_at(move hurt, false)?
                     assert if previous == 0 { told == damaged("every completed revision", "failed its integrity check").text() } else { told == "$previous 1" }
                     cases += 1

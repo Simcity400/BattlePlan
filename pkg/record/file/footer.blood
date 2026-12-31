@@ -64,7 +64,7 @@ const MORE_SEARCHES: u64 = 3
 
 fn newest_root(fd: std.os.Fd) -> Newest needs { std.sys.Fs } fails { Refused } { searched_again { => try { find_root(fd, size_of_file(fd)?)? } }? }
 
-/// Searches again when the file ended early: the recorder may cut it shorter during the search.
+/// Searches again when the file ended early: the recorder may cut it shorter during the search, or end a commit.
 @inline
 fn searched_again(search: () -> Result<Newest, Refused>) -> Newest fails { Refused } {
     let left = MORE_SEARCHES
@@ -148,6 +148,9 @@ priv fn root_at(fd: std.os.Fd, bytes: [u8], start: u64, newest: u64) -> Option<u
     if !is_finished || root.revision <= newest { return .None }
     let .Some(held) = root.shortest() else { return .None }
     if held.offset < HEADER_BYTES || held.end() > start || check_of(read_at(fd, held.offset, held.stored.to_u64())?) != held.check { return .None }
+    // Somebody ended the commit since the search came by.
+    let footer = Footer.at(bytes, long, start + long + FOOTER_BYTES)
+    if has_magic(bytes, long) && footer.fits() && footer.digest == digest_of(bytes[..long]) { fail .CutShort }
     .Some(long)
 }
 

@@ -221,10 +221,13 @@ pub fn Container.still_holds(container: Container) -> bool needs { std.sys.Fs } 
 }
 
 /// Whether `file` ends where it did when this was opened, and this is its newest revision. Whatever a sync program or a restored copy appended since holds hours that nobody has read.
-fn Container.is_newest_of(container: Container, file: std.os.Fd) -> bool needs { std.sys.Fs } fails { Refused } {
+/// To be asked right before something is cut off or taken away, with nothing in between.
+pub fn Container.is_newest_of(container: Container, file: std.os.Fd) -> bool needs { std.sys.Fs } fails { Refused } {
     if size_of_file(file)? != container.searched { return false }
     let now = find_root(file, container.searched)?
-    now.footer.end == container.length && now.footer.digest == container.digest && now.damaged_roots == 0
+    let is_same = now.footer.end == container.length && now.footer.digest == container.digest && now.damaged_roots == 0
+    // Once more, because the search takes time and looks no further than the length it was given.
+    is_same && size_of_file(file)? == container.searched
 }
 
 /// Tells what looks like damage by its name when it is only the recorder that wrote the file anew.

@@ -115,6 +115,39 @@ test "a discard after a name exchange uses and releases only the opened revision
     }
 }
 
+/// Somebody puts a later state into the file as soon as the revision that ends at `kept` is looked for.
+priv layer GrowsAtRead(path: str, kept: u64, later: Vec<u8>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at + count == kept && std.sys.Fs.size(fd)? < later.len() {
+            let other = std.sys.Fs.open(path, .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move other)
+            let _ = std.sys.Fs.write_at(other, 0, later)?
+        }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+test "a discard leaves everything when a later state comes in after the recording was taken" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let folder = std.r#test.TempDir.with_prefix("later")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+        let kept = record.session.Newest.of(path)?.revision
+        let expected = revise(path, Added { named: [("map-looks.test", [4])], ..Added.nothing() })?.revision
+        let taken = std.sys.Fs.read(path)?
+        let newest = revise(path, Added { named: [("map-looks.test", [5])], ..Added.nothing() })?.revision
+        let later = std.sys.Fs.read(path)?
+        assert later.len() > taken.len() && later[..taken.len()] == taken.view_of()
+        std.sys.Fs.write(path, taken)?
+        let done = provide { GrowsAtRead(path.clone(), kept.length, later.clone()) } { try discard_tail(path, expected, kept, .None) }
+        assert done is .Err(why) && why.text() == "the recording changed; nothing discarded"
+        assert std.sys.Fs.read(path)? == later && record.session.Newest.of(path)?.revision == newest
+    } }
+}
+
 test "what a cut off upgrade left goes with the next look at the folder, and nothing else does" {
     provide { std.sys.Host } { provide { publish.Outside } {
         let room = std.r#test.TempDir.with_prefix("cleared")?
