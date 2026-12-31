@@ -137,12 +137,14 @@ test "a script takes its turns and hands on what waits for them" {
         assert staged("[\"hold-pool\",\"release-pool\",{\"resize\":[640,400]}]", true, Wanted {}) == ["hold pool true", "hold pool false", "resize 640", "finish"]
     }
 }
-test "beats keep real time: no more turns than beats, and a beat that has passed is lost" {
+test "four beats of twenty milliseconds give four turns in eighty milliseconds" {
     provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
-        let began = std.sys.Clock.now()
-        let done = staged("[{\"beats\":{\"count\":4,\"dt\":0.02}}]", true, Wanted {})
-        let turns = done.len() - 1
-        assert done[turns] == "finish" && turns >= 1 && turns <= 4 && std.sys.Clock.now() - began >= turns * 20_000_000
+        provide { std.sys.Clock.Test } {
+            let began = std.sys.Clock.now()
+            let done = staged("[{\"beats\":{\"count\":4,\"dt\":0.02}}]", true, Wanted {})
+            assert done.len() == 5 && done[4] == "finish"
+            assert std.sys.Clock.now() - began == 80_000_000
+        }
     }
 }
 test "a press waits until its button stands still" {
