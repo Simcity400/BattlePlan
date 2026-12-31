@@ -1,0 +1,21 @@
+namespace app.turn
+
+priv fn key_of(identity: record.identity.Identity) -> StillKey { StillKey { files: [4; 32], identity: .Some(identity.clone()), installation: 1, game: "G", user: "U", mods: [], quality: 2, compares_later: false } }
+
+test "a campaign from before an update shares the still map, and one with another mod or another game doesn't" {
+    let identity = record.identity.Identity {
+        game_version: "1.20.2", exe_hash: [1; 32], exe_size: 1, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.1.1", collector_hash: [3; 32], verification: .Unchecked
+    }
+    let own = key_of(identity)
+    assert own.serves(own)
+    // Another recorder wrote it, and was less sure of the files.
+    let newer = record.identity.Identity { recorder_version: "0.2.0", collector_hash: [9; 32], verification: .Unverified { reason: "not looked at", launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() }, ..identity.clone() }
+    assert own != key_of(newer) && own.serves(key_of(newer))
+    let modded = record.identity.Identity { mods: [record.identity.Mod { id: "1", display_name: "One", declared_version: "", hash: [5; 32] }], ..identity.clone() }
+    assert !own.serves(key_of(modded))
+    assert !own.serves(key_of(record.identity.Identity { game_version: "1.20.1", ..identity.clone() }))
+    // A mod was saved since, and the map from before stands on.
+    assert own.serves(StillKey { installation: own.installation + 1, ..own.clone() })
+    // The same names with other files in them.
+    assert !own.serves(StillKey { files: [7; 32], ..own.clone() })
+}

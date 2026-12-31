@@ -1,0 +1,415 @@
+/// Maps of other campaigns than the shown one, at the same date.
+///
+/// The still map, the card and the lanes are the round's (rounds.blood) and serve every campaign that was played with the same files. What belongs to a recording and to nothing else is here once for each other campaign of which a map lies on
+/// the page: a hand on its file, its line, its hours in memory, what its files say to scripts, and the state of its shown hour. A job says whose it is (`map.input.MapJob.whose`), and each lane keeps a bench for each.
+///
+/// | | |
+/// |---|---|
+/// | one is opened | beside all rounds (`read_others`): no round waits for it, and the other maps go on |
+/// | it is taken in, and goes on to a newer state of its file | between two rounds (`App.settle_others`) |
+/// | its steps are read | by the round's own reader, one at a time; the campaigns take turns |
+/// | it goes | when its campaign is closed or shows another history, or no widget has a map of it any more |
+///
+/// Each of its maps makes its hours itself (`MapBeside.is_alone`).
+///
+/// **Where memory runs short these give way.** They take none while Windows is short of it, and never more than half of what is free; and when the shown campaign finds none, each lets go of all its hours at once
+/// (`Held.let_go`) and keeps its picture; those around the date come back when there is room (`NewerAsk.lets_go`). They wait by the clock and never on the reader, for the shown campaign's steps are read by it too.
+namespace app.turn
+
+/// Which history of which campaign.
+@derive(Eq)
+struct OtherKey { role: settings.campaigns.Role, recording: settings.campaigns.RecordingId, branch: u64 }
+/// What became of it, for the turns: it is read, it is there, or why there is no map of it.
+@derive(Eq)
+enum OtherState { Asked, There, Refused(str) }
+/// `again_from`: when it is asked once more, in seconds of the clock, for one whose file didn't answer. Its words stand until then.
+struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .None }
+/// Its hours and all that goes with them. `edition`: of the content in `contents`. `asked`: what the hours were asked for last.
+linear struct OtherHours {
+    key: OtherKey
+    hours: StillHours
+    contents: Vec<campaign.content.Content>
+    edition: u64 = 0
+    shelf: record.hour.StateShelf
+    asked: HoursAsked = HoursAsked { options: [], reads: 0 }
+    /// Not before this time, in seconds of the clock, a newer state of its file is tried once more, and a step of its hours behind one that found no memory.
+    newer_from: f64 = 0.0
+    step_from: f64 = 0.0
+    /// It has let go of its hours since the shown campaign found no memory, and whether those around the date are still to come back.
+    has_let_go: bool = false
+    lacks_all: bool = false
+}
+fn OtherHours.close(move own: OtherHours) needs { std.sys.Fs } {
+    let OtherHours { hours, contents, shelf, .. } = move own
+    for one in move contents { one.close() }
+    shelf.close()
+    hours.close()
+}
+/// `base`: what the still map that is there was made of. A campaign that was played with other files gets no map from it.
+struct OtherAsk { key: OtherKey, ask: StillAsk, base: StillKey }
+/// `Not`: with the state of the file that it was opened at, for the recorder may have gone on meanwhile.
+linear enum OtherRead { There { key: OtherKey, hours: StillHours }, Not { key: OtherKey, why: str, revision: Option<record.file.RevisionPlace> } }
+fn OtherRead.close(move read: OtherRead) needs { std.sys.Fs } { match move read { .There { hours, .. } => hours.close(), .Not { .. } => {} } }
+
+/// What is lent of it for one call, as `MapStill.lent` and `MapStill.source` of the shown one.
+@derive(Copy)
+struct OtherStill { key: view OtherKey, lent: app.film.MapLent, source: map.view.Source, files: map.input.MapFiles, own: view OtherHours }
+
+priv const OTHER_FILES: str = "This campaign was played with other mods or another version of the game. Show it by itself to see its map."
+
+/// The task that opens them, for as long as there are rounds.
+fn read_others(asks: std.sync.Channel<OtherAsk>, basis: map.world.Basis, signs: MapSigns, inbox: Inbox) needs { StillReading, sys.process.Native } {
+    while move (try asks.recv()) is .Ok(due) {
+        let from = inbox.marks.begin()
+        let read = read_other(due, basis, signs.other_stops)
+        inbox.marks.end(from, { => "hours of another campaign" })
+        match move signs.other_read.send(move read) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+        inbox.wake()
+    }
+    signs.are_others_over.store(true, .Release)
+    inbox.wake()
+}
+priv fn read_other(due: OtherAsk, basis: map.world.Basis, stops: Stops) -> OtherRead needs { StillReading } {
+    let .Recorded(known, identity) = due.ask.source else { return .Not { key: due.key.clone(), why: "", revision: .None } }
+    let hand = match move (try campaign.open.Hand.open(known, stops.recording)) {
+        .Err(why) => return .Not { key: due.key.clone(), why: why.text(), revision: .Some(known.revision) }
+        .Ok(own) => move own
+    }
+    // A list of files that can't be read says nothing about the mods.
+    let files = match (try files_of(hand.recording)) {
+        .Err(refused) => {
+            hand.close()
+            return .Not { key: due.key.clone(), why: refused.why.clone(), revision: .Some(known.revision) }
+        }
+        .Ok(own) => own
+    }
+    if !due.base.serves(still_key(due.ask, files, .Some(identity))) {
+        hand.close()
+        return .Not { key: due.key.clone(), why: OTHER_FILES.clone(), revision: .None }
+    }
+    let since = hand.recording.container.asked()
+    let hours = first_hours(due.ask, move hand, basis, [])
+    // What it holds of the first hour it would hold for good.
+    if (try hours.hand.recording.container.answered(since)) is .Err(why) {
+        hours.close()
+        return .Not { key: due.key.clone(), why: why.text(), revision: .Some(known.revision) }
+    }
+    .There { key: due.key.clone(), hours: move hours }
+}
+
+// In the turns.
+
+fn MapStill.other(still: MapStill, role: settings.campaigns.Role) -> Option<OtherStill> from { still } {
+    let .Some(all) = still.others else { return .None }
+    for own in all[..] { if own.key.role == role { return .Some(own) } }
+    .None
+}
+/// With what the map of a widget is drawn: of the shown campaign, or of its own.
+fn MapStill.given_for(still: MapStill, key: Option<OtherKey>) -> Option<(map.view.MapGiven, map.view.Source)> from { still } {
+    if key is .Some(own) {
+        let there = still.other(own.role)?
+        return if there.key == own { .Some((there.lent.given, there.source)) } else { .None }
+    }
+    .Some((still.lent?.given, still.source?))
+}
+/// Which history of it is shown. None while it isn't open.
+fn App.other_key(a: App, role: settings.campaigns.Role) -> Option<OtherKey> {
+    let shown = a.state.campaigns().shown_in(role)?
+    .Some(OtherKey { role, recording: shown.recording.id.clone(), branch: shown.branch.id })
+}
+fn App.key_for(a: App, id: settings.pages.PlacementId) -> Option<OtherKey> { a.other_key(a.state.other_campaign(id)?) }
+fn Maps.other_state(maps: Maps, key: OtherKey) -> Option<OtherState> {
+    for own in maps.others { if own.key == key { return .Some(own.state.clone()) } }
+    .None
+}
+/// The same sample at the date of that campaign. None: it has nothing for the date.
+fn App.other_sample(a: App, role: settings.campaigns.Role, sample: game.time.Sample) -> Option<(game.time.Sample, i32)> {
+    let compare = a.state.compare()?
+    if compare.place(role, sample.position) is .Outside { return .None }
+    let shift = compare.offset(role)?
+    let shown = a.state.campaigns().shown_in(role)?
+    .Some((game.time.Sample { branch: shown.branch.id, position: sample.position + shift.to_f64(), ..sample }, shift))
+}
+/// What the widgets with maps of other campaigns say: whose map it is, and why there is none where that is so.
+fn App.say_other_maps(a: App, mut said: CutSaid) {
+    if !(a.state.page() is .Analytics) { return }
+    for id in a.state.maps_of_others() {
+        let .Some(role) = a.state.other_campaign(id) else { continue }
+        let own = dash.page.MapBeside { placement: id, says: a.other_says(role), campaign: if a.state.campaigns().shown_in(role) is .Some(_) { .Some(a.name_beside(role, a.state.campaigns().shown_role() ?? role)) } else { .None } }
+        let widget = std.mem.replace(mut said.widget, .None) ?? dash.page.MapWidget { placement: .None, elsewhere: .Waiting }
+        let known = widget.beside.find_index({ one => one.placement == id })
+        if known is .Some(at) {
+            widget.beside[at].says = own.says.clone()
+            widget.beside[at].campaign = own.campaign.clone()
+        } else { widget.beside.push(own) }
+        said.widget = .Some(move widget)
+    }
+}
+priv const NOT_OPEN: str = "This map\u{2019}s campaign isn\u{2019}t open."
+priv fn App.other_says(a: App, role: settings.campaigns.Role) -> Option<value.body.Body> {
+    if a.state.campaigns().shown_in(role) is .None {
+        let comes = a.state.campaigns().slot(role) is .Some(slot) && slot.state() is .Opening { .. }
+        return .Some(if comes { .Loading { label: .Loading, label_shown: false } } else { .Unavailable { message: NOT_OPEN.clone() } })
+    }
+    let (.Some(sample), .Some(shown), .Some(key)) = (a.state.map_sample(), a.state.campaigns().shown_in(role), a.other_key(role)) else { return .None }
+    if a.other_sample(role, sample) is .None { return .Some(.OutsideRecording { covers: .Some(value.body.Span { first: shown.branch.extent.first, last: shown.branch.extent.last }) }) }
+    if a.own.maps.other_state(key) is .Some(.Refused(why)) { return .Some(.Unavailable { message: why.clone() }) }
+    .Some(a.map_state_body())
+}
+/// Whether the hours of one in sight are still to come.
+fn App.awaits_others(a: App) -> bool { a.wanted_others().any({ key => !(a.own.maps.other_state(key) is .Some(.There) | .Some(.Refused(_))) }) }
+/// The rounds are over, and their hours go: their maps before them.
+fn App.close_other_maps(mut a: App) needs { Drawing } {
+    a.own.maps.others = []
+    if !a.own.screen.is_empty() { a.own.maps.close_others(mut a.own.screen[0].ring) }
+}
+/// Those whose hours a map on the page needs: one that is in sight, or one that is open.
+fn App.wanted_others(a: App) -> Vec<OtherKey> {
+    let out: Vec<OtherKey> = []
+    for at in 0..a.own.maps.beside.len() { if a.own.maps.beside[at].key is .Some(key) && a.other_key(key.role) == .Some(key.clone()) && !out.contains(key) { out.push(key.clone()) } }
+    for id in a.state.maps_beside() { if a.key_for(id) is .Some(key) && !out.contains(key) && a.box_beside(id, .Chrome) is .Some(_) { out.push(key) } }
+    out
+}
+/// Whether something of them waits for the end of the round.
+fn App.has_news_of_others(a: App, still: MapStill, signs: MapSigns) -> bool {
+    if signs.other_read.len() != 0 || signs.other_news.len() != 0 || signs.other_newer.len() != 0 { return true }
+    let all = still.others
+    let wanted = a.wanted_others()
+    for key in wanted { if a.own.maps.other_state(key) is .None || a.own.maps.is_other_due(key, a.clock.now) { return true } }
+    if still.source is .Some(shown) && shown.held.is_put_off() && all is .Some(those) { for own in those[..] { if !own.own.has_let_go { return true } } }
+    let .Some(there) = all else { return false }
+    for own in there[..] {
+        if !wanted.contains(own.key) { return true }
+        if a.place_of(own.key.role) is .Some(at) {
+            if !a.own.held[at].own.is_empty() && a.own.held[at].edition != own.own.edition { return true }
+            if a.clock.now >= own.own.newer_from && own.source.held.may_read_newer() && a.has_newer_other(own.own) { return true }
+        }
+        if !a.own.maps.is_other_asked_alike(own.key, own.own.asked) { return true }
+    }
+    false
+}
+priv fn App.has_newer_other(a: App, own: OtherHours) -> bool { a.place_of(own.key.role) is .Some(at) && a.own.held[at].campaign.recording.container.revision() != own.hours.hand.recording.container.revision() }
+
+// What its maps want of its hours.
+
+fn Maps.other_options(maps: Maps, key: OtherKey) -> Vec<map.layers.run.MapOptions> {
+    let all: Vec<map.layers.run.MapOptions> = []
+    for at in 0..maps.beside.len() { if maps.beside[at].key == .Some(key.clone()) && maps.beside[at].box is .Some(_) && !all.contains(maps.beside[at].live.options()) { all.push(maps.beside[at].live.options().to_owned()) } }
+    all
+}
+priv fn Maps.other_reads(maps: Maps, key: OtherKey) -> map.view.OwnReads {
+    let reads = map.view.OwnReads.nothing()
+    for at in 0..maps.beside.len() { if maps.beside[at].key == .Some(key.clone()) && maps.beside[at].box is .Some(_) { reads = reads.with(maps.beside[at].live.own_reads()) } }
+    reads
+}
+/// Nobody in sight wants nothing else than before.
+fn Maps.is_other_asked_alike(maps: Maps, key: OtherKey, asked: HoursAsked) -> bool {
+    let options = maps.other_options(key)
+    options.is_empty() || options == asked.options && maps.other_reads(key).version == asked.reads
+}
+/// The hours of it that somebody looks at.
+fn App.other_looks(a: App, key: OtherKey, line: record.hour.Line) -> Vec<PastDue> {
+    let out: Vec<PastDue> = []
+    let countries: Vec<u32> = []
+    for at in 0..a.own.maps.beside.len() { if a.own.maps.beside[at].key == .Some(key.clone()) && a.own.maps.beside[at].live.stands().viewer is .Some(slot) && !countries.contains(slot) { countries.push(slot) } }
+    for at in 0..a.own.maps.beside.len() {
+        if a.own.maps.beside[at].key != .Some(key.clone()) || a.own.maps.beside[at].box is .None { continue }
+        let .Some(own) = a.box_beside(a.own.maps.beside[at].id, .Chrome) else { continue }
+        let moves: map.view.PastMoves = if own.sample.playing { .Plays } else { .Rests }
+        if (try map.hour.Moment.of(line, own.sample.hour())) is .Ok(moment) && !out.any({ one => one.at == moment.at && one.moves == moves }) {
+            out.push(PastDue { at: moment.at, countries: countries.clone(), moves, speed: own.sample.hours_per_second })
+        }
+    }
+    out
+}
+/// Whether an hour of it at which a map rests lacks something of the hours before.
+fn App.lacks_other_past(a: App, key: OtherKey, given: map.view.MapGiven, source: map.view.Source) -> bool {
+    a.other_looks(key, source.line).any({ look => look.moves == .Rests && source.held.lacks_shown(source.on, look.ask(given, source.line)) })
+}
+/// The next step of one of them, where one is due. The campaigns take turns, the one that had none for the longest time first.
+fn App.other_step(mut a: App, still: MapStill, gives_way: bool, wants_steps: bool) -> Option<HoursDue> {
+    let .Some(all) = still.others else { return .None }
+    for n in 1..=all.len() {
+        let own = all[(a.own.maps.other_turn + n) % all.len()]
+        if wants_steps { if own.source.held.is_holding_deferred() { own.source.held.resume_holding() } } else if !own.source.held.is_holding_deferred() { own.source.held.defer_holding() }
+        if a.clock.now >= own.own.newer_from && (own.own.lacks_all || own.source.held.may_read_newer()) && a.newer_other(own.own, own.own.lacks_all) is .Some(newer) {
+            a.own.maps.other_turn += n
+            return .Some(HoursDue { whose: .Some(own.key.role), step: .Newer(newer) })
+        }
+        let looks = a.other_looks(own.key, own.source.line)
+        if looks.is_empty() { continue }
+        let asks: Vec<map.view.PastAsk> = [look.ask(own.lent.given, own.source.line) for look in looks]
+        let .Some(due) = own.source.held.due_now(own.source.on, asks, gives_way, a.own.maps.owes_hours && wants_steps) else { continue }
+        if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps) { continue }
+        // One that has given way fills nothing before the shown campaign is served. What the hours before tell takes next to nothing.
+        if due is .Step(_) && (a.clock.now < own.own.step_from || own.own.has_let_go) { continue }
+        a.own.maps.other_turn += n
+        return .Some(HoursDue { whose: .Some(own.key.role), step: match due { .Past(place) => .Past(PastDue { asked_at: .Some(own.source.held.hand_hour()), ..looks[place].clone() }), .Step(step) => .Hold(step) } })
+    }
+    .None
+}
+priv fn App.newer_other(a: App, own: OtherHours, lets_go: bool) -> Option<NewerAsk> {
+    if !lets_go && !a.has_newer_other(own) { return .None }
+    let at = a.place_of(own.key.role)?
+    let line: view record.hour.Line = a.own.held[at].campaign.lines[a.line_shown(at)?]
+    let partial: Option<str> = if a.own.held[at].campaign.records() is .Some(records) { why_partial(records) } else { .None }
+    let hour = if a.state.map_sample() is .Some(sample) && a.other_sample(own.key.role, sample) is .Some(there) { there.0.hour() } else { line.through() }
+    .Some(NewerAsk { known: a.own.held[at].campaign.known(), line: line.to_owned(), hour, partial, lets_go })
+}
+/// Reads it, on the task that reads the steps of the shown campaign too.
+fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, inbox: Inbox) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    let HoursDue { whose, step } = move due
+    for own in others {
+        if whose != .Some(own.key.role) { continue }
+        match move step {
+            .Newer(ask) => match move signs.other_newer.send((own.key.to_owned(), read_newer(ask, own.source.held) { bytes => sys.process.memory_fits(bytes) })) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => close_newer(move item) }
+            .Hold(hold) => { let _ = signs.other_news.send((own.key.to_owned(), own.source.held.read_if(own.source.on, hold) { bytes => !sys.process.memory_is_short() && sys.process.memory_carries(bytes) })) }
+            .Past(past) => {
+                let told = std.sync.Channel.unbounded<map.view.HeldPast>()
+                let news = own.source.held.read_past_telling(own.source.on, past.ask(own.lent.given, own.source.line), std.perf.now_ns() + PIECE_OF_PAST, past.moves == .Rests, told)
+                told.close()
+                told.release()
+                if !news.is_left_out() { let _ = signs.other_news.send((own.key.to_owned(), news)) }
+            }
+        }
+        break
+    }
+    signs.is_reading_hours.store(false, .Release)
+    inbox.wake()
+}
+fn close_newer(move one: (OtherKey, NewerHours)) needs { std.sys.Fs } {
+    let (_, newer) = move one
+    newer.close()
+}
+
+// Between two rounds.
+
+/// Takes in what has come for them, lets go of those that nobody wants, and asks for those that are missing.
+fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut others: Vec<OtherHours>, signs: MapSigns) needs { Drawing } {
+    let wanted = a.wanted_others()
+    for at in 0..others.len() {
+        if !shown.is_put_off() { others[at].has_let_go = false } else if !others[at].has_let_go {
+            others[at].has_let_go = true
+            others[at].lacks_all = true
+            Errands.throw_away(.Hours(let_go_hours(mut others[at].hours)))
+            a.clock.is_due = true
+        }
+    }
+    while move signs.other_read.try_recv() is .Ok(read) {
+        match move read {
+            .Not { key, why, revision } => {
+                // The recorder went on while the file was opened: what it has now is asked for instead.
+                let goes_on = revision is .Some(then) && a.place_of(key.role) is .Some(at) && a.own.held[at].campaign.recording.container.revision() != then
+                if goes_on { a.own.maps.others.retain({ own => own.key != key }) } else {
+                    a.own.maps.note_other(key, .Refused(why))
+                    // A file that didn't answer may do so a little later. Other mods stay other mods.
+                    if revision is .Some(_) { a.own.maps.others[a.own.maps.others.len() - 1].again_from = .Some(a.clock.now + LOOK_EVERY) }
+                }
+            }
+            .There { key, hours: read_ } => if wanted.contains(key) {
+                let hours = move read_
+                // Its maps make their first hour themselves.
+                hours.first = []
+                a.own.maps.note_other(key, .There)
+                others.push_linear(OtherHours { key, hours: move hours, contents: Vec.new_linear(), shelf: record.hour.StateShelf.new(map.input.state_wishes()) })
+            } else {
+                a.own.maps.others.retain({ own => own.key != key })
+                read_.close()
+            }
+        }
+        a.clock.is_due = true
+    }
+    let before = std.mem.replace(mut others, Vec.new_linear())
+    for one in move before {
+        if wanted.contains(one.key) { others.push_linear(move one) } else {
+            let gone = one.key.clone()
+            a.own.maps.others.retain({ own => own.key != gone })
+            one.close()
+        }
+    }
+    a.own.maps.others.retain({ own => wanted.contains(own.key) || own.state == .Asked })
+    while signs.other_news.try_recv() is .Ok((key, news)) {
+        let place: Option<u64> = .None
+        for at in 0..others.len() { if others[at].key == key { place = .Some(at) } }
+        if place is .Some(at) {
+            if news.is_put_off || news.unread is .Some(_) { others[at].step_from = a.clock.now + LOOK_EVERY }
+            if others[at].hours.held.take(news) is .Some(gone) { Errands.throw_away(.Hours(gone)) }
+        }
+        a.clock.is_due = true
+    }
+    while move signs.other_newer.try_recv() is .Ok(one) { a.take_newer_other(shown, mut others, move one) }
+    for at in 0..others.len() {
+        a.take_other_content(mut others[at])
+        let options = a.own.maps.other_options(others[at].key)
+        if options.is_empty() || a.own.maps.is_other_asked_alike(others[at].key, others[at].asked) { continue }
+        let reads = a.own.maps.other_reads(others[at].key)
+        others[at].asked = HoursAsked { options: options.clone(), reads: reads.version }
+        others[at].hours.held.ask_for_all(options, with_.basis.limits)
+        others[at].hours.held.ask_own(reads)
+    }
+    for key in wanted {
+        let is_again = a.own.maps.is_other_due(key, a.clock.now)
+        if a.own.maps.other_state(key) is .Some(_) && !is_again { continue }
+        let .Some(ask) = a.other_ask(key) else { continue }
+        if is_again { for own in mut a.own.maps.others { if own.key == key { own.again_from = .None } } } else { a.own.maps.note_other(key, .Asked) }
+        let _ = signs.other_asks.send(OtherAsk { key: key.clone(), ask, base: with_.base.key.clone() })
+    }
+}
+fn Maps.is_other_due(maps: Maps, key: OtherKey, now: f64) -> bool { maps.others.any({ own => own.key == key && own.again_from is .Some(from) && now >= from }) }
+/// How long until one of them is asked again.
+fn Maps.other_wait(maps: Maps, now: f64) -> Option<f64> {
+    let out: Option<f64> = .None
+    for own in maps.others { if own.again_from is .Some(from) { out = sooner(out, .Some((from - now).max(0.0))) } }
+    out
+}
+priv fn let_go_hours(mut hours: StillHours) -> map.view.HeldBefore { hours.held.let_go(hours.hand.recording) }
+fn Maps.note_other(mut maps: Maps, key: OtherKey, state: OtherState) {
+    maps.others.retain({ own => own.key != key })
+    maps.others.push(OtherSeen { key: key.clone(), state: state.clone() })
+}
+priv fn App.take_newer_other(mut a: App, shown: map.view.Held, mut others: Vec<OtherHours>, move one: (OtherKey, NewerHours)) needs { Drawing } {
+    let (key, newer) = move one
+    a.clock.is_due = true
+    let found: Option<u64> = .None
+    for at in 0..others.len() { if others[at].key == key { found = .Some(at) } }
+    let .Some(at) = found else { return newer.close() }
+    match move newer {
+        .Not { .. } => others[at].newer_from = a.clock.now + LOOK_EVERY
+        .Of(read) => {
+            let HoursLeft { hand: left, before } = move others[at].hours.go_on(move read)
+            Errands.throw_away(.Hand(move left))
+            let .Some(gone) = move before else { return }
+            Errands.throw_away(.Hours(gone))
+            others[at].newer_from = 0.0
+            others[at].lacks_all = false
+            let partial = others[at].hours.partial.clone()
+            for place in 0..a.own.maps.beside.len() { if a.own.maps.beside[place].key == .Some(key.clone()) { a.own.maps.beside[place].live.has_grown(partial) } }
+        }
+    }
+}
+/// What its files say to scripts, once somebody has read it, and anew when it is other content.
+priv fn App.take_other_content(mut a: App, mut own: OtherHours) {
+    let .Some(at) = a.place_of(own.key.role) else { return }
+    if a.own.held[at].own.is_empty() || !own.contents.is_empty() && own.edition == a.own.held[at].edition { return }
+    a.clock.is_due = true
+    let before = std.mem.replace(mut own.contents, Vec.new_linear())
+    for one in move before { one.close() }
+    own.contents.push_linear(a.own.held[at].own[0].share())
+    own.edition = a.own.held[at].edition
+}
+/// With what its hours are read: at the date of the page, for the camera of the first of its maps.
+priv fn App.other_ask(mut a: App, key: OtherKey) -> Option<StillAsk> needs { Drawing } {
+    let at = a.place_of(key.role)?
+    let line = a.line_shown(at)?
+    let records = a.own.held[at].campaign.records()?
+    let first: Option<settings.pages.PlacementId> = .None
+    for id in a.state.maps_beside() { if first is .None && a.key_for(id) == .Some(key.clone()) && a.box_beside(id, .Chrome) is .Some(_) { first = .Some(id) } }
+    let id = first?
+    let own = a.box_beside(id, .Chrome)?
+    let viewport: [u32; 2] = [std.num.max(own.box.width(), 1), std.num.max(own.box.height(), 1)]
+    .Some(StillAsk {
+        installation: a.own.maps.installation, partial: why_partial(records), source: .Recorded(a.own.held[at].campaign.known(), records.identity.clone()), capture: records.capture_mode, line: a.own.held[at].campaign.lines[line].clone()
+        hour: own.sample.hour(), places: a.own.held[at].map_files(a.resolving()), kept: a.state.map_beside(id).kept().to_owned(), options: a.state.map_options_beside(id), shown: a.own.maps.shown.clone(), viewport
+        projection: map.input.window_projection(own.scale, viewport)
+    })
+}

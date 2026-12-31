@@ -177,7 +177,7 @@ fn forms_of(kinds: dash.kinds.Kinds, at: u64) -> Vec<Option<widget.breakdown.For
 priv fn subject_of(title: str) -> value.body.Subject { value.body.Subject { subject: game.text.lower(title), things: "rows", loading_label: .None, pinned: false } }
 
 /// Everything that a tile is placed with besides its own settings.
-struct Placing { kinds: view dash.kinds.Kinds, catalogue: view settings.pages.Catalogue, icons: view std.BTreeMap<str, settings.look.IconStyle>, role: settings.campaigns.Role, has_role: bool = true }
+struct Placing { kinds: view dash.kinds.Kinds, catalogue: view settings.pages.Catalogue, icons: view std.BTreeMap<str, settings.look.IconStyle>, role: settings.campaigns.Role, has_role: bool = true, is_live: bool = true }
 
 fn Tile.new(placement: settings.pages.Placement, by: Placing) -> Tile {
     let drilling = widget.core.Drilling.rooted(placement.root)
@@ -329,7 +329,8 @@ fn Tile.hold_place(mut tile: Tile, saved: [str]) {
 priv fn Tile.dress(mut tile: Tile, by: Placing) {
     let p: view settings.pages.Placement = tile.drawn
     let other = p.reads.other_role(if by.has_role { .Some(by.role) } else { .None })
-    let elsewhere = other is .Some(_) && (tile.is_map || !by.has_role)
+    // A film has the maps of one campaign.
+    let elsewhere = other is .Some(_) && (tile.is_map && !by.is_live || !by.has_role)
     tile.role = if tile.is_map || elsewhere { .None } else { .Some(other ?? by.role) }
     tile.lone = .None
     if elsewhere { tile.lone = .Some(.Unavailable { message: ASSIGNED.clone() }) } else if !tile.is_map {
@@ -420,13 +421,20 @@ fn Tile.compose(mut tile: Tile, of: HeadOf) {
         head.measure = .None
         head.measure_flag = .None
         head.window = .None
-        if !(tile.is_map && is_picture) { head.campaign = .None }
+        if !tile.is_map { head.campaign = .None }
     }
     if tile.is_pane { head.pane = true; head.icon = .None; head.icon_ink = .None }
     // The way back is written in by the body.
     head.back = tile.given.frame.back.clone()
     if tile.given.frame != head { tile.given.frame = move head }
     tile.steps += 1
+}
+
+/// Whose map it is, where that is another campaign than the page's.
+fn Tile.name_campaign(mut tile: Tile, campaign: Option<str>) {
+    if tile.campaign == campaign { return }
+    tile.campaign = campaign.clone()
+    tile.is_head_due = true
 }
 
 /// Goes into a part, or to another view of its kind. The way there is the page's.

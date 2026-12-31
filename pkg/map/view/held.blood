@@ -281,13 +281,7 @@ pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.Map
         first_marks = reading_marks.join_ok()
         pair
     }
-    let held = Held {
-        history: move history, near: map.hour.Near.nothing(), past: HeldPast.new(), far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
-        left: [.Ahead, .Runs, .Columns], first_run: moment.at.run, first_hour: moment.at.hour, asked_hour: std.sync.Atomic.new(packed(moment.at)), asked_heights: std.sync.Atomic.new(packed_heights(camera)), is_missed: std.sync.Atomic.new(false), lacks_hour: std.sync.Atomic.new(false)
-        told_hour: moment.at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false)
-        shown_hour: std.sync.Atomic.new(packed(moment.at)), stride: std.sync.Atomic.new(0u64), moved_at: std.sync.Atomic.new(0u64), begun_at: std.sync.Atomic.new(0u64)
-        works_from: std.sync.Atomic.new(0u64), works_to: std.sync.Atomic.new(ANY_HOUR), is_left: std.sync.Atomic.new(false), creeps: std.sync.Atomic.new(false), goes_back: std.sync.Atomic.new(false)
-    }
+    let held = Held.begun(move history, moment.at, camera, limits)
     let added = first_marks.version
     first_marks.begun = held.past.marks.begun
     first_marks.version = held.past.marks.version + added
@@ -297,6 +291,15 @@ pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.Map
     (held, FirstHour { columns: move columns, wanted })
 }
 
+priv fn Held.begun(move history: map.hour.History, at: record.file.RunHour, camera: map.layers.run.Heights, limits: map.layers.run.Limits) -> Held {
+    Held {
+        history: move history, near: map.hour.Near.nothing(), past: HeldPast.new(), far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
+        left: [.Ahead, .Runs, .Columns], first_run: at.run, first_hour: at.hour, asked_hour: std.sync.Atomic.new(packed(at)), asked_heights: std.sync.Atomic.new(packed_heights(camera)), is_missed: std.sync.Atomic.new(false), lacks_hour: std.sync.Atomic.new(false)
+        told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false)
+        shown_hour: std.sync.Atomic.new(packed(at)), stride: std.sync.Atomic.new(0u64), moved_at: std.sync.Atomic.new(0u64), begun_at: std.sync.Atomic.new(0u64)
+        works_from: std.sync.Atomic.new(0u64), works_to: std.sync.Atomic.new(ANY_HOUR), is_left: std.sync.Atomic.new(false), creeps: std.sync.Atomic.new(false), goes_back: std.sync.Atomic.new(false)
+    }
+}
 /// Has what pictures with these options read held as well, wherever their camera stands. Call it when somebody chooses another mode or switches
 /// something on, between two steps: what is seen with them is read next, and until then a view keeps the options before (`View.awaits_options`). With the options that it knows it does nothing.
 pub fn Held.ask(mut held: Held, options: map.layers.run.MapOptions, limits: map.layers.run.Limits) { held.ask_for_all([options.clone()], limits) }
@@ -533,7 +536,7 @@ pub fn Held.anew(held: Held, on: record.file.Recording, moment: map.hour.Moment,
 pub fn Held.give_way(mut held: Held, move newer: Held) -> HeldBefore {
     let own = move newer
     // Somebody may have asked for others meanwhile.
-    if !held.asked.is_empty() { own.ask(held.asked[0], held.limits) }
+    if !held.asked.is_empty() { own.ask_for_all(held.asked, held.limits) }
     own.ask_own(held.own)
     own.past = std.mem.replace(mut held.past, HeldPast.new())
     own.refused = std.mem.replace(mut held.refused, [])
@@ -542,6 +545,15 @@ pub fn Held.give_way(mut held: Held, move newer: Held) -> HeldBefore {
     HeldBefore { before: [], whole: [std.mem.replace(mut held, own)] }
 }
 
+/// Lets go of all hours at once, for somebody else needs the memory: between two pictures, and nothing is read for it. What is known of the past stays, and so does the picture that is there. `Held.anew` brings the hours around one again.
+pub fn Held.let_go(mut held: Held, on: record.file.Recording) -> HeldBefore {
+    let own = Held.begun(map.hour.History.before_first(on, held.far), held.hand_hour(), held.heights_now(), held.limits)
+    own.history.recording = held.history.recording
+    own.holds_around = held.holds_around
+    own.holds_all.store(held.holds_all.load(.Acquire), .Release)
+    own.is_deferred.store(held.is_deferred.load(.Acquire), .Release)
+    held.give_way(own)
+}
 /// Reads a step, on a task beside the pictures. Nothing of `held` changes meanwhile. `Runs` of a save reads the last chapter and what follows it, not
 /// the campaign. `on` has to hold its epochs.
 ///
@@ -1083,6 +1095,8 @@ pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
     .Some(gone)
 }
 
+/// Whether the last step found no memory, so that the rest of the recording waits.
+pub fn Held.is_put_off(held: Held) -> bool { held.is_put_off }
 pub fn Held.bytes(held: Held) -> u64 { held.history.memory() + held.near.memory() }
 
 /// Columns that are read from the file at every hour because the recording is damaged there, and what could not be worked out, for the list of

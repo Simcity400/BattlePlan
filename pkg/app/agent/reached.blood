@@ -30,7 +30,7 @@ priv fn app_tables() -> Vec<agent.reach.Table> {
         table("settings.app.AppEvent", [
             ("Go", .Command("app show", "place")), ("Load", .Command("app open", "recording")), ("Open", .Command("app open", "recording")), ("Launch", .Command("app open", "recording"))
             ("Show", .Command("app open", "recording")), ("Campaign", .In("settings.campaigns.CampaignEvent")), ("ChooseJoin", .Command("app open", "join")), ("Header", .In("settings.campaigns.HeaderEvent"))
-            ("Map", .In("settings.map.MapEvent")), ("Start", .Click("Starting Map and its date and country choices")), ("PopOut", .In("settings.map.PopOutEvent")), ("MapHere", .Click("the map widget's own button brings the map there")), ("Notice", .In("settings.machine.NoticeEvent"))
+            ("Map", .In("settings.map.MapEvent")), ("Start", .Click("Starting Map and its date and country choices")), ("PopOut", .In("settings.map.PopOutEvent")), ("Notice", .In("settings.machine.NoticeEvent"))
             ("Files", .In("settings.app.FilesEvent")), ("Library", .In("settings.library.LibraryEvent")), ("Edits", .In("settings.library.EditsEvent")), ("Upgrades", .In("settings.library.UpgradesEvent")), ("Note", .In("settings.campaigns.NoteEdit")), ("NotesWrite", ANSWER)
             ("Playback", .In("settings.play.PlaybackEvent")), ("Speeds", .In("settings.play.SpeedEvent")), ("Pages", .In("settings.pages.PagesEvent")), ("LayoutsWrite", ANSWER), ("Frames", .In("settings.app.FramesEvent"))
             ("Expand", .In("settings.app.Expand")), ("Assign", .Command("app widget", "campaign")), ("ResetWidget", .Command("app widget", "reset")), ("ExportOf", .Command("export", "target"))

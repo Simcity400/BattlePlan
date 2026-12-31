@@ -179,7 +179,7 @@ priv fn App.follow_maps(mut app: App, mut effects: Vec<AppEffect>) {
     let enters = next is .Some(.Widget(id)) && (app.place != next || app.widget_of_map != .Some(app.pages.spot(id)))
     if enters || !(next is .Some(.Widget(_))) { app.leave_widget() }
     app.place = next
-    let is_wanted = is_open && (app.place.is_some() || app.popout.is_opening())
+    let is_wanted = is_open && (app.place.is_some() || app.popout.is_opening() || !app.maps_beside().is_empty())
     if !is_wanted { app.step_map(left, .Close, mut effects) }
     if app.start is .Some(start) {
         let target = settings.map.Showing.starting(start.requested)
@@ -282,7 +282,8 @@ pub fn App.tile_maps(app: App, target: settings.export.Target, role: settings.ca
     for own in placements {
         if !(app.pages.catalogue().entry(own.view) is .Some(entry) && entry.is_map) { continue }
         let at = settings.pages.WidgetSpot { page: page.clone(), layout, widget: own.id }
-        let .Some(map) = app.map_at(at) else { continue }
+        // One of another campaign is none that a film of this one shows.
+        let (.None, .Some(map)) = (own.reads.other_role(app.campaigns.shown_role()), app.map_at(at)) else { continue }
         out.push(settings.export.TileMap { tile: own.id, place: map.kept().place, projection_scale: map.kept().projection_scale, map: app.options_in(map, .Some(role)) })
     }
     out

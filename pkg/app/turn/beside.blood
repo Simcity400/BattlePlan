@@ -8,6 +8,10 @@ namespace app.turn
 linear struct MapBeside {
     id: settings.pages.PlacementId
     at: settings.pages.WidgetSpot
+    /// The other campaign that it shows, if it isn't the shown one (others.blood).
+    key: Option<OtherKey> = .None
+    /// Of another campaign: what only the hours before tell of the shown one is still to come, at rest.
+    awaits_past: bool = false
     seat: u64
     live: map.input.LiveMap
     over: OverMap
@@ -86,32 +90,52 @@ fn App.box_beside(a: App, id: settings.pages.PlacementId, surface: settings.app.
     let is_free = a.shell.shape.focused && !a.ui.surfaces.is_any_open(.None) && a.state.prompt() is .None
     let focus = a.state.input().focus()
     let time: settings.pages.TimeMode = if a.state.pages().placement(id) is .Some(own) { own.time } else { .Follow }
-    let stands = stands_at(time, a.state.campaigns().shown()?.branch.extent.last)
-    let own_sample = if stands is .Some(hour) { game.time.Sample { position: hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0, ..shown } } else { shown }
-    a.boxed(.Tile, spot.picture, own_sample, is_free && (focus == surface || focus == .Widget(id)), stands is .None)
+    let other = a.state.other_campaign(id)
+    let branch = if other is .Some(role) { a.state.campaigns().shown_in(role)?.branch } else { a.state.campaigns().shown()?.branch }
+    let stands = stands_at(time, branch.extent.last)
+    let shift: i32 = 0
+    let own_sample = if stands is .Some(hour) { game.time.Sample { branch: branch.id, position: hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0, ..shown } } else if other is .Some(role) {
+        // At the date of the page, where that campaign has it.
+        let there = a.other_sample(role, shown)?
+        shift = there.1
+        there.0
+    } else { shown }
+    let box = a.boxed(.Tile, spot.picture, own_sample, is_free && (focus == surface || focus == .Widget(id)), stands is .None)?
+    .Some(MapBox { shift, ..box })
 }
 /// The one that is to be opened next: its widget is in sight, and the app's own map is there.
 fn App.map_beside_to_open(a: App) -> Option<settings.pages.PlacementId> {
-    if a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() || a.own.maps.is_opening || a.own.screen.is_empty() { return .None }
-    for id in a.state.maps_beside() { if a.own.maps.beside_at(a.state.pages().spot(id)) is .None && a.box_beside(id, .Chrome) is .Some(_) { return .Some(id) } }
+    if a.own.maps.wanted.is_empty() || a.own.maps.is_opening || a.own.screen.is_empty() { return .None }
+    for id in a.state.maps_beside() {
+        // One of another campaign is opened once its hours are there. The others come behind the app's own map, which leads them.
+        let is_ready = if a.key_for(id) is .Some(key) { a.own.maps.other_state(key) == .Some(.There) } else { a.state.other_campaign(id) is .None && !a.own.maps.live.is_empty() }
+        if is_ready && a.own.maps.beside_at(a.state.pages().spot(id)) is .None && a.box_beside(id, .Chrome) is .Some(_) { return .Some(id) }
+    }
     .None
 }
 /// With what it is opened, beside the turns, as the app's own (`App.live_ask`).
-fn App.beside_ask(mut a: App, hours: StillHours) -> Option<LiveAsk> needs { glyph.fonts.Folders, std.sys.Fs } {
+fn App.beside_ask(mut a: App, with_: RoundGiven, hours: StillHours, others: [OtherHours]) -> Option<LiveAsk> needs { glyph.fonts.Folders, std.sys.Fs } {
     let id = a.map_beside_to_open()?
+    let key = a.key_for(id)
+    if key is .Some(own) { for other in others { if other.key == own { return a.beside_ask_of(with_, id, key, other.hours) } } }
+    if key is .Some(_) { return .None }
+    a.beside_ask_of(with_, id, key, hours)
+}
+priv fn App.beside_ask_of(mut a: App, with_: RoundGiven, id: settings.pages.PlacementId, key: Option<OtherKey>, hours: StillHours) -> Option<LiveAsk> needs { glyph.fonts.Folders, std.sys.Fs } {
     let box = a.box_beside(id, .Chrome)?
+    a.tell_scale(with_.basis)
     let own = a.state.map_beside(id)
-    let now = a.map_time(box, hours.hand.recording, hours.line).0
+    let now = if key is .Some(_) { a.map_now(box) } else { a.map_time(box, hours.hand.recording, hours.line).0 }
     now.size = opening_size(now.size)
     a.own.maps.is_opening = true
     .Some(LiveAsk {
-        beside: .Some(a.state.pages().spot(id)), partial: hours.partial.clone(), kept: own.kept().to_owned(), opening: hours.place, format: a.own.screen[0].format, capture: hours.capture, now, options: a.state.map_options_beside(id), shown: a.own.maps.shown.clone()
+        beside: .Some(a.state.pages().spot(id)), key: key.clone(), partial: hours.partial.clone(), kept: own.kept().to_owned(), opening: hours.place, format: a.own.screen[0].format, capture: hours.capture, now, options: a.state.map_options_beside(id), shown: a.own.maps.shown.clone()
         camera: own.camera().to_owned(), choices: a.own.maps.choices.clone(), scale: a.own.maps.scale, scale_note: a.own.maps.scale_note.clone(), reveal: a.first_fade(), fonts: draw.shapes.OwnFonts.of(a.own.text, a.dress.families)
     })
 }
-fn App.take_beside(mut a: App, spot: settings.pages.WidgetSpot, move live: map.input.LiveMap, move over: OverMap) {
-    let own = MapBeside { id: spot.widget, at: spot.clone(), seat: a.own.maps.next_seat(), live: move live, over: move over }
-    own.live.sit(own.seat, true)
+fn App.take_beside(mut a: App, spot: settings.pages.WidgetSpot, key: Option<OtherKey>, move live: map.input.LiveMap, move over: OverMap) {
+    let own = MapBeside { id: spot.widget, at: spot.clone(), key: key.clone(), seat: a.own.maps.next_seat(), live: move live, over: move over, is_alone: key is .Some(_) }
+    own.live.sit(own.seat, key is .None)
     a.own.maps.beside.push_linear(move own)
     a.clock.is_due = true
 }
@@ -173,7 +197,7 @@ fn App.choose_leader(mut a: App) needs { Drawing } {
     if own is .Some(box) && box.follows { return }
     for at in 0..a.own.maps.beside.len() {
         let (id, surface) = (a.own.maps.beside[at].id, a.own.maps.beside[at].surface())
-        if a.own.maps.beside[at].box is .None { continue }
+        if a.own.maps.beside[at].box is .None || a.own.maps.beside[at].key is .Some(_) { continue }
         if a.place_beside(id, surface) is .Some(box) && box.follows {
             let _ = a.act(.MapLeads(id))
             return
@@ -231,9 +255,11 @@ fn Maps.lead_maps(mut maps: Maps) {
 /// Behind the app's own map in the same turn: each of them goes to its hour.
 fn App.maps_beside_first(mut a: App, still: MapStill) needs { Drawing } {
     a.drop_maps_beside()
-    let (.Some(lent), .Some(source)) = (still.lent, still.source) else { return }
     for at in 0..a.own.maps.beside.len() {
-        a.map_beside_first(at, lent.given, source)
+        // Between two states of its hours it stays as it is.
+        let .Some((given, source)) = still.given_for(a.own.maps.beside[at].key) else { continue }
+        a.map_beside_first(at, given, source)
+        if at < a.own.maps.beside.len() && a.own.maps.beside[at].key is .Some(key) { a.own.maps.beside[at].awaits_past = a.lacks_other_past(key.clone(), given, source) }
         if a.own.maps.beside.is_empty() || a.own.screen.is_empty() { return }
     }
 }
@@ -241,6 +267,8 @@ fn App.maps_beside_first(mut a: App, still: MapStill) needs { Drawing } {
 priv fn App.drop_maps_beside(mut a: App) needs { Drawing } {
     if a.own.maps.beside.is_empty() || a.own.screen.is_empty() { return }
     let gone = gone_from(a.own.maps, a.state)
+    // A widget that was given to another campaign, and one whose campaign shows another history.
+    for at in 0..a.own.maps.beside.len() { if lies_here(a.own.maps, a.state, at) && a.key_for(a.own.maps.beside[at].id) != a.own.maps.beside[at].key || a.own.maps.beside[at].key is .Some(key) && a.other_key(key.role) != .Some(key.clone()) { if !gone.contains(a.own.maps.beside[at].seat) { gone.push(a.own.maps.beside[at].seat) } } }
     if gone.is_empty() { return }
     drop_beside(mut a.own.maps, gone, mut a.own.screen[0].ring)
 }
@@ -250,6 +278,11 @@ priv fn gone_from(maps: Maps, state: settings.app.App) -> Vec<u64> {
         if !state.pages().document().has_widget(maps.beside[at].at) && !(state.pages().spot(maps.beside[at].id) == maps.beside[at].at && state.pages().has(maps.beside[at].id)) { out.push(maps.beside[at].seat) }
     }
     out
+}
+fn Maps.close_others(mut maps: Maps, mut ring: wgpu.Ring) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
+    let gone: Vec<u64> = []
+    for at in 0..maps.beside.len() { if maps.beside[at].key is .Some(_) { gone.push(maps.beside[at].seat) } }
+    if !gone.is_empty() { drop_beside(mut maps, gone, mut ring) }
 }
 priv fn drop_beside(mut maps: Maps, gone: [u64], mut ring: wgpu.Ring) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     let all = std.mem.replace(mut maps.beside, Vec.new_linear())
@@ -278,10 +311,10 @@ priv fn App.map_beside_first(mut a: App, at: u64, given: map.view.MapGiven, sour
     a.own.maps.beside[at].area = own.area
     // The app's own map can lead only where it lies in sight and goes with the playhead itself. Else each of the others makes its hour.
     let lead = a.map_box()
-    let is_led = if lead is .Some(main) { own.follows && main.follows && !(main.at is .Battle { .. }) } else { false }
+    let is_led = if a.own.maps.beside[at].key is .Some(_) { false } else if lead is .Some(main) { own.follows && main.follows && !(main.at is .Battle { .. }) } else { false }
     a.own.maps.beside[at].is_alone = !is_led
     a.own.maps.beside[at].live.leads_alone(!is_led)
-    let now = a.map_time(own, source.on, source.line).0
+    let now = if a.own.maps.beside[at].key is .Some(key) { a.other_time(own, key, source, at) } else { a.map_time(own, source.on, source.line).0 }
     let options = a.state.map_options_beside(id)
     let theirs = a.state.map_beside(id)
     let camera = theirs.camera().to_owned()
@@ -326,12 +359,11 @@ priv fn go_beside(
 
 fn App.maps_beside_second(mut a: App, still: MapStill) needs { Drawing } {
     if a.own.maps.beside.is_empty() || a.own.screen.is_empty() { return }
-    let (.Some(lent), .Some(source)) = (still.lent, still.source) else { return }
     for at in 0..a.own.maps.beside.len() {
         if a.own.maps.beside[at].box is .None { continue }
-        if a.own.maps.beside[at].needs_draw {
+        if a.own.maps.beside[at].needs_draw && still.given_for(a.own.maps.beside[at].key) is .Some((given, source)) {
             a.own.maps.beside[at].needs_draw = false
-            if draw_beside(mut a.own.maps, at, lent.given, source, mut a.own.screen[0]) is .Err(fault) { return a.map_fault(fault) }
+            if draw_beside(mut a.own.maps, at, given, source, mut a.own.screen[0]) is .Err(fault) { return a.map_fault(fault) }
             a.own.maps.next = sooner(a.own.maps.next, wide(a.own.maps.beside[at].live.stands().next_due))
         }
         write_over_beside(mut a.own.maps.beside[at], over_look(a.dress, a.design, a.drawings), a.clock.now)
@@ -394,7 +426,7 @@ fn Maps.beside_stands(maps: Maps, id: settings.pages.PlacementId) -> Option<map.
     .None
 }
 /// Whether one of them in sight still lacks something, or isn't open yet.
-fn App.awaits_maps_beside(a: App) -> bool { a.own.maps.is_wanted() && (a.own.maps.lacks_beside() || a.own.maps.is_opening || a.map_beside_to_open() is .Some(_)) }
+fn App.awaits_maps_beside(a: App) -> bool { a.own.maps.is_wanted() && (a.own.maps.lacks_beside() || a.own.maps.is_opening || a.map_beside_to_open() is .Some(_) || a.awaits_others()) }
 /// What moves in one of them.
 fn Maps.moving_beside(maps: Maps) -> Option<str> {
     for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && maps.beside[at].live.moving() is .Some(what) { return .Some(what) } }
@@ -405,18 +437,57 @@ fn Maps.fades_beside(maps: Maps) -> bool {
     false
 }
 fn Maps.lacks_beside(maps: Maps) -> bool {
-    for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && !maps.beside[at].live.stands().is_whole { return true } }
+    for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && (!maps.beside[at].live.stands().is_whole || maps.beside[at].awaits_past) { return true } }
     false
 }
 /// An hour that the app's own map has asked for is made for all of them.
 fn Maps.asks_along(mut maps: Maps, given: map.view.MapGiven, source: map.view.Source, mut job: map.input.MapJob) { for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && !maps.beside[at].is_alone { maps.beside[at].live.asks_along(maps.beside[at].seat, given, source, mut job) } } }
-fn App.send_beside_jobs(mut a: App, queue: map.input.MapQueue, given: map.view.MapGiven, source: map.view.Source) {
+fn App.send_beside_jobs(mut a: App, queue: map.input.MapQueue, still: MapStill) {
     for at in 0..a.own.maps.beside.len() {
         if a.own.maps.beside[at].box is .None { continue }
+        let .Some((given, source)) = still.given_for(a.own.maps.beside[at].key) else { continue }
+        let whose = a.own.maps.beside[at].whose()
         a.own.maps.open_door(at, true)
-        while move a.own.maps.beside[at].live.next_job(given, source) is .Some(job) { queue.put(move job) }
+        while move a.own.maps.beside[at].live.next_job(given, source) is .Some(own) {
+            let job = own
+            job.is_of(whose)
+            queue.put(move job)
+        }
         a.own.maps.close_door(at)
     }
+}
+/// The next hour of a play for each map that makes its own, while a round ends.
+fn App.send_next_beside(mut a: App, queue: map.input.MapQueue, still: MapStill) {
+    for at in 0..a.own.maps.beside.len() {
+        if a.own.maps.beside[at].box is .None || !a.own.maps.beside[at].is_alone { continue }
+        let .Some((given, source)) = still.given_for(a.own.maps.beside[at].key) else { continue }
+        let whose = a.own.maps.beside[at].whose()
+        if move a.own.maps.beside[at].live.next_hour_job(given, source) is .Some(own) {
+            let job = own
+            job.is_of(whose)
+            queue.put(move job)
+        }
+    }
+}
+/// By which number its jobs know their campaign.
+fn MapBeside.whose(own: MapBeside) -> Option<u16> { if own.key is .Some(key) { .Some(key.role.number) } else { .None } }
+/// The other campaign for whose map that job was.
+fn Maps.key_of_job(maps: Maps, ticket: u64) -> Option<OtherKey> { if maps.beside_asked(ticket) is .Some(at) { maps.beside[at].key.clone() } else { .None } }
+fn Maps.has_other_picture(maps: Maps) -> bool {
+    for at in 0..maps.beside.len() { if maps.beside[at].key is .Some(_) && maps.beside[at].box is .Some(_) && maps.beside[at].live.stands().shown is .Some(_) { return true } }
+    false
+}
+/// The hour that a map of another campaign can show: as `App.map_time`, while that campaign is ahead of the hours that are held of it.
+fn App.other_time(a: App, own: MapBox, key: OtherKey, source: map.view.Source, at: u64) -> map.input.MapNow {
+    let now = a.map_now(own)
+    let .Some(place) = a.place_of(key.role) else { return now }
+    if a.own.held[place].campaign.recording.container.revision() == source.on.container.revision() { return now }
+    let shown: Option<i32> = if a.own.maps.beside[at].live.stands().shown is .Some(last) { .Some(last.hour) } else { .None }
+    let is_same_line = a.line_shown(place) is .Some(line) && a.own.held[place].campaign.lines[line].id == source.line.id
+    let .Some(hour) = hour_until_then(source.line, is_same_line, shown, now.sample.hour()) else { return now }
+    let asked = now.sample
+    now.sample = game.time.Sample { position: hour.to_f64(), playing: false, ..asked }
+    now
 }
 /// The answer to whom it belongs, by its ticket. None of them has asked for it: it comes back.
 fn Maps.beside_asked(maps: Maps, ticket: u64) -> Option<u64> {
@@ -429,27 +500,36 @@ fn Maps.take_beside_answer(mut maps: Maps, at: u64, given: map.view.MapGiven, mo
     maps.close_door(at)
     taken
 }
-/// The pictures of designs that windows on any of the maps lack. An answer goes to every map: who hasn't asked for it only knows it then.
-fn Maps.wanted_designs(mut maps: Maps) -> Vec<facts.kit.DesignPicture> {
-    let out = maps.live[0].wanted_designs()
+/// The pictures of designs that windows on any map of that campaign lack, of the shown one without `key`. An answer goes to every map of it: who hasn't asked for it only knows it then.
+fn Maps.wanted_designs(mut maps: Maps, key: Option<OtherKey>) -> Vec<facts.kit.DesignPicture> {
+    let out: Vec<facts.kit.DesignPicture> = if key is .None && !maps.live.is_empty() { maps.live[0].wanted_designs() } else { [] }
     for at in 0..maps.beside.len() {
+        if maps.beside[at].key != key { continue }
         let more = maps.beside[at].live.wanted_designs()
         for query in move more { if !out.contains(query) { out.push(query) } }
     }
     out
 }
-fn Maps.tell_design(mut maps: Maps, query: facts.kit.DesignPicture, answer: Result<Option<facts.kit.Picture>, str>) {
-    maps.live[0].tell_design(query, answer)
-    for at in 0..maps.beside.len() { maps.beside[at].live.tell_design(query, answer) }
+fn Maps.tell_design(mut maps: Maps, key: Option<OtherKey>, query: facts.kit.DesignPicture, answer: Result<Option<facts.kit.Picture>, str>) {
+    if key is .None && !maps.live.is_empty() { maps.live[0].tell_design(query, answer) }
+    for at in 0..maps.beside.len() { if maps.beside[at].key == key { maps.beside[at].live.tell_design(query, answer) } }
 }
 /// The campaign's content can be asked again, and whether one of them needs the comparison of the game's files.
 fn Maps.ask_designs_anew(mut maps: Maps) {
-    maps.live[0].ask_designs_anew()
+    if !maps.live.is_empty() { maps.live[0].ask_designs_anew() }
     for at in 0..maps.beside.len() { maps.beside[at].live.ask_designs_anew() }
 }
-fn Maps.wants_compare(maps: Maps) -> bool {
-    for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && maps.beside[at].live.wants_compare() { return true } }
-    maps.live[0].wants_compare()
+fn Maps.wants_compare(maps: Maps, of: Option<settings.campaigns.Role>) -> bool {
+    for at in 0..maps.beside.len() {
+        let role: Option<settings.campaigns.Role> = if maps.beside[at].key is .Some(key) { .Some(key.role) } else { .None }
+        if role == of && maps.beside[at].box is .Some(_) && maps.beside[at].live.wants_compare() { return true }
+    }
+    of is .None && !maps.live.is_empty() && maps.live[0].wants_compare()
+}
+/// Whether a map of that other campaign has shown an hour.
+fn Maps.has_other(maps: Maps, role: settings.campaigns.Role) -> bool {
+    for at in 0..maps.beside.len() { if maps.beside[at].key is .Some(key) && key.role == role && maps.beside[at].live.stands().shown is .Some(_) { return true } }
+    false
 }
 /// The counters' names of the picture go into the still map, those that were borrowed too.
 fn Maps.teach_beside(mut maps: Maps, mut parts: map.world.Parts, basis: map.world.Basis) {
@@ -465,7 +545,7 @@ fn Maps.is_asked_alike(maps: Maps, options: [map.layers.run.MapOptions], reads: 
     let (version, seen) = (maps.live[0].own_reads().version, 1u64)
     if options.is_empty() || options[0] != maps.live[0].options() { return false }
     for at in 0..maps.beside.len() {
-        if maps.beside[at].box is .None { continue }
+        if maps.beside[at].box is .None || maps.beside[at].key is .Some(_) { continue }
         version = map.view.version_with(version, maps.beside[at].live.own_reads().version)
         // In the order in which `options_together` lists them, each once.
         let is_known = false
@@ -479,11 +559,11 @@ fn Maps.is_asked_alike(maps: Maps, options: [map.layers.run.MapOptions], reads: 
 /// What the hours in memory are asked for: the options of every map, and the columns that they read for themselves, together.
 fn Maps.options_together(maps: Maps) -> Vec<map.layers.run.MapOptions> {
     let all: Vec<map.layers.run.MapOptions> = [maps.live[0].options().to_owned()]
-    for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && !all.contains(maps.beside[at].live.options()) { all.push(maps.beside[at].live.options().to_owned()) } }
+    for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && maps.beside[at].key is .None && !all.contains(maps.beside[at].live.options()) { all.push(maps.beside[at].live.options().to_owned()) } }
     all
 }
 fn Maps.reads_together(maps: Maps) -> map.view.OwnReads {
     let reads: map.view.OwnReads = maps.live[0].own_reads().to_owned()
-    for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) { reads = reads.with(maps.beside[at].live.own_reads()) } }
+    for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && maps.beside[at].key is .None { reads = reads.with(maps.beside[at].live.own_reads()) } }
     reads
 }

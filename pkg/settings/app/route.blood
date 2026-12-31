@@ -243,17 +243,10 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
             if own is .Open && app.open_shown().is_none() && app.start.is_none() { fail settings.machine.refused(NOTHING_TO_POP_OUT) }
             if app.popout.step(own)? is .Some(effect) { [.PopOut(effect)] } else { [] }
         }
-        .MapHere(id) => {
-            let is_there = app.page() is .Analytics && app.is_map_tile(id)
-            if !is_there || app.popout.is_open() || app.borrowed is .Show { fail .NotNow }
-            if app.place == .Some(.Widget(id)) { fail .Unchanged }
-            app.chosen.insert(app.pages.shown().to_owned(), id)
-            []
-        }
         .Map(_, own) => app.map_event(own)?
         .MapBeside(id, change) => app.map_beside_event(id, change)?
         .MapLeads(id) => {
-            if !(app.place is .Some(.Widget(_))) || !app.maps_beside().contains(id) { fail .NotNow }
+            if !(app.place is .Some(.Widget(_))) || !app.is_map_tile(id) || !app.maps_beside().contains(id) { fail .NotNow }
             app.chosen.insert(app.pages.shown().to_owned(), id)
             []
         }

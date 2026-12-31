@@ -52,12 +52,12 @@ priv fn has_role(pictured: Option<Pictured>) -> bool { if pictured is .Some(own)
 @derive(Eq, Default)
 pub struct ExpandKeys { pub expand: Option<str> = .None, pub restore: Option<str> = .None }
 
-/// This placement holds a live map. Its caption, when present, takes space below it. `beside`: other placements that hold one each. `elsewhere`: what any further one says.
+/// This placement holds the app's own live map, if one does. Its caption, when present, takes space below it. `beside`: other placements that hold one each. `elsewhere`: what any further one says.
 @derive(Eq)
-pub struct MapWidget { pub placement: settings.pages.PlacementId, pub foot: Option<Vec<widget.core.Phrase>> = .None, pub elsewhere: value.body.Body, pub beside: Vec<MapBeside> = [] }
-/// Another widget with a live map, and its caption.
+pub struct MapWidget { pub placement: Option<settings.pages.PlacementId>, pub foot: Option<Vec<widget.core.Phrase>> = .None, pub elsewhere: value.body.Body, pub beside: Vec<MapBeside> = [] }
+/// Another widget with a live map, and its caption. `says`: what stands in the map's place while its campaign has nothing to show, and `campaign`: its name where it is another one than the page's.
 @derive(Eq)
-pub struct MapBeside { pub placement: settings.pages.PlacementId, pub foot: Option<Vec<widget.core.Phrase>> = .None }
+pub struct MapBeside { pub placement: settings.pages.PlacementId, pub foot: Option<Vec<widget.core.Phrase>> = .None, pub says: Option<value.body.Body> = .None, pub campaign: Option<str> = .None }
 
 /// What stands on the page: everything that is not of a campaign and not of an hour.
 ///
@@ -261,7 +261,7 @@ priv fn Page.carry(mut page: Page, previous: u64, shown: Shown) {
     let own = page.at
     let old = std.mem.replace(mut page.leaves[previous].tiles, [])
     let count = old.len()
-    let by = Placing { kinds: shown.kinds, catalogue: shown.catalogue, icons: shown.icons, role: shown.role, has_role: has_role(shown.pictured) }
+    let by = Placing { kinds: shown.kinds, catalogue: shown.catalogue, icons: shown.icons, role: shown.role, has_role: has_role(shown.pictured), is_live: shown.pictured is .None }
     for tile in mut page.leaves[own].tiles {
         if tile.is_preview || tile.view is .None || tile.lone is .Some(_) { continue }
         let at = old.find_index({ held => held.id == tile.id && held.saved.view == tile.saved.view && held.saved.options == tile.saved.options
@@ -325,7 +325,7 @@ priv fn same_previews(before: [Preview], now: [Preview]) -> bool {
 /// the widgets, and previews behind all.
 fn Leaf.arrange(mut leaf: Leaf, shown: Shown, least: f32, mut gone: Vec<draw.card.SheetId>) {
     let is_dressed_anew = leaf.icons != shown.icons || leaf.widgets != shown.catalogue.widgets || leaf.role != shown.role || has_role(leaf.pictured) != has_role(shown.pictured) || leaf.presets != shown.catalogue.presets.len()
-    let by = Placing { kinds: shown.kinds, catalogue: shown.catalogue, icons: shown.icons, role: shown.role, has_role: has_role(shown.pictured) }
+    let by = Placing { kinds: shown.kinds, catalogue: shown.catalogue, icons: shown.icons, role: shown.role, has_role: has_role(shown.pictured), is_live: shown.pictured is .None }
     let (all, _) = dash.stack.with_panes(shown.kinds, shown.catalogue, shown.placements, shown.rects, least)
     for preview in shown.previews { if shown.catalogue.placement(preview.view, preview.id, .None) is .Some(own) { all.push(own) } }
     let before = std.mem.replace(mut leaf.tiles, [])
@@ -371,22 +371,27 @@ fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widget.co
     for i in 0..leaf.tiles.len() {
         let was = leaf.tiles[i].rect
         if !leaf.tiles[i].is_preview && leaf.tiles[i].is_map && leaf.tiles[i].lone is .None {
-            if shown.map_widget is .Some(own) && own.placement == leaf.tiles[i].id {
+            if shown.map_widget is .Some(own) && own.placement == .Some(leaf.tiles[i].id) {
                 leaf.map_at = .Some(i)
                 leaf.tiles[i].say_body(map_body)
+                // It may have been another campaign's a moment ago.
+                leaf.tiles[i].name_campaign(.None)
                 if leaf.tiles[i].given.counted != own.foot { leaf.tiles[i].given.counted = own.foot.clone() }
             } else {
                 let foot: Option<Vec<widget.core.Phrase>> = .None
-                let is_live = false
+                let (is_live, says, campaign): (bool, Option<value.body.Body>, Option<str>) = (false, .None, .None)
                 if shown.map_widget is .Some(live) {
                     for own in live.beside {
                         if own.placement != leaf.tiles[i].id { continue }
                         is_live = true
                         foot = own.foot.clone()
+                        says = own.says.clone()
+                        campaign = own.campaign.clone()
                     }
                 }
+                leaf.tiles[i].name_campaign(campaign)
                 if leaf.tiles[i].given.counted != foot { leaf.tiles[i].given.counted = foot }
-                if shown.map_widget is .Some(live) && !is_live { leaf.tiles[i].say_body(live.elsewhere) } else { leaf.tiles[i].say_body(map_body) }
+                if shown.map_widget is .Some(live) && !is_live { leaf.tiles[i].say_body(live.elsewhere) } else { leaf.tiles[i].say_body(says ?? map_body) }
             }
         }
         if leaf.tiles[i].is_preview { leaf.tiles[i].put_preview(shown) }

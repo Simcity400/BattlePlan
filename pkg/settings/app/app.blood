@@ -344,7 +344,7 @@ pub fn App.map_options(app: App) -> settings.map.ViewerOptions {
 }
 fn App.map_options_for(app: App, role: Option<settings.campaigns.Role>) -> settings.map.ViewerOptions { app.options_in(app.map, role) }
 /// Those of a map in another widget, and what it begins with and stands at.
-pub fn App.map_options_beside(app: App, id: settings.pages.PlacementId) -> settings.map.ViewerOptions { app.options_in(app.map_beside(id), app.campaigns.shown_role()) }
+pub fn App.map_options_beside(app: App, id: settings.pages.PlacementId) -> settings.map.ViewerOptions { app.options_in(app.map_beside(id), settings.machine.either(app.other_campaign(id), app.campaigns.shown_role())) }
 pub fn App.map_beside(app: App, id: settings.pages.PlacementId) -> settings.map.Map {
     if app.map_left(app.pages.spot(id)) is .Some(own) { return own }
     app.map_to_begin_with()
@@ -379,11 +379,28 @@ fn App.map_to_begin_with(app: App) -> settings.map.Map {
     if options is .Some(theirs) { let _ = try own.hears(.Options(theirs)) }
     own
 }
-/// The widgets of the shown page that have a map of their own beside the app's: all with a map of the shown campaign but the one in which that one is.
+/// The widgets of the shown page that have a map of their own beside the app's: of the shown campaign all but the one in which that one is, and those of every other campaign that is open. The app's own map is none of the page's where the
+/// page has only maps of other campaigns.
 pub fn App.maps_beside(app: App) -> Vec<settings.pages.PlacementId> {
-    let .Some(.Widget(main)) = app.place else { return [] }
-    [app.pages.placements()[at].id for at in 0..app.pages.known().len() if app.can_show_map(at) && app.pages.placements()[at].id != main]
+    let main: Option<settings.pages.PlacementId> = if app.place is .Some(.Widget(id)) { .Some(id) } else { .None }
+    if main is .None && (app.place is .Some(_) || !(app.page() is .Analytics) || app.campaigns.shown().is_none()) { return [] }
+    let shown = app.campaigns.shown_role()
+    let out: Vec<settings.pages.PlacementId> = []
+    for at in 0..app.pages.known().len() {
+        if !app.pages.known()[at].is_map() { continue }
+        let own: view settings.pages.Placement = app.pages.placements()[at]
+        let is_there = if own.reads.other_role(shown) is .Some(role) { app.campaigns.shown_in(role).is_some() } else { main is .Some(_) }
+        if is_there && main != .Some(own.id) { out.push(own.id) }
+    }
+    out
 }
+/// The widgets of the shown page whose map is of another campaign, open or not.
+pub fn App.maps_of_others(app: App) -> Vec<settings.pages.PlacementId> {
+    let shown = app.campaigns.shown_role()
+    [app.pages.placements()[at].id for at in 0..app.pages.known().len() if app.pages.known()[at].is_map() && app.pages.placements()[at].reads.other_role(shown).is_some()]
+}
+/// The campaign whose map that widget shows, where it is another one than the shown.
+pub fn App.other_campaign(app: App, id: settings.pages.PlacementId) -> Option<settings.campaigns.Role> { if app.pages.placement(id) is .Some(own) { own.reads.other_role(app.campaigns.shown_role()) } else { .None } }
 fn App.options_in(app: App, map: settings.map.Map, role: Option<settings.campaigns.Role>) -> settings.map.ViewerOptions {
     let options = map.kept().options.clone() ?? settings.map.ViewerOptions.new()
     let (country, slot) = app.observer_for(role)

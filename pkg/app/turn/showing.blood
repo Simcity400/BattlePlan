@@ -243,7 +243,7 @@ fn hear_plate_press(press: app.pages.PlatePress, plate: app.bars.Plate, mut wish
         .Status { box, retry } => {
             if press is .Copy { if box.details is .Some(details) { wishes.push(.CopyText(details.clone())) } } else if retry is .Some(wish) { wishes.push(wish.clone()) }
         }
-        .Elsewhere(at) => if app.bars.elsewhere_event(at, .None) is .Some(event) { wishes.push(.App(Box.new(event))) }
+        .Elsewhere(at) => if app.bars.elsewhere_event(at) is .Some(event) { wishes.push(.App(Box.new(event))) }
         .Empty => wishes.push(.App(Box.new(settings.app.AppEvent.Pages(.Picker))))
         .Nothing | .Welcome => {}
     }

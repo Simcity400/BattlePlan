@@ -853,7 +853,7 @@ fn App.lacks(a: App, awaits_unstarted_map: bool) -> Option<str> {
     if a.is_page_shown() && a.page.is_naming() { return .Some("names of the page are being read") }
     // The box kept by map_first belongs to the last picture. A visible map also waits for its first one, while the layers are being read.
     if a.own.maps.is_wanted() && !(a.own.maps.stands() is .Some(stands) && stands.is_whole) && (a.own.maps.box is .Some(_) || (awaits_unstarted_map && a.map_box().is_some())) { return .Some("the map isn't whole") }
-    if a.own.maps.box is .Some(_) && a.awaits_maps_beside() { return .Some("the map of another widget isn't whole") }
+    if (a.own.maps.box is .Some(_) || a.own.maps.has_other_picture() || a.state.map_place() is .None) && a.awaits_maps_beside() { return .Some("the map of another widget isn't whole") }
     let windows = a.own.windows.waiting_for(true)
     if windows.is_empty() { .None } else { .Some(windows[0].clone()) }
 }
