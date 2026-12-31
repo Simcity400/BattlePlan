@@ -242,6 +242,20 @@ test "how whole a railway is" {
     assert railway_health(0, 0, 0) == 0 && railway_health(3, 3, 0) == 100_000 && railway_health(4, 2, 5_000_000) == 62_500 && railway_health(5, std.i64.MAX, 0) == -1
     assert damaged_levels(3, 50_000) == 2 && damaged_levels(4, 50_000) == 2 && damaged_levels(5, 0) == 0
 }
+test "before a campaign only what stands has a slot, and whoever doesn't see a state can't count its buildings" {
+    // Without a number of open slots.
+    assert slots_shown([2, 0, 1], [NO_ENDS, NO_ENDS, NO_ENDS], .None, true, 25) == [SharedSlot.Level { kind: 0, index: 1, count: 2 }, .Level { kind: 2, index: 1, count: 1 }]
+    let hidden = [slots_shown(levels, [NO_ENDS], .None, false, 25) for levels in [[5i16], [2i16], [0i16]]]
+    assert hidden.all({ slots => slots == [SharedSlot.Empty { unlocked: false, count: 25 }] })
+    // A recording says how many are open, seen or not.
+    for sees in [true, false] { assert slots_shown([2], [NO_ENDS], .Some(4), sees, 25) == slot_fill([2], [NO_ENDS], 4, 25) }
+}
+test "a railway that nobody has damaged yet has its level" {
+    let railway = Railway.new()
+    for level in [1i32, 3, 2] { railway.step(0, .Ok(level)) }
+    assert railway.damage == 0 && railway.highest() == 3 && railway.levels is .Ok((_, 3))
+}
+
 test "the worst railway of a state counts" {
     let railway = Railway.new()
     railway.step(20_000, .Ok(2))

@@ -45,6 +45,7 @@ fn damaged_levels(level: i32, damage: i64) -> i32 {
 /// The worst damage to the railways of a state, the level of that one, and the highest level.
 struct Railway { damage: i64, levels: Result<(i32, i32), str> }
 fn Railway.new() -> Railway { Railway { damage: 0, levels: .Ok((0, 0)) } }
+fn Railway.highest(railway: Railway) -> i32 { match railway.levels { .Ok(own) => own.1, .Err(_) => 0 } }
 fn Railway.step(mut railway: Railway, damage: i64, level: Result<i32, str>) {
     let next: Result<(i32, i32), str> = match railway.levels {
         .Err(why) => .Err(why.clone())
@@ -134,6 +135,13 @@ fn slot_fill(levels: [i16], ends: [[i32; 4]], unlocked: i32, most: i32) -> Vec<S
     if filled < open { slots.push(.Empty { unlocked: true, count: open - filled }) }
     if open < room { slots.push(.Empty { unlocked: false, count: room - open }) }
     slots
+}
+/// The slots of a state for whoever looks at it. `unlocked`: how many are open, or nothing where nobody knows: then only what stands there has a slot. Whoever doesn't see it gets the whole grid without a word, for
+/// the number of squares would tell him how many are taken.
+fn slots_shown(levels: [i16], ends: [[i32; 4]], unlocked: Option<i32>, sees: bool, most: i32) -> Vec<SharedSlot> {
+    if unlocked is .Some(open) { return slot_fill(levels, ends, open, most) }
+    if !sees { return slot_fill([], [], 0, most) }
+    [slot for slot in slot_fill(levels, ends, 0, most) if slot is .Level { .. }]
 }
 /// How whole one level of a building is.
 fn level_health(level: i16, healthy: i16, partial: i64, index: i16) -> i64 {
@@ -239,8 +247,17 @@ priv fn kind_of(types: content.names.buildings.Buildings, name: str) -> Option<v
     if found is .Some(own) { types.types.get_view(own) } else { .None }
 }
 
+/// Whether this is the map before any campaign, out of the game's files alone. Only there may the files answer for what a recording would hold: a table that a recording lacks or that couldn't be read stays unknown.
+priv fn Facts.is_starting(facts: Facts) -> bool { facts.desk.world.basis().mount.is_for_start() }
+/// The railways of a state before the first hour: none is damaged yet, and nobody's supply is cut off.
+priv fn Facts.railway_at_start(facts: Facts) -> Railway fails { content.Refused } {
+    let railway = Railway.new()
+    for id in facts.members()? { railway.step(0, .Ok(map.cards.told(try railway_level(facts.frame(), id))?)) }
+    railway
+}
 /// The railways of a state: every province that the supply of the clicked one reaches.
 priv fn Facts.railway(facts: Facts) -> Railway fails { content.Refused } {
+    if facts.is_starting() { return facts.railway_at_start()? }
     let members = facts.members()?
     let (frame, clicked) = (facts.frame(), facts.province)
     let supply = clicked.controller
@@ -530,11 +547,13 @@ fn railway_peak(row: record.tables.domains.land.RailCooldownRow, hour: i32) -> i
 /// The level, the highest one, and whether the land is ours.
 priv fn Facts.railway_capacity(facts: Facts) -> (i32, i32, bool) fails { content.Refused } {
     let frame = facts.frame()
-    map.cards.told(try frame.check_complete(.RailCooldowns))?
     let peak = 0i32
-    for id in facts.members()? {
-        if map.cards.told(try frame.find_by<record.tables.domains.land.RailCooldownRow>(id.to_u64()))? is .Some(row) {
-            peak = std.num.max(peak, railway_peak(row, frame.hour)?)
+    if facts.is_starting() { peak = facts.railway_at_start()?.highest() } else {
+        map.cards.told(try frame.check_complete(.RailCooldowns))?
+        for id in facts.members()? {
+            if map.cards.told(try frame.find_by<record.tables.domains.land.RailCooldownRow>(id.to_u64()))? is .Some(row) {
+                peak = std.num.max(peak, railway_peak(row, frame.hour)?)
+            }
         }
     }
     let standing = standing_in(frame, .ProvinceBuildings, facts.province.id)?
@@ -559,7 +578,9 @@ priv fn Yard.bind_shared(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     let facts = yard.facts
     for at in 0..standing.names.len() { if standing.rows[at].level > 0 { yard.vouch_slots(standing.names[at])? } }
     let most = map.cards.lent(part_of(facts.desk.world)?.shared_slots)?.to_owned()
-    let unlocked = shared_slots(building_inputs(facts.desk, facts.state.id)?, facts.state.owner, most)?
+    // How many slots are open hangs on technologies and ideas, which the files don't give as a figure. Before any campaign the levels that stand are known all the same.
+    let unlocked: Option<i32> = if facts.is_starting() { .None } else { .Some(shared_slots(building_inputs(facts.desk, facts.state.id)?, facts.state.owner, most)?) }
+    if unlocked is .None { out.refuse("state view shared slots: how many are open before a campaign is not in the files") }
     let shared: Vec<view content.names.buildings.BuildingType> = []
     let levels: Vec<i16> = []
     let converting: Vec<i16> = []
@@ -568,7 +589,10 @@ priv fn Yard.bind_shared(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     if queues is .Some(own) { for queue in own.entries { if queue.occupied != 0 || queue.converting != 0 { yard.vouch_slots(map.cards.token_word(facts.frame(), queue.building_type)?)? } } }
     for name in yard.types.declaration_order {
         let kind = yard.kind(name)?
-        if kind.provincial() || !kind.shares_slots || yard.is_hidden(kind)? { continue }
+        if kind.provincial() || !kind.shares_slots { continue }
+        // One of which nothing stands takes no slot, whether it may be built here or not.
+        if unlocked is .None && levels_of(standing.of(kind.name)).0 == 0 { continue }
+        if yard.is_hidden(kind)? { continue }
         let row = standing.of(kind.name)
         let (occupied, conversions) = if queues is .Some(own) { slot_levels(row, own.entries)? } else { (levels_of(row).0, 0i16) }
         shared.push(kind)
@@ -577,7 +601,7 @@ priv fn Yard.bind_shared(yard: Yard, mut out: map.windows.land_combat.host.Bindi
         let (level, healthy): (i32, i32) = if row is .Some(own) { (own.level.to_i32(), own.healthy_level.to_i32()) } else { (0, 0) }
         ends.push([healthy, healthy + 1, level, level + conversions.to_i32()])
     }
-    if queues.is_none() { yard.check_queue(shared)? }
+    if queues.is_none() && unlocked is .Some(_) { yard.check_queue(shared)? }
     let controller = facts.slot(facts.state.controller)?
     let sees = facts.desk.vision.seen.shares_vision_proven(controller) catch { unknown => fail map.cards.refused(unknown.clause()) }
     // By name, the first building that belongs to somebody says whose the state's buildings are.
@@ -595,7 +619,7 @@ priv fn Yard.bind_shared(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     let rows: Vec<map.windows.land_combat.host.Values> = []
     let copies: Vec<u64> = []
     let empty = if sees { try facts.slot_hover(true) } else { try facts.factory_estimate(queues, controller) }
-    for slot in slot_fill(levels, ends, unlocked, facts.sheet.shared_grid_size(most)) {
+    for slot in slots_shown(levels, ends, unlocked, sees, facts.sheet.shared_grid_size(most)) {
         if slot is .Empty { unlocked, count } {
             rows.push(empty_row(mut out, unlocked, sight, empty))
             copies.push(count)

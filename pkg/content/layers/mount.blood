@@ -58,6 +58,8 @@ priv struct RecordedLayer { hash: [u8; 32], archive: bool, pack: [u8; 32] }
 priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> Layer {
     Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, dlc_name: .None, facts: .Own, pack_at: .None, recorded: .None, hashed: false, inventory: empty_inventory(), descriptor_digest: .None, descriptor_read: .None }
 }
+/// Whether these files were mounted for no recording at all, as for the map before any campaign. What a recording lacks makes no such mount of its own.
+pub fn Mount.is_for_start(mount: Mount) -> bool { mount.recording is .None }
 /// How the layer is called when a person reads it.
 pub fn Layer.name(layer: Layer) -> str { layer.display_name.clone() ?? (layer.visual_mod_name.clone() ?? layer.id.clone()) }
 /// Where a DLC keeps how things look and sound.
