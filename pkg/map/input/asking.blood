@@ -389,6 +389,11 @@ fn LiveMap.ask_for_window(mut own: LiveMap, given: map.view.MapGiven, source: ma
         if move ask is .Some(wanted) && own.seen(source) is .Some(seen) {
             wanted.tactics = with_tactics
             if own.over[0].windows[slot].awaits_first() { own.wait_for_rows_of(slot, wanted.selection) }
+            // The window stands, and only its closed list of tactics is missing: long, and nobody waits for it. So it ends for whatever is asked for behind it, a click above all, and is asked for again.
+            if with_tactics && own.over[0].windows[slot].only_lacks_tactics(screen) {
+                wanted.is_unseen = true
+                return .Some(MapJob { peeks: true, ..own.input_job(.Window(slot), question, .Window { ask: move wanted, seek: screen.seek, seen }) })
+            }
             return .Some(own.input_job(.Window(slot), question, .Window { ask: move wanted, seek: screen.seek, seen }))
         }
     }

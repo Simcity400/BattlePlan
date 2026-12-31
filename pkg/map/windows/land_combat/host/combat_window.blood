@@ -445,6 +445,8 @@ pub fn CombatWindow.lacks_tactics(own: CombatWindow, now: OnScreen) -> bool {
     if own.playing && !own.tactics_open { return false }
     own.selection is .Some(.Land(_)) && own.stands_for(now) && own.answer[0].lacks_tactics && own.answer[0].is_shown && !own.pending.any({ made => own.is_asked(made.ask) && now.accepts(made.viewer) && made.seek == now.seek && made.at == now.at && !made.lacks_tactics })
 }
+/// Whether that is so and the list stands closed.
+pub fn CombatWindow.only_lacks_tactics(own: CombatWindow, now: OnScreen) -> bool { !own.tactics_open && own.lacks_tactics(now) }
 /// Whether the list of tactics that stands there would go with a reading without it.
 fn CombatWindow.has_tactics(own: CombatWindow, now: OnScreen) -> bool { own.selection is .Some(.Land(_)) && own.stands_for(now) && !own.answer[0].lacks_tactics }
 /// The recording has gone on to a newer state. What is shown stays, and is read once more.
