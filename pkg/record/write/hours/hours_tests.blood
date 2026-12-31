@@ -378,20 +378,56 @@ priv fn holds_to(way: Way, committed: i32) -> bool needs { record.write.Writing 
     }
 }
 
-test "a power cut at any write of a compaction leaves every hour that was committed" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        let noted: Shared<Mutex<Noted>> = Shared.new_mutex<Noted>(Noted { committed: 0, moved: 0 })
-        defer Shared.release_mutex(move noted)
-        let way = Way { seed: 3, hours: 7, commits: 1, compacts: 2, budget: 0 }
-        write_noted(way, noted)?
-        // While hours come.
-        assert Shared.with_mutex(noted) { noted => noted.moved } >= 2 && holds_to(way, FIRST + 6)
-        provide { Losing(way, noted) } {
-            let swept = std.sim.sim_fs_cut_sweep()?
-            assert swept.baseline() && swept.edges() > 60
-            assert swept.first_bad() == (0u64, false) && swept.passed()
+/// `std.sim.sim_fs_cut_sweep` for every fourth write, from `part` on, with the same crashes. How many writes there are, and the first one behind which something is wrong. The first part also lets the whole of it end.
+priv fn swept(part: u64) -> (u64, Option<u64>) needs { std.sim.Disk, std.sim.CutSweepTarget } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sim.CutSweepTarget.setup()?
+    let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+    std.sim.CutSweepTarget.run()?
+    let .Cut { edges, .. } = std.sim.Disk.run(.CutState)? else { return (0, .Some(0)) }
+    let at = part
+    while at <= edges {
+        for before in [true, false] {
+            for seed in 0u64..16 {
+                let _ = std.sim.Disk.run(.Reset)?
+                std.sim.CutSweepTarget.setup()?
+                let _ = std.sim.Disk.run(.Cut { at, before })?
+                let ended = try std.sim.CutSweepTarget.run()
+                let was_cut = std.sim.Disk.run(.CutState)? is .Cut { hit: true, .. }
+                if was_cut != (at > 0) || ended.is_ok() != (at == 0) { return (edges, .Some(at)) }
+                let _ = std.sim.Disk.run(.CutCrash { seed })?
+                if !((try std.sim.CutSweepTarget.verify()).ok() ?? false) { return (edges, .Some(at)) }
+            }
         }
+        at += 4
     }
+    (edges, .None)
+}
+priv fn loses_nothing(part: u64) -> bool needs { std.sim.Disk, record.write.Writing } fails { std.sys.IoError, record.write.NotWritten } {
+    let noted: Shared<Mutex<Noted>> = Shared.new_mutex<Noted>(Noted { committed: 0, moved: 0 })
+    defer Shared.release_mutex(move noted)
+    let way = Way { seed: 3, hours: 7, commits: 1, compacts: 2, budget: 0 }
+    write_noted(way, noted)?
+    // While hours come.
+    assert Shared.with_mutex(noted) { noted => noted.moved } >= 2 && holds_to(way, FIRST + 6)
+    let (edges, wrong_at) = provide { Losing(way, noted) } { swept(part)? }
+    edges > 60 && wrong_at.is_none()
+}
+
+test "a power cut at any write of a compaction leaves every hour that was committed: part 1 of 4" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert loses_nothing(0)? }
+}
+
+test "a power cut at any write of a compaction leaves every hour that was committed: part 2 of 4" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert loses_nothing(1)? }
+}
+
+test "a power cut at any write of a compaction leaves every hour that was committed: part 3 of 4" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert loses_nothing(2)? }
+}
+
+test "a power cut at any write of a compaction leaves every hour that was committed: part 4 of 4" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert loses_nothing(3)? }
 }
 
 /// Writes some hours and leaves the run open at a commit.
