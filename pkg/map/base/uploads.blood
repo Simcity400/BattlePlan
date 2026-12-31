@@ -201,6 +201,25 @@ pub fn Uploads.picture(mut uploads: Uploads, card: wgpu.Card, label: str, pictur
     CardPicture { texture, view_, size, mips, format }
 }
 
+/// A picture that went from a file of the game straight onto the card, and how it was read.
+@derive(Copy)
+pub struct FromFile { pub picture: CardPicture, pub space: ColorSpace, pub is_recorded: bool }
+/// Whether this name of a picture is answered by the file at `path`, which is in small letters.
+pub fn is_read_from(name: str, path: str) -> bool {
+    content.layers.textures.texture_candidates(std.bytes.of_str(name)).any({ own => content.parser.lower(content.layers.textures.request_of(own)) == std.bytes.of_str(path) })
+}
+/// Whether `Uploads.again` can put the picture there: the same sides, sizes and form. One that the card has to unpack can't.
+pub fn FromFile.takes(own: FromFile, picture: content.image.Texture) -> bool {
+    let .Ok(format) = (try format_of(picture.format, own.space)) else { return false }
+    if picture.format.block_bytes() is .Some(_) && (picture.width % 4 != 0 || picture.height % 4 != 0) { return false }
+    let size = wgpu.Extent { width: picture.width, height: picture.height, layers: picture.faces }
+    own.picture.size == size && own.picture.format == format && own.picture.mips == picture.mips[0].len().to_u32()
+}
+/// Puts another state of the same file into the texture that shows it, as `Uploads.picture` put the first one there. Ask `FromFile.takes` before.
+pub fn Uploads.again(mut uploads: Uploads, card: wgpu.Card, own: FromFile, picture: content.image.Texture) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    uploads.fill(card, own.picture.texture, 0, picture, own.picture.format)?
+}
+
 /// Copies all sides and sizes of a picture into a texture of its shape that is there, from its layer `first` on.
 fn Uploads.fill(mut uploads: Uploads, card: wgpu.Card, texture: wgpu.Texture, first: u32, picture: content.image.Texture, format: wgpu.TextureFormat) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     for face in 0..picture.mips.len() {

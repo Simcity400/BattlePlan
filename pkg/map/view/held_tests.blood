@@ -452,7 +452,8 @@ test "per-wave memory checks charge actual distinct raw sections and saved looks
         let (history, _) = map.hour.History.at_first(on, wanted, moment)
         // A 16 KiB limit must refuse unpacking a >40 KiB section even though the single-row estimate is smaller.
         let max_seed: u64 = 0
-        let ahead = history.look_ahead_if(on, moment.at, 1, map.hour.HOURS_BESIDE[0]) { asked =>
+        let begun = map.hour.AheadBegun.nothing()
+        let ahead = history.look_ahead_if(on, moment.at, 1, map.hour.HOURS_BESIDE[0], mut begun) { asked =>
             max_seed = std.num.max(max_seed, asked)
             asked <= 16_384
         }
@@ -1168,6 +1169,45 @@ test "hours in which nothing happened hold together what rises, and where somebo
             // As a whole only where something is another one.
             assert stride != 999 || passed.looked < 100
         }
+    }
+}
+
+test "a picture that stands is drawn anew once a picture that the ground is drawn with is another one, with time paused, motion reduced and nothing moved" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, wgpu.Calls, wgpu.Memory } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, parts) = (shown_options("default"), map.world.Parts.nothing())
+        let (held, _) = Held.at_first(on, options, at_height(100.0f32), CUTOFFS, moment_in(run, run.first))
+        let source = Source { on, held, line }
+        let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+        let view_ = bare_view(camera_at(2816.0f32, 90.0f32))
+        let clocks = Clocks { is_reduced: true, ..STILL_CLOCKS }
+        let turn = ViewTurn { hour: run.first, pace: .Stands, clocks, camera: view_.camera, target: .None, options, marked: nobody, interface: true }
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
+        let given = MapGiven { world: parts.bare(), passes, shaders }
+        view_.shown = .Some(ShownHour { line: 1, hour: run.first, viewer: .None })
+        view_.before = .Some((clocks, .Stands))
+        view_.is_drawn = true
+        view_.note_asked(given, source, turn)
+        // However long it stands.
+        let later = ViewTurn { clocks: Clocks { gliding: clocks.gliding + 60.0f32, ..clocks }, ..turn }
+        let stood = view_.stands_for(given, source, turn) && view_.stands_for(given, source, later)
+        view_.forget_land()
+        let is_due = !view_.stands_for(given, source, turn) && !view_.stands_for(given, source, later)
+        view_.note_asked(given, source, turn)
+        let stands_again = view_.stands_for(given, source, later)
+        let ring = wgpu.Ring.new()
+        view_.close(mut ring)
+        ring.close()
+        shaders.close()
+        passes.close()
+        assert stood && is_due && stands_again
     }
 }
 
@@ -2519,7 +2559,7 @@ test "whoever waits ends the plan of a rest also when he comes between its order
         held.hurry()
         held.orders()
         held.hurry()
-        let begun = map.hour.FollowBegun.nothing()
+        let begun = map.hour.StepBegun.nothing()
         let news = held.read_on_if(on, .Runs, mut begun) { _ => true }
         assert news.was_left && held.take(news) is .Some(_) && held.next() == .Some(.Runs) && !begun.is_nothing()
         // Where there is no memory for what is left, nothing is kept.

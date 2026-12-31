@@ -145,6 +145,7 @@ fn copy_in(mount: Mount, index: u64, path: [u8]) -> Option<Hit> {
 /// A file of one layer although another may cover it, by its path as the layer lists it.
 pub fn Layers.read_copy(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     layers.asks(.Everything)
+    if content.layers.is_picture(content.parser.lower(path)) { layers.asks(.File(path.to_vec())) }
     read_copy_of(layers, layer, path) catch { failure => {
         layers.mount.standing.count(failure)
         fail failure.clone()

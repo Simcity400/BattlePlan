@@ -131,9 +131,9 @@ priv struct SeedLook { column: record.file.Column, first: i32, eras: Vec<record.
 priv fn answers_from(opens: i32, run: record.file.Run) -> i32 { if opens > run.directory.first { opens + 1 } else { opens } }
 
 /// The looks of `every` in the hour and all others that they come with, both ways, and of the next days. Out of the recording come those of the whole run.
-priv fn first_looks_if(on: record.file.Recording, place: u64, every: Wanted, hour: i32, fits: |u64| -> bool) -> (Vec<SeedLook>, bool) needs { record.file.Reading, std.tasks.Tasks } {
-    let .Some(_) = every.rules else { return ([], false) }
-    if !every.tables.any({ table => table.fields.any({ field => record.looks.Look.of(record.file.Column { table: table.table, field }) is .Some(_) }) }) { return ([], false) }
+priv fn first_looks_if(on: record.file.Recording, place: u64, every: Wanted, hour: i32, fits: |u64| -> bool) -> Option<Vec<SeedLook>> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(_) = every.rules else { return .Some([]) }
+    if !every.tables.any({ table => table.fields.any({ field => record.looks.Look.of(record.file.Column { table: table.table, field }) is .Some(_) }) }) { return .Some([]) }
     let through = std.num.min(hour.to_i64() + HOURS_AHEAD, on.runs[place].directory.through.to_i64()).to_i32()
     let first = std.num.max(hour.to_i64() - HOURS_AHEAD, on.runs[place].directory.first.to_i64()).to_i32()
     let (from, to) = record.looks.reach(on, place, first, through)
@@ -141,14 +141,14 @@ priv fn first_looks_if(on: record.file.Recording, place: u64, every: Wanted, hou
 }
 
 /// A look that cannot be told in one of these hours is left to the file, which says for each of them whether it can.
-priv fn looks_between_if(on: record.file.Recording, place: u64, every: Wanted, from: i32, to: i32, fits: |u64| -> bool) -> (Vec<SeedLook>, bool) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn looks_between_if(on: record.file.Recording, place: u64, every: Wanted, from: i32, to: i32, fits: |u64| -> bool) -> Option<Vec<SeedLook>> needs { record.file.Reading, std.tasks.Tasks } {
     let out: Vec<SeedLook> = []
-    let .Some(rules) = every.rules else { return (out, false) }
+    let .Some(rules) = every.rules else { return .Some(out) }
     let unpacker = on.container.unpacker()
     let read = try record.looks.of_hours_if(on, place, from, to, rules, record.write.Stop.new(), mut unpacker, .None, fits)
     unpacker.close()
-    if read is .Ok(.None) { return (out, true) }
-    let .Ok(.Some(looks)) = move read else { return (out, false) }
+    if read is .Ok(.None) { return .None }
+    let .Ok(.Some(looks)) = move read else { return .Some(out) }
     let press = record.held.Press.new()
     for table in every.tables {
         for field in table.fields {
@@ -159,7 +159,7 @@ priv fn looks_between_if(on: record.file.Recording, place: u64, every: Wanted, f
             out.push(SeedLook { column, first: trace.first, eras: press.eras(trace, origin_of_look(trace), NEAR_SHARE) })
         }
     }
-    (out, false)
+    .Some(out)
 }
 
 /// A look stands with the rows of its table. Where that is not here neither is the look.
@@ -216,38 +216,118 @@ pub fn History.ahead_bytes(history: History, on: record.file.Recording, asked: r
 
 /// What a fast drag from the first picture comes to in so many hours (`HOURS_BESIDE`). Read it before anything else beside the pictures: following the
 /// recording takes as long as some hundred hours of such a drag. `direction` is below zero in a drag back.
-pub fn History.look_ahead(history: History, on: record.file.Recording, asked: record.file.RunHour, direction: i32, hours: i32) -> SeedAhead needs { record.file.Reading, std.tasks.Tasks } { history.look_ahead_if(on, asked, direction, hours, { _ => true }) }
+pub fn History.look_ahead(history: History, on: record.file.Recording, asked: record.file.RunHour, direction: i32, hours: i32) -> SeedAhead needs { record.file.Reading, std.tasks.Tasks } {
+    let begun = AheadBegun.nothing()
+    history.look_ahead_if(on, asked, direction, hours, mut begun, { _ => true })
+}
 
 priv fn run_index(on: record.file.Recording, number: u32) -> Option<u64> { on.runs.find_index({ run => run.directory.run == number }) }
 priv fn sort_eras(mut more: Vec<record.held.Era>) { more.sort_by { a, b => a.first.cmp(b.first).then(a.last.cmp(b.last)) } }
 
-/// The same, checking `fits` before each wave of epochs.
-pub fn History.look_ahead_if(history: History, on: record.file.Recording, asked: record.file.RunHour, direction: i32, hours: i32, fits: |u64| -> bool) -> SeedAhead needs { record.file.Reading, std.tasks.Tasks } {
+/// Epochs that are read wave by wave, each for one of so many columns, and how far that is.
+struct EpochsRead {
+    wanted: Vec<record.held.Wanted>
+    /// The column of each.
+    owners: Vec<u64>
+    next: u64
+    /// By column, and whether one of them could not be read.
+    eras: Vec<Vec<record.held.Era>>
+    is_damaged: Vec<bool>
+}
+fn EpochsRead.of(move wanted: Vec<record.held.Wanted>, move owners: Vec<u64>, columns: u64) -> EpochsRead { EpochsRead { wanted: move wanted, owners: move owners, next: 0, eras: [[] for _ in 0..columns], is_damaged: Vec.filled(columns, false) } }
+/// Reads on, and says whether all are read now. Not where a wave doesn't fit.
+priv fn EpochsRead.go_on(mut read: EpochsRead, on: record.file.Recording, fits: |u64| -> bool) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    while read.next < read.wanted.len() {
+        let wave_to = std.num.min(read.next + 16, read.wanted.len())
+        let wave_raw = wave_section_bytes(read.wanted.view_of(), read.next, wave_to)
+        if wave_raw > 0 && !fits(wave_raw * ERA_ROOM_TIMES) { return false }
+        let chunk: Vec<record.held.Wanted> = [read.wanted[i].clone() for i in read.next..wave_to]
+        let batch = record.held.eras_in(on, chunk, [])
+        if batch.any({ eras => eras is .Err(.NoMemory) }) { return false }
+        let at = read.next
+        for eras in move batch {
+            let own = read.owners[at]
+            at += 1
+            match move eras {
+                .Ok(more) => read.eras[own].append_move(more)
+                .Err(_) => { read.is_damaged[own] = true }
+            }
+        }
+        read.next = wave_to
+    }
+    true
+}
+
+/// How far somebody has read ahead who was ended: the next one goes on from there. As `FollowBegun`, and only for the same hours.
+pub struct AheadBegun {
+    priv made_for: u64
+    priv digest: (u64, u64)
+    priv asked: record.file.RunHour
+    priv goes_back: bool
+    priv hours: i32
+    /// The first epochs around the hour, before they are in it. One, or none when those are here and it is about the ones behind them.
+    priv seed: Vec<Seed>
+    /// None: nothing was begun.
+    priv epochs: Vec<EpochsRead>
+}
+pub fn AheadBegun.nothing() -> AheadBegun { AheadBegun { made_for: 0, digest: (0, 0), asked: record.file.RunHour { run: 0, hour: 0 }, goes_back: false, hours: 0, seed: [], epochs: [] } }
+fn AheadBegun.is_nothing(begun: AheadBegun) -> bool { begun.epochs.is_empty() }
+fn AheadBegun.is_for(begun: AheadBegun, history: History, on: record.file.Recording) -> bool { !begun.is_nothing() && begun.made_for == history.stamp && begun.digest == on.container.digest }
+
+/// What the steps of a history were at when somebody ended them.
+pub struct StepBegun { pub runs: FollowBegun, pub ahead: AheadBegun }
+pub fn StepBegun.nothing() -> StepBegun { StepBegun { runs: FollowBegun.nothing(), ahead: AheadBegun.nothing() } }
+pub fn StepBegun.is_nothing(begun: StepBegun) -> bool { begun.runs.is_nothing() && begun.ahead.is_nothing() }
+/// Lets go of what belongs to other hours or to another state of the file: nobody goes on with that.
+pub fn StepBegun.keep_for(mut begun: StepBegun, history: History, on: record.file.Recording) {
+    if !begun.runs.is_for(history, on) { begun.runs = FollowBegun.nothing() }
+    if !begun.ahead.is_for(history, on) { begun.ahead = AheadBegun.nothing() }
+}
+
+/// The same from where `begun` stands, checking `fits` before each wave of epochs and before the looks. Where something doesn't fit `begun` has what was read.
+pub fn History.look_ahead_if(history: History, on: record.file.Recording, asked: record.file.RunHour, direction: i32, hours: i32, mut begun: AheadBegun, fits: |u64| -> bool) -> SeedAhead needs { record.file.Reading, std.tasks.Tasks } {
     let ahead = SeedAhead { made_for: history.stamp, columns: [] }
-    if history.seed.columns.is_empty() && hours == HOURS_BESIDE[0] {
-        let .Some(place) = run_index(on, asked.run) else { return ahead }
-        if history.run_place(asked.run) is .None { return ahead }
-        let every: view Wanted = history.every
-        let (seed, put_off) = seed_of_if(on, place, every, asked.hour, fits)
-        if put_off {
-            ahead.is_put_off = true
-            return ahead
-        }
-        let (looks, looks_put_off) = first_looks_if(on, place, every, asked.hour, fits)
-        if looks_put_off {
-            ahead.is_put_off = true
-            return ahead
-        }
-        ahead.seed.push(seed)
-        ahead.columns = move looks
+    let goes_back = direction < 0
+    if !begun.is_for(history, on) || begun.asked != asked || begun.goes_back != goes_back || begun.hours != hours {
+        begun = AheadBegun.nothing()
+        let (seed, epochs) = if history.seed.columns.is_empty() && hours == HOURS_BESIDE[0] { history.first_epochs(on, asked) } else { ([], history.epochs_behind(on, asked, goes_back, hours)) }
+        if epochs.is_empty() { return ahead }
+        begun = AheadBegun { made_for: history.stamp, digest: on.container.digest, asked, goes_back, hours, seed, epochs }
+    }
+    let .Some(place) = run_index(on, asked.run) else { return ahead }
+    let is_read = begun.epochs[0].go_on(on, fits)
+    let looks: Option<Vec<SeedLook>> = if !is_read { .None } else if begun.seed.is_empty() { history.looks_behind_if(on, place, goes_back, history.last_ahead(on, place, asked, goes_back, hours), fits) } else { first_looks_if(on, place, history.every, asked.hour, fits) }
+    let .Some(told) = move looks else {
+        ahead.is_put_off = true
         return ahead
     }
+    let AheadBegun { seed, epochs, .. } = std.mem.replace(mut begun, AheadBegun.nothing())
+    if seed.is_empty() { for own in move epochs { ahead.columns = history.seed.joined_with(on.runs[place], goes_back, own) } } else {
+        for first in move seed { ahead.seed.push(first) }
+        for own in move epochs { ahead.seed[0].take_epochs(own) }
+    }
+    ahead.columns.append_move(told)
+    ahead
+}
+/// The last hour, or the first one of a drag back, that so many hours reach.
+priv fn History.last_ahead(history: History, on: record.file.Recording, place: u64, asked: record.file.RunHour, goes_back: bool, hours: i32) -> i32 {
+    let directory: view record.file.RunDirectory = on.runs[place].directory
+    std.num.min(std.num.max(asked.hour.to_i64() + (if goes_back { -hours.to_i64() } else { hours.to_i64() }), directory.first.to_i64()), directory.through.to_i64()).to_i32()
+}
+/// The epochs around the hour, when there are none yet. None: the history doesn't know the run.
+priv fn History.first_epochs(history: History, on: record.file.Recording, asked: record.file.RunHour) -> (Vec<Seed>, Vec<EpochsRead>) needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(place) = run_index(on, asked.run) else { return ([], []) }
+    if history.run_place(asked.run) is .None { return ([], []) }
+    let (seed, epochs) = seed_of(on, place, history.every, asked.hour)
+    ([seed], [epochs])
+}
+/// Those behind the ones that the seed has.
+priv fn History.epochs_behind(history: History, on: record.file.Recording, asked: record.file.RunHour, goes_back: bool, hours: i32) -> Vec<EpochsRead> needs { record.file.Reading } {
     let seed: view Seed = history.seed
-    let .Some(place) = run_index(on, seed.run) else { return ahead }
-    if seed.columns.is_empty() || asked.run != seed.run || seed.place != .Some(on.container.runs[place].clone()) { return ahead }
+    let .Some(place) = run_index(on, seed.run) else { return [] }
+    if seed.columns.is_empty() || asked.run != seed.run || seed.place != .Some(on.container.runs[place].clone()) { return [] }
     let run: view record.file.Run = on.runs[place]
-    let goes_back = direction < 0
-    let to = std.num.min(std.num.max(asked.hour.to_i64() + (if goes_back { -hours.to_i64() } else { hours.to_i64() }), run.directory.first.to_i64()), run.directory.through.to_i64()).to_i32()
+    let to = history.last_ahead(on, place, asked, goes_back, hours)
     let (wanted, owners): (Vec<record.held.Wanted>, Vec<u64>) = ([], [])
     let unpacker = on.container.unpacker()
     for at in 0..seed.columns.len() {
@@ -265,57 +345,31 @@ pub fn History.look_ahead_if(history: History, on: record.file.Recording, asked:
         }
     }
     unpacker.close()
-    let made: Vec<Vec<record.held.Era>> = [[] for _ in seed.columns]
-    let is_whole = Vec.filled(seed.columns.len(), true)
-    let wave_from: u64 = 0
-    while wave_from < wanted.len() {
-        let wave_to = std.num.min(wave_from + 16, wanted.len())
-        let wave_raw = wave_section_bytes(wanted.view_of(), wave_from, wave_to)
-        if wave_raw > 0 && !fits(wave_raw * ERA_ROOM_TIMES) {
-            ahead.is_put_off = true
-            return ahead
-        }
-        let chunk: Vec<record.held.Wanted> = [wanted[i].clone() for i in wave_from..wave_to]
-        let next = wave_from
-        let batch = record.held.eras_in(on, chunk, [])
-        if batch.any({ eras => eras is .Err(.NoMemory) }) {
-            ahead.is_put_off = true
-            return ahead
-        }
-        for eras in move batch {
-            let own = owners[next]
-            next += 1
-            match move eras {
-                .Ok(more) => made[own].append_move(more)
-                .Err(_) => { is_whole[own] = false }
-            }
-        }
-        wave_from = wave_to
-    }
+    [EpochsRead.of(wanted, owners, seed.columns.len())]
+}
+/// The changes have to lead to the next state here too. Where they don't, the file tells of the table.
+priv fn Seed.joined_with(seed: Seed, run: record.file.Run, goes_back: bool, move epochs: EpochsRead) -> Vec<SeedLook> needs { record.file.Reading } {
+    let EpochsRead { eras, is_damaged, .. } = move epochs
+    let out: Vec<SeedLook> = []
     let at: u64 = 0
-    for more in move made {
+    for more in move eras {
         let own: view SeedColumn = seed.columns[at]
         at += 1
-        if more.is_empty() || !is_whole[at - 1] { continue }
+        if more.is_empty() || is_damaged[at - 1] { continue }
         sort_eras(mut more)
-        // The changes have to lead to the next state here too. Where they don't, the file tells of the table.
         let agrees = if goes_back { record.held.joins(more[more.len() - 1], own.eras[0]) } else { record.held.joins(own.eras[own.eras.len() - 1], more[0]) }
         for i in 1..more.len() { if !record.held.joins(more[i - 1], more[i]) { agrees = false } }
-        if agrees { ahead.columns.push(SeedLook { column: own.column, first: answers_from(more[0].first, run), eras: more }) }
+        if agrees { out.push(SeedLook { column: own.column, first: answers_from(more[0].first, run), eras: more }) }
     }
-    if seed.look_hours() is .Some(held) {
-        let (from, until) = if goes_back { (to, held.0 - 1) } else { (held.1 + 1, to) }
-        if from <= until {
-            let (first, last) = record.looks.reach(on, place, from, until)
-            let (looks, looks_put_off) = looks_between_if(on, place, history.every, if goes_back { first } else { from }, if goes_back { until } else { last }, fits)
-            if looks_put_off {
-                ahead.is_put_off = true
-                return ahead
-            }
-            ahead.columns.append_move(looks)
-        }
-    }
-    ahead
+    out
+}
+/// The looks of the hours up to `to` that the seed doesn't have. None: they don't fit.
+priv fn History.looks_behind_if(history: History, on: record.file.Recording, place: u64, goes_back: bool, to: i32, fits: |u64| -> bool) -> Option<Vec<SeedLook>> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(held) = history.seed.look_hours() else { return .Some([]) }
+    let (from, until) = if goes_back { (to, held.0 - 1) } else { (held.1 + 1, to) }
+    if from > until { return .Some([]) }
+    let (first, last) = record.looks.reach(on, place, from, until)
+    looks_between_if(on, place, history.every, if goes_back { first } else { from }, if goes_back { until } else { last }, fits)
 }
 
 /// The hours in which the seed has every look that it has at all.
@@ -346,9 +400,8 @@ priv fn gather_seeded_places(on: record.file.Recording, run: record.file.Run, ta
     std.tasks.par_map_dynamic(tables, 8) { table => seeded_places(on, run, table, hours) }
 }
 
-/// Lays out the epochs that hold `hour`, and where they begin or end near it those beside them. A table of which one of these cannot be read is left out, so the
-/// file tells about it as a whole.
-priv fn seed_of_if(on: record.file.Recording, place: u64, every: Wanted, hour: i32, fits: |u64| -> bool) -> (Seed, bool) needs { record.file.Reading, std.tasks.Tasks } {
+/// The columns for the epochs that hold `hour`, and these, with those beside them where they begin or end near it.
+priv fn seed_of(on: record.file.Recording, place: u64, every: Wanted, hour: i32) -> (Seed, EpochsRead) needs { record.file.Reading, std.tasks.Tasks } {
     let run: view record.file.Run = on.runs[place]
     let seed = Seed { run: run.directory.run, place: .Some(on.container.runs[place].clone()), tables: [], columns: [] }
     let (wanted, owners): (Vec<record.held.Wanted>, Vec<u64>) = ([], [])
@@ -376,28 +429,22 @@ priv fn seed_of_if(on: record.file.Recording, place: u64, every: Wanted, hour: i
             owners.push(alive + at)
         }
     }
+    let columns = seed.columns.len()
+    (seed, EpochsRead.of(wanted, owners, columns))
+}
+/// Once all of them are read. A table of which one cannot be read is left out, so the file tells about it as a whole.
+priv fn Seed.take_epochs(mut seed: Seed, move epochs: EpochsRead) needs { record.file.Reading } {
+    let EpochsRead { eras, is_damaged, .. } = move epochs
     let damaged = Vec.filled(seed.tables.len(), false)
-    let wave_from: u64 = 0
-    while wave_from < wanted.len() {
-        let wave_to = std.num.min(wave_from + 16, wanted.len())
-        let wave_raw = wave_section_bytes(wanted.view_of(), wave_from, wave_to)
-        if wave_raw > 0 && !fits(wave_raw * ERA_ROOM_TIMES) { return (Seed.nothing(), true) }
-        let chunk: Vec<record.held.Wanted> = [wanted[i].clone() for i in wave_from..wave_to]
-        let next = wave_from
-        for made in move record.held.eras_in(on, chunk, []) {
-            let own = owners[next]
-            next += 1
-            match move made {
-                .Ok(eras) => seed.columns[own].eras.append_move(eras)
-                .Err(_) => { damaged[seed.columns[own].table] = true }
-            }
-        }
-        wave_from = wave_to
+    let at: u64 = 0
+    for own in move eras {
+        if is_damaged[at] { damaged[seed.columns[at].table] = true }
+        seed.columns[at].eras = own
+        at += 1
     }
     // As in the history: where one epoch ends as the next opens, the changes have to lead to its state.
     for column in seed.columns { for at in 1..std.num.max(column.eras.len(), 1) { if !record.held.joins(column.eras[at - 1], column.eras[at]) { damaged[column.table] = true } } }
     for column in mut seed.columns { if damaged[column.table] { column.eras.clear() } }
-    (seed, false)
 }
 
 /// The columns of a table that the seed is to hold, and their epochs. None when it is not held: a log, another kind of column, or one without an epoch for the first hour.

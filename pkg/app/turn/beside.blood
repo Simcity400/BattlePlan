@@ -50,6 +50,17 @@ fn Maps.beside_with(maps: Maps, key: draw.marks.Key) -> Option<u64> {
     for at in 0..maps.beside.len() { if maps.beside[at].box is .Some(_) && beside_layer(maps.beside[at].id) == key { return .Some(at) } }
     .None
 }
+/// The pictures of a file that single maps of the page have on the card.
+fn Maps.from_file(maps: Maps, parts: map.world.Parts, path: str, mut found: Vec<map.base.FromFile>) {
+    for live in maps.live { live.from_file(parts, path, mut found) }
+    // Of a still map of its own the numbers name other pictures.
+    for own in maps.beside { if !(own.key is .Some(key) && maps.has_own_still(key)) { own.live.from_file(parts, path, mut found) } }
+}
+/// Pictures of the files that all these maps are drawn with are others now: none may go on showing what it has kept of the ones before.
+fn Maps.are_repainted(mut maps: Maps) {
+    for at in 0..maps.live.len() { maps.live[at].is_repainted() }
+    for at in 0..maps.beside.len() { maps.beside[at].live.is_repainted() }
+}
 fn Maps.close_beside(mut maps: Maps, mut ring: wgpu.Ring) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     let all = std.mem.replace(mut maps.beside, Vec.new_linear())
     for one in move all { one.close(mut ring) }

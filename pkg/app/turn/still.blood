@@ -70,7 +70,7 @@ fn StillBase.close(move base: StillBase, shaders: shade.Store) {
 @derive(Copy)
 struct StillHad { base: view StillBase, editing: bool = false, stage: Option<view Stage> = .None }
 /// What the parts of a changed map are made with while the one before is still drawn: the new one takes its place only when it is whole. `refused`: the parts that the one before lacks too. `flags`: those that it shows.
-struct Stage { hand: view wgpu.Card, passes: view shade.Passes, format: wgpu.TextureFormat, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, inbox: view Inbox, view_: Option<LiveAsk>, windows: Vec<map.reads.combat.Selection> }
+struct Stage { hand: view wgpu.Card, passes: view shade.Passes, format: wgpu.TextureFormat, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, inbox: view Inbox, view_: Option<LiveAsk>, windows: Vec<map.reads.combat.Selection>, door: PictureDoor }
 /// The new map as it takes the place of the one before: its parts, and one live map that has been laid out and drawn where nobody saw it. None: the live map is opened behind the exchange, as at a first load.
 linear struct Finished { parts: map.world.Parts, live: Vec<LiveThere> }
 fn Finished.discard(move own: Finished) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
@@ -263,10 +263,11 @@ linear struct StillFresh {
     whole: Vec<Finished> = Vec.new_linear()
 }
 /// What came of a load. The list lies in a struct of its own: one that stands in a case itself is copied whole when it is taken out by another task than the one that made it, over 130 MB here.
-linear enum StillRead { Not { why: str, is_stopped: bool }, Of(StillFresh) }
+/// `TakenOver`: the map that is there has the change in it, and stays.
+linear enum StillRead { Not { why: str, is_stopped: bool }, Of(StillFresh), TakenOver }
 fn StillRead.discard(move read: StillRead, shaders: shade.Store) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     match move read {
-        .Not { .. } => {}
+        .Not { .. } | .TakenOver => {}
         .Of(fresh) => {
             let StillFresh { base, hours, interface, whole, .. } = move fresh
             for own in move whole { own.discard() }
@@ -287,7 +288,8 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
         let read = try read_start(ask, had, shaders, ahead, stops.files, marks)
         if ahead is .Some(sights) { sights.no_more_sights() }
         return match move read {
-            .Ok(fresh) => .Of(move fresh)
+            .Ok(.Some(fresh)) => .Of(move fresh)
+            .Ok(.None) => .TakenOver
             .Err(failure) => .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested() }
         }
     }
@@ -350,12 +352,13 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
     }
 }
 /// The starting map. A file that somebody saves while it is read is no fault: all of it is read once more, as often as that happens, for whoever works on a mod saves when he likes.
-priv fn read_start(request: StillAsk, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> StillFresh needs { StillReading } fails { content.Failure } {
+priv fn read_start(request: StillAsk, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> Option<StillFresh> needs { StillReading } fails { content.Failure } {
     let tries: u32 = 0
     loop {
         if ahead is .Some(own) { own.forget() }
         match move start_once(request, had, shaders, ahead, stop, marks) {
-            .Fresh(fresh) => return move fresh
+            .Fresh(fresh) => return .Some(move fresh)
+            .TakenOver => return .None
             .Failed(failure) => fail failure
             .Changed(why) => if marks is .Some(own) { own.at({ => "starting map: read once more, $why" }) }
         }
@@ -363,11 +366,12 @@ priv fn read_start(request: StillAsk, had: Option<StillHad>, shaders: shade.Stor
         let_files_settle(stop, tries)?
     }
 }
-priv linear enum StartRead { Fresh(StillFresh), Failed(content.Failure), Changed(str) }
+priv linear enum StartRead { Fresh(StillFresh), Failed(content.Failure), Changed(str), TakenOver }
 priv fn start_once(request: StillAsk, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> StartRead needs { StillReading } {
     let fresh = start_of(request, had, shaders, ahead, stop, marks) catch {
         content.Failure { cause, why } => return .Failed(content.Failure { cause, why })
         map.world.Changed { why } => return .Changed(why)
+        map.world.TakenOver {} => return .TakenOver
     }
     .Fresh(move fresh)
 }
@@ -378,8 +382,18 @@ priv fn let_files_settle(stop: content.layers.Stop, tries: u32) needs { std.task
         let _ = try std.tasks.sleep(std.time.millis(10))
     }
 }
+/// Whether all that was saved are pictures that the map which is there has taken in. A broken one is refused as anywhere.
+priv fn take_in_place(basis: map.world.Basis, mount: content.layers.Mount, stage: Stage) -> bool needs { content.Reading } fails { content.Failure } {
+    basis.check_saved(mount)?
+    let read = basis.saved_pictures(mount)?
+    let .Some(saved) = read else { return false }
+    if !stage.door.put(saved, stage.inbox) { return false }
+    let paths: Vec<str> = [own.path.clone() for own in saved]
+    basis.mount.take_over(mount, paths)
+    true
+}
 /// Mounts the chosen folders as complete mods. Both the terrain and the one hour come from the same mount and bookmark.
-priv fn start_of(request: StillAsk, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> StillFresh needs { StillReading } fails { content.Failure, map.world.Changed } {
+priv fn start_of(request: StillAsk, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> StillFresh needs { StillReading } fails { content.Failure, map.world.Changed, map.world.TakenOver } {
     let begun = std.perf.now_ns()
     map_folders_ok(request.places)?
     let ask = request.clone()
@@ -389,6 +403,18 @@ priv fn start_of(request: StillAsk, had: Option<StillHad>, shaders: shade.Store,
     let choices: Vec<content.layers.visual.Choice> = ask.shown.visual_mods.clone() ?? []
     let (mount, found) = content.layers.gather_start(ask.places, choices, stop, mut memory, previous)?
     if marks is .Some(own) { own.tell(begun, std.perf.now_ns(), 0, { => "starting map: layer inventory" }) }
+    if previous.is_some() && had is .Some(old) && old.stage is .Some(stage) {
+        let is_in = take_in_place(old.base.basis, mount, stage) catch { failure => {
+            let changed = map.world.changed_under(mount, failure)
+            let _ = mount.close()
+            if changed is .Some(why) { fail map.world.Changed { why } }
+            fail failure
+        } }
+        if is_in {
+            let _ = mount.close()
+            fail map.world.TakenOver {}
+        }
+    }
     let words = if previous is .Some(before) && had is .Some(old) {
         mount.words = before.words.clone()
         old.base.words.clone()

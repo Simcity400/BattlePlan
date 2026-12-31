@@ -38,6 +38,8 @@ struct MapSigns {
     has_revision: Atomic<bool>
     wants_revision: Atomic<bool>
     revision_asks: std.sync.Channel<Option<RevisionAsk>>
+    picture_asks: std.sync.Channel<Vec<map.world.SavedPicture>>
+    picture_answers: std.sync.Channel<bool>
     reload_errors: std.sync.Channel<Option<str>>
     /// Nobody reads the files of the map's sounds any more.
     are_sounds_over: Atomic<bool>
@@ -58,7 +60,7 @@ struct MapSigns {
     for_still: std.sync.Channel<map.input.MapDone>
     news: std.sync.Channel<map.view.HeldNews>
     /// What a step was at when somebody ended it, for the next one. One, or none.
-    begun: std.sync.Channel<map.hour.FollowBegun>
+    begun: std.sync.Channel<map.hour.StepBegun>
     newer: std.sync.Channel<NewerHours>
     /// The hour that was read with the load, for the task that opens the live map, and what came of that.
     first: std.sync.Channel<map.view.FirstHour>
@@ -84,15 +86,16 @@ struct MapSigns {
 fn MapSigns.new(load: u64) -> MapSigns {
     MapSigns {
         load, stops: Stops.new(), is_read: Atomic.new(false), are_parts_over: Atomic.new(false), have_files_changed: Atomic.new(false), are_sounds_over: Atomic.new(false), are_kernels_over: Atomic.new(false), is_kept: Atomic.new(false), is_reading_hours: Atomic.new(false), arrivals: std.sync.Channel.unbounded<map.world.Arrival>()
-        done: std.sync.Channel.unbounded<map.input.MapDone>(), rows: std.sync.Channel.unbounded<map.input.MapDone>(), for_still: std.sync.Channel.unbounded<map.input.MapDone>(), news: std.sync.Channel.unbounded<map.view.HeldNews>(), begun: std.sync.Channel.unbounded<map.hour.FollowBegun>(), newer: std.sync.Channel.unbounded<NewerHours>(), first: std.sync.Channel.unbounded<map.view.FirstHour>(), opened: std.sync.Channel.unbounded<LiveOpened>(), sounds: std.sync.Channel.unbounded<media.sound.Files>(), ahead: map.world.Ahead.new(), kernels: std.sync.Channel.unbounded<map.modes.Kernel>()
+        done: std.sync.Channel.unbounded<map.input.MapDone>(), rows: std.sync.Channel.unbounded<map.input.MapDone>(), for_still: std.sync.Channel.unbounded<map.input.MapDone>(), news: std.sync.Channel.unbounded<map.view.HeldNews>(), begun: std.sync.Channel.unbounded<map.hour.StepBegun>(), newer: std.sync.Channel.unbounded<NewerHours>(), first: std.sync.Channel.unbounded<map.view.FirstHour>(), opened: std.sync.Channel.unbounded<LiveOpened>(), sounds: std.sync.Channel.unbounded<media.sound.Files>(), ahead: map.world.Ahead.new(), kernels: std.sync.Channel.unbounded<map.modes.Kernel>()
         more_parts: std.sync.Channel.unbounded<Vec<map.world.Step>>()
         other_asks: std.sync.Channel.unbounded<OtherAsk>(), other_read: std.sync.Channel.unbounded<OtherRead>(), other_news: std.sync.Channel.unbounded<(OtherKey, map.view.HeldNews)>(), other_newer: std.sync.Channel.unbounded<(OtherKey, NewerHours)>(), other_parts: std.sync.Channel.unbounded<(OtherKey, map.world.Arrival)>(), are_others_over: Atomic.new(false), other_stops: Stops.new()
         has_revision: Atomic.new(false), reload_errors: std.sync.Channel.unbounded<Option<str>>()
         wants_revision: Atomic.new(false), revision_asks: std.sync.Channel.unbounded<Option<RevisionAsk>>()
+        picture_asks: std.sync.Channel.unbounded<Vec<map.world.SavedPicture>>(), picture_answers: std.sync.Channel.unbounded<bool>()
     }
 }
 fn MapSigns.close(move signs: MapSigns) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
-    let MapSigns { arrivals, done, rows, for_still, news, begun, newer, first, opened, sounds, kernels, ahead, more_parts, reload_errors, revision_asks, other_asks, other_read, other_news, other_newer, other_parts, .. } = move signs
+    let MapSigns { arrivals, done, rows, for_still, news, begun, newer, first, opened, sounds, kernels, ahead, more_parts, reload_errors, revision_asks, picture_asks, picture_answers, other_asks, other_read, other_news, other_newer, other_parts, .. } = move signs
     other_asks.release()
     // The rounds have closed what came before they ended, with the shaders that a still map holds.
     other_read.close_drain { move one => one.close_bare() }
@@ -100,6 +103,8 @@ fn MapSigns.close(move signs: MapSigns) needs { std.sys.Fs, wgpu.Gpu, glyph.shap
     other_newer.close_drain { move one => close_newer(move one) }
     other_parts.close_drain { move one => close_part(move one) }
     revision_asks.release()
+    picture_asks.release()
+    picture_answers.release()
     reload_errors.release()
     more_parts.release()
     kernels.close_drain { move one => one.release() }
@@ -352,6 +357,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                 // The recorder went on while the file was opened. What it has now is loaded instead.
                 if ask.source is .Recorded(known, _) && a.goes_on_from(known.revision) { a.own.maps.load += 1 } else { a.map_has_failed(why) }
             }
+            .TakenOver => {}
             .Of(fresh) => {
                 let StillFresh { base, interface, hours, start, flags, whole } = move fresh
                 for edit in move interface {
@@ -487,6 +493,7 @@ priv fn App.rounds(
     }) { =>
         a.rounds_on(around, shades, base[0], base[0].basis, passes, lookups, mut parts, mut benches, mut left, mut notes, mut hours, signs)
         signs.revision_asks.close()
+        signs.picture_answers.close()
         stops.ask()
         sys.threads.say(over)
     }
@@ -666,6 +673,7 @@ priv fn App.go_rounds(
             around.inbox.marks.end(between, { => "between rounds: what has come" })
             between = around.inbox.marks.begin()
             if signs.has_revision.load(.Acquire) { break }
+            while signs.picture_asks.try_recv() is .Ok(saved) { let _ = signs.picture_answers.send(a.repaint_map(with_.basis, parts, saved, around.inbox)) }
             if signs.wants_revision.load(.Acquire) && signs.wants_revision.swap(false, .AcqRel) {
                 let places = a.resolving()
                 let current = a.current_map(move places)
@@ -871,7 +879,7 @@ priv fn read_step(move due: HoursStep, given: map.view.MapGiven, source: map.vie
     match due {
         .Newer(ask) => match move signs.newer.send(read_newer(ask, source.held) { bytes => sys.process.memory_fits(bytes) }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
         .Hold(own) => {
-            let begun = if move signs.begun.try_recv() is .Ok(last) { last } else { map.hour.FollowBegun.nothing() }
+            let begun = if move signs.begun.try_recv() is .Ok(last) { last } else { map.hour.StepBegun.nothing() }
             let news = source.held.read_on(source.on, own, leaves, mut begun)
             if !begun.is_nothing() { let _ = signs.begun.send(begun) }
             let _ = signs.news.send(news)
@@ -1319,10 +1327,25 @@ priv fn App.follow_shown_line(mut a: App, mut hours: StillHours) {
 
 // What the turns ask of a round.
 
+/// Puts saved pictures into the map that is there. False: it has to be read anew.
+priv fn App.repaint_map(mut a: App, basis: map.world.Basis, parts: map.world.Parts, saved: [map.world.SavedPicture], inbox: Inbox) -> bool needs { wgpu.Gpu, sys.process.Native } {
+    if a.own.screen.is_empty() { return false }
+    let from = inbox.marks.begin()
+    let refusal = map.world.repaint(saved, a.own.screen[0].card) { path, mut found =>
+        for own in parts.relief { own.from_file(basis.texture_quality, path, mut found) }
+        a.own.maps.from_file(parts, path, mut found)
+    }
+    if refusal is .None {
+        a.own.maps.are_repainted()
+        a.clock.is_due = true
+    }
+    inbox.marks.end(from, { => if refusal is .Some(why) { "saved pictures want the map read anew: $why" } else { "saved pictures put into the map: ${saved.len()}" } })
+    refusal is .None
+}
 /// Whether something waits for the still map or the hours, which only stand still between two rounds.
 priv fn App.has_news_for_still(a: App, still: MapStill, signs: MapSigns) -> bool {
     if !a.wants_load(signs.load) || !a.has_card_for_parts() { return true }
-    if signs.has_revision.load(.Acquire) || signs.wants_revision.load(.Acquire) || signs.reload_errors.len() != 0 { return true }
+    if signs.has_revision.load(.Acquire) || signs.wants_revision.load(.Acquire) || signs.picture_asks.len() != 0 || signs.reload_errors.len() != 0 { return true }
     if !a.own.maps.watches_mods && (signs.has_changed() || (still.lent is .Some(lent) && lent.given.world.basis().mount.has_changed())) && a.own.maps.may_begin_anew() { return true }
     if signs.arrivals.len() != 0 || signs.news.len() != 0 || signs.newer.len() != 0 || signs.for_still.len() != 0 { return true }
     let .Some(lent) = still.lent else { return false }
