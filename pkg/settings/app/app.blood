@@ -4,6 +4,8 @@ namespace settings.app
 const NOTHING_TO_EXPORT: str = "Open a campaign to export it."
 const WAIT_FOR_IMPORT: str = "A theme is being imported. Wait for it to open, or cancel it, before editing another."
 pub const FINISH_THEME: str = "Finish the theme you are editing first."
+/// The page about occupied countries.
+const OCCUPATION: str = "occupation"
 const OPEN_TO_CHOOSE_A_PLAY: str = "Open that recording first: a play is chosen from the ones it lists."
 const NOTHING_TO_POP_OUT: str = "Open a campaign to pop out its map."
 pub const FOLDER_REFUSED: str = "folder setting"
@@ -94,6 +96,10 @@ pub struct App {
     priv popout: settings.map.PopOut
     /// The widget that has the map, by page.
     priv chosen: std.BTreeMap<settings.pages.PageId, settings.pages.PlacementId>
+    /// In which widget the app's own map was last.
+    priv widget_of_map: Option<settings.pages.WidgetSpot>
+    /// The maps of other widgets than the one with the app's own map: camera, mode and what each shows.
+    priv beside: Vec<(settings.pages.WidgetSpot, settings.map.Map)>
     priv expanded: std.BTreeMap<settings.pages.PageId, settings.pages.PlacementId>
     priv expanded_for: Option<settings.campaigns.RecordingId>
     /// Where the map is.
@@ -150,7 +156,7 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
         layouts: settings.machine.Persisted.loaded(pages.document().to_owned()), layouts_at: .None, frames: Frames.new(pages.place()), pages, export: settings.export.Export.new(), update: Update.new(start.updates_off),
         leaving: .Staying, settings: settings.machine.Persisted.loaded(own), session, theme: .Closed, input: Input.new(), game_keys: settings.keys.GameKeys.new(), keys_from: std.BTreeMap.new(),
         details: settings.details.Details.new(), width: 1280, room: [0, 0], timeline_span: .None, headers: [], map: settings.map.Map.new(), popout: settings.map.PopOut.new(),
-        chosen: std.BTreeMap.new(), expanded: std.BTreeMap.new(), expanded_for: .None, place: .None, borrowed: .None, notices: settings.machine.Notices.new(notices), files: FileJobs.new(), paths: start.paths,
+        chosen: std.BTreeMap.new(), widget_of_map: .None, beside: [], expanded: std.BTreeMap.new(), expanded_for: .None, place: .None, borrowed: .None, notices: settings.machine.Notices.new(notices), files: FileJobs.new(), paths: start.paths,
         grid: start.grid, set_aside: start.set_aside.clone(), found_user: start.found_user.clone(), asked: .None, back: .Map, resume: .None, assigning: [], launch: .None, mint: settings.machine.Mint.new(), changes: 0, beside_clock: false,
     }
     app.sync_keys(true)
@@ -175,7 +181,7 @@ pub fn App.light(app: App) -> App {
         playback: app.playback, stands: app.stands, looked_back: app.looked_back, speeds: app.speeds, pages: app.pages.clone(), layouts: app.layouts.clone(),
         layouts_at: app.layouts_at, frames: app.frames.clone(), export: app.export.clone(), update: app.update.clone(), leaving: app.leaving.clone(), settings: app.settings.clone(),
         session: app.session.clone(), theme: app.theme.clone(), input: app.input.clone(), game_keys: app.game_keys.clone(), keys_from: app.keys_from.clone(), details: app.details.clone(),
-        width: app.width, room: app.room, timeline_span: app.timeline_span, headers: app.headers.clone(), map: app.map.clone(), popout: app.popout.clone(), chosen: app.chosen.clone(),
+        width: app.width, room: app.room, timeline_span: app.timeline_span, headers: app.headers.clone(), map: app.map.clone(), popout: app.popout.clone(), chosen: app.chosen.clone(), widget_of_map: app.widget_of_map.clone(), beside: app.beside.clone(),
         expanded: app.expanded.clone(), expanded_for: app.expanded_for.clone(), place: app.place, borrowed: app.borrowed, notices: app.notices.clone(), files: app.files.clone(),
         paths: app.paths, grid: app.grid, set_aside: app.set_aside.clone(), found_user: app.found_user.clone(), asked: app.asked.clone(), back: app.back, resume: app.resume.clone(), assigning: app.assigning.clone(),
         launch: app.launch.clone(), mint: app.mint, changes: app.changes, beside_clock: app.beside_clock, retry_in: app.retry_in,
@@ -336,13 +342,55 @@ pub fn App.map_options(app: App) -> settings.map.ViewerOptions {
     }
     options
 }
-fn App.map_options_for(app: App, role: Option<settings.campaigns.Role>) -> settings.map.ViewerOptions {
-    let options = app.map.kept().options.clone() ?? settings.map.ViewerOptions.new()
+fn App.map_options_for(app: App, role: Option<settings.campaigns.Role>) -> settings.map.ViewerOptions { app.options_in(app.map, role) }
+/// Those of a map in another widget, and what it begins with and stands at.
+pub fn App.map_options_beside(app: App, id: settings.pages.PlacementId) -> settings.map.ViewerOptions { app.options_in(app.map_beside(id), app.campaigns.shown_role()) }
+pub fn App.map_beside(app: App, id: settings.pages.PlacementId) -> settings.map.Map {
+    if app.map_left(app.pages.spot(id)) is .Some(own) { return own }
+    app.map_to_begin_with()
+}
+/// How the map of a widget of any page stands or was left. None: nobody has touched it.
+fn App.map_left(app: App, at: settings.pages.WidgetSpot) -> Option<settings.map.Map> {
+    for own in app.beside { if own.0 == at { return .Some(own.1.clone()) } }
+    let look = app.pages.map_look(at)?
+    let begun = app.map_to_begin_with()
+    begun.take_look(look)
+    .Some(begun)
+}
+/// The same, the app's own map with them where that is in this widget.
+fn App.map_at(app: App, at: settings.pages.WidgetSpot) -> Option<settings.map.Map> { if app.place is .Some(.Widget(_)) && app.widget_of_map == .Some(at.clone()) { .Some(app.map.clone()) } else { app.map_left(at) } }
+/// From now on that widget's map is this one.
+fn App.put_beside(mut app: App, id: settings.pages.PlacementId, move map: settings.map.Map) {
+    let at = app.pages.spot(id)
+    app.beside.retain({ own => own.0 != at })
+    app.beside.push((at, move map))
+}
+/// What a map of the shown page looks like is saved with it. The page about occupied countries lends its map a mode that is none of the user's.
+fn App.keep_look(mut app: App, id: settings.pages.PlacementId, map: settings.map.Map) {
+    if app.pages.shown().text == OCCUPATION { return }
+    let at = app.pages.spot(id)
+    if map.look() is .Some(look) { let _ = app.pages.keep_map(at, look) }
+}
+/// A new map looks at what the app's own does, until somebody changes it.
+fn App.map_to_begin_with(app: App) -> settings.map.Map {
+    let own = settings.map.Map.new()
+    if app.map.kept().place is .Some(place) { own.keep_place(place) }
+    let options = app.map.kept().options.clone()
+    if options is .Some(theirs) { let _ = try own.hears(.Options(theirs)) }
+    own
+}
+/// The widgets of the shown page that have a map of their own beside the app's: all with a map of the shown campaign but the one in which that one is.
+pub fn App.maps_beside(app: App) -> Vec<settings.pages.PlacementId> {
+    let .Some(.Widget(main)) = app.place else { return [] }
+    [app.pages.placements()[at].id for at in 0..app.pages.known().len() if app.can_show_map(at) && app.pages.placements()[at].id != main]
+}
+fn App.options_in(app: App, map: settings.map.Map, role: Option<settings.campaigns.Role>) -> settings.map.ViewerOptions {
+    let options = map.kept().options.clone() ?? settings.map.ViewerOptions.new()
     let (country, slot) = app.observer_for(role)
     options.country = if country is .Some(tag) { .Some(tag.to_owned()) } else { .None }
     options.country_slot = slot
     options.fog = app.settings.value().map.fog
-    options.observed = if app.map.feedback().observed is .Some(observed) { .Some(observed.sequence) } else { .None }
+    options.observed = if map.feedback().observed is .Some(observed) { .Some(observed.sequence) } else { .None }
     options
 }
 /// How the choices about the map stand on the disk.

@@ -325,6 +325,18 @@ pub fn Page.map_spot(page: Page) -> Option<MapSpot> {
     let picture = body.moved(tile.spot.x0, tile.spot.y0).clipped(.Some(tile.clip ?? tile.spot)).clipped(.Some(page.area))
     if picture.is_empty() { .None } else { .Some(MapSpot { placement: tile.id, picture }) }
 }
+/// The same of any widget with a map.
+pub fn Page.map_spot_of(page: Page, id: settings.pages.PlacementId) -> Option<MapSpot> {
+    if page.is_blank() { return .None }
+    let leaf: view Leaf = page.leaves[page.at]
+    for tile in leaf.tiles {
+        if tile.id != id || !tile.is_map || tile.is_preview || tile.lone is .Some(_) || tile.is_hidden || leaf.is_left_out(tile) { continue }
+        let body = tile.bodies.own().whole?
+        let picture = body.moved(tile.spot.x0, tile.spot.y0).clipped(.Some(tile.clip ?? tile.spot)).clipped(.Some(page.area))
+        return if picture.is_empty() { .None } else { .Some(MapSpot { placement: id, picture }) }
+    }
+    .None
+}
 /// Whether this widget with the map lies where nobody sees its picture: scrolled away, or behind another one that has the whole page. No while the page `place` isn't laid out yet: nobody knows where it will lie.
 pub fn Page.is_map_unseen(page: Page, place: settings.pages.ShownPage, id: settings.pages.PlacementId) -> bool {
     if page.is_blank() { return false }

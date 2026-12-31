@@ -249,6 +249,12 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
             []
         }
         .Map(_, own) => app.map_event(own)?
+        .MapBeside(id, change) => app.map_beside_event(id, change)?
+        .MapLeads(id) => {
+            if !(app.place is .Some(.Widget(_))) || !app.maps_beside().contains(id) { fail .NotNow }
+            app.chosen.insert(app.pages.shown().to_owned(), id)
+            []
+        }
         .Start(own) => app.start_event(own)?
         .Files(own) => app.files_event(own)?
         .Notice(own) => { app.notices.step(own)?; [] }
@@ -713,6 +719,10 @@ priv fn App.map_event(mut app: App, event: settings.map.MapEvent) -> Vec<AppEffe
     let effects = map_effects(key, app.map.step(event)?)
     if !edits.is_empty() { add(mut effects, try app.edit_notes(edits)) }
     let .Changed(changed) = event else { return effects }
+    if key is .Widget(id) && changed.change.is_of_look() {
+        let own = app.map.clone()
+        app.keep_look(id, own)
+    }
     // The fog and the country are the app's own, so they change there.
     if changed.change is .Toggle(setting) && setting is .Fog { add(mut effects, try app.apply(.MapChoice(.Fog(!app.settings.value().map.fog)))) }
     if changed.change is .Observe(country) && app.start.is_some() {
@@ -721,6 +731,18 @@ priv fn App.map_event(mut app: App, event: settings.map.MapEvent) -> Vec<AppEffe
         add(mut effects, try app.apply(.Header(role, .Pick(settings.campaigns.Pick { tag: country.tag.clone(), slot: country.slot }))))
     }
     effects
+}
+/// A map beside the app's own keeps its camera, its mode and what it shows for itself. What all maps share changes where it lies.
+priv fn App.map_beside_event(mut app: App, id: settings.pages.PlacementId, change: settings.map.ViewerChange) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if !app.maps_beside().contains(id) { fail .Stale }
+    let own = app.map_beside(id)
+    let is_of_look = change.is_of_look()
+    let heard = try own.hears(change)
+    app.put_beside(id, own.clone())
+    heard?
+    if is_of_look { app.keep_look(id, own) }
+    if change is .Toggle(setting) && setting is .Fog { return app.apply(.MapChoice(.Fog(!app.settings.value().map.fog)))? }
+    []
 }
 priv fn App.choose_for_map(mut app: App, change: settings.choices.MapChange) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let next = app.settings.value().to_owned()
@@ -981,6 +1003,7 @@ priv fn App.export_of(mut app: App, target: settings.export.Target) -> Vec<AppEf
     let framed = settings.export.Framed.new()
     framed.board = settings.export.Board.opening(target, app.pages)?
     framed.map = app.map_options()
+    if app.campaigns.shown_role() is .Some(role) { framed.tile_maps = app.tile_maps(target, role) }
     framed.graphics = .Some(app.export_graphics())
     framed.camera.country = framed.map.country.clone()
     framed.camera.country_slot = framed.map.country_slot

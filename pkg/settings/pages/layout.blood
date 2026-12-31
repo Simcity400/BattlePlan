@@ -142,6 +142,18 @@ pub struct PagesDocument {
     pub pages: Vec<Page>
     pub shown: PageId
     @game.json.Serde(default: true) pub defaults_version: u32
+    /// How the maps of widgets were left. Beside the pages and not in them: whoever moves a map changes no page.
+    @game.json.Serde(default: true, leave_out: true) pub maps: Vec<MapLeft> = []
+}
+/// Where a widget is: its number is one of a kind only among those of its layout.
+@derive(Eq, game.json.Serde)
+pub struct WidgetSpot { pub page: PageId, pub layout: LayoutId, pub widget: PlacementId }
+@derive(Eq, game.json.Serde)
+pub struct MapLeft { pub at: WidgetSpot, pub look: settings.map.MapLook }
+/// Whether that widget is still there.
+pub fn PagesDocument.has_widget(document: PagesDocument, at: WidgetSpot) -> bool {
+    let .Some(page) = document.page(at.page) else { return false }
+    page.layouts.any({ layout => layout.id == at.layout && layout.placements.any({ own => own.id == at.widget }) })
 }
 fn PagesDocument.at(document: PagesDocument, id: PageId) -> Option<u64> { document.pages.find_index({ page => page.id == id }) }
 pub fn PagesDocument.page(document: PagesDocument, id: PageId) -> Option<view Page> from { document } { if document.at(id) is .Some(at) { .Some(document.pages[at]) } else { .None } }

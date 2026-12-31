@@ -105,7 +105,7 @@ fn ScriptsHeld.give_up(mut held: ScriptsHeld) -> Vec<script.triggers.World> {
 fn ScriptsHeld.campaign(held: ScriptsHeld, given: MapGiven) -> Option<script.triggers.Given> from { held, given } { asked_around(held.nothing, given, held.code) }
 
 /// A world with everything else that scripts are asked with.
-fn asked_around(world: script.triggers.World, given: MapGiven, code: script.triggers.Code) -> Option<script.triggers.Given> from { world, given, code } {
+pub fn asked_around(world: script.triggers.World, given: MapGiven, code: script.triggers.Code) -> Option<script.triggers.Given> from { world, given, code } {
     let .Some(facts) = given.facts else { return .None }
     let basis = given.world.basis()
     .Some(script.triggers.Given { world, facts, words: basis.words(), battle: .None, code, texts: .Some(basis.texts) })

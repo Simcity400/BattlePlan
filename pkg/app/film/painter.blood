@@ -148,7 +148,7 @@ fn Painter.close(move painter: Painter, mut store: draw.card.Store, mut ring: wg
     stamp.leave(mut store)
     for own in mut lack { own.leave(mut store) }
     let steps: Vec<draw.card.Step> = []
-    page.steps(PAGE_STEP, mut steps)
+    page.steps(PAGE_STEP, [], mut steps)
     for step in steps { if step is .Sheet { id, .. } { store.remove(id) } }
     Vec.drain_with(move maps) { move part => close_part(move part, mut ring) }
     Vec.drain_with(move picture) { move own => draw.card.Picture.close(move own) }
@@ -169,7 +169,10 @@ fn Painter.let_go(move painter: Painter, mut ring: wgpu.Ring) needs { wgpu.Gpu }
 /// ground of the hours.
 linear struct Loaded { maps: Vec<MapPart>, next_step: u32, opening: Option<settings.map.Place>, followed: Vec<Followed> }
 fn Loaded.nothing() -> Loaded { Loaded { maps: Vec.new_linear<MapPart>(), next_step: TILE_STEP, opening: .None, followed: [] } }
-priv fn framed_as(job: settings.export.Job) -> (Option<settings.map.Place>, Option<f32>) { (job.framed.place, job.framed.projection_scale) }
+fn framed_as(job: settings.export.Job, tile: Option<settings.pages.PlacementId>) -> (Option<settings.map.Place>, Option<f32>) {
+    let own = job.framed.map_of(tile)
+    (own.place, own.projection_scale)
+}
 /// `next`: what the next one draws. `with_maps`: `Recipe.loads_same_maps` said yes; then a map in a widget stays behind when the job was framed otherwise than now as it was opened. `with_ground`:
 /// the camera follows the same one through the same hours.
 fn Painter.hand_over(mut painter: Painter, next: Recipe, with_maps: bool, with_ground: bool) -> Loaded {
@@ -362,7 +365,7 @@ priv fn Painter.leave_gone(mut painter: Painter, recipe: Recipe, mut ring: wgpu.
 }
 /// A widget takes its camera when its map opens. Only the film's own map can aim again on every picture.
 fn map_stays(is_shown: bool, tile: Option<settings.pages.PlacementId>, opened: (Option<settings.map.Place>, Option<f32>), job: settings.export.Job) -> bool {
-    is_shown && (tile is .None || opened == framed_as(job))
+    is_shown && (tile is .None || opened == framed_as(job, tile))
 }
 priv fn Painter.has_tile(painter: Painter, recipe: Recipe, tile: Option<settings.pages.PlacementId>) -> bool {
     let .Some(id) = tile else { return recipe.sheet.map is .Some(_) }
@@ -371,11 +374,12 @@ priv fn Painter.has_tile(painter: Painter, recipe: Recipe, tile: Option<settings
 /// Pixels of the picture that the map lies in, from its left upper corner on, as whole numbers (Rust cuts what is behind the point).
 priv fn cut_box(rect: draw.marks.Rect) -> draw.marks.Rect { draw.marks.Rect.from_size(rect.x0.floor(), rect.y0.floor(), rect.width().floor(), rect.height().floor()) }
 /// Fit an untouched camera to its source view. The output box decides how many pixels to draw, even when the widget has no live camera yet.
-fn film_step(job: settings.export.Job, main: bool, hours_per_second: f64, starts: bool) -> map.input.FilmStep {
+fn film_step(job: settings.export.Job, tile: Option<settings.pages.PlacementId>, hours_per_second: f64, starts: bool) -> map.input.FilmStep {
+    let main = tile is .None
     let follows = main && job.framed.camera.mode is .Follow
     let viewport: Option<[u32; 2]> = if follows { .None } else if main { .Some(job.source()) } else if job.target is .Map { .None } else { job.framed.viewport }
     map.input.FilmStep {
-        hours_per_second, starts, viewport, projection_scale: if follows { .None } else { job.framed.projection_scale }
+        hours_per_second, starts, viewport, projection_scale: if follows { .None } else { job.framed.map_of(tile).projection_scale }
     }
 }
 priv fn Painter.open_map(mut painter: Painter, tile: Option<settings.pages.PlacementId>, stands: Option<i32>, rect: draw.marks.Rect, recipe: Recipe, lent: MapLent, source: map.view.Source, position: f64, capture: record.file.CaptureMode, card: wgpu.Card) needs { Painting } fails { wgpu.CardFault } {
@@ -386,22 +390,23 @@ priv fn Painter.open_map(mut painter: Painter, tile: Option<settings.pages.Place
         painter.maps[at].stands = stands
         return
     }
-    let kept = settings.map.Kept { place: recipe.job.framed.place, projection_scale: recipe.job.framed.projection_scale, options: .None }
-    let options = options_of(recipe)
+    let theirs = recipe.job.framed.map_of(tile)
+    let kept = settings.map.Kept { place: theirs.place, projection_scale: theirs.projection_scale, options: .None }
+    let options = options_of(recipe, tile)
     let camera = settings.map.Camera.new()
     let quality = map_quality(recipe.settings.graphics)
     // The passes come as jobs, like everything else that a picture lacks.
     let passes = map.view.PassSet.open(lent.given.world, map.ground.Opening { card, passes: lent.given.passes, shaders: lent.given.shaders, basis: lent.given.world.basis(), quality }, painter.format(), [])?
-    let step = film_step(recipe.job, tile is .None, 1.0, true)
+    let step = film_step(recipe.job, tile, 1.0, true)
     let now = map.input.MapNow { at: .Film(step), sample: sample_of(recipe, if stands is .Some(own) { own.to_f64() } else { position }, 0.0, 0), seconds: 0.0, size: [box.width().to_u32(), box.height().to_u32()], scale: 1.0f32 }
     let opening = kept.place ?? map.input.opening_at(lent.given.world.basis(), source.on, record.hour.Kept.nothing(), (try map.hour.Moment.of(source.line, now.sample.hour())).ok(), options)
     let live = map.input.LiveMap.open(card, lent.given, source, map.input.MapBegins { kept, opening, format: painter.format(), capture }, now, wants_of(recipe, options, camera), move passes, [])?
     let number = if tile is .None { MAP_STEP } else { painter.next_step }
     if tile is .Some(_) { painter.next_step += 1 }
-    painter.maps.push_linear(MapPart { live, tile, number, stands, box, placed: .None, framed: framed_as(recipe.job), jumps: 0, jumped_at: .None })
+    painter.maps.push_linear(MapPart { live, tile, number, stands, box, placed: .None, framed: framed_as(recipe.job, tile), jumps: 0, jumped_at: .None })
 }
 priv fn Painter.format(painter: Painter) -> wgpu.TextureFormat { painter.picture[0].target().format }
-fn options_of(recipe: Recipe) -> settings.map.ViewerOptions { settings.map.ViewerOptions { picker_hidden: true, ..recipe.job.framed.map.clone() } }
+fn options_of(recipe: Recipe, tile: Option<settings.pages.PlacementId>) -> settings.map.ViewerOptions { settings.map.ViewerOptions { picker_hidden: true, ..recipe.job.framed.map_of(tile).map } }
 priv fn wants_of(recipe: Recipe, options: settings.map.ViewerOptions, camera: settings.map.Camera) -> map.input.MapWants from { recipe, options, camera } {
     map.input.MapWants { options, settings: recipe.settings, camera, keymap: recipe.keymap, interface_scale: settings.export.map_interface_scale(recipe.job.size(), recipe.job.config.interface), is_muted: true, is_reduced: recipe.is_reduced }
 }
@@ -428,11 +433,11 @@ priv fn Painter.go(mut painter: Painter, at: u64, given: PaintGiven, lent: MapLe
     let starts = if its_hour is .Some(_) { painter.maps[at].jumps == 0 || painter.maps[at].jumped_at == .Some(frame.index) } else { begins }
     if starts && painter.maps[at].jumped_at != .Some(frame.index) { painter.maps[at].jumps += 1 }
     painter.maps[at].jumped_at = if starts { .Some(frame.index) } else { .None }
-    let options = options_of(recipe)
+    let options = options_of(recipe, painter.maps[at].tile)
     let camera = settings.map.Camera.new()
     let shown = if its_hour is .Some(own) { own.to_f64() } else { position }
     let pace = if its_hour is .Some(_) || given.schedule.is_still() || position >= recipe.job.extent.last.to_f64() { 0.0 } else { given.schedule.hours_per_second }
-    let step = film_step(recipe.job, is_main, given.schedule.hours_per_second, starts)
+    let step = film_step(recipe.job, painter.maps[at].tile, given.schedule.hours_per_second, starts)
     let now = map.input.MapNow { at: .Film(step), sample: sample_of(recipe, shown, pace, painter.maps[at].jumps), seconds: frame.seconds, size, scale: 1.0f32 }
     let gone = painter.maps[at].live.go(lent.given, source, now, wants_of(recipe, options, camera), mut card, mut ring)?
     if painter.maps[at].live.clock_refused() is .Some(why) { return .Refused(why.to_owned()) }
@@ -519,7 +524,7 @@ fn Painter.draw(mut painter: Painter, given: PaintGiven, frame: FilmFrame, mut s
         painter.send_lack(given, mut store, card, mut ring, mut out)?
         let refused = painter.page.send(mut store, card, mut ring, mut out, given.text)?
         if !refused.is_empty() { fail app.agent.NotFilmed { why: std.text.join(refused, " ") } }
-        painter.page.steps(PAGE_STEP, mut painter.steps)
+        painter.page.steps(PAGE_STEP, [], mut painter.steps)
         painter.list_tiles()
         if painter.maps.len() > 0 && !painter.page.widgets().is_empty() { painter.lend_ground(given.recipe, mut store, card, mut ring, mut out)? }
     }

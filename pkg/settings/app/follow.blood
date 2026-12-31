@@ -169,9 +169,14 @@ priv fn App.follow_maps(mut app: App, mut effects: Vec<AppEffect>) {
     let is_open = app.open_shown().is_some() || app.start.is_some()
     if !is_open && !app.popout.is_closed() && (try app.popout.step(.Close)) is .Ok(found) && found is .Some(effect) { effects.push(.PopOut(effect)) }
     if app.chosen.get_cloned(app.pages.shown()) is .Some(id) && !app.is_map_tile(id) { let _ = app.chosen.remove(app.pages.shown()) }
+    let document = app.pages.document().to_owned()
+    app.beside.retain({ own => document.has_widget(own.0) || app.pages.has(own.0.widget) })
     let left = app.map_key()
     let next = app.wanted_place()
     if app.place.is_some() && next.is_some() && app.place != next && app.map.is_ready() { effects.push(.Map(left, .PointerGone)) }
+    // Another page may have a widget with the same number.
+    let enters = next is .Some(.Widget(id)) && (app.place != next || app.widget_of_map != .Some(app.pages.spot(id)))
+    if enters || !(next is .Some(.Widget(_))) { app.leave_widget() }
     app.place = next
     let is_wanted = is_open && (app.place.is_some() || app.popout.is_opening())
     if !is_wanted { app.step_map(left, .Close, mut effects) }
@@ -191,7 +196,9 @@ priv fn App.follow_maps(mut app: App, mut effects: Vec<AppEffect>) {
         if !(app.map.showing() is .Some(shown) && shown.is_history_of(open)) { app.map.set_aircraft(aircraft) }
         app.step_map(app.map_key(), .Shows(.Some(showing)), mut effects)
     }
-    app.map.show_occupation(app.map_key() is .Widget(_) && app.pages.shown().text == "occupation")
+    // Behind the campaign: a map that begins with another one has forgotten where it stood.
+    if next is .Some(.Widget(id)) && (enters || app.map.look() is .None) { app.enter_widget(id, mut effects) }
+    app.map.show_occupation(app.map_key() is .Widget(_) && app.pages.shown().text == OCCUPATION)
     let is_launched = app.launch is .Some(held) && app.campaigns.shown_role() == .Some(held.role)
     if is_launched && std.mem.replace(mut app.launch, .None) is .Some(held) && held.launch.camera is .Some(place) { app.map.keep_place(place) }
     if !is_wanted { return }
@@ -200,6 +207,26 @@ priv fn App.follow_maps(mut app: App, mut effects: Vec<AppEffect>) {
         app.step_map(app.map_key(), .Camera(camera), mut effects)
     }
     if app.map.is_closed() { app.step_map(app.map_key(), .Open, mut effects) }
+}
+/// The widget that the app's own map leaves keeps what it showed. The page about occupied countries lends the map a mode that is none of the user's.
+priv fn App.leave_widget(mut app: App) {
+    let .Some(at) = std.mem.replace(mut app.widget_of_map, .None) else { return }
+    if at.page.text == OCCUPATION { return }
+    let left = app.map.for_another()
+    app.beside.retain({ own => own.0 != at })
+    app.beside.push((at, left))
+}
+/// The app's own map has come into this widget: it goes on as that one was left.
+priv fn App.enter_widget(mut app: App, id: settings.pages.PlacementId, mut effects: Vec<AppEffect>) {
+    let at = app.pages.spot(id)
+    app.widget_of_map = .Some(at.clone())
+    if at.page.text == OCCUPATION { return }
+    let known = app.map_left(at)
+    app.beside.retain({ own => own.0 != at })
+    let .Some(theirs) = known else { return }
+    let .Some(look) = theirs.look() else { return }
+    app.map.take_look(look)
+    if look.place is .Some(place) && app.map.awaited() is .Some(token) { effects.push(.Map(.Widget(id), .GoTo { token, place })) }
 }
 priv fn App.step_map(mut app: App, key: settings.map.MapSurface, event: settings.map.MapEvent, mut effects: Vec<AppEffect>) { if (try app.map.step(event)) is .Ok(found) { take(mut effects, map_effects(key, found)) } }
 
@@ -231,9 +258,10 @@ priv fn App.shown_for(app: App, job: settings.export.Job) -> Option<settings.exp
     let shown = app.campaigns.shown_in(role)?
     let extent = shown.branch.extent
     let map = app.map_options_for(.Some(role))
+    let tile_maps = app.tile_maps(job.target, role)
     let graphics = app.export_graphics()
     if job.branch == shown.branch.id && job.extent == extent && job.bound_role(app.campaigns) == .Some(role) {
-        if job.framed.shows_map_as(map, graphics) { return .None }
+        if job.framed.shows_map_as(map, tile_maps, graphics) { return .None }
         if job.framed.map.country == map.country && job.framed.map.country_slot == map.country_slot && !job.has_map_picture(app.pages.catalogue()) { return .None }
     }
     let (hour, span): (i32, Option<game.time.Extent>) = (extent.first, .None)
@@ -241,7 +269,22 @@ priv fn App.shown_for(app: App, job: settings.export.Job) -> Option<settings.exp
         if app.sample() is .Some(sample) { hour = sample.hour().saturating_add(shift) }
         if app.timeline_span is .Some(seen) { span = .Some(game.time.Extent { first: seen.first.saturating_add(shift), last: seen.last.saturating_add(shift) }) }
     }
-    .Some(settings.export.ShownNow { recording: shown.recording.id.clone(), branch: shown.branch.id, extent, hour, span, reader: settings.export.ReaderBinding.for_role(app.campaigns, role), map, graphics })
+    .Some(settings.export.ShownNow { recording: shown.recording.id.clone(), branch: shown.branch.id, extent, hour, span, reader: settings.export.ReaderBinding.for_role(app.campaigns, role), map, tile_maps, graphics })
+}
+/// The maps of the page's widgets, each as it was left.
+pub fn App.tile_maps(app: App, target: settings.export.Target, role: settings.campaigns.Role) -> Vec<settings.export.TileMap> {
+    let page = match target { .Map => return [], .Widget(own, _) => own.clone(), .Page(own) => own.clone() }
+    let .Some(saved) = app.pages.document().page(page) else { return [] }
+    let layout = saved.current
+    let .Some(placements) = app.pages.placements_of(page) else { return [] }
+    let out: Vec<settings.export.TileMap> = []
+    for own in placements {
+        if !(app.pages.catalogue().entry(own.view) is .Some(entry) && entry.is_map) { continue }
+        let at = settings.pages.WidgetSpot { page: page.clone(), layout, widget: own.id }
+        let .Some(map) = app.map_at(at) else { continue }
+        out.push(settings.export.TileMap { tile: own.id, place: map.kept().place, projection_scale: map.kept().projection_scale, map: app.options_in(map, .Some(role)) })
+    }
+    out
 }
 
 /// The pages are written when their document is another one. `layouts` changes nowhere else, so an edition is looked at once.

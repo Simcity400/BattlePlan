@@ -172,6 +172,22 @@ pub fn Pages.placements(pages: Pages) -> [Placement] from { pages } {
 /// What is known about each of them, in the same order.
 pub fn Pages.known(pages: Pages) -> [Known] from { pages } { pages.known }
 pub fn Pages.at(pages: Pages, id: PlacementId) -> Option<u64> { pages.placements().find_index({ placement => placement.id == id }) }
+/// Where a widget of the shown page is.
+pub fn Pages.spot(pages: Pages, id: PlacementId) -> WidgetSpot { WidgetSpot { page: pages.doc.shown.clone(), layout: pages.doc.shown_page().current, widget: id } }
+/// How the map of that widget was left. None: nobody has touched it.
+pub fn Pages.map_look(pages: Pages, at: WidgetSpot) -> Option<settings.map.MapLook> {
+    for own in pages.doc.maps { if own.at == at { return .Some(own.look.clone()) } }
+    .None
+}
+/// Keeps it. While the page is laid out nothing is kept: its widgets may never be saved. Those of widgets that are gone go with it.
+pub fn Pages.keep_map(mut pages: Pages, at: WidgetSpot, look: settings.map.MapLook) -> bool {
+    if pages.drafts.get_view(at.page) is .Some(_) || !pages.doc.has_widget(at) || pages.map_look(at) == .Some(look.clone()) { return false }
+    let all: Vec<MapLeft> = [own.clone() for own in pages.doc.maps if own.at != at && pages.doc.has_widget(own.at)]
+    all.push(MapLeft { at: at.clone(), look: look.clone() })
+    pages.doc.maps = all
+    pages.edition += 1
+    true
+}
 pub fn Pages.has(pages: Pages, id: PlacementId) -> bool { pages.at(id).is_some() }
 pub fn Pages.placement(pages: Pages, id: PlacementId) -> Option<view Placement> from { pages } {
     let placements = pages.placements()
@@ -215,6 +231,8 @@ pub fn Pages.arrangement(pages: Pages, width: u32, metrics: GridMetrics) -> Arra
 /// Takes a document over. The document to save, if it is another one.
 priv fn Pages.save(mut pages: Pages, move document: PagesDocument) -> Option<PagesDocument> fails { settings.machine.Undone } {
     settings.machine.Document.check(document)?
+    // How a map was left goes with its widget.
+    document.maps = [own.clone() for own in document.maps if document.has_widget(own.at)]
     if document == pages.doc { return .None }
     pages.doc = document.clone()
     pages.edition += 1
@@ -345,7 +363,7 @@ priv fn Pages.task_event(mut pages: Pages, event: PagesEvent) -> Option<PagesDoc
 
 priv fn Pages.add_view(mut pages: Pages, view: ViewRef) -> Option<PagesDocument> fails { settings.machine.Undone } {
     let placements = pages.placements()
-    let added = pages.catalogue.placement(view, fresh_placement(placements), .None) ?? fail no_widget_type(view.kind)
+    let added = pages.catalogue.placement(view, pages.fresh(), .None) ?? fail no_widget_type(view.kind)
     pages.replace(with_added(placements, added, .None))?
 }
 priv fn Pages.collect(mut pages: Pages, asked: Collected) -> Option<PagesDocument> fails { settings.machine.Undone } {
@@ -370,7 +388,7 @@ priv fn Pages.collect(mut pages: Pages, asked: Collected) -> Option<PagesDocumen
     let at = shown ?? fail no_widget_type(asked.kind)
     let source = placements.find_index({ placement => placement.id == asked.source })
     let from = source ?? fail settings.machine.refused(NO_WIDGET)
-    let added = pages.catalogue.placement(pages.catalogue.views[at].view, fresh_placement(placements), .None) ?? fail no_widget_type(asked.kind)
+    let added = pages.catalogue.placement(pages.catalogue.views[at].view, pages.fresh(), .None) ?? fail no_widget_type(asked.kind)
     added.options.insert(asked.option.clone(), .Rows([asked.key.clone()]))
     pages.replace(with_added(placements, added, .Some(placements[from].cell)))?
 }
@@ -382,11 +400,17 @@ priv fn Pages.add_rooted(mut pages: Pages, asked: Rooted) -> Option<PagesDocumen
     added.title = .None
     pages.add_like(added)?
 }
+/// A number for another widget of the shown page. It is none of one that was only taken out of the draft either: what is known of that one is not the new one's.
+priv fn Pages.fresh(pages: Pages) -> PlacementId {
+    let all: Vec<Placement> = [own.clone() for own in pages.placements()]
+    for own in pages.doc.shown_page().layout().placements { all.push(own.clone()) }
+    fresh_placement(all)
+}
 /// One more widget like this one, as large as its view is by itself.
 priv fn Pages.add_like(mut pages: Pages, like: Placement) -> Option<PagesDocument> fails { settings.machine.Undone } {
     let placements = pages.placements()
     let added = like.clone()
-    added.id = fresh_placement(placements)
+    added.id = pages.fresh()
     added.cell = pages.catalogue.default_cell(like.view) ?? like.cell
     pages.replace(with_added(placements, added, .None))?
 }
@@ -554,7 +578,7 @@ priv fn Pages.draft_event(mut pages: Pages, panel: Panel, event: PagesEvent, roo
             }
             .AddPreset(id) => {
                 let placements = pages.placements()
-                let added = pages.catalogue.preset_placement(id, fresh_placement(placements)) ?? fail settings.machine.refused(unknown_preset(id))
+                let added = pages.catalogue.preset_placement(id, pages.fresh()) ?? fail settings.machine.refused(unknown_preset(id))
                 return pages.replace(with_added(placements, added, .None))?
             }
             _ => fail .NotNow

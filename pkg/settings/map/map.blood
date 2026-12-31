@@ -75,6 +75,44 @@ pub struct Place { pub x: f32, pub z: f32, pub height: f32 }
 /// What a map that is made anew begins with.
 @derive(Eq, game.json.Serde)
 pub struct Kept { pub place: Option<Place>, @game.json.Serde(default: true) pub projection_scale: Option<f32>, pub options: Option<ViewerOptions> }
+/// How somebody left the map of a widget: where its camera stood, and what was chosen on it. It is saved with the pages. Country and fog are none of it: they follow the campaign and the settings.
+@derive(Eq, game.json.Serde)
+pub struct MapLook {
+    pub place: Option<Place>
+    @game.json.Serde(default: true, leave_out: true) pub projection_scale: Option<f32> = .None
+    @game.json.Serde(default: true, leave_out: true) pub mode: Option<str> = .None
+    @game.json.Serde(default: true, leave_out: true) pub mode_slots: Vec<str> = []
+    @game.json.Serde(default: true, leave_out_at: "false") pub player_counters: bool = false
+    @game.json.Serde(default: true, leave_out_at: "false") pub radar: bool = false
+    @game.json.Serde(default: true, leave_out: true) pub country_counter_colours: Option<bool> = .None
+}
+/// What of a map is saved. None: nobody has touched it yet.
+pub fn Map.look(map: Map) -> Option<MapLook> {
+    let options = map.kept.options.clone()
+    if options is .None && map.kept.place is .None { return .None }
+    let own = options ?? ViewerOptions.new()
+    .Some(MapLook { place: map.kept.place, projection_scale: map.kept.projection_scale, mode: own.map_mode, mode_slots: own.map_mode_slots, player_counters: own.player_counters, radar: own.radar, country_counter_colours: own.country_counter_colours })
+}
+/// The map goes on as it was left. What it says itself about its options comes anew.
+pub fn Map.take_look(mut map: Map, look: MapLook) {
+    let options = map.kept_options()
+    options.map_mode = look.mode.clone()
+    options.map_mode_slots = look.mode_slots.clone()
+    options.player_counters = look.player_counters
+    options.radar = look.radar
+    options.country_counter_colours = look.country_counter_colours
+    map.kept = Kept { place: look.place, projection_scale: look.projection_scale, options: .Some(options) }
+    map.feedback.options = .None
+}
+/// The same map for another widget, without what only the app's own has: its state and whether it flies or walks.
+pub fn Map.for_another(map: Map) -> Map {
+    let own = Map.new()
+    own.kept = map.kept.clone()
+    own.camera.aircraft = map.camera.aircraft.clone()
+    own
+}
+/// Whether a change is one that is saved with the widget.
+pub fn ViewerChange.is_of_look(change: ViewerChange) -> bool { change is .Options(_) | .Place(_) | .ProjectionScale(_) }
 priv fn nothing_kept() -> Kept { Kept { place: .None, projection_scale: .None, options: .None } }
 @derive(Copy, Eq, game.json.Serde)
 pub struct CameraOf { pub mode: CameraMode, pub overlays: bool }
@@ -134,6 +172,8 @@ pub enum MapEffect {
     Configure { token: settings.machine.Token, generation: u64, camera: Camera }
     /// The surface under the pointer is no longer the map's.
     PointerGone
+    /// Its camera stands there at once: it has come into a widget that was left so.
+    GoTo { token: settings.machine.Token, place: Place }
     Park { token: settings.machine.Token }
     Destroy { token: settings.machine.Token }
 }
@@ -284,6 +324,8 @@ priv fn Map.take(mut map: Map, change: ViewerChange) fails { settings.machine.Un
         }
     }
 }
+/// The same for a map beside the app's own, in another widget of the page: it is there as long as its widget is, so nobody waits for it by a token.
+pub fn Map.hears(mut map: Map, change: ViewerChange) fails { settings.machine.Undone } { map.take(change)? }
 pub fn Map.step(mut map: Map, event: MapEvent) -> Vec<MapEffect> fails { settings.machine.Undone } {
     if event.reply() is .Some(token) { settings.machine.check_awaited(token, map.awaited())? }
     match event {

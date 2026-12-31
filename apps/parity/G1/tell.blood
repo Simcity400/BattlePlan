@@ -49,6 +49,7 @@ priv fn map_text(effect: settings.map.MapEffect) -> str {
         .Create { token, generation, camera, showing, kept } => "create ${j(token)} $generation ${j(camera)} ${j(showing)} ${j(kept)}"
         .Configure { token, generation, camera } => "configure ${j(token)} $generation ${j(camera)}"
         .PointerGone => "pointer gone"
+        .GoTo { token, place } => "go to ${j(token)} ${j(place)}"
         .Park { token } => "park ${j(token)}"
         .Destroy { token } => "destroy ${j(token)}"
     }

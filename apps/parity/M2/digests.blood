@@ -243,7 +243,63 @@ priv fn Digest.buildings(mut own: Digest, hour: map.buildings.BuildingsHour, sti
     own.flag(hour.ports_are_whole)
     for line in hour.told(still) { own.text(line) }
 }
-priv fn tell(place: str, at: u64, hour: i32, layer: str, digest: Digest, size: u64) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("DIGEST\t$place\t$at.$hour\t$layer\t${digest.held}\t$size") }
+priv fn digest_line(place: str, at: u64, hour: i32, layer: str, digest: Digest, size: u64) -> str { "DIGEST\t$place\t$at.$hour\t$layer\t${digest.held}\t$size" }
+/// A line for each layer that has a digest.
+priv fn layers_told(of: WholeHour, slot: map.view.HourSlot, held: map.view.Held, place: str, at: u64, hour: i32) -> Vec<str> needs { All } {
+    let out_: Vec<str> = []
+    let look = slot.pair.shown.look(held.history)
+    if slot.layers.out(.Orders) is .Some(out) {
+        let digest = Digest {}
+        digest.plans(out.orders[0].plans, look)
+        out_.push(digest_line(place, at, hour, "orders", digest, out.orders[0].plans.ribbons.points.len()))
+    }
+    if slot.layers.out(.Rails) is .Some(out) {
+        let digest = Digest {}
+        digest.rails(out.rails[0])
+        out_.push(digest_line(place, at, hour, "rails", digest, out.rails[0].strips.runs.len()))
+    }
+    if slot.layers.out(.Trains) is .Some(out) {
+        let digest = Digest {}
+        digest.trains(out.trains[0])
+        out_.push(digest_line(place, at, hour, "trains", digest, out.trains[0].plan.routes.len()))
+    }
+    if slot.layers.out(.Aircraft) is .Some(out) {
+        let digest = Digest {}
+        digest.aircraft(out.aircraft[0].flights, of.world.parts.figures)
+        out_.push(digest_line(place, at, hour, "aircraft", digest, out.aircraft[0].flights.sorties.len()))
+    }
+    if slot.layers.out(.Buildings) is .Some(out) && !of.world.parts.buildings.is_empty() {
+        let digest = Digest {}
+        digest.buildings(out.buildings[0].hour, of.world.parts.buildings[0])
+        out_.push(digest_line(place, at, hour, "buildings", digest, out.buildings[0].hour.lots.len()))
+    }
+    if slot.layers.out(.NavalMarkers) is .Some(out) {
+        let digest = Digest {}
+        digest.battles(out.naval_markers[0].battles)
+        out_.push(digest_line(place, at, hour, "naval_markers", digest, out.naval_markers[0].battles.icons.len()))
+    }
+    if slot.layers.out(.Units) is .Some(out) {
+        let digest = Digest {}
+        digest.units(out.units[0], of.world.parts.figures)
+        out_.push(digest_line(place, at, hour, "units", digest, out.units[0].figures.len()))
+    }
+    if slot.layers.out(.Ships) is .Some(out) {
+        let digest = Digest {}
+        digest.ships(out.ships[0], of.world.parts.figures)
+        out_.push(digest_line(place, at, hour, "ships", digest, out.ships[0].fleet.hulls.len()))
+    }
+    if slot.layers.out(.NavalForces) is .Some(out) {
+        let digest = Digest {}
+        digest.sea(out.naval_forces[0])
+        out_.push(digest_line(place, at, hour, "naval_forces", digest, out.naval_forces[0].at_sea.len()))
+    }
+    if slot.layers.out(.Installations) is .Some(out) {
+        let digest = Digest {}
+        digest.installations(out.installations[0])
+        out_.push(digest_line(place, at, hour, "installations", digest, out.installations[0].naval_bases.len()))
+    }
+    out_
+}
 
 /// The hours of a pull in the order that is asked for: `forward`, `mixed` (to and fro, near and far), or as they come.
 priv fn ordered(hours: [i32], word: str) -> Vec<i32> {
@@ -284,57 +340,7 @@ fn layer_digests(of: WholeHour, passes: shade.Passes, place: str, heights: map.l
         } else if (try slot.turn(source, hour, ask, .Every)) is .Err(_) { continue }
         walls.push((std.perf.now_ns() - begun).to_i64() / 1000)
         for layer in slot.layers.built_here() { if slot.layers.slot(layer) is .Some(made) { took[layer.index()].push(made.took.to_i64() / 1000) } }
-        let look = slot.pair.shown.look(held.history)
-        if slot.layers.out(.Orders) is .Some(out) {
-            let digest = Digest {}
-            digest.plans(out.orders[0].plans, look)
-            tell(place, at, hour, "orders", digest, out.orders[0].plans.ribbons.points.len())
-        }
-        if slot.layers.out(.Rails) is .Some(out) {
-            let digest = Digest {}
-            digest.rails(out.rails[0])
-            tell(place, at, hour, "rails", digest, out.rails[0].strips.runs.len())
-        }
-        if slot.layers.out(.Trains) is .Some(out) {
-            let digest = Digest {}
-            digest.trains(out.trains[0])
-            tell(place, at, hour, "trains", digest, out.trains[0].plan.routes.len())
-        }
-        if slot.layers.out(.Aircraft) is .Some(out) {
-            let digest = Digest {}
-            digest.aircraft(out.aircraft[0].flights, of.world.parts.figures)
-            tell(place, at, hour, "aircraft", digest, out.aircraft[0].flights.sorties.len())
-        }
-        if slot.layers.out(.Buildings) is .Some(out) && !of.world.parts.buildings.is_empty() {
-            let digest = Digest {}
-            digest.buildings(out.buildings[0].hour, of.world.parts.buildings[0])
-            tell(place, at, hour, "buildings", digest, out.buildings[0].hour.lots.len())
-        }
-        if slot.layers.out(.NavalMarkers) is .Some(out) {
-            let digest = Digest {}
-            digest.battles(out.naval_markers[0].battles)
-            tell(place, at, hour, "naval_markers", digest, out.naval_markers[0].battles.icons.len())
-        }
-        if slot.layers.out(.Units) is .Some(out) {
-            let digest = Digest {}
-            digest.units(out.units[0], of.world.parts.figures)
-            tell(place, at, hour, "units", digest, out.units[0].figures.len())
-        }
-        if slot.layers.out(.Ships) is .Some(out) {
-            let digest = Digest {}
-            digest.ships(out.ships[0], of.world.parts.figures)
-            tell(place, at, hour, "ships", digest, out.ships[0].fleet.hulls.len())
-        }
-        if slot.layers.out(.NavalForces) is .Some(out) {
-            let digest = Digest {}
-            digest.sea(out.naval_forces[0])
-            tell(place, at, hour, "naval_forces", digest, out.naval_forces[0].at_sea.len())
-        }
-        if slot.layers.out(.Installations) is .Some(out) {
-            let digest = Digest {}
-            digest.installations(out.installations[0])
-            tell(place, at, hour, "installations", digest, out.installations[0].naval_bases.len())
-        }
+        for line in layers_told(of, slot, held, place, at, hour) { std.sys.Stdio.eprintln(line) }
     }
     for at in 0..took.len() {
         if took[at].is_empty() { continue }
@@ -345,4 +351,75 @@ fn layer_digests(of: WholeHour, passes: shade.Passes, place: str, heights: map.l
     walls.sort()
     if !walls.is_empty() { std.sys.Stdio.eprintln("WHOLE\t$place\t$word\t${walls.len()} hours\t${walls[walls.len() / 2]}\t${walls[walls.len() * 9 / 10]}") }
     std.sys.Stdio.eprintln("MEMORY\t$place\t$word\t${sys.process.memory().private / 1024} KB")
+}
+
+/// Two views of one campaign: one leads and the other is led, with ONE thing changed in it at a time. What the led one shows is held against a view of the same options that has the hour alone and builds every layer itself. `LED` lines: how many layers it built
+/// itself, how many lines were compared, and how many of them differ.
+fn led_digests(of: WholeHour, passes: shade.Passes, place: str, heights: map.layers.run.Heights, ground: map.layers.run.Ground, own: map.view.OwnReads, held: map.view.Held, pull: [i32]) needs { All, std.sys.Clock, std.sys.Stdio } {
+    let source = map.view.Source { on: of.on, held, line: of.line }
+    let given = map.view.MapGiven { world: of.world, passes, shaders: of.bench.shaders, facts: .Some(of.asked.facts) }
+    // As in the app the picture knows the campaign's scripts too, and not only whoever works ahead: figures and planes ask them.
+    let (nothing, code) = (script.triggers.World.of_held(0, []), script.triggers.Code.new(.Caller))
+    let campaign = map.view.asked_around(nothing, given, code)
+    for change in ["nothing", "country", "mode", "fog", "graphics", "near", "far", "ground"] {
+        let (options, seen, there) = (of.options.to_owned(), heights, ground)
+        match change {
+            "country" => options.country = .Tag("SOV")
+            "mode" => options.mode = .Stock(.Terrain)
+            "fog" => options.fog = !options.fog
+            "graphics" => options.graphics.trees = !options.graphics.trees
+            "near" => seen.height = 90.0f32
+            "far" => seen.height = 1800.0f32
+            "ground" => there = map.layers.run.Ground { west: ground.west + 40.0f32, east: ground.east + 40.0f32, ..ground }
+            _ => {}
+        }
+        let (lead, led, alone) = (map.view.HourSlot.new(held.history), map.view.HourSlot.new(held.history), map.view.HourSlot.new(held.history))
+        let (lane, led_lane) = (map.view.NextLane.new(), map.view.NextLane.new())
+        lead.sit(mut lane, 1)
+        led.sit(mut led_lane, 2)
+        lane.leads([(2u64, options.clone())])
+        let ask = map.view.HourAsk { options: of.options, camera: heights, ground, world: of.world, own: .Some(own), campaign, later: true, jumps: true, is_served: true }
+        let ask_led = map.view.HourAsk { options, camera: seen, ground: there, is_led: true, ..ask }
+        let _ = try lead.turn(source, pull[0], map.view.HourAsk { later: false, ..ask }, .Every)
+        // As in the app: each view has had a picture before anybody works ahead for it.
+        led.takes_hour(mut led_lane, mut lead, mut lane)
+        let _ = try led.turn_on(mut led_lane, source, pull[0], map.view.HourAsk { later: false, ..ask_led }, .Every)
+        led.gives_hour(mut lead)
+        let (lines, wrong, built, hours): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        let (built_ones, led_by): (Vec<str>, Vec<str>) = ([], [])
+        let job_is = "none"
+        for at in 1..pull.len() {
+            let hour = pull[at]
+            let plays = map.view.Plays { speed: 0.0, position: hour.to_f64(), is_sought: true }
+            let sought = map.view.HourAsk { plays: .Some(plays), ..ask }
+            if lane.asks(lead, source, sought, false, 0) is .Some(next) {
+                let job = next
+                led.asks_along(mut led_lane, source, ask_led, own, mut job)
+                job.work(source, given)
+                job_is = job.said()
+                lane.receive(move job)
+            } else { job_is = "none" }
+            lead.layers.begin_picture()
+            let _ = try lead.turn_on(mut lane, source, hour, sought, .Every)
+            for layer in lead.layers.built_here() { if !led_by.contains(layer.name()) { led_by.push(layer.name()) } }
+            led.takes_hour(mut led_lane, mut lead, mut lane)
+            led.layers.begin_picture()
+            let went = try led.turn_on(mut led_lane, source, hour, map.view.HourAsk { plays: .Some(plays), ..ask_led }, .Every)
+            let mine = layers_told(of, led, held, place, at, hour)
+            for layer in led.layers.built_here() {
+                built += 1
+                if !built_ones.contains(layer.name()) { built_ones.push(layer.name()) }
+            }
+            let is_there = went is .Ok(_) && led.shown is .Some(now) && lead.shown is .Some(theirs) && now.hour == theirs.hour && now.hour == hour
+            led.gives_hour(mut lead)
+            if !is_there { wrong += 1; std.sys.Stdio.eprintln("LED-HOUR\t$place\t$change\t$hour\tnot there: the leading one ${if lead.shown is .Some(own) { own.hour } else { 0 }}, the led one ${if led.shown is .Some(own) { own.hour } else { 0 }}, the job $job_is"); continue }
+            hours += 1
+            let _ = try alone.turn(source, hour, map.view.HourAsk { later: false, is_led: false, plays: .None, ..ask_led }, .Every)
+            let expected = layers_told(of, alone, held, place, at, hour)
+            lines += expected.len()
+            if mine.len() != expected.len() { wrong += 1 }
+            for line in expected { if !mine.contains(line) { wrong += 1; std.sys.Stdio.eprintln("LED-WRONG\t$change\t$line") } }
+        }
+        std.sys.Stdio.eprintln("LED\t$place\t$change\thours=$hours\tbuilt in the picture=$built (${std.text.join(built_ones, ", ")}), by the leading one: ${std.text.join(led_by, ", ")}\tcompared=$lines\twrong=$wrong")
+    }
 }

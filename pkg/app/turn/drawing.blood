@@ -412,7 +412,7 @@ priv fn Screen.send_on_paper(
     ui.steps.clear()
     ui.news.clear()
     ui.surfaces.steps(.Page, mut ui.steps)
-    if has_page { page.steps(MAP_STEP, mut ui.steps) }
+    if has_page { page.steps(MAP_STEP, [], mut ui.steps) }
     ui.edit.steps(mut ui.steps)
     ui.bars.steps(.Below, mut ui.steps)
     windows.steps(WINDOW_STEPS, mut ui.steps, mut ui.news)
@@ -478,7 +478,7 @@ priv fn Screen.send_all(
         ui.surfaces.steps(.Page, mut ui.steps)
         // The game's window of a simulated battle lies on the simulator's page, which is one of these surfaces.
         stage.put_step(size, mut ui.steps, mut ui.news)
-        if has_page { page.steps(MAP_STEP, mut ui.steps) }
+        if has_page { page.steps(MAP_STEP, maps.steps_beside(), mut ui.steps) }
         if map_step.is_page && map_step.area is .Some(area) { ui.steps.push(.Other { number: MAP_STEP, area }) }
         ui.edit.steps(mut ui.steps)
         ui.bars.steps(.Below, mut ui.steps)

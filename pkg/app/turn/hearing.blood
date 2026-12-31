@@ -666,7 +666,10 @@ fn surface_key(surface: settings.app.Surface, map: Option<draw.marks.Key>) -> Op
         _ => .None
     }
 }
-priv fn App.key_of(a: App, surface: settings.app.Surface) -> Option<draw.marks.Key> { surface_key(surface, a.map_key()) }
+priv fn App.key_of(a: App, surface: settings.app.Surface) -> Option<draw.marks.Key> {
+    for at in 0..a.own.maps.beside.len() { if a.own.maps.beside[at].surface() == surface { return .Some(beside_layer(a.own.maps.beside[at].id)) } }
+    surface_key(surface, a.map_key())
+}
 /// The keyboard goes into a widget or the map, as Tab out of the bars has asked.
 priv fn App.carry_kept(mut a: App) needs { Drawing } {
     let .Some(kept) = std.mem.replace(mut a.ui.keys_into, .None) else { return }
@@ -681,6 +684,7 @@ fn App.let_go(mut a: App) needs { Drawing } {
     a.shell.is_down = false
     a.ui.router.let_go(mut a.ui.told)
     if !a.own.maps.live.is_empty() && !a.own.maps.is_popped { a.own.maps.live[0].let_go() }
+    for at in 0..a.own.maps.beside.len() { a.own.maps.beside[at].live.let_go() }
     let _ = a.tell_input(.FocusLost)
 }
 

@@ -160,3 +160,21 @@ test "what is known about the widgets follows every change" {
     let _ = pages.step(.AddPage)?
     assert pages.known().is_empty()
 }
+test "how a map was left goes with its widget and to no other" {
+    let catalogue = small()
+    let pages = Pages.new(catalogue.clone(), .None)
+    let look = settings.map.MapLook { place: .Some(settings.map.Place { x: 1.0f32, z: 2.0f32, height: 3.0f32 }), mode: .Some("naval") }
+    let second = pages.spot(PlacementId { number: 2 })
+    assert pages.keep_map(second.clone(), look.clone()) && !pages.keep_map(second.clone(), look.clone()) && pages.at_defaults()
+    // It is written with the pages and read back.
+    let read = game.json.from_bytes<PagesDocument>(game.json.to_text(pages.document()))?
+    assert Pages.new(catalogue, .Some(read)).map_look(second) == .Some(look.clone())
+    // The widget goes, and whatever comes in its place has another number and no view of its own.
+    let _ = pages.step(.Edit)?
+    let _ = pages.step(.Remove(PlacementId { number: 2 }))?
+    assert !pages.keep_map(pages.spot(PlacementId { number: 1 }), look.clone())
+    let _ = pages.step(.Add(view_of("trade")))?
+    assert cells(pages) == ["1 0 0 1/2 10", "3 1/2 0 1/2 10"]
+    let saved = pages.step(.Done)?
+    assert saved is .Some(document) && document.maps.is_empty() && pages.map_look(second).is_none()
+}
