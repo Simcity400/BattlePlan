@@ -242,6 +242,7 @@ pkg/app/turn/films.blood App.request_preview: requests an export action only, th
 pkg/app/turn/live.blood App.begin_openings App.fetch_sought App.take_from_lane: queue a map job or pass its MapDone to the still or live map, which checks unread answers
 pkg/app/turn/live.blood App.open_battle: opens graphics resources only and returns wgpu.CardFault
 pkg/app/turn/rounds.blood App.turns_with_found: passes each partial history to the ordinary turn, with HeldNews checking unread steps
+pkg/app/turn/serving.blood App.holds_with: weighs the hours that lie in memory, and reads nothing
 pkg/app/turn/serving.blood App.measure_drag App.serve_on App.settle_after_scrub App.turn_marked: use ordinary turns whose widgets and map report missing reads, and return command errors to the desk
 pkg/app/turn/serving.blood App.surface_look: use the visible map and window replies, including their loading and refusal status
 pkg/app/turn/serving.blood App.wait_presented: waits only for the card and reports a lost device as agent.Failure

@@ -372,15 +372,14 @@ pub fn App.spoken(mut a: App) -> view ui.spoken.Page from { a } needs { Drawing 
 ///
 ///     let line = own.measure("map_drag_cold", given, map)?
 pub fn App.measure(mut a: App, name: str, given: std.json.Value, still: MapStill) -> std.json.Value needs { Drawing } fails { agent.Failure } {
-    let _ = still
     if name == "measure" || name == "lap" || name == "report" {
         let now = std.sys.Clock.now()
         let sample = sys.process.memory()
-        let held = if name == "lap" { a.holds() } else { Holds { process: sample.private, card: 0, by_owner: [] } }
+        let held = if name == "lap" { a.holds_with(still) } else { Holds { process: sample.private, card: 0, by_owner: [] } }
         if a.clock.measures.step(name, given, now, sample, a.measure_page_name(), held, a.own.held.len()) is .Some(val) { return val }
     }
     if name == "memory" {
-        let held = a.holds()
+        let held = a.holds_with(still)
         return game.json.object([("process", game.json.of_u64(held.process)), ("card", game.json.of_u64(held.card)), ("owners", game.json.object([(owner.0.clone(), game.json.of_u64(owner.1)) for owner in held.by_owner]))])
     }
     fail agent.Failure.usage("measure.unknown", "Nothing is measured under the name $name.")
@@ -751,6 +750,13 @@ pub fn App.holds(a: App) -> Holds needs { Drawing } {
         card += store + picture + ring
     }
     Holds { process: sys.process.memory().private, card, by_owner: owners }
+}
+/// With the hours that the map holds, which only a round has at hand: those of the shown campaign, and of each other one that has a map.
+fn App.holds_with(a: App, still: MapStill) -> Holds needs { Drawing } {
+    let held = a.holds()
+    if still.source is .Some(own) { held.by_owner.push(("map hours", own.held.bytes())) }
+    if still.others is .Some(all) { for own in all[..] { held.by_owner.push(("map hours ${own.key.role.number}", own.source.held.bytes())) } }
+    held
 }
 /// How long `settle` waits at most, in seconds: something that never ends is not waited for, and whoever asked hears that it goes on.
 priv const SETTLE_WITHIN: f64 = 120.0
