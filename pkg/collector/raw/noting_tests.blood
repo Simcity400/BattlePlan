@@ -19,3 +19,48 @@ test "a reader that is noted leaves nothing behind when he is done" {
         assert grown == ""
     }
 }
+
+/// Numbers, stretches and rows, taken at any moment.
+test "the notes are what was read, in the order in which it was read" {
+    let bytes: Vec<u8> = [(i * 37 % 251).to_u8() for i in 0u64..4096]
+    let seed: u64 = 21
+    let (longest, takes): (u64, u64) = (0, 0)
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x20000, bytes.clone())) } {
+        provide { engine.memory.Memory.Noting() } {
+            let (read, lacks): (Vec<(u64, u64)>, bool) = ([], false)
+            for _ in 0..30_000 {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                let at = (seed >> 33) % 4100
+                match (seed >> 50) % 60 {
+                    0 => {
+                        let log = Noted.taken()
+                        assert [(span.address - 0x20000, span.length.to_u64()) for span in log.spans()] == read && log.is_short() == lacks
+                        for span in log.spans() { assert log.bytes()[span.start.to_u64()..(span.start + span.length).to_u64()] == bytes[span.address - 0x20000..span.address - 0x20000 + span.length.to_u64()] }
+                        longest = std.num.max(longest, read.len())
+                        takes += 1
+                        read.clear()
+                        lacks = false
+                    }
+                    1 => {
+                        let some: [u8; 24] = [0; 24]
+                        if engine.memory.Memory.copy(0x20000 + at, mut some) { read.push((at, 24)) } else { lacks = true }
+                    }
+                    2 => {
+                        let some: [u8; 12] = [0; 12]
+                        let parts = [engine.memory.Part { from: 0, length: 4 }, engine.memory.Part { from: 16, length: 8 }]
+                        if engine.memory.Memory.rows([0x20000 + at], parts, 12, mut some) == 1 {
+                            read.push((at, 4))
+                            read.push((at + 16, 8))
+                        } else { lacks = true }
+                    }
+                    other => {
+                        let width = [1u64, 2, 4, 8][other % 4]
+                        if engine.memory.Memory.word(0x20000 + at, width).is_some() { read.push((at, width)) } else { lacks = true }
+                    }
+                }
+            }
+        }
+    }
+    // Also long ones.
+    assert takes > 300 && longest > 150
+}

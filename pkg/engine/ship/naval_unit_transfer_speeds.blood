@@ -69,6 +69,7 @@ pub struct SpeedCache {
     /// What the countries of the hour say of themselves, each read when it is first met: many are at war with the same ones. By their addresses.
     priv parties: Map<u64, Party>
     priv foes: Map<u64, Foe>
+    priv is_for_one: bool
 }
 /// `intel`: whether it has one. `slot`: where the intel of others on it stands in theirs, `.None` for nowhere. `rows`: its own on others. Each is refused by itself, so that whoever asks hears the first reason that he meets.
 priv struct Party { intel: Option<engine.memory.Refused>, slot: Result<Option<u32>, engine.memory.Refused>, rows: Option<engine.memory.List> }
@@ -78,7 +79,9 @@ priv struct Foe { is_out: Result<bool, engine.memory.Refused>, numbers: Result<e
 priv struct AreaTerms { id: Option<u32>, weather: Option<i64> }
 priv const NO_AREA: AreaTerms = AreaTerms { id: .None, weather: .None }
 
-pub fn SpeedCache.new() -> SpeedCache { SpeedCache { areas: [], listed: .None, weather: .None, definitions: engine.world.DefinitionMemo.try_with_capacity(1), navies: Map.new(), parties: Map.new(), foes: Map.new() } }
+pub fn SpeedCache.new() -> SpeedCache { SpeedCache { areas: [], listed: .None, weather: .None, definitions: engine.world.DefinitionMemo.try_with_capacity(1), navies: Map.new(), parties: Map.new(), foes: Map.new(), is_for_one: false } }
+/// For one country alone whose answer is kept: of each navy it reads the regions that are asked for and no other, or a ship far away would wake it.
+pub fn SpeedCache.for_one() -> SpeedCache { SpeedCache { is_for_one: true, ..SpeedCache.new() } }
 /// Forgets the last hour, and makes room for so many regions.
 pub fn SpeedCache.begin(mut cache: SpeedCache, regions: u64) {
     cache.finish()
@@ -97,7 +100,7 @@ pub fn SpeedCache.finish(mut cache: SpeedCache) {
 /// The regional number of a navy, from a copy of all its numbers.
 priv fn navy_operand(mut cache: SpeedCache, numbers: engine.memory.List, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let at = element_or(numbers, area, 8, "navy regional operand outside array")?
-    if !cache.navies.contains(numbers.data) {
+    if !cache.is_for_one && !cache.navies.contains(numbers.data) {
         let bytes: Vec<u8> = []
         let is_read = (try engine.memory.push_bytes(numbers.data, numbers.count.to_u64() * 8, mut bytes, "")).is_ok()
         if !is_read { bytes.clear() }

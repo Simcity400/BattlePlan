@@ -186,7 +186,7 @@ fn Ground.ways(mut ground: Ground, seeds: [engine.army.DivisionSeed], look: u32,
     ground.read_new(look)
     for i in 0..ways.movers.len() {
         if ways.movers[i].is_held { continue }
-        let mover = ways.movers[i]
+        let mover: view Mover = ways.movers[i]
         ways.movers[i].is_held = mover.has_way && ground.holds(mover.stands) && ways.steps_of(mover).all({ step => ground.holds(step) })
     }
     ways
@@ -266,11 +266,14 @@ fn Ground.there(ground: Ground, at: u32) -> Option<Place> {
 fn Ground.decide(mut ground: Ground, mut ways: Ways, countries: Option<engine.country.CountryReader>, state: u64, look: u32, mut redeployments: engine.army.RedeploymentMemo) needs { engine.memory.Game } {
     let wanted: Vec<u32> = []
     for i in 0..ways.movers.len() {
-        let mover = ways.movers[i].clone()
-        let marches = if mover.is_settled { mover.marches } else { ground.marches(mover, ways.steps_of(mover), countries, state, mut redeployments) }
-        ways.movers[i].marches = marches
-        ways.movers[i].is_settled = mover.is_held && marches.is_some() && (mover.transfer == .Some(true) || mover.strategic == .Some(0))
-        if marches != .Some(true) { continue }
+        if !ways.movers[i].is_settled {
+            let mover = ways.movers[i].clone()
+            let marches = ground.marches(mover, ways.steps_of(mover), countries, state, mut redeployments)
+            ways.movers[i].marches = marches
+            ways.movers[i].is_settled = mover.is_held && marches.is_some() && (mover.transfer == .Some(true) || mover.strategic == .Some(0))
+        }
+        let mover: view Mover = ways.movers[i]
+        if mover.marches != .Some(true) { continue }
         let last = ways.steps[mover.first + mover.count - 1]
         if last != UNREAD { wanted.push(last) }
         if mover.noncore == .Some(true) && mover.stands != UNREAD { wanted.push(mover.stands) }
@@ -278,10 +281,9 @@ fn Ground.decide(mut ground: Ground, mut ways: Ways, countries: Option<engine.co
     ground.refresh(wanted, look)
     let hostility = Hostility { ends: Map.new(), pairs: Map.new() }
     for i in 0..ways.movers.len() {
-        let mover = ways.movers[i].clone()
-        if mover.marches != .Some(true) { continue }
-        let last = ways.steps[mover.first + mover.count - 1]
-        ways.movers[i].may_attack = ground.attacks(last, mover.logical, countries, mut hostility) != .Some(false)
+        if ways.movers[i].marches != .Some(true) { continue }
+        let (last, logical) = (ways.steps[ways.movers[i].first + ways.movers[i].count - 1], ways.movers[i].logical)
+        ways.movers[i].may_attack = ground.attacks(last, logical, countries, mut hostility) != .Some(false)
     }
 }
 priv fn Ground.marches(ground: Ground, mover: Mover, steps: [u32], countries: Option<engine.country.CountryReader>, state: u64, mut redeployments: engine.army.RedeploymentMemo) -> Option<bool> needs { engine.memory.Game } {

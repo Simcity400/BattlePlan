@@ -81,6 +81,37 @@ test "one walk over several keys gives the tree of each" {
     assert second[1].name == label("fixture source")
 }
 
+test "many keys in any order, some of them twice or nowhere, come to the trees that each has alone" {
+    let trees = Trees.new()
+    let root = trees.made.alloc(0x100)
+    let (left, right) = (trees.made.alloc(0x100), trees.made.alloc(0x100))
+    trees.node(left, label("left"), [(REINFORCE - 3, 5), (REINFORCE, 321), (REINFORCE + 1, -432), (REINFORCE + 9, 0)], [])
+    trees.node(right, label("right"), [], [])
+    trees.node(root, [], [(REINFORCE - 3, 5), (REINFORCE, 321), (REINFORCE + 9, 7)], [left, right, left])
+    let keys = [REINFORCE + 9, REINFORCE, REINFORCE + 40, REINFORCE - 3, REINFORCE + 1, REINFORCE, REINFORCE - 30]
+    let together = printed_all_in(trees.made, root, keys)?
+    assert together.len() == keys.len()
+    for i in 0..keys.len() { assert together[i] == .Ok(printed_in(trees.made, root, keys[i])?) }
+}
+
+test "a tree that is zero in every node is left out, and one whose sources cancel each other is not" {
+    let trees = Trees.new()
+    let root = trees.made.alloc(0x100)
+    let (left, right) = (trees.made.alloc(0x100), trees.made.alloc(0x100))
+    trees.node(left, label("left"), [(REINFORCE, 50), (REINFORCE + 9, 0)], [])
+    trees.node(right, label("right"), [(REINFORCE, -50)], [])
+    trees.node(root, [], [], [left, right])
+    let keys = sorted_keys([REINFORCE + 9, REINFORCE, REINFORCE + 40, REINFORCE])
+    assert keys == [REINFORCE, REINFORCE + 9, REINFORCE + 40]
+    let alone = printed_in(trees.made, root, REINFORCE)?
+    provide { engine.memory.Memory.Recorded(trees.made.image()), exe.sites.Sites.Synthetic(TREES_HERE), engine.memory.Known.Nothing } {
+        let walked = ModifierBreakdown.walk(root, keys, engine.world.DefinitionMemo.try_with_capacity(4))?
+        assert walked.contributing(REINFORCE) == .Ok(alone.clone()) && alone.len() == 3 && alone[0].value == 0
+        assert walked.contributing(REINFORCE + 9) == .Ok([]) && walked.contributing(REINFORCE + 40) == .Ok([])
+        assert walked.tree(REINFORCE + 9)?.len() == 3
+    }
+}
+
 test "a key whose value cannot be read costs only its own tree" {
     let trees = Trees.new()
     let root = trees.made.alloc(0x100)

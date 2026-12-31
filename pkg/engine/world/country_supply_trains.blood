@@ -22,8 +22,11 @@ pub struct SupplyTrainsRow {
     pub required_trains: Option<i32>
 }
 
+pub struct MissingInventory { pub country: u32, pub why: str }
+
 /// The lists of a walk over the trains.
 pub struct SupplyTrains {
+    pub missing: Vec<MissingInventory> = []
     pub rows: Vec<SupplyTrainsRow>
     pub entries: Vec<CountrySupplySystemTrainEntryRow>
     pub access: Vec<u8>
@@ -35,6 +38,7 @@ pub struct SupplyTrains {
 }
 pub fn SupplyTrains.new() -> SupplyTrains { SupplyTrains { rows: [], entries: [], access: [], runs: [], vehicle_failures: [0, 0, 0], required_trucks_withheld: .None } }
 pub fn SupplyTrains.clear(mut trains: SupplyTrains) {
+    trains.missing.clear()
     trains.rows.clear()
     trains.entries.clear()
     trains.access.clear()
@@ -71,15 +75,16 @@ priv fn push_trains(state: u64, is_selecting: bool, mut trains: SupplyTrains, se
     }
 }
 priv fn push_train_slot(systems: CountrySupplySystemWorldReader, slot: u32, mut demand: TruckDemand, mut trains: SupplyTrains) needs { engine.memory.Game } fails { engine.memory.Refused } {
-        let .Some(system) = systems.at(slot)? else { return }
+    let .Some(system) = systems.at(slot)? else { return }
+    let entries_start = trains.entries.len()
+    let runs_start = trains.runs.len()
+    let values_start = trains.access.len()
+    let read = try {
         let own = engine.memory.Object<CountrySupplySystem> { address: system.pointer }
         let companion = engine.memory.Object<engine.parts.SupplyCompanion> { address: system.companion }
         let used = supply_list(own, CountrySupplySystem.ALLOCATED_TRAINS, TRAIN_ENTRY_STRIDE)?
         let controllers = supply_list(companion, engine.parts.SupplyCompanion.RELATED_CONTROLLERS, 1)?
         let nodes = supply_list(companion, engine.parts.SupplyCompanion.NODES, engine.parts.SupplyNode.STRIDE)?
-        let entries_start = trains.entries.len()
-        let runs_start = trains.runs.len()
-        let values_start = trains.access.len()
         push_train_entries(used, mut trains.entries)?
         push_access(controllers, mut trains.access, mut trains.runs)?
         let allocated_trucks = own.read(CountrySupplySystem.ALLOCATED_TRUCKS)
@@ -104,6 +109,14 @@ priv fn push_train_slot(systems: CountrySupplySystemWorldReader, slot: u32, mut 
             required_trucks_raw
             required_trains
         })
+    }
+    if read is .Err(refused) {
+        // No part of this country's allocations or access may be charged to the next country.
+        trains.entries.truncate(entries_start)
+        trains.runs.truncate(runs_start)
+        trains.access.truncate(values_start)
+        trains.missing.push(MissingInventory { country: system.country.id, why: refused.why.clone() })
+    }
 }
 
 /// Pushes the bytes of a list that are not 0, and the runs in which they stand.

@@ -73,10 +73,13 @@ priv fn refusal_reason(role: ProvinceRole, check: ProvinceCheck) -> str {
 /// the walk ended.
 pub struct SupplyNodeReport {
     pub outcome: engine.memory.Outcome
+    /// The node and its parent were known, but their way could not be read.
+    pub missing: Vec<MissingRoute> = []
     pub null_provinces: u32
     pub last_null_province: Option<ProvinceObservation>
     pub refusal: Option<ProvinceObservation>
 }
+pub struct MissingRoute { pub country: u32, pub index: u32, pub province: u32, pub why: str }
 
 /// Which provinces were found where the game's list says. They stay found while the list and the session do.
 pub struct ProvinceMemo { priv key: Option<ProvinceKey>, priv provinces: Option<engine.memory.List>, priv found: Vec<bool> }
@@ -163,8 +166,7 @@ pub fn SupplyNode.walk_slots(state: u64, slots: [u32], mut output: Vec<SupplyNod
     let read = try push_country_slots(state, slots, mut walk, mut output, mut paths, mut memo)
     if read.is_err() { paths.truncate(paths_before) }
     let SupplyWalk { report: done, .. } = move walk
-    done.outcome = engine.memory.Outcome.of(read, mut output, before)
-    done
+    finish_nodes(move done, move read, mut output, before)
 }
 
 priv fn walk_supply(state: u64, part: u64, parts: u64, takes_all: bool, select: (u32) -> bool, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) -> SupplyNodeReport needs { engine.memory.Game } {
@@ -175,7 +177,12 @@ priv fn walk_supply(state: u64, part: u64, parts: u64, takes_all: bool, select: 
     let read = try push_countries(state, part, parts, takes_all, select, mut walk, mut output, mut paths, mut memo)
     if read.is_err() { paths.truncate(paths_before) }
     let SupplyWalk { report: done, .. } = move walk
+    finish_nodes(move done, move read, mut output, before)
+}
+
+priv fn finish_nodes(move done: SupplyNodeReport, move read: Result<(), engine.memory.Refused>, mut output: Vec<SupplyNodeRow>, before: u64) -> SupplyNodeReport {
     done.outcome = engine.memory.Outcome.of(read, mut output, before)
+    if done.outcome is .Rows(count) { done.outcome = engine.memory.Outcome.counted(count, done.missing.len().to_u32()) }
     done
 }
 
@@ -230,6 +237,7 @@ priv fn push_hubs(country: u32, hubs: engine.memory.List, parents: SupplyMap, mu
     own.clear()
     between.clear()
     met.clear()
+    let missing_before = walk.report.missing.len()
     let first: u32 = 0
     while first < hubs.count {
         let count = std.num.min(hubs.count - first, 64).to_u64()
@@ -263,6 +271,14 @@ priv fn push_hubs(country: u32, hubs: engine.memory.List, parents: SupplyMap, mu
         }
     }
     sort_by_province(mut between)
+    // Even an unreadable way must not cut off the vertices behind it or turn a hub into a vertex.
+    // Leave those rows out only after the chains have all been followed.
+    if walk.report.missing.len() != missing_before {
+        let lost: Set<u32> = Set.new()
+        for one in walk.report.missing[missing_before..] { lost.insert(one.index) }
+        own.retain({ row => !lost.contains(row.index) })
+        between.retain({ row => !lost.contains(row.index) })
+    }
     output.append_copy(own)
     output.append_copy(between)
 }
@@ -280,6 +296,15 @@ priv fn supplied(country: u32, index: u32, province: u32, role: ProvinceRole, pa
     observe(mut walk, mut memo, role, country, index, province)?
     let parent = parent_of(parents, province)?
     if parent > 0 { observe(mut walk, mut memo, .Parent, country, index, parent.to_u32())? }
-    let route = read_route(walk.root, walk.census, parent, province, mut walk.routes, mut paths)?
+    let start = paths.len()
+    let read = try read_route(walk.root, walk.census, parent, province, mut walk.routes, mut paths)
+    let route = match move read {
+        .Ok(found) => found
+        .Err(refused) => {
+            paths.truncate(start)
+            walk.report.missing.push(MissingRoute { country, index, province, why: refused.why.clone() })
+            SupplyRouteRow.default()
+        }
+    }
     SupplyNodeRow { country, index, province, kind: 0, flag: 0, available: 0, consumed: 0, parent, route }
 }

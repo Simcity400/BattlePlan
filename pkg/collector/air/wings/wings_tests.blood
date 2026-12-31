@@ -303,6 +303,28 @@ test "the aircraft of a wing are read when it is new, was touched or lies elsewh
         collector.observe.changes.end([pools])
     }
 }
+test "a wing whose number stands in the list twice keeps its aircraft when the other one goes" {
+    provide { collector.timing.Marking } {
+        let pools = collector.observe.changes.wings.WING_POOLS
+        let _ = collector.observe.changes.begin([pools])
+        let equipment = Equipment.new()
+        // The third has the number of the first and no aircraft, so no key comes twice.
+        let hour = flown(mut equipment, 5, [(0x1000, 1), (0x2000, 2), (0x6000, 1)], false, planes([plane(1, 0, 7, 100), plane(2, 0, 7, 50)], [1, 1, 0]))
+        equipment.settled()
+        assert hour.told is .Whole(rows) && rows.len() == 2
+        hour = flown(mut equipment, 6, [(0x1000, 1), (0x2000, 2)], false, planes([], []))
+        equipment.settled()
+        assert hour.wanted.is_empty() && hour.told is .Whole(rows) && rows == [plane(1, 0, 7, 100), plane(2, 0, 7, 50)]
+        hour = flown(mut equipment, 7, [(0x1000, 1), (0x2000, 2)], true, planes([], []))
+        equipment.settled()
+        assert hour.told == .Same { on: 6 }
+        // And told in parts again.
+        hour = flown(mut equipment, 8, [(0x1000, 1)], false, planes([], []))
+        assert hour.told == .Changed { on: 7, rows: [], gone: [record.rows.Row.key(plane(2, 0, 7, 50))], kept: [] }
+        collector.observe.changes.end([pools])
+    }
+}
+
 test "without hooks all aircraft are read in every hour" {
     provide { collector.timing.Marking } {
         let equipment = Equipment.new()

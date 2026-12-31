@@ -150,12 +150,19 @@ priv const DAMAGE: u64 = 34
 priv const AIR_HITS: u64 = 35
 priv const NAVAL_HITS: u64 = 36
 priv const SHIP_COLUMNS: u64 = 37
+/// Kept and walked members share the same running columns when a walk has to take over.
+const SHIP_TICKS: [u64; 3] = [18, 22, 29]
+fn ship_ticks(one: engine.ship.NavalMemberDetailsRow, mut running: collector.projection.Running) {
+    running.number(one.arrival_hours.to_i64())
+    running.number(one.escape_progress)
+    running.number(one.organisation)
+}
 /// Texts and hits of a ship, which stand in the record.
 priv const TEXTS_AND_HITS: u64 = 1 << NAME | 1 << TYPE_NAME | 1 << SPRITE | 1 << SUNK_BY | 1 << DAMAGE | 1 << AIR_HITS | 1 << NAVAL_HITS
 priv const CONTEXT_BIT: u64 = 1 << CONTEXT
 /// All non-scalar columns when `context_gen` is 0 (walked without kept context pieces).
 priv const LISTS: u64 = TEXTS_AND_HITS | CONTEXT_BIT
-/// What a ship says besides its lists and texts: each column's number at its place, 0 for the others.
+/// What a ship says besides its lists, texts and running numbers: each column's number at its place, 0 for the others.
 /// `context_gen`: non-zero when `weapon_context` is tracked by its own kept piece (then `Record` holds only texts and hits); 0 when walked whole or when not a live ship.
 @derive(Copy, Eq)
 struct ShipNote { numbers: [i64; 37], last_target: [i64; 3], received_damage: [i64; 6], context_gen: u64 }
@@ -164,8 +171,8 @@ priv fn note_ship_scalars(one: engine.ship.NavalMemberDetailsRow, context_gen: u
     ShipNote {
         numbers: [
             one.member.ship.to_i64(), one.member.owner.to_i64(), one.member.state.to_i64(), one.member_source.to_i64(), one.group_index.to_i64(), one.member_index.to_i64(), one.convoy.to_i64(), one.subunit_index.to_i64(), one.formation_type.to_i64()
-            one.build_cost_ic, one.cached_strength_ratio, one.pride.to_i64(), one.is_convoy.to_i64(), 0, 0, 0, 0, one.variant.to_i64(), one.arrival_hours.to_i64(), one.received_criticals.to_i64(), one.evacuation_state.to_i64()
-            one.detection_state.to_i64(), one.escape_progress, one.escape_speed_base, 0, 0, one.live_ship.to_i64(), one.live_convoy.to_i64(), one.strength, one.organisation, one.base_organisation, one.maximum_hit_points, one.formation_flags.to_i64(), 0, 0, 0, 0
+            one.build_cost_ic, one.cached_strength_ratio, one.pride.to_i64(), one.is_convoy.to_i64(), 0, 0, 0, 0, one.variant.to_i64(), 0, one.received_criticals.to_i64(), one.evacuation_state.to_i64()
+            one.detection_state.to_i64(), 0, one.escape_speed_base, 0, 0, one.live_ship.to_i64(), one.live_convoy.to_i64(), one.strength, 0, one.base_organisation, one.maximum_hit_points, one.formation_flags.to_i64(), 0, 0, 0, 0
         ]
         last_target: [one.last_target.present.to_i64(), one.last_target.is_convoy.to_i64(), one.last_target.target_group_member_count.to_i64()]
         received_damage: one.received_damage
