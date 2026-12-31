@@ -266,6 +266,7 @@ priv fn App.show_loaded(mut a: App, around: Around, shades: Shades, mut still: S
     // What was made for the parts of a map that was changed is asked for already (`Stage.read`).
     if still.revision_for != .Some(a.own.maps.load) { passes.renew() }
     a.own.maps.begun = a.own.maps.load
+    a.own.maps.options_at = .None
     a.own.maps.has_finding = true
     // A task gets what has to be closed through a channel.
     let hands = std.sync.Channel.unbounded<wgpu.Card>()
@@ -401,6 +402,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                         // Before `close_live`.
                         if !a.own.maps.live.is_empty() { still.revision_windows = .Some(a.own.maps.live[0].open_windows()) }
                         a.own.maps.replacing = still.revision_for
+                        a.own.maps.file_from = .None
                     } else {
                         while move still.revisions.try_recv() is .Ok(old) { old.discard(shades.store) }
                     }

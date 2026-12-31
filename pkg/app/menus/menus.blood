@@ -320,18 +320,32 @@ fn Menus.hear_speed(mut menus: Menus, mut s: Surfaces, state: settings.app.App, 
 fn Menus.toggle_date(mut menus: Menus, mut s: Surfaces, opener: draw.marks.Key, state: settings.app.App) {
     let key = menus.keys.date
     if s.is_open(key) { return s.close_as(key, .Toggled) }
-    let .Some(shown) = state.campaigns().shown() else { return }
-    let bounds = Bounds.of_branch(shown.branch)
+    let .Some(bounds) = bounds_shown(state) else { return }
     if bounds.has_calendar() { s.open_calendar(key, opener, .None, .One(hour_shown(state)), bounds) }
+}
+/// The hours of the shown history, and of the other recordings that its line runs over.
+priv fn bounds_shown(state: settings.app.App) -> Option<Bounds> {
+    let shown = state.campaigns().shown()?
+    let bounds = Bounds.of_branch(shown.branch)
+    if state.course() is .Some(course) {
+        let share = course.links[course.own].last
+        bounds.gaps.retain({ gap => gap.first <= share })
+        bounds.loads.retain({ hour => hour <= share })
+        for gap in settings.library.course_gaps(course.links, course.own) { bounds.gaps.push(gap) }
+        for at in 1..course.links.len() { bounds.loads.push(course.links[at].first) }
+        bounds.first = course.links[0].first
+        bounds.last = course.links[course.links.len() - 1].last
+    }
+    .Some(bounds)
 }
 priv fn hour_shown(state: settings.app.App) -> Option<i32> { if state.sample() is .Some(sample) { .Some(sample.hour()) } else { .None } }
 fn Menus.show_date(menus: Menus, mut s: Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
     let key = menus.keys.date
     if !s.is_open(key) { return }
-    let .Some(shown) = given.app.campaigns().shown() else { return s.close(key) }
+    let .Some(bounds) = bounds_shown(given.app) else { return s.close(key) }
     let place = given.bars.place_of(.Date)
     let .Some(anchor) = place else { return s.close(key) }
-    s.calendar(key, anchor, Bounds.of_branch(shown.branch), hour_shown(given.app), app.bars.GO_TO_DATE)
+    s.calendar(key, anchor, bounds, hour_shown(given.app), app.bars.GO_TO_DATE)
 }
 
 // Icons that the user can change.

@@ -101,6 +101,8 @@ linear struct Maps {
     is_card_lost: bool = false
     options: settings.map.ViewerOptions
     options_at: Option<u64> = .None
+    /// By whose countries `options` names the one that looks.
+    options_of: Option<settings.map.Showing> = .None
     choices: LiveChoices = LiveChoices {}
     shown: content.settings.map_display.ResolvedMapSettings
     scale: f32 = 1.0f32
@@ -131,6 +133,8 @@ linear struct Maps {
     is_behind: bool = false
     watches_mods: bool = false
     replacing: Option<u64> = .None
+    /// Since when, where it is the map of another recording of the same campaign: that one is read only now, and not beside the map before.
+    file_from: Option<f64> = .None
     reload_error: Option<str> = .None
     start_flags: Map<str, campaign.art.Image> = Map.new()
     needs_memory: bool = false
@@ -350,8 +354,14 @@ fn App.do_map(mut a: App, _surface: settings.map.MapSurface, effect: settings.ma
                 if !a.own.maps.live.is_empty() { a.own.maps.live[0].tell_again() }
                 if !a.own.maps.live.is_empty() && kept.place is .Some(place) && placed != .Some(place) { a.own.maps.live[0].place(place) }
             } else {
+                let is_next_file = a.own.maps.has_drawn && a.own.maps.loaded_of is .Some(before) && before.recording == showing.recording && !before.is_same_file(showing)
                 a.own.maps.load += 1
                 a.own.maps.has_drawn = false
+                // The campaign goes on in it: no loading plate in the middle of a line.
+                if is_next_file {
+                    a.own.maps.replacing = .Some(a.own.maps.load)
+                    a.own.maps.file_from = .Some(a.clock.now)
+                }
             }
             queue.push(.Map(a.map_surface(), .Created(settings.map.Answer { token })))
         }
@@ -458,7 +468,7 @@ fn App.current_map(mut a: App, move places: content.layers.ResolveOptions) -> Op
         installation: a.own.maps.installation
         partial: why_partial(records)
         source: .Recorded(a.own.held[at].campaign.known(), records.identity.clone()), capture: records.capture_mode, line: own_line, hour, places: a.own.held[at].map_files(places), kept
-        options: a.own.maps.options.clone(), shown: a.own.maps.shown.clone(), viewport, projection: map.input.window_projection(scale, viewport)
+        options: a.wanted_options(), shown: a.own.maps.shown.clone(), viewport, projection: map.input.window_projection(scale, viewport)
     })
 }
 fn Held.map_files(held: Held, move places: content.layers.ResolveOptions) -> content.layers.ResolveOptions {
@@ -656,11 +666,22 @@ fn App.follow_map_choices(mut a: App) needs { Drawing } {
     a.own.maps.options_at = .Some(a.state.changes())
     let own = a.state.settings().value()
     a.own.maps.choices = LiveChoices { keymap: a.state.keymap().to_owned(), map_scale: own.map.map_scale, is_muted: own.map.muted, is_noted: own.map.diagnostics, caps: a.shell.caps.clone() }
-    a.own.maps.options = if a.own.maps.is_lent { battle_options(a.state) } else { a.state.map_options() }
+    let options = a.wanted_options()
+    // The map before stands until the one of another recording is there, and that country has another number in it: whoever looks at it goes on looking.
+    if a.own.maps.shows_another(a.state) {
+        options.country = a.own.maps.options.country.clone()
+        options.country_slot = a.own.maps.options.country_slot
+    } else { a.own.maps.options_of = a.state.shown_on_map() }
+    a.own.maps.options = options
     let shown = app.base.map_settings(a.asked.game.game, a.state.settings().value().map.choices)
     let is_other = shown.graphics.texture_quality != a.own.maps.shown.graphics.texture_quality || shown.visual_mods != a.own.maps.shown.visual_mods
     a.own.maps.shown = shown
     if is_other && a.own.maps.is_wanted() && a.own.maps.begun == a.own.maps.load && a.state.map().is_ready() { let _ = a.act(.Map(a.map_surface(), .Retry)) }
+}
+fn App.wanted_options(a: App) -> settings.map.ViewerOptions { if a.own.maps.is_lent { battle_options(a.state) } else { a.state.map_options() } }
+/// Whether the map that stands there is still that of another recording than the shown one.
+fn Maps.shows_another(maps: Maps, state: settings.app.App) -> bool {
+    maps.begun != maps.load && maps.options_of is .Some(own) && state.campaigns().shown() is .Some(now) && !own.is_from(now.recording)
 }
 /// The map in the pane of a battle: the same country looks, without fog and without the map's own controls.
 fn battle_options(state: settings.app.App) -> settings.map.ViewerOptions {
@@ -818,9 +839,15 @@ fn App.map_now(a: App, own: MapBox) -> map.input.MapNow {
 /// The same with the hour that the map can show. A campaign that has gone on to more hours is ahead of the map for a moment: until its hours are there too the picture stays, and the second is true.
 fn App.map_time(a: App, own: MapBox, on: record.file.Recording, line: record.hour.Line) -> (map.input.MapNow, bool) {
     let now = a.map_now(own)
-    if !a.goes_on_from(on.container.revision()) { return (now, false) }
     let shown: Option<i32> = .None
     if !a.own.maps.live.is_empty() && a.own.maps.live[0].stands().shown is .Some(last) { shown = .Some(last.hour) }
+    // The map of the recording before stands at its own hour until the next one's is there: it has none of the hours that are shown now.
+    if a.own.maps.shows_another(a.state) && shown is .Some(hour) {
+        let asked = now.sample
+        now.sample = game.time.Sample { position: hour.to_f64(), playing: false, branch: line.branch.id, ..asked }
+        return (now, false)
+    }
+    if !a.goes_on_from(on.container.revision()) { return (now, false) }
     let is_same_line = a.place_of_map() is .Some(at) && a.line_shown(at) is .Some(place) && a.own.held[at].campaign.lines[place].id == line.id
     let .Some(hour) = hour_until_then(line, is_same_line, shown, now.sample.hour()) else { return (now, false) }
     let asked = now.sample
@@ -852,8 +879,12 @@ fn App.is_map_left(a: App) -> bool { a.own.maps.idle_from is .Some(from) && a.cl
 const MAP_LOOKS: f64 = 0.05
 /// So long, in seconds, the picture before stands at most for a map that comes up, whoever is at work for it: hours may be worked out one behind the other and none be the one that is shown by then. The map comes as it is, and what it lacks behind it.
 const MOST_WAITED: f64 = 1.0
+/// The same for the map of the next recording of a campaign. Behind that the loading plate comes after all: a window that stands for longer seems to hang.
+const MOST_WAITED_FOR_FILE: f64 = 3.0
 /// The same for the models of a map that takes the place of the one before a save.
 const MOST_WAITED_FOR_MODELS: f64 = 0.25
+/// Whether the last picture may stand on where the campaign goes on in another recording since `from`.
+fn may_hold(from: Option<f64>, now: f64, lacks_hour: bool) -> bool { lacks_hour && from is .Some(began) && now - began <= MOST_WAITED_FOR_FILE }
 fn keeps_waiting(from: f64, now: f64, is_whole: bool) -> bool { !is_whole && now - from < MOST_WAITED }
 /// Whether a map is on its way to a place in which the last picture had none: from a page, a widget, a battle's pane. Until it stands there at its hour the picture before stays on the screen, and then the map comes in one picture. A map that was left has given its
 /// targets back and has the hour of then, so one that is shown at once is black, and then of another hour (30 December, by film: 21 and 90 ms). The turn has done all else, so what the map lacks is on its way.
@@ -871,11 +902,18 @@ fn App.awaits_map_there(mut a: App) -> bool {
     if a.own.maps.replacing == .Some(a.own.maps.load) && a.own.maps.is_wanted() && !a.state.map().is_failed() {
         if a.own.maps.live.is_empty() {
             a.own.maps.comes_from = .Some(a.clock.now)
-            return true
+            if !(a.own.maps.file_from is .Some(from)) || may_hold(a.own.maps.file_from, a.clock.now, true) { return true }
+            a.own.maps.replacing = .None
+            a.own.maps.comes_from = .None
+            return false
         }
+        // The map before is still there, and goes on being drawn until its files are given back.
+        if a.own.maps.begun != a.own.maps.load { return false }
         // Houses and figures stood there a picture ago.
         let since = a.own.maps.comes_from ?? a.clock.now
-        if a.clock.now - since < MOST_WAITED_FOR_MODELS && (!a.own.maps.live[0].is_whole_at(own.sample.hour()) || a.own.maps.live[0].lacks_models()) {
+        let lacks_hour = !a.own.maps.live[0].is_whole_at(own.sample.hour())
+        // Without its hour the map of the next recording is an empty ground.
+        if may_hold(a.own.maps.file_from, a.clock.now, lacks_hour) || a.clock.now - since < MOST_WAITED_FOR_MODELS && (lacks_hour || a.own.maps.live[0].lacks_models()) {
             a.own.maps.comes_from = .Some(since)
             a.clock.is_due = true
             return true
