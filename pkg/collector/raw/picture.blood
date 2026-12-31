@@ -533,6 +533,22 @@ pub fn Picture.is_quiet(picture: Picture) -> bool {
     for at in 0..picture.seen.len() { if picture.seen[at] != SAME && picture.known[at].met != 0 { return false } }
     true
 }
+/// For `Wakes`, behind the pass: nothing was compared, so no piece can be called the same.
+@inline
+fn Picture.has_nothing_to_say(picture: Picture) -> bool { picture.seen.is_empty() || picture.is_forgotten }
+fn Picture.number_of_hour(picture: Picture) -> u32 { picture.hour }
+/// The places of all pieces that this hour has copied or walked anew, or that are gone, once all were asked for.
+fn Picture.places_changed(picture: Picture) -> Vec<u64> {
+    let places = picture.unmet()
+    for at in picture.anew { places.push(at.to_u64()) }
+    places
+}
+/// The place of a piece that this hour has, once all of them were asked for. One that is gone still has its place until the hour is settled, and nobody may hang on it any more.
+fn Picture.place_that_stays(picture: Picture, key: u64) -> Option<u64> {
+    let .Some(place) = picture.places.lookup(key) else { return .None }
+    let at = place.to_u64()
+    if picture.has_all || picture.known[at].met == picture.hour || !picture.asks_all && at < picture.seen.len() && picture.seen[at] == NOT_ASKED { .Some(at) } else { .None }
+}
 /// Nobody asks for any of it in this hour, and all of it stays: for a quiet one, whose part isn't called.
 pub fn Picture.goes_on(mut picture: Picture) {
     assert picture.is_quiet()

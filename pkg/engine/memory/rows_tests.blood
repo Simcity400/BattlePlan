@@ -26,6 +26,30 @@ test "gathered values come only from the bytes of whole rows" {
     }
 }
 
+priv fn part(from: u64, length: u64) -> Part { Part { from, length } }
+/// Whether these bytes of the object lie side by side in the row from this place on.
+priv fn keeps_at(row: [u64], at: u64, offset: u64, width: u64) -> bool { at + width <= row.len() && Vec.from_fn(width, { i => row[at + i] == offset + i }).all({ is_there => is_there }) }
+
+test "a field is in the row where all its bytes lie there side by side, in whatever order the parts were named" {
+    // Two parts that touch in the object and in the row, two that touch in the object alone, and one byte.
+    let shape: Shape<Army> = Shape.new([part(0x10, 4), part(0x14, 4), part(8, 8), part(0x20, 1)])
+    // Behind it parts that name bytes twice: one within another in both orders, two that overlap, and two that touch behind a hole.
+    let shapes: Vec<Shape<Army>> = [shape.clone(), Shape.new([part(0, 8), part(2, 2)]), Shape.new([part(2, 2), part(0, 8)]), Shape.new([part(0, 6), part(4, 8)]), Shape.new([part(0, 2), part(0x14, 4), part(6, 2)])]
+    for shape in shapes {
+        let row: Vec<u64> = []
+        for part in shape.parts() { for i in 0..part.length { row.push(part.from + i) } }
+        for offset in 0u64..0x30 {
+            for width in [1u64, 2, 4, 8] {
+                match shape.place(offset, width) {
+                    .Some(at) => { assert keeps_at(row, at, offset, width) }
+                    .None => { for at in 0..row.len() { assert !keeps_at(row, at, offset, width) } }
+                }
+            }
+        }
+    }
+    assert shape.place(0x10, 8) == .Some(0) && shape.place(0xc, 8).is_none() && shape.place(std.u64.MAX, 8).is_none()
+}
+
 test "a row that is not whole is read field by field" {
     // The second army ends behind its owner.
     provide { Memory.Recorded(Image.at(0x1000, [i.to_u8() for i in 0u64..0x44])) } {
@@ -36,6 +60,23 @@ test "a row that is not whole is read field by field" {
         assert rows.read(1, at<u64>(0x20)).is_none()
         // A whole row answers from the copy: here the game is gone.
         provide { Memory.Recorded(Image.new([])) } { assert rows.read(0, Army.OWNER) == .Some(0x1312_1110) && rows.read(1, Army.OWNER).is_none() }
+    }
+}
+
+test "a place that is looked for once gives every row what the row by itself gives" {
+    provide { Memory.Recorded(Image.at(0x1000, [i.to_u8() for i in 0u64..0x74])) } {
+        // The third ends behind its owner, and the second lies nowhere.
+        let rows = gather([0x1000, 0, 0x1060, 0x1030], ARMIES)
+        assert rows.is_whole(0) && !rows.is_whole(1) && !rows.is_whole(2) && rows.is_whole(3)
+        let (handle, owner) = (rows.placed(Army.HANDLE), rows.placed(Army.OWNER))
+        for row in 0u64..4 { assert rows.at(row, handle) == rows.read(row, Army.HANDLE) && rows.at(row, owner) == rows.read(row, Army.OWNER) }
+        assert rows.at(1, owner).is_none() && rows.at(2, owner) == .Some(0x7372_7170) && rows.at(3, owner) == .Some(0x4342_4140)
+        for offset in [0u64, 4, 5, 0x10, 0x1e, 0x20, 0x2c] {
+            let place = rows.placed(at<u32>(offset))
+            for row in 0u64..4 { assert rows.at(row, place) == rows.read(row, at<u32>(offset)) }
+        }
+        // A whole row answers from the copy, also when the game is gone.
+        provide { Memory.Recorded(Image.new([])) } { assert rows.at(0, owner) == .Some(0x1312_1110) && rows.at(2, owner).is_none() }
     }
 }
 

@@ -36,7 +36,16 @@ pub fn check_all_told<T: Row>(rows: [T], kept: [u64]) fails { record.Invalid } {
 /// Appends the cells of one row, as `Row.put_cells` does. A refusal names the cell.
 pub fn put_row_cells<T: Row>(row: T, mask: u64, mut cells: Cells) fails { record.Invalid } {
     let before = cells.len()
-    Row.put_cells(row, mask, mut cells) catch { record.Invalid { why } => fail in_column<T>(Row.key(row), cells.len() - before, why) }
+    Row.put_cells(row, mask, mut cells) catch { record.Invalid { why } => {
+        let column = cells.len() - before
+        if cells.only_asked {
+            // Skipped columns have no place in a compact row. Count only the set bits before the failure.
+            let left = mask
+            for _ in 0..column { left &= left - 1 }
+            column = left.trailing_zeros()
+        }
+        fail in_column<T>(Row.key(row), column, why)
+    } }
 }
 
 priv fn kinds_of<T: Row>() -> Vec<Kind> { [column.kind for column in Row.columns<T>()] }

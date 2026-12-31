@@ -252,7 +252,7 @@ test "a fuel worker refuses a missing first country without listing the whole sh
               engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let withheld = collector.memory.Withheld.nothing()
         let demand = Demand.new()
-        for picture in mut demand.pictures { picture.compare_by_reading() }
+        demand.picture.compare_by_reading()
         demand.capture(GAME, mut withheld)
         assert demand.asked.countries.is_empty() && demand.asked.why == .Some("country pointer unreadable or outside country table")
     }

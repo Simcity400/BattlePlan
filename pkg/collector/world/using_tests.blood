@@ -51,7 +51,7 @@ priv fn behind_the_gate(mut kept: Kept, mut others: Others, at: collector.projec
     let went = kept.forces.read(at, mut times)
     others.meet(kept.forces)
     others.finish(went.ships)
-    kept.icons.read(at, divisions, .Rows(divisions.len()), seeds, mut times)
+    kept.icons.read(at, divisions, .Rows(divisions.len()), seeds, [], mut times)
     let bases = kept.places.read(at, mut times) { _address, _base => others.bases += 1 }
     others.finish(bases)
     kept.visibility.read(at, mut times)

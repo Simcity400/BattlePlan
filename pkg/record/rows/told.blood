@@ -124,12 +124,24 @@ pub fn push_told<T: Row>(rows: [T], told: ToldChanges, mut batch: record.columna
         put_row_cells(row, all, mut cells)?
         batch.push_at(NEW_ROW, Row.key(row), cells)?
     } }
+    // An hour usually changes just one or two cells of a wide row. Keep the same sparse form that the
+    // collector uses. When we already packed nested fields, write_cells needs their original places.
+    let sparse = told.packed.cells.is_empty() && !told.changed.is_empty()
+    let dense = batch.column_mask()
     for at in 0..told.changed.len() {
         let change = told.changed[at]
         let row = rows[change.row.to_u64()]
         cells.clear()
-        told.write_cells(at, row, change.columns, mut cells)?
-        batch.push_at(change.slot, Row.key(row), cells)?
+        if sparse {
+            cells.only_asked = true
+            let put = try put_row_cells(row, change.columns, mut cells)
+            cells.only_asked = false
+            put?
+            batch.push_asked_at(change.slot, Row.key(row), change.columns, cells, mut dense)?
+        } else {
+            told.write_cells(at, row, change.columns, mut cells)?
+            batch.push_at(change.slot, Row.key(row), cells)?
+        }
     }
 }
 

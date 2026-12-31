@@ -87,25 +87,22 @@ priv fn fills(batch: Batch, column: u64) -> bool { batch.fill is .Some(fill) && 
 
 /// Finds each row's slot. New rows get the lowest free ones in the order of their keys, also those of rows that go.
 priv fn TableWriter.place(writer: TableWriter, coverage: Coverage, batch: Batch) -> Rows fails { record.Invalid } {
-    let rows = Rows { slots: Vec.with_capacity(batch.keys.len()), new_rows: [], new_slots: [], by_key: [], seen: record.columnar.table.Flags.none(), deleted: [] }
-    if coverage is .Found { gone } {
-        if batch.slots.len() != batch.keys.len() { fail record.Invalid { why: "A batch without the slots of its rows" } }
-        rows.slots = batch.slots.clone()
+    let rows = Rows { slots: [], new_rows: [], new_slots: [], by_key: [], seen: record.columnar.table.Flags.none(), deleted: [] }
+    if coverage is .Found { .. } | .Placed { .. } {
+        if coverage is .Placed { slots, gone } {
+            rows.slots = slots.clone()
+            rows.deleted = gone.clone()
+        } else if coverage is .Found { gone } {
+            rows.slots = batch.slots.clone()
+            rows.deleted = gone.clone()
+        }
+        if rows.slots.len() != batch.keys.len() { fail record.Invalid { why: "A batch without the slots of its rows" } }
         for row in 0..rows.slots.len() { if rows.slots[row] == NEW { rows.new_rows.push(row.to_u32()) } }
-        rows.deleted = gone.clone()
         rows.deleted.sort_unstable()
         writer.place_new(batch, mut rows)?
         return rows
     }
-    if coverage is .Placed { slots, gone } {
-        if slots.len() != batch.keys.len() { fail record.Invalid { why: "A batch without the slots of its rows" } }
-        rows.slots = slots.clone()
-        for row in 0..rows.slots.len() { if rows.slots[row] == NEW { rows.new_rows.push(row.to_u32()) } }
-        rows.deleted = gone.clone()
-        rows.deleted.sort_unstable()
-        writer.place_new(batch, mut rows)?
-        return rows
-    }
+    rows.slots.reserve(batch.keys.len())
     let removed: Vec<uint.U128> = if coverage is .Changes { removed } { removed.clone() } else { [] }
     removed.sort_unstable()
     for i in 1..removed.len() { if removed[i] == removed[i - 1] { fail record.Invalid { why: "A removed row key is named twice" } } }

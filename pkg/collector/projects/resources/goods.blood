@@ -38,6 +38,9 @@ struct GoodsMap {
     /// Count the hours in which anything but a route or a fare was another, and those in which a fare was.
     changes: u64
     fare_changes: u64
+    /// The same of a part of the map alone, by `ORIGINS`, `RIGHTS` and `OIL`: mostly it is only the clients that are others.
+    part_changes: [u64; 3]
+    priv moved_parts: [bool; 3]
     /// Why nothing could be read at all.
     priv failure: Option<str>
 }
@@ -45,10 +48,14 @@ struct GoodsMap {
 priv struct KeptRoute { row: engine.production.RouteRow, path: Vec<u32> }
 
 priv const NOBODY: str = "resources map was not read"
+const ORIGINS: u64 = 0
+const RIGHTS: u64 = 1
+const OIL: u64 = 2
+priv fn GoodsMap.has_other_parts(mut goods: GoodsMap) { for i in 0u64..3 { goods.part_changes[i] += 1 } }
 fn GoodsMap.new() -> GoodsMap {
     GoodsMap {
         map: collector.raw.Picture.new("ResourceOrigins, ResourceRights, CountryOilFactors, ConvoyClients"), lists: collector.raw.Picture.new("ConvoyClients"), ways: collector.raw.Picture.new("TradeRoutes"), fares: collector.raw.Picture.new("RegionalConvoyEfficiency")
-        game: 0, roster: collector.economy.Roster.nobody(), roots: .None, countries: [], market: .Ok([]), orders: [], listed: Map.new(), routes: Map.new(), pairs: [], efficiency: Map.new(), no_regions: .None, is_moved: false, has_new_names: false, named: [], moved: [], changes: 0, fare_changes: 0, failure: .Some(NOBODY)
+        game: 0, roster: collector.economy.Roster.nobody(), roots: .None, countries: [], market: .Ok([]), orders: [], listed: Map.new(), routes: Map.new(), pairs: [], efficiency: Map.new(), no_regions: .None, is_moved: false, has_new_names: false, named: [], moved: [], changes: 0, fare_changes: 0, part_changes: [0; 3], moved_parts: [false; 3], failure: .Some(NOBODY)
     }
 }
 fn GoodsMap.each_picture(mut goods: GoodsMap, visit: (mut collector.raw.Picture) -> ()) {
@@ -73,6 +80,7 @@ fn GoodsMap.forget(mut goods: GoodsMap) {
     goods.pairs.clear()
     goods.efficiency.clear()
     // Whoever has nothing now may have had something.
+    goods.has_other_parts()
     goods.changes += 1
     goods.fare_changes += 1
 }
@@ -110,7 +118,9 @@ priv fn GoodsMap.look(mut goods: GoodsMap, mut withheld: collector.memory.Withhe
         goods.pairs.clear()
         goods.has_new_names = true
         goods.is_moved = true
+        goods.has_other_parts()
     }
+    goods.moved_parts = [false; 3]
     if goods.lists.len() == 0 { goods.listed.clear() }
     if goods.ways.len() == 0 { goods.routes.clear() }
     if goods.fares.len() == 0 { goods.efficiency.clear() }
@@ -130,6 +140,7 @@ priv fn GoodsMap.look(mut goods: GoodsMap, mut withheld: collector.memory.Withhe
         goods.look_at_lists(roots)
     }
     if goods.is_moved { goods.changes += 1 }
+    for i in 0u64..3 { if goods.moved_parts[i] { goods.part_changes[i] += 1 } }
     if goods.has_all_names() {
         withheld.reading(.TradeRoutes) { => goods.look_at_ways() }
         withheld.reading(.RegionalConvoyEfficiency) { => goods.look_at_fares(roots) }
@@ -160,7 +171,7 @@ priv fn GoodsMap.look_at_map(mut goods: GoodsMap, roots: engine.production.MapRo
     while goods.countries.len() < roots.len() { goods.countries.push(engine.production.CountryGoods.nothing()) }
     while goods.named.len() <= roots.len() { goods.named.push(0) }
     for place in 0..roots.len() {
-        if !look_at_country(mut goods.map, roots, place, mut goods.countries[place]) { continue }
+        if !look_at_country(mut goods.map, roots, place, mut goods.countries[place], mut goods.moved_parts) { continue }
         goods.is_moved = true
         let print = collector.workers.owners.Digest.new()
         if goods.countries[place].origins is .Ok(origins) { for one in origins { add_name(mut print, one.route_address, [0, one.country, 0], one.bad) } } else { print.number(1) }
@@ -185,12 +196,17 @@ priv fn GoodsMap.note_names(mut goods: GoodsMap, place: u64, print: u64) {
     goods.has_new_names = true
 }
 /// Whether it has other goods than before.
-priv fn look_at_country(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, place: u64, mut own: engine.production.CountryGoods) -> bool needs { engine.memory.Game } {
+priv fn look_at_country(mut picture: collector.raw.Picture, roots: engine.production.MapRoots, place: u64, mut own: engine.production.CountryGoods, mut moved: [bool; 3]) -> bool needs { engine.memory.Game } {
     let is_other = false
     let _ = picture.piece(place) { mut log =>
         provide { engine.memory.Memory.Noting() } {
             let now = roots.goods_of(place)
             is_other = now != own
+            if is_other {
+                if now.origins != own.origins { moved[ORIGINS] = true }
+                if now.rights != own.rights { moved[RIGHTS] = true }
+                if now.oil != own.oil { moved[OIL] = true }
+            }
             own = move now
             collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
         }

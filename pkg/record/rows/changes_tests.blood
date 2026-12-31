@@ -92,6 +92,8 @@ test "what is not recorded is never written, and the refusal names the row and t
     assert said(inside, whole) == "row 64 column scope.part: nested field not recorded"
     let cells = Cells.new()
     assert (try put_row_cells(inside, 6, mut cells)) is .Err(record.Invalid { why }) && why == "row 64 column scope.part: nested field not recorded"
+    cells.only_asked = true
+    assert (try put_row_cells(inside, 6, mut cells)) is .Err(record.Invalid { why }) && why == "row 64 column scope.part: nested field not recorded"
 }
 
 test "what a look has packed is written as if it were packed again, wherever the cell stands" {

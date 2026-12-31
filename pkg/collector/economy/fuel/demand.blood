@@ -1,22 +1,25 @@
 /// Who asks for fuel: the divisions, fleets and air bases of every country, and the armies that its divisions belong to, up to the last army group (Rust: `collector-economy/src/fuel_demand.rs`).
 ///
-/// **What is kept as in Rust:** the wings over a region share the sums of its weather, one part reads the countries of its share with one look at the registry. **What is better:** the parts aren't joined into one list first. What belongs to a
-/// country is taken right out of the part that read it.
+/// **Each country is a piece of its own,** the fleets are one, and so is the chain of command. In an ordinary hour the pass names those that differ, and only these are read. `told.blood` says whose rows that may change.
+///
+/// **What is kept as in Rust:** the wings over a region share the sums of its weather.
 namespace collector.economy.fuel
 
 /// The countries at these places of the game's list, from the first up to the one before the second.
-@derive(Copy, Eq)
-priv enum Part { Countries(u32, u32), Navy, Topology }
-priv struct Errand { game: u64, part: Part, place: u64 }
+@derive(Copy)
+priv enum Part { Countries(u32, u32), Navy, Chain }
+priv struct Errand { game: u64, part: Part }
 priv enum Captured {
-    Countries(Result<engine.fuel.FuelDemandCountries, engine.memory.Refused>)
+    Country(Result<engine.fuel.FuelDemandCountries, engine.memory.Refused>)
     Navy(Result<engine.fuel.FuelDemandNavy, engine.memory.Refused>)
-    Topology(Result<engine.fuel.FuelDemandTopology, engine.memory.Refused>)
+    Chain(Result<engine.fuel.FuelDemandTopology, engine.memory.Refused>)
 }
-priv struct Share { place: u64, captured: Captured, withheld: collector.memory.Withheld, reads: collector.raw.Log }
+/// A piece as it was read, with all that it goes by. The workers read their own memory, so each brings back its own log.
+priv struct One { key: u64, captured: Captured, withheld: collector.memory.Withheld, reads: collector.raw.Log }
 
 /// The fleets and the chain of command are lists with one or no element, for who looks into an option copies all that is in it.
 struct Asked {
+    /// By the places of the game's list, from the first one on.
     countries: Vec<engine.fuel.FuelDemandCountries>
     navy: Vec<engine.fuel.FuelDemandNavy>
     /// Without it the countries stand without their armies, and say why.
@@ -27,20 +30,31 @@ struct Asked {
 }
 fn Asked.nothing() -> Asked { Asked { countries: [], navy: [], topology: [], group_why: .None, why: .None } }
 
-/// One picture per job. The workers read their own memory, so each brings back its own log.
+/// The keys of the picture: a country has its place in the game's list, and no list is so long.
+priv const NAVY: u64 = 1 << 32
+priv const CHAIN: u64 = NAVY + 1
+/// When all are read, the countries are split into so many jobs.
 priv const COUNTRY_SHARES: u32 = 8
 struct Demand {
-    pictures: Vec<collector.raw.Picture>
-    parts: Vec<Part>
+    picture: collector.raw.Picture
+    /// How long the game's list of countries was.
+    priv count: u32
     asked: Asked
+    index: Index
+    others: Others
+    told: ToldDemand
 }
-fn Demand.new() -> Demand {
-    Demand { pictures: Vec.from_fn(COUNTRY_SHARES.to_u64() + 2, { _ => collector.raw.Picture.new("FuelDemandParts") }), parts: [], asked: Asked.nothing() }
-}
+/// Whose demand may be another one than when it was told last. It stays until that is told.
+struct Others { is_all: bool, countries: Set<u32> }
+fn Others.everybody() -> Others { Others { is_all: true, countries: Set.new() } }
+
+fn Demand.new() -> Demand { Demand { picture: collector.raw.Picture.new("FuelDemandParts"), count: 0, asked: Asked.nothing(), index: Index.nothing(), others: Others.everybody(), told: ToldDemand.new() } }
 fn Demand.forget(mut demand: Demand) {
-    demand.parts.clear()
+    demand.count = 0
     demand.asked = Asked.nothing()
-    for picture in mut demand.pictures { picture.forget() }
+    demand.index = Index.nothing()
+    demand.others = Others.everybody()
+    demand.picture.forget()
 }
 fn Demand.capture(mut demand: Demand, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading, collector.workers.Crews } {
     let countries = try engine.country.CountryReader.new(game)
@@ -49,24 +63,41 @@ fn Demand.capture(mut demand: Demand, game: u64, mut withheld: collector.memory.
         if countries is .Err(refused) { demand.asked.why = .Some(refused.why.clone()) }
         return
     }
-    let is_helped = collector.economy.is_helped()
-    let parts = shares(reader.count(), if is_helped { COUNTRY_SHARES } else { 1 })
-    if parts != demand.parts || demand.asked.why.is_some() || demand.asked.group_why.is_some() {
+    if demand.count != reader.count() || demand.asked.why.is_some() { demand.forget() }
+    // Out of the way, so that they can change while the picture is asked.
+    let read: Vec<One> = []
+    let differing: Option<Vec<(u64, collector.raw.Seen)>> = if demand.count == 0 { .None } else {
+        demand.picture.again({ key, mut log =>
+            let one = read_one(game, key)
+            log.add(one.reads)
+            read.push(move one)
+        })
+    }
+    if differing.is_none() {
         demand.forget()
-        demand.parts = move parts
-    }
-    let errands: Vec<Errand> = []
-    for place in 0..demand.parts.len() {
-        if demand.pictures[place].is_quiet() { demand.pictures[place].goes_on() }
-        else { errands.push(Errand { game, part: demand.parts[place], place }) }
-    }
-    if errands.is_empty() { return }
-    if is_helped {
-        if collector.workers.Crew.Readers.map<Errand, Share>(collector.workers.Crews.fuel_part(), move errands) is .Some(done) { for one in move done { demand.add(move one, mut withheld) } }
-        else { demand.asked.why = .Some("fuel demand workers unavailable") }
+        demand.count = reader.count()
+        demand.capture_all(game, mut withheld)
         return
     }
-    for errand in move errands { demand.add(share_of(move errand), mut withheld) }
+    if read.is_empty() { return }
+    let has_navy = false
+    for one in move read {
+        withheld.add(one.withheld)
+        if one.key == NAVY { has_navy = true }
+        demand.takes(one.key, move one.captured)
+    }
+    demand.index.puts_countries(demand.asked)
+    if has_navy { demand.index.puts_navy(demand.asked) }
+}
+/// Nothing is known yet: all are read, by the crew if there is one.
+priv fn Demand.capture_all(mut demand: Demand, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading, collector.workers.Crews } {
+    let is_helped = collector.economy.is_helped()
+    let errands: Vec<Errand> = [Errand { game, part } for part in shares(demand.count, if is_helped { COUNTRY_SHARES } else { 1 })]
+    if is_helped {
+        if collector.workers.Crew.Readers.map<Errand, Vec<One>>(collector.workers.Crews.fuel_part(), move errands) is .Some(done) { for all in move done { demand.adds(move all, mut withheld) } }
+        else { demand.asked.why = .Some("fuel demand workers unavailable") }
+    } else { for errand in move errands { demand.adds(read_part_of(move errand), mut withheld) } }
+    demand.index = demand.asked.index()
 }
 priv fn shares(count: u32, most: u32) -> Vec<Part> {
     let parts: Vec<Part> = []
@@ -76,53 +107,114 @@ priv fn shares(count: u32, most: u32) -> Vec<Part> {
         if first < count { parts.push(.Countries(first, std.num.min(first + width, count))) }
     }
     parts.push(.Navy)
-    parts.push(.Topology)
+    parts.push(.Chain)
     parts
 }
 @c_fn("collector_fuel_part")
 fn read_part(job: u64) -> u32 {
     provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, engine.memory.Known.Nothing } {
-        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Errand, Share>(job, { move errand => share_of(move errand) }) } } ?? 0
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Errand, Vec<One>>(job, { move errand => read_part_of(move errand) }) } } ?? 0
     }
 }
-priv fn share_of(move errand: Errand) -> Share needs { engine.memory.Game } {
+/// Up to the first country that can't be read: then nobody's demand is known, and how long the list says it is means nothing.
+priv fn read_part_of(move errand: Errand) -> Vec<One> needs { engine.memory.Game } {
+    let read: Vec<One> = []
+    match errand.part {
+        .Countries(first, end) => for slot in first..end {
+            read.push(read_one(errand.game, slot.to_u64()))
+            if read[read.len() - 1].captured is .Country(.Err(_)) { break }
+        }
+        .Navy => read.push(read_one(errand.game, NAVY))
+        .Chain => read.push(read_one(errand.game, CHAIN))
+    }
+    read
+}
+priv fn read_one(game: u64, key: u64) -> One needs { engine.memory.Game } {
     let withheld = collector.memory.Withheld.nothing()
     let (captured, reads) = provide { engine.memory.Memory.Noting() } {
-        let read = withheld.reading(.CountryFuel, { => capture_part(errand.game, errand.part) })
+        let read = withheld.reading(.CountryFuel, { => capture_one(game, key) })
         (move read, collector.raw.Noted.taken())
     }
-    Share { place: errand.place, captured: move captured, withheld: move withheld, reads: move reads }
+    // Whatever is refused is asked again in the next hour.
+    if captured is .Country(.Err(_)) | .Navy(.Err(_)) | .Chain(.Err(_)) { reads.fail_tables(1) }
+    One { key, captured: move captured, withheld: move withheld, reads: move reads }
 }
-priv fn capture_part(game: u64, part: Part) -> Captured needs { engine.memory.Game } {
-    match part {
-        .Countries(first, end) => .Countries(try engine.fuel.FuelDemandCountries.capture_range(game, first, end))
-        .Navy => .Navy(try engine.fuel.FuelDemandNavy.capture(game))
-        .Topology => .Topology(try engine.fuel.FuelDemandTopology.capture(game))
+priv fn capture_one(game: u64, key: u64) -> Captured needs { engine.memory.Game } {
+    if key == NAVY { return .Navy(try engine.fuel.FuelDemandNavy.capture(game)) }
+    if key == CHAIN { return .Chain(try engine.fuel.FuelDemandTopology.capture(game)) }
+    .Country(try engine.fuel.FuelDemandCountries.capture_range(game, key.to_u32(), key.to_u32() + 1))
+}
+priv fn Demand.adds(mut demand: Demand, move all: Vec<One>, mut withheld: collector.memory.Withheld) needs { engine.memory.Memory } {
+    for one in move all {
+        withheld.add(one.withheld)
+        let _ = demand.picture.piece(one.key) { mut log => log.add(one.reads) }
+        demand.takes(one.key, move one.captured)
     }
 }
-/// A share that couldn't be read at all leaves nobody's demand, but for the chain of command.
-priv fn Demand.add(mut demand: Demand, move share: Share, mut all: collector.memory.Withheld) needs { engine.memory.Memory } {
-    let Share { place, captured, withheld, reads } = move share
-    all.add(withheld)
-    demand.pictures[place].walk_again(0)
-    let _ = demand.pictures[place].piece(0) { mut log => log.add(reads) }
-    demand.asked.replace(place, move captured)
-}
-priv fn Asked.replace(mut asked: Asked, place: u64, move captured: Captured) {
+/// A country that couldn't be read at all leaves nobody's demand, and so do the fleets. Without the chain of command only the armies are missing.
+priv fn Demand.takes(mut demand: Demand, key: u64, move captured: Captured) {
     match move captured {
-        .Countries(.Ok(part)) => {
-            if place < asked.countries.len() { asked.countries[place] = move part } else { asked.countries.push(move part) }
+        .Country(.Ok(own)) => {
+            for one in own.countries { let _ = demand.others.countries.insert(one.country) }
+            let place = key - 1
+            if place < demand.asked.countries.len() { demand.asked.countries[place] = move own } else { demand.asked.countries.push(move own) }
         }
-        .Navy(.Ok(part)) => asked.navy = [move part]
-        .Topology(.Ok(part)) => {
-            asked.group_why = part.owner_reason.clone()
-            asked.topology = [move part]
+        .Navy(.Ok(navy)) => {
+            if demand.asked.navy.is_empty() { demand.others.is_all = true } else { demand.asked.push_other_sailors(demand.index, navy, mut demand.others) }
+            demand.asked.navy = [move navy]
         }
-        .Topology(.Err(refused)) => {
-            asked.topology.clear()
-            asked.group_why = .Some(refused.why.clone())
+        .Chain(.Ok(chain)) => {
+            demand.others.is_all = true
+            demand.asked.group_why = chain.owner_reason.clone()
+            demand.asked.topology = [move chain]
+            demand.index.puts_chain(demand.asked)
         }
-        .Countries(.Err(refused)) | .Navy(.Err(refused)) => if asked.why.is_none() { asked.why = .Some(refused.why.clone()) }
+        .Chain(.Err(refused)) => {
+            demand.others.is_all = true
+            demand.asked.topology.clear()
+            demand.asked.group_why = .Some(refused.why.clone())
+            demand.index.puts_chain(demand.asked)
+        }
+        .Country(.Err(refused)) | .Navy(.Err(refused)) => {
+            demand.others.is_all = true
+            if demand.asked.why.is_none() { demand.asked.why = .Some(refused.why.clone()) }
+        }
+    }
+}
+/// Names the countries whose fleets ask otherwise than those that are known. `index` is still theirs.
+priv fn Asked.push_other_sailors(asked: Asked, index: Index, now: engine.fuel.FuelDemandNavy, mut others: Others) {
+    let before: view engine.fuel.FuelDemandNavy = asked.navy[0]
+    if before.reason != now.reason {
+        others.is_all = true
+        return
+    }
+    let (fleets, task_forces) = (fleets_of(now), task_forces_of(now))
+    let countries: Vec<u32> = [one.0 for one in fleets]
+    for list in [index.fleets.view_of(), index.task_forces.view_of(), task_forces.view_of()] { for one in list { countries.push(one.0) } }
+    countries.sort()
+    countries.dedup()
+    for country in countries {
+        let (old, new) = (of(index.fleets, country), of(fleets, country))
+        let (old_forces, new_forces) = (of(index.task_forces, country), of(task_forces, country))
+        let is_same = old.len() == new.len() && old_forces.len() == new_forces.len()
+        for i in 0..old.len() {
+            if !is_same { break }
+            let (a, b): (view engine.fuel.FuelDemandFleet, view engine.fuel.FuelDemandFleet) = (before.fleets[old[i].1], now.fleets[new[i].1])
+            is_same = a.reference == b.reference && is_same_name(a.name, before.names, b.name, now.names)
+        }
+        for i in 0..old_forces.len() {
+            if !is_same { break }
+            let (a, b): (view engine.fuel.FuelDemandTaskForce, view engine.fuel.FuelDemandTaskForce) = (before.task_forces[old_forces[i].1], now.task_forces[new_forces[i].1])
+            is_same = a.reference == b.reference && a.fleet == b.fleet && a.ordinal == b.ordinal && a.owners == b.owners && a.rate == b.rate && is_same_name(a.name, before.names, b.name, now.names)
+        }
+        if !is_same { let _ = others.countries.insert(country) }
+    }
+}
+/// Where a name lies says nothing.
+priv fn is_same_name(a: Result<engine.memory.Span, engine.memory.Refused>, names: [u8], b: Result<engine.memory.Span, engine.memory.Refused>, others: [u8]) -> bool {
+    match a {
+        .Ok(span) => b is .Ok(other) && span.of(names) == other.of(others)
+        .Err(refused) => b is .Err(other) && refused.why == other.why
     }
 }
 
@@ -135,15 +227,32 @@ priv fn sorted<K: std.Ord + std.Clone, V: std.Ord + std.Clone>(move pairs: Vec<(
 priv fn of<K: std.Ord, V>(pairs: [(K, V)], key: K) -> [(K, V)] from { pairs } {
     pairs[pairs.partition_point { one => one.0 < key }..pairs.partition_point { one => one.0 <= key }]
 }
+fn Index.nothing() -> Index { Index { countries: [], fleets: [], task_forces: [], groups: [], handles: [], members: [], children: [] } }
 fn Asked.index(asked: Asked) -> Index {
-    let index = Index { countries: [], fleets: [], task_forces: [], groups: [], handles: [], members: [], children: [] }
-    if asked.why.is_some() { return index }
+    let index = Index.nothing()
+    index.puts_countries(asked)
+    index.puts_navy(asked)
+    index.puts_chain(asked)
+    index
+}
+priv fn Index.puts_countries(mut index: Index, asked: Asked) {
+    index.countries.clear()
     for part in 0..asked.countries.len() { for i in 0..asked.countries[part].countries.len() { index.countries.push((asked.countries[part].countries[i].country, (part, i))) } }
     index.countries = sorted(std.mem.take(mut index.countries))
+}
+priv fn fleets_of(navy: engine.fuel.FuelDemandNavy) -> Vec<(u32, u64)> { sorted([(navy.fleets[i].country, i) for i in 0..navy.fleets.len()]) }
+priv fn task_forces_of(navy: engine.fuel.FuelDemandNavy) -> Vec<(u32, u64)> { sorted([(navy.task_forces[i].country, i) for i in 0..navy.task_forces.len()]) }
+priv fn Index.puts_navy(mut index: Index, asked: Asked) {
     for navy in asked.navy {
-        index.fleets = sorted([(navy.fleets[i].country, i) for i in 0..navy.fleets.len()])
-        index.task_forces = sorted([(navy.task_forces[i].country, i) for i in 0..navy.task_forces.len()])
+        index.fleets = fleets_of(navy)
+        index.task_forces = task_forces_of(navy)
     }
+}
+priv fn Index.puts_chain(mut index: Index, asked: Asked) {
+    index.groups.clear()
+    index.handles.clear()
+    index.members.clear()
+    index.children.clear()
     for topology in asked.topology {
         let battle = topology.battle
         for i in 0..battle.groups.len() { if topology.group_countries[i] is .Some(country) { index.groups.push((country, i)) } }
@@ -152,14 +261,13 @@ fn Asked.index(asked: Asked) -> Index {
         index.members = sorted([(battle.members[i].group, i) for i in 0..battle.members.len()])
         index.children = sorted([(battle.children[i].group, i) for i in 0..battle.children.len()])
     }
-    index
 }
 
 /// What a country asks for. `instance` is which of its lives the stock was read of, for a country that isn't among them.
 fn Asked.read_of(asked: Asked, index: Index, country: u32, instance: Option<u32>) -> record.tables.domains.economy.FuelDemandRead {
     let read: record.tables.domains.economy.FuelDemandRead = record.rows.Value.zero()
     let places = of(index.countries, country)
-    if places.is_empty() {
+    if places.is_empty() || asked.why.is_some() {
         read.country_instance = instance
         read.reason = std.bytes.of_str(asked.why ?? "fuel current demand country was not captured")
         return read

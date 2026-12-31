@@ -2,20 +2,22 @@
 namespace record.columnar.writer
 
 fn write_section(kinds: [record.rows.Kind], batch: Batch, rows: Rows, columns: [Changes], partial: bool, hour: u64) -> Prepared fails { record.Invalid } {
-    let changed: Vec<u32> = []
-    for changes in columns {
-        if !changes.filled { for change in changes.changes { changed.push(change.slot) } }
-        for slot in changes.lost { changed.push(slot) }
-    }
-    changed.sort_unstable()
-    changed.dedup()
     let bits: Vec<u64> = Vec.filled((kinds.len() + 63) / 64, 0u64)
     let unrecorded: Vec<(u64, Vec<u32>)> = []
     let (runs, fills) = (0u64, false)
+    let (cells, end) = (0u64, 0u64)
     for column in 0..kinds.len() {
         let slots = columns[column].lost.clone()
         if !rows.new_rows.is_empty() { batch.columns[column].push_unrecorded(rows, mut slots)? }
         slots.sort_unstable()
+        // A fill needs no places. Lost cells of old rows do, new rows have their own list.
+        if !columns[column].filled && !columns[column].changes.is_empty() {
+            let entries = columns[column].changes.view_of()
+            cells += entries.len()
+            end = std.num.max(end, entries[entries.len() - 1].slot.to_u64() + 1)
+        }
+        cells += columns[column].lost.len()
+        if !slots.is_empty() { end = std.num.max(end, slots[slots.len() - 1].to_u64() + 1) }
         let count = columns[column].runs()
         if count != 0 || !slots.is_empty() { bits[column / 64] |= 1u64 << (column % 64) }
         if !slots.is_empty() { unrecorded.push((column, move slots)) }
@@ -29,12 +31,15 @@ fn write_section(kinds: [record.rows.Kind], batch: Batch, rows: Rows, columns: [
     if ops == 0 && runs == 0 && unrecorded.is_empty() && !partial { return Prepared { section: .None, columns: move bits, ops, new_slots: rows.new_slots.clone(), partial, hour, is_applied: false } }
 
     let out = std.bytes.Bytes.new()
+    let changed = changed_slots(columns, cells, end)
     if partial { put_seen(mut out, rows)? }
     record.columnar.leaf.put_slots(mut out, changed)?
     record.columnar.leaf.put_slots(mut out, rows.deleted)?
     put_new_rows(mut out, kinds, batch, rows, columns)?
     record.codec.push_varint_u64(mut out, runs)
-    for column in 0..kinds.len() { put_runs(mut out, column, batch, columns[column], changed)? }
+    for column in 0..kinds.len() {
+        if !columns[column].changes.is_empty() { put_runs(mut out, column, batch, columns[column], changed)? }
+    }
     record.codec.push_varint_u64(mut out, unrecorded.len())
     for lost in unrecorded {
         record.codec.push_varint_u64(mut out, lost.0)
@@ -43,6 +48,38 @@ fn write_section(kinds: [record.rows.Kind], batch: Batch, rows: Rows, columns: [
     // No row is only touched.
     record.columnar.leaf.put_slots(mut out, [])?
     Prepared { section: .Some(move out), columns: move bits, ops, new_slots: rows.new_slots.clone(), partial, hour, is_applied: false }
+}
+
+/// A slot changed in several columns is written once. Mark it once when the bits cost less than sorting a slot per cell.
+priv fn changed_slots(columns: [Changes], cells: u64, end: u64) -> Vec<u32> {
+    if cells == 0 { return [] }
+    let words = (end + 63) / 64
+    if words * 8 < cells * 4 {
+        let bits = Vec.filled(words, 0u64)
+        for changes in columns {
+            if !changes.filled {
+                for change in changes.changes { bits[change.slot.to_u64() / 64] |= 1u64 << (change.slot % 64) }
+            }
+            for slot in changes.lost { bits[slot.to_u64() / 64] |= 1u64 << (slot % 64) }
+        }
+        let slots: Vec<u32> = Vec.with_capacity(std.num.min(cells, end))
+        for i in 0..bits.len() {
+            let left = bits[i]
+            while left != 0 {
+                slots.push((i * 64 + left.trailing_zeros()).to_u32())
+                left &= left - 1
+            }
+        }
+        return slots
+    }
+    let slots: Vec<u32> = Vec.with_capacity(cells)
+    for changes in columns {
+        if !changes.filled { for change in changes.changes { slots.push(change.slot) } }
+        slots.append_copy(changes.lost)
+    }
+    slots.sort_unstable()
+    slots.dedup()
+    slots
 }
 
 priv fn put_seen(mut out: std.bytes.Bytes, rows: Rows) fails { record.Invalid } {
@@ -139,21 +176,30 @@ priv fn put_runs(mut out: std.bytes.Bytes, column: u64, batch: Batch, changes: C
         put_cells(mut out, given, batch.fill, [entry], [id])?
         return
     }
+    let first = changes.changes[0].op
+    if !changes.changes.any({ change => change.op != first }) {
+        return put_run(mut out, column, batch, first, changes.changes, changes.hunks, changed)?
+    }
     for op in [record.columnar.section.SET, record.columnar.section.PATCH, record.columnar.section.ADD] {
         let some: Vec<Change> = [change for change in changes.changes if change.op == op]
-        if some.is_empty() { continue }
-        record.codec.push_varint_u64(mut out, column)
-        out.push_byte(op)
-        record.columnar.leaf.put_positions(mut out, changed.len(), places_of(some, changed))?
-        match op {
-            record.columnar.section.SET => {
-                let entries: Vec<u32> = [change.entry for change in some]
-                let ids: Vec<u32> = [change.by.to_u32() for change in some]
-                put_cells(mut out, given, batch.fill, entries, ids)?
-            }
-            record.columnar.section.ADD => { for change in some { record.codec.push_varint_u64(mut out, wire_of(given.kind, change.by)) } }
-            _ => put_patches(mut out, given, some, changes.hunks)
+        if !some.is_empty() { put_run(mut out, column, batch, op, some, changes.hunks, changed)? }
+    }
+}
+
+/// Usually a column has just one operation, in slot order already.
+priv fn put_run(mut out: std.bytes.Bytes, column: u64, batch: Batch, op: u8, some: [Change], hunks: [record.columnar.section.Hunk], changed: [u32]) fails { record.Invalid } {
+    let given = batch.columns[column]
+    record.codec.push_varint_u64(mut out, column)
+    out.push_byte(op)
+    record.columnar.leaf.put_positions(mut out, changed.len(), places_of(some, changed))?
+    match op {
+        record.columnar.section.SET => {
+            let entries: Vec<u32> = [change.entry for change in some]
+            let ids: Vec<u32> = if given.kind == .Bytes { [change.by.to_u32() for change in some] } else { [] }
+            put_cells(mut out, given, batch.fill, entries, ids)?
         }
+        record.columnar.section.ADD => { for change in some { record.codec.push_varint_u64(mut out, wire_of(given.kind, change.by)) } }
+        _ => put_patches(mut out, given, some, hunks)
     }
 }
 

@@ -200,7 +200,7 @@ priv fn seed() -> engine.army.DivisionSeed {
 priv fn show(census: engine.memory.Outcome, divisions: [engine.equipment.DivisionSource], seeds: [engine.army.DivisionSeed]) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let (icons, times) = (Icons.new(), collector.timing.TableTimes.new())
-        icons.read(at_hour(1), divisions, census, seeds, mut times)
+        icons.read(at_hour(1), divisions, census, seeds, [], mut times)
         icons.tell(stretch(), mut times)
     }
 }
@@ -219,6 +219,79 @@ test "counters stand on the walk over the divisions, and never make an empty tab
         assert show(.Rows(2), [DIVISION, DIVISION], [failed]) == .Unavailable("army separate-counter byte unreadable")
         // Without a seed the division is looked at in the game, which isn't there.
         assert show(.Rows(1), [DIVISION], []) == .Unavailable("army icon source identity changed")
+    }
+}
+
+/// One table goes on from hour to hour and is told which divisions are what they were, another begins anew in each hour: both have to know the same rows, and what the first tells has to lead there.
+test "a counter whose division is what it was rests, and every row is what it would be if it were made anew" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let (icons, times, dice) = (Icons.new(), collector.timing.TableTimes.new(), 11u64)
+            let (divisions, seeds): (Vec<engine.equipment.DivisionSource>, Vec<engine.army.DivisionSeed>) = ([], [])
+            let known: Map<u64, record.tables.domains.presentation.ArmyIconInputRow> = Map.new()
+            let (made, rested, failed): (u64, u64, u64) = (0, 0, 0)
+            for hour in 1i32..400 {
+                let standing: Vec<bool> = Vec.filled(divisions.len(), true)
+                dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                let (what, who) = ((dice >> 33) % 12, (dice >> 40) % 9)
+                if divisions.len() < 6 || what == 0 && divisions.len() < 12 {
+                    // One comes, and from then on nobody stands where he stood.
+                    let number = 9u64 << 32 | (100 + hour.to_u64())
+                    divisions.insert(0, engine.equipment.DivisionSource { pointer: 0x5000 + hour.to_u64() * 64, division: number, template: 70, country: 25 })?
+                    let one = seed()
+                    one.pointer = divisions[0].pointer
+                    one.division = number
+                    one.handle = .Some(number)
+                    one.standard_template = .Some(0x900)
+                    seeds.insert(0, one)?
+                    standing.clear()
+                } else if who < divisions.len() {
+                    if what == 1 { seeds[who].separate_counter = .Some((dice >> 50 & 255).to_u8()) }
+                    if what == 2 { seeds[who].alternate_template = .Some(if dice >> 50 & 1 == 0 { 0 } else { 0x900 }) }
+                    // The handle of the template comes with the division, and its seed knows nothing of it.
+                    if what == 3 { divisions[who].template = 70 + (dice >> 50 & 7) }
+                    if what == 4 {
+                        let _ = divisions.remove(who)?
+                        let _ = seeds.remove(who)?
+                        standing.clear()
+                    } else if what == 1 || what == 2 { standing[who] = false }
+                }
+                let at = collector.projection.At { game: collector.world.GAME, world: 1, hour, look: hour.to_u32(), is_forced: what == 5 }
+                let is_refused = what == 6
+                let census: engine.memory.Outcome = if is_refused { .Unavailable("division walk failed") } else { .Rows(divisions.len()) }
+                // Whoever has no look to go on from is told nothing.
+                if icons.look() == 0 { standing.clear() }
+                icons.read(at, divisions, census, seeds, standing, mut times)
+                for mark in icons.marks { if mark { made += 1 } else { rested += 1 } }
+                // In some hours it is read and not told.
+                if what == 7 {
+                    let _ = icons.missed(stretch(), at, "nobody asked")
+                    continue
+                }
+                let fresh = Icons.new()
+                fresh.read(at, divisions, census, seeds, [], mut times)
+                assert fresh.rows == icons.rows && fresh.went == icons.went
+                match icons.tell(stretch(), mut times) {
+                    .Whole(rows) => {
+                        known = Map.new()
+                        for row in rows { known.insert(row.division, row) }
+                    }
+                    .Changed { rows, gone, .. } => {
+                        for key in gone { let _ = known.remove(key.to_u64_wrapping()) }
+                        for row in rows { known.insert(row.division, row) }
+                    }
+                    .Same { .. } => {}
+                    .Unavailable(_) => {
+                        assert is_refused
+                        failed += 1
+                        continue
+                    }
+                    _ => { assert false }
+                }
+                assert known.len() == divisions.len() && fresh.rows.all({ row => known.lookup(row.division) == .Some(row) })
+            }
+            assert rested > made && made > 200 && failed > 10
+        }
     }
 }
 

@@ -196,10 +196,18 @@ test "transports: many regions at once give what each gives alone" {
         changed(0xb000, 0, 8), changed(0xe000, 0, 8), changed(0xd100 + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 1, 4), changed(0x14008, 500_000, 8)
         set(LEAST_INTEL, 100_000), changed(0x17008, 0, 8), set(FIXED_MODIFIERS, 0)
     ]
-    for change in changes {
-        let other = made.clone()
-        other.make(change)
-        let cache = SpeedCache.new()
+    // The second time each is the other's enemy, and both go by the same facts.
+    let mutual = made.clone()
+    mutual.put_list(0xb000 + engine.parts.DiplomacyStatus.ENEMY_COUNTRIES.offset, 0xc010, 1)
+    mutual.put_u32(0xc010, 1)
+    mutual.put_i32(0x3000 + engine.country.Country.FOG_NETWORK_TABLE_COUNT.offset, 1)
+    mutual.put_i64(0x50008, 40_000)
+    let cache = SpeedCache.new()
+    for n in 0..changes.len() * 2 {
+        let other = if n < changes.len() { made.clone() } else { mutual.clone() }
+        other.make(changes[n % changes.len()])
+        // Another hour with the same store.
+        cache.begin(areas.len())
         for (owner, first, last) in [(1u32, 0u64, 2u64), (2, 1, 2), (7, 1, 1), (1, 1, 2)] {
             let wanted: Vec<u64> = [i for i in first..=last]
             let seen: Vec<TransportRegion> = []

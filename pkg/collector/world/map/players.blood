@@ -76,45 +76,92 @@ pub fn Players.forget(mut players: Players) {
 }
 
 /// `ArmyIconInputs`: whether a division has a counter of its own on the map, and the template that others are made to believe in.
+///
+/// **A row is made again only when its division is another one than at the last look,** by the census (`Census.standing`), or is given another template or country. One whose other template had to be asked for in the game itself is made in every hour.
 pub struct Icons {
     /// The table, if this build of the game withholds something from it.
     pub withheld: collector.memory.Withheld
     priv hour: i32
-    priv icons: Vec<engine.army.IconInputsRow>
+    priv rows: Vec<record.tables.domains.presentation.ArmyIconInputRow>
+    /// By row the division as it was given, whether nothing but it and its seed went into the row, and whether the row may be another one than was told last.
+    priv sources: Vec<engine.equipment.DivisionSource>
+    priv may_rest: Vec<bool>
+    priv marks: Vec<bool>
+    /// The look that the rows are of, 0 when nobody vouches for them.
+    priv look: u32
     priv went: engine.memory.Outcome
     priv kept: collector.projection.Rows<record.tables.domains.presentation.ArmyIconInputRow>
 }
-pub fn Icons.new() -> Icons { Icons { withheld: collector.memory.Withheld.nothing(), hour: 0, icons: [], went: .Unavailable(NOT_READ), kept: collector.projection.Rows.new() } }
+pub fn Icons.new() -> Icons { Icons { withheld: collector.memory.Withheld.nothing(), hour: 0, rows: [], sources: [], may_rest: [], marks: [], look: 0, went: .Unavailable(NOT_READ), kept: collector.projection.Rows.new() } }
+/// The look that `read` wants to know of which divisions still stand as they did then.
+pub fn Icons.look(icons: Icons) -> u32 { icons.look }
 /// Behind the closed gate, after the walk over the divisions (K5): `divisions` are those it found and `census` how it went. `seeds` has for each of them, in the same order, what that walk has read of it already; then this costs
-/// no read for a division whose other template is its own or none. When it is empty, six fields of each division are read. A shorter list is a fault of ours and refuses the table, as in Rust.
+/// no read for a division whose other template is its own or none. When it is empty, six fields of each division are read. A shorter list is a fault of ours and refuses the table, as in Rust. `standing` says of each whether it is what it was at `Icons.look`; empty when nobody knows.
 ///
-///     icons.read(at, divisions, .Rows(divisions.len()), seeds, mut times)
-pub fn Icons.read(mut icons: Icons, at: collector.projection.At, divisions: [engine.equipment.DivisionSource], census: engine.memory.Outcome, seeds: [engine.army.DivisionSeed], mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+///     icons.read(at, divisions, .Rows(divisions.len()), seeds, census.standing(icons.look(), 0, divisions.len()), mut times)
+pub fn Icons.read(mut icons: Icons, at: collector.projection.At, divisions: [engine.equipment.DivisionSource], census: engine.memory.Outcome, seeds: [engine.army.DivisionSeed], standing: [bool], mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     icons.hour = at.hour
     times.timed(ICONS) { mut _inner =>
-        let rows = std.mem.take(mut icons.icons)
-        rows.clear()
-        let walked = icons.withheld.reading(ICONS, { => try read_icons(divisions, census, seeds, mut rows) })
-        icons.went = if walked is .Err(refused) { .Unavailable(refused.why.clone()) } else { census.clone() }
-        icons.icons = move rows
+        let count = std.num.min(census.count(), divisions.len())
+        let goes_on = icons.look != 0 && !at.is_forced && standing.len() == divisions.len() && seeds.len() >= count && icons.rows.len() == count
+        if !goes_on { icons.clear() }
+        icons.look = 0
+        // Out of the way, so that they can change while the table is withheld or not.
+        let (rows, sources, may_rest, marks) = (std.mem.take(mut icons.rows), std.mem.take(mut icons.sources), std.mem.take(mut icons.may_rest), std.mem.take(mut icons.marks))
+        let walked = icons.withheld.reading(ICONS, { => try read_icons(divisions, census, seeds, standing, goes_on, mut rows, mut sources, mut may_rest, mut marks) })
+        icons.rows = move rows
+        icons.sources = move sources
+        icons.may_rest = move may_rest
+        icons.marks = move marks
+        if walked is .Err(refused) {
+            icons.clear()
+            icons.went = .Unavailable(refused.why.clone())
+        } else {
+            icons.went = census.clone()
+            if !seeds.is_empty() { icons.look = at.look }
+        }
     }
 }
-priv fn read_icons(divisions: [engine.equipment.DivisionSource], census: engine.memory.Outcome, seeds: [engine.army.DivisionSeed], mut rows: Vec<engine.army.IconInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn Icons.clear(mut icons: Icons) {
+    icons.rows.clear()
+    icons.sources.clear()
+    icons.may_rest.clear()
+    icons.marks.clear()
+    icons.look = 0
+}
+priv fn read_icons(divisions: [engine.equipment.DivisionSource], census: engine.memory.Outcome, seeds: [engine.army.DivisionSeed], standing: [bool], goes_on: bool, mut rows: Vec<record.tables.domains.presentation.ArmyIconInputRow>, mut sources: Vec<engine.equipment.DivisionSource>, mut may_rest: Vec<bool>, mut marks: Vec<bool>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if census is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
     if census.count() > divisions.len() { fail engine.memory.Refused { why: "army icon source count exceeds census" } }
     for i in 0..census.count() {
+        if goes_on && standing[i] && may_rest[i] && sources[i] == divisions[i] { continue }
         if !seeds.is_empty() && i >= seeds.len() { fail engine.memory.Refused { why: "army icon source seed absent" } }
-        rows.push(if seeds.is_empty() { engine.army.Army.read_icon_inputs(divisions[i], .None)? } else { engine.army.Army.read_icon_inputs(divisions[i], .Some(seeds[i]))? })
+        let one = if seeds.is_empty() { engine.army.Army.read_icon_inputs(divisions[i], .None)? } else { engine.army.Army.read_icon_inputs(divisions[i], .Some(seeds[i]))? }
+        let row = record.tables.domains.presentation.ArmyIconInputRow { division: one.division, separate_counter: one.separate_counter, alternate_template: one.alternate_template }
+        let rests = !seeds.is_empty() && (seeds[i].alternate_template == .Some(0) || seeds[i].alternate_template == seeds[i].standard_template)
+        if goes_on {
+            rows[i] = row
+            sources[i] = divisions[i]
+            may_rest[i] = rests
+            marks[i] = true
+        } else {
+            rows.push(row)
+            sources.push(divisions[i])
+            may_rest.push(rests)
+            marks.push(true)
+        }
     }
 }
 pub fn Icons.tell(mut icons: Icons, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> needs { collector.core.Afterwards } {
     times.timed(ICONS) { mut _inner =>
-        let rows: Vec<record.tables.domains.presentation.ArmyIconInputRow> = [record.tables.domains.presentation.ArmyIconInputRow { division: one.division, separate_counter: one.separate_counter, alternate_template: one.alternate_template } for one in icons.icons]
-        icons.kept.tell(stretch.at(ICONS, icons.hour), icons.went, move rows)
+        let marks = std.mem.replace(mut icons.marks, Vec.filled(icons.rows.len(), false))
+        icons.kept.tell_marked(stretch.at(ICONS, icons.hour), icons.went, icons.rows, marks)
     }
 }
 pub fn Icons.missed(mut icons: Icons, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> { icons.kept.missed(ICONS, stretch.at(ICONS, at.hour), at.is_forced, why) }
-pub fn Icons.forget(mut icons: Icons) { icons.kept.forget() }
+pub fn Icons.forget(mut icons: Icons) {
+    icons.kept.forget()
+    icons.clear()
+}
 
 /// `ArmyOrders`, from the orders that `collector.production.orders` has walked. It reads nothing itself, so it has no `read` and no `withheld`: that stands with the orders.
 pub struct ArmyOrders { priv held: collector.projection.Held<OrderNote> }

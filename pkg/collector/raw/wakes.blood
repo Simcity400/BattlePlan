@@ -1,0 +1,211 @@
+/// Which rows of a table an hour has to make again. While a row is made it names each piece that it looks at (`hangs_on`); in the next hour the pieces that differ, that are gone and that are new wake exactly the rows that named them. All others stand, and nobody
+/// goes through them.
+///
+/// ```blood
+/// // the hour has asked each picture for all of its pieces, by `again` or one by one
+/// wakes.follow(keys, at.hour, stamp)                   // the rows' keys, and one number for all that every row goes by and that lies in no piece
+/// wakes.hears(0, unit.picture)
+/// wakes.hears(1, unit.leaders)
+/// for row in wakes.due() {
+///     wakes.begin(row)
+///     let own = wakes.hangs_on(row, 0, unit.picture, division)
+///     let leader = wakes.hangs_on(row, 1, unit.leaders, who)      // also one that isn't there, for it may come
+///     rows[row] = make(own, leader)
+///     wakes.made(row)
+/// }
+/// wakes.settled()
+/// ```
+/// **What lies in no piece** (the date, a define, a touch that a hook told of) is in the stamp when all rows go by it, and is said by `mark` when some do. A row that couldn't be read in whole isn't `made`, and is due again in the next hour.
+///
+/// **What is worked out once for many rows** (what a country knows, the way of a division) keeps the pieces that it was made of beside its answer, and each row that takes the answer names them all. Else only the first would ever wake.
+///
+/// **A piece has to stay for as long as a row hangs on it.** So the unit asks its picture by `again`, which lets go of nobody. A picture that is asked piece by piece forgets those that nobody asked for, and a row that rests asks for nothing.
+///
+/// **A value that runs out** names the hour in which it does (`until`). The date itself in the stamp would wake every row in every hour.
+///
+/// **Nobody has to remember an hour that he missed.** What differs is said of one hour alone. A source that wasn't heard in the hour before wakes all that hang on it, and so does an hour that isn't later than the last one: a load.
+///
+/// **A piece is named by its place in its picture and not by its address.** A place gets another key only after the hour in which the one before was gone, and that hour has woken all that hung on it.
+namespace collector.raw
+
+pub struct Wakes {
+    priv keys: Vec<u64>
+    priv hour: Option<i32>
+    /// By source the hour of its picture that was heard last.
+    priv heard: Vec<u32>
+    priv due: Vec<bool>
+    /// Those of `due`, some of them more than once.
+    priv waiting: Vec<u32>
+    /// How often each row was begun: what it named before counts for nothing.
+    priv turns: Vec<u32>
+    /// By source and place in its picture the first that hangs on it, as a place in `hangs` plus one.
+    priv first: Vec<Vec<u32>>
+    /// By source and key those that looked for a piece that wasn't there.
+    priv missing: Vec<Map<u64, u32>>
+    priv hangs: Vec<Hanging>
+    /// Once there are more of `hangs` than this, those that count for nothing go.
+    priv room: u64
+    priv stamp: Option<u64>
+    /// By row the hour in which something in it runs out, and the first of them all.
+    priv ends: Vec<i32>
+    priv next_end: i32
+}
+priv const NEVER: i32 = std.i32.MAX
+@derive(Copy)
+priv struct Hanging { row: u32, turn: u32, next: u32 }
+
+pub fn Wakes.new(sources: u64) -> Wakes { Wakes { keys: [], hour: .None, heard: Vec.filled(sources, 0u32), due: [], waiting: [], turns: [], first: Vec.from_fn(sources) { _ => [] }, missing: Vec.from_fn(sources) { _ => Map.new() }, hangs: [], room: ROOM, stamp: .None, ends: [], next_end: NEVER } }
+priv const ROOM: u64 = 1024
+
+/// Begins the hour of a table with these rows. `stamp` is another number whenever something is another that every row goes by, and `.None` when nobody can say. A row whose key is another one is somebody else, and is due; so is one in which something has run out. Answers whether anything that was made before counts still.
+pub fn Wakes.follow(mut wakes: Wakes, keys: [u64], hour: i32, stamp: Option<u64>) -> bool {
+    let goes_on = stamp.is_some() && stamp == wakes.stamp && wakes.hour is .Some(last) && hour > last
+    if !goes_on { wakes.forget() }
+    wakes.stamp = stamp
+    wakes.hour = .Some(hour)
+    for row in keys.len()..wakes.keys.len() {
+        wakes.turns[row] += 1
+        wakes.due[row] = false
+        wakes.ends[row] = NEVER
+    }
+    wakes.keys.truncate(keys.len())
+    for row in 0..keys.len() {
+        if row < wakes.keys.len() && wakes.keys[row] == keys[row] { continue }
+        if row < wakes.keys.len() { wakes.keys[row] = keys[row] } else { wakes.keys.push(keys[row]) }
+        // The places of rows that are gone stay, for something may still name them.
+        if row == wakes.turns.len() {
+            wakes.turns.push(0)
+            wakes.due.push(false)
+            wakes.ends.push(NEVER)
+        }
+        wakes.turns[row] += 1
+        wakes.ends[row] = NEVER
+        wakes.mark(row)
+    }
+    if hour >= wakes.next_end {
+        wakes.next_end = NEVER
+        for row in 0..keys.len() { if wakes.ends[row] <= hour { wakes.mark(row) } else if wakes.ends[row] < wakes.next_end { wakes.next_end = wakes.ends[row] } }
+    }
+    goes_on
+}
+/// Nothing that was made counts any more.
+pub fn Wakes.forget(mut wakes: Wakes) {
+    wakes.keys.clear()
+    wakes.hour = .None
+    for heard in mut wakes.heard { heard = 0 }
+    wakes.stamp = .None
+    wakes.due.clear()
+    wakes.waiting.clear()
+    wakes.turns.clear()
+    for places in mut wakes.first { places.clear() }
+    for keys in mut wakes.missing { keys = Map.new() }
+    wakes.hangs.clear()
+    wakes.room = ROOM
+    wakes.ends.clear()
+    wakes.next_end = NEVER
+}
+
+/// Wakes those that hang on a piece of this picture that differs now, is gone, or couldn't be read in whole, and those that looked for one in vain that is there now. Once the hour has asked for all of its pieces: whoever comes earlier takes them for gone, and wakes everybody.
+pub fn Wakes.hears(mut wakes: Wakes, source: u64, picture: Picture) {
+    let goes_on = wakes.heard[source] != 0 && picture.number_of_hour() == wakes.heard[source] + 1 && !picture.has_nothing_to_say()
+    wakes.heard[source] = picture.number_of_hour()
+    if !goes_on {
+        for at in 0..wakes.first[source].len() { wakes.wake_place(source, at) }
+        let keys = std.mem.replace(mut wakes.missing[source], Map.new())
+        for (_, first) in keys.entries() { wakes.wake_chain(first) }
+        return
+    }
+    let count = wakes.first[source].len()
+    for at in picture.places_changed() { if at < count { wakes.wake_place(source, at) } }
+    if wakes.missing[source].is_empty() { return }
+    let come: Vec<u64> = [key for key in wakes.missing[source].keys() if picture.place_that_stays(key).is_some()]
+    for key in come { if wakes.missing[source].remove(key) is .Some(first) { wakes.wake_chain(first) } }
+}
+priv fn Wakes.wake_place(mut wakes: Wakes, source: u64, at: u64) {
+    let first = wakes.first[source][at]
+    if first == 0 { return }
+    wakes.first[source][at] = 0
+    wakes.wake_chain(first)
+}
+priv fn Wakes.wake_chain(mut wakes: Wakes, first: u32) {
+    let next = first
+    while next != 0 {
+        let own = wakes.hangs[next.to_u64() - 1]
+        if wakes.turns[own.row.to_u64()] == own.turn { wakes.mark(own.row.to_u64()) }
+        next = own.next
+    }
+}
+
+/// Something in the row is another one from this hour on, though no piece will differ. Of several the first counts.
+pub fn Wakes.until(mut wakes: Wakes, row: u64, hour: i32) {
+    if hour < wakes.ends[row] { wakes.ends[row] = hour }
+    if hour < wakes.next_end { wakes.next_end = hour }
+}
+/// The row is due for a reason that lies in no piece.
+pub fn Wakes.mark(mut wakes: Wakes, row: u64) {
+    if wakes.due[row] { return }
+    wakes.due[row] = true
+    wakes.waiting.push(row.to_u32())
+}
+@inline
+pub fn Wakes.is_due(wakes: Wakes, row: u64) -> bool { wakes.due[row] }
+/// The rows that have to be made now, in their order. One that isn't `made` then is due again in the next hour.
+pub fn Wakes.due(mut wakes: Wakes) -> Vec<u32> {
+    wakes.waiting.sort()
+    wakes.waiting.dedup()
+    [row for row in wakes.waiting if wakes.due[row.to_u64()]]
+}
+/// The row is made now. What it hung on before counts for nothing.
+pub fn Wakes.begin(mut wakes: Wakes, row: u64) {
+    wakes.turns[row] += 1
+    wakes.ends[row] = NEVER
+    if wakes.hangs.len() > wakes.room { wakes.sweep() }
+}
+/// It goes by this piece, or by there being none of this key. Answers whether there is one. Only once the hour has asked for all pieces of the picture, for until then nobody knows who is gone.
+pub fn Wakes.hangs_on(mut wakes: Wakes, row: u64, source: u64, picture: Picture, key: u64) -> bool {
+    let own = Hanging { row: row.to_u32(), turn: wakes.turns[row], next: 0 }
+    if picture.place_that_stays(key) is .Some(at) {
+        while wakes.first[source].len() <= at { wakes.first[source].push(0) }
+        own.next = wakes.first[source][at]
+        wakes.hangs.push(own)
+        wakes.first[source][at] = wakes.hangs.len().to_u32()
+        return true
+    }
+    own.next = wakes.missing[source].lookup(key) ?? 0
+    wakes.hangs.push(own)
+    wakes.missing[source].insert(key, wakes.hangs.len().to_u32())
+    false
+}
+/// The row is whole, and stands until something wakes it.
+pub fn Wakes.made(mut wakes: Wakes, row: u64) { wakes.due[row] = false }
+/// The hour is told: those that were made wait for nothing any more.
+pub fn Wakes.settled(mut wakes: Wakes) {
+    let left: Vec<u32> = []
+    for row in wakes.waiting { if wakes.due[row.to_u64()] { left.push(row) } }
+    wakes.waiting = move left
+}
+
+/// Lets go of what rows hung on that were made again since.
+priv fn Wakes.sweep(mut wakes: Wakes) {
+    let old = std.mem.replace(mut wakes.hangs, [])
+    for source in 0..wakes.first.len() {
+        for at in 0..wakes.first[source].len() { wakes.first[source][at] = wakes.keep_chain(old, wakes.first[source][at]) }
+        let keys = std.mem.replace(mut wakes.missing[source], Map.new())
+        for (key, first) in keys.entries() {
+            let left = wakes.keep_chain(old, first)
+            if left != 0 { wakes.missing[source].insert(key, left) }
+        }
+    }
+    wakes.room = std.num.max(ROOM, wakes.hangs.len() * 2)
+}
+priv fn Wakes.keep_chain(mut wakes: Wakes, old: [Hanging], first: u32) -> u32 {
+    let (next, kept) = (first, 0u32)
+    while next != 0 {
+        let own = old[next.to_u64() - 1]
+        next = own.next
+        if wakes.turns[own.row.to_u64()] != own.turn { continue }
+        wakes.hangs.push(Hanging { next: kept, ..own })
+        kept = wakes.hangs.len().to_u32()
+    }
+    kept
+}
