@@ -102,16 +102,14 @@ pub fn write_json(path: str, value: std.json.Value) needs { publish.Outside } fa
 pub fn locate(recordings: str, campaign: str) -> Option<str> needs { publish.Outside } fails { publish.Failed } {
     let found = located(recordings, campaign)?
     if found.is_some() { return found }
-    // On Windows an updated recording gets its name in two steps. Whoever looked in between, or looks behind a power cut there, would begin a second file for the campaign. The folder may
+    // An updated recording gets its name in two steps. Whoever looked in between, or looks behind a power cut there, would begin a second file for the campaign. The folder may
     // have been read before the second step, so it is read once more in any case.
     let folders: [str; 2] = [recordings.clone(), record.settings.unsaved_folder(recordings)]
-    for folder in folders { if publish.live.nameless(folder) is .Some(_) { publish.live.clear_upgrades(folder) } }
     let between: Vec<str> = []
     for folder in folders { if publish.live.give_back_names(folder) is .Some(path) { between.push(path) } }
     let again = located(recordings, campaign)?
     if again.is_some() { return again }
-    for path in between { fail failure(path, "a recording that was being prepared has no name of its own yet, and another program holds it; nothing is recorded into a second file") }
-    for folder in folders { if publish.live.nameless(folder) is .Some(path) { fail failure(path, "a recording that was being updated has no name of its own yet, and another program holds it; nothing is recorded into a second file") } }
+    for path in between { fail failure(path, "a recording that was being updated has no name of its own yet, and another program holds it; nothing is recorded into a second file") }
     .None
 }
 priv fn located(recordings: str, campaign: str) -> Option<str> needs { publish.Outside } fails { publish.Failed } {
