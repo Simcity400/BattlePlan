@@ -99,7 +99,7 @@ priv fn RowsNews.pick(news: RowsNews, rows: RowsOfTable, run: TableInRun, wanted
     let numbers: Vec<u32> = [run.numbers[row.to_u64()] for row in wanted]
     let known = rows.keys.len()
     let keys: Vec<record.file.Key> = [if number.to_u64() < known { rows.keys[number.to_u64()] } else { news.keys[number.to_u64() - known] } for number in numbers]
-    .Listed { numbers, order: row_order(keys, 0, []) }
+    .Listed { numbers, order: order_in(run, wanted, keys) ?? row_order(keys, 0, []) }
 }
 
 fn RowsOfTable.nothing(table: record.file.TableId) -> RowsOfTable { RowsOfTable { table, keys: [], runs: [], chapters: [] } }
@@ -189,6 +189,27 @@ priv fn RowsOfTable.number_of(rows: RowsOfTable, key: record.file.Key) -> Option
     }
     .None
 }
+
+/// The same as `row_order(keys, 0, [])`, out of the order in which the rows of the run stand. None: that is not known, or to go over all of them takes longer than to put these few in order.
+priv fn order_in(run: TableInRun, wanted: [u32], keys: [record.file.Key]) -> Option<Vec<u32>> {
+    let count = run.numbers.len()
+    for at in 1..wanted.len() { if wanted[at] <= wanted[at - 1] { return .None } }
+    // The rows of the run stand by key already.
+    if run.order.is_empty() && run.refused is .None { return .Some([]) }
+    if run.order.len() != count || count > ROWS_A_WANTED * wanted.len() { return .None }
+    let places: Vec<u32> = Vec.filled(count, NOT_WANTED)
+    for at in 0..wanted.len() { places[wanted[at].to_u64()] = at.to_u32() }
+    let (order, stands): (Vec<u32>, bool) = (Vec.with_capacity(wanted.len()), true)
+    for row in run.order {
+        let at = places[row.to_u64()]
+        if at == NOT_WANTED { continue }
+        if at.to_u64() != order.len() || at > 0 && keys[at.to_u64()] == keys[at.to_u64() - 1] { stands = false }
+        order.push(at)
+    }
+    .Some(if stands { [] } else { order })
+}
+priv const NOT_WANTED: u32 = 0xffff_ffff
+priv const ROWS_A_WANTED: u64 = 32
 
 /// Row indices by key, or an empty list for strictly increasing keys.
 /// The first `sorted` rows already stand in `previous` order. Equal keys keep row order.

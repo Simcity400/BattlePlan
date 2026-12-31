@@ -75,3 +75,36 @@ test "rows that come back stand behind those that a chapter has" {
     assert grown_rows([2, 5, 9], [2, 4, 9, 10, 12]) == [2, 5, 9, 4, 10, 12]
     assert grown_rows([], [1, 3]) == [1, 3] && grown_rows([4, 1], [1, 4]) == [4, 1] && grown_rows([4, 1], []) == [4, 1]
 }
+
+priv fn next_of(mut seed: u64, most: u64) -> u64 {
+    seed = seed ^ seed << 13
+    seed = seed ^ seed >> 7
+    seed = seed ^ seed << 17
+    seed % most
+}
+test "lives and hours laid out by their numbers stand as if they had been put in order, few and many, near and far apart" {
+    let seed: u64 = 0x9e37_79b9_7f4a_7c15
+    for round in 0u64..60 {
+        // Every third round some lie so far out that nothing can be laid out by its number.
+        let (rows, hours) = (1 + next_of(mut seed, 40), if round % 3 == 0 { 2_000_000_000u64 } else { 1 + next_of(mut seed, 300) })
+        let (lives, sums): (Vec<Life>, Vec<Traffic>) = ([], [])
+        for _ in 0..next_of(mut seed, 400) {
+            let from = next_of(mut seed, hours).to_i64().to_i32()
+            lives.push(life(next_of(mut seed, rows).to_u32() + if round % 3 == 0 { 5_000_000 } else { 0 }, from, from + next_of(mut seed, 9).to_i64().to_i32()))
+            sums.push(Traffic { hour: from - 7, came: next_of(mut seed, 5).to_i64(), went: next_of(mut seed, 5).to_i64(), is_free: next_of(mut seed, 4) == 0 })
+        }
+        let ordered = lives.clone()
+        ordered.sort_by { a, b => a.row.cmp(b.row).then(a.from.cmp(b.from)).then(a.to.cmp(b.to)) }
+        assert [(own.row, own.from, own.to) for own in by_row(lives)] == [(own.row, own.from, own.to) for own in ordered]
+        let hourly: Vec<i32> = [own.hour for own in sums]
+        hourly.sort()
+        hourly.dedup()
+        let told = by_hour(sums.clone())
+        assert [own.hour for own in told] == hourly
+        for own in told {
+            let (came, went, is_free): (i64, i64, bool) = (0, 0, false)
+            for one in sums { if one.hour == own.hour { came += one.came; went += one.went; is_free = is_free || one.is_free } }
+            assert (own.came, own.went, own.is_free) == (came, went, is_free)
+        }
+    }
+}
