@@ -38,7 +38,9 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
         // It is being laid out: what stands there of it stays, and it goes on when it is back.
         if tile.is_out() {
             tile.missed += moment.dt
-            if tile.on_card.is_past && !tile.is_hidden { tile.stand_empty(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported }, cx, design) }
+            if !tile.is_hidden && (tile.on_card.is_past || tile.stands_empty) {
+                tile.stand_empty(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported }, moment.dt, cx, design, mut page.next_in)
+            }
             continue
         }
         // It is back. Dear as it is it would go out again for whatever is new by now, and nobody would ever see what it brought: so that goes to the card in this turn, and the rest waits for the next one. Not what was laid out for an hour before its page was turned to.
@@ -54,7 +56,9 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
         // A saved view we cannot show explains itself even below the fold. Its
         // sheet needs no campaign reading and takes no steps while out of sight.
         if tile.is_hidden && (tile.lone is .None || !tile.is_head_due) { continue }
-        if tile.is_map && tile.lone is .None { tile.say_time(if head.exported is .Some(_) { .Some(time_of(tile.drawn.time)) } else { .None }) } else if tile.lone is .None && tile.role is .Some(role) && !page.leaves[own].fields.any({ field => field.role == role && field.is_read }) {
+        if tile.is_map && tile.lone is .None {
+            tile.say_time(if head.exported is .Some(_) { .Some(time_of(tile.drawn.time)) } else { .None })
+        } else if tile.role is .Some(role) && (tile.lone is .None || role != page.leaves[own].role) && !page.leaves[own].fields.any({ field => field.role == role && field.is_read }) {
             // Its campaign is none of those that are open beside this page. When it is one again, all is said anew.
             let is_said = if tile.given.body is .Unavailable { message } { message == ASSIGNED } else { false }
             if !is_said || tile.absent is .None {
@@ -65,6 +69,9 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
                 tile.say_body(.Unavailable { message: ASSIGNED.clone() })
                 tile.say_time(.None)
             }
+        } else if tile.lone is .Some(why) && tile.given.body is .Unavailable { message } && message == ASSIGNED && tile.given.body != why {
+            tile.absent = .None
+            tile.say_why(why)
         }
         if tile.is_head_due { tile.compose(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported }) }
         if tile.is_hidden {
@@ -83,7 +90,7 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
             // The time that passes until it is back counts for what moves on it.
             tile.missed = time.dt
             page.lays.push(tile.set_out(page.lay_ticket, own_fades, cx))
-            if tile.on_card.is_past { tile.stand_empty(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported }, cx, design) }
+            if tile.on_card.is_past { tile.stand_empty(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported }, 0.0, cx, design, mut page.next_in) }
             continue
         }
         let (clock, built, from) = (std.time.Timer.start(), did.built, tile.laid_from(cx))

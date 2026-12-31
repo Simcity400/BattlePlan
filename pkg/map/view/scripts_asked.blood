@@ -65,6 +65,17 @@ struct OfferDesk { room: map.raids.OfferRoom, code: script.triggers.Code }
 
 fn ScriptsHeld.new() -> ScriptsHeld { ScriptsHeld { nothing: script.triggers.World.of_held(0, []), code: script.triggers.Code.new(.Caller), offers: map.raids.RaidOffers.nothing(), chances: media.sound.Chances.new() } }
 
+/// The map draws before comparison, while a role tied to a particular line of a script is withheld.
+/// Ask again even at rest. The raid desk itself can reuse an answer for several hours.
+fn ScriptsHeld.compared(mut held: ScriptsHeld) {
+    let fresh = ScriptsHeld.new()
+    fresh.tables = held.tables
+    fresh.version = held.version + 1
+    fresh.offers.version = held.offers.version + 1
+    held = move fresh
+}
+pub fn View.scripts_compared(mut view_: View) { view_.scripts.compared() }
+
 /// The world of exactly this run and hour, or none.
 fn ScriptsHeld.given(held: ScriptsHeld, given: MapGiven, at: Option<record.file.RunHour>) -> Option<map.layers.run.HourScripts> from { held, given } {
     let .Some(own) = at else { return .None }

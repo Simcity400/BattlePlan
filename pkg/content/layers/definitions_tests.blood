@@ -116,15 +116,26 @@ test "a patch withholds only the changed definitions in their files" {
             ("common/units/equipment", "equipments={a={armor_value=2} b={armor_value=1}}", "equipments={a={armor_value=3} b={armor_value=1}}")
         ]
         for (path, before, _) in cases { put("$base/$path/patch.txt", before)? }
+        // A scientist's visibility points into the file by line. Even if the
+        // same definitions survive, a different character can occupy that line.
+        let first = "characters = {\n hans = { }\n eva = { }\n}"
+        let other = "characters = {\n eva = { }\n hans = { }\n}"
+        put("$base/common/characters/scientists.txt", first)?
+        put("$base/common/characters/neighbours.txt", "characters = { ida = { } }")?
         let rules = "$base/common/defines/test.lua"
         put(rules, "NDefines={NOne={A=1,B={2,3},Gone=2},NTwo={A=1}}; NDefines.NOne.C=NDefines.NOne.A+1")?
         let (identity, packed) = remembered_in(root)?
         put(rules, "NDefines={NOne={A=2,B={2,3},New=4},NTwo={A=1}}; NDefines.NOne.C=NDefines.NOne.A+1")?
         for (path, _, after) in cases { put("$base/$path/patch.txt", "# update\n$after\n")? }
+        put("$base/common/characters/scientists.txt", other)?
         let mount = mounted_again(root, identity, packed)?
         let doubts = mount.layers().name_doubts()
+        let changed = try mount.layers().script_by_line("common/characters/scientists.txt")
+        let unchanged = try mount.layers().script_by_line("common/characters/neighbours.txt")
         let found = try content.defines.read(mount.layers())
         let _ = mount.close()
+        assert changed is .Err(why) && why.why.contains("scientists.txt")
+        assert unchanged is .Ok(bytes) && bytes == b"characters = { ida = { } }"
         let defines = (move found)?
         for name in ["A", "C", "New", "Gone"] {
             assert (try defines.int32("NOne", name)) is .Err(why) && why.why.contains("is withheld")

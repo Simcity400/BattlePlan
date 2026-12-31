@@ -382,7 +382,7 @@ priv fn Bench.told_at(mut bench: Bench, given: WorkGiven, means: Result<Means, c
 /// The scientists' conditions as the files have them. What was read stays, what could not be read is tried again.
 priv fn Bench.templates_at(mut bench: Bench, layers: content.layers.Layers, path: str) -> Option<str> needs { campaign.content.Reading } {
     if bench.templates.contains(path) { return .None }
-    let bytes = layers.read(path) catch { failure => return .Some("Scientist visibility: $path: ${failure.why}") }
+    let bytes = layers.script_by_line(path) catch { failure => return .Some("Scientist visibility: $path: ${failure.why}") }
     let read = content.names.characters.parse_scientist_visibility_templates(bytes) catch { failure => return .Some("Scientist visibility: $path: ${failure.why}") }
     bench.templates.insert(path.clone(), read)
     .None

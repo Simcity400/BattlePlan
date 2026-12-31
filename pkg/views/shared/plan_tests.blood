@@ -113,7 +113,7 @@ test "an hourly lane keeps the number for the hour that just closed" {
     assert memory.lanes[0].book.open[0].1 == widget.lanes.Tile.Level(.Known(value.number.Fixed.integer(5)))
 }
 
-test "a bounded log footer marks partial counts and notes unread earlier hours" {
+test "a log counts recorded rows across gaps and says when it is reading earlier hours" {
     let at = record.file.RunHour { run: 0, hour: 100 }
     let full = facts.kit.Page { answer: facts.kit.Answer.new(at, []), rows: [], total: 12, bounded: false, gaps: [], reasons: [], light: .Lit }
     let reading = facts.kit.Page {
@@ -133,6 +133,10 @@ test "a bounded log footer marks partial counts and notes unread earlier hours" 
     let t_dark = widget.table.Builder.log(100, .None)
     log_counted(dark, "Battle", "Battles", mut t_dark)
     assert t_full.spec.end_note == .Some("12 Battles")
-    assert t_reading.spec.end_note == .Some("72+ Battles \u{b7} Reading Earlier")
-    assert t_dark.spec.end_note == .Some("72+ Battles")
+    assert t_reading.spec.end_note == .Some("72 Battles \u{b7} Reading Earlier")
+    assert t_dark.spec.end_note == .Some("72 Battles")
+    dark.total = 1
+    assert log_count_note(dark, "Contract", "Contracts") == "1 Contract"
+    dark.total = 0
+    assert log_count_note(dark, "Contract", "Contracts") == "0 Contracts"
 }

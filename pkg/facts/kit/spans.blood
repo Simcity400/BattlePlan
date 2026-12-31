@@ -39,7 +39,7 @@ pub struct Spans { pub spans: Vec<Span>, pub gaps: Vec<SpanGap>, pub reasons: Ve
 /// The part of a line in one run: from its first hour there to its last, or to the asked hour.
 pub struct SpanStretch { pub first: i32, pub last: i32, pub rows: SpanRows }
 
-pub const NOT_READ: str = "No session of this recording read these hours"
+pub const NOT_READ: str = "This hour was not recorded"
 
 /// Puts the runs of a line together, in the order of the line.
 pub fn Spans.over(stretches: [SpanStretch]) -> Spans {

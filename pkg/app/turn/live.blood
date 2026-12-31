@@ -308,7 +308,7 @@ fn App.tell_finding(mut a: App, mount: content.layers.Mount) {
     }
     a.own.maps.has_finding = false
     if a.own.maps.live.is_empty() { return }
-    a.own.maps.live[0].tell_limits_anew()
+    a.own.maps.live[0].files_compared()
     a.clock.is_due = true
 }
 /// The card was lost while this load was being read, and a film still wants the map: what was made ahead lies on that card, so the load begins anew. A map that only its window wanted has failed with the card

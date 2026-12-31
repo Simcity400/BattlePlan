@@ -559,28 +559,30 @@ fn Leaf.mark_kept(mut leaf: Leaf, at: u64, hour: i32, track: Track, is_playing: 
     }
     for tile in mut leaf.tiles {
         if tile.role != .Some(track.role) { continue }
+        if tile.is_revealed && !is_turned_to { tile.judge(hour, track.extent) }
         if is_turned_to {
             let is_right = tile.before.is_empty() && tile.is_of(hour, track.extent)
             tile.date_from(if is_right { .None } else { .Some(hour) })
             if is_right { continue }
         }
         if !goes_on || !tile.before.is_empty() { tile.hold_until(hour, track.extent) }
+        // A playing job can already have asked for the pause hour while the
+        // words on screen still belong to its predecessor.
         if has_moved && tile.is_asking && own_hour(tile.drawn.time, track.extent) is .None { tile.drop_words() }
+        else if !is_playing && tile.is_playing && tile.is_behind_clock(leaf.fields) { tile.drop_words() }
     }
-    if is_turned_to { leaf.drop_others(track, hour); leaf.judge(track, hour) }
+    if is_turned_to { leaf.drop_others(track, hour) }
 }
 /// Somebody turns to the page: what stands there is of then, and so is what the card has of it.
 fn Leaf.turn_to(mut leaf: Leaf) {
     for field in mut leaf.fields { field.is_turned_to = true; field.is_first = true }
     for tile in mut leaf.tiles { tile.laid.is_past = true; tile.on_card.is_past = true }
 }
-/// In the turn that turns to it, at this hour: which sheets of a campaign's widgets may be seen, those on the card and those that are away to be laid out. A widget can have been told the right picture long before the card gets it.
-fn Leaf.judge(mut leaf: Leaf, track: Track, hour: i32) {
-    for tile in mut leaf.tiles {
-        if tile.role != .Some(track.role) { continue }
-        tile.laid.is_past = !tile.passes(tile.laid, hour, track.extent)
-        tile.on_card.is_past = !tile.passes(tile.on_card, hour, track.extent)
-    }
+/// On a page turn or a scroll back into view, check both sheets. A widget can have been told the right picture long before the card gets it.
+fn Tile.judge(mut tile: Tile, hour: i32, extent: game.time.Extent) {
+    tile.is_revealed = false
+    tile.laid.is_past = !tile.passes(tile.laid, hour, extent)
+    tile.on_card.is_past = !tile.passes(tile.on_card, hour, extent)
 }
 /// Whether somebody who sees this sheet at this hour takes nothing of another hour, country or campaign for now.
 priv fn Tile.passes(tile: Tile, sheet: SheetSays, hour: i32, extent: game.time.Extent) -> bool {
@@ -613,7 +615,13 @@ fn Tile.date_older(mut tile: Tile, hour: i32, extent: game.time.Extent) {
     if tile.given.body.shows_picture() { tile.say_body(.Held { since }) } else { tile.drop_words() }
 }
 /// Empties the widgets of a campaign that hold the picture of another hour or another country.
-fn Leaf.drop_others(mut leaf: Leaf, track: Track, hour: i32) { for tile in mut leaf.tiles { if tile.role == .Some(track.role) { tile.drop_other(hour, track.extent) } } }
+fn Leaf.drop_others(mut leaf: Leaf, track: Track, hour: i32) {
+    for tile in mut leaf.tiles {
+        if tile.role != .Some(track.role) { continue }
+        tile.drop_other(hour, track.extent)
+        tile.judge(hour, track.extent)
+    }
+}
 /// The picture stays with the body, so that the next one is made from it, and nothing of it is seen or said.
 priv fn Tile.drop_other(mut tile: Tile, hour: i32, extent: game.time.Extent) {
     if !tile.is_asking || !(tile.given.body is .Held { .. }) { return }

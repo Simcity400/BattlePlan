@@ -252,6 +252,12 @@ test "a country finds every battle that it fought in, whenever it came in and ov
             let given = log_at(opened, line, hour, .LandBattlesLog, facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, [7])) })
             assert std.text.join(battles_on(given.pages[0].page), ", ") == wanted
         }
+        // For the casualty table the long battle starts counting only at Italy's arrival.
+        let faced = log_at(opened, through, 1_144, .LandBattlesLog, facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, [7])), is_unnamed: true, opponents_of: .Some(7) })
+        let meetings = faced.pages[0].page.encounters
+        assert meetings.any({ own => own.opponent == 6 && own.first == 1_115 })
+        assert meetings.all({ own => own.first >= 1_115 })
+        assert meetings.any({ own => own.opponent == 6 && own.first == 1_135 })
         // Those that began a battle find it once, however many loads it was on at.
         let given = log_at(opened, through, 1_155, .LandBattlesLog, facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, [5])) })
         assert given.pages[0].page.rows.len() == 4

@@ -97,13 +97,18 @@ fn Tile.stand(mut tile: Tile, moment: Moment, cx: widget.core.Cx, mut did: Did, 
 /// Stands for the pictures that it shows, the room it has and the theme: with the same of all three a build only does what somebody has done on it.
 fn Tile.laid_from(tile: Tile, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((tile.bodies.base.bits, tile.given.width, tile.given.height, (cx.look, tile.has_page()))) }
 /// It is away while somebody turns to its page, and what the card has of it is of before: its own empty form is there until it is back, as for a widget that has no picture yet, and no hole.
-fn Tile.stand_empty(mut tile: Tile, head: HeadOf, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
-    if tile.stands_empty || !tile.bodies.tables.is_empty() { return }
+fn Tile.stand_empty(mut tile: Tile, head: HeadOf, dt: f32, cx: widget.core.Cx, design: draw.style.Design, mut next_in: Option<f32>) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if !tile.bodies.tables.is_empty() { return }
     let (kept, is_due, steps) = (tile.given.clone(), tile.is_head_due, tile.steps)
     tile.given = widget.core.WidgetGiven { body: .Loading { label: .Loading, label_shown: false }, data: .None, foot: widget.core.Foot { scope: .None, total: .None, all: .None, share: .None }, counted: .None, heading: .None, opened: .None, busy_after: BUSY_AFTER, ..kept.clone() }
     // Its header is of this hour and this country.
     tile.compose(head)
+    let time = widget.core.FrameTime { dt, fraction: 0.0, interval: std.f32.INFINITY }
+    let _ = tile.bodies.widget.step(tile.given, time, cx)
     tile.bodies.build(tile.given, draw.marks.Fades.NONE, cx, design)
+    if tile.bodies.widget.next_step(tile.given, cx.styles.frame) is .Some(after) {
+        next_in = .Some(if next_in is .Some(sooner) { sooner.min(after) } else { after })
+    }
     tile.given = move kept
     tile.is_head_due = is_due
     tile.steps = steps

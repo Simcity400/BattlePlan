@@ -1,6 +1,7 @@
 """Run under a card ticket. Compare the two live apps, never a recording or profile in place."""
 
 import argparse
+from collections import Counter
 from contextlib import contextmanager
 import json
 import os
@@ -103,6 +104,12 @@ def session(folder, app, recording, profile, deadline):
         call("session", "stop", "places")
 
 
+def check_opening_warnings(report):
+    for line, count in Counter(report["warnings"]).items():
+        if count > 1:
+            raise ValueError(f"Data Limitations lists the same warning {count} times on opening: {line}")
+
+
 def play(call, report, picture, bounds, modes):
     first, last = bounds["first"]["hour"], bounds["last"]["hour"]
     for name, share, step, extra in sorted(GOLDEN["SCENES"], key=lambda scene: "--camera" in scene[3]):
@@ -192,6 +199,7 @@ def main():
         try:
             with session(root / side, app, args.recording, args.profile, deadline) as run:
                 initial = run[4]
+                check_opening_warnings(initial["report"])
                 if side == "rust":
                     modes = {item["token"]: item["unavailable"] is not None for item in initial["report"]["modes"]}
                     if len(modes) != 17:

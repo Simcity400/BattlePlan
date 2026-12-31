@@ -891,6 +891,37 @@ test "only the active map has the caption, and its first frame has the new heigh
     }
 }
 
+test "the missing comparison is named before its unavailable view until that recording opens" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, area) = (place_named("one"), draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (role, other) = (settings.campaigns.Role { number: 0 }, settings.campaigns.Role { number: 1 })
+        let page = Page.new()
+        let widget = settings.pages.Placement { reads: .Role(other), ..a_widget(1) }
+        page.show(Shown { kinds, place, catalogue, role, placements: [widget], rects: [area], area, height: 600.0, icons, around, previews: [] }, kit.cx())
+        let _ = page.build(Moment.resting(100), draw.marks.Fades.NONE, kit.cx(), kit.design)
+        assert page.leaves[0].tiles[0].given.body is .Unavailable { message } && message == ASSIGNED
+        let field = Field.new(other, 1, 0)
+        field.is_read = true
+        page.leaves[0].fields.push(field)
+        let _ = page.build(Moment.resting(100), draw.marks.Fades.NONE, kit.cx(), kit.design)
+        assert page.leaves[0].tiles[0].given.body is .Unavailable { message } && message == NOT_BUILT
+    }
+}
+
+test "a pinned widget tells that it is reading and keeps its chosen date" {
+    let tile = tile_of(1)
+    tile.lone = .None
+    tile.say_time(.Some(.Pinned { hour: .Some(100) }))
+    tile.say_body(.Loading { label: .Loading, label_shown: false })
+    tile.compose(HeadOf {})
+    assert tile.given.frame.busy && tile.given.frame.time is .Some(chip) && chip.time == .Pinned { hour: .Some(100) }
+    tile.say_body(.Picture)
+    tile.compose(HeadOf {})
+    assert !tile.given.frame.busy
+}
+
 test "a picture outside the session reads only widgets that follow the shown recording" {
     let kit = provide { sys.maths.C64 } { Kit.new() }
     let (kinds, role) = (dash.kinds.Kinds.new(), settings.campaigns.Role { number: 0 })
@@ -913,6 +944,31 @@ test "a picture outside the session reads only widgets that follow the shown rec
             }
         }
     }
+}
+
+test "a country chart keeps its own hour and country during a reread of game files" {
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    let icons = std.BTreeMap.new<str, settings.look.IconStyle>()
+    let role = settings.campaigns.Role { number: 0 }
+    let view = settings.pages.ViewRef { kind: "military-factory-spending", view: "ring" }
+    let .Some(placement) = catalogue.placement(view, settings.pages.PlacementId { number: 2 }, .None) else { assert false; return }
+    let tile = Tile.new(placement, Placing { kinds, catalogue, icons, role })
+    tile.shown_hour = .Some(7)
+    tile.say_body(.Picture)
+    tile.country = .Some(widget.core.CountryChip { label: "AAA" })
+    let leaf = Leaf { place: place_named("one"), icons, widgets: catalogue.widgets, presets: 0, role, tiles: [move tile], fields: [Field.new(role, 3, 0)] }
+    let follow: dash.countries.Follow = .Player
+    let track = Track { kinds, catalogue, role, era: 3, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 9 }, follow, groups: [], is_choosing: true }
+    leaf.fields[0].is_turned_to = false
+    for hour in [7i32, 8i32] {
+        leaf.mark_kept(0, hour, track, false)
+        assert leaf.tiles[0].country == .Some(widget.core.CountryChip { label: "AAA" })
+        assert leaf.tiles[0].given.body is .Held { since } && since == 7 && !leaf.tiles[0].is_asking
+    }
+    track.is_choosing = false
+    leaf.mark_kept(0, 8, track, false)
+    assert leaf.tiles[0].given.body is .Choose(_)
 }
 
 test "choices while a picture is held compare with the one on screen until the answer arrives" {

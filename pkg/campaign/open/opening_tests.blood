@@ -313,6 +313,15 @@ test "temperatures that were found for a page are there for the next one, are ha
             assert opened.is_ready(.WeatherTemperature) && opened.found.all({ found => found.has(.Temperatures) }) && opened.missing().left() == 0
             // The campaign has them now, and whoever asks next is told so.
             assert !missing.found.any({ found => found.has(.Temperatures) })
+            // The list of regions was filtered while the weather was drawn.
+            // Changing visibility also invalidates a chart still on its way.
+            let earlier = opened.renewed
+            opened.renew()
+            opened.name_anew()
+            for kind in [facts.all.Dataset.Weather, .WeatherModifiers, .WeatherTemperature] {
+                assert opened.rests_on_news(kind, earlier)
+            }
+            assert !opened.is_ready(.WeatherTemperature) && opened.missing().left() > 0
         }
     }
 }

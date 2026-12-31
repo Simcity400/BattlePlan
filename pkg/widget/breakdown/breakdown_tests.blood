@@ -145,6 +145,35 @@ priv fn shows_table(path: Vec<Step>, kit: Kit) -> bool needs { draw.text.Plain, 
     }
     numbers[0] != numbers[1]
 }
+test "two detail tables and two comparisons of a part have separate marks even with the same labels" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(three(.Parts))
+        page.given.height = 2_000.0
+        let table = DetailTable { title: "Divisions", columns: [DetailColumn { head: "Name" }], rows: [DetailRow { key: value.RowKey.of("d"), cells: [.Words(words("First"))] }] }
+        let pair = DetailPair { left: "Left", right: "Right", taken: amount(1), dealt: amount(2) }
+        for _ in 0..2 {
+            page.own.now.spec.details.push(("", .Table(table.clone())))
+            page.own.now.spec.details.push(("", .Pair(pair.clone())))
+        }
+        page.show(kit)
+        let .Some(laid) = page.laid else { assert false; return }
+        let keys: Vec<draw.marks.Key> = []
+        let (rules, labels): (u64, u64) = (0, 0)
+        for mark in laid.laid.picture {
+            let key = match mark {
+                .Line { key, .. } => { rules += 1; key }
+                .Words { key, .. } => { labels += 1; key }
+                .Said { key, .. } => key
+                _ => continue
+            }
+            assert !keys.contains(key)
+            keys.push(key)
+        }
+        assert rules >= 2 && labels >= 4
+    }
+}
+
 test "details of the whole do not stand below the others" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let kit = Kit.new()

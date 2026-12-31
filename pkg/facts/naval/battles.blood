@@ -276,7 +276,7 @@ fn NavalBattles.nothing() -> NavalBattles {
 }
 impl facts.sweep.Lasting for NavalBattles {
     fn name() -> str { "naval-battles" }
-    fn version() -> u32 { 3 }
+    fn version() -> u32 { 4 }
     fn is_sound(found: NavalBattles, first: i32, through: i32) -> bool {
         let hours: [Vec<i32>; 6] = [
             [own.hour for own in found.live], [own.hour for own in found.fallen], [own.hour for own in found.rosters], [own.hour for own in found.gone]
@@ -422,6 +422,18 @@ pub fn BattleSweep.begin_stretch(mut sweep: BattleSweep, has_more: bool) {
     sweep.has_more = has_more
 }
 pub fn BattleSweep.found(move sweep: BattleSweep) -> NavalBattles { let BattleSweep { found, .. } = move sweep; found }
+/// A damaged observation can hide the link from a result to its battle. Older
+/// recordings without this table can still identify results by their sources.
+fn battle_gap(past: facts.sweep.Past) -> Option<str> {
+    let battles: view facts.kit.TableAt = past.at(facts.kit.NAVAL_BATTLES)
+    if !battles.complete() { return .Some(battles.stand.refused("Naval battles are").why) }
+    let results: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULTS)
+    if !results.complete() { return .Some(results.stand.refused("Naval results are").why) }
+    let seen: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_OBSERVATIONS)
+    if seen.in_run() && !seen.complete() { return .Some(seen.stand.refused("Naval battle details are").why) }
+    .None
+}
+
 impl facts.sweep.Sweep for BattleSweep {
     fn reads(sweep: BattleSweep) -> Vec<facts.kit.Field> {
         let fields: Vec<facts.kit.Field> = [field for field in BATTLE_READS]
@@ -456,8 +468,7 @@ impl facts.sweep.Sweep for BattleSweep {
     /// The commanders of a battle go on learning behind it, and with them the cell of its result moves nearly every day.
     fn same_but(sweep: BattleSweep) -> Option<facts.sweep.SameBut> { if sweep.parts.has_courses() { .Some(facts.sweep.SameBut { field: RESULT_SIDES, passes_by: .NavalLearning }) } else { .None } }
     fn hour(mut sweep: BattleSweep, mut past: facts.sweep.Past) {
-        let (battles, results): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.NAVAL_BATTLES), past.at(facts.kit.NAVAL_RESULTS))
-        let dark: Option<str> = if !battles.complete() { .Some(battles.stand.refused("Naval battles are").why) } else if !results.complete() { .Some(results.stand.refused("Naval results are").why) } else { .None }
+        let dark = battle_gap(past)
         let why: Option<u32> = if dark is .Some(text) { .Some(facts.sweep.place_of(mut sweep.found.reasons, text)) } else { .None }
         darken(mut sweep.found.dark, past.hour, why)
         if sweep.parts.links { sweep.links.tell(past.hour, dark, sweep.is_lit) }

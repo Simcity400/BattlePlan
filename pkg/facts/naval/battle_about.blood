@@ -92,15 +92,14 @@ impl facts.sweep.Sweep for BattleGlance {
         }
     }
     fn hour(mut glance: BattleGlance, mut past: facts.sweep.Past) {
-        let (battles, results): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.NAVAL_BATTLES), past.at(facts.kit.NAVAL_RESULTS))
-        let dark: Option<str> = if !battles.complete() { .Some(battles.stand.refused("Naval battles are").why) } else if !results.complete() { .Some(results.stand.refused("Naval results are").why) } else { .None }
+        let dark = battle_gap(past)
         glance.book.tell(past.hour, dark)
         // What a result came from is written down once, also in an hour in which nobody can tell the battles.
         let told = glance.take_sources(past)
         let is_anew = !glance.is_lit
         glance.is_lit = dark is .None
         if glance.is_lit {
-            if glance.take_battle(battles, past.hour) { told = true }
+            if glance.take_battle(past.at(facts.kit.NAVAL_BATTLES), past.hour) { told = true }
             if glance.take_results(past, is_anew) { told = true }
             if glance.take_sunk(past, is_anew, told) { told = true }
         }
