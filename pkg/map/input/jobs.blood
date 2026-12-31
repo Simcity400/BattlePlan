@@ -884,10 +884,11 @@ pub fn MapQueue.put(queue: MapQueue, move job: MapJob) {
     // Behind the job itself: a lane that looks in between finds one or the other (`make_way`).
     if is_wanted { queue.way.ask(true) }
 }
-/// Before a lane begins a job that nobody has asked for: it goes on only while no other one waits, in whatever lane and of whatever map. Two maps share a queue, and one that peeks says nothing of what the other wants.
-fn MapQueue.make_way(queue: MapQueue) {
+/// Before a lane begins a job that nobody has asked for: it goes on only while no other one waits for this lane, of whatever map. Two maps share a queue, and one that peeks says nothing of what the other wants.
+/// What waits for another lane doesn't wait for this job: ended for that it would be asked for again at once, and end again, in turn after turn.
+fn MapQueue.make_way(queue: MapQueue, which: MapLane) {
     queue.way.ask(false)
-    let waiting = queue.telling.len() + queue.cards.len() + queue.scripts.len() + queue.making.len() + queue.hours.len()
+    let waiting = match which { .Telling => queue.telling.len(), .Cards => queue.cards.len(), .Scripts => queue.scripts.len(), .Making => queue.making.len(), .Hours => queue.hours.len() }
     if waiting != 0 || queue.is_ended.load(.Acquire) { queue.way.ask(true) }
 }
 fn MapQueue.keep(queue: MapQueue, move job: MapJob) {
@@ -1020,7 +1021,7 @@ fn MapQueue.serve_one(queue: MapQueue, which: MapLane, work: (move MapJob) -> ()
         queue.keep(move job)
         return true
     }
-    if job.peeks { queue.make_way() }
+    if job.peeks { queue.make_way(which) }
     work(move job)
     true
 }
