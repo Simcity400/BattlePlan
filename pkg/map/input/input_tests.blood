@@ -1402,6 +1402,8 @@ test "Allied Plans hides the previous list until the displayed hour has an answe
     card.take(1, CardMade { tip: map.base.Tooltip { body: "France", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 100, until: 101 } })
     card.follow(under, at, still)
     assert card.is_whole && card.body == "France"
+    card.follow(under, next, still, .Some(0))
+    assert card.body == "As of Hour 100\nFrance" && card.awaits()
     card.follow(under, next, still)
     assert card.body.is_empty() && card.wanted.len() == 1 && card.awaits()
     card.asked = [CardAsked { ask: .Of(.AlliedPlans), at: next, ticket: 2, still }]
@@ -1414,7 +1416,37 @@ test "Allied Plans hides the previous list until the displayed hour has an answe
     assert card.body.is_empty() && card.wanted.len() == 1
 }
 
-test "a province stops showing its previous local time and controller as soon as playback advances" {
+test "while the map plays, a card two hours behind always names the hour of its answer" {
+    let card = CardHeld {}
+    let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }
+    let still = map.windows.land_combat.host.StillStamp {}
+    let first = game.time.month_first_hour(game.time.year_months(1939).0)
+    for step in 0i32..10i32 {
+        let answered = record.file.RunHour { run: 1, hour: first + step }
+        let now = record.file.RunHour { run: 1, hour: answered.hour + 2 }
+        let ticket = step.to_u64()
+        card.asked = [CardAsked { ask: .LandBattle(7), at: answered, ticket, still, seek: 3 }]
+        card.take(ticket, CardMade { tip: map.base.Tooltip { title: "Battle", body: "Losses $step", ..map.base.Tooltip.default() }, held: record.hour.Held.at(answered.hour) })
+        card.follow(under, now, still, .Some(3))
+        assert card.title == "As of ${value.date.format_date_time(answered.hour)}\nBattle" && card.body == "Losses $step"
+        assert card.awaits() && card.wanted.len() == 1
+    }
+    let paused = record.file.RunHour { run: 1, hour: first + 11 }
+    card.follow(under, paused, still, .Some(4))
+    assert card.title == map.cards.READING && card.body.is_empty()
+    card.follow(under, record.file.RunHour { run: 2, hour: paused.hour }, still, .Some(3))
+    assert card.title == map.cards.READING && card.body.is_empty()
+    card.follow(under, record.file.RunHour { run: 1, hour: first }, still, .Some(3))
+    assert card.title == map.cards.READING && card.body.is_empty()
+    card.follow(under, paused, still)
+    assert card.title == map.cards.READING && card.body.is_empty()
+    card.asked = [CardAsked { ask: .LandBattle(7), at: paused, ticket: 10, still, seek: 3 }]
+    card.take(10, CardMade { tip: map.base.Tooltip { title: "Battle", body: "Losses 11", ..map.base.Tooltip.default() }, held: record.hour.Held.at(paused.hour) })
+    card.follow(under, paused, still)
+    assert card.is_whole && card.title == "Battle" && card.body == "Losses 11"
+}
+
+test "a province drops its previous local time and controller on a jump or load" {
     let card = CardHeld {}
     let ask = CardAsk.Of(.Province { province: 3, card: .Location { category: false }, routes: [], units: [], wings: [] })
     let under = CardUnder { now: .Ask(ask.clone()), rect: [0.0f32; 4], province: .Some(3) }

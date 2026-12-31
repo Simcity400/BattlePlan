@@ -700,7 +700,8 @@ fn LiveMap.look_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map
     if !buttons.is_empty() && std.slice.any(own.over[0].controls.placed(), { part => part.control is .Toggle(.AlliedPlans) && part.rect == buttons[0].rect }) {
         found = .Some(CardUnder { now: .Ask(.Of(.AlliedPlans)), rect: buttons[0].rect })
     }
-    if found is .Some(card) { own.card.follow(card, moment.at, own.still) } else { own.card.show_nothing() }
+    let playing: Option<u64> = if now.sample.playing && !now.is_scrubbing { .Some(now.sample.generation) } else { .None }
+    if found is .Some(card) { own.card.follow(card, moment.at, own.still, playing) } else { own.card.show_nothing() }
     let hover: Option<map.windows.land_combat.host.MapHover> = .None
     if !buttons.is_empty() {
         let later: Option<view str> = if own.card.rect is .Some(_) { .Some(own.card.body) } else { words_of(buttons[0].later) }
