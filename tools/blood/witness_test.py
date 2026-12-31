@@ -1,4 +1,6 @@
 """Check the native inventory against the actual collector entry points."""
+import importlib.util
+from pathlib import Path
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -32,6 +34,13 @@ class NativeReaders(unittest.TestCase):
                 previous[table] = expected + 1
         self.assertEqual(len(self.inputs), len(self.columns))
         self.assertEqual(pack(self.columns, self.readers).encode("ascii"), GENERATED.read_bytes())
+
+    def test_no_two_entries_read_as_a_mail_address(self):
+        """The leak gate stops a release with one, and no pull request would say so."""
+        at = importlib.util.spec_from_file_location("leak_gate", Path(__file__).resolve().parents[1] / "leak-gate.py")
+        gate = importlib.util.module_from_spec(at)
+        at.loader.exec_module(gate)
+        self.assertEqual(gate.addresses(GENERATED.read_bytes().lower()), 0)
 
     def test_embedded_members_keep_both_receivers(self):
         for field in ("available", "locked"):

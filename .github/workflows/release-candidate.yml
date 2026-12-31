@@ -136,7 +136,9 @@ jobs:
           result=0
           for file in collector.dll wgpu_native.dll battleplan.exe battleplan-recorder.exe battleplan-cli.exe; do
             echo "Checking $file"
-            python parity/Z4/unwound.py "$RUNNER_TEMP/out/$file" || result=1
+            hooks=()
+            if [[ "$file" != collector.dll ]]; then hooks=(--without-hooks); fi
+            python parity/Z4/unwound.py "${hooks[@]}" "$RUNNER_TEMP/out/$file" || result=1
           done
           exit "$result"
 

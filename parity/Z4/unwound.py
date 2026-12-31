@@ -1,11 +1,13 @@
-"""python parity/Z4/unwound.py FILE
+"""python parity/Z4/unwound.py [--without-hooks] FILE
+The collector has to show the quick way round each of its hooks; every other file has none, so it is asked `--without-hooks`.
 Does Windows walk through every instruction of it? Each function's row in .pdata against its own code: what the beginning pushes and takes is what the row says, at the right byte;
 each register that the row calls kept lies where Windows looks for it, counted from the frame's own register if there is one, and nobody changes rbx, rbp or r12 to r15 without having kept them, nor who is offered to C rsi, rdi and xmm6 to 15 (among themselves Blood's functions may);
 behind it rsp moves only on a way out that Windows knows by itself (add rsp or lea rsp, pops, ret or a jump out of the function), and nothing but a leaf stands without a row."""
 import bisect, os, re, struct, sys
 from collections import Counter
 from pathlib import Path
-path = sys.argv[1]; b = open(path, "rb").read()
+HAS_HOOKS = "--without-hooks" not in sys.argv[1:]
+path = sys.argv[-1]; b = open(path, "rb").read()
 pe = struct.unpack_from("<I", b, 0x3C)[0]; n, opt = struct.unpack_from("<H", b, pe + 6)[0], struct.unpack_from("<H", b, pe + 20)[0]
 base = struct.unpack_from("<Q", b, pe + 48)[0]
 secs = [struct.unpack_from("<8sIIII", b, pe + 24 + opt + 40 * i) for i in range(n)]
@@ -233,7 +235,7 @@ def quick_symbols():
                 if missing:
                     wrong("missing quick_ wrapper from hooks table", 0, f"{rel}: {missing[:4]}")
                 break
-        if not found and sets:
+        if not found and sets and HAS_HOOKS:
             wrong("no quick_ wrappers found despite hooks.def LOOKS hooks", 0, f"expected from {sets[0][0]} ({len(sets[0][1])} LOOKS hooks)")
     return found
 for name, rva in sorted(quick_symbols().items()):

@@ -488,10 +488,10 @@ class Readers:
 
 
 def number(value):
-    """The base-32 alphabet of exe.linux.take_number."""
+    """The base-32 alphabet of exe.linux.take_number. It has no @: between two names that can read as a mail address, and no release goes out with one."""
     while True:
         digit = (value & 31) | (32 if value > 31 else 0)
-        yield chr(digit + (49 if digit >= 44 else 48))
+        yield "q" if digit == 16 else chr(digit + (49 if digit >= 44 else 48))
         value >>= 5
         if not value:
             return

@@ -46,11 +46,6 @@ EMAIL = re.compile(rb"@(?<=[a-z0-9._%+-]{2}@)[a-z0-9-]{2,}(?:\.[a-z0-9-]+)*\.(?:
                    rb"au|ca|us|eu|ru|jp|cn|nl|se|no|fi|ch|at|be|it|es|pl|cz|br|in|nz|app|xyz|ai|gg|sh|cc)(?![a-z0-9-])")
 NOREPLY = re.compile(rb"@users\.noreply\.github\.com$|^noreply@github\.com$")
 CRYPTOGAMS = b"cryptogams by <appro@openssl.org>"
-READER_RECORDS = (
-    (b"_name_rva000x]any100", b"@events.no_object0@0000jevents.natio"),
-    (b"nt.equipmentvariantx", b"@800jm1bship.no_fuel_range000xaold10"),
-    (b".provincerailwayinfo", b"@800ab1hproduction.info_cooldownnpro"),
-)
 USER_TAIL = rb"[\\/]+users[\\/]+[^\\/\x00\s\"']+"
 RULES = {
     "user-path": [rb":(?<=[a-z]:)" + USER_TAIL, rb"c(?<=[\\/]c)" + USER_TAIL],
@@ -219,8 +214,7 @@ class Matcher:
 
 def addresses(view):
     """The email addresses in `view`, one per @ and each judged whole, less GitHub noreply ones
-    and upstream OpenSSL/AWS-LC CRYPTOGAMS assembly attributions. The packed records
-    in pkg/exe/linux/readers.blood must match on both sides of the @."""
+    and upstream OpenSSL/AWS-LC CRYPTOGAMS assembly attributions."""
     count = 0
     for match in EMAIL.finditer(view):
         before = view[max(0, match.start() - 8):match.start()]
@@ -228,9 +222,6 @@ def addresses(view):
         if NOREPLY.search(full):
             continue
         if full == b"appro@openssl.org" and view[max(0, match.start() - 20):match.end() + 1] == CRYPTOGAMS:
-            continue
-        if any(view.endswith(left, 0, match.start()) and view.startswith(right, match.start())
-               for left, right in READER_RECORDS):
             continue
         count += 1
     return count
