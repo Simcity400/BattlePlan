@@ -32,13 +32,6 @@ fn level_limit<E>(steps: [(str, i32)], most: i32, is_known: str -> bool fails E)
     .Some((reached, next))
 }
 
-/// Has the technologies read, if nobody needed them yet, and the window written once more.
-fn ask_technologies(desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech) {
-    if desk.effects.content.has(.Doctrines) { return }
-    speech.want_scripts()
-    if !speech.teller.missing.sources.contains(.Doctrines) { speech.teller.missing.sources.push(.Doctrines) }
-}
-
 /// Puts the hover on these parts of a row. What it lacks is said outside the window.
 fn Yard.tell_building(yard: Yard, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, paths: [str], kind: content.names.buildings.BuildingType, seat: Seat, level: i32, healthy: i32, most: Option<i32>) {
     let read = try yard.building_text(mut out, kind, seat, level, healthy, most)
@@ -109,12 +102,7 @@ priv fn Facts.changes_of(facts: Facts, kind: content.names.buildings.BuildingTyp
 fn Yard.limit_text(yard: Yard, kind: content.names.buildings.BuildingType) -> str fails { content.Refused } {
     let facts = yard.facts
     let desk = facts.desk
-    let steps: Vec<(str, i32)> = []
-    for own in desk.effects.content.technologies()?.definitions {
-        for (building, level) in own.buildings {
-            if content.parser.same_word(content.parser.c_string(building), kind.name) { steps.push((std.text.from_utf8_lossy(own.id), level)) }
-        }
-    }
+    let steps = map.cards.lent(part_of(desk.world)?.building_steps)?.of_building(kind.name)
     let most = kind.base_maximum(desk.world.basis().rules) catch { failure => fail map.cards.refused(failure.why) }
     let given = desk.texts()?.given
     let country = facts.ours()

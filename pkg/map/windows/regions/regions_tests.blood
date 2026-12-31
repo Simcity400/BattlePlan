@@ -601,6 +601,14 @@ test "a building waits for the technology of the next level behind those that ar
     assert level_limit(steps, 6) { _ => true } == .Some((5i32, Option<str>.None)) && level_limit(steps, 4) { name => name == "second" } == .Some((3i32, Option<str>.None))
     assert level_limit([], 6) { _ => true } is .None
 }
+test "the technologies of a building are found by its name in any spelling, in the order of the files" {
+    let catalog = content.military.technology.descriptions.Catalog.default()
+    for (id, building, level) in [("late", "Radar_Station", 6i32), ("both", "bunker", 2), ("early", "radar_station", 3)] {
+        catalog.push(content.military.technology.descriptions.Definition { id: std.bytes.of_str(id).to_vec(), buildings: [(std.bytes.of_str(building).to_vec(), level)], ..content.military.technology.descriptions.Definition.default() })
+    }
+    let steps = content.military.technology.descriptions.BuildingSteps.of(catalog)
+    assert steps.of_building("RADAR_station") == [("late", 6i32), ("early", 3)] && steps.of_building("bunker") == [("both", 2i32)] && steps.of_building("dockyard").is_empty()
+}
 test "a building's hover tells its limit and its construction below the title, and allies below what it is" {
     let own = BuildingText { title: "Radar 0", limit: "Needs Sets", building: "Under way: 1", about: "Sees far.", allied: "\nAlso for allies.", ..BuildingText.default() }
     assert own.told() == Told { main: "Radar 0\nNeeds Sets\nUnder way: 1", later: "Sees far.\n\nAlso for allies." }
