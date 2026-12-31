@@ -81,7 +81,7 @@ pub fn Panel.prepare_button(mut panel: Panel, form: Form, given: map.gui.files.G
     let .Some(now) = light else { return }
     if panel.button == .Some(now.which) || now.which.to_u64() < form.lit.len() { return }
     let .Some(shown) = form.composition() else { return }
-    if shown.version != panel.shown || form.shown != form.version { return }
+    if shown.version != panel.shown || !form.buttons_ready() { return }
     let index = now.which.to_u64() - form.lit.len()
     if index >= form.whole.buttons.len() { return }
     let corner = [0i32.wrapping_sub(shown.origin[0]), 0i32.wrapping_sub(shown.origin[1])]

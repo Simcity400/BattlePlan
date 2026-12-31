@@ -32,7 +32,7 @@ pub struct ButtonVoice {
     pub checked: Option<bool>
 }
 pub fn Form.button_voice(form: Form, interface: map.gui.files.Interface, path: str) -> Option<ButtonVoice> {
-    if !form.is_laid || form.is_waiting || form.fault is .Some(_) { return .None }
+    if !form.buttons_ready() { return .None }
     let index = std.slice.find_index(form.whole.seen, { own => own.path == path })?
     let seen: view Seen = form.whole.seen[index]
     let .Some(placed) = seen.button else { return .None }
