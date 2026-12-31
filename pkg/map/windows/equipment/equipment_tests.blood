@@ -268,6 +268,7 @@ test "a deck module counts planes, separates production and delays the slot rule
     let texts = content.texts.localisation.Localisation.from_pairs("english", [
         ("PRODUCTION_MATERIALS_BRASS", "Alloy")
         ("DECK", "Capacity:"), ("DECK_VALUE", r"$VALUE|0$"), ("PRICE", "Work:"), ("PRICE_VALUE", r"$VALUE|0$")
+        ("PRICE_MOD_VALUE", r"$VALUE|%1$")
         ("EQUIPMENT_MODULE_STAT_AVERAGED", " (mean)")
         ("EQ_MOD_CAT_air_TITLE", "Deck"), ("EQUIPMENT_DESIGNER_SLOT_ALLOWED_CATEGORIES_TOOLTIP", "Allows")
         ("EQUIPMENT_DESIGNER_SLOT_REQUIRED_TOOLTIP", "Required")
@@ -295,6 +296,11 @@ test "a deck module counts planes, separates production and delays the slot rule
     let body: Vec<str> = ["crew"]
     speaker.push_production(mut body, group)
     assert body == ["crew", "", "Work: 9"]
+    group.add = [content.names.equipment.design.StatValue { index: cost, value: 0 }]
+    group.multiply = [content.names.equipment.design.StatValue { index: cost, value: -7_500 }]
+    let discounted: Vec<str> = []
+    speaker.push_production(mut discounted, group)
+    assert discounted == ["Work: -7.5%"]
     let rule = content.names.equipment.ModuleSlot { categories: [std.bytes.of_str("air")], required: true, ..content.names.equipment.ModuleSlot.default() }
     assert speaker.slot_rules(rule, false) == .Some("Allows\nDeck\n\nRequired")
     assert speaker.slot_rules(rule, true) == .Some("Allows\nDeck\n\n${coloured("R", "Required")}")
