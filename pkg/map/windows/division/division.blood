@@ -76,6 +76,7 @@ struct Roles {
     special: Result<i32, str>
     totals: Option<Result<ForceTotals, str>>
     composition: Composition = Composition {}
+    has_regiment: bool = true
 }
 
 /// Writes the window: the template, its slots with what a click on each does, its figures and costs, and whatever is open over it. `source` and `portraits`
@@ -269,6 +270,11 @@ priv fn write_with<S: map.windows.equipment.DesignSource>(mut form: map.windows.
     asked
 }
 
+/// The game goes on reckoning while a support company is left, even when every regiment is gone.
+fn is_empty(layout: record.tables.base.TemplateLayout) -> bool {
+    !layout.regiments.cells.any({ cell => cell.occupied }) && !layout.support.cells.any({ cell => cell.occupied })
+}
+
 /// Why the template can't be changed. None if it can.
 priv fn refusal_of(given: DivisionGiven, around: Around, is_open: bool) -> Option<str> {
     if !is_open { return .Some(NO_DEFINITIONS) }
@@ -313,7 +319,7 @@ priv fn work_out(given: DivisionGiven, around: Around, shown: facts.land.Templat
         if is_changed && now != own.original() { worked.save = own.cost(now) } else { worked.save = .Ok(0) }
     }
     if template.is_hq() { worked.command_power = command_power_change(around.payers, power) }
-    if layout is .Some(now) && !now.regiments.cells.any({ cell => cell.occupied }) {
+    if layout is .Some(now) && is_empty(now) {
         let base: view Template = if around.empty_base is .Some(own) { own } else { template }
         let units = facts.land.TemplateUnits { subunits: base.subunits.clone(), locals_of: base.locals_of, owner: base.owner, excluded: base.excluded.clone() }
         let original = figures_of(mut designer, hour, units)
@@ -337,7 +343,7 @@ priv fn roles_of(given: DivisionGiven, around: Around, layout: record.tables.bas
     let frame: view record.derive.Frame = given.hour.now.tables.frame
     let rows = facts.land.grouped(layout)
     if rows.is_empty() || names_gap(frame) is .Some(_) { return .None }
-    let roles = Roles { can_drop: .Some(true), cannot_drop: [], special: .Ok(0), totals: .None }
+    let roles = Roles { can_drop: .Some(true), cannot_drop: [], special: .Ok(0), totals: .None, has_regiment: layout.regiments.cells.any({ cell => cell.occupied }) }
     let mix = SpecialUnits {}
     for row in rows {
         let key = map.windows.host.word_of(frame, row.token)?
@@ -377,6 +383,8 @@ priv fn write_roles(mut form: map.windows.host.Form, texts: content.texts.locali
     let drop = "$holder/can_paradrop_icon"
     let special = "$holder/special_forces_icon"
     let .Some(own) = roles else { form.hide(drop); form.hide(special); return }
+    // The game asks the regiments alone, so support companies by themselves show neither.
+    if !own.has_regiment { form.hide(drop); form.hide(special); return }
     if own.can_drop is .Some(can) {
         form.frame(drop, if can { 2 } else { 1 })
         form.hover(drop, drop_hover(texts, tag, can, own.cannot_drop))
