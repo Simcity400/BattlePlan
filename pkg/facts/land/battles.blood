@@ -136,7 +136,10 @@ fn joined_battles(found: [facts.all.Found], place: u64, first: i32, from: Option
         let carried: Set<u32> = Set.new()
         if on_before(found, way) is .Some(on) { carried = find_going_on(found, own, told_from, on, mut fates, mut repeated) }
         // A run without a readable hour says nothing about whether the earlier battles ended.
-        if told_from <= through { vanished = gone_between(found, own, told_from, runs, carried) }
+        if told_from <= through {
+            vanished = gone_between(found, own, told_from, runs, carried)
+            find_ends(found, own, told_from, way, mut fates, mut vanished)
+        }
         for origin in vanished { told.push((facts.kit.Amended { run: origin.0, row: origin.1, hour: told_from }, GONE)) }
     }
     let run = found[place].run
@@ -224,6 +227,47 @@ fn joined_battles(found: [facts.all.Found], place: u64, first: i32, from: Option
     }
     join.log.chosen = record.held.exactly(join.log.chosen)
     .Some(join)
+}
+/// A battle that was on when the recording broke off, and one of which the game's own log tells that it ended while nobody recorded: the log has no number to know it by, but fought in one province by the same countries on the same sides it is that one.
+/// It has the end of the log then, and is no battle of its own beside it. Where two of either would do nobody knows which is which, and all stay as they are.
+priv fn find_ends(found: [facts.all.Found], own: LandBattles, told_from: i32, way: facts.all.GoesOn, mut fates: [BattleFate], mut vanished: Vec<(u32, u32)>) {
+    if vanished.is_empty() { return }
+    let .Some(on) = on_before(found, way) else { return }
+    let (.Some(earlier), .Some(join)) = (facts.all.lent(found[on.at].land_battles), facts.all.lent(found[on.at].battle_join)) else { return }
+    let run = found[on.at].run
+    let (origins, marks): (Vec<(u32, u32)>, Vec<BattleMark>) = ([], [])
+    let was_on: Vec<u32> = []
+    on.rows.for_each { _, row => was_on.push(row) }
+    for there in was_on {
+        if join.origin_of(run, earlier.row_of(there.to_u64())) is .Some(origin) && vanished.contains(origin) {
+            origins.push(origin)
+            marks.push(earlier.mark(earlier.said_at(run, there, on.shown)))
+        }
+    }
+    let (rows, ends): (Vec<u64>, Vec<BattleMark>) = ([], [])
+    for row in 0..own.battles.len() {
+        let battle = own.battles[row]
+        if !battle.from_log || fates[row] != .New || own.log.born[row].hour > told_from || battle.start <= on.shown || battle.start > told_from { continue }
+        rows.push(row)
+        ends.push(own.mark(battle.said))
+    }
+    for at in 0..rows.len() {
+        if only_same(ends, ends[at]) is .None { continue }
+        let .Some(there) = only_same(marks, ends[at]) else { continue }
+        let origin = origins[there]
+        fates[rows[at]] = .GoesOn { run: origin.0, row: origin.1 }
+        vanished.retain { other => other != origin }
+    }
+}
+/// Where the one stands that is the same, if there is just one.
+priv fn only_same(marks: [BattleMark], mark: BattleMark) -> Option<u64> {
+    let found: Option<u64> = .None
+    for at in 0..marks.len() {
+        if !marks[at].is_same(mark) { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(at)
+    }
+    found
 }
 /// The first hour of a run in which its log can be told.
 fn first_told(dark: [facts.kit.DarkHours], first: i32) -> i32 {
@@ -392,6 +436,17 @@ fn BattleMark.is_of(mark: BattleMark, other: BattleMark) -> bool {
     for side in 0..2u64 {
         let known = !mark.sides[side].is_empty() && !other.sides[side].is_empty()
         if known && !mark.sides[side].any({ slot => other.sides[side].contains(slot) }) { return false }
+    }
+    true
+}
+/// Whether both know their province and all of their countries, and those are the same.
+fn BattleMark.is_same(mark: BattleMark, other: BattleMark) -> bool {
+    if mark.province == 0 || mark.province != other.province { return false }
+    for side in 0..2u64 {
+        let (one, two) = (mark.sides[side].clone(), other.sides[side].clone())
+        one.sort()
+        two.sort()
+        if one.is_empty() || one != two { return false }
     }
     true
 }
@@ -624,6 +679,7 @@ fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogR
     }
     let first = born
     let run = at.run
+    let is_dated = false
     for change in at.changes {
         let later: view facts.all.Found = found[places[change.run]]
         let (.Some(more), .Some(theirs)) = (facts.all.lent(later.land_battles), facts.all.lent(later.battle_join)) else { continue }
@@ -631,6 +687,12 @@ fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogR
         let next = if state == GONE { BattleSaid { result: RESULT_VANISHED, ..said } } else { more.changed_battle(state) }
         if run == change.run && said.attacker.slots == next.attacker.slots && said.defender.slots == next.defender.slots && said.result == next.result { continue }
         let hour = theirs.log.amended[change.at.to_u64()].hour
+        // The game's log dates an end that nobody recorded.
+        is_dated = false
+        if state != GONE && state & BORN != 0 {
+            let end = more.battles[(state & ~BORN).to_u64()]
+            if end.from_log && end.result_hour is .Some(date) { hour = date; is_dated = true }
+        }
         if said.result == RESULT_ONGOING && first < hour { met_during(sides, slot, row, first, hour - 1, mut out) }
         if state != GONE { sides = more.sides_of(next, sides) }
         first = hour
@@ -639,7 +701,7 @@ fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogR
     }
     if said.result != RESULT_VANISHED {
         let last = if said.result == RESULT_ONGOING { std.i32.MAX } else { first }
-        met_during(sides, slot, row, first, last, mut out)
+        met_during(sides, slot, row, first, last, mut out, is_dated)
     }
 }
 priv fn met_during(sides: [str; 2], slot: u32, row: u32, first: i32, last: i32, mut out: Vec<facts.kit.Encounter>, from_log: bool = false) {
