@@ -679,6 +679,8 @@ fn Held.read_on_if(held: Held, on: record.file.Recording, step: HoldStep, mut be
         news.was_left = news.is_nothing()
         news.is_put_off = false
     }
+    // Only what somebody ended is kept: without memory it would itself be what is in the way.
+    if news.is_put_off { begun = map.hour.FollowBegun.nothing() }
     if (try on.container.answered(since)) is .Err(why) {
         news.is_unread(why)
         // Nor does what is kept of it.

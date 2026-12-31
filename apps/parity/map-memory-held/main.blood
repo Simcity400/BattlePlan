@@ -287,7 +287,7 @@ priv fn fill(on: record.file.Recording, wanted: map.hour.Wanted, share: u64, ope
         if !history.take(history.follow(on)) { wrong.push("the runs do not fit") }
         let plan = history.plan_fill(on, [map.hour.Need { wanted: wanted.clone(), share }], asked.at, 1)
         if !history.begin_fill(mut plan) { wrong.push("the plan does not fit") }
-        let stop = std.sync.Atomic.new(false)
+        let stop = record.write.Stop.new()
         let turn: u64 = 0
         while !plan.is_done() {
             let piece = plan.next_piece(history, on, stop)
@@ -311,7 +311,6 @@ priv fn fill(on: record.file.Recording, wanted: map.hour.Wanted, share: u64, ope
             wrong.append_move(shown.differences(history, on, chosen, mut cells))
             hours += 1
         }
-        let _ = std.sync.Atomic.into_inner(move stop)
         for sample in 0..4u64 {
             if sample != 0 { asked = random.moment(on) }
             map.hour.show(on, history, map.hour.Near.nothing(), asked, chosen, mut shown)
