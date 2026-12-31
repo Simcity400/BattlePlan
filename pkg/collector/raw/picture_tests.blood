@@ -631,7 +631,7 @@ test "what hooks tell of is compared, a slow walk goes over the others, and one 
                 if hour == 41 { put(places[287], 77) }
                 for (key, _) in asks_others(mut picture, places) { found.push((hour, key)) }
                 let cost = picture.cost().compared
-                if hour != 0 && !walks_everything && picture.unheard().is_empty() { assert cost == (if hour == 20 || hour == 42 { 600u64 } else { std.num.min(cost, 4) }) && (hour < 2 || cost >= 2) }
+                if hour != 0 && !walks_everything && picture.unheard().is_empty() { assert cost == (if hour == 20 || hour == 42 { 600u64 } else { std.num.min(cost, 600 / SLOWLY + 2) }) && (hour < 2 || cost >= 600 / SLOWLY) }
                 if hour == 41 { put(places[287], 41) }
                 pass.settles(mut picture)
                 if picture.unheard().is_empty() { assert picture.unlike().is_empty() }

@@ -218,8 +218,8 @@ pub fn Picture.vouched(name: str) -> Picture {
     picture.is_vouched = true
     picture
 }
-/// Within so many hours each piece of a vouched picture is compared, whether anybody was heard or not.
-pub const SLOWLY: u64 = 240
+/// Within so many hours each piece of a vouched picture is compared, whether anybody was heard or not: once a day, and each hour bears its share.
+pub const SLOWLY: u64 = 24
 /// Behind the closed gate and before the pass: those of whom the hooks have told since they were asked last. `.None`: they can't say, and all are compared. A key that nobody has is nothing.
 pub fn Picture.asks_heard(mut picture: Picture, move heard: Option<Vec<u64>>) {
     assert picture.is_vouched && !picture.is_lent
