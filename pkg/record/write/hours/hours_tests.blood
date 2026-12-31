@@ -388,6 +388,8 @@ priv fn swept(part: u64) -> (u64, Option<u64>) needs { std.sim.Disk, std.sim.Cut
     let at = part
     while at <= edges {
         for before in [true, false] {
+            // Where nothing is cut there is nothing to cut before.
+            if at == 0 && before { continue }
             for seed in 0u64..16 {
                 let _ = std.sim.Disk.run(.Reset)?
                 std.sim.CutSweepTarget.setup()?

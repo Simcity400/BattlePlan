@@ -57,35 +57,41 @@ priv fn check_stretch(path: str, old: record.file.Container) needs { Writing } f
     writer.drop_packed(behind)?
 }
 
-test "a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again" {
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
-        write_moving_run("a", .States)?
-        let plain = record.file.Container.open("a", .Today)?
-        defer plain.close()
-        assert pages_in(plain)? == 0
-        check_stretch("a", plain)?
-        let most: u64 = 0
-        for kappa in [1_000u64, 5_000, 20_000, 80_000] {
-            let at = "b$kappa"
-            let _ = treat(plain, std.sys.Fs.open(at, .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, ..SHARES }, Stop.new())?
-            let paged = record.file.Container.open(at, .Today)?
-            defer paged.close()
-            let count = pages_in(paged)?
-            if most == 0 && count > 0 { check_stretch(at, paged)? }
-            most = std.num.max(most, count)
-            tells_the_same(plain, paged, Stop.new())?
-            // What was laid out keeps its sections when only something new comes in, and when it is packed as the Rust app does.
-            let _ = treat(paged, std.sys.Fs.open("c$kappa", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
-            tighten(paged, std.sys.Fs.open("d$kappa", .ReadWriteCreate)?, Stop.new())?
-            for path in ["c$kappa", "d$kappa"] {
-                let again = record.file.Container.open(path, .Today)?
-                defer again.close()
-                assert pages_in(again)? == count
-                tells_the_same(plain, again, Stop.new())?
-            }
-        }
-        assert most > 0
+/// Lays a recording out in pages at this price and packs it again. How many epochs lie as pages.
+priv fn laid_out(kappa: u64) -> u64 needs { Writing } fails { NotWritten, record.file.Refused, record.Invalid, std.sys.IoError } {
+    write_moving_run("a", .States)?
+    let plain = record.file.Container.open("a", .Today)?
+    defer plain.close()
+    assert pages_in(plain)? == 0
+    check_stretch("a", plain)?
+    let _ = treat(plain, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, ..SHARES }, Stop.new())?
+    let paged = record.file.Container.open("b", .Today)?
+    defer paged.close()
+    let count = pages_in(paged)?
+    if count > 0 { check_stretch("b", paged)? }
+    tells_the_same(plain, paged, Stop.new())?
+    // What was laid out keeps its sections when only something new comes in, and when it is packed as the Rust app does.
+    let _ = treat(paged, std.sys.Fs.open("c", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+    tighten(paged, std.sys.Fs.open("d", .ReadWriteCreate)?, Stop.new())?
+    for path in ["c", "d"] {
+        let again = record.file.Container.open(path, .Today)?
+        defer again.close()
+        assert pages_in(again)? == count
+        tells_the_same(plain, again, Stop.new())?
     }
+    count
+}
+test "a recording in which no page is worth its price is laid out without any, and tells the same at every hour" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } { assert laid_out(1_000)? == 0 }
+}
+test "a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again: at a price of 5_000" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } { assert laid_out(5_000)? > 0 }
+}
+test "a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again: at a price of 20_000" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } { assert laid_out(20_000)? > 0 }
+}
+test "a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again: at a price of 80_000" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } { assert laid_out(80_000)? > 0 }
 }
 
 /// The changes of all columns of the table between two hours, or why nobody can tell them.
@@ -115,32 +121,38 @@ priv fn steps_between(path: str, from: i32, through: i32, rows: record.hour.Whic
     }
     std.text.join(said, " ")
 }
-test "whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends" {
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
-        write_moving_run("a", .States)?
-        let most: u64 = 0
-        for kappa in [300u64, 1_000, 5_000, 20_000] {
-            let at = "b$kappa"
-            {
-                let plain = record.file.Container.open("a", .Today)?
-                defer plain.close()
-                let _ = treat(plain, std.sys.Fs.open(at, .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, grown: 1_000, ..SHARES }, Stop.new())?
-                let paged = record.file.Container.open(at, .Today)?
-                defer paged.close()
-                most = std.num.max(most, pages_in(paged)?)
-            }
-            for (from, through) in [(1_000i32, 1_399i32), (1_000, 1_398), (1_050, 1_333), (1_390, 1_399), (1_200, 1_200)] {
-                // All rows, the first ones alone, some in the middle, the last one.
-                for rows in [record.hour.Which.All, .Rows([0, 3, 41]), .Rows([44, 60, 70]), .Rows([119])] {
-                    let said = steps_between("a", from, through, rows)?
-                    assert !said.starts_with("unreadable") && !said.contains("no ") && steps_between(at, from, through, rows)? == said
-                }
-            }
-        }
-        // Some column lies in several pages, or this says nothing.
-        let table: record.tables.Table = .States
-        assert most > table.columns().len() + 3
+/// Goes through stretches of a recording and of the same laid out in pages at this price. How many epochs lie as pages.
+priv fn told_through(kappa: u64) -> u64 needs { Writing } fails { NotWritten, record.file.Refused, record.file.NotOpened, record.Invalid, std.sys.IoError } {
+    write_moving_run("a", .States)?
+    let count: u64 = 0
+    {
+        let plain = record.file.Container.open("a", .Today)?
+        defer plain.close()
+        let _ = treat(plain, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, grown: 1_000, ..SHARES }, Stop.new())?
+        let paged = record.file.Container.open("b", .Today)?
+        defer paged.close()
+        count = pages_in(paged)?
     }
+    for (from, through) in [(1_000i32, 1_399i32), (1_000, 1_398), (1_050, 1_333), (1_390, 1_399), (1_200, 1_200)] {
+        // All rows, the first ones alone, some in the middle, the last one.
+        for rows in [record.hour.Which.All, .Rows([0, 3, 41]), .Rows([44, 60, 70]), .Rows([119])] {
+            let said = steps_between("a", from, through, rows)?
+            assert !said.starts_with("unreadable") && !said.contains("no ") && steps_between("b", from, through, rows)? == said
+        }
+    }
+    count
+}
+test "whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 300" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } { assert told_through(300)? > record.tables.Table.States.columns().len() + 3 }
+}
+test "whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 1_000" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } { assert told_through(1_000)? > record.tables.Table.States.columns().len() + 3 }
+}
+test "whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 5_000" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } { assert told_through(5_000)? > record.tables.Table.States.columns().len() + 3 }
+}
+test "whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 20_000" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } { assert told_through(20_000)? > record.tables.Table.States.columns().len() + 3 }
 }
 
 /// A finished run of a table with more rows than one chunk has: 2,600, of which every seventh moves now and then and some come late.
