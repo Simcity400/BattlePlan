@@ -68,6 +68,8 @@ pub struct NextHour {
     /// Whether time stands, and it lies ready for whoever presses Play. And for which speed, in thousandths of an hour a second.
     is_start: bool = false
     start_speed: i64 = 0
+    /// What the hour made before it has read of a run that the memory lacks, and then what this one has (`map.hour.KnownRun`).
+    known: Option<map.hour.KnownRun> = .None
     /// Whether there are threads for whoever fills the memory beside those that read it.
     has_threads: bool = false
     /// The hours on the way to it that nobody else is at, what they write over the map, and who works that out (`PassedTexts`).
@@ -121,6 +123,8 @@ pub struct NextLane {
     starts: u64 = 0
     /// How long an hour of a play took to make, in seconds, when one was made last while time went.
     pace: f64 = USUAL_PACE
+    /// What the last hour has read of a run that the memory lacks, while nobody is at one with it.
+    known: Option<map.hour.KnownRun> = .None
     /// What the memory was when neither it nor the file had anything for a play: until it is another one nobody asks for the same nothing.
     empty_with: Option<HeldNow> = .None
     /// The hour that is shown, for more of the map: whether somebody is at it, what has come, and what it was asked for last. Nobody asks for the same twice.
@@ -233,7 +237,11 @@ pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs 
     }
     let campaign = asked_around(next.nothing, given, next.code)
     let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world, own: .Some(next.own), campaign, raid_offers: .Some(next.offers), is_served: !source.held.is_holding_deferred(), jumps: next.jumps, fills: next.fills }
+    // Once the memory has the run nobody needs it any more.
+    if source.held.history.run_reaching(next.at.at) is .Some(_) { next.known = .None }
+    if next.known is .Some(known) { next.slot.pair.is_told(known) }
     next.is_made = next.slot.go_ahead(source, next.at, ask, limits_in(given.world, source.held), next.without, next.lacks_own, next.is_awaited())
+    if next.slot.pair.tells(source.held.history, next.known) is .Some(known) { next.known = .Some(known) }
     next.is_read = next.slot.was_read
     next.has_threads = std.tasks.Tasks.width() > 4
     if next.is_made {
@@ -399,6 +407,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.is_start = rests && !is_near
     next.start_speed = thousandths(ask.sets ?? 0.0)
     if next.fills { next.slot.pair.take_over((try lane.stores.pop()).ok() ?? record.hour.Lately.of_play()) }
+    if next.known is .None { next.known = std.mem.replace(mut lane.known, .None) }
     next.is_read = false
     next.asked_with = .Some(held_now(source))
     // Those that are passed over on the way to it are told with it. From afar nobody sees them, and only those are of use that are owed from before.
@@ -542,6 +551,7 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         lane.idle.push(move next)
         return
     }
+    if next.known is .Some(_) { lane.known = std.mem.replace(mut next.known, .None) }
     if next.is_near {
         lane.is_near_away = false
         if next.is_made { lane.near.push(move next) } else { lane.idle.push(move next) }

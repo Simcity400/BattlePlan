@@ -253,6 +253,8 @@ fn MapRows.memory(rows: MapRows) -> u64 {
     bytes
 }
 
+/// Whether it has the rows of this one run, all of them.
+fn RowsOfTable.is_of(table: RowsOfTable, run: u32) -> bool { table.runs.len() == 1 && table.runs[0].run == run && table.runs[0].refused is .None }
 fn RowsOfTable.memory(table: RowsOfTable) -> u64 {
     let bytes = 16 * table.keys.len()
     for run in table.runs { bytes += 4 * (run.numbers.len() + run.order.len()) }
