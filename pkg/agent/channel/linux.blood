@@ -211,8 +211,7 @@ priv fn deliver_bounded(socket: std.os.Fd, bytes: [u8], stopper: Option<view Sto
                 if code != LINUX_EAGAIN { fail refused(code) }
                 let stop_fd = if !stopping && stopper is .Some(s) { event_fd_of(.Some(s.event())) } else { -1 }
                 let _ = wait_for(.Poll { socket: fd, events: POLLOUT, stop_fd, evict_fd: -1, milliseconds: ms.to_i32() }, .None) catch { std.os.Errno { code } => {
-                    if code == LINUX_ECANCELED { continue }
-                    if code == LINUX_ETIMEDOUT { fail timed_out() }
+                    if code == LINUX_ECANCELED || code == LINUX_ETIMEDOUT { continue }
                     fail refused(code)
                 } }
             }

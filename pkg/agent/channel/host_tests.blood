@@ -219,6 +219,32 @@ test "quiet caller stays connected while stalled partial frame is hung up on" {
     }
 }
 
+/// Let the native wait expire while the clock that owns the deadline advances one millisecond per reading.
+priv layer FrameClock(ticks: std.sync.Atomic<u64>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { ticks.fetch_add(1_000_000, .Relaxed) }
+    ..
+}
+
+test "a silent client gets the whole frame deadline even when a native wait ends early" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let listener = Listener.bind(place("early wait")?)?
+        let expired = false
+        if move (try connect(listener.name, 5_000_000_000, .None)) is .Ok(caller) {
+            if move (try listener.accept()) is .Ok(.Some(stream)) {
+                let ticks = std.sync.Atomic<u64>.new(0)
+                provide { FrameClock(ticks) } {
+                    let answer = try read_frame_deadline(mut stream, true, 3_000_000)
+                    expired = answer is .Err(.TimedOut) && ticks.load(.Relaxed) > 3_000_000
+                }
+                stream.close()
+            }
+            caller.close()
+        }
+        listener.close()
+        assert expired
+    }
+}
+
 test "a client that never answers cancelCheck is dropped so the session goes idle" {
     provide { std.sys.Host, std.tasks.PoolTasks, System } {
         assert silent_check(false, RelayTiming { cancel_reply: 300_000_000 })?
