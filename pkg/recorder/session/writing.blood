@@ -22,9 +22,6 @@ struct Writing {
     settled: Vec<SettledCampaign>
     recordings: Vec<OfCampaign>
     told_pause: bool
-    /// Somebody waits for the hours that are at hand: the game has left a campaign, or a choice was made.
-    is_called_for: bool = false
-    room: Room = Room {}
 }
 /// What was told last of a campaign that waits.
 struct SettledCampaign {
@@ -54,16 +51,11 @@ fn lent_texts(texts: Option<content.texts.localisation.Localisation>) -> Option<
 
 /// Follows what the recorder has said meanwhile. The pace has heard of it before (`Inbox.hear`).
 priv fn Writing.take_orders(mut writing: Writing, inbox: Inbox) needs { Helping } {
-    // What comes from here on calls again.
-    inbox.pace.heard()
     while inbox.look() is .Some(order) {
         match order {
             .Look(now) => writing.look(now)
             .GameSaved(saved) => writing.game_saves.push(saved.clone())
-            .SetAside(choices) => {
-                for choice in choices { writing.requests.push(choice.clone()) }
-                writing.is_called_for = true
-            }
+            .SetAside(choices) => for choice in choices { writing.requests.push(choice.clone()) }
             .Promote => ()
             .Rest => {
                 // What comes behind it is for the end.
@@ -84,8 +76,6 @@ priv fn Writing.look(mut writing: Writing, now: Looked) needs { Helping } {
         }
     }
     if now.wants_names { writing.names_asked = true }
-    // Behind the main menu nobody plays.
-    if !now.left.is_empty() || (writing.asks && now.loaded != writing.now.loaded) || now.saves_by_itself != writing.now.saves_by_itself { writing.is_called_for = true }
     writing.now = now.clone()
 }
 /// Nobody will answer any more what the collector was asked at the end of a campaign.
@@ -115,42 +105,11 @@ fn Lag.rhythm(lag: Lag) -> publish.live.Rhythm { publish.live.Rhythm { defers: l
 priv const LOOK_AGAIN: u64 = SECOND
 /// Hours are looked after once a second. What takes longer than this is told in the log, for whoever asks why hours waited at the end.
 priv const HELD_UP: u64 = 4 * SECOND
-/// While the game runs nobody waits for an hour: it lies in the collector's journal, and only one in 336 comes with a commit. So the writer rests for so
-/// long and then takes all that has come. Forty looks a second cost as much as the hours of 1936 themselves, and hours that follow each other find the
-/// tables of the one before still in the processor's cache. An order ends the rest at once.
+/// A viewer sees an hour about so long after it was played, and nobody else waits for one while the game runs. Forty looks a second cost as much as the hours of 1936 themselves, and hours
+/// that follow each other find the tables of the one before still in the processor's cache. An order ends the rest at once.
 priv const REST: u64 = SECOND
 /// Somebody waits: for the recording to begin, for its end, or for a campaign to be saved that the game has left.
 priv const REST_AWAITED: u64 = 25 * MILLISECOND
-
-/// How much of the disk waits. The hours of a game at full speed stay in the collector's journal, and a full disk would lose what comes then.
-struct Room { is_short: bool = false, looked: u64 = 0 }
-priv const LOOK_FOR_ROOM: u64 = 10 * SECOND
-/// Half of what is free is theirs. Past it the recorder works beside the game until half of that is gone.
-fn Room.weigh(mut room: Room, waiting: u64, free: u64) {
-    let theirs = (waiting + free) / 2
-    room.is_short = if room.is_short { waiting > theirs / 2 } else { waiting > theirs }
-}
-priv fn Room.look(mut room: Room, session: str) needs { Helping } {
-    let now = std.sys.Clock.now()
-    if room.looked != 0 && now.saturating_sub(room.looked) < LOOK_FOR_ROOM { return }
-    room.looked = now
-    let .Some(free) = sys.files.free_space(session) else { return }
-    room.weigh(waiting_on_disk(session), free)
-}
-/// The bytes of all journals and spools of a session.
-priv fn waiting_on_disk(session: str) -> u64 needs { Helping } {
-    let bytes: u64 = 0
-    for campaign in publish.session.written_campaigns(session) ?? [] {
-        for entry in std.sys.Fs.list(path_in(session, campaign)) ?? [] { if (try std.sys.Fs.stat(path_in(path_in(session, campaign), entry.name))) is .Ok(found) { bytes += found.len } }
-    }
-    bytes
-}
-
-/// Whether the hours are wanted now, whatever the game does. As long as the collector's word counts that is only so where somebody waits for them or the disk has no room.
-priv fn Writing.wants_hours(mut writing: Writing, has_written: bool) -> bool needs { Helping } {
-    writing.room.look(writing.places.session)
-    !has_written || writing.is_called_for || !writing.requests.is_empty() || !writing.closing.is_empty() || writing.room.is_short || writing.now.hours_shown
-}
 
 /// Writes until the recorder says `Rest`, and answers `Rested`. Comes back with the game's texts, if they could be read. `held` is the installation until then, or nothing
 /// when it could not be gathered. It is a list because nobody can look whether an `Option` holds what has to be closed.
@@ -161,30 +120,16 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
     let has_texts = false
     let worked: u64 = 0
     let has_written = false
-    lent.pace.listen(writing.places.session)
     live.rhythm = lag.rhythm()
-    // A burst of ours at the game's own priority costs it a ninth of that on four threads. Nobody waits for it, and once a second it looks whether it falls behind.
-    let _ = inbox.give_way(true)
     writing.take_orders(inbox)
     while !writing.is_resting {
         let now = std.sys.Clock.now()
         let is_promoted = lent.pace.manner() == .Foreground
         if !is_promoted && now.saturating_sub(lag.looked) >= LOOK_AGAIN {
             lag.looked = now
-            // Hours that wait for the game to rest are no backlog.
-            let waits_on_purpose = has_written && !writing.room.is_short && lent.pace.game_rests().is_some()
-            if waits_on_purpose { lag.is_behind = false; lag.defers = false } else { lag.weigh(live.backlog(writing.places.session), live.unread_bytes(), has_written) }
+            lag.weigh(live.backlog(writing.places.session), live.unread_bytes(), has_written)
             lent.pace.set_behind(lag.is_behind)
-            let _ = inbox.give_way(!lag.is_behind)
             live.rhythm = lag.rhythm()
-        }
-        lent.pace.want(writing.wants_hours(has_written))
-        if lent.pace.holds_back() {
-            // The game takes all that it can get. The hours are safe in the collector's journal.
-            if writing.names_asked { writing.tell_names(mut live, texts, lent, exit) }
-            inbox.rest_within(lent.pace.asks_again_in())
-            writing.take_orders(inbox)
-            continue
         }
         if !held.is_empty() && !has_texts && now.saturating_sub(looked_for_texts) >= LOOK_AGAIN {
             looked_for_texts = now
@@ -198,11 +143,12 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         for saved in game_saves { live.game_saved(saved.campaign, saved.hour) }
         let naming = publish.session.Naming { texts: lent_texts(texts), settings: writing.settings.clone(), exit }
         let (saves, yield_at) = (writing.saves(), lag.looked + LOOK_AGAIN)
-        let only_first = !has_written && !writing.wants_hours(true) && lent.pace.game_rests() == .Some(false)
+        // A recording without a commit can't be opened, so the first hour is committed before others are taken.
+        let only_first = !has_written && !is_promoted
         let wrote_before = lent.pace.wrote_hours()
         let (before, since) = (sys.process.thread_ns(), std.sys.Clock.now())
         let grew = false
-        match (try live.advance(writing.places, { _ => saves }, naming, lent, { => inbox.has_news() || (!is_promoted && !only_first && std.sys.Clock.now() >= yield_at) || lent.pace.holds_back() || (only_first && lent.pace.wrote_hours() != wrote_before) })) {
+        match (try live.advance(writing.places, { _ => saves }, naming, lent, { => inbox.has_news() || (!is_promoted && !only_first && std.sys.Clock.now() >= yield_at) || (only_first && lent.pace.wrote_hours() != wrote_before) })) {
             .Ok(more) => grew = more
             .Err(refused) => {
                 if !writing.told_pause { std.sys.Stdio.eprintln("Writing the recordings paused: ${refused.why}") }
@@ -211,17 +157,16 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         }
         lent.pace.count(.Drain, since)
         let held_up = std.sys.Clock.now().saturating_sub(since)
-        if held_up >= HELD_UP && lent.pace.manner() != .Foreground && lent.pace.game_rests().is_none() {
+        if held_up >= HELD_UP && lent.pace.manner() != .Foreground {
             say("The writer was held up for ${game.text.fixed(held_up.to_f64() / 1e9, 1)} s by a commit or a compaction; ${hours_waiting(journal_hours(writing.places.session), lent.pace)} hours wait in the journal.")
         }
-        // The next hours may wait for long, and a recording without a commit can't be opened.
+        // Only what is committed can be seen, so whoever watches has each second's hours at once, and whoever comes while the game stands still has those that were written before.
         // At Stop answer Rest first: the last commit can take these hours with it.
-        if grew && !has_written && lent.pace.manner() != .Foreground && lent.pace.game_rests().is_some() {
+        if (writing.now.hours_shown || (grew && !has_written)) && lent.pace.manner() != .Foreground {
             live.work_ahead(writing.places, saves, lent, { => !inbox.is_rest_asked() })
         }
         has_written = has_written || grew
         if has_written { writing.tell_recordings(live) }
-        if std.sys.Clock.now() < yield_at && !inbox.has_news() { writing.is_called_for = false }
         if writing.names_asked { writing.tell_names(mut live, texts, lent, exit) }
         worked += sys.process.thread_ns().saturating_sub(before)
         if writing.asks {
@@ -230,18 +175,15 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         }
         let open: Vec<Closing> = []
         for closing in writing.closing { if !closing.is_settled() { open.push(closing.clone()) } }
-        // What the collector has closed is looked at once more.
-        if open.len() < writing.closing.len() { writing.is_called_for = true }
         writing.closing = open
         if !grew && !inbox.has_news() && (is_promoted || std.sys.Clock.now() < yield_at) {
             // While nothing waits to be written the names are kept that an update would take away. Then the installation is let go of.
             if has_texts && !held.is_empty() && !held[0].remember_some(inbox.quit) { close_all(std.mem.replace(mut held, Vec.new_linear<Taken>())) }
         }
-        // `advance` came back before `yield_at` because it had taken everything, unless an order called it.
-        if is_promoted { if !grew { inbox.rest_within(REST_AWAITED) } } else if std.sys.Clock.now() < yield_at { inbox.rest_within(if writing.closing.is_empty() && (has_written || live.awaits_any()) { REST } else { REST_AWAITED }) }
+        // `advance` came back before `yield_at` because it had taken everything, unless an order called it or the first hour was alone.
+        if is_promoted { if !grew { inbox.rest_within(REST_AWAITED) } } else if std.sys.Clock.now() < yield_at && !(only_first && grew) { inbox.rest_within(if writing.closing.is_empty() && (has_written || live.awaits_any()) { REST } else { REST_AWAITED }) }
         writing.take_orders(inbox)
     }
-    let _ = inbox.give_way(false)
     writing.end_closing()
     let waiting = hours_waiting(journal_hours(writing.places.session), lent.pace)
     if waiting > 0 { say("When the end was asked for $waiting hours waited in the journal.") }

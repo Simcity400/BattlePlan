@@ -1,6 +1,6 @@
 /// The recorder's helper: the same program, started a second time by `record`, `WaitingLock`, `WaitingNames`, `end_abandoned_sessions` and
-/// `Treating`. It does whatever reads content or recordings, so that a trap over a damaged file ends the helper and not the recorder. It has
-/// normal priority but while it writes beside the game, takes its orders over its standard input, and ends when that is closed, so it never outlives the recorder for long.
+/// `Treating`. It does whatever reads content or recordings, so that a trap over a damaged file ends the helper and not the recorder. It
+/// takes its orders over its standard input, and ends when that is closed, so it never outlives the recorder for long.
 namespace recorder.session
 
 /// The first argument of a program that is started as the helper.
@@ -13,16 +13,12 @@ struct Inbox {
     stop: record.write.Stop
     quit: content.layers.Stop
     came: std.sync.Semaphore
-    /// Of the one session that a helper writes. It is here because whoever reads the orders has to end the resting: the writer hears of an order only between two steps, and holds
-    /// itself back in the middle of one.
+    /// Of the one session that a helper writes. It is here because whoever reads the orders has to say that the game has ended: the writer hears of an order only between two hours, and may be in the middle of a commit.
     pace: record.session.Pace
-    /// Whether somebody waits for it, so that it doesn't go below the game any more.
-    is_hurried: Mutex<bool>
 }
-fn Inbox.new() -> Inbox needs { std.sys.Clock } { Inbox { lines: std.sync.Channel.unbounded<str>(), rest: std.sync.Atomic.new(false), stop: record.write.Stop.new(), quit: content.layers.Stop.new(), came: std.sync.Semaphore.new(0), pace: record.session.Pace.new(), is_hurried: Mutex.new<bool>(false) } }
+fn Inbox.new() -> Inbox needs { std.sys.Clock } { Inbox { lines: std.sync.Channel.unbounded<str>(), rest: std.sync.Atomic.new(false), stop: record.write.Stop.new(), quit: content.layers.Stop.new(), came: std.sync.Semaphore.new(0), pace: record.session.Pace.new() } }
 fn Inbox.close(move inbox: Inbox) {
-    let Inbox { lines, pace, is_hurried, .. } = move inbox
-    let _ = Mutex.into_inner(move is_hurried)
+    let Inbox { lines, pace, .. } = move inbox
     lines.release()
     pace.close()
 }
@@ -43,7 +39,7 @@ priv fn Inbox.read(inbox: Inbox) needs { std.sys.Stdio, std.sys.Clock, sys.proce
 }
 /// The recorder is gone or orders nothing more. The next one waits for the session's file, so a commit at hand is ended without a rest.
 fn Inbox.fall_silent(inbox: Inbox) needs { std.sys.Clock, sys.process.Native } {
-    inbox.hurry()
+    inbox.pace.promote()
     inbox.rest.store(true, .Release)
     inbox.break_off()
     std.sync.Channel.close(inbox.lines)
@@ -59,23 +55,12 @@ fn Inbox.hear(inbox: Inbox, mut came: std.bytes.Bytes) needs { std.sys.Clock, sy
             inbox.break_off()
             continue
         }
-        if word == promote || word == rest { inbox.hurry() }
+        if word == promote || word == rest { inbox.pace.promote() }
         if word == rest { inbox.rest.store(true, .Release) }
         let _ = inbox.lines.send(move line)
-        inbox.pace.call()
         inbox.came.release(1)
     }
 }
-/// Nothing is held back any more, and the helper stands among the other programs again: at once, also for what is only half done.
-fn Inbox.hurry(inbox: Inbox) needs { std.sys.Clock, sys.process.Native } {
-    inbox.pace.promote()
-    inbox.is_hurried.with { mut is_hurried =>
-        is_hurried = true
-        let _ = sys.process.give_way(false)
-    }
-}
-/// Goes below the game or comes back. Answers whether it is below it now.
-fn Inbox.give_way(inbox: Inbox, yes: bool) -> bool needs { sys.process.Native } { inbox.is_hurried.with { mut is_hurried => sys.process.give_way(yes && !is_hurried) } }
 priv fn Inbox.break_off(inbox: Inbox) {
     inbox.stop.ask()
     inbox.quit.request()
@@ -212,15 +197,11 @@ priv fn serve_orders(inbox: Inbox, ahead: Ahead, tells: (TellAsk) -> ()) needs {
                 tell(.Named([stacks.predict(one, asked, exit) for one in asked.waiting]))
             }
             .Flag(asked) => {
-                let _ = inbox.give_way(true)
                 let looked = try stacks.flag(asked)
-                let _ = inbox.give_way(false)
                 tell(match looked { .Ok(found) => News.Flag(found.clone()), .Err(refused) => .Failed(refused.why.clone()) })
             }
             .Treat(asked) => {
-                let _ = inbox.give_way(true)
                 let outcome = recorder.after.complete_and_tell(asked.path, if asked.with_looks { .Some(asked.installation.own_options()) } else { .None }, inbox.stop, { path, places => tells(TellAsk { path, places, stop: inbox.stop, quit: inbox.quit }) })
-                let _ = inbox.give_way(false)
                 tell(.Treated(outcome))
             }
             // Late words for a session that is over.

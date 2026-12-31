@@ -108,7 +108,6 @@ static void watch_over(void) {
         hear(requests == ANSWER_WAITS ? WHILE_ONE_WAITS : LOOKS_EVERY);
         if (core_answer(looks, NULL, OWN) == CALLED_OFF) break;
         requests = core_answer(looks_for_requests, NULL, OWN);
-        core_word_looks();
         if (GetTickCount64() - told < TELLS_EVERY) continue;
         told = GetTickCount64();
         core_answer(tells, NULL, OWN);
@@ -171,7 +170,7 @@ static void finish(void) {
     if (!all_end || !is_free) core_stop(TRAPPED, OWN, "what this recording held in the game can't be given back");
     if (core_reason((uint8_t *)error, sizeof error - 1, &length)) { error[length] = 0; core_write_beside("bin/collector.error.txt", error); }
     core_step("done", NULL, -1);
-    let_go(OUTPUT); core_witness_close(); let_go(PROGRESS); let_go(RESTS);
+    let_go(OUTPUT); core_witness_close(); let_go(PROGRESS);
     core_say_done();
 }
 static void make_ready(void) {
@@ -184,7 +183,6 @@ static void make_ready(void) {
     core_threads_anew();
     core_progress_anew();
     core_moments_anew();
-    core_word_anew();
     atomic_store(&core_was_refused, 0);
     core_files_anew();
     atomic_store(&called_off, 0);

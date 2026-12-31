@@ -178,7 +178,7 @@ priv fn LiveWriter.take_hour(mut writer: LiveWriter, mut journal: record.journal
         writer.begin_file_run(run, lent)?
     }
     let file = writer.take_file()?
-    let written = try file.hour_with_limit(mut writer.store, hour, { => lent.pace.goes_on(is_first) }, { width =>
+    let written = try file.hour_with_limit(mut writer.store, hour, { => lent.pace.is_alone() }, { width =>
         if lent.pace.manner() == .CatchUp { record.session.Manner.CatchUp.workers(width) } else { std.u64.MAX }
     })
     let is_due = file.is_due()
@@ -236,14 +236,13 @@ priv fn LiveWriter.apply(mut writer: LiveWriter, mut journal: record.journal.Jou
     for section in told.sections {
         let bytes = journal.section(section.bytes) catch { why => fail .Journal(why) }
         writer.intake.take(mut writer.store, section, bytes) catch { record.Invalid { why } => fail .Wrong { why } }
-        if run.hours == 0 { let _ = lent.pace.step(.Writer) }
     }
     if journal.sections_left() != 0 { fail wrong("An hour holds bytes past its manifest's sections") }
     journal.shed()
     writer.intake.finish_sections(mut writer.store) catch { record.Invalid { why } => fail .Wrong { why } }
     let taken = std.perf.now_ns()
     writer.spent.store += taken - began
-    writer.writers.hour_in_steps(run.branch, hour, is_first, mut writer.store, { => lent.pace.goes_on(run.hours == 0) }) catch { record.Invalid { why } => fail .Wrong { why } }
+    writer.writers.hour_in_steps(run.branch, hour, is_first, mut writer.store, { => lent.pace.is_alone() }) catch { record.Invalid { why } => fail .Wrong { why } }
     writer.spent.derived += std.perf.now_ns() - taken
     writer.check_campaign()?
     writer.store.end_hour() catch { record.Invalid { why } => fail .Wrong { why } }

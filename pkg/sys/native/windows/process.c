@@ -13,18 +13,6 @@ void sys_process_hasten(int32_t on) {
     if (GetPriorityClass(own) == (DWORD)(on ? NORMAL_PRIORITY_CLASS : ABOVE_NORMAL_PRIORITY_CLASS)) SetPriorityClass(own, on ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
 }
 uint32_t sys_thread_set_level(int32_t level) { return SetThreadPriority(GetCurrentThread(), level) ? 0 : GetLastError(); }
-int32_t sys_process_give_way(int32_t yes) {
-    static DWORD own;
-    HANDLE process = GetCurrentProcess();
-    DWORD now = GetPriorityClass(process);
-    if (yes && !own && (now == NORMAL_PRIORITY_CLASS || now == ABOVE_NORMAL_PRIORITY_CLASS) && SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS)) own = now;
-    if (!yes && own) {
-        if (now == BELOW_NORMAL_PRIORITY_CLASS) SetPriorityClass(process, own);
-        own = 0;
-    }
-    return own != 0 && GetPriorityClass(process) == BELOW_NORMAL_PRIORITY_CLASS;
-}
-
 static int lies_in(const WCHAR *path, const WCHAR *folder) {
     size_t length = wcslen(folder);
     for (; *path; path++) if (!_wcsnicmp(path, folder, length)) return 1;

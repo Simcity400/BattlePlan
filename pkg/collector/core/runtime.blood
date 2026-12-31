@@ -86,9 +86,6 @@ priv fn open_progress(session: Session) needs { Win, Core } fails { Failure } {
     let empty = Core.held(.Progress)
     open_file(.Progress, path, APPEND, OPEN_EXISTING)?
     let _ = Win.close(empty)
-    // Without it the recorder writes beside the game, as before there was one.
-    let word = Win.create_file(wide_path(sys.files.join_in(.Windows, session.config.output_dir, record.session.GAME_WORD)), GENERIC_READ_WRITE, SHARE_ALL, 0, CREATE_ALWAYS, NORMAL_FILE, 0)
-    if word != INVALID_HANDLE { Core.hold(.Rests, word) }
     Core.progress_opened()
     step("attach_started", .None)
 }

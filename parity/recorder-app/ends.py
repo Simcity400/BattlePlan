@@ -14,7 +14,6 @@ power   IMAGE:MOUNT, Linux: OUT lies on this mounted ext4 image, and at `cut` th
 who     tray    as the tray's recorder orders it (the usual way): loads are let in one by one, and campaigns are saved by themselves
         dev     as `dev record` does: everything is recorded and nobody is asked
 load    the game's mark of the load that the journal tells of (0; what the helper asks about tells it). `let=no`: nobody has decided about it when the end comes, so the helper asks
-word    flat: the collector says all the time that the game takes all that it can get (`game-rests`). HOUR:MS: from that hour on it rests for so many milliseconds. Without it no collector says anything.
 same    PROGRAM: `PROGRAM same A B` compares what is there at the end with the recording `than`, or with what the first end left when there is none
 
 The helper is told what the recorder tells it (session/crew.blood, record.blood): write, promote, rest, and once it rests, finish. On Linux it runs by Wine. Put `taskset -c 0-3` before it for
@@ -33,7 +32,6 @@ wait, cuts, same = int(options.get("wait", 0)), [float(one) for one in options.g
 power = [str(pathlib.Path(one).resolve()) for one in options["power"].split(":")] if "power" in options else None
 is_tray, load, is_let_in = options.get("who", "tray") == "tray", int(options.get("load", 0)), options.get("let", "yes") == "yes"
 every, rounds, ways = float(options.get("every", 40)), int(options.get("rounds", 3)), options.get("ways", "hand,closed,killed").split(",")
-says = options.get("word")
 IS_LINUX, HOUR, FINISH = os.name != "nt", 3, 6
 
 
@@ -153,19 +151,6 @@ def ends(way, turn, cut=None):
         hear("gathered")
     tell({"write": {"root": path_of(root), "session": path_of(session), "recordings": path_of(root / "recordings"), "settings": path_of(root / "settings.json"), "installation": installation, "saves": True if is_tray else None,
                     "now": {"loaded": campaign if is_tray else None, "saves_by_itself": True, "wants_names": False, "left": []}}})
-    resting = [0.0]
-
-    def say(beat=[0]):
-        if says:
-            beat[0] += 1
-            (session / "game-rests").write_bytes(b"BPW1" + struct.pack("<IQ", time.perf_counter() < resting[0], beat[0]))
-    is_playing = threading.Event()
-
-    def speak():
-        while not is_playing.wait(0.5):
-            say()
-    say()
-    threading.Thread(target=speak, daemon=True).start()
     began_play = None
     hours, due, last, finish, is_over = 0, None, 0.0, None, False
     for path in sorted((source / campaign).glob("columnar.0.*.h4j"), key=lambda one: int(one.name.split(".")[2])):
@@ -185,9 +170,6 @@ def ends(way, turn, cut=None):
                     hours += 1
                     if hours == 30:
                         began_play = (hours, time.perf_counter(), work_of(process))
-                    if says and ":" in says and hours == int(says.split(":")[0]):
-                        resting[0] = time.perf_counter() + float(says.split(":")[1]) / 1000
-                        say()
                     if hours > 1 and every and hours <= min(most, all_hours) - wait:
                         due = (due or time.perf_counter() + 3.0) + every / 1000
                         while (left := due - time.perf_counter()) > 0:
@@ -199,7 +181,6 @@ def ends(way, turn, cut=None):
         with open(session / campaign / newest, "ab", buffering=0) as journal:
             journal.write(bytes([HOUR]) + struct.pack("<I", 5000) + b"\1" * 1000)
     asked = time.perf_counter()
-    is_playing.set()
     if began_play:
         played = f"; beside the game {(work_of(process) - began_play[2]) * 1000 / max(hours - began_play[0], 1):.3f} ms an hour of a processor for {hours - began_play[0]} hours in {asked - began_play[1]:.1f} s"
     else:

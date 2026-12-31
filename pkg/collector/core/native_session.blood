@@ -165,7 +165,6 @@ priv fn prepare_native() -> Session needs { Win, Inside, codec.zstd.Library, sys
     if !write_early(session, "starting", .None, unchecked_build_json(session)) { fail Failure { why: "the status can't be written" } }
     // Only ever added to, in one piece for each line, whichever thread writes it.
     open_native(.Progress, "${session.config.output_dir}/progress", true, true)?
-    let _ = NativeCore.open(.Rests, std.bytes.of_str("${session.config.output_dir}/${record.session.GAME_WORD}"), 1, 0)
     Core.progress_opened()
     step("attach_started", .None)
     let build = native_build(session)?

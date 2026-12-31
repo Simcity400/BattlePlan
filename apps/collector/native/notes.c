@@ -264,7 +264,6 @@ void core_short_off(Thread *t) {
 }
 void core_batch_begins(Call *call) {
     core_moment_comes();
-    core_word_batch_begins();
     call->thread->batch_stack = call->stack;
     atomic_store_explicit(&call->thread->in_batch, 1, memory_order_release);
     atomic_fetch_add(&batches_open, 1);
@@ -275,7 +274,6 @@ void core_batch_ends(Thread *t) {
     if (!atomic_load_explicit(&t->in_batch, memory_order_relaxed)) return;
     atomic_store_explicit(&t->in_batch, 0, memory_order_release);
     atomic_fetch_sub(&batches_open, 1);
-    core_word_batch_ends();
 }
 u32 core_notes_wait(void) { return atomic_load_explicit(&more_chunks, memory_order_relaxed) >= MANY; }
 

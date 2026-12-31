@@ -366,7 +366,7 @@ pub struct Account {
 /// held), the lock on the replay folder, the recording, the failure witness with its detail, and the steps.
 @derive(Copy)
 @repr(u32)
-priv enum Held { Ready, Detach, Done, Idle, Name, Output, Recording, Witness, Detail, Progress, Rests }
+priv enum Held { Ready, Detach, Done, Idle, Name, Output, Recording, Witness, Detail, Progress }
 
 @derive(Copy)
 @repr(u32)

@@ -13,7 +13,6 @@
 
 int32_t sys_thread_level(void) { return 0; }
 uint32_t sys_thread_set_level(int32_t level) { (void)level; return 0; }
-int32_t sys_process_give_way(int32_t yes) { (void)yes; return 0; }
 void sys_process_raise_drivers(int32_t level) { (void)level; }
 
 uint64_t sys_process_processors(void) {

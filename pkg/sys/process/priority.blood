@@ -51,11 +51,6 @@ pub fn leave(move before: Before) needs { Native } fails { LevelRefused } {
     change(level)?
 }
 
-/// The whole process below the other programs, or back among them. Then it only has the time of a processor that they leave idle; whoever is in there may stand still for some seconds on a full computer (Windows
-/// gives a thread that has waited for about four a turn), so nobody may wait for it. Answers whether it is below them now: never on Linux, where nobody could take it back, and not where
-/// somebody else has given it another class, before or since: that stands.
-pub fn give_way(yes: bool) -> bool needs { Native } { Native.give_way(if yes { 1 } else { 0 }) != 0 }
-
 /// The level of a thread, for the jobs that it hands out and then waits for: done at a lower one they would hold it up for as long as other programs keep them from a processor, however high it stands itself.
 @derive(Copy, Eq)
 pub struct Standing { priv level: i32 }
