@@ -10,7 +10,8 @@
 /// rows. A base that nobody touched costs nothing. Two things no hook sees, as in Rust: a pool of planes that names another base than the one where it stands, so such a base is read in every hour (`Base.is_sound`); and which slot a country's number leads to, so the game's list of that is
 /// compared with the one of the hour before.
 ///
-/// **What nobody vouches for** is looked at in every hour: how much fuel each country's planes at a base were given and asked for, 16 bytes each, which lie in a kept picture and only go into the row; and the bases on ships, whole.
+/// **What nobody vouches for** is looked at in every hour: how much room each country has at a base, and how much fuel its planes there were given and asked for, 24 bytes together, which lie in a kept picture and only go into the
+/// row; and the bases on ships, whole. The game sets the room of every country at every base anew each midnight, over ten thousand times, and nearly always to what it was: a hook there can only tell of all bases, and the bytes tell of those that differ.
 namespace collector.air.bases
 
 struct Bases {
@@ -20,7 +21,7 @@ struct Bases {
     priv land: Vec<Base>
     /// The bases on ships in this hour.
     priv ships: Vec<Base>
-    /// Where the fuel of the planes on land is read, and whose it is: the base's place in `land` and the registration's place there.
+    /// Where the room and the fuel of the planes on land are read, and whose they are: the base's place in `land` and the registration's place there.
     priv tanks: Vec<u64>
     priv owners: Vec<(u32, u32)>
     /// The bytes of the tanks, `TANKS_AT_ONCE` to a piece, by their places in `tanks`. With another list of tanks nothing stands.
@@ -40,8 +41,8 @@ struct Bases {
     priv numbers: collector.projection.Numbers
     /// Whether another base stands anywhere than when the numbers were looked at last.
     priv has_other_numbers: bool
-    /// Single registrations whose fuel is another one: the places in `land` and there.
-    priv changed_fuel: Vec<(u32, u32)>
+    /// Single registrations whose room or fuel is another one: the places in `land` and there.
+    priv changed_tanks: Vec<(u32, u32)>
     /// Whether an hour has begun whose frame nobody has said is staged.
     priv is_pending: bool
     priv keys: collector.projection.Keys
@@ -64,7 +65,7 @@ priv const LAND: [engine.memory.Field<engine.parts.StrategicAirManager, engine.m
 
 fn Bases.new() -> Bases {
     Bases {
-        rosters: [], land: [], ships: [], tanks: [], owners: [], picture: collector.raw.Picture.new("AirBaseRegistrations"), refilled: [], is_broken: true, links: [], since: 0, failure: .Some(NOT_READ), changed_rows: [], changed_registrations: [], numbers: collector.projection.Numbers.new(), has_other_numbers: true, changed_fuel: [], is_pending: false
+        rosters: [], land: [], ships: [], tanks: [], owners: [], picture: collector.raw.Picture.new("AirBaseRegistrations"), refilled: [], is_broken: true, links: [], since: 0, failure: .Some(NOT_READ), changed_rows: [], changed_registrations: [], numbers: collector.projection.Numbers.new(), has_other_numbers: true, changed_tanks: [], is_pending: false
         keys: collector.projection.Keys.new(), registration_keys: collector.projection.Keys.new(), reuse: collector.air.Reuse { kept: 0, read: 0 }
     }
 }
@@ -81,7 +82,7 @@ fn Bases.begin(mut bases: Bases, at: collector.projection.At) -> Vec<Place> need
     bases.is_pending = true
     bases.changed_rows.clear()
     bases.changed_registrations.clear()
-    bases.changed_fuel.clear()
+    bases.changed_tanks.clear()
     bases.refilled.clear()
     bases.failure = .None
     bases.reuse = collector.air.Reuse { kept: 0, read: 0 }
@@ -205,7 +206,7 @@ priv fn Bases.gone(mut bases: Bases, id: u64, is_on_ship: bool) {
 
 /// Takes the bases that were read, in the order of `wanted`, and reads what nobody vouches for.
 ///
-/// It costs a whole read for each base on a ship, and 16 bytes for each country at each base on land, copied 64 at a time. It leaves `read` empty.
+/// It costs a whole read for each base on a ship, and 24 bytes for each country at each base on land, copied 64 at a time. It leaves `read` empty.
 fn Bases.finish(mut bases: Bases, at: collector.projection.At, wanted: [Place], mut read: Vec<Read>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     if bases.failure.is_some() { return }
     let next: u64 = 0
@@ -286,7 +287,7 @@ fn Bases.take_ships(mut bases: Bases, move ships: Vec<Base>) {
     bases.ships = move ships
 }
 
-/// Notes where the fuel of all planes on land is.
+/// Notes where the room and the fuel of all planes on land are.
 priv fn Bases.list_tanks(mut bases: Bases) {
     let before = std.mem.take(mut bases.tanks)
     bases.owners.clear()
@@ -299,11 +300,11 @@ priv fn Bases.list_tanks(mut bases: Bases) {
     }
     if bases.tanks != before { bases.picture.forget() }
 }
-priv const TANK: engine.memory.Shape<engine.parts.CountryAirContainer> = engine.memory.Shape.new([engine.parts.CountryAirContainer.FUEL_DEMAND_RAW.part(), engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.part()])
+priv const TANK: engine.memory.Shape<engine.parts.CountryAirContainer> = engine.memory.Shape.new([engine.parts.CountryAirContainer.CAPACITY_RAW.part(), engine.parts.CountryAirContainer.FUEL_DEMAND_RAW.part(), engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.part()])
 /// So many tanks are a piece. Each lies on a line of its own, and in most hours of a war a few dozen of thousands are other ones.
 priv const TANKS_AT_ONCE: u64 = 32
 priv fn some_tanks(tanks: [u64], key: u64) -> [u64] { tanks[key * TANKS_AT_ONCE..std.num.min((key + 1) * TANKS_AT_ONCE, tanks.len())] }
-/// Compares the fuel of all planes on land. The pieces of which `tell` has to look at the bytes: all when `wants_all`.
+/// Compares the room and the fuel of all planes on land. The pieces of which `tell` has to look at the bytes: all when `wants_all`.
 priv fn look_at_tanks(mut picture: collector.raw.Picture, tanks: [u64], wants_all: bool) -> Vec<u64> needs { engine.memory.Memory } {
     let count = (tanks.len() + TANKS_AT_ONCE - 1) / TANKS_AT_ONCE
     let refilled: Vec<u64> = []
@@ -316,28 +317,36 @@ priv fn look_at_tanks(mut picture: collector.raw.Picture, tanks: [u64], wants_al
     }
     if wants_all { [key for key in 0..count] } else { refilled }
 }
-/// One number of the two may be missing alone.
+/// Each of the numbers may be missing alone.
 priv fn take_tanks(mut log: collector.raw.Log, tanks: [u64]) needs { engine.memory.Memory } {
     let taken = log.take_rows(tanks, TANK.parts, TANK.stride, collector.air.LACKS)
     for tank in tanks[taken.whole..] { for part in TANK.parts { let _ = log.take(tank + part.from, part.length, collector.air.LACKS) } }
 }
-/// Puts the fuel into the rows, from the copies, and notes which differ.
-priv fn Bases.take_fuel(mut bases: Bases) fails { engine.memory.Refused } {
+/// Puts the room and the fuel into the rows, from the copies, and notes which differ. A base whose room can't be read is read whole in the next hour, and refuses its table until then.
+priv fn Bases.fill_in(mut bases: Bases) fails { engine.memory.Refused } {
     for key in std.mem.take(mut bases.refilled) {
         let tanks = some_tanks(bases.tanks, key).to_vec()
         let log = bases.picture.open(key)?
-        let fuel: Vec<(record.rows.Recorded<Option<i64>>, record.rows.Recorded<Option<i64>>)> = Vec.with_capacity(tanks.len())
+        let filled: Vec<(Option<i64>, record.rows.Recorded<Option<i64>>, record.rows.Recorded<Option<i64>>)> = Vec.with_capacity(tanks.len())
         provide { engine.memory.Memory.Kept(log) } {
             let read = engine.memory.gather(move tanks, TANK)
-            for i in 0..read.len() { fuel.push((.Value(read.read(i, engine.parts.CountryAirContainer.FUEL_DEMAND_RAW)), .Value(read.read(i, engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW)))) }
+            for i in 0..read.len() { filled.push((read.read(i, engine.parts.CountryAirContainer.CAPACITY_RAW), .Value(read.read(i, engine.parts.CountryAirContainer.FUEL_DEMAND_RAW)), .Value(read.read(i, engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW)))) }
         }
-        for i in 0..fuel.len() {
+        for i in 0..filled.len() {
             let owner = bases.owners[key * TANKS_AT_ONCE + i]
             let (base, one) = (owner.0.to_u64(), owner.1.to_u64())
-            if bases.land[base].registrations[one].fuel_demand_raw == fuel[i].0 && bases.land[base].registrations[one].fuel_allocated_raw == fuel[i].1 { continue }
-            bases.land[base].registrations[one].fuel_demand_raw = fuel[i].0
-            bases.land[base].registrations[one].fuel_allocated_raw = fuel[i].1
-            bases.changed_fuel.push(owner)
+            let (room, demand, allocated) = filled[i]
+            let .Some(capacity_raw) = room else {
+                bases.land[base].no_registrations = .Some("air base container capacity unreadable")
+                bases.is_broken = true
+                continue
+            }
+            let row: view record.tables.domains.air.AirBaseRegistrationRow = bases.land[base].registrations[one]
+            if row.capacity_raw == capacity_raw && row.fuel_demand_raw == demand && row.fuel_allocated_raw == allocated { continue }
+            bases.land[base].registrations[one].capacity_raw = capacity_raw
+            bases.land[base].registrations[one].fuel_demand_raw = demand
+            bases.land[base].registrations[one].fuel_allocated_raw = allocated
+            bases.changed_tanks.push(owner)
         }
     }
 }
@@ -361,9 +370,9 @@ struct Told {
 }
 fn Bases.tell(mut bases: Bases, at: collector.projection.At, stretch: collector.projection.Stretch) -> Told {
     // Also when the hour has failed for another reason: the next one compares with these bytes, and the rows have to hold them.
-    if (try bases.take_fuel()) is .Err(refused) {
+    if (try bases.fill_in()) is .Err(refused) {
         if bases.failure.is_none() { bases.failure = .Some(refused.why.clone()) }
-        // What the rows say of the fuel is nobody's now.
+        // What the rows say of the room and the fuel is nobody's now.
         bases.picture.forget()
     }
     let are_single = bases.failure.is_none() && bases.are_single()
@@ -418,7 +427,7 @@ priv fn Bases.tell_registrations(mut bases: Bases, moment: collector.projection.
         if !one.is_on_ship { let _ = told.insert(place) }
         for row in bases.at(place, one.is_on_ship).registrations { rows.push(row.clone()) }
     }
-    for (base, one) in bases.changed_fuel {
+    for (base, one) in bases.changed_tanks {
         // Its base was told whole.
         if told.contains(base) { continue }
         covers.push(collector.projection.Range.one(record.rows.Row.key(bases.land[base.to_u64()].registrations[one.to_u64()])))

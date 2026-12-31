@@ -9,7 +9,7 @@ struct Base {
     source: engine.air.AirBaseRow
     row: record.tables.domains.air.AirBaseRow
     registrations: Vec<record.tables.domains.air.AirBaseRegistrationRow>
-    /// Where the planes of each registration are, whose fuel is read in every hour. 0 where the fuel isn't known.
+    /// Where the planes of each registration are, whose room and fuel are read in every hour. 0 where that isn't known.
     containers: Vec<u64>
     /// The countries of the registrations, by their numbers in the game.
     countries: Vec<u32>

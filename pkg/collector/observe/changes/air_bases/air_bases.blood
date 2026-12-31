@@ -1,4 +1,4 @@
-/// Air bases: who may use them, which wings stand there and how much room there is (Rust: `air_base_carry_changes.rs`). A base is known by the reference that the game
+/// Air bases: who may use them, which wings stand there and how much room there is in all (Rust: `air_base_carry_changes.rs`). How much of it each country has isn't told here: the reader compares it in every hour (`air/bases`). A base is known by the reference that the game
 /// itself gives it, for a pool of wings names its base by that.
 namespace collector.observe.changes.air_bases
 

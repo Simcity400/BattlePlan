@@ -93,9 +93,9 @@ where = "a strike within a strike"
 why = "The app gives the hour up, ours tells both. The game has no such call: its strike doesn't call itself."
 
 [[allowed]]
-where = "AirBases, AirSites: more rows than the app at midnight, never fewer"
+where = "AirSites: more rows than the app at midnight, never fewer; AirBases: none where the app tells of a country's room"
 why = """The game sets the room of every air base for every country once a day (`set_country_pool_capacity`: 15,772 calls at the midnight of the recorded day, none of which changed anything). The app looks up at each call
-what the room was, on the game's thread. Ours only notes the call, so the bases and the countries' sites are read again once a day."""
+what the room was, on the game's thread. Ours only notes the call, so the countries' sites are read again once a day. The bases compare the room with the fuel beside it in every hour (`air/bases`), and no hook tells of it."""
 
 [[allowed]]
 where = "Opinions, DynamicModifiers, CountryCounters, WarGoals: fewer rows than the app, never one whose rows changed"
