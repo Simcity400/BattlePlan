@@ -275,6 +275,12 @@ fn Bodies.forget_exact(mut bodies: Bodies) {
     for own in mut bodies.apart { own.deeds.push(.ForgetExact); return }
     for own in mut bodies.charts { own.given.exact = .None }
 }
+/// How many rows of a log lie above those in sight; 0 for everything else.
+fn Bodies.rows_above(bodies: Bodies) -> u64 {
+    for own in bodies.apart { if !own.is_here { return own.rows_above } }
+    for table in bodies.tables { return table.state.above }
+    0
+}
 /// The first row that a log wants from the campaign for where it is scrolled to; 0 for everything else.
 fn Bodies.page_from(bodies: Bodies) -> u64 {
     for own in bodies.apart { if !own.is_here { return own.page_from } }

@@ -34,18 +34,18 @@ struct Asked { sees: Sees, draws: bool, question: Question }
 /// An answer by a digest of what the files hold, where their bytes were compared, and by the size and dates of an installed file. Neither where
 /// nobody can say.
 @derive(Copy, Eq, content.kept.Keep)
-struct State { bytes: Option<[u8; 32]>, dated: Option<[u8; 32]> }
+pub struct State { bytes: Option<[u8; 32]>, dated: Option<[u8; 32]> }
 @derive(Eq, content.kept.Keep)
 struct Answered { asked: Asked, state: State }
 
-const NOBODY_KNOWS: State = State { bytes: .None, dated: .None }
+pub const NOBODY_KNOWS: State = State { bytes: .None, dated: .None }
 priv fn told_state(kind: str, text: [u8]) -> State {
     let all = std.hash.Blake3.new()
     push_field(mut all, kind)
     push_field(mut all, text)
     State { bytes: .Some(all.finish()), dated: .None }
 }
-fn State.is_same(own: State, other: State) -> bool {
+pub fn State.is_same(own: State, other: State) -> bool {
     if own.bytes is .Some(a) && other.bytes is .Some(b) { return a == b }
     own.dated is .Some(a) && other.dated is .Some(b) && a == b
 }
@@ -419,6 +419,36 @@ priv fn Answering.file_asked(own: Answering, asked: Asked) -> Option<Hit> needs 
         .Copy { layer, path } => copy_in(own.layers.mount, own.layers.mount.layers.find_index({ one => copy_owner(one) == layer })?, path)
         _ => .None
     }
+}
+/// The file that these layers answer with, as it was when they were mounted: a read fails where it is another one since. By what it holds where a digest of
+/// that is known, and by where it lies and its size and dates, so that two stacks say the same of the same file.
+pub fn Layers.made_of(layers: Layers, path: str) -> State needs { content.Reading } {
+    let .Some(name) = sanitize(std.bytes.of_str(path)) else { return NOBODY_KNOWS }
+    let .Ok(.Some(hit)) = (try find(layers, name, false)) else { return NOBODY_KNOWS }
+    if hit.fact is .Some(file) { return State { bytes: .Some(layers.mount.packs[0].pieces[file.to_u64()].digest), dated: .None } }
+    let layer: view Layer = layers.mount.layers[hit.layer]
+    let .Some(member) = hit.member else { return NOBODY_KNOWS }
+    let file = layer.inventory.member(member)
+    let stamp = match layer.source { .Archive(_) => layer.inventory.stamp, .Folder(_) => file.stamp }
+    let dated: Option<[u8; 32]> = .None
+    if stamp is .Some(date) {
+        let named = std.hash.Blake3.new()
+        push_field(mut named, layer.path())
+        push_field(mut named, hit.path)
+        push_stamp(mut named, date)
+        dated = .Some(named.finish())
+    }
+    State { bytes: if file.covered && layer.hashed { .Some(file.digest) } else { .None }, dated }
+}
+/// Whether that file is still as it was then.
+pub fn Layers.is_unwritten(layers: Layers, path: str) -> bool needs { content.Reading } {
+    let .Some(name) = sanitize(std.bytes.of_str(path)) else { return false }
+    let .Ok(.Some(hit)) = (try find(layers, name, false)) else { return false }
+    let layer: view Layer = layers.mount.layers[hit.layer]
+    if hit.fact is .Some(_) || !(layer.source is .Folder(_)) { return true }
+    let .Some(member) = hit.member else { return false }
+    let known = layer.inventory.member(member).stamp
+    known is .Some(_) && live_stamp(layer, member) == known
 }
 /// Names the file by its bytes where their digest is known, and by its size and dates where it is installed.
 priv fn Answering.state_of(own: Answering, mount: Mount, hit: Hit, live: Live) -> State needs { content.Reading } {

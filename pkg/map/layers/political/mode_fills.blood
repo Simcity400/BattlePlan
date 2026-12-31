@@ -50,7 +50,7 @@ pub fn ModeFills.build(mut out: ModeFills, given: map.layers.run.LayerGiven) nee
     out.mode = mode.to_owned()
     out.quiet_name = .None
     out.territory.read(given.hour, viewer, given.world.basis().provinces)?
-    out.dominance.read(given.hour, viewer, fills.seas)?
+    if given.is_unproven() { out.dominance.hold_back(fills.seas, map.modes.NOT_PROVEN) } else { out.dominance.read(given.hour, viewer, fills.seas)? }
     read_zoned(given.hour, mut out.zoned)?
     let selected: Option<u32> = if mode.is(.Diplomacy) { given.selected() } else { .None }
     let made = map.modes.PaintGiven { hour: given.hour, viewer, territory: out.territory, dominance: out.dominance, modes: fills.modes, selected }

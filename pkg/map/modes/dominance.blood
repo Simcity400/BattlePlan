@@ -9,6 +9,8 @@ pub struct SeaRules {
     rules: Vec<SeaRule>
     /// How much more than the other side one must have.
     priv ratio: Result<i64, str>
+    /// Files have changed since the recording, and nobody knows what they said then.
+    are_unknown: bool = false
 }
 
 struct SeaRule {
@@ -23,7 +25,9 @@ struct SeaRule {
 /// A rule that cannot be read costs the seas that need it, never the map: `Dominance.refused` has the reason then.
 pub fn SeaRules.of(basis: map.world.Basis) -> SeaRules {
     let ratio = try basis.rules.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")
-    SeaRules.made(basis.provinces, basis.regions, basis.terrain, basis.terrain_rules, move ratio.map_err({ move failure => failure.why.clone() }))
+    let seas = SeaRules.made(basis.provinces, basis.regions, basis.terrain, basis.terrain_rules, move ratio.map_err({ move failure => failure.why.clone() }))
+    seas.are_unknown = basis.mount.definition_gap() is .Some(_)
+    seas
 }
 
 fn SeaRules.made(land: content.map.MapData, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>, terrain: content.script.terrain.TerrainDefinitions, known: content.layers.reach.Catalogue, move ratio: Result<i64, str>) -> SeaRules {
@@ -60,12 +64,15 @@ priv fn least_of(terrain: content.script.terrain.TerrainDefinitions, naval_terra
     .Err("naval terrain ${naval_terrain ?? "ocean"} and executable ocean fallback absent from recorded content")
 }
 
+pub const NOT_PROVEN: str = "the installed files are not compared with the recording's yet."
 /// By strategic region what is laid over its sea.
 pub struct Dominance {
     /// By the place in `SeaRules.regions`. Nobody rules a region whose reason stands in `refused`.
     pub attributes: Vec<record.derive.Attributes>
     /// `region 12 (STRATEGICREGION_12): ..` for each region that is withheld, by its number.
     pub refused: Vec<str>
+    /// Why no sea has a colour, in one line for the user.
+    held_back: Option<str> = .None
     priv claims: Vec<Claim>
     sides: Sides
     priv blockades: Blockades
@@ -111,9 +118,8 @@ pub fn Dominance.wants(mut wanted: map.hour.Wanted) {
 /// itself, and then the layer is built at every hour. It fails only when a column was not named; a table that is not there withholds the
 /// seas instead.
 pub fn Dominance.read(mut dominance: Dominance, hour: map.hour.Hour, viewer: map.reads.Viewer, seas: SeaRules) fails { map.hour.Withheld } {
-    dominance.refused.clear()
-    map.reads.fill(mut dominance.attributes, seas.regions.len(), record.derive.Attributes { control: 0, contested: 0, gradient: .None })
-    for place in 0..seas.regions.len() { dominance.attributes[place].gradient = seas.rules[place].gradient }
+    if seas.are_unknown { return dominance.hold_back(seas, "a mod or the game has changed since the recording, and what its rules for seas were then is unknown.") }
+    dominance.begin(seas)
     dominance.sides.begin(viewer)
     dominance.blockades.is_read = false
     let closed = closed_for(hour)?
@@ -147,6 +153,18 @@ pub fn Dominance.read(mut dominance: Dominance, hour: map.hour.Hour, viewer: map
             .Err(map.hour.Withheld { why }) => dominance.refused.push(told_of_region(seas, place, why))
         }
     }
+}
+
+/// No sea shows who holds it, for want of evidence, and none looks as if it were read.
+pub fn Dominance.hold_back(mut dominance: Dominance, seas: SeaRules, why: str) {
+    dominance.begin(seas)
+    dominance.held_back = .Some("The seas show no holder: $why")
+}
+priv fn Dominance.begin(mut dominance: Dominance, seas: SeaRules) {
+    dominance.refused.clear()
+    dominance.held_back = .None
+    map.reads.fill(mut dominance.attributes, seas.regions.len(), record.derive.Attributes { control: 0, contested: 0, gradient: .None })
+    for place in 0..seas.regions.len() { dominance.attributes[place].gradient = seas.rules[place].gradient }
 }
 
 priv fn told_of_region(seas: SeaRules, place: u64, why: str) -> str {
@@ -222,7 +240,7 @@ priv fn share_of(numerator: i64, denominator: i64) -> i64 fails { map.hour.Withh
 }
 
 /// The app's one line about all that is withheld.
-pub fn Dominance.warning(dominance: Dominance) -> Option<str> { if dominance.refused.is_empty() { .None } else { .Some("Naval dominance FX withheld for ${dominance.refused.len()} strategic regions: ${std.text.join(dominance.refused, "; ")}") } }
+pub fn Dominance.warning(dominance: Dominance) -> Option<str> { if dominance.held_back is .Some(line) { .Some(line.clone()) } else if dominance.refused.is_empty() { .None } else { .Some("Naval dominance FX withheld for ${dominance.refused.len()} strategic regions: ${std.text.join(dominance.refused, "; ")}") } }
 
 /// On which side each country stands, worked out once an hour for those that somebody asks about.
 struct Sides {

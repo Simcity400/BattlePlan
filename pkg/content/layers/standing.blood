@@ -429,7 +429,7 @@ fn Standing.count(standing: Standing, failure: content.Failure) {
     if failure.cause is .NotFound | .Content { return }
     standing.held.with { mut held =>
         held.failed += 1
-        if failure.cause is .System | .Denied | .Unread { held.interrupted = .Some((held.failed, failure.why.clone())) }
+        if failure.is_passing() { held.interrupted = .Some((held.failed, failure.why.clone())) }
     }
 }
 
@@ -450,11 +450,15 @@ priv fn Mount.folders_for(mount: Mount, mods: bool) -> Vec<(str, bool)> {
         for layer in mount.layers {
             if mods && !(layer.role is .Mod | .Visual) { continue }
             if layer.art_unmounted is .Some(_) { continue }
-            match layer.source {
-                .Folder(root) => add_place(mut all, root, true)
-                .Archive(path) => add_place(mut all, folder_above(path), false)
+            let places: Vec<(LayerSource, Option<str>)> = [(layer.source.clone(), layer.descriptor.clone())]
+            if layer.gave_way is .Some(own) { places.push(own.clone()) }
+            for (source, descriptor) in places {
+                match source {
+                    .Folder(root) => add_place(mut all, root, true)
+                    .Archive(path) => add_place(mut all, folder_above(path), false)
+                }
+                if descriptor is .Some(path) { add_place(mut all, held.seen.truly(folder_above(path)), false) }
             }
-            if layer.descriptor is .Some(path) { add_place(mut all, held.seen.truly(folder_above(path)), false) }
         }
         if mods && all.is_empty() { return [] }
         if !mods { for folder in held.seen.broken { add_place(mut all, folder, true) } }
@@ -581,6 +585,8 @@ priv fn look_again(mount: Mount, all: bool, gives_way: bool = false) needs { con
 }
 /// Whether nothing that is made from this mount may be kept: a file changed under it, or one could not be read.
 pub fn Mount.is_unsound(mount: Mount) -> bool { mount.standing.held.with { mut held => held.met is .Some(_) || !held.stale.is_empty() || held.interrupted is .Some(_) } }
+/// Whether what is made from this mount may lack something only because a file didn't answer: a mount made a little later may have it.
+pub fn Mount.may_answer_later(mount: Mount) -> bool { mount.unanswered_since(0) is .Some(_) || mount.layers.any({ layer => layer.is_unread }) }
 /// Whether a file under this mount changed since it was mounted (not merely could not be read).
 pub fn Mount.has_changed(mount: Mount) -> bool { mount.standing.changed.with { flag => flag.load(std.sync.Ordering.Acquire) } }
 /// How many reads have failed. A result is whole only if this is the same before and after it was made.

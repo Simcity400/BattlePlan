@@ -201,6 +201,28 @@ test "a text in the description of a trigger is asked about the battle that the 
     }
 }
 
+test "the title of an event is the one that its conditions choose at that hour, and nobody's where they ask for somebody unknown" {
+    let event = content.events.Event.default()
+    event.titles = script.triggers.sample_items("title = { text = made.other trigger = { NOT = { tag = GER } } } title = { text = made.german trigger = { tag = GER } }")
+    event.descriptions = script.triggers.sample_items("desc = { text = made.from_german trigger = { FROM = { tag = GER } } } desc = { text = made.from_other trigger = { FROM = { NOT = { tag = GER } } } }")
+    let (world, facts, words) = (script.triggers.sample_world(), script.triggers.sample_facts(), script.triggers.sample_words())
+    let (own, names, code) = (Content.empty("english", .Ok(10)), Names.nothing(), script.triggers.Code.new(.Caller))
+    let key_names = content.script.key_names.KeyNames.default()
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [("a", "a")]) catch { _ => { assert false; return } }
+    let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, key_names, localisation, country: 0, viewer: .None }
+    let ger = 1u32
+    for (this, other, title, description) in [(ger, ger + 1, "made.german", "made.from_other"), (ger + 1, ger, "made.other", "made.from_german")] {
+        let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(this)), script.triggers.EventScope.of(.Country(other))])
+        graph.scopes[0].r#from = .Scope(1)
+        assert whole(try texts.event_key(event, true, graph)) == title && whole(try texts.event_key(event, false, graph)) == description
+        // The title doesn't ask who caused it, the description does.
+        graph.occurrence = .Some([.Hour, .Unproven("nobody kept it")])
+        assert whole(try texts.event_key(event, true, graph)) == title && whole(try texts.event_key(event, false, graph)).starts_with("!")
+        graph.occurrence = .Some([.Unproven("nobody kept it"), .Hour])
+        assert whole(try texts.event_key(event, true, graph)).starts_with("!")
+    }
+}
+
 /// A world with a balance of power, at an hour that has the modifiers with these words.
 priv fn with_modifiers(tokens: [u32]) -> script.triggers.World {
     let rows = script.triggers.sample_rows()

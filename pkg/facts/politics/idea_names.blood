@@ -2,7 +2,7 @@
 /// or looks otherwise.
 ///
 /// Rows come and stay, across gaps and loads, so the names of ideas that nobody holds any more are still there for timelines. Which rows a
-/// country has rests on the game's files, so it is worked out once when a line is opened (`IdeaNamesEntry`), out of `IdeaNamings`.
+/// country has rests on the game's files, so it is worked out for whoever asks (`IdeaNamesEntry.told`), out of `IdeaNamings`.
 namespace facts.politics
 
 /// A row by what never changes of it. `tag`: empty for the row that stands for all.
@@ -15,28 +15,56 @@ struct NamedAs { run: u32, look: u32, hour: i32, is_shared: bool }
 @derive(Copy)
 struct NameStep { hour: i32, row: u32, says: NamedAs }
 /// All rows that there are by the end of a run, in the order in which they are shown, what each said when the run began, and what changed in it.
-pub struct IdeaNamesEntry { rows: Vec<NamedIdea>, start: Vec<Option<NamedAs>>, steps: Vec<NameStep> }
+struct NamesTold { rows: Vec<NamedIdea>, start: Vec<Option<NamedAs>>, steps: Vec<NameStep> }
+/// The hours of a run that count for a line, `until` that of the hour which it hands over.
+@derive(Copy, Eq)
+struct NamedRun { run: u32, from: i32, until: i32 }
+/// The runs of a line up to one of them. What they tell is worked out for whoever asks, and for the countries that they ask about: with those of all countries, in each run of a long campaign anew, it was the dearest thing on some pages.
+@derive(Eq)
+pub struct IdeaNamesEntry { runs: Vec<NamedRun> }
+/// What was told last, for the next question about the same countries. `slots`: nothing for all.
+pub struct IdeaNamesKept { entry: IdeaNamesEntry, slots: Option<Vec<u32>>, told: NamesTold }
 
 fn namings_of(found: [facts.all.Found], run: u32) -> Option<view IdeaNamings> {
     let .Some(at) = facts.all.place_of_run(found, run) else { return .None }
     facts.all.lent(found[at].idea_names)
 }
 /// A line that begins with a run, told from hour `from` on.
-pub fn IdeaNamesEntry.first(run: u32, from: i32, found: [facts.all.Found]) -> IdeaNamesEntry needs { facts.kit.Content } { entry_of_names([], [], run, from, found) }
+pub fn IdeaNamesEntry.first(run: u32, from: i32) -> IdeaNamesEntry { IdeaNamesEntry { runs: [NamedRun { run, from, until: std.i32.MAX }] } }
 /// Everything that was named up to the hour that is handed over goes along, also over a gap.
-pub fn IdeaNamesEntry.handed_on(entry: IdeaNamesEntry, over: facts.kit.Handover, into: u32, found: [facts.all.Found]) -> IdeaNamesEntry needs { facts.kit.Content } {
-    let says = entry.at(over.at.hour)
-    let rows: Vec<NamedIdea> = []
-    let start: Vec<Option<NamedAs>> = []
-    for at in 0..says.len() {
-        if says[at] is .None { continue }
-        rows.push(entry.rows[at].clone())
-        start.push(says[at])
+pub fn IdeaNamesEntry.handed_on(entry: IdeaNamesEntry, over: facts.kit.Handover, into: u32) -> IdeaNamesEntry {
+    let runs = entry.runs.clone()
+    let last = runs.len() - 1
+    runs[last].until = over.at.hour
+    runs.push(NamedRun { run: into, from: over.counted_from, until: std.i32.MAX })
+    IdeaNamesEntry { runs }
+}
+/// Goes through all of its runs. `slots`: the countries whose rows are told beside those that stand for all, or nothing for every country.
+fn IdeaNamesEntry.told(entry: IdeaNamesEntry, slots: Option<Vec<u32>>, found: [facts.all.Found]) -> NamesTold needs { facts.kit.Content } {
+    let tags: Option<Set<Vec<u8>>> = if slots is .Some(own) { .Some(entry.tags_of(own, found)) } else { .None }
+    let told = NamesTold { rows: [], start: [], steps: [] }
+    for at in 0..entry.runs.len() {
+        let own = entry.runs[at]
+        let (rows, start): (Vec<NamedIdea>, Vec<Option<NamedAs>>) = ([], [])
+        if at > 0 {
+            let says = told.at(entry.runs[at - 1].until)
+            for row in 0..says.len() { if says[row] is .Some(_) { rows.push(told.rows[row].clone()); start.push(says[row]) } }
+        }
+        told = names_of_run(rows, start, own.run, own.from, tags, found)
     }
-    entry_of_names(rows, start, into, over.counted_from, found)
+    told
+}
+/// How these countries are called in the runs. A row belongs to a tag, and whoever stands in one of the slots has one.
+priv fn IdeaNamesEntry.tags_of(entry: IdeaNamesEntry, slots: [u32], found: [facts.all.Found]) -> Set<Vec<u8>> {
+    let tags: Set<Vec<u8>> = Set.new()
+    for own in entry.runs {
+        let .Some(names) = namings_of(found, own.run) else { continue }
+        for look in names.looks { if look.country is .Some(tag) && std.slice.any(slots, { slot => slot == look.slot }) && !tags.contains(names.texts[tag.to_u64()]) { let _ = tags.insert(names.texts[tag.to_u64()].clone()) } }
+    }
+    tags
 }
 /// What each row says at an hour, or nothing for one that is not there yet.
-priv fn IdeaNamesEntry.at(entry: IdeaNamesEntry, hour: i32) -> Vec<Option<NamedAs>> {
+fn NamesTold.at(entry: NamesTold, hour: i32) -> Vec<Option<NamedAs>> {
     let says = entry.start.clone()
     for step in entry.steps {
         if step.hour > hour { break }
@@ -45,7 +73,7 @@ priv fn IdeaNamesEntry.at(entry: IdeaNamesEntry, hour: i32) -> Vec<Option<NamedA
     says
 }
 /// The hours around one in which no row says anything else.
-priv fn IdeaNamesEntry.held(entry: IdeaNamesEntry, hour: i32) -> record.hour.Held {
+priv fn NamesTold.held(entry: NamesTold, hour: i32) -> record.hour.Held {
     let after = entry.steps.view_of().partition_point({ step => step.hour <= hour })
     record.hour.Held { from: if after > 0 { entry.steps[after - 1].hour } else { std.i32.MIN }, until: if after < entry.steps.len() { entry.steps[after].hour } else { std.i32.MAX } }
 }
@@ -59,11 +87,13 @@ priv struct Naming {
     rows: Vec<NamedIdea>, places: Map<NamedIdea, u64>, start: Vec<Option<NamedAs>>, says: Vec<Option<NamedAs>>, steps: Vec<NameStep>, now: Vec<Option<u32>>
     by_idea_at: Map<u32, u64>, by_idea: Vec<Vec<u64>>, words: Map<u32, Vec<u8>>, shared: Set<u32>, compared: Vec<IdeaLook>, looks: Map<(u32, u32), u64>
     plain_base: Map<Vec<u8>, CachedPlain>, by_tag_bases: Vec<(IdeaLook, str, str)>, tagged_looks: Map<(u64, Option<Vec<u8>>), u64>
+    /// By text of the run: whether it is the tag of a country that is asked for. Nothing: all are.
+    asked: Option<Vec<bool>>
 }
-priv fn entry_of_names(rows: [NamedIdea], start: [Option<NamedAs>], run: u32, from: i32, found: [facts.all.Found]) -> IdeaNamesEntry needs { facts.kit.Content } {
+priv fn names_of_run(rows: [NamedIdea], start: [Option<NamedAs>], run: u32, from: i32, tags: Option<Set<Vec<u8>>>, found: [facts.all.Found]) -> NamesTold needs { facts.kit.Content } {
     let naming = Naming {
         rows: [], places: Map.new(), start: [], says: [], steps: [], now: [], by_idea_at: Map.new(), by_idea: [], words: Map.new(), shared: Set.new()
-        compared: [], looks: Map.new(), plain_base: Map.new(), by_tag_bases: [], tagged_looks: Map.new()
+        compared: [], looks: Map.new(), plain_base: Map.new(), by_tag_bases: [], tagged_looks: Map.new(), asked: .None
     }
     for at in 0..rows.len() {
         let place = naming.place_of(rows[at])
@@ -74,6 +104,7 @@ priv fn entry_of_names(rows: [NamedIdea], start: [Option<NamedAs>], run: u32, fr
         if says.is_shared { let _ = naming.shared.insert(rows[at].idea) }
     }
     let .Some(own) = namings_of(found, run) else { return naming.finish() }
+    if tags is .Some(few) { naming.asked = .Some([few.contains(text) for text in own.texts]) }
     let tag_texts: Vec<Option<str>> = Vec.filled(own.texts.len(), .None)
     // Whoever holds an idea is compared with the row that stands for all when that has changed, and when all of the hour is known.
     let changed: Vec<u32> = []
@@ -115,6 +146,11 @@ priv fn Naming.idea_slot(mut naming: Naming, idea: u32) -> u64 {
 }
 priv fn drop_place(mut list: Vec<u64>, place: u64) { list.retain { held => held != place } }
 priv fn Naming.take(mut naming: Naming, own: IdeaNamings, mut tag_texts: Vec<Option<str>>, event: NameEvent, run: u32, hour: i32, found: [facts.all.Found]) needs { facts.kit.Content } {
+    if event.tag is .Some(tag) && naming.asked is .Some(few) && !few[tag.to_u64()] {
+        // Of others it only counts whether two ideas have the same number.
+        if event.look != NO_LOOK { naming.meet_word(event.idea, own.texts[own.looks[event.look.to_u64()].token.to_u64()].view_of()) }
+        return
+    }
     let place = naming.place_of(NamedIdea { tag: tag_of_text(own, mut tag_texts, event.tag), idea: event.idea, character: event.character })
     if event.look == NO_LOOK {
         naming.now[place] = .None
@@ -252,12 +288,12 @@ priv fn same_opt_bytes(old: [Vec<u8>], a: Option<u32>, new: [Vec<u8>], b: Option
     }
 }
 /// Rows that never came are dropped, and the others stand as they are shown: those for all by idea, then the countries' own by tag, idea and character.
-priv fn Naming.finish(naming: Naming) -> IdeaNamesEntry {
+priv fn Naming.finish(naming: Naming) -> NamesTold {
     let order: Vec<u64> = [at for at in 0..naming.rows.len() if naming.says[at] is .Some(_)]
     order.sort_by { a, b => row_order(naming.rows[a], naming.rows[b].tag, naming.rows[b].idea, naming.rows[b].character) }
     let places: Vec<u32> = [0 for _ in 0..naming.rows.len()]
     for at in 0..order.len() { places[order[at]] = at.to_u32() }
-    IdeaNamesEntry {
+    NamesTold {
         rows: [naming.rows[at].clone() for at in order], start: [naming.start[at] for at in order]
         steps: [NameStep { hour: step.hour, row: places[step.row.to_u64()], says: step.says } for step in naming.steps]
     }
@@ -269,8 +305,15 @@ priv fn numbered(character: Option<u32>) -> u64 { if character is .Some(id) { id
 
 /// The ids of a row: the run and the place of its look, the hour in whose words it is told, whether two ideas share it, the tag, and the character.
 priv const NAME_IDS: u64 = 6
-/// The rows that a line has gathered up to an hour, whatever can be told of the hour itself. It has no figures. `answer.held` says how long it stays.
-pub fn idea_names(at: record.file.RunHour, entry: IdeaNamesEntry) -> facts.kit.Answer {
+/// The rows that a line has gathered up to an hour, whatever can be told of the hour itself: those that stand for all, and those of the countries by which the rows are named (`Which.Named`) or of every country. It has no figures. `answer.held` says how long it stays.
+/// `kept`: what this was told by; it goes back for the next question.
+pub fn idea_names(at: record.file.RunHour, brought: IdeaNamesEntry, which: facts.kit.Which, found: [facts.all.Found], move kept: Option<IdeaNamesKept>) -> (facts.kit.Answer, IdeaNamesKept) needs { facts.kit.Content } {
+    let slots: Option<Vec<u32>> = if which is .Named(own) { .Some(own.clone()) } else { .None }
+    let own = match move kept { .Some(before) if before.slots == slots && before.entry == brought => move before, _ => IdeaNamesKept { entry: brought.clone(), slots: slots.clone(), told: brought.told(slots, found) } }
+    let answer = own.told.answer(at)
+    (move answer, move own)
+}
+priv fn NamesTold.answer(entry: NamesTold, at: record.file.RunHour) -> facts.kit.Answer {
     let answer = facts.kit.Answer.new(at, [])
     answer.held = entry.held(at.hour)
     let says = entry.at(at.hour)

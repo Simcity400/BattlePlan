@@ -2571,7 +2571,7 @@ test "whoever waits ends the plan of a rest also when he comes between its order
         // Somebody asks for the map while room is being checked, before the first read.
         held.orders()
         let around = held.read_if(on, .Ahead) { _ =>
-            held.hurry()
+            held.leave()
             true
         }
         assert around.was_left && !around.is_put_off && held.take(around) is .Some(_)
@@ -2586,9 +2586,9 @@ test "whoever waits ends the plan of a rest also when he comes between its order
         while held.next() is .Some(.Ahead) { let _ = held.take(held.read_if(on, .Ahead) { _ => true }) }
         assert held.next() == .Some(.Runs)
         // He waited before: that is done with. Then he comes again, and nobody has begun yet.
-        held.hurry()
+        held.leave()
         held.orders()
-        held.hurry()
+        held.leave()
         let begun = map.hour.StepBegun.nothing()
         let news = held.read_on_if(on, .Runs, mut begun) { _ => true }
         assert news.was_left && held.take(news) is .Some(_) && held.next() == .Some(.Runs) && !begun.is_nothing()
@@ -2601,7 +2601,7 @@ test "whoever waits ends the plan of a rest also when he comes between its order
         }
         assert asks == 3 && short.is_put_off && !short.was_left && begun.is_nothing() && held.take(short) is .Some(_) && held.next() is .None
         // Ended once more, and nobody waits any more.
-        held.hurry()
+        held.leave()
         assert held.read_on_if(on, .Runs, mut begun) { _ => true }.was_left && !begun.is_nothing()
         held.orders()
         let whole = held.read_on_if(on, .Runs, mut begun) { _ => true }
@@ -2610,7 +2610,7 @@ test "whoever waits ends the plan of a rest also when he comes between its order
         let (ended, steps): (u64, u64) = (0, 0)
         while held.next() is .Some(step) {
             held.orders()
-            if steps % 2 == 0 { held.hurry() }
+            if steps % 2 == 0 { held.leave() }
             let own = held.read_if(on, step) { _ => true }
             assert !own.is_put_off && (steps % 2 == 0 || !own.was_left) && steps < 2_000
             if own.was_left { ended += 1 }
@@ -2619,6 +2619,33 @@ test "whoever waits ends the plan of a rest also when he comes between its order
         }
         // What was left open for him is packed by now.
         assert ended > 0 && held.history.lacks(held.all).is_empty() && !held.wants_open()
+    }
+}
+
+test "a round that wants to end each time, or a picture that lacks its hour, holds no filling up for good: every step gets on" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 })
+        held.defer_holding()
+        held.fill_at_rest(.Some(1_260))
+        let (begun, steps, ended): (map.hour.StepBegun, u64, u64) = (map.hour.StepBegun.nothing(), 0, 0)
+        while held.next() is .Some(step) {
+            held.orders()
+            // Something has come for the still map before anybody has begun, each time.
+            held.end_soon()
+            let news = held.read_on_if(on, step, mut begun) { _ => true }
+            assert !news.is_put_off && steps < 5_000
+            if news.was_left { ended += 1 }
+            assert held.take(news) is .Some(_)
+            steps += 1
+        }
+        assert ended > 0 && held.history.lacks(held.all).is_empty() && begun.is_nothing()
     }
 }
 
@@ -2648,7 +2675,10 @@ test "a step of a play ends when time is stopped or somebody clicks and not befo
         // A picture that lacks its hour ends nothing while time plays, somebody who has clicked does.
         held.orders()
         held.is_missed.ask()
-        assert !held.ends_here()
+        assert !held.ends_here(true)
+        // A round that waits for its end does, once it has got on.
+        held.end_soon()
+        assert held.ends_here(true) && !held.ends_here(false)
         held.leave()
         let clicked = held.read_on_if(on, .Runs, mut begun) { _ => true }
         assert clicked.was_left && !begun.is_nothing() && held.take(clicked) is .Some(_)

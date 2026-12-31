@@ -83,6 +83,29 @@ test "an unreadable event is told by its word, with the reason" {
     }
 }
 
+/// A game whose event has two titles and two descriptions. `chosen`: what its conditions say at the hour 9, `before`: and at the one before.
+layer TwoTitles(chosen: Result<str, str>, before: Result<str, str>): facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked { match key { "made.war" => .Text("The Winter War"), "made.peace" => .Text("A Peace"), _ => .Absent } }
+    fn event(_token: str) -> Result<Option<facts.rules.Event>, str> { .Ok(.Some(facts.rules.Event { title_key: .Err("several"), description_key: .Err("several"), picture: .Ok(.None), option_keys: [], hidden: false, title_keys: ["made.war", "made.peace", "made.nameless"] })) }
+    fn event_text_key(_about: facts.rules.Occurrence, hour: i32, _token: str, _is_title: bool) -> Result<str, str> { if hour == 9 { chosen.clone() } else { before.clone() } }
+}
+test "an event with several titles has the one that held, else all of them, and never its inner name" {
+    let fired = fired_by(.Some(1), 9)
+    provide { TwoTitles(.Ok("made.peace"), .Ok("made.peace")) } {
+        assert event_title("made.1", fired).0.row == facts.shared.plain_text("A Peace") && event_description("made.1", fired, .Unseen).row == facts.shared.plain_text("A Peace")
+        assert event_title("made.1", .None).0.row == text_in_part("The Winter War or A Peace", "several")
+    }
+    // The event itself may have changed what chooses its words.
+    provide { TwoTitles(.Ok("made.peace"), .Ok("made.war")) } {
+        assert event_title("made.1", fired).0.row == text_in_part("The Winter War or A Peace", CHOSEN_WITHIN) && event_description("made.1", fired, .Unseen).row == text_missing(CHOSEN_WITHIN)
+    }
+    for (chosen, before) in [(Result<str, str>.Err("nobody recorded it"), Result<str, str>.Ok("made.peace")), (.Ok("made.peace"), .Err("nobody recorded it"))] { provide { TwoTitles(chosen, before) } {
+        assert event_title("made.1", fired).0.row == text_in_part("The Winter War or A Peace", "nobody recorded it") && event_description("made.1", fired, .Unseen).row == text_missing("nobody recorded it")
+        assert event_description("made.1", fired, .NotShown).row == value.not_applicable(value.Reason.of(NOT_WRITTEN))
+    } }
+    provide { TwoTitles(.Err(facts.rules.NOT_YET), .Ok("made.war")) } { assert event_title("made.1", fired).0.row is .Absent { gap: .Pending, .. } }
+}
+
 test "unknown country appearance and an absent advisor have reasons beside their words" {
     provide { facts.kit.Plain(.Ok(12)) } {
         let country = CountryLook { tag: "GER", slot: 1, known: .Err("missing appearance") }
@@ -143,5 +166,49 @@ test "main7: advisor keeps saved name when localisation has no entry" {
         seen.literal = .Some("real_name")
         let unlocalised = advisor_look("advisor_1", "seat", seen, .None, 1)
         assert unlocalised.name is .Known(kept) && kept.text() == "character_1"
+    }
+}
+
+/// Two runs in which three countries take up ideas and give them up. Two ideas share the number 5, and some looks are told in the words of a country or fill a seat.
+priv fn made_namings(seed: u64, first: i32) -> IdeaNamings {
+    let random = std.rand.seeded(seed)
+    let found = IdeaNamings.nothing()
+    found.texts = [std.bytes.of_str(word).to_vec() for word in ["GER", "ENG", "FRA", "idea_1", "idea_2", "idea_3", "idea_4", "idea_5", "idea_6", "seat", "character_1", "real_name"]]
+    let hour = first
+    for _ in 0..120u64 {
+        hour += random.below(3).to_i32()
+        let (country, idea) = (random.below(3).to_u32(), 1 + random.below(5).to_u32())
+        let is_for_all = random.below(4) == 0
+        if random.below(5) == 0 && !is_for_all { found.events.push(NameEvent { hour, idea, tag: .Some(country), character: .None, look: NO_LOOK }); continue }
+        let token = if idea == 5 && random.below(2) == 0 { 8u32 } else { 2 + idea }
+        let has_seat = random.below(3) == 0
+        found.looks.push(NameLook { token, seat: if has_seat { .Some(9) } else { .None }, own: if has_seat { .Some(10) } else { .None }, literal: if has_seat { .Some(11) } else { .None }, no_characters: .None, no_words: .None, country: .Some(country), slot: country + 1, refused: .None, cosmetic: .None, name_tag: .None, original: .None })
+        let character: Option<u32> = if has_seat && !is_for_all { .Some(40 + country) } else { .None }
+        found.events.push(NameEvent { hour, idea, tag: if is_for_all { .None } else { .Some(country) }, character, look: found.looks.len().to_u32() - 1 })
+    }
+    found
+}
+test "what ideas are called is the same whether it is told for one country or for all, also over a load" {
+    provide { AdvisorWords } {
+        let rows_seen: u64 = 0
+        for seed in 1..12u64 {
+            let found: Vec<facts.all.Found> = [facts.all.Found.nothing(4), facts.all.Found.nothing(5)]
+            found[0].idea_names = .Some(made_namings(seed, 100))
+            found[1].idea_names = .Some(made_namings(seed + 100, 180))
+            let over = facts.kit.Handover { at: record.file.RunHour { run: 4, hour: 190 }, counted_from: 191, whole: true, joined: true, seam: .None }
+            let entry = IdeaNamesEntry.first(4, 100).handed_on(over, 5)
+            let all = entry.told(.None, found)
+            for (slot, tag) in [(1u32, "GER"), (2, "ENG"), (3, "FRA")] {
+                let own = entry.told(.Some([slot]), found)
+                for hour in [191i32, 200, 230, 260, 400] {
+                    let (every, few) = (all.at(hour), own.at(hour))
+                    let wanted: Vec<(str, u32, Option<u32>, Option<NamedAs>)> = [(all.rows[at].tag.clone(), all.rows[at].idea, all.rows[at].character, every[at]) for at in 0..every.len() if every[at] is .Some(_) && (all.rows[at].tag.is_empty() || all.rows[at].tag == tag)]
+                    let had: Vec<(str, u32, Option<u32>, Option<NamedAs>)> = [(own.rows[at].tag.clone(), own.rows[at].idea, own.rows[at].character, few[at]) for at in 0..few.len() if few[at] is .Some(_)]
+                    assert wanted == had
+                    rows_seen += had.len()
+                }
+            }
+        }
+        assert rows_seen > 500
     }
 }

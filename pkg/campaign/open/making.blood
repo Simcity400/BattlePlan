@@ -28,6 +28,9 @@ pub struct Missing {
     pages: record.file.PagesLink = record.file.PagesLink.nowhere()
     taken: u64 = 0
     lines: Vec<record.hour.Line> = []
+    before: YearsBefore = YearsBefore {}
+    /// What the recordings before have told, one or none (`Missing.note_years`).
+    years: Vec<BeforeSave> = []
     /// The one that is shown, by its id.
     line: u64 = 0
     // What the shown page lacks.
@@ -202,7 +205,7 @@ pub fn Missing.only_between(mut missing: Missing, first: i32, last: i32) { missi
 pub fn Missing.nothing(known: Known) -> Missing { Missing { state: 0, revision: known.revision, pages: known.pages } }
 /// Some datasets and orders and nothing else, for whoever waits for them alone.
 fn Campaign.missing_of(campaign: Campaign, shown: Vec<facts.all.Dataset>, orders: Vec<OrdersDue>) -> Missing {
-    let missing = Missing { is_asked: true, state: campaign.state, revision: campaign.recording.container.revision(), pages: campaign.pages.link, taken: campaign.taken, pieces: campaign.taken, shown: shown.clone(), orders: orders.clone(), tenures: campaign.lacks_tenures(), grown: [(own.run, own.goes_on_at()) for own in campaign.grown] }
+    let missing = Missing { is_asked: true, state: campaign.state, revision: campaign.recording.container.revision(), pages: campaign.pages.link, taken: campaign.taken, pieces: campaign.taken, before: campaign.before.clone(), shown: shown.clone(), orders: orders.clone(), tenures: campaign.lacks_tenures(), grown: [(own.run, own.goes_on_at()) for own in campaign.grown] }
     if missing.has_page() || !missing.orders.is_empty() { missing.lines = campaign.lines.clone() }
     if !campaign.lines.is_empty() { missing.line = campaign.lines[campaign.first_line()].id }
     missing.lend(campaign.found, campaign.swept, missing.needed())
@@ -288,6 +291,8 @@ pub fn Missing.go_on_from(mut missing: Missing, move before: Missing) {
     missing.jobs = before.jobs
     let before_pieces = before.pieces
     missing.pieces = std.num.max(missing.pieces, before_pieces)
+    // It hangs on the first hour alone, so a newer save of the same recording knows it too.
+    if missing.years.is_empty() && before.before == missing.before { missing.years = before.years.clone() }
     if before.revision != missing.revision { return }
     let is_same = before.state == missing.state
     let Missing { found, swept, lent, there, absent, flying, landed, given, loads, parted, newest: before_newest, widened: before_widened, .. } = move before
@@ -412,7 +417,7 @@ fn Campaign.has_to_make(campaign: Campaign, dataset: facts.all.Dataset) -> bool 
     (!campaign.is_made(dataset) || !campaign.has_findings(dataset) || campaign.wants.again.contains(dataset)) && !(campaign.is_live() && is_silent_until_end(dataset)) && !campaign.comes_along(dataset)
 }
 /// What the runs hand on for most datasets needs no text of the game's files, so only the others wait for them.
-pub fn Campaign.waits_for_content(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.wants.lacking.contains(dataset) && dataset.descriptor().needs_content }
+pub fn Campaign.waits_for_content(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.is_held_up(dataset) && (dataset.descriptor().needs_content || dataset.goes_over_save()) }
 
 /// One piece that was made.
 pub struct Made {
@@ -716,7 +721,7 @@ priv fn Missing.to_fly_for(mut missing: Missing, on: record.file.Recording, has_
         if runs == 0 && !is_first { continue }
         is_first = false
         room += cost * std.num.max(runs, 1)
-        parts_due.push(PartDue { loads: missing.loads.clone(), beside: together.clone(), at_once: std.num.max(runs, 1), ..own })
+        parts_due.push(PartDue { loads: missing.loads.clone(), before: missing.before.clone(), years: missing.years_for(own.datasets()), beside: together.clone(), at_once: std.num.max(runs, 1), ..own })
     }
     for own in move missing.part_joins_due() {
         let PartJoinDue { due, parts, beside } = move own
@@ -1211,14 +1216,16 @@ fn Missing.take_landed(mut missing: Missing, move landed: Landed) fails { Unmade
         .Held(own) => if what is .Held(due) && state == missing.state { missing.take_held(due, move own) }
         .Join(own) => if what is .Join(due) { missing.take_joined(due, state, move own)? }
         .PartTold(own) => if what is .Part(due) && state == missing.state {
-            let PartTold { found, loads } = move own
+            let PartTold { found, loads, years } = move own
             missing.note_loads(loads)
+            missing.note_years(years)
             let made = missing.piece([.Part(due.for_everybody())])
             missing.landed.push(Made { found: move found, ..move made })
         }
         .PartJoin(own) => if what is .PartJoin(part) && state == missing.state {
-            let PartTold { found, loads } = move own
+            let PartTold { found, loads, years } = move own
             missing.note_loads(loads)
+            missing.note_years(years)
             let made = missing.piece([.Part(part.due)])
             missing.landed.push(Made { found: move found, ..move made })
         }

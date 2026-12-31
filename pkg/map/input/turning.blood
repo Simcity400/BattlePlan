@@ -277,6 +277,8 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     }
     let changed = !is_film && own.carry_out(given, source, now, extent)
     own.choices.options.needs_offers = !own.details.is_empty() || own.clicked is .Some(held) && held.place is .Some(_)
+    own.choices.options.is_unproven = given.world.awaits_proof()
+    own.wants_proof = own.choices.options.is_unproven && given.world.has_mods()
     own.laps.lap(.Controls)
     own.move_eye(given, source, now, wants.keymap)
     let body = own.body(given)

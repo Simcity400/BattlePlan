@@ -39,7 +39,7 @@ fn Light.show(mut light: Light, mut pages: Vec<dash.page.Page>, mut gone: Vec<da
         for page in mut pages {
             let refused = page.send(mut light.store, light.card, mut light.ring, mut light.frame, text)?
             if !refused.is_empty() { fail wgpu.CardFault { why: std.text.join(refused, "; "), lost: false } }
-            page.steps(1, [], mut steps)
+            page.steps(.Some(1), [], mut steps)
         }
         let _ = light.picture.draw(light.card, mut light.ring, mut light.frame, mut light.store, light.with, steps, [], { _, _, _, _ => {} })?
         let sent = light.frame.send(mut light.card, mut light.ring)?

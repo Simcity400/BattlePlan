@@ -53,3 +53,46 @@ test "a name that follows from the state of the world waits for that world, and 
         assert waits.with({ mut own => own.asked }) == 2
     }
 }
+
+priv fn sides(names: facts.kit.Names) -> str { std.text.join([if own is .Some(.Known(side)) { "${side.text()}" } else { "-" } for own in names.texts[2]], ", ") }
+test "of a log that somebody scrolls through no world is read for rows below those in sight, and they get their names when they come there" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    let waits = std.sync.Mutex.new(Waits { asked: 0, read: [], waiting: [] })
+    defer { let _ = std.sync.Mutex.into_inner(move waits) }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Told(waits) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let kept = record.hour.Kept.nothing()
+        let at = record.file.RunHour { run: 1, hour: 6_500 }
+        let answer = facts.kit.Answer.new(at, [])
+        answer.words = ["balance", "GER", "ENG", "FRA", "ITA"]
+        let rows: Vec<facts.kit.PageRow> = []
+        for row in 0..4u32 {
+            answer.keys.push(facts.kit.RowKey { high: 1, low: row.to_u64() })
+            for id in [facts.kit.NameId.Word(0), .Nothing, .Word(row + 1)] { answer.ids.push(id) }
+            rows.push(facts.kit.PageRow { position: 9 - row.to_u64(), run: 1, row, born: 100, id: row.to_u64(), first: row, count: 1, amended: .None })
+        }
+        let page = facts.kit.Page { answer, rows, total: 4, bounded: false, gaps: [], reasons: [], light: .Lit }
+        let ask = facts.kit.PageAsk { limit: 256, is_scrolled: true }
+        let given = Answers.nothing()
+        given.pages.push(GivenPage { dataset: .Politics(.PowerBalance), ask, line: 7, page, book: facts.kit.NameBook.new(), aside: .None })
+        let every = [0u32, 1, 2, 3].to_vec()
+        given.look_at([0], 1, false)
+        assert sides(page_names(on, kept, [], mut given, 0, every)?) == "GER at 6500, -, -, -" && !facts.kit.Content.awaits_worlds()
+        // Asked again nobody asks for what is put off, and none of it goes to whoever searches the log.
+        let asked = waits.with({ mut own => own.asked })
+        assert sides(page_names(on, kept, [], mut given, 0, every)?) == "GER at 6500, -, -, -" && waits.with({ mut own => own.asked }) == asked
+        given.remember_in_index(0, true)
+        assert given.index[0].book.unnamed(given.pages[0].page.answer, every, at) == [1u32, 2, 3]
+        // Two widgets look at it, and the one that shows more counts.
+        given.look_at([0], 3, true)
+        given.look_at([0], 2, true)
+        assert sides(page_names(on, kept, [], mut given, 0, every)?) == "GER at 6500, ENG at 6500, FRA at 6500, -"
+        // Who doesn't scroll sees all.
+        given.pages[0].ask.is_scrolled = false
+        assert sides(page_names(on, kept, [], mut given, 0, every)?) == "GER at 6500, ENG at 6500, FRA at 6500, ITA at 6500"
+    }
+}

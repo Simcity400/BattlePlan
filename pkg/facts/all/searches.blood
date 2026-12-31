@@ -99,6 +99,9 @@ pub fn search_in_steps(on: record.file.Recording, kept: record.hour.Kept, found:
     if rows.is_empty() || due.question.ask.is_unnamed { return .Whole(SearchedPage { is_told, ..out.take_found(due, false) }) }
     let first = seen_first(out.pages[0].page, due.question.ask)
     if first.len() < rows.len() {
+        // Whoever scrolls through it sees no more than these.
+        let ask: view facts.kit.PageAsk = due.question.ask
+        out.look_at([0], ask.offset + (if ask.offset == 0 { 0 } else { 2 * (ask.limit / 4).to_u64() }) + SEEN_FIRST, false)
         let before_first = out.pages[0].book.clone()
         name_what_is_told(on, kept, found, mut out, 0, first)?
         if !has_all() {

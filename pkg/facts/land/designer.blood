@@ -585,14 +585,24 @@ priv fn DesignOrder.of(tables: facts.kit.Tables, owner: u32, ranked: [Candidate]
     DesignOrder { owner, owner_slot: if owner == 0 { 0 } else { canonical(tables, owner) }, slots }
 }
 priv fn DesignOrder.slot(order: DesignOrder, country: u32) -> u32 { if country == 0 { 0 } else if country == order.owner { order.owner_slot } else { order.slots.get_cloned(country) ?? std.u32.MAX } }
-priv fn DesignOrder.same(order: DesignOrder, left: u32, right: u32) -> bool { left == right || (left != 0 && right != 0 && order.slot(left) == order.slot(right)) }
-priv fn DesignOrder.precedes(order: DesignOrder, left: Candidate, right: Candidate) -> bool {
+priv fn DesignOrder.rank(order: DesignOrder, own: Candidate) -> DesignRank { DesignRank { depth: own.depth, upgrades: own.upgrades, maker: (own.creator, order.slot(own.creator)), age: (own.handle >> 32).to_u32() } }
+priv fn DesignOrder.precedes(order: DesignOrder, left: Candidate, right: Candidate) -> bool { order.rank(left).precedes(order.rank(right), (order.owner, order.owner_slot)) }
+
+/// What the game compares two designs of a type by, for the country that lists them. A country is its number and its slot: 0 is nobody, whose slot
+/// is 0, and a number without a slot comes last.
+@derive(Copy, Eq)
+pub struct DesignRank { pub depth: i32, pub upgrades: i32, pub maker: (u32, u32), pub age: u32 }
+/// The more developed type, more upgrades, the owner's own designs, then the later one of one maker or the maker with the lower slot.
+///
+///     let first = rank.precedes(other, (owner, owner_slot))
+pub fn DesignRank.precedes(left: DesignRank, right: DesignRank, owner: (u32, u32)) -> bool {
     if left.depth != right.depth { return left.depth > right.depth }
     if left.upgrades != right.upgrades { return left.upgrades > right.upgrades }
-    let (own_left, own_right) = (order.same(left.creator, order.owner), order.same(right.creator, order.owner))
+    let (own_left, own_right) = (is_same_country(left.maker, owner), is_same_country(right.maker, owner))
     if own_left != own_right { return own_left }
-    if order.same(left.creator, right.creator) { (right.handle >> 32).to_u32() < (left.handle >> 32).to_u32() } else { order.slot(left.creator) < order.slot(right.creator) }
+    if is_same_country(left.maker, right.maker) { left.age > right.age } else { left.maker.1 < right.maker.1 }
 }
+priv fn is_same_country(left: (u32, u32), right: (u32, u32)) -> bool { left.0 == right.0 || (left.0 != 0 && right.0 != 0 && left.1 == right.1) }
 priv fn DesignOrder.compare(order: DesignOrder, left: Candidate, right: Candidate) -> Ordering { if order.precedes(left, right) { .Less } else if order.precedes(right, left) { .Greater } else { .Equal } }
 
 /// A design as the lower estimate of the cost ranks it.

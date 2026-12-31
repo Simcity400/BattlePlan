@@ -26,7 +26,7 @@ priv struct Function {
     /// Its fingerprint is unique, so it is found without a reference to it.
     root: bool
 }
-priv const FUNCTION_COUNT: u64 = 2384
+priv const FUNCTION_COUNT: u64 = FUNCTIONS.len() / 56
 priv fn function_row(index: u64) -> Function {
     let at = index * 56
     let flags = half(FUNCTIONS, at + 52)
@@ -68,7 +68,7 @@ priv struct Vtable {
     /// Many readers stand on this layout, so without it nothing is used.
     veto: bool
 }
-priv const VTABLE_COUNT: u64 = 516
+priv const VTABLE_COUNT: u64 = VTABLES.len() / 24
 priv fn vtable_row(index: u64) -> Vtable {
     let at = index * 24
     Vtable {
@@ -105,7 +105,7 @@ priv enum Section { Text, Rdata, Data }
 
 @derive(Copy)
 priv struct Global { edges: Run, section: Section }
-priv const GLOBAL_COUNT: u64 = 238
+priv const GLOBAL_COUNT: u64 = GLOBALS.len() / 8
 priv fn global_row(index: u64) -> Global {
     let at = index * 8
     let section: Section = match half(GLOBALS, at + 6) { 0 => .Text, 1 => .Rdata, _ => .Data }
@@ -118,7 +118,7 @@ priv enum Target { Function(u64), Global(u64), Vtable(u64), Internal(u32), Insid
 
 @derive(Copy)
 priv struct Check { function: u64, field: u32, end: u32, target: Target }
-priv const CHECK_COUNT: u64 = 10777
+priv const CHECK_COUNT: u64 = CHECKS.len() / 20
 priv fn check_row(index: u64) -> Check {
     let at = index * 20
     let target = word(CHECKS, at + 12)
@@ -142,7 +142,7 @@ priv enum Kind { Code(u64), Vtable(u64), Global(u64) }
 /// A site the rest of the program names with `exe.Rva`.
 @derive(Copy)
 priv struct Key { rva: u32, kind: Kind, name: Run }
-priv const KEY_COUNT: u64 = 2175
+priv const KEY_COUNT: u64 = KEYS.len() / 16
 priv fn key_row(index: u64) -> Key {
     let at = index * 16
     let of = half(KEYS, at + 12)

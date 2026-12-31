@@ -34,6 +34,8 @@ pub struct Library {
     priv moved: std.BTreeMap<settings.paths.Path, Option<LateRead>>
     /// Files that didn't answer in time and are still being read.
     priv reading: std.BTreeSet<settings.paths.Path>
+    /// Whether it has been looked for which files are parts of one campaign, since the list was another one.
+    priv has_parts: bool
     priv mint: settings.machine.Mint
 }
 @derive(Eq, game.json.Serde)
@@ -66,6 +68,8 @@ pub enum LibraryAnswer {
     /// `shelf`: nothing if the list is as it was.
     Looked { token: settings.machine.Token, shelf: Option<Shelf>, spare: Vec<Entry>, reading: Vec<settings.paths.Path> }
     Read { folder: settings.paths.Path, read: Vec<LateRead> }
+    /// Which files are parts of one campaign is as the list says it.
+    Parted { folder: settings.paths.Path }
 }
 /// The whole folder.
 pub fn ListFolder.listed(job: ListFolder, move entries: Vec<Entry>, move reading: Vec<settings.paths.Path>) -> LibraryAnswer { .Listed { token: job.token, shelf: Shelf.of(entries.clone(), job.folder), spare: move entries, reading: move reading } }
@@ -76,11 +80,11 @@ pub fn LookAt.found_nothing(move look: LookAt, move reading: Vec<settings.paths.
 pub const UNREAD: str = "Couldn\u{2019}t read the recordings folder."
 
 pub fn Library.new() -> Library {
-    Library { state: .NoFolder, folder: .None, shelf: Shelf.empty(), spare: .None, edition: 0, looking: .None, moved: std.BTreeMap.new(), reading: std.BTreeSet.new(), mint: settings.machine.Mint.new() }
+    Library { state: .NoFolder, folder: .None, shelf: Shelf.empty(), spare: .None, edition: 0, looking: .None, moved: std.BTreeMap.new(), reading: std.BTreeSet.new(), has_parts: false, mint: settings.machine.Mint.new() }
 }
 /// A copy without what only the next look takes along.
 pub fn Library.light(library: Library) -> Library {
-    Library { state: library.state.clone(), folder: library.folder.clone(), shelf: library.shelf.clone(), spare: .None, edition: library.edition, looking: library.looking, moved: library.moved.clone(), reading: library.reading.clone(), mint: library.mint }
+    Library { state: library.state.clone(), folder: library.folder.clone(), shelf: library.shelf.clone(), spare: .None, edition: library.edition, looking: library.looking, moved: library.moved.clone(), reading: library.reading.clone(), has_parts: library.has_parts, mint: library.mint }
 }
 pub fn Library.state(library: Library) -> view Listing from { library } { library.state }
 pub fn Library.shelf(library: Library) -> view Shelf from { library } { library.shelf }
@@ -92,6 +96,7 @@ pub fn Library.edition(library: Library) -> u64 { library.edition }
 priv fn Library.hold(mut library: Library, move shelf: Shelf, move spare: Option<Vec<Entry>>) {
     library.shelf = move shelf
     library.spare = move spare
+    library.has_parts = false
     library.edition += 1
 }
 /// Whether there is something to show.
@@ -208,6 +213,13 @@ pub fn Library.take(mut library: Library, move answer: LibraryAnswer) -> Option<
             for path in move reading { let _ = library.reading.insert(move path) }
             library.look()
         }
+        .Parted { folder } => {
+            if !(library.folder is .Some(own) && own == folder) { fail .Stale }
+            if library.has_parts || library.looking.is_some() || !(library.state is .Listed) { fail .Unchanged }
+            library.has_parts = true
+            library.edition += 1
+            .None
+        }
         .Read { folder, read } => {
             if !(library.folder is .Some(own) && own == folder) { fail .Stale }
             for late in move read {
@@ -218,6 +230,15 @@ pub fn Library.take(mut library: Library, move answer: LibraryAnswer) -> Option<
             library.look()
         }
     }
+}
+/// What lies before the history that a file opens with. `.None` while nobody knows it: the folder is still being read, or it has another file of the same
+/// campaign and nobody has looked yet how the two belong together.
+pub fn Library.years_before(library: Library, path: settings.paths.Path) -> Option<Years> {
+    let is_known = library.has_parts || library.state is .NoFolder | .Failed { .. }
+    let .Some(entry) = library.shelf.entry_of(path) else { return if is_known { .Some(Years {}) } else { .None } }
+    if entry.part is .Some(part) && part.rule == PART_RULE { return .Some(library.shelf.years_before(path)) }
+    if !entry.id.text.is_empty() && library.shelf.has_another_of(entry) { return if is_known { .Some(Years { is_unclear: true }) } else { .None } }
+    if is_known || !entry.id.text.is_empty() { .Some(Years {}) } else { .None }
 }
 /// Whether the head of this file came late, after the last look had begun.
 priv fn Library.has_read(library: Library, path: settings.paths.Path) -> bool { library.moved.get_view(path) is .Some(late) && late.is_some() }

@@ -315,6 +315,8 @@ fn HourColumns.learn(mut out: HourColumns, other: HourColumns, run: u32) {
 
 /// What a room has read of a run that the history doesn't have: its notes, and the rows of its tables. The whole run has to be read for one hour of it, and behind a jump there several hours are made, each in a room of its own.
 pub struct KnownRun { priv own: RunHistory, priv tables: Vec<RowsOfTable> }
+/// Whether it knows more tables than another one of the same session.
+pub fn KnownRun.tells_more_than(known: KnownRun, other: KnownRun) -> bool { known.own.run == other.own.run && known.tables.len() > other.tables.len() }
 /// Whoever reads the next hour in this room needn't read that again. Whether the file still has it there is asked as ever (`HourColumns.lacks`).
 pub fn Pair.is_told(mut pair: Pair, known: KnownRun) {
     let run = known.own.run

@@ -52,6 +52,8 @@ pub struct Held {
     is_of_rest: std.sync.Atomic<bool>
     /// Whether somebody waits for something else than the step at hand (`leave`). Pictures that lack their hour don't say that: while time plays they do all the time, and this step brings it.
     is_left_for: std.sync.Atomic<bool>
+    /// Whether the round waits for the end of it (`end_soon`).
+    is_round_due: std.sync.Atomic<bool>
     /// Views say here, also while a step is read, which hour they were asked for (the run in the upper half), and from where their camera looks. What is read next begins with what is seen there: whether another
     /// hour, another height or another mode was asked for, it is this one rule.
     asked_hour: std.sync.Atomic<u64>
@@ -315,7 +317,7 @@ priv fn Held.begun(move history: map.hour.History, at: record.file.RunHour, came
     Held {
         history: move history, near: map.hour.Near.nothing(), past: HeldPast.new(), far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
         left: [.Ahead, .Runs, .Columns], first_run: at.run, first_hour: at.hour, asked_hour: std.sync.Atomic.new(packed(at)), asked_heights: std.sync.Atomic.new(packed_heights(camera)), is_missed: record.write.Stop.new(), lacks_hour: std.sync.Atomic.new(false)
-        told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false), rests_until: std.sync.Atomic.new(NO_HOUR), is_of_rest: std.sync.Atomic.new(false), is_left_for: std.sync.Atomic.new(false)
+        told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false), rests_until: std.sync.Atomic.new(NO_HOUR), is_of_rest: std.sync.Atomic.new(false), is_left_for: std.sync.Atomic.new(false), is_round_due: std.sync.Atomic.new(false)
         shown_hour: std.sync.Atomic.new(packed(at)), stride: std.sync.Atomic.new(0u64), moved_at: std.sync.Atomic.new(0u64), begun_at: std.sync.Atomic.new(0u64)
         works_from: std.sync.Atomic.new(0u64), works_to: std.sync.Atomic.new(ANY_HOUR), is_left: std.sync.Atomic.new(false), creeps: std.sync.Atomic.new(false), goes_back: std.sync.Atomic.new(false)
     }
@@ -362,7 +364,7 @@ pub fn Held.fill_at_rest(held: Held, until: Option<i32>) { held.rests_until.stor
 /// Ends the step at hand if it is one of a rest, or one of a play that has stopped: a view that moves needs the computer, and so does the hour at which time was stopped. Another play fills with all of it.
 pub fn Held.gives_way(held: Held) { if held.is_of_rest.load(.Acquire) || held.is_holding_deferred() { held.leave() } }
 /// Whether the step at hand is to end here, so that the next one goes on with it.
-fn Held.ends_here(held: Held) -> bool { held.is_left_for.load(.Acquire) || held.is_of_rest.load(.Acquire) && held.is_missed.is_asked() }
+fn Held.ends_here(held: Held, has_got_on: bool) -> bool { held.is_left_for.load(.Acquire) || has_got_on && (held.is_round_due.load(.Acquire) || held.is_of_rest.load(.Acquire) && held.is_missed.is_asked()) }
 /// Whether time stands, and at another hour: then nobody waits for this one any more.
 fn Held.stands_elsewhere(held: Held, at: record.file.RunHour) -> bool { held.is_holding_deferred() && held.asked_now() != at }
 priv const NO_HOUR: i64 = std.i64.MIN
@@ -480,6 +482,11 @@ priv const MOST_IN_A_DRAG_NS: u64 = 50_000_000
 fn Held.tell_options(held: Held, options: map.layers.run.MapOptions) { if !held.knows(options) { held.hurry() } }
 /// The step at hand ends early: somebody waits for something that can only be asked for behind it.
 pub fn Held.hurry(held: Held) { held.is_missed.ask() }
+/// The round wants to end for something that has come. Nobody waits, but it can't end before the step has: that one gets on by a part of each thread first, also while time plays.
+pub fn Held.end_soon(held: Held) {
+    held.is_round_due.store(true, .Release)
+    held.hurry()
+}
 /// Somebody has clicked, stopped time or gone elsewhere: the step at hand ends wherever it can, also one of a play, and the next one goes on with it.
 pub fn Held.leave(held: Held) {
     held.is_left_for.store(true, .Release)
@@ -614,6 +621,7 @@ pub const ROOM_BESIDE: u64 = 200 << 20
 pub fn Held.orders(held: Held) {
     held.is_of_rest.store(held.is_holding_deferred(), .Release)
     held.is_left_for.store(false, .Release)
+    held.is_round_due.store(false, .Release)
     if held.is_holding_deferred() { held.is_missed.again() }
 }
 /// `leaves`: what stays free beside them.
@@ -686,13 +694,19 @@ pub fn Held.read_if(held: Held, on: record.file.Recording, step: HoldStep, fits:
     let begun = map.hour.StepBegun.nothing()
     held.read_on_if(on, step, mut begun, fits)
 }
+/// As `read_on` without its waits, for whoever has other steps to read meanwhile.
+pub fn Held.read_on_at_once(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+    defer held.is_of_rest.store(false, .Release)
+    held.read_on_if(on, step, mut begun, fits)
+}
 fn Held.read_on_if(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
     begun.keep_for(held.history, on)
     let since = on.container.asked()
-    // All but the runs ask for memory before each of their parts, and there whoever waits ends them too, while time stands.
+    // All but the runs ask for memory before each of their parts, and there somebody who waits ends them. A round or a picture doesn't: they come again and again, and a step that ends before its first section never gets on. Their sign
+    // counts behind a section of each reader (`eras_until`).
     let has_left = std.sync.Atomic.new(false)
     let news = held.step_read(on, step, mut begun, { bytes =>
-        if (step == .Columns || step == .Ahead) && held.ends_here() { has_left.store(true, .Release) }
+        if (step == .Columns || step == .Ahead) && held.ends_here(false) { has_left.store(true, .Release) }
         !has_left.load(.Acquire) && fits(bytes)
     })
     if std.sync.Atomic.into_inner(move has_left) && news.is_put_off {
@@ -740,12 +754,14 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mu
         }
         .Runs => {
             // Whoever waits while time stands ends it (`hurry`), and then it has ended, whatever comes: a play that begins at that moment goes on with it.
+            // Each thread gets on by one part before a round or a picture ends it.
+            let asked = std.sync.Atomic.new(0u64)
             let has_left = std.sync.Atomic.new(false)
             let followed = held.history.follow_if(on, mut begun.runs, fits, { =>
-                if held.ends_here() { has_left.store(true, .Release) }
+                if held.ends_here(asked.fetch_add(1, .Relaxed) >= std.tasks.Tasks.width()) { has_left.store(true, .Release) }
                 has_left.load(.Acquire)
             })
-            let _ = std.sync.Atomic.into_inner(move has_left)
+            let _ = (std.sync.Atomic.into_inner(move has_left), std.sync.Atomic.into_inner(move asked))
             if followed.was_left {
                 news.was_left = true
                 return news

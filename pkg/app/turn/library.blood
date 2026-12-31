@@ -73,10 +73,10 @@ priv fn take_all(folder: str, entries: [std.sys.DirEntry], mut folders: Vec<str>
         match (try seen_by_system(path)) { .Ok(looked) => take(path, looked, mut folders, mut found), .Err(refused) => found.push(unlisted(path, refused)) }
     }
 }
-/// What lies in a folder. A recording of November 2026 that was cut off between its two names has its own again first: nobody would find it otherwise.
+/// What lies in a folder. A recording that was cut off between its two names has its own again first: nobody would find it otherwise.
 priv fn listed(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, sys.opened.Native, sys.places.Native } fails { std.sys.IoError } {
     let entries = std.sys.Fs.list(folder)?
-    if !entries.any({ entry => publish.live.is_under_way(entry.name) }) { return entries }
+    if !entries.any({ entry => publish.live.may_be_nameless(entry.name) }) { return entries }
     let _ = publish.live.give_back_names(folder)
     std.sys.Fs.list(folder)?
 }
@@ -147,7 +147,8 @@ priv fn read_and_answer(move job: settings.library.LibraryEffect, move found: Ve
         }
         for reader in move reading { std.tasks.Task.join_ok(move reader) }
         let parts = parts_found(all, stop)
-        if !parts.is_empty() && !stop.is_asked() { inbox.put(.Library(.Read { folder: folder.clone(), read: move parts })) }
+        // What is new in the list is looked at once more, and then nothing is.
+        if !stop.is_asked() { inbox.put(.Library(if parts.is_empty() { .Parted { folder: folder.clone() } } else { .Read { folder: folder.clone(), read: move parts } })) }
     }
     heads.release()
 }
@@ -192,8 +193,8 @@ priv fn parts_of(entries: [settings.library.Entry], all: [u64], stop: record.wri
     for covered in campaign.open.parts_among(paths, stop) {
         let .Some(own) = covered else { out.push(.None); continue }
         let newest: Option<settings.paths.Path> = if own.of is .Some(place) { .Some(entries[all[place]].path.clone()) } else { .None }
-        let before: Option<settings.library.Before> = if own.before is .Some(held) { .Some(settings.library.Before { path: entries[all[held.at]].path.clone(), branch: held.branch, hour: held.hour, first: held.first, gaps: held.gaps.clone() }) } else { .None }
-        out.push(.Some(settings.library.Part { rule: settings.library.PART_RULE, before, gaps: own.gaps.clone(), first: own.first, last: own.last, opens: own.opens, of: newest, changed: own.changed.clone(), among: all.len().to_u32(), hours: own.hours.clone() }))
+        let before: Option<settings.library.Before> = if own.before is .Some(held) { .Some(settings.library.Before { path: entries[all[held.at]].path.clone(), branch: held.branch, run: held.run, hour: held.hour, first: held.first, gaps: held.gaps.clone() }) } else { .None }
+        out.push(.Some(settings.library.Part { rule: settings.library.PART_RULE, is_unclear: own.is_unclear, before, gaps: own.gaps.clone(), first: own.first, last: own.last, opens: own.opens, of: newest, changed: own.changed.clone(), among: all.len().to_u32(), hours: own.hours.clone() }))
     }
     out
 }
@@ -223,11 +224,7 @@ fn list_folder(key: u64) -> u32 {
     provide { std.sys.SystemFs, sys.files.Native, sys.opened.Native, sys.places.Native, codec.zstd.Library } {
         let own = record.write.Stop.new()
         let found = try walked(folder, own)
-        // What an update left that was cut off with the app or the power, in every folder with recordings.
-        let folders: Vec<str> = []
-        if found is .Ok(files) { for named in files { if game.text.parent_path(named.entry.path.text) is .Some(own_folder) && !folders.any({ known => known == own_folder }) { folders.push(own_folder.clone()) } } }
         let _ = back.send(move found)
-        for own_folder in folders { publish.live.clear_upgrades(own_folder) }
     }
     back.release()
     0

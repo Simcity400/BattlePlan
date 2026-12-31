@@ -61,6 +61,8 @@ pub struct MapOptions {
     pub needs_vision: bool = false
     /// Open raid lists and pending raid clicks need raid offers even above the raid-icon cutoff.
     pub needs_offers: bool = false
+    /// Nobody has compared the files with the recording's yet, so they may have other rules by now (`map.world.World.awaits_proof`).
+    pub is_unproven: bool = false
 }
 
 /// Whether raids are shown at all: their icons, or their arrows with what flies along them.
@@ -69,7 +71,7 @@ fn raids_in(graphics: content.settings.map_display.MapGraphics) -> bool { graphi
 
 /// What a layer can ask of the options, one question for each part.
 @derive(Copy, Eq, std.arena.Ordinal)
-enum Choice { Mode, Country, Fog, Graphics, Sound, Audio, Overlay, PlayerCounters, Selected }
+enum Choice { Mode, Country, Fog, Graphics, Sound, Audio, Overlay, PlayerCounters, Selected, Unproven }
 
 /// Several of them.
 @derive(Copy, Eq)
@@ -87,6 +89,7 @@ fn MapOptions.others(options: MapOptions, before: MapOptions) -> Choices {
         (Choice.Mode, options.mode == before.mode), (Choice.Country, options.country == before.country), (Choice.Fog, options.fog == before.fog)
         (Choice.Graphics, options.graphics == before.graphics), (Choice.Sound, options.sound == before.sound), (Choice.Audio, options.audio == before.audio)
         (Choice.Overlay, options.overlay == before.overlay), (Choice.PlayerCounters, options.player_counters == before.player_counters), (Choice.Selected, options.selected == before.selected)
+        (Choice.Unproven, options.is_unproven == before.is_unproven)
     ] { if !same { bits = bits | choice.bit() } }
     Choices { bits }
 }

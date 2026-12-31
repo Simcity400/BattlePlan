@@ -6,6 +6,7 @@ namespace app.turn
 /// Steps 5 to 9 in one go. After it nothing changes the hour, and `App.draw` only has to send what was built.
 fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.follow_campaigns()
+    a.meet_gaps()
     a.follow_head()
     a.follow_state()
     a.tell_map_cut()
@@ -224,12 +225,11 @@ fn widget_country(state: settings.app.App, held: [Held], placement: settings.pag
 
 /// What stands in the place of the page.
 priv fn App.show_plate(mut a: App) {
-    let plate = app.bars.plate_of(bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said))
+    let plate = app.bars.plate_of(app.bars.Given { unrecorded: a.unrecorded_shown(), ..bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said) })
     a.said.plate = [plate]
 }
 fn plate_key() -> draw.marks.Key { draw.marks.Key.of("plate of the page") }
 fn map_loading_key() -> draw.marks.Key { draw.marks.Key.of("map that loads") }
-fn map_refused_key() -> draw.marks.Key { draw.marks.Key.of("map that does not follow") }
 /// A button of the plate was pressed.
 fn App.hear_plate(mut a: App, mut wishes: Vec<app.bars.Wish>) {
     if a.said.plate.is_empty() { return }
@@ -255,13 +255,11 @@ priv fn App.show_menus(mut a: App, still: MapStill) needs { Drawing } {
     let (window, now, dt) = (a.window_in_points(), a.clock.now, a.clock.dt)
     let map_at = a.map_in_window()
     let loading: Option<ui.controls.Status> = if map_at is .Some(_) { loading_over(a.said.plate[0], a.map_loads(still), a.own.maps.reload_error) } else { .None }
-    let refused: Option<str> = if map_at is .Some(_) { refused_over(a.said.plate[0], loading is .Some(_), a.map_refusal()) } else { .None }
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { provide { campaign.art.Shelved(a.own.art) } {
         let look = a.dress.look(a.design, a.drawings, .Full)
         a.ui.surfaces.begin(look, window, now, dt)
         app.pages.show_plate(mut a.ui.surfaces, plate_key(), a.ui.bars.page_area(), a.said.plate[0], a.ui.is_plate_open, a.state.settings().value().typography.word_wrap)
         if map_at is .Some(area) && loading is .Some(box) { a.ui.surfaces.status(map_loading_key(), area, box) }
-        if map_at is .Some(area) && refused is .Some(why) { app.pages.show_map_refused(mut a.ui.surfaces, map_refused_key(), area, why, look.c().map_notice_inset) }
         if a.state.page() is .Simulator && a.ui.simulator.is_empty() { a.ui.simulator.push(app.simulator.SimulatorPage.new()) }
         for page in mut a.ui.simulator { page.show(mut a.ui.surfaces, simulator_given(a.state, a.own.stage), look, a.ui.bars.page_area()) }
         a.ui.menus.show(mut a.ui.surfaces, menus_given(a.state, a.ui.bars, a.head, a.page))

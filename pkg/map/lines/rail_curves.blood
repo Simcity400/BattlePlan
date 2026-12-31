@@ -136,12 +136,15 @@ fn StripLook.of(lift: f32, level: i32, levels: i32) -> StripLook {
     StripLook { lift, band, next_band: band + 1.0f32 / levels.to_f32() }
 }
 
-/// Adds the strip: two vertices for each point, the first and the last one twice more, so that all strips of a province are one. The answer
-/// is how many points it has.
-fn Curve.put_strip(curve: Curve, look: StripLook, heights: map.base.HeightField, mut out: Vec<[f32; 6]>) -> u64 {
-    if !curve.is_there() { return 0 }
+/// How many points its strip has.
+fn Curve.points(curve: Curve) -> u64 { if curve.is_there() { curve.shares().points() } else { 0 } }
+
+/// Adds the strip, point by point.
+fn Curve.put_strip(curve: Curve, look: StripLook, heights: map.base.HeightField, mut run: HeldRun) {
+    let count = curve.points()
+    if count == 0 { return }
     let shares = curve.shares()
-    let count = shares.points()
+    run.strips.push(HeldStrip { points: count.to_u32(), band: look.band, next_band: look.next_band })
     let repeats = curve.length.round().max(1.0f32)
     for at in 0..count {
         let t = curve.place(shares, at)
@@ -154,21 +157,8 @@ fn Curve.put_strip(curve: Curve, look: StripLook, heights: map.base.HeightField,
         let dz = curve.controls[0][2] * c0 + curve.controls[1][2] * c1 + curve.controls[2][2] * c2 + curve.controls[3][2] * c3
         let aside = unit_of([dz, 0.0f32, -dx])
         let y = rail_height(heights, middle[0], middle[2]) + look.lift
-        let along = t * repeats
         let left = moved(middle, aside, 0.5f32)
         let right = moved(middle, aside, -0.5f32)
-        let first: [f32; 6] = [left[0], y, left[2], 1.0f32, along, look.band]
-        let second: [f32; 6] = [right[0], y, right[2], 1.0f32, along, look.next_band]
-        if at == 0 {
-            out.push(first)
-            out.push(first)
-        }
-        out.push(first)
-        out.push(second)
-        if at + 1 == count {
-            out.push(second)
-            out.push(second)
-        }
+        run.points.push([left[0], left[2], right[0], right[2], y, t * repeats])
     }
-    count
 }

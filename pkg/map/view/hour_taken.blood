@@ -69,7 +69,6 @@ struct HourShown {
     no_names: map.names.Names
     no_signs: map.aircraft.Symbols = map.aircraft.Symbols {}
     no_labels: map.names.GroundTexts
-    no_snow: map.ground.SnowHour = map.ground.SnowHour {}
 }
 
 fn HourShown.new() -> HourShown {

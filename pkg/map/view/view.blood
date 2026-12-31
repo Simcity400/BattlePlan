@@ -437,7 +437,7 @@ pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, wish: 
     let was: view ViewAsked = view_.asked[0]
     let ask = HourAsk {
         options: view_.on_screen[0], camera: view_.heights_of(was.camera, was.target), ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held && !source.held.is_holding_deferred()
-        plays: .Some(Plays { speed: 0.0, position: wish.hour.to_f64(), is_sought: true }), jumps: true, is_aided: true, coming: view_.way.coming()
+        plays: .Some(Plays { speed: 0.0, position: wish.hour.to_f64(), is_sought: true }), jumps: true, grounds: wish.pace.jumps() || view_.slot.has_ground_alone(), is_aided: true, coming: view_.way.coming()
     }
     view_.next.drop_foreseen()
     view_.next.asks(view_.slot, source, ask, false, away)
@@ -446,7 +446,7 @@ pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, wish: 
 pub fn View.ready_hour(view_: View, given: MapGiven, source: Source, wish: AskedHour) -> Option<i32> {
     if view_.on_screen.len() != 1 { return .None }
     let .Some(shown) = view_.shown else { return .None }
-    let at = view_.next.ready(source.line.id, view_.slot.rooms, shown.hour, wish, view_.sought.is_led(wish), { own => own.serves_picture(view_.slot, source.held.history, given.world, view_.on_screen[0]) && !view_.slot.layers.shows_more_than(own.slot.layers) && own.serves_all(view_.next.followers) })?
+    let at = view_.next.ready(source.line.id, view_.slot.rooms, shown.hour, wish, view_.sought.is_led(wish), { own => own.serves_picture(view_.slot, source.held.history, given.world, view_.on_screen[0]) && (own.is_ground || !view_.slot.layers.shows_more_than(own.slot.layers)) && own.serves_all(view_.next.followers) })?
     .Some(view_.next.come[at].at.at.hour)
 }
 /// Whether no hour of this play has come yet.
@@ -482,6 +482,8 @@ fn View.heights_of(view_: View, camera: map.base.Camera, target: Option<map.base
 /// A running view can request missing hour columns from the reader. Films and the first frame wait.
 priv fn View.comes_later(view_: View, pace: Pace) -> bool { view_.shown is .Some(_) && !(pace is .Film { .. }) }
 
+/// Whether only the ground of the hour is there, because a hand pulls the time line.
+pub fn View.has_ground_alone(view_: View) -> bool { view_.slot.has_ground_alone() }
 /// Whether something is still to come that a picture has gone without: then the next one is due at once.
 fn View.waits(view_: View) -> bool { view_.waits_with(view_.slot) }
 fn View.waits_with(view_: View, slot: HourSlot) -> bool { view_.sought.outlasts || view_.lacks_with(slot) }
@@ -626,8 +628,7 @@ priv fn take_ground(given: MapGiven, slot: HourSlot, hour: HourShown, mode: map.
     let snow = taken.is_new(slot, .Snow)
     for own in mut passes.snow {
         if snow || (step.is_other && !step.goes_on) {
-            let lies: view map.ground.SnowHour = if slot.out(.Snow) is .Some(out) { out.snow[0].hour } else { hour.no_snow }
-            own.take(lies, !step.goes_on)
+            if slot.out(.Snow) is .Some(out) { own.take(out.snow[0].hour, !step.goes_on) } else { own.lacks(step.goes_on) }
         }
         own.advance(times.gliding)
     }

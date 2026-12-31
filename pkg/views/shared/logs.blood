@@ -21,7 +21,7 @@ pub struct LogSort { pub choice: str, pub shown: str, pub stored: u8, pub descen
 ///
 /// The slots of the countries over all of the history come from `Known.tenures`, so the page is asked at once.
 pub fn log_ask(options: Options, on: Known, sorts: [LogSort], countries: Option<LogCountries>) -> facts.kit.PageAsk {
-    let ask = facts.kit.PageAsk { limit: LOG_ROWS }
+    let ask = facts.kit.PageAsk { limit: LOG_ROWS, is_scrolled: true }
     ask.sift.search = "${game.text.trim(options.text(SEARCH))}"
     ask.sift.order = log_sort_order(options, on, sorts)
     if countries is .Some(own) {

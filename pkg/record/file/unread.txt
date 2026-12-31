@@ -155,7 +155,7 @@ pkg/map/view/view_drawn.blood View.prepare_figures View.prepare_flat_over View.w
 
 # Kept by the map for a whole history.
 pkg/map/view/held.blood Held.at_first Held.at_first_with: read_still asks the file behind them and gives the load up with the words
-pkg/map/view/held.blood Held.read Held.read_if Held.read_on Held.read_on_if: HeldNews.unread, with which Held.take changes nothing, so the step is read again
+pkg/map/view/held.blood Held.read Held.read_if Held.read_on Held.read_on_at_once Held.read_on_if: HeldNews.unread, with which Held.take changes nothing, so the step is read again
 pkg/map/view/held.blood Held.read_past Held.past_found Held.past_part Held.raids_of: read_past checks Container.answered after all stretches finish. Held.take drops the whole unread step and lacks_past asks again
 pkg/map/view/held.blood Held.anew: none, and read_newer tries it again a second later
 pkg/map/view/held.blood Held.step_read near_of: Held.read_if asks the file behind them
@@ -242,6 +242,7 @@ pkg/app/turn/films.blood App.request_preview: requests an export action only, th
 pkg/app/turn/live.blood App.begin_openings App.fetch_sought App.take_from_lane: queue a map job or pass its MapDone to the still or live map, which checks unread answers
 pkg/app/turn/live.blood App.open_battle: opens graphics resources only and returns wgpu.CardFault
 pkg/app/turn/rounds.blood App.turns_with_found: passes each partial history to the ordinary turn, with HeldNews checking unread steps
+pkg/app/turn/serving.blood App.holds_with: weighs the hours that lie in memory, and reads nothing
 pkg/app/turn/serving.blood App.measure_drag App.serve_on App.settle_after_scrub App.turn_marked: use ordinary turns whose widgets and map report missing reads, and return command errors to the desk
 pkg/app/turn/serving.blood App.surface_look: use the visible map and window replies, including their loading and refusal status
 pkg/app/turn/serving.blood App.wait_presented: waits only for the card and reports a lost device as agent.Failure
@@ -260,6 +261,7 @@ pkg/app/film/studio.blood Errand.run: the same list
 pkg/app/film/command.blood run_reels: hands on how each film ended
 pkg/app/film/reel.blood Bench.begin Bench.encode Bench.feed Bench.feed_both Bench.feed_sample Bench.fill Bench.fill_both Bench.fill_with Bench.find_grounds Bench.hear Bench.looped Bench.measure Bench.measure_loop Bench.measure_video Bench.pack Bench.pack_all Bench.packed_twice Bench.picture Bench.planned Bench.sample_bytes Bench.take_drawn Bench.take_each Bench.video Reel.run guarded made: Ended has the words
 pkg/app/data/data.blood not_opened: the answer of one command, with the words
+pkg/app/data/commands.blood warn_history: it only names what lies beside the recording that is read (Campaign.beside)
 
 # Printed once by a tool of the maintainers.
 apps/cli/main.blood offline: prints the refusal and ends
@@ -376,6 +378,8 @@ pkg/map/view/view.blood View.go View.move_figures View.take_beside View.turn_slo
 pkg/map/view/view_drawn.blood View.begin View.bind_ground View.bind_over View.draw View.note_due View.prepare View.prepare_ground View.send_ground View.tie_over prepare_ground: the layers get Standing.Unreadable for the affected hour only
 pkg/campaign/open/searching.blood Searcher.hold: a column that wasn't read is left out, and whoever asks for it reads the file
 pkg/campaign/open/together.blood parts_among: no answer for a file that could not be read, nor for one that would have to be compared with it
+pkg/campaign/open/over_save.blood counted_before: fails with Refusing, which has the refusal; told_before waits for a silent drive as everybody does, and else the total says that it lacks these years
+pkg/campaign/open/together.blood Campaign.beside: a file beside it that can't be read just then isn't named; the recording that was asked for is read all the same
 pkg/map/view/turn.blood MapGiven.look: the state of the hour says which tables it has; whoever asks for another reads the file
 pkg/record/hour/state.blood Kept.go_to Kept.go_to_seeded Kept.of_hour StateShelf.look StateShelf.look_seeded StateShelf.unpack made_from_seeded: a table that wasn't read has no values there (Planes.standing), and whoever asks for it reads the file
 pkg/record/hour/hours_shelf.blood HoursShelf.look: delegates to StateShelf.look; an unread table has no values there and callers check Container.answered behind it
@@ -397,8 +401,8 @@ pkg/past/charts.blood tell_charts tell_runs Writing.put_logs Writing.put_some: N
 pkg/past/map.blood basis_of sections_of: NotTold, or no section for the run (map.view.told_of_run)
 
 # What an upgrade left beside a recording. Nothing is taken away that could not be read.
-pkg/publish/live/upgrade.blood clear_upgrades clear_upgrade clear_beside: whose says Unknown, and the file stays
-pkg/publish/live/upgrade.blood whose: Unknown says it, and so the file stays
+pkg/publish/live/november_place.blood bring_originals is_of originals_in: one that can't be read stays where it is, and the next save looks again
+pkg/publish/live/placing.blood is_same_campaign old_beside: nobody is told of a file that can't be read, and it stays
 pkg/record/november/file.blood Source.is_newest_of: false, so the old file keeps its name and the upgrade says Changed
 pkg/record/write/tighten.blood was_made_from: false, so whose gives the file a name of its own and takes nothing away
 pkg/record/file/standing.blood standing: none, as for a file that is no recording. Whoever takes files away asks standing_or_why

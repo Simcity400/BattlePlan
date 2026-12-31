@@ -107,6 +107,7 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
         // At a very first opening nobody waits for them: `Basis.keep` finds them.
         .Words => if !layers.mount.is_deferred() { layers.mount.find_words() }
         .Provinces => {
+            if facts.moved_provinces() is .Some(line) { out.warnings.push(line) }
             let (ground, geometry) = facts.kept("provinces", "3", { stack => try read_ground(stack) })?
             out.geometry.push(geometry)
             out.ground.push(ground)
@@ -146,6 +147,11 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
         .Texts => {
             // A visual mod's texts are shown too.
             let language = given.ask.language.clone()
+            if given.before is .Some(old) && old.has_texts_of(layers, given.ask)? {
+                layers.mount.retain_queries(old.mount, content.texts.localisation.piece_name(language))
+                out.texts.push(old.texts.clone())
+                return
+            }
             let read = layers.artwork("map names") { own => try content.texts.localisation.kept(own, language) }
             out.texts.push((move read)?)
         }
@@ -657,7 +663,7 @@ priv fn check_sizes(layers: content.layers.Layers, found: Found) fails { content
     map.base.expect_size("map/rivers.bmp", bitmaps.rivers.width, bitmaps.rivers.height, size)?
 }
 
-fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store, ahead: Option<view Ahead>) -> Contents needs { Loading } fails { content.Failure } {
+fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store, ahead: Option<view Ahead>, before: Option<view Basis> = .None) -> Contents needs { Loading } fails { content.Failure } {
     // Whoever loads asks behind the last part whether a file has changed since the mount was made.
     let layers = all.for_load()
     let keywords = match layers.grammar().keywords {
@@ -666,7 +672,7 @@ fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store,
     }
     let keys = content.settings.read_keys(keywords, ask.user_dir)?
     let decode = keys.texture_decode()
-    let given = BasisGiven { layers, ask, decode, ahead, tilt: (try number(keys, "camera_tilt", content.settings.constructed.CAMERA_TILT)).ok().map({ move own => map.base.stored_tilt(own) }) }
+    let given = BasisGiven { layers, ask, decode, ahead, before, tilt: (try number(keys, "camera_tilt", content.settings.constructed.CAMERA_TILT)).ok().map({ move own => map.base.stored_tilt(own) }) }
     let built_on: Vec<Reader> = [Reader.Rules, .Land, .Provinces, .StackRows]
     let apart: Vec<Reader> = [Reader.Shaders, .Paints, .Models, .Interface, .Paths, .Texts, .Regions, .Adjacencies, .Words]
     let (others, built) = beside({ => std.tasks.par_map_dynamic(apart, 1) { reader => read_first(given, shaders, reader) } }, { => read_built(given, shaders, built_on) })

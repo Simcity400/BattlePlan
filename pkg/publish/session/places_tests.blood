@@ -4,7 +4,7 @@ test "a recording whose upgrade was cut off between its two names is found by th
     provide { std.sys.Host } { provide { publish.Outside } {
         let room = std.r#test.TempDir.with_prefix("nameless")?
         defer std.r#test.TempDir.close_quiet(move room)
-        let (path, second) = (std.path.join(room.path(), "a.battleplan"), std.path.join(room.path(), "a.battleplan.upgrading.old"))
+        let (path, second) = (sys.files.join(room.path(), "a.battleplan"), sys.files.join(room.path(), "a.battleplan.upgrading.old"))
         let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
         publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
         let bytes = std.sys.Fs.read(path)?
@@ -17,9 +17,9 @@ test "a recording whose upgrade was cut off between its two names is found by th
             assert looked is .Err(why) && why.why.contains("a.battleplan.upgrading.old")
         }
         let found = locate(room.path(), publish.made.CAMPAIGN)?
-        assert found is .Some(own) && std.sys.Fs.read(own)? == bytes && publish.live.nameless(room.path()) is .None && std.sys.Fs.read(path)? == bytes
+        assert found is .Some(own) && std.sys.Fs.read(own)? == bytes && publish.live.give_back_names(room.path()) is .None && std.sys.Fs.read(path)? == bytes
         // With other letters it is a recording too.
-        let (large, its_second) = (std.path.join(room.path(), "b.BATTLEPLAN"), std.path.join(room.path(), "b.BATTLEPLAN.upgrading.old"))
+        let (large, its_second) = (sys.files.join(room.path(), "b.BATTLEPLAN"), sys.files.join(room.path(), "b.BATTLEPLAN.upgrading.old"))
         std.sys.Fs.rename(path, its_second)?
         assert locate(room.path(), publish.made.CAMPAIGN)? is .Some(own) && std.sys.Fs.read(own)? == bytes && std.sys.Fs.read(large)? == bytes
         assert locate(room.path(), "0123abcd-0123-4567-89ab-000000000000")? is .None
@@ -39,7 +39,7 @@ test "a folder that was read between the two names is read again" {
     provide { std.sys.Host } { provide { publish.Outside } {
         let room = std.r#test.TempDir.with_prefix("between")?
         defer std.r#test.TempDir.close_quiet(move room)
-        let (path, second) = (std.path.join(room.path(), "a.battleplan"), std.path.join(room.path(), "a.battleplan.upgrading.old"))
+        let (path, second) = (sys.files.join(room.path(), "a.battleplan"), sys.files.join(room.path(), "a.battleplan.upgrading.old"))
         let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
         publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
         std.sys.Fs.rename(path, second)?

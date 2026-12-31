@@ -99,6 +99,61 @@ test "a country's rows are told out of its leaf, though the whole finding lies a
     }
 }
 
+test "a page that is told by a country's part waits for no whole log that nobody makes, whatever of it lies there from before" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        write_governments("r", true)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        let own = Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer own.close()
+        own.want([CHANGES], [])
+        own.prepare([CHANGES])?
+        // Something of the game's files has come, and with it the log has to be told anew: for the page it is its country's part again.
+        own.forget([CHANGES])
+        let _ = own.want_newest([])
+        assert own.want_parts(own.parts_asked(0, page_of(5)))
+        let missing = own.missing()
+        assert missing.shown.is_empty() && missing.parts.len() == 1
+        loop {
+            let piece = make(own.recording, mut missing, record.write.Stop.new()) catch { why => { assert why.text() == ""; return } }
+            let .Some(made) = move piece else { break }
+            let _ = own.take(move made)
+        }
+        // The part is there. Whoever makes things for the page has no other list than that one, so nothing may wait for the whole.
+        let asks = page_of(5)
+        assert !own.want_parts(own.parts_asked(0, asks)) && own.missing().shown.is_empty() && !own.is_made(CHANGES)
+        let (board, searcher) = (Board.nothing(), Searcher.nothing())
+        board.search_beside()
+        board.ask([WidgetAsk { key: 7, time: .Follow, questions: asks }])
+        for _ in 0..3u64 {
+            let _ = own.turn(0, PageHour { hour: 200 }, mut board)
+            if move board.search_job(own, false) is .Some(job) { let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?; assert board.take_search(own, move found) }
+        }
+        assert board.waiting().is_empty() && board.shown(7).body is .Picture
+    }
+}
+test "logs that were put together with the game's files go when more of those come" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        let own = Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer own.close()
+        for run in mut own.recording.runs { run.directory.finished = true }
+        let logs: [facts.all.Dataset] = [.EventChoices, .Decisions]
+        own.want(logs, [])
+        own.prepare(logs)?
+        assert own.has_rows(0, logs)
+        own.renew()
+        for log in logs { assert !own.has_rows(0, [log]) && !own.is_made(log) }
+        own.prepare(logs)?
+        assert own.has_rows(0, logs)
+    }
+}
+
 priv fn hours_of(run: u32) -> (i32, i32) { match run { 0 => (100, 200), 1 => (201, 201), _ => (202, 300) } }
 /// Three runs, each from the hour behind the one before, and by country as well where `is_cut` says so. False where not all of that has its place.
 priv fn write_three(path: str, tables: [record.write.FoundTable], finding: facts.all.Finding, is_cut: bool) -> bool needs { record.write.Writing, std.tasks.Tasks } fails { std.sys.IoError, record.write.NotWritten, record.file.NotOpened } {

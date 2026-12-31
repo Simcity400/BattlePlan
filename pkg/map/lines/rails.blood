@@ -209,25 +209,45 @@ pub struct Bridge {
     pub kind: BridgeKind
 }
 
-/// The strips of a province, and how many stretches of railway it has, how many of them stand nowhere, and how many points they have.
-@derive(Copy)
-pub struct RailRun {
-    /// Place, a 1, and the two numbers of the texture.
-    pub vertices: [[f32; 6]]
-    pub segments: u64
-    pub unanchored: u64
-    pub samples: u64
-}
+/// One strip: how many of the run's points are its own, and between which two lines of the texture it lies.
+@derive(Copy, Eq)
+struct HeldStrip { points: u32, band: f32, next_band: f32 }
 
-/// A province's strips as they are kept.
+/// A province's strips as they are kept, by point and not by vertex: whoever makes hours has those of all railways, and a view makes the vertices of the few that it still sends (`each_vertex`).
 struct HeldRun {
     province: u32 = 0
-    vertices: Vec<[f32; 6]> = []
+    strips: Vec<HeldStrip> = []
+    /// Of all strips one behind the other: where the left edge lies on the map, where the right one, how high both, and how far along the texture.
+    points: Vec<[f32; 6]> = []
+    /// How many stretches of railway it has, and how many of them stand nowhere.
     segments: u64 = 0
     unanchored: u64 = 0
-    samples: u64 = 0
-    /// Tells these vertices from any others, for a view that holds what it drew last.
+    /// Tells these strips from any others, for a view that holds what it drew last.
     stamp: u64 = 0
+}
+/// Two for each point, and the first and the last one of each strip twice more, so that all strips of a province are one.
+fn HeldRun.count(run: HeldRun) -> u64 { run.points.len() * 2 + run.strips.len() * 4 }
+/// Each vertex: place, a 1, and the two numbers of the texture.
+fn HeldRun.each_vertex(run: HeldRun, take: |[f32; 6]|) {
+    let at: u64 = 0
+    for strip in run.strips {
+        let end = at + strip.points.to_u64()
+        for place in at..end {
+            let point = run.points[place]
+            let (first, second): ([f32; 6], [f32; 6]) = ([point[0], point[4], point[1], 1.0f32, point[5], strip.band], [point[2], point[4], point[3], 1.0f32, point[5], strip.next_band])
+            if place == at {
+                take(first)
+                take(first)
+            }
+            take(first)
+            take(second)
+            if place + 1 == end {
+                take(second)
+                take(second)
+            }
+        }
+        at = end
+    }
 }
 
 /// The strips and bridges of an hour: part of the result of the layer Rails.
@@ -238,7 +258,7 @@ pub struct RailStrips {
     /// By province, rising.
     runs: Vec<HeldRun> = []
     bridges: Vec<Bridge> = []
-    /// Room for `make`: the runs of the hour before, by province what differs, and which runs are made anew.
+    /// Room for `make`: the runs of the hour before while it works, by province what differs, and which runs are made anew.
     before: Vec<HeldRun> = []
     differs: Vec<u8> = []
     wanted: Vec<u32> = []
@@ -297,11 +317,10 @@ priv fn RailStrips.begin(mut strips: RailStrips, network: RailNetwork) {
         if first == end { continue }
         while old < strips.before.len() && strips.before[old].province < province { old += 1 }
         let is_held = old < strips.before.len() && strips.before[old].province == province
-        // `runs` holds the runs of two hours ago, whose room is used again.
-        if count == strips.runs.len() { strips.runs.push(HeldRun {}) }
+        strips.runs.push(HeldRun {})
         if is_held {
             std.mem.swap(mut strips.runs[count], mut strips.before[old])
-            // What lies there now is room and no run of the hour before.
+            // What lies there now is no run of the hour before.
             old += 1
         }
         strips.runs[count].province = province
@@ -310,7 +329,7 @@ priv fn RailStrips.begin(mut strips: RailStrips, network: RailNetwork) {
         if is_stale { strips.wanted.push(count.to_u32()) }
         count += 1
     }
-    strips.runs.truncate(count)
+    strips.before.clear()
 }
 
 priv fn RailNetwork.copy_from(mut network: RailNetwork, other: RailNetwork) {
@@ -359,10 +378,9 @@ priv fn RailStrips.compare(mut strips: RailStrips, network: RailNetwork) -> bool
 /// ends.
 priv fn HeldRun.fill(mut run: HeldRun, ways: RailWays, heights: map.base.HeightField, network: RailNetwork) {
     let (first, end) = network.span(run.province)
-    run.vertices.clear()
+    let curves: Vec<(Curve, StripLook)> = []
     run.segments = 0
     run.unanchored = 0
-    run.samples = 0
     let ends_here = end - first == 1 || network.is_source(run.province)
     for at in first..end {
         let a = network.neighbours[at]
@@ -373,7 +391,7 @@ priv fn HeldRun.fill(mut run: HeldRun, ways: RailWays, heights: map.base.HeightF
             run.segments += 1
             let stop = ways.inwards(heights, network, run.province, b)
             if start is .Some(one) && stop is .Some(other) {
-                run.samples += Curve.between(one, other).put_strip(StripLook.of(ways.rules.lift, std.num.min(network.levels[at], network.levels[next]), ways.rules.levels), heights, mut run.vertices)
+                curves.push((Curve.between(one, other), StripLook.of(ways.rules.lift, std.num.min(network.levels[at], network.levels[next]), ways.rules.levels)))
             } else {
                 run.unanchored += 1
             }
@@ -381,12 +399,18 @@ priv fn HeldRun.fill(mut run: HeldRun, ways: RailWays, heights: map.base.HeightF
         if !ends_here { continue }
         run.segments += 1
         if start is .Some(one) && ways.middle(network, run.province) is .Some(middle) {
-            run.samples += Curve.to_middle(one, middle).put_strip(StripLook.of(ways.rules.lift, network.levels[at], ways.rules.levels), heights, mut run.vertices)
+            curves.push((Curve.to_middle(one, middle), StripLook.of(ways.rules.lift, network.levels[at], ways.rules.levels)))
         } else {
             run.unanchored += 1
         }
     }
-    run.stamp = stamp_of(run.vertices)
+    let points: u64 = 0
+    for own in curves { points += own.0.points() }
+    // Just the room that they need: one that grows takes up to twice as much, and all railways lie in the memory of everybody who makes hours.
+    run.points = Vec.with_capacity(points)
+    run.strips = Vec.with_capacity(curves.len())
+    for own in curves { own.0.put_strip(own.1, heights, mut run) }
+    run.stamp = run.stamp_of()
 }
 
 /// Where the railway from a neighbour comes into a province, looking inwards.
@@ -397,10 +421,11 @@ fn RailWays.inwards(ways: RailWays, heights: map.base.HeightField, network: Rail
     .Some(crossing)
 }
 
-/// A number that no other list of vertices is met with: all of their bits, mixed.
-priv fn stamp_of(vertices: Vec<[f32; 6]>) -> u64 {
-    let out = vertices.len().wrapping_mul(0x9e37_79b9_7f4a_7c15)
-    for own in vertices { for at in 0u64..3 { out = stirred(out, own[at * 2].to_bits().to_u64() << 32 | own[at * 2 + 1].to_bits().to_u64()) } }
+/// A number that no other strips are met with: all of their bits, mixed.
+priv fn HeldRun.stamp_of(run: HeldRun) -> u64 {
+    let out = run.points.len().wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    for own in run.strips { out = stirred(stirred(out, own.points.to_u64()), own.band.to_bits().to_u64() << 32 | own.next_band.to_bits().to_u64()) }
+    for own in run.points { for at in 0u64..3 { out = stirred(out, own[at * 2].to_bits().to_u64() << 32 | own[at * 2 + 1].to_bits().to_u64()) } }
     out
 }
 
@@ -429,17 +454,6 @@ priv fn RailStrips.sort_bridges(mut strips: RailStrips) {
     strips.pairs.sort()
     strips.bridges.clear()
     for at in 0..strips.pairs.len() { strips.bridges.push(strips.found[strips.pairs[at].1.to_u64()]) }
-}
-
-/// The strips of a province, or none for one without a railway.
-pub fn RailStrips.run(strips: RailStrips, province: u32) -> Option<RailRun> from { strips } {
-    let (low, high): (u64, u64) = (0, strips.runs.len())
-    while low < high {
-        let middle = (low + high) / 2
-        if strips.runs[middle].province < province { low = middle + 1 } else { high = middle }
-    }
-    if low == strips.runs.len() || strips.runs[low].province != province { return .None }
-    .Some(RailRun { vertices: strips.runs[low].vertices, segments: strips.runs[low].segments, unanchored: strips.runs[low].unanchored, samples: strips.runs[low].samples })
 }
 
 /// The bridges, by the two provinces that each joins.

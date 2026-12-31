@@ -29,6 +29,8 @@ pub linear struct LiveMap {
     last_shown: Option<Shown> = .None
     click: u64 = 0
     clicked: Option<HeldClick> = .None
+    /// The seas wait for the files to be compared, and a mod is reason enough to do it before anybody points at something.
+    wants_proof: bool = false
     details: Vec<map.raids.RaidDetails> = []
     needs_raid_list: bool = false
     card: CardHeld = CardHeld {}
@@ -542,16 +544,22 @@ pub fn LiveMap.bytes(own: LiveMap) -> (u64, u64) { (own.view_[0].bytes(), 0) }
 /// A text that somebody wants on the clipboard: the list of limitations. Taken once.
 pub fn LiveMap.take_copy(mut own: LiveMap) -> Option<str> { std.mem.replace(mut own.copied, .None) }
 /// Shows the list of limitations open or closed (Rust: `diagnostics_open`).
-/// What the windows of states, units and battles show that stand open, the lowest first: for a map that takes the place of this one.
-pub fn LiveMap.open_windows(own: LiveMap) -> Vec<map.reads.combat.Selection> {
-    let out: Vec<map.reads.combat.Selection> = []
-    for slot in [MAIN_WINDOW, AIR_WINDOW] { if own.over[0].windows[slot].is_open() && own.over[0].windows[slot].selection is .Some(one) { out.push(one) } }
+/// A window of a state, a unit or a battle that stands open, and where.
+@derive(Copy)
+pub struct OpenWindow { pub selection: map.reads.combat.Selection, place: map.windows.land_combat.host.WindowPlace }
+/// Those that stand open, the lowest first: for a map that takes the place of this one.
+pub fn LiveMap.open_windows(own: LiveMap) -> Vec<OpenWindow> {
+    let out: Vec<OpenWindow> = []
+    for slot in [MAIN_WINDOW, AIR_WINDOW] { if own.over[0].windows[slot].is_open() && own.over[0].windows[slot].selection is .Some(selection) { out.push(OpenWindow { selection, place: own.over[0].windows[slot].place() }) } }
     out
 }
-/// The windows of the map that this one takes the place of, as they stand now: whoever closed or opened one meanwhile did it there.
-pub fn LiveMap.take_windows(mut own: LiveMap, open: Vec<map.reads.combat.Selection>) {
+/// The windows of the map that this one takes the place of, where they stand now: whoever closed, opened or moved one meanwhile did it there.
+pub fn LiveMap.take_windows(mut own: LiveMap, open: [OpenWindow]) {
     let mine = own.open_windows()
-    for one in mine { if !open.contains(one) { own.over[0].windows[window_of(one)].close() } }
-    for one in open { if !mine.contains(one) { own.open_window(one) } }
+    for one in mine { if !open.any({ other => other.selection == one.selection }) { own.over[0].windows[window_of(one.selection)].close() } }
+    for one in open {
+        if !mine.any({ other => other.selection == one.selection }) { own.open_window(one.selection) }
+        own.over[0].windows[window_of(one.selection)].put(one.place)
+    }
 }
 pub fn LiveMap.open_limits(mut own: LiveMap, is_open: bool) { own.limits.is_open = is_open }

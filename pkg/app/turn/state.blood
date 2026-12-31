@@ -242,8 +242,6 @@ struct Ui {
     announcement: Option<str> = .None
     /// Whether the details of what didn't open stand below it.
     is_plate_open: bool = false
-    /// Why the map didn't show the hour of the timeline when it was drawn last.
-    map_refused: Option<str> = .None
     copied: Option<str> = .None
     wheel: Option<(Wheeling, f64)> = .None
     zoom: Zooming = Zooming {}

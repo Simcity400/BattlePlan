@@ -414,7 +414,7 @@ priv fn picture_of(sources: Sources, query: facts.kit.DesignPicture) -> Result<O
 }
 
 /// The models that a country may choose for a kind of equipment, or for a sub-unit that carries it (some pools are for certain sub-units alone), those that `exists` knows, the best first.
-fn Content.design_models(own: Content, key: str, unit: Option<str>, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>, exists: (str) -> bool) -> Vec<str> fails { content.Refused } {
+fn Content.design_models(own: Content, key: str, unit: Option<str>, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>, exists: (str) -> bool) -> Vec<content.graphics.equipment_graphics.Candidate> fails { content.Refused } {
     own.with_sources({ sources => match (try sources.models(key, unit, place, ideology, culture, exists)) { .Ok(names) => .Ok(names), .Err(halt) => .Err(refusal(halt.why())) } })?
 }
 /// The pictures that it may choose, each once.
@@ -423,12 +423,11 @@ fn Content.design_choices(own: Content, key: str, place: Result<Option<facts.kit
 }
 /// Only the search for one picture ends with something that was found.
 priv fn Halt.why(halt: Halt) -> str { if halt is .Because(why) { why.clone() } else { "the search for a picture ended early" } }
-priv fn Sources.models(sources: Sources, key: str, unit: Option<str>, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>, exists: (str) -> bool) -> Vec<str> fails { Halt } {
+priv fn Sources.models(sources: Sources, key: str, unit: Option<str>, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>, exists: (str) -> bool) -> Vec<content.graphics.equipment_graphics.Candidate> fails { Halt } {
     let held = sources.held()?
     let (context, _) = sources.pool_context(key, place, ideology, culture)?
     context.subunit = unit.clone()
-    let found = held.pools.lookup(context, { name => .Some(held.dlc.contains(name)) }, exists) catch { refused => fail .Because(refused.why.clone()) }
-    [candidate.entity.clone() for candidate in found]
+    held.pools.lookup(context, { name => .Some(held.dlc.contains(name)) }, exists) catch { refused => fail .Because(refused.why.clone()) }
 }
 priv fn Sources.choices(sources: Sources, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) -> Vec<facts.kit.Picture> fails { Halt } {
     let held = sources.held()?

@@ -76,6 +76,10 @@ linear struct Maps {
     /// The place in which the last picture showed the map, and whether it was lent to a battle there; and since when one is on its way to a place (`App.awaits_map_there`).
     up_at: Option<(settings.map.MapSurface, bool)> = .None
     comes_from: Option<f64> = .None
+    /// `App.meet_gaps`.
+    gaps_met: Vec<GapMet> = []
+    /// Where the clock was then.
+    clock_was: f64 = 0.0
     idle_from: Option<f64> = .None
     /// The jump that was seen last (`Maps.follow_jump`).
     seek: u64 = 0
@@ -138,6 +142,8 @@ linear struct Maps {
     /// Its files were read without comparing them, and nobody has said yet that they are the campaign's: if they are others it can tell nothing, and is read once more.
     is_unvouched: bool = false
     replacing: Option<u64> = .None
+    /// The windows that stood open in the map before, for the map of this load.
+    open_again: Option<(u64, Vec<map.input.OpenWindow>)> = .None
     /// Since when, where it is the map of another recording of the same campaign: that one is read only now, and not beside the map before.
     file_from: Option<f64> = .None
     reload_error: Option<str> = .None
@@ -339,9 +345,11 @@ fn App.tell_finding(mut a: App, mount: content.layers.Mount) {
 /// The card was lost while this load was being read, and a film still wants the map: what was made ahead lies on that card, so the load begins anew. A map that only its window wanted has failed with the card
 /// (`App.lose_map`).
 fn Maps.begin_anew_if_lost(mut maps: Maps, load: u64) { if maps.is_card_lost && maps.load == load && maps.is_used() { maps.load += 1 } }
-/// The same map read once more: it begins where this one stands, whose last picture stays until it is there. One that isn't open yet, or still has its loading plate in the picture, keeps the plate.
+/// The same map read once more: it begins where this one stands, whose last picture stays until it is there. One that isn't open yet, or still has its loading plate in the picture, keeps the plate. A window that somebody has opened stands open in it again.
 fn Maps.read_again(mut maps: Maps) {
     if maps.stands() is .Some(now) && !maps.wanted.is_empty() { maps.wanted[0].kept.place = now.drawn_from }
+    // Once more before the map of this load was there: they are still those of the one before.
+    if !maps.live.is_empty() { maps.open_again = .Some((maps.load + 1, maps.live[0].open_windows())) } else if maps.open_again is .Some((of, open)) && of == maps.load { maps.open_again = .Some((maps.load + 1, open.clone())) }
     let has_plate = maps.live.is_empty() || maps.replacing != .Some(maps.load) && maps.live[0].stands().is_loading
     maps.load += 1
     if has_plate { return }
@@ -619,6 +627,7 @@ fn App.take_live(mut a: App, load: u64, move opened: LiveOpened, world: map.worl
             if !a.own.maps.live.is_empty() || !a.own.maps.is_wanted() && !a.own.maps.is_parked { return there.close() }
             let LiveThere { live, over, place, .. } = move there
             a.own.maps.live.push_linear(move live)
+            if std.mem.replace(mut a.own.maps.open_again, .None) is .Some((of, open)) && of == load { a.own.maps.live[0].take_windows(open) }
             let seat = a.own.maps.next_seat()
             a.own.maps.own_seat = seat
             a.own.maps.live[0].sit(seat, false)
@@ -785,17 +794,17 @@ fn App.map_box(a: App) -> Option<MapBox> {
     }
     match a.state.map_place()? {
         .Page => {
-            if !(a.state.page() is .Map) || a.state.map_outside() is .Some(_) { return .None }
-            a.boxed(.Page, page_pixels(a.ui.bars.page_area(), a.dress.scale), shown, is_free && is_own_map(focus), a.state.starting().is_none())
+            if !(a.state.page() is .Map) || a.unrecorded_shown() is .Some(_) { return .None }
+            a.boxed(.Page, page_pixels(a.ui.bars.page_area(), a.dress.scale), held_over(shown, a.state.map_unrecorded(), a.comes_back(.None)), is_free && is_own_map(focus), a.state.starting().is_none())
         }
         .Widget(id) => {
             if !a.is_page_shown() { return .None }
             let spot = a.page.map_spot()?
-            if spot.placement != id || a.outside_in(id) is .Some(_) { return .None }
+            if spot.placement != id || a.unrecorded_in(id) is .Some(_) { return .None }
             let time: settings.pages.TimeMode = if a.state.pages().placement(id) is .Some(own) { own.time.clone() } else { .Follow }
             let last = a.state.campaigns().shown()?.branch.extent.last
             let stands = stands_at(time, last)
-            let own_sample = if stands is .Some(hour) { game.time.Sample { position: hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0, ..shown } } else { shown }
+            let own_sample = if stands is .Some(hour) { game.time.Sample { position: hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0, ..shown } } else { held_over(shown, a.state.map_unrecorded(), a.comes_back(.None)) }
             a.boxed(.Tile, spot.picture, own_sample, is_free && (is_own_map(focus) || focus == .Widget(id)), stands is .None)
         }
         .PopOut => a.popped_box(shown)
@@ -811,12 +820,12 @@ fn App.box_to_open(a: App) -> Option<MapBox> {
 /// Whether somebody looks at the place of a map whose first whole picture is still to come. All that nobody has asked for gives way to it: what the keepers read ahead, and the findings of the pages
 /// that are not shown (`App.datasets`). Nobody gives way to a map that can't be opened. A sweep holds every thread for up to a second and a half, and on four of them the last passes and models of that picture stood behind ten of them.
 fn App.waits_for_map(a: App) -> bool { a.has_map_to_show() && is_map_awaited(a.state.map().is_failed(), a.own.maps.was_whole) && !a.is_map_unseen() }
-/// Whether the map has no picture where it is: the clock stands outside of its campaign, or its place is a widget that is out of sight on its page. It gets no picture there, so whoever waited for one would wait for as long as the page stays where it is: the page's own names and figures behind the comparison of the
+/// Whether the map has no picture where it is: its campaign has no hour for the clock, or its place is a widget that is out of sight on its page. It gets no picture there, so whoever waited for one would wait for as long as the page stays where it is: the page's own names and figures behind the comparison of the
 /// installed files, and an agent for the end of the loading.
 fn App.is_map_unseen(a: App) -> bool {
     match a.state.map_place() {
-        .Some(.Page | .PopOut) => a.state.map_outside() is .Some(_)
-        .Some(.Widget(id)) => a.outside_in(id) is .Some(_) || a.map_box() is .None && a.page.is_map_unseen(a.state.pages().place(), id)
+        .Some(.Page | .PopOut) => a.unrecorded_shown() is .Some(_)
+        .Some(.Widget(id)) => a.unrecorded_in(id) is .Some(_) || a.map_box() is .None && a.page.is_map_unseen(a.state.pages().place(), id)
         _ => false
     }
 }
@@ -1010,7 +1019,7 @@ fn App.fetch_sought(mut a: App, still: MapStill, given: map.view.MapGiven, sourc
     if !a.own.maps.live.is_empty() { a.own.maps.live[0].ends_wait() }
 }
 priv fn App.wait_for_sought(mut a: App, still: MapStill, queue: map.input.MapQueue, signs: MapSigns, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) needs { Drawing } {
-    let is_begun = a.asks_sought(queue, given, source, now)
+    let is_begun = a.asks_sought(still, queue, signs, given, source, now)
     if a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }
     let (pays, beat) = (a.own.maps.live[0].pays_to_wait(a.clock.begun, now, is_begun), if a.is_paced() { a.clock.pace.period } else { 0 })
     while a.own.maps.live[0].awaits_sought() {
@@ -1022,16 +1031,19 @@ priv fn App.wait_for_sought(mut a: App, still: MapStill, queue: map.input.MapQue
         a.take_for_its_map(still, given, move done)
         if a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }
         if !is_begun && !a.own.maps.live[0].awaits_sought() {
-            is_begun = a.asks_sought(queue, given, source, now)
+            is_begun = a.asks_sought(still, queue, signs, given, source, now)
             pays = a.own.maps.live[0].pays_to_wait(a.clock.begun, now, is_begun)
         }
     }
 }
-priv fn App.asks_sought(mut a: App, queue: map.input.MapQueue, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) -> bool {
+priv fn App.asks_sought(mut a: App, still: MapStill, queue: map.input.MapQueue, signs: MapSigns, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) -> bool {
     let wanted = a.own.maps.live[0].sought_job(given, source, now)
     let .Some(own) = move wanted else { return false }
     let job = own
     a.own.maps.asks_along(given, source, mut job)
+    // The figures of the hour that is left would hold this one up.
+    signs.click.ask(true)
+    if a.state.playback() is .Scrubbing(_) && signs.is_reading() { still.leave_step() }
     queue.put(move job)
     true
 }
@@ -1186,12 +1198,6 @@ priv fn App.own_map_first(mut a: App, still: MapStill) needs { Drawing } {
         .Err(fault) => return a.map_fault(fault)
         .Ok(gone) => a.own.maps.needs_draw = gone != .Same
     }
-    let refusal = a.map_refusal()
-    if refusal != a.ui.map_refused {
-        a.ui.map_refused = refusal
-        // This picture is laid out already, and time may stand: the next one says it, or no longer.
-        a.clock.is_due = true
-    }
     a.own.screen[0].end_gpu_ahead()
     if stopped_scrub { source.held.stop_passing() }
     a.own.maps.was_scrubbing = is_scrubbing
@@ -1328,10 +1334,6 @@ fn App.says_map_loading(a: App) -> bool {
     if a.state.map_place() is .Some(.PopOut) { return a.ui.popped.plate is .Nothing && a.ui.popped.surfaces.is_said(plate_key()) }
     a.ui.surfaces.is_said(map_loading_key())
 }
-/// Why a map that is there stands still while the timeline is at another hour.
-fn App.map_refusal(a: App) -> Option<str> { if a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() { .None } else if a.own.maps.live[0].clock_refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }
-/// It is said only of a map that can be seen: not beside a plate in its place, nor while the box over it says that it still loads.
-fn refused_over(plate: app.bars.Plate, is_loading: bool, why: Option<str>) -> Option<str> { if plate is .Nothing && !is_loading { why.clone() } else { .None } }
 /// What lies over a map that is there; nothing beside a plate in its place.
 fn loading_over(plate: app.bars.Plate, loads: Option<str>, reload_error: Option<str> = .None) -> Option<ui.controls.Status> {
     if plate is .Status { .. } { return .None }

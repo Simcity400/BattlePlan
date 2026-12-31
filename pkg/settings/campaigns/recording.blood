@@ -38,6 +38,22 @@ pub struct Branch {
     pub main: bool
     @game.json.Serde(default: true, leave_out: true) pub doubts: Vec<record.records.Doubt> = []
 }
+/// Why a history has nothing at an hour. `Outside`: before or behind all of it, with the hours that it has. `Gap`: nobody recorded then, with the hours of the gap.
+@derive(Copy, Eq)
+pub enum Unrecorded { Outside(game.time.Extent), Gap(game.time.Extent) }
+pub fn Branch.unrecorded(branch: Branch, hour: i32) -> Option<Unrecorded> {
+    let own = branch.extent
+    if hour < own.first || hour > own.last { return .Some(.Outside(own)) }
+    for gap in branch.gaps { if gap.first <= hour && hour <= gap.last { return .Some(.Gap(gap)) } }
+    .None
+}
+/// The recorded hour that tells most of such a one: the nearest, or the last before the gap, or the first behind it for whoever comes `back` into it.
+pub fn Unrecorded.nearest(own: Unrecorded, hour: i32, back: bool = false) -> i32 {
+    match own {
+        .Outside(hours) => std.num.clamp(hour, hours.first, hours.last)
+        .Gap(gap) => if back { gap.last.saturating_add(1) } else { gap.first.saturating_sub(1) }
+    }
+}
 /// A place in the displayed list. Its order differs from the campaign's lines.
 @derive(Copy, Eq)
 pub struct BranchIndex { pub index: u64 }

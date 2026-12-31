@@ -67,8 +67,12 @@ priv struct Known {
     is_moved: bool
     /// Some of its reads found nothing and have no bytes (`Log.have_something`), in `new` and once that is told in the picture.
     has_nothing: bool
+    /// Nothing leads to it any more in this hour (`gives_up`): nobody reads it from then on, and it goes when the hour is settled.
+    is_leaving: bool
     /// Some of its reads are an ordinary reader's, and aren't joined yet (`join_reads`).
     has_noted: bool
+    /// They have been, and its bytes end where the last read does.
+    is_joined: bool
     new: Piece
     /// Of 64 bytes, under the places of the piece as it was found last.
     lines: u32
@@ -148,10 +152,17 @@ pub struct Picture {
     priv next_place: u64
     /// The places in `known` that have something new.
     priv anew: Vec<u32>
+    /// How many reads and bytes each piece has room for in `kept`: one that has become smaller, or as large again, stays where it is.
+    priv rooms: Vec<(u32, u32)>
     /// Reads in `kept` that belong to no piece any more.
     priv dead: u64
     /// Of all pieces of `kept`.
     priv lines: u64
+    /// For `Memory.KeptWhole`, and whether it has the pieces as this hour has them (`prepare_whole`), or as they were when the last one was settled, or can't be used.
+    priv whole: WholeIndex
+    priv indexed: Indexed
+    /// What a walk couldn't read, for the pieces that lack anything (`is_short`).
+    priv failed: Map<u64, Vec<(u64, u64)>>
     /// Pieces that lack something that couldn't be read, so `again` has to look for them.
     priv torn: u64
     /// Counts the hours that were begun.
@@ -167,6 +178,13 @@ pub struct Picture {
     asks_all: bool
     /// `forget` in an hour in which nobody had been asked for yet: all pieces are walked, and who isn't asked for goes, but the list keeps the places.
     priv is_forgotten: bool
+    /// Of a picture whose pieces hang together (`follow`): the key it began with, and whom each piece leads to.
+    priv root: Option<u64>
+    /// Whoever hears that a piece is `.Fresh` lets his readers run over its copy (`Picture.copied`).
+    priv is_copied: bool
+    priv leads: Map<u64, Vec<u64>>
+    /// Places to which nothing leads any more in this hour (`gives_up`).
+    priv leaving: Vec<u64>
     /// The hour that was settled last has dropped pieces because nobody asked for them.
     priv has_dropped: bool
     /// Places, unless `asks_all`.
@@ -184,7 +202,7 @@ pub struct Picture {
 /// `name`: the tables that it is for, as the recording calls them. A refusal says it.
 pub fn Picture.new(name: str) -> Picture {
     Picture {
-        name: name.clone(), places: Map.new(), kept: Store.new(), fresh: Store.new(), idle: 0, list: 0, blocks: [], left: [], is_told: false, in_turns: false, is_beside: false, is_vouched: false, is_doubtful: false, slowly: 0, unasked: [], unheard: [], has_come: false, known: [], free: [], next_place: 0, anew: [], dead: 0, lines: 0, torn: 0, hour: 0, is_begun: false, is_lent: false, met: 0, has_all: false, asks_all: true, is_forgotten: false, has_dropped: false, asked: [], next: .None
+        name: name.clone(), places: Map.new(), kept: Store.new(), fresh: Store.new(), idle: 0, list: 0, blocks: [], left: [], is_told: false, in_turns: false, is_beside: false, is_vouched: false, is_doubtful: false, slowly: 0, unasked: [], unheard: [], has_come: false, known: [], rooms: [], free: [], next_place: 0, anew: [], dead: 0, lines: 0, torn: 0, hour: 0, is_begun: false, is_lent: false, met: 0, has_all: false, root: .None, is_copied: false, leads: Map.new(), leaving: [], failed: Map.new(), whole: WholeIndex.none(), indexed: .Nothing, asks_all: true, is_forgotten: false, has_dropped: false, asked: [], next: .None
         seen: [], cost: PictureCost {}, doubles: false, unlike: [], log: Log.new()
     }
 }
@@ -200,8 +218,8 @@ pub fn Picture.vouched(name: str) -> Picture {
     picture.is_vouched = true
     picture
 }
-/// Within so many hours each piece of a vouched picture is compared, whether anybody was heard or not.
-pub const SLOWLY: u64 = 240
+/// Within so many hours each piece of a vouched picture is compared, whether anybody was heard or not: once a day, and each hour bears its share.
+pub const SLOWLY: u64 = 24
 /// Behind the closed gate and before the pass: those of whom the hooks have told since they were asked last. `.None`: they can't say, and all are compared. A key that nobody has is nothing.
 pub fn Picture.asks_heard(mut picture: Picture, move heard: Option<Vec<u64>>) {
     assert picture.is_vouched && !picture.is_lent
@@ -243,6 +261,12 @@ pub fn Picture.unheard(picture: Picture) -> [u64] from { picture } { picture.unh
 /// The same for a unit that has a rule of its own for what it needn't compare, and has found one that broke it.
 pub fn Picture.breaks_rule(mut picture: Picture, key: u64) { picture.unheard.push(key) }
 
+/// For pieces that stand each for itself and whose readers run over the copy once the gate is open: one in which only numbers are others (`engine.memory.numbers`) is `.Fresh` and not walked.
+pub fn Picture.copied(name: str) -> Picture {
+    let picture = Picture.new(name)
+    picture.is_copied = true
+    picture
+}
 /// For what is due once a day: see the head of this file.
 pub fn Picture.beside(name: str) -> Picture {
     let picture = Picture.new(name)
@@ -254,6 +278,18 @@ pub fn Picture.is_due(mut picture: Picture) {
     assert picture.is_beside && picture.is_begun && !picture.is_lent
     picture.has_come = true
 }
+/// To which pieces this one leads, of a picture whose pieces hang together (`follow`).
+pub fn Picture.led_to(picture: Picture, key: u64) -> Vec<u64> { if picture.leads.get_view(key) is .Some(names) { names.to_vec() } else { [] } }
+/// The keys of all pieces.
+pub fn Picture.keys(picture: Picture) -> Vec<u64> { [known.key for known in picture.known if known.met != 0] }
+/// Behind the pass: whether it has found this piece as it was, and nothing in it is missing.
+pub fn Picture.stands(picture: Picture, key: u64) -> bool {
+    let .Some(place) = picture.places.lookup(key) else { return false }
+    let at = place.to_u64()
+    at < picture.seen.len() && picture.seen[at] == SAME && picture.known[at].met != 0 && !picture.known[at].is_short
+}
+/// Whether there is a piece of this key.
+pub fn Picture.has(picture: Picture, key: u64) -> bool { picture.places.contains(key) }
 /// How many pieces there are.
 pub fn Picture.len(picture: Picture) -> u64 { if picture.is_forgotten { picture.met } else { picture.places.len() } }
 /// What is known of a piece, its place among the keys and what the pass said of it, about.
@@ -296,11 +332,16 @@ priv fn Picture.empties(mut picture: Picture) {
     picture.known.clear()
     picture.free.clear()
     picture.anew.clear()
+    picture.rooms.clear()
     picture.dead = 0
     picture.lines = 0
     picture.torn = 0
+    picture.failed.clear()
+    picture.indexed = .Nothing
     picture.met = 0
     picture.has_all = false
+    picture.leaving.clear()
+    picture.leads.clear()
     picture.next = .None
     picture.seen.clear()
 }
@@ -343,6 +384,7 @@ fn Picture.tells_list(mut picture: Picture, is_new: bool) needs { Comparing } {
     let own: Vec<u8> = []
     for i in 0..picture.anew.len() { picture.join_reads(picture.anew[i].to_u64(), mut own) }
     let gone = picture.unmet()
+    gone.append_copy(picture.leaving)
     if is_new {
         let is_gone: Vec<bool> = Vec.filled(picture.known.len(), false)
         for at in gone { is_gone[at] = true }
@@ -529,6 +571,104 @@ pub fn Picture.again(mut picture: Picture, walk: (u64, mut Log) -> ()) -> Option
     }
     .Some(move others)
 }
+/// **For what hangs together: every piece that somebody can come to from `root`, and only those that differ are touched.** `walk` reads the piece of a key and names the pieces that it leads to; one that nobody has yet is walked at once, and so on until no name is left. Where only taken bytes
+/// differ the piece leads where it led. Answers the pieces that were copied or walked anew, in no order that anybody may rely on. Once in an hour, in place of `piece` and `again`.
+///
+/// Each key is walked once in an hour at most, so names may go round in a circle. A piece to which nothing leads any more goes when the hour is settled, which `prepare_whole` finds out once the gate is open.
+pub fn Picture.follow(mut picture: Picture, root: u64, walk: (u64, mut Log, mut Vec<u64>) -> ()) -> Vec<(u64, Seen)> needs { engine.memory.Memory } {
+    // Whoever is dropped because nobody asked could be led to by a piece that stands and names nobody.
+    assert !picture.has_dropped && !picture.is_beside && !picture.in_turns
+    let names: Vec<u64> = []
+    let leads = std.mem.take(mut picture.leads)
+    picture.root = .Some(root)
+    let leading: Vec<u64> = []
+    let others = picture.again { key, mut log =>
+        lead_on(mut leads, key, mut log, mut names, walk)
+        if log.leads_askers { leading.push(key) }
+    } ?? []
+    names.push(root)
+    let next: u64 = 0
+    while next < names.len() || !leading.is_empty() {
+        if next == names.len() {
+            let led = std.mem.take(mut leading)
+            for key in leads.keys() {
+                let is_asker = if leads.get_view(key) is .Some(own) { own[..].any({ name => led.contains(name) }) } else { false }
+                if !is_asker || !picture.was_left_alone(key) { continue }
+                let _ = picture.walks_now(key) { mut log =>
+                    lead_on(mut leads, key, mut log, mut names, walk)
+                    if log.leads_askers { leading.push(key) }
+                }
+                others.push((key, .Walked))
+            }
+            continue
+        }
+        let key = names[next]
+        next += 1
+        if picture.place_that_stays(key).is_some() { continue }
+        let said = picture.piece(key) { mut log =>
+            lead_on(mut leads, key, mut log, mut names, walk)
+            // Whoever asked for a new one has just been walked himself.
+        }
+        others.push((key, said))
+    }
+    picture.leads = move leads
+    others
+}
+/// Whether a piece that somebody still leads to hasn't been walked in this hour.
+priv fn Picture.was_left_alone(picture: Picture, key: u64) -> bool {
+    let .Some(place) = picture.places.lookup(key) else { return false }
+    let known = picture.known[place.to_u64()]
+    known.met != 0 && !(known.met == picture.hour && known.said == .Walked)
+}
+/// Walks a piece whatever was found of it, also when it was copied in this hour. A comparison that has walked it besides had held it for the same: that was before anybody knew better.
+priv fn Picture.walks_now(mut picture: Picture, key: u64, walk: (mut Log) -> ()) -> Seen needs { engine.memory.Memory } {
+    let at = (picture.places.lookup(key) ?? 0).to_u64()
+    if at < picture.seen.len() { picture.seen[at] = LOOKED }
+    let own = "0x${std.text.fmt_hex_u64(key, 0)} calls itself"
+    if picture.doubles { picture.unlike = [one.clone() for one in picture.unlike if !one.contains(own)] }
+    picture.seen_anew(at, walk)
+}
+/// A walk that couldn't read everything may have broken off before it came to all of them: then the piece leads to those of the hour before as well, and nobody goes because one word couldn't be read for an hour.
+priv fn lead_on(mut leads: Map<u64, Vec<u64>>, key: u64, mut log: Log, mut names: Vec<u64>, walk: (u64, mut Log, mut Vec<u64>) -> ()) {
+    let first = names.len()
+    walk(key, mut log, mut names)
+    let own = names[first..].to_vec()
+    if log.is_short() && leads.get_view(key) is .Some(before) { for name in before[..] { if !own.contains(name) { own.push(name) } } }
+    let _ = leads.insert(key, move own)
+}
+/// Whoever can't be come to from the root any more is gone with this hour.
+priv fn Picture.gives_up(mut picture: Picture) {
+    let .Some(root) = picture.root else { return }
+    let is_led_to: Vec<bool> = Vec.filled(picture.known.len(), false)
+    let next: Vec<u64> = [root]
+    let at: u64 = 0
+    while at < next.len() {
+        let key = next[at]
+        at += 1
+        let .Some(place) = picture.places.lookup(key) else { continue }
+        if is_led_to[place.to_u64()] { continue }
+        is_led_to[place.to_u64()] = true
+        if picture.leads.get_view(key) is .Some(names) { for name in names[..] { next.push(name) } }
+    }
+    // Whoever wasn't met in an hour that walks all goes as one that nobody has asked for, and nobody goes twice: his place would have two owners.
+    let keys = [picture.known[i].key for i in 0..picture.known.len() if picture.is_of_now(i) && !is_led_to[i]]
+    if keys.is_empty() { return }
+    while picture.kept.pieces.len() < picture.known.len() { picture.kept.pieces.push(NOTHING) }
+    let has_new = false
+    for key in keys {
+        let .Some(place) = picture.places.lookup(key) else { continue }
+        let at = place.to_u64()
+        if picture.known[at].met == 0 { continue }
+        has_new = has_new || picture.known[at].has_new
+        // What this hour has found of it goes nowhere.
+        picture.known[at].has_new = false
+        picture.known[at].is_leaving = true
+        picture.leaving.push(at)
+    }
+    picture.leaving.sort()
+    picture.leaving.dedup()
+    if has_new { picture.anew = [at for at in picture.anew if (try picture.leaving.binary_search(at.to_u64())).is_err()] }
+}
 /// Whether the pass has compared all of it and has found every piece as it was. No in the hours of a comparison that walks everything besides, and no when something of it couldn't be read, or when a piece may be missing.
 pub fn Picture.is_quiet(picture: Picture) -> bool {
     if !picture.is_begun || picture.is_lent || !picture.asks_all || picture.doubles || picture.has_dropped || picture.is_forgotten || picture.torn != 0 { return false }
@@ -543,6 +683,7 @@ fn Picture.number_of_hour(picture: Picture) -> u32 { picture.hour }
 /// The places of all pieces that this hour has copied or walked anew, or that are gone, once all were asked for.
 fn Picture.places_changed(picture: Picture) -> Vec<u64> {
     let places = picture.unmet()
+    places.append_copy(picture.leaving)
     for at in picture.anew { places.push(at.to_u64()) }
     places
 }
@@ -550,6 +691,7 @@ fn Picture.places_changed(picture: Picture) -> Vec<u64> {
 fn Picture.place_that_stays(picture: Picture, key: u64) -> Option<u64> {
     let .Some(place) = picture.places.lookup(key) else { return .None }
     let at = place.to_u64()
+    if picture.known[at].is_leaving { return .None }
     if picture.has_all || picture.known[at].met == picture.hour || !picture.asks_all && at < picture.seen.len() && picture.seen[at] == NOT_ASKED { .Some(at) } else { .None }
 }
 /// Nobody asks for any of it in this hour, and all of it stays: for a quiet one, whose part isn't called.
@@ -621,6 +763,8 @@ priv fn Picture.check_walk(mut picture: Picture, at: u64) {
     let count = joined(mut went[..], mut looks[..], mut found[..], mut own)
     went.truncate(count)
     looks.truncate(count)
+    // What the joined reads no longer need isn't kept either (`join_reads`).
+    if known.is_joined { found.truncate(end_of(went)) }
     let (first, end) = (piece.first.to_u64(), (piece.first + piece.count).to_u64())
     let from = if known.has_new { known.new.bytes.to_u64() } else { piece.bytes.to_u64() }
     let bytes = if known.has_new { picture.fresh.bytes[from..from + piece.length.to_u64()] } else { picture.kept.bytes[from..from + piece.length.to_u64()] }
@@ -632,7 +776,7 @@ priv fn Picture.check_walk(mut picture: Picture, at: u64) {
     picture.unlike.push("${picture.name}: 0x${std.text.fmt_hex_u64(known.key, 0)} calls itself $said, and a walk finds something else; read $differs of ${end - first} is the first at another place")
 }
 priv fn Picture.room_for(mut picture: Picture, key: u64) -> u32 {
-    let known = Known { key, met: 0, said: .Walked, faults: 0, is_short: false, has_new: false, is_moved: false, has_nothing: false, has_noted: false, new: NOTHING, lines: 0 }
+    let known = Known { key, met: 0, said: .Walked, faults: 0, is_short: false, has_new: false, is_moved: false, has_nothing: false, is_leaving: false, has_noted: false, is_joined: false, new: NOTHING, lines: 0 }
     let at = picture.known.len().to_u32()
     if picture.free.is_empty() { picture.known.push(known) } else {
         at = picture.free[picture.free.len() - 1]
@@ -668,12 +812,15 @@ priv fn Picture.keep(mut picture: Picture, at: u64) {
     let new = Piece { first: picture.fresh.spans.len().to_u32(), count: picture.log.reads.to_u32(), bytes: picture.fresh.bytes.len().to_u32(), length: picture.log.used.to_u32() }
     let _ = picture.log.end_walk()
     let (has_nothing, has_noted) = (false, false)
+    // Who makes something of what he reads while he walks has to walk for a number too: only `follow` and `Picture.copied` know that all of that comes later.
+    if picture.root.is_none() && !picture.is_copied { for i in 0..picture.log.looks.len() { if picture.log.looks[i] == NUMBER { picture.log.looks[i] = NOTED } } }
     for look in picture.log.looks {
         if look == NOTHING_THERE { has_nothing = true }
-        if look == NOTED { has_noted = true }
+        if look == NOTED || look == NUMBER { has_noted = true }
     }
     picture.known[at].has_nothing = has_nothing
     picture.known[at].has_noted = has_noted
+    picture.known[at].is_joined = false
     append_bytes(mut picture.fresh.looks, picture.log.looks)
     picture.log.append_spans(mut picture.fresh.spans)
     append_bytes(mut picture.fresh.bytes, picture.log.bytes())
@@ -681,18 +828,23 @@ priv fn Picture.keep(mut picture: Picture, at: u64) {
     let is_short = picture.log.is_short()
     if picture.known[at].is_short { picture.torn -= 1 }
     if is_short { picture.torn += 1 }
+    if picture.log.failed.is_empty() { if picture.known[at].is_short { let _ = picture.failed.remove(picture.known[at].key) } } else { let _ = picture.failed.insert(picture.known[at].key, picture.log.failed.clone()) }
     picture.known[at].faults = faults
     picture.known[at].is_short = is_short
     picture.known[at].new = new
+    let had_new = picture.known[at].has_new
     picture.known[at].has_new = true
     picture.known[at].is_moved = true
-    picture.anew.push(at.to_u32())
+    if picture.indexed == .Now { picture.indexed = .Nothing }
+    // One that was only copied before stands there already.
+    if !had_new { picture.anew.push(at.to_u32()) }
 }
 
 /// Where a key's piece stands. Until the hour is settled only one that this hour has asked for, or that the pass has found to be the same: what lies there of any other is the hour before.
 priv fn Picture.place_of(picture: Picture, key: u64) -> u64 fails { engine.memory.Refused } {
     let .Some(at) = picture.places.lookup(key) else { fail engine.memory.Refused { why: "${picture.name}: nobody has kept 0x${std.text.fmt_hex_u64(key, 0)}" } }
     let at = at.to_u64()
+    if picture.known[at].is_leaving { fail engine.memory.Refused { why: "${picture.name}: nothing leads to 0x${std.text.fmt_hex_u64(key, 0)} any more in this hour" } }
     if picture.is_begun && picture.known[at].met != picture.hour && (at >= picture.seen.len() || picture.seen[at] != SAME || picture.known[at].is_short) {
         fail engine.memory.Refused { why: "${picture.name}: nobody has asked for 0x${std.text.fmt_hex_u64(key, 0)} in this hour, and it isn't known to be the same" }
     }
@@ -735,6 +887,90 @@ pub fn Picture.open(mut picture: Picture, key: u64) -> view Log from { picture }
     picture.log
 }
 
+/// Gets the picture ready to be read as one memory (`Memory.KeptWhole`), once the gate is open and everything has been asked for. Where pieces hang together and none has been walked since the last time, nothing is to be done.
+pub fn Picture.prepare_whole(mut picture: Picture) {
+    assert picture.is_begun && !picture.is_lent
+    if picture.indexed == .Now { return }
+    // First, for what goes holds this hour no longer.
+    if picture.indexed == .Nothing || picture.anew.any({ at => picture.known[at.to_u64()].is_moved && picture.known[at.to_u64()].has_new }) { picture.gives_up() }
+    let own: Vec<u8> = []
+    for i in 0..picture.anew.len() { picture.join_reads(picture.anew[i].to_u64(), mut own) }
+    let whole = std.mem.replace(mut picture.whole, WholeIndex.none())
+    if picture.indexed == .Before && !whole.is_crowded() {
+        for at in picture.leaving { whole.takes_out(at.to_u32(), picture.spans_before(at)) }
+        for i in 0..picture.anew.len() {
+            let at = picture.anew[i].to_u64()
+            if !picture.known[at].is_moved || !picture.known[at].has_new { continue }
+            whole.takes_out(at.to_u32(), picture.spans_before(at))
+            whole.puts(at.to_u32(), picture.spans_now(at))
+        }
+        picture.whole = move whole
+        picture.indexed = .Now
+        return
+    }
+    let lines: u64 = 0
+    for at in 0..picture.known.len() { if picture.is_of_now(at) { lines += lines_under(picture.spans_now(at)).to_u64() } }
+    // Of reads side by side `lines_under` counts a line once, and the index has it for each.
+    whole.begins(lines + lines / 2)
+    for at in 0..picture.known.len() { if picture.is_of_now(at) { whole.puts(at.to_u32(), picture.spans_now(at)) } }
+    picture.whole = move whole
+    picture.indexed = .Now
+}
+fn Picture.whole_index(picture: Picture) -> view WholeIndex from { picture } {
+    assert picture.indexed == .Now
+    picture.whole
+}
+/// Whether a piece holds what the game holds in this hour. One that nobody came to in an hour that walks all holds what it held before.
+@inline
+priv fn Picture.is_of_now(picture: Picture, at: u64) -> bool { !picture.known[at].is_leaving && (picture.known[at].met == picture.hour || picture.has_all && picture.known[at].met != 0) }
+priv fn Picture.spans_now(picture: Picture, at: u64) -> [engine.memory.Copied] from { picture } {
+    let known = picture.known[at]
+    if known.has_new && known.is_moved { return picture.fresh.spans.view_of()[known.new.first.to_u64()..(known.new.first + known.new.count).to_u64()] }
+    picture.spans_before(at)
+}
+/// The reads of a piece as they were when the last hour was settled.
+priv fn Picture.spans_before(picture: Picture, at: u64) -> [engine.memory.Copied] from { picture } {
+    if at >= picture.kept.pieces.len() { return picture.kept.spans.view_of()[0..0] }
+    picture.kept.spans.view_of()[picture.kept.pieces[at].first.to_u64()..(picture.kept.pieces[at].first + picture.kept.pieces[at].count).to_u64()]
+}
+/// The bytes at `address` when the piece at this place has them in its read number `number`, as this hour has them.
+@inline
+fn Picture.holds_at(picture: Picture, at: u32, number: u32, address: u64, length: u64) -> [u8] from { picture } {
+    let nothing = picture.kept.bytes.view_of()[0..0]
+    if at.to_u64() >= picture.known.len() || !picture.is_of_now(at.to_u64()) { return nothing }
+    let known = picture.known[at.to_u64()]
+    let piece = if known.has_new { known.new } else if at.to_u64() < picture.kept.pieces.len() { picture.kept.pieces[at.to_u64()] } else { NOTHING }
+    if number >= piece.count { return nothing }
+    let place = (piece.first + number).to_u64()
+    let is_fresh = known.has_new && known.is_moved
+    let span = if is_fresh { picture.fresh.spans[place] } else { picture.kept.spans[place] }
+    if !holds(span, address, length) || (if is_fresh { picture.fresh.looks[place] } else { picture.kept.looks[place] }) == NOTHING_THERE { return nothing }
+    let from = piece.bytes.to_u64() + span.start.to_u64() + (address - span.address)
+    if known.has_new { picture.fresh.bytes.view_of()[from..from + length] } else { picture.kept.bytes.view_of()[from..from + length] }
+}
+/// All reads at which walks have failed, for `Memory.Lacking` around `Memory.KeptWhole`.
+pub fn Picture.failed_anywhere(picture: Picture) -> Vec<(u64, u64)> {
+    let all: Vec<(u64, u64)> = []
+    for known in picture.known { if known.is_short && picture.failed.get_view(known.key) is .Some(failed) { for one in failed[..] { all.push(one) } } }
+    all
+}
+/// The reads at which the walk over this piece has failed, by address and length. Of nearly every piece none.
+pub fn Picture.failed(picture: Picture, key: u64) -> Vec<(u64, u64)> fails { engine.memory.Refused } {
+    let at = picture.place_of(key)?
+    if picture.known[at].is_short && picture.failed.get_view(key) is .Some(failed) { failed.to_vec() } else { [] }
+}
+/// Behind a reader over this piece's copy, with what `Memory.Lacking` has found. Refuses by name what the walk could have copied and didn't: then the walk and the reader don't go the same way, which no row may rest on. The piece is walked again in the next hour.
+pub fn Picture.vouches(mut picture: Picture, key: u64, lacks: std.cell.Cell<u64>) fails { engine.memory.Refused } {
+    let address = lacks.get()
+    if address == 0 { return }
+    let at = picture.place_of(key)?
+    if !picture.known[at].is_short {
+        picture.known[at].is_short = true
+        picture.torn += 1
+    }
+    fail engine.memory.Refused { why: "${picture.name}: the copy of 0x${std.text.fmt_hex_u64(key, 0)} lacks 0x${std.text.fmt_hex_u64(address, 0)}" }
+}
+
 /// The keys that the pass has compared and nobody has asked for in this hour: objects that are gone.
 pub fn Picture.gone(picture: Picture) -> Vec<u64> { if picture.is_forgotten { [] } else { [picture.known[at].key for at in picture.unmet()] } }
 priv fn Picture.unmet(picture: Picture) -> Vec<u64> {
@@ -755,7 +991,12 @@ pub fn Picture.settled(mut picture: Picture) {
     assert !picture.is_lent
     if !picture.is_begun { return }
     let gone = picture.unmet()
+    // Who has come or gone since the index was laid out stands in it only if somebody has prepared it in this hour.
+    let is_other = !gone.is_empty() || picture.indexed == .Before && picture.anew.any({ at => picture.known[at.to_u64()].is_moved })
+    picture.indexed = if is_other || picture.indexed == .Nothing { .Nothing } else { .Before }
     picture.has_dropped = !gone.is_empty() && !picture.is_forgotten
+    gone.append_copy(picture.leaving)
+    picture.leaving.clear()
     picture.is_forgotten = false
     if !gone.is_empty() || !picture.anew.is_empty() {
         // The list knows nothing of what has changed.
@@ -782,16 +1023,24 @@ priv fn Picture.join_reads(mut picture: Picture, at: u64, mut own: Vec<u8>) {
     let piece = picture.known[at].new
     let (first, end, from) = (piece.first.to_u64(), (piece.first + piece.count).to_u64(), piece.bytes.to_u64())
     let count = joined(mut picture.fresh.spans[first..end], mut picture.fresh.looks[first..end], mut picture.fresh.bytes[from..from + piece.length.to_u64()], mut own)
-    picture.known[at].new = Piece { count: count.to_u32(), ..piece }
+    // What the joined reads no longer need lies at the end.
+    picture.known[at].new = Piece { count: count.to_u32(), length: end_of(picture.fresh.spans[first..first + count]).to_u32(), ..piece }
+    picture.known[at].is_joined = true
     picture.known[at].has_noted = false
 }
+/// Where the bytes of the last of them end.
+priv fn end_of(spans: [engine.memory.Copied]) -> u64 {
+    let end: u64 = 0
+    for span in spans { end = std.num.max(end, span.start.to_u64() + span.length.to_u64()) }
+    end
+}
 /// The longest read that two are joined to.
-priv const STRETCH: u64 = 4096
+const STRETCH: u64 = 4096
 /// Joins them where they lie, and answers how many are left. All other reads stay where they are, with their bytes: somebody was told their places. Behind the bytes of joined reads there are zeros. `own` is only room.
 fn joined(mut spans: [engine.memory.Copied], mut looks: [u8], mut bytes: [u8], mut own: Vec<u8>) -> u64 {
     let (to, i) = (0u64, 0u64)
     while i < spans.len() {
-        if looks[i] != NOTED {
+        if looks[i] != NOTED && looks[i] != NUMBER {
             spans[to] = spans[i]
             looks[to] = looks[i]
             to += 1
@@ -801,26 +1050,34 @@ fn joined(mut spans: [engine.memory.Copied], mut looks: [u8], mut bytes: [u8], m
         let begin = i
         // Mostly they were read in the order of the addresses and each once: then their bytes lie as they have to.
         let is_in_order = true
+        let has_numbers = looks[i] == NUMBER
         i += 1
-        while i < spans.len() && looks[i] == NOTED {
+        while i < spans.len() && (looks[i] == NOTED || looks[i] == NUMBER) {
+            if looks[i] == NUMBER { has_numbers = true }
             let last = spans[i - 1]
             if spans[i].address < last.address + last.length.to_u64() || spans[i].start != last.start + last.length { is_in_order = false }
             i += 1
         }
         let first = spans[begin].start.to_u64()
         let end = spans[i - 1].start.to_u64() + spans[i - 1].length.to_u64()
+        let numbers = i
+        if has_numbers { is_in_order = false }
         if !is_in_order {
             own.clear()
             append_bytes(mut own, bytes[first..end])
-            put_in_order(mut spans[begin..i])
+            // Numbers stand behind the others, and one that others go by stands among both: then it counts for them.
+            if has_numbers { numbers = begin + numbers_last(mut spans[begin..i], looks[begin..i]) }
+            put_in_order(mut spans[begin..numbers])
+            put_in_order(mut spans[numbers..i])
         }
         let place = first
         let (address, length): (u64, u64) = (0, 0)
+        let look: u8 = 1
         for at in begin..i {
             let span = spans[at]
             let from = span.start.to_u64() - first
             let own_length = span.length.to_u64()
-            if length > 0 && (span.address < address + length || span.address == address + length && length < STRETCH) {
+            if length > 0 && at != numbers && (span.address < address + length || span.address == address + length && length < STRETCH) {
                 // While the gate is shut a place that is read twice holds the same twice.
                 let has = address + length - span.address
                 if own_length > has {
@@ -831,35 +1088,93 @@ fn joined(mut spans: [engine.memory.Copied], mut looks: [u8], mut bytes: [u8], m
             }
             if length > 0 {
                 spans[to] = engine.memory.Copied { address, start: place.to_u32(), length: length.to_u32() }
-                looks[to] = 1
+                looks[to] = look
                 to += 1
                 place += length
             }
+            look = if at >= numbers { 0 } else { 1 }
             address = span.address
             length = own_length
             if !is_in_order { sys.bytes.copy(mut bytes[place..place + length], own[from..from + length]) }
         }
         spans[to] = engine.memory.Copied { address, start: place.to_u32(), length: length.to_u32() }
-        looks[to] = 1
+        looks[to] = look
         to += 1
         for at in place + length..end { bytes[at] = 0 }
     }
     to
 }
-/// By their addresses, and of two that begin together the longer one first.
-priv fn put_in_order(mut spans: [engine.memory.Copied]) {
-    let gap = spans.len() / 2
-    while gap > 0 {
-        for i in gap..spans.len() {
+/// Puts the reads of numbers behind the others, and answers where they begin.
+priv fn numbers_last(mut spans: [engine.memory.Copied], looks: [u8]) -> u64 {
+    let numbers = [spans[i] for i in 0..spans.len() if looks[i] == NUMBER]
+    let to: u64 = 0
+    for i in 0..spans.len() {
+        if looks[i] == NUMBER { continue }
+        spans[to] = spans[i]
+        to += 1
+    }
+    for i in 0..numbers.len() { spans[to + i] = numbers[i] }
+    to
+}
+/// By their addresses, and of two that begin together the longer one first. A reader goes through an object from one field to the next, so most of it stands in order already: the stretches that do are found, and merged two by two.
+fn put_in_order(mut spans: [engine.memory.Copied]) {
+    if spans.len() < FEW {
+        for i in 1..std.num.max(spans.len(), 1) {
             let span = spans[i]
             let at = i
-            while at >= gap && (spans[at - gap].address > span.address || spans[at - gap].address == span.address && spans[at - gap].length < span.length) {
-                spans[at] = spans[at - gap]
-                at -= gap
+            while at > 0 && comes_first(span, spans[at - 1]) {
+                spans[at] = spans[at - 1]
+                at -= 1
             }
             spans[at] = span
         }
-        gap = if gap > 4 { gap * 5 / 11 } else { gap / 2 }
+        return
+    }
+    // Where each stretch ends.
+    let ends: Vec<u64> = Vec.with_capacity(spans.len() / 2 + 1)
+    for i in 1..spans.len() { if comes_first(spans[i], spans[i - 1]) { ends.push(i) } }
+    ends.push(spans.len())
+    if ends.len() == 1 { return }
+    let from = spans.to_vec()
+    let to = spans.to_vec()
+    while ends.len() > 1 {
+        let (begin, merged, next): (u64, u64, u64) = (0, 0, 0)
+        while next < ends.len() {
+            let middle = ends[next]
+            let end = if next + 1 < ends.len() { ends[next + 1] } else { middle }
+            merge(from[begin..middle], from[middle..end], mut to[begin..end])
+            ends[merged] = end
+            merged += 1
+            next += 2
+            begin = end
+        }
+        ends.truncate(merged)
+        std.mem.swap(mut from, mut to)
+    }
+    for i in 0..spans.len() { spans[i] = from[i] }
+}
+/// Below so many the stretches aren't worth looking for.
+priv const FEW: u64 = 24
+@inline
+priv fn comes_first(one: engine.memory.Copied, other: engine.memory.Copied) -> bool { one.address < other.address || one.address == other.address && one.length > other.length }
+priv fn merge(first: [engine.memory.Copied], second: [engine.memory.Copied], mut to: [engine.memory.Copied]) {
+    let (a, b): (u64, u64) = (0, 0)
+    while a < first.len() && b < second.len() {
+        if comes_first(second[b], first[a]) {
+            to[a + b] = second[b]
+            b += 1
+        } else {
+            to[a + b] = first[a]
+            a += 1
+        }
+    }
+    while a < first.len() {
+        to[a + b] = first[a]
+        a += 1
+    }
+    while b < second.len() {
+        to[a + b] = second[b]
+        b += 1
     }
 }
 /// Nothing was kept, so what the hour has found is the picture, as it lies there.
@@ -878,30 +1193,46 @@ priv fn Picture.take_over(mut picture: Picture) {
         picture.known[at].has_new = false
         picture.kept.pieces[at] = new
     }
+    picture.rooms = [(piece.count, piece.length) for piece in picture.kept.pieces]
     // It has grown as it came, up to twice as large as it had to, and the reads that were joined still lie there.
     if picture.dead * 5 > picture.kept.spans.len() || picture.kept.room() > LITTLE && picture.kept.used() * 5 < picture.kept.room() * 4 { picture.tidy(0, 0) }
 }
+/// What a piece that has to move gets: a little more than it needs, for what has grown once mostly grows again.
+priv fn with_more(length: u32) -> u64 { length.to_u64() + length.to_u64() / 8 }
+priv fn Picture.fits(picture: Picture, at: u64, new: Piece) -> bool {
+    if at >= picture.rooms.len() { return false }
+    let (reads, bytes) = picture.rooms[at]
+    new.count <= reads && new.length <= bytes
+}
 priv fn Picture.settle_each(mut picture: Picture) {
     while picture.kept.pieces.len() < picture.known.len() { picture.kept.pieces.push(NOTHING) }
+    while picture.rooms.len() < picture.known.len() { picture.rooms.push((0, 0)) }
     // A list that is full would double.
     let (reads, bytes) = (0u64, 0u64)
     for i in 0..picture.anew.len() {
         let at = picture.anew[i].to_u64()
-        let (old, new) = (picture.kept.pieces[at], picture.known[at].new)
-        if old.count == new.count && old.length == new.length { continue }
-        reads += new.count.to_u64()
-        bytes += new.length.to_u64()
+        let new = picture.known[at].new
+        if picture.fits(at, new) { continue }
+        reads += with_more(new.count)
+        bytes += with_more(new.length)
     }
     if picture.kept.spans.len() + reads > picture.kept.spans.cap() || picture.kept.bytes.len() + bytes > picture.kept.bytes.cap() { picture.tidy(reads, bytes) }
     for i in 0..picture.anew.len() { if picture.known[picture.anew[i].to_u64()].has_new { picture.settle(picture.anew[i].to_u64()) } }
 }
 priv fn Picture.drop(mut picture: Picture, at: u64) {
+    if picture.known[at].met == 0 { return }
+    let _ = picture.leads.remove(picture.known[at].key)
     let _ = picture.places.remove(picture.known[at].key)
-    if picture.known[at].is_short { picture.torn -= 1 }
+    if picture.known[at].is_short {
+        picture.torn -= 1
+        let _ = picture.failed.remove(picture.known[at].key)
+    }
     picture.lines -= picture.known[at].lines.to_u64()
-    picture.dead += picture.kept.pieces[at].count.to_u64()
+    picture.dead += picture.room_of(at)
     picture.kept.pieces[at] = NOTHING
+    if at < picture.rooms.len() { picture.rooms[at] = (0, 0) }
     picture.known[at].met = 0
+    picture.known[at].is_leaving = false
     picture.known[at].faults = 0
     picture.known[at].is_short = false
     picture.free.push(at.to_u32())
@@ -917,7 +1248,8 @@ priv fn Picture.settle(mut picture: Picture, at: u64) {
         picture.lines -= picture.known[at].lines.to_u64()
         picture.known[at].lines = lines
     }
-    if old.count == new.count && old.length == new.length {
+    if picture.fits(at, new) {
+        picture.kept.pieces[at] = Piece { first: old.first, bytes: old.bytes, ..new }
         if picture.known[at].is_moved { for i in first..end {
             let place = old.first.to_u64() + (i - first)
             picture.kept.spans[place] = picture.fresh.spans[i]
@@ -927,12 +1259,21 @@ priv fn Picture.settle(mut picture: Picture, at: u64) {
         sys.bytes.copy(mut picture.kept.bytes[place..place + (to - from)], picture.fresh.bytes[from..to])
         return
     }
-    picture.dead += old.count.to_u64()
+    picture.dead += picture.room_of(at)
     picture.kept.pieces[at] = Piece { first: picture.kept.spans.len().to_u32(), bytes: picture.kept.bytes.len().to_u32(), ..new }
     append_reads(mut picture.kept.spans, picture.fresh.spans[first..end])
     append_bytes(mut picture.kept.looks, picture.fresh.looks[first..end])
     append_bytes(mut picture.kept.bytes, picture.fresh.bytes[from..to])
+    let (reads, bytes) = (with_more(new.count), with_more(new.length))
+    for _ in new.count.to_u64()..reads {
+        picture.kept.spans.push(engine.memory.Copied { address: 0, start: 0, length: 0 })
+        picture.kept.looks.push(0)
+    }
+    picture.kept.bytes.resize_u8(picture.kept.pieces[at].bytes.to_u64() + bytes, 0)
+    picture.rooms[at] = (reads.to_u32(), bytes.to_u32())
 }
+/// The reads of `kept` that a piece takes up.
+priv fn Picture.room_of(picture: Picture, at: u64) -> u64 { if at < picture.rooms.len() { std.num.max(picture.rooms[at].0, picture.kept.pieces[at].count).to_u64() } else { picture.kept.pieces[at].count.to_u64() } }
 /// For a comparison: the number of each line of 64 bytes that its pieces rest on, as often as one of them does.
 pub fn Picture.push_lines(picture: Picture, mut to: Vec<u64>) {
     for piece in picture.kept.pieces { for span in picture.kept.spans[piece.first.to_u64()..(piece.first + piece.count).to_u64()] { for line in span.address / 64..=(span.address + span.length.to_u64() - 1) / 64 { to.push(line) } } }
@@ -949,18 +1290,21 @@ priv fn lines_under(spans: [engine.memory.Copied]) -> u32 {
     }
     lines
 }
+priv const HOURS_OF_ROOM: u64 = 8
 /// Lays the pieces side by side again: once more than half is nobody's, or when so many reads and bytes more want room.
 priv fn Picture.tidy(mut picture: Picture, reads: u64, bytes: u64) {
     picture.kept = picture.tidied(reads, bytes)
+    picture.rooms = [(piece.count, piece.length) for piece in picture.kept.pieces]
     picture.dead = 0
 }
 priv fn Picture.tidied(picture: Picture, reads: u64, bytes: u64) -> Store {
-    let (all_reads, all_bytes) = (reads, bytes)
+    let (all_reads, all_bytes): (u64, u64) = (0, 0)
     for piece in picture.kept.pieces {
         all_reads += piece.count.to_u64()
         all_bytes += piece.length.to_u64()
     }
-    let store = Store.with_room(all_reads + all_reads / 8, all_bytes + all_bytes / 8, picture.kept.pieces.len())
+    // Room for what moves in the hours to come, by what has to move in this one: laying everything anew costs all of it.
+    let store = Store.with_room(all_reads + std.num.max(all_reads / 8, reads * HOURS_OF_ROOM), all_bytes + std.num.max(all_bytes / 8, bytes * HOURS_OF_ROOM), picture.kept.pieces.len())
     for at in 0..picture.kept.pieces.len() {
         let piece = picture.kept.pieces[at]
         store.pieces.push(Piece { first: store.spans.len().to_u32(), bytes: store.bytes.len().to_u32(), ..piece })

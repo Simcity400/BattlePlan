@@ -42,6 +42,8 @@ pub struct OpeningAsk {
     pub role: settings.campaigns.Role
     pub token: settings.machine.Token
     pub opening: campaign.open.Opening
+    /// The files with the years before, as `Campaign.goes_on_from` takes them.
+    pub before: Option<campaign.open.YearsBefore> = .Some(campaign.open.YearsBefore {})
     pub follows: Option<campaign.open.Known> = .None
     /// Which history is shown first, for the one whose countries are read.
     pub first: settings.app.FirstHistory = settings.app.FirstHistory {}
@@ -134,6 +136,8 @@ pub linear enum PieceOf {
     Preparing { progress: f32 }
     /// The same is done, and the old file is called so now.
     Prepared { kept: str, left: Option<str> }
+    /// It was updated, and its old file could not be taken away then. That is called so.
+    OldIsThere { old: str }
     Started(CampaignStarted)
     NotStarted { why: str, is_gone: bool }
     Made(campaign.open.Made)
@@ -192,7 +196,7 @@ fn PieceOf.discard(move what: PieceOf) needs { std.sys.Fs, wgpu.Gpu } {
         .Window { done, .. } => done.discard()
         .PanelSounds(_) => {}
         .ModChecked(_) => {}
-        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
+        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } | .OldIsThere { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
     }
 }
 
@@ -321,6 +325,7 @@ priv fn make_campaign(ask: OpeningAsk, stops: Stops, findings: campaign.open.Ses
     if ask.follows is .None && record.file.standing(ask.opening.path) == .Some(.November) {
         if prepare(ask, stops, inbox) is .Some(why) { return ask.say_now(.NotStarted { why, is_gone: false }, inbox) }
     }
+    if ask.follows is .None && publish.live.old_beside(ask.opening.path) is .Some(old) { ask.say_now(.OldIsThere { old: game.text.path_name(old) }, inbox) }
     let started = match ask.follows {
         .Some(known) => try campaign.open.Campaign.start_again(known, stops.recording)
         .None => try start_first(ask.opening, stops.recording)
@@ -368,6 +373,7 @@ priv fn start_first(opening: campaign.open.Opening, stop: record.write.Stop) -> 
 priv fn make_started(ask: OpeningAsk, move own: campaign.open.Campaign, stops: Stops, findings: campaign.open.SessionFindings, begun: std.sync.Channel<Begun>, work: std.sync.Channel<campaign.making.Work>, inbox: Inbox) needs { Outside } {
     let at = ask.line_in(own)
     if ask.follows is .None {
+        let _ = own.goes_on_from(if ask.before is .Some(years) { .Some(years) } else { .None })
         // What the recording lacks was worked out already when it was open before in this session.
         let _ = findings.give(mut own)
         own.want(ask.shown, [])
@@ -628,7 +634,7 @@ fn Keeping.open(mut keeping: Keeping, ask: OpeningAsk, known: campaign.open.Know
                 // Everything that nobody could be told is asked once more.
                 if keeping.has_refused { ask.say_of_files(.OtherFiles { than_recorded: false }, inbox) }
                 keeping.has_refused = false
-                out.push_linear(move own)
+                out.push_linear((move own).asking_again())
                 return move out
             }
             .Err(why) => {
@@ -1136,6 +1142,8 @@ pub linear struct Held {
     no_content: Option<str>
     // For which pages it was said what they want of it. What that is, and what of it waits for a part of the game's files, the campaign knows (`Campaign.wanted`).
     wants_at: Option<u64>
+    /// For which list and which file the years before were asked last (`App.follow_years`).
+    years_at: Option<(u64, str)> = .None
     /// For which widgets in sight it was said which of that is made (`Campaign.want_seen`), and for which of their questions, once they have asked.
     seen_at: Option<(u64, Option<u64>)> = .None
     is_settled: bool

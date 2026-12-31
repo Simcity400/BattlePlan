@@ -615,6 +615,15 @@ priv fn points_across(width: f32) -> u32 {
     while points < 1u32 << 30 && width.max(1.0).to_f64() >= points.to_f64() * 1.4142135623730951 { points <<= 1 }
     points
 }
+/// No row of a table is lower, in points (`draw.style`: the compact one, and the marks between rows).
+priv const LEAST_ROW: f32 = 20.0f32
+/// Nobody sees the entries of its log from this one on, wherever some of those above are opened. In steps of eight, so that a name is there before its row is.
+fn Tile.seen_until(tile: Tile) -> u64 {
+    let in_sight = (tile.spot.height() / (LEAST_ROW * tile.scale.max(0.1))).ceil().max(1.0).to_u64()
+    (tile.chosen().rows_above() / 8 + 1) * 8 + in_sight
+}
+/// Whether more of a log is in sight than when its picture was asked for.
+fn Tile.sees_more(tile: Tile) -> bool { tile.seen_until() > tile.named_until && tile.questions.pages.any({ page => page.ask.is_scrolled }) }
 /// Which hour a widget of its own time stands at; nothing for one that goes with the page.
 priv fn own_hour(time: settings.pages.TimeMode, extent: game.time.Extent) -> Option<i32> { if time is .Follow { .None } else { .Some(dash.groups.shown_hour(time, extent.last, extent)) } }
 
@@ -640,6 +649,8 @@ priv fn ask(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, nobo
             is_other = true
         }
         let from = tile.chosen().page_from()
+        // Rows have come into sight that lack what only those in sight get.
+        if tile.sees_more() { tile.named_until = tile.seen_until(); tile.make_again() }
         if !tile.is_ask_due && room == tile.room && from == tile.page_from && tile.asked_for.holds(hour) && !(tile.counts_back && hour != tile.asked_at) { continue }
         let stand = stand_at(mut stands, track, campaign, if own is .Some(at) { .Own(at) } else { .Page }, hour)?
         let is_there = stands[stand].at is .Some(_) && !stands[stand].is_gap
@@ -658,6 +669,7 @@ priv fn ask(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, nobo
         tile.waits = asks.waits || !tile.led.is_empty()
         tile.counts_back = own is .None && names_an_hour(asks.questions)
         tile.questions = asks.questions
+        tile.named_until = tile.seen_until()
         is_other = true
     }
     if !is_other && count == field.asked.len() { return }
@@ -863,6 +875,7 @@ priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, show
     let stand = stand_at(mut stands, track, campaign, if own is .Some(hour) { .Own(hour) } else { .Page }, shown.hour)?
     let .Some(there) = stands[stand].at else { return }
     let .Some(places) = board.place(tile.key()) else { return }
+    work.answers.look_at(places.pages, tile.named_until, false)
     let Remade { made, body, stamp } = tile.make_now(at, options, shown, mut work, stands[stand], there, places, track, campaign)?
 
     // The hour after it, where that shows something else. What was read for it is there already. A breakdown goes there by itself and takes

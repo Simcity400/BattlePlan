@@ -427,11 +427,11 @@ priv fn Board.stands(board: Board, campaign: Campaign, line: u64) -> bool {
 /// A chart that was drawn stays ready while what it was drawn from is made or read once more, and so does a page of a log.
 priv fn Campaign.readiness_beside_chart(campaign: Campaign, line: u64, question: facts.all.LinesQuestion, given: facts.all.Answers, id: u64, hour: i32) -> Readiness {
     let ready = campaign.readiness_of_lines(line, question)
-    if ready is .Making && !campaign.wants.lacking.contains(question.dataset) && given.has_chart(question, id, question.hour ?? hour) { .Ready } else { ready }
+    if ready is .Making && !campaign.is_held_up(question.dataset) && given.has_chart(question, id, question.hour ?? hour) { .Ready } else { ready }
 }
 priv fn Campaign.readiness_beside_page(campaign: Campaign, line: u64, question: facts.all.PageQuestion, given: facts.all.Answers, id: u64, hour: i32) -> Readiness {
     let ready = campaign.readiness_of_page(line, question)
-    if ready is .Making && !campaign.wants.lacking.contains(question.dataset) && given.has_page(question, id, question.hour ?? hour) { .Ready } else { ready }
+    if ready is .Making && !campaign.is_held_up(question.dataset) && given.has_page(question, id, question.hour ?? hour) { .Ready } else { ready }
 }
 /// To put a history over a line together can take a second in a long campaign. Where a piece beside the frames does it, a widget that has none of this line yet waits for that; one that has goes on with it.
 priv fn Campaign.readiness_beside_spans(campaign: Campaign, line: u64, question: facts.all.SpansQuestion, given: facts.all.Answers) -> Readiness {
@@ -861,7 +861,7 @@ priv fn Board.put(mut board: Board, at: u64, body: value.body.Body, time: widget
 /// What stands where a widget has nothing yet: that the game's files are being read, or that analytics are, and how far. Its own page or lines
 /// alone are no analytics of the recording.
 priv fn Campaign.being_made(campaign: Campaign, questions: facts.all.Questions, is_making: bool) -> value.body.Body {
-    if !is_making || questions.datasets().any({ dataset => campaign.wants.lacking.contains(dataset) }) { return .Loading { label: .Loading, label_shown: false } }
+    if !is_making || questions.datasets().any({ dataset => campaign.is_held_up(dataset) }) { return .Loading { label: .Loading, label_shown: false } }
     let progress: Option<str> = if campaign.progress() is .Working { made, of } { .Some("${(100 * made + of / 2) / of}%") } else { .None }
     .UpdatingAnalytics { progress, reason: ANALYTICS_UPDATING.clone(), quiet: false }
 }

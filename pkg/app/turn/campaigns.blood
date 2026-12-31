@@ -72,7 +72,8 @@ priv fn App.begin_opening(mut a: App, role: settings.campaigns.Role, token: sett
     }
     let has_map = a.has_map_to_show()
     let needs_compare = !shown.is_empty() || !has_map
-    Errands.send(.Campaign(Box.new(OpeningAsk { role, token, opening, follows, first: a.state.first_history(role), shown, has_map, needs_compare, places: a.resolving_later(), shows_hidden: a.state.settings().value().show_hidden, replacing, level: .Some(sys.process.standing()) })))
+    let before = a.years_before(opening.path)
+    Errands.send(.Campaign(Box.new(OpeningAsk { role, token, opening, before, follows, first: a.state.first_history(role), shown, has_map, needs_compare, places: a.resolving_later(), shows_hidden: a.state.settings().value().show_hidden, replacing, level: .Some(sys.process.standing()) })))
 }
 /// What the widgets of the page on the screen, the open windows and the export that is being set up rest on, and nothing else.
 priv fn App.datasets(mut a: App, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
@@ -199,6 +200,7 @@ priv fn App.take_early(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<s
     match move what {
         .Reachable(reached) => a.own.opening[at].reached.push_linear(move reached)
         .Preparing { progress } => a.own.opening[at].preparing = .Some(progress)
+        .OldIsThere { old } => a.post(.Fact("${app.bars.ABOUT_OLD} $old"), "“$old” next to this recording holds the same campaign. An update gives an old file such a name. BattlePlan doesn\u{2019}t delete it: look at it before you decide.", .ByUser)
         .Prepared { kept, left } => {
             let others = if left is .Some(first) { " Folders next to it that begin with “$first” are left from earlier tries and can be deleted too." } else { "" }
             a.post(.Fact("${app.bars.ABOUT_ORIGINAL} $kept"), "This recording from November 2026 was prepared. The original stays next to it as “$kept”. You can delete it when you no longer need it.$others", .ByUser)
@@ -347,7 +349,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             let CampaignStarted { campaign: own, .. } = move come
             Errands.throw_away(.Campaign(move own))
         }
-        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } => {}
+        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } | .OldIsThere { .. } => {}
         .Made(made) => {
             let _ = a.own.held[at].campaign.take(move made)
             a.ask_groups(at)
@@ -795,7 +797,7 @@ priv fn App.follow_scripts(mut a: App, at: u64, shown: [facts.all.Dataset]) {
     a.own.held[at].has_asked_scripts = true
     a.own.held[at].ask(.NeedsScripts)
 }
-/// Tells the keeper once that installed-file comparison is needed: for any dashboard page, detail window, simulator, film, map tooltip/window or map diagnostics. Opening on the map alone never hashes game files.
+/// Tells the keeper once that installed-file comparison is needed: for any dashboard page, detail window, simulator, film, map tooltip/window, map diagnostics, or a mod on the map. Opening on the map alone never hashes the files of a campaign without mods.
 fn App.follow_compare(mut a: App, at: u64, shown: [facts.all.Dataset], for_report: bool = false) {
     if a.own.held[at].has_asked_compare || a.own.held[at].reached.is_empty() { return }
     let is_shown_campaign = a.state.campaigns().shown_role() == .Some(a.own.held[at].role)
@@ -865,6 +867,7 @@ fn App.follow_campaigns(mut a: App) needs { Drawing } {
         if a.own.held[at].is_away() { continue }
         a.follow_line(at)
         a.follow_hidden(at)
+        a.follow_years(at)
         a.follow_wants(at)
         a.follow_scripts(at, [])
         a.follow_compare(at, [])
@@ -902,6 +905,25 @@ priv fn App.ask_names(mut a: App, at: u64, line: u64) {
     a.own.held[at].named_line = .Some(a.own.held[at].campaign.lines[line].id)
     a.own.held[at].ask(.Line(a.own.held[at].campaign.lines[line].clone()))
 }
+/// Which files hold the years before this one is known once the folder has been read, and may be news whenever the list is.
+priv fn App.follow_years(mut a: App, at: u64) {
+    let (edition, path): (u64, str) = (a.state.library().edition(), a.own.held[at].campaign.recording.container.path.clone())
+    if a.own.held[at].years_at == .Some((edition, path.clone())) { return }
+    a.own.held[at].years_at = .Some((edition, path.clone()))
+    let before = a.years_before(path)
+    if !a.own.held[at].campaign.goes_on_from(if before is .Some(own) { .Some(own) } else { .None }) { return }
+    a.own.held[at].is_settled = false
+    a.own.held[at].make_missing()
+}
+/// The files with the years before those of this one, the latest first, or `.None` while the list doesn't know them.
+fn App.years_before(a: App, path: str) -> Option<campaign.open.YearsBefore> {
+    let place = settings.paths.Path.of(path)
+    let years = a.state.library().years_before(place)?
+    // All parts of a campaign have its name.
+    let campaign: str = if a.state.library().shelf().entry_of(place) is .Some(entry) { entry.id.text.clone() } else { "" }
+    let files: Vec<campaign.open.Earlier> = [campaign.open.Earlier { path: own.path.text.clone(), branch: own.branch, run: own.run, hour: own.hour, campaign: campaign.clone() } for own in years.files]
+    .Some(campaign.open.YearsBefore { files, is_unclear: years.is_unclear })
+}
 /// Visibility affects the answers and the regions included in weather charts, even those still being drawn.
 priv fn App.follow_hidden(mut a: App, at: u64) {
     let shows_hidden = a.state.settings().value().show_hidden
@@ -922,7 +944,7 @@ fn App.keep_to_room(mut a: App) needs { Drawing } {
     a.said.has_room_ahead = sys.process.memory_fits(if a.said.has_given_rooms { 2 * map.view.ROOM_BESIDE } else { map.view.ROOM_BESIDE })
     if a.said.has_room_ahead { a.said.has_given_rooms = false }
     let is_short = sys.process.memory_is_short()
-    if a.is_windowed { a.hear_of_room(is_short) } else { a.said.is_short = is_short }
+    a.hear_of_room(is_short)
 }
 /// Whether the state of the shown hour and the rooms of the lanes go: windows and cards read their rows by themselves then.
 fn App.gives_rooms_back(a: App) -> bool { !a.said.has_room_ahead && !a.said.has_given_rooms && !a.wants_held_steps() }
@@ -945,8 +967,7 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
     let key = draw.marks.Stamp.of((windows, ((a.state.pages().edition(), a.waits_for_map(), exporting), a.state.page() is .Analytics, (a.state.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }).number, a.state.pages().shown().text.clone()))).bits
     if a.own.held[at].wants_at == .Some(key) { return }
     a.own.held[at].wants_at = .Some(key)
-    // Without a window what is asked for once stays.
-    if a.is_windowed { let _ = a.own.held[at].campaign.hold_unshown(!a.said.is_short) }
+    let _ = a.own.held[at].campaign.hold_unshown(!a.said.is_short)
     let shown = a.datasets(a.own.held[at].role)
     a.follow_scripts(at, shown)
     a.follow_compare(at, shown)

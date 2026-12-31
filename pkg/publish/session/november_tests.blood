@@ -104,47 +104,57 @@ test "whatever lies where a recording of November needs a name stops it, and all
     }
 }
 
-test "what comes into either file of a recording of November in the last moment stops it, and both stay" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        let (whole, older) = (std.sys.Fs.read(UNSAVED)?, std.sys.Fs.read(SAVED)?)
-        // The last state was cut off right before its end when the hours were read.
-        let short = whole.clone()
-        for at in short.len() - 40..short.len() { short[at] = 0 }
-        // What lies there first, what comes, whether it comes into the new file, and how many hours the new one has then.
-        let cases: Vec<(Vec<u8>, Vec<u8>, bool, Option<u64>)> = [(short.clone(), whole.clone(), false, .Some(48)), (whole.clone(), short.clone(), false, .Some(60)), (whole.clone(), older.clone(), false, .Some(60)), (whole.clone(), std.sys.Fs.read("pkg/record/vectors/fifth-campaign.recording")?, true, .None)]
-        for (first, comes, is_into_new, hours) in cases {
-            for stops in [false, true] {
-                let folder = std.r#test.TempDir.with_prefix("november-last")?
-                defer std.r#test.TempDir.close_quiet(move folder)
-                let path = sys.files.join(folder.path(), "a.battleplan")
-                let new = sys.files.join("$path$UNDER_WAY", "recording")
-                std.sys.Fs.write(path, first)?
-                let (told, never, asked) = (record.write.Progress.new(), record.write.Stop.new(), Shared.new(std.sync.Atomic.new(0u64)))
-                // It is asked before the first step, and once more right before the names change.
-                let done = try publish.live.upgrade(path, told, never, { =>
-                    if Shared.with(asked, { own => own.fetch_add(1, .AcqRel) }) == 0 { return false }
-                    let _ = try std.sys.Fs.write(if is_into_new { new } else { path }, comes)
-                    stops
-                })
-                asked.release()
-                assert if stops { done is .Err(.Stopped) } else { done is .Err(.Changed) }
-                assert names_in(folder.path())? == ["a.battleplan", "a.battleplan$UNDER_WAY"]
-                assert std.sys.Fs.read(path)? == if is_into_new { first } else { comes }
-                if hours is .Some(own) { assert publish.made.count_right_hours(new)? == own } else { assert std.sys.Fs.read(new)? == comes }
-                // The next try goes on with nothing of it, and leaves it there.
-                let stays = std.sys.Fs.read(new)?
-                assert anew(path) is .Ok(own) && own.left == .Some("$path$UNDER_WAY") && std.sys.Fs.read(new)? == stays
-                assert names_in(folder.path())? == ["a.battleplan", "a.battleplan.november-2026 (2)", "a.battleplan$UNDER_WAY"]
-                // Its owner gives it another name: the old file doesn't take that for a try that was cut off, however far the first one had come.
-                for name in ["recording", "recording-goes-in"] {
-                    if name != "recording" { std.sys.Fs.rename(new, sys.files.join("$path$UNDER_WAY", name))? }
-                    std.sys.Fs.rename(path, "$path.away")?
-                    assert publish.live.give_back_names(folder.path()) is .None && !std.sys.Fs.exists(path)?
-                    std.sys.Fs.rename("$path.away", path)?
-                }
-            }
+/// What comes into either file of a recording of November in the last moment stops it, and both stay. One of four ways.
+priv fn comes_in(at: u64) needs { publish.Outside, std.sys.Env } fails { record.Invalid, record.frame.Refused, std.sys.IoError, record.file.Refused, record.file.NotOpened } {
+    let (whole, older) = (std.sys.Fs.read(UNSAVED)?, std.sys.Fs.read(SAVED)?)
+    // The last state was cut off right before its end when the hours were read.
+    let short = whole.clone()
+    for at in short.len() - 40..short.len() { short[at] = 0 }
+    // What lies there first, what comes, whether it comes into the new file, and how many hours the new one has then.
+    let cases: Vec<(Vec<u8>, Vec<u8>, bool, Option<u64>)> = [(short.clone(), whole.clone(), false, .Some(48)), (whole.clone(), short.clone(), false, .Some(60)), (whole.clone(), older.clone(), false, .Some(60)), (whole.clone(), std.sys.Fs.read("pkg/record/vectors/fifth-campaign.recording")?, true, .None)]
+    let (first, comes, is_into_new, hours) = cases[at].clone()
+    for stops in [false, true] {
+        let folder = std.r#test.TempDir.with_prefix("november-last")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = sys.files.join(folder.path(), "a.battleplan")
+        let new = sys.files.join("$path$UNDER_WAY", "recording")
+        std.sys.Fs.write(path, first)?
+        let (told, never, asked) = (record.write.Progress.new(), record.write.Stop.new(), Shared.new(std.sync.Atomic.new(0u64)))
+        // It is asked before the first step, and once more right before the names change.
+        let done = try publish.live.upgrade(path, told, never, { =>
+            if Shared.with(asked, { own => own.fetch_add(1, .AcqRel) }) == 0 { return false }
+            let _ = try std.sys.Fs.write(if is_into_new { new } else { path }, comes)
+            stops
+        })
+        asked.release()
+        assert if stops { done is .Err(.Stopped) } else { done is .Err(.Changed) }
+        assert names_in(folder.path())? == ["a.battleplan", "a.battleplan$UNDER_WAY"]
+        assert std.sys.Fs.read(path)? == if is_into_new { first } else { comes }
+        if hours is .Some(own) { assert publish.made.count_right_hours(new)? == own } else { assert std.sys.Fs.read(new)? == comes }
+        // The next try goes on with nothing of it, and leaves it there.
+        let stays = std.sys.Fs.read(new)?
+        assert anew(path) is .Ok(own) && own.left == .Some("$path$UNDER_WAY") && std.sys.Fs.read(new)? == stays
+        assert names_in(folder.path())? == ["a.battleplan", "a.battleplan.november-2026 (2)", "a.battleplan$UNDER_WAY"]
+        // Its owner gives it another name: the old file doesn't take that for a try that was cut off, however far the first one had come.
+        for name in ["recording", "recording-goes-in"] {
+            if name != "recording" { std.sys.Fs.rename(new, sys.files.join("$path$UNDER_WAY", name))? }
+            std.sys.Fs.rename(path, "$path.away")?
+            assert publish.live.give_back_names(folder.path()) is .None && !std.sys.Fs.exists(path)?
+            std.sys.Fs.rename("$path.away", path)?
         }
     }
+}
+test "what comes into either file of a recording of November in the last moment stops it, and both stay: the last state is finished" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { comes_in(0)? }
+}
+test "what comes into either file of a recording of November in the last moment stops it, and both stay: the last state is cut off" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { comes_in(1)? }
+}
+test "what comes into either file of a recording of November in the last moment stops it, and both stay: an older state comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { comes_in(2)? }
+}
+test "what comes into either file of a recording of November in the last moment stops it, and both stay: another recording comes into the new file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { comes_in(3)? }
 }
 
 /// Somebody lays another recording under the name while the old file has given it up, or over the new one once that has it.
@@ -198,27 +208,81 @@ test "what somebody lays into the folder in which a recording of November is wri
     }
 }
 
-test "what waits in a recording of November can be saved and discarded before anybody plays on" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        for (from, saves, hours) in [(NEVER_SAVED, true, 48u64), (UNSAVED, true, 60), (UNSAVED, false, 48)] {
-            let root = std.r#test.TempDir.with_prefix("november-waits")?
-            defer std.r#test.TempDir.close_quiet(move root)
-            let recordings = sys.files.join(root.path(), "recordings")
-            let unsaved = record.settings.unsaved_folder(recordings)
-            std.sys.Fs.make_dir_all(unsaved)?
-            let old = std.sys.Fs.read(from)?
-            let path = sys.files.join(if from == NEVER_SAVED { unsaved } else { recordings }, "${publish.made.CAMPAIGN}.battleplan")
-            std.sys.Fs.write(path, old)?
-            let session = sys.files.join(root.path(), "session")
-            std.sys.Fs.make_dir_all(session)?
-            let saved: str = if saves { with_recorder(session, { naming, _ => match (try save_waiting(recordings, publish.made.CAMPAIGN, naming)) { .Ok(.Some(own)) => if own.original == .Some("$path.november-2026") { .Ok(own.path.clone()) } else { .Ok("") }, .Ok(.None) => .Ok(""), .Err(why) => .Err(why.clone()) } })? } else {
-                assert discard_waiting(recordings, publish.made.CAMPAIGN)? == .Some("$path.november-2026")
-                path.clone()
-            }
-            let newest = record.session.Newest.of(saved)?
-            assert publish.made.count_right_hours(saved)? == hours && newest.saved == .Some(newest.revision)
-            assert std.sys.Fs.read("$path.november-2026")? == old
+/// Saves or discards what waits in the recording `from`, which lies in the folder that nobody sees when it was `never_saved`. `was_prepared`: whoever wrote it anew ended before he could say so. Where the original is by the answer.
+priv fn settled(from: str, never_saved: bool, saves: bool, was_prepared: bool, hours: u64, ending: str = "battleplan") needs { publish.Outside, std.sys.Env } fails { publish.Failed, record.Invalid, record.frame.Refused, std.sys.IoError, record.file.Refused, record.file.NotOpened } {
+    let root = std.r#test.TempDir.with_prefix("november-waits")?
+    defer std.r#test.TempDir.close_quiet(move root)
+    let (recordings, session) = (sys.files.join(root.path(), "recordings"), sys.files.join(root.path(), "session"))
+    std.sys.Fs.make_dir_all(record.settings.unsaved_folder(recordings))?
+    std.sys.Fs.make_dir_all(session)?
+    let old = std.sys.Fs.read(from)?
+    let unseen = record.settings.unsaved_folder(recordings)
+    let path = if never_saved { sys.files.join(unseen, "${publish.made.CAMPAIGN}.$ending") } else { sys.files.join(recordings, "${publish.made.CAMPAIGN}.battleplan") }
+    std.sys.Fs.write(path, old)?
+    if was_prepared { assert anew(path) is .Ok(_) }
+    // Beside it lies one that only begins as such a recording does.
+    let begun = "$path.november-2026 (3)"
+    std.sys.Fs.write(begun, old[..12].to_vec())?
+    let recording: Option<str> = if never_saved { .None } else { .Some(path.clone()) }
+    let original: Option<str> = .None
+    if saves {
+        let saved = with_recorder(session, { naming, _ => match (try save_waiting(recordings, publish.made.CAMPAIGN, naming)) { .Ok(own) => .Ok(own.clone()), .Err(why) => .Err(why.clone()) } })?
+        if saved is .Some(own) {
+            recording = .Some(own.path.clone())
+            original = own.original.clone()
         }
+    } else { original = discard_waiting(recordings, publish.made.CAMPAIGN)? }
+    assert recording.is_some() == (saves || !never_saved)
+    if recording is .Some(own) {
+        let newest = record.session.Newest.of(own)?
+        assert publish.made.count_right_hours(own)? == hours && newest.saved == .Some(newest.revision)
+        // It lies where people look, beside the recording.
+        assert names_in(unseen)?.len() == if never_saved { 1u64 } else { 0 } && std.sys.Fs.read("$own.november-2026")? == old
+    } else { assert !std.sys.Fs.exists(path)? }
+    assert std.sys.Fs.read(begun)?.len() == 12
+    // Of one that lay in sight all the time nobody is told twice.
+    if never_saved || !was_prepared { assert original is .Some(own) && std.sys.Fs.read(own)? == old }
+}
+test "the original of another campaign stays where it lies when a recording beside it is saved or discarded, whatever it is called" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let own = "fedcba98-0123-4567-89ab-0123456789ab"
+        for saves in [true, false] {
+            let root = std.r#test.TempDir.with_prefix("november-stranger")?
+            defer std.r#test.TempDir.close_quiet(move root)
+            let (recordings, session) = (sys.files.join(root.path(), "recordings"), sys.files.join(root.path(), "session"))
+            std.sys.Fs.make_dir_all(record.settings.unsaved_folder(recordings))?
+            std.sys.Fs.make_dir_all(session)?
+            let path = record.settings.unsaved_path(recordings, own)
+            let segment = publish.made.segment_for(own, 1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
+            publish.made.write_recording(path, std.bytes.of_str(own), [segment], .None)?
+            let (stranger, old) = ("$path.november-2026", std.sys.Fs.read(NEVER_SAVED)?)
+            std.sys.Fs.write(stranger, old)?
+            if saves {
+                let saved = with_recorder(session, { naming, _ => match (try save_waiting(recordings, own, naming)) { .Ok(done) => .Ok(done.clone()), .Err(why) => .Err(why.clone()) } })?
+                assert saved is .Some(done) && done.original is .None && std.sys.Fs.exists(done.path)?
+            } else { assert discard_waiting(recordings, own)? is .None }
+            assert std.sys.Fs.read(stranger)? == old
+        }
+    }
+}
+test "what waits in a recording of November can be saved and discarded, and it is said where the original is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        settled(NEVER_SAVED, true, true, false, 48)?
+        settled(NEVER_SAVED, true, false, false, 0)?
+        settled(UNSAVED, false, true, false, 60)?
+        settled(UNSAVED, false, false, false, 48)?
+        // With other letters it is a recording too.
+        if std.os.target() is .Linux { for saves in [true, false] { settled(NEVER_SAVED, true, saves, false, if saves { 48 } else { 0 }, "BATTLEPLAN")? } }
+    }
+}
+test "what waits in a recording of November can be saved and discarded, and it is said where the original is, also when whoever prepared it ended before he said so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        settled(NEVER_SAVED, true, true, true, 48)?
+        settled(NEVER_SAVED, true, false, true, 0)?
+        settled(UNSAVED, false, true, true, 60)?
+        settled(UNSAVED, false, false, true, 48)?
+        // With other letters it is a recording too.
+        if std.os.target() is .Linux { for saves in [true, false] { settled(NEVER_SAVED, true, saves, true, if saves { 48 } else { 0 }, "BATTLEPLAN")? } }
     }
 }
 

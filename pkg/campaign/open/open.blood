@@ -42,6 +42,10 @@ pub struct Campaign {
     unsure: Vec<facts.all.Dataset>
     joins: std.BTreeMap<str, str>
     choices: Vec<record.hour.Choice>
+    /// The files that it goes on from (`goes_on_from`).
+    before: YearsBefore = YearsBefore {}
+    /// Nobody knows them yet, so a total that goes over a save waits.
+    years: YearsKnown = .Untold
     /// What the recorder says of it: one, or none when it was opened for questions alone. A list, because `is .Some(..)` copies all of a field,
     /// and these are the records of every session.
     told: Vec<Told>
@@ -181,10 +185,18 @@ fn lines_of(histories: record.hour.Histories, choices: [record.hour.Choice]) -> 
     lines
 }
 /// A number for a state of a file with its joins. `renewed`: how often the game's files became others.
-fn state_of(at: record.file.RevisionPlace, lines: [record.hour.Line], renewed: u64) -> u64 {
+fn state_of(at: record.file.RevisionPlace, lines: [record.hour.Line], renewed: u64, before: YearsBefore = YearsBefore {}) -> u64 {
     let bytes: Vec<u8> = []
     for number in [at.number, at.length, at.digest.0, at.digest.1, renewed] { bytes.push_u64_le(number) }
     for line in lines { bytes.push_u64_le(line.id) }
+    if before.is_unclear { bytes.push(1) }
+    for own in before.files {
+        bytes.append_copy(std.bytes.of_str(own.path))
+        bytes.append_copy(std.bytes.of_str(own.campaign))
+        bytes.push_u64_le(own.branch)
+        bytes.push_u64_le(own.run.to_u64())
+        bytes.push_u64_le(own.hour.to_i64().to_u64())
+    }
     std.bytes.load_u64_le(std.hash.blake3(bytes), 0)
 }
 

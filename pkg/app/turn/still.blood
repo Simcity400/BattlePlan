@@ -70,7 +70,7 @@ fn StillBase.close(move base: StillBase, shaders: shade.Store) {
 @derive(Copy)
 struct StillHad { base: view StillBase, editing: bool = false, stage: Option<view Stage> = .None }
 /// What the parts of a changed map are made with while the one before is still drawn: the new one takes its place only when it is whole. `refused`: the parts that the one before lacks too. `flags`: those that it shows.
-struct Stage { hand: view wgpu.Card, passes: view shade.Passes, format: wgpu.TextureFormat, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, inbox: view Inbox, view_: Option<LiveAsk>, windows: Vec<map.reads.combat.Selection>, door: PictureDoor }
+struct Stage { hand: view wgpu.Card, passes: view shade.Passes, format: wgpu.TextureFormat, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, inbox: view Inbox, view_: Option<LiveAsk>, windows: Vec<map.input.OpenWindow>, door: PictureDoor }
 /// The new map as it takes the place of the one before: its parts, and one live map that has been laid out and drawn where nobody saw it. None: the live map is opened behind the exchange, as at a first load.
 linear struct Finished { parts: map.world.Parts, live: Vec<LiveThere> }
 fn Finished.discard(move own: Finished) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
@@ -104,7 +104,7 @@ priv fn Stage.finish(stage: Stage, basis: map.world.Basis, words: StillWords, lo
             .Not(_) => {}
             .Open(there) => {
                 let whole = move there
-                for one in stage.windows { whole.live.open_window(one) }
+                whole.live.take_windows(stage.windows)
                 let (cursors, folding) = (words.cursors_said(), words.folding_said())
                 let nothing = record.hour.Kept.nothing()
                 let files = map.input.MapFiles {
@@ -263,8 +263,8 @@ linear struct StillFresh {
     whole: Vec<Finished> = Vec.new_linear()
 }
 /// What came of a load. The list lies in a struct of its own: one that stands in a case itself is copied whole when it is taken out by another task than the one that made it, over 130 MB here.
-/// `TakenOver`: the map that is there has the change in it, and stays.
-linear enum StillRead { Not { why: str, is_stopped: bool }, Of(StillFresh), TakenOver }
+/// `TakenOver`: the map that is there has the change in it, and stays. `is_passing`: what it is for may answer a little later.
+linear enum StillRead { Not { why: str, is_stopped: bool, is_passing: bool }, Of(StillFresh), TakenOver }
 fn StillRead.discard(move read: StillRead, shaders: shade.Store) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     match move read {
         .Not { .. } | .TakenOver => {}
@@ -290,11 +290,11 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
         return match move read {
             .Ok(.Some(fresh)) => .Of(move fresh)
             .Ok(.None) => .TakenOver
-            .Err(failure) => .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested() }
+            .Err(failure) => .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested(), is_passing: failure.is_passing() }
         }
     }
     let hand = match move (try campaign.open.Hand.open(known, stops.recording)) {
-        .Err(why) => return .Not { why: why.text(), is_stopped: why is .Stopped }
+        .Err(why) => return .Not { why: why.text(), is_stopped: why is .Stopped, is_passing: !(why is .Stopped) }
         .Ok(own) => move own
     }
     // The hour is read beside the basis as soon as the game's rules say which tables it needs: behind the basis nobody waits for it any more.
@@ -306,10 +306,16 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
     match move read {
         .Err(failure) => {
             hand.close()
-            .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested() }
+            .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested(), is_passing: failure.is_passing() }
         }
         .Ok(edition) => {
-            let Edition { base: fresh, interface } = move edition
+            let Edition { base: fresh, interface, is_in } = move edition
+            if is_in {
+                hand.close()
+                for edit in move interface { edit.close() }
+                for one in move fresh { one.close(shaders) }
+                return .TakenOver
+            }
             if marks is .Some(own) {
                 own.tell(from, std.perf.now_ns(), 0, { => "still map: a hand on the recording, the mount and the basis" })
                 if !fresh.is_empty() { for cost in fresh[0].basis.costs { own.tell(cost.begun, cost.ended, cost.cycles, { => "basis: ${cost.what}" }) } }
@@ -321,7 +327,7 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
                 hand.close()
                 for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
-                return .Not { why: "", is_stopped: true }
+                return .Not { why: "", is_stopped: true, is_passing: false }
             }
             let arrived = std.sync.Channel.unbounded<map.world.Arrival>()
             let fault: Option<str> = if had is .Some(own) && own.stage is .Some(stage) && !fresh.is_empty() { stage.read(own.base.basis, basis, fresh[0].ask, ask, shaders, stops.files, arrived) } else { .None }
@@ -331,7 +337,7 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
                 hand.close()
                 for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
-                return .Not { why, is_stopped: stops.files.requested() }
+                return .Not { why, is_stopped: stops.files.requested(), is_passing: false }
             }
             let hours = first_hours(ask, move hand, basis, early)
             let whole = Vec.new_linear<Finished>()
@@ -345,7 +351,7 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
                 for own in move whole { own.discard() }
                 for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
-                return .Not { why: why.text(), is_stopped: false }
+                return .Not { why: why.text(), is_stopped: false, is_passing: true }
             }
             .Of(StillFresh { base: move fresh, interface: move interface, hours: move hours, whole: move whole })
         }
@@ -459,7 +465,7 @@ priv fn start_of(request: StillAsk, had: Option<StillHad>, shaders: shade.Store,
             return move fresh
         }
     }
-    let basis = match move read_basis(move mount, load, shaders, ahead, stop) {
+    let basis = match move read_basis(move mount, load, shaders, ahead, stop, if had is .Some(old) && previous.is_some() { .Some(old.base.basis) } else { .None }) {
         .Basis(own) => move own
         .Failed(failure) => fail failure
         .Changed(why) => fail map.world.Changed { why }
@@ -592,10 +598,11 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
     if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .Dir } else { false }
 }
 
-/// Empty where the still map that is there was made of the same.
+/// Empty where the still map that is there was made of the same. `is_in`: it has taken in what was saved, and stays.
 priv linear struct Edition {
     base: Vec<StillBase> = Vec.new_linear()
     interface: Vec<InterfaceEdit> = Vec.new_linear()
+    is_in: bool = false
 }
 priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.file.Recording, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>, stop: content.layers.Stop) -> Edition needs { StillReading } fails { content.Failure } {
     map_folders_ok(ask.places)?
@@ -638,6 +645,16 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
             fail failure.clone()
         }
         let load = load_ask(ask, identity.language, identity.game_version)
+        if had is .Some(own) && own.editing && own.base.key.same_request(key) && own.stage is .Some(stage) {
+            let is_in = take_in_place(own.base.basis, mount, stage) catch { failure => {
+                let _ = mount.close()
+                fail failure
+            } }
+            if is_in {
+                let _ = mount.close()
+                return Edition { is_in: true }
+            }
+        }
         let change: Result<Option<map.world.InterfaceRevision>, content.Failure> = if had is .Some(own) && own.editing && own.base.key.same_request(key) {
             try recorded_revision(own.base.basis, mount, load, stop)
         } else { .Ok(.None) }
@@ -651,13 +668,15 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
             return Edition { interface: move edits }
         }
         memory.learn(mount)
-        match move read_basis(move mount, load, shaders, ahead, stop) {
+        let is_passing = mount.may_answer_later()
+        match move read_basis(move mount, load, shaders, ahead, stop, if had is .Some(old) && old.editing && old.base.key.same_request(key) { .Some(old.base.basis) } else { .None }) {
             .Basis(basis) => {
                 let out = Vec.new_linear<StillBase>()
                 out.push_linear(StillBase { key, basis: move basis, ask: load, words })
                 return Edition { base: move out }
             }
-            .Failed(failure) => fail failure
+            // What a layer withholds is wrong in itself, unless the layer is only not to be read just now.
+            .Failed(failure) => fail if is_passing && !(failure.cause is .Stopped) { content.Failure { cause: .System, why: failure.why.clone() } } else { failure }
             .Changed(why) => if attempt >= TRIES { fail content.Failure.invalid(why) }
         }
     }
@@ -678,8 +697,8 @@ priv fn no_pack(move held: Vec<content.layers.Pack>) -> Option<content.layers.Pa
 }
 priv fn close_packs(move held: Vec<content.layers.Pack>) { for own in move held { own.close() } }
 priv linear enum BasisRead { Basis(map.world.Basis), Failed(content.Failure), Changed(str) }
-priv fn read_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop) -> BasisRead needs { map.world.Loading } {
-    let basis = map.world.Basis.load_ahead(move mount, ask, shaders, stop, ahead) catch {
+priv fn read_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, before: Option<view map.world.Basis>) -> BasisRead needs { map.world.Loading } {
+    let basis = map.world.Basis.load_ahead(move mount, ask, shaders, stop, ahead, before) catch {
         content.Failure { cause, why } => return .Failed(content.Failure { cause, why })
         map.world.Changed { why } => return .Changed(why)
     }

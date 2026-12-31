@@ -980,7 +980,18 @@ pub fn Dataset.untold(dataset: Dataset) -> Option<Untold> {
 
 /// What a line has gathered when it comes to a run. `lost`: the runs before could not hand over what they had, so the run tells
 /// only what is its own, and a later run that goes on from it has no more.
-pub struct Entry { pub brought: Brought, pub lost: bool }
+pub struct Entry { pub brought: Brought, pub lost: bool, pub years: YearsLacking = .Nothing }
+/// What a total lacks of the years in earlier recordings of the campaign. It stays so in every later run and recording, and the table says it (`says_lacking`).
+@derive(Copy, Eq, Ord)
+pub enum YearsLacking { Nothing, SomeOfThem, Unclear, All }
+fn YearsLacking.said(years: YearsLacking) -> Option<str> {
+    match years {
+        .Nothing => .None
+        .SomeOfThem => .Some("Some totals begin after the save with which this recording began: their countries or kinds can\u{2019}t be told apart in the recording before it")
+        .Unclear => .Some("These totals begin with this recording: which of the campaign\u{2019}s other recordings came before it can\u{2019}t be told")
+        .All => .Some("These totals begin with this recording: the one before it can\u{2019}t be read")
+    }
+}
 /// The cases are boxed because a `match` copies what a case holds.
 pub enum Brought {
     /// The dataset takes nothing along.
@@ -1029,6 +1040,35 @@ pub enum Brought {
     Scoreboard(Box<facts.kit.Banked<u32>>)
     Transfers(Box<facts.wars.TransfersEntry>)
     Wars(Box<facts.wars.WarsEntry>)
+}
+
+/// Whether what a line has counted goes on over a save into another file. `Brought.over_save` turns it round for that one.
+pub fn Dataset.goes_over_save(dataset: Dataset) -> bool { dataset is .Scoreboard | .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels }
+/// The same for the first run of a file that goes on from this one, `run`, whose findings are `found`; and how many counts nobody can place there. None for what is counted within its file.
+/// Every kind is named, so that nobody adds one without saying which it is.
+pub fn Brought.over_save(brought: Brought, numbers: facts.kit.Numbers, found: [Found], run: u32) -> Option<(Brought, u64)> needs { facts.kit.Content } {
+    match brought {
+        .Scoreboard(held) => {
+            let (own, left) = held.view().renumbered({ country => numbers.country(country) })
+            .Some((.Scoreboard(Box.new(own)), left))
+        }
+        .Produced(held) => {
+            let (own, left) = held.view().over_save(numbers, type_names_of(found, run))
+            .Some((.Produced(Box.new(own)), left))
+        }
+        .TypesProduced(held) => {
+            let (own, left) = held.view().over_save(numbers)
+            .Some((.TypesProduced(Box.new(own)), left))
+        }
+        .ModelsProduced(held) => {
+            let (own, left) = held.view().over_save(numbers)
+            .Some((.ModelsProduced(Box.new(own)), left))
+        }
+        .Nothing | .Lines(_) | .ProductionSpent(_) | .ConstructionSpent(_) | .Repaired(_) | .CivilianUsed(_) | .Converted(_) | .EquipmentLost(_) | .MonthSpent(_) | .MonthsShown(_)
+            | .TypesNamed(_) | .Losses(_) | .Commanders(_) | .CommandTraits(_) | .CommandNames(_) | .Divisions(_) | .MenMonth(_) | .Spending(_) | .Agencies(_) | .Ciphers(_)
+            | .Raids(_) | .Technologies(_) | .Trade(_) | .Licences(_) | .Since(_) | .Aces(_) | .AirLosses(_) | .Bombing(_) | .BombingTotals(_) | .NavalLosses(_) | .NavalRefits(_)
+            | .Politics(_) | .Breakdown(_) | .Casualties(_) | .FactionNames(_) | .FactionRules(_) | .Transfers(_) | .Wars(_) => .None
+    }
 }
 
 /// What a line has in a run that nothing is taken into, which is told from hour `from` on. `found`: the findings of all runs. What the

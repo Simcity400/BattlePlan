@@ -185,6 +185,22 @@ pub fn ModelTotals.handed_on(before: ModelTotals, tables: facts.kit.Tables, over
     let is_stale = !totals.complete() || !coverage.has_rockets
     ModelTotals { designs: before.designs.handed_on(keys, counts, over, is_stale), rockets: before.rockets.handed_on(rocket_keys, rocket_counts, over, is_stale), reasons: all, looks: kept_looks, kept_designs, kept_words }
 }
+/// The same for a recording that goes on from this one, and how many stayed behind. A design keeps its number, for that stands in the save. Rocket sites of no known country stay with nobody.
+pub fn ModelTotals.over_save(before: ModelTotals, numbers: facts.kit.Numbers) -> (ModelTotals, u64) {
+    let (designs, left) = before.designs.renumbered({ key => if numbers.country(key.0) is .Some(country) { .Some((country, key.1, key.2)) } else { .None } })
+    let (rockets, left_too) = before.rockets.renumbered({ key => if key.0 == 0 { .Some(key) } else if numbers.country(key.0) is .Some(country) { .Some((country, key.1)) } else { .None } })
+    let reasons: Vec<((u32, u64, u8), u8)> = []
+    for one in before.reasons { if numbers.country(one.0.0) is .Some(country) { reasons.push(((country, one.0.1, one.0.2), one.1)) } }
+    reasons.sort_by_key { one => one.0 }
+    let looks: Vec<KeptModelLook> = []
+    for look in before.looks {
+        let there: Option<u32> = if look.country == 0 { .Some(0) } else { numbers.country(look.country) }
+        // The word of its type is kept beside it, so one whose number nobody finds has it all the same.
+        if there is .Some(country) { looks.push(KeptModelLook { country, token: numbers.word(look.token) ?? 0, ..look }) }
+    }
+    looks.sort_by_key { one => (one.country, one.kind, one.variant) }
+    (ModelTotals { designs, rockets, reasons, looks, kept_designs: before.kept_designs.clone(), kept_words: before.kept_words.clone() }, left + left_too)
+}
 fn ModelTotals.kept_look(before: ModelTotals, countries: [u32], kind: u8, variant: u64) -> Option<KeptModelLook> {
     for country in countries {
         let at = before.looks.view_of().partition_point({ one => (one.country, one.kind, one.variant) < (country, kind, variant) })

@@ -31,6 +31,8 @@ pub struct Layer {
     pub dlc_name: Option<str>
     /// A DLC of nothing but looks and sound: another version of it can make no fact, name or text wrong.
     is_only_looks: bool = false
+    /// What is missing of it only didn't answer (`content.Failure.is_passing`).
+    is_unread: bool = false
     /// Where what the game knows of this layer comes from.
     pub facts: Facts
     /// The installed layer as hashed, including its portable descriptor for mods.
@@ -44,6 +46,8 @@ pub struct Layer {
     priv had_folders: Option<Set<Vec<u8>>> = .None
     /// A mod that is gone, read from what we kept of it (`kept_mods`).
     is_kept: bool = false
+    /// The installed mod in whose place it is read: another state of it, with its descriptor.
+    gave_way: Option<(LayerSource, Option<str>)> = .None
     /// Its files were read, so that their digests are known.
     priv hashed: bool
     priv inventory: Inventory
@@ -236,6 +240,17 @@ pub fn Mount.close(move mount: Mount) -> Notes {
     pieces.close()
     packs.drain_with { move pack => pack.close() }
     notes.close()
+}
+
+/// Closes all but the recording's pack, for whoever mounts the same once more.
+fn Mount.give_back(move mount: Mount) -> Option<Pack> {
+    let Mount { notes, packs, standing, pieces, .. } = move mount
+    standing.close()
+    pieces.close()
+    let _ = notes.close()
+    let own = try packs.pop_linear()
+    packs.drain_with { move pack => pack.close() }
+    (move own).ok()
 }
 
 /// Runs work that reads many of the mount's files side by side: more of what a recording carries stays unpacked meanwhile.
