@@ -11,6 +11,8 @@ pub struct Relief {
     pub reflection_is_cube: bool
     /// By `Paint` whether it is another map's, which gives it back (`LoadGiven.ground`).
     lent: Vec<bool> = []
+    /// By `Paint` the file that it was made of, for those that are files.
+    made_of: Vec<Option<content.layers.MadeOf>> = []
 }
 
 /// A picture of the ground. The first ones are files of the game, in the order in which the Rust app reads them.
@@ -176,16 +178,18 @@ fn read_paints(ask: PaintAsk, lent: [Option<Painted>]) -> Vec<Painted> needs { c
     }
     all
 }
-/// What another map has of just the files that this one would read, by `Paint`: an answer of the system for each, and no byte of them. One that the game can't read is a single empty texel and is read here too, for this map has to say so itself.
+/// What another map has made of just the files that this one would read first, by `Paint`: an answer of the system for each, and no byte of them. Where a mod's file is broken either map goes back to its own, and then what was made isn't of the file that
+/// comes first, so it is read here. So is one that the game can't read, for this map has to say so itself.
 priv fn LoadGiven.lent_paints(given: LoadGiven) -> Vec<Option<Painted>> needs { content.Reading } {
     let out: Vec<Option<Painted>> = Vec.filled(PAINT_FILES, .None)
     let .Some(there) = given.ground else { return out }
     if given.extra_usage != 0 || there.relief.is_unread() || there.basis.texture_quality != given.basis.texture_quality || there.basis.decode != given.basis.decode { return out }
-    let (here, other) = (given.basis.layers(), there.basis.layers())
+    let here = given.basis.layers().presentation()
     for at in 0..PAINT_FILES {
         let paint: Paint = std.arena.Ordinal.of(at)
-        let picture = there.relief.pictures[at]
-        if picture.size.width > 1 && here.has_same_file(other, if paint == .Slopes { SLOPES } else { paint.path(given.basis.texture_quality) }) { out[at] = .Some(.Shown { picture, is_flat: paint == .Reflection && !there.relief.reflection_is_cube }) }
+        let .Some(made) = there.relief.made_of[at] else { continue }
+        let .Some(first) = content.layers.textures.made_of(here, if paint == .Slopes { SLOPES } else { paint.path(given.basis.texture_quality) }) else { continue }
+        if made.is_same(first) { out[at] = .Some(.Shown { picture: there.relief.pictures[at], is_flat: paint == .Reflection && !there.relief.reflection_is_cube, from: .Some(made) }) }
     }
     out
 }
@@ -211,8 +215,9 @@ pub fn Relief.load(given: LoadGiven, mut uploads: map.base.Uploads, mut notes: V
     // All that is there goes into the list first, so that a failure gives it back.
     for at in 0..painted.len() {
         match painted[at] {
-            .Shown { picture, .. } => {
+            .Shown { picture, from, .. } => {
                 relief.pictures.push(picture)
+                relief.made_of.push(from)
                 relief.lent.push(lent[at] is .Some(_))
             }
             .Unread(failure) => if refused is .None { refused = .Some(failure.clone()) }
@@ -258,24 +263,26 @@ priv fn LoadGiven.same_land(given: LoadGiven) -> (bool, bool) {
 /// What a thread made of one paint.
 enum Painted {
     /// On the card. `is_flat` is a picture of one side that the game does bind.
-    Shown { picture: map.base.CardPicture, is_flat: bool }
+    Shown { picture: map.base.CardPicture, is_flat: bool, from: Option<content.layers.MadeOf> }
     Unread(content.Failure)
     Unsent(wgpu.CardFault)
 }
 
 /// What the file of a paint says, before it lies on the card.
-enum PaintFile { Picture(map.base.MapPicture), Slopes(map.base.SlopeLevels) }
+enum PaintFile { Picture(map.base.MapPicture), Slopes(map.base.SlopeLevels, Option<content.layers.MadeOf>) }
+fn PaintFile.from(file: PaintFile) -> Option<content.layers.MadeOf> { match file { .Picture(read) => read.from, .Slopes(_, from) => from } }
 fn read_paint(layers: content.layers.Layers, decode: content.image.Decode, quality: u8, paint: Paint) -> PaintFile needs { content.Reading } fails { content.Failure } {
     if paint != .Slopes { return .Picture(map.base.read_map_picture(layers, paint.path(quality), decode, paint.source().2)?) }
-    let read = layers.artwork(SLOPES) { stack => try content.map.terrain_images.read_world_normal(stack, decode) }
+    let read = layers.artwork(SLOPES) { stack => try content.map.terrain_images.read_world_normal_told(stack, decode) }
     match move read {
-        .Ok(slopes) => .Slopes(map.base.SlopeLevels.of(move slopes))
+        .Ok((slopes, from)) => .Slopes(map.base.SlopeLevels.of(move slopes), from)
         .Err(failure) => fail failure
     }
 }
 
 fn placed_or_why(card: wgpu.Card, extra_usage: u64, paint: Paint, move file: Result<PaintFile, content.Failure>) -> Painted needs { wgpu.Gpu, std.tasks.Tasks } {
     let read = match move file { .Ok(own) => own, .Err(failure) => return .Unread(failure) }
+    let from = read.from()
     let uploads = map.base.Uploads.new(card)
     uploads.extra_usage = extra_usage
     let made = placed(card, paint, move read, mut uploads) catch {
@@ -292,16 +299,17 @@ fn placed_or_why(card: wgpu.Card, extra_usage: u64, paint: Paint, move file: Res
         made.0.release()
         return .Unsent(fault.clone())
     }
-    .Shown { picture: made.0, is_flat: made.1 }
+    .Shown { picture: made.0, is_flat: made.1, from }
 }
 
 priv fn placed_into(card: wgpu.Card, paint: Paint, move file: Result<PaintFile, content.Failure>, mut uploads: map.base.Uploads) -> Painted needs { wgpu.Gpu } {
     let read = match move file { .Ok(own) => own, .Err(failure) => return .Unread(failure) }
+    let from = read.from()
     let made = placed(card, paint, move read, mut uploads) catch {
         content.Failure { cause, why } => return .Unread(content.Failure { cause, why })
         wgpu.CardFault { why, lost } => return .Unsent(wgpu.CardFault { why, lost })
     }
-    .Shown { picture: made.0, is_flat: made.1 }
+    .Shown { picture: made.0, is_flat: made.1, from }
 }
 
 fn placed_batch(card: wgpu.Card, extra_usage: u64, move items: Vec<(u64, Paint, Result<PaintFile, content.Failure>)>) -> Vec<(u64, Paint, Painted)> needs { wgpu.Gpu } {
@@ -332,7 +340,7 @@ priv fn placed(card: wgpu.Card, paint: Paint, move file: PaintFile, mut uploads:
     let (label, _, space) = paint.source()
     match move file {
         .Picture(read) => (uploads.picture(card, label, read.image, space)?, !read.unbound && read.image.faces == 1)
-        .Slopes(slopes) => (uploads.slope_levels(card, label, move slopes)?, false)
+        .Slopes(slopes, _) => (uploads.slope_levels(card, label, move slopes)?, false)
     }
 }
 

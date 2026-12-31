@@ -2,11 +2,13 @@
 namespace map.base
 
 /// The picture that a name stands for, if a card takes it.
-pub fn read_picture(layers: content.layers.Layers, name: str, decode: content.image.Decode, space: ColorSpace) -> content.image.Texture needs { content.Reading } fails { content.Failure } {
+pub fn read_picture(layers: content.layers.Layers, name: str, decode: content.image.Decode, space: ColorSpace) -> content.image.Texture needs { content.Reading } fails { content.Failure } { read_picture_told(layers, name, decode, space)?.image }
+/// With the path of the file that it was made of.
+priv fn read_picture_told(layers: content.layers.Layers, name: str, decode: content.image.Decode, space: ColorSpace) -> content.layers.textures.Texture needs { content.Reading } fails { content.Failure } {
     match move content.layers.textures.texture(layers, std.bytes.of_str(name), decode, .None)? {
         .Ok(found) => {
             check_picture(name, found.image, space)?
-            found.image
+            found
         }
         .Err(refused) => {
             if refused is .Missing(tried) { fail content.Failure.not_found("$name: no layer holds any of ${quoted_list(tried)}") }
@@ -26,9 +28,11 @@ priv fn quoted_list(names: Vec<str>) -> str {
 }
 
 /// A picture of the map, or a black, see-through one where the game itself would bind none.
+/// `from`: the file that it was made of in the end, which another one may stand above that can't be read. None where nobody can say, and for one that nobody can read.
 pub struct MapPicture {
     pub image: content.image.Texture
     pub unbound: bool
+    pub from: Option<content.layers.MadeOf> = .None
 }
 
 /// A picture of the map as it is shown: with a visual mod's own picture, or else as the recorded files have it, where one that the
@@ -42,11 +46,14 @@ pub fn read_map_picture(layers: content.layers.Layers, name: str, decode: conten
 }
 
 priv fn map_picture(stack: content.layers.Layers, name: str, decode: content.image.Decode, space: ColorSpace) -> MapPicture needs { content.Reading } fails { content.Failure } {
-    if stack.shows_visual_mods() { return MapPicture { image: read_picture(stack, name, decode, space)?, unbound: false } }
+    if stack.shows_visual_mods() {
+        let found = read_picture_told(stack, name, decode, space)?
+        return MapPicture { from: stack.made_of(found.path), image: found.image, unbound: false }
+    }
     match move content.layers.textures.texture(stack, std.bytes.of_str(name), decode, .None)? {
         .Ok(found) => {
             check_picture(name, found.image, space)?
-            MapPicture { image: found.image, unbound: false }
+            MapPicture { from: stack.made_of(found.path), image: found.image, unbound: false }
         }
         .Err(refused) => {
             if !refused.native_failure() { fail content.Failure.invalid("$name: ${refused.why()}") }
