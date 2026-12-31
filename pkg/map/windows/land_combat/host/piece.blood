@@ -275,7 +275,7 @@ priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui
             one.caret = .None
             one.anchor = .None
             one.color = .None
-            one.shield = .None
+            one.resolved_shield = false
             one.texture = .None
             one.enabled = .None
         })
@@ -308,7 +308,7 @@ priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui
     if widget.frame is .Some(frame) { piece.instance.set_frame(window, spot, frame.wrapping_add(1).to_i32()) } else { piece.instance.control(window, spot, { mut one => one.frame = .None }) }
     let kind = sprite_kind(given.pictures.art, element, widget)
     let progress = piece.progress_of(number, path, widget, kind)
-    let (shield, texture) = piece.flag_of(given.pictures, window, spot, path, widget, kind)
+    let (resolved_shield, texture) = piece.flag_of(given.pictures, window, spot, path, widget, kind)
     let color: Option<[f32; 4]> = if widget.color is .Some(_) { widget.color } else if widget.opacity is .Some(opacity) { .Some([1.0, 1.0, 1.0, opacity]) } else { .None }
     piece.instance.control(window, spot, { mut one =>
         one.progress = progress
@@ -319,7 +319,7 @@ priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui
         one.caret = widget.caret
         one.anchor = if widget.all_selected { .Some(0) } else { .None }
         one.color = color
-        one.shield = shield
+        one.resolved_shield = resolved_shield
         one.texture = texture
         one.enabled = widget.enabled
         one.checked = widget.checked
@@ -365,35 +365,22 @@ priv fn Piece.progress_of(mut piece: Piece, element: u32, path: str, widget: Wid
     }
     .None
 }
-/// The flag of an element: a country's number for a shield with a mask, else a picture. One that is not there hides the element.
+/// The answer already names its flag. Its country's slot can have another government by the time the window is drawn.
 priv fn Piece.flag_of(
     mut piece: Piece, art: map.gui.sprites.WindowArt, window: map.gui.files.Window, spot: map.gui.files.Spot, path: str, widget: Widget, kind: Option<map.gui.files.SpriteKind>
-) -> (Option<i32>, Option<map.gui.files.Texture>) {
-    let .Some(key) = lent(widget.flag) else { return (.None, .None) }
-    if kind is .Some(.MaskedShield { .. }) {
-        let shield = shield_of(art, key)
-        if shield is .Some(_) { return (shield, .None) }
-        piece.fault(spot.at, path, "resolved flag $key was not included in this combat presentation")
-    } else {
-        let found: Option<map.gui.files.Texture> = if art.flags is .Some(flags) { flags.small.cell(key, true) } else { .None }
-        if found is .Some(cell) { return (.None, .Some(if widget.size is .Some(size) { map.gui.files.Texture { size: whole(size), ..cell } } else { cell })) }
-        piece.fault(spot.at, path, "resolved flag atlas key $key is unavailable")
-    }
-    piece.instance.hide(window, spot)
-    (.None, .None)
-}
-/// The number of a country that shows the flag with a key: the best of its flags that there is a picture of.
-priv fn shield_of(art: map.gui.sprites.WindowArt, key: str) -> Option<i32> {
-    let .Some(flags) = art.flags else { return .None }
-    for at in 0..flags.countries.slots.len() {
-        let .Some(country) = flags.countries.slots[at] else { continue }
-        for own in country.keys {
-            if !flags.large.contains(own) { continue }
-            if own == key { return .Some(at.to_i32()) }
-            break
+) -> (bool, Option<map.gui.files.Texture>) {
+    let .Some(key) = lent(widget.flag) else { return (false, .None) }
+    if art.flags is .Some(flags) {
+        if kind is .Some(.MaskedShield { small, .. }) {
+            let atlas = if small { flags.small } else { flags.large }
+            if atlas.cell(key, small) is .Some(cell) { return (true, .Some(cell)) }
+        } else if flags.small.cell(key, true) is .Some(cell) {
+            return (false, .Some(if widget.size is .Some(size) { map.gui.files.Texture { size: whole(size), ..cell } } else { cell }))
         }
     }
-    .None
+    piece.fault(spot.at, path, "resolved flag atlas key $key is unavailable")
+    piece.instance.hide(window, spot)
+    (false, .None)
 }
 
 /// Whether something of it runs by itself.

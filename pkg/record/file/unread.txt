@@ -16,7 +16,7 @@ pkg/campaign/open/making.blood Job.fly Job.fly_beside Job.fly_beside_owned Job.f
 pkg/campaign/open/wave.blood JoinDue.tell: JoinCargo keeps the Unmade result so Missing.take_joined restores swept findings before Missing.land fails with it
 pkg/campaign/open/making.blood held_beside: a column that wasn't read is not among those held, and each question reads it from the file
 pkg/map/input/cards_ahead.blood prepare_hour: MapJob.run checks the recording after the layers, card and pointer. LiveMap.accept rejects the whole hour and its answers together on an unread reply
-pkg/map/input/jobs.blood JobSeen.rosters MapBench.read_card read_names: MapJob.run asks the file behind each job and lets go of everything the bench keeps
+pkg/map/input/jobs.blood JobSeen.rosters MapBench.read_card MapBench.read_window read_names: MapJob.run asks the file behind each job and lets go of everything the bench keeps
 pkg/campaign/content/content.blood Files.open_beside: Files.no_pack keeps the reason for names and art and sets Files.is_unread for another opening
 pkg/map/view/held.blood Held.read_past_telling: checks Container.answered before sharing a partial result and at the end, when HeldNews reports any unread step
 

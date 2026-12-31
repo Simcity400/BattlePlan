@@ -302,16 +302,17 @@ priv fn anchor_at(anchor: HoverAnchor, place: map.gui.files.Region, origin: [i32
 }
 
 /// Paints it with its rows as one section of the batch, at `position`. `zoom` scales and moves it as a whole. What stands as in the last picture is taken over.
-pub fn BoundWindow.paint(own: BoundWindow, key: map.gui.sprites.WindowKey, layer: u64, zoom: Option<map.gui.sprites.Zoom>, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } fails { map.gui.sprites.Lacking } {
+pub fn BoundWindow.paint(own: BoundWindow, key: map.gui.sprites.WindowKey, layer: u64, zoom: Option<map.gui.sprites.Zoom>, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch, frame_only: bool = false) needs { sys.maths.C } fails { map.gui.sprites.Lacking } {
     let .Some(layout) = own.layout() else { return }
     let origin = own.position()
     batch.at_layer(layer)
     batch.at_anchor(.None)
     // The batch pushes along what only stands elsewhere now, but it does not know that a zoom goes with it.
     let version = if zoom is .Some(by) { zoomed(own.revision, by) } else { own.revision }
+    let frame: Option<map.gui.files.Spot> = if frame_only { .Some(own.templates[0].window.root()) } else { .None }
     batch.keep(key, version, origin, { mut into =>
         let first = into.now.quads.len()
-        let lacking = (try map.gui.sprites.draw(layout, origin, art, mut into)).err()
+        let lacking = (try map.gui.sprites.draw(layout, origin, art, mut into, frame)).err()
         if zoom is .Some(_) { for at in first..into.now.quads.len() { into.now.quads[at].zoom = zoom } }
         lacking
     })?

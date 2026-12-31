@@ -221,7 +221,7 @@ fn Sight.drawable_extent<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: 
     if has_font && info.is_text() { return .Some([0, 0]) }
     let measured = info.measured()
     let control = sight.control(object)
-    if control.texture is .Some(texture) { measured = Measured { texture: texture.size, frames: 1, vertical: false, kind: .Plain } }
+    if !control.resolved_shield && control.texture is .Some(texture) { measured = Measured { texture: texture.size, frames: 1, vertical: false, kind: .Plain } }
     if measured.kind is .CorneredTile { .. } && control.tile_size is .Some(size) { return .Some(size) }
     if sight.size_cornered_buttons && !check_box && own.button() is .Some(button) && button.size[0] > 0 && button.size[1] > 0 && measured.kind is .CorneredTile { .. } { return .Some(button.size) }
     .Some(measured.scaled_extent(control.scale ?? scale))
