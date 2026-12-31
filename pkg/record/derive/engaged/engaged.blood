@@ -209,8 +209,10 @@ priv fn gained(before: [u64], now: [u64]) -> bool {
     false
 }
 
-priv struct Kept { units: Option<Vec<u64>>, added: Added }
-priv struct Previous { manager_viewers: Option<Vec<Viewer>>, sides: std.BTreeMap<SideKey, Kept>, complete: bool }
+priv struct Previous { manager_viewers: Option<Vec<Viewer>>, sides: std.BTreeMap<SideKey, Side>, complete: bool }
+/// The sides of an hour beside those of the one before. Of battles in which nothing changed both are the same.
+@derive(Copy)
+priv struct TwoHours { before: view std.BTreeMap<SideKey, Side>, was_complete: bool, now: view std.BTreeMap<SideKey, Side>, removal: Removal }
 
 /// Whether the game looked at every side again in this hour.
 @derive(Copy)
@@ -285,18 +287,18 @@ priv struct SideRefresh { proven: Refreshed, possible: Refreshed, other_lost_uni
 priv struct Looks { refresh: SideRefresh, own_recorded: bool, non_local_recorded: bool }
 
 /// Whether the other side lost a unit, where both hours tell.
-priv fn other_lost(previous: Previous, hour: HourSides, key: SideKey) -> Option<bool> {
+priv fn other_lost(hours: TwoHours, key: SideKey) -> Option<bool> {
     let other = SideKey { combat: key.combat, side: 1 - key.side }
-    let .Some(before) = previous.sides.get_view(other) else { return .None }
-    let .Some(now) = hour.sides.get_view(other) else { return .None }
+    let .Some(before) = hours.before.get_view(other) else { return .None }
+    let .Some(now) = hours.now.get_view(other) else { return .None }
     if before.units is .Some(was) && now.units is .Some(units) { .Some(gained(units, was)) } else { .None }
 }
-priv fn own_refresh(previous: Previous, sample: Sample, hour: HourSides, key: SideKey, side: Side) -> Option<SideRefresh> {
+priv fn own_refresh(hours: TwoHours, sample: Sample, key: SideKey, side: Side) -> Option<SideRefresh> {
     let seen: Option<Refreshed> = .None
     if sample.refreshes is .Some(refreshes) { seen = .Some(if refreshes.sides.get_view(key) is .Some(witness) { Refreshed { recorded: witness.recorded, units: witness.units } } else { NOTHING }) }
-    let .Some(before) = previous.sides.get_view(key) else {
+    let .Some(before) = hours.before.get_view(key) else {
         let extra = seen ?? NOTHING
-        if previous.complete { return .Some(SideRefresh { proven: Refreshed { recorded: true, units: extra.units }, possible: NOTHING, other_lost_units: false }) }
+        if hours.was_complete { return .Some(SideRefresh { proven: Refreshed { recorded: true, units: extra.units }, possible: NOTHING, other_lost_units: false }) }
         return if extra.any() { .Some(SideRefresh { proven: extra, possible: NOTHING, other_lost_units: false }) } else { .None }
     }
     if seen is .Some(witnessed) {
@@ -304,7 +306,7 @@ priv fn own_refresh(previous: Previous, sample: Sample, hour: HourSides, key: Si
         if before.units is .Some(was) && side.units is .Some(now) {
             if gained(was, now) || side.added.proves_refresh(before.added) { refresh.proven.recorded = true }
             if gained(now, was) { refresh.proven.units = true }
-            if hour.removal == .BothSides && other_lost(previous, hour, key) == .Some(true) {
+            if hours.removal == .BothSides && other_lost(hours, key) == .Some(true) {
                 refresh.proven.units = true
                 refresh.other_lost_units = true
             }
@@ -313,16 +315,16 @@ priv fn own_refresh(previous: Previous, sample: Sample, hour: HourSides, key: Si
     }
     let .Some(was) = before.units else { return .None }
     let .Some(now) = side.units else { return .None }
-    let lost = other_lost(previous, hour, key)
+    let lost = other_lost(hours, key)
     let refresh = SideRefresh { proven: Refreshed { recorded: gained(was, now) || side.added.proves_refresh(before.added), units: gained(now, was) }, possible: Refreshed { recorded: true, units: false }, other_lost_units: lost == .Some(true) }
-    if lost == .Some(true) && hour.removal == .BothSides { refresh.proven.units = true } else if lost != .Some(false) { refresh.possible.units = true }
+    if lost == .Some(true) && hours.removal == .BothSides { refresh.proven.units = true } else if lost != .Some(false) { refresh.possible.units = true }
     if side.unit_lists != side.lists { refresh.possible.units = true }
     .Some(refresh)
 }
-priv fn looks_at(previous: Previous, sample: Sample, hour: HourSides, key: SideKey, side: Side, every: EverySide) -> Option<Looks> {
+priv fn looks_at(hours: TwoHours, sample: Sample, key: SideKey, side: Side, every: EverySide) -> Option<Looks> {
     let every_proven = every.other_proven || every.local_proven
     let own = SideRefresh { proven: NOTHING, possible: NOTHING, other_lost_units: false }
-    if own_refresh(previous, sample, hour, key, side) is .Some(found) {
+    if own_refresh(hours, sample, key, side) is .Some(found) {
         own = found
     } else if !every_proven {
         return .None
@@ -408,13 +410,7 @@ pub fn History.advance(mut history: History, sample: Sample, move hour: HourSide
         follows = true
         secondary = sample.secondary(countries.links, now.links)
         let every = every_side(last, countries, sample, now)
-        hour.sides.for_each { key, side =>
-            let old = history.held.get_cloned(key) ?? Engaged.Unknown
-            let mark: Engaged = if sample.recording && side.engaged.is_some() { Engaged.of(side.engaged) } else if looks_at(last, sample, hour, key, side, every) is .Some(looks) {
-                marked(looks, sample, hour, key, side, countries, now, primary, secondary, old)
-            } else { .Unknown }
-            held.insert(key, mark)
-        }
+        history.go_on(TwoHours { before: last.sides, was_complete: last.complete, now: hour.sides, removal: hour.removal }, sample, every, countries, now, primary, secondary, mut held)
         manager_viewers = managers_next(last, sample, countries, now, primary, secondary)
     }
     if !follows {
@@ -430,10 +426,49 @@ pub fn History.advance(mut history: History, sample: Sample, move hour: HourSide
             if written_viewers(sample) is .Some(written) { manager_viewers = .Some(written) } else if !sample.recording && primary is .Some(viewer) { manager_viewers = .Some([viewer]) }
         }
     }
-    let kept: std.BTreeMap<SideKey, Kept> = std.BTreeMap.new()
-    hour.sides.for_each { key, side => kept.insert(key, Kept { units: side.units.clone(), added: side.added.clone() }) }
-    history.previous.push(Previous { manager_viewers: move manager_viewers, sides: move kept, complete: hour.complete })
+    let HourSides { sides, complete, .. } = move hour
+    history.previous.push(Previous { manager_viewers: move manager_viewers, sides, complete })
     history.held = move held
+}
+/// The marks of the sides of `hours.now`.
+priv fn History.go_on(history: History, hours: TwoHours, sample: Sample, every: EverySide, before: Snapshot, now: Snapshot, primary: Option<Viewer>, secondary: Option<Viewer>, mut held: std.BTreeMap<SideKey, Engaged>) {
+    hours.now.for_each { key, side =>
+        let old = history.held.get_cloned(key) ?? Engaged.Unknown
+        let mark: Engaged = if sample.recording && side.engaged.is_some() { Engaged.of(side.engaged) } else if looks_at(hours, sample, key, side, every) is .Some(looks) {
+            marked(looks, sample, hours.removal, key, side, before, now, primary, secondary, old)
+        } else { .Unknown }
+        held.insert(key, mark)
+    }
+}
+/// Whether in the next hour, with the same countries, only sides that change or that the game looked at again can get another mark: all others give back what they had (`marked`). For the person who recorded.
+fn History.stands(history: History, sample: Sample, countries: Snapshot) -> bool {
+    if history.previous.is_empty() || !history.previous[0].complete || !sample.recording || sample.refreshes.is_none() { return false }
+    let every = every_side(history.previous[0], countries, sample, countries)
+    !every.other_proven && !every.local_proven && !every.possible
+}
+/// Goes on by an hour with the same countries. `hour`: what is there of `battles`, all of those in which something changed. Of the others the marks are given back where that `stands`, else each is followed with what its sides were.
+fn History.advance_some(mut history: History, sample: Sample, battles: [u64], move hour: HourSides, countries: Snapshot) {
+    let stands = history.stands(sample, countries)
+    let .Some(last) = history.previous.try_pop() else { return }
+    let few = Previous { manager_viewers: last.manager_viewers.clone(), sides: std.BTreeMap.new(), complete: last.complete }
+    for battle in battles { for side in 0..2u8 {
+        let key = SideKey { combat: battle, side }
+        if last.sides.remove(key) is .Some(kept) { few.sides.insert(key, move kept) }
+    } }
+    let (primary, secondary) = (sample.primary(), sample.secondary(countries.links, countries.links))
+    let every = every_side(few, countries, sample, countries)
+    let marks: std.BTreeMap<SideKey, Engaged> = std.BTreeMap.new()
+    history.go_on(TwoHours { before: few.sides, was_complete: last.complete, now: hour.sides, removal: hour.removal }, sample, every, countries, countries, primary, secondary, mut marks)
+    if !stands { history.go_on(TwoHours { before: last.sides, was_complete: last.complete, now: last.sides, removal: hour.removal }, sample, every, countries, countries, primary, secondary, mut marks) }
+    for battle in battles { for side in 0..2u8 { let _ = history.held.remove(SideKey { combat: battle, side }) } }
+    marks.for_each { key, mark => history.held.insert(key, mark) }
+    let HourSides { sides, .. } = move hour
+    for battle in battles { for side in 0..2u8 {
+        let key = SideKey { combat: battle, side }
+        if sides.remove(key) is .Some(own) { last.sides.insert(key, move own) }
+    } }
+    last.manager_viewers = managers_next(few, sample, countries, countries, primary, secondary)
+    history.previous.push(last)
 }
 /// The viewers whose names the game wrote down, when the recorder saw it.
 priv fn written_viewers(sample: Sample) -> Option<Vec<Viewer>> {
@@ -467,7 +502,7 @@ priv fn managers_next(last: Previous, sample: Sample, before: Snapshot, now: Sna
 }
 
 /// The mark of a side after the looks that the game took, or may have taken, in this hour.
-priv fn marked(looks: Looks, sample: Sample, hour: HourSides, key: SideKey, side: Side, before: Snapshot, now: Snapshot, primary: Option<Viewer>, secondary: Option<Viewer>, old: Engaged) -> Engaged {
+priv fn marked(looks: Looks, sample: Sample, removal: Removal, key: SideKey, side: Side, before: Snapshot, now: Snapshot, primary: Option<Viewer>, secondary: Option<Viewer>, old: Engaged) -> Engaged {
     let refresh = looks.refresh
     if !refresh.proven.any() && !refresh.possible.any() { return old }
     let answers: Vec<Engaged> = []
@@ -476,7 +511,7 @@ priv fn marked(looks: Looks, sample: Sample, hour: HourSides, key: SideKey, side
         look_at(side.lists, viewers, before, now, mut answers)
     }
     if refresh.proven.units || refresh.possible.units {
-        let viewers = unit_viewers(refresh, sample, hour, key, primary, secondary)
+        let viewers = unit_viewers(refresh, sample, removal, key, primary, secondary)
         look_at(side.unit_lists, viewers, before, now, mut answers)
     }
     agreed(answers, if refresh.proven.any() { .None } else { .Some(old) })
@@ -516,7 +551,7 @@ priv fn recorded_viewers(looks: Looks, sample: Sample, key: SideKey, primary: Op
     if refreshes.sides.get_view(key) is .Some(witness) && !witness.recorded_viewers.is_empty() { lookers.push_local(witness.recorded_viewers) } else { lookers.push_client(primary, secondary) }
     lookers
 }
-priv fn unit_viewers(refresh: SideRefresh, sample: Sample, hour: HourSides, key: SideKey, primary: Option<Viewer>, secondary: Option<Viewer>) -> Lookers {
+priv fn unit_viewers(refresh: SideRefresh, sample: Sample, removal: Removal, key: SideKey, primary: Option<Viewer>, secondary: Option<Viewer>) -> Lookers {
     let lookers = Lookers { viewers: [], missing: false }
     let .Some(refreshes) = sample.refreshes else {
         lookers.push_client(primary, secondary)
@@ -529,7 +564,7 @@ priv fn unit_viewers(refresh: SideRefresh, sample: Sample, hour: HourSides, key:
         return lookers
     }
     if refreshes.sides.get_view(key) is .Some(witness) { lookers.push_local(witness.units_viewers) }
-    if refresh.other_lost_units && hour.removal == .BothSides && refreshes.sides.get_view(SideKey { combat: key.combat, side: 1 - key.side }) is .Some(other) { lookers.push_local(other.units_viewers) }
+    if refresh.other_lost_units && removal == .BothSides && refreshes.sides.get_view(SideKey { combat: key.combat, side: 1 - key.side }) is .Some(other) { lookers.push_local(other.units_viewers) }
     if lookers.viewers.is_empty() { lookers.push_client(primary, secondary) }
     lookers
 }
@@ -541,6 +576,14 @@ pub fn History.sides(history: History) -> Vec<ChangedSide> {
     sides
 }
 pub fn History.side(history: History, combat: u64, side: u8) -> Engaged { history.held.get_cloned(SideKey { combat, side }) ?? .Unknown }
+/// Which convoys each side of a battle at sea had. None: nobody knows both.
+fn History.convoys(history: History, combat: u64) -> Option<[Added; 2]> {
+    if history.previous.is_empty() { return .None }
+    let (.Some(first), .Some(second)) = (history.previous[0].sides.get_view(SideKey { combat, side: 0 }), history.previous[0].sides.get_view(SideKey { combat, side: 1 })) else { return .None }
+    .Some([first.added.clone(), second.added.clone()])
+}
+/// None: there is no such side.
+fn History.told(history: History, combat: u64, side: u8) -> Option<Engaged> { history.held.get_cloned(SideKey { combat, side }) }
 pub fn History.combat(history: History, combat: u64) -> Engaged { history.side(combat, 0).either(history.side(combat, 1)) }
 /// Whether the last hour did not tell which units joined in a way of their own.
 fn History.carries_unavailable(history: History) -> bool {

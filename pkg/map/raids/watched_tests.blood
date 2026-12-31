@@ -1,0 +1,51 @@
+/// At which hours a raid is asked again: where a cell changed that it looked at, and only there.
+namespace map.raids
+
+priv const BEGAN: i32 = 1_000
+priv const ARRIVES: i32 = 1_017
+
+/// Forty hours in which one division marches every hour, and the one of a prepared raid only comes to where the raid starts, in an hour in which nothing else of it changes. A third one is disbanded.
+priv fn write_marches(path: str) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(0, record.file.RunStart { first: BEGAN, ..record.file.RunStart.nowhere() })?
+    let table: record.tables.Table = .Divisions
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 0)]
+    for at in 0..table.columns().len() { fields.push((.Value(at.to_u16()), if table.column_kind(at) == .Some(.Bytes) { .Bytes } else { .Number }, 0)) }
+    let _ = writer.declare(run, record.write.table_of(.Recorded(table.id()), .State, fields))?
+    let rows: Vec<u32> = []
+    for hour in BEGAN..BEGAN + 40 {
+        if hour == BEGAN { for id in [7u64, 8, 9] { rows.push(writer.runs[run].states[0].born(numbered(id))?) } }
+        let province = DIVISION_PROVINCE.to_u16()
+        if hour == BEGAN || hour == ARRIVES { writer.runs[run].states[0].set(rows[0], province, .Number(if hour == BEGAN { 40 } else { 41 }))? }
+        writer.runs[run].states[0].set(rows[1], province, .Number(hour.to_i64()))?
+        if hour == BEGAN { writer.runs[run].states[0].set(rows[2], province, .Number(60))? }
+        if hour == 1_025 { writer.runs[run].states[0].died(rows[2])? }
+        writer.end_hour(run, hour)?
+    }
+    writer.finish_run(0, [])?
+}
+
+priv fn of_division(id: u64) -> Looked { Looked { table: .Divisions, mask: DIVISION_CELLS, key: .Some(numbered(id)) } }
+
+test "a raid wakes in the quiet hour in which its division arrives, and not whenever another one marches" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_marches("a")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer on.close()
+        let kept = record.hour.Kept.nothing()
+        let watched = Watched.of(0, BEGAN, BEGAN + 39)
+        let places = watched.know(on, kept, [of_division(7), of_division(8), of_division(9), of_division(99)])
+        assert watched.next(places[0], BEGAN) == .Some(ARRIVES) && watched.next(places[0], ARRIVES) == .Some(std.i32.MAX)
+        assert watched.next(places[1], BEGAN) == .Some(BEGAN + 1) && watched.next(places[2], BEGAN) == .Some(1_025)
+        // One that never was there may be looked for all the same.
+        assert watched.next(places[3], BEGAN) == .Some(std.i32.MAX)
+        // What was read at the first hour does until the division arrives, and no longer; for all of them together it does for no hour.
+        assert watched.stands([places[0]], .Divisions, BEGAN, ARRIVES - 1) && !watched.stands([places[0]], .Divisions, BEGAN, ARRIVES)
+        assert !watched.stands(places, .Divisions, BEGAN, BEGAN + 1) && !watched.stands([places[0]], .Ships, BEGAN, BEGAN + 1)
+        // Asked again it is the same place, and the same cell in other columns is another one.
+        assert watched.know(on, kept, [of_division(8)]) == [places[1]]
+    }
+}
