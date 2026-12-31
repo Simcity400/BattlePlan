@@ -71,6 +71,26 @@ pub fn Texts.focus_icon(texts: Texts, mut x: Expander, tag: str, icons: content.
     if chosen is .Some(key) { key.to_owned() } else { fail refused("no focus icon applies at this hour") }
 }
 
+/// The text key of an event's title or description that its conditions choose, for the occurrence that `graph` tells.
+pub fn Texts.event_key(texts: Texts, event: content.events.Event, is_title: bool, graph: script.triggers.EventScopes) -> str fails { content.Refused } {
+    let own = graph.clone()
+    let unproven: Vec<bool> = [if graph.occurrence is .Some(names) { names.get_cloned(at) is .Some(.Unproven(_)) } else { false } for at in 0..graph.scopes.len()]
+    if unproven.is_empty() || unproven[0] { fail refused("nobody knows whom the event was about, and its conditions choose the words") }
+    // Such a scope holds no country. Conditions that ask for it are told so.
+    for scope in mut own.scopes {
+        scope.root = proven(scope.root, unproven)
+        scope.r#from = proven(scope.r#from, unproven)
+        scope.prev = proven(scope.prev, unproven)
+    }
+    let scopes = own.project(0)?
+    let e = script.triggers.Evaluator.new()
+    let _ = e.bind(move own)
+    let told = event.deterministic_words_key(is_title, { conditions => match (try (e.evaluate(texts.given, conditions, scopes)).decided()) { .Ok(holds) => .Ok(holds), .Err(failure) => .Err(told_failure(failure).why.clone()) } })?
+    let .Some(key) = told.key else { fail refused("no words of the event apply at this hour") }
+    std.text.from_utf8_slice(key) catch { std.Malformed { .. } => fail refused("the event's text key is not UTF-8") }
+}
+priv fn proven(link: script.triggers.Link, unproven: [bool]) -> script.triggers.Link { if link is .Scope(to) && to < unproven.len() && unproven[to] { .Unknown } else { link } }
+
 /// The name of a military organisation, with its brackets, and the scopes to fill them in with.
 pub fn Texts.organisation_template(texts: Texts, mut x: Expander, organisation: u64) -> (str, script.triggers.EventScopes) fails { content.Refused } {
     texts.look_at(.IndustrialOrganisations)

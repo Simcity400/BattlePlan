@@ -119,6 +119,8 @@ pub struct Event {
     pub option_keys: Vec<Result<Option<str>, str>>
     pub hidden: bool
     pub report: Option<game.EventReport> = .None
+    /// All titles that conditions choose from.
+    pub title_keys: Vec<str> = []
 }
 @derive(Eq)
 pub struct Medal { pub icon: Option<str>, pub frame: u32 }
