@@ -781,7 +781,7 @@ priv fn Held.ask_parts(mut held: Held, lacking: [facts.all.Dataset]) {
 /// the figures don't wait for them). `shown`: what the page wants, where that is another.
 priv fn App.follow_scripts(mut a: App, at: u64, shown: [facts.all.Dataset]) {
     if a.own.held[at].has_asked_scripts || a.own.held[at].reached.is_empty() { return }
-    let has_map = a.state.campaigns().shown_role() == .Some(a.own.held[at].role) && (a.own.maps.has_drawn || a.own.maps.is_for_films) || a.own.maps.has_other(a.own.held[at].role)
+    let has_map = a.state.campaigns().shown_role() == .Some(a.own.held[at].role) && (a.own.maps.has_drawn || a.own.maps.is_for_films) || a.has_hours_beside(a.own.held[at].role)
     if !has_map && !campaign.content.parts_of(shown).contains(.Scripts) { return }
     a.own.held[at].has_asked_scripts = true
     a.own.held[at].ask(.NeedsScripts)
