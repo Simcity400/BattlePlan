@@ -306,6 +306,7 @@ priv fn Reader.check_content(mut reader: Reader) -> bool needs { collector.core.
 /// The game goes on. Every part tells what the hour has changed, and the writer takes it.
 priv fn Reader.tell(mut reader: Reader, move head: collector.spool.Head, move read: collector.capture.sampling.HourRead) -> collector.core.Answer needs { collector.core.Capturing } {
     for hook in reader.unheard.take(read.events) { collector.core.step("event nobody hears: ${collector.core.hook_name(hook)}", .None) }
+    if reader.parts.world.building_inputs.takes_news() is .Some(line) { collector.core.step(line, .None) }
     reader.told_last = head.hour
     let hour = collector.spool.Hour.new(move head, reader.mode)
     reader.telling.tell(mut reader.parts, move read, reader.stretch, reader.standing, mut reader.costs, mut hour)

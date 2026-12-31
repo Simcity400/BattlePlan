@@ -1,18 +1,15 @@
 namespace collector.world.factories
 
-priv fn told_of(mut inputs: BuildingInputs, hour: i32) -> collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow> needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
-    inputs.hour = hour
-    let times = collector.timing.TableTimes.new()
-    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { inputs.tell(collector.projection.Stretch.from_hour(1, 0), mut times) }
+priv fn told_of(mut inputs: BuildingInputs, rows: Result<Vec<engine.world.StateBuildingInputsRow>, engine.memory.Refused>, hour: i32) -> collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow> {
+    inputs.tell_rows(rows.clone(), collector.projection.Stretch.from_hour(1, 0).at(.StateBuildingInputs, hour))
 }
 
 test "what a state can build is told whole in its hour and then not looked at" {
     provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let inputs = BuildingInputs.new()
-        inputs.found = .Some(.Ok([[engine.world.StateBuildingInputsRow {
+        let told = told_of(mut inputs, .Ok([engine.world.StateBuildingInputsRow {
             state: 9, owner: 3, controller: 4, extra_shared_slots: -1, owner_state: .Some([200_000, -50_000]), owner_country: .None, controller_state: .Some([-30_000, 10_000, 5]), controller_country: .Some(0), energy_factor: .None
-        }]]))
-        let told = told_of(mut inputs, 3)
+        }]), 3)
         assert told == .Whole([record.tables.domains.economy.StateBuildingInputRow {
             state: 9, owner: 3, controller: 4, extra_shared_slots: -1, local_building_slots: .Some(200_000), local_building_slots_factor: .Some(-50_000), global_building_slots: .None, global_building_slots_factor: .None
             local_factories: .Some(-30_000), local_factory_energy_consumption: .Some(10_000), local_factory_energy_consumption_per_infrastructure: .Some(5), factory_energy_consumption: .Some(0), factory_energy_factor: .None, energy_sources: .Value(.None), slot_sources: .Value(.None), slot_category: .Value(.None), resource_sources: .Value(.None), population_sources: .Value(.None)
@@ -47,15 +44,9 @@ test "what a state can build is told whole in its hour and then not looked at" {
         let old: record.tables.domains.economy.StateBuildingInputRow = record.rows.row_from_cells(record.rows.Row.key(row), std.u64.MAX, cells)?
         assert old.slot_category is .NotRecorded && old.slot_sources is .NotRecorded && old.energy_sources is .NotRecorded && old.local_factory_energy_consumption == .Some(10_000)
         assert old.resource_sources is .NotRecorded && old.population_sources is .NotRecorded
-        assert told_of(mut inputs, 4) is .NotRead
     }
 }
 
-/// What is told of the building inputs of a day.
-priv fn inputs_of_day(mut inputs: BuildingInputs, rows: Vec<engine.world.StateBuildingInputsRow>, hour: i32) -> collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow> needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
-    inputs.found = .Some(.Ok([rows.clone()]))
-    told_of(mut inputs, hour)
-}
 test "the states' building inputs are told whole once, and then those of which something is another than on the day before" {
     provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let inputs = BuildingInputs.new()
@@ -63,39 +54,20 @@ test "the states' building inputs are told whole once, and then those of which s
             state, owner: 3, controller: 4, extra_shared_slots: 1, owner_state: .None, owner_country: .None, controller_state: .None, controller_country: .None, energy_factor: .None
             slot_sources: .Some([[game.values.modifier_breakdown.Node { children: 0, name: [66], value: 200_000 }], [], [], []])
         } for state in [5u32, 9, 11]]
-        assert inputs_of_day(mut inputs, rows, 3) is .Whole(told) && told.len() == 3
-        assert inputs_of_day(mut inputs, rows, 27) == .Same { on: 3 }
+        assert told_of(mut inputs, .Ok(rows.clone()), 3) is .Whole(told) && told.len() == 3
+        assert told_of(mut inputs, .Ok(rows.clone()), 27) == .Same { on: 3 }
         if rows[1].slot_sources is .Some(trees) {
             let others = trees.clone()
             others[0][0].value = 300_000
             rows[1].slot_sources = .Some(move others)
         }
         rows[2].owner = 7
-        assert inputs_of_day(mut inputs, rows, 51) is .Changed { on, rows: told, gone, .. } && on == 27 && [row.state for row in told] == [9u32, 11] && told[1].owner == 7 && gone.is_empty()
+        assert told_of(mut inputs, .Ok(rows.clone()), 51) is .Changed { on, rows: told, gone, .. } && on == 27 && [row.state for row in told] == [9u32, 11] && told[1].owner == 7 && gone.is_empty()
         // Another state, or a table that wasn't whole: everything is told again.
         rows[0].state = 6
-        assert inputs_of_day(mut inputs, rows, 75) is .Whole(told) && told.len() == 3
-        inputs.found = .Some(.Err(engine.memory.Refused { why: "gone" }))
-        assert told_of(mut inputs, 99) is .Unavailable(why) && why == "gone"
-        assert inputs_of_day(mut inputs, rows, 123) is .Whole(told) && told.len() == 3
-    }
-}
-
-priv fn row_of(state: u32) -> engine.world.StateBuildingInputsRow {
-    engine.world.StateBuildingInputsRow { state, owner: 1, controller: 1, extra_shared_slots: 0, owner_state: .None, owner_country: .None, controller_state: .None, controller_country: .None, energy_factor: .None }
-}
-priv fn share(states: [u32], failure: Option<str>) -> Brought { Brought { rows: [row_of(state) for state in states], failure: failure.clone(), withheld: collector.memory.Withheld.nothing() } }
-test "the rows of all shares are told in the order of the states, and a share that failed fails the table" {
-    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
-        let inputs = BuildingInputs.new()
-        inputs.found = .Some(inputs.join(.Some([share([2, 5, 9], .None), share([], .None), share([1, 6], .None), share([3], .None)])))
-        assert told_of(mut inputs, 3) is .Whole(rows) && [one.state for one in rows] == [1u32, 2, 3, 5, 6, 9]
-        inputs.found = .Some(inputs.join(.Some([share([2], .None), share([1], .Some("first")), share([3], .Some("second"))])))
-        assert told_of(mut inputs, 27) is .Unavailable(why) && why == "first"
-        inputs.found = .Some(inputs.join(.None))
-        assert told_of(mut inputs, 51) is .Unavailable(_)
-        inputs.found = .Some(inputs.join(.Some([share([1, 2], .None)])))
-        assert told_of(mut inputs, 75) is .Whole(rows) && rows.len() == 2
+        assert told_of(mut inputs, .Ok(rows.clone()), 75) is .Whole(told) && told.len() == 3
+        assert told_of(mut inputs, .Err(engine.memory.Refused { why: "gone" }), 99) is .Unavailable(why) && why == "gone"
+        assert told_of(mut inputs, .Ok(rows.clone()), 123) is .Whole(told) && told.len() == 3
     }
 }
 
@@ -105,12 +77,42 @@ test "a game that can't be read refuses what states can build in its hour" {
         for (hour, is_forced, is_due) in [(0i32, false, false), (3, false, true), (4, false, false), (15, true, true)] {
             let at = collector.projection.At { game: collector.world.GAME, world: 1, hour, look: 1, is_forced }
             assert inputs.is_due(at) == is_due
+            inputs.asks(at)
+            inputs.each_picture({ mut picture => picture.begins_alone() })
             if !is_due { continue }
             provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
                 let times = collector.timing.TableTimes.new()
-                inputs.read(at, engine.intel.CountryMemory.new(), mut times)
+                inputs.read(at, mut times)
+                let stretch = collector.projection.Stretch.from_hour(1, 0)
+                assert inputs.tell(stretch, mut times) is .Unavailable(_) && inputs.tell(stretch, mut times) is .NotRead
             }
-            assert told_of(mut inputs, hour) is .Unavailable(_) && told_of(mut inputs, hour) is .NotRead
+        }
+    }
+}
+
+test "a place that no walk has copied refuses the table once, and from then on it is read from the game itself" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let inputs = BuildingInputs.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 0)
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let times = collector.timing.TableTimes.new()
+            inputs.each_picture({ mut picture => picture.begins_alone() })
+            // A copy without a single piece.
+            inputs.hour = 3
+            inputs.found = .Some(.Ok(collector.world.GAME))
+            assert inputs.tell(stretch, mut times) is .Unavailable(why) && why.starts_with("the copy of the states' building inputs lacks 0x")
+            assert inputs.goes_by_game && inputs.takes_news() is .Some(_) && inputs.takes_news() is .None
+            let at = collector.projection.At { game: collector.world.GAME, world: 1, hour: 4, look: 1, is_forced: true }
+            inputs.asks(at)
+            inputs.each_picture({ mut picture => picture.begins_alone() })
+            inputs.read(at, mut times)
+            // The game's own reader says now what is wrong with it.
+            assert inputs.tell(stretch, mut times) is .Unavailable(why) && !why.starts_with("the copy") && inputs.takes_news() is .None
+            inputs.direct = .Some([])
+            inputs.found = .Some(.Ok(collector.world.GAME))
+            assert inputs.tell(stretch, mut times) is .Whole(rows) && rows.is_empty()
+            inputs.forget()
+            assert inputs.goes_by_game
         }
     }
 }

@@ -313,7 +313,7 @@ fn LandWork.read(mut work: LandWork, sight: Sight, mut took: Took) -> bool needs
 }
 /// Whoever deals the jobs has asked whether it is due.
 fn read_inputs(mut inputs: collector.world.factories.BuildingInputs, sight: Sight, mut took: Took) needs { Behind } {
-    took.reading(.World) { mut times => inputs.read(sight.when.of(.Factories), sight.known, mut times) }
+    took.reading(.World) { mut times => inputs.read(sight.when.of(.Factories), mut times) }
 }
 priv fn read_sky(mut world: LandWork, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     world.weather.read(at, mut times)

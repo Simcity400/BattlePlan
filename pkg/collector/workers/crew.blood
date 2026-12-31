@@ -79,7 +79,6 @@ pub shareable extern service Crews {
     @c_symbol("collector_pass_part") fn pass_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_reading_part") fn reading_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_telling_part") fn telling_part() -> std.ffi.CFn<fn(u64) -> u32>
-    @c_symbol("collector_building_inputs_part") fn building_inputs_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_templates_part") fn templates_part() -> std.ffi.CFn<fn(u64) -> u32>
 }
 

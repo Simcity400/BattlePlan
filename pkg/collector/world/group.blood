@@ -5,6 +5,7 @@ namespace collector.world
 pub fn each_picture(mut world: collector.capture.sampling.World, visit: (mut collector.raw.Picture) -> ()) {
     world.states.each_picture(visit)
     world.factories.each_picture(visit)
+    world.building_inputs.each_picture(visit)
     world.visibility.each_picture(visit)
     world.wars.each_picture(visit)
     world.places.each_picture(visit)

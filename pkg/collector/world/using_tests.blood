@@ -56,7 +56,7 @@ priv fn behind_the_gate(mut kept: Kept, mut others: Others, at: collector.projec
     others.finish(bases)
     kept.visibility.read(at, mut times)
     kept.factories.read(at, mut times)
-    if kept.building_inputs.is_due(at) { kept.building_inputs.read(at, engine.intel.CountryMemory.new(), mut times) }
+    if kept.building_inputs.is_due(at) { kept.building_inputs.read(at, mut times) }
     kept.theatres.read(at, mut times)
     kept.definitions.read(at, mut times)
     kept.doctrines.read(at, events, true, mut times)

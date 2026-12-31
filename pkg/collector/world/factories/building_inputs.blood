@@ -1,9 +1,13 @@
 /// What the states can build, what their factories use, and where their resources and people come from: one table, once a day (Rust: `state_building_inputs` of `collector-slow-tables`).
 ///
-/// No other table takes as long to read, so it is a part by itself: in its hour it is the first job of the reading (dealt.blood in `collector.capture.sampling`), and the crew takes shares of the states.
+/// **The game waits only while its memory is compared.** All of it rests on the trees of modifiers of the states and of their owners and controllers, some 26,000 lines of memory in 1942. Each tree is a piece that is kept from one day to the next. In the hour in which the table is due the pass
+/// compares them, and only those that differ are walked, which copies them. The reader runs over the copy once the gate is open (`Memory.KeptWhole`): most of his time goes into putting the trees together, and nobody waits for that.
+///
+/// **Should the reader ever ask for a place that no walk has copied,** the table is refused in that hour, for nobody can say what lies there. From then on it is read straight from the game while the game waits, as long as the recording goes on: whatever a walk doesn't know today it won't know tomorrow. The log names the place.
 ///
 ///     let inputs = BuildingInputs.new()                       // when the recording is opened
-///     if inputs.is_due(at) { inputs.read(at, mut times) }     // behind the closed gate
+///     inputs.asks(at)                                         // behind the closed gate, before the pass
+///     if inputs.is_due(at) { inputs.read(at, mut times) }     // behind it
 ///     let told = inputs.tell(stretch, mut times)              // the gate is open again
 namespace collector.world.factories
 
@@ -15,78 +19,138 @@ pub struct BuildingInputs {
     priv hour: i32
     /// The keys of eight modifiers, looked up again only when the game has made its list of modifiers anew.
     priv keys: engine.world.StateBuildingInputsKeys
-    /// The rows as the shares have brought them. `.None` in an hour in which nobody looked.
-    priv found: Option<Result<Vec<Vec<engine.world.StateBuildingInputsRow>>, engine.memory.Refused>>
-    /// Those of the day before, which the next are held against: most states say what they said.
+    priv picture: collector.raw.Picture
+    /// Where the states lie, and the owner and the controller of each, as the walks have found them.
+    priv states: Vec<u64>
+    priv holders: Map<u64, (u32, u32)>
+    /// The world whose copy waits to be read, or why there is none. `.None` in an hour in which nobody looked.
+    priv found: Option<Result<u64, engine.memory.Refused>>
+    /// A walk has missed a place (see above), and the rows that were read from the game itself since.
+    priv goes_by_game: bool
+    priv direct: Option<Vec<engine.world.StateBuildingInputsRow>>
+    priv news: Option<str>
+    /// The rows of the day before, which the next are held against: most states say what they said.
     priv known: Vec<engine.world.StateBuildingInputsRow>
     priv told: collector.projection.Keys
 }
 pub fn BuildingInputs.new() -> BuildingInputs {
-    BuildingInputs { withheld: collector.memory.Withheld.nothing(), hour: 0, keys: engine.world.StateBuildingInputsKeys.new(), found: .None, known: [], told: collector.projection.Keys.new() }
+    BuildingInputs { withheld: collector.memory.Withheld.nothing(), hour: 0, keys: engine.world.StateBuildingInputsKeys.new(), picture: collector.raw.Picture.in_turns(INPUTS.name()), states: [], holders: Map.new(), found: .None, goes_by_game: false, direct: .None, news: .None, known: [], told: collector.projection.Keys.new() }
 }
 pub fn BuildingInputs.is_due(_inputs: BuildingInputs, at: collector.projection.At) -> bool { INPUTS.should_walk(at.hour, at.is_forced) }
+pub fn BuildingInputs.each_picture(mut inputs: BuildingInputs, visit: (mut collector.raw.Picture) -> ()) { visit(mut inputs.picture) }
 
-/// So many states are read as one job.
-priv const TOGETHER: u64 = 128
-/// A share, with the countries of the hour, so that no job looks them up again.
-struct ShareJob { share: engine.world.StateBuildingInputsShare, known: engine.intel.CountryMemory }
-/// What a job has brought.
-struct Brought { rows: Vec<engine.world.StateBuildingInputsRow>, failure: Option<str>, withheld: collector.memory.Withheld }
+/// What the log should say, once.
+pub fn BuildingInputs.takes_news(mut inputs: BuildingInputs) -> Option<str> { std.mem.replace(mut inputs.news, .None) }
 
-/// One for each thread that reads: whoever comes behind the first round is what the game waits for.
-fn share_cap(helpers: u64) -> u64 { helpers + 1 }
+/// What a piece is about stands in the top bits of its key, and below them the address of a state or the number of a country.
+priv const DEFINITIONS: u64 = 1 << 60
+priv const ROSTER: u64 = 2 << 60
+priv const STATE: u64 = 3 << 60
+priv const COUNTRY: u64 = 4 << 60
+priv const HERE: u32 = 1
 
-/// Behind the closed gate, in the hours in which it `is_due`. Every state's building, resource and population modifiers are walked, and those of its owner and its controller once for each share.
-pub fn BuildingInputs.read(mut inputs: BuildingInputs, at: collector.projection.At, known: engine.intel.CountryMemory, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+/// Before the pass: all of it is compared in the hour in which it is due, and nothing in the others. If it is asked for all the same, it is walked.
+pub fn BuildingInputs.asks(mut inputs: BuildingInputs, at: collector.projection.At) {
+    let keys: Vec<u64> = if inputs.is_due(at) { inputs.picture.keys() } else { [] }
+    inputs.picture.asks_next(keys)
+}
+
+/// Behind the closed gate, in the hours in which it `is_due`. It costs a look-up for each state and each country, and a walk over the trees that differ.
+pub fn BuildingInputs.read(mut inputs: BuildingInputs, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     inputs.hour = at.hour
     times.timed(INPUTS) { mut _inner =>
-        let keys = std.mem.replace(mut inputs.keys, engine.world.StateBuildingInputsKeys.new())
-        let helpers = collector.workers.Crew.Readers.report().threads
-        let together = if helpers > 0 { TOGETHER } else { std.u64.MAX }
-        let shares = inputs.withheld.reading(INPUTS, { => try engine.world.StateBuildingInputs.shares(at.game, mut keys, together, share_cap(helpers)) })
-        inputs.keys = move keys
-        inputs.found = .Some(match move shares {
-            .Ok(shares) => inputs.read_shares(move shares, known)
-            .Err(refused) => .Err(refused)
-        })
+        let withheld = collector.memory.Withheld.nothing()
+        let looked = withheld.reading(INPUTS, { => if inputs.goes_by_game { try inputs.read_game(at.game) } else { try inputs.look(at.game) } })
+        inputs.withheld.add(withheld)
+        inputs.found = .Some(if looked is .Err(refused) { .Err(refused.clone()) } else { .Ok(at.game) })
     }
 }
-priv fn BuildingInputs.read_shares(mut inputs: BuildingInputs, move shares: Vec<engine.world.StateBuildingInputsShare>, known: engine.intel.CountryMemory) -> Result<Vec<Vec<engine.world.StateBuildingInputsRow>>, engine.memory.Refused> needs { engine.memory.Game, collector.workers.Crews } {
-    if shares.len() > 1 {
-        let jobs: Vec<ShareJob> = Vec.with_capacity(shares.len())
-        for share in move shares { jobs.push(ShareJob { share: move share, known: known.clone() }) }
-        return inputs.join(collector.workers.Crew.Readers.map<ShareJob, Brought>(collector.workers.Crews.building_inputs_part(), move jobs))
-    }
-    inputs.join(.Some([bring(share) for share in shares]))
-}
-/// The table fails as a whole, for the first share that failed. Without memory for the jobs it fails too, and is asked for again in the next hour.
-fn BuildingInputs.join(mut inputs: BuildingInputs, move done: Option<Vec<Brought>>) -> Result<Vec<Vec<engine.world.StateBuildingInputsRow>>, engine.memory.Refused> {
-    let .Some(brought) = move done else { return .Err(engine.memory.Refused { why: "no memory for the states' building inputs" }) }
-    let rows: Vec<Vec<engine.world.StateBuildingInputsRow>> = []
-    let failure: Option<str> = .None
-    for one in move brought {
-        inputs.withheld.add(one.withheld)
-        if failure is .None { failure = one.failure.clone() }
-        rows.push(move one.rows)
-    }
-    if failure is .Some(why) { return .Err(engine.memory.Refused { why: why.clone() }) }
-    .Ok(rows)
-}
-@c_fn("collector_building_inputs_part")
-fn read_building_inputs(job: u64) -> u32 {
-    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
-        collector.workers.work<ShareJob, Brought>(job, { move own =>
-            collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { provide { engine.memory.Known.Countries(own.known) } { bring(own.share) } } }
-                ?? Brought { rows: [], failure: .Some("the executable has not been located yet"), withheld: collector.memory.Withheld.nothing() }
-        })
-    }
-}
-priv fn bring(share: engine.world.StateBuildingInputsShare) -> Brought needs { engine.memory.Game } {
+priv fn BuildingInputs.read_game(mut inputs: BuildingInputs, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let rows: Vec<engine.world.StateBuildingInputsRow> = []
-    let withheld = collector.memory.Withheld.nothing()
-    let read = withheld.reading(INPUTS, { => try share.read(mut rows) })
-    let failure: Option<str> = if read is .Err(refused) { .Some(refused.why.clone()) } else { .None }
-    Brought { rows: move rows, failure, withheld: move withheld }
+    engine.world.StateBuildingInputs.walk(game, mut inputs.keys, mut rows)?
+    inputs.direct = .Some(move rows)
+}
+priv fn BuildingInputs.look(mut inputs: BuildingInputs, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    inputs.keys.resolve()?
+    let keys = std.mem.replace(mut inputs.keys, engine.world.StateBuildingInputsKeys.new())
+    let _ = inputs.picture.piece(DEFINITIONS, { mut log => walk_definitions(mut keys, mut log) })
+    inputs.keys = move keys
+    let states: Vec<Vec<u64>> = []
+    if inputs.picture.piece(ROSTER, { mut log => states.push(walk_roster(game, mut log)) }) != .Same {
+        for all in states { inputs.states = all.clone() }
+    }
+    let numbers: Vec<u32> = []
+    for state in inputs.states {
+        let found: Vec<(u32, u32)> = []
+        let _ = inputs.picture.piece(STATE | state, { mut log => walk_state(game, state, mut log, mut found) })
+        for holders in found { let _ = inputs.holders.insert(state, holders) }
+        if inputs.holders.lookup(state) is .Some((owner, controller)) {
+            numbers.push(owner)
+            numbers.push(controller)
+        }
+    }
+    numbers.sort()
+    numbers.dedup()
+    for number in numbers { let _ = inputs.picture.piece(COUNTRY | number.to_u64(), { mut log => walk_country(game, number, mut log) }) }
+}
+priv fn walk_definitions(mut keys: engine.world.StateBuildingInputsKeys, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+        if (try engine.world.StateBuildingInputs.read_definitions(mut keys)).is_err() { log.fail_tables(HERE) }
+        log.add(collector.raw.Noted.taken())
+    }
+}
+/// None when the roster can't be read: the reader finds the same place over the copy and says why.
+priv fn walk_roster(game: u64, mut log: collector.raw.Log) -> Vec<u64> needs { engine.memory.Game } {
+    let states: Vec<u64> = []
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+        if (try engine.world.StateBuildingInputs.states(game)) is .Ok(all) { states = all.clone() } else { log.fail_tables(HERE) }
+        log.add(collector.raw.Noted.taken())
+    }
+    states
+}
+/// Its owner and its controller go onto `found`.
+priv fn walk_state(game: u64, state: u64, mut log: collector.raw.Log, mut found: Vec<(u32, u32)>) needs { engine.memory.Game } {
+    let roots: Vec<u64> = []
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+        if (try engine.world.StateBuildingInputs.trees_of_state(game, state)) is .Ok(trees) {
+            roots = trees.roots.clone()
+            found.push((trees.owner, trees.controller))
+        } else { log.fail_tables(HERE) }
+        log.add(collector.raw.Noted.taken())
+    }
+    for root in roots { collector.production.modifiers.copy_leaves(root, mut log) }
+}
+priv fn walk_country(game: u64, number: u32, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let root: u64 = 0
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+        match (try engine.world.StateBuildingInputs.tree_of_country(game, number)) {
+            .Ok(tree) => { root = tree ?? 0 }
+            .Err(_) => log.fail_tables(HERE)
+        }
+        log.add(collector.raw.Noted.taken())
+    }
+    if root != 0 { collector.production.modifiers.copy_leaves(root, mut log) }
+}
+/// Once the gate is open: the rows, out of the copy.
+priv fn BuildingInputs.reckon(mut inputs: BuildingInputs, game: u64) -> Vec<engine.world.StateBuildingInputsRow> needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let rows: Vec<engine.world.StateBuildingInputsRow> = []
+    inputs.picture.prepare_whole()
+    let (lacks, failed) = (std.cell.Cell.new(0u64), inputs.picture.failed_anywhere())
+    let read: Result<(), engine.memory.Refused> = .Ok(())
+    let keys = std.mem.replace(mut inputs.keys, engine.world.StateBuildingInputsKeys.new())
+    provide { engine.memory.Memory.KeptWhole(inputs.picture), engine.memory.Known.Nothing } { provide { engine.memory.Memory.Lacking(failed, lacks) } {
+        read = try engine.world.StateBuildingInputs.walk(game, mut keys, mut rows)
+    } }
+    inputs.keys = move keys
+    // What the walks haven't copied can't be told apart from what the game lacks.
+    if lacks.get() != 0 {
+        let why = "the copy of the states' building inputs lacks 0x${std.text.fmt_hex_u64(lacks.get(), 0)}"
+        inputs.goes_by_game = true
+        inputs.news = .Some("$why: they are read from the game itself from now on")
+        fail engine.memory.Refused { why }
+    }
+    if read is .Err(refused) { fail engine.memory.Refused { why: refused.why.clone() } }
+    rows
 }
 
 /// The table of the hour that was read last. Once for each `read`.
@@ -95,18 +159,28 @@ pub fn BuildingInputs.tell(mut inputs: BuildingInputs, stretch: collector.projec
     times.timed(INPUTS) { mut _inner => inputs.tell_found(stretch.at(INPUTS, inputs.hour)) }
 }
 /// Only the states whose row is another one than on the day before, as long as the states are the same ones and the recording has that day.
-priv fn BuildingInputs.tell_found(mut inputs: BuildingInputs, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow> {
+priv fn BuildingInputs.tell_found(mut inputs: BuildingInputs, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow> needs { exe.sites.Sites } {
     let .Some(found) = std.mem.replace(mut inputs.found, .None) else { return .NotRead }
+    let game: u64 = 0
+    if found is .Ok(world) { game = world }
+    if found is .Err(refused) { return inputs.tell_rows(.Err(refused.clone()), at) }
+    if std.mem.replace(mut inputs.direct, .None) is .Some(rows) { return inputs.tell_rows(.Ok(rows.clone()), at) }
+    let withheld = collector.memory.Withheld.nothing()
+    let made = withheld.reading(INPUTS, { => try inputs.reckon(game) })
+    inputs.withheld.add(withheld)
+    inputs.tell_rows(move made, at)
+}
+fn BuildingInputs.tell_rows(mut inputs: BuildingInputs, move made: Result<Vec<engine.world.StateBuildingInputsRow>, engine.memory.Refused>, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow> {
     let before = std.mem.take(mut inputs.known)
-    let shares = match move found {
-        .Ok(shares) => shares
+    let rows = match move made {
+        .Ok(rows) => rows
         .Err(refused) => {
+            inputs.forget_copy()
             let told = inputs.told.tell_whole<record.tables.domains.economy.StateBuildingInputRow>(at, .Unavailable(refused.why.clone()), [])
             inputs.told.forget()
             return told
         }
     }
-    let rows = engine.world.StateBuildingInputs.in_order(move shares)
     let is_part = inputs.told.stands(at) && before.len() == rows.len()
     for i in 0..before.len() { if is_part && before[i].state != rows[i].state { is_part = false } }
     let told = if is_part {
@@ -160,8 +234,15 @@ pub fn BuildingInputs.missed(mut inputs: BuildingInputs, stretch: collector.proj
     inputs.told.missed(INPUTS, stretch.at(INPUTS, at.hour), at.is_forced, why)
 }
 /// Another world, or a lost frame.
+priv fn BuildingInputs.forget_copy(mut inputs: BuildingInputs) {
+    inputs.picture.forget()
+    inputs.states.clear()
+    inputs.holders.clear()
+}
 pub fn BuildingInputs.forget(mut inputs: BuildingInputs) {
     inputs.found = .None
+    inputs.direct = .None
+    inputs.forget_copy()
     inputs.known.clear()
     inputs.told.forget()
 }

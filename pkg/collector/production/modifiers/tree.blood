@@ -14,7 +14,10 @@ priv const POINTER: u64 = 8
 @derive(Copy)
 priv struct Step { address: u64, children: engine.memory.List, next: u32 }
 
-fn copy_tree(root: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } {
+fn copy_tree(root: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } { copy_named(root, true, mut log) }
+/// The same for a reader who names only what has nothing below it and says something itself (`ModifierBreakdown`). What a state keeps for itself has no name at its root, and what lies there leads nowhere.
+fn copy_leaves(root: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } { copy_named(root, false, mut log) }
+priv fn copy_named(root: u64, names_all: bool, mut log: collector.raw.Log) needs { engine.memory.Memory } {
     let way: Vec<Step> = []
     let address = root
     loop {
@@ -22,8 +25,8 @@ fn copy_tree(root: u64, mut log: collector.raw.Log) needs { engine.memory.Memory
         let head: [u8; 104] = [0; 104]
         if !log.read_into(address, mut head, HERE) { return }
         if values_of(head) is .Some(values) { let _ = log.take_elements(values.data, engine.parts.ModifierEntry.STRIDE, values.count.to_u64(), HERE) }
-        if name_of(head) is .Some(name) { let _ = log.take(name.from, name.length, HERE) }
         let .Some(children) = children_of(head) else { return }
+        if names_all || children.count == 0 && values_of(head) is .Some(values) && values.count > 0 { if name_of(head) is .Some(name) && name.length <= LONGEST_NAME { let _ = log.take(name.from, name.length, HERE) } }
         way.push(Step { address, children, next: 0 })
         while way.len() > 0 && way[way.len() - 1].next == way[way.len() - 1].children.count { way.truncate(way.len() - 1) }
         if way.is_empty() { return }
@@ -34,7 +37,16 @@ fn copy_tree(root: u64, mut log: collector.raw.Log) needs { engine.memory.Memory
         way[last].next += 1
     }
 }
-priv fn values_of(head: [u8]) -> Option<engine.memory.List> { engine.memory.List.from_header(head[..engine.memory.List.HEADER], engine.parts.ModifierEntry.STRIDE) }
+/// Some readers go by the address and the count alone (`ModifierAccumulator`), so the room that the list says it has isn't asked for here.
+priv fn values_of(head: [u8]) -> Option<engine.memory.List> {
+    let (data, count) = (std.bytes.load_u64_le(head, 0), std.bytes.load_u32_le(head, engine.memory.List.COUNT.offset))
+    if data == 0 || count > MOST_VALUES { return .None }
+    .Some(engine.memory.List { data, count })
+}
+/// Where no name is, any number may stand for its length. Should there ever be a longer one, its reader misses it by name.
+priv const LONGEST_NAME: u64 = 4096
+/// More than there are kinds of modifiers: a head that says so is no head.
+priv const MOST_VALUES: u32 = 0xffff
 priv fn children_of(head: [u8]) -> Option<engine.memory.List> {
     let from = engine.production.ModifierNode.CHILDREN.offset
     engine.memory.List.from_header(head[from..from + engine.memory.List.HEADER], POINTER)
