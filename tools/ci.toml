@@ -79,14 +79,6 @@ inputs = ["pkg/**/*.blood", "apps/**/*.blood", "tools/check-blood-reach.py", "to
 command = ["{python}", "tools/check-blood-reach.py"]
 
 [[job]]
-name = "unread"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["pkg/**/*.blood", "apps/**/*.blood", "pkg/record/file/unread.txt", "tools/blood/unread.py"]
-command = ["{python}", "tools/blood/unread.py"]
-
-[[job]]
 name = "check-linux"
 group = "blood-linux"
 tier = "check"
@@ -355,6 +347,14 @@ tier = "check"
 toolchain = "python"
 inputs = ["pkg/**/*.blood", "apps/**/*.blood", "tools/check-ui-copy.py", "tools/blood/source.py", "tools/ui-copy.allow", "tools/ui-copy-disclaimers.json"]
 command = ["{python}", "tools/check-ui-copy.py"]
+
+[[job]]
+name = "unread"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["pkg/**/*.blood", "apps/**/*.blood", "pkg/record/file/unread.txt", "tools/blood/unread.py"]
+command = ["{python}", "tools/blood/unread.py"]
 
 [[job]]
 name = "unread-family-styles"
