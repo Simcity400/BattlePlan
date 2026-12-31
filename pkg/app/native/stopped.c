@@ -24,7 +24,6 @@ enum { SILENT, TELLS, TOLD };
 static atomic_int state = SILENT;
 #ifdef _WIN32
 static wchar_t note[32768];
-/* Given back first when the program ends: without it there may be no memory for the box that says so. */
 enum { SPARE = 4 << 20 };
 static void *spare;
 #else
@@ -61,8 +60,22 @@ static int remember(const char *text, unsigned length) {
 #endif
 }
 
-/* Asked before anything is given back. */
-static int has_no_room(void) { return !sys_memory_fits(64 << 20); }
+#ifdef _WIN32
+extern void __blood_trap_arena_out_of_memory(void) __attribute__((weak));
+static int was_refused_memory(void) {
+    void *callers[16];
+    USHORT count = RtlCaptureStackBackTrace(0, 16, callers, NULL);
+    for (USHORT at = 0; at < count; at++) {
+        DWORD64 base = 0;
+        PRUNTIME_FUNCTION own = RtlLookupFunctionEntry((DWORD64)(uintptr_t)callers[at], &base, NULL);
+        if (own && base + own->BeginAddress == (DWORD64)(uintptr_t)__blood_trap_arena_out_of_memory) return 1;
+    }
+    return 0;
+}
+#else
+static int was_refused_memory(void) { return 0; }
+#endif
+static int has_no_room(void) { return was_refused_memory() || !sys_memory_fits(64 << 20); }
 #define ROOM "BattlePlan room\n"
 HOOK void blood_restore_abnormal_exit_async(void) {
     if (atomic_load(&state) == TELLS) remember("BattlePlan fault\n", sizeof("BattlePlan fault\n") - 1);

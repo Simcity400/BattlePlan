@@ -255,11 +255,14 @@ priv fn file(layers: content.layers.Layers, files: content.script.terrain.Defaul
     (path, bytes)
 }
 
-priv fn read_map(layers: content.layers.Layers, terrain: Option<view content.script.terrain.TerrainDefinitions>) -> MovementGround needs { content.Reading } fails { content.Failure } {
-    let files = content.map.terrain.read_default_map(layers)?
+priv fn read_provinces(layers: content.layers.Layers, files: content.script.terrain.DefaultMap) -> (Provinces, content.map.raster.Walked) needs { content.Reading } fails { content.Failure } {
     let (definitions_path, definitions) = file(layers, files, "definitions")?
     let (picture_path, picture) = file(layers, files, "provinces")?
-    let (provinces, walked) = Provinces.read(definitions, picture, layers.mount.walked()) catch { failure => fail within(failure, "$definitions_path with $picture_path") }
+    Provinces.read(definitions, picture, layers.mount.walked()) catch { failure => fail within(failure, "$definitions_path with $picture_path") }
+}
+priv fn read_map(layers: content.layers.Layers, terrain: Option<view content.script.terrain.TerrainDefinitions>) -> MovementGround needs { content.Reading } fails { content.Failure } {
+    let files = content.map.terrain.read_default_map(layers)?
+    let (provinces, walked) = read_provinces(layers, files)?
     if terrain is .Some(kinds) { return with_terrain(layers, files, provinces, walked, kinds)? }
     let read = content.map.terrain.read_definitions(layers)?
     with_terrain(layers, files, provinces, walked, read)?
@@ -370,40 +373,42 @@ priv fn self_border(pixels: [u16], width: u64, id: u32, mut groups: content.map.
     if border.is_empty() { .None } else { .Some(groups.middle(border)) }
 }
 
-/// The game's flags of each province: 1 land, 2 lake, 4 land without land beside it, 8 land or lake on the coast, 16 sea on the coast.
-priv fn province_terrain(provinces: Provinces, lists: [Vec<u32>], kinds: content.script.terrain.TerrainDefinitions) -> Vec<Option<ProvinceTerrain>> {
-    let terrain: Vec<Option<ProvinceTerrain>> = Vec.with_capacity(provinces.rows.len())
-    for id in 0..provinces.rows.len() {
-        if id == 0 {
-            terrain.push(.None)
-            continue
-        }
-        let coastal = provinces.rows[id].coastal
-        let flags: u8 = match provinces.kind(id.to_u32()) {
-            .Land => 5
-            .Lake => if coastal { 10 } else { 2 }
-            .Sea => if coastal { 16 } else { 0 }
-        }
-        terrain.push(.Some(ProvinceTerrain { flags, index: content.map.terrain.ordinal(kinds, provinces.rows[id].terrain) }))
-    }
+/// The game's flags of each province: 1 land, 2 lake, 4 land without land beside it, 8 land or lake on the coast, 16 sea on the coast. 0 for number 0, which is no province.
+priv fn flags_of(provinces: Provinces, lists: [Vec<u32>]) -> Vec<u8> {
+    let flags: Vec<u8> = [match provinces.kind(id.to_u32()) {
+        _ if id == 0 => 0
+        .Land => 5
+        .Lake => if provinces.rows[id].coastal { 10 } else { 2 }
+        .Sea => if provinces.rows[id].coastal { 16 } else { 0 }
+    } for id in 0..provinces.rows.len()]
     for a in 0..lists.len() {
         for b in lists[a] {
             if a.to_u32() >= b { continue }
             match (provinces.kind(a.to_u32()), provinces.kind(b)) {
                 (.Land, .Land) => {
-                    change(mut terrain, a, ~4, 0)
-                    change(mut terrain, b.to_u64(), ~4, 0)
+                    change(mut flags, a, ~4, 0)
+                    change(mut flags, b.to_u64(), ~4, 0)
                 }
-                (.Land, .Sea) => change(mut terrain, a, 255, 8)
-                (.Sea, .Land) => change(mut terrain, b.to_u64(), 255, 8)
+                (.Land, .Sea) => change(mut flags, a, 255, COASTAL)
+                (.Sea, .Land) => change(mut flags, b.to_u64(), 255, COASTAL)
                 _ => {}
             }
         }
     }
-    terrain
+    flags
 }
-priv fn change(mut terrain: Vec<Option<ProvinceTerrain>>, id: u64, keep: u8, add: u8) {
-    if id < terrain.len() && terrain[id] is .Some(own) { terrain[id] = .Some(ProvinceTerrain { flags: own.flags & keep | add, index: own.index }) }
+priv const COASTAL: u8 = 8
+priv fn change(mut flags: Vec<u8>, id: u64, keep: u8, add: u8) { if id != 0 && id < flags.len() { flags[id] = flags[id] & keep | add } }
+priv fn province_terrain(provinces: Provinces, lists: [Vec<u32>], kinds: content.script.terrain.TerrainDefinitions) -> Vec<Option<ProvinceTerrain>> {
+    let flags = flags_of(provinces, lists)
+    [if id == 0 { Option<ProvinceTerrain>.None } else { .Some(ProvinceTerrain { flags: flags[id], index: content.map.terrain.ordinal(kinds, provinces.rows[id].terrain) }) } for id in 0..provinces.rows.len()]
+}
+/// Which provinces are land or a lake on the coast, by number. For whoever asks nothing of the ways between them: those take the pictures of the terrain and the rivers and all pixels once more.
+pub fn coasts(layers: content.layers.Layers) -> Vec<bool> needs { content.Reading } fails { content.Failure } {
+    layers.kept("coasts", "1", { stack =>
+        let (provinces, walked) = read_provinces(stack, content.map.terrain.read_default_map(stack)?)?
+        .Ok([flags & COASTAL != 0 for flags in flags_of(provinces, walked.touching)])
+    })?
 }
 
 priv fn native_distance(points: [[i32; 2]], width: u64, bitmap: content.map.bitmap.NativeBitmap, costs: [i64]) -> i64 fails { content.Refused } {

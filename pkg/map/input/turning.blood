@@ -366,7 +366,7 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     if gone == .Same && draws_alone(own.view_[0].is_away(), changed || is_restless || own.over[0].is_running()) { gone = .Draw }
     // A background read may finish without changing a pixel. No draw will refresh the loading flag then.
     if gone == .Same && own.is_shown_whole && (!own.is_whole || own.has_outdated_window(given.world, given.facts is .Some(_))) {
-        own.lacks_scripts = own.lacks_scripts && own.view_[0].awaits_scripts(source, given) && !own.is_refused(.Scripts)
+        own.lacks_scripts = own.lacks_scripts && own.view_[0].awaits_scripts(source, given, own.may_work_out_raids()) && !own.is_refused(.Scripts)
         own.note_whole(given, [])
     }
     if gone != .Same { own.is_new = true }
@@ -845,7 +845,7 @@ fn LiveMap.lay_out(mut own: LiveMap, given: map.view.MapGiven, source: map.view.
     filled?
     let first: Vec<map.world.Step> = if own.is_shown_whole { [] } else { own.first_steps(given.world.basis()) }
     // Raids of an hour come some time behind its picture. While the time plays nobody waits for them, as in the Rust app.
-    own.lacks_scripts = (own.at is .Film(_) || !own.over[0].windows[MAIN_WINDOW].playing) && own.view_[0].awaits_scripts(source, given)
+    own.lacks_scripts = (own.at is .Film(_) || !own.over[0].windows[MAIN_WINDOW].playing) && own.view_[0].awaits_scripts(source, given, own.may_work_out_raids())
     own.note_whole(given, first)
     if own.limits.is_wanted {
         own.limits.lines = own.list_limits(given, source, .None)

@@ -54,9 +54,9 @@ pub fn available_memory() -> Option<u64> needs { Native } {
     let bytes: u64 = 0
     if Native.available_memory(mut bytes) != 0 { .Some(bytes) } else { .None }
 }
-/// Whether the system says that the whole computer is short of memory. No line of ours: Windows' notification to all programs, and on Linux whether what it calls available has come down to the low watermarks of its zones, where the kernel begins to take pages back.
+/// Whether the system says that the whole computer is short of memory. Windows' notification to all programs, or the next 64 MB would not be promised: that can come long before the notification, and a promise that is refused ends the program. On Linux whether what it calls available has come down to the low watermarks of its zones, where the kernel begins to take pages back.
 pub fn memory_is_short() -> bool needs { Native } { Native.memory_is_short() != 0 }
-/// Whether the system would give the process so many bytes at this moment, about 10 us. An allocation that fails ends the program, so whoever is about to take much and can wait asks first.
+/// Whether the system would give the process so many bytes at this moment, about 10 us. By what it has promised so far, and never by trying: a trial that Windows can't promise makes the page file grow. An allocation that fails ends the program, so whoever is about to take much and can wait asks first.
 pub fn memory_fits(bytes: u64) -> bool needs { Native } { Native.memory_fits(bytes) != 0 }
 /// Whether work that can also be done bit by bit may take so many: half of what is free now, for the rest of the computer needs some too, and what lies in the page file is no memory.
 pub fn memory_carries(bytes: u64) -> bool needs { Native } { memory_fits(bytes) && (if available_memory() is .Some(free) { bytes <= free / 2 } else { true }) }
