@@ -3267,3 +3267,116 @@ test "a window without room is told until it has been read for the smaller pictu
     let expected: Vec<Option<str>> = [.None, tabuk.clone(), tabuk.clone(), tabuk.clone(), tabuk.clone(), .None, tabuk, .None]
     assert told == expected
 }
+
+/// A map whose pointer rests on province 3: what a press there is told, and the window that it opens, are there already.
+priv fn resting_on_a_state() -> LiveMap {
+    let live = without_card()
+    picture(mut live, 1, 100)
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    live.limits.on_screen = .Some(map.windows.land_combat.host.OnScreen { at, seek: 1 })
+    let opened = live.over[0].windows[MAIN_WINDOW].ask_ahead(.State(3), live.choices.options.country, live.choices.options.fog, live.choices.counter_settings().nato)
+    let made = a_window(opened, 100, filled("Corsica"))
+    made.ask.is_unseen = false
+    if live.question() is .Some(question) {
+        live.at_pointer.press = [Press { shown: question.shown, on: .Ground(ground_asked(live, .Some(3), false)) }]
+    }
+    live.at_pointer.told = [map.input.clicks.ClickTold { selected: map.input.clicks.Selected.nothing(), window: .Open(.State(3)) }]
+    live.at_pointer.window = [made]
+    live
+}
+priv fn ground_asked(live: LiveMap, province: Option<u32>, shift: bool) -> map.input.clicks.ClickAsk {
+    map.input.clicks.ClickAsk { what: .Ground { province, met: map.input.clicks.FiguresMet {} }, by: live.click_by(.Some(1), shift, false), selected: live.selected.clone() }
+}
+test "a press where the pointer rested opens the window that was written for it, in the same turn" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = resting_on_a_state()
+        live.ask_click(.Ground { province: .Some(3), met: map.input.clicks.FiguresMet {} }, window.input.Mods {})
+        let is_open = live.over[0].windows[MAIN_WINDOW].selection == .Some(map.reads.combat.Selection.State(3))
+        let _ = live.over[0].windows[MAIN_WINDOW].ask(live.choices.options.country, live.choices.options.fog, live.choices.counter_settings().nato)
+        let shows = live.over[0].windows[MAIN_WINDOW].show(live.limits.on_screen)
+        let is_waiting = live.clicked is .Some(_)
+        close_test_map(move live)
+        assert is_open && shows == .Fresh && !is_waiting
+    }
+}
+test "a press that asks anything else than the resting pointer did is asked by itself" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let took: Vec<bool> = []
+        for other in 0..4 {
+            let live = resting_on_a_state()
+            let ask = ground_asked(live, if other == 0 { .Some(4) } else { .Some(3) }, other == 1)
+            // Something was selected since, or the hour is another one.
+            if other == 2 { ask.selected.chosen.units.version += 1 }
+            if other == 3 { picture(mut live, 1, 101) }
+            if live.question() is .Some(question) { took.push(live.answer_ahead(ask, question)) }
+            close_test_map(move live)
+        }
+        assert took == [false, false, false, false]
+    }
+}
+test "what was made ready for the resting pointer goes with whatever makes an open window older" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let (took, under_way): (Vec<bool>, Vec<bool>) = ([], [])
+        for other in 0..3 {
+            let live = resting_on_a_state()
+            live.at_pointer.ticket = live.ticket(.AtPointer)
+            let ask = ground_asked(live, .Some(3), false)
+            // The recorder has laid the file anew, or a part of the still map has come; the last one is neither.
+            if other == 0 { live.has_grown(.None) }
+            live.check_at_pointer(if other == 1 { 7 } else { 0 })
+            under_way.push(live.is_asked(.AtPointer))
+            if live.question() is .Some(question) { took.push(live.answer_ahead(ask, question)) }
+            close_test_map(move live)
+        }
+        assert took == [false, false, true] && under_way == [false, false, true]
+    }
+}
+test "a window that was written for the resting pointer is not shown to another country" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = resting_on_a_state()
+        live.choices.options.fog = !live.choices.options.fog
+        live.over[0].open_window(.State(3), .None)
+        live.fill_opened(.State(3))
+        let shows = live.over[0].windows[MAIN_WINDOW].show(live.limits.on_screen)
+        close_test_map(move live)
+        assert shows == .Loading
+    }
+}
+test "the window of an air region that was written before its missions were chosen anew is written again" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let took: Vec<bool> = []
+        for is_other in [false, true] {
+            let live = resting_on_a_state()
+            let slot = window_of(.AirRegion(4))
+            let ask = live.over[0].windows[slot].ask_ahead(.AirRegion(4), live.choices.options.country, live.choices.options.fog, live.choices.counter_settings().nato)
+            let made = a_window(ask, 100, filled("Corsica"))
+            made.ask.is_unseen = false
+            live.at_pointer.window = [made]
+            if is_other { live.over[0].windows[slot].air.missions = 0 }
+            live.over[0].open_window(.AirRegion(4), .None)
+            live.fill_opened(.AirRegion(4))
+            took.push(!live.over[0].windows[slot].pending.is_empty())
+            close_test_map(move live)
+        }
+        assert took == [true, false]
+    }
+}
+test "what the resting pointer asked for is dropped once it has gone on, and asked for again when somebody wanted the lane" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = resting_on_a_state()
+        live.at_pointer.window = []
+        live.at_pointer.ticket = 9
+        live.at_pointer.is_window_asked = true
+        live.take_at_pointer(8, .Window(a_window(map.windows.land_combat.host.WindowAsk.unseen(.State(5), false), 100, filled("Sardinia"))))
+        let is_dropped = live.at_pointer.window.is_empty() && live.at_pointer.is_window_asked
+        live.take_at_pointer(9, .Ahead(false))
+        let is_free = !live.at_pointer.is_window_asked
+        // The marker of a battle names its window by itself: nothing was told of the ground.
+        live.at_pointer.told = []
+        live.at_pointer.is_window_asked = true
+        live.take_at_pointer(9, .Ahead(false))
+        let is_battle_free = !live.at_pointer.is_window_asked
+        close_test_map(move live)
+        assert is_dropped && is_free && is_battle_free
+    }
+}
