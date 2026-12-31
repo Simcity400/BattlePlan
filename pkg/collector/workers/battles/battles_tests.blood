@@ -137,7 +137,7 @@ test "modifiers name their division when the table of the divisions can't say it
 
 test "a game whose battles can't be read has no rows and says why" {
     let battles = two_divisions()
-    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing, collector.slots.Native } { battles.read(0x1000, { _ => true }) }
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { battles.read(0x1000, Map.new(), { _ => true }) }
     let told = battles.tell(since(5), 5) { _ => true }
     let whys = [why_of(told.details), why_of(told.divisions), why_of(told.modifiers), why_of(told.sides), why_of(told.division_modifiers), why_of(told.trees)]
     for why in whys { assert why == "combat registry unreadable or invalid" }
@@ -170,7 +170,7 @@ test "a tree is kept only while nobody touched its holder, and only for the same
 test "an hour whose battles can't be read leaves no tree to the next one" {
     let battles = two_divisions()
     battles.trees = held_tree()
-    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing, collector.slots.Native } { battles.read(0x1000, { _ => true }) }
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { battles.read(0x1000, Map.new(), { _ => true }) }
     // Whoever watches answers from that hour on, and the list may have changed before it.
     renew(mut battles.trees, [COUNTRY_2], true)
     assert battles.trees.kept == 0 && battles.trees.read == 1 && battles.trees.rows[0].nodes.is_none()
@@ -212,6 +212,7 @@ priv const B_NODE_DEF: u64 = 0x3_0600
 priv const B_MODS_A1: u64 = 0x3_0700
 priv const B_MODS_A2: u64 = 0x3_0800
 priv const B_SKILL_DB: u64 = 0x3_1000
+priv const B_LOSSES: u64 = 0x3_2000
 
 priv fn put_short_world(mut world: collector.divisions.World, at: u64, text: [u8]) {
     assert text.len() <= 15
@@ -299,20 +300,27 @@ priv fn battle_world(with_battle: bool) -> collector.divisions.World {
     world
 }
 
-priv fn step_picture(mut kept: Battles, world: collector.divisions.World, stretch: collector.projection.Stretch, hour: i32, is_lost: bool) -> (TablesTold, u64) needs { collector.slots.Native } {
+/// The small world has no weather, so nobody can say how fast its one division in reserve would join: it is walked in every hour.
+priv const REFUSED_SPEEDS: u64 = 1
+priv fn step_picture(mut kept: Battles, world: collector.divisions.World, stretch: collector.projection.Stretch, hour: i32, is_lost: bool) -> (TablesTold, u64) needs { collector.slots.Native } { step_torn(mut kept, world, [], stretch, hour, is_lost) }
+/// The same where these addresses can't be read.
+priv fn step_torn(mut kept: Battles, world: collector.divisions.World, holes: [u64], stretch: collector.projection.Stretch, hour: i32, is_lost: bool) -> (TablesTold, u64) needs { collector.slots.Native } {
     let walked: u64 = 0
-    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+    provide { engine.memory.Memory.Recorded(world.torn(holes)), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
         kept.each_picture { mut pic => pic.compare_by_reading() }
-        kept.read(collector.divisions.GAME) { _ => false }
-        walked = kept.picture.cost().walked
+        kept.copies(collector.divisions.GAME)
+        walked = kept.copies.picture.cost().walked
     }
+    // The game goes on: from here on there is nothing of it left to read.
+    provide { exe.sites.Sites.Synthetic(collector.divisions.SITES) } { kept.works_out() }
     let told = kept.tell(stretch, hour) { _ => true }
     if !is_lost { kept.each_picture { mut pic => pic.settled() } }
     (move told, walked)
 }
-priv fn step_direct(mut direct: Battles, world: collector.divisions.World, stretch: collector.projection.Stretch, hour: i32) -> TablesTold needs { collector.slots.Native } {
-    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-        direct.read(collector.divisions.GAME) { _ => false }
+priv fn step_direct(mut direct: Battles, world: collector.divisions.World, stretch: collector.projection.Stretch, hour: i32) -> TablesTold needs { collector.slots.Native } { direct_torn(mut direct, world, [], stretch, hour) }
+priv fn direct_torn(mut direct: Battles, world: collector.divisions.World, holes: [u64], stretch: collector.projection.Stretch, hour: i32) -> TablesTold needs { collector.slots.Native } {
+    provide { engine.memory.Memory.Recorded(world.torn(holes)), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        direct.read(collector.divisions.GAME, Map.new()) { _ => false }
     }
     direct.tell(stretch, hour) { _ => true }
 }
@@ -336,26 +344,26 @@ test "picture mode matches direct when a battle begins, ticks quietly, ticks sca
         // Hour 6: battle begins.
         world.pointers(collector.divisions.GAME + engine.world.GameState.COMBATS.offset + 8, B_LIST, [B_COMBAT])
         let (k6, w6) = step_picture(mut kept, world, stretch, 6, false)
-        assert w6 > 0 && kept.is_kept
+        assert w6 > 0
         assert_tables_equal(k6, step_direct(mut direct, world, stretch, 6))
         // Hour 7: DAY and DURATION tick, nothing else changes -> 0 walks and .Same on every table!
         world.u32(B_COMBAT + engine.army.LandCombat.DAY.offset, 2)
         world.u32(B_COMBAT + engine.army.LandCombat.DURATION.offset, 3)
         let (k7, w7) = step_picture(mut kept, world, stretch, 7, false)
-        assert w7 == 0
+        assert w7 == REFUSED_SPEEDS
         assert k7.details is .Same { .. } && k7.divisions is .Same { .. } && k7.sides is .Same { .. } && k7.division_modifiers is .Same { .. }
         assert_tables_equal(k7, step_direct(mut direct, world, stretch, 7))
         // Hour 8: only scales tick on A1 -> 0 picture walks, divisions uses only_runs partial cells, matches direct.
         world.i64(collector.divisions.A1 + engine.army.Unit.ATTACK_ACCUMULATOR.offset, 2500)
         let (k8, w8) = step_picture(mut kept, world, stretch, 8, false)
-        assert w8 == 0
+        assert w8 == REFUSED_SPEEDS
         if k8.divisions is .ChangedCells { cells, gone, .. } { assert cells.len() == 1 && gone.is_empty() && !cells.is_full(0) } else { assert false }
         assert_tables_equal(k8, step_direct(mut direct, world, stretch, 8))
         // Hour 9: battle ends -> gone emitted and kept maps pruned.
         world.list(collector.divisions.GAME + engine.world.GameState.COMBATS.offset + 8, B_LIST, 0)
         let (k9, _) = step_picture(mut kept, world, stretch, 9, false)
         assert_tables_equal(k9, step_direct(mut direct, world, stretch, 9))
-        assert kept.kept_rosters.len() == 0 && kept.kept_tactics.len() == 0 && kept.kept_stats.len() == 0
+        assert kept.copies.picture.len() == 1
     }
 }
 
@@ -431,29 +439,117 @@ test "picture mode matches direct when loaded over via forget or lost frame, and
         let stretch2 = collector.projection.Stretch.from_hour(2, 7)
         let (k7, _) = step_picture(mut kept, world, stretch2, 7, false)
         assert_tables_equal(k7, step_direct(mut direct, world, stretch2, 7))
-        // Loaded over: explicit forget() preserves use_picture and rebuilds everything cleanly.
+        // Loaded over: after forget() everything is built anew.
         kept.forget()
         direct.forget()
-        assert kept.use_picture
         let stretch3 = collector.projection.Stretch.from_hour(3, 8)
         let (k8, w8) = step_picture(mut kept, world, stretch3, 8, false)
-        assert w8 > 0 && kept.is_kept
+        assert w8 > 0
         assert_tables_equal(k8, step_direct(mut direct, world, stretch3, 8))
         // Refusal fallback: corrupt A1 stat block vtable -> DIVISIONS refuses, DETAILS/SIDES/MODIFIERS still succeed!
         world.u64(SUMS, 0xdead)
         let (k9, _) = step_picture(mut kept, world, stretch3, 9, false)
         let d9 = step_direct(mut direct, world, stretch3, 9)
-        assert !kept.is_kept && k9.divisions is .Unavailable(_) && k9.divisions == d9.divisions
+        assert k9.divisions is .Unavailable(_) && k9.divisions == d9.divisions
         assert k9.modifiers == d9.modifiers && k9.sides == d9.sides && k9.trees == d9.trees
         assert (k9.details is .Same { .. } || k9.details is .ChangedCells { .. }) && (k9.division_modifiers is .Same { .. } || k9.division_modifiers is .Changed { .. })
         // Hour 10: restore SUMS -> picture mode recovers cleanly and matches direct.
         world.table(SUMS, engine.army.SubUnitDefinition.VTABLE_RVA)
         let (k10, _) = step_picture(mut kept, world, stretch3, 10, false)
         let d10 = step_direct(mut direct, world, stretch3, 10)
-        assert kept.is_kept && k10.divisions == d10.divisions && k10.modifiers == d10.modifiers && k10.sides == d10.sides && k10.trees == d10.trees
+        assert k10.divisions == d10.divisions && k10.modifiers == d10.modifiers && k10.sides == d10.sides && k10.trees == d10.trees
         // Hour 11: quiet again -> 0 walks and exact equality across all 6 tables.
         let (k11, w11) = step_picture(mut kept, world, stretch3, 11, false)
-        assert w11 == 0
+        assert w11 == REFUSED_SPEEDS
         assert_tables_equal(k11, step_direct(mut direct, world, stretch3, 11))
     }
+}
+
+test "a list of battles that can't be read for an hour costs the tables of that hour, as when the game is read, and nobody his piece" {
+    provide { collector.slots.Native } {
+        let world = battle_world(true)
+        let (kept, direct) = (Battles.new(), Battles.new())
+        let stretch = since(5)
+        assert_tables_equal(step_picture(mut kept, world, stretch, 5, false).0, step_direct(mut direct, world, stretch, 5))
+        let pieces = kept.copies.picture.len()
+        assert pieces > 6
+        let (torn, _) = step_torn(mut kept, world, [B_LIST], stretch, 6, false)
+        let straight = direct_torn(mut direct, world, [B_LIST], stretch, 6)
+        assert why_of(torn.details) != "" && why_of(torn.details) == why_of(straight.details)
+        assert_tables_equal(torn, straight)
+        assert kept.copies.picture.len() == pieces
+        // Nobody but the list itself is read again once it can be.
+        let (whole, walked) = step_picture(mut kept, world, stretch, 7, false)
+        assert walked == 1 + REFUSED_SPEEDS
+        assert_tables_equal(whole, step_direct(mut direct, world, stretch, 7))
+    }
+}
+
+test "a reader who refuses a number goes on once it makes sense again" {
+    provide { collector.slots.Native } {
+        let world = battle_world(true)
+        // The country's modifiers don't rise by their keys for an hour. Where the reader stops then, all that he reads behind it is missing in the piece.
+        world.list(LIST_OF_COUNTRY, MODIFIERS_AT, 2)
+        world.u32(MODIFIERS_AT + 16, 1)
+        let (kept, direct) = (Battles.new(), Battles.new())
+        let stretch = since(5)
+        for hour in 5..9i32 {
+            world.u32(MODIFIERS_AT + 16, if hour % 2 == 1 { 1 } else { game.values.modifier_keys.COMBAT_WIDTH_FACTOR + 1 })
+            let (told, _) = step_picture(mut kept, world, stretch, hour, false)
+            assert (why_of(told.divisions) != "") == (hour % 2 == 1)
+            assert_tables_equal(told, step_direct(mut direct, world, stretch, hour))
+        }
+    }
+}
+
+/// Lies about every number that a reader says leads nowhere, or only about the later half of every sixteen bytes: the keys of a list have to rise, or its reader refuses it.
+priv layer Lying(seed: u64, spares_keys: bool, is_number: view std.cell.Cell<bool>): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let word = engine.memory.Memory.word(address, width)?
+        if !is_number.get() { return .Some(word) }
+        let lie = (address ^ seed).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        .Some(if width == 8 { lie } else { lie >> (64 - width * 8) })
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        if !engine.memory.Memory.copy(address, mut to) { return false }
+        if is_number.get() { for i in 0..to.len() { if !spares_keys || i % 16 >= 8 { to[i] = ((address + i ^ seed).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56).to_u8() } } }
+        true
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 { engine.memory.Memory.rows(objects, parts, stride, mut to) }
+    fn reads_numbers(is_so: bool) { is_number.set(is_so) }
+}
+
+test "whatever a number says that leads nowhere, every piece is read at the same places" {
+    let world = battle_world(true)
+    // Whoever hears of more than a day of losses wants to see that day.
+    for side in [B_ATT, B_DEF] {
+        world.u64(side + engine.army.LandCombatant.ORGANISATION_LOSS_WINDOW.offset, B_LOSSES)
+        for hour in 0u64..24 { world.i64(B_LOSSES + hour * 8, 3) }
+    }
+    let kept = Battles.new()
+    provide { collector.slots.Native } { let _ = step_picture(mut kept, world, since(5), 5, false) }
+    let keys = kept.copies.picture.keys()
+    let numbers: u64 = 0
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        for key in keys {
+            let (true_places, true_names, is_whole) = places_of(key)
+            assert is_whole || key >> KIND_BITS == WAITING
+            for seed in [1u64, 77, 0xffff_ffff_0000] { for spares_keys in [true, false] {
+                let is_number = std.cell.Cell.new(false)
+                let (places, names, is_whole) = provide { Lying(seed, spares_keys, is_number) } { places_of(key) }
+                // Who refuses is asked again in the next hour.
+                assert is_whole || !spares_keys || key >> KIND_BITS == WAITING
+                if is_whole { assert places == true_places && names == true_names }
+            } }
+            numbers += 1
+        }
+    }
+    assert numbers > 6
+}
+priv fn places_of(key: u64) -> (Vec<(u64, u32)>, Vec<u64>, bool) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let walker = Walker { game: collector.divisions.GAME, census: .None, blocks: Map.new(), portraits: Map.new(), sources: engine.land.CombatSources.new(), leaders: engine.land.LandCombatDetailsDetailsLeaders.new() }
+    let (log, names): (collector.raw.Log, Vec<u64>) = (collector.raw.Log.new(), [])
+    log.start()
+    walker.walk(key, mut log, mut names)
+    ([(span.address, span.length) for span in log.spans()], move names, walker.is_whole)
 }

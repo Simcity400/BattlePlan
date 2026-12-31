@@ -1,8 +1,8 @@
 /// The battles on land, for six tables: who fights and how, each division, the modifiers of the sides and of each division, the countries on each
 /// side, and why divisions in reserve join as fast as they do.
 ///
-/// `Battles.read` walks the game behind the closed gate and keeps what it finds, much of it as places in shared lists. `Battles.tell`
-/// makes the rows once the game goes on, of a division only when something in its row differs from the hour before. What fails takes away its own tables only: one unreadable division costs the
+/// While the game waits `Battles.copies` brings its copy of everything that is read of them up to this hour, and that is all (copies.blood). Once the game goes on `Battles.works_out` reads the battles in that copy and keeps what it finds, much of it as places in shared lists. `Battles.tell`
+/// makes the rows, of a division only when something in its row differs from the hour before. What fails takes away its own tables only: one unreadable division costs the
 /// divisions of all battles in this hour, but not the battles themselves.
 namespace collector.workers.battles
 
@@ -26,121 +26,6 @@ priv struct Fighter {
 @derive(Copy)
 priv struct Modified { combat: u64, side: u8, ordinal: u32, division: u64, first: u64, count: u64 }
 
-/// One battle's kept per-side state for the current hour (when `is_kept` is true).
-priv struct ActiveSide {
-    side_ptr: u64
-    roster_gen: u64
-    tactic_gen: u64
-    tick: engine.land.SideTick
-    commander: engine.land.GroupLeader
-    leader_details_gen: u64
-    leader_inputs_gen: u64
-    leader_tick: Option<engine.land.LeaderTick>
-    skill_mods_key: u64
-    skill_mods_gen: u64
-    pre_image: Option<engine.ship.NavalCommanderInputsPresentation>
-}
-/// One battle present in the current hour (when `is_kept` is true).
-priv struct ActiveBattle {
-    battle_ptr: u64
-    id: u64
-    base: engine.land.BattleBase
-    terrain_ptr: u64
-    terrain_gen: u64
-    sides: [ActiveSide; 2]
-    engaged: Option<[u8; 2]>
-    tactics: engine.land.LandTacticInputsContextRow
-}
-/// One fighting division present in the current hour (when `is_kept` is true).
-priv struct ActiveFighter {
-    combat: u64
-    side: u8
-    ordinal: u32
-    role: u8
-    unit_ptr: u64
-    division: u64
-    province: u32
-    name_member_ptr: u64
-    template_ptr: u64
-    stat_block_gen: u64
-    group_gen: u64
-    name_gen: u64
-    width_gen: u64
-    exile_gen: u64
-    stat_block: engine.land.StatBlockStats
-    naming: engine.army.NameGroupMemberInputs
-    commander: u64
-    direction_group: i32
-    strength_combat_factor: i64
-    fuel: i64
-    scales: [i64; 4]
-    context: engine.land.DivisionCombatInputsContextRow
-    speed: Option<i64>
-    is_joined: bool
-}
-
-/// Compact stamps of what was last told, so unchanged rows skip noting in `Held`.
-@derive(Copy, Eq)
-priv struct SidesRowStamp { id: u64, indicator: u8, engaged: Option<[u8; 2]>, att_roster_gen: u64, def_roster_gen: u64 }
-@derive(Copy, Eq)
-priv struct FighterStamp {
-    combat: u64
-    side: u8
-    ordinal: u32
-    role: u8
-    province: u32
-    unit_ptr: u64
-    division: u64
-    commander: u64
-    direction_group: i32
-    stat_block_gen: u64
-    group_gen: u64
-    name_gen: u64
-    width_gen: u64
-    exile_gen: u64
-    context: engine.land.DivisionCombatInputsContextRow
-    speed: Option<i64>
-    is_joined: bool
-    strength_combat_factor: i64
-    fuel: i64
-    scales: [i64; 4]
-}
-
-/// Kept piece payloads stored alongside `Battles.picture` (only quiet, cache-line-clean pieces).
-priv struct KeptRoster { battle: u64, max_countries: u64, roster: engine.army.LandSideRoster, gen: u64 }
-priv struct KeptTactic { tactic: engine.land.SideTactic, gen: u64 }
-@derive(Copy)
-priv struct KeptCountryTactic { country_id: u32, tactic_id: i32, weight: Option<engine.army.WeightRow>, gen: u64 }
-@derive(Copy)
-priv struct KeptGroup { leader: engine.land.GroupLeader, gen: u64 }
-@derive(Copy)
-priv struct KeptLeaderPref { preferred: i32, gen: u64 }
-@derive(Copy)
-priv struct KeptSkillMods { mods: Option<[i64; 2]>, refused: bool, gen: u64 }
-@derive(Copy)
-priv struct KeptStatBlock { stats: engine.land.StatBlockStats, gen: u64 }
-priv struct KeptFighterExile { origin: [i32; 3], exile: engine.land.ExileOwned, gen: u64 }
-priv struct KeptTerrain { terrain: engine.land.TerrainInfo, gen: u64 }
-
-/// High-byte piece tags in `Battles.picture`.
-priv const P_KIND_BITS: u32 = 56
-priv const K_ROSTER: u64 = 1
-priv const K_TACTIC: u64 = 2
-priv const K_COUNTRY_TACTIC: u64 = 3
-priv const K_GROUP_LEADER: u64 = 4
-priv const K_LEADER_PREF: u64 = 5
-priv const K_SKILL_NORMAL: u64 = 6
-priv const K_SKILL_SEPARATE: u64 = 7
-priv const K_STAT_BLOCK: u64 = 8
-priv const K_FIGHTER_EXILE: u64 = 9
-priv const K_TERRAIN: u64 = 10
-priv const P_FAULT: u32 = 1
-
-priv fn pkey(kind: u64, addr: u64) -> u64 fails { engine.memory.Refused } {
-    if addr >> P_KIND_BITS != 0 { fail engine.memory.Refused { why: "land combat picture key overflow" } }
-    (kind << P_KIND_BITS) | addr
-}
-
 /// The parts that fail each for itself, by their places in `Battles.failures`.
 priv const DETAILS: u64 = 0
 priv const DIVISIONS: u64 = 1
@@ -163,43 +48,18 @@ pub struct Battles {
     sets: Vec<engine.army.CountrySetsRow>
     set_tags: Vec<u32>
     trees: ReserveTrees
-    lasting: Lasting
+    /// What the battles of one hour share.
+    sources: engine.land.CombatSources
+    leaders: engine.land.LandCombatDetailsDetailsLeaders
     held: TellHeld
     counts: SpeedCounts
     pub withheld: collector.memory.Withheld
-    /// Kept picture and piece shelves for incremental land-battle reads.
-    picture: collector.raw.Picture
-    use_picture: bool
-    last_game: u64
-    is_kept: bool
-    next_gen: u64
-    kept_rosters: Map<u64, KeptRoster>
-    kept_tactics: Map<u64, KeptTactic>
-    kept_country_tactics: Map<u64, KeptCountryTactic>
-    kept_groups: Map<u64, KeptGroup>
-    kept_leader_prefs: Map<u64, KeptLeaderPref>
-    kept_skill_mods: Map<u64, KeptSkillMods>
-    kept_stats: Map<u64, KeptStatBlock>
-    kept_fighter_exile: Map<u64, KeptFighterExile>
-    kept_terrains: Map<u64, KeptTerrain>
-    scratch_ptrs: Vec<u64>
-    scratch_handles: Vec<u64>
-    scratch_roles: Vec<u8>
-    active_battles: Vec<ActiveBattle>
-    active_fighters: Vec<ActiveFighter>
-    told_sides: Vec<SidesRowStamp>
-    told_fighters: Vec<FighterStamp>
+    copies: Copies
 }
 pub fn Battles.new() -> Battles {
     Battles {
-        failures: [.None, .None, .None, .None, .None], fought: [], arenas: engine.land.DetailArenas.new(), fighters: [], names: [], exile_tags: [], widths: [], sides: [], modified: [], modifiers: [], sets: [], set_tags: [], trees: ReserveTrees.new(), lasting: Lasting.new(), held: TellHeld.new(), counts: SpeedCounts { known: 0, refused: 0, first_refusal: .None }, withheld: collector.memory.Withheld.nothing()
-        picture: collector.raw.Picture.new("LandCombatDetails"), use_picture: false, last_game: 0, is_kept: false, next_gen: 1
-        kept_rosters: Map.new(), kept_tactics: Map.new(), kept_country_tactics: Map.new()
-        kept_groups: Map.new(), kept_leader_prefs: Map.new(), kept_skill_mods: Map.new()
-        kept_stats: Map.new(), kept_fighter_exile: Map.new(), kept_terrains: Map.new()
-        scratch_ptrs: [], scratch_handles: [], scratch_roles: []
-        active_battles: [], active_fighters: []
-        told_sides: [], told_fighters: []
+        failures: [.None, .None, .None, .None, .None], fought: [], arenas: engine.land.DetailArenas.new(), fighters: [], names: [], exile_tags: [], widths: [], sides: [], modified: [], modifiers: [], sets: [], set_tags: [], trees: ReserveTrees.new(), sources: engine.land.CombatSources.new(), leaders: engine.land.LandCombatDetailsDetailsLeaders.new(), held: TellHeld.new(), counts: SpeedCounts { known: 0, refused: 0, first_refusal: .None }, withheld: collector.memory.Withheld.nothing()
+        copies: Copies.new()
     }
 }
 /// For `status.json`: for how many divisions in reserve the speed was worked out, and why the first of the others has none.
@@ -209,46 +69,19 @@ pub fn Battles.speeds(battles: Battles) -> SpeedCounts { battles.counts.clone() 
 /// Another world, or an hour that was lost: nothing that was kept may stand. What this build withholds stays so.
 pub fn Battles.forget(mut battles: Battles) {
     battles.start()
-    battles.forget_pictures()
-    battles.lasting.forget()
+    battles.copies.forget()
+    battles.sources.clear()
+    battles.leaders.clear()
     battles.trees = ReserveTrees.new()
     battles.held = TellHeld.new()
     battles.counts = SpeedCounts { known: 0, refused: 0, first_refusal: .None }
 }
 /// Shows its pictures to the pass (`collector.divisions.each_picture`).
 pub fn Battles.each_picture(mut battles: Battles, visit: (mut collector.raw.Picture) -> ()) {
-    battles.use_picture = true
-    visit(mut battles.picture)
-    visit(mut battles.lasting.picture)
-}
-priv fn Battles.alloc_gen(mut battles: Battles) -> u64 {
-    let gen = battles.next_gen
-    battles.next_gen += 1
-    gen
-}
-priv fn Battles.clear_kept(mut battles: Battles) {
-    battles.kept_rosters.clear()
-    battles.kept_tactics.clear()
-    battles.kept_country_tactics.clear()
-    battles.kept_groups.clear()
-    battles.kept_leader_prefs.clear()
-    battles.kept_skill_mods.clear()
-    battles.kept_stats.clear()
-    battles.kept_fighter_exile.clear()
-    battles.kept_terrains.clear()
-}
-priv fn Battles.clear_told(mut battles: Battles) {
-    battles.told_sides.clear()
-    battles.told_fighters.clear()
-}
-priv fn Battles.forget_pictures(mut battles: Battles) {
-    battles.picture.forget()
-    battles.clear_kept()
-    battles.clear_told()
+    visit(mut battles.copies.picture)
 }
 priv fn Battles.start(mut battles: Battles) {
     for i in 0u64..5 { battles.failures[i] = .None }
-    battles.is_kept = false
     battles.fought.clear()
     battles.arenas.clear()
     battles.fighters.clear()
@@ -260,506 +93,41 @@ priv fn Battles.start(mut battles: Battles) {
     battles.modifiers.clear()
     battles.sets.clear()
     battles.set_tags.clear()
-    battles.active_battles.clear()
-    battles.active_fighters.clear()
 }
 
-/// What the battles of one hour share, and what of it stands from hour to hour (`lasting`).
-priv struct Shared { game_state: u64, countries: Result<engine.country.CountryReader, engine.memory.Refused>, lasting: Lasting }
+struct Shared { game_state: u64, countries: Result<engine.country.CountryReader, engine.memory.Refused>, sources: engine.land.CombatSources, leaders: engine.land.LandCombatDetailsDetailsLeaders }
 
-/// Behind the closed gate. `is_untouched` says of a country or a leader, by its address, that nobody has touched its list of modifiers since the last `read`, whatever came of that one:
-/// `Watch.is_same` of whoever watches those lists, with the look of that `read`. Then its tree isn't read again. `{ _ => false }` is always right.
-pub fn Battles.read(mut battles: Battles, game_state: u64, is_untouched: u64 -> bool) needs { engine.memory.Game, collector.slots.Native, engine.equipment.PreImages } {
+/// Reads all battles through the memory that it is given: behind the gate the copy of this hour (`works_out`). `is_untouched` says of a list of modifiers that every place that its tree was read from holds what it held in the hour before, whatever came of that one. Then its tree isn't read again.
+/// `{ _ => false }` is always right. `blocks`: by which list of its leader's modifiers a division goes, for those of whom that is known.
+fn Battles.read(mut battles: Battles, game_state: u64, blocks: Map<u64, Option<engine.army.MovementBlock>>, is_untouched: ReserveSource -> bool) needs { engine.memory.Game, engine.equipment.PreImages } {
     // As in Rust: what nobody else accounts for within the pass belongs to the battles themselves.
     let withheld = std.mem.replace(mut battles.withheld, collector.memory.Withheld.nothing())
     let within = collector.memory.Withheld.nothing()
-    withheld.reading(.LandCombatDetails, { => battles.read_all(game_state, mut within) })
+    withheld.reading(.LandCombatDetails, { => battles.read_all(game_state, blocks, mut within) })
     withheld.add(within)
     withheld.reading(.ReserveModifierTrees, { => battles.renew_trees(is_untouched) })
     battles.withheld = move withheld
 }
-priv fn Battles.read_all(mut battles: Battles, game_state: u64, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.slots.Native, engine.equipment.PreImages } {
+priv fn Battles.read_all(mut battles: Battles, game_state: u64, blocks: Map<u64, Option<engine.army.MovementBlock>>, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, engine.equipment.PreImages } {
     battles.start()
-    let shared = Shared { game_state, countries: try engine.country.CountryReader.new(game_state), lasting: std.mem.replace(mut battles.lasting, Lasting.new()) }
-    // What this build withholds was said when each was read first, for the table that asked.
-    let said = collector.memory.Withheld.nothing()
-    said.reading(.LandCombatDivisions, { => shared.lasting.begins(game_state) })
-    let did_picture = false
-    if battles.use_picture && battles.picture.is_begun() {
-        let saved_counts = battles.counts.clone()
-        if (try battles.read_with_picture(game_state, mut shared, mut withheld)).is_ok() {
-            did_picture = true
-        } else {
-            battles.forget_pictures()
-            battles.start()
-            battles.counts = move saved_counts
-        }
+    let shared = Shared {
+        game_state, countries: try engine.country.CountryReader.new(game_state)
+        sources: std.mem.replace(mut battles.sources, engine.land.CombatSources.new()), leaders: std.mem.replace(mut battles.leaders, engine.land.LandCombatDetailsDetailsLeaders.new())
     }
-    if !did_picture {
-        let rows: Vec<engine.army.LandCombatRow> = []
-        let participants: Vec<u64> = []
-        let pointers: Vec<u64> = []
-        let walked = try engine.army.LandCombat.walk_members(game_state, mut rows, mut participants, mut pointers) { source, members => battles.visit(source, members, mut shared, mut withheld) }
-        if walked is .Err(refused) { for i in 0u64..4 { if battles.failures[i] is .None { battles.failures[i] = .Some(refused.why.clone()) } } }
+    shared.sources.clear()
+    shared.leaders.clear()
+    let (rows, participants, pointers): (Vec<engine.army.LandCombatRow>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let walked = try engine.army.LandCombat.walk_members(game_state, mut rows, mut participants, mut pointers) { source, members =>
+        shared.follows(blocks, members)
+        battles.visit(source, members, mut shared, mut withheld)
     }
-    said.reading(.LandCombatDivisions, { => shared.lasting.ends(game_state) })
-    let Shared { lasting, .. } = move shared
-    battles.lasting = move lasting
+    if walked is .Err(refused) { for i in 0u64..4 { if battles.failures[i] is .None { battles.failures[i] = .Some(refused.why.clone()) } } }
+    let Shared { sources, leaders, .. } = move shared
+    battles.sources = move sources
+    battles.leaders = move leaders
 }
 
-/// Incremental land-battle read driven by `Battles.picture`. Keeps only quiet, cache-line-clean pieces in `Picture` (rosters, tactics, group leaders, stat blocks, skill modifiers, exiles, terrain); reads ticking fields directly without `Noting()`/`Pass` overhead. On any refusal, caller forgets pictures and falls back to the direct walk.
-priv fn Battles.read_with_picture(mut battles: Battles, game_state: u64, mut shared: Shared, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.slots.Native, engine.equipment.PreImages } fails { engine.memory.Refused } {
-    if battles.last_game != game_state {
-        battles.forget_pictures()
-        battles.last_game = game_state
-    } else if battles.picture.len() == 0 {
-        battles.clear_kept()
-    }
-    let countries = match shared.countries {
-        .Ok(reader) => reader.clone()
-        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
-    }
-    let max_countries = countries.count().to_u64() + 1
-    let (combats, provinces) = engine.army.LandCombat.list_combats(game_state)?
-    let seen_unique: Map<u64, bool> = Map.new()
-    let seen_shared: Map<u64, bool> = Map.new()
-    let hour_leader_ticks: Map<u64, engine.land.LeaderTick> = Map.new()
-    let metadata = shared.lasting.sources.ensure_context_metadata()?
-    for combat in combats {
-        let (base, terrain_ptr) = engine.land.LandCombatDetailsDetails.read_battle_base_scalars(combat.pointer, combat.sides, combat.is_border_war, provinces)?
-        let terrain_gen = battles.read_terrain_piece(terrain_ptr, mut seen_shared)?
-        for s in 0u64..2 {
-            battles.sides.push(record.tables.domains.land.LandCombatModifierRow { combat: combat.id, side: s.to_u8(), border_values: base.border_values[s], divisions: record.rows.Nothing {} })
-        }
-        let side_rosters: [u64; 2] = [0, 0]
-        let side_tactics: [u64; 2] = [0, 0]
-        let side_ticks: Vec<engine.land.SideTick> = Vec.with_capacity(2)
-        let side_commanders: [engine.land.GroupLeader; 2] = [engine.land.GroupLeader { pointer: 0, handle: 0, skill: 0, category: 0, is_army_group: false }; 2]
-        let side_separate: [bool; 2] = [false, false]
-        let side_first_country: [u32; 2] = [0, 0]
-        for s in 0u64..2 {
-            let side_ptr = combat.sides[s]
-            let rgen = battles.read_roster_piece(combat.pointer, side_ptr, max_countries, mut seen_unique)?
-            let tgen = battles.read_tactic_piece(side_ptr, mut seen_unique)?
-            let tick = engine.land.LandCombatDetailsDetails.read_side_tick(side_ptr)?
-            side_rosters[s] = rgen
-            side_tactics[s] = tgen
-            side_ticks.push(move tick)
-            let rkey = pkey(K_ROSTER, side_ptr)?
-            battles.scratch_ptrs.clear()
-            battles.scratch_handles.clear()
-            battles.scratch_roles.clear()
-            let first_country: u32 = 0
-            if battles.kept_rosters.get_view(rkey) is .Some(kept) {
-                for p in kept.roster.pointers { battles.scratch_ptrs.push(p) }
-                for h in kept.roster.handles { battles.scratch_handles.push(h) }
-                for r in kept.roster.roles { battles.scratch_roles.push(r) }
-                if !kept.roster.primary.is_empty() { first_country = kept.roster.primary[0] }
-            } else { fail engine.memory.Refused { why: "land combat roster not kept" } }
-            side_first_country[s] = first_country
-            let best = engine.land.GroupLeader { pointer: 0, handle: 0, skill: 0, category: 0, is_army_group: false }
-            let n_units = battles.scratch_ptrs.len()
-            let all_separate = n_units != 0
-            for ord in 0..n_units {
-                let unit_ptr = battles.scratch_ptrs[ord]
-                let handle = battles.scratch_handles[ord]
-                let role = battles.scratch_roles[ord]
-                let fstatic = withheld.reading(.LandCombatDivisions, { => try engine.land.DivisionCombatInputs.read_fighter_static(unit_ptr, handle, provinces) })?
-                let (sbgen, stat_block) = withheld.reading(.LandCombatDivisions, { => try battles.read_stat_block_piece(fstatic.stat_block, mut seen_shared) })?
-                let (ggen, group_leader) = if fstatic.orders_group != 0 {
-                    battles.read_group_leader_piece(fstatic.orders_group, mut seen_shared)?
-                } else { (0u64, engine.land.GroupLeader { pointer: 0, handle: 0, skill: 0, category: 0, is_army_group: false }) }
-                if group_leader.is_army_group { fail engine.memory.Refused { why: "land combat orders group is army group" } }
-                if group_leader.pointer != 0 && (best.pointer == 0 || group_leader.skill > best.skill || (group_leader.skill == best.skill && best.category == 0 && group_leader.category == 1)) {
-                    best = group_leader
-                }
-                // Check census for strength_factor, fuel, and movement block.
-                let census_sf: Option<i64> = .None
-                let census_fuel: Option<i64> = .None
-                let _ = collector.divisions.CENSUS.look { census =>
-                    if census.seed_at(unit_ptr) is .Some(seed) && seed.division == handle {
-                        census_sf = seed.strength_factor
-                        census_fuel = seed.fuel
-                        if seed.selected is .Some(selected) && selected.block is .Ok(block) {
-                            shared.lasting.sources.know_block(unit_ptr, block)
-                            shared.lasting.leaders.know_separate(unit_ptr, if block is .Some(found) { found.is_separate_hq } else { false })
-                        }
-                    }
-                }
-                let (strength_combat_factor, fuel) = match (census_sf, census_fuel) {
-                    (.Some(sf), .Some(fl)) => (sf, fl)
-                    _ => withheld.reading(.LandCombatDivisions, { => try engine.land.DivisionCombatInputs.read_strength_and_fuel(unit_ptr) })?
-                }
-                let scales = withheld.reading(.LandCombatDivisions, { => try engine.land.DivisionCombatInputs.read_scales(unit_ptr) })?
-                let (naming, name_gen) = withheld.reading(.LandCombatDivisions, { => try shared.lasting.sources.ensure_name(fstatic.name_member) })?
-                let country = withheld.reading(.LandCombatDivisions, { => try shared.lasting.sources.ensure_country(countries, fstatic.owner) })?
-                let country_accumulator = country.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset)
-                let country_modifiers = withheld.reading(.LandCombatDivisions, { => try shared.lasting.sources.ensure_context_modifiers(country_accumulator) })?
-                let block = withheld.reading(.LandCombatDivisions, { => try shared.lasting.sources.ensure_movement_block(unit_ptr, handle) })?
-                let leader_modifier_kind: u8 = 0
-                let leader_accumulator: u64 = 0
-                let leader_modifiers: [engine.land.ContextModifier; 3] = [engine.land.ContextModifier { raw: 0, present: 0 }; 3]
-                if block is .Some(found) {
-                    leader_modifier_kind = if found.is_separate_hq { 2 } else { 1 }
-                    leader_accumulator = found.accumulator
-                    leader_modifiers = withheld.reading(.LandCombatDivisions, { => try shared.lasting.sources.ensure_context_modifiers(found.accumulator) })?
-                    if !found.is_separate_hq { all_separate = false }
-                } else { all_separate = false }
-                let (template_handle, width_gen, width_count): (u64, u64, u64) = if fstatic.standard_template != 0 {
-                    let (th, wg) = withheld.reading(.LandCombatDivisions, { => try shared.lasting.sources.ensure_width(fstatic.standard_template) })?
-                    let wc = shared.lasting.sources.width_terms_len(fstatic.standard_template)
-                    (th, if wc == 0 { 0u64 } else { wg }, wc)
-                } else { (0, 0, 0) }
-                let exile_gen: u64 = 0
-                if role == 1 && fstatic.standard_template != 0 {
-                    let origin = withheld.reading(.LandCombatDivisions, { => try shared.lasting.sources.ensure_origin(fstatic.standard_template) })?
-                    if origin[0] == engine.army.ArmyCombatInputs.EXILE_ORIGIN {
-                        let eg: Result<u64, engine.memory.Refused> = withheld.reading(.LandCombatDivisions, { => try battles.read_fighter_exile_piece(game_state, unit_ptr, origin, mut seen_shared) })
-                        exile_gen = eg?
-                    }
-                }
-                let speed: Option<i64> = .None
-                if role == 2 {
-                    match withheld.reading(.LandCombatDivisions, { => try engine.land.LandReinforcementInputsSpeed.capture_share(game_state, mut shared.lasting.sources, unit_ptr, handle, stat_block.base_speed) }) {
-                        .Ok(share) => {
-                            speed = .Some(share)
-                            battles.counts.known += 1
-                        }
-                        .Err(refused) => {
-                            battles.counts.refused += 1
-                            if battles.counts.first_refusal is .None { battles.counts.first_refusal = .Some(refused.why) }
-                        }
-                    }
-                }
-                let context = engine.land.DivisionCombatInputsContextRow {
-                    template: template_handle
-                    leader_modifier_kind
-                    country_modifiers
-                    leader_modifiers
-                    modifier_metadata: metadata.0
-                    feature_flags: metadata.1
-                    eligibility_callback: metadata.2
-                    base_speed: stat_block.base_speed
-                    width_term_count: width_count
-                    owner: fstatic.owner
-                    country_accumulator
-                    leader_accumulator
-                }
-                battles.active_fighters.push(ActiveFighter {
-                    combat: combat.id, side: s.to_u8(), ordinal: ord.to_u32(), role, unit_ptr, division: handle, province: fstatic.province
-                    name_member_ptr: fstatic.name_member, template_ptr: fstatic.standard_template
-                    stat_block_gen: sbgen, group_gen: ggen, name_gen, width_gen, exile_gen
-                    stat_block, naming, commander: group_leader.handle, direction_group: fstatic.direction_group
-                    strength_combat_factor, fuel, scales, context, speed, is_joined: false
-                })
-                let first_mod = battles.modifiers.len()
-                withheld.reading(.LandCombatModifiers, { => try engine.land.DivisionCombatInputs.capture_modifiers(unit_ptr, handle, mut battles.modifiers) })?
-                battles.modified.push(Modified { combat: combat.id, side: s.to_u8(), ordinal: ord.to_u32(), division: handle, first: first_mod, count: battles.modifiers.len() - first_mod })
-            }
-            side_commanders[s] = best
-            side_separate[s] = all_separate
-        }
-        let tick1 = side_ticks.pop() catch { std.NotFound { .. } => fail engine.memory.Refused { why: "missing defender tick" } }
-        let tick0 = side_ticks.pop() catch { std.NotFound { .. } => fail engine.memory.Refused { why: "missing attacker tick" } }
-        let ticks_pair = [move tick0, move tick1]
-        // Build battle tactics context & leader pieces for both sides.
-        let tactics = engine.land.LandTacticInputsContextRow { preferred_tactic_ids: [[0; 3]; 2], country_weights: [.None, .None] }
-        let active_sides: Vec<ActiveSide> = Vec.with_capacity(2)
-        for s in 0u64..2 {
-            if side_first_country[s] != 0 {
-                let ctry = shared.lasting.sources.ensure_country(countries, side_first_country[s])?
-                let (ctid, cweight) = battles.read_country_tactic_piece(ctry.pointer, ctry.id, mut seen_shared)?
-                tactics.preferred_tactic_ids[s][0] = ctid
-                tactics.country_weights[s] = cweight
-            }
-            let cmd = side_commanders[s]
-            let (leader_details_gen, leader_inputs_gen, skill_mods_key, skill_mods_gen): (u64, u64, u64, u64) = (0, 0, 0, 0)
-            let pre_image: Option<engine.ship.NavalCommanderInputsPresentation> = .None
-            let leader_tick: Option<engine.land.LeaderTick> = .None
-            if cmd.pointer != 0 {
-                let (dg, ig) = shared.lasting.leaders.ensure_leader(cmd.pointer)?
-                leader_details_gen = dg
-                leader_inputs_gen = ig
-                pre_image = shared.lasting.leaders.leader_pre_image(cmd.pointer)?
-                if hour_leader_ticks.get_view(cmd.pointer) is .Some(cached_lt) {
-                    leader_tick = .Some(engine.land.LeaderTick { experience: cached_lt.experience, learned_experience: cached_lt.learned_experience.clone(), next_skill: cached_lt.next_skill, next_skill_refused: cached_lt.next_skill_refused, learning_threshold: cached_lt.learning_threshold, learning_threshold_refused: cached_lt.learning_threshold_refused })
-                } else {
-                    let lt = engine.land.LandCombatDetailsDetails.read_leader_tick(cmd.pointer, cmd.skill, cmd.category)?
-                    let copy_lt = engine.land.LeaderTick { experience: lt.experience, learned_experience: lt.learned_experience.clone(), next_skill: lt.next_skill, next_skill_refused: lt.next_skill_refused, learning_threshold: lt.learning_threshold, learning_threshold_refused: lt.learning_threshold_refused }
-                    let _ = hour_leader_ticks.insert(cmd.pointer, move copy_lt)
-                    leader_tick = .Some(move lt)
-                }
-                let (skey, smgen) = battles.read_skill_mods_piece(cmd.pointer, side_separate[s], mut seen_shared)?
-                skill_mods_key = skey
-                skill_mods_gen = smgen
-                tactics.preferred_tactic_ids[s][1] = battles.read_leader_pref_piece(cmd.pointer, mut seen_shared)?
-                let parent = shared.lasting.leaders.ensure_parent(countries, cmd.pointer)?
-                if parent != 0 { tactics.preferred_tactic_ids[s][2] = battles.read_leader_pref_piece(parent, mut seen_shared)? }
-            }
-            let own_tick = std.mem.replace(mut ticks_pair[s], engine.land.SideTick { air_counts: [], anti_air_attack: 0, air_kills: 0, damage: [0; 6], organisation_loss: [0; 24], organisation_loss_count: 0 })
-            active_sides.push(ActiveSide {
-                side_ptr: combat.sides[s], roster_gen: side_rosters[s], tactic_gen: side_tactics[s], tick: move own_tick
-                commander: cmd, leader_details_gen, leader_inputs_gen, leader_tick: move leader_tick, skill_mods_key, skill_mods_gen, pre_image: move pre_image
-            })
-        }
-        let s1 = active_sides.pop() catch { std.NotFound { .. } => fail engine.memory.Refused { why: "missing defender side" } }
-        let s0 = active_sides.pop() catch { std.NotFound { .. } => fail engine.memory.Refused { why: "missing attacker side" } }
-        // A change of player can refresh both flags without touching either roster.
-        let engaged = engine.army.LandCombatant.engaged(combat.sides)
-        battles.active_battles.push(ActiveBattle { battle_ptr: combat.pointer, id: combat.id, base: move base, terrain_ptr, terrain_gen, sides: [move s0, move s1], engaged, tactics })
-    }
-    battles.tidy_pictures()
-    battles.is_kept = true
-}
-
-priv fn Battles.read_terrain_piece(mut battles: Battles, terrain_ptr: u64, mut seen_shared: Map<u64, bool>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let key = pkey(K_TERRAIN, terrain_ptr)?
-    if !seen_shared.contains(key) {
-        seen_shared.insert(key, true)
-        if !battles.kept_terrains.contains(key) { battles.picture.walk_again(key) }
-        let read: Vec<Result<engine.land.TerrainInfo, engine.memory.Refused>> = []
-        let seen = battles.picture.piece(key) { mut log =>
-            provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                read.push(try engine.land.LandCombatDetailsDetails.read_terrain_type(terrain_ptr))
-                log.add(collector.raw.Noted.taken())
-            }
-            if read[read.len() - 1] is .Err(_) { log.fail_tables(P_FAULT) }
-        }
-        if seen != .Same {
-            for one in move read {
-                let terrain = (move one)?
-                let keep = if battles.kept_terrains.get_view(key) is .Some(old) && old.terrain == terrain { old.gen } else { 0u64 }
-                let gen = if keep != 0 { keep } else { battles.alloc_gen() }
-                let _ = battles.kept_terrains.insert(key, KeptTerrain { terrain: move terrain, gen })
-            }
-        }
-    }
-    let .Some(kept) = battles.kept_terrains.get_view(key) else { fail engine.memory.Refused { why: "land combat terrain not kept" } }
-    kept.gen
-}
-priv fn Battles.read_roster_piece(mut battles: Battles, battle: u64, side_ptr: u64, max_countries: u64, mut seen_unique: Map<u64, bool>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let key = pkey(K_ROSTER, side_ptr)?
-    if seen_unique.contains(key) { fail engine.memory.Refused { why: "duplicate land combat side pointer" } }
-    seen_unique.insert(key, true)
-    let matches = if battles.kept_rosters.get_view(key) is .Some(prev) { prev.battle == battle && prev.max_countries == max_countries } else { false }
-    if !matches { battles.picture.walk_again(key) }
-    let read: Vec<Result<engine.army.LandSideRoster, engine.memory.Refused>> = []
-    let seen = battles.picture.piece(key) { mut log =>
-        provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-            read.push(try engine.army.LandCombat.read_side_roster(battle, side_ptr, max_countries))
-            log.add(collector.raw.Noted.taken())
-        }
-        if read[read.len() - 1] is .Err(_) { log.fail_tables(P_FAULT) }
-    }
-    if seen != .Same {
-        for one in move read {
-            let roster = (move one)?
-            let gen = battles.alloc_gen()
-            let _ = battles.kept_rosters.insert(key, KeptRoster { battle, max_countries, roster: move roster, gen })
-        }
-    }
-    let .Some(kept) = battles.kept_rosters.get_view(key) else { fail engine.memory.Refused { why: "land combat roster not kept" } }
-    kept.gen
-}
-priv fn Battles.read_tactic_piece(mut battles: Battles, side_ptr: u64, mut seen_unique: Map<u64, bool>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let key = pkey(K_TACTIC, side_ptr)?
-    if seen_unique.contains(key) { fail engine.memory.Refused { why: "duplicate land combat side tactic" } }
-    seen_unique.insert(key, true)
-    if !battles.kept_tactics.contains(key) { battles.picture.walk_again(key) }
-    let read: Vec<Result<engine.land.SideTactic, engine.memory.Refused>> = []
-    let seen = battles.picture.piece(key) { mut log =>
-        provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-            read.push(try engine.land.LandCombatDetailsDetails.read_side_tactic(side_ptr))
-            log.add(collector.raw.Noted.taken())
-        }
-        if read[read.len() - 1] is .Err(_) { log.fail_tables(P_FAULT) }
-    }
-    if seen != .Same {
-        for one in move read {
-            let tactic = (move one)?
-            let keep = if battles.kept_tactics.get_view(key) is .Some(old) && old.tactic == tactic { old.gen } else { 0u64 }
-            let gen = if keep != 0 { keep } else { battles.alloc_gen() }
-            let _ = battles.kept_tactics.insert(key, KeptTactic { tactic: move tactic, gen })
-        }
-    }
-    let .Some(kept) = battles.kept_tactics.get_view(key) else { fail engine.memory.Refused { why: "land combat tactic not kept" } }
-    kept.gen
-}
-priv fn Battles.read_country_tactic_piece(mut battles: Battles, country_ptr: u64, country_id: u32, mut seen_shared: Map<u64, bool>) -> (i32, Option<engine.army.WeightRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let key = pkey(K_COUNTRY_TACTIC, country_ptr)?
-    if !seen_shared.contains(key) {
-        seen_shared.insert(key, true)
-        let matches = if battles.kept_country_tactics.lookup(key) is .Some(prev) { prev.country_id == country_id } else { false }
-        if !matches { battles.picture.walk_again(key) }
-        let read: Vec<Result<(i32, Option<engine.army.WeightRow>), engine.memory.Refused>> = []
-        let seen = battles.picture.piece(key) { mut log =>
-            provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                read.push(try engine.land.LandTacticInputs.read_country_tactic(country_ptr, country_id))
-                log.add(collector.raw.Noted.taken())
-            }
-            if read[read.len() - 1] is .Err(_) { log.fail_tables(P_FAULT) }
-        }
-        if seen != .Same {
-            for one in move read {
-                let (tactic_id, weight) = (move one)?
-                let keep = if battles.kept_country_tactics.lookup(key) is .Some(old) && old.tactic_id == tactic_id && old.weight == weight { old.gen } else { 0u64 }
-                let gen = if keep != 0 { keep } else { battles.alloc_gen() }
-                let _ = battles.kept_country_tactics.insert(key, KeptCountryTactic { country_id, tactic_id, weight, gen })
-            }
-        }
-    }
-    let .Some(kept) = battles.kept_country_tactics.lookup(key) else { fail engine.memory.Refused { why: "land country tactic not kept" } }
-    if kept.country_id != country_id { fail engine.memory.Refused { why: "land country tactic id mismatch" } }
-    (kept.tactic_id, kept.weight)
-}
-priv fn Battles.read_group_leader_piece(mut battles: Battles, group: u64, mut seen_shared: Map<u64, bool>) -> (u64, engine.land.GroupLeader) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let key = pkey(K_GROUP_LEADER, group)?
-    if !seen_shared.contains(key) {
-        seen_shared.insert(key, true)
-        if !battles.kept_groups.contains(key) { battles.picture.walk_again(key) }
-        let read: Vec<Result<engine.land.GroupLeader, engine.memory.Refused>> = []
-        let seen = battles.picture.piece(key) { mut log =>
-            provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                read.push(try engine.land.LandCombatDetailsDetails.read_group_leader(group))
-                log.add(collector.raw.Noted.taken())
-            }
-            if read[read.len() - 1] is .Err(_) { log.fail_tables(P_FAULT) }
-        }
-        if seen != .Same {
-            for one in move read {
-                let leader = (move one)?
-                let keep = if battles.kept_groups.lookup(key) is .Some(old) && old.leader == leader { old.gen } else { 0u64 }
-                let gen = if keep != 0 { keep } else { battles.alloc_gen() }
-                let _ = battles.kept_groups.insert(key, KeptGroup { leader, gen })
-            }
-        }
-    }
-    let .Some(kept) = battles.kept_groups.lookup(key) else { fail engine.memory.Refused { why: "land group leader not kept" } }
-    (kept.gen, kept.leader)
-}
-priv fn Battles.read_leader_pref_piece(mut battles: Battles, leader: u64, mut seen_shared: Map<u64, bool>) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let key = pkey(K_LEADER_PREF, leader)?
-    if !seen_shared.contains(key) {
-        seen_shared.insert(key, true)
-        if !battles.kept_leader_prefs.contains(key) { battles.picture.walk_again(key) }
-        let read: Vec<Result<i32, engine.memory.Refused>> = []
-        let seen = battles.picture.piece(key) { mut log =>
-            provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                read.push(try engine.land.LandTacticInputs.read_leader_preferred(leader))
-                log.add(collector.raw.Noted.taken())
-            }
-            if read[read.len() - 1] is .Err(_) { log.fail_tables(P_FAULT) }
-        }
-        if seen != .Same {
-            for one in move read {
-                let preferred = (move one)?
-                let keep = if battles.kept_leader_prefs.lookup(key) is .Some(old) && old.preferred == preferred { old.gen } else { 0u64 }
-                let gen = if keep != 0 { keep } else { battles.alloc_gen() }
-                let _ = battles.kept_leader_prefs.insert(key, KeptLeaderPref { preferred, gen })
-            }
-        }
-    }
-    let .Some(kept) = battles.kept_leader_prefs.lookup(key) else { fail engine.memory.Refused { why: "land leader preference not kept" } }
-    kept.preferred
-}
-priv fn Battles.read_skill_mods_piece(mut battles: Battles, leader: u64, is_separate: bool, mut seen_shared: Map<u64, bool>) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let key = pkey(if is_separate { K_SKILL_SEPARATE } else { K_SKILL_NORMAL }, leader)?
-    if !seen_shared.contains(key) {
-        seen_shared.insert(key, true)
-        if !battles.kept_skill_mods.contains(key) { battles.picture.walk_again(key) }
-        let read: Vec<Result<[i64; 2], engine.memory.Refused>> = []
-        let seen = battles.picture.piece(key) { mut log =>
-            provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                read.push(try engine.land.LandCombatDetailsDetails.read_leader_skill_modifiers(leader, is_separate))
-                log.add(collector.raw.Noted.taken())
-            }
-            if read[read.len() - 1] is .Err(_) { log.fail_tables(P_FAULT) }
-        }
-        if seen != .Same {
-            for one in move read {
-                let (mods, refused): (Option<[i64; 2]>, bool) = match move one {
-                    .Ok(v) => (.Some(v), false)
-                    .Err(_) => (.None, true)
-                }
-                let keep = if battles.kept_skill_mods.lookup(key) is .Some(old) && old.mods == mods && old.refused == refused { old.gen } else { 0u64 }
-                let gen = if keep != 0 { keep } else { battles.alloc_gen() }
-                let _ = battles.kept_skill_mods.insert(key, KeptSkillMods { mods, refused, gen })
-            }
-        }
-    }
-    let .Some(kept) = battles.kept_skill_mods.lookup(key) else { fail engine.memory.Refused { why: "land leader skill modifiers not kept" } }
-    (key, kept.gen)
-}
-priv fn Battles.read_stat_block_piece(mut battles: Battles, stats_ptr: u64, mut seen_shared: Map<u64, bool>) -> (u64, engine.land.StatBlockStats) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let key = pkey(K_STAT_BLOCK, stats_ptr)?
-    if !seen_shared.contains(key) {
-        seen_shared.insert(key, true)
-        if !battles.kept_stats.contains(key) { battles.picture.walk_again(key) }
-        let read: Vec<Result<engine.land.StatBlockStats, engine.memory.Refused>> = []
-        let seen = battles.picture.piece(key) { mut log =>
-            provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                read.push(try engine.land.DivisionCombatInputs.read_stat_block(stats_ptr))
-                log.add(collector.raw.Noted.taken())
-            }
-            if read[read.len() - 1] is .Err(_) { log.fail_tables(P_FAULT) }
-        }
-        if seen != .Same {
-            for one in move read {
-                let stats = (move one)?
-                let keep = if battles.kept_stats.lookup(key) is .Some(old) && old.stats == stats { old.gen } else { 0u64 }
-                let gen = if keep != 0 { keep } else { battles.alloc_gen() }
-                let _ = battles.kept_stats.insert(key, KeptStatBlock { stats, gen })
-            }
-        }
-    }
-    let .Some(kept) = battles.kept_stats.lookup(key) else { fail engine.memory.Refused { why: "land fighter stat block not kept" } }
-    (kept.gen, kept.stats)
-}
-priv fn Battles.read_fighter_exile_piece(mut battles: Battles, game_state: u64, unit_ptr: u64, origin: [i32; 3], mut seen_shared: Map<u64, bool>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let key = pkey(K_FIGHTER_EXILE, unit_ptr)?
-    if !seen_shared.contains(key) {
-        seen_shared.insert(key, true)
-        let matches = if battles.kept_fighter_exile.get_view(key) is .Some(prev) { prev.origin == origin } else { false }
-        if !matches { battles.picture.walk_again(key) }
-        let read: Vec<Result<engine.land.ExileOwned, engine.memory.Refused>> = []
-        let seen = battles.picture.piece(key) { mut log =>
-            provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                read.push(try engine.land.DivisionCombatInputs.read_exile_owned(game_state, unit_ptr, origin))
-                log.add(collector.raw.Noted.taken())
-            }
-            if read[read.len() - 1] is .Err(_) { log.fail_tables(P_FAULT) }
-        }
-        if seen != .Same {
-            for one in move read {
-                let exile = (move one)?
-                let keep = if battles.kept_fighter_exile.get_view(key) is .Some(old) && old.exile == exile { old.gen } else { 0u64 }
-                let gen = if keep != 0 { keep } else { battles.alloc_gen() }
-                let _ = battles.kept_fighter_exile.insert(key, KeptFighterExile { origin, exile: move exile, gen })
-            }
-        }
-    }
-    let .Some(kept) = battles.kept_fighter_exile.get_view(key) else { fail engine.memory.Refused { why: "land fighter exile not kept" } }
-    if kept.origin != origin { fail engine.memory.Refused { why: "land fighter exile origin mismatch" } }
-    kept.gen
-}
-priv fn Battles.tidy_pictures(mut battles: Battles) {
-    for key in battles.picture.gone() {
-        match key >> P_KIND_BITS {
-            K_ROSTER => { let _ = battles.kept_rosters.remove(key) }
-            K_TACTIC => { let _ = battles.kept_tactics.remove(key) }
-            K_COUNTRY_TACTIC => { let _ = battles.kept_country_tactics.remove(key) }
-            K_GROUP_LEADER => { let _ = battles.kept_groups.remove(key) }
-            K_LEADER_PREF => { let _ = battles.kept_leader_prefs.remove(key) }
-            K_SKILL_NORMAL => { let _ = battles.kept_skill_mods.remove(key) }
-            K_SKILL_SEPARATE => { let _ = battles.kept_skill_mods.remove(key) }
-            K_STAT_BLOCK => { let _ = battles.kept_stats.remove(key) }
-            K_FIGHTER_EXILE => { let _ = battles.kept_fighter_exile.remove(key) }
-            K_TERRAIN => { let _ = battles.kept_terrains.remove(key) }
-            _ => {}
-        }
-    }
-}
-priv fn Battles.renew_trees(mut battles: Battles, is_untouched: u64 -> bool) needs { engine.memory.Game } {
+priv fn Battles.renew_trees(mut battles: Battles, is_untouched: ReserveSource -> bool) needs { engine.memory.Game } {
     battles.failures[TREES] = battles.failures[DIVISIONS].clone()
     if battles.failures[TREES] is .None {
         let sources = battles.reserve_sources()
@@ -767,9 +135,7 @@ priv fn Battles.renew_trees(mut battles: Battles, is_untouched: u64 -> bool) nee
     } else { ReserveTrees.forget(mut battles.trees) }
 }
 
-priv fn Battles.visit(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.slots.Native, engine.equipment.PreImages } {
-    // Whom each follows stands in the census, which every hour has when it comes here.
-    let _ = collector.divisions.CENSUS.look { census => shared.lasting.follows(census, members) }
+priv fn Battles.visit(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, engine.equipment.PreImages } {
     if battles.failures[DETAILS] is .None { if (try battles.read_battle(source, members, mut shared)) is .Err(refused) { battles.failures[DETAILS] = .Some(refused.why) } }
     match withheld.reading(.LandCombatModifiers, { => try engine.army.LandCombat.read_modifiers_context(source) }) {
         .Ok(context) => { for side in 0u64..2 { battles.sides.push(record.tables.domains.land.LandCombatModifierRow { combat: source.id, side: side.to_u8(), border_values: context.border_values[side], divisions: record.rows.Nothing {} }) } }
@@ -792,31 +158,31 @@ priv fn Battles.visit(mut battles: Battles, source: engine.army.LandCombatSource
     }
     if visited is .Err(refused) { for i in [DIVISIONS, MODIFIERS] { battles.failures[i] = .Some(refused.why.clone()) } }
 }
-priv fn Battles.read_battle(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+fn Battles.read_battle(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
     let commanders = engine.land.LandCombatDetailsDetailsCommanders.new()
-    let row = engine.land.LandCombatDetailsDetails.read_details_sharing(source, .Some(members), mut commanders, mut shared.lasting.leaders, mut battles.arenas)?
-    let tactics = engine.land.LandTacticInputs.capture_context_sharing(shared.game_state, source, .Some(members), mut commanders, mut shared.lasting.leaders)?
+    let row = engine.land.LandCombatDetailsDetails.read_details_sharing(source, .Some(members), mut commanders, mut shared.leaders, mut battles.arenas)?
+    let tactics = engine.land.LandTacticInputs.capture_context_sharing(shared.game_state, source, .Some(members), mut commanders, mut shared.leaders)?
     battles.fought.push(Fought { row: move row, tactics })
 }
-priv fn Battles.read_countries(mut battles: Battles, source: engine.army.LandCombatSource, countries: Result<engine.country.CountryReader, engine.memory.Refused>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn Battles.read_countries(mut battles: Battles, source: engine.army.LandCombatSource, countries: Result<engine.country.CountryReader, engine.memory.Refused>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     match countries {
         .Ok(reader) => battles.sets.push(engine.army.LandCombatCountrySets.read(source, reader.count().to_u64() + 1, mut battles.set_tags)?)
         .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
     }
 }
-priv fn Battles.read_fighter(mut battles: Battles, combat: u64, side: u8, ordinal: u32, pointer: u64, handle: u64, province: u32, role: u8, mut shared: Shared) needs { engine.memory.Game, collector.slots.Native } fails { engine.memory.Refused } {
-    let stats = engine.land.DivisionCombatInputs.capture_stats(pointer, handle, mut shared.lasting.sources, mut battles.names)?
+fn Battles.read_fighter(mut battles: Battles, combat: u64, side: u8, ordinal: u32, pointer: u64, handle: u64, province: u32, role: u8, mut shared: Shared) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stats = engine.land.DivisionCombatInputs.capture_stats(pointer, handle, mut shared.sources, mut battles.names)?
     let countries = match shared.countries {
         .Ok(reader) => reader.clone()
         .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
     }
-    let exile = if role == 1 { engine.land.DivisionCombatInputs.capture_exile(countries, mut shared.lasting.sources, pointer, mut battles.exile_tags)? } else { Option<engine.land.ExileRow>.None }
+    let exile = if role == 1 { engine.land.DivisionCombatInputs.capture_exile(countries, mut shared.sources, pointer, mut battles.exile_tags)? } else { Option<engine.land.ExileRow>.None }
     let first_width = battles.widths.len()
-    let context = engine.land.DivisionCombatInputs.capture_context(countries, mut shared.lasting.sources, pointer, handle, mut battles.widths)?
+    let context = engine.land.DivisionCombatInputs.capture_context(countries, mut shared.sources, pointer, handle, mut battles.widths)?
     // A speed that can't be worked out is missing in its row, and the row stays.
     let speed: Option<i64> = .None
     if role == 2 {
-        match (try engine.land.LandReinforcementInputsSpeed.capture_share(shared.game_state, mut shared.lasting.sources, pointer, handle, context.base_speed)) {
+        match (try engine.land.LandReinforcementInputsSpeed.capture_share(shared.game_state, mut shared.sources, pointer, handle, context.base_speed)) {
             .Ok(share) => {
                 speed = .Some(share)
                 battles.counts.known += 1
@@ -833,29 +199,15 @@ priv fn Battles.read_fighter(mut battles: Battles, combat: u64, side: u8, ordina
 /// The countries and leaders of all divisions in reserve, each once, ordered by kind and number.
 priv fn Battles.reserve_sources(battles: Battles) -> Vec<ReserveSource> {
     let sources: Vec<ReserveSource> = []
-    if battles.is_kept {
-        for fighter in battles.active_fighters {
-            if fighter.role != 2 { continue }
-            let context = fighter.context
-            sources.push(ReserveSource { kind: COUNTRY, owner: context.owner.to_u64(), accumulator: context.country_accumulator, holder: context.country_accumulator.wrapping_sub(engine.parts.Country.MODIFIER_ACCUMULATOR.offset) })
-            if context.leader_modifier_kind != 0 {
-                let list = if context.leader_modifier_kind == 1 { engine.army.ArmyLeader.MOVEMENT_MODIFIER } else { engine.army.ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER }
-                sources.push(ReserveSource { kind: context.leader_modifier_kind, owner: fighter.commander, accumulator: context.leader_accumulator, holder: context.leader_accumulator.wrapping_sub(list.offset + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset) })
-            }
-        }
-    } else {
-        for fighter in battles.fighters {
-            if fighter.role != 2 { continue }
-            let context = fighter.context
-            sources.push(ReserveSource { kind: COUNTRY, owner: context.owner.to_u64(), accumulator: context.country_accumulator, holder: context.country_accumulator.wrapping_sub(engine.parts.Country.MODIFIER_ACCUMULATOR.offset) })
-            if context.leader_modifier_kind != 0 {
-                let list = if context.leader_modifier_kind == 1 { engine.army.ArmyLeader.MOVEMENT_MODIFIER } else { engine.army.ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER }
-                sources.push(ReserveSource { kind: context.leader_modifier_kind, owner: fighter.stats.commander, accumulator: context.leader_accumulator, holder: context.leader_accumulator.wrapping_sub(list.offset + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset) })
-            }
-        }
-    }
+    for fighter in battles.fighters { if fighter.role == 2 { for source in reserve_sources_of(fighter) { sources.push(source) } } }
     sources.sort_by { a, b => if a.kind != b.kind { a.kind.cmp(b.kind) } else { a.owner.cmp(b.owner) } }
     let each: Vec<ReserveSource> = []
     for one in sources { if each.is_empty() || (each[each.len() - 1].kind, each[each.len() - 1].owner) != (one.kind, one.owner) { each.push(one) } }
     each
+}
+priv fn reserve_sources_of(fighter: Fighter) -> Vec<ReserveSource> {
+    let context = fighter.context
+    let sources: Vec<ReserveSource> = [ReserveSource { kind: COUNTRY, owner: context.owner.to_u64(), accumulator: context.country_accumulator, holder: holder_of(COUNTRY, context.country_accumulator) }]
+    if context.leader_modifier_kind != 0 { sources.push(ReserveSource { kind: context.leader_modifier_kind, owner: fighter.stats.commander, accumulator: context.leader_accumulator, holder: holder_of(context.leader_modifier_kind, context.leader_accumulator) }) }
+    sources
 }

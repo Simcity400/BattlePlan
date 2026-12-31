@@ -189,13 +189,13 @@ test "who leads stands from hour to hour until he is read again, and his experie
     let leaders = LandCombatDetailsDetailsLeaders.new()
     provide { engine.equipment.PreImages.Nothing } {
         let _ = fight_in(made, true, mut leaders)?
-        assert leaders.take_fresh() == [LeaderAsked.Who(MARSHAL)] && leaders.take_fresh().is_empty()
+        assert leaders.take_asked().contains(.Who(MARSHAL)) && leaders.take_asked().is_empty()
         leaders.next_hour()
         made.put_i64(MARSHAL + engine.army.UnitLeader.EXPERIENCE.offset, 77)
         made.put_i64(0xe508, 400_000)
         let next = fight_in(made, true, mut leaders)?
         assert next.row == fight_of(made, true)?.row && next.arenas.learning == fight_of(made, true)?.arenas.learning && next.arenas.learning[0].experience == 400_000
-        assert leaders.take_fresh().is_empty()
+        assert leaders.take_asked().contains(.Who(MARSHAL))
         // Another army of his is seen once somebody has read him again, and then everything is as if nobody had known him.
         made.put_u64(MARSHAL + engine.army.ArmyLeader.FORMATION_REFERENCE.offset, (20 << 32) | 4721)
         put_short(mut made, MARSHAL_TRAIT + engine.parts.UnitLeaderTrait.TOKEN.offset, std.bytes.of_str("other"))

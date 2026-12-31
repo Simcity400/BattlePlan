@@ -173,9 +173,7 @@ priv fn read_progress(mut combats: collector.world.map.Combats, mut progress: co
     progress.finish(went)
 }
 priv fn read_land_battles(mut work: BattlesWork, at: collector.projection.At) needs { collector.core.Reading, engine.equipment.PreImages } {
-    let since = work.battles_looked
-    work.battles.read(at.game) { holder => since != 0 && collector.observe.changes.leaders.MODIFIER_TREES.is_same(holder, since) }
-    work.battles_looked = at.look
+    work.battles.copies(at.game)
 }
 
 /// Everything that floats is counted once, and the ships and the repairs go by that. Then the bases with their repairs, the battles at sea, and what the navies do. The theatres go by the roots of the armies. False: there was no memory for the jobs.

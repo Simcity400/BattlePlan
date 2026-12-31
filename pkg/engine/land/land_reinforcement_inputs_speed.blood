@@ -174,7 +174,7 @@ priv fn climate_factor(army: u64) -> i64 needs { engine.memory.Game } fails { en
     let strongest = game.land.Strongest.new<u64>()
     for index in 0..entries.count {
         let entry = object<engine.parts.AcclimatizationEntry>(entry_of(entries, index, engine.parts.AcclimatizationEntry.STRIDE)?)
-        let weight = entry.expect(engine.parts.AcclimatizationEntry.WEIGHT, SPEED_LOST)?
+        let weight = engine.memory.numbers({ => try entry.expect(engine.parts.AcclimatizationEntry.WEIGHT, SPEED_LOST) })?
         strongest.offer(entry.expect(engine.parts.AcclimatizationEntry.CATEGORY, SPEED_LOST)?, weight)
     }
     let maximum = data.expect(engine.parts.AcclimatizationData.MAXIMUM, SPEED_LOST)?
@@ -191,18 +191,26 @@ priv fn air_term(game_state: u64, mut sources: CombatSources, countries: engine.
     let area_at = object<engine.world.Province>(place).expect(engine.world.Province.STRATEGIC_REGION, SPEED_LOST)?
     if !fights || area_at == 0 { return 0 }
     let planes = shared(mut sources.air_support, (owner.pointer, area_at)) { try region_planes(game_state, owner, area_at) }?
+    // Whether there are planes is a number of this hour, and all that follows is read in either case.
+    let rules = try air_rules(stats)
     if planes[1] <= 0 { return 0 }
-    let defence = object<engine.army.SubUnitDefinition>(stats).expect(AIR_ATTACK, SPEED_LOST)?
+    let known = rules?
     let all = planes[0] + planes[1]
     let share: i64 = if all > 0 { share_of(planes[1], all)? } else { 0 }
-    let loss = game.values.movement.scaled(game.values.movement.scaled(planes[2], share), speed_rule(AIR_SPEED)?)
+    let loss = game.values.movement.scaled(game.values.movement.scaled(planes[2], share), known.speed)
     let relief: i64 = 0
-    if defence != 0 {
-        let denominator = speed_rule(engine.army.SubUnitDefinition.AIR_DEFENSE_DENOMINATOR_RVA)?
-        let reduction = speed_rule(engine.army.SubUnitDefinition.AIR_DEFENSE_REDUCTION_RVA)?
-        relief = game.values.movement.air_defense_value(defence, denominator, reduction) catch { game.Refused { why } => fail engine.memory.Refused { why: why.clone() } }
+    if known.defence != 0 {
+        let denominator = settled(known.denominator.clone())?
+        let reduction = settled(known.reduction.clone())?
+        relief = game.values.movement.air_defense_value(known.defence, denominator, reduction) catch { game.Refused { why } => fail engine.memory.Refused { why: why.clone() } }
     }
     std.num.min(loss + relief, 0)
+}
+/// The two of the relief are asked for in any case, and wanted only by who shoots back.
+priv struct AirRules { defence: i64, speed: i64, denominator: Result<i64, engine.memory.Refused>, reduction: Result<i64, engine.memory.Refused> }
+priv fn air_rules(stats: u64) -> AirRules needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let defence = engine.memory.numbers({ => try object<engine.army.SubUnitDefinition>(stats).expect(AIR_ATTACK, SPEED_LOST) })?
+    AirRules { defence, speed: speed_rule(AIR_SPEED)?, denominator: try speed_rule(engine.army.SubUnitDefinition.AIR_DEFENSE_DENOMINATOR_RVA), reduction: try speed_rule(engine.army.SubUnitDefinition.AIR_DEFENSE_REDUCTION_RVA) }
 }
 /// Whether a country has an enemy, or a war of its own that has no enemy in it yet.
 priv fn is_at_war(country: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -227,9 +235,11 @@ priv fn region_planes(game_state: u64, owner: engine.memory.Country, area_at: u6
     let regions = speed_list(object<engine.world.StrategicAir>(air), REGION_PLANES, REGION_PLANES_STRIDE)?
     if slot < 0 { return refuse("reinforcement air region negative")? }
     let entry = entry_of(regions, slot.to_u32(), REGION_PLANES_STRIDE)?
-    let own = need(engine.memory.read<i64>(entry), SPEED_LOST)?
-    let enemies = need(engine.memory.read<i64>(entry.wrapping_add(8)), SPEED_LOST)?
-    let harm: i64 = if enemies > 0 { need(engine.memory.read<i64>(entry.wrapping_add(REGION_PLANES_HARM)), SPEED_LOST)? } else { 0 }
+    let own = need(engine.memory.numbers({ => engine.memory.read<i64>(entry) }), SPEED_LOST)?
+    let enemies = need(engine.memory.numbers({ => engine.memory.read<i64>(entry.wrapping_add(8)) }), SPEED_LOST)?
+    // Read whether there are any or not, and wanted only of somebody.
+    let harm = engine.memory.numbers { => engine.memory.read<i64>(entry.wrapping_add(REGION_PLANES_HARM)) }
+    let harm: i64 = if enemies > 0 { need(harm, SPEED_LOST)? } else { 0 }
     [own, enemies, harm]
 }
 
@@ -247,11 +257,11 @@ priv fn supply_term(game_state: u64, mut sources: CombatSources, army: u64, temp
     let is_exiled = object<engine.army.Unit>(army).expect(engine.army.Unit.EXILED, SPEED_LOST)? != 0
     let needs_no_way = division.expect(engine.army.Army.NONCORE_SUPPLY_BYPASS, SPEED_LOST)? != 0
     if is_exiled { return 0 }
-    let largest_grace = division.expect(engine.army.Army.MAXIMUM_SUPPLY_GRACE, SPEED_LOST)?
-    let grace = division.expect(engine.army.Army.REMAINING_SUPPLY_GRACE, SPEED_LOST)?
-    let received = division.expect(engine.army.Army.COUNTER_SUPPLY_STATUS, SPEED_LOST)?
+    let largest_grace = engine.memory.numbers({ => try division.expect(engine.army.Army.MAXIMUM_SUPPLY_GRACE, SPEED_LOST) })?
+    let grace = engine.memory.numbers({ => try division.expect(engine.army.Army.REMAINING_SUPPLY_GRACE, SPEED_LOST) })?
+    let received = engine.memory.numbers({ => try division.expect(engine.army.Army.COUNTER_SUPPLY_STATUS, SPEED_LOST) })?
     let by_air = division.expect(engine.army.Army.AIR_SUPPLY, SPEED_LOST)?
-    let days = division.expect(engine.army.Army.OUT_OF_SUPPLY_DAYS, SPEED_LOST)?.to_i64()
+    let days = (engine.memory.numbers({ => try division.expect(engine.army.Army.OUT_OF_SUPPLY_DAYS, SPEED_LOST) })?).to_i64()
     let grace_rule = narrow_rule(SUPPLY_GRACE_NARROW)?
     let days_rule = narrow_rule(SUPPLY_DAYS_NARROW)?
     let cost = speed_rule(OUT_OF_SUPPLY_SPEED)?

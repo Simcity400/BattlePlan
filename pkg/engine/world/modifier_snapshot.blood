@@ -11,6 +11,8 @@ pub struct SnapshotArena {
     priv places: Map<u64, u64>
     priv entries: Vec<u8>
     priv hour: u64
+    /// The lists that somebody has asked for since `take_asked`, whether they were here or not.
+    priv asked: Vec<u64>
 }
 /// A list by its bytes in `entries`, or why it could not be copied.
 priv struct SnapshotNode { start: u64, length: u64, refusal: Option<str> }
@@ -19,7 +21,7 @@ priv struct SnapshotNode { start: u64, length: u64, refusal: Option<str> }
 @derive(Copy, Eq)
 pub struct SnapshotObservation { priv node: u64, priv key: u32, priv hour: u64 }
 
-pub fn SnapshotArena.vacant() -> SnapshotArena { SnapshotArena { nodes: [], places: Map.new(), entries: [], hour: 0 } }
+pub fn SnapshotArena.vacant() -> SnapshotArena { SnapshotArena { nodes: [], places: Map.new(), entries: [], hour: 0, asked: [] } }
 pub fn SnapshotArena.try_new(capacity: SnapshotCapacity) -> SnapshotArena {
     let arena = SnapshotArena.vacant()
     arena.nodes.reserve(capacity.nodes)
@@ -36,6 +38,7 @@ pub fn SnapshotArena.clear(mut arena: SnapshotArena) {
     arena.nodes.clear()
     arena.places.clear()
     arena.entries.clear()
+    arena.asked.clear()
     arena.hour = arena.hour.wrapping_add(1)
 }
 
@@ -48,15 +51,22 @@ pub fn SnapshotArena.capture_at(mut arena: SnapshotArena, address: u64, key: u32
     SnapshotObservation { node, key, hour: arena.hour }
 }
 priv fn SnapshotArena.node_of(mut arena: SnapshotArena, address: u64) -> u64 needs { engine.memory.Game } {
+    arena.asked.push(address)
     if arena.places.lookup(address) is .Some(node) { return node }
     let start = arena.entries.len()
-    let copied = try copy_entries(address, mut arena.entries)
+    let copied = engine.memory.apart { => try copy_entries(address, mut arena.entries) }
     let refusal: Option<str> = if copied is .Err(refusal) { .Some(refusal.why.clone()) } else { .None }
     arena.insert(address, start, move refusal)
 }
+pub fn SnapshotArena.take_asked(mut arena: SnapshotArena) -> Vec<u64> { std.mem.take(mut arena.asked) }
+/// Reads a list and keeps nothing, for whoever keeps a copy of what is read of it.
+pub fn SnapshotArena.walk_list(address: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries: Vec<u8> = []
+    copy_entries(address, mut entries)?
+}
 priv fn copy_entries(address: u64, mut entries: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let previous: u32 = 0
-    entry_pages(accumulator_list(address)?) { page =>
+    number_pages(accumulator_list(address)?) { page =>
         entries.push_bytes(page)
         for i in 0..page.len() / engine.parts.ModifierEntry.STRIDE {
             let key = entry_key(page, i)

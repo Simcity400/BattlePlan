@@ -24,20 +24,6 @@ priv fn tactic_class(address: u64, tables: [exe.Rva]) needs { engine.memory.Game
     if exe.sites.which(tactic_pointer(address)?, tables).is_none() { return refuse("tactic context vtable mismatch")? }
 }
 
-/// Reads a country's preferred tactic id and weight row for land tactics.
-pub fn LandTacticInputs.read_country_tactic(country_ptr: u64, country_id: u32) -> (i32, Option<engine.army.WeightRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let context = engine.army.WeightContext.read()?
-    let preferred = engine.army.CombatTactic.preferred_identity(country_ptr, country_id)
-    if preferred.outcome != .Rows(1) { return refuse("tactic country preference unavailable")? }
-    let weight = engine.army.CombatTactic.weight(country_ptr, preferred, context)?
-    (preferred.row.tactic_id, weight)
-}
-/// Reads the tactic id preferred by a leader, 0 for none.
-pub fn LandTacticInputs.read_leader_preferred(leader: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if leader == 0 { return 0 }
-    preferred_tactic(leader)?
-}
-
 /// `source` and `members` are of a battle that a walk has found.
 pub fn LandTacticInputs.capture_context_sharing(game: u64, source: engine.army.LandCombatSource, members: Option<engine.army.LandCombatMembers>, mut selections: LandCombatDetailsDetailsCommanders, mut leaders: LandCombatDetailsDetailsLeaders) -> LandTacticInputsContextRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game)?
@@ -65,10 +51,10 @@ pub fn LandTacticInputs.capture_context_sharing(game: u64, source: engine.army.L
 }
 
 priv fn parent_of_leader(countries: engine.country.CountryReader, leader: u64, mut leaders: LandCombatDetailsDetailsLeaders) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if leader != 0 { leaders.asked.push(.Above(leader)) }
     if leaders.parents.get_view(leader) is .Some(known) { return settled(known)? }
-    let read = try parent_commander(countries, leader)
+    let read = engine.memory.apart { => try parent_commander(countries, leader) }
     leaders.parents.insert(leader, read.clone())
-    if leader != 0 { leaders.fresh.push(.Above(leader)) }
     settled(read)?
 }
 /// The number of the tactic that a leader prefers, 0 for none.

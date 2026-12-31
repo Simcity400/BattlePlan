@@ -1,0 +1,38 @@
+/// A division of the small world with a name, sums and battalions.
+namespace collector.workers.battles
+
+priv const SUMS: u64 = 0x2_0000
+priv const CALLED: u64 = 0x2_1000
+priv const BATTALION: u64 = 0x2_2000
+priv const BATTALIONS: u64 = 0x2_3000
+priv const MODIFIERS_AT: u64 = 0x2_4000
+priv const DEFINITIONS: u64 = 0x1_4000
+/// Of a design: its battalions.
+priv const DESIGNED: u64 = 0xc0
+priv const TYPED: u64 = CALLED + engine.army.NameGroupMember.OVERRIDE_NAME.offset
+priv const LIST_OF_COUNTRY: u64 = collector.divisions.FIRST_LAND + engine.parts.Country.MODIFIER_ACCUMULATOR.offset
+
+priv fn fielded() -> collector.divisions.World {
+    let world = collector.divisions.small_world()
+    let division = collector.divisions.A1
+    world.u64(division + engine.army.Unit.STAT_BLOCK.offset, SUMS)
+    world.table(SUMS, engine.army.SubUnitDefinition.VTABLE_RVA)
+    world.u64(division + engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset, CALLED)
+    world.table(CALLED, engine.army.NameGroupMember.VTABLE_RVA)
+    world.u32(CALLED + engine.army.NameGroupMember.ORDER.offset, 7)
+    world.u8(TYPED, 'n')
+    world.u64(TYPED + 16, 1)
+    world.u64(TYPED + 24, 15)
+    world.list(collector.divisions.T1 + DESIGNED, BATTALIONS, 1)
+    world.u64(BATTALIONS, BATTALION)
+    world.u32(BATTALIONS + 8, 3)
+    world.table(BATTALION, engine.army.SubUnitDefinition.VTABLE_RVA)
+    world.i64(BATTALION + engine.army.SubUnitDefinition.COMBAT_WIDTH, 200)
+    world.list(LIST_OF_COUNTRY, MODIFIERS_AT, 1)
+    world.u32(MODIFIERS_AT, game.values.modifier_keys.COMBAT_WIDTH_FACTOR)
+    world.i64(MODIFIERS_AT + 8, -5)
+    world.global(engine.world.ModifierDefinition.TABLE_RVA, [DEFINITIONS])
+    world.global(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, [0])
+    world.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, [0])
+    world
+}

@@ -31,14 +31,18 @@ priv fn country_accumulator(country: u64) -> u64 { engine.memory.Object<engine.p
 
 /// Calls `each` with the bytes of up to 64 entries at a time. When one cannot be read, `each` still gets those before
 /// it, and then the walk fails.
-priv fn entry_pages(list: engine.memory.List, each: ([u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+/// The same for one who wants nothing but the numbers: whether a modifier is in the list, and what it says, leads him to no other place (`engine.memory.numbers`).
+priv fn number_pages(list: engine.memory.List, each: ([u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { pages_of(list, true, each)? }
+priv fn entry_pages(list: engine.memory.List, each: ([u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { pages_of(list, false, each)? }
+priv fn pages_of(list: engine.memory.List, are_numbers: bool, each: ([u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let bytes: [u8; 1024] = [0; 1024]
     let first: u64 = 0
     while first < list.count.to_u64() {
         let count = std.num.min(list.count.to_u64() - first, ENTRIES_AT_ONCE)
         let at = list.data.wrapping_add(first * engine.parts.ModifierEntry.STRIDE)
         let read = count
-        if !engine.memory.read_bytes(at, mut bytes[..count * engine.parts.ModifierEntry.STRIDE]) {
+        let is_there = if are_numbers { engine.memory.numbers({ => engine.memory.read_bytes(at, mut bytes[..count * engine.parts.ModifierEntry.STRIDE]) }) } else { engine.memory.read_bytes(at, mut bytes[..count * engine.parts.ModifierEntry.STRIDE]) }
+        if !is_there {
             read = 0
             while read < count && engine.memory.read_bytes(at.wrapping_add(read * engine.parts.ModifierEntry.STRIDE), mut bytes[read * engine.parts.ModifierEntry.STRIDE..(read + 1) * engine.parts.ModifierEntry.STRIDE]) { read += 1 }
         }

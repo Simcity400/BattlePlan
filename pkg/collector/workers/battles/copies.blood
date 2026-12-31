@@ -1,0 +1,260 @@
+/// The copy of everything that is read of the battles on land.
+///
+/// **While the game waits** `Battles.copies` finds out which of its pieces hold something else than in the hour before, copies those, and does nothing more. **Once the game goes on** `Battles.works_out` lets the same readers run over the copy that otherwise run over the game: they are the ones who say what there is to
+/// copy (`walk`), so what they want later is there. There is no look into the game behind the gate, and the compiler sees to it.
+///
+/// A piece is one battle with its sides, or one division in it, or something that several of them share and that hangs on one object of the game: a list of modifiers, a name, a design, a leader. Where only numbers have changed (`engine.memory.numbers`) a piece is copied again as it lies there; where the
+/// reader finds his way by what has changed, he walks it again.
+///
+/// **One thing isn't read here:** by which of its leader's lists a division goes takes a search through all orders of its army, and the census of the hour has it already. It goes along as a value, and a piece whose reader had another answer is walked again (`Copies.follows`).
+namespace collector.workers.battles
+
+struct Copies {
+    picture: collector.raw.Picture
+    /// The game that the copy is of, 0 when there is none.
+    priv game: u64
+    /// The lists of modifiers whose trees may have changed in this hour, by the keys of their pieces.
+    priv other_trees: Set<u64>
+    /// By which list of modifiers each division goes in this hour, for those that the census knows.
+    priv blocks: Map<u64, Option<engine.army.MovementBlock>>
+    /// Where the game keeps the portraits of each leader, by his piece, and what those were that somebody was changing as the hour ended: hooks have kept them, and only for this hour.
+    priv portraits: Map<u64, u64>
+    priv images: Images
+    /// The copy has lacked something that the readers wanted, so all of it is walked again.
+    priv is_lacking: bool
+}
+fn Copies.new() -> Copies { Copies { picture: collector.raw.Picture.new("LandCombats"), game: 0, other_trees: Set.new(), blocks: Map.new(), portraits: Map.new(), images: Images { all: [] }, is_lacking: false } }
+fn Copies.forget(mut copies: Copies) {
+    copies.picture.forget()
+    copies.game = 0
+    copies.blocks.clear()
+    copies.portraits.clear()
+}
+
+/// In the highest byte of a key, above an address of the game.
+priv const KIND_BITS: u32 = 56
+priv const ALL_BATTLES: u64 = 1
+priv const BATTLE: u64 = 2
+/// A division that fights, one that waits in reserve, and one of which neither is true.
+priv const FIGHTING: u64 = 3
+priv const WAITING: u64 = 4
+priv const STANDING: u64 = 5
+/// Behind it by the kind of its owner (`ReserveSource`): the tree of a list of modifiers.
+priv const TREE: u64 = 6
+/// The whole list, and what several divisions or battles ask of one object, each kind for itself.
+priv const LIST: u64 = 16
+priv const LEADER: u64 = 17
+priv const ABOVE: u64 = 18
+priv const LASTING: u64 = 32
+priv const KINDS: [engine.land.Lasting; 7] = [.Width, .Origin, .Modifiers, .Metadata, .Name, .Paces, .Battalions]
+/// What the game says of modifiers in general hangs on no object.
+priv const NO_OBJECT: u64 = 1
+priv const ROOT: u64 = ALL_BATTLES << KIND_BITS
+/// Nobody has an object up there, and what is named by such an address can't be read either way.
+priv fn names_one(mut names: Vec<u64>, kind: u64, address: u64) { if address != 0 && address >> KIND_BITS == 0 { names.push(kind << KIND_BITS | address) } }
+
+/// Behind the closed gate and the pass: brings the copy up to this hour.
+pub fn Battles.copies(mut battles: Battles, game_state: u64) needs { engine.memory.Game, engine.equipment.PreImages, collector.slots.Native } {
+    let copies = std.mem.replace(mut battles.copies, Copies.new())
+    if copies.game != game_state || copies.is_lacking { copies.forget() }
+    copies.is_lacking = false
+    copies.game = game_state
+    let is_known = collector.divisions.CENSUS.look({ census => copies.follows(.Some(census)) }).is_some()
+    if !is_known { copies.follows(.None) }
+    copies.images.all.clear()
+    for key in copies.portraits.keys() {
+        let array = copies.portraits.lookup(key) ?? 0
+        if array != 0 && engine.equipment.PreImages.image(array) is .Some(image) { copies.images.all.push((array, image)) }
+    }
+    battles.copies = move copies
+}
+/// By which list the division goes, as the census of this hour has it. `.None`: it doesn't know.
+priv fn block_in(census: Option<view collector.divisions.Census>, division: u64) -> Option<Option<engine.army.MovementBlock>> {
+    let .Some(all) = census else { return .None }
+    let .Some(seed) = all.seed_at(division) else { return .None }
+    if seed.selected is .Some(selected) && selected.block is .Ok(block) { .Some(block) } else { .None }
+}
+priv fn Copies.follows(mut copies: Copies, census: Option<view collector.divisions.Census>) needs { engine.memory.Game, engine.equipment.PreImages } {
+    // Only those that the copy still leads to and that go by the same list as in the hour before are known to the walks. Nobody else's list is taken from an older hour: not of one that comes back, and none behind a load.
+    let before = std.mem.take(mut copies.blocks)
+    let blocks: Map<u64, Option<engine.army.MovementBlock>> = Map.new()
+    for battle in copies.picture.led_to(ROOT) {
+        let is_other = false
+        for key in copies.picture.led_to(battle) {
+            let (kind, division) = (key >> KIND_BITS, key & ADDRESS)
+            if kind < FIGHTING || kind > STANDING { continue }
+            let now = block_in(census, division)
+            if now == before.lookup(division) {
+                if now is .Some(block) { let _ = blocks.insert(division, block) }
+                continue
+            }
+            is_other = true
+            copies.picture.walk_again(key)
+        }
+        if is_other { copies.picture.walk_again(battle) }
+    }
+    let walker = Walker { game: copies.game, census, blocks: move blocks, portraits: std.mem.take(mut copies.portraits), sources: engine.land.CombatSources.new(), leaders: engine.land.LandCombatDetailsDetailsLeaders.new() }
+    // What this build withholds is said behind the gate, for the table that asks.
+    let unsaid = collector.memory.Withheld.nothing()
+    let others = unsaid.reading(.LandCombatDetails) { => copies.picture.follow(ROOT, { key, mut log, mut names => walker.walk(key, mut log, mut names) }) }
+    copies.other_trees.clear()
+    for (key, _) in others { if key >> KIND_BITS >= TREE && key >> KIND_BITS < LIST { copies.other_trees.insert(key) } }
+    let Walker { blocks, portraits, .. } = move walker
+    copies.blocks = move blocks
+    copies.portraits = move portraits
+}
+
+/// The readers who want the pieces behind the gate, here to find out what they read, which becomes the piece. What they make of it is dropped, and what they refuse they refuse there again.
+struct Walker {
+    game: u64
+    census: Option<view collector.divisions.Census>
+    blocks: Map<u64, Option<engine.army.MovementBlock>>
+    portraits: Map<u64, u64>
+    /// What hangs on one object is known to them for the rest of the hour. They say that they want it, and it is a piece of its own.
+    sources: engine.land.CombatSources
+    leaders: engine.land.LandCombatDetailsDetailsLeaders
+    /// Nobody has refused anything in the piece at hand.
+    is_whole: bool = true
+}
+/// The bit of such a piece in its log: it is walked in every hour until nobody refuses.
+priv const REFUSED: u32 = 1
+priv const ADDRESS: u64 = (1u64 << KIND_BITS) - 1
+fn Walker.walk(mut walker: Walker, key: u64, mut log: collector.raw.Log, mut names: Vec<u64>) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let (kind, at) = (key >> KIND_BITS, key & ADDRESS)
+    // All else that one of them has read the next one reads too, for it has to stand in his piece.
+    walker.sources.next_hour()
+    walker.leaders.next_hour()
+    walker.is_whole = true
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+        match kind {
+            ALL_BATTLES => {
+                let _ = try engine.country.CountryReader.new(walker.game)
+                walker.is_whole = (try engine.army.LandCombat.visit_pointers(walker.game) { battle => names_one(mut names, BATTLE, battle) }).is_ok()
+            }
+            BATTLE => walker.walk_battle(at, mut names)
+            FIGHTING => walker.walk_division(at, 1, mut names)
+            WAITING => walker.walk_division(at, 2, mut names)
+            STANDING => walker.walk_division(at, 0, mut names)
+            LIST => walker.is_whole = (try engine.world.SnapshotArena.walk_list(at)).is_ok()
+            LEADER => {
+                let asked = std.cell.Cell.new(0u64)
+                provide { engine.equipment.PreImages.Heard(asked) } { walker.is_whole = (try engine.land.LandCombatDetailsDetailsLeaders.walk_leader(at)).is_ok() }
+                let _ = walker.portraits.insert(key, asked.get())
+                // Where he keeps what he is learning.
+                log.lead_askers()
+            }
+            ABOVE => {
+                walker.is_whole = walker.leaders.renew(walker.game, .Above(at))
+                // The tactic that this one prefers.
+                log.lead_askers()
+            }
+            _ => if kind >= LASTING {
+                let what = KINDS[kind - LASTING]
+                walker.is_whole = walker.sources.renew(what, if at == NO_OBJECT { 0 } else { at })
+                // Whether a division is in exile, and which modifiers its battalions ask for. The others are only told.
+                if what == .Origin || what == .Paces { log.lead_askers() }
+            } else {
+                walker.is_whole = (try read_tree(at)).is_ok()
+                if kind != TREE { let _ = try read_holder_name(ReserveSource { kind: (kind - TREE).to_u8(), owner: 0, accumulator: at, holder: holder_of((kind - TREE).to_u8(), at) }) }
+            }
+        }
+        log.add(collector.raw.Noted.taken())
+    }
+    // Who refuses reads no further, and what he refused may have been a number that makes sense again in the next hour. Then nobody would send him on.
+    if !walker.is_whole { log.fail_tables(REFUSED) }
+    let (asked, lists) = walker.sources.take_asked()
+    for (what, object) in asked { names_one(mut names, LASTING + std.arena.Ordinal.index(what), if object == 0 { NO_OBJECT } else { object }) }
+    for list in lists { names_one(mut names, LIST, list) }
+    for one in walker.leaders.take_asked() { match one {
+        .Who(leader) => names_one(mut names, LEADER, leader)
+        .Above(leader) => names_one(mut names, ABOVE, leader)
+    } }
+}
+/// The readers for one piece, with what they share.
+priv fn Walker.reads(mut walker: Walker, read: (mut Battles, mut Shared) -> ()) needs { engine.memory.Game } {
+    let unread = Battles.new()
+    let shared = Shared {
+        game_state: walker.game, countries: try engine.country.CountryReader.new(walker.game)
+        sources: std.mem.replace(mut walker.sources, engine.land.CombatSources.new()), leaders: std.mem.replace(mut walker.leaders, engine.land.LandCombatDetailsDetailsLeaders.new())
+    }
+    read(mut unread, mut shared)
+    let Shared { sources, leaders, .. } = move shared
+    walker.sources = move sources
+    walker.leaders = move leaders
+}
+priv fn Walker.knows(mut walker: Walker, division: u64) {
+    if walker.blocks.contains(division) { return }
+    if block_in(walker.census, division) is .Some(block) { let _ = walker.blocks.insert(division, block) }
+}
+/// As `Battles.visit` reads it, but for the divisions.
+priv fn Walker.walk_battle(mut walker: Walker, battle: u64, mut names: Vec<u64>) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let game = walker.game
+    let is_whole = true
+    let walked = try engine.army.LandCombat.walk_one(game, battle) { source, members =>
+        for division in members.pointers { walker.knows(division) }
+        let blocks = std.mem.take(mut walker.blocks)
+        walker.reads { mut unread, mut shared =>
+            shared.follows(blocks, members)
+            for one in [(try unread.read_battle(source, members, mut shared)).is_ok(), (try engine.army.LandCombat.read_modifiers_context(source)).is_ok(), (try unread.read_countries(source, shared.countries)).is_ok()] { if !one { is_whole = false } }
+        }
+        walker.blocks = move blocks
+        let visited = try engine.army.LandCombat.visit_units(source, .Some(members)) { _side, _ordinal, pointer, _handle, _province, role => names_one(mut names, if role == 1 { FIGHTING } else if role == 2 { WAITING } else { STANDING }, pointer) }
+        if visited.is_err() { is_whole = false }
+    }
+    walker.is_whole = is_whole && walked.is_ok()
+}
+/// As `Battles.visit` reads it.
+priv fn Walker.walk_division(mut walker: Walker, division: u64, role: u8, mut names: Vec<u64>) needs { engine.memory.Game } {
+    let handle = engine.memory.read<u64>(division.wrapping_add(engine.army.Unit.HANDLE.offset)) ?? 0
+    walker.knows(division)
+    let block = walker.blocks.lookup(division)
+    let is_whole = true
+    walker.reads { mut unread, mut shared =>
+        if block is .Some(known) { shared.sources.know_block(division, known) }
+        let read = try unread.read_fighter(0, 0, 0, division, handle, 0, role, mut shared)
+        if role == 2 && !unread.fighters.is_empty() { for source in reserve_sources_of(unread.fighters[0]) { names_one(mut names, TREE + source.kind.to_u64(), source.accumulator) } }
+        let listed = try engine.land.DivisionCombatInputs.capture_modifiers(division, handle, mut unread.modifiers)
+        is_whole = read.is_ok() && listed.is_ok() && unread.counts.refused == 0
+    }
+    walker.is_whole = is_whole
+}
+/// By which list of its leader's modifiers each division goes, as far as somebody knows it.
+fn Shared.follows(mut shared: Shared, blocks: Map<u64, Option<engine.army.MovementBlock>>, members: engine.army.LandCombatMembers) {
+    for division in members.pointers {
+        let .Some(block) = blocks.lookup(division) else { continue }
+        shared.sources.know_block(division, block)
+        shared.leaders.know_separate(division, if block is .Some(found) { found.is_separate_hq } else { false })
+    }
+}
+
+/// Once the game goes on, and before `tell`: reads the battles of this hour in the copy.
+pub fn Battles.works_out(mut battles: Battles) needs { exe.sites.Sites } {
+    let copies = std.mem.replace(mut battles.copies, Copies.new())
+    copies.picture.prepare_whole()
+    let (lacks, failed) = (std.cell.Cell.new(0u64), copies.picture.failed_anywhere())
+    provide { engine.memory.Memory.KeptWhole(copies.picture), engine.memory.Known.Nothing, engine.equipment.PreImages.Kept(copies.images) } { provide { engine.memory.Memory.Lacking(failed, lacks) } {
+        battles.read(copies.game, copies.blocks) { source => !copies.other_trees.contains(TREE + source.kind.to_u64() << KIND_BITS | source.accumulator) }
+    } }
+    if lacks.get() != 0 {
+        // The readers have gone another way than while the game waited, and no row may rest on that.
+        copies.is_lacking = true
+        for i in 0u64..5 { battles.failures[i] = .Some("the copy of the battles lacks 0x${std.text.fmt_hex_u64(lacks.get(), 0)}") }
+    }
+    for key in copies.portraits.keys() { if !copies.picture.has(key) { let _ = copies.portraits.remove(key) } }
+    battles.copies = move copies
+}
+
+/// Remembers whose portraits were asked for: a leader has one character, and that has one list of them.
+layer engine.equipment.PreImages.Heard(asked: view std.cell.Cell<u64>): engine.equipment.PreImages needs { engine.equipment.PreImages } {
+    fn image(array: u64) -> Option<Result<engine.equipment.HolderImage, engine.memory.Refused>> {
+        asked.set(array)
+        engine.equipment.PreImages.image(array)
+    }
+}
+struct Images { all: Vec<(u64, Result<engine.equipment.HolderImage, engine.memory.Refused>)> }
+layer engine.equipment.PreImages.Kept(images: view Images): engine.equipment.PreImages {
+    fn image(array: u64) -> Option<Result<engine.equipment.HolderImage, engine.memory.Refused>> {
+        for (of, image) in images.all { if of == array { return .Some(image.clone()) } }
+        .None
+    }
+}

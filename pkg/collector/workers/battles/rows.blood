@@ -29,7 +29,7 @@ pub struct Member { pub stats: view engine.land.DivisionCombatInputsRow, pub cus
 pub fn Battles.tell(mut battles: Battles, stretch: collector.projection.Stretch, hour: i32, is_told: Member -> bool) -> TablesTold {
     let held = std.mem.replace(mut battles.held, TellHeld.new())
     battles.mark_joined(is_told)
-    let is_named = battles.failures[DIVISIONS].is_none() && (if battles.is_kept { is_ordered_active(battles.active_fighters) } else { is_ordered(battles.fighters) })
+    let is_named = battles.failures[DIVISIONS].is_none() && is_ordered(battles.fighters)
     let told = TablesTold {
         details: battles.tell_details(mut held.details, stretch, hour)
         divisions: battles.tell_divisions(mut held.divisions, stretch, hour)
@@ -45,7 +45,7 @@ pub fn Battles.tell(mut battles: Battles, stretch: collector.projection.Stretch,
 pub fn Battles.tell_timed(mut battles: Battles, stretch: collector.projection.Stretch, hour: i32, mut times: collector.timing.TableTimes, is_told: Member -> bool) -> TablesTold needs { std.sys.Clock } {
     let held = std.mem.replace(mut battles.held, TellHeld.new())
     times.timed(.LandCombatDivisions, { mut _times => battles.mark_joined(is_told) })
-    let is_named = battles.failures[DIVISIONS].is_none() && (if battles.is_kept { is_ordered_active(battles.active_fighters) } else { is_ordered(battles.fighters) })
+    let is_named = battles.failures[DIVISIONS].is_none() && is_ordered(battles.fighters)
     let told = TablesTold {
         details: times.timed(.LandCombatDetails, { mut _times => battles.tell_details(mut held.details, stretch, hour) })
         divisions: times.timed(.LandCombatDivisions, { mut _times => battles.tell_divisions(mut held.divisions, stretch, hour) })
@@ -59,20 +59,6 @@ pub fn Battles.tell_timed(mut battles: Battles, stretch: collector.projection.St
 }
 priv fn Battles.mark_joined(mut battles: Battles, is_told: Member -> bool) {
     if battles.failures[DIVISIONS].is_some() { return }
-    if battles.is_kept {
-        let active: Vec<ActiveFighter> = []
-        std.mem.swap(mut active, mut battles.active_fighters)
-        for one in mut active {
-            let stats = kept_fighter_row(one)
-            let is_joined = false
-            battles.lasting.sources.with_name_texts(one.name_member_ptr) { texts =>
-                is_joined = is_told(Member { stats, custom: stats.naming.custom.of(texts), group: stats.naming.group.of(texts), base_speed: one.stat_block.base_speed })
-            }
-            one.is_joined = is_joined
-        }
-        std.mem.swap(mut active, mut battles.active_fighters)
-        return
-    }
     // Out of the way, so that each can be changed while its name is looked at.
     let fighters: Vec<Fighter> = []
     std.mem.swap(mut fighters, mut battles.fighters)
@@ -83,90 +69,33 @@ priv fn Battles.mark_joined(mut battles: Battles, is_told: Member -> bool) {
     std.mem.swap(mut fighters, mut battles.fighters)
 }
 priv fn Battles.tell_details(mut battles: Battles, mut held: collector.projection.Held<BattleNote>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatDetailsRow> {
-    if !battles.is_kept {
-        return held.tell_cells(stretch.at(.LandCombatDetails, hour), battles.ended(DETAILS, battles.fought.len()), battles.fought
-            { one, mut record => battles.note_battle(one, mut record) }
-            { before, now, is_same => same_of_battle(before, now, is_same) }
-            { one, note, left_out => battles.battle(one, note, left_out) })
-    }
-    let outcome = battles.ended(DETAILS, battles.active_battles.len())
-    held.tell_cells(stretch.at(.LandCombatDetails, hour), outcome, battles.active_battles
-        { one, mut record => battles.note_battle_kept(one, mut record) }
+    held.tell_cells(stretch.at(.LandCombatDetails, hour), battles.ended(DETAILS, battles.fought.len()), battles.fought
+        { one, mut record => battles.note_battle(one, mut record) }
         { before, now, is_same => same_of_battle(before, now, is_same) }
-        { one, note, left_out => battles.battle_kept(one, note, left_out) })
+        { one, note, left_out => battles.battle(one, note, left_out) })
 }
 priv fn Battles.tell_divisions(mut battles: Battles, mut held: collector.projection.Held<FighterNote>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatDivisionRow> {
-    if !battles.is_kept {
-        battles.told_fighters.clear()
-        return held.tell_running(stretch.at(.LandCombatDivisions, hour), battles.ended(DIVISIONS, battles.fighters.len()), battles.fighters, RUNNING_SCALES
-            { one, mut running =>
-                running.number(one.stats.scales[0])
-                running.number(one.stats.scales[1])
-                running.number(one.stats.scales[2])
-                running.number(one.stats.scales[3])
-            }
-            { one, mut record => battles.note_fighter(one, mut record) }
-            { before, now, is_same => same_of_fighter(before, now, is_same) }
-            { one, note, left_out => battles.division(one, note, left_out) })
-    }
-    let stamps: Vec<FighterStamp> = [fighter_stamp_of(one) for one in battles.active_fighters]
-    let same_order = !stamps.is_empty() && stamps.len() == battles.told_fighters.len() && same_fighter_keys(stamps, battles.told_fighters)
-    if same_order {
-        let others: Vec<bool> = Vec.with_capacity(stamps.len())
-        let only_runs: Vec<bool> = Vec.with_capacity(stamps.len())
-        for i in 0..stamps.len() {
-            let (prev, now) = (battles.told_fighters[i], stamps[i])
-            let static_same = fighter_static_eq(prev, now)
-            if static_same && prev.scales == now.scales {
-                others.push(false)
-                only_runs.push(false)
-            } else if static_same {
-                others.push(true)
-                only_runs.push(true)
-            } else {
-                others.push(true)
-                only_runs.push(false)
-            }
-        }
-        held.expects(.Some(move others))
-        held.only_runs(move only_runs)
-    }
-    let outcome = battles.ended(DIVISIONS, battles.active_fighters.len())
-    let told = held.tell_running(stretch.at(.LandCombatDivisions, hour), outcome, battles.active_fighters, RUNNING_SCALES
+    held.tell_running(stretch.at(.LandCombatDivisions, hour), battles.ended(DIVISIONS, battles.fighters.len()), battles.fighters, RUNNING_SCALES
         { one, mut running =>
-            running.number(one.scales[0])
-            running.number(one.scales[1])
-            running.number(one.scales[2])
-            running.number(one.scales[3])
+            running.number(one.stats.scales[0])
+            running.number(one.stats.scales[1])
+            running.number(one.stats.scales[2])
+            running.number(one.stats.scales[3])
         }
-        { one, mut record => battles.note_fighter_kept(one, mut record) }
+        { one, mut record => battles.note_fighter(one, mut record) }
         { before, now, is_same => same_of_fighter(before, now, is_same) }
-        { one, note, left_out => battles.division_kept(one, note, left_out) })
-    battles.told_fighters = if battles.failures[DIVISIONS].is_none() { move stamps } else { [] }
-    told
+        { one, note, left_out => battles.division(one, note, left_out) })
 }
 priv fn Battles.tell_modifiers(battles: Battles, mut held: collector.projection.Rows<record.tables.domains.land.LandCombatModifierRow>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatModifierRow> {
     held.tell(stretch.at(.LandCombatModifiers, hour), battles.ended(MODIFIERS, battles.sides.len()), battles.sides.clone())
 }
 priv fn Battles.tell_sides(mut battles: Battles, mut held: collector.projection.Held<(u8, [u32; 2], Option<[u8; 2]>)>, stretch: collector.projection.Stretch, hour: i32) -> collector.projection.Told<record.tables.domains.land.LandCombatSideRow> {
-    if !battles.is_kept {
-        battles.told_sides.clear()
-        return held.tell_noted(stretch.at(.LandCombatSides, hour), battles.ended(SIDES, battles.sets.len()), battles.sets
-            { one, mut record =>
-                for k in 0u64..4 { record.ids(battles.tags_of(one, k)) }
-                (uint.U128.from_u64(one.combat), .Some((one.indicator, one.flags, one.engaged)))
-            }
-            { one => battles.countries(one) })
-    }
-    let stamps: Vec<SidesRowStamp> = [SidesRowStamp { id: one.id, indicator: one.base.indicator, engaged: one.engaged, att_roster_gen: one.sides[0].roster_gen, def_roster_gen: one.sides[1].roster_gen } for one in battles.active_battles]
-    let same_order = !stamps.is_empty() && stamps.len() == battles.told_sides.len() && same_side_ids(stamps, battles.told_sides)
-    if same_order { held.expects(.Some([stamps[i] != battles.told_sides[i] for i in 0..stamps.len()])) }
-    let outcome = battles.ended(SIDES, battles.active_battles.len())
-    let told = held.tell_noted(stretch.at(.LandCombatSides, hour), outcome, battles.active_battles
-        { one, mut record => battles.note_sides_kept(one, mut record) }
-        { one => battles.countries_kept(one) })
-    battles.told_sides = if battles.failures[SIDES].is_none() { move stamps } else { [] }
-    told
+    held.tell_noted(stretch.at(.LandCombatSides, hour), battles.ended(SIDES, battles.sets.len()), battles.sets
+        { one, mut record =>
+            for k in 0u64..4 { record.ids(battles.tags_of(one, k)) }
+            (uint.U128.from_u64(one.combat), .Some((one.indicator, one.flags, one.engaged)))
+        }
+        { one => battles.countries(one) })
 }
 priv fn Battles.tell_division_modifiers(battles: Battles, mut held: collector.projection.Held<Option<u64>>, stretch: collector.projection.Stretch, hour: i32, is_named: bool) -> collector.projection.Told<record.tables.domains.land.LandCombatDivisionModifierRow> {
     // Each division stands at the same place in both tables, for one walk made them. Where the rows of the divisions are missing, these name the division themselves.
@@ -193,35 +122,6 @@ priv fn Battles.ended(battles: Battles, part: u64, rows: u64) -> engine.memory.O
 /// A reader finds the division of a modifier by the key of its row, which works only when no key comes twice or too early.
 priv fn is_ordered(fighters: [Fighter]) -> bool {
     for i in 1..std.num.max(fighters.len(), 1) { if (fighters[i - 1].combat, fighters[i - 1].side, fighters[i - 1].ordinal) >= (fighters[i].combat, fighters[i].side, fighters[i].ordinal) { return false } }
-    true
-}
-priv fn is_ordered_active(fighters: [ActiveFighter]) -> bool {
-    for i in 1..std.num.max(fighters.len(), 1) { if (fighters[i - 1].combat, fighters[i - 1].side, fighters[i - 1].ordinal) >= (fighters[i].combat, fighters[i].side, fighters[i].ordinal) { return false } }
-    true
-}
-priv fn fighter_stamp_of(one: ActiveFighter) -> FighterStamp {
-    FighterStamp {
-        combat: one.combat, side: one.side, ordinal: one.ordinal, role: one.role, province: one.province, unit_ptr: one.unit_ptr
-        division: one.division, commander: one.commander, direction_group: one.direction_group
-        stat_block_gen: one.stat_block_gen, group_gen: one.group_gen, name_gen: one.name_gen, width_gen: one.width_gen, exile_gen: one.exile_gen
-        context: one.context, speed: one.speed, is_joined: one.is_joined
-        strength_combat_factor: one.strength_combat_factor, fuel: one.fuel, scales: one.scales
-    }
-}
-priv fn fighter_static_eq(a: FighterStamp, b: FighterStamp) -> bool {
-    if a.combat != b.combat || a.side != b.side || a.ordinal != b.ordinal || a.role != b.role || a.province != b.province || a.unit_ptr != b.unit_ptr { return false }
-    if a.division != b.division || a.commander != b.commander || a.direction_group != b.direction_group { return false }
-    if a.stat_block_gen != b.stat_block_gen || a.group_gen != b.group_gen || a.width_gen != b.width_gen || a.exile_gen != b.exile_gen { return false }
-    if a.context != b.context || a.speed != b.speed || a.is_joined != b.is_joined { return false }
-    if !a.is_joined && (a.name_gen != b.name_gen || a.strength_combat_factor != b.strength_combat_factor || a.fuel != b.fuel) { return false }
-    true
-}
-priv fn same_side_ids(a: [SidesRowStamp], b: [SidesRowStamp]) -> bool {
-    for i in 0..a.len() { if a[i].id != b[i].id { return false } }
-    true
-}
-priv fn same_fighter_keys(a: [FighterStamp], b: [FighterStamp]) -> bool {
-    for i in 0..a.len() { if a[i].combat != b[i].combat || a[i].side != b[i].side || a[i].ordinal != b[i].ordinal { return false } }
     true
 }
 /// The key of a division's place in a battle, as its rows have it.
@@ -606,334 +506,5 @@ priv fn Battles.countries(battles: Battles, set: engine.army.CountrySetsRow) -> 
         attacker_secondary: battles.tags_of(set, 1).to_vec()
         defender_primary: battles.tags_of(set, 2).to_vec()
         defender_secondary: battles.tags_of(set, 3).to_vec()
-    }
-}
-
-/// Builds `DivisionCombatInputsRow` from inline fields on `ActiveFighter` (zero map lookups).
-priv fn kept_fighter_row(one: ActiveFighter) -> engine.land.DivisionCombatInputsRow {
-    let sb = one.stat_block
-    engine.land.DivisionCombatInputsRow {
-        division: one.division
-        naming: one.naming
-        strength_combat_factor: one.strength_combat_factor
-        fuel_inputs: [one.fuel, sb.fuel_capacity]
-        stat_values: sb.stat_values
-        armour: sb.armour
-        piercing: sb.piercing
-        air_attack: sb.air_attack
-        reconnaissance: sb.reconnaissance
-        initiative: sb.initiative
-        commander: one.commander
-        scales: one.scales
-        direction_group: one.direction_group
-        categories: sb.categories
-    }
-}
-
-priv fn Battles.note_battle_kept(battles: Battles, battle: ActiveBattle, mut record: collector.projection.Record) -> (uint.U128, BattleNote) {
-    let base: view engine.land.BattleBase = battle.base
-    let .Some(kept_terrain) = battles.kept_terrains.get_view((K_TERRAIN << P_KIND_BITS) | battle.terrain_ptr) else { assert false }
-    let terrain: view engine.land.TerrainInfo = kept_terrain.terrain
-    battles.note_side_details_kept(battle.sides[0], mut record)
-    battles.note_side_details_kept(battle.sides[1], mut record)
-    let border_war: Option<record.tables.domains.land.LandBorderWarInputs> = if base.border_war is .Some(border) {
-        .Some(record.tables.domains.land.LandBorderWarInputs {
-            transfer_state: border.transfer_state
-            sides: [
-                record.tables.domains.land.LandBorderWarSide { country: border.sides[0].country, state: border.sides[0].state, win_event: border.sides[0].win_event.clone(), lose_event: border.sides[0].lose_event.clone() }
-                record.tables.domains.land.LandBorderWarSide { country: border.sides[1].country, state: border.sides[1].state, win_event: border.sides[1].win_event.clone(), lose_event: border.sides[1].lose_event.clone() }
-            ]
-            combat_width: .Value(border.combat_width)
-        })
-    } else { .None }
-    let note = BattleNote {
-        province: base.province
-        phase: base.phase
-        width_factor: base.width_factor
-        attacker_bonus: base.attacker_bonus
-        defender_bonus: base.defender_bonus
-        stored_terrain_valid: terrain.valid
-        stored_terrain_name: terrain.name.clone()
-        tactics: battle.tactics
-        border_war: move border_war
-        side_inputs: [battles.side_inputs_kept(battle.sides[0]), battles.side_inputs_kept(battle.sides[1])]
-    }
-    (uint.U128.from_u64(battle.id), move note)
-}
-priv fn Battles.note_side_details_kept(battles: Battles, side: ActiveSide, mut lists: collector.projection.Record) {
-    let .Some(kept_roster) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | side.side_ptr) else { assert false }
-    let .Some(kept_tactic) = battles.kept_tactics.get_view((K_TACTIC << P_KIND_BITS) | side.side_ptr) else { assert false }
-    let roster: view engine.army.LandSideRoster = kept_roster.roster
-    let tactic: view engine.land.SideTactic = kept_tactic.tactic
-    let tick: view engine.land.SideTick = side.tick
-    lists.number(1)
-    lists.number(roster.committed.len())
-    for unit in roster.committed { lists.number(unit) }
-    lists.number(roster.reserves.len())
-    for unit in roster.reserves { lists.number(unit) }
-    let commander_country = if side.commander.pointer != 0 { battles.lasting.leaders.leader_country(side.commander.pointer) } else { roster.fallback_country }
-    lists.numbers([tactic.tactic_id.to_i64(), tactic.tactic_kind.to_i64(), tactic.tactic_counter_id.to_i64(), tick.air_kills.to_i64(), tick.damage[0], tick.damage[1]])
-    lists.numbers([record.tables.domains.land.LandCombatSideDetails.loss_sum(tick.organisation_loss), tick.organisation_loss_count.to_i64(), side.commander.handle.to_i64(), side.commander.skill.to_i64(), side.commander.category.to_i64(), commander_country.to_i64()])
-    lists.number(tick.air_counts.len())
-    for planes in tick.air_counts { lists.number(planes.to_u64()) }
-    lists.text(tactic.tactic_token)
-    if side.commander.pointer == 0 {
-        lists.number(2)
-        return
-    }
-    if side.pre_image is .Some(shown) {
-        lists.number(0)
-        lists.number(battles.lasting.leaders.leader_formation(side.commander.pointer))
-        battles.lasting.leaders.with_name(side.commander.pointer) { name => lists.text(name) }
-        battles.lasting.leaders.with_traits(side.commander.pointer) { traits, ttext => note_traits(traits, ttext, mut lists) }
-        lists.numbers([shown.character.to_i64(), shown.character_state.to_i64(), shown.character_country.to_i64(), shown.character_gender.to_i64(), shown.character_role_leader.to_i64(), shown.character_fallback_leader.to_i64(), shown.character_role_source.to_i64()])
-        for text in shown.fallback_text { lists.text(text) }
-        lists.number(shown.portraits.len())
-        for one in shown.portraits {
-            lists.numbers([one.role.to_i64(), one.size.to_i64(), one.is_set.to_i64(), one.kind.to_i64()])
-            lists.text(shown.portrait_text[one.text_start..one.text_start + one.text_len])
-        }
-        note_traits(shown.role_traits, shown.role_trait_text, mut lists)
-    } else {
-        lists.number(1)
-        lists.number(side.leader_details_gen)
-    }
-}
-priv fn Battles.battle_kept(battles: Battles, battle: ActiveBattle, note: BattleNote, left_out: u64) -> record.tables.domains.land.LandCombatDetailsRow {
-    let base: view engine.land.BattleBase = battle.base
-    let sides: [record.tables.domains.land.LandCombatSideDetails; 2] = if left_out & (1u64 << DETAIL_SIDES) == 0 {
-        [battles.side_kept(battle.sides[0]), battles.side_kept(battle.sides[1])]
-    } else { [record.rows.Value.zero(), record.rows.Value.zero()] }
-    let tactic_inputs: record.tables.domains.land.LandCombatTacticInputs = if left_out & (1u64 << DETAIL_TACTICS) == 0 {
-        tactics(battle.tactics)
-    } else { record.rows.Value.zero() }
-    let border_war: Option<record.tables.domains.land.LandBorderWarInputs> = if left_out & (1u64 << DETAIL_BORDER_WAR) == 0 {
-        note.border_war.clone()
-    } else { .None }
-    let side_inputs: [record.tables.domains.land.LandCombatSideInputs; 2] = if left_out & (1u64 << DETAIL_SIDE_INPUTS) == 0 {
-        note.side_inputs.clone()
-    } else { [record.rows.Value.zero(), record.rows.Value.zero()] }
-    record.tables.domains.land.LandCombatDetailsRow {
-        combat: battle.id
-        province: base.province
-        phase: base.phase
-        width_factor: base.width_factor
-        attacker_bonus: base.attacker_bonus
-        defender_bonus: base.defender_bonus
-        stored_terrain_valid: note.stored_terrain_valid
-        stored_terrain_name: if left_out & (1u64 << DETAIL_TERRAIN_NAME) == 0 { note.stored_terrain_name.clone() } else { [] }
-        sides: move sides
-        tactic_inputs: move tactic_inputs
-        border_war: .Value(move border_war)
-        side_inputs: .Value(move side_inputs)
-    }
-}
-priv fn Battles.side_kept(battles: Battles, side: ActiveSide) -> record.tables.domains.land.LandCombatSideDetails {
-    let .Some(kept_roster) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | side.side_ptr) else { assert false }
-    let .Some(kept_tactic) = battles.kept_tactics.get_view((K_TACTIC << P_KIND_BITS) | side.side_ptr) else { assert false }
-    let roster: view engine.army.LandSideRoster = kept_roster.roster
-    let tactic: view engine.land.SideTactic = kept_tactic.tactic
-    let tick: view engine.land.SideTick = side.tick
-    let (commander_country, commander_name_token, commander_formation, presentation, traits): (u32, Vec<u8>, u64, record.tables.domains.land.CombatCommanderPresentation, Vec<record.tables.domains.land.LandCombatCommanderTrait>) = if side.commander.pointer != 0 {
-        let leader = side.commander.pointer
-        let ctry = battles.lasting.leaders.leader_country(leader)
-        let name: Vec<u8> = []
-        battles.lasting.leaders.with_name(leader) { bytes => name = bytes.to_vec() }
-        let form = battles.lasting.leaders.leader_formation(leader)
-        let pres: record.tables.domains.land.CombatCommanderPresentation = record.rows.Value.zero()
-        if side.pre_image is .Some(live) {
-            pres = commander_presentation(live)
-        } else {
-            battles.lasting.leaders.with_presentation(leader) { maybe =>
-                if maybe is .Some(known_pres) { pres = commander_presentation(known_pres) }
-            }
-        }
-        let tr: Vec<record.tables.domains.land.LandCombatCommanderTrait> = []
-        battles.lasting.leaders.with_traits(leader) { tr_slice, tr_text =>
-            for one in tr_slice { tr.push(trait_row(one, tr_text)) }
-        }
-        (ctry, move name, form, move pres, move tr)
-    } else {
-        (roster.fallback_country, [], 0, commander_presentation(engine.ship.NavalCommanderInputsPresentation {}), [])
-    }
-    record.tables.domains.land.LandCombatSideDetails {
-        committed: roster.committed.clone()
-        reserves: roster.reserves.clone()
-        tactic_id: tactic.tactic_id
-        tactic_kind: tactic.tactic_kind
-        tactic_counter_id: tactic.tactic_counter_id
-        tactic_token: tactic.tactic_token.clone()
-        air_counts: tick.air_counts.clone()
-        anti_air_attack: record.rows.Value.zero()
-        air_kills: tick.air_kills
-        damage: [tick.damage[0], tick.damage[1]]
-        ground_damage: record.rows.Nothing {}
-        prevented_damage: record.rows.Value.zero()
-        organisation_loss_sum: record.tables.domains.land.LandCombatSideDetails.loss_sum(tick.organisation_loss)
-        organisation_loss_count: tick.organisation_loss_count
-        commander: side.commander.handle
-        commander_skill: side.commander.skill
-        commander_category: side.commander.category
-        commander_country
-        commander_experience: record.rows.Nothing {}
-        commander_name_token: move commander_name_token
-        commander_description_token: record.rows.Nothing {}
-        commander_formation
-        presentation: move presentation
-        traits: move traits
-        timed_traits: record.rows.Nothing {}
-        learning_traits: record.rows.Nothing {}
-    }
-}
-priv fn Battles.side_inputs_kept(battles: Battles, side: ActiveSide) -> record.tables.domains.land.LandCombatSideInputs {
-    let tick: view engine.land.SideTick = side.tick
-    if side.commander.pointer == 0 {
-        return record.tables.domains.land.LandCombatSideInputs {
-            anti_air_attack: tick.anti_air_attack
-            prevented_damage: [tick.damage[4], tick.damage[5]]
-            skill_progress: record.tables.domains.land.LandCombatSideInputs.NO_PROGRESS
-            skill_modifiers: .Some([0, 0])
-            description_token: []
-            timed_traits: []
-            learning_traits: .Some([])
-        }
-    }
-    let leader = side.commander.pointer
-    let .Some(lt) = side.leader_tick else { assert false }
-    let timed: Vec<record.tables.domains.land.LandCombatCommanderTimedTrait> = []
-    battles.lasting.leaders.with_timed(leader) { slice =>
-        for one in slice { timed.push(record.tables.domains.land.LandCombatCommanderTimedTrait { token_id: one.token_id, definition_ordinal: one.definition_ordinal, remaining_days: one.remaining_days }) }
-    }
-    let learning: Option<Vec<record.tables.domains.land.LandCombatLearningProgress>> = if lt.learning_threshold_refused && lt.learning_threshold.is_none() {
-        .None
-    } else {
-        let shown: Vec<record.tables.domains.land.LandCombatLearningProgress> = []
-        if lt.learning_threshold is .Some(threshold) {
-            battles.lasting.leaders.with_learning(leader) { l_slice, l_text =>
-                let n = std.num.min(l_slice.len(), lt.learned_experience.len())
-                for i in 0..n {
-                    let one = l_slice[i]
-                    let progress = experience_ratio(lt.learned_experience[i], one.required_experience)
-                    if progress > threshold { shown.push(record.tables.domains.land.LandCombatLearningProgress { token_id: one.token_id, definition_ordinal: one.definition_ordinal, progress, token: l_text[one.token_start..one.token_start + one.token_len].to_vec() }) }
-                }
-            }
-        }
-        .Some(move shown)
-    }
-    let skill_mods: Option<[i64; 2]> = if battles.kept_skill_mods.lookup(side.skill_mods_key) is .Some(sm) {
-        if sm.mods.is_none() && !sm.refused { .Some([0, 0]) } else { sm.mods }
-    } else { .Some([0, 0]) }
-    let desc: Vec<u8> = []
-    battles.lasting.leaders.with_description(leader) { bytes => desc = bytes.to_vec() }
-    record.tables.domains.land.LandCombatSideInputs {
-        anti_air_attack: tick.anti_air_attack
-        prevented_damage: [tick.damage[4], tick.damage[5]]
-        skill_progress: skill_progress(lt.experience, lt.next_skill, lt.next_skill_refused)
-        skill_modifiers: skill_mods
-        description_token: move desc
-        timed_traits: move timed
-        learning_traits: move learning
-    }
-}
-priv fn Battles.note_sides_kept(battles: Battles, battle: ActiveBattle, mut record: collector.projection.Record) -> (uint.U128, Option<(u8, [u32; 2], Option<[u8; 2]>)>) {
-    let .Some(r0) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | battle.sides[0].side_ptr) else { assert false }
-    let .Some(r1) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | battle.sides[1].side_ptr) else { assert false }
-    record.ids(r0.roster.primary)
-    record.ids(r0.roster.secondary)
-    record.ids(r1.roster.primary)
-    record.ids(r1.roster.secondary)
-    (uint.U128.from_u64(battle.id), .Some((battle.base.indicator, [r0.roster.flags, r1.roster.flags], battle.engaged)))
-}
-priv fn Battles.countries_kept(battles: Battles, battle: ActiveBattle) -> record.tables.domains.land.LandCombatSideRow {
-    let .Some(r0) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | battle.sides[0].side_ptr) else { assert false }
-    let .Some(r1) = battles.kept_rosters.get_view((K_ROSTER << P_KIND_BITS) | battle.sides[1].side_ptr) else { assert false }
-    record.tables.domains.land.LandCombatSideRow {
-        combat: battle.id, indicator: battle.base.indicator, flags: [r0.roster.flags, r1.roster.flags], engaged: .Value(battle.engaged)
-        attacker_primary: r0.roster.primary.clone()
-        attacker_secondary: r0.roster.secondary.clone()
-        defender_primary: r1.roster.primary.clone()
-        defender_secondary: r1.roster.secondary.clone()
-    }
-}
-priv fn Battles.note_fighter_kept(battles: Battles, one: ActiveFighter, mut record: collector.projection.Record) -> (uint.U128, FighterNote) {
-    record.number(1)
-    record.number(one.width_gen)
-    let exile: Option<record.tables.domains.land.LandCombatExileInputs> = if one.exile_gen != 0 {
-        if battles.kept_fighter_exile.get_view((K_FIGHTER_EXILE << P_KIND_BITS) | one.unit_ptr) is .Some(kept) {
-            let ex: view engine.land.ExileOwned = kept.exile
-            .Some(record.tables.domains.land.LandCombatExileInputs { origin_type: ex.origin_type, country: ex.country, country_fallback: ex.country_fallback, location_cores: ex.cores.clone(), occupiers: ex.occupiers.clone() })
-        } else { .None }
-    } else { .None }
-    let own: Option<record.tables.domains.land.LandCombatMemberValues> = if one.is_joined {
-        .None
-    } else {
-        let stats = kept_fighter_row(one)
-        let custom: Vec<u8> = []
-        let group: Vec<u8> = []
-        battles.lasting.sources.with_name_texts(one.name_member_ptr) { texts =>
-            custom = stats.naming.custom.of(texts).to_vec()
-            group = stats.naming.group.of(texts).to_vec()
-        }
-        let naming = record.tables.base.NameOperands { kind: stats.naming.kind, order: stats.naming.order, ordered: stats.naming.ordered, programmatic: stats.naming.programmatic, custom: move custom, group: move group }
-        .Some(record.tables.domains.land.LandCombatMemberValues { naming: move naming, strength_combat_factor: stats.strength_combat_factor, fuel_inputs: stats.fuel_inputs, stat_values: stats.stat_values, armour: stats.armour, piercing: stats.piercing, air_attack: stats.air_attack, reconnaissance: stats.reconnaissance, initiative: stats.initiative, base_speed: one.stat_block.base_speed })
-    }
-    let note = FighterNote {
-        role: one.role
-        province: one.province
-        commander: one.commander
-        division: one.division
-        direction_group: one.direction_group
-        categories: one.stat_block.categories
-        template: one.context.template
-        leader_modifier_kind: one.context.leader_modifier_kind
-        country_modifiers: one.context.country_modifiers
-        leader_modifiers: one.context.leader_modifiers
-        modifier_metadata: one.context.modifier_metadata
-        feature_flags: one.context.feature_flags
-        eligibility_callback: one.context.eligibility_callback
-        exile: move exile
-        speed: one.speed
-        own: move own
-    }
-    (place_key(one.combat, one.side, one.ordinal), move note)
-}
-priv fn Battles.division_kept(battles: Battles, one: ActiveFighter, note: FighterNote, left_out: u64) -> record.tables.domains.land.LandCombatDivisionRow {
-    let context: view engine.land.DivisionCombatInputsContextRow = one.context
-    let widths: Vec<record.tables.domains.land.LandDivisionWidthTerm> = []
-    if left_out & (1u64 << DIV_WIDTHS) == 0 && one.template_ptr != 0 {
-        battles.lasting.sources.with_width_terms(one.template_ptr) { slice =>
-            for term in slice { widths.push(record.tables.domains.land.LandDivisionWidthTerm { subunit: term.subunit, count: term.count, width: term.width }) }
-        }
-    }
-    let ctx: record.tables.domains.land.LandDivisionContext = if left_out & (1u64 << DIV_CONTEXT) == 0 {
-        record.tables.domains.land.LandDivisionContext {
-            template: context.template
-            leader_modifier_kind: context.leader_modifier_kind
-            country_modifiers: [modifier(context.country_modifiers[0]), modifier(context.country_modifiers[1]), modifier(context.country_modifiers[2])]
-            leader_modifiers: [modifier(context.leader_modifiers[0]), modifier(context.leader_modifiers[1]), modifier(context.leader_modifiers[2])]
-            modifier_metadata: context.modifier_metadata
-            feature_flags: context.feature_flags
-            eligibility_callback: context.eligibility_callback
-        }
-    } else { record.rows.Value.zero() }
-    record.tables.domains.land.LandCombatDivisionRow {
-        combat: one.combat
-        side: one.side
-        ordinal: one.ordinal
-        role: one.role
-        province: one.province
-        division: one.division
-        commander: one.commander
-        scales_0: one.scales[0]
-        scales_1: one.scales[1]
-        scales_2: one.scales[2]
-        scales_3: one.scales[3]
-        context: move ctx
-        width_terms: move widths
-        direction_group: one.direction_group
-        exile: if left_out & (1u64 << DIV_EXILE) == 0 { note.exile.clone() } else { .None }
-        categories: one.stat_block.categories
-        reinforcement_speed: one.speed
-        own: if left_out & (1u64 << DIV_OWN) == 0 { note.own.clone() } else { .None }
     }
 }

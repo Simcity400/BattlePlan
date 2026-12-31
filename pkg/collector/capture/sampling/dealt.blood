@@ -43,7 +43,7 @@ struct GoodsWork {
     industry: collector.production.industry.Industry, organisations: collector.production.organisations.Organisations, modifiers: collector.production.modifiers.Modifiers
 }
 struct EconomyWork { economy: Economy, orders: collector.production.orders.Orders, words: collector.workers.words.Words }
-struct BattlesWork { combats: collector.world.map.Combats, progress: collector.combat.progress.Progress, battles: collector.workers.battles.Battles, battles_looked: u32 }
+struct BattlesWork { combats: collector.world.map.Combats, progress: collector.combat.progress.Progress, battles: collector.workers.battles.Battles }
 struct SeaWork { forces: collector.world.map.Forces, places: collector.world.places.Places, ships: collector.designs.ships.Ships, naval: Naval }
 struct GovernmentWork { government: Government, countries: Countries, provinces: Provinces, factions: Factions }
 struct DesignsWork { groups: collector.designs.groups.Groups, subunits: collector.designs.subunits.Subunits, templates: collector.designs.templates.Templates }
@@ -264,7 +264,7 @@ fn Parts.deal_out(mut parts: Parts, move sight: Sight, mut costs: Costs, is_alon
     errands.push(.Panels([move parts.army.panels]))
     errands.push(.Sea([SeaWork { forces: move parts.world.forces, places: move parts.world.places, ships: move parts.designs.ships, naval: move parts.naval }]))
     errands.push(.Projects([ProjectsWork { projects: move parts.projects, sorties: move parts.sorties }]))
-    errands.push(.Battles([BattlesWork { combats: move parts.world.combats, progress: move parts.combat.progress, battles: move parts.army.battles, battles_looked: parts.army.battles_looked }]))
+    errands.push(.Battles([BattlesWork { combats: move parts.world.combats, progress: move parts.combat.progress, battles: move parts.army.battles }]))
     errands.push(.Goods([GoodsWork {
         divisions: move parts.army.divisions, equipment: move parts.production.equipment, icons: move parts.world.icons, designs: move parts.production.designs
         industry: move parts.production.industry, organisations: move parts.production.organisations, modifiers: move parts.production.modifiers
@@ -312,7 +312,6 @@ fn Parts.deal_out(mut parts: Parts, move sight: Sight, mut costs: Costs, is_alon
     parts.world.combats = move battles.combats
     parts.combat.progress = move battles.progress
     parts.army.battles = move battles.battles
-    parts.army.battles_looked = battles.battles_looked
     let goods = given_back(move back.goods)
     parts.army.divisions = move goods.divisions
     parts.production.equipment = move goods.equipment

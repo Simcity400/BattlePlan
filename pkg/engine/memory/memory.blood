@@ -22,6 +22,25 @@ pub service Memory {
     /// Copies many places at once, each to its start in `to`, and answers how many from the first one on are whole. A memory that
     /// has no quicker way than one after the other answers 0.
     fn spans(_spans: [Copied], mut _to: [u8]) -> u64 { 0 }
+    /// From here on, or no longer: see `numbers`.
+    fn reads_numbers(_is_so: bool) { }
+    /// From here on, or no longer: see `apart`.
+    fn reads_apart(_is_so: bool) { }
+}
+/// Runs a part of a reader that reads something for others as well, which hangs on one object of its own: a design, a leader, a list of modifiers. Who keeps a copy of what is read keeps that beside it, once for all who share it, and has the reader's word for what it was (`CombatSources.take_asked`).
+pub fn apart<T>(read: () -> T) -> T needs { Memory } {
+    Memory.reads_apart(true)
+    let found = read()
+    Memory.reads_apart(false)
+    found
+}
+/// Runs a part of a reader that reads numbers for its row and nothing else: whatever these places hold, the reader asks for the same places before, in and behind it. Who keeps a copy of what is read then takes another number there along, and needn't send the reader through the game again.
+/// Said of a place that does lead somewhere, a count for one, it is wrong, and whoever reads the copy hears of a place that it lacks.
+pub fn numbers<T>(read: () -> T) -> T needs { Memory } {
+    Memory.reads_numbers(true)
+    let found = read()
+    Memory.reads_numbers(false)
+    found
 }
 
 /// What a reader may ask for: the memory, where the parts of the program lie, and what this hour's capture knows.

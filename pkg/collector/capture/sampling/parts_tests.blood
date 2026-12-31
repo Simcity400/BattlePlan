@@ -8,11 +8,9 @@ priv fn config() -> collector.core.Config fails { std.json.Bad } {
 test "the parts are there in both kinds of recordings, and forget" {
     for mode in [record.file.CaptureMode.Full, .Map] {
         let parts = Parts.new(mode, config()?, no_numbers())?
-        assert parts.is_full == (mode == .Full) && !parts.countries.is_whole() && parts.army.battles_looked == 0
-        parts.army.battles_looked = 5
+        assert parts.is_full == (mode == .Full) && !parts.countries.is_whole()
         parts.forget(false)
         parts.forget(true)
-        assert parts.army.battles_looked == 0
         lend_world(mut parts)
     }
     // Each can stand in for the one that is lent to another thread.

@@ -77,7 +77,9 @@ priv fn listed_value(mut lists: engine.world.SnapshotArena, list: u64, key: u32)
 priv fn listed_effect(mut lists: engine.world.SnapshotArena, list: u64, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if list == 0 { return 0 }
     let value = listed_value(mut lists, list, key)?
-    if value.present { engine.world.ModifierDefinition.effective(key, value.raw)? } else { 0 }
+    // Asked for in either case: whether the list has it is one of the list's numbers.
+    let effect = try engine.world.ModifierDefinition.effective(key, value.raw)
+    if value.present { effect? } else { 0 }
 }
 
 /// The rows of orders are sorted by the handle of the army and the order's own number.

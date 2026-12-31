@@ -11,7 +11,7 @@ struct ArmySaid {
     battles: collector.workers.battles.TablesTold
 }
 
-fn ArmyWork.tell(mut work: ArmyWork, hour: Common, mut took: Took) -> ArmySaid needs { std.sys.Clock } {
+fn ArmyWork.tell(mut work: ArmyWork, hour: Common, mut took: Took) -> ArmySaid needs { std.sys.Clock, exe.sites.Sites } {
     let divisions = took.telling(.Army) { mut times => times.timed(.Divisions, { mut _t => work.army.divisions.tell(hour.at, hour.stretch) }) }
     let models = took.telling(.Army) { mut times => times.timed(.DivisionModelInputs, { mut _t => work.army.models.tell(hour.at, hour.stretch) }) }
     let provinces = took.telling(.Army) { mut times => times.timed(.ProvinceUnitOrder, { mut _t => work.army.provinces.tell(hour.at, hour.stretch) }) }
@@ -27,8 +27,9 @@ priv fn tell_panels(mut panels: collector.divisions.panels.Panels, speeds: colle
         .Err(_) => panels.tell(hour.at, hour.stretch, speeds, .None)
     }
 }
-/// What the row of a division has said already, its battle leaves out.
-priv fn tell_land_battles(mut battles: collector.workers.battles.Battles, panels: collector.divisions.panels.Panels, hour: Common, mut times: collector.timing.TableTimes) -> collector.workers.battles.TablesTold needs { std.sys.Clock } {
+/// The battles are read here, in the copy of them that the reading has made. What the row of a division has said already, its battle leaves out.
+priv fn tell_land_battles(mut battles: collector.workers.battles.Battles, panels: collector.divisions.panels.Panels, hour: Common, mut times: collector.timing.TableTimes) -> collector.workers.battles.TablesTold needs { std.sys.Clock, exe.sites.Sites } {
+    times.timed(.LandCombats) { mut _times => battles.works_out() }
     battles.tell_timed(hour.stretch, hour.at.hour, mut times) { member => panels.tells(member) }
 }
 
