@@ -135,7 +135,9 @@ pub fn Widget.move_to(mut w: Widget, given: WidgetGiven, at: draw.marks.Point) -
     w.for_body(given, .Move { at, over: w.of_body(now) })
 }
 pub fn Widget.leave(mut w: Widget, given: WidgetGiven) -> Meant {
-    if w.pointing.at is .Some(_) { w.kept.is_due = true }
+    if w.pointing.at is .Some(_) || w.list.hover is .Some(_) { w.kept.is_due = true }
+    // A loading body cannot receive Leave. Its rows can be reused as soon as the picture returns.
+    w.list.pointer_left()
     w.pointing.at = .None
     w.pointing.hushed = .None
     w.point_on(.None)

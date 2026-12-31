@@ -328,8 +328,17 @@ test "the sea hides its floor where all around lies equally deep, and nowhere el
             let .Some(piece) = map.base.Footing.of(sight, 9.5f32, 9.5f32) else { fail content.Failure.invalid("no piece of the map") }
             assert land.shows_water(piece, [0.0f32]) == shows && floor.is_below(sight)
         }
+        // The same map stands beside itself: over its copies as well the water is where it lies on the map.
+        for (x, copies, shows) in [(812.0f32, [0.0f32, 512.0f32], false), (662.0f32, [0.0f32, 512.0f32], true), (662.0f32, [0.0f32, -512.0f32], false), (-212.0f32, [0.0f32, -512.0f32], false), (-502.0f32, [0.0f32, -512.0f32], true)] {
+            let .Some(piece) = map.base.Footing.of(looking_down(x, 128.0f32, 0.0f32), 9.5f32, 9.5f32) else { fail content.Failure.invalid("no piece of the map") }
+            assert land.shows_water(piece, copies) == shows
+        }
+        // The deepest floor lies 2.5 below the water: a ray that runs 14 to the side on that way is the last that counts.
+        for (slant, is_below) in [(0.0f32, true), (5.5f32, true), (5.7f32, false), (-5.7f32, false)] { assert floor.is_below(looking_down(256.0f32, 128.0f32, slant)) == is_below }
     }
 }
+/// A picture of ten pixels of the map to each side of a place, whose rays all run `slant` to the east for each step they go up.
+priv fn looking_down(x: f32, z: f32, slant: f32) -> [[f32; 4]; 4] { [[0.1f32, 0.0f32, 0.0f32, 0.0f32], [-0.1f32 * slant, 0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.1f32, 0.0f32, 0.0f32], [-0.1f32 * x, -0.1f32 * z, 0.0f32, 1.0f32]] }
 priv fn sorted_triangles(corners: [u16]) -> Vec<u64> {
     let out: Vec<u64> = [corners[at * 3].to_u64() << 32 | corners[at * 3 + 1].to_u64() << 16 | corners[at * 3 + 2].to_u64() for at in 0..corners.len() / 3]
     out.sort()
@@ -346,4 +355,26 @@ test "snow cells built in parallel bands match sequential construction" {
         let whole = SnowCells.of(data, permanent.view_of())?
         for band in [1u64, 3, 7, 32] { assert SnowCells.of_by(data, permanent.view_of(), band)? == whole }
     }
+}
+
+test "snow that fades over is told province by province, with those of the fade before it, until a picture has shown it" {
+    let (first, second, third) = (SnowHour { provinces: [5u32, 7, 9], edges: [1u32] }, SnowHour { provinces: [5u32, 8, 9, 4], edges: [1u32] }, SnowHour { provinces: [6u32, 8, 9, 4], edges: [2u32] })
+    let own = Fading {}
+    own.begin(first, second)
+    assert own.provinces == [1u32, 3] && own.left.is_empty() && own.has_moved && !own.has_edges
+    own.settle()
+    assert !own.has_moved && own.provinces == [1u32, 3]
+    // Another fade begins: the last step of the one before was its own, and the cells at the end of the map change with it.
+    own.begin(second, third)
+    assert own.left == [1u32, 3] && own.provinces == [0u32] && own.has_edges && !own.had_edges
+    own.begin(third, third)
+    assert own.left == [1u32, 3, 0] && own.had_edges && own.provinces.is_empty()
+    own.settle()
+    assert own.left.is_empty() && !own.had_edges && !own.has_moved
+}
+
+test "no shader of the lit land gets the fog of war but in what lies in shadow, which kept land asks for" {
+    // The fog's own picture is worked out anew in place, so nobody would see from its number that it is another one. Whoever gives it to the land counts it in `LandSeen`.
+    assert !std.slice.any(LIT_LAND, { own => own == .Fog }) && std.slice.any(LIT_LAND, { own => own == .Shadow })
+    assert std.slice.any(SHADOWED_LAND, { own => own == .Fog })
 }

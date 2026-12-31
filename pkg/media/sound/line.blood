@@ -1,5 +1,9 @@
 namespace media.sound
 
+/// One sound of a game panel and, for a click, which button made it.
+@derive(Eq)
+pub struct Tap { pub effect: str, pub control: Option<u64> = .None }
+
 /// How the app wants its sound.
 pub struct How {
     /// Everything is worked out and nothing is played, and no device is touched: for captures and tests.
@@ -20,6 +24,9 @@ priv enum What {
     /// The map closes.
     NoBook
     Picture(Picture)
+    Panel { role: u16, mix: Mix, batch: Box<PanelBatch> }
+    PanelVolumes(Mix)
+    EndPanels(u16)
     /// The volumes changed without a new picture.
     Volumes(Mix)
     /// No map is heard any more.
@@ -66,6 +73,8 @@ pub linear struct Line {
     last: u64
     /// What `play` knows, so that it is told only what is new.
     sent: Sent
+    panel_roles: Vec<u16> = []
+    panel_mix: Mix = Mix.usual()
     /// The wire on which `play` asks for the open map's files. Closing it ends their `Files.serve`, whatever `play` is waiting for.
     wants: Option<std.sync.Sink<Want>>
     status: Status
@@ -138,6 +147,25 @@ priv fn Line.tell(line: Line, move what: What, move score: Option<Score>) {
 fn Told.drop(move told: Told) {
     let Told { score, .. } = move told
     if move score is .Some(score) { score.close() }
+}
+
+pub fn Line.panel(mut line: Line, role: u16, mix: Mix, move batch: Box<PanelBatch>) {
+    if !line.panel_roles.contains(role) { line.panel_roles.push(role) }
+    line.panel_mix = Mix { dev_master: 1.0, ..mix }
+    line.tell(.Panel { role, mix, batch: move batch }, .None)
+}
+pub fn Line.has_panels(line: Line) -> bool { !line.panel_roles.is_empty() }
+pub fn Line.end_panels(mut line: Line, role: u16) {
+    if !line.panel_roles.contains(role) { return }
+    line.panel_roles.retain({ own => own != role })
+    line.tell(.EndPanels(role), .None)
+}
+/// All open recordings share the user's levels. The game's own factor belongs to each book.
+pub fn Line.panel_volumes(mut line: Line, mix: Mix) {
+    let levels = Mix { dev_master: 1.0, ..mix }
+    if !line.has_panels() || line.panel_mix == levels { return }
+    line.panel_mix = levels
+    line.tell(.PanelVolumes(levels), .None)
 }
 
 /// A map's files were read. What played of another map ends. Songs that were heard lately stay remembered if both maps have the same songs.
@@ -247,13 +275,16 @@ priv fn same_weights(a: Option<Vec<Option<f64>>>, b: Option<view Vec<Option<f64>
 
 /// The taps become emitters where the camera is. Of several on one control only the last one sounds.
 priv fn Line.take_taps(mut line: Line, position: [f32; 3]) {
-    for at in 0..line.taps.len() {
-        let (effect, maker) = line.taps[at]
-        let again = false
-        if maker is .Control(_) { for later in at + 1..line.taps.len() { if line.taps[later].1 == maker { again = true } } }
-        if !again { line.events.push(Emitter { maker, effect, position, age: 0.0, group: .Interface, restart: false }) }
-    }
+    add_taps(line.taps, position, mut line.events)
     line.taps.clear()
+}
+fn add_taps(taps: [(u32, Maker)], position: [f32; 3], mut events: Vec<Emitter>) {
+    for at in 0..taps.len() {
+        let (effect, maker) = taps[at]
+        let again = false
+        if maker is .Control(_) { for later in at + 1..taps.len() { if taps[later].1 == maker { again = true } } }
+        if !again { events.push(Emitter { maker, effect, position, age: 0.0, group: .Interface, restart: false }) }
+    }
 }
 
 priv fn Line.add_battles(mut line: Line, cues: Cues, battles: Battles, listener: [f32; 3]) {
@@ -268,6 +299,7 @@ priv fn Line.add_battles(mut line: Line, cues: Cues, battles: Battles, listener:
 
 /// The volumes changed, and no picture will be drawn for it.
 pub fn Line.volumes(mut line: Line, mix: Mix) {
+    line.panel_volumes(mix)
     if line.sent.view_id is .None || line.sent.mix == mix { return }
     line.sent.mix = mix
     line.tell(.Volumes(mix), .None)

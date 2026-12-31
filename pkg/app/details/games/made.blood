@@ -69,12 +69,21 @@ const NO_UNITS: str = "The recording's sub-unit definitions are unreadable"
 
 /// Which tables an hour was read for: a designer needs more of them once scripts decide on something, an organisation others for each of its tabs.
 @derive(Copy, Eq)
-enum HourFor { Organisation(map.windows.organisation.Tab), Design { is_scripted: bool, is_comparing: bool }, Division { is_scripted: bool } }
+enum HourFor { Event(record.tables.base.WindowKind), Organisation(map.windows.organisation.Tab), Design { is_scripted: bool, is_comparing: bool }, Division { is_scripted: bool } }
 @derive(Copy, Eq)
 struct HourAsked { hour: i32, what: HourFor }
-/// What a window that is asked for in this way needs of the recording. Nothing for an event, whose row says all of it. It fails when `seen` is none of the window's own.
-fn hour_asked(kind: app.details.Kind, hour: i32, seen: map.windows.host.WindowView) -> Option<HourAsked> fails { map.windows.host.Unshown } {
+/// The row tells the event's words. Its option effects and the person in
+/// a report need the hour in which it fired, even when the feed is read later.
+fn hour_asked(kind: app.details.Kind, hour: i32, seen: map.windows.host.WindowView, subject: str = "") -> Option<HourAsked> fails { map.windows.host.Unshown } {
     match kind {
+        .Event => {
+            if facts.politics.EventShown.of(subject) is .Some(event) && event.source is .None && event.offer is .Some(offer) {
+                if offer.kind is .Leader | .Operative || !event.options.is_empty() && !offer.scopes.scopes.is_empty() {
+                    return .Some(HourAsked { hour: offer.hour, what: .Event(offer.kind) })
+                }
+            }
+            .None
+        }
         .Organisation => .Some(HourAsked { hour, what: .Organisation(map.windows.organisation.Tab.of(seen.sub_view)?) })
         .Designer => {
             let (is_scripted, is_comparing) = map.windows.equipment.hour_needs(seen)?
@@ -88,10 +97,11 @@ fn hour_asked(kind: app.details.Kind, hour: i32, seen: map.windows.host.WindowVi
 /// A part of the files that is read by itself.
 @derive(Copy, Eq)
 enum FilePart { Traits, Sheets, Designs, Divisions }
-/// Which parts of the files, and which of the scripts that effects are told with, a window has to have: an event, whose row says all, none of them. What an effect asks for besides is read once it is missed.
+/// Which parts of the files the window needs to start. What an effect asks for besides is read once it is missed.
 fn needs_of(of: Option<HourAsked>) -> (Vec<FilePart>, Vec<script.effects.Source>) {
     let .Some(own) = of else { return ([], []) }
     match own.what {
+        .Event(_) => ([], [.Withheld])
         .Organisation(_) => ([.Traits], [.IndustrialOrganisations, .Withheld])
         .Design { .. } => ([.Traits, .Sheets, .Designs], [.IndustrialOrganisations, .Withheld])
         // The doctrines open rows of battalions.
@@ -155,7 +165,7 @@ fn GameAsk.said(ask: GameAsk) -> str { match ask { .Begin { .. } => ": begin", .
 enum GameAsk {
     Begin { of: Option<HourAsked>, state: State, scale: f32, tables: Vec<record.tables.Table>, installation: u64 }
     Pictures { wanted: Vec<map.gui.sprites.Wanted>, models: Vec<map.windows.equipment.PortraitAsk>, icons: Vec<map.windows.host.Icon> }
-    Sources(Vec<script.effects.Source>)
+    Sources(script.effects.Missing)
     Lacked(campaign.content.Lacked)
     Hour { of: HourAsked, state: State, scale: f32, tables: Vec<record.tables.Table>, before: Option<Box<GameHour>>, is_shown: bool }
 }
@@ -254,7 +264,7 @@ linear struct Stage {
     pens: Pens
     lane_closed: bool = false
 }
-/// What is noted while windows are written. `found`: which file each picture has, once somebody has looked. `icons`, `wanted`, `models`, `sources` and `lacked` are for the next pieces of
+/// What is noted while windows are written. `found`: which file each picture has, once somebody has looked. `icons`, `wanted`, `models`, `effects` and `lacked` are for the next pieces of
 /// work; `is_lacking`: the window that is being written has asked for something of which nobody knows anything yet.
 struct Pens {
     portraits: map.windows.equipment.Portraits
@@ -262,7 +272,7 @@ struct Pens {
     icons: Vec<map.windows.host.Icon> = []
     wanted: Vec<map.gui.sprites.Wanted> = []
     models: Vec<map.windows.equipment.PortraitAsk> = []
-    sources: Vec<script.effects.Source> = []
+    effects: script.effects.Missing = script.effects.Missing.default()
     lacked: campaign.content.Lacked = campaign.content.Lacked {}
     is_lacking: bool = false
 }
@@ -270,7 +280,7 @@ fn Pens.new() -> Pens { Pens { portraits: map.windows.equipment.Portraits.new() 
 /// For a window of the same host, of whose pictures somebody has looked for these.
 fn Pens.knowing(found: Vec<(map.windows.host.Icon, map.windows.equipment.Finding)>) -> Pens { Pens { portraits: map.windows.equipment.Portraits.new(), found: found.clone() } }
 /// Whether the task beside the frames has something to do for them.
-fn Pens.has_wishes(pens: Pens) -> bool { !pens.icons.is_empty() || !pens.wanted.is_empty() || !pens.models.is_empty() || !pens.sources.is_empty() || !pens.lacked.is_empty() }
+fn Pens.has_wishes(pens: Pens) -> bool { !pens.icons.is_empty() || !pens.wanted.is_empty() || !pens.models.is_empty() || !pens.effects.is_empty() || !pens.lacked.is_empty() }
 /// Takes over what the last window has asked the content for in vain, and the models that it wants drawn.
 fn Pens.gather(mut pens: Pens, own: campaign.content.Content) {
     for one in move pens.portraits.take_wanted() { pens.models.push(one) }
@@ -316,7 +326,7 @@ fn Stage.is_dear(stage: Stage, has_map: bool) -> bool { stage.bytes() > KEPT_BYT
 /// The next piece of work for all windows together; none while there is nothing to do. The host's loan goes ahead of it on the lane.
 fn Stage.next_ask(mut stage: Stage) -> Option<GameAsk> needs { wgpu.Gpu } {
     if !stage.pens.lacked.is_empty() { return .Some(.Lacked(std.mem.replace(mut stage.pens.lacked, campaign.content.Lacked {}))) }
-    if !stage.pens.sources.is_empty() { return .Some(.Sources(std.mem.replace(mut stage.pens.sources, []))) }
+    if !stage.pens.effects.is_empty() { return .Some(.Sources(std.mem.replace(mut stage.pens.effects, script.effects.Missing.default()))) }
     if stage.hosts.is_empty() || (stage.pens.models.is_empty() && stage.pens.icons.is_empty() && stage.pens.wanted.is_empty()) { return .None }
     if !stage.hand_host() { return .None }
     .Some(.Pictures { wanted: std.mem.replace(mut stage.pens.wanted, []), models: std.mem.replace(mut stage.pens.models, []), icons: std.mem.replace(mut stage.pens.icons, []) })

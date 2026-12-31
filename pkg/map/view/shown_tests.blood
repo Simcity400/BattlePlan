@@ -358,6 +358,30 @@ test "commands are finished ahead for a picture that stands and for a step of th
     assert both.len() == 2 && both[0].ground.cast == .Keep && both[0].ground.sea_bed && both[1].ground.cast == .Draw && both[1].over == over
 }
 
+test "land is kept once it has stood, drawn anew with every change, and only drawn while it changes in every picture" {
+    let (near, other) = (camera_at(2816.0f32, 300.0f32), camera_at(2817.0f32, 300.0f32))
+    let rest = LandRest {}
+    let course = [
+        // A camera that moves keeps nothing, and neither does the first picture in which it rests.
+        (near, false, LandStep.Drawn), (other, false, .Drawn), (other, true, .Renewed), (other, true, .Kept), (other, true, .Kept)
+        // Another hour: what stood before is expected to stand again, so it is kept at once.
+        (other, false, .Renewed), (other, true, .Kept)
+        // Light that glides or fog that drifts: the second change in a row is only drawn.
+        (other, false, .Renewed), (other, false, .Drawn), (other, false, .Drawn), (other, true, .Renewed), (other, true, .Kept)
+    ]
+    for (camera, stands, wanted) in course { assert rest.step(camera, WINDOW, stands) == wanted }
+    // The same camera over a picture of another size sees other land.
+    assert rest.step(other, [1280, 720], true) == .Drawn
+}
+
+test "commands that are finished ahead take the land that is kept, and none that nobody has kept" {
+    let far = GroundKey { copies: 1, water: true, looks_at_bed: true }
+    for (land, wanted) in [(LandStep.Drawn, LandStep.Drawn), (.Renewed, .Kept), (.Kept, .Kept), (.Mended, .Kept)] {
+        let ahead = keys_ahead(ListKey { half: .Whole, ground: GroundKey { land, ..far } }, .None)
+        assert ahead.all({ own => own.ground.land == wanted })
+    }
+}
+
 test "for which hour the scripts are wanted" {
     let held = ScriptsHeld.new()
     assert held.wants(50, .Stands) == .Some(50)

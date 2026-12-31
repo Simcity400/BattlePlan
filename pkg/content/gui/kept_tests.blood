@@ -48,7 +48,7 @@ test "the interface's sprites come out of the registry with the objects beside t
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
         small_game(root)?
-        put("$root/game/interface/own.gfx", "spriteTypes = { spriteType = { name = GFX_own textureFile = own.dds } spriteType = { name = GFX_both textureFile = interface.dds } }")?
+        put("$root/game/interface/own.gfx", "spriteTypes = { spriteType = { ?name = ?GFX_own textureFile = own.dds } spriteType = { name = GFX_both textureFile = interface.dds } }")?
         put("$root/game/interface/core_bare_minimum.gfx", "spriteTypes = { spriteType = { name = GFX_first textureFile = first.dds } }")?
         put("$root/game/gfx/entities/more.gfx", "spriteTypes = { spriteType = { name = GFX_beside textureFile = beside.dds } spriteType = { name = GFX_both textureFile = model.dds } }")?
         let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
@@ -56,6 +56,8 @@ test "the interface's sprites come out of the registry with the objects beside t
         mount.words = content.gui.sample_words()
         let (all, alone) = (content.gui.native.resources.Registry.load_with_objects(mount.layers())?, content.gui.native.resources.Registry.load(mount.layers())?)
         let own = all.without_objects()
+        let indexed = content.gui.native.sprites.NamesInFiles.read(mount.layers())?
+        assert own.sprite(b"GFX_own") is .Some(_) && indexed.files_of(b"GFX_own").len() == 1
         assert all.sprite(b"GFX_beside") is .Some(_) && own.sprite(b"GFX_beside") is .None && own.file_names.len() == 2 && own.file_names == alone.file_names && own.names() == alone.names()
         // The last declaration counts, and that is another one without the files beside the models.
         assert all.sprite(b"GFX_both") is .Some(beside) && own.sprite(b"GFX_both") is .Some(kept) && alone.sprite(b"GFX_both") is .Some(read) && kept == read && beside != kept

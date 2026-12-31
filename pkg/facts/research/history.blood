@@ -81,6 +81,7 @@ pub fn ResearchFound.nothing() -> ResearchFound { ResearchFound { spans: facts.k
 impl facts.sweep.Lasting for ResearchFound {
     fn name() -> str { "research" }
     fn version() -> u32 { 2 }
+    fn is_joined(found: ResearchFound) -> bool { found.spans.is_joined() }
     fn is_sound(found: ResearchFound, first: i32, through: i32) -> bool {
         for at in 1..found.technologies.len() { if found.technologies[at].id < found.technologies[at - 1].id { return false } }
         found.spans.is_sound(first, through) && found.technologies.all({ one => first <= one.hour && one.hour <= through && one.token.to_u64() < found.texts.len() })

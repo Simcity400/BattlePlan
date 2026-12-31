@@ -1,14 +1,24 @@
-/// The window of an event of a country or of the news, with its picture, its text and its options. Unit N1 writes it.
+/// A country, news, leader or operative event, with its picture, text and options.
 namespace map.windows.event
 
 @derive(Eq)
-pub struct Choice { pub text: Result<str, str>, pub is_chosen: bool }
+pub struct Choice { pub text: Result<str, str>, pub is_chosen: bool, pub hover: Option<map.windows.host.Hover> = .None }
 
-/// What an event says. Each `Err` is the reason that takes the place of the words. The fields are those of `facts.politics.EventShown`, which a row
+/// The person in a leader or intelligence report. Only the operative file
+/// has a name block and an agency insignia. None means the game hides it.
+@derive(Eq)
+pub struct Report {
+    pub portrait: Result<Option<map.windows.host.Icon>, str>
+    pub name: Option<Result<str, str>> = .None
+    pub codename: Option<Result<str, str>> = .None
+    pub agency: Result<Option<map.windows.host.Icon>, str> = .Ok(.None)
+}
+
+/// What an event says. Each `Err` is a gap to report beside the window. The fields are those of `facts.politics.EventShown`, which a row
 /// of the feed carries (`EventShown.of(subject)`); this package doesn't know that one.
 @derive(Eq)
 pub struct Shown {
-    pub is_news: bool
+    pub kind: record.tables.base.WindowKind
     /// Whether the options that the player was offered were recorded, and not only the chosen one.
     pub is_offered: bool
     pub title: Result<str, str>
@@ -17,7 +27,8 @@ pub struct Shown {
     pub picture: Result<str, str>
     /// The sprite for an event whose picture nobody has.
     pub stand_in: str
-    /// Without any, the game's `OK` stands there and says why.
+    pub report: Option<Report> = .None
+    /// Without any, the game's `OK` stands there.
     pub choices: Vec<Choice>
     pub note: Option<str>
     /// The countries that saw a piece of news, by name.
@@ -26,13 +37,19 @@ pub struct Shown {
 
 priv const COUNTRY_WINDOW: str = "EventWindow"
 priv const NEWS_WINDOW: str = "EventWindow_News"
+priv const LEADER_WINDOW: str = "EventWindow_leader"
+priv const OPERATIVE_WINDOW: str = "EventWindow_Operative"
+priv const PORTRAIT: str = "midsection/leader_picture_container/leader"
+priv const DETAILS: str = "midsection/leader_details_container"
+priv const NAME: str = "midsection/leader_details_container/leader_fullname"
+priv const CODENAME: str = "midsection/leader_details_container/leader_codename"
+priv const INSIGNIA: str = "top_Window/agency_insignia"
+priv const END: str = "bottom_window_end"
 priv const TITLE: str = "top_Window/Title"
 priv const DESCRIPTION: str = "midsection/Description"
 priv const CHOICES: str = "bottom_Window/options_grid"
 priv const CHOICE: str = "event_option_entry"
 priv const CHOICE_TEXT: str = "Name"
-/// How pale the choices are that nobody made.
-priv const NOT_CHOSEN: [f32; 4] = [1.0, 1.0, 1.0, 0.45]
 /// The game adds 30 pixels to the height of the event description.
 priv const DESCRIPTION_SPACE: i32 = 30
 pub const NO_CHOICES: str = "No option offered or chosen is recorded for this event."
@@ -40,14 +57,16 @@ priv const NOT_OFFERED: str = "The options offered are recorded only for the pla
 /// What the game writes on the button of an event without choices.
 pub const FALLBACK_CHOICE: str = "BUTTON_OK"
 
-fn Shown.window(shown: Shown) -> str { if shown.is_news { NEWS_WINDOW } else { COUNTRY_WINDOW } }
-fn Shown.picture_path(shown: Shown) -> str { if shown.is_news { "top_Window/event_picture" } else { "bottom_Window/event_picture" } }
+fn Shown.window(shown: Shown) -> str {
+    match shown.kind { .Normal => COUNTRY_WINDOW, .News => NEWS_WINDOW, .Leader => LEADER_WINDOW, .Operative => OPERATIVE_WINDOW }
+}
+fn Shown.picture_path(shown: Shown) -> str {
+    match shown.kind { .Normal => "bottom_Window/event_picture", .News => "top_Window/event_picture", .Leader | .Operative => PORTRAIT }
+}
 
 /// Words as the window shows them; none where they are not known. The files write a new line as `\\n`, and the game's fonts lack the sign of three dots.
 fn printed(value: Result<str, str>) -> str { match value { .Ok(words) => std.text.replace(std.text.replace(words, "\\n", "\n"), "\u{2026}", "..."), .Err(_) => "" } }
 fn countries(count: u64) -> str { if count == 1 { "Seen By 1 Country" } else { "Seen By $count Countries" } }
-/// A tooltip that says nothing, for what is not known: the reason goes to the page.
-priv fn unknown(why: str) -> map.windows.host.Hover { map.windows.host.Hover { missing: [why.clone()] } }
 
 pub struct EventWindow { pub form: map.windows.host.Form }
 pub fn EventWindow.new() -> EventWindow { EventWindow { form: map.windows.host.Form.new() } }
@@ -62,22 +81,74 @@ pub fn EventWindow.show(mut window: EventWindow, given: map.gui.files.Given<map.
     let (title, description) = (printed(shown.title), printed(shown.description))
     window.form.text(given, TITLE, title)
     window.form.text(given, DESCRIPTION, description)
-    window.form.hide("top_Window/btn_minimize")
-    if shown.title is .Err(why) { window.form.hover(TITLE, unknown(why)) }
-    if shown.description is .Err(why) { window.form.hover(DESCRIPTION, unknown(why)) }
-    let (picture, missing) = shown.picture_shown(window.form, given)
-    window.form.sprite(given, shown.picture_path(), picture)
-    if missing is .Some(why) { window.form.hover(shown.picture_path(), unknown(why)) } else if shown.is_news { window.form.hover(shown.picture_path(), map.windows.host.Hover { title: countries(shown.seen.len()), body: .Some(std.text.join(shown.seen, ", ")) }) }
+    window.form.press("top_Window/btn_minimize", map.windows.host.Press { act: .Order })
+    if shown.kind is .Leader | .Operative {
+        window.report(given, shown)
+    } else {
+        let (picture, why) = shown.picture_shown(window.form, given)
+        window.form.sprite(given, shown.picture_path(), picture)
+        if why is .Some(reason) { window.form.say(shown.picture_path(), "Picture", .Err(reason.clone())) }
+    }
     window.fit(given, shown, description)
     window.form.lay(given)
 
     window.form.tell(map.windows.host.Told { title: .Some(title) })
     window.form.say(TITLE, "Title", shown.title.clone())
     window.form.say(DESCRIPTION, "Description", if shown.description is .Err(why) { .Err(why.clone()) } else { .Ok(description) })
-    if missing is .Some(why) { window.form.say(shown.picture_path(), "Picture", .Err(why.clone())) }
-    if shown.is_news { window.form.say("seen", "Seen By", .Ok("${countries(shown.seen.len())} \u{b7} ${std.text.join(shown.seen, ", ")}")) }
+    if shown.kind == .News {
+        // Locate the spoken list on the picture without catching the pointer.
+        if window.form.rect(shown.picture_path()) is .Some(rect) {
+            window.form.add_region(map.windows.host.Region { path: "seen", rect, lets_through: true })
+        }
+        window.form.say("seen", countries(shown.seen.len()), .Ok(std.text.join(shown.seen, ", ")))
+    }
     window.write_choices(given, shown)
     window.form.finish(given)?
+}
+/// Keep the file's own unknown portrait. The insignia and the two names
+/// in the operative file are placeholders and must never stand in for facts.
+priv fn EventWindow.report(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown) {
+    let .Some(own) = shown.report else {
+        window.form.say(PORTRAIT, "Picture", .Err("The recording lacks the person in this event."))
+        if shown.kind == .Operative {
+            window.form.hide(DETAILS)
+            window.form.hide(INSIGNIA)
+        }
+        return
+    }
+    if own.portrait is .Ok(.Some(icon)) { window.portrait(given, icon) }
+    if own.portrait is .Err(why) { window.form.say(PORTRAIT, "Picture", .Err(why.clone())) }
+    if shown.kind != .Operative { return }
+    match own.agency {
+        .Ok(icon) => window.form.icon(given, INSIGNIA, icon.clone())
+        .Err(why) => {
+            window.form.hide(INSIGNIA)
+            window.form.say(INSIGNIA, "Agency insignia", .Err(why.clone()))
+        }
+    }
+    if own.name is .None && own.codename is .None {
+        window.form.hide(DETAILS)
+        return
+    }
+    window.report_name(given, NAME, "Name", own.name)
+    window.report_name(given, CODENAME, "Codename", own.codename)
+}
+priv fn EventWindow.portrait(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, icon: map.windows.host.Icon) {
+    if icon is .Sprite(name) && window.form.first_sprite(given, [name.clone()]) is .None {
+        window.form.say(PORTRAIT, "Picture", .Err("The portrait $name is missing from the loaded interface."))
+        return
+    }
+    if icon is .File(path) && given.pictures.art.texture_file(path) is .Some(file) {
+        if file is .Failed(why) | .Refused(_, why) {
+            window.form.say(PORTRAIT, "Picture", .Err("The portrait $path cannot be shown: $why"))
+            return
+        }
+    }
+    window.form.icon(given, PORTRAIT, .Some(icon.clone()))
+}
+priv fn EventWindow.report_name(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, label: str, name: Option<Result<str, str>>) {
+    if name is .Some(.Ok(words)) { window.form.text(given, path, words) } else { window.form.hide(path) }
+    if name is .Some(value) { window.form.say(path, label, value.clone()) }
 }
 /// The sprite of the event's picture, and why it is another one than its own.
 priv fn Shown.picture_shown(shown: Shown, form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> (str, Option<str>) {
@@ -92,29 +163,46 @@ priv fn room_of(form: map.windows.host.Form, path: str) -> Option<([i32; 2], [i3
     let own = form.element(path)?.container()?
     .Some(([own.position.x.value, own.position.y.value], [own.size.size[0].value, own.size.size[1].value]))
 }
-/// Both windows put the bottom below the middle section. Only leader events size it by the number of choices.
+/// The game's leader report has a separate foot below the option grid.
+/// Its bottom section can start at zero height in the file.
+priv fn EventWindow.leader_bottom(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, below: i32, bottom: [i32; 2], choices: u64) -> i32 {
+    let height = bottom[1]
+    if window.form.element(CHOICES) is .Some(element) && element.grid() is .Some(grid) {
+        if (try map.gui.files.grid_geometry(grid, bottom, element.path)) is .Ok(geometry) {
+            // The game supplies one OK entry when no choice was offered.
+            let count = std.num.max(choices, 1).to_i32()
+            height = std.num.max(height, count.saturating_mul(geometry.cell[1]))
+        }
+    }
+    window.form.resize(given, "bottom_Window", [bottom[0], height])
+    let .Some((at, end)) = room_of(window.form, END) else { return height }
+    window.form.move_to(END, [at[0], below.saturating_add(height)])
+    height.saturating_add(end[1])
+}
+/// All four windows put the bottom below the middle section. The newspaper keeps its paper size.
 fn EventWindow.fit(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown, description: str) {
     let .Some(height) = window.form.text_height(given, DESCRIPTION, description) else { return }
     let .Some((position, middle)) = room_of(window.form, "midsection") else { return }
     let .Some((at, bottom)) = room_of(window.form, "bottom_Window") else { return }
     let adjusted = std.num.max(middle[1], height.saturating_add(DESCRIPTION_SPACE))
     window.form.resize(given, "midsection", [middle[0], adjusted])
-    window.form.move_to("bottom_Window", [at[0], position[1].saturating_add(adjusted)])
-    if shown.is_news { return }
+    let below = position[1].saturating_add(adjusted)
+    window.form.move_to("bottom_Window", [at[0], below])
+    if shown.kind == .News { return }
     let .Some((_, top)) = room_of(window.form, "top_Window") else { return }
     let .Some((_, whole)) = room_of(window.form, "") else { return }
-    let needed = top[1].saturating_add(adjusted).saturating_add(bottom[1])
+    let foot = if shown.kind == .Leader { window.leader_bottom(given, below, bottom, shown.choices.len()) } else { bottom[1] }
+    let needed = top[1].saturating_add(adjusted).saturating_add(foot)
     window.form.resize(given, "", [whole[0], needed])
 }
 
-/// The choices in their grid, the one that was made brighter than the others. An event without any has the game's `OK`.
+/// The game shows the options as offered. The event feed and the spoken
+/// description carry the recorded choice.
 priv fn EventWindow.write_choices(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown) needs { sys.maths.C, sys.maths.C64 } {
     let choices = shown.choices.clone()
-    let instead: Option<map.windows.host.Hover> = .None
     if choices.is_empty() {
         let label: str = given.texts.get(FALLBACK_CHOICE) ?? FALLBACK_CHOICE
         choices.push(Choice { text: .Ok(label), is_chosen: false })
-        instead = .Some(if shown.note is .Some(note) { map.windows.host.Hover { title: note.clone() } } else { unknown(NO_CHOICES) })
         window.form.say(CHOICES, "Options", if shown.note is .Some(note) { .Ok(note.clone()) } else { .Err(NO_CHOICES.clone()) })
     }
     let called: Option<str> = if window.form.element(CHOICES) is .Some(grid) { .Some(grid.path.clone()) } else { .None }
@@ -123,15 +211,16 @@ priv fn EventWindow.write_choices(mut window: EventWindow, given: map.gui.files.
         window.form.warn("$path: the options are not laid out by the installed interface.")
         return
     }
-    if !shown.is_offered && instead is .None { window.form.say(CHOICES, "Options offered", .Err(NOT_OFFERED.clone())) }
+    if !shown.is_offered && !shown.choices.is_empty() { window.form.say(CHOICES, "Options offered", .Err(NOT_OFFERED.clone())) }
     let first = window.form.row_at
-    let any_chosen = std.slice.any(choices, { own => own.is_chosen })
-    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "option:$at", of: .Window(CHOICE.clone()) } for at in 0..choices.len()]
+    // The leader grid starts inside its section and extends over the separate foot.
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk {
+        name: "option:$at", of: .Window(CHOICE.clone()), is_over: shown.kind == .Leader
+    } for at in 0..choices.len()]
     window.form.rows(given, CHOICES, asks) { at, mut row =>
         row.text(given, CHOICE_TEXT, printed(choices[at].text))
-        if any_chosen && !choices[at].is_chosen { row.change(CHOICE_TEXT) { mut own => own.color = .Some(NOT_CHOSEN) } }
-        if instead is .Some(hover) { row.hover(CHOICE_TEXT, hover.clone()) } else if choices[at].text is .Err(why) { row.hover(CHOICE_TEXT, unknown(why)) }
         row.closes(CHOICE)
+        if choices[at].hover is .Some(hover) { row.hover("", hover.clone()) }
     }
     for at in 0..choices.len() {
         if first + at < window.form.row_at && window.form.rows[first + at].stands.place is .Some(_) {

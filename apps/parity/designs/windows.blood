@@ -64,8 +64,9 @@ priv fn read_hour(bench: Bench, case: Case, tables: Vec<record.tables.Table>, ow
         }
         "organisation" => {
             let tab = map.windows.organisation.Tab.of(case.seen.sub_view)?
-            shows_pictures = tab == .History
-            read.now.bring(bench.on, bench.kept, record.derive.gathered(tab.reads()), .OwnTables, at)
+            shows_pictures = tab.page() == .History
+            read.now.bring(bench.on, bench.kept, record.derive.gathered(tab.reads()), .AllTables, at)
+            own.with_roles({ roles => read.now.learn_roles(roles, layers) })
         }
         "designer" => {
             let (is_scripted, is_comparing) = map.windows.equipment.hour_needs(case.seen)?
@@ -114,16 +115,6 @@ priv fn GameHour.texts(own: GameHour, desk: Desk) -> script.texts.Texts from { o
     let given = script.triggers.Given { world: own.asked(), facts: held_part(desk.lent.trigger_facts)?, words: desk.files.words, battle: .None, code: own.code, texts: .Some(localisation), no_texts: .None }
     script.texts.Texts { given, content: held_part(desk.lent.script_texts)?, names: own.names[0], key_names: products.names, localisation, country: 0, viewer: .None, effects: .Some(effects) }
 }
-priv fn raising(telling: script.effects.Telling, mut voice: script.effects.Describer, country: u32, modifier: str) -> Result<Vec<str>, str> {
-    let x = script.texts.Expander.new()
-    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let listed = try telling.modifier_sources(mut voice, mut x, country, modifier, mut refused)
-    let lines: Vec<str> = match move listed { .Ok(own) => own, .Err(lost) => return .Err(lost.why.clone()) }
-    if refused.is_empty() { return .Ok(lines) }
-    let reasons: Vec<str> = []
-    refused.for_each { why, _ => reasons.push(why.clone()) }
-    .Err("What would open this battalion row is listed from the recorded mod stack's doctrines that raise the country's division brigade height modifier: ${std.text.join(reasons, "; ")}")
-}
 
 priv fn write(desk: Desk, case: Case, hour: GameHour, mut windows: Windows, mut pens: Pens) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64, facts.kit.Content } fails { map.windows.host.Unshown } {
     match case.kind {
@@ -138,8 +129,9 @@ priv fn write_event(desk: Desk, case: Case, mut window: map.windows.event.EventW
     let .Some(event) = facts.politics.EventShown.of(case.subject) else { fail map.windows.host.Unshown.Refused("That row names no event the feed recorded.") }
     let art = desk.host.window_art(.None, case.seen.scale)
     let given = desk.host.given(desk.interface, held_part(desk.lent.texts)?, art)
+    let kind: record.tables.base.WindowKind = if event.offer is .Some(offer) { offer.kind } else if event.is_news { .News } else { .Normal }
     let shown = map.windows.event.Shown {
-        is_news: event.is_news, is_offered: event.is_offered, title: event.title.clone(), description: event.description.clone(), picture: event.picture.clone(), stand_in: facts.shared.EVENT_UNKNOWN.clone()
+        kind, is_offered: event.is_offered, title: event.title.clone(), description: event.description.clone(), picture: event.picture.clone(), stand_in: facts.shared.EVENT_UNKNOWN.clone()
         choices: [map.windows.event.Choice { text: option.text.clone(), is_chosen: option.is_chosen } for option in event.options], note: event.note.clone(), seen: event.seen.clone()
     }
     let done = try window.show(given, shown, case.seen)
@@ -196,12 +188,11 @@ priv fn write_division(desk: Desk, case: Case, hour: GameHour, mut window: map.w
     let given = desk.host.given(desk.interface, held_part(desk.lent.texts)?, art)
     let organisations = organisations_in(desk)?
     let lent = design_content(desk.files.words, organisations, desk.files.models, desk.sources, desk.files.sheets, desk.lent)
-    let effects = script.effects.Lent { content: desk.sources.content, operands: hour.operands, products: held_part(desk.lent.key_names)? }
-    let own = map.windows.division.DivisionGiven { given, files: desk.files.divisions, designs: desk.files.designs, content: lent, hour: hour.division[0], facts: held_part(desk.lent.trigger_facts)? }
+    let own = map.windows.division.DivisionGiven { given, files: desk.files.divisions, designs: desk.files.designs, content: lent, hour: hour.division[0], scripts: texts }
     let voice = script.effects.Describer.new()
     let portraits = std.mem.replace(mut pens.portraits, map.windows.equipment.Portraits.new())
     let answers = Answers { at: hour.designs, own: desk.own, models: desk.files.models, notes: std.mem.replace(mut pens, Pens.new()) }
-    let done = try window.show(own, mut answers, mut portraits, shown, case.seen) { country, modifier => raising(script.effects.Telling.of(texts, effects, "division designer window", country), mut voice, country, modifier) }
+    let done = try window.show(own, mut answers, mut portraits, shown, case.seen, mut voice)
     pens = answers.notes
     pens.portraits = portraits
     pens.note_missing(voice.take_missing(), desk.sources.read)
@@ -238,7 +229,12 @@ priv fn read_lacking(bench: Bench, mut own: campaign.content.Content, files: Gam
     }
     let models = std.mem.replace(mut pens.models, [])
     if !models.is_empty() {
-        let drawn: Vec<map.windows.equipment.Drawn> = if files.models.all.is_empty() { [map.windows.equipment.Drawn { ask: ask.clone(), picture: .Err(files.models.lost.clone()) } for ask in models] } else { map.windows.equipment.draw_portraits(models, layers.presentation(), files.models.all[0], bench.decode) }
+        let drawn: Vec<map.windows.equipment.Drawn> = if files.models.all.is_empty() {
+            [map.windows.equipment.Drawn { ask: ask.clone(), picture: .Err(files.models.lost.clone()) } for ask in models]
+        } else {
+            let light = own.lend({ lent => map.windows.equipment.portrait_light(layers, lent.defines) })
+            map.windows.equipment.draw_portraits(models, layers.presentation(), files.models.all[0], bench.decode, light)
+        }
         let uploads = map.base.Uploads.new(card)
         pens.portraits.arrive(move drawn, mut host, card, mut uploads) catch {
             content.Failure { why, .. } => std.sys.Stdio.eprintln("model: $why")

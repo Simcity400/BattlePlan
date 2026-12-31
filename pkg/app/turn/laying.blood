@@ -242,8 +242,8 @@ fn App.tell_spots(mut a: App) {
             let controls: Vec<app.dialogs.SpotControl> = []
             for popover in [settings.app.Popover.Settings, .Countries, .Time, .View, .Measure] {
                 let control = control_of(popover)
-                if a.page.place_of(at, control) is .Some(rect) {
-                    controls.push(app.dialogs.SpotControl { popover, rect: shrunk(rect, scale), shown: a.page.words_on(at, control).value ?? "" })
+                if a.page.place_in_points(at, control) is .Some(rect) {
+                    controls.push(app.dialogs.SpotControl { popover, rect, shown: a.page.words_on(at, control).value ?? "" })
                 }
             }
             spots.push(app.dialogs.Spot { placement: widgets[at].placement, title: widgets[at].name.clone(), rect: shrunk(widgets[at].rect, scale), controls })

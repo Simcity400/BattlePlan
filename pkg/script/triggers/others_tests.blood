@@ -255,3 +255,55 @@ test "an organisation whose country nobody knows has a FROM that nobody knows" {
     }
     assert std.text.join(said, "; ") == "unknown; unknown"
 }
+
+test "unspelled completed traits make absent prerequisites undecided unless another name decides" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-traits")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let script = "made_org = {
+            trait = { token = first_trait }
+            trait = { token = absent }
+            trait = { token = second }
+            trait = { token = child any_parent = { absent } }
+            trait = { token = alternative any_parent = { absent first_trait } }
+            trait = { token = blocked mutually_exclusive = { absent first_trait } }
+            trait = { token = both all_parents = { absent second } }
+            trait = { token = threshold parent = { traits = { first_trait absent second } num_parents_needed = 3 } }
+            trait = { token = repeated all_parents = { absent ABSENT } }
+        }"
+        let mount = content.script.sample_mount(folder.path(), [("common/military_industrial_organization/organizations/own.txt", script)])?
+        defer content.script.close_sample(move mount)
+        let catalog = content.military.mio_traits.read(mount.layers(), content.script.key_names.KeyNames.default())?
+        let facts = sample_facts()
+        facts.organisations = DearPart.of(.Organisations, Part.of_value(catalog))
+        let words = sample_words()
+        let code = Code.new(.Caller)
+        for gaps in 0u64..3 {
+            let rows = sample_rows()
+            let reference = (7u64 << 32) | 79
+            let key = uint.U128.from_u64(reference)
+            let row: record.tables.domains.economy.IndustrialOrganisationRow = record.rows.Row.blank(key)
+            row.owner = GER
+            row.token = token_called("made_org")
+            rows.industrial_organisations.push(row)
+            let details: record.tables.domains.economy.IndustrialOrganisationDetailsRow = record.rows.Row.blank(key)
+            details.unlocked = [token_called("first_trait")]
+            if gaps > 0 { details.unlocked.push(99) }
+            if gaps > 1 { details.unlocked.push(98) }
+            rows.industrial_organisation_details.push(details)
+            let world = World.of(rows)
+            let given = Given { world, facts, words, battle: .None, code }
+            let e = Evaluator.new()
+            assert e.trait_condition(given, reference, "alternative", .Available)?
+            assert !e.trait_condition(given, reference, "blocked", .Available)?
+            let answer = try e.trait_condition(given, reference, "child", .Available)
+            if gaps > 0 { assert answer is .Err(why) && why.why().contains("99") }
+            else { assert answer == .Ok(false) }
+            for token in ["both", "threshold", "repeated"] {
+                let met = try e.trait_condition(given, reference, token, .Available)
+                if gaps == 2 || gaps == 1 && token == "repeated" { assert met is .Err(_) }
+                else { assert met == .Ok(false) }
+            }
+        }
+    }
+}

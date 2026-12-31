@@ -1,0 +1,173 @@
+/// The division designer's special forces limit. The country pays for whole
+/// divisions in the field and one per training line, even on a stopped line.
+namespace map.windows.division
+
+priv const FORCE_TERMS: record.derive.modifiers.Family = record.derive.modifiers.Family {
+    name: "special forces capacity", keys: game.values.modifier_keys.SPECIAL_FORCES_LIMIT.to_vec(), tokens: [], tables: [.DesignCountryModifiers]
+}
+priv const NO_TERMS: str = "The recording lacks the special forces modifiers for this country and hour."
+
+/// One modifier per battalion. A unit may qualify for several, in which case
+/// the game checks mountain, marine, airborne and ranger in that order.
+struct SpecialUnits {
+    airborne: i32 = 0
+    marine: i32 = 0
+    mountain: i32 = 0
+    ranger: i32 = 0
+    other: i32 = 0
+}
+fn SpecialUnits.add(mut own: SpecialUnits, unit: script.texts.sub_units.SubUnit, count: i32) {
+    if !says_yes(unit.sheet, "special_forces", false) { return }
+    if says_yes(unit.sheet, "mountaineers", false) { own.mountain += count }
+    else if says_yes(unit.sheet, "marines", false) { own.marine += count }
+    else if unit.can_be_parachuted == .Ok(true) { own.airborne += count }
+    else if says_yes(unit.sheet, "rangers", false) { own.ranger += count }
+    else { own.other += count }
+}
+fn SpecialUnits.empty(own: SpecialUnits) -> bool {
+    own.mountain == 0 && own.marine == 0 && own.airborne == 0 && own.ranger == 0 && own.other == 0
+}
+/// Add the weighted counts before rounding up, once per template.
+@overflow(wrap)
+fn SpecialUnits.count(own: SpecialUnits, terms: [i64; 7]) -> i32 {
+    let total = own.other.to_i64() * 100_000
+    for (amount, modifier) in [(own.airborne, terms[2]), (own.marine, terms[3]), (own.mountain, terms[4]), (own.ranger, terms[5])] {
+        total += amount.to_i64() * std.num.max(0i64, 100_000 + modifier)
+    }
+    (total / 100_000).to_i32() + (if total % 100_000 > 0 { 1 } else { 0 })
+}
+
+priv fn terms_of(frame: record.derive.Frame, country: u32) -> [i64; 7] fails { record.Invalid } {
+    let values = frame.loose_column(.DesignCountryModifiers, "value")?
+    let terms: [i64; 7] = [0, 0, 0, 0, 0, 0, 0]
+    for i in 0..terms.len() {
+        let key = (country.to_u64() << 32) | game.values.modifier_keys.SPECIAL_FORCES_LIMIT[i].to_u64()
+        let .Some(at) = values.find(key) else { fail record.Invalid { why: NO_TERMS } }
+        let .Some(value) = values.optional(at)? else { fail record.Invalid { why: NO_TERMS } }
+        terms[i] = value
+    }
+    terms
+}
+
+priv fn nearest(raw: i64) -> i32 {
+    let (whole, rest) = (raw / 100_000, raw % 100_000)
+    (if rest >= 50_000 { whole + 1 } else if rest <= -50_000 { whole - 1 } else { whole }).to_i32()
+}
+@overflow(wrap)
+fn special_limit(ordinary: i32, base: i64, minimum: i32, terms: [i64; 7]) -> i32 {
+    let by_size = nearest(ordinary.to_i64() * (base + terms[0]))
+    std.num.max(by_size, minimum + nearest(terms[1])) + (terms[6] / 100_000).to_i32()
+}
+
+struct ForceTotals {
+    limit: i32 = 0
+    fielded: i32 = 0
+    training: i32 = 0
+    /// Of the source template only.
+    uses: i32 = 0
+    previous: i32 = 0
+}
+/// A hover quotes new divisions. A change to a template first gives back
+/// the capacity of every division using the old composition.
+fn ForceTotals.available(own: ForceTotals, count: i32, changing: bool) -> i32 {
+    let left = own.limit.to_i64() - own.fielded.to_i64() - own.training.to_i64()
+    if changing { left += own.previous.to_i64() * own.uses.to_i64() }
+    let price = count.to_i64()
+    (left / price).to_i32() - (if left % price < 0 { 1 } else { 0 })
+}
+fn ForceTotals.refused(own: ForceTotals, count: i32, cap: Option<i32>) -> Option<str> {
+    if own.uses == 0 || count <= own.previous { return .None }
+    let room = own.available(count, true)
+    if cap is .Some(maximum) && maximum - own.uses < std.num.min(room, own.uses) { return .Some("DESIGNER_NOT_ENOUGH_DIVISION_CAP") }
+    if room < own.uses { .Some("DESIGNER_NOT_ENOUGH_SPECIAL_FORCES") } else { .None }
+}
+
+/// Collect uses before reading compositions: a country's army usually has
+/// many divisions to one template. The serial size of a line is irrelevant.
+struct InUse { id: u64, fielded: i32 = 0, training: i32 = 0 }
+priv fn register(mut uses: Vec<InUse>, id: u64, training: bool) {
+    let at = uses.len()
+    if uses.find_index({ own => own.id == id }) is .Some(found) { at = found } else { uses.push(InUse { id }) }
+    if training { uses[at].training += 1 } else { uses[at].fielded += 1 }
+}
+fn in_use(frame: record.derive.Frame, country: u32) -> Vec<InUse> fails { record.Invalid } {
+    let uses: Vec<InUse> = []
+    let owners = frame.column(.Divisions, "roster_owner")?
+    let templates = frame.column(.Divisions, "template")?
+    for at in 0..owners.len() {
+        if owners.number(at).to_u32() == country { register(mut uses, templates.number(at).to_u64(), false) }
+    }
+    let lines = frame.column(.DeploymentLines, "country")?
+    let conveyors = frame.column(.DeploymentLines, "conveyor")?
+    let countries = frame.column(.DeploymentConveyors, "country")?
+    let orders = frame.column(.DeploymentConveyors, "template")?
+    for at in 0..lines.len() {
+        if lines.number(at).to_u32() != country { continue }
+        let .Some(place) = orders.find(conveyors.number(at).to_u64()) else { fail record.Invalid { why: "A training line has no recorded order." } }
+        if countries.number(place).to_u32() != country { fail record.Invalid { why: "The training line and its order have different countries." } }
+        register(mut uses, orders.number(place).to_u64(), true)
+    }
+    uses
+}
+
+/// Materialize the country's totals once in the designer's cache for this template and hour.
+@overflow(wrap)
+priv fn forces_of(frame: record.derive.Frame, sheets: script.texts.sub_units.Content, template: Template) -> ForceTotals needs { facts.kit.Content } fails { record.Invalid } {
+    let .Ok(base) = facts.kit.Content.define_fixed5("NCountry", "SPECIAL_FORCES_CAP_BASE") else { fail record.Invalid { why: "The special forces capacity multiplier is missing from the definitions." } }
+    let .Ok(minimum) = facts.kit.Content.define("NCountry", "SPECIAL_FORCES_CAP_MIN") else { fail record.Invalid { why: "The minimum special forces capacity is missing from the definitions." } }
+    let terms = terms_of(frame, template.owner)?
+    let countries = frame.column(.DivisionTemplateIcons, "country")?
+    let units = frame.loose_column(.DivisionTemplateIcons, "subunits")?
+    let sizes = frame.loose_column(.DivisionTemplateIcons, "formation_division_count")?
+    let totals = ForceTotals {}
+    let ordinary: i32 = 0
+    for own in in_use(frame, template.owner)? {
+        let .Some(at) = units.find(own.id) else { fail record.Invalid { why: "A division has no recorded template composition." } }
+        let rows: Vec<record.tables.base.TemplateSubunit> = units.nested(at)?
+        let mix = SpecialUnits {}
+        for row in rows {
+            let .Some(key) = map.windows.host.word_of(frame, row.token) else { fail record.Invalid { why: "A sub-unit of a deployed template has no recorded name." } }
+            let .Some(unit) = sheets.subunit(key) else { fail record.Invalid { why: "The mod stack lacks the deployed sub-unit $key." } }
+            mix.add(unit, row.count)
+        }
+        let locals = countries.number(at).to_u32()
+        let count = if locals == template.owner || mix.empty() { mix.count(terms) } else { mix.count(terms_of(frame, locals)?) }
+        if own.fielded > 0 {
+            let .Value(.Some(size)) = sizes.recorded(at)? else { fail record.Invalid { why: "The size of a fielded division template was not recorded." } }
+            ordinary += (size.to_i32() - count) * own.fielded
+        }
+        totals.fielded += count * own.fielded
+        totals.training += count * own.training
+        if own.id == template.id {
+            totals.uses = own.fielded + own.training
+            totals.previous = count
+        }
+    }
+    totals.limit = special_limit(ordinary, base, minimum, terms)
+    totals
+}
+
+struct ForceRules {
+    terms: [i64; 7]
+    totals: Result<ForceTotals, str>
+}
+fn ForceRules.read(given: DivisionGiven, template: Template, sheets: script.texts.sub_units.Content) -> Result<ForceRules, str> needs { facts.kit.Content } {
+    let frame: view record.derive.Frame = given.hour.now.tables.frame
+    let .Ok(words) = try given.content.words.keyword_table() else { return .Err(NO_TERMS) }
+    let names = record.derive.modifiers.ModifierNames { held: .Some(words.modifier_names.clone()) }
+    if (try record.derive.modifiers.check_recording(frame, FORCE_TERMS, names)) is .Err(why) { return .Err(why.why.clone()) }
+    let .Ok(terms) = try terms_of(frame, template.locals_of) else { return .Err(NO_TERMS) }
+    let totals: Result<ForceTotals, str> = match (try forces_of(frame, sheets, template)) {
+        .Ok(own) => .Ok(own)
+        .Err(why) => .Err(why.why.clone())
+    }
+    .Ok(ForceRules { terms, totals })
+}
+
+fn ForceTotals.description(own: ForceTotals, texts: content.texts.localisation.Localisation, count: i32) -> str {
+    let used = filled_text(texts, "SPECIAL_FORCES_CAP_DESC", [
+        ("USED", .Int32(own.fielded)), ("IN_TRAINING", .Int32(own.training)), ("CAP", .Int32(own.limit))
+    ])
+    let training = filled_text(texts, "DEPLOYMENT_MAX_DEPLOYABLE_DIVISION_FOR_TEMPLATE", [("TRAINABLE", .Int32(own.available(count, false)))])
+    "$used\n$training"
+}

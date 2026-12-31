@@ -1,0 +1,77 @@
+/// What the user heard from the last visible window. Rewriting the same
+/// window for another hour or for new art does not open it again.
+namespace app.details.games
+
+struct WindowSounds {
+    version: u64 = 0
+    shown: Vec<map.windows.host.WindowVoice> = []
+    over: Option<str> = .None
+    down: bool = false
+    up: Option<Vec<u8>> = .None
+    pending: Vec<media.sound.Tap> = []
+}
+
+fn WindowSounds.follow(mut own: WindowSounds, next: [map.windows.host.WindowVoice]) {
+    if own.shown == next { return }
+    for old in own.shown {
+        if !old.closes.is_empty() && !std.slice.any(next, { one => one == old }) { own.pending.push(media.sound.Tap { effect: old.closes.clone() }) }
+    }
+    for new in next {
+        if !new.opens.is_empty() && !own.shown.contains(new) { own.pending.push(media.sound.Tap { effect: new.opens.clone() }) }
+    }
+    own.shown = next.to_vec()
+}
+
+/// A press and release can both reach the window before the next picture.
+/// Listen to the press itself, including the game's check on mouse-down.
+fn GameHeld.sound_button(mut g: GameHeld, stage: Stage, place: u64, action: map.gui.files.PointerSound, keyboard: bool) {
+    if place >= g.regions().len() { return }
+    let target = g.regions()[place]
+    if target.is_disabled || target.lets_through { return }
+    let path = target.path.clone()
+    let .Some(form) = g.form() else { return }
+    let .Some(button) = stage.drawings.with({ drawings => form.button_voice(drawings.interface, path) }) else { return }
+    if button.checked is .Some(checked) {
+        if action == .Down || keyboard { g.sounds.play(if checked { .Uncheck } else { .Check }, button.sounds, path) }
+        return
+    }
+    if action == .Down { g.sounds.point(path, button.sounds, true) } else { g.sounds.play(action, button.sounds, path) }
+}
+
+fn GameHeld.sound_picture(mut g: GameHeld, interface: map.gui.files.Interface, now: u64) {
+    let .Some(shown) = g.picture() else { return }
+    let .Some(form) = g.form() else { return }
+    if !g.is_waiting && g.sounds.version != shown.version {
+        g.sounds.version = shown.version
+        g.sounds.follow(form.window_voices())
+    }
+    if g.pointing.light(now) is .Some(lit) && shown.lights.get_view(lit.which.to_u64()) is .Some(path) {
+        if g.sounds.over is .Some(was) && was == path && g.sounds.down == lit.is_down { return }
+        if form.button_voice(interface, path) is .Some(button) && button.checked is .None {
+            g.sounds.point(path, button.sounds, lit.is_down)
+            return
+        }
+    }
+    g.sounds.leave()
+}
+
+priv fn WindowSounds.leave(mut own: WindowSounds) {
+    if own.over is .None { return }
+    if own.up is .Some(up) { own.pending.push(media.sound.Tap { effect: std.text.from_utf8_lossy(up) }) }
+    own.up = .None
+    own.over = .None
+    own.down = false
+}
+priv fn WindowSounds.point(mut own: WindowSounds, path: str, sounds: content.gui.native.ButtonSounds, down: bool) {
+    if own.over is .Some(was) && was != path { own.leave() }
+    if own.over is .Some(_) && own.down == down { return }
+    own.play(if down { .Down } else { .Over }, sounds, path)
+    own.over = .Some(path.clone())
+    own.up = sounds.up.clone()
+    own.down = down
+}
+priv fn WindowSounds.play(mut own: WindowSounds, action: map.gui.files.PointerSound, sounds: content.gui.native.ButtonSounds, path: str) {
+    let .Some(bytes) = action.of(sounds) else { return }
+    let control: Option<u64> = if action.clicks() { .Some(draw.marks.Key.of("game $path").bits) } else { .None }
+    own.pending.push(media.sound.Tap { effect: std.text.from_utf8_lossy(bytes), control })
+}

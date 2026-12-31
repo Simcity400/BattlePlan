@@ -108,6 +108,9 @@ test "parts without the last one, or that don't belong together, are no finding"
         write_parts("lost", [facts.kit.SpanRows.nothing(), histories()[1].clone()], true)?
         let lost = read_parts("lost")?
         assert lost.ideas is .None && lost.research is .None
+        write_parts("lone", [ended_alone()[1].clone()], true)?
+        let lone = read_parts("lone")?
+        assert lone.ideas is .None && lone.research is .None
     }
 }
 
@@ -131,6 +134,27 @@ test "a country's research lies by itself beside the parts, with every hour, and
         assert research_in_leaves("broken off", 0)? is .None
     }
 }
+test "country leaves require a continuous directory starting with the shared row" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_parts("leaves", histories(), true)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("leaves", .Today, mut unpacker)?
+        defer on.close()
+        let tables = on.runs[0].directory.tables
+        let .Some(at) = tables.find_index({ one => one.shape == .Log && !one.log_blocks.is_empty() && one.log_blocks[0].rows.to_u64() == record.write.LEAF_ROWS }) else { assert false; return }
+        let table = tables[at].clone()
+        assert record.write.leaves_of_rows(on.container, table, [0]) is .Some(_)
+        table.log_blocks[0].rows -= 1
+        assert record.write.leaves_of_rows(on.container, table, [0]) is .None
+        table.log_blocks[0].first_row = 1
+        assert record.write.leaves_of_rows(on.container, table, [0]) is .None
+        let last = table.log_blocks.len() - 1
+        table.log_blocks[last].first_row = std.u64.MAX
+        assert record.write.leaves_of_rows(on.container, table, [0]) is .None
+    }
+}
+
 test "where there is no room leaves go before any finding does" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_parts("three", histories(), true)?

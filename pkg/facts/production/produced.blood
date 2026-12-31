@@ -492,7 +492,9 @@ priv fn ProducedDrawing.draw(mut drawing: ProducedDrawing, before: ProducedTotal
     let has_designs = drawing.asks.designs()
     let coverage = if has_designs { LineCoverage.at(past.tables) } else { NO_COVERAGE }
     let is_other = if drawing.coverage is .Some(held) { held.lines != coverage.lines || held.rockets != coverage.rockets || held.has_rockets != coverage.has_rockets } else { true }
-    let anew = out.lit() || moved_holders || is_other || (has_designs && past.moved(facts.kit.PRODUCTION_COVERAGE)) || PRODUCED_TABLES.any({ table => past.moves(table).stood }) || (has_designs && past.moves(facts.kit.ROCKET_PRODUCTION_OUTPUT).stood)
+    // When the words become unreadable or return, every cached factory and dockyard assignment can change at once.
+    let words_changed = drawing.asks.sums() && past.moves(facts.kit.LEXICAL_TOKENS).stood
+    let anew = out.lit() || moved_holders || is_other || words_changed || (has_designs && past.moved(facts.kit.PRODUCTION_COVERAGE)) || PRODUCED_TABLES.any({ table => past.moves(table).stood }) || (has_designs && past.moves(facts.kit.ROCKET_PRODUCTION_OUTPUT).stood)
     drawing.coverage = .Some(coverage)
     let whys = Whys.none()
     if anew {

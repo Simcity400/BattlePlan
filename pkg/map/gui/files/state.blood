@@ -11,6 +11,8 @@ pub struct Control {
     pub progress_float: Option<i32>
     /// A picture in the place of the sprite's own.
     pub texture: Option<Texture>
+    /// Extent set on a cornered sprite itself, in pixels.
+    pub tile_size: Option<[i32; 2]> = .None
     pub stretch: Option<f32>
     pub offset: Option<[i32; 2]>
     pub rotation: Option<f32>

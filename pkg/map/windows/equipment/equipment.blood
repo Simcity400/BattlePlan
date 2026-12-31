@@ -103,8 +103,8 @@ pub trait DesignSource {
     fn find(mut own: Self, icon: map.windows.host.Icon) -> Finding
     /// The pictures that a country may choose for a kind of equipment, each once.
     fn pictures(own: Self, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str>
-    /// The models that it may choose and that the game declares, the best first.
-    fn models(own: Self, country: u32, equipment: str) -> Result<Vec<str>, str>
+    /// The models that it may choose and that the game declares, the best first. `maker`: whose ideology and culture count. `unit`: the sub-unit that carries it.
+    fn models(own: Self, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<str>, str>
     /// None: the idea is called by its token.
     fn idea_name(own: Self, ask: IdeaAsk) -> Result<Option<IdeaText>, str>
 }

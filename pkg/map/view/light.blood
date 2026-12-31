@@ -40,6 +40,9 @@ pub fn DayNight.differs(light: DayNight, other: DayNight) -> bool {
     false
 }
 
+/// Less than a number near one can hold.
+priv const STRENGTH_LEFT: f32 = 0.00000005f32
+
 priv fn DayNight.sun_place(light: DayNight, map_: map.base.MapSize, defines: map.base.MapDefines) -> [f32; 3] {
     let middle = map_.x() * 0.5f32
     let moving = (1.0f32 - light.hour_fraction) * map_.x()
@@ -74,6 +77,8 @@ fn LightGlide.go(mut glide: LightGlide, hour: i32, goal: DayNight, time: f64, in
     let length = (light.sun[0] * light.sun[0] + light.sun[1] * light.sun[1] + light.sun[2] * light.sun[2]).sqrt()
     light.sun = [light.sun[0] / length, light.sun[1] / length, light.sun[2] / length]
     light.strength = light.strength + (goal.strength - light.strength) * blend
+    // Each step leaves a share, so it would never be there, and while the year goes on with every picture nothing else ends it either.
+    if (light.strength - goal.strength).abs() < STRENGTH_LEFT { light.strength = goal.strength }
     glide.shown = .Some(GlidingLight { hour, light, time })
     light
 }

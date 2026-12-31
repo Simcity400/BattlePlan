@@ -123,6 +123,47 @@ test "a designer asks the app for pictures during its file's opening fade" {
     }
 }
 
+test "the refusal fades in once on its own clock and gives it back to the original window" {
+    provide { wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("
+            containerWindowType = { name = designer size = { width = 80 height = 60 } iconType = { name = icon spriteType = GFX_plain } }
+            containerWindowType = { name = default_info_popup_window size = { width = 64 height = 20 } fade_type = linear fade_time = 200
+                buttonType = { name = ok_button quadTextureSprite = GFX_button }
+            }")?
+        let art = map.windows.host.art_of(bench.art)
+        let files = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let designer = map.windows.equipment.EquipmentWindow.new()
+        designer.form.begin(files, "designer", map.windows.host.WindowView {})
+        let _ = designer.form.finish(files)?
+        let popup = map.windows.host.RefusalWindow.new()
+        let _ = popup.show(files, "Design", "Unavailable", map.windows.host.WindowView {})?
+        let game = app.details.games.GameHeld.of(.Designer, "design:17", 50, false)
+        game.designers = [move designer]
+        game.written = .Some(app.details.games.Written { changes: 1, hours: 1, scale: 1.0, art: 1, stage: (1, 1) })
+        game.find_whole()
+        assert game.is_whole && !game.is_fading()
+        game.refusals = [move popup]
+        game.refused = .Some("Unavailable")
+        game.find_whole()
+        game.fade_in(1_000_000_000)
+        let start = game.opacity()
+        game.find_whole()
+        game.fade_in(1_050_000_000)
+        assert game.is_fading() && 0.0 < start && start < game.opacity() && game.opacity() < 1.0
+        game.refused = .None
+        game.find_whole()
+        assert !game.is_fading() && game.opacity() == 1.0
+        game.refused = .Some("Unavailable")
+        game.find_whole()
+        game.fade_in(2_000_000_000)
+        assert game.opacity() == start
+        game.fade_in(2_100_000_000)
+        game.fade_in(2_200_000_000)
+        game.find_whole()
+        assert !game.is_fading() && game.opacity() == 1.0
+    }
+}
+
 test "a designer exposes just the controls that stand in the game window" {
     provide { Ruled, sys.maths.C, sys.maths.C64 } {
         let held = a_game_window(.Designer, "design:17", 3)
@@ -210,6 +251,35 @@ test "the glass of a window shows the ground and nothing of the page below, and 
         windows.close()
         assert steps == [draw.card.Step.Sheet { id, cut: draw.Area.touched(rect), behind: .Ground }]
         assert said == [.Some(layer_key(3)), .Some(draw.acts.DetailAct.Close.key(3)), .None]
+    }
+}
+
+test "Enter on the refusal popup uses the shortcut of its own OK button" {
+    provide { Ruled, NoPictures, wgpu.Calls, wgpu.Memory, sys.maths.C, sys.maths.C64 } {
+        for (attributes, closes) in [("shortcut = RETURN", true), ("shortcut = RETURN enabled = no", false), ("", false)] {
+            let bench = map.windows.host.Bench.of("containerWindowType = { name = default_info_popup_window size = { width = 64 height = 20 }
+                buttonType = { name = ok_button quadTextureSprite = GFX_button $attributes }
+            }")?
+            let art = map.windows.host.art_of(bench.art)
+            let files = map.gui.files.Given.of(bench.interface, bench.texts, art)
+            with_look { look =>
+                let own = an_app()
+                let given = Given { app: own, room: ROOM, is_shown: true, map: draw.marks.Key.of("map") }
+                let popup = map.windows.host.RefusalWindow.new()
+                assert (try popup.show(files, "Event", "Unavailable", map.windows.host.WindowView {})) is .Ok(.New)
+                let held = a_game_window(.Event, "event", 3)
+                held.games[0].refused = .Some("Unavailable")
+                held.games[0].refusals = [move popup]
+                held.games[0].is_whole = true
+                let windows = DetailWindows.new()
+                windows.open.push(held)
+                let wishes: Vec<app.bars.Wish> = []
+                windows.game_told(0, .Key { key: .Enter, mods: window.input.Mods {}, repeat: false }, false, given, look, mut wishes)
+                windows.close()
+                let events = window_events(wishes)
+                assert events == if closes { [settings.details.DetailsEvent.Close(settings.details.DetailId { number: 3 })] } else { [] }
+            }
+        }
     }
 }
 
@@ -594,7 +664,7 @@ test "windows of the game that begin anew over a history make what was asked for
     elsewhere.question.shown.branch += 1
     let facts_job = Job { game: [], ..older.again() }
     let hour = older.again()
-    hour.game = [.Sources([])]
+    hour.game = [.Sources(script.effects.Missing.default())]
     assert news.supersedes(older) && news.supersedes(hour) && !hour.supersedes(older) && !news.supersedes(elsewhere) && !news.supersedes(facts_job)
 }
 

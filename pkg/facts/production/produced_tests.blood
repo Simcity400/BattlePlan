@@ -36,6 +36,9 @@ test "what was produced is told line by line as each hour alone tells it, whiche
         made_hour(13, types, [of_design(11, 1, 0, 7, 70), designs[1].clone(), designs[2].clone(), designs[3].clone()], 2, 2), made_hour(14, types, [designs[0].clone(), of_design(11, 1, 3, 2, 9), designs[2].clone(), designs[3].clone()], 2, 2)
         made_hour(15, types, designs, 2, 3), made_hour(16, types, [designs[0].clone(), designs[1].clone(), designs[2].clone(), of_design(12, 1, 0, 9, 99)], 3, 3), made_hour(17, types, designs, 0, 3)
     ]
+    // A change in the standing of the words alone can hide every type and later restore them.
+    let words = hours[5].place(facts.kit.LEXICAL_TOKENS.id)
+    hours[5].held[words].stand = .Unavailable
     let builders: Map<str, u8> = Map.new()
     for (word, by) in [("gun", BY_FACTORIES), ("ship", BY_DOCKYARDS), ("cannon", BY_FACTORIES)] { builders.insert(word.clone(), by) }
     // A run before made guns, a type that this one never makes, and a design that this one makes as well.

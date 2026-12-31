@@ -148,6 +148,24 @@ priv fn beside_game() -> App fails { settings.machine.Undone } {
     app
 }
 
+test "reading the game's map speeds changes a chosen level but keeps a rate entered while opening" {
+    let role = settings.campaigns.Role { number: 0 }
+    let levels = settings.play.MapLevels.from_define([1.0, 0.5, 0.25, 0.1, 0.0])
+    for hours in [24.0f64, 60.0, 168.0, 720.0, 1440.0] {
+        let app = beside_game()?
+        assert app.speed_scale() is .MapUnread
+        let speed = settings.play.Speed.custom(hours)?
+        let _ = try app.step(.Playback(.Speed(speed)))
+        assert app.playback().speed() == speed
+        let _ = app.step(.Campaign(role, .LevelsRead { revision: "v1", levels: levels.clone() }))?
+        assert app.playback().speed() == speed
+    }
+    let app = beside_game()?
+    let _ = app.step(.Speeds(.Level(4)))?
+    let _ = app.step(.Campaign(role, .LevelsRead { revision: "v1", levels }))?
+    assert app.playback().speed().hours_per_second() == 10.0
+}
+
 test "changing fog and the map mode behind an export replaces the picture already requested" {
     let app = beside_game()?
     let _ = app.step(.ExportOf(.Map))?

@@ -7,10 +7,18 @@ priv struct Checked {
     technique: str
     /// The SHA-256 of the file and all it includes.
     identity: str
+    /// Whether only the lower of the two layers is left out. With both, the AMD driver rounds some forty texels of a picture of the simple shaders otherwise.
+    lower_alone: bool = false
 }
 
-priv const LAND: Checked = Checked { effect: "gfx/FX/pdxmap.shader", technique: "terrain", identity: "4a1d9980beac2328aec9f7f4e0ff7b199b7755f21519b2096313d6f17f396d6b" }
-priv const WATER: Checked = Checked { effect: "gfx/FX/pdxwater.shader", technique: "water", identity: "8ca6f998996e83389c41a38117acc41bddbc846afbf4bf0ae53186a39ec4ef5f" }
+priv const LAND: str = "gfx/FX/pdxmap.shader"
+priv const LAND_CHECKED: str = "4a1d9980beac2328aec9f7f4e0ff7b199b7755f21519b2096313d6f17f396d6b"
+priv const WATER: str = "gfx/FX/pdxwater.shader"
+priv const WATER_CHECKED: str = "8ca6f998996e83389c41a38117acc41bddbc846afbf4bf0ae53186a39ec4ef5f"
+priv const CHECKED: [Checked; 4] = [
+    Checked { effect: LAND, technique: "terrain", identity: LAND_CHECKED }, Checked { effect: LAND, technique: "terrain_low_gfx", identity: LAND_CHECKED, lower_alone: true }
+    Checked { effect: WATER, technique: "water", identity: WATER_CHECKED }, Checked { effect: WATER, technique: "water_low_gfx", identity: WATER_CHECKED, lower_alone: true }
+]
 
 /// A piece of a function: lines of the file, a line of it without its `float`, or a text of ours.
 priv enum Piece {
@@ -19,14 +27,14 @@ priv enum Piece {
     Ours(str)
 }
 
-priv fn colour_layers() -> Vec<(str, bool, Vec<Piece>)> {
+priv fn colour_layers(lower_alone: bool) -> Vec<(str, bool, Vec<Piece>)> {
     [
         ("gradient_border_multisample_alpha", true, [Piece.Theirs { from: 0, to: 21 }].to_vec())
         ("gradient_border_process_channel", true, [Piece.Theirs { from: 0, to: 45 }].to_vec())
         ("gradient_border_apply", false, [
             Piece.Theirs { from: 0, to: 25 }, .Theirs { from: 27, to: 28 }, .Theirs { from: 32, to: 33 }
             .Ours("float vAlpha1 = 0.0f;\nif ( TranspA > 0.0f )\n{"), .Undeclared(25), .Theirs { from: 28, to: 29 }
-            .Ours("}\nfloat vAlpha2 = 0.0f;\nif ( TranspB > 0.0f )\n{"), .Undeclared(31), .Theirs { from: 33, to: 34 }
+            .Ours(if lower_alone { "}\nfloat vAlpha2 = 0.0f;\n{" } else { "}\nfloat vAlpha2 = 0.0f;\nif ( TranspB > 0.0f )\n{" }), .Undeclared(31), .Theirs { from: 33, to: 34 }
             .Ours("}"), .Theirs { from: 34, to: 43 }
         ].to_vec())
     ].to_vec()
@@ -34,7 +42,7 @@ priv fn colour_layers() -> Vec<(str, bool, Vec<Piece>)> {
 
 /// What came of `without_zero_work`.
 pub enum ZeroWork {
-    /// The technique is none of the two.
+    /// The technique is none of these.
     Other
     /// It is, but its file is not the one this was checked with, so it runs as written. The text says so.
     Unknown(str)
@@ -48,16 +56,42 @@ priv fn hex(key: [u8; 32]) -> str {
 }
 
 pub fn without_zero_work(program: content.gui.pdxshader.program.Program, technique: str) -> ZeroWork {
-    for checked in [LAND, WATER] {
+    for checked in CHECKED {
         if program.effect != checked.effect || !std.text.eq_ignore_ascii_case(technique, checked.technique) { continue }
         if hex(program.identity) != checked.identity {
             return .Unknown("map shader ${checked.effect}: not the program the empty-layer test was checked with, so it runs as written")
         }
         let edited = program.clone()
-        for (name, top_level, pieces) in colour_layers() { if !edit_function(mut edited, name, top_level, pieces) { return .Other } }
+        for (name, top_level, pieces) in colour_layers(checked.lower_alone) { if !edit_function(mut edited, name, top_level, pieces) { return .Other } }
+        if checked.effect == LAND { for entry in mut edited.pixel.entries { if entry.name == LAND_PIXEL && weather_where_it_lies(entry.source.text) is .Some(text) { entry.source.text = text.clone() } } }
         return .Edited(Box.new(edited))
     }
     .Other
+}
+
+/// The pixel stage of the land.
+priv const LAND_PIXEL: str = "PixelShaderTerrain"
+/// How much snow and mud lies at a pixel, by the names that the land's shader and its header have for them. The four pixels that a card shades together go the same way, for the sharpness of a picture is taken from all four.
+priv const WEATHER: str = "float2 bpLies = float2( GetSnow( vMudSnow ), lerp( vMudSnow.r, vMudSnow.a, vFoWOpacity_FoWTime_SnowMudFade_MaxGameSpeed.z ) );\nfloat2 bpNear = abs( bpLies ) + abs( ddx( bpLies ) );\nbpNear += abs( ddy( bpNear ) );\n"
+
+/// The land's pixel stage with snow and then mud laid only where some lies: four pictures less for every other pixel. Where there is none each mixture of the two functions gives back what it was given, but the normal, which each makes one
+/// long, and the share of snow, which is nothing then. Both stand here, so every bit stays. None where the text has other steps than these two, one behind the other.
+fn weather_where_it_lies(text: str) -> Option<str> {
+    let (snow, mud) = (statement(text, "ApplySnow")?, statement(text, "GetMudColor")?)
+    if snow.end > mud.start || !game.text.trim(text[snow.end..mud.start]).is_empty() { return .None }
+    let even = "normal = normalize( normal.xyz );"
+    .Some("${text[..snow.start]}$WEATHER if( bpNear.x > 0.0f ) { ${text[snow.start..snow.end]} } else { $even vSnowAlpha = 0.0f; }\nif( bpNear.y > 0.0f ) { ${text[mud.start..mud.end]} } else { $even }${text[mud.end..]}")
+}
+/// The one statement that calls a function, from behind what ends the one before it up to its own end.
+priv fn statement(text: str, name: str) -> Option<ByteSpan> {
+    let bytes = std.bytes.of_str(text)
+    let at = next_word(text, name, 0)?
+    if next_word(text, name, at + name.len()) is .Some(_) { return .None }
+    let (start, end) = (at, at)
+    while start > 0 && bytes[start - 1] != ';' && bytes[start - 1] != '{' && bytes[start - 1] != '}' { start -= 1 }
+    while end < bytes.len() && bytes[end] != ';' { end += 1 }
+    if end == bytes.len() || std.text.contains(text[start..end], "#") { return .None }
+    .Some(ByteSpan { start: behind_space(bytes, start), end: end + 1 })
 }
 
 /// Changes one function in the first piece of code that defines it. Answers whether there was one.
@@ -119,14 +153,14 @@ priv fn definition(text: str, name: str) -> Option<ByteSpan> {
     }
 }
 
-priv fn behind_space(bytes: [u8], from: u64) -> u64 {
+fn behind_space(bytes: [u8], from: u64) -> u64 {
     let at = from
     while at < bytes.len() && (is_blank(bytes[at]) || ends_line(bytes[at])) { at += 1 }
     at
 }
 
 /// The place behind the mark that closes the first one opened since `from`.
-priv fn closing(bytes: [u8], from: u64, open: u8, close: u8) -> Option<u64> {
+fn closing(bytes: [u8], from: u64, open: u8, close: u8) -> Option<u64> {
     let depth: u64 = 0
     for at in from..bytes.len() {
         if bytes[at] == open { depth += 1 } else if bytes[at] == close {

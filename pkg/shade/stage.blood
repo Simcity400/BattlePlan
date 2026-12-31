@@ -58,7 +58,7 @@ struct Lean {
 }
 
 /// Says anew what is stored when this package begins to keep something else of a compiled stage, or takes something else out of a text.
-const FORMAT: str = "shade 2"
+const FORMAT: str = "shade 5"
 /// What a key names: a text as the file has it, or as the compiler gets it.
 const WHOLE: str = "whole"
 const LEAN: str = "lean"
@@ -85,7 +85,7 @@ fn key_of(kind: str, stage: Stage, declared: Declared, text: str) -> [u8; 32] {
 /// The text without what could make the compiler open files, and without what the stage doesn't need.
 fn StageText.lean(text: StageText) -> Lean fails { ShaderFault } {
     let guarded = without_host_files(text.hlsl)?
-    let short = shade.lean(guarded)
+    let short = without_computed_places(shade.lean(guarded))
     Lean { key: key_of(LEAN, text.stage, text.declared, short), text: short }
 }
 

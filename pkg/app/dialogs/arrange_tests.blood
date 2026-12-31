@@ -67,6 +67,50 @@ test "a page scrolls faster the nearer the pointer is to its edge" {
     assert nearer == 100.0 && near > 0.0 && near < nearer && scroll_speed(draw.marks.Point { x: 50.0, y: 250.0 }, area, 40.0, 100.0) == 0.0
     assert scroll_speed(draw.marks.Point { x: 50.0, y: 500.0 }, area, 40.0, 100.0) == -100.0
 }
+test "Tab brings an offscreen card into view without offering its old header" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let state = started()
+        let _ = try state.step(.Pages(.Edit))
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+        let id = settings.pages.PlacementId { number: 1 }
+        let area = draw.marks.Rect.of(100.0, 50.0, 1300.0, 700.0)
+        let e = EditLayout.new()
+        e.is_shown = true
+        e.area = area
+        let old = SpotControl { popover: .Settings, rect: draw.marks.Rect.of(120.0, 60.0, 150.0, 90.0) }
+        e.cards.push(EditCard { at: 0, spot: 0, id, title: "Army", rect: area.moved(0.0, 800.0), controls: [old] })
+        let layer = ui.route.Layer.new(EditLayout.layer_key())
+        e.put_places(mut layer)
+        let stale = layer.places.any({ place => place.key == part_key(id, .Control(.Settings)) })
+        let router = ui.route.Router.new()
+        let told: Vec<ui.route.Told> = []
+        let tab = window.input.Event.Key { key: .Tab, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} }
+        router.turn([layer], [tab], 1.0, mut told)
+        assert router.has_keys(part_key(id, .Card))
+        let wishes: Vec<app.bars.Wish> = []
+        e.hear(told, EditGiven { app: state, grid: page_grid(), spots: [], area }, look, router, 1.0, 0.0, mut wishes)
+        assert wishes.any({ wish => if wish is .Reveal(own) { own == id } else { false } })
+        assert !stale
+    }
+}
+test "a partly visible card offers only the handles that can be seen" {
+    let id = settings.pages.PlacementId { number: 1 }
+    let e = EditLayout.new()
+    e.is_shown = true
+    e.area = draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0)
+    e.sizes = (30.0, 16.0)
+    for offset in [-400.0f32, 400.0] {
+        e.cards = [EditCard { at: 0, spot: 0, id, title: "Army", rect: e.area.moved(0.0, offset), controls: [] }]
+        let layer = ui.route.Layer.new(EditLayout.layer_key())
+        e.put_places(mut layer)
+        assert layer.places.any({ place => place.key == part_key(id, .Grip) }) == (offset > 0.0)
+        assert layer.places.any({ place => place.key == part_key(id, .Corner) }) == (offset < 0.0)
+    }
+}
 test "the edit layout step cut keeps the top focus ring band above the first widget" {
     let e = EditLayout.new()
     e.is_shown = true

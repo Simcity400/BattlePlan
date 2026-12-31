@@ -128,9 +128,11 @@ test "what the user chose lies over what the game is set to" {
     choices.samples = .Some(8)
     choices.texture = .Some(.Low)
     choices.volumes.insert(.Music, 40)
+    choices.volumes.insert(.Interface, 65)
     choices.visual_mods = .Some([settings.choices.VisualMod { id: "b", name: "B" }, settings.choices.VisualMod { id: "a", name: "A" }])
     let shown = map_settings(own_game, choices)
     assert !shown.graphics.trees && !shown.graphics.shadows && shown.graphics.samples == 8 && shown.graphics.texture_quality == 2 && shown.audio.music == 40.0 && shown.audio.voice == 30.0
+    assert shown.audio.r#interface == 65.0 && map_audio(own_game, choices) == shown.audio
     assert shown.visual_mods is .Some(mods) && mods.len() == 2 && mods[0].id == "a"
 }
 

@@ -351,7 +351,10 @@ fn is_country(key: str, tag: str, want: str) -> bool {
     (own.len() < key.len() && own == want) || views.shared.tag_part(tag) == want
 }
 /// The tag without a slot, out of the tag that people read or, where there is none, out of the key.
-fn plain_tag(key: str, tag: str) -> str { if tag.is_empty() { views.shared.tag_part(key).to_owned() } else { views.shared.tag_part(tag).to_owned() } }
+fn plain_tag(key: str, tag: str) -> Option<str> {
+    let name = views.shared.tag_part(if tag.is_empty() { key } else { tag }).to_owned()
+    if name.is_empty() { .None } else { .Some(name) }
+}
 /// Which of some countries a page means.
 @derive(Copy, Eq)
 enum Meant { One(u64), Nobody, SeveralStand, SeveralGone }

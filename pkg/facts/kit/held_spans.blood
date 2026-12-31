@@ -50,6 +50,7 @@ fn HeldRows.into_rows(move held: HeldRows) -> SpanRows {
     let HeldRows { told, .. } = move held
     told
 }
+fn HeldRows.is_joined(held: HeldRows) -> bool { held.told.ended.is_empty() }
 fn HeldRows.is_sound(held: HeldRows, first: i32, through: i32) -> bool { if held.told.spans.is_empty() { facts.sweep.is_sound_history(held.rows(), first, through) } else { facts.sweep.is_sound_history(held.told, first, through) } }
 pub fn HeldRows.memory(held: HeldRows) -> u64 {
     let bytes = held.packed.memory() + std.mem.size_of<FoundSpan>() * held.told.spans.cap() + 12 * held.told.dark.cap() + 16 * held.told.ended.cap()

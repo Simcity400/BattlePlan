@@ -165,6 +165,107 @@ priv fn turn(player: Player, mut strand: Strand) needs { window.sound.Native, sy
 }
 priv fn tiny_silent_player() -> (Line, Player) { open(How { silent: true, log: .None }) }
 
+test "two recordings' game windows share the device, keep their samples and end with their own files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-window-sound")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let rules = content.defines_values.Defines.load([("made.lua", std.bytes.of_str(RULES))])?
+        let mount = made_mount(folder.path(), EFFECTS, [])?
+        let first = try PanelSource.of(mount.layers(), rules, 1.0)
+        let second = try PanelSource.of(mount.layers(), rules, 1.0)
+        let (.Ok(one), .Ok(two)) = move (first, second) else { let _ = mount.close(); assert false }
+        let tap = Tap { effect: "plain", control: .Some(1) }
+        let open = one.prepare(mount.layers(), 3, [tap.clone(), tap.clone()])
+        let again = one.prepare(mount.layers(), 4, [tap.clone()])
+        let other = two.prepare(mount.layers(), 5, [Tap { effect: "marching" }])
+        let lost = two.prepare(mount.layers(), 6, [Tap { effect: "absent" }, Tap { effect: "gone" }])
+        let late = two.prepare(mount.layers(), 7, [tap.clone()])
+        let after = two.prepare(mount.layers(), 8, [tap.clone()])
+        let _ = mount.close()
+        assert open.book.is_some() && open.samples.len() == 1 && open.notes.is_empty()
+        assert again.book is .None && again.samples.is_empty() && lost.notes.len() == 2
+        provide { std.sys.Clock.Test } {
+            let (line, player) = tiny_silent_player()
+            let strand = Strand.new(player)
+            let mix = Mix { dev_master: 1.0, ..Mix.usual() }
+            line.panel(1, mix, Box.new(move open))
+            turn(player, mut strand)
+            assert strand.view_id is .None && strand.panels.len() == 1 && strand.plays()
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.block[2047] == 1000
+            line.panel(1, mix, Box.new(move again))
+            line.panel(2, mix, Box.new(move other))
+            line.forget()
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.panels.len() == 2 && strand.block[2047] == 500
+            line.end_panels(1)
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.panels.len() == 1 && strand.block[2047] == -500
+            // No new click accompanies a volume change.
+            line.volumes(Mix { r#interface: 0.5, ..mix })
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.block[2047] == -250
+            // A click requested before mute can arrive after it with new samples.
+            line.panel(2, Mix { muted: true, ..mix }, Box.new(move late))
+            turn(player, mut strand)
+            assert !strand.plays() && after.samples.is_empty()
+            line.panel(2, mix, Box.new(move after))
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.block[2047] == 1000
+            line.volumes(Mix { muted: true, ..mix })
+            turn(player, mut strand)
+            assert !strand.plays()
+            line.end_panels(2)
+            turn(player, mut strand)
+            assert strand.panels.is_empty() && !line.has_panels()
+            strand.end()
+            put_away(move line, move player)
+        }
+    }
+}
+
+test "simultaneous panel effects are clipped only after they have all been added" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-window-sum")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let rules = content.defines_values.Defines.load([("made.lua", std.bytes.of_str(RULES))])?
+        let mount = made_mount(folder.path(), EFFECTS, [])?
+        let batches: Vec<PanelBatch> = []
+        for level in [24000i16, 24000i16, -24000i16] {
+            let .Ok(source) = move (try PanelSource.of(mount.layers(), rules, 1.0)) else { let _ = mount.close(); assert false }
+            let batch = source.prepare(mount.layers(), 1, [Tap { effect: "plain" }])
+            batch.samples[0].1 = .Some(Vec.filled(10000, level))
+            batches.push(move batch)
+        }
+        let _ = mount.close()
+        provide { std.sys.Clock.Test } {
+            let (line, player) = tiny_silent_player()
+            let strand = Strand.new(player)
+            let mix = Mix { dev_master: 1.0, ..Mix.usual() }
+            let role: u16 = 0
+            for batch in move batches {
+                role += 1
+                line.panel(role, mix, Box.new(move batch))
+            }
+            turn(player, mut strand)
+            std.sys.Clock.Test.advance(std.time.millis(24))
+            strand.step()
+            assert strand.block[2047] == 24000
+            strand.end()
+            put_away(move line, move player)
+        }
+    }
+}
+
 test "what was told of a map is forgotten with it" {
     provide { std.sys.Host, sys.maths.C, sys.maths.C64, window.sound.Native, sys.threads.Native } {
         let (line, player) = tiny_silent_player()

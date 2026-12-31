@@ -39,6 +39,8 @@ pub struct SubUnit {
     pub key: str
     pub sprite: str
     pub category: u64
+    /// The automatic counter uses this priority, separately from the 3D model.
+    pub priority: i32 = 0
     pub model_priority: Option<i32>
     pub can_be_parachuted: Result<bool, str>
     pub sheet: Sheet
@@ -146,6 +148,7 @@ fn SubUnit.read(key: str, before: Option<view SubUnit>, fields: [content.parser.
     let old_words: Vec<(str, str)> = []
     let old_refused: Vec<Refusal> = []
     if before is .Some(old) {
+        unit.priority = old.priority
         unit.model_priority = old.model_priority
         unit.sheet.categories = old.sheet.categories.clone()
         unit.sheet.essential = old.sheet.essential.clone()
@@ -162,6 +165,7 @@ fn SubUnit.read(key: str, before: Option<view SubUnit>, fields: [content.parser.
         let word = std.text.from_utf8_lossy(content.parser.lower(keyword))
         match word {
             "sprite" => { unit.sprite = scalar(field.value)? }
+            "priority" => { unit.priority = unit.sheet.whole(key, word, field.value) }
             "division_3d_model_priority" => {
                 let text = scalar(field.value)?
                 unit.model_priority = .Some(std.num.parse_i32(text) catch { _ => fail invalid("model content field is not an i32") })
@@ -191,14 +195,14 @@ fn SubUnit.read(key: str, before: Option<view SubUnit>, fields: [content.parser.
                 unit.sheet.battalion_groups = unit.sheet.list(key, word, field.value, known)
             }
             "battalion_mult" => unit.sheet.grant(key, field.value)
-            "required_dlc" => {
+            "required_dlc" | "enable_ability" => {
                 if field.value.items() is .Some(entries) {
                     for entry in entries {
                         if entry.value.scalar_str() is .Some(name) { unit.sheet.words.push((word.clone(), name)) }
-                        else { unit.sheet.refuse(word, "sub-unit $key: required_dlc contains an unreadable name") }
+                        else { unit.sheet.refuse(word, "sub-unit $key: $word contains an unreadable name") }
                     }
                 } else if field.value.scalar_str() is .Some(name) { unit.sheet.words.push((word, name)) }
-                else { unit.sheet.refuse(word, "sub-unit $key: required_dlc is unreadable") }
+                else { unit.sheet.refuse(word, "sub-unit $key: $word is unreadable") }
             }
             "deployed_leader_modifiers" => {
                 let .Some(entries) = field.value.items() else {

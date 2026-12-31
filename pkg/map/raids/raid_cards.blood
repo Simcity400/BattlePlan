@@ -6,8 +6,7 @@ priv fn put_lines(mut tip: map.base.Tooltip, gap: u64, lines: [TipLine]) { for a
 /// Puts a text of the game on a card, counted by its own key.
 priv fn RaidDesk.put(own: RaidDesk, mut tip: map.base.Tooltip, body: bool, gap: u64, key: str, arguments: [(str, content.texts.localisation.Argument)]) { tip.line(body, gap, key, worded(try own.say(key, arguments))) }
 
-/// The card of a recorded raid. A click on one's own raid opens its window, on one that is over its report (`RaidHit.click`), and the card says so. The game's says besides what a right click
-/// does (`tooltip_launch_button_right_click` finds the unit, `tooltip_raid_close_report_prompt` dismisses the report). Nothing answers that here, so the card promises none of it.
+/// The game puts the click hints in the second part of the card, including those for orders.
 fn RaidDesk.raid_card(own: RaidDesk, mut pen: RaidPen, id: u32, reference_type: u32, is_incoming: bool) -> map.base.Tooltip needs { std.tasks.Tasks } fails { content.Refused } {
     let key = id.to_u64() << 32 | reference_type.to_u64()
     let raid: record.tables.domains.projects.RaidRow = own.desk.row(key, "hovered raid is absent")?
@@ -21,7 +20,10 @@ fn RaidDesk.raid_card(own: RaidDesk, mut pen: RaidPen, id: u32, reference_type: 
     let tip = map.base.Tooltip.default()
     if is_over {
         own.put_result(mut tip, raid.outcome, description)
-        if raid.outcome != game.values.raids.OUTCOME_CANCELED { own.put(mut tip, true, 0, "tooltip_raid_view_details_prompt", []) }
+        if raid.outcome != game.values.raids.OUTCOME_CANCELED {
+            own.put(mut tip, true, 0, "tooltip_raid_view_details_prompt", [])
+            own.put(mut tip, true, 1, "tooltip_raid_close_report_prompt", [])
+        }
         return tip
     }
     if is_incoming {
@@ -35,7 +37,13 @@ fn RaidDesk.raid_card(own: RaidDesk, mut pen: RaidPen, id: u32, reference_type: 
     if game.values.raids.known_phase_key(raid.phase) is .Some(own_key) { named = worded(try own.plain(own_key)) } else { tip.refuse("raid_inst_progress_desc", "unsupported raid phase (${raid.phase})") }
     tip.line(false, 2, "raid_inst_progress_desc", worded(try own.progress_text(mut pen, raid, scope, kind, named)))
     if raid.phase == game.values.raids.PHASE_ASSEMBLING || raid.phase == PREPARED { own.put_reasons(mut tip, mut pen, raid, scope, kind) }
+    tip.line(true, 1, "tooltip_launch_button_right_click", worded(try own.find_unit_text(raid)))
     tip
+}
+priv fn RaidDesk.find_unit_text(own: RaidDesk, raid: record.tables.domains.projects.RaidRow) -> str fails { content.Refused } {
+    let names = own.names_of(raid)?
+    if !names.assigned()? { return "" }
+    own.say("tooltip_launch_button_right_click", [("NAME", .Text(names.description(own)?))])?
 }
 priv fn RaidDesk.with_name(own: RaidDesk, key: str, argument: str, name: Result<str, str>) -> str fails { content.Refused } {
     let text = map.cards.lent(name)?.to_owned()
@@ -129,9 +137,8 @@ priv fn RaidDesk.put_reasons(own: RaidDesk, mut tip: map.base.Tooltip, mut pen: 
 /// How the hour stands for launching, with the ways that divisions take. A card needs it for a few targets.
 priv struct OfferDesk { launcher: Launcher, ways: LaunchRoom }
 
-/// The card of the offers at a province, or of a single kind of raid from the open list. The game's says besides that a click with the shift key
-/// starts a single one that could be launched (`RAID_SHIFT_CLICK_QUICK_START`), which nothing answers here.
-fn RaidDesk.offers_card(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, targets: [OfferTarget]) -> map.base.Tooltip needs { std.tasks.Tasks } {
+/// Only the map icon offers quick preparation, and only for a single available raid.
+fn RaidDesk.offers_card(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, targets: [OfferTarget], on_icon: bool) -> map.base.Tooltip needs { std.tasks.Tasks } {
     let tip = map.base.Tooltip.default()
     let count = own.types().len()
     for target in targets { for kind in target.kinds { if kind.to_u64() >= count {
@@ -153,6 +160,13 @@ fn RaidDesk.offers_card(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, tar
         own.put_target(mut tip, mut pen, target, allowed)
         if target.kinds.len() > 1 { own.put(mut tip, false, 2, "TOOLTIP_POTENTIAL_TARGET_MULTIPLE_RAIDS", []) }
         for at in 0..target.kinds.len() { own.put_kind(mut tip, mut pen, given, mut out, target.kinds[at], target.scope, scopes, answers[at], is_compact) }
+        if on_icon && !is_compact {
+            match allowed {
+                .Ok(true) => own.put(mut tip, false, 2, "RAID_SHIFT_CLICK_QUICK_START", [])
+                .Ok(false) => {}
+                .Err(why) => tip.refuse("RAID_SHIFT_CLICK_QUICK_START", why)
+            }
+        }
     }
     tip
 }

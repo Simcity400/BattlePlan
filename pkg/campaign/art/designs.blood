@@ -9,9 +9,9 @@ namespace campaign.art
 ///     for row in rows { campaign.art.picture(at, own, row, keys[row.equipment])? }
 pub fn picture(at: facts.shared.DesignHour, own: campaign.content.Content, variant: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Option<facts.kit.Picture> fails { content.Refused } { own.design_picture(at.query(variant, equipment))? }
 /// The models that a country may choose for a kind of equipment, those that `exists` knows, the best first.
-pub fn models(at: facts.shared.DesignHour, own: campaign.content.Content, creator: u32, equipment: str, exists: (str) -> bool) -> Vec<str> fails { content.Refused } {
-    let (ideology, culture) = at.look_of(creator)
-    own.design_models(equipment, at.place(creator), ideology, culture, exists)?
+pub fn models(at: facts.shared.DesignHour, own: campaign.content.Content, country: u32, maker: u32, equipment: str, unit: Option<str>, exists: (str) -> bool) -> Vec<str> fails { content.Refused } {
+    let (ideology, culture) = at.look_of(maker)
+    own.design_models(equipment, unit, at.place(country), ideology, culture, exists)?
 }
 /// The pictures that it may choose, each once.
 pub fn pictures(at: facts.shared.DesignHour, own: campaign.content.Content, creator: u32, equipment: str) -> Vec<facts.kit.Picture> fails { content.Refused } {

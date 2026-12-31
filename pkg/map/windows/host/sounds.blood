@@ -1,0 +1,53 @@
+/// Sounds belong to the installed buttons and windows, including those inside rows.
+namespace map.windows.host
+
+@derive(Eq)
+pub struct WindowVoice {
+    pub path: str
+    pub opens: str
+    pub closes: str
+}
+
+/// Taken when a new composition reaches the screen. A row can own a window of
+/// its own. Rows outside the visible list and copies that only paint are silent.
+pub fn Form.window_voices(form: Form) -> [WindowVoice] from { form } { form.whole.voices }
+fn Form.own_voices(form: Form) -> Vec<WindowVoice> {
+    let out: Vec<WindowVoice> = []
+    let .Some(window) = form.window() else { return out }
+    if form.instance.is_empty() || !form.instance[0].drawn() { return out }
+    for at in 0..window.count.to_u64() {
+        let element: view map.gui.files.Element = window.elements[at]
+        let .Some(container) = element.container() else { continue }
+        if container.show_sound.is_empty() && container.hide_sound.is_empty() { continue }
+        if !form.instance[0].shows(window, element.spot) { continue }
+        out.push(WindowVoice { path: element.path.clone(), opens: std.text.from_utf8_lossy(container.show_sound), closes: std.text.from_utf8_lossy(container.hide_sound) })
+    }
+    out
+}
+
+/// Resolve a button only on entering or pressing it. The row knows which
+/// template and checkbox state were used for this particular copy.
+pub struct ButtonVoice {
+    pub sounds: content.gui.native.ButtonSounds
+    pub checked: Option<bool>
+}
+pub fn Form.button_voice(form: Form, interface: map.gui.files.Interface, path: str) -> Option<ButtonVoice> {
+    if !form.is_laid || form.is_waiting || form.fault is .Some(_) { return .None }
+    let index = std.slice.find_index(form.whole.seen, { own => own.path == path })?
+    let seen: view Seen = form.whole.seen[index]
+    let .Some(placed) = seen.button else { return .None }
+    let row = form.button_row(placed.rows)
+    let window = form.kit.windows.get_view(row.template.to_u64())?
+    let spot = seen.at.path
+    if window.number != spot.window || spot.at >= window.count { return .None }
+    let element: view map.gui.files.Element = window.element(spot)
+    let button = element.button()?
+    let click: Vec<u8> = if interface.registry.sprite(button.sprite) is .Some(facts) { facts.kind.click_sound() } else { [] }
+    let sounds = button.sounds(click, interface.guis().default_sounds())
+    let checked: Option<bool> = .None
+    if element.kind is .Checkbox {
+        let control = row.instance[0].control_of(window, spot)
+        checked = .Some(control.checked ?? (control.frame == .Some(2)))
+    }
+    .Some(ButtonVoice { sounds, checked })
+}

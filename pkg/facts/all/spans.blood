@@ -62,7 +62,7 @@ pub struct GivenSpans {
     pub is_new: bool = false
     pub dataset: Dataset
     which: facts.kit.Which = .All
-    of_part: bool = false
+    of_part: Option<u64> = .None
     line: u64
     pub hour: i32
     /// The hours in which nothing in it changes.
@@ -107,9 +107,10 @@ pub fn spans(known: [LineHistory], found: [Found], entries: [Entry], line: recor
         if there is .Some(_) { out.spans[place].own.clear() }
         // As long as the whole is not there, the part of those whom the page asks about.
         let part: Option<view PartHeld> = if there is .None { part_of_spans(found, questions[place], line.id) } else { .None }
-        let of_part = part is .Some(_)
+        let number: Option<u64> = if part is .Some(own) { .Some(own.number) } else { .None }
+        let of_part = number.is_some()
         // Whoever was asked about them is told by a part of him alone; the whole tells everybody.
-        let is_of_these = if out.spans[place].of_part { out.spans[place].which == questions[place].which } else { !of_part }
+        let is_of_these = out.spans[place].of_part == number && (!of_part || out.spans[place].which == questions[place].which)
         let same = out.spans[place].dataset == dataset && out.spans[place].line == line.id && out.spans[place].version > 0 && is_of_these
         let has_source = there is .Some(_) || (part is .Some(own) && own.history(dataset) is .Some(_)) || !out.spans[place].own.is_empty()
         if same && !out.spans[place].is_old && out.spans[place].held.holds(at) && (!out.spans[place].is_away || has_source) {
@@ -124,7 +125,7 @@ pub fn spans(known: [LineHistory], found: [Found], entries: [Entry], line: recor
         if !same { out.spans[place].own.clear() }
         if there is .None && !of_part && out.spans[place].own.is_empty() && LineHistory.of(found, entries, line, dataset, brought[place]) is .Some(made) { out.spans[place].own.push(made) }
         let before = std.mem.replace(mut out.spans[place].spans, nothing())
-        let (goes_on, from) = (same && out.spans[place].of_part == of_part && !out.spans[place].is_old && !out.spans[place].is_away && out.spans[place].missing is .None, out.spans[place].hour)
+        let (goes_on, from) = (same && !out.spans[place].is_old && !out.spans[place].is_away && out.spans[place].missing is .None, out.spans[place].hour)
         let given = if there is .Some(own) { given_at(known[own], move before, goes_on, from, at) } else if part is .Some(held) && held.history(dataset) is .Some(own) { given_at(own, move before, goes_on, from, at) } else if !out.spans[place].own.is_empty() { given_at(out.spans[place].own[0], move before, goes_on, from, at) } else { GivenAt { spans: nothing(), is_other: !before.spans.is_empty() || !before.gaps.is_empty(), held: facts.kit.no_hour(at) } }
         let GivenAt { spans: now, is_other, held } = move given
         let ready = there is .Some(_) || of_part || !out.spans[place].own.is_empty()
@@ -134,7 +135,7 @@ pub fn spans(known: [LineHistory], found: [Found], entries: [Entry], line: recor
         }
         out.spans[place].dataset = dataset
         out.spans[place].which = questions[place].which.clone()
-        out.spans[place].of_part = of_part
+        out.spans[place].of_part = number
         out.spans[place].line = line.id
         out.spans[place].hour = at
         out.spans[place].held = held

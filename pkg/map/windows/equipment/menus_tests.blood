@@ -7,10 +7,15 @@ test "the USA carrier deck in the picker uses the country's full name when no sh
     let speaker = Speaker { texts, words, tag: "USA" }
     assert speaker.short_name("ship_deck_space") == "Open Hangar Deck"
     assert speaker.short_name("gun") == "Cannon"
-    assert speaker.design_name("ship_deck_space", "", "A1", true) == "Open Hangar Deck A1"
-    let other = Speaker { texts, words, tag: "ENG" }
-    assert other.design_name("ship_deck_space", "", "A1", true) == "Hangar Space A1"
-    assert other.design_name("ship_deck_space", "Queen", "A1", false) == "Queen"
+}
+
+test "model variants number each shared title from the second in Roman numerals" {
+    let counts: Map<str, u32> = Map.new()
+    assert numbered_model(mut counts, "Hull") == "Hull"
+    assert numbered_model(mut counts, "Alternate") == "Alternate"
+    assert numbered_model(mut counts, "Hull") == "Hull II"
+    assert numbered_model(mut counts, "Hull") == "Hull III"
+    assert numbered_model(mut counts, "Hull") == "Hull IV"
 }
 
 /// Two columns, of which two lines can be seen at once.
@@ -92,12 +97,12 @@ test "an entry with a model waits for its picture, and asks for it once" {
         // The large picture of the same model is another one.
         assert portraits.of(ask.model, LARGE) is .None && portraits.take_wanted() == [PortraitAsk { model: "GER_tank_entity", side: LARGE }]
         // A mod may reuse a model in designers which view it from different angles.
-        assert portraits.of(ask.model, SMALL, true) is .None
-        assert portraits.take_wanted() == [PortraitAsk { model: ask.model.clone(), side: SMALL, broadside: true }]
+        assert portraits.of(ask.model, SMALL, .Ship) is .None
+        assert portraits.take_wanted() == [PortraitAsk { model: ask.model.clone(), side: SMALL, camera: .Ship }]
+        assert portraits.of(ask.model, SMALL, .Division) is .None
+        assert portraits.take_wanted() == [PortraitAsk { model: ask.model.clone(), side: SMALL, camera: .Division }]
         portraits.held.push((ask, .Err("no mesh")))
         assert portraits.of("GER_tank_entity", SMALL) == .Some(.Err("no mesh")) && portraits.stills().is_empty()
-        // A failure of the first view must not answer the pending side view.
-        assert portraits.of("GER_tank_entity", SMALL, true) is .None && portraits.take_wanted().is_empty()
         form.begin(given, "Chooser", map.windows.host.WindowView {})
         show_choices(mut form, given, "grid", "Chosen", choices, mut portraits) { _, mut _row => () }
         assert form.finish(given)? == .New && leads(form) == ["tank"]
@@ -105,6 +110,50 @@ test "an entry with a model waits for its picture, and asks for it once" {
         assert portraits.of("GER_tank_entity", SMALL) is .None
     }
 }
+test "opening the large model keeps its frame even where the thumbnail frame has the same name" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = Designer size = { width = 500 height = 200 }
+            containerWindowType = { name = border_container size = { width = 80 height = 40 } }
+            containerWindowType = { name = equipment_select_model size = { width = 400 height = 200 }
+                containerWindowType = { name = border_container size = { width = 300 height = 150 } }
+            }
+        }")?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, map.windows.host.art_of(bench.art))
+        let form = map.windows.host.Form.new()
+        for kind in [Kind.Tank, .Plane, .Ship] {
+            form.begin(given, "Designer", map.windows.host.WindowView {})
+            gallery_panels(mut form, kind, .Some(.Models))
+            form.lay(given)
+            assert form.rect("equipment_select_model/border_container") == .Some([0.0, 0.0, 300.0, 150.0])
+            assert (form.rect("border_container") is .Some(_)) == (kind == .Ship)
+        }
+    }
+}
+
+test "a module packs its visible stat icons at the left with each space from the file" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = Module size = { width = 245 height = 66 }
+            containerWindowType = { name = stat_icons position = { x = 8 y = 38 } size = { width = 80 height = 16 }
+                iconType = { name = stat_icon_torpedo spriteType = GFX_plain position = { x = 0 y = 0 } }
+                iconType = { name = stat_icon_light_gun spriteType = GFX_plain position = { x = 20 y = 0 } }
+                iconType = { name = stat_icon_heavy_gun spriteType = GFX_plain position = { x = 37 y = 0 } }
+                iconType = { name = stat_icon_anti_air spriteType = GFX_plain position = { x = 60 y = 1 } }
+            }
+        }")?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, map.windows.host.art_of(bench.art))
+        let form = map.windows.host.Form.new()
+        form.begin(given, "Module", map.windows.host.WindowView {})
+        write_ship_pictures(mut form, bench.texts, [
+            content.names.equipment.design.StatValue { index: 25, value: 100_000 }
+            content.names.equipment.design.StatValue { index: 31, value: 200_000 }
+        ])
+        form.lay(given)
+        let .Some(gun) = form.rect("stat_icons/stat_icon_light_gun") else { assert false }
+        let .Some(air) = form.rect("stat_icons/stat_icon_anti_air") else { assert false }
+        assert gun[0] == 8.0 && air[0] == 25.0 && air[1] == 39.0
+    }
+}
+
 test "the icons of a role are the frames of its button, and only a known one can be changed" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = map.windows.host.Bench.of(MENUS)?
@@ -118,5 +167,24 @@ test "the icons of a role are the frames of its button, and only a known one can
         let unknown = Niches { selected: .None, ..niches.clone() }
         let absent = Niches.of(form, given, "nowhere", .Some(1))
         assert niches.can_open() && !unknown.can_open() && !absent.can_open()
+    }
+}
+
+test "a model takes the original sprite position and the view texture size inside its panel" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = Designer size = { width = 500 height = 200 }
+            containerWindowType = { name = gallery position = { x = 50 y = 20 } size = { width = 400 height = 160 }
+                iconType = { name = model position = { x = 8 y = 10 } spriteType = GFX_plain }
+            }
+        }")?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, map.windows.host.art_of(bench.art))
+        let form = map.windows.host.Form.new()
+        let portraits = Portraits.new()
+        let still = map.windows.host.Still { picture: map.gui.files.PictureId { at: 7 }, size: [320, 90] }
+        portraits.held.push((PortraitAsk { model: "hull", side: LARGE, camera: .Ship }, .Ok(still)))
+        form.begin(given, "Designer", map.windows.host.WindowView {})
+        model_sprite(mut form, mut portraits, "hull", LARGE, .Ship, "gallery/model")
+        form.lay(given)
+        assert form.rect("gallery/model") == .Some([58.0, 30.0, 320.0, 90.0])
     }
 }

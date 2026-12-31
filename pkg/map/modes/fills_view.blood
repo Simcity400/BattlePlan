@@ -30,6 +30,8 @@ pub struct FillsView {
     priv seen: CellMarks
     /// All cells of the map.
     priv every: CellMarks
+    /// Those in sight that this picture fills.
+    priv fresh: CellMarks
 }
 
 /// One deadline for all gradient layers. A seek or an explicitly requested still bypasses it.
@@ -126,7 +128,7 @@ pub fn FillsView.open(fills: Fills, card: wgpu.Card) -> FillsView needs { wgpu.G
     let empty = Plane { area_of: Vec.filled(fills.modes.areas.sea_of.len(), 0u32), areas: [NO_AREA], thickness: .None }
     let every = CellMarks.of(fills.grid)
     every.fill()
-    FillsView { colors, effects, stored: [first, second], outputs, layers: made, empty, around: CellMarks.of(fills.grid), seen: CellMarks.of(fills.grid), every }
+    FillsView { colors, effects, stored: [first, second], outputs, layers: made, empty, around: CellMarks.of(fills.grid), seen: CellMarks.of(fills.grid), every, fresh: CellMarks.of(fills.grid) }
 }
 
 /// A picture that programs write as plain numbers and that shaders read as colours.
@@ -196,6 +198,7 @@ pub fn FillsView.prepare(
     mut view_: FillsView, fills: Fills, painting: Painting, seas: [record.derive.StyleOf], card: wgpu.Card, mut writes: map.base.Writes, air_targets: [u32], time: Option<f32>, sight: Option<[[f32; 4]; 4]>, copies: [f32]
 ) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     view_.refresh.begin(time, fills.field.refresh_seconds)
+    view_.fresh.clear()
     let piece: Option<map.base.Footing> = if sight is .Some(matrix) { map.base.Footing.of(matrix, 0.0f32, HIGHEST) } else { .None }
     if view_.ground.follow(piece, copies) is .Some(_) { view_.around.see(view_.ground.ground, copies, fills.grid.height) }
     let is_seen_known = false
@@ -215,7 +218,7 @@ pub fn FillsView.prepare(
             view_.seen.see(piece, copies, fills.grid.height)
             is_seen_known = true
         }
-        view_.layers[at].list_cells(fills.grid, view_.seen, view_.around, view_.every, mut writes)
+        view_.layers[at].list_cells(fills.grid, view_.seen, view_.around, view_.every, mut view_.fresh, mut writes)
     }
 }
 
@@ -315,12 +318,14 @@ priv fn CardLayer.mark_others(mut layer: CardLayer, fills: Fills, plane: Plane) 
 
 /// So many cells listed at once are most of the map, and then nobody asks which of them lie around which.
 priv const MANY_CELLS: u64 = 2048
-/// So many cells a picture fills if fewer in sight need it, first around these and then in the rest of the map: the game's own map is whole after 120 pictures, and a camera that moves finds it so.
-priv const CELLS_A_PICTURE: u64 = 384
+/// So many cells a picture fills if fewer in sight need it, first around these and then in the rest of the map, so that a camera that moves finds it whole. While time plays there is always some left, so every picture pays for as many: a small card in a
+/// processor fills these in a millisecond. A cell that changes hands again before its turn is filled once.
+priv const CELLS_A_PICTURE: u64 = 64
 /// Lists for the card which cells it fills with this picture, all in sight that are not filled right and some that are not in sight, and in which it looks for borders before that: those around them where that is not done.
-priv fn CardLayer.list_cells(mut layer: CardLayer, grid: Grid, seen: CellMarks, around: CellMarks, every: CellMarks, mut writes: map.base.Writes) {
+priv fn CardLayer.list_cells(mut layer: CardLayer, grid: Grid, seen: CellMarks, around: CellMarks, every: CellMarks, mut fresh: CellMarks, mut writes: map.base.Writes) {
     if !layer.is_sent { return }
     layer.unfilled.move_to(seen, mut layer.now)
+    fresh.join(layer.now)
     let left = layer.unfilled.move_some(around, CELLS_A_PICTURE.saturating_sub(layer.now.count()), mut layer.now)
     let _ = layer.unfilled.move_some(every, left, mut layer.now)
     layer.now.list(mut layer.list)
@@ -380,6 +385,28 @@ pub fn FillsView.fills(view_: FillsView) -> bool { view_.layers.any({ layer => l
 
 /// Whether an area pulses, so that the map has to be drawn again while the hour stands still.
 pub fn FillsView.pulses(view_: FillsView) -> bool { view_.layers.any({ layer => layer.halves != 0 && layer.pulses }) }
+
+/// Adds the ground on which this picture has other country colours or stripes than the one before, for `GroundView.lay_changes`. What is filled out of sight is not in it: a camera that moves has its land drawn whole.
+pub fn put_changes(fills: Fills, views: [FillsView], stripes: [StripesView], mut out: map.ground.Changes) {
+    for own in views { own.fresh.put_ground(fills.grid, mut out) }
+    for own in stripes { own.marks.put_ground(fills.grid, mut out) }
+}
+
+/// Adds the ground of provinces whose snow or mud looks otherwise, and with `has_edges` that of the eastern and northern end, whose cells belong to none.
+pub fn put_weather_changes(fills: Fills, provinces: [u32], has_edges: bool, mut marks: Vec<GroundMarks>, mut out: map.ground.Changes) {
+    if provinces.is_empty() && !has_edges { return }
+    let grid: view Grid = fills.grid
+    if marks.is_empty() { marks.push(GroundMarks { cells: CellMarks.of(grid) }) }
+    marks[0].cells.clear()
+    for province in provinces { if province.to_u64() < grid.boxes.len() { marks[0].cells.around(grid.boxes[province.to_u64()], 0) } }
+    if has_edges {
+        marks[0].cells.around(CellBox { left: grid.columns - 1, top: 0, right: grid.columns - 1, bottom: grid.rows - 1 }, 0)
+        marks[0].cells.around(CellBox { left: 0, top: 0, right: grid.columns - 1, bottom: 0 }, 0)
+    }
+    marks[0].cells.put_ground(grid, mut out)
+}
+/// Room for `put_weather_changes`.
+pub struct GroundMarks { cells: CellMarks }
 
 /// What was prepared last never reached the card: the next picture brings it again.
 pub fn FillsView.lost(mut view_: FillsView) {
@@ -468,6 +495,9 @@ pub fn StripesView.prepare(mut view_: StripesView, fills: Fills, stripes: Stripe
     let across = std.num.min(view_.count, GROUPS_IN_ROW)
     writes.put(view_.buffers[3], 0, [across, if across == 0 { 0u32 } else { (view_.count + across - 1) / across }, 1, 0])
 }
+
+/// This picture has no other stripes than the one before.
+pub fn StripesView.changes_nothing(mut view_: StripesView) { view_.marks.clear() }
 
 pub fn StripesView.run(view_: StripesView, fills: Fills, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
     let pass = encoder.compute("province stripe pixels")

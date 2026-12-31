@@ -107,6 +107,11 @@ pub fn ListState.reveal<R: Rows>(mut list: ListState, at: u64, rows: R) {
 }
 pub fn ListState.turn_pages<R: Rows>(mut list: ListState, pages: i32, rows: R) { list.scroll.glide(rows.track().page(list.scroll.target(), pages)) }
 
+fn ListState.pointer_left(mut list: ListState) {
+    list.hover = .None
+    list.press = .None
+}
+
 /// Obeys an input and answers what it asks of the widget.
 pub fn ListState.obey<R: Rows>(mut list: ListState, input: Input, rows: R, f: draw.style.FrameStyle) -> Option<ListEvent> {
     if input is .Rest { .. } { return .None }
@@ -117,10 +122,7 @@ pub fn ListState.obey<R: Rows>(mut list: ListState, input: Input, rows: R, f: dr
             list.hover = key_of(over)
             if list.press is .Some(press) { if distance(at, press.at) > f.click_slop { list.press = .None } }
         }
-        .Leave => {
-            list.hover = .None
-            list.press = .None
-        }
+        .Leave => list.pointer_left()
         .Press { at, over, button } => {
             list.keyboard = false
             if button is .Primary { list.press = .Some(Press { at, over: key_of(over) }) } else {

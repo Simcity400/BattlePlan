@@ -60,6 +60,13 @@ priv fn told(folder: str, files: [(str, str)], asked: [str]) -> Vec<str> needs {
 }
 priv fn events_closed(move events: LazyEvents) { events.close() }
 
+test "only the script's leader and operative declarations select a personal report" {
+    let file = read_events(content.script.sample_words(), b"unit_leader_event = { id = made.1 } operative_leader_event = { id = made.2 } country_event = { id = made.3 }", content.script.sample_names(), .None)
+    assert file.event("made.txt", 0)?.report == .Some(.Leader)
+    assert file.event("made.txt", 1)?.report == .Some(.Operative)
+    assert file.event("made.txt", 2)?.report is .None
+}
+
 test "a Workshop file being replaced leaves neither an incomplete event index nor a missing event in it" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-event-retry")?

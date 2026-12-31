@@ -22,6 +22,15 @@ test "an hour is the one before the position, and the next one only while time g
     assert Moment.resting(3).interval() == std.f32.INFINITY
 }
 
+test "Top and All in the country menu align with the header at 90 percent" {
+    let scale: f32 = 0.9
+    let widget_rect = draw.marks.Rect.of(218.0, 113.0, 640.0, 440.0)
+    let button = draw.marks.Rect.of(147.0, 4.0, 269.0, 24.0)
+    let left = control_in_window(widget_rect, button, scale).x1 - 320.0
+    assert ((left + 55.0) * scale).round() == 248.0
+    assert ((left + 265.0) * scale).round() == 437.0
+}
+
 test "boxes lie on whole pixels, each edge rounded for itself" {
     let own = settings.pages.Arrangement { derived: false, widgets: [settings.pages.Arranged { id: settings.pages.PlacementId { number: 1 }, cell: a_cell(), rect: settings.pages.Rect { x: 0.0, y: 0.0, w: 100.3, h: 50.2 } }, settings.pages.Arranged { id: settings.pages.PlacementId { number: 2 }, cell: a_cell(), rect: settings.pages.Rect { x: 110.3, y: 0.0, w: 100.3, h: 50.2 } }], height: 50.2 }
     let all = boxes(own, draw.marks.Point { x: 8.0, y: 40.0 }, 1.5)

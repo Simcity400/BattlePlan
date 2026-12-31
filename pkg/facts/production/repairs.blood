@@ -73,8 +73,7 @@ fn RepairEntry.repairer_at(entry: RepairEntry, found: RepairsFound, country: u32
         break
     }
     // One that was known, and that held a slot without a rate before the run saw one. While it holds none it has nothing to lack.
-    if is_old && found.absent_at(country) is .Some(lacking) {
-        let from = std.num.max(lacking, entry.from)
+    if is_old && found.absent_from(country, entry.from) is .Some(from) {
         if from <= hour && (seen ?? std.i32.MAX) > from && (first is .None || (first is .Some(held) && from < held.0)) { first = .Some((from, SPENDING_NOT_RECORDED)) }
     }
     if own.gap is .None && first is .Some(held) { own.gap = .Some(held.1) }
@@ -158,6 +157,11 @@ fn RepairsFound.held_around(found: RepairsFound, countries: [u32], hour: i32) ->
     for one in found.dark { turns(mut held, hour, one.first); turns(mut held, hour, one.last.saturating_add(1)) }
     let rates = found.rates.view_of()
     for country in countries {
+        let absent = found.absent.view_of().partition_point({ one => one.country < country })
+        while absent < found.absent.len() && found.absent[absent].country == country {
+            turns(mut held, hour, found.absent[absent].first)
+            absent += 1
+        }
         let next = found.gaps.view_of().partition_point({ one => one.country < country })
         while next < found.gaps.len() && found.gaps[next].country == country { turns(mut held, hour, found.gaps[next].hour); next += 1 }
         for design in found.designs_of(country) {

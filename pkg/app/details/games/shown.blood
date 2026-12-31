@@ -85,9 +85,14 @@ priv fn GameHeld.report(mut g: GameHeld) {
 }
 /// Whether it can be seen from now on: whole, and written for the size that it has room for.
 fn GameHeld.find_whole(mut g: GameHeld) {
-    if g.is_whole || g.is_waiting || g.composition() is .None { return }
+    let popup = g.refused is .Some(_)
+    if g.is_whole && g.showing_refusal == popup { return }
+    if g.is_waiting || g.composition() is .None { return }
     if g.written is .Some(own) { g.is_whole = own.scale == g.scale }
-    if !g.is_whole || g.refused is .Some(_) || !(g.state.kind is .Designer | .Division) { return }
+    if !g.is_whole { return }
+    g.showing_refusal = popup
+    g.clock = .None
+    g.opening = .None
     if g.form() is .Some(form) && form.window() is .Some(window) && window.elements[0].container() is .Some(container) {
         g.opening = map.gui.files.Fade.of(container)
     }
@@ -96,7 +101,7 @@ fn GameHeld.is_fading(g: GameHeld) -> bool { g.opening is .Some(_) && g.failed i
 fn GameHeld.fade_in(mut g: GameHeld, now: u64) {
     let .Some(fade) = g.opening else { return }
     let tick = map.gui.files.Tick.since(mut g.clock, now.to_f32() / 1_000_000_000.0f32)
-    g.opening = if g.refused is .Some(_) || fade.step(tick.dt, true) { .None } else { .Some(fade) }
+    g.opening = if fade.step(tick.dt, true) { .None } else { .Some(fade) }
 }
 fn GameHeld.opacity(g: GameHeld) -> f32 { if g.opening is .Some(own) { own.opacity } else { 1.0 } }
 
@@ -115,10 +120,16 @@ fn GameHeld.point(mut g: GameHeld, desk: Desk, pointer: map.windows.host.Pointer
         .Some(g.spread.rect([at[0], at[1], tip.size[0].to_f32(), tip.size[1].to_f32()]))
     } else { .None }
 }
-/// The region whose tooltip should be there and can't be drawn as the game draws it, and why.
-fn GameHeld.tip_refused(g: GameHeld) -> Option<(u64, str)> {
-    if g.pointing.tip_refusal() is .Some(own) { return .Some(own) }
-    if g.tip_lost is .Some(why) && g.pointing.over() is .Some(at) { .Some((at, why.clone())) } else { .None }
+/// Report a missing tooltip with the other gaps, once while it is missing.
+fn GameHeld.report_tip(mut g: GameHeld, move lost: Option<str>) {
+    if lost is .Some(why) {
+        g.tip = .None
+        if g.tip_lost != lost {
+            let hour = g.shown_hour()
+            g.unsaid.push(("Game tooltip", why.clone(), .Some(hour)))
+        }
+    }
+    g.tip_lost = lost
 }
 
 /// Brings its panels to what is shown now. What the card's sprites can't show as the game does, fails the window as a whole, for it is shown whole or not at all. 5 us while nothing is another.
@@ -128,8 +139,17 @@ fn GameHeld.put_on_panels(mut g: GameHeld, desk: Desk, mut panels: GamePanels, c
     let art = desk.host.window_art(.None, g.scale)
     let given = desk.host.given(desk.drawings.interface, own, art)
     // A window that lacks a picture waits for it with the last one still on the screen.
-    if !g.is_waiting || !g.is_whole { if g.form() is .Some(form) { panels.window.show(form) } }
-    panels.window.light_at(g.pointing.light(now), g.opacity())
+    let light = g.pointing.light(now)
+    if (!g.is_waiting || !g.is_whole) && g.form() is .Some(form) {
+        panels.window.show(form)
+        if !g.is_waiting {
+            panels.window.prepare_button(form, given, light) catch { why => {
+                g.failed = .Some(why.why())
+                return
+            } }
+        }
+    }
+    panels.window.light_at(light, g.opacity())
     panels.window.follow(card, passes, desk.host.art)
     let lost: Option<str> = .None
     panels.window.fill(card, passes, given, g.scale) catch {
@@ -153,6 +173,6 @@ fn GameHeld.put_on_panels(mut g: GameHeld, desk: Desk, mut panels: GamePanels, c
             }
         }
     }
-    if lost is .Some(_) { g.tip = .None }
-    g.tip_lost = lost
+    if lost is .None && g.pointing.tip_refusal() is .Some(own) { lost = .Some(own.1.clone()) }
+    g.report_tip(lost)
 }

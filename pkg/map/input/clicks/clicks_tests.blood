@@ -115,6 +115,9 @@ test "the pointer goes by what is selected and what lies under it" {
 
 test "wings are sent to the base that the second button went down on, or to the ground" {
     let button = SecondButton {}
+    assert button.turn(true, true, .Raid(91)) is .None && button.turn(false, true, .Raid(91)) == .Some(.Raid(91))
+    assert button.turn(true, true, .Raid(91)) is .None && button.turn(false, true, .Raid(92)) is .None
+    assert button.turn(true, true, .Raid(91)) is .None && button.turn(false, true, .Report(91)) is .None
     assert button.turn(true, true, .Report(91)) is .None && button.turn(false, true, .Report(91)) == .Some(.Report(91))
     assert button.turn(true, true, .Report(91)) is .None && button.turn(false, true, .Report(92)) is .None
     assert button.turn(true, true, .Report(91)) is .None && button.turn(false, false, .Report(91)) is .None
@@ -123,4 +126,45 @@ test "wings are sent to the base that the second button went down on, or to the 
     assert button.turn(true, true, .Icon) is .None && button.turn(false, true, base) is .None
     assert button.turn(true, true, base) is .None && button.turn(false, true, .Ground) == .Some(.Ground)
     assert button.turn(true, false, .Ground) is .None && button.turn(false, true, .Ground) is .None
+}
+
+test "finding the unit of a raid uses the division or wing base of that hour and keeps the selection" {
+    let key: u64 = 3 << 32 | 79
+    let tag = game.values.raids.operands.NAME
+    let refs = game.values.raids.operands.REFERENCES
+    for (army, air, assigned, place) in [(41u64, 0u64, 1i64, Option<u32>.Some(18)), (0, 43, 1, .Some(28)), (41, 0, 0, .None)] {
+        let selected = Selected.nothing()
+        selected.outline = .Some(Outline { provinces: [11], is_state: true })
+        let ask = clicked(.FindRaidUnit(key), false, move selected)
+        let frame = record.derive.Frame.without_rows(100, ask.reads())
+        let raid: record.tables.domains.projects.RaidRow = record.rows.blank_row(uint.U128.from_u64(key))?
+        raid.parent_slot = 7
+        raid.phase = game.values.raids.PHASE_ASSEMBLING
+        raid.unit = army
+        raid.air_wing = air
+        raid.source_province = 9
+        frame.put(record.derive.Held.of_rows([raid], .Complete, .None)?)
+        let values = [
+            (refs, 0u32, army.to_i64()), (refs, 1, air.to_i64()), (tag, game.values.raids.operands.ARMY_RESOLVED, army.to_i64())
+            (tag, game.values.raids.operands.WING_RESOLVED, air.to_i64()), (tag, game.values.raids.operands.UNIT_RAID_RESOLVED, assigned)
+        ]
+        let operands: Vec<record.tables.domains.projects.RaidTooltipOperandRow> = []
+        for at in 0..values.len() {
+            let (kind, number, raw) = values[at]
+            operands.push(record.tables.domains.projects.RaidTooltipOperandRow { raid: key, ordinal: at.to_u32(), kind, key: number, raw })
+        }
+        frame.put(record.derive.Held.of_rows(operands, .Complete, .None)?)
+        let unit: record.tables.domains.land.DivisionRow = record.rows.blank_row(uint.U128.from_u64(41))?
+        unit.province = 18
+        frame.put(record.derive.Held.of_rows([unit], .Complete, .None)?)
+        let wing: record.tables.domains.air.AirWingRow = record.rows.blank_row(uint.U128.from_u64(43))?
+        wing.air_base = 44
+        frame.put(record.derive.Held.of_rows([wing], .Complete, .None)?)
+        let base: record.tables.domains.air.AirBaseRow = record.rows.blank_row(uint.U128.from_u64(44))?
+        base.province = .Some(28)
+        frame.put(record.derive.Held.of_rows([base], .Complete, .None)?)
+        let told = ask.answer(frame, SmallWorld {})
+        assert told.look_at == place && told.window == .Keep && told.refused.is_empty()
+        assert told.selected.outline == .Some(Outline { provinces: [11], is_state: true })
+    }
 }

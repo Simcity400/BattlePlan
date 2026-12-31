@@ -349,6 +349,20 @@ priv fn usable(held: HeldEvent) -> view content.events.Event from { held } fails
     }
     fail refusal(if held.event is .Err(why) { why.clone() } else { "" })
 }
+/// The options in the same definition that supplied the event's words.
+/// A changed definition cannot be used to explain a recorded script position.
+pub fn Content.event_effects<R>(own: Content, token: str, tell: (content.events.Event) -> R) -> R fails { content.Refused } {
+    own.check_key(.Events, token)?
+    own.check_name(.Events, token)?
+    own.with_event(token, { held => match (try usable(held)) {
+        .Ok(event) => .Ok(tell(event))
+        .Err(refused) => .Err(refused.clone())
+    } })?.anyway(.EachAsked)
+}
+/// Effects can fire other events and refer to their options by key.
+pub fn Files.read_effect_events(files: Files, mut effects: script.effects.Content, layers: content.layers.Layers, names: content.script.key_names.KeyNames, ids: [Vec<u8>]) needs { Reading } {
+    effects.read_events(layers, names, files.events, ids)
+}
 priv fn key_text(found: Result<Option<[u8]>, content.Refused>, what: str) -> Result<Option<str>, str> {
     match found {
         .Ok(.None) => .Ok(.None)
@@ -392,7 +406,7 @@ priv fn texts_of(token: str, event: content.events.Event) -> facts.rules.Event {
     let picture: [u8] = event.picture
     facts.rules.Event {
         title_key: key_text(try event.sole_title_key(), "Event $token title localisation key"), description_key: key_text(try event.sole_description_key(), "Event $token description localisation key")
-        picture: key_text(.Ok(if picture.len() == 0 { .None } else { .Some(picture) }), "Event $token picture key"), option_keys, hidden: event.hidden
+        picture: key_text(.Ok(if picture.len() == 0 { .None } else { .Some(picture) }), "Event $token picture key"), option_keys, hidden: event.hidden, report: event.report
     }
 }
 fn Content.is_ace_event(own: Content, token: str) -> bool fails { content.Refused } {

@@ -52,7 +52,8 @@ test "the designer opens saved and previously unnamed copies by identity at thei
     let d = State.of(.Division, subject, 80, true)
     assert d.follow(subject, "r", 1, designs, 80, true, .Some(design_key(designs[0])))
     assert d.hour == 60 && d.seen.sub_view == .Some(own) && d.seen.copies.len() == 1
-    assert d.seen.copies[0].symbol == .Some(11) && s.seen.copies[0].symbol is .None
+    assert d.seen.copies[0].division_edit == d.seen.sub_view && s.seen.copies[0].division_edit is .None
+    assert d.seen.saved_key == .Some(d.seen.copies[0].key) && s.seen.saved_key is .None
 }
 
 test "starting an empty division keeps its base and hour but saves its own name and empty layout" {
@@ -107,6 +108,26 @@ test "a second click in a designer name moves the caret and clears or extends it
     assert s.press(.Region(0), .Some([26.0, 16.0]), PLAIN, two, true, 50) == .Changed && s.seen.name_caret == .Some(2)
 }
 
+test "a duplicate keeps its number through edits, saves and another duplication at this hour" {
+    let s = State.of(.Designer, "design:17", 50, true)
+    let _ = s.follow("design:17", "r", 1, [], 50, true)
+    let controls = [button("copy", .Duplicate), button("save", .Save)]
+    assert press(mut s, controls, 0) == .Changed
+    let changed = map.windows.equipment.Edit.read(s.seen.sub_view)?
+    assert changed.copy_number == 1
+    changed.shows_version = .Some(false)
+    s.seen.sub_view = .Some(changed.design_text())
+    let .Save(saved) = press(mut s, controls, 1) else { assert false; return }
+    s.saved(saved.clone(), true)
+    s.settle()
+    assert map.windows.equipment.Edit.read(s.seen.saved_edit)? == changed
+    assert press(mut s, controls, 0) == .Changed
+    assert map.windows.equipment.Edit.read(s.seen.sub_view)?.copy_number == 2
+    let plain = map.windows.host.WindowView {}
+    assert map.windows.equipment.Edit.read(s.versions[0].duplicate(plain, 50))?.copy_number == 2
+    assert map.windows.equipment.Edit.read(s.versions[0].duplicate(plain, 51))?.copy_number == 1
+}
+
 test "a copy is begun, named, saved and taken back" {
     let s = State.of(.Designer, "design:17", 50, true)
     assert s.follow("design:17", "r", 1, [], 50, true) == false && s.hour == 50 && s.version() == .Some((0u64, 0u64))
@@ -144,6 +165,23 @@ test "a copy is begun, named, saved and taken back" {
     assert press(mut s, regions, 5) is .Retarget(subject) && app.details.template_of(subject) == .Some(9)
 }
 
+fn State.position(s: State, list: str) -> f32 { if s.seen.scroll.find_index({ own => own.0 == list }) is .Some(at) { s.seen.scroll[at].1 } else { 0.0 } }
+
+test "a bottom-up list can scroll to its first pixel in a single turn" {
+    let s = State.of(.Organisation, "mio:3", 50, false)
+    let regions = [part("list", .List, 100.0, [0.0, 0.0, 90.0, 80.0])]
+    assert s.key(regions, .Some(0), .Home) && s.seen.scroll == [("list", 0.0f32)]
+}
+
+test "a designer grid uses wheel distance independently of its arrow step" {
+    let s = State.of(.Organisation, "mio:3", 50, false)
+    let scroll = map.windows.host.Scroll { list: "choices", is_vertical: true, at: 0.0, range: 231.0, step: 10.0, page: 5.0, part: .List, wheel: .Some(45.0) }
+    let regions = [map.windows.host.Region { path: "choices", rect: [0.0, 0.0, 90.0, 50.0], scroll: .Some(scroll) }]
+    assert s.wheel(regions, .Some(0), -2.0) && s.position("choices") == 90.0
+    assert s.wheel(regions, .Some(0), -12.0) && s.position("choices") == 231.0
+    assert s.key(regions, .Some(0), .Down) && s.position("choices") == 10.0
+}
+
 test "lists follow the wheel, the keys and their thumb" {
     let s = State.of(.Organisation, "mio:3", 50, false)
     let regions = [part("list", .List, 100.0, [0.0, 0.0, 90.0, 80.0]), part("up", .Step(-1), 100.0, [90.0, 0.0, 10.0, 10.0]), part("track", .Track, 100.0, [90.0, 10.0, 10.0, 60.0]), part("thumb", .Thumb { travel: 60, thumb: 20 }, 100.0, [90.0, 30.0, 10.0, 20.0])]
@@ -155,11 +193,21 @@ test "lists follow the wheel, the keys and their thumb" {
     // A press on the track goes a page towards the pointer.
     assert s.press(.Region(2), .Some([95.0, 15.0]), PLAIN, regions, true, 50) == .Changed && s.position("list") == 20.0
     assert s.press(.Region(2), .Some([95.0, 65.0]), PLAIN, regions, true, 50) == .Changed && s.position("list") == 180.0
-    // The thumb has 40 pixels of room for a range of 300.
-    assert s.press(.Region(3), .Some([95.0, 40.0]), PLAIN, regions, true, 50) == .Nothing && s.pull([95.0, 48.0], regions) && s.position("list") == 160.0
+    // A thumb 20 pixels along its 60 pixels of travel still moves five units per pixel.
+    assert s.press(.Region(3), .Some([95.0, 40.0]), PLAIN, regions, true, 50) == .Nothing && s.pull([95.0, 48.0], regions) && s.position("list") == 140.0
+    assert s.pull([95.0, 28.0], regions) && s.position("list") == 40.0
     assert s.pull([95.0, 900.0], regions) && s.position("list") == 300.0
     s.let_go()
     assert !s.pull([95.0, 40.0], regions) && [own is .Region(1) for own in control_stops(regions, true)] == [false, false, true] && can_drag(regions[0]) == false
+}
+
+test "pulling a rounded thumb to the top reveals the entire first row" {
+    let s = State.of(.Organisation, "mio:3", 50, false)
+    let regions = [part("thumb", .Thumb { travel: 60, thumb: 20 }, 102.0, [90.0, 30.0, 10.0, 20.0])]
+    assert s.press(.Region(0), .Some([95.0, 40.0]), PLAIN, regions, true, 50) == .Nothing
+    assert !s.pull([99.0, 40.0], regions) && s.seen.scroll.is_empty()
+    assert s.pull([95.0, 20.0], regions) && s.position("list") == 0.0
+    assert s.pull([95.0, 40.0], regions) && s.position("list") == 102.0
 }
 
 test "a right click can remove a design team without opening the roster or activating another control" {

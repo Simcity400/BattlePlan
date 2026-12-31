@@ -13,6 +13,7 @@ pub struct Groups {
 pub struct Group {
     priv token: content.parser.Token
     pub name: Vec<u8>
+    pub icon: Vec<u8>
     pub description: Vec<u8>
     pub members: Vec<Vec<u8>>
 }
@@ -64,11 +65,13 @@ priv fn Groups.read_file(mut groups: Groups, words: content.script.Vocabulary, b
             groups.misreads.push("$path: equipment group ${content.script.native.lossy(name)} is declared again, which the group reader reports and skips, keeping the first")
             continue
         }
-        let group = Group { token, name, description: [], members: [] }
+        let group = Group { token, name, icon: [], description: [], members: [] }
         if item.value.items() is .Some(fields) {
             for field in fields {
                 if field.keyword_is("equipment_type") && field.value.items() is .Some(members) {
                     for member in members { group.members.push(if member.value.scalar() is .Some(text) { text.to_vec() } else { [] }) }
+                } else if field.keyword_is("icon") {
+                    group.icon = field.value.read_string() ?? ['{']
                 } else if field.keyword_is("description") {
                     group.description = field.value.read_string() ?? ['{']
                 }

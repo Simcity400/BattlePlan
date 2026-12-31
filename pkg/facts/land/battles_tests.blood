@@ -305,10 +305,21 @@ test "point 108: battle unnamed in first run gets numbered in later run when pla
     facts.sweep.Sweep.end(mut sweep0, 1010)
     let before = BattleSweep.found(move sweep0)
     let after = battles_in(1, [BattleScene { hour: 1010 }], 1020)
-    let found = [run_with(0, before), run_with(1, after)]
+    let found: Vec<facts.all.Found> = [run_with(0, before), run_with(1, after)]
     provide { facts.kit.Plain(.Ok(12)) } {
         found[0].battle_join = joined_battles(found, 0, 1000, .None)
         if facts.all.lent(found[0].battle_join) is .Some(j0) { assert j0.numbers[0].from == std.i32.MAX }
+        // Before the place is known the log asks again at each readable hour.
+        let runs = [facts.kit.RunHours { run: 0, first: 1000, from: 1000, last: 1010 }]
+        let places: Vec<u64> = [0]
+        let log = facts.all.FoundLog { dataset: .LandBattlesLog, found: found.view_of(), places: places.view_of() }
+        let ask = facts.kit.PageAsk { limit: 1, tells_changes: true }
+        let birth = log.page(runs, [], ask, record.file.RunHour { run: 0, hour: 1000 }, .None)
+        let later = log.page(runs, [], ask, record.file.RunHour { run: 0, hour: 1008 }, .None)
+        assert birth.rows[0].amended.is_none() && !birth.answer.held.holds(1001)
+        assert later.rows[0].amended == .Some(1008) && !later.answer.held.holds(1009)
+        let gap = log.page(runs, [], ask, record.file.RunHour { run: 0, hour: 1014 }, .None)
+        assert gap.rows[0].amended == .Some(1010)
         let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1010 }, shown: 1010 }
         let .Some(join) = joined_battles(found, 1, 1010, .Some(way)) else { assert false; return }
         found[1].battle_join = .Some(join)
@@ -690,6 +701,31 @@ test "a battle begun in the exact load hour and absent after the load vanishes i
         chain[2].battle_join = .Some(join2)
         assert number_at_hour(chain, 2, 0, 1015) == .Some(2)
     }
+}
+
+test "a run with no readable hour cannot renumber battles in the gap before the next load" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let first = battles_of(0, [(79, 1005, std.i32.MAX), (80, 1006, 1007)], 1009)
+        let dark = battles_in(1, [BattleScene { hour: 1010, readable: false }], 1011)
+        let last = battles_in(2, [BattleScene { hour: 1015, is_on: false }], 1016)
+        let found: Vec<facts.all.Found> = [run_with(0, first), run_with(1, dark), run_with(2, last)]
+        let start = facts.all.RunSpan { first: 1000, last: 1009, ends: true }
+        let middle = facts.all.RunSpan { first: 1010, last: 1011, ends: true }
+        let end = facts.all.RunSpan { first: 1015, last: 1016, ends: true }
+        let log = facts.all.Dataset.LandBattlesLog
+        log.join_log(mut found, 0, start, .None)
+        log.join_log(mut found, 1, middle, .Some(facts.all.GoesOn { before: 0, hours: start, seam: facts.kit.Seam { last: 1009, first: 1010, handed: 1009 }, shown: 1009 }))
+        assert number_at_hour(found, 0, 1, 1011) == .Some(2)
+        assert number_at_hour(found, 0, 1, 1014) == .Some(2)
+        log.join_log(mut found, 2, end, .Some(facts.all.GoesOn { before: 1, hours: middle, seam: facts.kit.Seam { last: 1011, first: 1015, handed: 1011 }, shown: 1011 }))
+        assert number_at_hour(found, 0, 1, 1015) == .Some(1)
+    }
+}
+
+test "a battle lost during unreadable hours is no longer ongoing at the first readable hour" {
+    let found = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1001, readable: false }, BattleScene { hour: 1004, is_on: false }], 1005)
+    assert found.log.dark.len() == 1 && found.log.dark[0].last == 1003
+    assert found.log.amended.len() == 1 && found.log.amended[0].hour == 1004 && found.changes.at(0).result == RESULT_VANISHED
 }
 
 test "BattleJoin.memory counts begun, carried_numbers, origins, word_at, and called maps" {

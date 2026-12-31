@@ -120,7 +120,7 @@ fn casualty_bars(options: views.shared.Options, on: views.shared.Ground, is_butt
     let rows: Vec<widget.bars.BarRow> = []
     for at in 0..shown.len() {
         let own: view TollBar = shown[at]
-        let row = widget.bars.BarRow { key: own.key.clone(), name: value.relabelled(own.who.name, labels[at]), paint: own.who.paint, art: own.who.art.clone(), country: .Some(plain_tag(own.key.text, own.tag)) }
+        let row = widget.bars.BarRow { key: own.key.clone(), name: value.relabelled(own.who.name, labels[at]), paint: own.who.paint, art: own.who.art.clone(), country: plain_tag(own.key.text, own.tag) }
         if is_butterfly {
             row.left = .Some(own.taken.clone())
             row.right = .Some(own.dealt.clone())

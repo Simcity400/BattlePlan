@@ -67,6 +67,11 @@ fn FoundLog.every(source: FoundLog, runs: [facts.kit.RunHours], ask: facts.kit.P
 }
 /// The page. The app counts a hidden row, and its place on the page stays empty; among the rows that are looked through it is not counted.
 fn FoundLog.page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {
+    let page = source.rows_on_page(runs, loads, ask, at, every)
+    if source.dataset is .LandBattlesLog { facts.land.date_battles(source.found, mut page) }
+    page
+}
+priv fn FoundLog.rows_on_page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {
     if !ask.only.is_empty() { return facts.kit.page_with(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), facts.kit.pick_named(source, runs, at.hour, ask.filter, ask.only)) }
     if every is .Some(_) { return facts.kit.page_of(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), every) }
     let picked = facts.kit.pick(source, runs, at.hour, ask.filter, ask.offset, ask.limit.to_u64())
@@ -77,7 +82,7 @@ fn FoundLog.page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask
 
 /// Whether `given` is a complete cached page that answers `question` at `hour` of `line`.
 priv fn is_held_page(given: GivenPage, question: PageQuestion, line: u64, hour: i32) -> bool {
-    !given.is_part && !given.of_part && !given.by_newest && given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line && given.ask == question.ask && given.page.answer.held.holds(hour)
+    !given.is_part && given.of_part.is_none() && !given.by_newest && given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line && given.ask == question.ask && given.page.answer.held.holds(hour)
 }
 
 /// Whether a log page already held in `answers` answers `question` at `hour` of `line` without reading findings.
@@ -161,7 +166,8 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
         let runs = runs_of(question.dataset, line, question.hour ?? hour, question.ask.carried_only)
         // While the whole log is not there, the part of it that is about those whom the page shows.
         let part = part_of_page(all_found, question, line.id, runs)
-        let of_part = part is .Some(_)
+        let number: Option<u64> = if part is .Some(own) { .Some(own.number) } else { .None }
+        let of_part = number.is_some()
         let found: [Found] = if part is .Some(own) { own.found.view_of() } else { all_found }
         let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
         let at = record.file.RunHour { run: if runs.is_empty() { 0 } else { runs[answering(runs)].run }, hour: question.hour ?? hour }
@@ -171,7 +177,7 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
             let given: view GivenPage = out.pages[place]
             // The rest of a page that was given in part is there, or whoever was at it has been stopped.
             let is_over = ready && given.is_part && (!out.searches.awaits_rest || out.searches.has(question, line.id, at.hour))
-            if !is_over && given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line.id && given.ask == question.ask && (given.of_part == of_part || is_still_part(all_found, given)) && given.page.answer.held.holds(at.hour) {
+            if !is_over && given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line.id && given.ask == question.ask && (given.of_part == number || (!of_part && is_still_part(all_found, given))) && given.page.answer.held.holds(at.hour) {
                 out.pages[place].page.answer.at = at
                 out.pages[place].is_new = false
                 out.pages[place].is_waiting = false
@@ -187,7 +193,7 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
                     let SearchedPage { page, book, moments, is_whole, is_part, is_told, .. } = move own
                     let is_of_hour = page.answer.at.hour == at.hour || page.answer.held.holds(at.hour)
                     if is_of_hour { page.answer.at = at }
-                    out.put_page(place, question, line.id, false, move page, .Some(move book))
+                    out.put_page(place, question, line.id, false, .None, move page, .Some(move book))
                     out.pages[place].moments = move moments
                     out.pages[place].is_whole = is_whole
                     out.pages[place].is_part = is_part
@@ -225,7 +231,7 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
         let index = if of_part { facts.kit.NameBook.new() } else { out.lend_index(question.dataset) }
         // A country has thousands of construction projects late in a campaign, and an hour changes a few.
         let older: Option<OlderRows> = .None
-        if ready && question.dataset is .ConstructionLog && place < out.pages.len() && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && out.pages[place].of_part == of_part && (!of_part || out.pages[place].ask.filter == question.ask.filter) && !out.pages[place].page.answer.rows_kept.is_empty() {
+        if ready && question.dataset is .ConstructionLog && place < out.pages.len() && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && out.pages[place].of_part == number && (!of_part || out.pages[place].ask.filter == question.ask.filter) && !out.pages[place].page.answer.rows_kept.is_empty() {
             older = .Some(OlderRows.of(std.mem.replace(mut out.pages[place].page, no_page(question.dataset, at)), out.pages[place].ask.tells_changes))
         }
         let page: Result<facts.kit.Page, record.file.Refused> = if by_newest { .Ok(move early ?? no_page(question.dataset, at)) } else if ready && is_of_moments { try page_of_moments(on, kept, found, places, line, runs, loads, question.ask, at, mut out.known, mut laid, mut moments, mut index, brings) } else if ready { try page_of(on, kept, FoundLog { dataset: question.dataset, found, places: places.view_of(), older: lent(older) }, runs, loads, question.ask, at, mut out.known, mut laid, mut index, brings) } else { .Ok(no_page(question.dataset, at)) }
@@ -239,17 +245,15 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
                 if ready && !of_part && !by_newest && !index.is_empty() {
                     let seeded = index.some_of(own.answer, rows, at)
                     if !seeded.is_empty() {
-                        if place < out.pages.len() && out.pages[place].dataset == question.dataset && out.pages[place].by_newest == by_newest && out.pages[place].of_part == of_part && !out.pages[place].book.is_empty() {
+                        if place < out.pages.len() && out.pages[place].dataset == question.dataset && out.pages[place].by_newest == by_newest && out.pages[place].of_part == number && !out.pages[place].book.is_empty() {
                             seeded.take_from(out.pages[place].book, own.answer, rows, at)
                         }
                         book = .Some(move seeded)
                     }
                 }
                 if !of_part { out.index.push(LogIndex { dataset: question.dataset, book: move index }) }
-                if place < out.pages.len() && out.pages[place].of_part != of_part { out.pages[place].book = facts.kit.NameBook.new() }
-                out.put_page(place, question, line.id, by_newest, move own, move book)
+                out.put_page(place, question, line.id, by_newest, number, move own, move book)
                 out.pages[place].is_awaited = is_awaited
-                out.pages[place].of_part = of_part
                 out.pages[place].moments = move moments
                 out.pages[place].is_whole = is_whole && ready
                 out.pages[place].is_part = was_part
@@ -264,9 +268,9 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
 }
 /// Whether the part that a page was made of is still held. Then the page stays as it is in its hour, also once the whole log is there: that one shows the same rows, but numbers them otherwise.
 priv fn is_still_part(found: [Found], given: GivenPage) -> bool {
-    if !given.of_part { return false }
+    if given.of_part.is_none() { return false }
     let .Some(focus) = PageQuestion { dataset: given.dataset, ask: given.ask.clone() }.focus() else { return false }
-    has_part_for(found, given.dataset, given.line, focus)
+    part_for(found, given.dataset, given.line, focus) is .Some(part) && given.of_part == .Some(part.number)
 }
 /// The part that a page has to be made of, because the log is not there for every run.
 priv fn part_of_page(found: [Found], question: PageQuestion, line: u64, runs: [facts.kit.RunHours]) -> Option<view PartHeld> from { found } {
@@ -304,17 +308,19 @@ priv fn Answers.makes_itself(out: Answers, place: u64, question: PageQuestion, l
 /// Whether a page stands there of whose names some will never come.
 priv fn Answers.has_lost_rest(out: Answers, place: u64) -> bool { place < out.pages.len() && out.pages[place].is_part && !out.searches.awaits_rest }
 /// Puts a page at its place. `by_newest`: made of the newest rows alone, whose names are those of other places. `book`: the names of its rows where they are known; else those that stand there stay for as long as they hold.
-priv fn Answers.put_page(mut out: Answers, place: u64, question: PageQuestion, line: u64, by_newest: bool, move page: facts.kit.Page, move book: Option<facts.kit.NameBook>) {
+priv fn Answers.put_page(mut out: Answers, place: u64, question: PageQuestion, line: u64, by_newest: bool, number: Option<u64>, move page: facts.kit.Page, move book: Option<facts.kit.NameBook>) {
     out.hold_place(place, question, page.answer.at)
     // Other names are another page for whoever draws it.
-    let same = !out.pages[place].is_part && out.pages[place].dataset == question.dataset && out.pages[place].ask == question.ask && out.pages[place].page.shows_the_same(page)
+    let changed = out.pages[place].of_part != number || out.pages[place].by_newest != by_newest || out.pages[place].dataset != question.dataset || out.pages[place].line != line
+    let same = !changed && !out.pages[place].is_part && out.pages[place].ask == question.ask && out.pages[place].page.shows_the_same(page)
     if !same { out.made += 1 }
     page.answer.version = if same { out.pages[place].page.answer.version } else { out.made }
-    if out.pages[place].by_newest != by_newest || out.pages[place].dataset != question.dataset { out.pages[place].book = facts.kit.NameBook.new() }
-    if out.pages[place].line != line || out.pages[place].dataset != question.dataset || out.pages[place].ask != question.ask { out.pages[place].is_told = false }
+    if changed { out.pages[place].book = facts.kit.NameBook.new() }
+    if changed || out.pages[place].ask != question.ask { out.pages[place].is_told = false }
     if move book is .Some(own) { out.pages[place].book = move own }
     out.pages[place].dataset = question.dataset
     out.pages[place].ask = question.ask.clone()
+    out.pages[place].of_part = number
     out.pages[place].line = line
     out.pages[place].way = out.searches.way
     out.pages[place].page = move page
@@ -514,9 +520,13 @@ priv fn names_of_page(on: record.file.Recording, kept: record.hour.Kept, found: 
     let is_aside = aside is .Some(_)
     let laid = if is_aside { move aside ?? Laid.nothing() } else { out.lend_first() }
     let newest: Option<view NewestLog> = if out.pages[place].by_newest { newest_of(found, dataset, out.pages[place].line) } else { .None }
-    let focus: Option<Focus> = if out.pages[place].of_part { PageQuestion { dataset, ask: out.pages[place].ask.clone() }.focus() } else { .None }
+    let focus: Option<Focus> = if out.pages[place].of_part.is_some() { PageQuestion { dataset, ask: out.pages[place].ask.clone() }.focus() } else { .None }
     let part: Option<view PartHeld> = if focus is .Some(own) { part_for(found, dataset, out.pages[place].line, own) } else { .None }
-    let names = if part is .Some(own) { try name_with(on, kept, own.found, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, brings) } else if newest is .Some(own) { try name_with(on, kept, own.found, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, brings) } else { try name_with(on, kept, found, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, brings) }
+    let nobody: Vec<Found> = []
+    let source: view [Found] = if out.pages[place].of_part is .Some(number) {
+        if part is .Some(own) && own.number == number { own.found.view_of() } else { nobody.view_of() }
+    } else if newest is .Some(own) { own.found.view_of() } else { found }
+    let names = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, brings)
     if out.is_apart && names is .Ok(told) && told.await_worlds() { out.lacks_worlds = true; book.forget_awaited() }
     out.put_back(place, is_aside, move laid)
     out.pages[place].page.answer = move answer
@@ -525,7 +535,7 @@ priv fn names_of_page(on: record.file.Recording, kept: record.hour.Kept, found: 
 }
 /// Merges the names of `out.pages[place]` into the dataset's `LogIndex` so other pages, searches and names-ahead reuse them without re-naming.
 fn Answers.remember_in_index(mut out: Answers, place: u64, is_whole: bool) {
-    if place >= out.pages.len() || out.pages[place].of_part || out.pages[place].by_newest || out.pages[place].book.is_empty() { return }
+    if place >= out.pages.len() || out.pages[place].of_part.is_some() || out.pages[place].by_newest || out.pages[place].book.is_empty() { return }
     let dataset = out.pages[place].dataset
     let at = out.pages[place].page.answer.at
     let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[place].page.answer.keys.len()]

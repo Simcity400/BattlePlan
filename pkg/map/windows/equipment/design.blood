@@ -37,6 +37,10 @@ struct Design {
     names_group: Option<str>
     niche: Option<i32>
     company: Company
+    offer: Vec<(u64, i64)> = []
+    progress: Option<Result<(i32, i64), str>> = .None
+    /// Whether the company can be taken, in the game's words.
+    availability: Result<Option<str>, str> = .Ok(.None)
     /// None: this game has no such companies.
     teams: Option<Vec<Team>>
     /// Only a complete reading can rule out every company.
@@ -54,11 +58,13 @@ struct Design {
     mission_exclusions: Vec<(str, u32)>
     overweight: u32
     levels: Levels
+    /// The slot under the pointer.
+    pointed: Option<str> = .None
     stats: Stats
     figures: Option<Figures>
     manpower: Option<i32>
     build_cost: Option<i64>
-    conversion: Option<(i64, str)>
+    conversion: Option<Conversion>
     resources: Option<Vec<ResourceNeed>>
     unit: Option<Result<UnitPart, str>>
     sources: Result<Sources, str>
@@ -87,19 +93,25 @@ struct Design {
     /// Why the changed design can't be worked out.
     refusal: Option<str>
 }
-struct Step { down: Option<map.windows.host.Press>, up: Result<map.windows.host.Press, str> }
+struct Step {
+    down: Option<map.windows.host.Press>
+    up: Result<map.windows.host.Press, str>
+    tank: Option<UpgradeHints> = .None
+}
 
 /// Things that were worked out once and serve every change of the design.
 struct Kept {
+    /// The script tables that the companies' conditions asked for in vain.
+    lacking: script.effects.Describer
     units: Vec<(u32, UnitBonuses)>
     teams: Vec<(str, Vec<Team>, Vec<str>)>
-    grown: Vec<(str, Result<bool, str>)>
+    grown: Vec<(str, Result<Growth, str>)>
     tokens: Map<str, Option<u32>>
     ideas: Map<str, Result<IdeaText, str>>
     variants: Map<u64, Option<record.tables.domains.economy.VariantDefinitionRow>>
     allowances: content.names.equipment.KnownAllowances
 }
-fn Kept.nothing() -> Kept { Kept { units: [], teams: [], grown: [], tokens: Map.new(), ideas: Map.new(), variants: Map.new(), allowances: content.names.equipment.KnownAllowances.nothing() } }
+fn Kept.nothing() -> Kept { Kept { lacking: script.effects.Describer.new(), units: [], teams: [], grown: [], tokens: Map.new(), ideas: Map.new(), variants: Map.new(), allowances: content.names.equipment.KnownAllowances.nothing() } }
 /// The tokens of words. All that were not asked for yet are looked for together.
 fn Kept.numbers_of(mut kept_: Kept, site: Site, names: [str]) -> Vec<Option<u32>> {
     let wanted: Vec<str> = []
@@ -324,14 +336,11 @@ fn Site.company_id(site: Site) -> Option<u64> {
 }
 priv fn Site.recorded_company(site: Site) -> Company {
     let .Some(id) = site.company_id() else { return .None }
-    let traits: Option<i32> = .None
-    if site.hour.stats is .Ok(.Some(row)) && row.organisation != 0 && row.organisation_trait_count >= 0 { traits = .Some(row.organisation_trait_count) }
-    if traits is .None && site.hour.state() is .Some(state) && state.design_team != 0 && state.design_team_traits >= 0 { traits = .Some(state.design_team_traits) }
     let read: Result<Option<record.tables.domains.economy.IndustrialOrganisationRow>, content.Refused> = try witnessed(site.given.frame, id)
     match read {
-        .Ok(.Some(row)) => .Known(CompanyLook.of(site, row, traits))
-        .Ok(.None) => .Unknown { id, traits, why: "Not recorded: manufacturer #$id is absent from IndustrialOrganisations at this hour." }
-        .Err(why) => .Unknown { id, traits, why: "Not recorded: IndustrialOrganisations is unavailable at this hour (${why.why})." }
+        .Ok(.Some(row)) => .Known(CompanyLook.of(site, row))
+        .Ok(.None) => .Unknown { why: "Not recorded: manufacturer #$id is absent from IndustrialOrganisations at this hour." }
+        .Err(why) => .Unknown { why: "Not recorded: IndustrialOrganisations is unavailable at this hour (${why.why})." }
     }
 }
 /// The recorded module of each slot that is known.
@@ -363,7 +372,6 @@ fn Site.edited(site: Site, recorded: Design, edit: Edit, paid: Edit, with_teams:
     }
     if edit.niche is .Some(own) { design.niche = .Some(own) }
     design.shows_version = edit.shows_version ?? design.shows_version
-    if edit.is_automatic is .Some(own) { design.is_automatic = .Some(own) }
     design.categories = site.categories_with(edit, design.recorded, is_licensed)
 
     let recorded_flags = hour.design.classifier_flags
@@ -379,23 +387,35 @@ fn Site.edited(site: Site, recorded: Design, edit: Edit, paid: Edit, with_teams:
     }
     let archetype_token = site.archetype_token(design.at, mut kept_)
 
+    let loses_company = false
     if hour.state() is .Some(state) && site.has_dlc(game.values.native.dlc_feature.ARMS_AGAINST_TYRANNY) {
-        site.change_company(mut design, state.design_team, changes_role, with_teams, mut kept_)
+        let is_lost = site.change_company(mut design, state.design_team, changes_role, with_teams, mut kept_)
+        loses_company = is_lost
         if design.company is .None && edit.menu is .None && edit.pick is .None && !edit.is_role_list_open {
             let eligible: Option<bool> = try site.has_team(design.at)
             design.no_eligible_team = eligible == .Some(false)
         }
     }
     let grown: Result<bool, str> = .Ok(false)
-    let can_be_raised: Result<bool, str> = if kind.is_modular() { .Ok(false) } else { kept(try site.can_be_raised(recorded)) }
-    if design.edit.team is .Some(_) { grown = .Ok(true) } else if design.teams is .Some(_) || !kind.is_modular() && can_be_raised != .Ok(true) { grown = site.has_grown(design.key, mut kept_) }
+    let can_be_raised: Result<bool, str> = if kind.is_modular() { .Ok(false) } else { kept(try site.can_be_raised(recorded, unlocked_only)) }
+    if design.edit.team is .Some(_) { grown = .Ok(true) } else if loses_company { grown = .Ok(false) } else if design.teams is .Some(_) || !kind.is_modular() && can_be_raised != .Ok(true) {
+        match site.current_offer(design.key, mut kept_) {
+            .Ok(offer) => {
+                grown = .Ok(offer.changed)
+                design.offer = offer.stats.clone()
+                design.progress = offer.progress.clone()
+                design.availability = offer.availability.clone()
+            }
+            .Err(why) => { grown = .Err(why.clone()) }
+        }
+    }
     if design.teams is .Some(_) && design.edit.team is .None { design.renewable = match grown { .Ok(changes) => .Ok(if changes { site.company_id() } else { .None }), .Err(why) => .Err(why.clone()) } }
     if kind == .Tank && family_archetype(database, hour.at) is .Some(base) { design.archetype = base }
 
     let made: Result<Ingredients, str> = if role is .Err(why) { .Err(why.clone()) } else { kept(try site.ingredients(design, mut kept_)) }
-    if kind.is_modular() && made is .Ok(target) { match (try site.conversion(design, target, mut kept_)) { .Ok(cost) => { design.conversion = cost }, .Err(why) => design.warnings.push("Conversion cost: ${why.why}") } }
     design.sources = match made { .Ok(own) => kept(try site.sources_of(design.at, own)), .Err(why) => .Err(why.clone()) }
-    design.save = if role is .Err(why) { .Err(why.clone()) } else { kept(try site.save_cost_of(design, archetype_token, mut kept_)) }
+    let saving = site.saving(design, archetype_token)
+    design.save = if role is .Err(why) { .Err(why.clone()) } else { kept(try site.save_cost_of(design, saving, archetype_token, mut kept_)) }
     if !kind.is_modular() {
         let has_dlc: Result<bool, str> = match hour.dlc_mask { .Ok(mask) => .Ok(mask & game.values.native.dlc_feature.ARMS_AGAINST_TYRANNY != 0), .Err(why) => .Err("the recording's DLC, which the upgrade designer's Save label turns on ($why)") }
         design.upgrade_save = .Some(kept(try upgrade_save(can_be_raised, grown, has_dlc)))
@@ -413,12 +433,13 @@ fn Site.edited(site: Site, recorded: Design, edit: Edit, paid: Edit, with_teams:
             design.refusal = .Some(why.clone())
         }
     }
+    if kind.is_modular() && made is .Ok(target) { match (try site.conversion(design, target, mut kept_)) { .Ok(cost) => { design.conversion = cost }, .Err(why) => design.warnings.push("Conversion cost: ${why.why}") } }
     if unlocked_only && (design.edit.pick is .Some(_) || kind == .Tank && design.edit.is_role_list_open) {
         design.unlocked = .Some(kept(try site.unlocked_modules()))
     }
     if kind.is_modular() { site.validate_design(mut design, mut kept_.allowances) }
-    if kind.is_modular() && !is_licensed && design.edit.pick is .None && design.edit.menu is .None && !design.edit.is_role_list_open { design.newer = .Some(kept(try site.newer_modules(design))) }
-    site.set_steps(mut design, unlocked_only)
+    if kind.is_modular() && !is_licensed { design.newer = .Some(kept(try site.newer_modules(design))) }
+    site.set_steps(mut design, saving, unlocked_only)
     if kind == .Ship { design.naval = .Some(site.seaworthy(design)) }
     design
 }
@@ -486,7 +507,7 @@ priv fn Site.validate_design(site: Site, mut design: Design, mut known_: content
     }
     let texts = site.given.given.texts
     let issues = ""
-    let forbidden = site.forbidden_tank_role(design)
+    let forbidden = has_forbidden_role(site.database, site.hour.kind, if site.hour.kind == .Tank { site.hour.at } else { design.at }, design.modules, design.categories)
     if forbidden {
         let key = role_key(texts, site.words(), design.categories, design.archetype)
         issues = said(texts, "ILLEGAL_EQUIPMENT_CATEGORY", [("ROLE", .Text(text_or_key(texts, key)))])
@@ -511,7 +532,7 @@ priv fn Site.validate_design(site: Site, mut design: Design, mut known_: content
 }
 
 /// The categories of a design after its changes: a tank takes the chosen role, a plane the one that its first weapon gives it.
-priv fn Site.categories_with(site: Site, edit: Edit, recorded: std.BTreeMap<str, str>, is_licensed: bool) -> u64 {
+fn Site.categories_with(site: Site, edit: Edit, recorded: std.BTreeMap<str, str>, is_licensed: bool) -> u64 {
     let (hour, database) = (site.hour, site.database)
     let own = hour.design.classifier_flags
     if hour.kind == .Tank { return if !is_licensed && edit.role is .Some(role) { role } else { own } }
@@ -543,13 +564,15 @@ fn selected(design: Design, id: u64) -> u64 fails { content.Refused } {
     if design.teams is .Some(teams) && teams.find_index({ team => team.id == id }) is .Some(at) { return at }
     fail refused("MIO $id is unavailable for this equipment at the recorded hour")
 }
-priv fn Site.change_company(site: Site, mut design: Design, recorded_team: u64, changes_role: bool, with_teams: bool, mut kept_: Kept) {
+/// Answers whether another role costs the design its company. RefreshOrganisationLink looks whether the company still designs such equipment. If so the design keeps the very bonuses it was
+/// saved with, whatever the company would give today; if not, company and bonuses go.
+priv fn Site.change_company(site: Site, mut design: Design, recorded_team: u64, changes_role: bool, with_teams: bool, mut kept_: Kept) -> bool {
     let teams: Vec<Team> = []
-    if with_teams || changes_role && recorded_team != 0 {
+    if with_teams {
         let at = kept_.teams.find_index({ own => own.0 == design.key })
         if at is .None {
             let notes: Vec<str> = []
-            let made = site.teams_for(design.key, mut notes)
+            let made = site.teams_for(design.key, mut notes, mut kept_.lacking)
             kept_.teams.push((design.key.clone(), made, notes))
         }
         let place = at ?? kept_.teams.len() - 1
@@ -558,28 +581,39 @@ priv fn Site.change_company(site: Site, mut design: Design, recorded_team: u64, 
     }
     design.teams = .Some(teams)
     let is_unchanged = recorded_team == 0
-    if !is_unchanged && !changes_role && (try selected(design, recorded_team)) is .Ok(at) && design.teams is .Some(all) { is_unchanged = site.matches_recorded(all[at]) }
+    if !is_unchanged && !changes_role && (try selected(design, recorded_team)) is .Ok(at) && design.teams is .Some(all) { is_unchanged = (try site.matches_recorded(all[at].stats)) is .Ok(true) }
     if is_unchanged {
         design.unchanged_team = .Some(recorded_team)
         if design.edit.team == design.unchanged_team { design.edit.team = .None }
     }
-    let wanted: Option<u64> = if design.edit.team is .Some(id) { .Some(id) } else if changes_role { .Some(recorded_team) } else { .None }
-    let .Some(id) = wanted else { return }
+    let .Some(id) = design.edit.team else {
+        if !changes_role || recorded_team == 0 { return false }
+        let keeps = try site.designs(recorded_team, design.at)
+        if keeps is .Ok(true) { return false }
+        design.company = match keeps { .Err(why) => .Unknown { why: why.why.clone() }, .Ok(_) => .None }
+        return design.company is .None
+    }
     design.company = .None
-    if id == 0 { return }
+    if id == 0 { return false }
     match (try selected(design, id)) {
-        .Ok(at) => if design.teams is .Some(all) { design.company = .Known(all[at].look.clone()) }
+        .Ok(at) => if design.teams is .Some(all) {
+            design.company = .Known(all[at].look.clone())
+            design.offer = all[at].stats.clone()
+            design.progress = .Some(progress_of(all[at].size, all[at].share))
+            design.availability = all[at].availability.clone()
+        }
         .Err(why) => design.warnings.push(why.why.clone())
     }
+    false
 }
-priv fn Site.has_grown(site: Site, key: str, mut kept_: Kept) -> Result<bool, str> {
+priv fn Site.current_offer(site: Site, key: str, mut kept_: Kept) -> Result<Growth, str> {
     if kept_.grown.find_index({ own => own.0 == key }) is .Some(at) { return kept_.grown[at].1.clone() }
-    let made = kept(try site.company_has_grown(key))
+    let made = kept(try site.growth(key, mut kept_.lacking))
     kept_.grown.push((key.clone(), made.clone()))
     made
 }
 /// Whether any level of the recorded design can be raised.
-priv fn Site.can_be_raised(site: Site, recorded: Design) -> bool fails { content.Refused } {
+priv fn Site.can_be_raised(site: Site, recorded: Design, unlocked_only: bool) -> bool fails { content.Refused } {
     match recorded.levels {
         .Unknown { why, .. } => fail refused(why)
         .Known { entries, unspelled } => {
@@ -589,7 +623,12 @@ priv fn Site.can_be_raised(site: Site, recorded: Design) -> bool fails { content
                     if undecided is .None { undecided = .Some("the level of the upgrade $key, which the recording does not hold") }
                     continue
                 }
-                match (try can_raise(site.database.upgrade_design(key), own, site.hour.researched)) {
+                let upgrade = site.database.upgrade_design(key)
+                if !unlocked_only && upgrade is .Some(found) {
+                    if own < (found.max_level ?? 0) { return true }
+                    continue
+                }
+                match (try can_raise(upgrade, own, site.hour.researched)) {
                     .Ok(true) => return true
                     .Ok(false) => ()
                     .Err(why) => if undecided is .None { undecided = .Some("whether the upgrade $key can be raised (${why.why})") }
@@ -626,10 +665,13 @@ priv fn Site.ingredients(site: Site, design: Design, mut kept_: Kept) -> Ingredi
         }
     }
     let team: Option<Vec<(u64, i64)>> = .None
-    let wanted: Option<u64> = if design.edit.team is .Some(id) { .Some(id) } else if design.teams is .Some(_) && design.categories != site.hour.design.classifier_flags && state.design_team != 0 { .Some(state.design_team) } else { .None }
-    if wanted is .Some(id) {
+    if design.edit.team is .None && design.categories != site.hour.design.classifier_flags && state.design_team != 0 {
+        if design.company is .Unknown { why } { fail refused(why) }
+        if design.company is .None { team = .Some([]) }
+    }
+    if design.edit.team is .Some(id) {
         team = .Some([])
-        if id != 0 || design.edit.team is .None {
+        if id != 0 {
             let at = selected(design, id)?
             if design.teams is .Some(all) { team = .Some(all[at].stats.clone()) }
         }
@@ -771,8 +813,8 @@ priv fn Site.plain_values(site: Site, design: Design, recorded: Design, mut kept
     if applied is .Ok(_) { .Some(plain.stats.others) } else { .None }
 }
 
-/// What it costs to save the design with its changes.
-priv fn Site.save_cost_of(site: Site, design: Design, archetype_token: u32, mut kept_: Kept) -> i64 fails { content.Refused } {
+/// The starting and current levels are shared by Save and the upgrade buttons.
+priv fn Site.saving(site: Site, design: Design, archetype_token: u32) -> Saving {
     let (hour, database) = (site.hour, site.database)
     let equipment: view content.names.equipment.Equipment = database.equipment[design.at]
     let unresolved: std.BTreeMap<str, str> = std.BTreeMap.new()
@@ -803,17 +845,22 @@ priv fn Site.save_cost_of(site: Site, design: Design, archetype_token: u32, mut 
         }
     }
     let archetype = if equipment.archetype is .Some(at) && (try database.equipment[at].name_str()) is .Ok(name) { name } else { site.word(archetype_token) ?? "" }
-    let is_licensed = hour.design.origin_link > 0 && hour.design.origin_link <= std.i32.MAX.to_u32()
+    let is_licensed = site.is_licensed()
+    Saving { slots, unresolved, upgrades, upgrades_missing, changes_levels: design.edit.levels != design.paid.levels, is_licensed, category: design.categories, archetype }
+}
+/// What it costs to save the design with its changes.
+priv fn Site.save_cost_of(site: Site, design: Design, saving: Saving, archetype_token: u32, mut kept_: Kept) -> i64 fails { content.Refused } {
+    let (hour, database) = (site.hour, site.database)
+    let equipment: view content.names.equipment.Equipment = database.equipment[design.at]
     let proof: view content.layers.reach.Catalogue = site.given.files.withheld
     if !proof.is_clear() {
         site.equipment_for(design.at)?
-        for (_, before, after) in slots {
+        for (_, before, after) in saving.slots {
             if before is .Some(name) { proof.key(name)? }
             if after is .Some(name) { proof.key(name)? }
         }
-        for (name, _, _) in upgrades { proof.key(name)? }
+        for (name, _, _) in saving.upgrades { proof.key(name)? }
     }
-    let saving = Saving { slots, unresolved, upgrades, upgrades_missing, changes_levels: design.edit.levels != design.paid.levels, is_licensed, category: design.categories, archetype }
     let token: Option<u32> = .None
     if (try equipment.name_str()) is .Ok(name) { token = if site.word(hour.design.equipment_token) is .Some(word) && std.text.eq_ignore_ascii_case(word, name) { .Some(hour.design.equipment_token) } else { kept_.numbers_of(site, [name])[0] } }
     let costs = Costs { site, equipment: [token, if archetype_token != 0 { .Some(archetype_token) } else { .None }] }
@@ -926,7 +973,7 @@ priv fn Site.newer_modules(site: Site, design: Design) -> bool fails { content.R
     false
 }
 /// Where the buttons beside the levels lead. The older designers can't take back what was recorded.
-priv fn Site.set_steps(site: Site, mut design: Design, unlocked_only: bool) {
+priv fn Site.set_steps(site: Site, mut design: Design, saving: Saving, unlocked_only: bool) {
     let entries: Vec<(str, Option<u8>)> = if design.levels is .Known { entries: own, .. } { own.clone() } else { [] }
     let researched: Option<Result<std.BTreeSet<str>, str>> = if unlocked_only { .Some(site.hour.researched.clone()) } else { .None }
     for (key, level) in entries {
@@ -941,7 +988,11 @@ priv fn Site.set_steps(site: Site, mut design: Design, unlocked_only: bool) {
             .Ok(last) => .Ok(design.edit.level_press(name, before, own, last))
             .Err(why) => .Err(why.why.clone())
         }
-        design.steps.insert(name, Step { down, up })
+        let step = Step { down, up }
+        if site.hour.kind == .Tank && upgrade is .Some(found) {
+            step.tank = .Some(site.tank_hints(saving, found, name, own, step, unlocked_only, mut design.warnings))
+        }
+        design.steps.insert(name, step)
     }
 }
 

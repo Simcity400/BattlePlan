@@ -94,7 +94,7 @@ priv fn lead(on: record.file.Recording, kept: record.hour.Kept, run: record.file
         for steps in move record.hour.steps(on, kept, wishes, run.directory.run, hour, last) {
             let table = own[next]
             next += 1
-            let made = leg_of(on, kept, requests[table].table, move steps)?
+            let made = leg_of(on, kept, requests[table].table, move steps) catch { why => { out.read_failed(why, false)?; .None } }
             match move made { .Some(leg) => legs[table].push(move leg), .None => torn.push(table) }
         }
     }
@@ -103,8 +103,7 @@ priv fn lead(on: record.file.Recording, kept: record.hour.Kept, run: record.file
         out.note_read(told.lost, told.unread, told.is_damaged)
         for (from, end) in told.hours {
             for steps in move record.hour.steps(on, kept, [wish_for(run.directory, requests[table], from, end)], run.directory.run, from, end) {
-                let made = leg_of(on, kept, requests[table].table, move steps)?
-                // It was there a moment ago.
+                let made = leg_of(on, kept, requests[table].table, move steps) catch { why => { out.read_failed(why, true)?; continue } }
                 match move made { .Some(leg) => legs[table].push(move leg), .None => out.lost = true }
             }
         }
@@ -146,10 +145,10 @@ priv fn wish_for(run: record.file.RunDirectory, request: DrawRequest, first: i32
     }
     record.hour.Wish { table: .Recorded(request.table.table), fields, rows: if request.rows is .Some(range) { record.hour.Which.Between { first: range.first, last: range.last } } else { record.hour.Which.All } }
 }
-/// What was read of `wish_for`, or nothing when it could not be read. Fails when the recording was written anew.
+/// What was read of `wish_for`, or nothing if the table is absent. Keep the reason for a failed read.
 priv fn leg_of(on: record.file.Recording, kept: record.hour.Kept, wanted: facts.kit.Wanted, move steps: record.hour.Steps) -> Option<Leg> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     if steps.start.standing is .Unreadable(damage) {
-        if damage.why is .Some(why) && why is .Superseded { .. } { fail why.clone() }
+        if damage.why is .Some(why) { fail why.clone() }
         return .None
     }
     let record.hour.Steps { start, through, alive, read, columns, .. } = move steps
@@ -167,11 +166,7 @@ priv fn leg_of(on: record.file.Recording, kept: record.hour.Kept, wanted: facts.
     }
     let first = start.at.hour
     let cells = facts.kit.TableAt.nothing(wanted.table, .Unavailable)
-    let put = try facts.kit.table_of(on, kept, wanted, move start, mut cells)
-    if put is .Err(why) {
-        if why is .Superseded { .. } { fail why }
-        return .None
-    }
+    let _ = facts.kit.table_of(on, kept, wanted, move start, mut cells)?
     cells.show_only(wanted.fields)
     .Some(Leg { first, last: through, cells, changes })
 }

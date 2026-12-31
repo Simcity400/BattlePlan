@@ -241,7 +241,6 @@ pkg/map/windows/controls/controls_tests.blood conditional_assert 1
 pkg/map/windows/controls/controls_view.blood silent_catch 2
 pkg/map/windows/division/division_tests.blood assertless_test 1
 pkg/map/windows/division/division_tests.blood silent_catch 1
-pkg/map/windows/division/menus.blood clone_in_loop 1
 pkg/map/windows/equipment/equipment_tests.blood conditional_assert 1
 pkg/map/windows/equipment/files.blood silent_catch 4
 pkg/map/windows/equipment/hour.blood redundant_self_copy 2

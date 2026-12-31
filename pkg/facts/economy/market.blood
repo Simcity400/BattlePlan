@@ -95,9 +95,8 @@ priv const MARKET_IDS: u64 = 4
 priv enum Listed<T> { Read(T), Broken(str), Unrecorded }
 priv fn pool_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Listed<Vec<record.tables.domains.economy.MarketEquipment>> {
     let .Some(bytes) = table.bytes(field, row) else { return .Unrecorded }
-    if bytes.is_empty() { return if field == CONTRACT_SENT { .Unrecorded } else { .Read([]) } }
-    let at: u64 = 0
-    let read: Result<record.tables.domains.economy.MarketPool, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if bytes.is_empty() && field == CONTRACT_SENT { return .Unrecorded }
+    let read = try record.rows.nested_of<record.tables.domains.economy.MarketPool>(bytes)
     match move read {
         .Ok(pool) => .Read(pool.items.clone())
         .Err(refused) => .Broken(refused.why.clone())
@@ -105,9 +104,7 @@ priv fn pool_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> L
 }
 priv fn levels_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Listed<Vec<record.tables.domains.economy.MarketPriceLevel>> {
     let .Some(bytes) = table.bytes(field, row) else { return .Unrecorded }
-    if bytes.is_empty() { return .Read([]) }
-    let at: u64 = 0
-    let read: Result<Vec<record.tables.domains.economy.MarketPriceLevel>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    let read = try record.rows.nested_of<Vec<record.tables.domains.economy.MarketPriceLevel>>(bytes)
     match move read {
         .Ok(levels) => .Read(move levels)
         .Err(refused) => .Broken(refused.why.clone())

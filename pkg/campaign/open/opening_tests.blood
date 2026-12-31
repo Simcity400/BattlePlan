@@ -350,6 +350,29 @@ test "a file is looked at again: a save, damage, another state, none" {
     }
 }
 
+test "the last scan stands across a save until this revision has its own verdict" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("scan.battleplan", file.slice(0, 661))?
+        let opened = Campaign.start(Opening { path: "scan.battleplan", joins: joins_of([]) }, record.write.Stop.new())?
+        defer opened.close()
+        let known = opened.known()
+        let part = record.file.DamagedPart { what: "ResearchTechnologies", hours: .Some((81, 87)) }
+        assert opened.note_damage(known.revision, [part.clone()])
+        let before = opened.damage()
+        std.sys.Fs.write("scan.battleplan", file.slice(0, 1_470))?
+        let newer = Campaign.start_again(known, record.write.Stop.new())?
+        let old = opened.change_to(move newer)
+        defer old.close()
+        let revision = opened.recording.container.revision()
+        assert revision != known.revision && opened.damage() == before
+        assert !opened.note_damage(known.revision, []) && !opened.note_damage(revision, [part.clone()])
+        assert opened.note_damage(revision, [part.clone(), record.file.DamagedPart { what: "CombatLog", hours: .None }])
+        assert opened.about(ToldByContent {}).notices.any({ notice => notice is .Damaged(info) && info.parts == 2 })
+        assert opened.note_damage(revision, []) && opened.damage() is .None
+    }
+}
+
 test "a campaign takes over what the open one has, and only makes the rest" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {

@@ -4,6 +4,7 @@ namespace content.events
 @derive(Eq, Default)
 pub struct Event {
     pub id: Vec<u8>
+    pub report: Option<game.EventReport>
     /// File and line.
     pub source: str
     pub titles: Vec<content.parser.Item>
@@ -201,6 +202,8 @@ fn EventRead.event(file: EventRead, source: str, ordinal: u64) -> Event fails { 
     let line = if ordinal < file.lines.len() { file.lines[ordinal] } else { 1 }
     let event = Event.default()
     event.source = "$source:$line"
+    if operative { event.report = .Some(.Operative) }
+    else if item.keyword_is("unit_leader_event") { event.report = .Some(.Leader) }
     let blockers: Vec<str> = []
     if place < file.read.item_misreads.len() { add_blockers(mut blockers, file.read.item_misreads[place], operative) }
     add_blockers(mut blockers, file.read.unattributed_misreads, operative)

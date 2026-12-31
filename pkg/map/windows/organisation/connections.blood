@@ -1,0 +1,229 @@
+/// Skill tree connections use a tiled arm on either side of a junction in each grid cell.
+/// The tint of an arm and whether it is dotted are independent (a shared path can be both
+/// required by one trait and an alternative for another).
+namespace map.windows.organisation
+
+const EXCLUSIVE_WINDOW: str = "industrial_organisation_mutually_exclusive_item"
+const LINK_SPRITES: [str; 4] = ["GFX_trait_line_horizontal_tile_8x8", "GFX_trait_line_vertical_tile_8x8", "GFX_trait_line_dotted_tile_8x8", "GFX_trait_tree_line_mid"]
+priv const DOTS: u64 = 2
+priv const MID: u64 = 3
+priv const TILE: i32 = 8
+
+struct LineColours { tint: [[f32; 4]; 3] }
+fn LineColours.read(defines: content.defines_values.Defines) -> LineColours fails { content.Failure } {
+    let tint: [[f32; 4]; 3] = [[0.0, 0.0, 0.0, 1.0]; 3]
+    let names = ["TRAIT_LINE_NON_ASSIGNED_COLOR", "TRAIT_LINE_ASSIGNED_COLOR", "TRAIT_LINE_HIGHLIGHT_COLOR"]
+    for at in 0..names.len() {
+        let values = defines.numbers("NGraphics", names[at])?
+        if values.len() < 3 { fail content.Failure.invalid("NGraphics.${names[at]} lacks three colour components") }
+        for channel in 0u64..3 { tint[at][channel] = values[channel].to_f32() }
+    }
+    LineColours { tint }
+}
+
+fn connection_origin(inner: map.gui.files.Window, orientation: str) -> Option<[i32; 2]> {
+    let spot = map.windows.host.find_path(inner, "scrollbar_window/traits_window/industrial_org_trait_tree_connection_offset_orientation_$orientation")?
+    .Some(inner.element(spot).position_type()?.position)
+}
+
+@derive(Copy, Eq)
+struct Arm { tint: u64, solid: bool }
+/// Left, right, up, down. A junction of dotted links alone is a dot.
+/// If any incoming arm is solid the centre connects every arm.
+@derive(Copy)
+struct Junction { arms: [Option<Arm>; 4] = [.None; 4] }
+fn Junction.add(mut node: Junction, side: u64, arm: Arm) {
+    node.arms[side] = if node.arms[side] is .Some(old) {
+        .Some(Arm { tint: std.num.max(old.tint, arm.tint), solid: old.solid || arm.solid })
+    } else { .Some(arm) }
+}
+fn Junction.middle(node: Junction) -> (i32, u64) {
+    let (mask, tint, solid) = (0i32, 0u64, false)
+    for side in 0u64..4 {
+        if node.arms[side] is .Some(arm) {
+            mask |= 1i32 << side.to_i32()
+            solid = solid || arm.solid
+            tint = std.num.max(tint, arm.tint)
+        }
+    }
+    if !solid { return (1, tint) }
+    (match mask { 1 => 3, 2 => 2, _ => mask + 1 }, tint)
+}
+
+struct Connections {
+    nodes: std.BTreeMap<(u64, i32, i32), Junction>
+    used: [bool; 2] = [false, false]
+    exclusions: Vec<([i32; 2], i32)>
+    step: [i32; 2]
+    visible: [[i32; 4]; 2]
+}
+/// Visit only cells whose arms can reach the clip. Pixel coordinates were checked by place_traits.
+priv fn Connections.route(mut lines: Connections, from: [i32; 2], to: [i32; 2], arm: Arm) {
+    let step = lines.step
+    // The junctions sit between rows, or between columns for links on a single row.
+    // A link going up turns in the row above its parent, before clipping.
+    let across = from[1] == to[1]
+    let plane: u64 = if across { 1 } else { 0 }
+    let clip = lines.visible[plane]
+    let up = to[1] < from[1]
+    let bend = if up { from[1] - step[1] } else { from[1] }
+    for axis in 0u64..2 {
+        if across && axis == 1 { break }
+        let other = 1u64 - axis
+        let fixed = if axis == 0 { bend } else { to[0] }
+        if fixed < clip[other] || fixed > clip[other + 2] { continue }
+        let low = std.num.min(from[axis], to[axis])
+        let high = std.num.max(from[axis], to[axis])
+        if across || axis == 1 { high -= step[axis] }
+        let start = std.num.max(low, clip[axis])
+        let end = std.num.min(high, clip[axis + 2])
+        if end < start { continue }
+        let pos = start - (start - low) % step[axis]
+        if pos < start { pos = pos.saturating_add(step[axis]) }
+        while pos <= end {
+            let (x, y) = if axis == 0 { (pos, fixed) } else { (fixed, pos) }
+            let key = (plane, x, y)
+            let node = lines.nodes.get_cloned(key) ?? Junction {}
+            if axis == 0 {
+                if across || pos > low { node.add(0, arm) }
+                if across || pos < high { node.add(1, arm) }
+                if !across && pos == from[0] { node.add(if up { 3 } else { 2 }, arm) }
+            } else {
+                if up || pos > low { node.add(2, arm) }
+                if !up || pos < high { node.add(3, arm) }
+            }
+            lines.used[plane] = true
+            let _ = lines.nodes.insert(key, node)
+            if end - pos < step[axis] { break }
+            pos += step[axis]
+        }
+    }
+}
+fn connections(tree: content.military.mio_traits.Tree, traits: [Standing], step: [i32; 2], visible: [[i32; 4]; 2], pointed: Option<u64>, is_open: (str) -> Option<bool>) -> Connections fails { content.Refused } {
+    let lines = Connections { nodes: std.BTreeMap.new(), exclusions: [], step, visible }
+    let by_name: Map<str, [i32; 2]> = Map.new()
+    for one in traits { by_name.insert(std.text.ascii_lower_str(tree.traits[one.which].token), one.at) }
+    let seen: std.BTreeSet<(i32, i32, i32)> = std.BTreeSet.new()
+    for n in 0..traits.len() {
+        let to = traits[n].at
+        let child: view content.military.mio_traits.TraitName = tree.traits[traits[n].which]
+        let completed = is_open(child.token)
+        for group in child.parents {
+            let solid = group.required.to_i64() >= group.traits.len().to_i64()
+            for parent in group.traits {
+                let .Some(from) = by_name.get_cloned(std.text.ascii_lower_str(parent)) else { continue }
+                if from == to { fail refused("trait '${child.token}' and its parent '$parent' occupy the same cell") }
+                let .Some(done) = completed else { continue }
+                let tint: u64 = if !done && pointed == .Some(n) { 2 } else { 0 }
+                if done {
+                    let .Some(required) = is_open(parent) else { continue }
+                    if required { tint = 1 }
+                }
+                lines.route(from, to, Arm { tint, solid })
+            }
+        }
+        for name in child.mutually_exclusive {
+            let .Some(other) = by_name.get_cloned(std.text.ascii_lower_str(name)) else { continue }
+            let (left, right) = (std.num.min(to[0], other[0]), std.num.max(to[0], other[0]))
+            if seen.insert((left, right, to[1])) { lines.exclusions.push(([left, to[1]], std.num.max(0, right - left - step[0]))) }
+        }
+    }
+    lines
+}
+
+/// The windows for recurring pieces are laid out once, even on a wide tree.
+@derive(Copy, Eq)
+priv struct Piece { sprite: u64, tint: u64, size: [i32; 2], frame: i32 = 1 }
+priv struct Pieces { templates: Vec<Piece>, places: Vec<(u64, [i32; 2])> }
+priv fn Pieces.add(mut pieces: Pieces, piece: Piece, at: [i32; 2]) {
+    let number = std.slice.find_index(pieces.templates, { held => held == piece }) ?? pieces.templates.len()
+    if number == pieces.templates.len() { pieces.templates.push(piece) }
+    pieces.places.push((number, at))
+}
+
+priv fn Connections.pieces(lines: Connections, origins: [[i32; 2]; 2]) -> Pieces {
+    let pieces = Pieces { templates: [], places: [] }
+    lines.nodes.for_each { place, node =>
+        let origin = origins[place.0]
+        let base = [place.1.saturating_add(origin[0]), place.2.saturating_add(origin[1])]
+        let (frame, tint) = node.middle()
+        pieces.add(Piece { sprite: MID, tint, size: [TILE, TILE], frame }, base)
+        for side in 0u64..4 {
+            let .Some(arm) = node.arms[side] else { continue }
+            let axis = side / 2
+            let length = lines.step[axis] / 2 - TILE / 2 + 1
+            if length <= 0 { continue }
+            let at = base
+            let size = [TILE, TILE]
+            size[axis] = length
+            at[axis] = if side % 2 == 0 { base[axis].saturating_sub(length) } else { base[axis].saturating_add(TILE) }
+            pieces.add(Piece { sprite: if arm.solid { axis } else { DOTS }, tint: arm.tint, size }, at)
+        }
+    }
+    pieces
+}
+
+fn OrganisationWindow.write_exclusions(mut window: OrganisationWindow, given: OrganisationGiven, lines: Connections, holder: map.gui.files.Holder) needs { sys.maths.C, sys.maths.C64 } {
+    if lines.exclusions.is_empty() { return }
+    let .Some(number) = given.given.interface.number(EXCLUSIVE_WINDOW) else { return window.form.refuse(map.windows.host.no_window(EXCLUSIVE_WINDOW)) }
+    let .Some(template) = given.given.interface.window(number).container() else { return window.form.fail_with(.Refused("'$EXCLUSIVE_WINDOW' is not a container.")) }
+    let frame = map.gui.files.container_frame(template, .Some(holder.content), EXCLUSIVE_WINDOW) catch { why => return window.form.fail_with(.Refused(why.why.clone())) }
+    let size = frame.size
+    let asks: Vec<map.windows.host.RowAsk> = []
+    for n in 0..lines.exclusions.len() {
+        let left = lines.exclusions[n].0
+        let at = [left[0].saturating_add(frame.at[0]), left[1].saturating_add(frame.at[1])]
+        asks.push(map.windows.host.RowAsk { name: "exclusive:$n", of: .Window(EXCLUSIVE_WINDOW.clone()), place: .At(at), is_silent: true })
+    }
+    let _ = window.form.rows_in(given.given, holder, asks) { n, mut row =>
+        let width = lines.exclusions[n].1
+        row.resize(given.given, "", [width, size[1]])
+        row.change("line_grey") { mut control => control.tile_size = .Some([width, size[1]]) }
+        row.move_to("arrow_right", [width, 0])
+        row.move_to("mid_icon", [width / 2, 0])
+    }
+}
+
+fn OrganisationWindow.write_lines(mut window: OrganisationWindow, given: OrganisationGiven, tree: content.military.mio_traits.Tree, own: Reading, traits: Vec<Standing>, holder: map.gui.files.Holder, step: [i32; 2], offsets: [Option<[i32; 2]>; 2], pointed: Option<u64>) needs { sys.maths.C, sys.maths.C64 } {
+    if holder.scale <= 0.0 { return }
+    let clip = holder.clip ?? [0, 0, map.windows.host.VIEWPORT[0], map.windows.host.VIEWPORT[1]]
+    let room = [std.num.max(step[0], TILE), std.num.max(step[1], TILE)]
+    let origins = [offsets[0] ?? [0, 0], offsets[1] ?? [0, 0]]
+    let visible: [[i32; 4]; 2] = [[0; 4]; 2]
+    for plane in 0u64..2 {
+        let origin = origins[plane]
+        let ink = [origin[0].saturating_sub(room[0]), origin[1].saturating_sub(room[1]), room[0].saturating_add(room[0]), room[1].saturating_add(room[1])]
+        visible[plane] = piece_limits(clip, ink, holder.origin, holder.scale)
+    }
+    if own.known() is .Some(details) && first_missing(details.unlocked, "unlocked trait") is .Some(why) {
+        window.form.say("traits_window", "Trait connections", .Err(why.clone()))
+    }
+    let lines = connections(tree, traits, step, visible, pointed, { token =>
+        match (try own.completed(token)) { .Ok(done) => .Some(done), .Err(_) => .None }
+    }) catch { lost => return window.form.warn(lost.why) }
+    window.write_exclusions(given, lines, holder)
+    if lines.nodes.is_empty() { return }
+    if lines.used[0] && offsets[0] is .None { return window.form.warn("The organisation tree has no vertical connection offset.") }
+    if lines.used[1] && offsets[1] is .None { return window.form.warn("The organisation tree has no horizontal connection offset.") }
+    let .Ok(colours) = given.files.colours else {
+        if given.files.colours is .Err(why) { window.form.warn(why) }
+        return
+    }
+    let pieces = lines.pieces(origins)
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "mio_piece:$at", of: .Window(PIECE_WINDOW.clone()), place: .Later, is_silent: true } for at in 0..pieces.templates.len()]
+    let first = window.form.rows_in(given.given, holder, asks) { at, mut row =>
+        let piece = pieces.templates[at]
+        row.sprite(given.given, "icon", LINK_SPRITES[piece.sprite])
+        row.frame("icon", piece.frame)
+        row.move_to("icon", [0, 0])
+        row.change("icon") { mut control =>
+            control.color = .Some(colours.tint[piece.tint])
+            control.tile_size = .Some(piece.size)
+        }
+    }
+    if window.form.row_at < first + asks.len() { return }
+    for nth in 0..pieces.places.len() {
+        let (index, at) = pieces.places[nth]
+        window.form.paint_again(first + index, holder, at, first + asks.len() - 1, nth)
+    }
+}

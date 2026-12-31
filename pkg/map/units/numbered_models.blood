@@ -4,7 +4,7 @@ namespace map.units
 
 /// From what a name was made.
 @derive(Copy, Eq)
-enum NameSource {
+pub enum NameSource {
     /// A design in the list, or the best one of them.
     Listed(u64)
     Best(u64)
@@ -27,34 +27,64 @@ struct NameGiven {
 /// Kinds of units whose models go by the rank of their equipment instead of its age.
 priv const BY_PRIORITY: u64 = 0x80_0040_03c1
 
+/// The map and division designer read different rosters. Both use the same
+/// names, levels and weights when looking for a sub-unit's numbered models.
+@derive(Copy)
+pub struct ModelUnit {
+    pub tag: view str
+    pub cosmetic: view str
+    pub culture: view str
+    pub key: view str
+    pub sprite: view str
+    pub selected_sprite: view str
+    pub selected: Option<ModelLevel>
+}
+@derive(Copy, Eq)
+pub struct ModelLevel { pub design: u64, pub level: i32 }
+pub fn ModelLevel.of(design: u64, category: u64, visual_level: i32, priority: i32) -> ModelLevel {
+    ModelLevel { design, level: if category & BY_PRIORITY == 0 { visual_level } else { priority } }
+}
+
 /// What is made while the names of one unit are tried.
 priv struct NameMaker { source: NameSource, sources: Vec<(str, NameSource)> }
 
 /// Tries all names and puts those that the files declare among `candidates`, the heaviest first. Answers what each new one was made from.
 fn add_named(given: NameGiven, lineup: Lineup, rules: ModelRules, base: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> Vec<(str, NameSource)> fails { content.Refused } {
-    let variants = lineup.listed.clone()
-    let best = lineup.best
+    let variants: Vec<ModelLevel> = [given.level(rules, own) for own in lineup.listed]
+    let best: Option<ModelLevel> = if lineup.best is .Some(own) { .Some(given.level(rules, own)) } else { .None }
+    let selected: Option<ModelLevel> = if given.selected is .Some(own) { .Some(given.level(rules, own)) } else { .None }
+    let sprite: view str = if given.selected is .Some(own) { rules.arms[own.arm.to_u64()].sprite } else { "" }
+    let unit = ModelUnit { tag: given.tag, cosmetic: given.cosmetic, culture: given.culture, key: given.key, sprite: given.sprite, selected_sprite: sprite, selected }
+    unit.add_numbered(move variants, best, base, exists, mut candidates)?
+}
+priv fn NameGiven.level(given: NameGiven, rules: ModelRules, own: Listed) -> ModelLevel {
+    let arm: view Arm = rules.arms[own.arm.to_u64()]
+    ModelLevel.of(own.design, given.category, arm.visual_level, arm.priority)
+}
+
+/// `variants` lists production designs of the first required archetype. A chosen
+/// design also participates when it comes from the second equipment list.
+pub fn ModelUnit.add_numbered(given: ModelUnit, move variants: Vec<ModelLevel>, recorded_best: Option<ModelLevel>, base: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> Vec<(str, NameSource)> fails { content.Refused } {
+    let best = recorded_best
     if given.selected is .Some(own) {
         if !variants.any({ held => held.design == own.design }) { variants.push(own) }
         if best is .None { best = .Some(own) }
     }
     let maker = NameMaker { source: .Subunit, sources: [] }
-    if given.selected is .Some(own) && !rules.arms[own.arm.to_u64()].sprite.is_empty() {
-        let sprite = rules.arms[own.arm.to_u64()].sprite.clone()
-        maker.stem(given, rules, sprite, base.wrapping_add(1000), variants, best, exists, mut candidates)?
+    if given.selected is .Some(_) && !given.selected_sprite.is_empty() {
+        maker.stem(given, given.selected_sprite, base.wrapping_add(1000), variants, best, exists, mut candidates)?
     }
-    maker.stem(given, rules, given.sprite, base, variants, best, exists, mut candidates)?
-    if given.key != given.sprite { maker.stem(given, rules, given.key, base, variants, best, exists, mut candidates)? }
+    maker.stem(given, given.sprite, base, variants, best, exists, mut candidates)?
+    if given.key != given.sprite { maker.stem(given, given.key, base, variants, best, exists, mut candidates)? }
     maker.sources
 }
 
-priv fn NameGiven.level(given: NameGiven, rules: ModelRules, own: Listed) -> i32 { if given.category & BY_PRIORITY == 0 { rules.arms[own.arm.to_u64()].visual_level } else { rules.arms[own.arm.to_u64()].priority } }
-priv fn NameGiven.bonus(given: NameGiven, own: Listed) -> i32 { if given.selected is .Some(chosen) && chosen.design == own.design { 30 } else { 0 } }
+priv fn ModelUnit.bonus(given: ModelUnit, own: ModelLevel) -> i32 { if given.selected is .Some(chosen) && chosen.design == own.design { 30 } else { 0 } }
 
-priv fn NameMaker.stem(mut maker: NameMaker, given: NameGiven, rules: ModelRules, stem: str, base: i32, variants: [Listed], best: Option<Listed>, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) fails { content.Refused } {
+priv fn NameMaker.stem(mut maker: NameMaker, given: ModelUnit, stem: str, base: i32, variants: [ModelLevel], best: Option<ModelLevel>, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) fails { content.Refused } {
     let best_has_model = false
     for own in variants {
-        let level = given.level(rules, own)
+        let level = own.level
         let is_best = if best is .Some(first) { first.design == own.design } else { false }
         let rank = base.wrapping_add(level).wrapping_add(given.bonus(own)).wrapping_add(if is_best { 20 } else { 0 }).wrapping_add(5)
         let numbered = "${stem}_$level"
@@ -64,7 +94,7 @@ priv fn NameMaker.stem(mut maker: NameMaker, given: NameGiven, rules: ModelRules
         if is_best && (found || others) { best_has_model = true }
     }
     if !best_has_model && best is .Some(first) {
-        let rank = base.wrapping_add(given.level(rules, first)).wrapping_add(given.bonus(first)).wrapping_add(28)
+        let rank = base.wrapping_add(first.level).wrapping_add(given.bonus(first)).wrapping_add(28)
         maker.source = .Best(first.design)
         let _ = maker.prefixes(given, "${stem}_entity", rank, exists, mut candidates)?
         let _ = maker.alternatives(given, "${given.tag}_$stem", rank, exists, mut candidates)?
@@ -74,13 +104,13 @@ priv fn NameMaker.stem(mut maker: NameMaker, given: NameGiven, rules: ModelRules
     let _ = maker.alternatives(given, stem, base, exists, mut candidates)?
 }
 
-priv fn NameMaker.alternatives(mut maker: NameMaker, given: NameGiven, stem: str, rank: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> bool fails { content.Refused } {
+priv fn NameMaker.alternatives(mut maker: NameMaker, given: ModelUnit, stem: str, rank: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> bool fails { content.Refused } {
     let found: i32 = 0
     for alternative in 0u32..4 { if maker.prefixes(given, "${stem}_alt_${alternative}_entity", rank.wrapping_sub(1).wrapping_sub(found), exists, mut candidates)? { found += 1 } }
     found != 0
 }
 
-priv fn NameMaker.prefixes(mut maker: NameMaker, given: NameGiven, suffix: str, rank: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> bool fails { content.Refused } {
+priv fn NameMaker.prefixes(mut maker: NameMaker, given: ModelUnit, suffix: str, rank: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> bool fails { content.Refused } {
     let found = false
     if !given.cosmetic.is_empty() && maker.series("${given.cosmetic}_$suffix", rank.wrapping_add(4), exists, mut candidates)? { found = true }
     if maker.series("${given.tag}_$suffix", rank.wrapping_add(3), exists, mut candidates)? { found = true }

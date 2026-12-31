@@ -2,7 +2,7 @@
 namespace map.windows.equipment
 
 /// Of the tables that a designer always reads. Those that name the country come from the packages that ask for them.
-priv const OWN_READS: [record.derive.Reads; 27] = [
+priv const OWN_READS: [record.derive.Reads; 30] = [
     record.derive.Reads { table: .VariantDefinitions, columns: "*" }
     record.derive.Reads { table: .AvailableEquipmentVariants, columns: "*" }
     record.derive.Reads { table: .VariantModules, columns: "*" }
@@ -16,6 +16,7 @@ priv const OWN_READS: [record.derive.Reads; 27] = [
     record.derive.Reads { table: .ReservedCountryNaming, columns: "*" }
     record.derive.Reads { table: .IndustrialOrganisations, columns: "*" }
     record.derive.Reads { table: .IndustrialOrganisationDetails, columns: "*" }
+    record.derive.Reads { table: .IndustrialOrganisationPolicies, columns: "*" }
     record.derive.Reads { table: .DesignOrganisationLiveness, columns: "*" }
     record.derive.Reads { table: .SubunitDesigns, columns: "*" }
     record.derive.Reads { table: .VariantBonusSnapshots, columns: "*" }
@@ -25,11 +26,13 @@ priv const OWN_READS: [record.derive.Reads; 27] = [
     record.derive.Reads { table: .CountryEquipmentModules, columns: "*" }
     record.derive.Reads { table: .CountryUnitBonuses, columns: "*" }
     record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .CountryProductionModifiers, columns: "*" }
     record.derive.Reads { table: .DesignCountryModifiers, columns: "*" }
     record.derive.Reads { table: .DesignCountryTemplates, columns: "*" }
     record.derive.Reads { table: .CountryExperience, columns: "*" }
     record.derive.Reads { table: .PoliticalParties, columns: "*" }
     record.derive.Reads { table: .Politics, columns: "*" }
+    record.derive.Reads { table: .ActiveIdeas, columns: "*" }
 ]
 /// Tables read directly when naming an idea after a country in a civil war. Triggers can also request them on demand.
 priv const WAR_TABLES: [record.tables.Table; 4] = [.CountryCivilWars, .CountryCounterInputs, .CountryWars, .WarRelations]

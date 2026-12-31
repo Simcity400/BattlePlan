@@ -1,0 +1,100 @@
+/// Daily production uses the manufacturer's binary fraction. The size
+/// threshold and the displayed amounts use five decimal places.
+namespace map.windows.organisation
+
+@derive(Copy)
+struct ProductionFunds { rate: i64, maximum: i32 }
+fn ProductionFunds.read(defines: content.defines_values.Defines) -> ProductionFunds fails { content.Failure } {
+    let section = "NIndustrialOrganisation"
+    let rate = defines.number(section, "FUNDS_FROM_MANUFACTURER_PER_IC_PER_DAY")?.to_f32()
+    let maximum = defines.int32(section, "MAX_FUNDS_FROM_MANUFACTURER_PER_DAY")?
+    ProductionFunds { rate: production_rate(rate), maximum }
+}
+fn production_rate(rate: f32) -> i64 {
+    let scaled = (rate * 32768.0f32).to_f64() + 0.5
+    if scaled > 0.0 && scaled < 9223372036854775808.0 { scaled.to_i64() } else { 0 }
+}
+/// The game caps each line before applying the organisation's gain.
+fn ProductionFunds.daily(rule: ProductionFunds, speed: i64, gain: i64) -> i64 {
+    let rate = record.tables.base.fixed5_to_q15(speed).wrapping_mul(rule.rate) >> 15
+    let raw = record.tables.base.q15_to_fixed5(rate)
+    let amount = if rule.maximum > 0 { std.num.min(raw, rule.maximum.to_i64() * game.number.SCALE) } else { raw }
+    amount.wrapping_mul(gain) / game.number.SCALE
+}
+
+priv fn production_line(given: OrganisationGiven, handle: u64, gain: Option<i64>, words: Words, mut voice: Voice) -> str fails { content.Refused } {
+    let found: Option<record.tables.domains.economy.ProductionLineRow> = row_at(given.frame, handle)?
+    let .Some(line) = found else { fail refused("Production line $handle was not recorded at this hour") }
+    let variant: Option<record.tables.domains.economy.VariantDefinitionRow> = row_at(given.frame, line.variant)?
+    let .Some(product) = variant else { fail refused("No recorded product for production line $handle") }
+    let name = match words.variant_name(given.frame, product, mut voice) {
+        .Ok(title) => title.clone()
+        .Err(why) => fail refused(why.clone())
+    }
+    let .Some(factor) = gain else { return "\u{11}Y$name\u{11}!" }
+    let rule = match given.files.production { .Ok(own) => own, .Err(why) => fail refused(why.clone()) }
+    let amount = rule.daily(line.speed_raw, factor)
+    words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_PER_PROD_LINE", [("EQUIPMENT_NAME", .Text(name)), ("FUNDS", .Fixed5(amount))])
+}
+
+fn income(given: OrganisationGiven, details: Details, change: Result<i64, str>, words: Words, mut voice: Voice, mut parts: Vec<str>, mut missing: Vec<str>) {
+    let gain: Option<i64> = if change is .Ok(modifier) { .Some(adjusted(details.row.state_funds_gain_factor_raw, modifier)) } else { .None }
+    let producing: Vec<str> = []
+    let researching = false
+    for task in details.row.tasks {
+        if task.technology is .Some(_) { researching = true }
+        let .Some(handle) = task.line else { continue }
+        match (try production_line(given, handle, gain, words, mut voice)) {
+            .Err(why) => if !missing.contains(why.why) { missing.push(why.why.clone()) }
+            .Ok(line) => {
+                if producing.is_empty() { producing.push(words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_FROM_PRODUCING")) }
+                producing.push(line.clone())
+            }
+        }
+    }
+    if !producing.is_empty() { parts.push(std.text.join(producing, "\n")) }
+    if researching { missing.push("Not recorded: research progress credited to this organisation for its current work.") }
+}
+
+priv fn size_value(words: Words, mut voice: Voice, raw: i64, base: i64, positive: bool) -> str {
+    let number = compared(game.values.fixed5.fixed5_to_string(raw, 0), raw, base, positive)
+    words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_VALUE", [("VALUE", .Text(number))])
+}
+/// The game compares the whole threshold with the *unrounded* base, so
+/// even an unmodified fractional requirement has a breakdown.
+fn size_breakdown(base_raw: i64, frame: record.derive.Frame, change: script.texts.organisations.FundsParts, words: Words, mut voice: Voice, mut missing: Vec<str>) -> str fails { content.Refused } {
+    let key = game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_SIZE_UP_REQUIREMENT
+    let found: Option<record.tables.domains.politics.ModifierDefinitionRow> = row_at(frame, key.to_u64())?
+    let .Some(definition) = found else { fail refused("No recorded modifier definition for $key") }
+    let positive = definition.flags & game.values.modifiers.POSITIVE_IS_GOOD != 0
+    let name = words.get(mut voice, std.text.from_utf8_lossy(content.parser.c_string(definition.name_key)))
+    let lines: Vec<str> = ["\u{11}Y$name\u{11}!", ""]
+    if change.total() is .Ok(delta) {
+        let total = size_value(words, mut voice, adjusted(base_raw, delta), base_raw, positive)
+        lines.push(words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_TOTAL", [("VALUE", .Text(total))]))
+    }
+    let base = size_value(words, mut voice, base_raw, base_raw, positive)
+    add_sources(words, mut voice, definition, base, change.local, change.country, mut lines, mut missing)?
+    std.text.join(lines, "\n")
+}
+
+/// The game sets the fill in sprite steps but places the end cap at
+/// the unrounded share of the background's width.
+fn funds_bar(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, fraction: Option<f32>) {
+    let .Some(share) = fraction else {
+        for part in ["bar_begin", "bar_progress", "bar_end"] { row.hide(part) }
+        return
+    }
+    let art = given.pictures.art
+    if row.element("bar_progress") is .Some(element) && element.icon() is .Some(icon) && art.find(icon.sprite) is .Some(id) && art.sprite(id) is .Some(info) && info.kind is .Progress { steps, .. } {
+        let progress = map.gui.files.normalized_progress_value(share, steps)
+        row.change("bar_progress") { mut control => control.progress_float = .Some(progress) }
+    }
+    if row.element("bar_background") is .Some(element) && element.icon() is .Some(icon) && art.find(icon.sprite) is .Some(id) && art.sprite(id) is .Some(info) {
+        let x = content.parser.truncate_f32(icon.position[0])
+        let y = content.parser.truncate_f32(icon.position[1])
+        let width = content.parser.truncate_f32(info.extent()[0].to_f32() * icon.scale)
+        let end = content.parser.truncate_f32(share * width.to_f32())
+        row.move_to("bar_end", [x.wrapping_add(end), y])
+    }
+}

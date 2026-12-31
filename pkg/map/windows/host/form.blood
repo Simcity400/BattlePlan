@@ -16,8 +16,8 @@ pub struct SavedDesign {
     pub key: u64
     pub source: str
     pub name: Option<str>
-    /// The symbol on a saved division, if it differs from the source.
-    pub symbol: Option<i32> = .None
+    /// Automatic division symbols depend on the saved composition.
+    pub division_edit: Option<str> = .None
 }
 
 /// How somebody looks at a window. The app keeps one for each.
@@ -25,6 +25,8 @@ pub struct SavedDesign {
 pub struct WindowView {
     /// Pixels of the screen for one of the interface.
     pub scale: f32 = 1.0
+    /// Top left of the game screen in the layout coordinates of a designer.
+    pub screen_origin: Option<[i32; 2]> = .None
     pub sub_view: Option<str> = .None
     /// How far each list is scrolled, by its path.
     pub scroll: Vec<(str, f32)> = []
@@ -36,6 +38,8 @@ pub struct WindowView {
     pub name_anchor: Option<u64> = .None
     pub saved_edit: Option<str> = .None
     pub saved_name: Option<str> = .None
+    /// The selected copy in the list, even while its name is being changed.
+    pub saved_key: Option<u64> = .None
     pub copies: Vec<SavedDesign> = []
     pub presets: game.presets.Panel = game.presets.Panel {}
 }
@@ -302,6 +306,17 @@ pub fn Form.hide_all(mut form: Form, names: [str]) {
     gather_called(form.kit.windows[form.template.to_u64()], 0, names, mut found)
     for spot in found { form.write(spot, .Hide, "") }
 }
+/// Hides what lies in an element, but for the elements of these names.
+pub fn Form.hide_but(mut form: Form, path: str, kept: [str]) {
+    let .Some(around) = form.look_up(path) else { return }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let found: Vec<map.gui.files.Spot> = []
+    for at in window.elements[around.at.to_u64()].children {
+        let own: view map.gui.files.Element = window.elements[at.to_u64()]
+        if !std.slice.any(kept, { name => content.parser.same_word(own.name, name) }) { found.push(own.spot) }
+    }
+    for spot in found { form.write(spot, .Hide, "") }
+}
 /// What lies in an element of one of the names goes with it.
 priv fn gather_called(window: map.gui.files.Window, around: u64, names: [str], mut found: Vec<map.gui.files.Spot>) {
     for at in window.elements[around].children {
@@ -507,7 +522,7 @@ priv fn Form.apply_rest(mut form: Form, given: map.gui.files.Given<map.gui.sprit
     for own in form.states { form.set.push(own) }
 }
 /// Lays the instance out, and finds out whether that looks as it did.
-priv fn Form.lay_once(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C } {
+fn Form.lay_once(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C } {
     let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
     let _ = form.instance[0].lay(given, window, map.gui.files.LayFor { regions: true, stamp: form.stamp.art, flag_stamp: .Some(form.stamp.flags) }, mut form.kit.walk)
     if !form.instance[0].laid.drawn {
@@ -576,7 +591,8 @@ fn Form.holder_at(form: Form, spot: map.gui.files.Spot) -> Option<map.gui.files.
     if laid is .None && is_drop_down && element.parts[2] != map.gui.files.NOTHING { laid = container_holder(form.instance[0].laid.layout, window, window.elements[element.parts[2].to_u64()].known) }
     let found = laid?
     if form.painted.len() > 0 { found.before = behind(window, found.path, form.painted.len(), { at => form.painted[at] }) }
-    // What a drop-down opens reaches beyond everything that it lies in.
+    // A drop-down escapes the window around it. Its own content clip still
+    // cuts off the first and last rows as the list scrolls.
     if is_drop_down { found.clip = .None }
     .Some(found)
 }
@@ -617,7 +633,7 @@ pub fn Form.lit_picture(mut form: Form, path: str, pictures: LitStill, move hove
     form.now.pictures.push(Pictured { rect: .None, path: path.clone(), still: pictures.plain, lit: .Some((pictures.over, pictures.down)) })
     form.now.extras.push(.Picture { path: path.clone(), hover })
 }
-/// Takes an element out and has the app write in its place what is missing there: `item` is what it shows, `asset` the picture. `instead`: where, if
+/// Takes an element out and reports the missing picture to the app. `item` names the part, `asset` the picture. `instead`: where, if
 /// the element has no place of its own. `path` may also be a name that no element has.
 pub fn Form.placeholder(mut form: Form, path: str, instead: Option<[f32; 4]>, item: str, asset: str, why: str) {
     let missing = "$asset: $why"
@@ -638,6 +654,13 @@ fn Form.backgrounds(form: Form) -> Vec<map.gui.files.Spot> {
 fn Form.background(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) {
     form.kit.want_sprite(given, name)
     for spot in form.backgrounds() { form.write(spot, .Sprite, name) }
+}
+/// Grey out all layers of the background independently of the controls painted above them.
+fn Form.disable_backgrounds(mut form: Form) {
+    for spot in form.backgrounds() {
+        let at = form.state_at(spot)
+        form.states[at].1.enabled = .Some(false)
+    }
 }
 /// Takes an element out of the window without a word. `rect` still tells where it was.
 fn Form.take_out(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.outs.push(spot) } }

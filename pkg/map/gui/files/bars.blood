@@ -222,6 +222,7 @@ fn Sight.drawable_extent<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: 
     let measured = info.measured()
     let control = sight.control(object)
     if control.texture is .Some(texture) { measured = Measured { texture: texture.size, frames: 1, vertical: false, kind: .Plain } }
+    if measured.kind is .CorneredTile { .. } && control.tile_size is .Some(size) { return .Some(size) }
     if sight.size_cornered_buttons && !check_box && own.button() is .Some(button) && button.size[0] > 0 && button.size[1] > 0 && measured.kind is .CorneredTile { .. } { return .Some(button.size) }
     .Some(measured.scaled_extent(control.scale ?? scale))
 }
@@ -467,8 +468,10 @@ fn Sight.text_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: 
     if shown is .None { walk.note_no_text(element) }
     if sight.regions {
         let hit: Option<HitShape> = .None
+        let truncated = false
         if !text_box.always_transparent {
             let measured = sight.text_size(mut walk, element, at, shown, TextObject.of(text_box))?
+            truncated = shown is .Some(_) && walk.prepared.truncated
             if sight.viewport is .Some(viewport) {
                 let local = [text_box.position[0] + anchor[0] + offset[0], text_box.position[1] + anchor[1] + offset[1]]
                 hit = .Some(HitShape { form: .Frame, position: place.origin, viewport, shape: .Text { local, size, measured_height: measured[1] }, clip: place.clip, alpha: .None, within: walk.within })
@@ -476,7 +479,7 @@ fn Sight.text_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: 
         }
         walk.out.regions.push(Region {
             path: element.known, owner: walk.owner, background: .None, scroll: .None, slide: .None, rect: [(origin[0] + text_box.position[0] + anchor[0]).to_f32(), (origin[1] + text_box.position[1] + anchor[1]).to_f32(), size[0].to_f32(), size[1].to_f32()]
-            clip: place.clip, disabled: false, hit
+            clip: place.clip, disabled: false, truncated, hit
         })
     }
     let (scroll, clip, scrollbar): (f32, Option<[i32; 4]>, Option<Plain>) = (0.0, place.clip, .None)
@@ -743,6 +746,8 @@ fn Sight.edit_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: 
         walk.note_no_text(element)
         return
     }
+    // The caret and the translucent selection both cover the glyphs and their shadows.
+    sight.edit_letters(mut walk, at, edit, text, place)?
     let control = sight.control(at)
     if control.caret is .Some(caret) {
         let font = Pictures.font<P>(sight.pictures, sight.font(element)?)
@@ -765,6 +770,9 @@ fn Sight.edit_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: 
             if drawn is .Err(refused) { fail refused.clone() }
         }
     }
+}
+@overflow(wrap)
+priv fn Sight.edit_letters<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, edit: content.gui.native.EditBox, text: str, place: Placement) fails { Refusal } {
     let to = plus(place.origin, edit.position())
     if edit.flags() & 2 == 0 {
         sight.edit_text_sprite(mut walk, at, edit, text, to, place.clip)?

@@ -60,12 +60,26 @@ fn Versions.follow(mut v: Versions, designs: [settings.choices.CustomDesign]) ->
 }
 /// The copy that is shown; nothing while it is the recorded design.
 fn Versions.shown(v: Versions) -> Option<view settings.choices.CustomDesign> from { v } { if v.selected == 0 { .None } else { v.copies.get_view(v.selected - 1) } }
+/// Duplicate assigns the number before the user edits the name. Renaming
+/// or changing that copy keeps the number. Old edits have no local number.
+fn Versions.duplicate(v: Versions, seen: map.windows.host.WindowView, hour: i32) -> Option<str> {
+    if !v.source.starts_with("design:") { return seen.sub_view.clone() }
+    let edit = (try map.windows.equipment.Edit.read(seen.sub_view)).ok()?
+    for saved in v.copies {
+        if saved.hour != hour { continue }
+        if (try map.windows.equipment.Edit.read(.Some(saved.edit.clone()))) is .Ok(prior) {
+            edit.copy_number = std.num.max(edit.copy_number, prior.copy_number)
+        }
+    }
+    edit.copy_number = edit.copy_number.saturating_add(1)
+    .Some(edit.design_text())
+}
 /// The draft as a copy, for the settings. A name of blanks is none.
 fn Versions.save(v: Versions, seen: map.windows.host.WindowView, hour: i32) -> Option<settings.choices.CustomDesign> {
     let edit = if v.source.starts_with("design:") {
         let current = (try map.windows.equipment.Edit.read(seen.sub_view)).ok()?
         current.design_text()
-    } else { seen.sub_view.clone() ?? "{}" }
+    } else { map.windows.division.design_text(seen.sub_view)? }
     if !seen.is_draft && edit == (seen.saved_edit ?? "{}") && seen.design_name == seen.saved_name { return .None }
     let name: Option<str> = .None
     if seen.design_name is .Some(own) {

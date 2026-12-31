@@ -1,0 +1,137 @@
+/// The model cameras that CEntitySprite reads from gfx/3dviewenv.
+namespace map.models
+
+fn PortraitView.view_name(camera: PortraitView) -> Option<str> {
+    match camera {
+        .Ship => .Some("ship_designer_model")
+        .ShipPreview => .Some("ship_designer_model_preview")
+        .ShipList => .Some("ship_designer_model_list")
+        .Tank => .Some("tank_designer_model")
+        .TankPreview => .Some("tank_designer_model_preview")
+        .TankList => .Some("tank_designer_model_list")
+        .Plane => .Some("plane_designer_model")
+        .PlanePreview => .Some("plane_designer_model_preview")
+        .PlaneList => .Some("plane_designer_model_list")
+        .Division => .Some("division_designer_model")
+        .DivisionPreview => .Some("division_designer_model_preview")
+        .DivisionList => .Some("division_designer_model_list")
+        .Equipment => .None
+    }
+}
+
+/// The GUI sprite has its own viewport, independent of the map camera.
+@derive(Copy)
+struct EntityView {
+    size: [u64; 2]
+    pitch: [f32; 2]
+    yaw: [f32; 2]
+    zoom: f32
+    focal: f32
+    near: f32
+    far: f32
+    target: [f32; 3]
+}
+
+fn EntityView.read(layers: content.layers.Layers, name: str) -> EntityView needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let path = "gfx/3dviewenv/$name.txt"
+    let document = content.parser.parse(layers.read_uncovered(std.bytes.of_str(path))?)?
+    let block = content.fields.require(document.items, "ship_3d_view", path)?
+    EntityView.from_fields(content.fields.block(block, path)?, path)?
+}
+
+priv fn camera_number(fields: [content.parser.Item], key: str, path: str) -> f32 fails { content.Failure } {
+    content.fields.number(content.fields.require(fields, key, path)?, "$path $key")?
+}
+
+fn EntityView.from_fields(fields: [content.parser.Item], path: str) -> EntityView needs { sys.maths.C } fails { content.Failure } {
+    let size = content.fields.scalar_list(content.fields.require(fields, "size", path)?, path)?
+    if size.len() != 2 || size[0] == 0 || size[1] == 0 || size[0] > content.image.DEVICE_LIMIT || size[1] > content.image.DEVICE_LIMIT {
+        fail content.Failure.content("Invalid model texture size in $path")
+    }
+    let offsets = content.fields.block(content.fields.require(fields, "camera_look_at", path)?, path)?
+    if offsets.len() != 3 { fail content.Failure.content("Invalid model target in $path") }
+    let target: [f32; 3] = [0.0, 0.0, 0.0]
+    for axis in 0u64..3 { target[axis] = content.fields.number(offsets[axis].value, path)? }
+    let pitch = camera_number(fields, "pitch", path)?
+    let yaw = camera_number(fields, "yaw", path)?
+    let zoom = camera_number(fields, "zoom", path)?
+    let minimum = camera_number(fields, "min_zoom", path)?
+    let maximum = camera_number(fields, "max_zoom", path)?
+    if minimum > maximum || zoom < minimum || zoom > maximum { fail content.Failure.content("Invalid model zoom in $path") }
+    let fov = camera_number(fields, "fov", path)?
+    let near = camera_number(fields, "near", path)?
+    let far = camera_number(fields, "far", path)?
+    if fov <= 0.0f32 || fov >= 180.0f32 || near <= 0.0f32 || far <= near || zoom <= 0.0f32 { fail content.Failure.content("Invalid model projection in $path") }
+    let focal = size[1].to_f32() * 0.5f32 / sys.maths.C.tan(fov * std.f32.PI / 360.0f32)
+    if !focal.is_finite() { fail content.Failure.content("Invalid field of view in $path") }
+    EntityView {
+        size: [size[0].to_u64(), size[1].to_u64()], target, zoom, focal, near, far
+        pitch: [sys.maths.C.sin(pitch), sys.maths.C.cos(pitch)]
+        yaw: [sys.maths.C.sin(yaw), sys.maths.C.cos(yaw)]
+    }
+}
+
+priv const LOWER_BOUND: f32 = -std.f32.INFINITY
+
+/// The six face centres of each oriented box, including the attached entities.
+struct ModelBounds {
+    low: [f32; 3] = [std.f32.INFINITY, std.f32.INFINITY, std.f32.INFINITY]
+    high: [f32; 3] = [LOWER_BOUND, LOWER_BOUND, LOWER_BOUND]
+}
+
+fn ModelBounds.include(mut bounds: ModelBounds, point: [f32; 3]) {
+    for axis in 0u64..3 {
+        bounds.low[axis] = bounds.low[axis].min(point[axis])
+        bounds.high[axis] = bounds.high[axis].max(point[axis])
+    }
+}
+
+fn ModelBounds.add(mut bounds: ModelBounds, box_: content.map.mesh.Bounds, placement: content.map.mesh.Transform) {
+    let centre: [f32; 3] = [0.0, 0.0, 0.0]
+    for axis in 0u64..3 { centre[axis] = (box_.min[axis] + box_.max[axis]) * 0.5f32 }
+    for axis in 0u64..3 {
+        let face = centre
+        face[axis] = box_.min[axis]
+        bounds.include(placement.transform_point(face))
+        face[axis] = box_.max[axis]
+        bounds.include(placement.transform_point(face))
+    }
+}
+
+/// SGfxSettingsReader sets both current and starting zoom
+/// from the same value. At that zoom the camera targets the box centre.
+/// Fit by the smaller of the vertical and yaw-weighted horizontal allowances.
+fn EntityView.framing(camera: EntityView, bounds: ModelBounds) -> EntityView fails { content.Failure } {
+    let low = bounds.low
+    let high = bounds.high
+    let (dx, dy, dz) = (high[0] - low[0], high[1] - low[1], high[2] - low[2])
+    if !dx.is_finite() || !dy.is_finite() || !dz.is_finite() { fail content.Failure.invalid("Model has no finite bounds") }
+    let (sine, cosine) = (camera.yaw[0], camera.yaw[1])
+    let width = dx.max(0.4f32 * dz) * sine * sine + dz.max(0.4f32 * dx) * cosine * cosine
+    let aspect = camera.size[0].to_f32() / camera.size[1].to_f32()
+    let vertical = std.f32.clamp((6.0f32 - dy) / 3.0f32, -0.3f32, 0.8f32)
+    let horizontal = std.f32.clamp((5.0f32 * aspect - width) / 3.0f32, -0.3f32, 0.8f32)
+    let target = [
+        (high[0] + low[0]) * 0.5f32 + camera.target[0]
+        high[1] - 0.5f32 * dy + camera.target[1]
+        (high[2] + low[2]) * 0.5f32 + camera.target[2]
+    ]
+    EntityView { target, zoom: camera.zoom / (1.0f32 + vertical.min(horizontal)), ..camera }
+}
+
+/// Screen x right, y down, depth towards the eye.
+fn EntityView.project(camera: EntityView, point: [f32; 3]) -> [f32; 3] {
+    let x = point[0] - camera.target[0]
+    let y = point[1] - camera.target[1]
+    let z = point[2] - camera.target[2]
+    let across = z * camera.yaw[1] - x * camera.yaw[0]
+    let depth = x * camera.yaw[1] + z * camera.yaw[0]
+    let down = depth * camera.pitch[0] - y * camera.pitch[1]
+    let away = camera.zoom - (depth * camera.pitch[1] + y * camera.pitch[0])
+    let factor = camera.focal / away.max(camera.near)
+    [camera.size[0].to_f32() * 0.5f32 + across * factor, camera.size[1].to_f32() * 0.5f32 + down * factor, -away]
+}
+
+fn EntityView.visible(camera: EntityView, a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> bool {
+    a[2].min(b[2]).min(c[2]) <= -camera.near && a[2].max(b[2]).max(c[2]) >= -camera.far
+}

@@ -204,7 +204,7 @@ priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, painting:
         // What it answers is about its own commands, which stand in the head of the picture and are never kept.
         let time: Option<f32> = if now.moved.jumps || now.times.film_starts || now.times.went_back { .None } else { .Some(now.times.gliding) }
         for own in mut passes.fills { own.prepare(given.world.parts.fills[0], painting, hour.fleets.seas, card, mut writes, stripes.air_targets, time, .Some(sight.camera.view_projection(sight.size)), sight.copies)? }
-        if stripes.any { for own in mut passes.stripes { own.prepare(given.world.parts.fills[0], stripes, mut writes) } }
+        for own in mut passes.stripes { if stripes.any { own.prepare(given.world.parts.fills[0], stripes, mut writes) } else { own.changes_nothing() } }
     }
     if !given.world.parts.snow.is_empty() { for own in mut passes.snow { own.prepare(given.world.parts.snow[0], mut writes) } }
     if !given.world.parts.intel.is_empty() { for own in mut passes.fog { own.prepare(given.world.parts.intel[0], mut writes) } }
@@ -286,11 +286,14 @@ priv fn View.bind_ground(mut view_: View, seen: SeenHour, given: MapGiven, card:
         shade.ShaderFault { why } => fail wgpu.CardFault { why, lost: false }
         wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
     }
-    if changed { view_.drop_ahead() }
+    if changed {
+        view_.ties += 1
+        view_.drop_ahead()
+    }
 }
 
 /// Which commands the ground needs. It asks whether the sea bed stands, so once a picture and behind everything that is tied.
-priv fn View.ground_key(mut view_: View, seen: SeenHour, world: map.world.World, cast: CastStep) -> GroundKey {
+priv fn View.ground_key(mut view_: View, seen: SeenHour, world: map.world.World, cast: CastStep, card: wgpu.Card) -> GroundKey needs { wgpu.Gpu } {
     let .Some(now) = view_.now else { return GroundKey {} }
     let (parts, graphics): (view map.world.Parts, content.settings.map_display.MapGraphics) = (world.parts, now.shows.graphics)
     if now.receives || view_.was_shadowed { view_.shadows_drawn += 1 }
@@ -303,8 +306,46 @@ priv fn View.ground_key(mut view_: View, seen: SeenHour, world: map.world.World,
     }
     if water { key.looks_at_bed = view_.passes.ground[0].looks_at_bed() }
     if key.looks_at_bed { key.sea_bed = !view_.passes.ground[0].sea_bed_stands(view_.constants, view_.lamps[0].version, view_.shadows_drawn) }
+    if has_ground { view_.find_land(seen.sight[0], now, parts, card, mut key) }
     view_.is_lit = true
     key
+}
+/// How this picture gets its land: whether that of the picture before is taken once more, and where not.
+priv fn View.find_land(mut view_: View, sight: Sight, now: PictureNow, parts: map.world.Parts, card: wgpu.Card, mut key: GroundKey) needs { wgpu.Gpu } {
+    let snow: [u64; 2] = [0, 0]
+    let has_edges = false
+    view_.weather_changes.clear()
+    for own in mut view_.passes.snow {
+        snow = [own.painted, own.leaps]
+        has_edges = own.put_changes(mut view_.weather_changes)
+        own.is_seen()
+    }
+    let seen = map.ground.LandSeen { lights: view_.lamps[0].version, shadows: view_.shadows_drawn, snow, ties: view_.ties, pulses: !view_.passes.fills.is_empty() && view_.passes.fills[0].pulses() }
+    let stands = view_.passes.ground[0].land_stands(view_.constants, seen)
+    key.land = view_.land_rest.step(sight.camera, sight.size, stands)
+    if key.land == .Drawn { return }
+    // A card without room for it draws the land as ever.
+    if (try view_.targets[0].keep_land(card)) is .Err(_) {
+        view_.land_rest = LandRest {}
+        key.land = .Drawn
+        return
+    }
+    if key.land != .Kept { return }
+    view_.land_changes.clear()
+    let has_weather = view_.passes.ground[0].follows_snow() && (has_edges || !view_.weather_changes.is_empty())
+    // The ground of a province is told by the part for country colours.
+    if parts.fills.is_empty() {
+        if has_weather { key.land = .Renewed }
+    } else {
+        map.modes.put_changes(parts.fills[0], view_.passes.fills, view_.passes.stripes, mut view_.land_changes)
+        if has_weather { map.modes.put_weather_changes(parts.fills[0], view_.weather_changes, has_edges, mut view_.weather_marks, mut view_.land_changes) }
+    }
+    if key.land == .Renewed { return }
+    if view_.land_changes.is_empty() { return }
+    // Through a camera that turns freely a pixel far away looks up a long way of the colours around it.
+    let is_known = !sight.camera.is_free() && view_.passes.ground[0].lay_changes(view_.land_changes, view_.constants, card, mut view_.writes)
+    key.land = if is_known { .Mended } else { .Renewed }
+    if is_known { key.land_pieces = view_.land_changes.count() }
 }
 
 /// Writes the first half of a far picture down and sends it.
@@ -321,7 +362,7 @@ priv fn View.write_ground(mut view_: View, seen: SeenHour, given: MapGiven, mut 
     view_.lay_lamps(seen.camera)
     view_.constants.settle(card, mut view_.writes)?
     view_.bind_ground(seen, given, card)?
-    let ground = view_.ground_key(seen, given.world, .Nothing)
+    let ground = view_.ground_key(seen, given.world, .Nothing, card)
     view_.key = ListKey { half: .First, ground }
     view_.first_key = .Some(view_.key)
     view_.write_head(seen, given.world, card, mut ring, true)?
@@ -506,7 +547,7 @@ priv fn View.prepare(mut view_: View, lent: LentPicture, given: MapGiven, source
     view_.bind_ground(seen, given, card)?
     view_.bind_over(given, now, over, card)?
     view_.laps.lap(.Tie)
-    view_.key = if now.is_halved { ListKey { half: .Rest, over } } else { ListKey { half: .Whole, ground: view_.ground_key(seen, given.world, cast), over } }
+    view_.key = if now.is_halved { ListKey { half: .Rest, over } } else { ListKey { half: .Whole, ground: view_.ground_key(seen, given.world, cast, card), over } }
     view_.note_due(seen, given, now, over)
 }
 
@@ -768,7 +809,7 @@ fn keys_ahead(key: ListKey, first: Option<ListKey>) -> Vec<ListKey> {
     out
 }
 priv fn grounds_ahead(ground: GroundKey) -> Vec<GroundKey> {
-    let still = GroundKey { lights_up: false, sea_bed: ground.looks_at_bed && ground.receives, cast: if ground.blurs { .Keep } else { .Nothing }, ..ground }
+    let still = GroundKey { lights_up: false, sea_bed: ground.looks_at_bed && ground.receives, cast: if ground.blurs { .Keep } else { .Nothing }, land: if ground.land == .Drawn { .Drawn } else { .Kept }, land_pieces: 0, ..ground }
     let stepped = GroundKey { sea_bed: ground.looks_at_bed, cast: if ground.blurs { .Draw } else { .Nothing }, ..still }
     if stepped == still { [still] } else { [still, stepped] }
 }
@@ -832,5 +873,7 @@ pub fn View.restart(mut view_: View) {
     view_.glides.clear()
     view_.glide_head.forget()
     view_.figures.restart(mut view_.passes.lines)
+    view_.land_rest = LandRest {}
+    for own in mut view_.passes.trees { own.restart() }
     view_.asked.clear()
 }

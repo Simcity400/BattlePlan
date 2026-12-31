@@ -21,6 +21,10 @@ pub struct SnowShown {
     /// Whether the picture on the card was made with what it fades from.
     holds_before: bool = false
     runs: bool = false
+    /// Goes up whenever the card works the picture out anew, and whenever nobody follows any more what of it changes: for `GroundView.land_stands`.
+    pub painted: u64 = 0
+    pub leaps: u64 = 0
+    fading: Fading = Fading {}
     unknown_due: bool = true
     fades: bool = false
     fade: f32 = 0.0f32
@@ -32,6 +36,45 @@ pub struct SnowShown {
     marks: Vec<u8> = []
     laid: Vec<u8> = []
 }
+
+/// Which provinces look otherwise than in the last picture that was drawn. One whose snow and mud are the same in both hours of a fade shows them to the last bit at every step of it.
+struct Fading {
+    /// Those that differ in the two hours that the picture shows now.
+    provinces: Vec<u32> = []
+    has_edges: bool = false
+    /// Those of a fade that another has followed since, whose last step was no other hour's own to the last bit.
+    left: Vec<u32> = []
+    had_edges: bool = false
+    /// Whether the fade has gone on since.
+    has_moved: bool = false
+}
+/// Another fade begins, from `before` to `now`.
+fn Fading.begin(mut own: Fading, before: SnowHour, now: SnowHour) {
+    own.left.append_copy(own.provinces)
+    own.had_edges = own.had_edges || own.has_edges
+    own.provinces.clear()
+    for province in 0..std.num.max(before.provinces.len(), now.provinces.len()) {
+        let (old, new) = (if province < before.provinces.len() { before.provinces[province] } else { 0 }, if province < now.provinces.len() { now.provinces[province] } else { 0 })
+        if old != new { own.provinces.push(province.to_u32()) }
+    }
+    own.has_edges = before.edges != now.edges
+    own.has_moved = true
+}
+/// The picture is another one in all places, or it is drawn whole: nothing is owed.
+fn Fading.settle(mut own: Fading) {
+    own.left.clear()
+    own.had_edges = false
+    own.has_moved = false
+}
+
+/// Adds the provinces that show other snow or mud than in the last picture. Whether the cells at the eastern and northern end do.
+pub fn SnowShown.put_changes(shown: SnowShown, mut out: Vec<u32>) -> bool {
+    out.append_copy(shown.fading.left)
+    if shown.fading.has_moved { out.append_copy(shown.fading.provinces) }
+    shown.fading.had_edges || shown.fading.has_moved && shown.fading.has_edges
+}
+/// The picture that is prepared now shows all of it.
+pub fn SnowShown.is_seen(mut shown: SnowShown) { shown.fading.settle() }
 
 pub fn SnowShown.open(snow: Snow, card: wgpu.Card) -> SnowShown needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let size = wgpu.Extent { width: snow.grid[0], height: snow.grid[1] }
@@ -124,6 +167,8 @@ pub fn SnowShown.take(mut shown: SnowShown, hour: SnowHour, jumps: bool) {
         shown.due = .Some(false)
         shown.fade = 0.0f32
         shown.fades = false
+        shown.leaps += 1
+        shown.fading = Fading {}
         if anew {
             shown.last_time = .None
             shown.last_refresh = 0.0
@@ -147,12 +192,15 @@ pub fn SnowShown.advance(mut shown: SnowShown, now: f32) {
         std.mem.swap(mut shown.before, mut shown.now)
         std.mem.swap(mut shown.now, mut shown.next[0])
         shown.next.clear()
+        shown.fading.begin(shown.before, shown.now)
         shown.due = .Some(true)
         shown.unknown_due = true
         shown.fade = 0.0f32
         shown.fades = true
     }
-    shown.fade = (shown.fade + step).clamp(0.0f32, 1.0f32)
+    let fade = (shown.fade + step).clamp(0.0f32, 1.0f32)
+    if fade != shown.fade { shown.fading.has_moved = true }
+    shown.fade = fade
     if shown.fade >= 1.0f32 && shown.fades {
         shown.fades = false
         if !shown.before.unknown.is_empty() {
@@ -190,6 +238,7 @@ pub fn SnowShown.prepare(mut shown: SnowShown, snow: Snow, mut writes: map.base.
         shown.due = .None
         shown.holds_before = from_before
         shown.runs = true
+        shown.painted += 1
     } else if shown.runs {
         writes.put(shown.buffers[5], 0, [0u32, 0u32, 0u32, 0u32])
         shown.runs = false

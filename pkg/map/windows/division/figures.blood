@@ -19,6 +19,7 @@ fn Line.label_key(line: Line) -> str { match line { .Stat(at) => facts.land.DESI
 
 /// What the window writes of a template. A list by the place in `DESIGNER_STATS` where it says so.
 struct Stats {
+    empty: bool = false
     /// By place: the text, or why there is none.
     texts: Vec<Result<str, str>>
     /// By place: the figure itself, where it was reckoned.
@@ -74,7 +75,7 @@ fn Stats.changed(given: DivisionGiven, template: Template, figures: Result<facts
             if before is .Some(old) { stats.mark(given.content.words, own.width.wrapping_sub(old.width), raws_of(before)) }
         }
     }
-    if template.settings is .Ok(recorded) {
+    if !template.subunits.is_empty() && template.settings is .Ok(recorded) {
         if totals[MANPOWER] is .Some(now) { stats.changes[MANPOWER] = .Some((now, recorded.total_manpower.to_i64())) }
         if totals[TRAINING] is .Some(now) { stats.changes[TRAINING] = .Some((now, recorded.training_time.to_i64())) }
     }
@@ -173,14 +174,22 @@ fn grid_label(texts: content.texts.localisation.Localisation, key: str) -> str {
 fn Stats.row(stats: Stats, texts: content.texts.localisation.Localisation, line: Line) -> Row {
     let key = line.label_key()
     let label = grid_label(texts, key)
-    let title = label_of(texts, key)
+    // FillStatPanels gives only the description to its
+    // three hand-written rows. The stat table supplies its own heading.
+    let hover = match line {
+        .Stat(at) => headline_hover(texts, at, stats.raws[at])
+        _ => map.windows.host.Hover { title: map.windows.equipment.stat_text(texts, "${key}_DESC", .None) ?? "" }
+    }
+    if stats.empty { return Row { label, value: .Ok(map.windows.equipment.text_or_key(texts, NO_STAT)), hover } }
     let change: Option<(i64, i64)> = match line { .Manpower => stats.changes[MANPOWER], .Training => stats.changes[TRAINING], _ => .None }
     if change is .Some(pair) {
         let (value, body) = total_change(map.windows.equipment.text_or_key(texts, key), pair.0, pair.1)
-        return Row { label, value: .Ok(value), hover: map.windows.host.Hover { title, body } }
+        hover.body = body
+        return Row { label, value: .Ok(value), hover }
     }
     let value = stats.line_text(texts, line)
-    Row { label, value: value.clone(), hover: map.windows.host.Hover { title, body: map.windows.equipment.stat_text(texts, "${key}_DESC", .None), missing: missing_of(value) } }
+    hover.missing = missing_of(value)
+    Row { label, value, hover }
 }
 /// The arrow for so many more of something that is better small.
 priv fn more_mark(change: i64) -> str { map.windows.equipment.change_mark(false, change.wrapping_mul(100_000)) }
@@ -196,18 +205,18 @@ fn Need.value(need: Need) -> str {
     if need.now == need.was { return "${need.now}" }
     coloured(if need.was < need.now { "R" } else { "G" }, "${need.now}${more_mark(need.now.wrapping_sub(need.was).to_i64())}")
 }
-priv fn Need.row(need: Need, texts: content.texts.localisation.Localisation, tag: str) -> Row {
-    let hover = map.windows.host.Hover { title: country_name(texts, tag, need.key) }
+fn Need.row(need: Need, texts: content.texts.localisation.Localisation, tag: str) -> Row {
+    let name = country_name(texts, tag, need.key)
+    let hover = map.windows.host.Hover { title: name.clone() }
     let change = need.now.wrapping_sub(need.was)
     if change != 0 {
-        let lines: Vec<str> = ["$change${more_mark(change.to_i64())}"]
+        hover.title.push(" $change${more_mark(change.to_i64())}")
         if need.units is .Ok(units) && need.stock is .Ok(stock) {
             // For all divisions that use the template.
             let total = change.wrapping_mul(units)
             let left = stock.wrapping_sub(total)
-            lines.push(filled_text(texts, EQUIPMENT_CHANGE, [("UNITS", .Int32(units)), ("EQ", .Text(hover.title.clone())), ("TOT", .Int32(total)), ("STOCK", .Int32(stock)), ("END", .Text(coloured(if left < 0 { "R" } else { "G" }, "$left")))]))
+            hover.body = .Some(filled_text(texts, EQUIPMENT_CHANGE, [("UNITS", .Int32(units)), ("EQ", .Text(name)), ("TOT", .Int32(total)), ("STOCK", .Int32(stock)), ("END", .Text(coloured(if left < 0 { "R" } else { "G" }, "$left")))]))
         } else if need.units is .Err(why) { hover.missing.push(why.clone()) } else if need.stock is .Err(why) { hover.missing.push(why.clone()) }
-        hover.body = body_of(lines)
     }
     Row { label: short_name(texts, tag, need.key), value: .Ok(need.value()), hover }
 }
@@ -236,25 +245,21 @@ fn takes_rows(mut form: map.windows.host.Form, path: str, what: str) -> bool {
     form.warn("${called ?? path}: $what are not laid out by the installed interface.")
     false
 }
-/// How many columns a grid has, and how high its slots are.
-fn slots_of(form: map.windows.host.Form, path: str) -> (u64, i32) {
-    let .Some(element) = form.element(path) else { return (1, 1) }
-    if element.grid() is .Some(grid) { (std.num.max(grid.max_slots[0], 1).to_u64(), std.num.max(grid.slot_size.size[1].value, 1)) } else { (1, 1) }
+/// While the interface itself waits for art, request every row's pictures in
+/// the same pass. Once measured, only visible rows are needed.
+fn division_page(mut form: map.windows.host.Form, given: DivisionGiven, path: str, entry: str, count: u64) -> Option<map.windows.host.GridPage> needs { sys.maths.C, sys.maths.C64 } {
+    if form.element("") is .None { return .Some(map.windows.host.GridPage { columns: 1, cell: [0, 0], end: count }) }
+    form.grid_page(given.given, path, entry, count)
 }
 priv fn write_panel(mut form: map.windows.host.Form, given: DivisionGiven, panel: str, lines: Vec<Row>) needs { sys.maths.C, sys.maths.C64 } {
     let path = "$panel/stats_grid"
     if !takes_rows(mut form, path, "the stats") { return }
-    let (first, page): (u64, u64) = (0, lines.len())
-    if form.rect(panel) is .Some(rect) {
-        page = std.num.max((rect[3] / slots_of(form, path).1.to_f32()).to_u64(), 1)
-        first = form.steps(panel, rect, lines.len() - std.num.min(page, lines.len()), page)
-    }
-    let last = std.num.min(first + page, lines.len())
-    for at in first..last { form.say("$panel:$at", lines[at].label, lines[at].value.clone()) }
-    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$panel:$at", of: .Window(STAT_ENTRY), place: .Slot([0, (at - first).to_i32()]) } for at in first..last]
+    let .Some(page) = division_page(mut form, given, path, STAT_ENTRY, lines.len()) else { return }
+    for at in page.first..page.end { form.say("$panel:$at", lines[at].label, lines[at].value.clone()) }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$panel:$at", of: .Window(STAT_ENTRY), place: page.slot(at) } for at in page.first..page.end]
     let dash = map.windows.equipment.text_or_key(given.given.texts, NO_STAT)
     form.rows(given.given, path, asks) { at, mut row =>
-        let own: view Row = lines[first + at]
+        let own: view Row = lines[page.first + at]
         row.text(given.given, "label", own.label)
         row.text(given.given, "count", if own.value is .Ok(words) { words.clone() } else { dash.clone() })
         row.hover("label", own.hover.clone())

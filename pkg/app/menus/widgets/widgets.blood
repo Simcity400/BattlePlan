@@ -438,12 +438,12 @@ priv fn shape_of(s: app.menus.Surfaces, given: Given, at: u64, placement: settin
     let own: view dash.page.WidgetAt = given.page.widgets()[at]
     let spot = s.in_points(own.rect)
     let control: widget.core.Control = match popover { .Settings => .Menu, .Countries => .Country, .Time => .Time, .View => .ViewMenu, .Measure => .Measure }
-    let place = given.page.place_of(at, control)
-    if place is .None { place = given.page.place_of(at, .Menu) }
+    let place = given.page.place_in_points(at, control)
+    if place is .None { place = given.page.place_in_points(at, .Menu) }
     // Without a header it hangs where the button of the settings would be.
     let action = draw.controls.icon_button_size(c, .Regular).hit
     let (x, y) = (spot.x1 - action - c.popover_gap, spot.y0 + draw.marks.midpoint(kit.frame.header_height - action, 0.0))
-    let rect = if place is .Some(own_place) { s.in_points(own_place) } else { draw.marks.Rect { x0: x, y0: y, x1: x + action, y1: y + action } }
+    let rect = place ?? draw.marks.Rect { x0: x, y0: y, x1: x + action, y1: y + action }
     let entry = given.app.pages().catalogue().entry(placement.view)
     let kind = control_name(given.kinds, placement.view, popover)
     if popover is .Countries && entry is .Some(known) { if country_options(given.kinds, known, placement).any({ i => known.options[i].kind is .Row { .. } | .Rows { .. } }) { kind = CHOICES } }

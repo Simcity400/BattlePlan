@@ -188,7 +188,9 @@ fn design_arm(designs: [Design], place: u32) -> u32 { designs[place.to_u64()].ar
 
 /// Whose model a kind of unit shows with a design: that of the country that made the design, unless it is plain equipment (Rust:
 /// `variant_country`).
-fn design_country(design: Design, category: u64, fallback: u32) -> u32 {
-    let source = if design.origin.to_i32() > 0 { design.origin } else { design.creator }
-    if design.flags & 0x20 == 0 && design.flags == category && source.to_i32() > 0 { source } else { fallback }
+fn design_country(design: Design, category: u64, fallback: u32) -> u32 { country_dressing(design.creator, design.origin, design.flags, category, fallback) }
+/// The same from the design's own figures: who made it, whom it comes from, and what kind of equipment it is.
+pub fn country_dressing(creator: u32, origin: u32, flags: u64, category: u64, fallback: u32) -> u32 {
+    let source = if origin.to_i32() > 0 { origin } else { creator }
+    if flags & 0x20 == 0 && flags == category && source.to_i32() > 0 { source } else { fallback }
 }

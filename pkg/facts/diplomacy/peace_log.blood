@@ -62,7 +62,7 @@ pub struct PeaceDeals { pub log: facts.kit.LogRows, pub peaces: Vec<FoundPeace>,
 priv fn PeaceDeals.nothing() -> PeaceDeals { PeaceDeals { log: facts.kit.LogRows.nothing(), peaces: [], texts: [] } }
 impl facts.sweep.Lasting for PeaceDeals {
     fn name() -> str { "peace-deals" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 2 }
     fn is_sound(found: PeaceDeals, first: i32, through: i32) -> bool {
         let texts = found.texts.len()
         facts.sweep.is_sound_log(found.log, found.peaces.len(), first, through) && found.peaces.all({ peace =>
@@ -159,7 +159,7 @@ priv fn PeaceSweep.party(mut sweep: PeaceSweep, who: Parties, country: Option<u3
 }
 /// A list of numbers as the recording has it: nothing for bytes that end inside one.
 priv fn numbers_in(bytes: Option<[u8]>) -> Option<Vec<u32>> {
-    let .Some(raw) = bytes else { return .Some([]) }
+    let .Some(raw) = bytes else { return .None }
     if raw.len() % 4 != 0 { .None } else { .Some([std.bytes.load_u32_le(raw, at * 4) for at in 0..raw.len() / 4]) }
 }
 
@@ -175,13 +175,7 @@ priv fn PeaceSweep.settlement(mut sweep: PeaceSweep, tables: facts.kit.Tables, w
     let table: view facts.kit.TableAt = tables.at(facts.kit.PEACE_SETTLEMENTS)
     let winners = numbers_in(table.bytes(PEACE_WINNERS, row))?
     let losers = numbers_in(table.bytes(PEACE_LOSERS, row))?
-    let failure: Option<Vec<u8>> = .None
-    if table.bytes(PEACE_FAILURE, row) is .Some(bytes) && !bytes.is_empty() {
-        let at: u64 = 0
-        let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-        let .Ok(told) = move read else { return .None }
-        failure = told
-    }
+    let failure = table.nested<Option<Vec<u8>>>(PEACE_FAILURE, row)?
     let omitted = table.number(PEACE_OMITTED, row)?
     let made = table.small_number(PEACE_HOUR, row)
     let sides: Vec<FoundParty> = []
@@ -227,27 +221,12 @@ priv fn PeaceSweep.name_state(mut sweep: PeaceSweep, term: FoundTerm, tables: fa
 
 /// What a settlement hands over, as the recording lists it.
 struct Settled { actions: Vec<record.tables.domains.wars.SettledPeaceAction>, transfers: Vec<record.tables.domains.wars.SettledPeaceTransfer>, subjects: Vec<record.tables.domains.wars.SettledPeaceSubject> }
-priv fn Settled.read(table: facts.kit.TableAt, row: u32) -> Option<Settled> {
-    let settled = Settled { actions: [], transfers: [], subjects: [] }
-    if table.bytes(PEACE_ACTIONS, row) is .Some(bytes) && !bytes.is_empty() {
-        let at: u64 = 0
-        let read: Result<Vec<record.tables.domains.wars.SettledPeaceAction>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-        let .Ok(list) = move read else { return .None }
-        settled.actions = list
-    }
-    if table.bytes(PEACE_TRANSFERS, row) is .Some(bytes) && !bytes.is_empty() {
-        let at: u64 = 0
-        let read: Result<Vec<record.tables.domains.wars.SettledPeaceTransfer>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-        let .Ok(list) = move read else { return .None }
-        settled.transfers = list
-    }
-    if table.bytes(PEACE_SUBJECTS, row) is .Some(bytes) && !bytes.is_empty() {
-        let at: u64 = 0
-        let read: Result<Vec<record.tables.domains.wars.SettledPeaceSubject>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-        let .Ok(list) = move read else { return .None }
-        settled.subjects = list
-    }
-    .Some(settled)
+fn Settled.read(table: facts.kit.TableAt, row: u32) -> Option<Settled> {
+    .Some(Settled {
+        actions: table.nested<Vec<record.tables.domains.wars.SettledPeaceAction>>(PEACE_ACTIONS, row)?
+        transfers: table.nested<Vec<record.tables.domains.wars.SettledPeaceTransfer>>(PEACE_TRANSFERS, row)?
+        subjects: table.nested<Vec<record.tables.domains.wars.SettledPeaceSubject>>(PEACE_SUBJECTS, row)?
+    })
 }
 /// One thing that goes to one country: a state, a country, or something without a name.
 @derive(Copy, Eq)

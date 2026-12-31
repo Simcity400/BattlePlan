@@ -34,3 +34,34 @@ test "plane role depends on all required slots and distinguishes missing data fr
     slots.insert("engine", .Module { name: "motor", category: "engines", gui_category: "" })
     assert !needs_armament(plane, .Known { slots, unplaced: .None })
 }
+
+test "a module held into a plane brings its missions, and forbids the role that it can't be fitted with" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-plane-roles")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let modules = "equipment_modules = {
+            eye = { category = eyes add_equipment_type = 32 forbid_equipment_type_exact_match_for_category = { guns = 32 } allow_mission_type = { look } }
+            gun = { category = guns add_equipment_type = 64 allow_mission_type = { hunt } }
+        }"
+        let planes = "equipments = { plane = {
+            is_archetype = yes type = 64
+            module_slots = { front = { required = yes allowed_module_categories = { eyes guns } } side = { allowed_module_categories = { guns } } }
+        } }"
+        let mount = content.script.sample_mount(folder.path(), [("common/units/equipment/modules/test.txt", modules), ("common/units/equipment/test.txt", planes)])?
+        defer content.script.close_sample(move mount)
+        let database = content.names.equipment.read(mount.layers(), content.script.sample_names())?
+        database.complete()?
+        let .Some(at) = database.get("plane") else { assert false; return }
+        let words = content.script.sample_words()
+        words.auxiliary.equipment_missions = .Ok([("look", 1), ("hunt", 2)])
+        let slots: std.BTreeMap<str, Fitted> = std.BTreeMap.new()
+        slots.insert("front", .Module { name: "eye", category: "eyes", gui_category: "" })
+        let scout: Modules = .Known { slots: slots.clone(), unplaced: .None }
+        assert allowed_missions(words, database, scout)? == 1
+        assert !has_forbidden_role(database, .Plane, at, scout, 32)
+        slots.insert("side", .Module { name: "gun", category: "guns", gui_category: "" })
+        let armed: Modules = .Known { slots, unplaced: .None }
+        assert allowed_missions(words, database, armed)? == 3
+        assert has_forbidden_role(database, .Plane, at, armed, 32) && !has_forbidden_role(database, .Ship, at, armed, 32)
+    }
+}

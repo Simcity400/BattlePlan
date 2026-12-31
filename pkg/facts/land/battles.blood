@@ -117,7 +117,7 @@ priv enum BattleFate { New, Known, GoesOn { run: u32, row: u32 } }
 /// how the run goes on.
 ///
 /// It asks for the name of each place that no run before had, some microseconds each: once at opening.
-fn joined_battles(found: [facts.all.Found], place: u64, first: i32, from: Option<facts.all.GoesOn>) -> Option<BattleJoin> needs { facts.kit.Content } {
+fn joined_battles(found: [facts.all.Found], place: u64, first: i32, from: Option<facts.all.GoesOn>, through: i32 = std.i32.MAX) -> Option<BattleJoin> needs { facts.kit.Content } {
     let .Some(own) = facts.all.lent(found[place].land_battles) else { return .None }
     let told_from = first_told(own.log.dark, first)
     let join = BattleJoin { begun: Map.new(), log: facts.kit.LogRows.nothing(), rows: [], states: [], numbers: [], carried_numbers: Map.new(), shifts: [], words: [], origins: Map.new(), before: .None, depth: 0, next_id: 0, told_from }
@@ -135,7 +135,8 @@ fn joined_battles(found: [facts.all.Found], place: u64, first: i32, from: Option
         find_fates(found, own, told_from, way, mut fates, mut repeated)
         let carried: Set<u32> = Set.new()
         if on_before(found, way) is .Some(on) { carried = find_going_on(found, own, told_from, on, mut fates, mut repeated) }
-        vanished = gone_between(found, own, told_from, runs, carried)
+        // A run without a readable hour says nothing about whether the earlier battles ended.
+        if told_from <= through { vanished = gone_between(found, own, told_from, runs, carried) }
         for origin in vanished { told.push((facts.kit.Amended { run: origin.0, row: origin.1, hour: told_from }, GONE)) }
     }
     let run = found[place].run
@@ -724,6 +725,25 @@ fn slots_told(text: str) -> Vec<u32> {
         if slot is .Some(own) { slots.push(own) }
     }
     slots
+}
+/// An unnamed place is tried again at each readable hour. Date those attempts here so that the
+/// log need not store a change for every hour that the same battle stays open without a number.
+fn date_battles(found: [facts.all.Found], mut page: facts.kit.Page) {
+    let hour = page.answer.at.hour
+    let last = hour
+    for back in 0..page.gaps.len() {
+        let gap = page.gaps[page.gaps.len() - 1 - back]
+        if gap.last < last { break }
+        if gap.first <= last { last = gap.first.saturating_sub(1) }
+    }
+    for row in mut page.rows {
+        let at = row.first.to_u64()
+        if known_figure(page.answer, 8, at) is .Some(_) || battle_state(page.answer, at) != .Ongoing { continue }
+        // A page made of just the newest rows withholds even numbers it already knows.
+        if facts.all.battle_join_of(found, row.run) is .Some(join) && join.is_end && join.numbers[row.row.to_u64()].from <= last { continue }
+        if last > (row.amended ?? row.born) { row.amended = .Some(last) }
+        page.answer.held = record.hour.Held.at(hour)
+    }
 }
 /// `Untold`: it ended, and nobody knows how, or it is not known whether it goes on.
 @derive(Copy, Eq)

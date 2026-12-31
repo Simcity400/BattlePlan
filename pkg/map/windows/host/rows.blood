@@ -123,8 +123,6 @@ pub fn Form.rows(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
         let .Some(own) = form.spot_of(path) else { return }
         let .Some(found) = form.holder_at(own) else { return }
         holder = found
-        // What a drop-down opens cuts nothing off: a list longer than its frame goes on below it, as the Rust app has it.
-        if form.is_opened { holder.clip = .None }
         spot = own
     }
     let first = form.row_at

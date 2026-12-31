@@ -139,8 +139,11 @@ fn RaidDesk.terrain_key(own: RaidDesk, province: u32) -> str fails { content.Ref
 /// The numbers that the recording keeps for the texts of one raid, or for a kind of raid where `key` is `operands.definition_key`.
 struct Operands { rows: Vec<record.tables.domains.projects.RaidTooltipOperandRow> }
 fn RaidDesk.operands(own: RaidDesk, key: u64) -> Operands fails { content.Refused } {
+    Operands.read(own.desk.frame(), key)?
+}
+fn Operands.read(frame: record.derive.Frame, key: u64) -> Operands fails { content.Refused } {
     let first = record.file.Key { high: key >> 32, low: key << 32 }
-    Operands { rows: map.cards.told(try own.desk.frame().between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }))? }
+    Operands { rows: map.cards.told(try frame.between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }))? }
 }
 fn Operands.one(own: Operands, kind: u32, key: u32) -> Option<i64> { if own.rows.find_index({ row => row.kind == kind && row.key == key }) is .Some(at) { .Some(own.rows[at].raw) } else { .None } }
 fn reference_of(raid: record.tables.domains.projects.RaidRow) -> u64 { raid.id.to_u64() << 32 | raid.reference_type.to_u64() }
@@ -148,7 +151,10 @@ fn reference_of(raid: record.tables.domains.projects.RaidRow) -> u64 { raid.id.t
 /// The names that belong to a raid.
 struct RaidNames { held: Operands, raid: view record.tables.domains.projects.RaidRow }
 fn RaidDesk.names_of(own: RaidDesk, raid: record.tables.domains.projects.RaidRow) -> RaidNames from { raid } fails { content.Refused } {
-    let held = own.operands(reference_of(raid))?
+    RaidNames.read(own.desk.frame(), raid)?
+}
+fn RaidNames.read(frame: record.derive.Frame, raid: record.tables.domains.projects.RaidRow) -> RaidNames from { raid } fails { content.Refused } {
+    let held = Operands.read(frame, reference_of(raid))?
     if held.rows.any({ row => row.kind == game.values.raids.operands.UNREADABLE }) { fail refused("raid operands were unreadable when recorded") }
     let names = RaidNames { held, raid }
     if names.value(game.values.raids.operands.REFERENCES, 0)?.to_u64() != raid.unit || names.value(game.values.raids.operands.REFERENCES, 1)?.to_u64() != raid.air_wing { fail refused("raid naming reference differs from recorded raid") }
@@ -198,6 +204,13 @@ fn RaidDesk.name_out_of(own: RaidDesk, group: str, order: i32, ordered: bool) ->
 }
 /// Why the game's memory gave no name, by the number that the recorder left.
 priv fn read_error(code: i64) -> str { if game.values.raids.operands.NameReadError.from_code(code) is .Some(error) { error.reason().clone() } else { "code $code" } }
+
+/// The game checks both ends of the assignment before it offers to find a unit.
+fn RaidNames.assigned(own: RaidNames) -> bool fails { content.Refused } {
+    let kind = game.values.raids.operands.NAME
+    let has_unit = own.value(kind, game.values.raids.operands.ARMY_RESOLVED)? != 0 || own.value(kind, game.values.raids.operands.WING_RESOLVED)? != 0
+    has_unit && own.value(kind, game.values.raids.operands.UNIT_RAID_RESOLVED)? != 0
+}
 
 /// The unit that is to raid, in the words of the game.
 fn RaidNames.description(own: RaidNames, words: RaidDesk) -> str fails { content.Refused } {

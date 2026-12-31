@@ -51,6 +51,8 @@ pub struct Region {
     pub rect: [f32; 4]
     pub clip: Option<[f32; 4]> = .None
     pub is_disabled: bool = false
+    /// The button's place in the composition's lights.
+    light: Option<u64> = .None
     /// It has a tooltip or a list, but a click goes to what lies below.
     pub lets_through: bool = false
     pub label: Option<str> = .None
@@ -172,7 +174,17 @@ pub enum ScrollPart {
 }
 /// What a region does to a list. Positions are pixels, or rows in a list of the old kind.
 @derive(Eq)
-pub struct Scroll { pub list: str, pub is_vertical: bool, pub at: f32, pub range: f32, pub step: f32, pub page: f32, pub part: ScrollPart }
+pub struct Scroll {
+    pub list: str
+    pub is_vertical: bool
+    pub at: f32
+    pub range: f32
+    pub step: f32
+    pub page: f32
+    pub part: ScrollPart
+    /// Pixels per wheel notch in a container. A list box goes one step per event.
+    pub wheel: Option<f32> = .None
+}
 
 /// The region under a point, by its place in `regions`. `for_wheel` prefers the list that lies there. A few comparisons a region, no memory: in
 /// every frame.

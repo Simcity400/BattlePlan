@@ -1,0 +1,259 @@
+/// A trait's frame answers a different question from its numbered circle.
+/// The former includes spendable points and availability of the organisation.
+/// The latter shows which item will be taken when a point arrives.
+namespace map.windows.organisation
+
+fn trait_frame(status: Status, organisation: Result<bool, str>, points: i32, eligible: Result<bool, str>) -> Option<i32> {
+    if status is .Unlocked { return .Some(1) }
+    if status is .Unknown(_) { return .None }
+    if points < 1 || organisation is .Ok(false) || eligible is .Ok(false) { return .Some(3) }
+    if organisation is .Err(_) || eligible is .Err(_) { return .None }
+    .Some(2)
+}
+
+fn Words.can_use(words: Words, tree: content.military.mio_traits.Tree) -> Result<bool, str> {
+    words.can_use_at(tree, words.organisation)
+}
+fn Words.can_use_at(words: Words, tree: content.military.mio_traits.Tree, organisation: u64) -> Result<bool, str> {
+    if tree.visible.is_empty() && tree.available.is_empty() { return .Ok(true) }
+    match words.texts {
+        .Err(why) => .Err("scripted text is unavailable ($why)")
+        .Ok(texts) => {
+            let e = script.triggers.Evaluator.new()
+            let answer = e.organisation_conditions(texts.given, organisation, [(.Visible, tree.visible), (.Available, tree.available)]) catch { why => return .Err(why.why()) }
+            .Ok(answer)
+        }
+    }
+}
+
+fn Words.eligible(words: Words, token: str) -> Result<bool, str> {
+    match (try words.trait_condition(token, .Available)) {
+        .Ok(can_take) => .Ok(can_take)
+        .Err(lost) => .Err("Not decided: whether the trait can be unlocked cannot be evaluated at this hour (${lost.why}).")
+    }
+}
+
+/// Completed entries remain in the queue and show the game's check mark.
+@derive(Eq)
+enum QueueMark { Done, Pending(u64, i32), Missing(str) }
+
+fn queue_marks(row: record.tables.domains.economy.IndustrialOrganisationDetailsRow, eligible: [Result<bool, str>]) -> Vec<QueueMark> {
+    let done: Set<u32> = Set.new()
+    for id in row.unlocked { let _ = done.insert(id) }
+    let start = std.num.max(row.state_queue_index, 0).to_u64()
+    let number: u64 = 0
+    let first: Option<u64> = .None
+    let undecided: Option<str> = .None
+    let out: Vec<QueueMark> = []
+    for at in 0..row.queued.len() {
+        if done.contains(row.queued[at]) {
+            out.push(.Done)
+            continue
+        }
+        if at < start {
+            out.push(.Missing("The recorded queue position follows an unfinished trait."))
+            continue
+        }
+        if first is .None && undecided is .None {
+            match eligible[at] {
+                .Ok(ready) => if ready { first = .Some(at) }
+                .Err(why) => { undecided = .Some(why.clone()) }
+            }
+        }
+        number += 1
+        if undecided is .Some(why) {
+            out.push(.Missing(why.clone()))
+        } else {
+            out.push(.Pending(number, if first == .Some(at) { 4 } else if first is .None { 2 } else { 5 }))
+        }
+    }
+    out
+}
+
+struct Queue { marks: Vec<QueueMark> = [], eligible: Vec<Result<bool, str>> = [] }
+
+fn Queue.of(own: Reading, files: Organisations, words: Words) -> Queue {
+    let .Some(details) = own.known() else { return Queue {} }
+    if details.queued.is_empty() { return Queue {} }
+    let eligible: Vec<Result<bool, str>> = []
+    for entry in details.queued {
+        match entry {
+            .Text(token) => eligible.push(words.eligible(token))
+            .Unspelled { .. } => eligible.push(.Err(entry.missing("queued trait") ?? ""))
+        }
+    }
+    let marks = queue_marks(details.row, eligible)
+    if files.tree(own.token) is .Some(tree) {
+        for at in 0..marks.len() {
+            if marks[at] is .Pending(number, 5) && details.queued[at].text() is .Some(token) && trait_index(tree, token) is .Some(index) {
+                match (try exclusive(own, tree.traits[index])) {
+                    .Ok(true) => { marks[at] = .Pending(number, 2) }
+                    .Ok(false) => ()
+                    .Err(lost) => { marks[at] = .Missing(lost.why.clone()) }
+                }
+            }
+        }
+    }
+    Queue { marks, eligible }
+}
+
+fn Queue.place(queue: Queue, own: Reading, status: Status, token: str) -> Option<u64> {
+    if status is .Queued(place) { return .Some(place - 1) }
+    if queue.marks.is_empty() || !(status is .Unlocked) { return .None }
+    let details = own.known()?
+    std.slice.find_index(details.queued, { entry => entry.text() is .Some(name) && has_word(name, token) })
+}
+
+fn QueueMark.write(mark: QueueMark, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut row: map.windows.host.Form, path: str) {
+    match mark {
+        .Done => {
+            row.frame("$path/queue_number_frame", 5)
+            let prefix = given.texts.localise("TRIGGER_FULLFILLED_PREFIX") catch { why => {
+                row.say(path, "Completed trait", .Err(why.why()))
+                ""
+            } }
+            row.text(given, "$path/queue_number", prefix)
+        }
+        .Pending(number, frame) => {
+            row.frame("$path/queue_number_frame", frame)
+            row.text(given, "$path/queue_number", "$number")
+        }
+        .Missing(why) => {
+            row.hide(path)
+            row.say(path, "Trait queue", .Err(why.clone()))
+        }
+    }
+}
+
+fn trait_index(tree: content.military.mio_traits.Tree, token: str) -> Option<u64> {
+    std.slice.find_index(tree.traits, { one => has_word(one.token, token) })
+}
+
+/// A known alternative can satisfy a group even when another name was lost.
+priv fn has_required(own: Reading, names: [str], required: i32) -> bool fails { content.Refused } {
+    let count: i32 = 0
+    let missing: Option<str> = .None
+    for token in names {
+        if count >= required { return true }
+        match (try own.completed(token)) {
+            .Ok(true) => { count += 1 }
+            .Ok(false) => ()
+            .Err(lost) => { missing = .Some(lost.why.clone()) }
+        }
+    }
+    if count >= required { return true }
+    if missing is .Some(why) { fail refused(why.clone()) }
+    false
+}
+
+priv fn exclusive(own: Reading, one: content.military.mio_traits.TraitName) -> bool fails { content.Refused } {
+    has_required(own, one.mutually_exclusive, 1)?
+}
+
+priv fn Words.parents(words: Words, mut voice: Voice, own: Reading, tree: content.military.mio_traits.Tree, one: content.military.mio_traits.TraitName) -> Option<str> fails { content.Refused } {
+    let missing = false
+    for group in one.parents {
+        if !has_required(own, group.traits, group.required)? { missing = true }
+    }
+    if !missing { return .None }
+    let lines: Vec<str> = []
+    if one.parents.len() == 1 && one.parents[0].required < one.parents[0].traits.len().to_i32() {
+        lines.push(words.fill(mut voice, "TRAIT_PARENT_PRECONDITION_N_OF_TITLE", [("NUMBER", .Int32(one.parents[0].required))]))
+    } else {
+        lines.push(words.get(mut voice, "TRAIT_PARENT_PRECONDITION_ALL_OF_TITLE"))
+    }
+    for group in one.parents {
+        let grouped = one.parents.len() > 1 && group.required < group.traits.len().to_i32()
+        if grouped {
+            let met = has_required(own, group.traits, group.required)?
+            let colour = if met { "G" } else { "R" }
+            let title = words.get(mut voice, "TRAIT_PARENT_PRECONDITION_OR_SUB_ENTRY")
+            lines.push("  \u{11}$colour$title\u{11}!")
+        }
+        for token in group.traits {
+            let name = if trait_index(tree, token) is .Some(at) {
+                words.trait_name(mut voice, tree.traits[at], own.script_key(), own.owner_tag)
+            } else { words.get(mut voice, token) }
+            let colour = if own.completed(token)? { "G" } else { "R" }
+            let indent = if grouped { "    " } else { "  " }
+            let line = words.fill(mut voice, "TRAIT_PARENT_PRECONDITION_PARENT", [("NAME", .Text(name))])
+            lines.push("$indent\u{11}$colour$line\u{11}!")
+        }
+    }
+    .Some(std.text.join(lines, "\n"))
+}
+
+/// The game lists the same prerequisites in the tree and in the queue.
+fn Words.trait_requirements(words: Words, mut voice: Voice, own: Reading, tree: content.military.mio_traits.Tree, one: content.military.mio_traits.TraitName, mut parts: Vec<str>, mut missing: Vec<str>, short: bool = false) {
+    let reasons: Vec<str> = []
+    if short { reasons.push(words.get(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_NOT_ENOUGH_FUNDS")) }
+    match (try words.parents(mut voice, own, tree, one)) {
+        .Ok(.Some(text)) => reasons.push(text.clone())
+        .Ok(.None) => ()
+        .Err(lost) => if !missing.contains(lost.why) { missing.push(lost.why.clone()) }
+    }
+    match (try exclusive(own, one)) {
+        .Ok(true) => reasons.push(words.get(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_MUTUALLY_EXCLUSIVE_ALREADY_UNLOCKED"))
+        .Ok(false) => ()
+        .Err(lost) => if !missing.contains(lost.why) { missing.push(lost.why.clone()) }
+    }
+    if !reasons.is_empty() { parts.push(std.text.join(reasons, "\n")) }
+    if !one.available().is_empty() {
+        let lines: Vec<str> = []
+        words.requirements(mut voice, one.available(), mut lines, mut missing)
+        if !lines.is_empty() {
+            match words.available(one.available()) {
+                .Ok(ready) => {
+                    let heading = words.get(mut voice, if ready { "INDUSTRIAL_ORG_TRAIT_TOOLTIP_TRAIT_AVAILABLE" } else { "INDUSTRIAL_ORG_TRAIT_TOOLTIP_TRAIT_NOT_AVAILABLE" })
+                    parts.push("$heading\n${std.text.join(lines, "\n")}")
+                }
+                .Err(why) => if !missing.contains(why) { missing.push(why.clone()) }
+            }
+        }
+    }
+}
+
+/// The organisation mark reflects the resolved modifiers, including inherited ones.
+fn Words.trait_effects(words: Words, mut voice: Voice, tree: content.military.mio_traits.Tree, one: content.military.mio_traits.TraitName, mut parts: Vec<str>, mut missing: Vec<str>) -> bool {
+    let lines = shown_lines(words.bonuses(mut voice, one.bonuses), mut missing)
+    if !lines.is_empty() {
+        let types = if one.equipment_types.is_empty() {
+            let names = words.equipment(mut voice, tree.equipment_types)
+            words.fill(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_ALL_TYPES", [("TYPES", .Text(names))])
+        } else {
+            let names = words.equipment(mut voice, one.equipment_types)
+            words.fill(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_LIMIT_TYPE", [("TYPE", .Text(names))])
+        }
+        parts.push("$types\n${std.text.join(lines, "\n")}")
+    }
+    let modifiers = shown_lines(words.trait_modifiers(mut voice, one), mut missing)
+    if !modifiers.is_empty() {
+        let name = words.organisation_name(mut voice)
+        let title = words.fill(mut voice, "INDUSTRIAL_ORGANIZATION_TOOLTIP_NAME", [("NAME", .Text(name))])
+        parts.push("$title:\n${std.text.join(modifiers, "\n")}")
+    }
+    std.slice.any(modifiers, { line => !line.is_empty() })
+}
+
+fn Words.trait_hover(words: Words, mut voice: Voice, own: Reading, tree: content.military.mio_traits.Tree, one: content.military.mio_traits.TraitName, name: str, status: Status, organisation: Result<bool, str>, eligible: Result<bool, str>, frame: Option<i32>, queued: bool) -> (map.windows.host.Hover, bool) {
+    let parts: Vec<str> = [words.fill(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_NAME", [("NAME", .Text(name.clone()))])]
+    let missing: Vec<str> = []
+    if status is .Unlocked { parts[0].push("\n${words.get(mut voice, "INDUSTRIAL_ORG_QUEUE_WINDOW_ITEM")}") }
+    if status is .Unknown(why) { missing.push(why.clone()) }
+    if organisation is .Err(why) { missing.push(why.clone()) }
+    if eligible is .Err(why) { missing.push(why.clone()) }
+    if organisation is .Ok(false) { parts.push(words.get(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_ORGANIZATION_NOT_AVAILABLE")) }
+    if !(status is .Unlocked | .Unknown(_)) {
+        let short = own.known() is .Some(details) && details.row.state_points < 1
+        words.trait_requirements(mut voice, own, tree, one, mut parts, mut missing, short)
+    }
+    let changes_organisation = words.trait_effects(mut voice, tree, one, mut parts, mut missing)
+    let actions: Vec<str> = [words.get(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_COST")]
+    if frame == .Some(2) { actions.push(words.get(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_UNLOCK_")) }
+    if queued { actions.push(words.get(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_REMOVE_FROM_QUEUE_UNLOCK")) }
+    else if frame is .Some(_) {
+        actions.push(words.get(mut voice, if frame == .Some(2) { "INDUSTRIAL_ORG_TRAIT_TOOLTIP_SHIFT_CLICK_ADD_TO_QUEUE_UNLOCK" } else { "INDUSTRIAL_ORG_TRAIT_TOOLTIP_ADD_TO_QUEUE_UNLOCK" }))
+    }
+    parts.push(std.text.join(actions, "\n"))
+    (map.windows.host.Hover { title: std.text.join(parts, "\n\n"), missing }, changes_organisation)
+}

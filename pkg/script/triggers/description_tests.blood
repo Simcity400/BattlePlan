@@ -12,6 +12,7 @@ impl Host<Depth> for Plain {
     fn marked_name(_host: Self, mut _s: Depth, country: u32) -> str fails { content.Refused } { "marked $country" }
     fn viewing_tag(_host: Self, mut _s: Depth) -> str fails { content.Refused } { "GER" }
     fn expand(_host: Self, mut _s: Depth, mut e: Evaluator, given: Given, text: str, scopes: Scopes) -> str fails { content.Refused } { "$text for ${e.describe(given, scopes.this)}" }
+    fn focus_name(_host: Self, mut _s: Depth, name: str, country: u32) -> str fails { content.Refused } { "$name of $country" }
     fn enter_scope(_host: Self, mut s: Depth, _parsed: content.script.scopes.Scope, _entered: Scopes) { s.depth += 1 }
     fn leave_scope(_host: Self, mut s: Depth) { s.depth -= 1 }
     fn terrain_name(_host: Self, mut _s: Depth, _operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } { .None }
@@ -37,6 +38,7 @@ test "a line for each trigger, marked by whether it holds" {
     assert lines("has_war = yes always = no", ger)? == "+HAS_WAR;-ALWAYS_FALSE;"
     assert lines("not = { has_war = yes }", ger)? == "-HAS_NOT_WAR;"
     assert lines("tag = ENG", ger)? == "-COUNTRY_IS;"
+    assert lines("has_completed_focus = a", ger)?.contains("HAS_COMPLETED_FOCUS") && lines("not = { has_completed_focus = a }", ger)?.contains("HAS_NOT_COMPLETED_FOCUS")
     assert lines("has_country_flag = x", ger)? == "(has_country_flag: trigger has_country_flag description is not reproduced)"
 }
 
@@ -83,6 +85,32 @@ test "a scope: its name before a single line, or above several" {
     assert lines("FRA = { has_war = no }", ger)? == "(FRA: no name)   HAS_NOT_WAR;"
     assert lines("99 = { always = yes }", ger)? == "(99: trigger scope 99 resolves no target)"
     assert lines("owner = { has_war = yes }", .State(1))? == "+OWNER: HAS_WAR;"
+}
+
+test "organisation size requirements mark the comparison against the current level" {
+    let rows = sample_rows()
+    let reference = (7u64 << 32) | 79
+    let details: record.tables.domains.economy.IndustrialOrganisationDetailsRow = record.rows.Row.blank(uint.U128.from_u64(reference))
+    details.state_size = 5
+    rows.industrial_organisation_details.push(details)
+    let world = World.of(rows)
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .None, code }
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("TRIGGER_FULLFILLED_PREFIX", "ok "),
+        ("TRIGGER_UNFULLFILLED_PREFIX", "no "),
+        ("TRIGGER_MIO_CURRENT_SIZE", "level"),
+        ("TRIGGER_MORE_THAN", ">"),
+        ("TRIGGER_TYPE_COMPARISON_VALUE", "$$TYPE$$ $$COMPARISON$$ $$VALUE$$")
+    ])?
+    let evaluator = Evaluator.new()
+    let depth = Depth { depth: 0 }
+    let lines = evaluator.describe_lines(given, sample_items("has_mio_size > 5 has_mio_size > 4"), Plain {}, mut depth, texts, Scopes.of(.IndustrialOrganisation(reference)), 0, 0)
+    assert lines.len() == 2
+    assert lines[0].text == .Ok("no level > \u{11}H5\u{11}!\n")
+    assert lines[1].text == .Ok("ok level > \u{11}H4\u{11}!\n")
 }
 
 test "a whole text counts what could not be said" {

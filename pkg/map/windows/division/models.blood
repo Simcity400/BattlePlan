@@ -1,0 +1,189 @@
+/// Model names for division templates. The map and the designer use the same
+/// country prefixes, numbered entities, equipment order and weights.
+namespace map.windows.division
+
+/// `is_own`: of a design that the country made itself. Those come before all others.
+struct ModelEntry { entity: str, label: str, bin: u32, is_own: bool, score: i32 }
+
+/// One per open template and hour. Moving the pointer, typing, scrolling and
+/// choosing another picture in the same category all reuse the same list.
+struct ModelList {
+    units: Vec<record.tables.base.TemplateSubunit> = []
+    unit: str = ""
+    /// The unit whose figure is shown (`figure_unit`).
+    figure: str = ""
+    category: Option<u64> = .None
+    excluded: Vec<u64> = []
+    rows: Vec<ModelEntry> = []
+    automatic: Option<str> = .None
+    gap: Option<str> = .None
+}
+
+fn ModelList.prepare<S: map.windows.equipment.DesignSource>(mut models: ModelList, given: DivisionGiven, around: Around, edit: Edit, layout: Option<view record.tables.base.TemplateLayout>, mut designer: facts.land.Designer, source: S) needs { facts.kit.Content } {
+    let .Some(shown) = layout else { return }
+    let units = facts.land.grouped(shown)
+    let category = chosen_category(edit, around.template)
+    let excluded = excluded_now(edit, around.template)
+    if models.units == units && models.category == category && models.excluded == excluded { return }
+    models = ModelList { units, category, excluded }
+    if models.units.is_empty() { return }
+    models.unit = priority_unit(given, around.template, models.units)
+    models.figure = figure_unit(given, models.units, models.unit)
+    let .Ok(roster) = given.content.roster else { return }
+    if models.gather(given, around, roster, mut designer, source) is .Err(why) { models.gap = .Some(why.clone()) }
+}
+
+priv struct ModelDesign {
+    level: map.units.ModelLevel
+    priority: i32
+    sprite: str
+    label: str
+    key: str
+    creator: u32
+    /// The country whose figures it shows.
+    country: u32
+    is_own: bool
+    explicit: str
+}
+
+/// A country as its figures are called, and its own designs, which name them.
+priv struct Nation { country: u32, tag: str, cosmetic: str, culture: str, group: ModelGroup }
+priv fn Nation.read(given: DivisionGiven, around: Around, sheets: script.texts.sub_units.Content, unit: script.texts.sub_units.SubUnit, first: u32, country: u32, mut designer: facts.land.Designer) -> Result<Nation, str> needs { facts.kit.Content } {
+    let frame: view record.derive.Frame = given.hour.now.tables.frame
+    let is_own = country == around.template.owner
+    let looks = around.looks_of(frame, country)
+    let group = ModelGroup.read(given, around, sheets, unit, first, if is_own { around.template.locals_of } else { country }, mut designer)?
+    .Ok(Nation { country, tag: if is_own { around.tag.clone() } else if around.dressed_as(frame, country) is .Some(own) { own.tag.clone() } else { "" }, cosmetic: looks.cosmetic ?? "", culture: looks.culture ?? "", group })
+}
+
+priv fn design_of(given: DivisionGiven, around: Around, sheets: script.texts.sub_units.Content, category: u64, id: u64) -> Result<ModelDesign, str> {
+    let frame: view record.derive.Frame = given.hour.now.tables.frame
+    let read: Result<Option<record.tables.domains.economy.VariantDefinitionRow>, record.Invalid> = try frame.find_by(id)
+    let design = match move read {
+        .Ok(.Some(own)) => own
+        .Ok(.None) => return .Err("The recording lacks equipment design $id.")
+        .Err(why) => return .Err(why.why.clone())
+    }
+    let .Some(key) = map.windows.host.word_of(frame, design.equipment_token) else { return .Err("Unknown equipment token ${design.equipment_token}") }
+    let arm = sheets.equipment_model(key) catch { content.Failure { why, .. } => return .Err(why) }
+    let level = map.units.ModelLevel.of(id, category, arm.visual_level, arm.model_priority)
+    let label = equipment_label(given.given.texts, around.maker_tag(frame, design), key, design)
+    .Ok(ModelDesign { level, priority: arm.model_priority, sprite: arm.model.clone(), label, key, creator: design.creator_link
+        country: map.units.country_dressing(design.creator_link, design.origin_link, design.classifier_flags, category, around.template.owner)
+        is_own: design.origin_link.to_i32() < 1 && design.creator_link == around.template.owner, explicit: std.text.from_utf8_lossy(design.explicit_entity) })
+}
+
+priv struct ModelGroup {
+    variants: Vec<map.units.ModelLevel> = []
+    best: Option<map.units.ModelLevel> = .None
+    names: Map<u64, str>
+}
+priv fn ModelGroup.read(given: DivisionGiven, around: Around, sheets: script.texts.sub_units.Content, unit: script.texts.sub_units.SubUnit, first: u32, country: u32, mut designer: facts.land.Designer) -> Result<ModelGroup, str> needs { facts.kit.Content } {
+    let (listed, best) = designer.model_roster(given.hour.tables, country, first)?
+    let group = ModelGroup { names: Map.new() }
+    for id in listed {
+        let design = design_of(given, around, sheets, unit.category, id)?
+        group.variants.push(design.level)
+        group.names.insert(id, design.label.clone())
+        if best == .Some(id) { group.best = .Some(design.level) }
+    }
+    if group.best is .None && best is .Some(id) {
+        let design = design_of(given, around, sheets, unit.category, id)?
+        group.best = .Some(design.level)
+        group.names.insert(id, design.label.clone())
+    }
+    .Ok(group)
+}
+priv fn ModelList.gather<S: map.windows.equipment.DesignSource>(mut models: ModelList, given: DivisionGiven, around: Around, roster: content.map.mesh.descriptors.Roster, mut designer: facts.land.Designer, source: S) -> Result<(), str> needs { facts.kit.Content } {
+    let sheets: view script.texts.sub_units.Content = match given.content.sheets { .Ok(own) => own, .Err(why) => return .Err(why.to_owned()) }
+    let wanted = models.category ?? (if sheets.subunit(models.figure) is .Some(unit) { unit.category } else { 0 })
+    let seen: Set<str> = Set.new()
+    let groups = models.units.clone()
+    for group in groups {
+        let key = unit_name(given.hour.now.tables.frame, Unit { token: group.token, local: group.local })?
+        let .Some(unit) = sheets.subunit(key) else { return .Err("Unknown sub-unit $key") }
+        let matches = (unit.category & wanted).to_u32() != 0
+        if models.category is .Some(_) && !matches { continue }
+        let bin = if matches { 0u32 } else if unit.model_priority is .Some(_) { 1u32 } else { 2u32 }
+        let types = needed(given.hour, designer, around.template.locals_of, [group])?
+        if types.is_empty() { continue }
+        let nations: Vec<Nation> = []
+        for kind in types {
+            if kind.amount_raw <= 0 { continue }
+            let designs = designer.equipment_choices(given.hour.tables, around.template.locals_of, kind.archetype)?
+            for id in designs {
+                if models.excluded.contains(id) { continue }
+                let design = design_of(given, around, sheets, unit.category, id)?
+                let (normal, explicit) = map.units.model_scores(group.count, unit.model_priority, design.priority)
+                let at = nations.find_index({ own => own.country == design.country }) ?? {
+                    nations.push(Nation.read(given, around, sheets, unit, types[0].archetype, design.country, mut designer)?)
+                    nations.len() - 1
+                }
+                let candidates = nations[at].candidates(given, unit, design, roster, source)?
+                // Insert before equal scores, from the lightest to the heaviest candidate of this pair.
+                for back in 0..candidates.len() {
+                    let own: view ModelEntry = candidates[candidates.len() - back - 1]
+                    if !seen.insert(own.entity.clone()) { continue }
+                    let score = if own.entity == design.explicit { explicit } else { normal }
+                    models.insert(ModelEntry { bin, is_own: design.is_own, score, ..own.to_owned() })
+                }
+            }
+        }
+    }
+    let default = map.windows.equipment.text_or_key(given.given.texts, "USE_DEFAULT_MODEL")
+    let labels: Vec<Result<Vec<u8>, str>> = [.Ok(std.bytes.of_str(row.label).to_vec()) for row in models.rows]
+    let selected = map.units.second_row(std.bytes.of_str(default), labels) catch { content.Refused { why } => return .Err(why) }
+    if selected is .Some(at) { models.automatic = .Some(models.rows[at].entity.clone()) }
+    .Ok(())
+}
+
+/// The game looks for the exact entity in this template's current options.
+/// A pick that has gone with a change of equipment falls back to the automatic row.
+fn ModelList.shown(models: ModelList, chosen: str) -> str {
+    if !chosen.is_empty() && (models.gap is .Some(_) || models.rows.any({ row => row.entity == chosen })) { return chosen.clone() }
+    models.automatic.clone() ?? ""
+}
+
+fn ModelList.insert(mut models: ModelList, move entry: ModelEntry) {
+    let at = models.rows.view_of().partition_point({ own => own.bin < entry.bin || own.bin == entry.bin && (own.is_own && !entry.is_own || own.is_own == entry.is_own && own.score > entry.score) })
+    assert (try models.rows.insert(at, move entry)).is_ok()
+}
+
+priv fn Nation.candidates<S: map.windows.equipment.DesignSource>(nation: Nation, given: DivisionGiven, unit: script.texts.sub_units.SubUnit, design: ModelDesign, roster: content.map.mesh.descriptors.Roster, source: S) -> Result<Vec<ModelEntry>, str> {
+    let group: view ModelGroup = nation.group
+    let naming = map.units.ModelUnit {
+        tag: nation.tag, cosmetic: nation.cosmetic, culture: nation.culture, key: unit.key, sprite: unit.sprite
+        selected_sprite: design.sprite, selected: .Some(design.level)
+    }
+    let numbered: Vec<content.graphics.equipment_graphics.Candidate> = []
+    let made = naming.add_numbered(group.variants.clone(), group.best, 0, { name => roster.has_entity(name) }, mut numbered) catch { content.Refused { why } => return .Err(why) }
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    let names: Vec<Result<Vec<u8>, str>> = [.Ok(std.bytes.of_str(map.windows.equipment.text_or_key(texts, "USE_DEFAULT_MODEL")).to_vec())]
+    let entities: Vec<str> = []
+    let pictures = source.models(design.country, design.creator, design.key, .Some(unit.key.clone()))?
+    if !design.explicit.is_empty() && roster.has_entity(design.explicit) { entities.push(design.explicit.clone()) }
+    for model in pictures {
+        if !model.is_empty() && roster.has_entity(model) && !entities.contains(model) { entities.push(model.clone()) }
+    }
+    for _ in entities { names.push(.Ok(std.bytes.of_str(design.label).to_vec())) }
+    for model in numbered {
+        if entities.contains(model.entity) { continue }
+        let label = design.label.clone()
+        for (entity, origin) in made {
+            if entity != model.entity { continue }
+            match origin {
+                .Subunit => { label = country_name(texts, nation.tag, unit.key) }
+                .Listed(id) | .Best(id) => if id != design.level.design { label = group.names.get_cloned(id) ?? label.clone() }
+            }
+        }
+        entities.push(model.entity.clone())
+        names.push(.Ok(std.bytes.of_str(label).to_vec()))
+    }
+    map.units.number_repeats_with(mut names, { count => content.texts.division_names.roman(count) })
+    let rows: Vec<ModelEntry> = []
+    for at in 0..entities.len() {
+        let label = std.text.from_utf8_lossy(names[at + 1].clone()?)
+        rows.push(ModelEntry { entity: entities[at].clone(), label, bin: 0, is_own: false, score: 0 })
+    }
+    .Ok(rows)
+}

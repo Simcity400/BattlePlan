@@ -309,20 +309,33 @@ const BASE_PROVINCE: u64 = record.derive.column_at(.AirBases, "province")
 
 /// Whether the raid's division or wing has come to where the raid starts.
 fn RaidHour.is_unit_at(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, province: u32) -> bool fails { record.Invalid } {
-    hour.unit_province(raid)? == .Some(province)
+    unit_province(hour.frame, raid)? == .Some(province)
+}
+
+/// Only a click needs these rows to find a unit. The icons can be reused while the unit moves.
+pub const FIND_UNIT_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .Raids, columns: "*" }, record.derive.Reads { table: .RaidTooltipOperands, columns: "*" }
+    record.derive.Reads { table: .Divisions, columns: "province" }, record.derive.Reads { table: .AirWings, columns: "air_base" }, record.derive.Reads { table: .AirBases, columns: "province" }
+]
+/// The province behind the card's right-click hint, as of the picture clicked.
+pub fn find_unit(frame: record.derive.Frame, key: u64, viewer: u32) -> Option<u32> fails { content.Refused } {
+    let found: Option<record.tables.domains.projects.RaidRow> = map.cards.told(try frame.find_by(key))?
+    let .Some(raid) = found else { return .None }
+    if raid.parent_slot != viewer || raid.phase == ENDED || !RaidNames.read(frame, raid)?.assigned()? { return .None }
+    .Some(map.cards.present(map.cards.told(try unit_province(frame, raid))?, "the raid unit's province is not recorded")?)
 }
 
 /// The division's province, or the province of the wing's base.
-fn RaidHour.unit_province(hour: RaidHour, raid: record.tables.domains.projects.RaidRow) -> Option<u32> fails { record.Invalid } {
+fn unit_province(frame: record.derive.Frame, raid: record.tables.domains.projects.RaidRow) -> Option<u32> fails { record.Invalid } {
     if raid.unit != 0 {
-        hour.frame.check_complete(.Divisions)?
-        if hour.frame.spot(.Divisions, record.file.Key { high: 0, low: raid.unit }) is .Some(division) { return .Some(division.number(DIVISION_PROVINCE).to_u32()) }
+        frame.check_complete(.Divisions)?
+        if frame.spot(.Divisions, record.file.Key { high: 0, low: raid.unit }) is .Some(division) { return .Some(division.number(DIVISION_PROVINCE).to_u32()) }
     }
     if raid.air_wing != 0 {
-        hour.frame.check_complete(.AirWings)?
-        if hour.frame.spot(.AirWings, record.file.Key { high: 0, low: raid.air_wing }) is .Some(wing) {
-            hour.frame.check_complete(.AirBases)?
-            let .Some(base) = hour.frame.spot(.AirBases, record.file.Key { high: 0, low: wing.number(WING_BASE).to_u64() }) else { return .None }
+        frame.check_complete(.AirWings)?
+        if frame.spot(.AirWings, record.file.Key { high: 0, low: raid.air_wing }) is .Some(wing) {
+            frame.check_complete(.AirBases)?
+            let .Some(base) = frame.spot(.AirBases, record.file.Key { high: 0, low: wing.number(WING_BASE).to_u64() }) else { return .None }
             if base.state(BASE_PROVINCE) == .Value { return .Some(base.number(BASE_PROVINCE).to_u32()) }
         }
     }

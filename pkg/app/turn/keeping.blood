@@ -39,7 +39,7 @@ fn KeeperWork.lane(work: KeeperWork) -> Option<Lane> {
         .Texts(_) => .Some(.Texts)
         .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) => .Some(.Pictures)
         .Search { .. } => .Some(.Feeds)
-        .Window { .. } | .BattleWindow(_) => .Some(.Windows)
+        .Window { .. } | .BattleWindow(_) | .PanelSounds { .. } => .Some(.Windows)
         .Lacked(_) | .Line(_) | .State(_) | .Repoint { .. } | .Groups { .. } | .Anew(_) | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Release(_) | .News | .Stop => .None
     }
 }
@@ -52,6 +52,7 @@ fn KeeperWork.told(work: KeeperWork) -> str {
         .Simulator(_) => "pictures of the simulator"
         .Search { job, .. } => if job.is_counts() { "feed counts" } else { "a feed" }
         .Window { .. } => "a window"
+        .PanelSounds { .. } => "the sounds of a game window"
         .BattleWindow(_) => "the simulator's battle window"
         .Lacked(lacked) => "what was lacking: ${lacked.told()}"
         .Line(_) => "the names of a history"
@@ -144,7 +145,16 @@ fn LaneGiven.tell(given: LaneGiven, move news: LaneNews) {
 
 /// What a lane has for itself. `line`, `names`: the history that is shown and its countries, one or none. `has_begun`: what everybody needs is read. `awaits_parts`: the next order needs a part that the keeper is reading.
 /// `is_over`: these files are read no more.
-struct LaneOwn { waiting: Vec<Ordered> = [], has_begun: bool = false, awaits_parts: bool = false, line: Vec<record.hour.Line> = [], names: Vec<campaign.content.Countries> = [], book: campaign.content.NameBook, is_over: bool = false }
+struct LaneOwn {
+    waiting: Vec<Ordered> = []
+    has_begun: bool = false
+    awaits_parts: bool = false
+    line: Vec<record.hour.Line> = []
+    names: Vec<campaign.content.Countries> = []
+    book: campaign.content.NameBook
+    sounds: Vec<media.sound.PanelSource> = []
+    is_over: bool = false
+}
 /// Takes in everything that has come. `sleeps`: until something does.
 priv fn hear_all(given: LaneGiven, from_: std.sync.Channel<LaneWork>, mut lane: LaneOwn, mut own: campaign.content.Content, sleeps: bool) {
     let is_first = sleeps
@@ -396,6 +406,10 @@ priv fn do_order(
             lane.waiting.push(Ordered { since, work: .Simulator(move job) })
             fail why.clone()
         }
+        .PanelSounds { hour, taps } => {
+            let batch = lane.panel_sounds(given, own, hour, move taps)
+            ask.say_of_files(.PanelSounds(move batch), inbox)
+        }
         .Window { job, shows_hidden } => {
             let parts = app.details.work.parts_for(job)
             let lacking = own.lacking(parts)
@@ -429,4 +443,26 @@ priv fn do_order(
         }
         .Lacked(_) | .Line(_) | .State(_) | .Repoint { .. } | .Groups { .. } | .Anew(_) | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Release(_) | .News | .Stop => {}
     }
+}
+
+/// Reopening the files gives the lane a fresh source and the player a fresh book.
+priv fn LaneOwn.panel_sounds(mut lane: LaneOwn, given: LaneGiven, own: campaign.content.Content, hour: i32, move taps: Vec<media.sound.Tap>) -> Result<Box<media.sound.PanelBatch>, str> needs { Outside } {
+    let layers = given.files.layers() catch { why => return .Err(why.why.clone()) }
+    let from = layers.stopped_by(given.stops.files)
+    if lane.sounds.is_empty() {
+        let source: Result<media.sound.PanelSource, str> = own.lend({ lent =>
+            match lent.defines {
+                .Ok(defines) => match move (try media.sound.PanelSource.read(from, defines, given.ask.places.user_dir)) {
+                    .Ok(found) => .Ok(move found)
+                    .Err(why) => .Err(why.why.clone())
+                }
+                .Err(why) => .Err(why.why.clone())
+            }
+        })
+        match move source {
+            .Ok(found) => lane.sounds.push(move found)
+            .Err(why) => return .Err(move why)
+        }
+    }
+    .Ok(Box.new(lane.sounds[0].prepare(from, hour, move taps)))
 }

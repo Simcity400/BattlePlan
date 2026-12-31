@@ -524,7 +524,8 @@ pub fn ranked_lines(index: u64, positive: bool, sources: [(str, StatContribution
     for line in after { if line.1 != 0 { ranked.push((line.0.clone(), line.1)) } }
     ranked.sort_by { a, b => a.1.cmp(b.1) }
     if positive { ranked.reverse() }
-    let table = NameTable { buckets: 16, entries: [] }
+    // Both tables reserve two pointers per bucket (mask 7).
+    let table = NameTable { buckets: 8, entries: [] }
     for line in ranked { table.add(line.0, line.1) }
     let lines: Vec<(str, i64)> = []
     for entry in table.entries { lines.push((entry.name.clone(), entry.value)) }
@@ -533,12 +534,6 @@ pub fn ranked_lines(index: u64, positive: bool, sources: [(str, StatContribution
 priv struct NameEntry { name: str, value: i64, hash: u64 }
 /// The order in which the game's hash table hands out its entries.
 priv struct NameTable { buckets: u64, entries: Vec<NameEntry> }
-@overflow(wrap)
-priv fn name_hash(name: [u8]) -> u64 {
-    let hash: u64 = 0xcbf2_9ce4_8422_2325
-    for byte in name { hash = (hash ^ byte.to_u64()) * 0x0000_0100_0000_01b3 }
-    hash
-}
 priv fn NameTable.add(mut table: NameTable, name: str, value: i64) {
     for held in mut table.entries {
         if held.name == name {
@@ -550,7 +545,7 @@ priv fn NameTable.add(mut table: NameTable, name: str, value: i64) {
         table.buckets = if table.buckets < 512 { table.buckets * 8 } else { table.buckets * 2 }
         for entry in move std.mem.replace(mut table.entries, []) { table.place(entry) }
     }
-    table.place(NameEntry { name: name.clone(), value, hash: name_hash(name) })
+    table.place(NameEntry { name: name.clone(), value, hash: content.parser.variable_hash(name).to_u64() })
 }
 priv fn NameTable.place(mut table: NameTable, move entry: NameEntry) {
     let mask = table.buckets - 1

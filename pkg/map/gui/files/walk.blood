@@ -29,11 +29,22 @@ fn Sight.twice<P: Pictures>(sight: Sight<P>, mut walk: Walk, frame: Option<Frame
         if drawn { sight.close(mut walk, size) }
         return drawn
     }
+    // A host that already hit-tested its complete, composed window supplies
+    // the exact target. Only that state needs a layout, including checkboxes.
+    if pointer.over is .Some(over) {
+        let box = sight.window.element(over).kind == .Checkbox
+        let boxes: Vec<Spot> = if box { [over] } else { [] }
+        let drawn = sight.once(mut walk, frame, if box { .None } else { .Some(over) }, boxes)?
+        if drawn {
+            walk.out.target = .Some(Target { path: over, check_box: box, checked: box && sight.control(over.at).checked == .Some(true) })
+            sight.close(mut walk, size)
+        }
+        return drawn
+    }
     if !sight.once(mut walk, frame, pointer.drawn, pointer.drawn_boxes)? { return false }
-    let hovered: Option<Spot> = pointer.over
+    let hovered: Option<Spot> = .None
     let boxes: Vec<Spot> = []
-    let target: Option<Target> = if pointer.over is .Some(over) { .Some(Target { path: over, check_box: false, checked: false }) } else { .None }
-    if pointer.over is .None { target = sight.pointer_targets(walk, pointer, mut hovered, mut boxes)? }
+    let target = sight.pointer_targets(walk, pointer, mut hovered, mut boxes)?
     if pointer.pressed is .Some(pressed) && hovered != .Some(pressed) { hovered = .None }
     if hovered != pointer.drawn || boxes != pointer.drawn_boxes || pointer.pressed is .Some(_) { let _ = sight.once(mut walk, frame, hovered, boxes)? }
     walk.out.target = target
@@ -283,8 +294,9 @@ fn frame_index(frame: i32, state: State, frames: i32) -> i32 {
 /// A button that only shows whether the pointer is on it: backgrounds and thumbs.
 fn Sight.drag_button<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, frame: i32, at: [i32; 2], clip: Option<[i32; 4]>) fails { Refusal } {
     let own = sight.element(element)
-    let state = sight.pointer_state(mut walk, own, object)
     let .Some(button) = own.button() else { return }
+    let enabled = sight.control(object).enabled ?? button.enabled
+    let state: State = if enabled { sight.pointer_state(mut walk, own, object) } else { .Disable }
     let drawn = sight.state_part(mut walk, element, object, Drawing { name: sight.authored(element), frame, by_state: false, state, scale: 1.0, rotation: 0.0, at, centre: .None, clip })?
     if drawn is .Some((part, hit)) && !button.always_transparent { walk.hits.push(Hittable { path: own.known, part, hit, check_box: false, checked: false }) }
 }
@@ -340,12 +352,13 @@ fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, 
     }
     let measured = info.measured()
     if control.texture is .Some(texture) { measured = Measured { texture: texture.size, frames: 1, vertical: false, kind: .Plain } }
-    let extent = effective_extent(measured, walk.sized, own.scale)
+    let sized = if control.tile_size is .Some(_) { control.tile_size } else { walk.sized }
+    let extent = effective_extent(measured, sized, own.scale)
     let offset: [i32; 2] = match own.centre {
         .None => [0, 0]
         .Position => [extent[0] / 2, extent[1] / 2]
         .Unscaled => {
-            let whole = effective_extent(measured, walk.sized, 1.0)
+            let whole = effective_extent(measured, sized, 1.0)
             [whole[0] / 2, whole[1] / 2]
         }
         .Anchor => if measured.kind is .Progress { .. } { [0, 0] } else { [info.anchor[0].to_i32(), info.anchor[1].to_i32()] }
@@ -398,7 +411,7 @@ fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, 
                 color[3] = alpha
             }
             let from = walk.out.tiles.len().to_u32()
-            cornered_quads(walk.sized ?? size, border, measured.texture, measured.frames, frame, tiling_center, [x, y], mut walk.out.tiles)
+            cornered_quads(sized ?? size, border, measured.texture, measured.frames, frame, tiling_center, [x, y], mut walk.out.tiles)
             kind = .Tiles { sprite, tiles: Span { from, to: walk.out.tiles.len().to_u32() }, native_origin: [x, y], cornered: true }
         }
         .Tile { size } => {

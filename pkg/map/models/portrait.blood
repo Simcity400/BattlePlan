@@ -1,29 +1,57 @@
 /// The picture of a model that stands still, for windows that show one.
 namespace map.models
 
-/// An entity with all that hangs on it in the first picture of its idle animation. Ships fill the width in profile. Other models take four fifths of a square of
-/// `side` texels. `textures` finds the files that models name: both it and the roster are read once for a stack of files.
+/// Different windows can show the same entity from different directions.
+@derive(Copy, Eq, Hash)
+pub enum PortraitView {
+    Equipment
+    Ship, ShipPreview, ShipList
+    Tank, TankPreview, TankList
+    Plane, PlanePreview, PlaneList
+    Division, DivisionPreview, DivisionList
+}
+
+/// An entity with all that hangs on it in the first picture of its idle animation. The designers have separate cameras
+/// for the full model, the preview and the list. A caller without a camera gets a square of `side` texels. `textures` finds the files that models name: both it and the roster are read once for a stack of files.
 ///
 /// It reads meshes and pictures: 5 to 30 ms for a large one is my guess. Never in a frame.
-pub fn portrait(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, textures: content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode, name: str, side: u32, broadside: bool = false) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {
+pub fn portrait(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, textures: content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode, name: str, side: u32, camera: PortraitView = .Equipment, scene: Option<view PortraitScene> = .None) -> content.image.Rgba needs { content.Reading, sys.maths.C } fails { content.Failure } {
     if roster.lookup().bodies(name) > content.map.mesh.descriptors.MOST_BODIES { fail content.Failure.invalid("$name stands with all that is attached to it for more than ${content.map.mesh.descriptors.MOST_BODIES} entities") }
-    let (parts, images): (Vec<Painted>, Images) = ([], Images { all: [], by_path: Map.new() })
+    let (parts, images): (Vec<Painted>, Images) = ([], Images { all: [], by_path: Map.new(), bounds: ModelBounds {} })
     let above: Vec<str> = []
-    collect(PaintedFrom { layers, descriptors: roster.lookup(), textures, decode, broadside }, name, content.map.mesh.Transform.IDENTITY, mut above, mut images, mut parts)?
-    framed(parts, images.all, side.to_u64(), broadside)?
+    collect(PaintedFrom { layers, descriptors: roster.lookup(), textures, decode, camera }, name, content.map.mesh.Transform.IDENTITY, mut above, mut images, mut parts)?
+    if camera.view_name() is .Some(view_name) {
+        let base = if scene is .Some(stage) { stage.camera } else { EntityView.read(layers, view_name)? }
+        let view_ = base.framing(images.bounds)?
+        return render(parts, images.all, view_.size, [0.0, 0.0], 1.0f32, .Some(view_), scene)?
+    }
+    framed(parts, images.all, side.to_u64())?
 }
 /// Every picture once, however many parts show it.
-struct Images { all: Vec<content.image.Rgba>, by_path: Map<str, u64> }
+struct Images { all: Vec<ModelTexture>, by_path: Map<str, u64>, bounds: ModelBounds }
 
 @derive(Copy)
-priv struct PaintedFrom { layers: content.layers.Layers, descriptors: content.map.mesh.descriptors.DescriptorView, textures: view content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode, broadside: bool }
+priv struct PaintedFrom { layers: content.layers.Layers, descriptors: content.map.mesh.descriptors.DescriptorView, textures: view content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode, camera: PortraitView }
 /// A part of a model with one picture, turned to who looks at it: x to the right, y downwards, z towards him.
-struct Painted { image: u64, points: Vec<[f32; 3]>, uv: Vec<[f32; 2]>, indices: Vec<u32> }
+struct Painted { material: PortraitMaterial, points: Vec<ModelPoint>, uv: Vec<[f32; 2]>, indices: Vec<u32> }
 
 /// The sine and cosine of half a turn and 0.46: from where models are looked at, from the front and a little from the side.
 priv const SIDEWAYS: [f32; 2] = [-0.443_948_2f32, -0.896_052_4f32]
 /// How much is seen of what lies on top.
 priv const FROM_ABOVE: f32 = 0.16f32
+
+priv fn Images.texture(mut images: Images, from_: PaintedFrom, folder: str, file: str) -> u64 needs { content.Reading } fails { content.Failure } {
+    let path = from_.textures.resolve(folder, file)?
+    if images.by_path.get_cloned(path) is .Some(at) { return at }
+    let read = match move content.layers.textures.texture(from_.layers, std.bytes.of_str(path), from_.decode, .None)? {
+        .Ok(found) => found.image
+        .Err(refused) => fail no_picture(path, refused)
+    }
+    let at = images.all.len()
+    let _ = images.by_path.insert(path.clone(), at)
+    images.all.push(ModelTexture.read(read)?)
+    at
+}
 
 priv fn collect(from_: PaintedFrom, name: str, parent: content.map.mesh.Transform, mut above: Vec<str>, mut images: Images, mut parts: Vec<Painted>) needs { content.Reading } fails { content.Failure } {
     if above.contains(name) { fail content.Failure.invalid("Cyclic model attachment at $name") }
@@ -43,17 +71,21 @@ priv fn collect(from_: PaintedFrom, name: str, parent: content.map.mesh.Transfor
             let material = entity.definition.material(shape.name, sub)
             let is_collision = if material.shader is .Some(shader) { shader == "Collision" } else { false }
             if is_collision || material.diffuse.is_empty() || sub.uv0.len() != sub.positions.len() { continue }
-            let path = from_.textures.resolve(folder, material.diffuse)?
-            let known = images.by_path.get_cloned(path)
-            if known is .None {
-                let read = match move content.layers.textures.texture(from_.layers, std.bytes.of_str(path), from_.decode, .None)? {
-                    .Ok(found) => found.image
-                    .Err(refused) => fail no_picture(path, refused)
-                }
-                let _ = images.by_path.insert(path.clone(), images.all.len())
-                images.all.push(content.image.base_pixels(read)?)
+            let diffuse = images.texture(from_, folder, material.diffuse)?
+            // What has an empty picture is not seen, and doesn't count for the camera either.
+            if images.all[diffuse].is_clear() { continue }
+            let maps = PortraitMaterial {
+                diffuse
+                normal: if from_.camera != .Equipment && !material.normal.is_empty() { .Some(images.texture(from_, folder, material.normal)?) } else { .None }
+                specular: if from_.camera != .Equipment && !material.specular.is_empty() { .Some(images.texture(from_, folder, material.specular)?) } else { .None }
+                advanced: material.shader is .Some(shader) && std.bytes.starts_with(std.bytes.of_str(shader), b"PdxMeshAdvanced")
             }
-            parts.push(Painted { image: known ?? images.all.len() - 1, points: turned(sub, palette, placement, from_.broadside), uv: sub.uv0.clone(), indices: sub.indices.clone() })
+            let points = turned(sub, palette, placement, from_.camera)
+            if from_.camera != .Equipment {
+                if sub.bounds is .Some(box_) { images.bounds.add(box_, placement) }
+                else { for point in points { images.bounds.include(point.place) } }
+            }
+            parts.push(Painted { material: maps, points, uv: sub.uv0.clone(), indices: sub.indices.clone() })
         }
     }
     above.push(name.clone())
@@ -65,47 +97,51 @@ priv fn collect(from_: PaintedFrom, name: str, parent: content.map.mesh.Transfor
     above.truncate(above.len() - 1)
 }
 /// The points of a mesh where its bones hold them, as they are looked at.
-priv fn turned(sub: content.map.mesh.SubMesh, palette: Vec<content.map.mesh.Transform>, placement: content.map.mesh.Transform, broadside: bool) -> Vec<[f32; 3]> {
+priv fn turned(sub: content.map.mesh.SubMesh, palette: Vec<content.map.mesh.Transform>, placement: content.map.mesh.Transform, camera: PortraitView) -> Vec<ModelPoint> {
     let (sine, cosine) = (SIDEWAYS[0], SIDEWAYS[1])
-    let out: Vec<[f32; 3]> = Vec.with_capacity(sub.positions.len())
+    let out: Vec<ModelPoint> = Vec.with_capacity(sub.positions.len())
     for at in 0..sub.positions.len() {
-        let point = sub.positions[at]
-        let (posed, total): ([f32; 3], f32) = ([0.0, 0.0, 0.0], 0.0)
-        if sub.skin is .Some(_) {
+        let point = ModelPoint.of(sub, at)
+        if sub.skin is .Some(_) && !palette.is_empty() {
+            let posed = ModelPoint {}
+            let total: f32 = 0.0
             for (joint, weight) in influences_of(sub, at) {
                 if joint.to_u64() >= palette.len() { continue }
-                let moved = palette[joint.to_u64()].transform_point(point)
-                for axis in 0u64..3 { posed[axis] = posed[axis] + moved[axis] * weight }
+                posed.add(point.moved(palette[joint.to_u64()]), weight)
                 total += weight
             }
+            if total > 0.0f32 {
+                for axis in 0u64..3 { posed.place[axis] /= total }
+                point = posed
+            }
         }
-        if total > 0.0f32 { posed = [posed[0] / total, posed[1] / total, posed[2] / total] } else { posed = point }
-        let placed = placement.transform_point(posed)
-        let (x, y, z) = (placed[0], placed[1], placed[2])
-        if broadside {
-            out.push([-z, -y, -x])
-            continue
+        point = point.moved(placement)
+        if camera != .Equipment {
+            point.normalize_basis()
+        } else {
+            let (x, y, z) = (point.place[0], point.place[1], point.place[2])
+            let depth = z * cosine + x * sine
+            point.place = [z * sine - x * cosine, -y + depth * FROM_ABOVE, depth + y * FROM_ABOVE]
         }
-        let depth = z * cosine + x * sine
-        out.push([z * sine - x * cosine, -y + depth * FROM_ABOVE, depth + y * FROM_ABOVE])
+        out.push(point)
     }
     out
 }
 priv fn influences_of(sub: content.map.mesh.SubMesh, at: u64) -> Vec<(u32, f32)> { match sub.skin { .Some(skin) => skin.influences(at), .None => [] } }
 
 /// Draws it so large that it fills the frame: once by its points, and again by what of it can be seen.
-fn framed(parts: Vec<Painted>, images: [content.image.Rgba], side: u64, broadside: bool = false) -> content.image.Rgba fails { content.Failure } {
+fn framed(parts: Vec<Painted>, images: [ModelTexture], side: u64) -> content.image.Rgba needs { sys.maths.C } fails { content.Failure } {
     let (low, high): ([f32; 2], [f32; 2]) = ([std.f32.INFINITY, std.f32.INFINITY], [-std.f32.INFINITY, -std.f32.INFINITY])
     for part in parts { for point in part.points { for axis in 0u64..2 {
-        low[axis] = low[axis].min(point[axis])
-        high[axis] = high[axis].max(point[axis])
+        low[axis] = low[axis].min(point.place[axis])
+        high[axis] = high[axis].max(point.place[axis])
     } } }
     let span = (high[0] - low[0]).max(high[1] - low[1])
     if !span.is_finite() || span <= 0.0f32 { fail content.Failure.invalid("Model has no drawable surface") }
     let middle = [(low[0] + high[0]) * 0.5f32, (low[1] + high[1]) * 0.5f32]
-    let extent = if broadside { side.to_f32() } else { side.to_f32() * 0.8f32 }
+    let extent = side.to_f32() * 0.8f32
     let scale = extent / span
-    let image = render(parts, images, side, middle, scale)?
+    let image = render(parts, images, [side, side], middle, scale, .None)?
     let (first, last): ([u64; 2], [u64; 2]) = ([side, side], [0, 0])
     for at in 0..side * side {
         if image.pixels[at * 4 + 3] == 0 { continue }
@@ -119,25 +155,79 @@ fn framed(parts: Vec<Painted>, images: [content.image.Rgba], side: u64, broadsid
     let painted = std.num.max(last[0] - first[0], last[1] - first[1]).to_f32()
     if painted + 1.0f32 >= extent { return image }
     let focus = [middle[0] + ((first[0] + last[0]).to_f32() - side.to_f32()) * 0.5f32 / scale, middle[1] + ((first[1] + last[1]).to_f32() - side.to_f32()) * 0.5f32 / scale]
-    render(parts, images, side, focus, scale * extent / painted)?
+    render(parts, images, [side, side], focus, scale * extent / painted, .None)?
 }
 
-/// Every triangle with the nearest texel of its picture, in the light of one lamp; what is nearer covers what is behind it.
-priv fn render(parts: Vec<Painted>, images: [content.image.Rgba], side: u64, middle: [f32; 2], scale: f32) -> content.image.Rgba fails { content.Failure } {
-    let pixels: Vec<u8> = Vec.filled(side * side * 4, 0u8)
-    let depths: Vec<f32> = Vec.filled(side * side, -std.f32.INFINITY)
-    let half = side.to_f32() * 0.5f32
+/// Draw each surface into the view-sized depth and colour buffers.
+priv fn render(parts: Vec<Painted>, images: [ModelTexture], size: [u64; 2], middle: [f32; 2], scale: f32, view_: Option<EntityView>, scene: Option<view PortraitScene> = .None) -> content.image.Rgba needs { sys.maths.C } fails { content.Failure } {
+    let linear: Vec<[f32; 4]> = if scene is .Some(stage) { stage.pixels.clone() } else { [] }
+    let pixels: Vec<u8> = if scene is .Some(_) { [] } else { Vec.filled(size[0] * size[1] * 4, 0u8) }
+    let depths: Vec<f32> = Vec.filled(size[0] * size[1], -std.f32.INFINITY)
+    let half = size[0].to_f32() * 0.5f32
     for part in parts {
-        let points = [[(own[0] - middle[0]) * scale + half, (own[1] - middle[1]) * scale + half, own[2] * scale] for own in part.points]
+        let points: Vec<[f32; 3]> = if view_ is .Some(camera) {
+            [camera.project(own.place) for own in part.points]
+        } else {
+            [[(own.place[0] - middle[0]) * scale + half, (own.place[1] - middle[1]) * scale + half, own.place[2] * scale] for own in part.points]
+        }
         for at in 0..part.indices.len() / 3 {
             let corners = [part.indices[at * 3].to_u64(), part.indices[at * 3 + 1].to_u64(), part.indices[at * 3 + 2].to_u64()]
             for corner in corners { if corner >= points.len() { fail content.Failure.invalid("Model has an invalid triangle index") } }
-            paint(part, images[part.image], side, [points[corners[0]], points[corners[1]], points[corners[2]]], [part.uv[corners[0]], part.uv[corners[1]], part.uv[corners[2]]], mut pixels, mut depths)
+            let triangle = Surface {
+                model: [part.points[corners[0]], part.points[corners[1]], part.points[corners[2]]]
+                points: [points[corners[0]], points[corners[1]], points[corners[2]]]
+                uv: [part.uv[corners[0]], part.uv[corners[1]], part.uv[corners[2]]]
+            }
+            if view_ is .Some(camera) {
+                let (a, b, c) = (triangle.points[0][2], triangle.points[1][2], triangle.points[2][2])
+                if !camera.visible(triangle.points[0], triangle.points[1], triangle.points[2]) { continue }
+                if a.max(b).max(c) > -camera.near {
+                    for piece in triangle.cut(camera) {
+                        paint(images, part.material, size, piece, view_, scene, mut linear, mut pixels, mut depths)
+                    }
+                    continue
+                }
+            }
+            paint(images, part.material, size, triangle, view_, scene, mut linear, mut pixels, mut depths)
         }
     }
-    content.image.Rgba { width: side.to_u32(), height: side.to_u32(), pixels }
+    if scene is .Some(stage) { pixels = stage.world.light.finish(linear, size) }
+    content.image.Rgba { width: size[0].to_u32(), height: size[1].to_u32(), pixels }
 }
-priv fn paint(part: Painted, image: content.image.Rgba, side: u64, corners: [[f32; 3]; 3], uv: [[f32; 2]; 3], mut pixels: Vec<u8>, mut depths: Vec<f32>) {
+@derive(Copy)
+struct Surface { model: [ModelPoint; 3], points: [[f32; 3]; 3], uv: [[f32; 2]; 3] }
+
+/// A triangle that crosses the front plane leaves a triangle or a quad.
+/// Intersect in model space, before dividing by distance to the camera.
+fn Surface.cut(surface: Surface, camera: EntityView) -> Vec<Surface> {
+    let polygon: Vec<([f32; 3], [f32; 2], ModelPoint)> = []
+    for i in 0u64..3 {
+        let j = (i + 1) % 3
+        let (from, to) = (surface.points[i][2], surface.points[j][2])
+        if from <= -camera.near { polygon.push((surface.points[i], surface.uv[i], surface.model[i])) }
+        if (from < -camera.near && to > -camera.near) || (from > -camera.near && to < -camera.near) {
+            let share = (-camera.near - from) / (to - from)
+            let point = ModelPoint {}
+            point.add(surface.model[i], 1.0f32 - share)
+            point.add(surface.model[j], share)
+            let uv = surface.uv[i]
+            for axis in 0u64..2 { uv[axis] += (surface.uv[j][axis] - surface.uv[i][axis]) * share }
+            polygon.push((camera.project(point.place), uv, point))
+        }
+    }
+    let pieces: Vec<Surface> = []
+    for at in 2u64..polygon.len() {
+        pieces.push(Surface {
+            model: [polygon[0].2, polygon[at - 1].2, polygon[at].2]
+            points: [polygon[0].0, polygon[at - 1].0, polygon[at].0]
+            uv: [polygon[0].1, polygon[at - 1].1, polygon[at].1]
+        })
+    }
+    pieces
+}
+
+priv fn paint(images: [ModelTexture], material: PortraitMaterial, size: [u64; 2], surface: Surface, view_: Option<EntityView>, scene: Option<view PortraitScene>, mut linear: Vec<[f32; 4]>, mut pixels: Vec<u8>, mut depths: Vec<f32>) needs { sys.maths.C } {
+    let corners = surface.points
     let (a, b, c) = (corners[0], corners[1], corners[2])
     let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
     if area.abs() <= NO_AREA { return }
@@ -145,18 +235,36 @@ priv fn paint(part: Painted, image: content.image.Rgba, side: u64, corners: [[f3
     let down = ((c[2] - a[2]) * (b[0] - a[0]) - (b[2] - a[2]) * (c[0] - a[0])) / area
     let light = (0.6f32 + 0.4f32 * across + 0.7f32 * down) / (1.0f32 + across * across + down * down).sqrt()
     let shade = 0.73f32 + 0.53f32 * light.max(0.0f32)
-    let (columns, rows) = (span_of(corners, 0, side), span_of(corners, 1, side))
+    let weights: [f32; 3] = if view_ is .Some(_) { [-1.0f32 / a[2], -1.0f32 / b[2], -1.0f32 / c[2]] } else { [1.0, 1.0, 1.0] }
+    let gradient = Gradient.of(surface, weights, area)
+    let (columns, rows) = (span_of(corners, 0, size[0]), span_of(corners, 1, size[1]))
     for y in rows[0]..rows[1] {
         for x in columns[0]..columns[1] {
             let (dx, dy) = (x.to_f32() + 0.5f32 - a[0], y.to_f32() + 0.5f32 - a[1])
             let u = (dx * (c[1] - a[1]) - dy * (c[0] - a[0])) / area
             let v = (dy * (b[0] - a[0]) - dx * (b[1] - a[1])) / area
-            let place = y * side + x
-            let depth = a[2] + dx * across + dy * down
-            if u < 0.0f32 || v < 0.0f32 || u + v > 1.0f32 || depth <= depths[place] { continue }
-            let texel = texel_at(uv, 1, u, v, image.height) * image.width.to_u64() + texel_at(uv, 0, u, v, image.width)
-            for channel in 0u64..3 { pixels[4 * place + channel] = (image.pixels[4 * texel + channel].to_f32() * shade).min(255.0f32).to_u8() }
-            pixels[4 * place + 3] = 255
+            if u < 0.0f32 || v < 0.0f32 || u + v > 1.0f32 { continue }
+            let place = y * size[0] + x
+            let factors = [(1.0f32 - u - v) * weights[0], u * weights[1], v * weights[2]]
+            let inverse = factors[0] + factors[1] + factors[2]
+            let depth = if view_ is .Some(_) { inverse } else { a[2] + dx * across + dy * down }
+            if depth <= depths[place] { continue }
+            if view_ is .Some(camera) && inverse < 1.0f32 / camera.far { continue }
+            let uv: [f32; 2] = [0.0, 0.0]
+            for axis in 0u64..2 {
+                uv[axis] = (surface.uv[0][axis] * factors[0] + surface.uv[1][axis] * factors[1] + surface.uv[2][axis] * factors[2]) / inverse
+            }
+            if view_ is .Some(camera) && scene is .Some(stage) {
+                let diffuse = images[material.diffuse].sample(uv, gradient, inverse, stage.world.srgb)
+                let point = ModelPoint {}
+                for at in 0u64..3 { point.add(surface.model[at], factors[at] / inverse) }
+                point.normalize_basis()
+                linear[place] = stage.world.shade(camera, point, material, images, uv, gradient, inverse, diffuse)
+            } else {
+                let colour = images[material.diffuse].sample(uv, gradient, inverse)
+                for channel in 0u64..3 { pixels[4 * place + channel] = (colour[channel] * shade).clamp(0.0f32, 255.0f32).round().to_u8() }
+                pixels[4 * place + 3] = 255
+            }
             depths[place] = depth
         }
     }
@@ -168,9 +276,4 @@ priv fn span_of(corners: [[f32; 3]; 3], axis: u64, side: u64) -> [u64; 2] {
     let high = corners[0][axis].max(corners[1][axis]).max(corners[2][axis]).ceil()
     let end = std.num.min(high.max(0.0f32).to_u64(), side)
     [std.num.min(low.max(0.0f32).to_u64(), end), end]
-}
-/// Which texel along an axis lies under a point of the triangle. Pictures go on beside themselves.
-priv fn texel_at(uv: [[f32; 2]; 3], axis: u64, u: f32, v: f32, count: u32) -> u64 {
-    let at = uv[0][axis] * (1.0f32 - u - v) + uv[1][axis] * u + uv[2][axis] * v
-    (at.rem_euclid(1.0f32) * count.to_f32()).to_u64() % count.to_u64()
 }

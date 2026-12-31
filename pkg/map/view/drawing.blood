@@ -10,10 +10,39 @@ namespace map.view
 @derive(Copy, Eq)
 enum Half { Whole, First, Rest }
 
+/// Where the land of the first copy comes from: it is drawn with the rest of the scene, or by itself and kept for the pictures behind this one, or taken as it was kept, whole or but for the ground whose colours changed.
+@derive(Copy, Eq)
+enum LandStep { Drawn, Renewed, Kept, Mended }
+
+/// What is known of the land of the pictures before this one. The camera decides whether it can stand at all; then snow, colours, light, shadows and the fog on it do.
+@derive(Copy)
+struct LandRest {
+    camera: Option<(map.base.Camera, [u32; 2])> = .None
+    /// Whether it has stood from one picture to the next since it was another one.
+    has_stood: bool = false
+    is_kept: bool = false
+}
+
+/// How this picture gets its land. `stands`: it is the same as in the picture before. Keeping it costs a copy, so land that is another one in every picture is only drawn; where the last one has
+/// stood, the next one is kept from its first picture on.
+fn LandRest.step(mut rest: LandRest, camera: map.base.Camera, size: [u32; 2], stands: bool) -> LandStep {
+    if rest.camera != .Some((camera, size)) {
+        rest = LandRest { camera: .Some((camera, size)) }
+        return .Drawn
+    }
+    let (keeps, is_there) = (stands || rest.has_stood, stands && rest.is_kept)
+    rest.has_stood = stands
+    rest.is_kept = keeps
+    if is_there { .Kept } else if keeps { .Renewed } else { .Drawn }
+}
+
 /// What decides about the commands of the ground, besides the numbers in buffers.
 @derive(Copy, Eq)
 struct GroundKey {
     copies: u32 = 0
+    land: LandStep = .Drawn
+    /// How many pieces of ground changed their colours.
+    land_pieces: u32 = 0
     /// What the light sees: drawn, cleared, or left as it lies.
     cast: CastStep = .Nothing
     receives: bool = false
@@ -93,7 +122,7 @@ priv fn Drawing.write_before(drawing: Drawing, mut encoder: wgpu.Encoder) needs 
 }
 priv fn Drawing.write_scene(drawing: Drawing, mut encoder: wgpu.Encoder, finishes: bool) needs { wgpu.Gpu } {
     let half = drawing.key.half
-    let pass = drawing.targets.scene_pass("map world", if half is .Rest { .Load } else { .Clear }, mut encoder)
+    let pass = if half is .Rest { drawing.targets.scene_pass("map world", .Load, mut encoder) } else { drawing.begin_scene(mut encoder) }
     if !(half is .Rest) { drawing.ground(mut pass) }
     if !(half is .First) { drawing.over(mut pass) }
     pass.end()
@@ -222,6 +251,27 @@ priv fn Drawing.sea_bed(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgp
     pass.end()
 }
 
+/// Opens the pass of the scene, with the land of the first copy in it where that is kept.
+priv fn Drawing.begin_scene(drawing: Drawing, mut encoder: wgpu.Encoder) -> wgpu.RenderPass needs { wgpu.Gpu } {
+    let land = drawing.key.ground.land
+    if land == .Drawn { return drawing.targets.scene_pass("map world", .Clear, mut encoder) }
+    if land == .Renewed {
+        let pass = drawing.targets.land_pass(mut encoder)
+        drawing.passes.ground[0].draw_land(drawing.world.parts.ground[0], drawing.constants, 0, mut pass)
+        pass.end()
+    }
+    if land == .Mended {
+        let opening = drawing.targets.opening_pass(mut encoder)
+        drawing.passes.ground[0].open_changes(drawing.constants, drawing.key.ground.land_pieces, mut opening)
+        opening.end()
+        let pass = drawing.targets.mending_pass(mut encoder)
+        drawing.passes.ground[0].draw_land(drawing.world.parts.ground[0], drawing.constants, 0, mut pass)
+        pass.end()
+    }
+    drawing.targets.lay_land(mut encoder)
+    drawing.targets.scene_pass("map world", .Load, mut encoder)
+}
+
 /// Land, water and all lines on them, copy by copy.
 priv fn Drawing.ground(drawing: Drawing, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
     let (key, parts, passes): (GroundKey, view map.world.Parts, view PassSet) = (drawing.key.ground, drawing.world.parts, drawing.passes)
@@ -229,7 +279,7 @@ priv fn Drawing.ground(drawing: Drawing, mut pass: wgpu.RenderPass) needs { wgpu
     let lines = map.lines.LinesOf.of(drawing.world)
     let has_ground = drawing.has_ground()
     for copy in 0u32..key.copies {
-        if has_ground { passes.ground[0].draw_land(parts.ground[0], constants, copy, mut pass) }
+        if has_ground && (copy != 0 || key.land == .Drawn) { passes.ground[0].draw_land(parts.ground[0], constants, copy, mut pass) }
         if has_ground && key.hatch { passes.ground[0].draw_hatch(copy, false, mut pass) }
         if copy == 0 { note_within(drawing.clock, .Land, mut pass) }
         passes.lines.draw_on_land(lines, constants, copy, mut pass)

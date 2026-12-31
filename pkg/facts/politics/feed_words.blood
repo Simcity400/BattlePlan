@@ -19,7 +19,7 @@ pub const NOT_SAID: u8 = 2
 pub const DOES_NOT_APPLY: u8 = 3
 /// This kind of event names nothing.
 pub const NO_ITEM: u8 = 10
-/// The title of the event `a`, fired with the scopes `b`.
+/// The title of the event `a`, fired with the scopes `b`. The text `c` is its own EventShown subject, empty for no window and NOT_THERE for unknown identity.
 pub const EVENT_TITLE: u8 = 11
 /// The name of the decision `a` as `looks[b]` has it, aimed as `aims[c]`.
 pub const DECISION_NAME: u8 = 12
@@ -86,8 +86,8 @@ pub fn FoundFeed.nothing() -> FoundFeed { FoundFeed { log: facts.kit.LogRows.not
 
 impl facts.sweep.Lasting for FoundFeed {
     fn name() -> str { "feed" }
-    // 3: feed amounts carry their own decimal scale so large whole numbers do not saturate when scaled to ten-millionths.
-    fn version() -> u32 { 3 }
+    // 6: a presentation that finishes in a later read amends its own firing.
+    fn version() -> u32 { 7 }
     fn is_sound(found: FoundFeed, first: i32, through: i32) -> bool {
         let texts = found.texts.len()
         facts.sweep.is_sound_log(found.log, found.rows.len(), first, through) && found.changes.len() == found.log.amended.len()
@@ -132,7 +132,7 @@ priv fn FoundFeed.is_word(found: FoundFeed, word: FeedWord) -> bool {
         0 => is_text(word.a, texts)
         1 => is_text(word.a, texts) && is_text(word.b, texts)
         2 | 3 => is_text(word.b, texts)
-        11 => may_be(word.a, texts) && may_be(word.b, scopes)
+        11 => may_be(word.a, texts) && may_be(word.b, scopes) && may_be(word.c, texts)
         12 => may_be(word.a, texts) && may_be(word.b, found.looks.len()) && is_text(word.c, found.aims.len())
         13 => may_be(word.a, texts) && may_be(word.b, texts) && may_be(word.c, texts)
         14 => is_text(word.a, texts)

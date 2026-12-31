@@ -1,6 +1,37 @@
 /// A widget about one country, before anybody has gone through the log of all of them.
 namespace campaign.open
 
+test "typing again in the first battle log gives the other waiting log its turn" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker) else { assert false; return }
+        let opened = move held
+        defer opened.close()
+        let log = facts.all.Dataset.LandBattlesLog
+        opened.prepare([log])?
+        let line = line_over(opened, [0, 1, 2])
+        let (board, searcher) = (Board.nothing(), Searcher.nothing())
+        board.search_beside()
+        let now = PageHour { hour: 1_155 }
+        for (typed, expected) in [("b", "b"), ("ba", "sea"), ("ba", "ba")] {
+            let widgets: Vec<WidgetAsk> = []
+            for (key, word) in [(7u64, typed.clone()), (8, "sea")] {
+                let ask = facts.kit.PageAsk { limit: 4, sift: facts.kit.Sift { search: word.clone() } }
+                widgets.push(WidgetAsk { key, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: log, ask }] } })
+            }
+            board.ask(widgets)
+            let _ = opened.turn(line, now, mut board)
+            let .Some(job) = move board.search_job(opened, false) else { assert false; return }
+            assert job.due.question.ask.sift.search == expected
+            let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?
+            assert board.take_search(opened, move found)
+        }
+        let _ = opened.turn(line, now, mut board)
+        assert board.waiting().is_empty()
+    }
+}
+
 priv const LOST_ON_LAND: facts.kit.Field = facts.kit.COMBAT_LOG_MANPOWER.field("losses_0")
 priv const LOST_ON: facts.kit.Field = facts.kit.COMBAT_LOG_MANPOWER.field("date")
 priv const FIRST_HOUR: i32 = 1_380
@@ -103,6 +134,19 @@ test "a widget about one country is told by its part alone, over a load, as the 
         assert wrong.is_empty()
         // Three causes in two months.
         assert most == 6
+        // A second widget widens the same finding. The old row positions belong to the smaller finding alone.
+        let both = facts.all.Question { dataset, which: facts.kit.Which.countries([5, 6]) }
+        assert own.want_parts(own.parts_of(line, facts.all.Questions { rows: [question.clone(), both] }))
+        let wider = own.missing()
+        loop {
+            let piece = make(own.recording, mut wider, record.write.Stop.new()) catch { why => { assert why.text() == ""; return } }
+            let .Some(made) = move piece else { break }
+            let _ = own.take(move made)
+        }
+        assert own.readiness_of_rows(line, nobody) is .Ready && !own.is_made(dataset)
+        let old = left.of[0].answer.version
+        own.answers(line, LAST_HOUR, facts.all.Questions { rows: [question.clone()] }, mut left) catch { why => { assert why.text() == ""; return } }
+        assert left.of[0].is_new && left.of[0].answer.version != old && same_rows(left.of[0].answer, right.of[0].answer)
         // Once the whole is there it takes its place, with the same rows.
         own.prepare([dataset]) catch { why => { assert why.text() == ""; return } }
         assert own.is_made(dataset) && !own.is_told_in_part(asked[0])

@@ -261,12 +261,21 @@ test "point 118B: the picture of one country's command power says that spending 
 
 /// The game's files, and its scripts as far as they are read: what a script tells of an event is there or still to come.
 priv layer Files(is_told: bool): facts.kit.Content {
-    fn event(token: str) -> Result<Option<facts.rules.Event>, str> { .Ok(.Some(facts.rules.Event { title_key: .Ok(.Some("$token.t")), description_key: .Ok(.Some("$token.d")), picture: .Ok(.Some("GFX_rhine")), option_keys: [.Ok(.Some("$token.a"))], hidden: false })) }
+    fn event(token: str) -> Result<Option<facts.rules.Event>, str> {
+        let report: Option<game.EventReport> = if token == "person.1" { .Some(.Operative) } else { .None }
+        .Ok(.Some(facts.rules.Event { title_key: .Ok(.Some("$token.t")), description_key: .Ok(.Some("$token.d")), picture: .Ok(.Some("GFX_rhine")), option_keys: [.Ok(.Some("$token.a")), .Ok(.Some("$token.b"))], hidden: false, report }))
+    }
     fn event_hidden(_token: str) -> Result<bool, str> { .Ok(false) }
     fn ace_event(_token: str) -> Result<bool, str> { .Ok(false) }
     fn scripted(key: str) -> Option<str> { .Some("[$key]") }
     fn elided(_key: str) -> Option<str> { .Some("Half of it") }
-    fn expand_for(_scope: facts.rules.Scope, _hour: i32, key: str, _text: str) -> Result<str, str> { if !is_told { .Err("localisation $key: ${facts.rules.NOT_YET}") } else if key.ends_with(".t") { .Ok(if key.starts_with("rhine") { "The Rhine" } else { "Another" }) } else if key.ends_with(".d") { .Ok("They marched.") } else { .Ok("Let them") } }
+    fn expand_for(_scope: facts.rules.Scope, _hour: i32, key: str, _text: str) -> Result<str, str> {
+        if !is_told { return .Err("localisation $key: ${facts.rules.NOT_YET}") }
+        if key == "person.1.t" { return .Err("The saved target is unavailable") }
+        if key.ends_with(".t") { .Ok(if key.starts_with("rhine") { "The Rhine" } else { "Another" }) }
+        else if key.ends_with(".d") { .Ok("They marched.") }
+        else { .Ok("Let them") }
+    }
 }
 /// A country has two events in the same hour, and a window under the title of the first with the options that this offered. `others`: another country had two before it in that hour.
 priv fn made_events(hour: i32, others: bool = false) -> facts.politics.FoundFeed {
@@ -310,7 +319,68 @@ priv fn page_at(recording: record.file.Recording, hour: i32, found: facts.all.Fo
 priv fn event_of(page: facts.kit.Page, move names: facts.kit.Names) -> facts.politics.EventShown {
     let read = FeedPage.of(page, every_row(page.answer), move names)
     let at = read.moments.find_index({ moment => moment.rows[0].named.nth == 0 }) ?? 9
-    read.event(read.moments[at], read.told(read.moments[at], .Some(5)), .Some(5), .None, [])
+    let told = read.told(read.moments[at], .Some(5))
+    read.event(read.moments[at], told, .Some(5), .None, [])
+}
+priv fn same_title(found: facts.politics.FoundFeed) -> (facts.kit.Page, facts.kit.Names) {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 9_998 }, [0, 0, 0, 7, 0])
+    let page = facts.kit.Page { answer: move answer, rows: [], total: found.rows.len(), bounded: false, gaps: [], reasons: [], light: .Lit }
+    let names = facts.kit.Names.of(3, 1)
+    for at in 0..found.rows.len() {
+        let row = facts.kit.LogRowAt { run: 0, row: at.to_u32(), changes: [] }
+        for i in 0..found.log.amended.len() {
+            if found.log.amended[i].row == row.row { row.changes.push(facts.kit.LogChange { run: 0, at: i.to_u32() }) }
+        }
+        let first = page.answer.keys.len()
+        let count = facts.politics.put_feed(found, 0, row, [.None, .None], mut page.answer)
+        page.rows.push(facts.kit.PageRow { position: at, run: 0, row: at.to_u32(), born: 9_998, id: at, first: first.to_u32(), count, amended: .None, nth: at.to_u32() })
+        for place in first..page.answer.keys.len() {
+            names.texts[facts.politics.FEED_KIND].push(.Some(own_words(facts.politics.feed_kind(page.answer, place).0)))
+            names.texts[facts.politics.FEED_EVENT].push(.Some(own_words(if place == first { "Same title" } else { "Same option" })))
+            names.arts[0].push(.None)
+        }
+    }
+    (page, names)
+}
+test "two events with one title cannot take each other's options" {
+    let found = made_events(9_998)
+    found.rows[2].event.b = 1
+    let (page, names) = same_title(found)
+    assert event_of(page, names.clone()).is_offered
+    let read = FeedPage.of(page, every_row(page.answer), move names)
+    assert read.moments.len() == 2
+    let at = read.moments.find_index({ moment => moment.rows[0].named.nth == 1 }) ?? 9
+    assert read.told(read.moments[at], .Some(5)).offered.is_empty()
+}
+test "three firings of the same event keep the first offer, the second offer and no window separate" {
+    check_three_firings(facts.politics.offered_in_feed(true))
+    check_three_firings(facts.politics.offered_in_feed(true, true))
+}
+priv fn check_three_firings(found: facts.politics.FoundFeed) {
+    let (page, names) = same_title(found)
+    let read = FeedPage.of(page, every_row(page.answer), move names)
+    assert read.moments.len() == 3
+    let offers: Vec<u64> = []
+    for moment in read.moments {
+        let told = read.told(moment, .Some(5))
+        let shown = read.event(moment, told, .Some(5), .None, [])
+        offers.push(shown.options.len())
+        if moment.rows[0].named.nth == 0 {
+            assert shown.title == .Ok("Title") && shown.options.len() == 2 && !shown.options[0].is_chosen && shown.options[1].is_chosen
+        } else if shown.is_offered {
+            assert shown.title == .Ok("Second") && shown.options == [facts.politics.EventOption { text: .Ok("Another"), is_chosen: false }]
+        } else {
+            assert shown.title == .Ok("Same title") && shown.options.is_empty() && shown.offer is .None
+        }
+    }
+    offers.sort()
+    assert offers == [0u64, 1, 2]
+}
+test "identically named options keep their own script positions even when another was hidden" {
+    let told = MomentTold { item: own_words("Title"), art: .None, side: .Some(5), description: .None, chosen: .Some(own_words("Same")), offered: [own_words("Same"), own_words("Same")] }
+    let offer = facts.politics.EventOffer { token: "custom.4", hour: 9, viewer: 5, kind: .Normal, scopes: facts.rules.Occurrence { scopes: [] }, ordinals: [1, 3] }
+    let (options, matched) = told.responses(false, .Some((offer.clone(), .Some(3))))
+    assert matched == .Some(offer) && options.len() == 2 && !options[0].is_chosen && options[1].is_chosen
 }
 test "the window of an event that was opened before its texts were told gets them all by itself, and its options with them" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
@@ -334,6 +404,9 @@ test "the window of an event that was opened before its texts were told gets the
         let (own, still) = provide { Files(false) } { feed_at(recording, 9_998, source.rows.clone())? }
         assert own.rows.len() == 3 && event_told(opened, own, move still) == opened
         let (later, told) = provide { Files(true) } { feed_at(recording, 9_998, source.rows.clone())? }
+        let missing = facts.kit.Page { rows: later.rows.slice(1, later.rows.len()).to_vec(), ..later.clone() }
+        let neighbour = event_told(opened, missing, told.clone())
+        assert neighbour.source is .None && neighbour.title == .Err(EVENT_GONE)
         assert event_told(opened, later, move told) == whole
         // The recorder may have written the recording anew without it.
         let gone = event_told(opened, facts.kit.Page { rows: [], ..later.clone() }, facts.kit.Names.of(3, 1))
@@ -366,6 +439,71 @@ priv fn made_choices(hour: i32, told: u64, others: bool = false) -> facts.all.Fo
 priv fn choice_of(page: facts.kit.Page, names: facts.kit.Names) -> facts.politics.EventShown {
     let row = page.rows[0].first.to_u64()
     shown_event(names, page, page.rows[0], choice_stand(page.answer, row, text_or(names, facts.politics.CHOICE_OPTION, row, NOT_A_READING)), []) ?? facts.politics.EventShown { is_news: false, is_offered: false, title: .Err(""), description: .Err(""), picture: .Err(""), options: [], note: .None, seen: [] }
+}
+test "an older window contributes its options but only a recorded title replaces the firing's caption" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Files(true) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let hour: i32 = 9_998
+        for title in [facts.politics.NOT_THERE, 2u32] {
+            let found = facts.all.Found.nothing(0)
+            let feed = made_events(hour)
+            feed.texts[1] = std.bytes.of_str("person.1")
+            feed.rows[2].event.a = title
+            feed.rows[2].event.b = 1
+            found.feed_moments = .Some(feed)
+            let (page, names) = page_at(recording, hour, found, facts.all.PageQuestion { dataset: .FeedMoments, ask: facts.kit.PageAsk { limit: 40, moments: .Some(facts.politics.FeedKinds.usual().bits) } })?
+            let event = event_of(page, move names)
+            assert event.is_offered && event.options.len() == 2
+            assert event.title == if title == facts.politics.NOT_THERE { .Err("The saved target is unavailable") } else { .Ok("The Rhine") }
+        }
+    }
+}
+test "a recorded answer without a presentation opens the same personal report from either log" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Files(true) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let hour: i32 = 9_998
+        let scopes = facts.politics.HeldScopes.of([facts.politics.FoundScopes { list: [facts.politics.FoundScope { holds: 3, slot: 0, object: 91, why: 0, bindings: [0, 0, 0], names: .None }] }])
+        let found = facts.all.Found.nothing(0)
+        let feed = made_events(hour)
+        feed.texts[1] = std.bytes.of_str("person.1")
+        feed.scopes = scopes.clone()
+        feed.rows[0].event.c = 0
+        feed.steps[0].text.b = 1
+        found.feed_moments = .Some(feed)
+        let (page, names) = page_at(recording, hour, found, facts.all.PageQuestion { dataset: .FeedMoments, ask: facts.kit.PageAsk { limit: 40, moments: .Some(facts.politics.FeedKinds.usual().bits) } })?
+        let event = event_of(page, move names)
+        assert event.title == .Err("The saved target is unavailable") && event.description == .Ok("They marched.")
+        assert !event.is_offered && event.options == [facts.politics.EventOption { text: .Ok("Let them"), is_chosen: true }]
+        let .Some(context) = event.offer else { assert false; return }
+        assert context.kind == .Operative && context.character == .Some(91) && context.ordinals == [1]
+        assert context.viewer == 5 && context.hour == hour && context.token == "person.1"
+        assert facts.politics.EventShown.of(event.subject()) == .Some(event.clone())
+        let choices = facts.politics.ChoiceEvents.nothing()
+        choices.scopes = scopes
+        choices.texts = [std.bytes.of_str("person.1")]
+        let fired = facts.politics.ChoiceEvent {
+            at: hour, hour, what: .CountryEvent, generation: 1, sequence: 1, read: hour, instance: .Some(3), receiver: facts.politics.FoundSide { state: 0, slot: 5 }
+            sender: facts.politics.FoundSide { state: 1, slot: 0 }, text: .Some(0), number: .None, window: 0, scopes: .Some(0)
+        }
+        choices.events = [fired.clone(), facts.politics.ChoiceEvent { what: .Option, sequence: 2, number: .Some(1), scopes: .None, ..fired }]
+        found.choice_log = .Some(facts.politics.choice_log(choices, facts.politics.ChoiceSpan { run: 0, first: hour - 10, last: hour, ends: false }, facts.politics.Waiting.nothing()))
+        found.choices = .Some(choices)
+        let (all, words) = page_at(recording, hour, found, facts.all.PageQuestion { dataset: .EventChoices, ask: facts.kit.PageAsk { limit: 40 } })?
+        let choice = choice_of(all, words)
+        assert words_of(text_or(words, facts.politics.CHOICE_EVENT, 0, NOT_A_READING)) == "Half of it"
+        assert choice.title == event.title && choice.description == event.description
+        assert !choice.is_offered && choice.offer == event.offer && choice.options == event.options
+    }
 }
 test "the window of an event choice that was opened out of the newest rows gets its texts out of the whole log" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
@@ -443,6 +581,22 @@ test "a choice whose option is still to come was made all the same, and its wind
     assert opened.options.len() == 1 && opened.options[0].is_chosen && opened.options[0].text is .Err(_) && opened.title == .Ok("The Rhine")
     assert opened.source == .Some(facts.politics.EventSource { log: .Choices, rows: [facts.kit.RowNamed { position: 8, born: hour, nth: 2 }] })
     assert read == opened_choice(page, true) && read.source is .None && read.options[0].text == .Ok("Let them") && read.seen == ["Germany"]
+}
+test "the event choices popup preserves the recorded captions and positions even for identical options" {
+    let hour = BEGIN + 12
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour }, [0, 0, 0, 0, 0, 0])
+    for column in 0..6u64 { answer.push(column, if column == CHOICE_RESOLVED { .Known(hour.to_i64()) } else { .Nothing }) }
+    let offer = facts.politics.EventOffer { token: "rhine.1", hour, viewer: 5, kind: .News, scopes: facts.rules.Occurrence { scopes: [] }, ordinals: [1, 3] }
+    let recorded = facts.politics.EventShown {
+        is_news: true, is_offered: true, title: .Ok("Recorded title"), description: .Ok("Recorded words"), picture: .Ok("GFX_recorded")
+        options: [facts.politics.EventOption { text: .Ok("Same"), is_chosen: false }, facts.politics.EventOption { text: .Ok("Same"), is_chosen: true }]
+        offer: .Some(offer), seen: [], note: .None
+    }
+    let subject = answer.word(recorded.subject())
+    answer.ids = [.Nothing, .Number(101), .Nothing, .Number(3), .Nothing, .Nothing, subject, .Nothing, .Number(hour.to_u64())]
+    let page = facts.kit.Page { answer: move answer, rows: [facts.kit.PageRow { position: 8, run: 0, row: 3, born: hour, id: 2, first: 0, count: 1, amended: .None, nth: 2 }], total: 9, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let opened = opened_choice(page, true)
+    assert opened == facts.politics.EventShown { seen: ["Germany"], ..recorded }
 }
 priv fn choice_names(is_told: bool) -> facts.kit.Names {
     let names = facts.kit.Names.of(6, 1)

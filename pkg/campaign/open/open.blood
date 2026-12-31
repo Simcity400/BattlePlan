@@ -84,6 +84,8 @@ fn Campaign.stays_since(campaign: Campaign, dataset: facts.all.Dataset, renewed:
 priv fn Renewal.touches(own: Renewal, dataset: facts.all.Dataset) -> bool { if own.lacked is .Some(lacked) { lacked.touches(dataset) } else { true } }
 /// `players`: for each hour in which a history may begin.
 struct Told {
+    /// Last completed scan of this recording, kept while a new save is being checked.
+    checked: Option<(u64, str)> = .None
     /// Without the single orders and the marks of the clock (`RecordedCampaign.forget_commands`).
     records: record.session.RecordedCampaign
     /// How many packets of orders each branch has.

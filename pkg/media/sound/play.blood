@@ -48,6 +48,8 @@ linear struct Speakers { output: window.sound.Output, converter: Converter, watc
 
 linear struct Strand {
     engine: Engine
+    panels: Vec<PanelTrack> = []
+    sums: Vec<i64> = []
     how: How
     news: std.sync.Sink<Status>
     rooms: std.sync.Sink<Vec<Emitter>>
@@ -140,13 +142,15 @@ priv fn blocks_ns(blocks: u64) -> u64 { blocks * (BLOCK * SECOND / RATE.to_u64()
 
 /// Whether there is anything to mix.
 fn Strand.plays(strand: Strand) -> bool { strand.tail > 0 && strand.speakers is .Some(_) || strand.has_sound() }
-priv fn Strand.has_sound(strand: Strand) -> bool { strand.engine.sounds() || strand.engine.song().is_some() || strand.moves && strand.engine.needs_time() }
+priv fn Strand.has_sound(strand: Strand) -> bool { strand.engine.sounds() || strand.engine.song().is_some() || strand.moves && strand.engine.needs_time() || strand.panels.any({ track => track.plays() }) }
+priv fn Strand.needs_device(strand: Strand) -> bool { strand.view_id is .Some(_) || strand.panels.any({ track => track.plays() }) }
 
 /// Lets the time go by in which nothing sounded.
 priv fn Strand.rest(mut strand: Strand) needs { std.sys.Clock, sys.maths.C } {
     if strand.plays() { return }
     let blocks = std.sys.Clock.now().saturating_sub(strand.mixed_to) / blocks_ns(1)
     strand.engine.rest(blocks)
+    for track in mut strand.panels { track.engine.rest(blocks) }
     strand.mixed_to += blocks_ns(blocks)
 }
 
@@ -163,7 +167,8 @@ fn Strand.sleeps(strand: Strand, now: u64) -> Option<u64> {
         let interval = if strand.holds_time(now) { LOOK } else { LATE_LOOK }
         until = std.num.min(until, now + interval)
     }
-    else if strand.view_id.is_some() && !strand.how.silent && strand.speakers is .None { until = std.num.min(until, strand.reopen) }
+    else if strand.needs_device() && !strand.how.silent && strand.speakers is .None { until = std.num.min(until, strand.reopen) }
+    if strand.view_id is .None && !strand.plays() && strand.speakers is .Some(speakers) { until = std.num.min(until, now + ready_ns(speakers)) }
     if strand.log is .Some(_) || strand.engine.holds_samples() || strand.engine.notes_told() != strand.status.notes_told { until = std.num.min(until, strand.tidied + TIDY) }
     if until == std.u64.MAX { .None } else { .Some(std.num.max(until.saturating_sub(now), 1_000_000)) }
 }
@@ -192,15 +197,18 @@ fn Strand.take(mut strand: Strand, move told: Told) needs { std.sys.Clock, sys.m
             strand.engine.set_book(.None)
             strand.forget_notes()
             strand.view_id = .None
-            strand.close_device()
+            if !strand.needs_device() { strand.close_device() }
         }
+        .Panel { role, mix, batch } => strand.panel(role, mix, batch.take())
+        .PanelVolumes(mix) => strand.adjust_panels(mix)
+        .EndPanels(role) => strand.panels.retain({ track => track.role != role })
         .Picture(picture) => strand.show(move picture)
         .Volumes(mix) => strand.engine.set_mix(mix)
         .Quiet => {
             strand.engine.silence()
             strand.engine.evict(0.0)
             strand.view_id = .None
-            strand.close_device()
+            if !strand.needs_device() { strand.close_device() }
         }
     }
     if move score is .Some(score) { score.close() }
@@ -239,6 +247,7 @@ fn Strand.step(mut strand: Strand) needs { window.sound.Native, sys.threads.Nati
     strand.ask_files()
     strand.keep_device()
     strand.mix()
+    if strand.view_id is .None && !strand.plays() && strand.speakers is .Some(speakers) && speakers.output.waiting() == 0 { strand.close_device() }
     strand.write_log()
     strand.tidy()
     let playing = strand.engine.song().is_some()
@@ -335,7 +344,7 @@ priv fn Strand.keep_device(mut strand: Strand) needs { window.sound.Native, sys.
         if lost is .Some(why) { strand.lose_device(why) }
     }
     if strand.opening is .None {
-        if strand.how.silent || strand.view_id is .None || strand.speakers is .Some(_) || now < strand.reopen { return }
+        if strand.how.silent || !strand.needs_device() || strand.speakers is .Some(_) || now < strand.reopen { return }
         let driver = strand.how.driver.at(strand.opened)
         strand.opened += 1
         match move (try window.sound.Output.start(driver)) {
@@ -359,7 +368,7 @@ priv fn Strand.set_opening(mut strand: Strand, move opening: window.sound.Openin
 priv fn Strand.holds_time(strand: Strand, now: u64) -> bool { now.saturating_sub(strand.opening_since) < OPENS }
 priv fn Strand.take_output(mut strand: Strand, move output: window.sound.Output) needs { std.sys.Clock, sys.maths.C, sys.maths.C64 } {
     // Nobody listens any more.
-    if strand.view_id is .None { return output.close(CLOSES) }
+    if !strand.needs_device() { return output.close(CLOSES) }
     let device = output.device.clone()
     let .Some(converter) = Converter.new(device.rate, device.channels, device.format == .S16) else {
         output.close(CLOSES)
@@ -415,7 +424,17 @@ priv fn Strand.mix_block(mut strand: Strand) needs { std.sys.Clock, sys.maths.C 
         strand.ask_files()
     }
     let block = std.mem.replace(mut strand.block, [])
-    strand.engine.render(mut block, BLOCK)
+    if strand.panels.any({ track => track.plays() }) {
+        strand.engine.sum_block(BLOCK)
+        strand.sums.clear()
+        for sum in strand.engine.run.sums { strand.sums.push(sum.to_i64()) }
+        for track in mut strand.panels { track.add(now, mut strand.sums) }
+        block.clear()
+        for sum in strand.sums { block.push(clip(sum)) }
+    } else {
+        strand.engine.render(mut block, BLOCK)
+        for track in mut strand.panels { track.engine.rest(1) }
+    }
     strand.block = move block
 }
 
@@ -444,6 +463,12 @@ priv fn Strand.write_log(mut strand: Strand) needs { std.sys.Fs } {
     for started in strand.engine.take_log() {
         lines.push_str(started.line())
         lines.push_str("\n")
+    }
+    for track in mut strand.panels {
+        for started in track.engine.take_log() {
+            lines.push_str(started.line())
+            lines.push_str("\n")
+        }
     }
     strand.append(lines)
 }

@@ -149,6 +149,23 @@ test "the hours that a page shows first are told first" {
     }
 }
 
+test "a returning page only teaches names from the same game files at the same recording revision" {
+    let (primary, revision) = made_telling()
+    defer primary.close()
+    let away = primary.apart()
+    defer away.close()
+    let replaced = Telling.for_mount(9)
+    defer replaced.close()
+    let _ = replaced.find(revision, "", 0)
+    std.sync.Shared.with_mutex(away.kept) { mut kept => kept.page.news.push(("name", .Ok("from the old files"))) }
+    replaced.learn(away)
+    assert std.sync.Shared.with_mutex(replaced.kept, { mut kept => kept.page.stood("name") }).is_none()
+    assert std.sync.Shared.with_mutex(away.kept, { mut kept => kept.page.news.is_empty() })
+    std.sync.Shared.with_mutex(away.kept) { mut kept => kept.page.news.push(("name", .Ok("same files"))) }
+    primary.learn(away)
+    assert std.sync.Shared.with_mutex(primary.kept, { mut kept => kept.page.stood("name") }) == .Some(.Ok("same files"))
+}
+
 test "shared tellings see each other's resolved texts and keep more than 4096 entries without eviction" {
     let (primary, revision) = made_telling()
     defer primary.close()

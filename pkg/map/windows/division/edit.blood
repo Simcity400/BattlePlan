@@ -25,8 +25,13 @@ enum Menu {
     Templates
 }
 
+/// A pointer preview belongs to the view only. It is never encoded in a click or a save.
+@derive(Copy, Eq)
+enum Pointing { Square(Slot), Choice(u64), Save, Doctrines }
+
 @derive(Eq)
 struct Edit {
+    pointed: Option<Pointing> = .None
     /// Create Empty starts from the country's grid sizes with all three grids clear.
     blank: bool = false
     /// One after the other. None takes the unit out, and those below it move up.
@@ -48,12 +53,15 @@ struct Edit {
     allow_foreign: Option<bool> = .None
     /// All designs that the template forbids, if they are not the recorded ones.
     excluded: Option<Vec<u64>> = .None
+    /// Whole types, independent of the checkboxes of their individual designs.
+    forbidden: Option<Vec<u32>> = .None
 }
 
-/// The template list shows each copy with its own choice of symbol.
-pub fn saved_symbol(text: str) -> Option<i32> {
-    let .Ok(edit) = try Edit.read(.Some(text.clone())) else { return .None }
-    edit.icon
+/// Saving from a menu keeps the chosen settings and composition, never the
+/// open list, pointer preview, or modifiers of the next click.
+pub fn design_text(text: Option<str>) -> Option<str> {
+    let .Ok(own) = try Edit.read(text) else { return .None }
+    .Some(own.closed().text())
 }
 
 priv fn malformed(why: str) -> map.windows.host.Unshown { .Refused("The division designer's view string is malformed ($why)") }
@@ -64,6 +72,12 @@ fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } {
     let root = std.json.Value.parse(own) catch { bad => fail malformed(bad.format()) }
     if !root.is_object() { fail malformed("it is no object") }
     let edit = Edit {}
+    if given(root, "preview") is .Some(own) {
+        if own.is_array() { edit.pointed = .Some(.Square(slot_of(own) ?? fail malformed("square"))) }
+        else if own.as_str() == .Some("save") { edit.pointed = .Some(.Save) }
+        else if own.as_str() == .Some("doctrines") { edit.pointed = .Some(.Doctrines) }
+        else { edit.pointed = .Some(.Choice(own.as_u64() ?? fail malformed("choice"))) }
+    }
     if given(root, "blank") is .Some(own) { edit.blank = own.as_bool() ?? fail malformed("blank") }
     if root.get_view("e") is .Some(list) { edit.changes = changes_of(list) ?? fail malformed("e") }
     if given(root, "o") is .Some(open) { edit.open = .Some(open_of(open) ?? fail malformed("o")) }
@@ -78,6 +92,7 @@ fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } {
     if given(root, "allow_new") is .Some(own) { edit.allow_new = .Some(own.as_bool() ?? fail malformed("allow_new")) }
     if given(root, "allow_foreign") is .Some(own) { edit.allow_foreign = .Some(own.as_bool() ?? fail malformed("allow_foreign")) }
     if given(root, "excluded") is .Some(own) { edit.excluded = .Some(numbers_of(own) ?? fail malformed("excluded")) }
+    if given(root, "forbidden") is .Some(own) { edit.forbidden = .Some(types_of(own) ?? fail malformed("forbidden")) }
     edit
 }
 /// A field that is there and not `null`.
@@ -148,12 +163,15 @@ priv fn menu_of(value: std.json.Value) -> Option<Menu> {
         let expanded = own.get_view("expanded")?.as_bool()?
         return .Some(.Models { expanded })
     }
+    .Some(.Equipment(types_of(value.get_view("Equipment")?)?))
+}
+priv fn types_of(value: std.json.Value) -> Option<Vec<u32>> {
     let kinds: Vec<u32> = []
-    for kind in numbers_of(value.get_view("Equipment")?)? {
+    for kind in numbers_of(value)? {
         if kind > std.u32.MAX.to_u64() { return .None }
         kinds.push(kind.to_u32())
     }
-    .Some(.Equipment(kinds))
+    .Some(kinds)
 }
 
 /// The fields in the order of the Rust struct, those that say nothing left out.
@@ -189,6 +207,7 @@ fn Edit.text(edit: Edit) -> str {
     if edit.allow_new is .Some(own) { push_field(mut out, "allow_new", if own { "true" } else { "false" }) }
     if edit.allow_foreign is .Some(own) { push_field(mut out, "allow_foreign", if own { "true" } else { "false" }) }
     if edit.excluded is .Some(own) { push_field(mut out, "excluded", "[${std.text.join(["$id" for id in own], ",")}]") }
+    if edit.forbidden is .Some(own) { push_field(mut out, "forbidden", "[${std.text.join(["$id" for id in own], ",")}]") }
     out.push("}")
     out
 }
@@ -203,6 +222,20 @@ priv fn push_field(mut out: str, name: str, value: str) {
     out.push(value)
 }
 priv fn push_slot(mut out: str, slot: Slot) { out.push("[${slot.kind},${slot.column},${slot.row}]") }
+
+/// Append to the plain edit once per target without writing its changes over again.
+fn preview_of(plain: str, pointed: Pointing) -> str {
+    let out = plain[..plain.len() - 1].clone()
+    name_field(mut out, "preview")
+    match pointed {
+        .Square(slot) => push_slot(mut out, slot)
+        .Choice(at) => out.push("$at")
+        .Save => out.push("\"save\"")
+        .Doctrines => out.push("\"doctrines\"")
+    }
+    out.push("}")
+    out
+}
 priv fn menu_text(menu: Menu) -> str {
     match menu {
         .Equipment(kinds) => {
@@ -218,7 +251,7 @@ priv fn menu_text(menu: Menu) -> str {
 }
 
 /// Without a menu or a choice of units.
-fn Edit.closed(edit: Edit) -> Edit { Edit { open: .None, menu: .None, fill: false, ..edit.clone() } }
+fn Edit.closed(edit: Edit) -> Edit { Edit { pointed: .None, open: .None, menu: .None, fill: false, ..edit.clone() } }
 /// Whether anything is another than recorded.
 fn Edit.is_edited(edit: Edit) -> bool { edit.closed() != (Edit {}) }
 fn Edit.opened(edit: Edit, slot: Slot, group: Option<u32>) -> Edit { Edit { open: .Some((slot, group)), menu: .None, ..edit.clone() } }
@@ -310,10 +343,28 @@ priv fn change_grid(mut grid: record.tables.base.TemplateGrid, column: u32, row:
     for place in at..end { grid.cells[place] = grid.cells[place + 1] }
     grid.cells[end] = FREE
 }
+/// Each regiment owns its column in both grids. Keep their positions together
+/// when the last battalion leaves a regiment.
+priv fn close_column(mut grid: record.tables.base.TemplateGrid, column: u32) {
+    let .Some(first) = place_in(grid, column, 0) else { return }
+    let rows = grid.rows.to_u64()
+    for at in first..grid.cells.len() {
+        grid.cells[at] = if at + rows < grid.cells.len() { grid.cells[at + rows] } else { FREE }
+    }
+}
 /// False for a square of a grid that no template has.
 fn change_layout(mut layout: record.tables.base.TemplateLayout, slot: Slot, unit: Option<Unit>) -> bool {
     let (column, row) = (slot.column.to_u32(), slot.row.to_u32())
-    if slot.kind == LINE { change_grid(mut layout.regiments, column, row, unit) } else if slot.kind == SUPPORT { change_grid(mut layout.support, column, row, unit) } else if slot.kind == REGIMENTAL { change_grid(mut layout.regimental_support, column, row, unit) } else { return false }
+    if slot.kind == LINE {
+        let removed = unit is .None && cell_at(layout.regiments, column, row) is .Some(_)
+        change_grid(mut layout.regiments, column, row, unit)
+        if removed && count_in(layout.regiments, column) == 0 {
+            close_column(mut layout.regiments, column)
+            close_column(mut layout.regimental_support, column)
+        }
+    } else if slot.kind == SUPPORT { change_grid(mut layout.support, column, row, unit) }
+    else if slot.kind == REGIMENTAL { change_grid(mut layout.regimental_support, column, row, unit) }
+    else { return false }
     true
 }
 

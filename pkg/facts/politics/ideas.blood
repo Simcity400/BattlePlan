@@ -95,6 +95,7 @@ priv fn IdeaFound.nothing() -> IdeaFound { IdeaFound { spans: facts.kit.SpanRows
 impl facts.sweep.Lasting for IdeaFound {
     fn name() -> str { "ideas" }
     fn version() -> u32 { 1 }
+    fn is_joined(found: IdeaFound) -> bool { found.spans.ended.is_empty() }
     fn is_sound(found: IdeaFound, first: i32, through: i32) -> bool {
         for at in 1..std.num.max(found.holdings.len(), 1) { if (found.holdings[at].country, found.holdings[at].first) < (found.holdings[at - 1].country, found.holdings[at - 1].first) { return false } }
         facts.sweep.is_sound_history(found.spans, first, through)

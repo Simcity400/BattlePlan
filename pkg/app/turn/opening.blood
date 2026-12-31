@@ -165,6 +165,7 @@ pub linear enum PieceOf {
     FilmPictures { number: u64, loaded: Vec<campaign.art.Loaded> }
     /// What a window with details asked for.
     Window { done: app.details.Done, written: Option<Box<app.details.games.Draft>> }
+    PanelSounds(Result<Box<media.sound.PanelBatch>, str>)
     /// Nothing that was asked for is missing any more.
     Settled
 }
@@ -185,6 +186,7 @@ fn PieceOf.discard(move what: PieceOf) needs { std.sys.Fs, wgpu.Gpu } {
             for one in move telling { one.close() }
         }
         .Window { done, .. } => done.discard()
+        .PanelSounds(_) => {}
         .ModChecked(_) => {}
         .NotStarted { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
     }
@@ -226,6 +228,7 @@ pub enum KeeperWork {
     Simulator(app.simulator.host.FilesJob)
     /// The files of that window: what is asked for lies in the simulator's host, under this number.
     BattleWindow(u64)
+    PanelSounds { hour: i32, taps: Vec<media.sound.Tap> }
     /// From one of his lanes: something lies in `LaneLists.news`.
     News
     Stop
@@ -239,7 +242,7 @@ fn KeeperWork.rank(work: KeeperWork) -> u32 {
         .Release(_) => 5
         // Of the lanes, or taken in before anything is chosen (`Keeping.hear`).
         .Stop | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Anew(_) | .State(_) | .Repoint { .. } => 6
-        .Texts(_) | .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) | .BattleWindow(_) | .Window { .. } | .Search { .. } | .News => 6
+        .Texts(_) | .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) | .BattleWindow(_) | .Window { .. } | .PanelSounds { .. } | .Search { .. } | .News => 6
     }
 }
 
@@ -937,7 +940,7 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
                 given.lists.release(needed)
             }
             // `Keeping.hear` has taken these, and those of the lanes never come here (`Reached.keep`).
-            .Stop | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Anew(_) | .State(_) | .Repoint { .. } | .Texts(_) | .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) | .BattleWindow(_) | .Window { .. } | .Search { .. } | .News => {}
+            .Stop | .GiveWay(_) | .NeedsScripts | .NeedsCompare | .Anew(_) | .State(_) | .Repoint { .. } | .Texts(_) | .Pictures { .. } | .FilmPictures { .. } | .Simulator(_) | .BattleWindow(_) | .Window { .. } | .PanelSounds { .. } | .Search { .. } | .News => {}
         }
     }
 }

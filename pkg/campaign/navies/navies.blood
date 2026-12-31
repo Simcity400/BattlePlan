@@ -230,7 +230,12 @@ priv fn note_battles(on: campaign.open.Campaign, line: u64, mut notes: Notes) {
                 }
             }
         } else {
-            notes.add("The battles of this recording are not worked out yet.")
+            match on.readiness_for(line, .Naval(.BattlesLog), true) {
+                .Refused(why) => notes.add(why.why)
+                .StillRecording => notes.add(campaign.open.UPDATES_WHEN_FINISHED)
+                .Making => notes.add("The battles of this recording are not worked out yet.")
+                .Ready => notes.add("This run has no record of its naval battles.")
+            }
         }
     }
 }
