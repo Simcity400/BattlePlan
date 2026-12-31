@@ -126,10 +126,10 @@ fn Facts.population_hover(facts: Facts, mut out: map.windows.land_combat.host.Bi
         let extra = measured(inputs.local_noncore_manpower, "local non-core manpower")?.wrapping_add(national_extra)
         non_core = .Some(std.num.min(limit, base.wrapping_add(extra)))
         // The tooltip prints the reduction before the cap, even when the calculation above uses the cap.
-        reduction = "\n${facts.say("LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_FACTOR", [("VAL", .Fixed5(100_000i64.wrapping_sub(base)))])?}"
+        reduction = facts.say("LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_FACTOR", [("VAL", .Fixed5(100_000i64.wrapping_sub(base)))])?
         if extra != 0 {
             let value = 100_000i64.wrapping_sub(base).wrapping_sub(extra)
-            total = "\n${facts.say("LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_TOTAL", [("VAL", .Fixed5(value))])?}"
+            total = facts.say("LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_TOTAL", [("VAL", .Fixed5(value))])?
         }
     }
     let ratio = recruitable(mobilisation, add, factor, local, non_core)
@@ -140,14 +140,14 @@ fn Facts.population_hover(facts: Facts, mut out: map.windows.land_combat.host.Bi
     if facts.desk.state_sources && sample == .Limits {
         let why = "Monthly growth was not recorded for this hour."
         out.refuse("state view population hover: $why")
-        return "$header$reduction$total"
+        return people_text(PeopleText { header, reduction, total, ..PeopleText.default() })
     }
     let extra = try facts.population_lines(inputs, national, header, reduction, total, ratio, population, locked)
     match extra {
         .Ok(lines) => lines.clone()
         .Err(why) => {
             out.refuse("state view population hover: ${why.why}")
-            "$header$reduction$total"
+            people_text(PeopleText { header, reduction, total, ..PeopleText.default() })
         }
     }
 }
@@ -185,47 +185,49 @@ priv fn Facts.population_lines(facts: Facts, inputs: record.tables.domains.econo
         if tree == 0 && reduction.is_empty() { continue }
         if national[index] != .Some(tree_total(country.trees[tree])) { fail map.cards.refused("national population sources disagree with this hour") }
     }
-    let text = "$header$reduction"
+    let out = PeopleText { header: header.clone(), reduction: reduction.clone(), total: total.clone(), ..PeopleText.default() }
     if !reduction.is_empty() {
-        text = map.base.with_newlines(text, 1)
-        text.push(facts.source_lines(local.local[1], game.values.modifier_keys.LOCAL_NON_CORE_MANPOWER, "")?)
-        text.push(facts.source_lines(country.trees[0], game.values.modifier_keys.NON_CORE_MANPOWER, "")?)
-        text.push(total)
+        out.reduced_by = facts.source_lines(local.local[1], game.values.modifier_keys.LOCAL_NON_CORE_MANPOWER, "")?
+        out.reduced_by.push(facts.source_lines(country.trees[0], game.values.modifier_keys.NON_CORE_MANPOWER, "")?)
     }
-    text = map.base.with_newlines(text, 1)
-    text.push(facts.source_lines(local.local[0], game.values.modifier_keys.LOCAL_MANPOWER, "")?)
-    text.push(facts.source_lines(country.trees[1], game.values.modifier_keys.CONSCRIPTION, "")?)
+    out.laws = facts.source_lines(local.local[0], game.values.modifier_keys.LOCAL_MANPOWER, "")?
+    out.laws.push(facts.source_lines(country.trees[1], game.values.modifier_keys.CONSCRIPTION, "")?)
     let add = facts.source_lines(local.local[2], game.values.modifier_keys.RECRUITABLE_POPULATION, "  ")?
-    if !add.is_empty() {
-        text = map.base.with_newlines(text, 1)
-        text.push(facts.say("ADDITIONAL_RECRUITABLE_POPULATION_ENTRY", [("VALUE", .Fixed5(tree_total(local.local[2])))])?)
-        text.push("\n$add")
-    }
+    if !add.is_empty() { out.more.push((facts.say("ADDITIONAL_RECRUITABLE_POPULATION_ENTRY", [("VALUE", .Fixed5(tree_total(local.local[2])))])?, add)) }
     if local.has_factor {
-        text = map.base.with_newlines(text, 1)
-        text.push(facts.say("RECRUITABLE_POPULATION_ENTRY", [("VALUE", .Fixed5(tree_total(local.local[3])))])?)
-        let factor = facts.source_lines(local.local[3], game.values.modifier_keys.RECRUITABLE_POPULATION_FACTOR, "  ")?
-        if !factor.is_empty() { text.push("\n$factor") }
+        out.more.push((facts.say("RECRUITABLE_POPULATION_ENTRY", [("VALUE", .Fixed5(tree_total(local.local[3])))])?, facts.source_lines(local.local[3], game.values.modifier_keys.RECRUITABLE_POPULATION_FACTOR, "  ")?))
     }
     if country.has_factor {
-        text = map.base.with_newlines(text, 1)
         let percent = conscription_percent(tree_total(country.trees[2]))
-        text.push(facts.say("CONSCRIPTION_TOTAL_FACTOR_EXTRA_DESC", [("VAL", .Text(percent))])?)
-        text.push(facts.source_lines(country.trees[2], game.values.modifier_keys.CONSCRIPTION_FACTOR, "")?)
+        out.effective = facts.say("CONSCRIPTION_TOTAL_FACTOR_EXTRA_DESC", [("VAL", .Text(percent))])?
+        out.effective.push(facts.source_lines(country.trees[2], game.values.modifier_keys.CONSCRIPTION_FACTOR, "  ")?)
     }
     let share = map.cards.present(country.faction_share, "the faction's share of manpower growth is unavailable")?
     let yearly = map.cards.lent(part_of(facts.desk.world)?.yearly_growth)?.to_owned()
     let (base, monthly) = monthly_growth(yearly, tree_total(country.trees[3]))
     let (free, held, given) = population_growth(population, facts.state.manpower_available, locked, ratio, monthly, share)
-    text = map.base.with_newlines(text, 1)
-    text.push(facts.say("STATE_POPULATION_GROWTH", [("VALUE", .Fixed5(monthly)), ("AVAIL", .Int32(free)), ("LOCKED", .Int32(held))])?)
-    if given > 0 {
-        text = map.base.with_newlines(text, 1)
-        text.push(facts.say("MANPOWER_GROWTH_TO_FACTION", [("TOFACTION", .Int32(given))])?)
+    out.growth = facts.say("STATE_POPULATION_GROWTH", [("VALUE", .Fixed5(monthly)), ("AVAIL", .Int32(free)), ("LOCKED", .Int32(held))])?
+    if given > 0 { out.given = facts.say("MANPOWER_GROWTH_TO_FACTION", [("TOFACTION", .Int32(given))])? }
+    out.base = facts.say("MONTHLY_BASE_GROWTH", [("VALUE", .Fixed5(base))])?
+    out.base = "${out.base}\n${facts.source_lines(country.trees[3], game.values.modifier_keys.POPULATION_GROWTH, "")?}"
+    people_text(out)
+}
+/// The parts of the hover. `more`: an entry with the lines below it.
+@derive(Eq, Default)
+struct PeopleText { header: str, reduction: str, reduced_by: str, total: str, laws: str, more: Vec<(str, str)>, effective: str, growth: str, given: str, base: str }
+/// Puts them together with the line ends of 140d5fcf0: some of the texts end with one of their own, and then an empty line stands there.
+fn people_text(own: PeopleText) -> str {
+    let text = "${own.header}\n"
+    if !own.reduction.is_empty() { text.push("${own.reduction}\n${own.reduced_by}") }
+    if !own.total.is_empty() { text.push("${own.total}\n") }
+    text.push(own.laws)
+    for (entry, lines) in own.more {
+        text = map.base.with_newlines("$text$entry", 1)
+        if !lines.is_empty() { text = map.base.with_newlines("$text${game.text.trim_end(lines)}", 1) }
     }
-    text = map.base.with_newlines(text, 1)
-    text.push(facts.say("MONTHLY_BASE_GROWTH", [("VALUE", .Fixed5(base))])?)
-    text.push("\n")
-    text.push(facts.source_lines(country.trees[3], game.values.modifier_keys.POPULATION_GROWTH, "")?)
-    text
+    text.push(own.effective)
+    if own.growth.is_empty() { return "${game.text.trim_end(text)}" }
+    text = "${map.base.with_newlines(text, 1)}${own.growth}"
+    if !own.given.is_empty() { text = "${map.base.with_newlines(text, 1)}${own.given}" }
+    "${map.base.with_newlines(text, 2)}${own.base}"
 }

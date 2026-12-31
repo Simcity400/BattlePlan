@@ -572,3 +572,24 @@ test "the region loss grid keeps the two sides and the last day's boundary separ
     let expired = record.derive.air.grids(fights.kept(), 101, false)?
     assert expired.air.is_empty()
 }
+
+test "the population hover has the game's empty lines behind its heading, its laws and its growth" {
+    let own = PeopleText { header: "Fit 1\nRest 2\n", laws: "Law: 1%\n", effective: "\nHalved by\n  Slump: -50%\n", growth: "Growth 3", base: "Base 4\n", ..PeopleText.default() }
+    assert people_text(own) == "Fit 1\nRest 2\n\nLaw: 1%\n\nHalved by\n  Slump: -50%\nGrowth 3\n\nBase 4\n"
+    own.reduction = "Foreign 90%"
+    own.total = "Whole 80%"
+    own.more = [("More 5", "  Decision: 5\n")]
+    own.given = "Given 6\n"
+    assert people_text(own) == "Fit 1\nRest 2\n\nForeign 90%\nWhole 80%\nLaw: 1%\nMore 5\n  Decision: 5\n\nHalved by\n  Slump: -50%\nGrowth 3\nGiven 6\n\nBase 4\n"
+    assert people_text(PeopleText { header: "Fit 1\n", ..PeopleText.default() }) == "Fit 1"
+}
+
+test "scorching a state is barred for each thing it lacks, in the order of the game" {
+    assert scorch_barred_by(true, true, true).is_empty() && scorch_barred_by(true, false, true) == ["SCORCHED_EARTH_STATE_CANT_AFFORD"]
+    assert scorch_barred_by(false, false, false) == ["SCORCHED_EARTH_STATE_DOES_NOT_CONTROL_STATE", "SCORCHED_EARTH_STATE_CANT_AFFORD", "SCORCHED_EARTH_STATE_NO_SUPPLY_BUILDINGS"]
+}
+
+test "the owner's flag is drawn by its key, and a text without one stays" {
+    assert with_flag("Owner: \u{12}GER\u{11}HGermany\u{11}!", "GER", "GER_fascism") == "Owner: \u{1f}GER_fascism\u{11}HGermany\u{11}!"
+    assert with_flag("Owner: GER", "GER", "GER_fascism") == "Owner: GER"
+}
