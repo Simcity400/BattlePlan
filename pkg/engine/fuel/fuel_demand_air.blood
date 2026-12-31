@@ -1,8 +1,8 @@
 /// The air bases of a country and what decides how much fuel each wing on them asks for.
 namespace engine.fuel
 
-/// Pushes the air bases of a country, each with its wings.
-priv fn push_sites(state: u64, countries: engine.country.CountryReader, country: engine.memory.Country, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Where the air bases of a country lie.
+priv fn list_sites(state: u64, countries: engine.country.CountryReader, country: engine.memory.Country, mut out: Vec<FuelDemandSiteAt>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let manager = object<engine.parts.StrategicAirManager>(asked(object<engine.world.GameState>(state), engine.world.GameState.STRATEGIC_AIR_MANAGER)?)
     check_class(manager.address, engine.parts.StrategicAirManager.VTABLE_RVA, NO_TABLE)?
     let owners = asked_list(manager, engine.parts.StrategicAirManager.COUNTRY_AIR, 8)?
@@ -18,15 +18,9 @@ priv fn push_sites(state: u64, countries: engine.country.CountryReader, country:
         let sites = asked_list(air, engine.memory.Field<engine.world.StrategicAir, engine.memory.List> { offset }, 8)?
         let missing = false
         for ordinal in 0..sites.count {
-            let site = FuelDemandSite { list, ordinal }
-            let first = out.wings.len()
-            let read: Result<(), engine.memory.Refused> = match (try asked_pointer(sites, ordinal)) {
-                .Ok(pointer) => try read_site(state, countries, country, pointer, mut site, mut registry, mut out)
-                .Err(refusal) => { missing = true; .Err(refusal) }
-            }
-            site.reason = reason_of(read)
-            site.wings = engine.memory.Span { start: first, length: out.wings.len() - first }
-            out.sites.push(move site)
+            let pointer = try asked_pointer(sites, ordinal)
+            if pointer.is_err() { missing = true }
+            out.push(FuelDemandSiteAt { list, ordinal, pointer: move pointer })
             if (ordinal + 1) % engine.memory.PAGE.to_u32() != 0 { continue }
             // A bad base has its own row. A missing array pointer ends the walk with this page.
             if missing && ordinal + 1 < sites.count {
@@ -36,6 +30,18 @@ priv fn push_sites(state: u64, countries: engine.country.CountryReader, country:
         }
     }
     if is_torn { return refused("fuel demand air bases end before their count")? }
+}
+
+/// Pushes an air base with its wings.
+priv fn push_site(state: u64, countries: engine.country.CountryReader, country: engine.memory.Country, at: FuelDemandSiteAt, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries) needs { engine.memory.Game } {
+    let site = FuelDemandSite { list: at.list, ordinal: at.ordinal }
+    let first = out.wings.len()
+    site.reason = match at.pointer {
+        .Ok(pointer) => reason_of(try read_site(state, countries, country, pointer, mut site, mut registry, mut out))
+        .Err(refusal) => .Some(refusal.why.clone())
+    }
+    site.wings = engine.memory.Span { start: first, length: out.wings.len() - first }
+    out.sites.push(move site)
 }
 
 /// The place of a country in the game's list by its number. The game reads outside the list for a negative one.

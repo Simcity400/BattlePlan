@@ -11,6 +11,7 @@ struct LaidDemand { rows: Vec<record.tables.domains.economy.FuelDemandPartRow>, 
 
 /// Lays the demand of those out who ask otherwise, or of everybody when `is_anew` or when the stocks are those of other countries. **Cost:** a look at each stock, and for one that asks otherwise its divisions, wings, fleets and armies.
 fn Demand.lay(mut demand: Demand, stocks: [engine.fuel.CountryFuelStatusRow], is_anew: bool) -> LaidDemand {
+    demand.join_parts()
     let order: Vec<(u32, u64)> = [(stocks[i].country, i) for i in 0..stocks.len()]
     order.sort()
     let had = std.mem.take(mut demand.told.countries)

@@ -536,9 +536,9 @@ pub fn Picture.is_quiet(picture: Picture) -> bool {
     for at in 0..picture.seen.len() { if picture.seen[at] != SAME && picture.known[at].met != 0 { return false } }
     true
 }
-/// For `Wakes`, behind the pass: nothing was compared, so no piece can be called the same.
+/// Behind the pass: nothing was compared, so no piece can be called the same.
 @inline
-fn Picture.has_nothing_to_say(picture: Picture) -> bool { picture.seen.is_empty() || picture.is_forgotten }
+pub fn Picture.has_nothing_to_say(picture: Picture) -> bool { picture.seen.is_empty() || picture.is_forgotten }
 fn Picture.number_of_hour(picture: Picture) -> u32 { picture.hour }
 /// The places of all pieces that this hour has copied or walked anew, or that are gone, once all were asked for.
 fn Picture.places_changed(picture: Picture) -> Vec<u64> {
