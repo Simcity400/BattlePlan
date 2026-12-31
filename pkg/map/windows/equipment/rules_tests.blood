@@ -35,6 +35,28 @@ test "a bonus is added as often as it is scaled, and four values stay within the
     add_scaled(mut stats, [(0, 50_000), (16, 50_000), (CASUALTY_TRICKLEBACK, 50_000), (SUPPLY_CONSUMPTION, -5), (200, 1)], 200_000, 60_000)
     assert stats[0] == 100_000 && stats[16] == 50_000 && stats[CASUALTY_TRICKLEBACK] == 60_000 && stats[SUPPLY_CONSUMPTION] == 0 && stats[77] == 10_000 && stats[65] == 0 && stats[78] == 0
 }
+priv fn ranked(design: u64, depth: i32, upgrades: i32, maker: (u32, u32), age: u32) -> (map.units.ModelLevel, facts.land.DesignRank) {
+    (map.units.ModelLevel { design, level: depth }, facts.land.DesignRank { depth, upgrades, maker, age })
+}
+test "the best design is the most developed one, then the one with more upgrades, the country's own and the latest" {
+    let owner = (40u32, 4u32)
+    let designs: Vec<(map.units.ModelLevel, facts.land.DesignRank)> = [ranked(1, 1, 9, owner, 9), ranked(2, 2, 0, (11, 1), 9), ranked(3, 2, 1, (33, 3), 1)]
+    assert best_of(designs, owner) == .Some(designs[2].0)
+    // Of another maker with a lower slot, later by the same one under another number, by nobody, and the country's own under an older number.
+    for next in [ranked(4, 2, 1, (22, 2), 1), ranked(5, 2, 1, (23, 2), 2), ranked(6, 2, 1, (0, 0), 0), ranked(7, 2, 1, (41, 4), 0)] {
+        designs.push(next)
+        assert best_of(designs, owner) == .Some(next.0)
+    }
+    assert best_of([], owner) is .None
+}
+test "a model found by the name of the unit stands before those of an ordinary pool, and behind a heavy one" {
+    let own = map.units.ModelLevel { design: 7, level: 2 }
+    let naming = map.units.ModelUnit { tag: "OWN", cosmetic: "", culture: "", key: "scout", sprite: "light", selected_sprite: "", selected: .Some(own) }
+    let candidates: Vec<content.graphics.equipment_graphics.Candidate> = [content.graphics.equipment_graphics.Candidate { entity: "heavy_entity", weight: 200_000_000 }, content.graphics.equipment_graphics.Candidate { entity: "common_entity", weight: 100_000 }]
+    let made = naming.add_numbered([own], .Some(own), 0, { name => name == "OWN_light_entity" }, mut candidates)?
+    assert made == [("OWN_light_entity", map.units.NameSource.Best(7))]
+    assert [one.entity.clone() for one in candidates] == ["heavy_entity", "OWN_light_entity", "common_entity"]
+}
 test "numbers are rounded, ordered and named as the game does" {
     assert rounded_whole(149_999) == 1 && rounded_whole(150_000) == 2 && rounded_whole(-149_999) == -1 && rounded_whole(-150_000) == -2 && rounded_whole(0) == 0
     let (newer, older) = (game_stat_order(79), game_stat_order(78))

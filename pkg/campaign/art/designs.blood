@@ -8,8 +8,8 @@ namespace campaign.art
 ///     let at = facts.shared.DesignHour.read(frame)?                    // once an hour
 ///     for row in rows { campaign.art.picture(at, own, row, keys[row.equipment])? }
 pub fn picture(at: facts.shared.DesignHour, own: campaign.content.Content, variant: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Option<facts.kit.Picture> fails { content.Refused } { own.design_picture(at.query(variant, equipment))? }
-/// The models that a country may choose for a kind of equipment, those that `exists` knows, the best first.
-pub fn models(at: facts.shared.DesignHour, own: campaign.content.Content, country: u32, maker: u32, equipment: str, unit: Option<str>, exists: (str) -> bool) -> Vec<str> fails { content.Refused } {
+/// The models that the pools give a country for a kind of equipment, those that `exists` knows, the heaviest first.
+pub fn models(at: facts.shared.DesignHour, own: campaign.content.Content, country: u32, maker: u32, equipment: str, unit: Option<str>, exists: (str) -> bool) -> Vec<content.graphics.equipment_graphics.Candidate> fails { content.Refused } {
     let (ideology, culture) = at.look_of(maker)
     own.design_models(equipment, unit, at.place(country), ideology, culture, exists)?
 }
