@@ -43,6 +43,11 @@ test "the way from a folder down to a file" {
     assert way("a/b/x", "") == "a/b" && way("x", "") == "-" && way("/r/../x", "/r") == ".." && way("", "/r") == "-" && way("/rest/a/x", "/r") == "-"
     if std.os.target() is .Windows { assert way("c:\\r\\a\\x", "C:/r") == "a" && way("D:/r/a/x", "C:/r") == "-" && way("\\\\s\\x\\a\\b", "//s/x") == "a" && way("\\\\?\\C:\\x", "\\\\?\\C:") == "\\" }
 }
+priv fn lies(text: str, folder: str) -> bool { Path.of(text).lies_in(Path.of(folder)) }
+test "what lies in a folder or below it, and what only begins with the same letters" {
+    assert lies("/r/x", "/r") && lies("/r/a/b/x", "/r/") && !lies("/r", "/r") && !lies("/rest/x", "/r") && !lies("/s/x", "/r") && !lies("/r/x", "/r/a")
+    if std.os.target() is .Windows { assert lies("c:\\r\\x", "C:/r") && !lies("D:/r/x", "C:/r") && lies("\\\\s\\x\\a", "//s/x") }
+}
 test "full paths" {
     assert PathSyntax.Windows.is_full(Path.of("C:/x")) && !PathSyntax.Windows.is_full(Path.of("C:x")) && PathSyntax.Windows.is_full(Path.of("\\\\s\\x"))
     assert !PathSyntax.Windows.is_full(Path.of("\\\\s\\")) && PathSyntax.Unix.is_full(Path.of("/x")) && !PathSyntax.Unix.is_full(Path.of("x"))

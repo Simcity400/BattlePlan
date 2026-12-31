@@ -131,10 +131,13 @@ priv fn begun_with(files: [Counted], again: Option<Counted>, harm: Harm) -> str 
     let .Some(alone) = opened.entry(opened.lines[0].id, 0, .Scoreboard) else { return "not made" }
     if !(opened.entries[alone].brought is .Scoreboard(own) && own.view().keys().is_empty()) { return "begins with something by itself" }
     if !opened.goes_on_from(.None) || opened.is_made(.Scoreboard) || !opened.due([.Scoreboard]).is_empty() { return "doesn't wait until the years before are known" }
+    // Another one than what is told behind it, for the same again is no news.
+    let guess = YearsBefore { is_unclear: !before.is_unclear, is_guess: true }
+    if !opened.goes_on_from(.Some(guess)) || !opened.due([.Scoreboard]).contains(.Scoreboard) { return "waits for a folder that doesn't answer" }
     if !opened.goes_on_from(.Some(before)) || opened.goes_on_from(.Some(before)) || opened.is_made(.Scoreboard) { return "is not made again, or twice" }
     provide { NoNames } { opened.prepare([.Scoreboard])? }
     // The folder is read again at every write into it, and for a while nobody knows. What is there stays.
-    if opened.goes_on_from(.None) || !opened.is_made(.Scoreboard) { return "forgets what it knew" }
+    if opened.goes_on_from(.None) || opened.goes_on_from(.Some(guess)) || !opened.is_made(.Scoreboard) { return "forgets what it knew" }
     told_by(opened)
 }
 

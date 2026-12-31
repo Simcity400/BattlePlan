@@ -922,7 +922,7 @@ fn App.years_before(a: App, path: str) -> Option<campaign.open.YearsBefore> {
     // All parts of a campaign have its name.
     let campaign: str = if a.state.library().shelf().entry_of(place) is .Some(entry) { entry.id.text.clone() } else { "" }
     let files: Vec<campaign.open.Earlier> = [campaign.open.Earlier { path: own.path.text.clone(), branch: own.branch, run: own.run, hour: own.hour, campaign: campaign.clone() } for own in years.files]
-    .Some(campaign.open.YearsBefore { files, is_unclear: years.is_unclear })
+    .Some(campaign.open.YearsBefore { files, is_unclear: years.is_unclear, is_guess: years.is_guess })
 }
 /// Visibility affects the answers and the regions included in weather charts, even those still being drawn.
 priv fn App.follow_hidden(mut a: App, at: u64) {
