@@ -313,6 +313,34 @@ fn HourColumns.learn(mut out: HourColumns, other: HourColumns, run: u32) {
     }
 }
 
+/// What a room has read of a run that the history doesn't have: its notes, and the rows of its tables. The whole run has to be read for one hour of it, and behind a jump there several hours are made, each in a room of its own.
+pub struct KnownRun { priv own: RunHistory, priv tables: Vec<RowsOfTable> }
+/// Whoever reads the next hour in this room needn't read that again. Whether the file still has it there is asked as ever (`HourColumns.lacks`).
+pub fn Pair.is_told(mut pair: Pair, known: KnownRun) {
+    let run = known.own.run
+    if pair.shown.own.place == known.own.place || pair.spare.own.place == known.own.place && pair.spare.knows(run) >= known.tables.len() { return }
+    pair.spare.own = known.own.clone()
+    for table in mut pair.spare.tables {
+        let number = table.table
+        let .Some(at) = known.tables.find_index({ rows => rows.table == number }) else { continue }
+        // Those of a run that has grown since lie elsewhere in the file.
+        if table.own_rows.turn_to(run, known.tables[at].runs[0].blocks) { table.own_rows = known.tables[at].clone() }
+    }
+}
+/// What this room knows of the run of its hour, where the history lacks it. None where `before` says as much.
+pub fn Pair.tells(pair: Pair, history: History, before: Option<KnownRun>) -> Option<KnownRun> {
+    let .Some(moment) = pair.shown.moment() else { return .None }
+    let own: view RunHistory = pair.shown.own
+    let run = moment.at.run
+    if own.run != run || own.place is .None || !(own.notes is .Ok(_)) || history.run_reaching(moment.at) is .Some(_) { return .None }
+    if before is .Some(known) && known.own.place == own.place && known.tables.len() >= pair.shown.knows(run) { return .None }
+    let tables: Vec<RowsOfTable> = []
+    for table in pair.shown.tables { if table.own_rows.is_of(run) { tables.push(table.own_rows.clone()) } }
+    .Some(KnownRun { own: pair.shown.own.clone(), tables })
+}
+/// Of how many tables it has read the rows of this run.
+priv fn HourColumns.knows(columns: HourColumns, run: u32) -> u64 { columns.tables.count({ table => table.own_rows.is_of(run) }) }
+
 /// Of a table whose rows the history knows only those are read that its chapter has.
 priv fn rows_at(history: History, chapter: Option<u64>, run: u32, table: record.file.TableId) -> record.hour.Which {
     let .Some(at) = chapter else { return .All }
