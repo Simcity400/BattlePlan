@@ -37,6 +37,7 @@ pub fn World.told(world: World) -> Vec<str> {
 pub fn told_of_files(mount: content.layers.Mount, mut out: Vec<str>) {
     if !mount.is_compared() { out.push(content.layers.NOT_COMPARED.clone()) }
     mount.append_changes(mut out)
+    if mount.unknown_provinces() is .Some(line) { out.push(line) }
 }
 
 /// Which shader files are others than the plain game's. Nothing is drawn with it: it is a part so that it is read behind the first
