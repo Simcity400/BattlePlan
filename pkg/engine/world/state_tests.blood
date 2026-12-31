@@ -431,47 +431,22 @@ priv fn many_states() -> Made {
     }
     made
 }
-test "shares of the states read the same rows as one walk, and a controller lies in one of them" {
+test "the parts of the states' building inputs name every state, whose it is and where its trees begin" {
     let made = many_states()
     let whole = inputs_of(made, input_keys())
-    assert whole.why == ""
-    assert whole.rows.len() == 39
+    assert whole.why == "" && whole.rows.len() == 39
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        for (together, count) in [(1u64, 3u64), (15, 3), (20, 2), (39, 1)] {
-            let held = StateBuildingInputsKeys { keys: input_keys(), list: .Some(engine.memory.List { data: DEFINITIONS_AT, count: 24 }) }
-            let shares = StateBuildingInputs.shares(0x1000, mut held, together)?
-            assert shares.len() == count
-            let brought: Vec<Vec<StateBuildingInputsRow>> = []
-            let controllers: Map<u32, u64> = Map.new()
-            for i in 0..shares.len() {
-                let rows: Vec<StateBuildingInputsRow> = []
-                shares[i].read(mut rows)?
-                for row in rows {
-                    assert (controllers.lookup(row.controller) ?? i) == i
-                    controllers.insert(row.controller, i)
-                }
-                brought.push(move rows)
-            }
-            assert StateBuildingInputs.in_order(move brought) == whole.rows
+        let states = StateBuildingInputs.states(0x1000)?
+        assert states.len() == whole.rows.len()
+        for i in 0..states.len() {
+            let trees = StateBuildingInputs.trees_of_state(0x1000, states[i])?
+            assert trees.owner == whole.rows[i].owner && trees.controller == whole.rows[i].controller
+            assert trees.roots.len() >= 1 && trees.roots[0] == states[i] + State.BASE_MODIFIERS.offset
         }
-        // Capping to the available worker count keeps shares within one wave and preserves rows and controller grouping.
-        for (max_shares, expected_count) in [(2u64, 2u64), (1, 1)] {
-            let held = StateBuildingInputsKeys { keys: input_keys(), list: .Some(engine.memory.List { data: DEFINITIONS_AT, count: 24 }) }
-            let shares = StateBuildingInputs.shares(0x1000, mut held, 15, max_shares)?
-            assert shares.len() == expected_count
-            let brought: Vec<Vec<StateBuildingInputsRow>> = []
-            let controllers: Map<u32, u64> = Map.new()
-            for i in 0..shares.len() {
-                let rows: Vec<StateBuildingInputsRow> = []
-                shares[i].read(mut rows)?
-                for row in rows {
-                    assert (controllers.lookup(row.controller) ?? i) == i
-                    controllers.insert(row.controller, i)
-                }
-                brought.push(move rows)
-            }
-            assert StateBuildingInputs.in_order(move brought) == whole.rows
-        }
+        assert StateBuildingInputs.tree_of_country(0x1000, 1)?.is_some() && StateBuildingInputs.tree_of_country(0x1000, 999)?.is_none()
+        // This world has no resources, and what else the reader asks for is read all the same.
+        let held = StateBuildingInputsKeys { keys: input_keys(), list: .Some(engine.memory.List { data: DEFINITIONS_AT, count: 24 }) }
+        StateBuildingInputs.read_definitions(mut held)?
     }
 }
 
