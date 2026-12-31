@@ -552,7 +552,7 @@ priv fn App.do_map_action(mut a: App, placement: settings.pages.PlacementId, act
     let shows = a.state.map_shows(.Widget(placement))
     if shows is .Plate { at } {
         if !(action is .Choose(_)) { return false }
-        let .Some(event) = app.bars.elsewhere_event(at, .Some(placement)) else { return false }
+        let .Some(event) = app.bars.elsewhere_event(at) else { return false }
         let _ = a.act(event)
         return true
     }

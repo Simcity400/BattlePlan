@@ -48,7 +48,7 @@ fn App.moment_of(a: App, sample: game.time.Sample) -> dash.page.Moment {
 /// How many pictures a second the user wants.
 fn App.frame_rate(a: App) -> f64 { app.base.frame_rate(a.state.settings().value(), a.shell.rate()) }
 /// What widgets that read another campaign are headed with; another history of the same one says its days.
-priv fn App.name_beside(a: App, role: settings.campaigns.Role, shown: settings.campaigns.Role) -> str {
+fn App.name_beside(a: App, role: settings.campaigns.Role, shown: settings.campaigns.Role) -> str {
     let .Some(own) = a.state.campaigns().shown_in(role) else { return "Campaign ${role.number}" }
     let name: str = a.state.notes().value().name_of(own.recording).to_owned()
     let is_same = a.state.campaigns().shown_in(shown) is .Some(there) && there.recording.id == own.recording.id

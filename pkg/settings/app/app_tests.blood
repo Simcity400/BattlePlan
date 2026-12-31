@@ -996,20 +996,17 @@ test "whoever flies in the map's own window looks around with the pointer, whate
 
 priv fn map_at(x: f32) -> settings.map.Place { settings.map.Place { x, z: 0.0f32, height: 9.0f32 } }
 priv fn App.on_page(mut app: App, page: str) fails { settings.machine.Undone } { let _ = app.step(.Pages(.Show(settings.pages.PageId { text: page.clone() })))? }
-/// Somebody moves the app's own map.
-priv fn App.moves_own(mut app: App, id: settings.pages.PlacementId, x: f32) fails { settings.machine.Undone } {
-    let .Some(token) = app.map().awaited() else { fail .NotNow }
-    if !app.map().is_ready() { let _ = app.step(.Map(.Widget(id), .Created(settings.map.Answer { token })))? }
-    let _ = app.step(.Map(.Widget(id), .Changed(settings.map.Changed { token, generation: app.map().generation(), change: .Place(map_at(x)) })))?
-}
-test "every map keeps its own view: beside another one, on a page with the same numbers, and when it leads" {
+/// An app with pages of two maps each, one with a campaign open and shown. `reads`: what the second map of each page reads, by its name.
+priv fn with_maps(pages: [(str, settings.pages.Reads, settings.pages.Reads)]) -> App fails { settings.machine.Undone } {
     let view = settings.pages.ViewRef { kind: "map", view: "default" }
     let entry = settings.pages.ViewEntry { view: view.clone(), title: "map", category: "", least_rows: 4, size: settings.pages.Size { w: settings.pages.Share.new(1, 2), h: 10 }, options: [], times: [.Follow], totals: .None, is_map: true }
     let catalogue = settings.pages.Catalogue { views: [entry], ..settings.pages.Catalogue.new() }
-    let (first, second) = (settings.pages.PlacementId { number: 1 }, settings.pages.PlacementId { number: 2 })
-    for name in ["one", "other"] {
+    for (name, first, second) in pages {
         let placements: Vec<settings.pages.Placement> = []
-        for id in [first, second] { if catalogue.placement(view, id, .Some(settings.pages.Cell { x: settings.pages.Share.new(id.number - 1, 2), y: 0, w: settings.pages.Share.new(1, 2), h: 10 })) is .Some(own) { placements.push(own) } }
+        for number in 1u32..=2 {
+            let at = settings.pages.Cell { x: settings.pages.Share.new(number - 1, 2), y: 0, w: settings.pages.Share.new(1, 2), h: 10 }
+            if catalogue.placement(view, settings.pages.PlacementId { number }, .Some(at)) is .Some(own) { placements.push(settings.pages.Placement { reads: if number == 1 { first } else { second }, ..own }) }
+        }
         catalogue.pages.push(settings.pages.DefaultPage { id: settings.pages.PageId { text: name.clone() }, label: name.clone(), placements })
     }
     let (app, _) = App.new(Start {
@@ -1019,6 +1016,17 @@ test "every map keeps its own view: beside another one, on a page with the same 
     let _ = app.step(.Load(settings.paths.Path.of("C:/a")))?
     app.is_there(RECORDING)?
     let _ = app.step(event("{\"Go\":\"Analytics\"}"))?
+    app
+}
+/// Somebody moves the app's own map.
+priv fn App.moves_own(mut app: App, id: settings.pages.PlacementId, x: f32) fails { settings.machine.Undone } {
+    let .Some(token) = app.map().awaited() else { fail .NotNow }
+    if !app.map().is_ready() { let _ = app.step(.Map(.Widget(id), .Created(settings.map.Answer { token })))? }
+    let _ = app.step(.Map(.Widget(id), .Changed(settings.map.Changed { token, generation: app.map().generation(), change: .Place(map_at(x)) })))?
+}
+test "every map keeps its own view: beside another one, on a page with the same numbers, and when it leads" {
+    let app = with_maps([("one", .Shown, .Shown), ("other", .Shown, .Shown)])?
+    let (first, second) = (settings.pages.PlacementId { number: 1 }, settings.pages.PlacementId { number: 2 })
     assert app.map_place() == .Some(.Widget(first)) && app.maps_beside() == [second]
     let _ = app.step(.MapBeside(second, .Place(map_at(5.0f32))))?
     assert app.map_beside(second).kept().place == .Some(map_at(5.0f32)) && app.map().kept().place != .Some(map_at(5.0f32))
@@ -1038,4 +1046,24 @@ test "every map keeps its own view: beside another one, on a page with the same 
     // All of it is in what is saved.
     let kept = app.pages().document().maps
     assert [(own.at.page.text.clone(), own.at.widget.number) for own in kept] == [("one", 2u32), ("one", 1u32), ("other", 2u32), ("other", 1u32)] && [own.look.place for own in kept] == [.Some(map_at(5.0f32)), .Some(map_at(3.0f32)), .Some(map_at(7.0f32)), .Some(map_at(6.0f32))]
+}
+test "a map of another campaign is there once that one is open, also on a page without a map of the shown one" {
+    let role = settings.campaigns.Role { number: 1 }
+    let app = with_maps([("both", .Shown, .Role(role)), ("others", .Role(role), .Role(role))])?
+    let (first, second) = (settings.pages.PlacementId { number: 1 }, settings.pages.PlacementId { number: 2 })
+    assert app.map_place() == .Some(.Widget(first)) && app.maps_beside().is_empty() && app.other_campaign(second) == .Some(role) && app.other_campaign(first) is .None
+    let _ = app.step(.Assign(second, settings.paths.Path.of("C:/b")))?
+    let .Some(slot) = app.campaigns().slot(role) else { assert false; return }
+    let .Some(token) = slot.awaited() else { assert false; return }
+    let theirs = RECORDING.replace("C:/a", "C:/b").replace("\"id\":\"r\"", "\"id\":\"s\"")
+    let _ = app.step(event("{\"Campaign\":[1,{\"Opened\":{\"token\":${token.number},\"recording\":$theirs}}]}"))?
+    assert app.maps_beside() == [second]
+    // It never leads, for the app's own map is the shown campaign's.
+    assert (try app.step(.MapLeads(second))) is .Err(.NotNow)
+    let _ = app.step(.MapBeside(second, .Place(map_at(4.0f32))))?
+    app.on_page("others")?
+    assert app.map_place() is .None && app.maps_beside() == [first, second] && !app.map().is_closed()
+    // With its campaign it goes.
+    let _ = app.step(.Campaign(role, .Close))?
+    assert app.maps_beside().is_empty() && app.map().is_closed()
 }

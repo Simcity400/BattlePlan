@@ -9,7 +9,7 @@
 ///     let queue = MapQueue.new()
 ///     for job in move left { queue.put(move job) }
 ///     scope {
-///         let telling = fork { tell() }                                // a callback: queue.work(.Telling, mut bench, given, files, done); two more for the other lanes
+///         let telling = fork { tell() }                                // a callback: queue.work(.Telling, mut benches, given, files, [], done); two more for the other lanes
 ///         app.turns(..)                                                // behind each `go`: while live.next_job(..) is .Some(job) { queue.put(move job) }
 ///         queue.end()
 ///         telling.join_ok()
@@ -46,7 +46,7 @@ struct Shown { recording: u64, branch: u64, at: record.file.RunHour, seek: u64, 
 struct Question { map_number: u64, shown: Shown, click: u64, through: i32 }
 /// `stands`: the hour stands that it asks about, so all that anybody may ask of it is read at once (`MapGiven.look`). While time plays the hour is over soon. `opens`: somebody waits for the window that it writes, so the pictures that it
 /// lacks come with it (`Sprites.claim`).
-pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, opens: bool = false, what: JobWhat }
+pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, opens: bool = false, what: JobWhat, whose: Option<u16> = .None }
 
 /// Who looks at which hour, and what he sees: a copy of what the layers have worked out, for a task that is lent nothing of a map.
 struct JobSeen {
@@ -282,7 +282,14 @@ pub struct MapBench {
     layouts: map.gui.files.WindowSet = map.gui.files.WindowSet {}
     /// Whether the still map was seen to have everything that the windows of battles are made of.
     has_parts: bool = false
+    /// For which other campaign than the round's own it works.
+    whose: Option<u16> = .None
 }
+/// With what the jobs of another campaign than the round's own are done. `whose`: any number that no other one has.
+@derive(Copy)
+pub struct JobsOf { pub whose: u16, pub given: map.view.MapGiven, pub files: MapFiles }
+/// Whose job it is.
+pub fn MapJob.is_of(mut job: MapJob, whose: Option<u16>) { job.whose = whose }
 pub fn MapBench.new() -> MapBench { MapBench { cards: map.cards.CardRoom.new(), windows: map.windows.land_combat.host.WindowRoom.new() } }
 /// How long the parts of the window that it read last took, in us, for whoever measures.
 pub fn MapBench.took(bench: MapBench) -> str { std.text.join(["${own.0} ${own.1}" for own in bench.windows.took], ", ") }
@@ -822,18 +829,43 @@ pub fn MapQueue.close(move queue: MapQueue) -> Vec<MapJob> {
 
 /// One lane of a round, on the thread that calls it: it sleeps while there is nothing to do, and returns behind `end`. Each answer goes into `done` as soon as it stands, one for each job. `bench`: the
 /// lane's own, from round to round. Six tasks, two for Hours, run beside whoever takes the turns; see the head of this file.
-pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+/// `others`: the campaigns besides that of `given` and `files`. Each has a bench of its own among `benches`, of which the first is the round's.
+pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut benches: Vec<MapBench>, given: map.view.MapGiven, files: MapFiles, others: [JobsOf], done: std.sync.Channel<MapDone>) needs { MapWorking } {
     // What a job has made goes to the card from here, so that no picture waits for it.
     let hand = files.load.card.again()
-    let marks = files.marks
-    queue.serve(which, { move job =>
-        let .Some(own) = marks else { return answer(done, sent_ahead(job.run(mut bench, given, files), mut hand)) }
-        let (from, name) = (own.begin(), if own.is_on() { job.what.told() } else { "" })
-        let made = sent_ahead(job.run(mut bench, given, files), mut hand)
-        own.end(from, { => "map $name" })
-        answer(done, move made)
-    })
+    let_go_benches(mut benches, others)
+    queue.serve(which, { move job => do_job(move job, mut benches, given, files, others, mut hand, done) })
     hand.close()
+}
+/// Benches of campaigns that have gone.
+priv fn let_go_benches(mut benches: Vec<MapBench>, others: [JobsOf]) {
+    let at: u64 = 0
+    while at < benches.len() {
+        let stays = if benches[at].whose is .Some(whose) { others.find_index({ one => one.whose == whose }) is .Some(_) } else { true }
+        if stays { at += 1 } else { let _ = try benches.swap_remove(at) }
+    }
+}
+/// With what its campaign lends, on that one's bench. One whose campaign has gone since is dropped: whoever asked is gone with it.
+priv fn do_job(move job: MapJob, mut benches: Vec<MapBench>, given: map.view.MapGiven, files: MapFiles, others: [JobsOf], mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+    let .Some(whose) = job.whose else { return do_with(move job, mut benches[0], given, files, mut hand, done) }
+    let .Some(place) = others.find_index({ own => own.whose == whose }) else { return }
+    let at: u64 = 0
+    while at < benches.len() && benches[at].whose != .Some(whose) { at += 1 }
+    if at == benches.len() {
+        let bench = MapBench.new()
+        bench.whose = .Some(whose)
+        benches.push(bench)
+    }
+    do_with(move job, mut benches[at], others[place].given, others[place].files, mut hand, done)
+    // A job that got no answer from the file leaves a new bench.
+    benches[at].whose = .Some(whose)
+}
+priv fn do_with(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+    let .Some(own) = files.marks else { return answer(done, sent_ahead(job.run(mut bench, given, files), mut hand)) }
+    let (from, name) = (own.begin(), if own.is_on() { job.what.told() } else { "" })
+    let made = sent_ahead(job.run(mut bench, given, files), mut hand)
+    own.end(from, { => "map $name" })
+    answer(done, move made)
 }
 /// The two tasks of `Hours` beside `turns`, each on a thread of its own and none of the pool. The pool has a place for each processor, and whoever waits for a file keeps his: with four of those on four threads the hour that a
 /// picture waits for lay in the queue though the processors had nothing to do, and a step of the hours over all threads held it up as long. What an hour spreads over threads goes to the pool, and its own thread works

@@ -71,6 +71,7 @@ app.turn.Maps
 app.turn.Old
 app.turn.Order
 app.turn.Ordered
+app.turn.OtherStill
 app.turn.Owned
 app.turn.Piece
 app.turn.PieceOf
@@ -114,6 +115,7 @@ map.cards.RouteTeller
 map.counters.naval.AirSearch
 map.counters.naval.CardGiven
 map.input.CardSeen
+map.input.JobsOf
 map.input.LiveMap
 map.input.MapDone
 map.layers.run.LayerGiven

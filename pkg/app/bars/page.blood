@@ -63,9 +63,7 @@ pub const COULD_NOT_OPEN_MAP: str = "Map Couldn\u{2019}t Open"
 pub const SET_UP_MAP: str = "Set up map"
 pub const IN_POPOUT: str = "In The Pop-Out Window"
 pub const IN_BATTLE: str = "In The Battle Window"
-pub const IN_TILE: str = "In Another Tile"
 pub const BRING_BACK: str = "Bring Map Back"
-pub const SHOW_HERE: str = "Show Map Here"
 /// Which one it is now. Some comparisons while it is `.Nothing`; a failure makes texts, so keep it until `App.changes` is another one.
 pub fn plate_of(given: Given) -> Plate {
     let state = given.app
@@ -114,18 +112,16 @@ pub fn map_plate(app: settings.app.App, surface: settings.map.MapSurface) -> Pla
         }
     }
 }
-/// Where the map is and what is offered there. `here`: the widget that shows the plate, if one does; it takes the map with `SHOW_HERE`.
+/// Where the map is and what is offered there. A widget with a map never says so of another one: each has its own.
 pub fn elsewhere_words(at: settings.map.MapSurface) -> (str, Option<str>) {
     match at {
         .PopOut => (IN_POPOUT, .Some(BRING_BACK))
-        .Widget(_) => (IN_TILE, .Some(SHOW_HERE))
         .Battle => (IN_BATTLE, .None)
-        .Page => ("", .None)
+        .Page | .Widget(_) => ("", .None)
     }
 }
-pub fn elsewhere_event(at: settings.map.MapSurface, here: Option<settings.pages.PlacementId>) -> Option<settings.app.AppEvent> {
+pub fn elsewhere_event(at: settings.map.MapSurface) -> Option<settings.app.AppEvent> {
     if at is .PopOut { return .Some(.PopOut(.Close)) }
-    if at is .Widget(_) && here is .Some(placement) { return .Some(.MapHere(placement)) }
     .None
 }
 /// The first words of what a map says that finds no game folder; behind them the system's own names of the program.

@@ -25,12 +25,19 @@ priv fn StillKey.same_request(before: StillKey, now: StillKey) -> bool {
     before == StillKey { installation: before.installation, ..now.clone() }
 }
 
-priv fn still_key(ask: StillAsk, files: [u8; 32], identity: Option<view record.identity.Identity>) -> StillKey {
+fn still_key(ask: StillAsk, files: [u8; 32], identity: Option<view record.identity.Identity>) -> StillKey {
     StillKey {
         installation: ask.installation, files, identity: if identity is .Some(own) { .Some(own.to_owned()) } else { .None }
         game: ask.places.game_dir.clone(), user: ask.places.user_dir.clone(), mods: ask.shown.visual_mods.clone() ?? []
         quality: ask.shown.graphics.texture_quality, compares_later: ask.places.compares_later
     }
+}
+
+/// Whether the still map of the one draws the other campaign as well. Which recorder wrote it and how sure that was of its files doesn't count, or a campaign from before an update would pass for one with other mods; what the game had
+/// loaded does (`campaign.content.mounted_as`).
+fn StillKey.serves(own: StillKey, other: StillKey) -> bool {
+    let (.Some(a), .Some(b)) = (own.identity.clone(), other.identity.clone()) else { return own == other }
+    a.same_content(b) && (a.verification.loaded() ?? record.identity.Loaded.nothing()) == (b.verification.loaded() ?? record.identity.Loaded.nothing()) && StillKey { identity: .None, ..own.clone() } == StillKey { identity: .None, ..other.clone() }
 }
 
 /// What a load begins with: a copy, for the task that reads. `hour`: the one that is shown first. `options`, `shown`: what is switched on. `viewport`, `scale`: the map's box in pixels, and how many
@@ -71,7 +78,8 @@ fn StillHours.close(move hours: StillHours) needs { std.sys.Fs } {
     hand.close()
 }
 /// The next state of the recording that the map holds the hours of, the line that is shown in it, and the hour that the campaign is at.
-struct NewerAsk { known: campaign.open.Known, line: record.hour.Line, hour: i32, partial: Option<str> }
+/// `lets_go`: the state may be the same; what is held is to become only the hours around that one, for somebody else needs the memory.
+struct NewerAsk { known: campaign.open.Known, line: record.hour.Line, hour: i32, partial: Option<str>, lets_go: bool = false }
 /// A hand on that state, with what it has that `StillHours.held` lacks, or with hours that take the place of those (`Held.anew`). One of the two.
 linear struct HoursRead { hand: campaign.open.Hand, line: record.hour.Line, partial: Option<str>, news: Vec<map.view.HeldNews> = [], anew: Vec<map.view.Held> = [] }
 /// What came of reading it. `Not`: the file could not be opened at it just then, the recorder wrote it anew before all was read, or the computer had no memory for it.
@@ -92,7 +100,7 @@ fn read_newer(ask: NewerAsk, held: map.view.Held, fits: |u64| -> bool) -> NewerH
         .Err(_) => .Not { needs_memory: false }
         .Ok(hand) => {
             let (news, anew): (Vec<map.view.HeldNews>, Vec<map.view.Held>) = ([], [])
-            if !held.is_holding_deferred() && held.can_follow() {
+            if !ask.lets_go && !held.is_holding_deferred() && held.can_follow() {
                 let read = held.read_if(hand.recording, .Runs, fits)
                 if read.is_nothing() {
                     hand.close()
@@ -503,6 +511,20 @@ priv fn pack_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -
     }
     content.layers.Pack.open(place, length) catch { failure => fail content.Refused { why: "$UNREADABLE_PACK: ${failure.why}" } }
 }
+/// By what the game's files in the recording are known from others.
+fn files_of(on: record.file.Recording) -> [u8; 32] needs { content.Reading, record.file.Reading } fails { content.Refused } {
+    let unpacker = on.container.unpacker()
+    let packed = try pack_of(on, mut unpacker)
+    unpacker.close()
+    match move packed {
+        .Err(refused) => fail refused
+        .Ok(own) => {
+            let files = own.fingerprint
+            own.close()
+            files
+        }
+    }
+}
 priv const NO_PACK: str = "The recording holds none of the game\u{2019}s files"
 priv const UNREADABLE_PACK: str = "The recording\u{2019}s copy of the game\u{2019}s files can\u{2019}t be read"
 priv fn held_words(held: content.layers.Pack) -> StillWords {
@@ -528,7 +550,7 @@ fn StillWords.without(why: str) -> StillWords { StillWords { rules: .Err(content
 
 /// Reads the shown hour for the camera that the map will open with. An hour that the history lacks opens at the nearest one before it, and the map then says of the asked one that it isn't there.
 /// `early`: the hour as it was read beside the basis, if the basis says what it was read for.
-priv fn first_hours(ask: StillAsk, move hand: campaign.open.Hand, basis: map.world.Basis, move early: Vec<EarlyHour>) -> StillHours needs { StillReading } {
+fn first_hours(ask: StillAsk, move hand: campaign.open.Hand, basis: map.world.Basis, move early: Vec<EarlyHour>) -> StillHours needs { StillReading } {
     let place = ask.kept.place ?? map.input.opening_at(basis, hand.recording, record.hour.Kept.nothing(), .Some(moment_near(ask.line, ask.hour)), ask.options)
     let height = place.height
     if ask.kept.place is .None {

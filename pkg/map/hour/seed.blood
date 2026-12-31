@@ -111,6 +111,8 @@ pub fn History.at_first(on: record.file.Recording, every: Wanted, moment: Moment
     (history, shown)
 }
 
+/// Before its first hour: it holds nothing, and nothing is read for it.
+pub fn History.before_first(on: record.file.Recording, every: Wanted) -> History { History.begun(on, Wanted.nothing(), every, FAR_SHARE) }
 /// The same with the epochs around the hour, for whoever has no picture beside which they could be read.
 pub fn History.at_first_seeded(on: record.file.Recording, every: Wanted, moment: Moment) -> (History, HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
     let (history, shown) = History.at_first(on, every, moment)

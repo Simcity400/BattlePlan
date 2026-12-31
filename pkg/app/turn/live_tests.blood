@@ -267,13 +267,13 @@ test "a window of the game without room is told wherever the map lies: at a butt
     // As the Rust app writes it (app-render/src/map.rs, pane_cut_foot).
     let foot: Vec<widget.core.Phrase> = [.Words("Algerian Desert"), .Words("Expand To Inspect")]
     let nameless: Vec<widget.core.Phrase> = [.Words("The open game window"), .Words("Expand To Inspect")]
-    let elsewhere = value.body.Body.Choose(.Row { prompt: .Some(app.bars.IN_TILE), action: app.bars.SHOW_HERE })
-    let caption = CutSaid { widget: .Some(dash.page.MapWidget { placement: id, foot: .Some(foot), elsewhere: elsewhere.clone() }) }
+    let elsewhere = value.body.Body.Unavailable { message: "" }
+    let caption = CutSaid { widget: .Some(dash.page.MapWidget { placement: .Some(id), foot: .Some(foot), elsewhere: elsewhere.clone() }) }
     assert cut_said(.Some("Algerian Desert"), .Some(.Widget(id)), .None, false) == caption
     assert cut_said(.Some("Algerian Desert"), .Some(.Widget(id)), .Some(other), false) == caption
-    assert cut_said(.Some(""), .Some(.Widget(id)), .None, false) == CutSaid { widget: .Some(dash.page.MapWidget { placement: id, foot: .Some(nameless), elsewhere: elsewhere.clone() }) }
+    assert cut_said(.Some(""), .Some(.Widget(id)), .None, false) == CutSaid { widget: .Some(dash.page.MapWidget { placement: .Some(id), foot: .Some(nameless), elsewhere: elsewhere.clone() }) }
     // It is as large as it can be, or nobody looks at the map now.
-    let bare = CutSaid { widget: .Some(dash.page.MapWidget { placement: id, elsewhere }) }
+    let bare = CutSaid { widget: .Some(dash.page.MapWidget { placement: .Some(id), elsewhere }) }
     assert cut_said(.Some("Algerian Desert"), .Some(.Widget(id)), .Some(id), false) == bare && cut_said(.Some("Algerian Desert"), .Some(.Widget(id)), .None, true) == bare
     assert cut_said(.None, .Some(.Widget(id)), .None, false) == bare && cut_said(.Some("x"), .None, .None, false) == CutSaid {}
 }

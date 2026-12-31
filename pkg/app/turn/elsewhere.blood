@@ -13,6 +13,10 @@ fn App.map_focus(a: App, key: draw.marks.Key) -> Option<settings.app.Surface> {
 fn App.map_body(a: App) -> value.body.Body {
     let .Some(place) = a.state.map_place() else { return .Waiting }
     if !(place is .Widget(_)) { return elsewhere_body(place) }
+    a.map_state_body()
+}
+/// The map, or why there is none.
+fn App.map_state_body(a: App) -> value.body.Body {
     match a.state.map().state() {
         .Failed { why } => if app.bars.lacks_folder(a.state, why) { .Choose(.Row { prompt: .Some(app.bars.COULD_NOT_OPEN_MAP.clone()), action: app.bars.SET_UP_MAP.clone() }) } else { .Failed { failure: value.body.Failure { reason: .Some(app.bars.COULD_NOT_OPEN_MAP.clone()), detail: why.clone() }, retry: .Render } }
         .Closed | .Creating { .. } | .Ready { .. } => .Picture

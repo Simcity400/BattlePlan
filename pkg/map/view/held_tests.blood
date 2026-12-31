@@ -225,6 +225,34 @@ test "a step for which there is no memory is put off, and nothing is lost by it"
     }
 }
 
+test "hours are let go at once although there is no memory for others, and come back for every map that asked" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let moment = map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 }
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, moment)
+        // Two maps, each in its own mode.
+        held.ask_for_all([shown_options("default"), shown_options("ideology")], CUTOFFS)
+        while held.next() is .Some(step) { let _ = held.take(held.read_if(on, step) { _ => true }) }
+        let (full, recording) = (held.bytes(), held.history.recording)
+        assert held.history.lacks(held.all).is_empty() && full > 0
+        // Nobody gives it a byte. It lets go all the same.
+        assert held.anew(on, moment, { _ => false }) is .None && held.bytes() == full
+        let _ = held.let_go(on)
+        assert held.bytes() < full / 4 && held.asked.len() == 2 && held.history.recording == recording
+        // With room for them the hours around the date come first, and then all others, for both maps.
+        let .Some(small) = held.anew(on, moment, { _ => true }) else { assert false; return }
+        let _ = held.give_way(small)
+        assert held.asked.len() == 2
+        while held.next() is .Some(step) { let _ = held.take(held.read_if(on, step) { _ => true }) }
+        assert held.history.lacks(held.all).is_empty()
+    }
+}
 test "a step just short of memory can resume and a file without order plans still tells the hour before the first fill" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

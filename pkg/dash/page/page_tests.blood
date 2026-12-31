@@ -884,7 +884,7 @@ test "only the active map has the caption, and its first frame has the new heigh
         let heights: Vec<f32> = []
         for (at, cut) in [(0u64, false), (0, true), (1, true), (1, false), (0, false)] {
             let said: Option<Vec<widget.core.Phrase>> = if cut { .Some(foot.clone()) } else { .None }
-            let active = MapWidget { placement: own[at].id, foot: said.clone(), elsewhere: .Choose(.Row { prompt: .Some("In Another Tile"), action: "Show Map Here" }) }
+            let active = MapWidget { placement: .Some(own[at].id), foot: said.clone(), elsewhere: .Choose(.Row { prompt: .Some("In Another Window"), action: "Bring Back" }) }
             page.show(Shown { kinds, place, catalogue, role: settings.campaigns.Role { number: 0 }, placements: own, rects, area: draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), height: 300.0, icons, around, previews: [], map_widget: .Some(active) }, kit.cx())
             let _ = page.prepare_map(draw.marks.Fades.NONE, kit.cx(), kit.design)
             let .Some(first) = page.map_spot() else { assert false; return }
