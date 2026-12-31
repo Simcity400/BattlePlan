@@ -14,6 +14,12 @@ pub fn replace_at(staged: str, path: str, bytes: [u8]) -> Applied<()> needs { st
     let placed = sys.places.replace(staged, path) catch { refused => fail refused_by(refused) }
     Applied.new((), placed)
 }
+/// The same without waiting until the name is on the disk (`sys.places.replace_in_turn`).
+pub fn replace_in_turn(staged: str, path: str, bytes: [u8]) needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    write_new(staged, bytes)?
+    errdefer remove_quietly(staged)
+    sys.places.replace_in_turn(staged, path) catch { refused => fail refused_by(refused) }
+}
 /// Makes a staging file. A full disk can be reported on close, before the file can be given its final name.
 pub fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs, sys.files.Native } fails { Failed } {
     let file = std.sys.Fs.open(path, .CreateNew) catch { refused => fail told_by(path, refused) }

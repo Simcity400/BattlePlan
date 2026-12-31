@@ -1085,5 +1085,5 @@ priv fn Course.report_times(mut course: Course, session: Session, times: Times, 
     say("Stop to save-ready: ${sys.json.text(report)}")
     course.mark("record", session)
     say(steps_line("Stop", course.steps))
-    if (try publish.session.write_json(path_in(session.folder, "finalization-status.json"), report)) is .Err(refused) { std.sys.Stdio.eprintln("Finalization diagnostics unavailable: ${refused.why}") }
+    if (try publish.session.write_json_in_turn(path_in(session.folder, "finalization-status.json"), report)) is .Err(refused) { std.sys.Stdio.eprintln("Finalization diagnostics unavailable: ${refused.why}") }
 }
