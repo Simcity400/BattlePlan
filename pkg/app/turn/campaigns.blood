@@ -281,7 +281,11 @@ priv fn App.put_in_place(mut a: App, move under: Underway, move own: campaign.op
     }
 }
 /// Its number goes on: whoever has noted that of the campaign before would take the next one's countries for the same.
-priv fn App.begin_head(mut a: App) { a.head = Heading { stamp: a.head.stamp + 1, flags_version: a.head.flags_version + 1 } }
+/// Everything anew but for the country: `choose_country` keeps it where the same campaign goes on in another file.
+priv fn App.begin_head(mut a: App) {
+    let country = std.mem.replace(mut a.head.country, [])
+    a.head = Heading { stamp: a.head.stamp + 1, flags_version: a.head.flags_version + 1, country, country_of: a.head.country_of.clone() }
+}
 /// The pictures and the windows of a campaign that is shown for the first time begin anew.
 priv fn App.page_role_is_new(mut a: App, role: settings.campaigns.Role) needs { Drawing } {
     a.begin_head()

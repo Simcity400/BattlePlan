@@ -16,8 +16,9 @@ pub struct Part {
     starts: Vec<Started>
     /// When it was last played, as Windows counts time.
     played: u64
-    /// The history that it opens with.
+    /// The history that it opens with, and the hours of it that nobody recorded.
     opens: (i32, i32)
+    gaps: Vec<(i32, i32)>
     pub identity: record.identity.Identity
 }
 
@@ -39,6 +40,26 @@ pub struct Covered {
     pub of: Option<u64>
     /// What of the mods, the DLC and the game has become another one since the part before, in words.
     pub changed: Vec<str>
+    /// What it goes on from. None for the first part, and where more than one history has the hour of its save: nobody can say then whose years came before.
+    pub before: Option<Before>
+    /// The hours of the history that it opens with which nobody recorded.
+    pub gaps: Vec<(i32, i32)>
+}
+/// An hour of another file, by its place in `paths`: the last one that lies before what goes on from it. `branch`: the history there that leads to it, the one that the file opens with where that is one of them, `first`: where it begins, and `gaps`: what nobody recorded of it up to there.
+@derive(Eq)
+pub struct Before { pub at: u64, pub hour: i32, pub branch: u64, pub first: i32, pub gaps: Vec<(i32, i32)> }
+/// `begins`: the run was itself loaded at this hour, so whatever it was loaded from has the hour as well.
+@derive(Copy)
+priv struct Meant { at: u64, from: record.file.RunHour, begins: bool }
+/// The one that has the latest hour, if it is only one.
+priv fn one_meant(found: [Meant]) -> Option<Meant> {
+    let last = std.i32.MIN
+    for own in found { last = std.num.max(last, own.from.hour) }
+    for begins in [false, true] {
+        let those: Vec<Meant> = [own for own in found if own.from.hour == last && own.begins == begins]
+        if !those.is_empty() { return if those.len() == 1 { .Some(those[0]) } else { .None } }
+    }
+    .None
 }
 
 /// Of files that name the same campaign, for each its place in `paths`, which are parts of one. `.None` for a file of which nothing is known now: it can't be opened, or it stands alone only because another
@@ -51,17 +72,27 @@ pub fn parts_among(paths: [str], stop: record.write.Stop) -> Vec<Option<Covered>
     // For each the number of its group, by the lowest place in it.
     let groups: Vec<u64> = Vec.from_fn(parts.len()) { at => at }
     let changed: Vec<Vec<str>> = Vec.from_fn(parts.len()) { _ => [] }
+    let from: Vec<Option<Before>> = Vec.from_fn(parts.len()) { _ => .None }
     let (unsure, followed): (Vec<bool>, Vec<bool>) = (Vec.filled(parts.len(), false), Vec.filled(parts.len(), false))
     let copies: Vec<bool> = Vec.from_fn(parts.len()) { at => is_copied(parts, at) }
     for at in 0..parts.len() {
         let .Some(own) = parts[at] else { continue }
         if copies[at] { continue }
         let before: Vec<u64> = []
+        let meant: Vec<Meant> = []
         for other in 0..parts.len() {
             let .Some(earlier) = parts[other] else { continue }
             if copies[other] || !own.may_follow(earlier) { continue }
-            let found: Option<bool> = if stop.is_asked() { .None } else { (try goes_on_as_played(earlier, own)).ok() }
-            if found is .Some(is_one) { if is_one { before.push(other) } } else { unsure[at] = true; unsure[other] = true }
+            let found: Option<Vec<Meant>> = if stop.is_asked() { .None } else { (try goes_on_as_played(earlier, own, other)).ok() }
+            if found is .Some(those) {
+                if !those.is_empty() { before.push(other) }
+                for one in those { meant.push(one) }
+            } else { unsure[at] = true; unsure[other] = true }
+        }
+        if !unsure[at] && one_meant(meant) is .Some(one) && parts[one.at] is .Some(earlier) {
+            let found = try begun_at(earlier.path, one.from)
+            if found is .Err(_) { unsure[at] = true }
+            if found is .Ok(.Some(own_line)) { from[at] = .Some(Before { at: one.at, hour: one.from.hour, branch: own_line.branch.id, first: own_line.stretches[0].first, gaps: gaps_until(own_line, one.from.hour) }) }
         }
         let nearest: Option<u64> = .None
         for other in before {
@@ -83,7 +114,7 @@ pub fn parts_among(paths: [str], stop: record.write.Stop) -> Vec<Option<Covered>
             if (!followed[other], played(parts, other)) > (!followed[newest], played(parts, newest)) { newest = other }
         }
         if count == 1 && unsure[at] { out.push(.None); continue }
-        out.push(.Some(Covered { first: own.first, last: own.last, hours: own.hours.clone(), opens: own.opens, of: if count > 1 { .Some(newest) } else { .None }, changed: changed[at].clone() }))
+        out.push(.Some(Covered { first: own.first, last: own.last, hours: own.hours.clone(), opens: own.opens, of: if count > 1 { .Some(newest) } else { .None }, changed: changed[at].clone(), before: from[at].clone(), gaps: own.gaps.clone() }))
     }
     out
 }
@@ -135,8 +166,42 @@ priv fn part_of(path: str) -> Part needs { record.file.Reading, std.tasks.Tasks 
     let histories = record.hour.Histories.of(on, mut unpacker) catch { why => fail NotOpened.File(.Contents(why)) }
     // Where no history can be followed the file has its hours all the same.
     let opens = (first, last)
-    if (try histories.opening([])) is .Ok(.Some(line)) && !line.stretches.is_empty() { opens = (line.stretches[0].first, line.through()) }
-    Part { path: path.clone(), opens, hours: stretches_of(move hours), starts: starts_of(records.records), campaign: records.campaign.clone(), first, last, saved, played: last_played(records.records.sessions, path), identity: records.identity.clone() }
+    let gaps: Vec<(i32, i32)> = []
+    if (try histories.opening([])) is .Ok(.Some(line)) && !line.stretches.is_empty() {
+        opens = (line.stretches[0].first, line.through())
+        gaps = gaps_until(line, line.through())
+    }
+    Part { path: path.clone(), opens, gaps, hours: stretches_of(move hours), starts: starts_of(records.records), campaign: records.campaign.clone(), first, last, saved, played: last_played(records.records.sessions, path), identity: records.identity.clone() }
+}
+
+/// The history that has this hour. All that have it are one up to there.
+priv fn begun_at(path: str, at: record.file.RunHour) -> Option<record.hour.Line> needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open(path, mut unpacker) catch { refused => fail NotOpened.File(refused) }
+    defer on.close()
+    let histories = record.hour.Histories.of(on, mut unpacker) catch { why => fail NotOpened.File(.Contents(why)) }
+    if (try histories.opening([])) is .Ok(.Some(line)) && leads_to(line, at) { return .Some(line.clone()) }
+    for branch in histories.branches([]) { if (try histories.line(branch.id, [])) is .Ok(line) && leads_to(line, at) { return .Some(line.clone()) } }
+    .None
+}
+/// What nobody recorded between its stretches, up to this hour.
+priv fn gaps_until(line: record.hour.Line, hour: i32) -> Vec<(i32, i32)> {
+    let gaps: Vec<(i32, i32)> = []
+    for next in 1..line.stretches.len() {
+        let (first, last) = (line.stretches[next - 1].last.saturating_add(1), std.num.min(line.stretches[next].first.saturating_sub(1), hour))
+        if first <= last { gaps.push((first, last)) }
+    }
+    gaps
+}
+/// Also where it goes on with a run that was loaded at this very hour and has it from there on: somebody closed the game and came back.
+priv fn leads_to(line: record.hour.Line, at: record.file.RunHour) -> bool {
+    for i in 0..line.stretches.len() {
+        let own = line.stretches[i]
+        if own.run != at.run { continue }
+        return own.last >= at.hour || own.last.saturating_add(1) == at.hour && i + 1 < line.stretches.len() && line.stretches[i + 1].began == at.hour
+    }
+    false
 }
 
 /// The same hours, with those that touch as one.
@@ -165,15 +230,40 @@ fn Part.may_follow(own: Part, other: Part) -> bool {
     !own.campaign.is_empty() && own.campaign == other.campaign && own.first <= own.last && other.first <= other.last && other.first < own.first
 }
 
-/// Whose game it is in an hour of a run: the slot and the tag of the country that the player has, his name, and those of the others.
-priv struct Owner { slot: u32, tag: Vec<u8>, name: Vec<u8>, others: Vec<Vec<u8>> }
+/// Whose game it is in an hour of a run: the slot and the tag of the country that the player has, his name, and those of the others. `watches`: he is alone in the game and plays no country, but lets the computer play all of them.
+priv struct Owner { slot: u32, tag: Vec<u8>, name: Vec<u8>, others: Vec<Vec<u8>>, watches: bool = false }
 /// Whether it can be the same person. `numbers_alike`: both files were made with the same mods, DLC and game; then a slot is the same country in both. Else a mod may have put a country in between, and only the tag
 /// says which one it is, unless two have it, as in a civil war: then nobody knows. A name that nobody had before is one that was changed; one that was somebody else's says that two people have swapped countries.
 fn Owner.may_be(own: Owner, other: Owner, numbers_alike: bool) -> bool {
+    // Which country he looks at changes with every click, so only his name is asked.
+    if own.watches || other.watches { return own.watches && other.watches && own.name == other.name }
     if (if numbers_alike { own.slot != other.slot } else { own.tag.is_empty() || own.tag != other.tag }) { return false }
     own.name == other.name || !(other.others.any({ name => name == own.name }) || own.others.any({ name => name == other.name }))
 }
-/// None for somebody who only looks on, where several people play that country, and where nobody says it.
+/// Whether nothing tells him from another one: he plays no country, and uses the name of his account, which no recording says.
+priv fn Owner.is_unknown(own: Owner) -> bool { own.watches && own.name.is_empty() }
+/// Whether it lies where the recorder puts the recording in which it goes on with a campaign whose own has other mods: in the folder `ID (2)`, beside the earlier one or beside that one's folder of the same kind.
+priv fn is_laid_beside(later: Part, earlier: Part) -> bool {
+    let (.Some(folder), .Some(other)) = (game.text.parent_path(later.path), game.text.parent_path(earlier.path)) else { return false }
+    if !is_folder_of(folder, later.campaign, true) { return false }
+    let .Some(above) = game.text.parent_path(folder) else { return false }
+    if above == other { return true }
+    game.text.parent_path(other) is .Some(over) && over == above && is_folder_of(other, later.campaign, false)
+}
+/// The names that the recorder gives and no other: the campaign's own, and `ID (2)` and so on, which counts from 2. `is_numbered`: only one of these.
+fn is_folder_of(path: str, campaign: [u8], is_numbered: bool) -> bool {
+    let name = game.text.path_name(path)
+    let own: [u8] = std.bytes.of_str(name)
+    if campaign.is_empty() || own.len() < campaign.len() || own[..campaign.len()] != campaign { return false }
+    if own.len() == campaign.len() { return !is_numbered }
+    let behind: [u8] = own[campaign.len()..]
+    if behind.len() < 4 || behind[0] != ' ' || behind[1] != '(' || behind[behind.len() - 1] != ')' { return false }
+    let digits: [u8] = behind[2..behind.len() - 1]
+    if digits[0] == '0' || digits.len() == 1 && digits[0] == '1' { return false }
+    for one in digits { if one < '0' || one > '9' { return false } }
+    true
+}
+/// None for somebody who only looks on while others play, where several people play that country, and where nobody says it.
 priv fn owner_in(on: record.file.Recording, run: u32, hour: i32) -> Option<Owner> needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
     let .Some(held) = on.run(run) else { return .None }
     let read = record.hour.rows(on, record.hour.Kept.nothing(), held, [.LocalPlayer, .Players, .Countries], hour)
@@ -184,7 +274,14 @@ priv fn owner_in(on: record.file.Recording, run: u32, hour: i32) -> Option<Owner
     let (name, names): (Vec<u8>, Vec<Vec<u8>>) = ([], [])
     if local.rows.len() != 1 { return .None }
     let own: record.tables.domains.presentation.LocalPlayerRow = local.typed(local.rows[0].to_u64(), mut cells) catch { record.Invalid { .. } => return .None }
-    if own.country.to_i32() <= 0 { return .None }
+    if own.country.to_i32() <= 0 {
+        if own.observer_country.to_i32() <= 0 || people.rows.len() > 1 { return .None }
+        for row in people.rows {
+            let one: record.tables.domains.world.PlayerRow = people.typed(row.to_u64(), mut cells) catch { record.Invalid { .. } => return .None }
+            name = one.name.clone()
+        }
+        return .Some(Owner { slot: 0, tag: [], name, others: [], watches: true })
+    }
     for row in people.rows {
         let one: record.tables.domains.world.PlayerRow = people.typed(row.to_u64(), mut cells) catch { record.Invalid { .. } => return .None }
         if one.country == own.country {
@@ -212,19 +309,20 @@ priv fn tag_in(read: Result<record.hour.TableRows, record.hour.TableRefused>, co
 }
 /// Whether the same player went on from the one file into the other: the country is the same, and the game's own counters, which only ever go up, don't stand lower in the later
 /// one. Somebody else's recording of the same multiplayer campaign has the other country. What can't be read confirms nothing.
-priv fn goes_on_as_played(earlier: Part, later: Part) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
+priv fn goes_on_as_played(earlier: Part, later: Part, at: u64) -> Vec<Meant> needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let before = record.file.Recording.open(earlier.path, mut unpacker) catch { refused => fail NotOpened.File(refused) }
     defer before.close()
     let after = record.file.Recording.open(later.path, mut unpacker) catch { refused => fail NotOpened.File(refused) }
     defer after.close()
-    let .Some(begun) = after.runs.find_index({ run => run.directory.first == later.first && run.directory.through >= later.first }) else { return false }
+    let .Some(begun) = after.runs.find_index({ run => run.directory.first == later.first && run.directory.through >= later.first }) else { return [] }
     let begun_in = after.runs[begun].directory.run
     let seen = record.hour.Counters.of_run(after.container, after.runs[begun], later.first, mut unpacker) catch { why => fail NotOpened.File(.Contents(why)) }
     let player = owner_in(after, begun_in, later.first)?
-    let .Some(now) = seen else { return false }
-    let .Some(owner) = player else { return false }
+    let .Some(now) = seen else { return [] }
+    let .Some(owner) = player else { return [] }
+    let found: Vec<Meant> = []
     let numbers_alike = record.identity.numbers_alike(earlier.identity, later.identity)
     // Each history of the earlier one may be meant: its last hour that isn't behind the save.
     for run in before.runs {
@@ -233,7 +331,7 @@ priv fn goes_on_as_played(earlier: Part, later: Part) -> bool needs { record.fil
         let told = record.hour.Counters.of_run(before.container, run, hour, mut unpacker) catch { why => fail NotOpened.File(.Contents(why)) }
         let .Some(then) = told else { continue }
         if !record.hour.follows(then, now) { continue }
-        if owner_in(before, run.directory.run, hour)? is .Some(who) && owner.may_be(who, numbers_alike) { return true }
+        if owner_in(before, run.directory.run, hour)? is .Some(who) && owner.may_be(who, numbers_alike) && (!owner.is_unknown() || is_laid_beside(later, earlier)) { found.push(Meant { at, from: record.file.RunHour { run: run.directory.run, hour }, begins: run.directory.first == hour }) }
     }
-    false
+    found
 }

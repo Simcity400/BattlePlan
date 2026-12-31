@@ -87,6 +87,31 @@ test "a raid icon opens a list while the previous hour's list is hidden and clos
         ring.close()
     }
 }
+/// The window that somebody has clicked is asked for in the turn that opens it, and the picture of that turn waits for its rows until they are there; one that plays along is waited for by none.
+priv fn picture_waits_for_rows(mut live: LiveMap, source: map.view.Source) -> bool needs { wgpu.Gpu, std.tasks.Tasks } {
+    let .Some(question) = live.question() else { return false }
+    let (parts, passes, shaders) = (map.world.Parts.nothing(), shade.Passes.open(), shade.Store.open(.None))
+    let given = map.view.MapGiven { world: parts.bare(), passes, shaders }
+    let shown = question.shown
+    live.limits.on_screen = .Some(map.windows.land_combat.host.OnScreen { at: shown.at, seek: shown.seek })
+    let told: Vec<bool> = []
+    for rests in [false, true] {
+        live.rests = rests
+        live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
+        let ticket: u64 = 0
+        if live.ask_for_window(given, source, question) is .Some(job) { ticket = job.ticket }
+        told.push(ticket != 0)
+        told.push(live.is_rows_due() && live.awaits_rows())
+        let _ = live.take_ticket(ticket, .Some(question), .None, true)
+        told.push(live.is_rows_due() && !live.awaits_rows())
+        live.ends_rows_wait()
+        told.push(!live.is_rows_due())
+        live.over[0].windows[MAIN_WINDOW].close()
+    }
+    passes.close()
+    shaders.close()
+    told == [true, false, false, true, true, true, true, true]
+}
 test "map question: a list of raid targets, open or clicked, has all targets of the shown hour or none" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
@@ -120,6 +145,7 @@ test "map question: a list of raid targets, open or clicked, has all targets of 
             assert live.seen(source) is .None
             look_at(mut live, 1_010, recording)
             assert live.seen(source) is .Some(_)
+            assert picture_waits_for_rows(mut live, source)
             // What was chosen since the layers were made is not in them: nothing is read with them.
             assert live.seen(source) is .Some(_)
             live.choices.options.fog = !live.choices.options.fog

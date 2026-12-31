@@ -129,8 +129,9 @@ priv fn FinishProgress.publish(mut progress: FinishProgress) needs { publish.Out
     }
     let path = path_in(progress.session, "finalization-progress.json")
     let told = game.json.object([("recorder_pid", game.json.of_u64(sys.places.process().to_u64())), ("records", game.json.of_u64(progress.records))])
-    if (try publish.session.write_json(path, told)) is .Err(refused) {
-        if !progress.told_progress { std.sys.Stdio.eprintln("Finalization progress unavailable at $path: ${refused.why}; replay finalization continues with the independent work signal.") }
+    // A sign for whoever waits meanwhile, and nothing that anybody reads later: it doesn't wait for the disk.
+    if (try std.sys.Fs.write(path, std.bytes.of_str(sys.json.text(told)))) is .Err(refused) {
+        if !progress.told_progress { std.sys.Stdio.eprintln("Finalization progress unavailable at $path: ${words_for(path, refused)}; replay finalization continues with the independent work signal.") }
         progress.told_progress = true
     }
 }
@@ -260,6 +261,7 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
         .Ok(own) => brought = move own
         .Err(refused) => terminal.issues.push("hours that only the spool has were not looked for: ${refused.why}")
     } }
+    lent.pace.mark("spool looked through")
     let recorded_here = publish.session.written_campaigns(places.session)?
     let choices: Vec<Choice> = []
     let discarded_here: Vec<str> = []
@@ -375,6 +377,7 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
         return FinishedNews { completed, failed: .None, recordings, omitted: [], waiting: [], unrenamed: [], discarded: discarded.is_some(), is_plain: true, failure_report: .None, phases: .Null }
     }
 
+    lent.pace.mark("campaigns settled")
     let progress = FinishProgress.begin(places.session, if dropped.is_empty() && decisions.blocked.is_empty() && !latest_choices(order.decisions).any({ choice => choice.discard }) { journal_hours(places.session) } else { 0u64 })
     if spooled.any({ campaign => decisions.destination(campaign) == .Recording }) { tell(.Saving) }
     let finalized = publish.session.Finalized.nothing()
@@ -393,6 +396,7 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
         // Whatever is done with the others from here on finds their files closed.
         live.keep(finalized.later)
     }
+    lent.pace.mark("recordings finished")
     if inbox.is_over() { fail failed("the recorder ended before its session was finished") }
     for words in brought.told { finalized.concerns.push(words.clone()) }
     let owed: Vec<str> = []

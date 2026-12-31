@@ -170,7 +170,7 @@ priv fn farthest_block(a: Vec<u8>, b: Vec<u8>, size: [u32; 2]) -> (u64, u64) {
 priv fn legs_by_turns(place: [f32; 2], plays: bool, only: Option<f64>) -> Vec<Leg> {
     let (legs, word): (Vec<Leg>, str) = ([], if plays { "plays" } else { "stands" })
     for (height, name) in BILLED {
-        if height < 500.0f32 || only is .Some(own) && own != height.to_f64() { continue }
+        if only is .Some(own) && own != height.to_f64() || only is .None && height < 500.0f32 { continue }
         legs.push(Leg { name: "to $name", doing: .Goes(place, height), pictures: 60 })
         for turn in 0..4 {
             let way = if turn % 2 == 0 { "by place" } else { "as ever" }

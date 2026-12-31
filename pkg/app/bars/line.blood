@@ -75,6 +75,19 @@ pub fn Line.of_history(role: settings.campaigns.Role, branch: settings.campaigns
     for join in branch.joins { loaded.push(join.at) }
     Line { key: draw.marks.Key.of(("timeline", role.number, branch.id)), hours, gaps: gaps_of(branch.gaps, hours), loads: loads_of(loaded) }
 }
+/// The line of a campaign that lies in several recordings. Where one file goes on from another a save was loaded, as inside a file.
+pub fn Line.of_course(branch: settings.campaigns.Branch, links: [settings.library.Link], own: u64, gaps: [game.time.Extent]) -> Line {
+    let hours = Hours.of(game.time.Extent { first: links[0].first, last: links[links.len() - 1].last })
+    let share = game.time.Extent { first: links[own].first, last: links[own].last }
+    let loaded: Vec<i32> = []
+    if branch.fork is .Some(hour) && hour <= share.last { loaded.push(hour) }
+    for join in branch.joins { if join.at <= share.last { loaded.push(join.at) } }
+    for at in 1..links.len() { loaded.push(links[at].first) }
+    let all: Vec<game.time.Extent> = [gap for gap in branch.gaps if gap.first <= share.last]
+    for gap in gaps { all.push(gap) }
+    // The same line whichever of its files is shown: how far somebody has drawn it wide stays.
+    Line { key: draw.marks.Key.of(("timeline of files", links[0].path.text.clone())), hours, gaps: gaps_of(all, hours), loads: loads_of(loaded) }
+}
 /// Gaps as a line draws them: half an hour wider on both sides, and none beyond its ends.
 pub fn gaps_of(gaps: [game.time.Extent], hours: Hours) -> Vec<(f64, f64)> { [((gap.first.to_f64() - 0.5).max(hours.first), (gap.last.to_f64() + 0.5).min(hours.last)) for gap in gaps] }
 /// The words for each hour in which a save was loaded.

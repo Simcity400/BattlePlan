@@ -486,7 +486,7 @@ impl map.gui.files.Pictures for WindowArt {
     fn shield_flag(own: WindowArt, small: bool, index: i32) -> Option<(map.gui.files.PictureId, [f32; 4])> fails { map.gui.files.NoFlag } {
         let .Some(flags) = own.flags else { fail no_flag(NO_COUNTRIES) }
         let .Some(found) = flags.record(small, index)? else { return .None }
-        .Some((found.picture, [found.uv[0], found.uv[1], found.uv[2] - found.uv[0], found.uv[3] - found.uv[1]]))
+        .Some(found.shield_cell())
     }
     fn text_flag(own: WindowArt, tag: str) -> Option<map.gui.files.Texture> fails { map.gui.files.NoFlag } {
         let .Some(flags) = own.flags else { fail no_flag(NO_COUNTRIES) }

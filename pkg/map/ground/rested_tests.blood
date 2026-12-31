@@ -1,0 +1,13 @@
+/// The land's shader taken apart where the shadow comes in, and put together again.
+namespace map.ground
+
+test "what follows on the light runs over kept land as it stands in the shader, and no other shader is taken apart" {
+    let text = "$MAIN\n{\nfloat3 diffuse = 1.0f;\n$SHADE\nfloat3 vOut = diffuse * fShadowTerm;\n$MIXES\nvOut = ApplyFOW( vOut );\n$TELLS\nreturn float4( vOut, 0.0f );\n}\n"
+    let (ground, whole) = (apart(text) ?? "", together(text) ?? "")
+    assert !std.text.contains(ground, "ApplyFOW") && !std.text.contains(ground, "GetShadowScaled") && std.text.contains(ground, "bpSun = ")
+    assert whole.ends_with("vOut = ApplyFOW( vOut );\n\nreturn float4( vOut, 0.0f );\n}\n") && std.text.contains(whole, SHADE) && !std.text.contains(whole, "diffuse = 1.0f")
+    for line in [MAIN, SHADE, MIXES] {
+        let other = std.text.replace(text, line, "")
+        assert apart(other) is .None && together(other) is .None
+    }
+}

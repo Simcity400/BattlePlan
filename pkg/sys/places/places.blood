@@ -5,6 +5,7 @@ namespace sys.places
 
 pub shareable extern service Native {
     fn replace(from_: [u8], to: [u8]) -> u64 = "sys_place_replace"
+    fn replace_in_turn(from_: [u8], to: [u8]) -> u64 = "sys_place_replace_in_turn"
     @target(os = "windows") fn keep(from_: [u8], to: [u8], previous: [u8]) -> u64 = "sys_place_keep"
     @target(os = "linux") fn exchange(from_: [u8], to: [u8]) -> u64 = "sys_place_exchange"
     fn no_writers(path: [u8]) -> i32 = "sys_place_no_writers"
@@ -45,6 +46,9 @@ priv fn answered(answer: u64) -> Placed fails { Refused } {
 /// name, so that whatever happens the old file or the whole new one stands there. Refused, with the old file in its place, when the
 /// system can't bring them there.
 pub fn replace(from_: str, to: str) -> Placed needs { Native } fails { Refused } { answered(Native.replace(from_, to))? }
+/// The same, but it waits only for the contents. The name comes to the disk with what is done to names behind it, never later than that, so a power cut leaves the old file or the whole new one here too, and what is
+/// deleted afterwards isn't gone without the new one being there. For notes behind which nobody has to know that they have arrived: on a busy disk every wait takes a tenth of a second.
+pub fn replace_in_turn(from_: str, to: str) needs { Native } fails { Refused } { let _ = answered(Native.replace_in_turn(from_, to))? }
 /// The name held by the displaced file after replace_keeping. Linux exchanges
 /// the names. Windows needs a third name beside the other two.
 pub fn previous_path(staged: str) -> str { if std.os.target() is .Windows { "$staged.previous.json" } else { staged.clone() } }

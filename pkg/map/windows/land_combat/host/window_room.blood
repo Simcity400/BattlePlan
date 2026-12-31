@@ -34,6 +34,9 @@ priv fn WindowGiven.gives_way(given: WindowGiven) -> bool { map.base.gives_way(g
 
 /// An hour of a window, ready to be shown.
 pub struct WindowHour {
+    /// Cost of reading this window with its rows. A deadline can stop a speculative read before the window is complete.
+    pub elapsed_ns: u64 = 0
+    pub timed_out: bool = false
     pub ask: WindowAsk
     pub at: record.file.RunHour
     /// The jump that it was read after: set it before `CombatWindow.offer`.
@@ -43,7 +46,7 @@ pub struct WindowHour {
     read: WindowRead
     air: Option<AirRead> = .None
     /// The slot of the country that looked.
-    viewer: u32 = 0
+    pub viewer: u32 = 0
     still: StillStamp = StillStamp {}
     /// Whether a sprite that it names was still to be read: a window that opens waits for it.
     is_lacking: bool = false

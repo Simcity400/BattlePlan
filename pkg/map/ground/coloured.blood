@@ -120,6 +120,8 @@ pub struct ColouredGround {
     pauses: bool = false
     /// Why it was lost last, for measures.
     why: str = ""
+    /// Goes to the view with it. None where that can't be had.
+    rested: Vec<RestedLand> = []
     /// How high it stood when the colours were made.
     made_at: f32 = 0.0
     /// How high the eye stood in the picture before: while that changes the colours of borders and snow do, and nothing is begun.
@@ -144,7 +146,9 @@ priv fn open_coloured(ground: Ground, relief: map.world.Relief, opening: Opening
     }
     let (over, out) = (made.pop() catch { std.NotFound {} => fail shade.ShaderFault { why: "no pass" } }, made.pop() catch { std.NotFound {} => fail shade.ShaderFault { why: "no pass" } })
     let into = made.pop() catch { std.NotFound {} => fail shade.ShaderFault { why: "no pass" } }
-    ColouredGround { into, out, over, land: Land.new(ground.map, .None) }
+    let own = ColouredGround { into, out, over, land: Land.new(ground.map, .None) }
+    if move (try open_rested(ground, relief, opening)) is .Ok(rested) { own.rested.push(rested) }
+    own
 }
 
 fn ColouredGround.release(mut own: ColouredGround) needs { wgpu.Gpu } {
@@ -156,6 +160,7 @@ fn ColouredGround.release(mut own: ColouredGround) needs { wgpu.Gpu } {
     own.over.laid.release()
     own.land.release()
     own.drop_layers()
+    for rested in mut own.rested { rested.release() }
 }
 priv fn ColouredGround.drop_layers(mut own: ColouredGround) needs { wgpu.Gpu } {
     own.out.tied.untie()
@@ -408,20 +413,26 @@ pub fn ColouredGround.open(ground: Ground, relief: map.world.Relief, opening: Op
 /// Takes them in the place of those it had.
 pub fn GroundView.take_colours(mut view_: GroundView, move own: ColouredGround) needs { wgpu.Gpu } {
     for old in mut view_.coloured { old.release() }
+    for old in mut view_.rested { old.release() }
     view_.coloured.clear()
+    view_.rested = std.mem.replace(mut own.rested, [])
     view_.coloured.push(own)
 }
 /// The colours of the ground are others now, or were never sent to the card.
-pub fn GroundView.lose_colours(mut view_: GroundView) { for own in mut view_.coloured { own.lose("others") } }
+pub fn GroundView.lose_colours(mut view_: GroundView) {
+    for own in mut view_.coloured { own.lose("others") }
+    for own in mut view_.rested { own.lose() }
+}
 /// The ground of these pieces has other colours or another snow in the picture that is being made. Ask it before `prepare`.
 pub fn GroundView.recolour(mut view_: GroundView, changes: Changes) {
+    if !changes.is_empty() { for own in mut view_.rested { own.lose() } }
     for own in mut view_.coloured {
         if !changes.is_empty() { own.quiet = 0 }
         if !own.is_lost { for at in 0..changes.count().to_u64() { own.changed.add_new(changes.piece(at)) } }
     }
 }
 /// Whether any colours lie there, by place or by pixel, so that it has to hear what changes.
-pub fn GroundView.holds_colours(view_: GroundView) -> bool { view_.coloured.any({ own => !own.is_lost }) }
+pub fn GroundView.holds_colours(view_: GroundView) -> bool { !view_.rested.is_empty() || view_.coloured.any({ own => !own.is_lost }) }
 /// Whether all land of this picture lies there.
 pub fn GroundView.has_colours(view_: GroundView) -> bool { view_.coloured.any({ own => own.is_whole() }) }
 /// Lets the land be drawn as ever for a while, or no longer: for measures by turns.

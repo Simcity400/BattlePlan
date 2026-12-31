@@ -29,6 +29,8 @@ pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: 
     /// The country of all but the first player, if not his. And the number in the first one's name, from which the others' go on.
     pub others_in: Option<u32> = .None
     pub named_from: u32 = 0
+    /// The players use the names of their accounts, which the collector never records.
+    pub is_unnamed: bool = false
     /// So many countries a mod has put before all others: their numbers and slots are higher by that, and their tags are the same.
     pub shifted: u32 = 0
     /// A civil war: the country that comes next has the same tag. And whether it is that one that the player has.
@@ -69,7 +71,7 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     let players: Vec<record.tables.domains.world.PlayerRow> = []
     for id in 0..stretch.players {
         let player: record.tables.domains.world.PlayerRow = record.rows.blank_row(uint.U128.from_u32(id))?
-        player.name = std.bytes.of_str("player ${stretch.named_from + id}")
+        if !stretch.is_unnamed { player.name = std.bytes.of_str("player ${stretch.named_from + id}") }
         if stretch.country is .Some(country) && !stretch.looks_on { player.country = stretch.shifted + (if stretch.other_side { 1 } else { 0 }) + (if id == 0 { country } else { stretch.others_in ?? country }) }
         players.push(player)
     }

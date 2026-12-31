@@ -141,7 +141,7 @@ test "what a division shows is told once, and then only what is another" {
         assert left_out(dug.status) & 1 == 0 && left_out(dug.status) >> 1 & 1 == 1 && left_out(dug.status) >> 19 & 1 == 0
         assert rows_of(dug.status)[0].supply is .Value(.Some(footer)) && footer.asked == 5_000
         assert dug.stats == .Same { on: 11 }
-        // The daily hour reads the supply of all once more and finds nothing.
+        // The daily hour finds nothing else.
         assert play(mut panels, world, 18).status == .Same { on: 12 }
 
         // A2 is gone, from every table.
@@ -247,6 +247,47 @@ test "a supply that was read only half is read again in the next hour, though no
     }
 }
 
+/// The head of a list says something else from the second look on, as when a late hour is read while the game moves the list.
+priv layer engine.memory.Memory.Moving(head: u64): engine.memory.Memory needs { engine.memory.Memory } {
+    let looks: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn word(address: u64, width: u64) -> Option<u64> { engine.memory.Memory.word(address, width) }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        if !engine.memory.Memory.copy(address, mut to) { return false }
+        if address == head {
+            looks.set(looks.get() + 1)
+            if looks.get() > 1 { to[0] ^= 0x40 }
+        }
+        true
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 { engine.memory.Memory.rows(objects, parts, stride, mut to) }
+    fn hint(address: u64, length_ahead: u64) { engine.memory.Memory.hint(address, length_ahead) }
+    fn spans(spans: [engine.memory.Copied], mut to: [u8]) -> u64 { engine.memory.Memory.spans(spans, mut to) }
+}
+test "of a supply whose list of sources moves while it is copied only the amounts count, and the sources come with the next hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = dressed_world()
+        world.list(collector.divisions.A2 + engine.army.UnitSupplyInputs.ORIGINS.offset, ORIGIN, 1)
+        world.i64(ORIGIN + engine.army.UnitSupplyInputsOrigin.REQUESTED.offset, 90_000)
+        world.u32(ORIGIN + engine.army.UnitSupplyInputsOrigin.PROVINCE.offset, 2)
+        world.i64(collector.divisions.A2 + engine.army.UnitSupplyInputs.DISRUPTION.offset, 35_000)
+        let reader = collector.divisions.CensusReader.new()
+        let panels = Panels.new()
+        for is_moving in [true, false] {
+            let at = collector.divisions.at_hour(if is_moving { 10 } else { 11 })
+            provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+                panels.each_picture() { mut picture => picture.compare_by_reading() }
+                let census = reader.read_alone(at)
+                provide { engine.memory.Memory.Moving(if is_moving { collector.divisions.A2 + engine.army.UnitSupplyInputs.ORIGINS.offset } else { 0 }) } { panels.read_alone(at, census, BLIND, true) }
+            }
+            panels.works_out(at.hour)
+            panels.each_picture() { mut picture => picture.settled() }
+            let supply: view Supply = panels.parts[0].kept[1].supply[0]
+            assert supply.inputs is .Some(inputs) && inputs.disruption == 35_000
+            assert (supply.origins is .Some(all) && all.len() == 1) == !is_moving
+        }
+    }
+}
+
 test "a history is told by what was added to it" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let panels = Panels.new()
@@ -283,11 +324,13 @@ test "a border war fills in three numbers, and one that nobody knows refuses the
         let told = tell_at(mut panels, 11)
         assert told.status == .Unavailable("demanded border army absent from division census") && told.stats == .Unavailable("demanded border army absent from division census")
         assert told.movement is .Same { .. } && told.history is .Same { .. }
-        // The supply of all is sampled again in the next hour, as in Rust.
-        assert !panels.parts[0].does_supply_stand
+        // A supply that is another one in an hour without the table is told with the next.
+        world.i64(collector.divisions.A2 + engine.army.UnitSupplyInputs.DISRUPTION.offset, 35_000)
         read_in(mut panels, world, 12, true, [])
         panels.refuse_status("border war state unreadable")
         assert tell_at(mut panels, 12).stats == .Unavailable("border war state unreadable")
+        assert rows_of(play(mut panels, world, 13).status)[1].supply is .Value(.Some(footer)) && footer.disruption == 35_000
+        panels.refuse_status("border war state unreadable")
         assert !panels.tells(collector.workers.battles.Member { stats: nobody(), custom: [], group: [], base_speed: 0 })
     }
 }
@@ -366,17 +409,17 @@ test "what is shared is kept while somebody goes by it" {
     let state = Asked { kind: 4, owner: 7 << 32 | 3, at: 0x7000, list: 0 }
     let held: Vec<Common> = []
     let gone: Vec<collector.projection.Range> = []
-    align(mut held, [state, country, state], mut gone)
+    align(mut held, [[state], [country, state], []], mut gone)
     assert [one.asked for one in held] == [country, state] && gone.is_empty()
     held[0].content = .Some(.Numbers([5]))
     held[0].at = 11
     // Another object has the state's number now.
     let other = Asked { at: 0x8000, ..state }
-    align(mut held, [country, other], mut gone)
+    align(mut held, [[country, other], [state]], mut gone)
     assert held[0].content == .Some(.Numbers([5])) && held[0].at == 11 && held[1].content.is_none() && gone.is_empty()
-    align(mut held, [other], mut gone)
+    align(mut held, [[other]], mut gone)
     assert held.len() == 1 && gone == [owner_range(0, 3)]
-    align(mut held, [], mut gone)
+    align(mut held, [[]], mut gone)
     assert held.is_empty() && gone.len() == 2
 }
 
@@ -388,6 +431,21 @@ test "of the supply only the digits count that are recorded" {
     assert first.shows_same(Supply { inputs: .Some(engine.army.UnitSupplyInputs { asked: 12_400, ..inputs }), origins: .Some([engine.army.UnitSupplyInputsOrigin { requested: 2_200, ..origin }]) })
     assert !first.shows_same(Supply { inputs: .Some(engine.army.UnitSupplyInputs { asked: 14_000, ..inputs }), origins: .Some([origin]) })
     assert !first.shows_same(Supply { inputs: .Some(inputs), origins: .None }) && !first.shows_same(Supply { inputs: .Some(inputs), origins: .Some([]) }) && !first.shows_same(Supply { inputs: .None, origins: .None })
+}
+
+test "what changed alone brings the lists of what is shared where a look at all of it would" {
+    let (country, other, state) = (Asked { kind: 0, owner: 3, at: 0x5000, list: 0x55b8 }, Asked { kind: 0, owner: 9, at: 0x5800, list: 0x5db8 }, Asked { kind: 4, owner: 7 << 32 | 3, at: 0x7000, list: 0 })
+    let (held, gone): (Vec<Common>, Vec<collector.projection.Range>) = ([], [])
+    for one in [state, country, other] { goes_by(mut held, (one.kind, one.owner), .Some(one), mut gone) }
+    assert [one.asked for one in held] == [country, other, state] && gone.is_empty()
+    for one in mut held { one.content = .Some(.Numbers([5])) }
+    // Another object has the state's number now, and nobody goes by the first country any more. Of whom nobody ever went by nothing is gone.
+    let moved = Asked { at: 0x8000, ..state }
+    goes_by(mut held, (4, state.owner), .Some(moved), mut gone)
+    goes_by(mut held, (0, other.owner), .Some(other), mut gone)
+    goes_by(mut held, (0, country.owner), .None, mut gone)
+    goes_by(mut held, (0, 4), .None, mut gone)
+    assert [(one.asked, one.content.is_some()) for one in held] == [(other, true), (moved, false)] && gone == [owner_range(0, 3)]
 }
 
 test "what a division needs to be carried is found by its place, or by its number" {
@@ -431,10 +489,15 @@ priv fn at_once(mut panels: Panels, mut speeds: collector.divisions.speeds.Speed
     panels.read_alone(at, census, BLIND, true)
 }
 
+/// Whether the lists of what is shared, brought into line by what changed, are those that somebody makes who counts all.
+fn Panels.shares_as(panels: Panels, other: Panels) -> bool {
+    let (mine, theirs): (view Commons, view Commons) = (panels.commons, other.commons)
+    [one.asked for one in mine.common] == [one.asked for one in theirs.common] && [one.asked for one in mine.designs] == [one.asked for one in theirs.designs]
+}
 /// Whether two parts of the same divisions say the same of each, wherever its lists lie. The supply is left out: it is a sample of once a day and of a new division.
 fn Part.is_alike(part: Part, other: Part) -> bool {
     if part.kept.len() != other.kept.len() || part.status.len() != other.status.len() || part.movement.len() != other.movement.len() || part.land.len() != other.land.len() { return false }
-    if part.wishes.common != other.wishes.common || part.wishes.designs != other.wishes.designs { return false }
+    if part.wishes.common() != other.wishes.common() || part.wishes.designs() != other.wishes.designs() { return false }
     if part.movement.is_empty() { return true }
     for i in 0..part.kept.len() {
         let (mine, theirs) = (part.before(i), other.before(i))
@@ -471,7 +534,7 @@ test "what is kept of ways, men and states is what a reader finds who sees them 
                 reader.takes_back(move census)
             }
             assert (panels.refusals.movement is .Some(_)) == (fresh.refusals.movement is .Some(_)) && panels.parts.len() == 1 && fresh.parts.len() == 1
-            assert panels.parts[0].is_alike(fresh.parts[0])
+            assert panels.parts[0].is_alike(fresh.parts[0]) && panels.shares_as(fresh)
             if panels.parts[0].movement.len() == 1 && !panels.parts[0].movement[0].paths.is_empty() { walked += 1 }
             assert panels.wrong().0.is_empty()
             assert speeds.is_alike(fresh_speeds)

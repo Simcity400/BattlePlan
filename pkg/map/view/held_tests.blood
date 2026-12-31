@@ -166,17 +166,17 @@ test "another mode, another height and another hour are all read first, also whe
             // Far from the hours of the first picture.
             let asked = map.hour.Moment { at: record.file.RunHour { run: run.run, hour: run.through - 5 }, read_from: run.first }
             let before = held.seen_now()
-            assert !held.is_missed.load(.Acquire)
+            assert !held.is_missed.is_asked()
             if what == "mode" {
                 held.tell(asked.at, asked.at, far, false, false)
                 // The step at hand ends, for nobody can name the columns before.
                 held.tell_options(shown_options("ideology"))
-                assert held.is_missed.load(.Acquire)
+                assert held.is_missed.is_asked()
                 held.ask(shown_options("ideology"), CUTOFFS)
                 assert held.lacks_plan && held.next() == .Some(.Columns)
             } else {
                 held.tell(asked.at, asked.at, near, false, true)
-                assert held.is_missed.load(.Acquire) && !held.lacks_plan
+                assert held.is_missed.is_asked() && !held.lacks_plan
             }
             let more = held.seen_now().without(before)
             assert !more.tables.is_empty()
@@ -185,7 +185,7 @@ test "another mode, another height and another hour are all read first, also whe
             // Whoever waits for the same thing once more does not end the next step.
             held.tell(asked.at, asked.at, held.heights_now(), true, true)
             held.tell_options(held.asked[0])
-            assert !held.is_missed.load(.Acquire)
+            assert !held.is_missed.is_asked()
         }
     }
 }
@@ -410,13 +410,13 @@ test "a waiting picture interrupts a fill after the first wave" {
             prep += 1
         }
         assert !mid.plans.is_empty() && mid.next() == .Some(.Columns)
-        let stop = std.sync.Atomic.new(true)
+        let stop = record.write.Stop.new()
+        stop.ask()
         let waves: u64 = 0
         let piece = mid.plans[0].next_piece_if(mid.history, on, stop, mid.seen_now(), .None, false) { _ =>
             waves += 1
             true
         }
-        let _ = std.sync.Atomic.into_inner(move stop)
         assert piece.epochs > 0 && waves == 1
     }
 }
@@ -467,13 +467,12 @@ test "per-wave memory checks charge actual distinct raw sections and saved looks
         assert history.begin_fill(mut plan)
         for _ in 0..8 { plan.halve() }
         assert plan.piece_limits().1 == 32
-        let stop = std.sync.Atomic.new(false)
+        let stop = record.write.Stop.new()
         let max_looks: u64 = 0
         let piece = plan.next_piece_if(history, on, stop, map.hour.Wanted.nothing(), .None, false) { asked =>
             max_looks = std.num.max(max_looks, asked)
             asked <= 20_000
         }
-        let _ = std.sync.Atomic.into_inner(move stop)
         assert piece.is_put_off && max_looks >= 40_000
 
         // The saved bytes above do not decode. Recomputing needs the battle keys unless they are already held.
@@ -988,24 +987,24 @@ test "the stride of a drag is what lies between its hours, and a jump has none" 
         // A jump that lacks its hour ends the piece at hand, and a drag only one that takes too long.
         let begun = last + 2 * REST_NS
         held.begun_at.store(begun, .Release)
-        held.is_missed.store(false, .Release)
+        held.is_missed.again()
         for step in 1..3u64 { held.tell_at(in_first_run(run.first + 2_600 - step.to_i32() * 200), in_first_run(run.first), held.heights_now(), step == 2, false, last + REST_NS + step * 16_000_000) }
-        assert !held.is_missed.load(.Acquire) && held.stride.load(.Acquire) > 0
+        assert !held.is_missed.is_asked() && held.stride.load(.Acquire) > 0
         held.begun_at.store(last, .Release)
         held.tell_at(in_first_run(run.first + 2_000), in_first_run(run.first), held.heights_now(), true, false, last + REST_NS + 48_000_000)
-        assert held.is_missed.load(.Acquire)
-        held.is_missed.store(false, .Release)
+        assert held.is_missed.is_asked()
+        held.is_missed.again()
         held.begun_at.store(begun + REST_NS, .Release)
         held.tell_at(in_first_run(run.first + 100), in_first_run(run.first), held.heights_now(), true, false, begun + REST_NS)
-        assert held.is_missed.load(.Acquire)
+        assert held.is_missed.is_asked()
         // Even a one-hour drag is continuous, including the first step back.
-        held.is_missed.store(false, .Release)
+        held.is_missed.again()
         for step in 1..4u64 {
             let hour = if step == 3 { 101 } else { 100 + step.to_i32() }
             let at = begun + REST_NS + step * 16_000_000
             held.tell_at(in_first_run(run.first + hour), in_first_run(run.first), held.heights_now(), true, false, at)
             assert held.hand_at(at).stride == 1
-            assert !held.is_missed.load(.Acquire)
+            assert !held.is_missed.is_asked()
         }
     }
 }
@@ -1326,7 +1325,7 @@ test "a first click takes nothing off the map and holds no hour up: its columns 
                         if !is_early { assert shown == .Some(moment_in(run, hour)) && !slot.is_behind && !slot.lacks_ground && !slot.lacks_own && slot.pair.shown.read_from_file() == 0 }
                         if !slot.awaits_own() { break }
                         // As long as nobody has asked for them the step at hand is asked to end.
-                        if asks == 0 { assert held.is_missed.load(.Acquire) }
+                        if asks == 0 { assert held.is_missed.is_asked() }
                         let step = held.next()
                         if step is .Some(next) {
                             let news = held.read(on, next)
@@ -1354,7 +1353,7 @@ test "a first click takes nothing off the map and holds no hour up: its columns 
         let _ = slot.go_later(Source { on, held, line }, moment_in(run, run.first), moment_in(run, run.first), ask, .Every)?
         slot.choose_under(held, HourAsk { own: .Some(chosen[0]), ..ask }, CUTOFFS, true)
         assert slot.awaits_own() && slot.go_later(Source { on, held, line }, moment_in(run, run.first + 1), moment_in(run, run.first + 1), HourAsk { own: .Some(chosen[0]), ..ask }, .Every)? == .Some(moment_in(run, run.first + 1))
-        assert !slot.awaits_own() && slot.pair.shown.has(slot.own_beside) && !held.is_missed.load(.Acquire)
+        assert !slot.awaits_own() && slot.pair.shown.has(slot.own_beside) && !held.is_missed.is_asked()
     }
 }
 
@@ -2212,13 +2211,13 @@ test "a picture that lacks its hour between two steps doesn't end the one that c
         let now = std.perf.now_ns() + 1_000_000_000
         held.tell_at(moment_in(run, run.first + 300).at, moment_in(run, run.first).at, near, true, false, now)
         // The jump itself has ended what was at hand, and that was taken in.
-        held.is_missed.store(false, .Release)
+        held.is_missed.again()
         for step in 1..5i32 { held.tell_at(moment_in(run, run.first + 300 + step).at, moment_in(run, run.first).at, near, true, false, now + step.to_u64() * 10_000_000) }
-        assert held.stride.load(.Acquire) > 0 && !held.is_missed.load(.Acquire)
+        assert held.stride.load(.Acquire) > 0 && !held.is_missed.is_asked()
         // One that is at work, for longer than it was to take, ends.
         held.begun_at.store(now, .Release)
         held.tell_at(moment_in(run, run.first + 306).at, moment_in(run, run.first).at, near, true, false, now + 90_000_000)
-        assert held.is_missed.load(.Acquire)
+        assert held.is_missed.is_asked()
     }
 }
 
@@ -2520,12 +2519,36 @@ test "whoever waits ends the plan of a rest also when he comes between its order
         held.hurry()
         held.orders()
         held.hurry()
-        let news = held.read_if(on, .Runs) { _ => true }
-        assert news.was_left && held.take(news) is .Some(_) && held.next() == .Some(.Runs)
-        // Nobody waits any more.
+        let begun = map.hour.FollowBegun.nothing()
+        let news = held.read_on_if(on, .Runs, mut begun) { _ => true }
+        assert news.was_left && held.take(news) is .Some(_) && held.next() == .Some(.Runs) && !begun.is_nothing()
+        // Where there is no memory for what is left, nothing is kept.
         held.orders()
-        let whole = held.read_if(on, .Runs) { _ => true }
-        assert !whole.was_left && held.take(whole) is .Some(_) && held.next() != .Some(.Runs)
+        let asks: u64 = 0
+        let short = held.read_on_if(on, .Runs, mut begun) { _ =>
+            asks += 1
+            asks < 3
+        }
+        assert asks == 3 && short.is_put_off && !short.was_left && begun.is_nothing() && held.take(short) is .Some(_) && held.next() is .None
+        // Ended once more, and nobody waits any more.
+        held.hurry()
+        assert held.read_on_if(on, .Runs, mut begun) { _ => true }.was_left && !begun.is_nothing()
+        held.orders()
+        let whole = held.read_on_if(on, .Runs, mut begun) { _ => true }
+        assert !whole.was_left && held.take(whole) is .Some(_) && held.next() != .Some(.Runs) && begun.is_nothing()
+        // The plan of the columns and each of its pieces as well, and that is no want of memory.
+        let (ended, steps): (u64, u64) = (0, 0)
+        while held.next() is .Some(step) {
+            held.orders()
+            if steps % 2 == 0 { held.hurry() }
+            let own = held.read_if(on, step) { _ => true }
+            assert !own.is_put_off && (steps % 2 == 0 || !own.was_left) && steps < 2_000
+            if own.was_left { ended += 1 }
+            assert held.take(own) is .Some(_)
+            steps += 1
+        }
+        // What was left open for him is packed by now.
+        assert ended > 0 && held.history.lacks(held.all).is_empty() && !held.wants_open()
     }
 }
 

@@ -706,3 +706,7 @@ test "the picture before stands until the map that comes up is whole, and a seco
     assert keeps_waiting(5.0, 5.0, false) && !keeps_waiting(5.0, 5.0, true)
     assert keeps_waiting(5.0, 5.9, false) && !keeps_waiting(5.0, 5.0 + MOST_WAITED, false)
 }
+test "where a campaign goes on in another recording the last picture stands until its map has the hour, and three seconds at most" {
+    assert may_hold(.Some(5.0), 7.9, true) && !may_hold(.Some(5.0), 5.1, false)
+    assert !may_hold(.Some(5.0), 8.1, true) && !may_hold(.None, 5.1, true)
+}

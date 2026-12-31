@@ -1072,21 +1072,23 @@ priv fn empty_arrival(ticket: u64) -> MapDone {
     done
 }
 
-test "a window and the pictures that it brings are told apart, and only the window ends its question" {
+test "a window and the pictures that it brings are told apart, only the window ends its question, and both know whose still map it is" {
     provide { wgpu.Calls, wgpu.Memory } {
         let done = empty_arrival(7)
+        done.still = .Some(42)
         let (window, rows) = state_answer(3).with_rows()
         done.told.push(move window)
         done.rows = .Some(rows)
         let (own, told) = (move done).split()
         let is_apart = own.ticket == 0 && own.is_for_still && own.sprites.len() == 1 && !own.has_told() && told.ticket == 7 && told.has_told() && told.rows is .Some(_) && told.sprites.is_empty()
+        let is_its_map = own.still == .Some(42) && told.still == .Some(42)
         own.discard()
         told.discard()
         let (plain, nothing) = empty_arrival(8).split()
         let is_plain = plain.ticket == 8 && !nothing.has_told()
         plain.discard()
         nothing.discard()
-        assert is_apart && is_plain
+        assert is_apart && is_its_map && is_plain
     }
 }
 
@@ -1548,7 +1550,7 @@ test "a stationary pointer takes the card of every displayed hour even behind th
         let last = record.file.RunHour { run: 1, hour: hour - 1 }
         card.asked = [CardAsked { ask: .LandBattle(7), at: last, ticket: 7, still }]
         let tip = map.base.Tooltip { title: "Losses $hour", ..map.base.Tooltip.default() }
-        let ready = map.view.HourCard { key: 8, at: shown, answer: .Ok(map.cards.Card { tip, held: record.hour.Held.at(hour) }) }
+        let ready = map.view.HourCard { key: 8, at: shown, answer: .Ok((tip, record.hour.Held.at(hour))) }
         card.take_prepared(under, shown, [move ready])
         card.take(7, CardMade { tip: map.base.Tooltip.default(), held: record.hour.Held.at(last.hour) })
         card.follow(under, shown, still)
@@ -1590,7 +1592,7 @@ test "a prepared card follows only the hover and run it was read for" {
     let shown = record.file.RunHour { run: 1, hour: 100 }
     card.follow(under, shown, still)
     card.foreseen = .Some(HoverRead { key: 8, seek: 3, still, lacks_parts: false })
-    let ready = map.view.HourCard { key: 8, at: shown, answer: .Ok(map.cards.Card { tip: map.base.Tooltip.default(), held: record.hour.Held.at(100) }) }
+    let ready = map.view.HourCard { key: 8, at: shown, answer: .Ok((map.base.Tooltip.default(), record.hour.Held.at(100))) }
     card.take_prepared(under, record.file.RunHour { run: 2, hour: 100 }, [ready.clone()])
     card.take_prepared(under, shown, [map.view.HourCard { key: 7, ..ready.clone() }])
     assert card.made.is_empty()
@@ -1976,7 +1978,145 @@ priv fn left_open(mut live: LiveMap, ticket: u64, question: Option<Question>, mo
     done.discard()
     !is_taken
 }
-test "live recording: a window that was read while the recorder laid the file anew keeps what it shows, and is read again as soon as the map has the newer state" {
+priv fn current_state(mut live: LiveMap) -> Option<map.windows.land_combat.host.WindowAsk> {
+    let choices: view MapChoices = live.choices
+    live.over[0].windows[MAIN_WINDOW].ask(choices.options.country, choices.options.fog, choices.counter_settings().nato)
+}
+test "the queue can stop a window ahead while the ordinary window and card still arrive whole" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic, wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        picture(mut live, 1, 100)
+        live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
+        let .Some(ask) = current_state(mut live) else { assert false; return }
+        let interrupted = a_window(ask, 100, .Close)
+        interrupted.timed_out = true
+        live.offer_window(move interrupted)
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].is_open() && live.over[0].windows[MAIN_WINDOW].title() is .None
+        let queue = MapQueue.new()
+        let question = live.question()
+        let (window, card) = (live.ticket(.Window(MAIN_WINDOW)), live.ticket(.Card))
+        let at = record.file.RunHour { run: 0, hour: 100 }
+        let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }
+        live.card.follow(under, at, NEVER_THERE)
+        live.card.asked = [CardAsked { ask: .LandBattle(7), at, ticket: card, still: NEVER_THERE }]
+        queue.put(MapJob { lane: .Making, ticket: 1, what: .Cursors })
+        let ahead = MapJob { lane: .Telling, ticket: 2, what: .Cursors, peeks: true }
+        let window_job = MapLane.Telling.job(window, .Cursors)
+        let card_job = MapLane.Cards.job(card, .Cursors)
+        let stop: Option<view map.base.GiveWay> = .Some(queue.way())
+        assert map.base.gives_way(ahead.read_limit(stop))
+        assert !map.base.gives_way(window_job.read_limit(stop))
+        assert !map.base.gives_way(card_job.read_limit(stop))
+        let answer = a_window(ask, 100, filled("State 100"))
+        answer.elapsed_ns = 40
+        deliver(mut live, window, question, .Window(move answer))
+        deliver(mut live, card, question, .Card(CardMade { tip: map.base.Tooltip { title: "Losses 100", ..map.base.Tooltip.default() }, held: record.hour.Held.at(100) }))
+        live.show_window()
+        live.card.follow(under, at, NEVER_THERE)
+        assert live.card.title == "Losses 100" && live.over[0].windows[MAIN_WINDOW].title() == .Some("State 100")
+        // The first reader left the rows warm. Only a later hour tells the cost of the next.
+        assert live.over[0].windows[MAIN_WINDOW].read_ns == 0
+        picture(mut live, 1, 101)
+        let fresh = a_window(ask, 101, filled("State 101"))
+        fresh.elapsed_ns = 70
+        live.offer_window(move fresh)
+        assert live.over[0].windows[MAIN_WINDOW].read_ns == 70
+        let _ = queue.close()
+        close_test_map(move live)
+    }
+}
+
+test "a slow window advances by whole answers and keeps its last picture until a pause or jump is read" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        picture(mut live, 1, 100)
+        live.open_window(.State(3))
+        live.show_window()
+        let .Some(first) = current_state(mut live) else { assert false; return }
+        live.offer_window(a_window(first, 100, filled("100")))
+        live.show_window()
+        live.over[0].windows[MAIN_WINDOW].set_playing(true)
+        let .Some(ask) = current_state(mut live) else { assert false; return }
+        for hour in 101i32..111 {
+            picture(mut live, 1, hour)
+            if hour == 104 {
+                live.offer_window(a_window(ask, 103, filled("103")))
+                live.offer_window(a_window(ask, 102, filled("102")))
+            }
+            if hour == 107 { live.offer_window(a_window(ask, 101, filled("late"))) }
+            live.show_window()
+            let expected = if hour < 104 { "100" } else { "103" }
+            assert live.over[0].windows[MAIN_WINDOW].title() == .Some(expected)
+            assert live.over[0].windows[MAIN_WINDOW].is_showing()
+        }
+        live.over[0].windows[MAIN_WINDOW].set_playing(false)
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].title() == .Some("103") && live.over[0].windows[MAIN_WINDOW].is_awaited()
+        live.offer_window(a_window(first, 110, filled("110")))
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].title() == .Some("110") && !live.over[0].windows[MAIN_WINDOW].is_awaited()
+        live.over[0].windows[MAIN_WINDOW].set_playing(true)
+        picture(mut live, 1, 113)
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].title() == .Some("110")
+        picture(mut live, 1, 112)
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].title() == .Some("110")
+        live.offer_window(a_window(ask, 112, filled("112")))
+        live.show_window()
+        live.over[0].windows[MAIN_WINDOW].set_playing(false)
+        let jump = Shown { recording: 7, branch: 1, at: record.file.RunHour { run: 0, hour: 90 }, seek: 2, viewer: .Some(1) }
+        // The seek has changed but the picture still shows 112. Giving the window
+        // priority over the new hour would leave both waiting for each other.
+        live.rests = true
+        live.view_[0].is_served_ahead = true
+        live.view_[0].slot.is_behind = true
+        live.view_[0].sought = map.view.Sought { hour: .Some(90), outlasts: true }
+        live.show_input(.Some(Shown { at: record.file.RunHour { run: 0, hour: 112 }, ..jump }))
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].is_loading() && live.awaits_click(true) && !live.awaits_click()
+        live.view_[0].slot.is_behind = false
+        live.show_input(.Some(jump))
+        live.offer_window(a_window(first, 90, filled("old seek")))
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].title() == .Some("112") && live.awaits_click()
+        let after = a_window(first, 90, filled("90"))
+        after.seek = 2
+        live.offer_window(move after)
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].title() == .Some("90") && !live.over[0].windows[MAIN_WINDOW].is_awaited()
+        live.show_input(.Some(Shown { branch: 2, ..jump }))
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].title() is .None
+        close_test_map(move live)
+    }
+}
+
+test "an open map window follows all ten displayed hours, even with replies from the hour before" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic, wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        picture(mut live, 1, 100)
+        live.over[0].windows[MAIN_WINDOW].open(.State(3), .None)
+        let .Some(ask) = current_state(mut live) else { assert false; return }
+        for hour in 100i32..110 {
+            picture(mut live, 1, hour)
+            live.offer_window(a_window(ask, hour, filled("State $hour")))
+            live.offer_window(a_window(ask, hour - 1, filled("late")))
+            live.show_window()
+            assert live.over[0].windows[MAIN_WINDOW].title() == .Some("State $hour")
+        }
+        picture(mut live, 1, 110)
+        let wrong = a_window(ask, 110, filled("before the jump"))
+        wrong.seek = 0
+        live.offer_window(move wrong)
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].title() == .Some("State 109")
+        assert live.over[0].windows[MAIN_WINDOW].is_awaited()
+        close_test_map(move live)
+    }
+}
+test "live recording: a window left open by a rewrite shows no previous hour, then reads the new state" {
     provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic, wgpu.Calls, wgpu.Memory } {
         let live = without_card()
         picture(mut live, 1, 100)
@@ -1987,10 +2127,10 @@ test "live recording: a window that was read while the recorder laid the file an
         let is_there = live.over[0].windows[MAIN_WINDOW].show(.Some(on[0])) == .Fresh && live.over[0].windows[MAIN_WINDOW].is_showing()
         // The next hour, asked through the hand that the map still has on the state before.
         picture(mut live, 1, 101)
-        let is_wanted = live.over[0].windows[MAIN_WINDOW].lacks(on[1], NEVER_THERE) && live.over[0].windows[MAIN_WINDOW].show(.Some(on[1])) == .Loading && live.over[0].windows[MAIN_WINDOW].is_showing()
+        let is_wanted = live.over[0].windows[MAIN_WINDOW].lacks(on[1], NEVER_THERE) && live.over[0].windows[MAIN_WINDOW].show(.Some(on[1])) == .Loading && !live.over[0].windows[MAIN_WINDOW].is_showing()
         let ticket = live.ticket(.Window(MAIN_WINDOW))
         let is_dropped = left_open(mut live, ticket, live.question(), .Window(a_window(ask, 101, .Refused(REWRITTEN.clone()))))
-        let stays = live.over[0].windows[MAIN_WINDOW].show(.Some(on[1])) == .Loading && live.over[0].windows[MAIN_WINDOW].is_showing() && live.over[0].windows[MAIN_WINDOW].title() == .Some("Saxony") && live.over[0].windows[MAIN_WINDOW].not_shown() is .None
+        let stays = live.over[0].windows[MAIN_WINDOW].show(.Some(on[1])) == .Loading && !live.over[0].windows[MAIN_WINDOW].is_showing() && live.over[0].windows[MAIN_WINDOW].title() is .None && live.over[0].windows[MAIN_WINDOW].not_shown() is .None
         let rests = live.is_asked(.Window(MAIN_WINDOW)) && live.next_due() is .Some(_)
         live.has_grown(.None)
         let is_asked_again = !live.is_asked(.Window(MAIN_WINDOW)) && live.over[0].windows[MAIN_WINDOW].lacks(on[1], NEVER_THERE)
@@ -2887,9 +3027,22 @@ test "two map windows receive their own rows even in reverse order and a change 
         for window in mut live.over[0].windows { let _ = window.show(.Some(now)) }
         let both = live.over[0].windows[MAIN_WINDOW].title() == .Some("State") && live.over[0].windows[AIR_WINDOW].title() == .Some("Air")
         live.show_input(.Some(Shown { recording: 7, branch: 1, at: now.at, seek: 1, viewer: .Some(2) }))
-        let state = live.over[0].open_windows() == (true, false)
+        live.show_window()
+        let state = live.over[0].open_windows() == (true, false) && live.over[0].windows[MAIN_WINDOW].title() is .None
+        // The recorded country can change while the choice remains Recorded. Even a reply
+        // for exactly this hour cannot give the new viewer the former one's controls.
+        let .Some(ask) = current_state(mut live) else { assert false; return }
+        live.over[0].windows[MAIN_WINDOW].offer(a_window(ask, 100, filled("Other country")))
+        live.show_window()
+        assert live.over[0].windows[MAIN_WINDOW].title() is .None
+        let fresh = a_window(ask, 100, filled("Current country"))
+        fresh.viewer = 2
+        live.offer_window(move fresh)
+        live.offer_window(a_window(ask, 100, filled("Late")))
+        live.show_window()
+        let current = live.over[0].windows[MAIN_WINDOW].title() == .Some("Current country")
         close_test_map(move live)
-        assert both && state
+        assert both && state && current
     }
 }
 test "opening All Map Modes under Find keeps Find above the list on the live map" {
@@ -3266,4 +3419,117 @@ test "a window without room is told until it has been read for the smaller pictu
     let tabuk: Option<str> = .Some("Tabuk")
     let expected: Vec<Option<str>> = [.None, tabuk.clone(), tabuk.clone(), tabuk.clone(), tabuk.clone(), .None, tabuk, .None]
     assert told == expected
+}
+
+/// A map whose pointer rests on province 3: what a press there is told, and the window that it opens, are there already.
+priv fn resting_on_a_state() -> LiveMap {
+    let live = without_card()
+    picture(mut live, 1, 100)
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    live.limits.on_screen = .Some(map.windows.land_combat.host.OnScreen { at, seek: 1 })
+    let opened = live.over[0].windows[MAIN_WINDOW].ask_ahead(.State(3), live.choices.options.country, live.choices.options.fog, live.choices.counter_settings().nato)
+    let made = a_window(opened, 100, filled("Corsica"))
+    made.ask.is_unseen = false
+    if live.question() is .Some(question) {
+        live.at_pointer.press = [Press { shown: question.shown, on: .Ground(ground_asked(live, .Some(3), false)) }]
+    }
+    live.at_pointer.told = [map.input.clicks.ClickTold { selected: map.input.clicks.Selected.nothing(), window: .Open(.State(3)) }]
+    live.at_pointer.window = [made]
+    live
+}
+priv fn ground_asked(live: LiveMap, province: Option<u32>, shift: bool) -> map.input.clicks.ClickAsk {
+    map.input.clicks.ClickAsk { what: .Ground { province, met: map.input.clicks.FiguresMet {} }, by: live.click_by(.Some(1), shift, false), selected: live.selected.clone() }
+}
+test "a press where the pointer rested opens the window that was written for it, in the same turn" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = resting_on_a_state()
+        live.ask_click(.Ground { province: .Some(3), met: map.input.clicks.FiguresMet {} }, window.input.Mods {})
+        let is_open = live.over[0].windows[MAIN_WINDOW].selection == .Some(map.reads.combat.Selection.State(3))
+        let _ = live.over[0].windows[MAIN_WINDOW].ask(live.choices.options.country, live.choices.options.fog, live.choices.counter_settings().nato)
+        let shows = live.over[0].windows[MAIN_WINDOW].show(live.limits.on_screen)
+        let is_waiting = live.clicked is .Some(_)
+        close_test_map(move live)
+        assert is_open && shows == .Fresh && !is_waiting
+    }
+}
+test "a press that asks anything else than the resting pointer did is asked by itself" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let took: Vec<bool> = []
+        for other in 0..4 {
+            let live = resting_on_a_state()
+            let ask = ground_asked(live, if other == 0 { .Some(4) } else { .Some(3) }, other == 1)
+            // Something was selected since, or the hour is another one.
+            if other == 2 { ask.selected.chosen.units.version += 1 }
+            if other == 3 { picture(mut live, 1, 101) }
+            if live.question() is .Some(question) { took.push(live.answer_ahead(ask, question)) }
+            close_test_map(move live)
+        }
+        assert took == [false, false, false, false]
+    }
+}
+test "what was made ready for the resting pointer goes with whatever makes an open window older" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let (took, under_way): (Vec<bool>, Vec<bool>) = ([], [])
+        for other in 0..3 {
+            let live = resting_on_a_state()
+            live.at_pointer.ticket = live.ticket(.AtPointer)
+            let ask = ground_asked(live, .Some(3), false)
+            // The recorder has laid the file anew, or a part of the still map has come; the last one is neither.
+            if other == 0 { live.has_grown(.None) }
+            live.check_at_pointer(if other == 1 { 7 } else { 0 })
+            under_way.push(live.is_asked(.AtPointer))
+            if live.question() is .Some(question) { took.push(live.answer_ahead(ask, question)) }
+            close_test_map(move live)
+        }
+        assert took == [false, false, true] && under_way == [false, false, true]
+    }
+}
+test "a window that was written for the resting pointer is not shown to another country" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = resting_on_a_state()
+        live.choices.options.fog = !live.choices.options.fog
+        live.over[0].open_window(.State(3), .None)
+        live.fill_opened(.State(3))
+        let shows = live.over[0].windows[MAIN_WINDOW].show(live.limits.on_screen)
+        close_test_map(move live)
+        assert shows == .Loading
+    }
+}
+test "the window of an air region that was written before its missions were chosen anew is written again" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let took: Vec<bool> = []
+        for is_other in [false, true] {
+            let live = resting_on_a_state()
+            let slot = window_of(.AirRegion(4))
+            let ask = live.over[0].windows[slot].ask_ahead(.AirRegion(4), live.choices.options.country, live.choices.options.fog, live.choices.counter_settings().nato)
+            let made = a_window(ask, 100, filled("Corsica"))
+            made.ask.is_unseen = false
+            live.at_pointer.window = [made]
+            if is_other { live.over[0].windows[slot].air.missions = 0 }
+            live.over[0].open_window(.AirRegion(4), .None)
+            live.fill_opened(.AirRegion(4))
+            took.push(!live.over[0].windows[slot].pending.is_empty())
+            close_test_map(move live)
+        }
+        assert took == [true, false]
+    }
+}
+test "what the resting pointer asked for is dropped once it has gone on, and asked for again when somebody wanted the lane" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = resting_on_a_state()
+        live.at_pointer.window = []
+        live.at_pointer.ticket = 9
+        live.at_pointer.is_window_asked = true
+        live.take_at_pointer(8, .Window(a_window(map.windows.land_combat.host.WindowAsk.unseen(.State(5), false), 100, filled("Sardinia"))))
+        let is_dropped = live.at_pointer.window.is_empty() && live.at_pointer.is_window_asked
+        live.take_at_pointer(9, .Ahead(false))
+        let is_free = !live.at_pointer.is_window_asked
+        // The marker of a battle names its window by itself: nothing was told of the ground.
+        live.at_pointer.told = []
+        live.at_pointer.is_window_asked = true
+        live.take_at_pointer(9, .Ahead(false))
+        let is_battle_free = !live.at_pointer.is_window_asked
+        close_test_map(move live)
+        assert is_dropped && is_free && is_battle_free
+    }
 }

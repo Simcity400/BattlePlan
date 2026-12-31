@@ -85,7 +85,8 @@ test "every list of codes is as long as the table has rows, whoever answers" {
                 assert history.take(history.follow(on))
                 let plan = history.plan_fill(on, [Need { wanted: wanted.clone(), share: FAR_SHARE }], record.file.RunHour { run: 1, hour: middle }, 1)
                 assert !plan.is_done() && history.begin_fill(mut plan)
-                let (stop, pieces) = (std.sync.Atomic.new(true), 0u64)
+                let (stop, pieces) = (record.write.Stop.new(), 0u64)
+                stop.ask()
                 while !plan.is_done() {
                     for hour in nearby { assert check_hour(on, history, hour, wanted, chosen, mut views, mut now)? > 0 }
                     for hour in [LATE_FIRST, LATE_FIRST + 40 * (pieces.to_i32() % 10), LATE_THROUGH] { let _ = check_hour(on, history, hour, wanted, chosen, mut views, mut now)? }
@@ -93,7 +94,6 @@ test "every list of codes is as long as the table has rows, whoever answers" {
                     assert history.take_piece(mut plan, piece)
                     pieces += 1
                 }
-                let _ = std.sync.Atomic.into_inner(move stop)
                 assert pieces > 3 && history.seed.columns.is_empty()
                 for hour in [LATE_FIRST, middle, middle + 1, LATE_THROUGH, middle + 60, LATE_FIRST + 4] { assert check_hour(on, history, hour, wanted, chosen, mut views, mut now)? > 0 }
             }
@@ -152,7 +152,8 @@ test "the hour in which an epoch opens is told by the one before it, as long as 
         assert filled.take(filled.follow(on))
         let plan = filled.plan_fill(on, [Need { wanted: wanted.clone(), share: FAR_SHARE }], record.file.RunHour { run: 1, hour: LATE_FIRST + 205 }, 1)
         assert filled.begin_fill(mut plan)
-        let (stop, view_of, tried) = (std.sync.Atomic.new(true), HourColumns.of(filled, wanted), 0u64)
+        let (stop, view_of, tried) = (record.write.Stop.new(), HourColumns.of(filled, wanted), 0u64)
+        stop.ask()
         let .Some(lane) = filled.lane_of(late_column()) else { assert false; return }
         while !plan.is_done() && tried == 0 {
             // One section, the one that holds the asked hour first.
@@ -169,7 +170,6 @@ test "the hour in which an epoch opens is told by the one before it, as long as 
                 }
             }
         }
-        let _ = std.sync.Atomic.into_inner(move stop)
         assert tried == 1
     }
 }

@@ -332,11 +332,11 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     let shown = Shown.of(own.view_[0].slot, source, now.sample.generation)
     let picture_changed = own.shown != shown
     own.show_input(shown)
-    if own.exchange_names(given, source, now, extent, picture_changed) { changed = true }
     // Told once, however long the picture then stands: whoever hears the map lets everything end with it.
     if gone != .Same && is_behind_jump(own.view_[0]) { own.has_jumped = true }
     own.observe(source)
     own.follow_looker()
+    if own.exchange_windows(given, source, now, extent, picture_changed) { changed = true }
     if under.is_ground && own.ear.at is .Some(at) {
         let pixels = [at[0] * now.scale, at[1] * now.scale]
         // The first pick already used this pointer. Only a camera step can change its province.

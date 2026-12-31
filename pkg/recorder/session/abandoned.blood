@@ -270,7 +270,7 @@ priv fn end_locked(order: EndOrder, places: publish.session.Places, start: recor
     let before = previous_end(places.session)?
     let is_settled = is_object(before) && !is_unfinished(before)
     if is_settled && !holds_kept(places.session, before) { return HeldEnd { news: .Settled, removes: false } }
-    let terminal = terminal_outcome(places.session, start.id, start.process_start_time, order.restart.is_some(), order.process_exited, true)
+    let terminal = terminal_outcome(places.session, start.id, start.process_start_time, order.restart.is_some(), order.process_exited, true, .None)
     if is_settled && (!terminal.recovery_allowed || publish.session.bring_back_kept(places)?.is_empty()) { return HeldEnd { news: .Settled, removes: false } }
     if !terminal.recovery_allowed { return HeldEnd { news: .Refused("${std.text.join(terminal.issues, "; ")}; recover it with battleplan-cli dev finalize"), removes: false } }
     if terminal.witness is .Some(witness) { publish_failure_status(places.session, witness)? }

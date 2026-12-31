@@ -634,7 +634,8 @@ test "a drag that begins with the first picture is exact while a plan fills the 
             // While it lasts nobody else changes the history.
             assert !history.take(history.follow(on)) && !history.join(history.beside(on, wanted, FAR_SHARE))
             // Stopped before it has begun, a piece still brings something.
-            let (stop, pieces) = (std.sync.Atomic.new(true), 0u64)
+            let (stop, pieces) = (record.write.Stop.new(), 0u64)
+            stop.ask()
             while !plan.is_done() {
                 // From the first picture behind `begin_fill` on, whatever the lanes have by now, some of it or nothing.
                 for step in [pieces.to_i32() % 5 + 1, pieces.to_i32() % 5 + 2] {
@@ -650,7 +651,6 @@ test "a drag that begins with the first picture is exact while a plan fills the 
                 if pieces == 2 { plan.turn_to(record.file.RunHour { run, hour: first }, -1) }
                 if pieces % 7 == 1 { assert is_exact(on, history, line, [first, middle, middle + 1, middle + 2, through], chosen, mut pair)? }
             }
-            let _ = std.sync.Atomic.into_inner(move stop)
             assert pieces > 4 && history.filling is .None && history.seed.columns.is_empty() && is_as(history, whole)
             assert is_exact(on, history, line, [middle, middle + 1, first, through], chosen, mut pair)?
             assert pair.shown.came_from_memory(chosen)
@@ -679,7 +679,8 @@ test "columns that somebody needs while a plan is under way get one of their own
         let asked = record.file.RunHour { run, hour: middle }
         let plans: Vec<FillPlan> = [history.plan_fill(on, [Need { wanted: even.clone(), share: FAR_SHARE }], asked, 1)]
         assert history.begin_fill(mut plans[0])
-        let go_on = std.sync.Atomic.new(true)
+        let go_on = record.write.Stop.new()
+        go_on.ask()
         plans[0].pace.bytes = 4_096
         assert history.take_piece(mut plans[0], plans[0].next_piece(history, on, go_on))
         // The others are asked for now. The plan of an older state is refused.
@@ -701,7 +702,6 @@ test "columns that somebody needs while a plan is under way get one of their own
             if pieces % 9 == 1 { assert is_exact(on, history, line, [first, middle, middle + 2, through], all, mut pair)? }
             if seen_after is .Some(_) { pair = Pair.of(history, wanted) }
         }
-        let _ = std.sync.Atomic.into_inner(move go_on)
         assert (seen_after ?? pieces) * 2 < pieces && history.filling is .None && history.plans == 0 && history.seed.columns.is_empty()
         let whole = History.begun(on, wanted, wanted, FAR_SHARE)
         assert whole.take(whole.follow(on)) && is_as(history, whole)
@@ -831,7 +831,7 @@ test "a plan reads what the drag comes to first" {
         for key in keys { if key >> 32 == keys[0] >> 32 { urgent += 1 } }
         assert urgent > 1 && seeded.begin_fill(mut plan)
         plan.looks.clear()
-        let go_on = std.sync.Atomic.new(false)
+        let go_on = record.write.Stop.new()
         for (readers, taken) in [(3u64, std.num.min(urgent, 3)), (1, 1)] {
             plan.pace.bytes = 1
             plan.pace.readers = readers
@@ -849,7 +849,6 @@ test "a plan reads what the drag comes to first" {
         let all: u64 = 0
         for at in plan.left { all += plan.sections[at.to_u64()].raw }
         assert plan.next_bytes(plan.order.first, true) >= std.num.min(all, plan.pace.bytes * AT_REST)
-        let _ = std.sync.Atomic.into_inner(move go_on)
     }
 }
 

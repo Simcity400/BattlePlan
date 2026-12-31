@@ -38,6 +38,8 @@ priv struct State {
     /// When the bytes that were asked for so far are paid.
     paid: u64
     timings: [Option<u64>; 5]
+    /// What was done since the game's end, each with the time from there to its end.
+    steps: Vec<(str, u64)> = []
     /// Hours taken from this session's journals, including declined loads. Unknown after a takeover.
     taken: Option<u64> = .Some(0)
 }
@@ -131,6 +133,13 @@ priv fn State.add(mut state: State, at: u64, since: u64, now: u64) {
     let before = state.timings[at] ?? 0
     state.timings[at] = .Some(before + now.saturating_sub(std.num.max(since, promoted)))
 }
+
+/// Notes that something of the end is done. For the log: on a full computer an end takes long although no part of it does.
+pub fn Pace.mark(pace: Pace, step: str) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    pace.state.with { mut state => if state.promoted is .Some(at) { state.steps.push((step.clone(), now.saturating_sub(at))) } }
+}
+pub fn Pace.steps(pace: Pace) -> Vec<(str, u64)> { pace.state.with { mut state => state.steps.clone() } }
 
 /// Count an hour once its journal record has advanced.
 pub fn Pace.took_hour(pace: Pace) {

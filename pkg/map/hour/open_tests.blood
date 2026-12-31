@@ -307,13 +307,12 @@ test "what is new near the hand is packed when the hand has left it" {
         assert history.take(history.follow(on))
         let plan = history.plan_fill(on, [Need { wanted: wanted.clone(), share: FAR_SHARE }], here, 1)
         assert history.begin_fill(mut plan) && !plan.is_done()
-        let stop = std.sync.Atomic.new(false)
+        let stop = record.write.Stop.new()
         let first_piece = plan.next_piece(history, on, stop)
         plan.turn_to(there, -1)
         assert history.take_piece(mut plan, move first_piece) && plan.asked == there && plan.direction == -1
         plan.turn_to(here, 1)
         while !plan.is_done() { assert history.take_piece(mut plan, plan.next_piece(history, on, stop)) }
-        let _ = std.sync.Atomic.into_inner(move stop)
         let (packed, open): (u64, u64) = (0, 0)
         for chapter in history.chapters { for lane in chapter.lanes { for era in lane { if era.is_packed() { packed += 1 } else if era.is_open() { open += 1 } } } }
         assert packed > 0 && open > 0

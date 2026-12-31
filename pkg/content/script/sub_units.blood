@@ -23,6 +23,8 @@ pub struct SubUnits {
     priv moved: Option<str>
     /// Why they are not all the campaign's.
     priv others: Option<str>
+    /// The kinds that may be other ones in the campaign, and why.
+    priv doubted: std.BTreeMap<Vec<u8>, str>
 }
 @derive(Eq, content.kept.Keep)
 priv struct Facts {
@@ -64,6 +66,11 @@ priv struct Parsed {
 pub fn identity(name: [u8]) -> Vec<u8> { content.parser.lower(name) }
 
 priv fn SubUnits.facts(units: SubUnits, name: [u8]) -> view Facts from { units } fails { content.Refused } {
+    if units.doubted.get_cloned(identity(name)) is .Some(why) { fail content.Refused { why } }
+    units.facts_today(name)?
+}
+/// Of today's files, whatever they were in the campaign.
+priv fn SubUnits.facts_today(units: SubUnits, name: [u8]) -> view Facts from { units } fails { content.Refused } {
     let .Some(facts) = units.units.get_view(identity(name)) else {
         fail content.Refused { why: if units.uncertain is .Some(why) { why.clone() } else { "sub-unit ${content.script.native.lossy(name)} is not in the content's sub_units" } }
     }
@@ -75,6 +82,8 @@ pub fn SubUnits.air_wing(units: SubUnits, name: [u8]) -> AirWing fails { content
 pub fn SubUnits.artillery(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { known(units.facts(name)?.artillery)? }
 pub fn SubUnits.special_forces(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { known(units.facts(name)?.special_forces)? }
 pub fn SubUnits.support(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { known(units.facts(name)?.support)? }
+/// As today's files say it: only for whoever reads another file of today by it, never to tell it.
+pub fn SubUnits.support_today(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { known(units.facts_today(name)?.support)? }
 pub fn SubUnits.category(units: SubUnits, name: [u8]) -> u64 fails { content.Refused } { known(units.facts(name)?.categories)? }
 pub fn SubUnits.naval(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { units.category(name)? & game.values.native.equipment_type.SHIP_MASK != 0 }
 pub fn SubUnits.group(units: SubUnits, name: [u8]) -> Option<str> fails { content.Refused } {
@@ -125,7 +134,7 @@ pub fn SubUnits.withhold(mut units: SubUnits, doubted: content.layers.reach.Cata
     units.moved = moved.clone()
     units.others = if (try doubted.whole()) is .Err(refused) { .Some(refused.why) } else { moved.clone() }
     if doubted.is_clear() { return }
-    for name in units.units.keys_cloned() { if (try doubted.key(content.script.native.lossy(name))) is .Err(refused) { units.units.insert(name.clone(), Facts.lost(refused.why)) } }
+    for name in units.units.keys_cloned() { if (try doubted.key(content.script.native.lossy(name))) is .Err(refused) { units.doubted.insert(name.clone(), refused.why) } }
 }
 /// Fails if one of them may be another one in the campaign, or may be missing or new: for whoever goes through all of them.
 pub fn SubUnits.all_hold(units: SubUnits) fails { content.Refused } { if units.others is .Some(why) { fail content.Refused { why: why.clone() } } }
