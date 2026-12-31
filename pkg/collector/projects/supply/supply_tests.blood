@@ -20,6 +20,33 @@ test "a hub's row has its own way out of the way of all" {
     assert told.path == [3u32, 0, 3] && told.route_to == 65_535 && told.parent == -1 && told.available == std.i64.MIN && told.kind == std.u32.MAX
 }
 
+test "a hub rests when its path moves in the buffer, and wakes when a province in the middle changes" {
+    let hubs = Hubs { rows: [], paths: [] }
+    let rows: Vec<record.tables.domains.land.SupplyNodeRow> = []
+    let covers: Vec<collector.projection.Range> = []
+    let hub = engine.land.SupplyNodeRow.default()
+    hub.country = 7
+    hub.route = engine.land.SupplyRouteRow { r#from: 4, to: 6, start: 0, len: 3, break_after: 0 }
+    let other = hub
+    other.index = 1
+    other.route.start = 3
+    let narrow = changed_rows(mut hubs, [hub, other], [4u32, 5, 6, 4, 8, 6], mut rows, mut covers)
+    assert !narrow && rows.len() == 2 && covers.is_empty()
+    rows.clear()
+    hub.route.start = 3
+    other.route.start = 0
+    narrow = changed_rows(mut hubs, [hub, other], [4u32, 8, 6, 4, 5, 6], mut rows, mut covers)
+    assert narrow && rows.is_empty() && covers.is_empty()
+    narrow = changed_rows(mut hubs, [hub, other], [4u32, 8, 6, 4, 9, 6], mut rows, mut covers)
+    assert narrow && rows.len() == 1 && rows[0].index == 0 && rows[0].path == [4u32, 9, 6]
+    assert covers == [collector.projection.Range.one(record.rows.Row.key(rows[0]))]
+    rows.clear()
+    covers.clear()
+    other.index = 2
+    narrow = changed_rows(mut hubs, [hub, other], [4u32, 8, 6, 4, 9, 6], mut rows, mut covers)
+    assert !narrow && rows.len() == 2 && covers.is_empty()
+}
+
 test "a country whose supply can't be read costs the table this hour, and the next one reads everybody" {
     let made = collector.sorties.Made.new()
     made.zeros(collector.sorties.GAME, 0x1000)

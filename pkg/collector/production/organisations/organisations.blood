@@ -95,6 +95,12 @@ priv fn Organisations.tell_policies(mut organisations: Organisations, moment: co
     let all: Vec<(u32, u32)> = []
     for i in 0..shares.len() { for place in 0..shares[i].countries.len() { if shares[i].countries[place].id != 0 { all.push((i.to_u32(), place.to_u32())) } } }
     let outcome: engine.memory.Outcome = if why is .Some(reason) { .Unavailable(reason.clone()) } else { .Rows(all.len()) }
+    // The same countries stand in the same order, and most of them have not decided anything.
+    if !shares.any({ share => share.has_others }) {
+        let others: Vec<bool> = Vec.with_capacity(all.len())
+        for (share, place) in all { others.push(shares[share.to_u64()].countries[place.to_u64()].policies.is_other) }
+        organisations.policies.expects(.Some(move others))
+    }
     let told = organisations.policies.tell_noted(moment, outcome, all, { one, mut record => note_policies(policies_at(shares, one), mut record) }, { one => shares[one.0.to_u64()].countries[one.1.to_u64()].policies.row.clone() })
     organisations.shares = move shares
     told

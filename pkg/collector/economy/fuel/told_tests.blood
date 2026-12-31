@@ -1,0 +1,100 @@
+namespace collector.economy.fuel
+
+priv struct Dice { seed: u64 }
+priv fn Dice.below(mut dice: Dice, most: u64) -> u64 {
+    dice.seed = dice.seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+    (dice.seed >> 33) % most
+}
+/// The countries by their places in the game's list: their numbers don't rise.
+priv const NUMBERS: [u32; 4] = [9, 3, 12, 5]
+priv fn span(start: u64, length: u64) -> engine.memory.Span { engine.memory.Span { start, length } }
+/// A country with up to three divisions, one of them in an army, or a place without a country.
+priv fn country(place: u64, mut dice: Dice) -> engine.fuel.FuelDemandCountries needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = engine.fuel.FuelDemandCountries.capture(GAME, [])?
+    let count = dice.below(4)
+    own.names = std.bytes.of_str(if dice.below(2) == 0 { "Guards" } else { "Rifles" })
+    for i in 0..count {
+        let rate: Result<i64, engine.memory.Refused> = if dice.below(9) == 0 { .Err(engine.memory.Refused { why: "no rate" }) } else { .Ok(dice.below(3).to_i64()) }
+        own.divisions.push(engine.fuel.FuelDemandDivision { country: NUMBERS[place], reference: place * 100 + i, ordinal: i.to_u32(), owners: .Some([NUMBERS[place], 0, NUMBERS[place]]), rate: move rate, name: .Ok(span(0, 6)), group: .Ok(if i == 0 { 50 + dice.below(2) } else { 0 }) })
+    }
+    own.countries = [engine.fuel.FuelDemandCountry { slot: place.to_u32() + 1, country: NUMBERS[place], instance: .Some(place.to_u32()), divisions: span(0, count), army_reason: .None, sites: span(0, 0), air_reason: .None }]
+    own
+}
+/// Fleets of two of the countries. The name of the first may be longer, and then all others lie elsewhere.
+priv fn sailors(mut dice: Dice) -> engine.fuel.FuelDemandNavy {
+    let long = dice.below(2)
+    let names = std.bytes.of_str(if long == 0 { "HomeForce" } else { "HomesForce" })
+    let forces: Vec<engine.fuel.FuelDemandTaskForce> = [engine.fuel.FuelDemandTaskForce { country: 3 + (i % 2).to_u32() * 9, reference: 40 + i, fleet: 30 + i % 2, ordinal: i.to_u32(), owners: .None, rate: .Ok(dice.below(2).to_i64()), name: .Ok(span(4 + long, 5)) } for i in 0..2 + dice.below(2)]
+    engine.fuel.FuelDemandNavy {
+        fleets: [engine.fuel.FuelDemandFleet { country: 3, reference: 30, name: .Ok(span(0, 4 + long)) }, engine.fuel.FuelDemandFleet { country: 12, reference: 31, name: .Ok(span(4 + long, 5)) }]
+        task_forces: move forces, names: move names, reason: if dice.below(12) == 0 { .Some("a fleet is torn") } else { .None }
+    }
+}
+/// Two armies, the second below the first or not.
+priv fn armies(mut dice: Dice) -> engine.fuel.FuelDemandTopology {
+    let group = engine.army.GroupRow { handle: 50, country: 9, is_army_group: 0, motorization_level: 0, theatre: 0, theatre_ordinal: .None, theater_group: 0, parent: 0, leader: 0, hq_provider: 0, pointer: 0, name: .None }
+    engine.fuel.FuelDemandTopology {
+        battle: engine.army.OrderOfBattle { groups: [group, engine.army.GroupRow { handle: 51, parent: if dice.below(2) == 0 { 50 } else { 0 }, ..group }], members: [engine.army.MemberRow { group: 50, ordinal: 0, unit: dice.below(3) }], children: [], roster: [] }
+        group_names: [.Ok(span(0, 5)), .Ok(span(0, 5))], group_countries: [.Some(9), .Some(9)], owner_reason: .None, names: std.bytes.of_str("Front")
+    }
+}
+priv fn stock(country: u32, instance: u32) -> engine.fuel.CountryFuelStatusRow { engine.fuel.CountryFuelStatusRow { country, country_instance: .Some(instance), current_raw: 0, maximum_raw: 0, lend_lease_gain_raw: 0 } }
+priv fn by_key(rows: [record.tables.domains.economy.FuelDemandPartRow]) -> Map<uint.U128, record.tables.domains.economy.FuelDemandPartRow> {
+    let all: Map<uint.U128, record.tables.domains.economy.FuelDemandPartRow> = Map.new()
+    for row in rows { let _ = all.insert(record.rows.Row.key(row), row.clone()) }
+    all
+}
+
+/// Hours in which countries, fleets and armies ask otherwise or as before, countries come and go, and some hours aren't told. After each that is told the table is what it would be if all of it were laid out now.
+test "what is told of the countries that ask otherwise makes the table of all" {
+    provide { engine.memory.Memory.Recorded(world(0).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let dice = Dice { seed: 11 }
+        let (demand, held) = (Demand.new(), collector.projection.Rows.new<record.tables.domains.economy.FuelDemandPartRow>())
+        for place in 0u64..4 { demand.takes(place + 1, .Country(.Ok(country(place, mut dice)?))) }
+        demand.takes(NAVY, .Navy(.Ok(sailors(mut dice))))
+        demand.takes(CHAIN, .Chain(.Ok(armies(mut dice))))
+        demand.index = demand.asked.index()
+        let stretch = collector.projection.Stretch.from_hour(1, 0)
+        let table: Map<uint.U128, record.tables.domains.economy.FuelDemandPartRow> = Map.new()
+        let (parts, wholes, spared): (u64, u64, u64) = (0, 0, 0)
+        let lives: [u32; 4] = [0, 1, 2, 3]
+        for hour in 0i32..500 {
+            let others: Vec<(u64, Captured)> = []
+            for place in 0u64..4 { if dice.below(5) == 0 { others.push((place + 1, .Country(.Ok(country(place, mut dice)?)))) } }
+            if dice.below(4) == 0 { others.push((NAVY, .Navy(.Ok(sailors(mut dice))))) }
+            if dice.below(12) == 0 { others.push((CHAIN, .Chain(.Ok(armies(mut dice))))) }
+            demand.goes_on(move others)
+            if dice.below(15) == 0 { lives[dice.below(4)] += 10 }
+            // One that the demand doesn't know has a stock, and one that it knows has none.
+            let stocks: Vec<engine.fuel.CountryFuelStatusRow> = [stock(NUMBERS[place], lives[place]) for place in 0u64..4]
+            if hour / 40 % 3 == 1 { stocks.push(stock(77, lives[0])) }
+            if hour / 40 % 3 == 2 { stocks.truncate(3) }
+            // Nobody told this hour, and what differed in it is still owed.
+            if dice.below(8) == 0 { continue }
+            let moment = stretch.at(.FuelDemandParts, hour)
+            let laid = demand.lay(stocks, !held.stands(moment))
+            if laid.is_whole { wholes += 1 } else { parts += 1 }
+            if !laid.is_whole { spared += 4 - std.num.min(laid.covers.len(), 4) }
+            let told = if laid.is_whole { held.tell(moment, .Rows(laid.rows.len()), laid.rows.clone()) } else { held.tell_part(moment, laid.covers, laid.rows.clone()) }
+            match told {
+                .Whole(rows) => table = by_key(rows)
+                .Same { .. } => {}
+                .Changed { rows, gone, .. } => {
+                    for key in gone { let _ = table.remove(key) }
+                    for row in rows { let _ = table.insert(record.rows.Row.key(row), row.clone()) }
+                }
+                _ => assert false
+            }
+            let fresh = Demand.new()
+            std.mem.swap(mut fresh.asked, mut demand.asked)
+            fresh.index = fresh.asked.index()
+            let all = fresh.lay(stocks, true).rows
+            assert table.len() == all.len()
+            for row in all { assert table.lookup(record.rows.Row.key(row)) is .Some(told) && told == row }
+            for one in stocks { assert demand.rest_of(one.country) == fresh.rest_of(one.country) }
+            std.mem.swap(mut fresh.asked, mut demand.asked)
+        }
+        // Both ways were gone, and most countries were left alone.
+        assert parts > 200 && wholes > 20 && spared > parts
+    }
+}

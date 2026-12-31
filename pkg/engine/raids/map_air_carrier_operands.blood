@@ -37,7 +37,7 @@ pub fn MapAirCarrierOperands.read(air_base: u64, air_base_handle: u64) -> Option
     let ship_handle = base.expect(engine.parts.AirBase.HOST_REFERENCE, NO_CARRIER_FIELD)?
     if ship_handle == 0 { return .None }
     if ship_handle.to_u32() != engine.ship.Ship.HANDLE_TYPE { return refused("map air carrier host handle invalid")? }
-    let .Some(pointer) = engine.equipment.ReferenceRegistry.resolve_in_pass(ship_handle)? else { return .None }
+    let .Some(pointer) = engine.equipment.ReferenceRegistry.resolve(ship_handle)? else { return .None }
     let ship = object<engine.ship.Ship>(pointer)
     check_carrier(pointer, engine.ship.Ship.VTABLE_RVA)?
     let no_backlink = "map air carrier ship backlink mismatch"
@@ -66,7 +66,7 @@ priv fn admiral_modifier(fleet: engine.memory.Object<engine.ship.Fleet>) -> engi
     if handle == 0 || handle.to_u32() != engine.ship.Fleet.HANDLE_TYPE { return refused("map air carrier fleet handle invalid")? }
     let reference = fleet.expect(engine.ship.Fleet.LEADER, NO_CARRIER_FIELD)?
     if reference == 0 { return nothing }
-    let .Some(leader) = engine.equipment.ReferenceRegistry.resolve_in_pass(reference)? else { return nothing }
+    let .Some(leader) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return nothing }
     check_carrier(leader, engine.parts.NavyLeader.VTABLE_RVA)?
     if engine.army.UnitLeader.handle(leader)? != reference { return refused("map air carrier leader handle mismatch")? }
     if object<engine.parts.NavyLeader>(leader).expect(LEADER_MODIFIER_COOLDOWN, NO_CARRIER_FIELD)? != 0 { return nothing }

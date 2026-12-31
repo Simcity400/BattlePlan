@@ -12,21 +12,32 @@ priv const HANDLE: u64 = 0x9_0000_0046
 priv fn game() -> collector.production.Ground {
     let ground = collector.production.Ground.new(0)
     ground.design(DESIGN, HANDLE)
-    for division in [DIVISION, STRANGER] {
-        ground.pool(division + engine.army.Army.EQUIPMENT_POOL.offset, LISTS, [(DESIGN, 5i64)])
-        ground.word(division + engine.army.Army.REQUESTS.offset, ASKING - engine.parts.ArmyUpgradesRequests.IN_ARMY_REQUESTS.offset)
-    }
-    ground.table(ASKING, engine.parts.ArmyUpgradesRequests.VTABLE_RVA)
-    ground.half(ASKING + engine.parts.ArmyUpgradesRequests.PRIORITY.offset, 2)
-    ground.table(ASKING + engine.parts.ArmyUpgradesRequests.PERSISTENT_SUBOBJECT.offset, engine.parts.ArmyUpgradesRequests.PERSISTENT_VTABLE_RVA)
-    ground.word(ASKING + engine.parts.ArmyUpgradesRequests.ARMY.offset, DIVISION)
-    ground.list(ASKING + engine.parts.ArmyUpgradesRequests.REQUESTS_DATA.offset, LISTS + 0x100, 1)
-    ground.word(LISTS + 0x100, DESIGN)
-    ground.amount(LISTS + 0x108, 30)
-    ground.pointers(ASKING + engine.parts.ArmyUpgradesRequests.DELIVERIES_DATA.offset, LISTS + 0x200, [DELIVERY])
-    ground.table(DELIVERY, engine.parts.UpgradeDelivery.VTABLE_RVA)
-    ground.half(DELIVERY + engine.parts.UpgradeDelivery.STATUS.offset, 1)
-    ground.pool(DELIVERY + engine.parts.UpgradeDelivery.PRODUCED_EQUIPMENT_POOL.offset, LISTS + 0x300, [(DESIGN, 8i64)])
+    equips(mut ground, DIVISION, ASKING, DELIVERY, LISTS)
+    ground.pool(STRANGER + engine.army.Army.EQUIPMENT_POOL.offset, LISTS, [(DESIGN, 5i64)])
+    ground.word(STRANGER + engine.army.Army.REQUESTS.offset, ASKING - engine.parts.ArmyUpgradesRequests.IN_ARMY_REQUESTS.offset)
+    ground
+}
+priv fn equips(mut ground: collector.production.Ground, division: u64, asking: u64, delivery: u64, lists: u64) {
+    ground.pool(division + engine.army.Army.EQUIPMENT_POOL.offset, lists, [(DESIGN, 5i64)])
+    ground.word(division + engine.army.Army.REQUESTS.offset, asking - engine.parts.ArmyUpgradesRequests.IN_ARMY_REQUESTS.offset)
+    ground.table(asking, engine.parts.ArmyUpgradesRequests.VTABLE_RVA)
+    ground.half(asking + engine.parts.ArmyUpgradesRequests.PRIORITY.offset, 2)
+    ground.table(asking + engine.parts.ArmyUpgradesRequests.PERSISTENT_SUBOBJECT.offset, engine.parts.ArmyUpgradesRequests.PERSISTENT_VTABLE_RVA)
+    ground.word(asking + engine.parts.ArmyUpgradesRequests.ARMY.offset, division)
+    ground.list(asking + engine.parts.ArmyUpgradesRequests.REQUESTS_DATA.offset, lists + 0x100, 1)
+    ground.word(lists + 0x100, DESIGN)
+    ground.amount(lists + 0x108, 30)
+    ground.pointers(asking + engine.parts.ArmyUpgradesRequests.DELIVERIES_DATA.offset, lists + 0x200, [delivery])
+    ground.table(delivery, engine.parts.UpgradeDelivery.VTABLE_RVA)
+    ground.half(delivery + engine.parts.UpgradeDelivery.STATUS.offset, 1)
+    ground.pool(delivery + engine.parts.UpgradeDelivery.PRODUCED_EQUIPMENT_POOL.offset, lists + 0x300, [(DESIGN, 8i64)])
+}
+/// A second division of its own, to be placed among those that are all the first.
+priv const OTHER: u64 = collector.production.GROUND + 0x4_6000
+priv const OTHER_LISTS: u64 = collector.production.GROUND + 0x4_9000
+priv fn game_of_two() -> collector.production.Ground {
+    let ground = game()
+    equips(mut ground, OTHER, collector.production.GROUND + 0x4_7000, collector.production.GROUND + 0x4_8000, OTHER_LISTS)
     ground
 }
 priv fn division(pointer: u64, number: u64) -> engine.equipment.DivisionSource { engine.equipment.DivisionSource { pointer, division: number, template: 70, country: 3 } }
@@ -108,5 +119,117 @@ test "a census that isn't whole is refused every hour" {
         let none = hour(mut equipment, game(), [], .Rows(0), 26)
         assert none.divisions == .Whole([]) && none.groups == .Whole([])
         assert why_of(equipment.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(50), "gone").requests) == "gone"
+    }
+}
+
+/// Six of 500 divisions are `OTHER`. Their numbers don't rise with their places, and the last hour's order has to come back all the same.
+priv fn five_hundred() -> Vec<engine.equipment.DivisionSource> { [division(if i % 97 == 5 { OTHER } else { DIVISION }, 9000 - i * 7) for i in 0u64..500] }
+priv fn is_other(number: u64) -> bool { (9000 - number) / 7 % 97 == 5 }
+
+test "one division of many that is another one is told alone, in each of the five tables" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (equipment, sources, ground) = (Equipment.new(), five_hundred(), game_of_two())
+        assert hour(mut equipment, ground, sources, .Rows(500), 2).divisions is .Whole(_)
+        ground.amount(OTHER_LISTS + 8, 4)
+        ground.amount(OTHER_LISTS + 0x108, 31)
+        ground.amount(OTHER_LISTS + 0x308, 9)
+        ground.half(collector.production.GROUND + 0x4_7000 + engine.parts.ArmyUpgradesRequests.PRIORITY.offset, 1)
+        ground.half(collector.production.GROUND + 0x4_8000 + engine.parts.UpgradeDelivery.STATUS.offset, 2)
+        let told = hour(mut equipment, ground, sources, .Rows(500), 3)
+        // Which of the five isn't told as it should be: 1 the equipment, 2 the groups, 4 the requests, 8 the deliveries, 16 what was produced.
+        let wrong: u64 = 0
+        if !(told.divisions is .Changed { on, rows, gone, .. } && on == 2 && gone.is_empty() && rows.len() == 6 && !rows.any({ row => row.amount_raw != 4 || !is_other(row.division) })) { wrong += 1 }
+        if !(told.groups is .Changed { rows, .. } && rows.len() == 6 && !rows.any({ row => row.priority != 1 || !is_other(row.army) })) { wrong += 2 }
+        if !(told.requests is .Changed { rows, .. } && rows.len() == 6 && !rows.any({ row => row.request_raw != 31 || !is_other(row.army) })) { wrong += 4 }
+        if !(told.deliveries is .Changed { rows, .. } && rows.len() == 6 && !rows.any({ row => row.status != 2 || !is_other(row.army) })) { wrong += 8 }
+        if !(told.produced is .Changed { rows, .. } && rows.len() == 6 && !rows.any({ row => row.amount_raw != 9 || !is_other(row.army) })) { wrong += 16 }
+        assert wrong & 3 == 0
+        assert wrong & 4 == 0 && wrong & 24 != 24
+        assert wrong == 0
+    }
+}
+
+test "a division that has no equipment any more loses its rows and keeps its requests" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (equipment, sources, ground) = (Equipment.new(), five_hundred(), game_of_two())
+        assert hour(mut equipment, ground, sources, .Rows(500), 2).divisions is .Whole(_)
+        ground.pool(OTHER + engine.army.Army.EQUIPMENT_POOL.offset, OTHER_LISTS, [])
+        let less = hour(mut equipment, ground, sources, .Rows(500), 3)
+        assert why_of(less.divisions) == ""
+        assert less.divisions is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 6
+        assert less.requests == .Same { on: 2 }
+    }
+}
+
+test "behind an hour that told a part, the table is what all hours together have made of it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (equipment, sources, ground) = (Equipment.new(), five_hundred(), game_of_two())
+        let _ = hour(mut equipment, ground, sources, .Rows(500), 2)
+        ground.amount(OTHER_LISTS + 8, 4)
+        let _ = hour(mut equipment, ground, sources, .Rows(500), 3)
+        assert hour(mut equipment, ground, sources, .Rows(500), 4).divisions == .Same { on: 3 }
+        equipment.divisions.forget()
+        let whole = hour(mut equipment, ground, sources, .Rows(500), 5).divisions
+        assert whole is .Whole(rows) && rows.len() == 500 && !rows.any({ row => (row.amount_raw == 4) != is_other(row.division) })
+    }
+}
+
+test "a table that is refused costs the others nothing: they are told by the divisions that were read anew" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (equipment, sources, ground) = (Equipment.new(), five_hundred(), game_of_two())
+        // What the first division's delivery has produced can't be read, in all three hours.
+        ground.word(DELIVERY + engine.parts.UpgradeDelivery.PRODUCED_EQUIPMENT_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, 0)
+        let first = hour(mut equipment, ground, sources, .Rows(500), 2)
+        assert first.divisions is .Whole(_) && first.requests is .Whole(_) && why_of(first.produced) == "army upgrade produced vector unreadable or invalid"
+        ground.amount(OTHER_LISTS + 8, 4)
+        let next = hour(mut equipment, ground, sources, .Rows(500), 3)
+        assert next.divisions is .Changed { rows, .. } && rows.len() == 6 && next.requests == .Same { on: 2 } && next.groups == .Same { on: 2 }
+        assert why_of(next.produced) == "army upgrade produced vector unreadable or invalid"
+        // It can be read again, and is told whole.
+        ground.pool(DELIVERY + engine.parts.UpgradeDelivery.PRODUCED_EQUIPMENT_POOL.offset, LISTS + 0x300, [(DESIGN, 8i64)])
+        let healed = hour(mut equipment, ground, sources, .Rows(500), 4)
+        assert healed.produced is .Whole(rows) && rows.len() == 500 && healed.divisions == .Same { on: 3 }
+    }
+}
+
+test "however divisions come, go and change, the hours together are what a reader sees that meets them for the first time" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let kept = Equipment.new()
+        let ground = game_of_two()
+        let sources: Vec<engine.equipment.DivisionSource> = [division(DIVISION, 100 + i * 37 % 90) for i in 0u64..90]
+        let held: Map<uint.U128, record.tables.domains.economy.DivisionEquipmentRow> = Map.new()
+        let (chance, next, parts) = (7u64, 1000u64, 0u64)
+        for at in 2..120i32 {
+            chance = chance.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            let dice = chance >> 33
+            if dice % 5 == 0 { ground.amount(OTHER_LISTS + 8, (dice % 40).to_i64()) }
+            if dice % 7 == 0 { ground.amount(LISTS + 8, (dice % 30).to_i64()) }
+            if dice % 3 == 0 { sources[dice % sources.len()].pointer = if dice % 2 == 0 { OTHER } else { DIVISION } }
+            if dice % 11 == 0 { let _ = sources.remove(dice % sources.len())? }
+            if dice % 13 == 0 {
+                next += 1
+                sources.insert(dice % sources.len(), division(OTHER, next))?
+            }
+            let told = hour(mut kept, ground, sources, .Rows(sources.len()), at)
+            match told.divisions {
+                .Whole(rows) => {
+                    held.clear()
+                    for row in rows { held.insert(record.rows.Row.key(row), row) }
+                }
+                .Changed { rows, gone, .. } => {
+                    if !kept.shares.any({ share => share.has_others }) { parts += 1 }
+                    for key in gone { let _ = held.remove(key) }
+                    for row in rows { held.insert(record.rows.Row.key(row), row) }
+                }
+                .Same { .. } => ()
+                _ => assert false
+            }
+            let fresh = Equipment.new()
+            let .Whole(all) = hour(mut fresh, ground, sources, .Rows(sources.len()), at).divisions else { assert false; return }
+            assert all.len() == held.len()
+            for row in all { assert held.get_cloned(record.rows.Row.key(row)) == .Some(row) }
+        }
+        // Enough of the hours had the same divisions as the one before, so that a part was told.
+        assert parts > 15
     }
 }

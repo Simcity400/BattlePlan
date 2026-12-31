@@ -335,6 +335,19 @@ test "the needed trucks are told only when the settings of all hubs come to them
     let trains = trains_of(made.image()).trains
     assert trains.rows[0].required_trucks_raw.is_none() && trains.required_trucks_withheld == .Some("supply hub motorization level unsupported")
 }
+test "two allies list the same hub and only the controller counts, including through another number" {
+    let made = truck_world()
+    put_node(mut made, 0xa000, 2, 4, engine.parts.SupplyNode.KIND_SUPPLY_HUB)
+    // The first country sees the hub before the controller does. Both 2 and 7 name the second country.
+    put_controlled(mut made, 4, 2)
+    let read = trains_of(made.image())
+    assert read.trains.rows[0].required_trucks_raw == .Some(15_000_000)
+    put_controlled(mut made, 4, 0)
+    let next = trains_of(made.image())
+    assert next.trains.rows[0].required_trucks_raw.is_none()
+    assert next.trains.required_trucks_withheld == .Some("supply required trucks witness mismatch")
+}
+
 test "without the cost of a truck no country's need is told" {
     let cost = engine.parts.SupplyCompanion.SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST_RVA
     let trains = trains_of(truck_world().image_without(cost.at + 1)).trains

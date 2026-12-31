@@ -30,7 +30,7 @@ pub fn RaidTarget.reads_leader(building: bool, province: u32, state: u32) -> boo
 
 /// The country that captured a leader: `.Some(.None)` when the leader is gone, `.None` when he cannot be read. In the paused game.
 pub fn RaidTarget.leader_captor(handle: u64) -> Option<Option<i32>> needs { engine.memory.Game } {
-    let found = (try engine.equipment.ReferenceRegistry.resolve_in_pass(handle)).ok()?
+    let found = (try engine.equipment.ReferenceRegistry.resolve(handle)).ok()?
     let .Some(leader) = found else { return .Some(.None) }
     let own = engine.memory.read<u64>(leader)?
     if exe.sites.at(engine.army.ArmyLeader.VTABLE_RVA) != .Some(own) { return .None }

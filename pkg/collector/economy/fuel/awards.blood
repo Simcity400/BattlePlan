@@ -259,9 +259,9 @@ fn Turn.nothing() -> Turn { Turn { status: 0, country: 0, instance: 0, is_good: 
 /// Who got how much in it. His name, or why there is none, lies in the texts of the update.
 @derive(Copy, Eq)
 struct Award { kind: u32, owner: u32, reference: u64, host: u64, amount: i64, is_named: bool, text: engine.memory.Span }
-/// One update of a country's fuel: its turn with everybody who got some. `is_sound`: they all were what the hook took them for.
-struct Update { turn: Turn, awards: Vec<Award>, texts: Vec<u8>, is_sound: bool }
-fn Update.nothing() -> Update { Update { turn: Turn.nothing(), awards: [], texts: [], is_sound: true } }
+/// One update of a country's fuel: its turn with everybody who got some. `is_sound`: they all were what the hook took them for. `places`: where the country's window has each of them.
+struct Update { turn: Turn, awards: Vec<Award>, texts: Vec<u8>, is_sound: bool, places: Vec<u32> }
+fn Update.nothing() -> Update { Update { turn: Turn.nothing(), awards: [], texts: [], is_sound: true, places: [] } }
 
 /// Takes the bytes of a turn apart, and pushes what is to be let go of once the frame is staged. `scratch` is room.
 fn Update.read(mut update: Update, kept: u64, tables: Tables, mut scratch: Vec<u8>, mut pages: Vec<u64>) needs { collector.memory.Keeping } {

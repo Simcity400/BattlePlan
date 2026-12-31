@@ -1,9 +1,9 @@
 /// What a job of the crew reads of the organisations of some countries, and what is told of them.
 namespace collector.production.organisations
 
-/// The countries in the slots `number`, `number + SHARES` and so on: `countries` has each at its place.
-struct Share { number: u64, picture: collector.raw.Picture, countries: Vec<Country>, withheld: collector.memory.Withheld }
-fn all_shares() -> Vec<Share> { Vec.from_fn(collector.production.SHARES) { i => Share { number: i, picture: collector.raw.Picture.new("IndustrialOrganisations"), countries: [], withheld: collector.memory.Withheld.nothing() } } }
+/// The countries in the slots `number`, `number + SHARES` and so on: `countries` has each at its place. `has_others`: a slot has another country than in the hour before, or none, or one again.
+struct Share { number: u64, picture: collector.raw.Picture, countries: Vec<Country>, withheld: collector.memory.Withheld, has_others: bool }
+fn all_shares() -> Vec<Share> { Vec.from_fn(collector.production.SHARES) { i => Share { number: i, picture: collector.raw.Picture.new("IndustrialOrganisations"), countries: [], withheld: collector.memory.Withheld.nothing(), has_others: true } } }
 
 /// The slot of a country. Without one `id` is 0.
 struct Country {
@@ -20,9 +20,10 @@ struct Country {
 }
 priv fn Country.nobody() -> Country { Country { id: 0, pointer: 0, status: 0, refusal: .None, policies_refusal: .None, policies: KnownPolicies.nobody(), members: [], gone: [] } }
 /// The policies of a country. Their names and scores the game works out once: `since` is the look at which they were read, or at which nobody had touched them since. What they cost and how long they last stands in a piece of the picture.
-struct KnownPolicies { status: u64, since: u32, row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow }
+/// `is_other`: something that `row` is made of was read anew in this hour.
+struct KnownPolicies { status: u64, since: u32, is_other: bool, row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow }
 priv fn KnownPolicies.nobody() -> KnownPolicies {
-    KnownPolicies { status: 0, since: 0, row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow {
+    KnownPolicies { status: 0, since: 0, is_other: true, row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow {
         country: 0, policies: [], cost_modifier_raw: .NotRecorded, size_cost_modifier_raw: .NotRecorded, funds_gain_modifier_raw: .NotRecorded
         cooldown_modifier_raw: .NotRecorded
     } }
@@ -59,8 +60,9 @@ priv fn Member.at(pointer: u64) -> Member {
 struct Job { share: Share, world: u64, count: u64, look: u32, is_forced: bool, variables: collector.timing.Watch, flags: collector.timing.Watch }
 
 fn read_share(move job: Job) -> Share needs { engine.memory.Game, collector.timing.Marking } {
-    let share = std.mem.replace(mut job.share, Share { number: 0, picture: collector.raw.Picture.new(""), countries: [], withheld: collector.memory.Withheld.nothing() })
+    let share = std.mem.replace(mut job.share, Share { number: 0, picture: collector.raw.Picture.new(""), countries: [], withheld: collector.memory.Withheld.nothing(), has_others: true })
     share.withheld = collector.memory.Withheld.nothing()
+    share.has_others = false
     for country in mut share.countries {
         country.refusal = .None
         country.gone.clear()
@@ -75,10 +77,12 @@ fn read_share(move job: Job) -> Share needs { engine.memory.Game, collector.timi
             share.countries[place].refusal = .Some(refused.why.clone())
             break
         }
+        let before = share.countries[place].id
         if read is .Ok(.Some(found)) {
             share.countries[place].takes(found.0, found.1, found.2)
             all += found.2.len()
         } else { share.countries[place].leaves() }
+        if share.countries[place].id != before { share.has_others = true }
         place += 1
     }
     // In a first hour everything is walked, and the game waits while its room grows.
@@ -152,9 +156,10 @@ priv fn read_policies(mut picture: collector.raw.Picture, look: u32, is_forced: 
     policies.since = look
     let key = MODIFIERS_OF | pointer
     if !stands { picture.walk_again(key) }
+    policies.is_other = !is_same || !are_same
     let read = withheld.reading(.IndustrialOrganisationPolicies, { =>
         let went: Result<(), engine.memory.Refused> = if is_same && are_same { .Ok(()) } else { try engine.production.IndustrialOrganisationDetails.capture_policies_selected(status, mut policies.row.policies, !is_same) }
-        let _ = picture.piece(key) { mut log => read_modifiers(pointer, mut policies.row, mut log) }
+        if picture.piece(key, { mut log => read_modifiers(pointer, mut policies.row, mut log) }) != .Same { policies.is_other = true }
         went
     })
     country.policies_refusal = if read is .Err(refused) { .Some(refused.why.clone()) } else { .None }
