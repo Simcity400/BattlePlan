@@ -1043,7 +1043,9 @@ pub enum Brought {
 }
 
 /// Whether what a line has counted goes on over a save into another file. `Brought.over_save` turns it round for that one.
-pub fn Dataset.goes_over_save(dataset: Dataset) -> bool { dataset is .Scoreboard | .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels }
+pub fn Dataset.goes_over_save(dataset: Dataset) -> bool { dataset is .Scoreboard | .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels | .CasualtyTotals | .CasualtyPairs | .AirLosses | .AirLossCauses | .AirLossRegions }
+/// Whether it is counted by the words of the game's files and not by countries alone, so that these have to be turned round as well (`facts.kit.Numbers.words`).
+pub fn Dataset.goes_by_words(dataset: Dataset) -> bool { dataset is .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels }
 /// The same for the first run of a file that goes on from this one, `run`, whose findings are `found`; and how many counts nobody can place there. None for what is counted within its file.
 /// Every kind is named, so that nobody adds one without saying which it is.
 pub fn Brought.over_save(brought: Brought, numbers: facts.kit.Numbers, found: [Found], run: u32) -> Option<(Brought, u64)> needs { facts.kit.Content } {
@@ -1051,6 +1053,14 @@ pub fn Brought.over_save(brought: Brought, numbers: facts.kit.Numbers, found: [F
         .Scoreboard(held) => {
             let (own, left) = held.view().renumbered({ country => numbers.country(country) })
             .Some((.Scoreboard(Box.new(own)), left))
+        }
+        .AirLosses(held) => {
+            let (own, left) = held.view().over_save(numbers)
+            .Some((.AirLosses(Box.new(own)), left))
+        }
+        .Casualties(held) => {
+            let (own, left) = held.view().over_save(numbers, casualties_of(found, run))
+            .Some((.Casualties(Box.new(own)), left))
         }
         .Produced(held) => {
             let (own, left) = held.view().over_save(numbers, type_names_of(found, run))
@@ -1066,8 +1076,8 @@ pub fn Brought.over_save(brought: Brought, numbers: facts.kit.Numbers, found: [F
         }
         .Nothing | .Lines(_) | .ProductionSpent(_) | .ConstructionSpent(_) | .Repaired(_) | .CivilianUsed(_) | .Converted(_) | .EquipmentLost(_) | .MonthSpent(_) | .MonthsShown(_)
             | .TypesNamed(_) | .Losses(_) | .Commanders(_) | .CommandTraits(_) | .CommandNames(_) | .Divisions(_) | .MenMonth(_) | .Spending(_) | .Agencies(_) | .Ciphers(_)
-            | .Raids(_) | .Technologies(_) | .Trade(_) | .Licences(_) | .Since(_) | .Aces(_) | .AirLosses(_) | .Bombing(_) | .BombingTotals(_) | .NavalLosses(_) | .NavalRefits(_)
-            | .Politics(_) | .Breakdown(_) | .Casualties(_) | .FactionNames(_) | .FactionRules(_) | .Transfers(_) | .Wars(_) => .None
+            | .Raids(_) | .Technologies(_) | .Trade(_) | .Licences(_) | .Since(_) | .Aces(_) | .Bombing(_) | .BombingTotals(_) | .NavalLosses(_) | .NavalRefits(_)
+            | .Politics(_) | .Breakdown(_) | .FactionNames(_) | .FactionRules(_) | .Transfers(_) | .Wars(_) => .None
     }
 }
 

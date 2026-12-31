@@ -204,25 +204,21 @@ fn state_of(at: record.file.RevisionPlace, lines: [record.hour.Line], renewed: u
 /// the file does not hold, and what each run goes on from. A dataset answers only after this. When it fails, the datasets are
 /// as unready as before and can be tried again; the others answer as they did.
 pub fn Campaign.prepare(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
+    match (try campaign.prepare_until(datasets, record.write.Stop.new())) {
+        .Err(.At(refused)) => fail refused.clone()
+        // Nobody can ask this one for it.
+        .Ok(_) | .Err(.Stopped) => {}
+    }
+}
+fn Campaign.prepare_until(mut campaign: Campaign, datasets: [facts.all.Dataset], stop: record.write.Stop) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
     let fresh: Vec<facts.all.Dataset> = []
     for dataset in datasets { if !fresh.contains(dataset) && !campaign.is_ready(dataset) { fresh.push(dataset) } }
     let orders = campaign.orders_due(datasets)
     if fresh.is_empty() && orders.is_empty() { return }
     let missing = campaign.missing_of(fresh, orders)
-    let never = record.write.Stop.new()
     loop {
-        let piece = try next_piece(campaign.recording, mut missing, never, { _ => true })
-        match move piece {
-            .Ok(made) => {
-                let .Some(own) = move made else { return }
-                let _ = campaign.take(move own)
-            }
-            .Err(why) => match why {
-                .At(refused) => fail refused.clone()
-                // Nobody can ask `never` for it.
-                .Stopped => return
-            }
-        }
+        let .Some(own) = move next_piece(campaign.recording, mut missing, stop, { _ => true })? else { return }
+        let _ = campaign.take(move own)
     }
 }
 fn Campaign.is_ready(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.lines.is_empty() || (campaign.is_made(dataset) && campaign.has_findings(dataset) && !campaign.unsure.contains(dataset)) }

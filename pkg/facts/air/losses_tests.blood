@@ -239,3 +239,30 @@ test "the country keeps its own losses across two loads with an uncredited loss"
     let answer = drawn(t90, no_holes(), entry3, LossesWanted.of([[16], []]))
     assert answer.figures[0].units[0] == 300_000
 }
+
+test "over a save into another recording air losses go on as over a load, by the country's numbers there" {
+    let base = made_world(47, air_losses_reads(), [totals([loss(1, 11, 16, 1, 0, 200_000)])])
+    let last = made_world(70, air_losses_reads(), [totals([loss(1, 11, 16, 1, 0, 300_000)])])
+    let (plain, shared, wrapped, after, events) = (overlapping_losses(0, 0), overlapping_losses(200_000, 0), history_at(80, true), history_at(144, true), overlapping_losses(200_000, 100_000))
+    let early = history_at(70, false)
+    let numbers = facts.kit.Numbers.nothing()
+    numbers.countries.insert(11, 11)
+    numbers.slots.insert(11, 1)
+    // The shared day replaced, a wrap, days that have rolled out, and events since midnight.
+    let loads: [(view facts.kit.Tables, view facts.kit.Tables, view facts.kit.Tables); 5] = [(plain, plain, shared), (early, early, wrapped), (early, early, after), (events, events, events), (base, last, events)]
+    for (opened, left, next) in loads {
+        let first = if opened.hour == left.hour { AirLossEntry.first(70).with_history(opened, .None) } else { AirLossEntry.first(30) }
+        let inside = first.handed_on(left, read_again(70), no_holes()).with_history(next, .Some(LastDay { base: opened, last: left }))
+        let (there, lost) = first.handed_on(left, read_again(70), no_holes()).leaves_day(LastDay { base: opened, last: left }).over_save(numbers)
+        let over = there.goes_on_with_history(next)
+        assert lost == 0 && over.last_day.is_empty() && over.before.keys() == inside.before.keys()
+        for key in inside.before.keys() { for count in 0..4u64 { assert over.before.before(key, count) == inside.before.before(key, count) } }
+    }
+    // Another number there, and one that nobody finds.
+    let moved = facts.kit.Numbers.nothing()
+    moved.countries.insert(11, 14)
+    moved.slots.insert(14, 2)
+    let entry = AirLossEntry.first(30).handed_on(made_world(70, air_losses_reads(), [totals([loss(1, 11, 16, 1, 0, 300_000), loss(3, 13, 16, 1, 0, 50_000), loss(4_294_967_295, 12, 16, 1, 0, 70_000)])]), read_again(70), no_holes())
+    let (there, lost) = entry.over_save(moved)
+    assert lost == 1 && there.before.keys() == [AirLossKey { slot: 2, country: 14, area: 16, cause: 1 }, AirLossKey { slot: 4_294_967_295, country: 12, area: 16, cause: 1 }]
+}
