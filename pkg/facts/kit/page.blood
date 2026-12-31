@@ -62,11 +62,12 @@ pub enum Vacant { Column(u8), Zero }
 /// moments are counted instead of rows. `tells_changes`: `PageRow.amended` is wanted also of a log that has to look for it (`production.construction-log`).
 /// `carried_only`: start at the last run that did not continue its predecessor, even for a log that normally lists every run.
 /// `only`: these rows in this order, whatever else is asked; one that the log hasn't got by the hour is left out.
+/// `is_scrolled`: whoever asks shows its rows one below the other and not all of them at once (`facts.all.Answers.look_at`).
 /// `is_unnamed`: only the figures of its rows are looked at, so nobody names them beforehand, and `PageRow.nth` is 0 in all of them. A long campaign has thousands of battles, and to name them takes longer than all the rest of a page.
 @derive(Eq)
 pub struct PageAsk {
     pub offset: u64 = 0, pub limit: u32, pub filter: Option<Filter> = .None, pub sift: Sift = Sift {}
-    pub moments: Option<u32> = .None, pub tells_changes: bool = false, pub carried_only: bool = false, pub only: Vec<RowNamed> = [], pub is_unnamed: bool = false
+    pub moments: Option<u32> = .None, pub tells_changes: bool = false, pub carried_only: bool = false, pub only: Vec<RowNamed> = [], pub is_unnamed: bool = false, pub is_scrolled: bool = false
     /// For Army Casualties, keep the hours this country fought each opponent.
     pub opponents_of: Option<u32> = .None
 }

@@ -180,6 +180,7 @@ pub fn TableState.settle(mut state: TableState, model: Model, laid: Laid, at: f3
     }
     let seen: Option<u64> = if model.spec.paged is .Some(_) && !laid.panes.is_empty() { .Some((at.max(0.0) / laid.panes[0].base.max(1.0)).to_u64()) } else { .None }
     if seen != state.seen { state.seen = seen; has_changed = true }
+    state.above = if laid.panes.is_empty() { 0 } else { (at.max(0.0) / laid.panes[0].base.max(1.0)).to_u64() }
     has_changed
 }
 priv fn anchor_of(before: Option<Anchor>, model: Model, laid: Laid, at: f32) -> Option<Anchor> {

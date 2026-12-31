@@ -25,11 +25,11 @@ enum Deed {
 /// What is asked about a picture once it has gone into the body. `glides`: its body ends at its hour.
 @derive(Eq)
 struct Essence { refused: Option<value.body.Body> = .None, kept: Option<widget.core.Kept> = .None, lanes: Option<u64> = .None, is_breakdown: bool = false, glides: bool = false }
-/// In place of a body for the half that thinks. `page_from`, `zoom`, `wanted`: what the body would say, as the turn has written it down.
+/// In place of a body for the half that thinks. `page_from`, `rows_above`, `zoom`, `wanted`: what the body would say, as the turn has written it down.
 ///
 /// `is_here`: the body itself is here, laid out beside the turns, and what is new for it waits until that picture is on the screen (laid.blood). `has_stood`: it is. `hour`: that picture's. `around`: for a deed that waits.
 struct Apart {
-    deeds: Vec<Deed> = [], now: Option<Essence> = .None, next: Option<Essence> = .None, page_from: u64 = 0, zoom: Option<(i32, i32)> = .None, wanted: Option<i32> = .None
+    deeds: Vec<Deed> = [], now: Option<Essence> = .None, next: Option<Essence> = .None, page_from: u64 = 0, rows_above: u64 = 0, zoom: Option<(i32, i32)> = .None, wanted: Option<i32> = .None
     is_here: bool = false, has_stood: bool = false, hour: Option<i32> = .None, around: widget.family.Around = widget.family.Around {}
 }
 
@@ -90,6 +90,7 @@ fn Apart.begin_anew(mut own: Apart) {
     own.now = .None
     own.next = .None
     own.page_from = 0
+    own.rows_above = 0
     own.zoom = .None
     own.wanted = .None
 }
@@ -264,7 +265,7 @@ fn Tile.think(mut tile: Tile) -> Tile {
     let mind = Tile {
         id: tile.id, saved: tile.saved.clone(), drawn: tile.drawn.clone(), drilling: tile.drilling.clone(), held_place: tile.held_place.clone(), is_breakdown: tile.is_breakdown, view: tile.view, role: tile.role, is_map: tile.is_map, is_pane: tile.is_pane, is_preview: tile.is_preview
         lone: tile.lone.clone(), absent: tile.absent.clone(), is_absent: tile.is_absent, has_one_time: tile.has_one_time, head: widget.core.Frame { title: tile.head.title.clone() }, measure: tile.measure.clone(), country: tile.country.clone(), campaign: tile.campaign.clone()
-        header_row: tile.header_row.clone(), header_key: tile.header_key.clone(), time: tile.time.clone(), is_playing: tile.is_playing, history: tile.history.clone(), is_head_due: false, spot: tile.spot, is_hidden: false
+        header_row: tile.header_row.clone(), header_key: tile.header_key.clone(), time: tile.time.clone(), is_playing: tile.is_playing, history: tile.history.clone(), is_head_due: false, spot: tile.spot, scale: tile.scale, named_until: tile.named_until, is_hidden: false
         options: tile.options.clone(), stamp: tile.stamp, subject: tile.subject, questions: tile.questions.clone(), room: tile.room, rows_room: tile.rows_room, page_from: tile.page_from, asked_for: tile.asked_for, asked_at: tile.asked_at, counts_back: tile.counts_back, waits: tile.waits
         led: std.mem.replace(mut tile.led, std.BTreeMap.new()), is_ask_due: tile.is_ask_due, made: std.mem.replace(mut tile.made, .None), is_ahead: tile.is_ahead, shown_hour: if tile.before.is_empty() { tile.shown_hour } else { .None }, next_hour: tile.next_hour, is_next_same: tile.is_next_same, glides: tile.glides
         blocked: tile.blocked.clone(), blocked_next: tile.blocked_next.clone(), version: tile.version, is_make_due: tile.is_make_due, is_told: tile.is_told, exact: tile.exact, bodies, given, is_asking: tile.is_asking, wants_options: tile.wants_options, came_from: tile.came_from.clone()
@@ -274,13 +275,17 @@ fn Tile.think(mut tile: Tile) -> Tile {
     tile.is_ask_due = false
     tile.is_make_due = false
     tile.wants_options = false
+    // That half asks for all that is in sight now, and no turn has to come for it meanwhile.
+    tile.named_until = tile.seen_until()
     mind
 }
 /// What the turn knows by now of the body, before the job sets out.
 priv fn Tile.listen(mut mind: Tile, mut tile: Tile) {
     mind.spot = tile.spot
+    mind.scale = tile.scale
     for own in mut mind.bodies.apart {
         own.page_from = tile.chosen().page_from()
+        own.rows_above = tile.chosen().rows_above()
         own.zoom = tile.chosen().zoom()
         own.wanted = tile.chosen().wanted_hour()
     }
@@ -376,7 +381,7 @@ priv fn Tile.come_by(tile: Tile, hour: i32) -> u64 {
 }
 /// The half that thinks comes home: from here on `read` thinks for the widget in the turn.
 fn Tile.come_home(mut tile: Tile, move mind: Tile) {
-    let Tile { options, stamp, subject, questions, room, rows_room, page_from, asked_for, asked_at, counts_back, waits, led, is_ask_due, made, is_ahead, blocked, blocked_next, version, is_make_due, exact, wants_options, .. } = move mind
+    let Tile { options, stamp, subject, questions, room, rows_room, page_from, named_until, asked_for, asked_at, counts_back, waits, led, is_ask_due, made, is_ahead, blocked, blocked_next, version, is_make_due, exact, wants_options, .. } = move mind
     tile.options = options
     tile.stamp = stamp
     tile.subject = subject
@@ -384,6 +389,7 @@ fn Tile.come_home(mut tile: Tile, move mind: Tile) {
     tile.room = room
     tile.rows_room = rows_room
     tile.page_from = page_from
+    tile.named_until = named_until
     tile.asked_for = asked_for
     tile.asked_at = asked_at
     tile.counts_back = counts_back

@@ -71,6 +71,8 @@ struct Tile {
     /// Its box on the page before that is scrolled, where it shows in the window, what cuts it there, and how clearly it is seen.
     rect: Option<draw.marks.Rect> = .None
     spot: draw.marks.Rect = draw.marks.Rect {}
+    /// Pixels of a point.
+    scale: f32 = 1.0f32
     clip: Option<draw.marks.Rect> = .None
     opacity: f32 = 1.0f32
     spread: Spread = .Tile
@@ -90,6 +92,8 @@ struct Tile {
     rows_room: Option<u32> = .None
     /// The first row of a log that it has asked for.
     page_from: u64 = 0
+    /// Up to which entry its log is named whole (`seen_until`).
+    named_until: u64 = 0
     asked_for: record.hour.Held = record.hour.Held { from: 1, until: 0 }
     asked_at: i32 = 0
     /// One of its questions names an hour that was counted from the page's.
