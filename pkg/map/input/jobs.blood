@@ -360,8 +360,6 @@ fn JobSeen.rosters(seen: JobSeen, files: MapFiles) -> map.cards.AirRosters needs
 pub struct MapFiles {
     pub source: map.view.Source
     pub kept: view record.hour.Kept
-    /// Only while preparing a card in the hour lane. The ordinary lane can finish the read.
-    card_deadline: Option<view map.base.GiveWay> = .None
     pub load: map.world.LoadGiven
     pub passes: view shade.Passes
     pub rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
@@ -379,7 +377,8 @@ pub struct MapFiles {
     pub takes_both: bool = false
     /// `MapQueue.hour`.
     pub hour: Option<view map.base.HourNow> = .None
-    /// `MapQueue.way`.
+    /// On entry, `MapQueue.way`. Only an unrequested job inherits that flag.
+    /// The hour lane gives its own speculative cards and windows a clock instead.
     pub way: Option<view map.base.GiveWay> = .None
     /// The state of the shown hour, for `MapFiles.map`.
     pub state: Option<view record.hour.StateShelf> = .None
@@ -410,7 +409,8 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
     let reads_hours = job.what.reads_hours()
     let claimed: Option<view map.gui.sprites.Sprites> = if job.opens && files.takes_both && (try given.world.sprites()) is .Ok(own) { .Some(own) } else { .None }
     if claimed is .Some(sprites) { sprites.claim() }
-    let done = (move job).work_in_turn(mut bench, given, files)
+    let way = job.read_limit(files.way)
+    let done = (move job).work_in_turn(mut bench, given, MapFiles { way, ..files })
     if claimed is .Some(sprites) { sprites.unclaim() }
     done.question = question
     done.check_reads(mut bench, reads_hours, try files.source.on.container.answered(since), files.load.basis.mount.unanswered_since(before))
@@ -420,6 +420,10 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
         done.is_for_still = false
     }
     done
+}
+/// A job requested by the hand must finish even when the queue has told a speculative read to stop.
+fn MapJob.read_limit(job: MapJob, queued: Option<view map.base.GiveWay>) -> Option<view map.base.GiveWay> from { queued } {
+    if job.peeks { queued } else { .None }
 }
 /// Whether it answers what a hand has just done on the screen.
 fn MapJob.is_for_hand(job: MapJob) -> bool { !job.peeks && (job.opens || job.what is .Click { .. } | .Targets { .. }) }
@@ -482,25 +486,19 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
         }
         .Pointer { ask, seen } => MapDone.with(ticket, .Pointer(bench.read_pointer(move ask, seen, given, files)))
         .Window { ask, seek, seen } => {
-            // Of the windows only that of an air region tells losses that a pass has cleared away.
-            let rosters = if ask.selection is .AirRegion(_) | .Raid(_) | .RaidReport(_) { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
-            bench.layouts.fit(given.world.basis().interface, seen.extent)
-            // One that nobody has opened yet (`LiveMap.ask_at_pointer`) gives way, and its pictures hold up no others.
-            let way: Option<view map.base.GiveWay> = if ask.is_unseen { files.way } else { .None }
-            let made = bench.windows.read(map.windows.land_combat.host.WindowGiven { way, ..window_given(seen, rosters, for_windows(given, bench.layouts), files) }, files.scripts, ask)
+            let made = bench.read_window(ask, seek, seen, given, files)
             let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
-            if !map.base.gives_way(way) && files.takes_both && move made.lacked() is .Some(more) {
+            if !made.timed_out && !map.base.gives_way(files.way) && files.takes_both && move made.lacked() is .Some(more) {
                 // The steps told below are those of the second writing alone.
                 if files.marks is .Some(own) { own.at({ => "map window, before its pictures: ${bench.took()}" }) }
                 more.for_later = ask.is_unseen
                 // Reading pictures can't be broken off: for one that nobody waits for a few at a time, and it is asked for again when these have come (`LiveMap.ask_at_pointer`).
                 if ask.is_unseen { bench.bring_some(given, files, move more, mut brought) } else { bench.bring_pictures(given, files, move more, mut brought) }
                 // Once more with them, before anybody has seen it: a round between the two costs a picture.
-                if brought.len_linear() != 0 { made = bench.windows.read(map.windows.land_combat.host.WindowGiven { way, ..window_given(seen, rosters, for_windows(given, bench.layouts), MapFiles { coming: .Some(brought[0]), ..files }) }, files.scripts, ask) }
+                if brought.len_linear() != 0 { made = bench.read_window(ask, seek, seen, given, MapFiles { coming: .Some(brought[0]), ..files }) }
             }
-            if map.base.gives_way(way) { return MapDone.with(ticket, .Ahead(false)).and_pictures(move brought) }
+            if made.timed_out || map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)).and_pictures(move brought) }
             made.ask.is_unseen = false
-            made.seek = seek
             if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
             MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
         }
@@ -510,7 +508,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             let ask = map.windows.land_combat.host.WindowAsk { tactics: false, ..map.windows.land_combat.host.WindowAsk.unseen(selection, seen.style.nato) }
             let rosters = if kind == .Air { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
             bench.layouts.fit(given.world.basis().interface, seen.extent)
-            let ours = map.windows.land_combat.host.WindowGiven { way: files.way, ..window_given(seen, rosters, for_windows(given, bench.layouts), files) }
+            let ours = window_given(seen, rosters, for_windows(given, bench.layouts), files)
             let made = bench.windows.read(ours, files.scripts, ask)
             if files.marks is .Some(own) { own.at({ => "map window ahead: ${bench.took()}" }) }
             if map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)) }
@@ -685,19 +683,30 @@ fn click_told(move ask: map.input.clicks.ClickAsk, at: record.file.RunHour, give
 }
 fn card_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.MapGiven, files: MapFiles) -> map.cards.CardGiven from { seen, rosters, given, files } {
     map.cards.CardGiven {
-        on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, rules: files.rules, scripts: files.scripts, rosters, style: seen.style, way: files.card_deadline
+        on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, rules: files.rules, scripts: files.scripts, rosters, style: seen.style, way: files.way
     }
 }
 fn window_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.MapGiven, files: MapFiles) -> map.windows.land_combat.host.WindowGiven from { seen, rosters, given, files } {
     map.windows.land_combat.host.WindowGiven {
         on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, engagements: seen.engagements
         // Who looks and what he sees was copied for this hour, and nobody knows how long it stays.
-        settled: record.hour.Held.at(seen.moment.at.hour), rosters, rules: files.rules, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming, way: files.card_deadline
+        settled: record.hour.Held.at(seen.moment.at.hour), rosters, rules: files.rules, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming, way: files.way
     }
 }
 fn read_names(seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> map.windows.controls.SearchIndex needs { MapWorking } fails { map.hour.Withheld } {
     let sprites = given.world.sprites()?
     map.windows.controls.SearchIndex.read(map.windows.controls.SearchGiven { on: files.source.on, kept: files.kept, moment: seen.moment, world: given.world, viewer: seen.viewer, flags: sprites.small_flags, folding: files.folding })
+}
+/// A window travelling with a picture reads the same rows as one just opened.
+fn MapBench.read_window(mut bench: MapBench, ask: map.windows.land_combat.host.WindowAsk, seek: u64, seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> map.windows.land_combat.host.WindowHour needs { MapWorking } {
+    let begun = std.perf.now_ns()
+    let rosters = if ask.selection is .AirRegion(_) | .Raid(_) | .RaidReport(_) { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
+    bench.layouts.fit(given.world.basis().interface, seen.extent)
+    let made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), files), files.scripts, ask)
+    made.seek = seek
+    made.elapsed_ns = std.perf.now_ns().saturating_sub(begun)
+    made.timed_out = map.base.gives_way(files.way)
+    made
 }
 fn MapBench.read_card(mut bench: MapBench, ask: CardAsk, seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> CardMade needs { MapWorking } {
     // A card that tells of losses in the air reads the list by itself.

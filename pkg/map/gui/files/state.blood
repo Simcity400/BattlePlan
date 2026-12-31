@@ -25,6 +25,8 @@ pub struct Control {
     pub position: Option<[i32; 2]>
     /// The country of a masked shield, by its place in the atlas of flags.
     pub shield: Option<i32>
+    /// The window already chose its flag at its own hour. Draw the texture inside the shield.
+    pub resolved_shield: bool = false
     pub checked: Option<bool>
     pub enabled: Option<bool>
     /// Whether flags in its text are named by their whole keys.

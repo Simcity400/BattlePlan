@@ -352,7 +352,7 @@ fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, 
         return .None
     }
     let measured = info.measured()
-    if control.texture is .Some(texture) { measured = Measured { texture: texture.size, frames: 1, vertical: false, kind: .Plain } }
+    if !control.resolved_shield && control.texture is .Some(texture) { measured = Measured { texture: texture.size, frames: 1, vertical: false, kind: .Plain } }
     let sized = if control.tile_size is .Some(_) { control.tile_size } else { walk.sized }
     let extent = effective_extent(measured, sized, own.scale)
     let offset: [i32; 2] = match own.centre {
@@ -443,7 +443,11 @@ fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, 
             let (hx, hy) = ((ow - mw) * 0.5f32, (oh - mh) * 0.5f32)
             let bottom = y + oh
             walk.out.read_flags = true
-            let flag = Pictures.shield_flag<P>(sight.pictures, small, control.shield ?? 0) catch { NoFlag { why } => fail refusal(holder.path, .MissingInput, why) }
+            let flag: Option<(PictureId, [f32; 4])> = if control.resolved_shield && control.texture is .Some(texture) {
+                .Some(texture.shield_cell())
+            } else {
+                Pictures.shield_flag<P>(sight.pictures, small, control.shield ?? 0) catch { NoFlag { why } => fail refusal(holder.path, .MissingInput, why) }
+            }
             if flag is .Some((picture, flag_coords)) {
                 let flagged: PartKind = .MaskedFlag { sprite, flag: picture, flag_coords, rect: [x + hx, bottom + 1.0f32 - (mh + hy), mw, mh], native_origin: [x, bottom] }
                 walk.push_part(holder.known, flagged, own.clip, color, sight.kept(shading, object, state))

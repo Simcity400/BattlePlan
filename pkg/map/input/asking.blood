@@ -65,6 +65,11 @@ fn LiveMap.show_input(mut own: LiveMap, shown: Option<Shown>) {
     }
     let names: Option<(record.file.RunHour, u32)> = if goes_on && shown is .Some(now) && now.viewer is .Some(viewer) { .Some((now.at, viewer)) } else { .None }
     own.over[0].controls.follow_names(names)
+    if own.shown is .Some(before) && shown is .Some(now) && now.at.hour < before.at.hour {
+        for window in mut own.over[0].windows { window.grown() }
+    }
+    // A window sliding out still carries its old rows.
+    for window in mut own.over[0].windows { window.let_go() }
     own.shown = shown
     if own.clicked is .Some(held) && held.place is .Some(_) && own.question() is .Some(now) { own.clicked = .Some(HeldClick { ask: held.ask.clone(), place: held.place, question: now }) }
 }
@@ -152,6 +157,9 @@ fn LiveMap.hour_stands(own: LiveMap, held: map.view.Held) -> bool { !(own.at is 
 /// Whether somebody waits for what he has clicked, its window or the list of a raid.
 /// A command asking for a picture waits for the entrance too. The workers can resume as soon as the data arrives.
 pub fn LiveMap.awaits_click(own: LiveMap, picture: bool = false) -> bool {
+    // ask_next skips clicks and windows on a picture we are leaving. Let the new hour run
+    // so they can be answered. A request for a settled picture still waits for them.
+    if !picture && own.view_[0].leaves_hour() { return false }
     // The frame limit can leave the button release for the next map picture.
     if picture && own.ear.changes.any({ change => change.button.is_some() && !change.is_down }) { return true }
     if own.clicked is .Some(_) && !own.awaits_offers() { return true }
@@ -596,10 +604,7 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
         }
         .Card(made) => own.card.take(ticket, move made)
         .Pointer(told_) => own.take_pointer(move told_)
-        .Window(made) => if made.designs.is_empty() {
-            let slot = window_of(made.ask.selection)
-            own.over[0].windows[slot].offer(move made)
-        } else { own.designs = made.designs.clone() }
+        .Window(made) => own.offer_window(move made)
         .Names(index) => own.offer_names(move index)
         // Somebody wanted the lane: it is written another time.
         .Ahead(is_whole) => if !is_whole { own.ahead_with = .None }
