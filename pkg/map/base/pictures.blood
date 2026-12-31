@@ -28,11 +28,11 @@ priv fn quoted_list(names: Vec<str>) -> str {
 }
 
 /// A picture of the map, or a black, see-through one where the game itself would bind none.
-/// `from`: the file that it was made of in the end, which another one may stand above that can't be read. None where nobody can say, and for one that nobody can read.
+/// `from`: the file that it was made of in the end, which another one may stand above that can't be read. Nobody knows it of one that can't be read.
 pub struct MapPicture {
     pub image: content.image.Texture
     pub unbound: bool
-    pub from: Option<content.layers.MadeOf> = .None
+    pub from: content.layers.State = content.layers.NOBODY_KNOWS
 }
 
 /// A picture of the map as it is shown: with a visual mod's own picture, or else as the recorded files have it, where one that the

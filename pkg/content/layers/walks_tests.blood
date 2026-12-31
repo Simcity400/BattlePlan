@@ -121,7 +121,7 @@ test "two stacks have the same file only where neither has another one above it,
         let (modded, _) = gather(GatherOptions { game_dir: game.clone(), user_dir: "$root/modded", cache_dir: "", dlc_order: .None })?
         errdefer { let _ = modded.close() }
         put("$game/map/terrain/later.dds", "written behind both of them")?
-        let same: Vec<bool> = [if content.layers.textures.made_of(plain.layers(), "map/terrain/$name.dds") is .Some(a) && content.layers.textures.made_of(modded.layers(), "map/terrain/$name.dds") is .Some(b) { a.is_same(b) } else { false } for name in ["both", "above", "later", "nobody"]]
+        let same: Vec<bool> = [content.layers.textures.made_of(plain.layers(), "map/terrain/$name.dds").is_same(content.layers.textures.made_of(modded.layers(), "map/terrain/$name.dds")) for name in ["both", "above", "later", "nobody"]]
         let _ = plain.close()
         let _ = modded.close()
         assert same == [true, false, false, false]

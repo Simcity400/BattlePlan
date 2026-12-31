@@ -34,18 +34,18 @@ struct Asked { sees: Sees, draws: bool, question: Question }
 /// An answer by a digest of what the files hold, where their bytes were compared, and by the size and dates of an installed file. Neither where
 /// nobody can say.
 @derive(Copy, Eq, content.kept.Keep)
-struct State { bytes: Option<[u8; 32]>, dated: Option<[u8; 32]> }
+pub struct State { bytes: Option<[u8; 32]>, dated: Option<[u8; 32]> }
 @derive(Eq, content.kept.Keep)
 struct Answered { asked: Asked, state: State }
 
-const NOBODY_KNOWS: State = State { bytes: .None, dated: .None }
+pub const NOBODY_KNOWS: State = State { bytes: .None, dated: .None }
 priv fn told_state(kind: str, text: [u8]) -> State {
     let all = std.hash.Blake3.new()
     push_field(mut all, kind)
     push_field(mut all, text)
     State { bytes: .Some(all.finish()), dated: .None }
 }
-fn State.is_same(own: State, other: State) -> bool {
+pub fn State.is_same(own: State, other: State) -> bool {
     if own.bytes is .Some(a) && other.bytes is .Some(b) { return a == b }
     own.dated is .Some(a) && other.dated is .Some(b) && a == b
 }
@@ -420,30 +420,25 @@ priv fn Answering.file_asked(own: Answering, asked: Asked) -> Option<Hit> needs 
         _ => .None
     }
 }
-/// Which file something was made of: by what it holds where a digest of that is known, and by where it lies and its size and dates. Of the same file two readers make the same.
-@derive(Copy, Eq)
-pub struct MadeOf { priv bytes: Option<[u8; 32]>, priv place: Option<[u8; 32]> }
-pub fn MadeOf.is_same(own: MadeOf, other: MadeOf) -> bool {
-    if own.bytes is .Some(a) && other.bytes is .Some(b) { return a == b }
-    own.place is .Some(a) && other.place is .Some(b) && a == b
-}
-/// The file that these layers answer with, as it was when they were mounted: a read fails where it is another one since. None where there is none, or nobody can say.
-pub fn Layers.made_of(layers: Layers, path: str) -> Option<MadeOf> needs { content.Reading } {
-    let found = (try find(layers, sanitize(std.bytes.of_str(path))?, false)).ok()?
-    let hit = found?
-    if hit.fact is .Some(file) { return .Some(MadeOf { bytes: .Some(layers.mount.packs[0].pieces[file.to_u64()].digest), place: .None }) }
+/// The file that these layers answer with, as it was when they were mounted: a read fails where it is another one since. By what it holds where a digest of
+/// that is known, and by where it lies and its size and dates, so that two stacks say the same of the same file.
+pub fn Layers.made_of(layers: Layers, path: str) -> State needs { content.Reading } {
+    let .Some(name) = sanitize(std.bytes.of_str(path)) else { return NOBODY_KNOWS }
+    let .Ok(.Some(hit)) = (try find(layers, name, false)) else { return NOBODY_KNOWS }
+    if hit.fact is .Some(file) { return State { bytes: .Some(layers.mount.packs[0].pieces[file.to_u64()].digest), dated: .None } }
     let layer: view Layer = layers.mount.layers[hit.layer]
-    let file = layer.inventory.member(hit.member?)
+    let .Some(member) = hit.member else { return NOBODY_KNOWS }
+    let file = layer.inventory.member(member)
     let stamp = match layer.source { .Archive(_) => layer.inventory.stamp, .Folder(_) => file.stamp }
-    let place: Option<[u8; 32]> = .None
+    let dated: Option<[u8; 32]> = .None
     if stamp is .Some(date) {
         let named = std.hash.Blake3.new()
         push_field(mut named, layer.path())
         push_field(mut named, hit.path)
         push_stamp(mut named, date)
-        place = .Some(named.finish())
+        dated = .Some(named.finish())
     }
-    .Some(MadeOf { bytes: if file.covered && layer.hashed { .Some(file.digest) } else { .None }, place })
+    State { bytes: if file.covered && layer.hashed { .Some(file.digest) } else { .None }, dated }
 }
 /// Whether that file is still as it was then.
 pub fn Layers.is_unwritten(layers: Layers, path: str) -> bool needs { content.Reading } {

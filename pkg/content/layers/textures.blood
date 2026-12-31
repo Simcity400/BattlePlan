@@ -89,9 +89,9 @@ pub fn locate_texture(layers: content.layers.Layers, name: [u8]) -> Result<(str,
     .Err(.Missing(tried))
 }
 /// The file that `texture` would read for it, if nobody has written it since these layers were mounted: which of a name's endings there is is asked here and nowhere else.
-pub fn made_of(layers: content.layers.Layers, name: str) -> Option<content.layers.MadeOf> needs { content.Reading } {
-    let .Ok(.Ok((path, _))) = (try locate_texture(layers, std.bytes.of_str(name))) else { return .None }
-    if layers.is_unwritten(path) { layers.made_of(path) } else { .None }
+pub fn made_of(layers: content.layers.Layers, name: str) -> content.layers.State needs { content.Reading } {
+    let .Ok(.Ok((path, _))) = (try locate_texture(layers, std.bytes.of_str(name))) else { return content.layers.NOBODY_KNOWS }
+    if layers.is_unwritten(path) { layers.made_of(path) } else { content.layers.NOBODY_KNOWS }
 }
 /// The texture a name stands for; `max_texels` bounds the picture.
 pub fn texture(layers: content.layers.Layers, name: [u8], decode: content.image.Decode, max_texels: Option<u64>) -> Result<Texture, NoTexture> needs { content.Reading } fails { content.Failure } {

@@ -12,7 +12,7 @@ pub struct Relief {
     /// By `Paint` whether it is another map's, which gives it back (`LoadGiven.ground`).
     lent: Vec<bool> = []
     /// By `Paint` the file that it was made of, for those that are files.
-    made_of: Vec<Option<content.layers.MadeOf>> = []
+    made_of: Vec<content.layers.State> = []
 }
 
 /// A picture of the ground. The first ones are files of the game, in the order in which the Rust app reads them.
@@ -187,9 +187,9 @@ priv fn LoadGiven.lent_paints(given: LoadGiven) -> Vec<Option<Painted>> needs { 
     let here = given.basis.layers().presentation()
     for at in 0..PAINT_FILES {
         let paint: Paint = std.arena.Ordinal.of(at)
-        let .Some(made) = there.relief.made_of[at] else { continue }
-        let .Some(first) = content.layers.textures.made_of(here, if paint == .Slopes { SLOPES } else { paint.path(given.basis.texture_quality) }) else { continue }
-        if made.is_same(first) { out[at] = .Some(.Shown { picture: there.relief.pictures[at], is_flat: paint == .Reflection && !there.relief.reflection_is_cube, from: .Some(made) }) }
+        let made = there.relief.made_of[at]
+        let first = content.layers.textures.made_of(here, if paint == .Slopes { SLOPES } else { paint.path(given.basis.texture_quality) })
+        if made.is_same(first) { out[at] = .Some(.Shown { picture: there.relief.pictures[at], is_flat: paint == .Reflection && !there.relief.reflection_is_cube, from: made }) }
     }
     out
 }
@@ -263,14 +263,14 @@ priv fn LoadGiven.same_land(given: LoadGiven) -> (bool, bool) {
 /// What a thread made of one paint.
 enum Painted {
     /// On the card. `is_flat` is a picture of one side that the game does bind.
-    Shown { picture: map.base.CardPicture, is_flat: bool, from: Option<content.layers.MadeOf> }
+    Shown { picture: map.base.CardPicture, is_flat: bool, from: content.layers.State }
     Unread(content.Failure)
     Unsent(wgpu.CardFault)
 }
 
 /// What the file of a paint says, before it lies on the card.
-enum PaintFile { Picture(map.base.MapPicture), Slopes(map.base.SlopeLevels, Option<content.layers.MadeOf>) }
-fn PaintFile.from(file: PaintFile) -> Option<content.layers.MadeOf> { match file { .Picture(read) => read.from, .Slopes(_, from) => from } }
+enum PaintFile { Picture(map.base.MapPicture), Slopes(map.base.SlopeLevels, content.layers.State) }
+fn PaintFile.from(file: PaintFile) -> content.layers.State { match file { .Picture(read) => read.from, .Slopes(_, from) => from } }
 fn read_paint(layers: content.layers.Layers, decode: content.image.Decode, quality: u8, paint: Paint) -> PaintFile needs { content.Reading } fails { content.Failure } {
     if paint != .Slopes { return .Picture(map.base.read_map_picture(layers, paint.path(quality), decode, paint.source().2)?) }
     let read = layers.artwork(SLOPES) { stack => try content.map.terrain_images.read_world_normal_told(stack, decode) }

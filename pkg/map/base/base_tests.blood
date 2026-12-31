@@ -405,7 +405,6 @@ priv fn mount_of(root: str, name: str) -> content.layers.Mount needs { content.R
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/$name", cache_dir: "", dlc_order: .None })?
     mount
 }
-priv fn is_one(a: Option<content.layers.MadeOf>, b: Option<content.layers.MadeOf>) -> bool { if a is .Some(own) && b is .Some(other) { own.is_same(other) } else { false } }
 
 test "a picture says which file it was made of behind a broken one that stands above, so nobody takes another campaign's for his own" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
@@ -430,8 +429,8 @@ test "a picture says which file it was made of behind a broken one that stands a
         let _ = north.close()
         let _ = south.close()
         // Both would read the broken one first, and it is the same: by that alone the one map would take the other one's colours.
-        assert is_one(first[0], first[1])
-        assert made.from is .Some(_) && other.from is .Some(_) && !is_one(made.from, other.from) && !is_one(made.from, first[1])
+        assert first[0].is_same(first[1])
+        assert made.from.is_same(made.from) && other.from.is_same(other.from) && !made.from.is_same(other.from) && !made.from.is_same(first[1])
     }
 }
 
@@ -448,8 +447,8 @@ test "of a name with several endings the file counts that is read, not the one t
         errdefer { let _ = north.close() }
         let south = mount_of(root, "south")?
         errdefer { let _ = south.close() }
-        let same = [is_one(content.layers.textures.made_of(north.layers(), "map/$name.bmp"), content.layers.textures.made_of(south.layers(), "map/$name.bmp")) for name in ["both", "slopes"]]
-        let asked = is_one(north.layers().made_of("map/slopes.bmp"), south.layers().made_of("map/slopes.bmp"))
+        let same = [content.layers.textures.made_of(north.layers(), "map/$name.bmp").is_same(content.layers.textures.made_of(south.layers(), "map/$name.bmp")) for name in ["both", "slopes"]]
+        let asked = north.layers().made_of("map/slopes.bmp").is_same(south.layers().made_of("map/slopes.bmp"))
         let _ = north.close()
         let _ = south.close()
         assert same == [true, false] && asked
