@@ -133,7 +133,10 @@ linear struct Maps {
     led_at: f64 = NOBODY_LED
     /// The campaign is ahead of the hours that the map holds, which shows its last picture until they are there. `newer_from`: a newer state is not read before that, because the last try came to nothing.
     is_behind: bool = false
+    /// Saves in the mods' folders are taken into the map that stands (`follow_map_files`).
     watches_mods: bool = false
+    /// Its files were read without comparing them, and nobody has said yet that they are the campaign's: if they are others it can tell nothing, and is read once more.
+    is_unvouched: bool = false
     replacing: Option<u64> = .None
     /// Since when, where it is the map of another recording of the same campaign: that one is read only now, and not beside the map before.
     file_from: Option<f64> = .None
@@ -328,6 +331,7 @@ fn App.tell_finding(mut a: App, mount: content.layers.Mount) {
         return
     }
     a.own.maps.has_finding = false
+    if mount.untold() is .None { a.own.maps.is_unvouched = false }
     if a.own.maps.live.is_empty() { return }
     a.own.maps.live[0].files_compared()
     a.clock.is_due = true
@@ -335,6 +339,15 @@ fn App.tell_finding(mut a: App, mount: content.layers.Mount) {
 /// The card was lost while this load was being read, and a film still wants the map: what was made ahead lies on that card, so the load begins anew. A map that only its window wanted has failed with the card
 /// (`App.lose_map`).
 fn Maps.begin_anew_if_lost(mut maps: Maps, load: u64) { if maps.is_card_lost && maps.load == load && maps.is_used() { maps.load += 1 } }
+/// The same map read once more: it begins where this one stands, whose last picture stays until it is there. One that isn't open yet, or still has its loading plate in the picture, keeps the plate.
+fn Maps.read_again(mut maps: Maps) {
+    if maps.stands() is .Some(now) && !maps.wanted.is_empty() { maps.wanted[0].kept.place = now.drawn_from }
+    let has_plate = maps.live.is_empty() || maps.replacing != .Some(maps.load) && maps.live[0].stands().is_loading
+    maps.load += 1
+    if has_plate { return }
+    maps.replacing = .Some(maps.load)
+    maps.file_from = .None
+}
 fn App.wants_load(a: App, load: u64) -> bool { a.own.maps.load == load && a.own.maps.is_used() }
 
 // What the state asks for.
