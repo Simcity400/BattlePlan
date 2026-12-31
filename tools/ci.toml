@@ -349,6 +349,14 @@ inputs = ["pkg/**/*.blood", "apps/**/*.blood", "tools/check-ui-copy.py", "tools/
 command = ["{python}", "tools/check-ui-copy.py"]
 
 [[job]]
+name = "unread"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["pkg/**/*.blood", "apps/**/*.blood", "pkg/record/file/unread.txt", "tools/blood/unread.py"]
+command = ["{python}", "tools/blood/unread.py"]
+
+[[job]]
 name = "unread-family-styles"
 group = "linux"
 tier = "check"
