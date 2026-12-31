@@ -224,7 +224,7 @@ pub fn Facts.read_with(layers: content.layers.Layers, before: ReadBefore, rules:
     let facts = Facts.none()
     facts.leave_out(dear)
     let keys: Option<Keys> = .None
-    let first = std.tasks.par_map_dynamic(FIRST, 1) { piece => read_first(layers, piece, before) }
+    let first = std.tasks.par_map_dynamic(FIRST, content.read_in_a_row(FIRST.len())) { piece => read_first(layers, piece, before) }
     for found in move first {
         match move found {
             .Keys(own) => { keys = .Some((move own)?) }
@@ -240,7 +240,7 @@ pub fn Facts.read_with(layers: content.layers.Layers, before: ReadBefore, rules:
     let known = own.known(before, rules)?
     let pieces = pieces_of(dear)
     for piece in SECOND { pieces.push(piece) }
-    let second = std.tasks.par_map_dynamic(pieces, 1) { piece => read_second(layers, piece, known) }
+    let second = std.tasks.par_map_dynamic(pieces, content.read_in_a_row(pieces.len())) { piece => read_second(layers, piece, known) }
     for found in move second { facts.take(move found)? }
     if counted { facts.counts = .Some(known.names.counts.clone()) }
     facts.buildings = if known.buildings is .Some(buildings) { part_of(try buildings_of(layers, buildings, known.defines)) } else { Part.refused("the building definitions were not read") }
@@ -275,7 +275,8 @@ priv fn Facts.leave_out(mut facts: Facts, dear: u64) {
 pub fn Facts.read_more(mut facts: Facts, layers: content.layers.Layers, before: ReadBefore, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, dear: u64) needs { content.Reading, lua.Native } fails { content.Failure } {
     let own = keys_of(layers, before)?
     let known = own.known(before, rules)?
-    let more = std.tasks.par_map_dynamic(pieces_of(dear), 1) { piece => read_second(layers, piece, known) }
+    let pieces = pieces_of(dear)
+    let more = std.tasks.par_map_dynamic(pieces, content.read_in_a_row(pieces.len())) { piece => read_second(layers, piece, known) }
     for found in move more { facts.take(move found)? }
 }
 /// Looks up what the entries of all scripted triggers and tag aliases are. Everything else has to be there.

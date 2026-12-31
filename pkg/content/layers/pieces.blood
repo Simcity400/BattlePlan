@@ -88,8 +88,11 @@ fn Mount.wait(mount: Mount, move one: Waiting) needs { sys.files.Native } {
 /// As much as the hours of the map leave (`map.view.ROOM_BESIDE`).
 priv const ROOM_LEFT: u64 = 200 << 20
 /// A first opening has some 100 MB waiting, for nobody but the next one. Where the system would not promise much more all of it is let go, and the next opening makes it anew: an allocation that is refused ends the program.
-fn Mount.has_room_to_wait(mount: Mount) -> bool needs { sys.files.Native } {
-    if sys.files.memory_fits(ROOM_LEFT) { return true }
+fn Mount.has_room_to_wait(mount: Mount) -> bool needs { sys.files.Native } { mount.has_room(ROOM_LEFT) }
+/// The same before it is written: for that the installed files are mounted beside a recording's, and the words of the game's program are looked for.
+pub fn Mount.has_room_to_keep(mount: Mount) -> bool needs { sys.files.Native } { mount.has_room(2 * ROOM_LEFT) }
+priv fn Mount.has_room(mount: Mount, bytes: u64) -> bool needs { sys.files.Native } {
+    if sys.files.memory_fits(bytes) { return true }
     let _ = mount.pieces.held.with { mut held => (std.mem.replace(mut held.waiting, []), std.mem.replace(mut held.deferred, [])) }
     false
 }
@@ -442,7 +445,7 @@ priv fn Mount.write_waiting(mount: Mount, clear_made: bool) -> Vec<str> needs { 
         held.live_stamps = Map.new()
         held.folder_same = Map.new()
     }
-    let _ = mount.has_room_to_wait()
+    let _ = mount.has_room_to_keep()
     mount.settle_deferred()
     let waiting: Vec<Waiting> = mount.pieces.held.with { mut held =>
         if clear_made { held.made = [] }
