@@ -349,6 +349,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
         }
         move pending
     }
+    let is_of_save = still.revision_for == .Some(signs.load)
     still.revision_for = .None
     let windows = std.mem.replace(mut still.revision_windows, .None)
     match move read.try_recv() {
@@ -409,15 +410,14 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                 if !a.exits && a.wants_load(signs.load) {
                     if start.is_some() || ask.source is .Recorded(_, _) { a.own.maps.start_flags = move flags }
                     if start is .Some(info) { let _ = a.act(.Start(.Read(info.clone()))) }
+                    // A save read into the map that stands goes on without a load.
+                    a.own.maps.is_unvouched = !is_of_save && still.base[0].basis.mount.untold() is .Some(_)
                     ran_parts = a.rounds(around, shades, still.base, passes, still.lookups, mut still.parts, mut still.benches, mut still.left, mut still.notes, mut own, signs, still.revisions)
                     if signs.has_revision.load(.Acquire) && a.wants_load(signs.load) {
-                        if a.own.maps.stands() is .Some(now) && !a.own.maps.wanted.is_empty() { a.own.maps.wanted[0].kept.place = now.drawn_from }
-                        a.own.maps.load += 1
+                        a.own.maps.read_again()
                         still.revision_for = .Some(a.own.maps.load)
                         // Before `close_live`.
                         if !a.own.maps.live.is_empty() { still.revision_windows = .Some(a.own.maps.live[0].open_windows()) }
-                        a.own.maps.replacing = still.revision_for
-                        a.own.maps.file_from = .None
                     } else {
                         while move still.revisions.try_recv() is .Ok(old) { old.discard(shades.store) }
                     }
