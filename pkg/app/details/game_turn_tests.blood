@@ -9,7 +9,7 @@ priv fn a_game_window(kind: Kind, subject: str, number: u64) -> Held {
     held.games = [app.details.games.GameHeld.of(kind, subject, 50, false)]
     held
 }
-priv fn shown_of_app() -> settings.details.Shown { settings.details.Shown { recording: settings.campaigns.RecordingId { text: "r" }, revision: "v1", branch: 1 } }
+priv fn shown_of_app() -> settings.details.Shown { settings.details.Shown { recording: settings.campaigns.RecordingId { text: "r" }, revision: "v1", branch: 1, origin: "o" } }
 priv fn asked_of_app(kind: Kind, subject: str) -> settings.details.Opening {
     settings.details.Opening {
         endpoint: kind.window(), subject: subject.clone(), title: kind.title(), from: .Map, source: .None, size: kind.size(), fit: kind.fit(), shown: shown_of_app(), hour: 5, stamp: 0, parent: .None, pauses: false, clock: .Fixed

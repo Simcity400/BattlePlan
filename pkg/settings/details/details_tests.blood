@@ -18,6 +18,17 @@ test "a window closes with those that were opened from it and the clock goes on"
     let closed = details.step(.Close(DetailId { number: 1 }))?
     assert closed.len() == 2 && closed[1] is .Resume && details.kind() == "closed"
 }
+test "a window goes with its file, also when another file of the same campaign is shown, and stays when its own has grown" {
+    let details = Details.new()
+    let first = shown(1)
+    let _ = details.follow(first)?
+    let _ = details.step(.Open(opening("a", .None)))?
+    let grown = first.clone() ?? fail settings.machine.Undone.NotNow
+    grown.revision = "v2"
+    assert details.follow(.Some(grown.clone()))?.is_empty() && details.windows().len() == 1
+    let other = Shown { origin: "another file", ..grown }
+    assert details.follow(.Some(other))?.len() == 1 && details.windows().is_empty()
+}
 test "a window that waits stops nothing and takes no keyboard" {
     let details = Details.new()
     let _ = details.follow(shown(1))?

@@ -42,18 +42,20 @@ pub struct Shown {
     pub revision: str
     pub branch: u64
     @game.json.Serde(default: true, leave_out: true) pub other: Option<settings.campaigns.Role> = .None
+    /// Which file of the campaign (`Recording.origin`): it can have several, whose countries and histories have numbers of their own.
+    @game.json.Serde(default: true, leave_out: true) pub origin: str = ""
 }
 pub fn Shown.matches(bound: Shown, now: Option<settings.campaigns.Shown>) -> bool {
-    now is .Some(own) && bound.branch == own.branch.id && bound.recording == own.recording.id && bound.revision == own.recording.revision
+    now is .Some(own) && bound.branch == own.branch.id && bound.recording == own.recording.id && bound.origin == own.recording.origin && bound.revision == own.recording.revision
 }
 /// Whether both are about the same history, also when the recorder has laid the file anew between them.
-pub fn Shown.is_same_history(own: Shown, other: Shown) -> bool { own.recording == other.recording && own.branch == other.branch && own.other == other.other }
+pub fn Shown.is_same_history(own: Shown, other: Shown) -> bool { own.recording == other.recording && own.origin == other.origin && own.branch == other.branch && own.other == other.other }
 pub fn Shown.reads(bound: Shown) -> settings.pages.Reads { if bound.other is .Some(role) { .Role(role) } else { .Shown } }
-pub fn Shown.of(now: settings.campaigns.Shown) -> Shown { Shown { recording: now.recording.id.clone(), revision: now.recording.revision.clone(), branch: now.branch.id } }
+pub fn Shown.of(now: settings.campaigns.Shown) -> Shown { Shown { recording: now.recording.id.clone(), revision: now.recording.revision.clone(), branch: now.branch.id, origin: now.recording.origin.clone() } }
 /// Whether the same is shown as before.
 pub fn is_still(before: Option<Shown>, now: Option<settings.campaigns.Shown>) -> bool {
     let .Some(own) = now else { return before.is_none() }
-    before is .Some(held) && held.branch == own.branch.id && held.recording == own.recording.id && held.revision == own.recording.revision
+    before is .Some(held) && held.branch == own.branch.id && held.recording == own.recording.id && held.origin == own.recording.origin && held.revision == own.recording.revision
 }
 @derive(Copy, Eq, game.json.Serde)
 pub enum Fit { Anchored, Centred, Popup }
@@ -360,7 +362,7 @@ pub fn Details.follow_compared(mut details: Details, campaigns: settings.campaig
     for window in mut details.windows {
         let .Some(role) = window.shown.other else { continue }
         let now = campaigns.shown_in(role)
-        if now is .Some(shown) && window.shown.recording == shown.recording.id && window.shown.branch == shown.branch.id {
+        if now is .Some(shown) && window.shown.recording == shown.recording.id && window.shown.origin == shown.recording.origin && window.shown.branch == shown.branch.id {
             if window.shown.revision != shown.recording.revision { window.shown.revision = shown.recording.revision.clone() }
         } else { stale.push(window.id) }
     }

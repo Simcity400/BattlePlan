@@ -1620,7 +1620,7 @@ priv const CUTOFFS: map.layers.run.Limits = map.layers.run.Limits {
 /// The hours of an open map, as a load reads them.
 priv fn App.map_hours(mut a: App) -> StillHours needs { record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotStarted } {
     let hours = saved_map_hours(a.own.held[0].campaign, a.own.maps)?
-    if a.state.campaigns().shown() is .Some(shown) { a.own.maps.loaded_of = .Some(shown.recording.id.clone()) }
+    if a.state.campaigns().shown().is_some() { a.own.maps.loaded_of = a.state.shown_on_map() }
     move hours
 }
 fn saved_map_hours(own: campaign.open.Campaign, maps: Maps) -> StillHours needs { record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotStarted } {

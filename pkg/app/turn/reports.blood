@@ -1,15 +1,18 @@
-/// Report dismissals belong to the viewing session. The recording ID survives a refresh or a change of path.
+/// Report dismissals belong to the viewing session and to one file: another one of the same campaign has other battles under the same numbers. They survive that it grows or is moved.
 namespace app.turn
 
 struct ReportHistory {
-    recording: settings.campaigns.RecordingId
+    file: settings.map.Showing
     branch: u64
     playhead: Option<i32> = .None
     map_hour: Option<i32> = .None
     cleared: map.counters.naval.Dismissals = map.counters.naval.Dismissals.new()
 }
-fn Maps.history_of(maps: Maps, recording: settings.campaigns.RecordingId, branch: u64) -> Option<u64> {
-    maps.reports.find_index({ own => own.branch == branch && own.recording == recording })
+/// The file has grown or lies elsewhere: either alone still tells it, both together no more.
+priv fn ReportHistory.follow_file(mut history: ReportHistory, recording: settings.campaigns.Recording) {
+    if !history.file.is_from(recording) { return }
+    if history.file.path != recording.path { history.file.path = recording.path.clone() }
+    if history.file.revision != recording.revision { history.file.revision = recording.revision.clone() }
 }
 fn Maps.put_reports_back(mut maps: Maps) {
     if maps.on_map is .Some(at) {
@@ -19,8 +22,8 @@ fn Maps.put_reports_back(mut maps: Maps) {
 }
 fn Maps.lend_reports(mut maps: Maps, branch: u64, hour: i32) {
     let .Some(loaded) = maps.loaded_of else { return }
-    let at = maps.history_of(loaded, branch) ?? maps.reports.len()
-    if at == maps.reports.len() { maps.reports.push(ReportHistory { recording: loaded.clone(), branch }) }
+    let at = maps.reports.find_index({ own => own.branch == branch && own.file.is_same_file(loaded) }) ?? maps.reports.len()
+    if at == maps.reports.len() { maps.reports.push(ReportHistory { file: loaded.clone(), branch }) }
     let last = maps.reports[at].map_hour
     maps.reports[at].map_hour = .Some(hour)
     if last is .Some(before) && hour < before { maps.undo_reports(at, hour) }
@@ -30,8 +33,9 @@ fn Maps.lend_reports(mut maps: Maps, branch: u64, hour: i32) {
     let _ = maps.live[0].exchange_reports(move cleared)
     maps.on_map = .Some(at)
 }
-fn Maps.rewind_reports(mut maps: Maps, recording: settings.campaigns.RecordingId, branch: u64, hour: i32) {
-    let .Some(at) = maps.history_of(recording, branch) else { return }
+fn Maps.rewind_reports(mut maps: Maps, recording: settings.campaigns.Recording, branch: u64, hour: i32) {
+    for history in mut maps.reports { history.follow_file(recording) }
+    let .Some(at) = maps.reports.find_index({ own => own.branch == branch && own.file.is_from(recording) }) else { return }
     // The map can be following a battle of its own. A stationary playhead must not undo a later click there.
     let last = maps.reports[at].playhead
     maps.reports[at].playhead = .Some(hour)

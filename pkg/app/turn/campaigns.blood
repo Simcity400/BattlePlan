@@ -53,6 +53,8 @@ fn App.do_campaign(mut a: App, role: settings.campaigns.Role, move effect: setti
         }
         .Repoint { recording, path } => if a.place_of(role) is .Some(at) && a.own.held[at].campaign.campaign_id() == recording.text {
             a.own.held[at].campaign.repoint(path.text)
+            for run in 0..a.own.films.runs.len() { if a.own.films.runs[run].role == role && a.own.films.runs[run].file.recording == recording { a.own.films.runs[run].file.path = path.clone() } }
+            if a.own.maps.loaded_of is .Some(own) && a.state.campaigns().shown_role() == .Some(role) && own.recording == recording { a.own.maps.loaded_of = .Some(settings.map.Showing { path: path.clone(), ..own.clone() }) }
             if a.own.held[at].was_live { a.show_live_hours() }
             let line: Option<record.hour.Line> = if a.line_shown(at) is .Some(own) { .Some(a.own.held[at].campaign.lines[own].clone()) } else { .None }
             a.own.held[at].ask(.Repoint { path: path.text.clone(), line })
