@@ -207,7 +207,7 @@ priv fn Land.attrition(land: Land, hour: KnownHour, unit: record.tables.domains.
     // A row of this kind says why the capture could not tell where the attrition comes from.
     let unread: Vec<record.tables.domains.land.DivisionPanelSourceRow> = told(try frame.between(source_key(6, unit.id, 0), source_key(6, unit.id, std.u32.MAX)))?
     if !unread.is_empty() { fail content.Refused { why: std.text.from_utf8_lossy(unread[0].reason) } }
-    let registry = told(try record.derive.modifiers.Registry.read(frame))?
+    let registry = read_of(land.desk.registry)?
     let owner = if unit.expeditionary_owner.to_i32() > 0 { unit.expeditionary_owner } else { unit.roster_owner }
     let identity = told(try map.base.sight.country_identity(frame, owner))?
     let total = status.attrition_threshold
@@ -309,7 +309,7 @@ priv const FOR_DIVISIONS: u32 = 2
 /// The modifiers of the division's country and of its commander, each with the tree of what they are made of.
 priv fn Land.source_text(land: Land, status: record.tables.domains.land.DivisionStatusRow) -> Told fails { content.Refused } {
     land.desk.definitions.check()?
-    let registry = told(try record.derive.modifiers.Registry.read(land.frame()))?
+    let registry = read_of(land.desk.registry)?
     told(try land.frame().check_complete(.DivisionPanelSources))?
     let .Some(selected) = status.known_panel_source() else { fail content.Refused { why: "selected commander source identity unavailable" } }
     let out = Told { text: "", missing: [] }
