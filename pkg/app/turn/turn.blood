@@ -699,6 +699,8 @@ fn App.next_unseen(a: App) -> Option<f64> {
         if a.state.leaving().is_staying() { next = sooner(next, a.state.update().next_check()) }
         next = sooner(next, app.base.undo_next_due(a.state.frames().state()))
     }
+    // Nothing else wakes a map that stands, and then its memory is filled.
+    if a.may_fill_at_rest() && a.rest_left() > 0.0 { next = sooner(next, .Some(a.rest_left() + app.base.AFTER)) }
     // A playhead that moves is told the time now and then, so that a recording that ends stops there.
     if a.is_hour_moving() { next = sooner(next, .Some(1.0)) }
     next

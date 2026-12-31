@@ -943,6 +943,26 @@ fn App.newer_ask(a: App, hours: StillHours) -> Option<NewerAsk> {
 fn App.wants_held_steps(a: App) -> bool {
     a.is_hour_moving() || a.own.maps.is_for_films || !a.own.films.runs.is_empty()
 }
+/// Up to which hour the memory is filled while time stands: what the speed that is set plays in `PLAYED_FROM_REST`. None while somebody waits for something, and until nobody has touched anything for `RESTS_LONG`. Not for a recording under way: the
+/// game needs the computer.
+fn App.fills_to(a: App, line: record.hour.Line) -> Option<i32> {
+    if line.live || !a.may_fill_at_rest() || a.rest_left() > 0.0 { return .None }
+    let sample = a.state.map_sample()?
+    let hour = sample.hour().to_f64() + a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST
+    .Some(std.num.min(hour.min(2.0e9).to_i64().to_i32(), line.through()))
+}
+/// Behind a jump and behind a play the map rests from then on.
+priv fn App.note_rest(mut a: App) {
+    let at: Option<i32> = if a.is_hour_moving() { .None } else if a.state.map_sample() is .Some(sample) { .Some(sample.hour()) } else { .None }
+    if at is .Some(_) && a.own.maps.rests_at == at { return }
+    a.own.maps.rests_at = at
+    a.own.maps.rests_from = a.clock.now
+}
+fn App.may_fill_at_rest(a: App) -> bool { !a.wants_held_steps() && a.may_hold_hours() && !a.own.maps.live.is_empty() && !a.own.maps.is_parked && !a.awaits_click() && !a.shell.is_down }
+/// How long it is still until time has stood untouched for long enough.
+fn App.rest_left(a: App) -> f64 { (a.shell.by_hand.max(a.own.maps.moved_at).max(a.own.maps.rests_from) + RESTS_LONG - a.clock.now).max(0.0) }
+priv const PLAYED_FROM_REST: f64 = 8.0
+priv const RESTS_LONG: f64 = 1.0
 /// Until the first whole picture was seen, behind a jump until that one is whole, and while a page lacks something (`App.may_hold_hours`), only what the shown hour itself lacks is worked out: a step of the hours takes up to a second, and that picture's flags would stand behind it.
 fn may_begin(due: map.view.HeldDue, may_hold: bool) -> bool { may_hold || due is .Past(_) }
 /// Leave the workers to the requested hour while the hand moves. At rest read only the hour on screen.
@@ -960,6 +980,8 @@ priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first:
     } else if !hours.held.is_holding_deferred() {
         hours.held.defer_holding()
     }
+    let fills = a.fills_to(hours.line)
+    hours.held.fill_at_rest(fills)
     if a.newer_ask(hours) is .Some(newer) { return .Some(.Newer(newer)) }
     if !a.own.films.runs.is_empty() || wants_steps && a.goes_on_from(hours.hand.recording.container.revision()) { hours.held.hold_all() }
     if a.own.maps.is_parked && !a.own.maps.is_for_films { return .None }
@@ -969,7 +991,7 @@ priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first:
     let asks: Vec<map.view.PastAsk> = [own.ask(given, hours.line) for own in looks]
     if a.is_play_beginning() { return .None }
     let due = hours.held.due(source.on, asks, a.own.maps.owes_hours && a.may_hold_hours() && wants_steps)?
-    if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps) { return .None }
+    if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps || fills is .Some(_)) { return .None }
     .Some(match due { .Past(place) => .Past(PastDue { asked_at: .Some(hours.held.hand_hour()), ..looks[place].clone() }), .Step(step) => .Hold(step) })
 }
 /// Whether time plays and the map hasn't taken its first step: somebody makes the hour for it. Whatever is read for other hours, or found out of those before, waits until then, or the user has pressed Play and sees nothing happen for twice as long.
@@ -990,6 +1012,11 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     } else if !source.held.is_holding_deferred() {
         source.held.defer_holding()
     }
+    a.note_rest()
+    let fills = a.fills_to(source.line)
+    source.held.fill_at_rest(fills)
+    // The pictures of a moving view come first, as an answer does.
+    if a.own.maps.moved_at >= a.clock.now { source.held.gives_way() }
     if a.own.maps.is_ending || (a.own.maps.is_parked && !a.own.maps.is_for_films) || signs.is_reading() || signs.news.len() != 0 || signs.newer.len() != 0 || !a.has_picture_to_keep() || !(still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())) { return }
     if a.is_play_beginning() { return }
     let looks = a.hours_looked_at(source.line)
@@ -1002,7 +1029,7 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
         let _ = a.begin_other_step(still, signs, steps, gives_way, wants_steps)
         return
     }
-    if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps) { return }
+    if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps || fills is .Some(_)) { return }
     a.own.maps.owes_hours = due is .Past(_)
     signs.begin_reading()
     match due {

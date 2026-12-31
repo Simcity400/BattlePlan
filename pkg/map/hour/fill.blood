@@ -124,6 +124,17 @@ priv fn PieceNear.has_within(near: PieceNear, hours: Option<i64>, first: i32, la
 /// What is held goes once it is half as far again from the hand as what is read, so that a hand that goes to and fro reads nothing twice.
 priv fn PieceNear.keeps(near: PieceNear, first: i32, last: i32) -> bool { if near.around is .Some(hours) { near.has_within(.Some(hours + hours / 2), first, last) } else { true } }
 fn FillPlan.near_now(plan: FillPlan) -> PieceNear { PieceNear { asked: plan.asked, direction: plan.direction, around: plan.around } }
+/// Whether a piece of it is due while time stands at `asked` and the memory is wanted up to the hour `until`: only what a piece also takes, which goes no farther than `around` (`PieceNear.has`). Else the same step would be due for ever.
+pub fn FillPlan.is_due_at_rest(plan: FillPlan, asked: record.file.RunHour, around: Option<i64>, until: i32) -> bool {
+    if plan.is_done() { return true }
+    if !plan.wants(asked, around) { return false }
+    let last = if plan.around_for(around) is .Some(hours) { std.num.min(until.to_i64(), asked.hour.to_i64() + hours).to_i32() } else { until }
+    plan.lacks_within(asked.hour, last)
+}
+/// Whether something is left that hours from the first up to the last of these need.
+fn FillPlan.lacks_within(plan: FillPlan, first: i32, last: i32) -> bool {
+    plan.left.any({ at => plan.sections[at.to_u64()].first <= last && first <= plan.sections[at.to_u64()].last }) || plan.looks.any({ own => own.first <= last && first <= own.last })
+}
 pub fn FillPlan.around_for(plan: FillPlan, around: Option<i64>) -> Option<i64> { if plan.is_whole_campaign { .None } else { around } }
 
 /// Hours of a run for which no look is held yet.
