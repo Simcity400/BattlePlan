@@ -1402,6 +1402,8 @@ test "Allied Plans hides the previous list until the displayed hour has an answe
     card.take(1, CardMade { tip: map.base.Tooltip { body: "France", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 100, until: 101 } })
     card.follow(under, at, still)
     assert card.is_whole && card.body == "France"
+    card.follow(under, next, still, .Some(0))
+    assert card.body == "France" && card.awaits()
     card.follow(under, next, still)
     assert card.body.is_empty() && card.wanted.len() == 1 && card.awaits()
     card.asked = [CardAsked { ask: .Of(.AlliedPlans), at: next, ticket: 2, still }]
@@ -1412,6 +1414,76 @@ test "Allied Plans hides the previous list until the displayed hour has an answe
     assert card.is_whole && card.body == "No allies"
     card.follow(under, record.file.RunHour { run: 2, hour: 101 }, still)
     assert card.body.is_empty() && card.wanted.len() == 1
+}
+
+test "while the map plays, a card two hours behind keeps the last answer of this play" {
+    let card = CardHeld {}
+    let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }
+    let still = map.windows.land_combat.host.StillStamp {}
+    let first = game.time.month_first_hour(game.time.year_months(1939).0)
+    for step in 0i32..10i32 {
+        let answered = record.file.RunHour { run: 1, hour: first + step }
+        let now = record.file.RunHour { run: 1, hour: answered.hour + 2 }
+        let ticket = step.to_u64()
+        card.asked = [CardAsked { ask: .LandBattle(7), at: answered, ticket, still, seek: 3 }]
+        card.take(ticket, CardMade { tip: map.base.Tooltip { title: "Battle", body: "Losses $step", ..map.base.Tooltip.default() }, held: record.hour.Held.at(answered.hour) })
+        card.follow(under, now, still, .Some(3))
+        assert card.title == "Battle" && card.body == "Losses $step"
+        assert card.awaits() && card.wanted.len() == 1
+    }
+    let paused = record.file.RunHour { run: 1, hour: first + 11 }
+    card.follow(under, paused, still, .Some(4))
+    assert card.title == map.cards.READING && card.body.is_empty()
+    card.follow(under, record.file.RunHour { run: 2, hour: paused.hour }, still, .Some(3))
+    assert card.title == map.cards.READING && card.body.is_empty()
+    card.follow(under, record.file.RunHour { run: 1, hour: first }, still, .Some(3))
+    assert card.title == map.cards.READING && card.body.is_empty()
+    card.follow(under, paused, still)
+    assert card.title == map.cards.READING && card.body.is_empty()
+    card.asked = [CardAsked { ask: .LandBattle(7), at: paused, ticket: 10, still, seek: 3 }]
+    card.take(10, CardMade { tip: map.base.Tooltip { title: "Battle", body: "Losses 11", ..map.base.Tooltip.default() }, held: record.hour.Held.at(paused.hour) })
+    card.follow(under, paused, still)
+    assert card.is_whole && card.title == "Battle" && card.body == "Losses 11"
+}
+
+test "a card keeps the game text as it falls behind and catches up" {
+    let card = CardHeld {}
+    let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }
+    let still = map.windows.land_combat.host.StillStamp {}
+    for step in 0i32..10i32 {
+        let now = record.file.RunHour { run: 1, hour: 100 + step }
+        if step % 2 == 0 {
+            let ticket = step.to_u64()
+            card.asked = [CardAsked { ask: .LandBattle(7), at: now, ticket, still, seek: 3 }]
+            card.take(ticket, CardMade { tip: map.base.Tooltip { title: "Battle", ..map.base.Tooltip.default() }, held: record.hour.Held.at(now.hour) })
+        }
+        card.follow(under, now, still, .Some(3))
+        assert card.title == "Battle" && card.body.is_empty()
+        assert card.is_whole == (step % 2 == 0)
+    }
+}
+
+test "a province drops its previous local time and controller on a jump or load" {
+    let card = CardHeld {}
+    let ask = CardAsk.Of(.Province { province: 3, card: .Location { category: false }, routes: [], units: [], wings: [] })
+    let under = CardUnder { now: .Ask(ask.clone()), rect: [0.0f32; 4], province: .Some(3) }
+    let still = map.windows.land_combat.host.StillStamp {}
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let next = record.file.RunHour { run: 1, hour: 101 }
+    card.asked = [CardAsked { ask: ask.clone(), at, ticket: 1, still }]
+    card.take(1, CardMade { tip: map.base.Tooltip { title: "Noon", body: "France", ..map.base.Tooltip.default() }, held: record.hour.Held.at(at.hour) })
+    card.follow(under, at, still)
+    assert card.title == "Noon" && card.body == "France"
+    card.follow(under, next, still)
+    assert card.title == map.cards.READING && card.body.is_empty() && card.wanted.len() == 1
+    card.asked = [CardAsked { ask: ask.clone(), at: next, ticket: 2, still }]
+    card.follow(under, next, still)
+    assert card.title == map.cards.READING && card.body.is_empty() && card.wanted.is_empty()
+    card.take(2, CardMade { tip: map.base.Tooltip { title: "13:00", body: "Belgium", ..map.base.Tooltip.default() }, held: record.hour.Held.at(next.hour) })
+    card.follow(under, next, still)
+    assert card.title == "13:00" && card.body == "Belgium"
+    card.follow(under, record.file.RunHour { run: 2, hour: next.hour }, still)
+    assert card.title == map.cards.READING && card.body.is_empty() && card.wanted.len() == 1
 }
 
 test "a card stands in the hours that it was read for, and another thing under the pointer has none yet" {
@@ -1430,11 +1502,13 @@ test "a card stands in the hours that it was read for, and another thing under t
     card.take(9, CardMade { tip: map.base.Tooltip { title: "Battle", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 90, until: 110 } })
     card.follow(under, at, still)
     assert card.is_whole && card.title == "Battle" && card.wanted.is_empty()
-    // When pictures have come that its text may lack, and in an hour that it does not stand for, it is shown meanwhile and asked for anew.
+    // New art can improve a current card. A later hour can change the battle itself.
     card.follow(under, at, map.windows.land_combat.host.StillStamp { parts: 2, art: 6 })
     assert !card.is_whole && card.title == "Battle" && card.wanted.len() == 1
+    card.follow(under, record.file.RunHour { run: 1, hour: 109 }, still)
+    assert card.is_whole && card.title == "Battle" && card.wanted.is_empty()
     card.follow(under, record.file.RunHour { run: 1, hour: 110 }, still)
-    assert !card.is_whole && card.title == "Battle" && card.wanted.len() == 1
+    assert !card.is_whole && card.title == map.cards.READING && card.body.is_empty() && card.wanted.len() == 1
     card.show_nothing()
     assert card.title.is_empty() && card.rect is .None && card.wanted.is_empty()
 }

@@ -1,5 +1,5 @@
-/// The card of whatever lies under the pointer. Most are read beside the pictures; until one is there the map shows the one before of the same thing, or says that it reads (Rust: crates/viewer/src/
-/// app.rs, `map_tooltip`, and app/hover_rows.rs).
+/// The card under the pointer. Only continuous playback can keep an earlier
+/// answer while the map reads the one for the displayed hour.
 namespace map.input
 
 /// A card, or what to ask for one. `rect` is what the pointer has to stay on for the card to stay, `province` the province that the card is of.
@@ -32,9 +32,9 @@ struct CardHeld {
 @derive(Copy, Eq)
 struct CardFor { viewer: Option<u32>, fog: bool, style: map.cards.CardStyle }
 /// `still`: how far the still map had come. A card that was made before a small picture of its text was there leaves it out, so it is made again.
-struct CardOf { ask: CardAsk, at: record.file.RunHour, still: map.windows.land_combat.host.StillStamp, made: CardMade, lacks_parts: bool = false }
+struct CardOf { ask: CardAsk, at: record.file.RunHour, seek: u64, still: map.windows.land_combat.host.StillStamp, made: CardMade, lacks_parts: bool = false }
 /// The job that was handed out for one.
-struct CardAsked { ask: CardAsk, at: record.file.RunHour, ticket: u64, still: map.windows.land_combat.host.StillStamp, lacks_parts: bool = false }
+struct CardAsked { ask: CardAsk, at: record.file.RunHour, ticket: u64, still: map.windows.land_combat.host.StillStamp, seek: u64 = 0, lacks_parts: bool = false }
 
 /// Forgets what was made and asked for somebody else.
 fn CardHeld.look_as(mut held: CardHeld, who: CardFor) {
@@ -54,8 +54,9 @@ fn CardHeld.show_nothing(mut held: CardHeld) {
     held.lacks_parts = false
     if !held.refused.is_empty() { held.refused = std.BTreeMap.new() }
 }
-/// Shows the card for what lies under the pointer, and notes what has to be read for it.
-fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour, still: map.windows.land_combat.host.StillStamp) {
+/// Shows the card under the pointer and asks for missing rows. Only forward
+/// play supplies a generation. Each jump starts a different one.
+fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour, still: map.windows.land_combat.host.StillStamp, playing: Option<u64> = .None) {
     held.rect = .Some(under.rect)
     held.province = under.province
     held.wanted.clear()
@@ -68,16 +69,19 @@ fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour
         }
         .Ask(ask) => {
             if !(held.under.len() == 1 && held.under[0] == ask) { held.under = [ask.clone()] }
-            let is_there = !held.made.is_empty() && held.made[0].ask == ask
-            held.lacks_parts = is_there && held.made[0].lacks_parts
-            held.is_whole = is_there && held.made[0].at.run == at.run && held.made[0].made.held.holds(at.hour) && !is_before(held.made[0].still, still)
-            // The Allied Plans button supplies its own title while this hour's list is being read.
-            if is_there && (held.is_whole || !(ask is .Of(.AlliedPlans))) {
+            let same_ask = !held.made.is_empty() && held.made[0].ask == ask
+            let same_run = same_ask && held.made[0].at.run == at.run
+            let current = same_run && held.made[0].made.held.holds(at.hour)
+            let in_play = same_run && playing == .Some(held.made[0].seek)
+            let earlier = in_play && !current && held.made[0].at.hour < at.hour
+            held.lacks_parts = current && held.made[0].lacks_parts
+            held.is_whole = current && !is_before(held.made[0].still, still)
+            if earlier || (current && (held.is_whole || !(ask is .Of(.AlliedPlans)))) {
                 let tip = held.made[0].made.tip.clone()
                 held.show(tip)
             } else {
-                // A province always has a card, so it says that it is being read; an icon has none until it is there.
-                let title = if under.province is .Some(_) { "${map.cards.READING}" } else { "" }
+                // Empty text would leave expired figures visible through the tooltip's hide delay.
+                let title = if same_ask || under.province is .Some(_) { "${map.cards.READING}" } else { "" }
                 held.show(map.base.Tooltip { title, ..map.base.Tooltip.default() })
             }
             let is_asked = !held.asked.is_empty() && held.asked[0].ask == ask && held.asked[0].at == at && !is_before(held.asked[0].still, still)
@@ -97,10 +101,11 @@ fn CardHeld.show(mut held: CardHeld, tip: map.base.Tooltip) {
 fn CardHeld.take(mut held: CardHeld, ticket: u64, move made: CardMade) {
     if held.asked.is_empty() || held.asked[0].ticket != ticket { return }
     let ask = held.asked[0].ask.clone()
+    let seek = held.asked[0].seek
     let (at, still, lacks_parts) = (held.asked[0].at, held.asked[0].still, held.asked[0].lacks_parts)
     held.asked.clear()
     held.made.clear()
-    held.made.push(CardOf { ask, at, still, made: move made, lacks_parts })
+    held.made.push(CardOf { ask, at, seek, still, made: move made, lacks_parts })
 }
 
 /// What it is worked out from. `hits` and `hit` are those of the last laying, `under` is the province there.
