@@ -95,8 +95,6 @@ priv fn laid_out(path: str, of: record.file.RevisionPlace, begun: record.write.B
 
 priv fn Beside.goes_on(beside: Beside, pace: record.session.Pace, number: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
     // From the game's last hour on nothing is put in any more, and whoever waits for this one is wanted elsewhere.
-    if !beside.wants(number) || pace.manner() == .Foreground { return false }
-    if !beside.is_awaited(number) { let _ = pace.step_unless(.Beside, { => beside.is_awaited(number) }) }
     beside.wants(number) && pace.manner() != .Foreground
 }
 

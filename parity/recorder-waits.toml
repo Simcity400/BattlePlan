@@ -1,9 +1,8 @@
 how = """
-Hours wait in the collector's journal while the game takes all that it can get, and the recorder writes when the game waits by itself (29 December 2026). Before: blood/stop-any 4047a334ab with NEXT9. Four processors of a
+Hours wait in the collector's journal while the game takes all that it can get, and the recorder writes when the game waits by itself (29 December 2026). No longer so since 31 December: on a full computer Stop then had all of them to write. Hours are written as they are played; the cases below hold for those that wait all the same. Before: blood/stop-any 4047a334ab with NEXT9. Four processors of a
 shared sandbox under Wine (taskset -c 0-3). Not played in the real game.
 
-  recorder-app/ends.py HELPER ROOM OUT every=25 word=flat [word=500:3000] ways=hand leaves=300 load=MARK [cut=0,300,.. [power=IMAGE:MOUNT]] same=PROGRAM than=RECORDING
-  apps/parity/recorder-waits/word_test.c    the collector's word with a clock of its own; the first line says how it is built
+  recorder-app/ends.py HELPER ROOM OUT every=25 ways=hand leaves=300 load=MARK [cut=0,300,.. [power=IMAGE:MOUNT]] same=PROGRAM than=RECORDING
   parity_recorder_waits FOLDER              Stop and Record again in the same game, while hours wait and after a wait for them
 
 Until today ends.py told the helper that no campaign was loaded. It took the campaign for one that the game had left and stood waiting for the collector to let go of it, so it followed nothing and "14 waiting" was a thousand
@@ -23,21 +22,6 @@ The game's definitions, once for each version of the recorder, the game or a mod
 """
 
 [[case]]
-name = "word"
-kind = "test"
-what = "apps/parity/recorder-waits/word_test.c: never at rest in 1936, the war and on a slow computer at full speed, nor at speed 4 where the hour takes most of the time, nor in a load; at rest at slow speeds and in a pause, with a batch in every frame and without any. Written once a second while nothing changes"
-
-[[case]]
-name = "pace"
-kind = "test"
-what = "record/session/session_tests: nothing is done at full speed, unless somebody waits or calls, and after ten seconds without a word of the collector"
-
-[[case]]
-name = "full-speed"
-kind = "test"
-what = "recorder/session/helper_tests: 460 hours, the game at full speed: the first hour is written and committed, then the file stays as it is; the others come when the game waits, and all 460 are right"
-
-[[case]]
 name = "thousands"
 kind = "test"
 what = "publish/session/later_tests: 3,060 hours behind Stop: the journal's segments go one by one behind the commit that holds them, and broken off at two places the next start has every hour"
@@ -46,11 +30,6 @@ what = "publish/session/later_tests: 3,060 hours behind Stop: the journal's segm
 name = "disk"
 kind = "test"
 what = "collector/spool/writer_tests: the open segment of the journal is brought to the disk every five seconds. Before, only the spool was, and that has a dozen of the tables: a power cut could take up to 720 hours that waited"
-
-[[case]]
-name = "room"
-kind = "test"
-what = "recorder/session/helper_tests: what waits may take half of what is free on the disk; past it the recorder works beside the game until half of that is gone"
 
 [[case]]
 name = "ahead"

@@ -34,8 +34,3 @@ what = "pkg/collector/world/states/states_tests: a country's modifiers are read 
 name = "days"
 kind = "comparison"
 what = "parity_collector over both recorded days, 26 hours, 416 tables, plain, against 57a090dd98: 21,632 of 21,632, cost words too. It can't see the state window's own columns: the days hold none of their addresses"
-
-[[case]]
-name = "word"
-kind = "test"
-what = "apps/parity/recorder-waits/word_test.c, `full speed, and our gate holds the game up`: at rest at 0 of 100 looks, before at 73, and the recorder wrote just then"

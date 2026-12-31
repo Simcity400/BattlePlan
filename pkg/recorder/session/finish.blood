@@ -492,9 +492,6 @@ priv const LOOK_BEFORE: u64 = 100 * MILLISECOND
 fn add_later(first: FinishedNews, root: str, places: publish.session.Places, installation: Installation, plays_on: bool, mut live: publish.session.Live, naming: publish.session.Naming, lent: publish.live.Lent, inbox: Inbox) -> FinishedNews needs { Helping } fails { publish.Failed } {
     // The recorder writes the record that is changed here.
     if !(inbox.wait() is .Some(.AddLater)) { fail failed("the recorder ended before the last hours were in the recording") }
-    // Nobody waits any more, and somebody may still play.
-    if plays_on { let _ = sys.process.give_way(true) }
-    defer { if plays_on { let _ = sys.process.give_way(false) } }
     let saves = texts_at(first.completed, SAVES)
     let told = end_before(root, places, installation, plays_on, naming, first.later, first.hours_later ?? 0, inbox)?
     let total: u64 = if first.hours_later is .Some(left) { left + (lent.pace.hours_taken() ?? 0) } else { 0 }

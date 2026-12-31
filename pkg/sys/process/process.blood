@@ -6,7 +6,6 @@ pub shareable extern service Native {
     /// 0 when it was accepted, or the system's number for why not. Linux accepts all of them and stays at 0: lowering a
     /// thread needs no right there, but raising it again would.
     fn set_level(level: i32) -> u32 = "sys_thread_set_level"
-    fn give_way(yes: i32) -> i32 = "sys_process_give_way"
     /// The processors the process may run on, as bits. Where Windows has more than one group of them, as many bits as
     /// there are processors.
     fn process_processors() -> u64 = "sys_process_processors"

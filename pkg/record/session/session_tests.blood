@@ -267,26 +267,18 @@ test "whoever waits for the disk goes on when the game ends" {
     }
 }
 
-/// What a step says that comes behind five milliseconds of work, and how long it took.
-priv fn step_after_work(pace: Pace) -> (bool, u64) needs { std.sys.Fs, std.sys.Clock } {
-    let _ = pace.step(.Writer)
-    let began = std.sys.Clock.now()
-    while std.sys.Clock.now() - began < 5_000_000 {}
-    let before = std.sys.Clock.now()
-    let is_alone = pace.step(.Writer)
-    (is_alone, std.sys.Clock.now() - before)
-}
-
-test "a thread that works beside the game rests between its steps, and no longer once the game has ended" {
-    provide { std.tasks.PoolTasks, std.sys.Host } {
+test "the writer works alone beside the game, and no longer once the game has ended or it fell behind" {
+    provide { std.sys.Host } {
         let pace = Pace.new()
-        errdefer pace.close()
-        let playing = scope { let works = fork { step_after_work(pace) }; works.join_ok() }
+        let told: Vec<bool> = [pace.is_alone()]
+        pace.set_behind(true)
+        told.push(pace.is_alone())
+        pace.set_behind(false)
+        told.push(pace.is_alone())
         pace.promote()
-        let ended = scope { let works = fork { step_after_work(pace) }; works.join_ok() }
+        told.push(pace.is_alone())
         pace.close()
-        assert playing.0 && playing.1 >= 7_000_000 && playing.1 < 10_000_000_000
-        assert !ended.0
+        assert told == [true, false, true, false]
     }
 }
 
@@ -477,63 +469,5 @@ test "a recording is done with when its newest state is one that the game saved"
         assert !told_ours("a")?.1
         go_on("a", .None, .Some(("recorder.resume", an_entry(.Never))))?
         assert told_ours("a")?.1
-    }
-}
-
-/// What the collector writes: whether the game waits, and that it is still there.
-priv fn says(session: str, rests: bool, beat: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let said = std.bytes.Bytes.new()
-    said.push_str("BPW1")
-    said.push_u32_le(if rests { 1 } else { 0 })
-    said.push_u64_le(beat)
-    std.sys.Fs.write(sys.files.join(session, GAME_WORD), said.into_vec())?
-}
-/// What the pace says to one word after the other.
-priv fn said_to_words(pace: Pace, session: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let later: u64 = 50_000_000
-    let told: Vec<str> = []
-    pace.listen(session)
-    told.push("no word: ${pace.holds_back()}")
-    says(session, false, 1)?
-    std.sys.Clock.sleep(std.time.nanos(later))
-    told.push("full speed: ${pace.holds_back()} ${pace.asks_again_in()}")
-    pace.want(true)
-    told.push("wanted: ${pace.holds_back()}")
-    assert pace.goes_on(true) && pace.goes_on(false)
-    pace.want(false)
-    pace.call()
-    told.push("called: ${pace.holds_back()}")
-    pace.heard()
-    told.push("heard: ${pace.holds_back()}")
-    says(session, true, 2)?
-    std.sys.Clock.sleep(std.time.nanos(later))
-    told.push("rests: ${pace.holds_back()} ${pace.step(.Writer)} ${pace.asks_again_in()}")
-    assert !pace.goes_on(true) && pace.goes_on(false)
-    says(session, false, 3)?
-    std.sys.Clock.sleep(std.time.nanos(later))
-    told.push("again: ${pace.holds_back()} ${pace.asks_again_in()}")
-    let before = std.sys.Clock.now()
-    // Nobody writes it on: the collector is gone.
-    pace.stand_back({ => false })
-    told.push("silent for ${(std.sys.Clock.now() - before) / 1_000_000_000} s: ${pace.holds_back()}")
-    says(session, false, 4)?
-    std.sys.Clock.sleep(std.time.nanos(later))
-    told.push("back: ${pace.holds_back()}")
-    pace.promote()
-    told.push("over: ${pace.holds_back()}")
-    assert !pace.goes_on(true) && !pace.goes_on(false)
-    told
-}
-test "nothing is done while the game takes all that it can get, unless somebody waits or its collector says nothing more" {
-    provide { std.tasks.PoolTasks, std.sys.Host } {
-        let folder = std.r#test.TempDir.with_prefix("word")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let pace = Pace.new()
-        let told = provide { std.sys.Clock.Test } {
-            std.sys.Clock.Test.advance(std.time.seconds(1))
-            try said_to_words(pace, folder.path())
-        }
-        pace.close()
-        assert told? == ["no word: false", "full speed: true 100000000", "wanted: false", "called: false", "heard: true", "rests: false true 10000000", "again: true 10000000", "silent for 10 s: false", "back: true", "over: false"]
     }
 }

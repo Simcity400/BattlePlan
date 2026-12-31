@@ -10,7 +10,7 @@ Package {
             include_dirs: ["native/glibc"]
             c_sources: [
                 "native/shells.c", "native/stubs.S", "native/notes.c", "native/gate.c", "native/ledger.c", "native/marks.c", "native/times.c", "native/crews.c", "native/progress.c", "native/moments.c",
-                "native/library.c", "native/word.c", "native/threads.c", "native/files.c", "native/cores.c", "native/guard.c", "native/memory.c", "native/system.c",
+                "native/library.c", "native/threads.c", "native/files.c", "native/cores.c", "native/guard.c", "native/memory.c", "native/system.c",
             ]
             c_flags: ["-std=c17", "-D_GNU_SOURCE", "-fexceptions", "-Wall", "-Wextra", "-Werror"]
             libs: ["gcc_s"]

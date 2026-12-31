@@ -24,7 +24,7 @@ uint32_t sys_reads_are_caught(uint32_t yes);
 void core_answers_end(void);
 u32 core_calls_end(DWORD patience);
 void core_hours_close(void);
-void core_gate_anew(void), core_ledger_anew(void), core_marks_anew(void), core_notes_anew(void), core_notes_release(void), core_notes_release_spare(void), core_times_anew(void), core_shells_anew(void), core_threads_anew(void), core_progress_anew(void), core_moments_anew(void), core_word_anew(void), core_files_anew(void);
+void core_gate_anew(void), core_ledger_anew(void), core_marks_anew(void), core_notes_anew(void), core_notes_release(void), core_notes_release_spare(void), core_times_anew(void), core_shells_anew(void), core_threads_anew(void), core_progress_anew(void), core_moments_anew(void), core_files_anew(void);
 void core_ledger_holds(void), core_ledger_lets_go(void), core_notes_hold(void), core_notes_let_go(void);
 void core_tell_detached(void), core_say_ready(void), core_say_done(void), core_write_beside(const char *name, const char *text);
 u32 core_has_session(void), core_native_folder_is(const uint8_t *text, size_t length);

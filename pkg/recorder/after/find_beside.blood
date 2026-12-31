@@ -10,12 +10,11 @@ pub fn finder() -> publish.live.Finder {
     publish.live.Finder.new(facts.all.followed(), names)
 }
 
-/// Does what the writers say, one after the other, until `Finder.end` was called. On a task of its own beside the one that writes. Nothing while the game takes all that it can get (`record.session.Pace.stand_back`).
+/// Does what the writers say, one after the other, until `Finder.end` was called. On a task of its own beside the one that writes.
 pub fn find_beside(finder: publish.live.Finder, pace: record.session.Pace) needs { record.file.Reading, std.sys.Clock, std.tasks.Tasks } {
     let runs: Vec<FollowedRun> = []
     let never = record.write.Stop.new()
     while finder.next() is .Some(job) {
-        pace.stand_back({ => finder.is_awaited() })
         do_job(finder, job, mut runs, never)
     }
 }
