@@ -75,6 +75,9 @@ pub linear struct LiveMap {
     awaits_window: bool = false
     /// Jobs that are under way, by their tickets.
     under_way: Vec<UnderWay> = []
+    /// The kinds of window of which none was written since the map opened (`LiveMap.ask_ahead`), and how far the still map had come when the first of them was written last.
+    ahead: Vec<AheadKind> = [.State, .Sea, .Air, .Land, .Naval]
+    ahead_with: Option<map.windows.land_combat.host.StillStamp> = .None
     /// The designs of planes whose picture the open window lacks, and those that were answered.
     designs: Vec<facts.kit.DesignPicture> = []
     pictures: map.windows.land_combat.host.DesignPictures = map.windows.land_combat.host.DesignPictures {}
@@ -137,7 +140,7 @@ struct HeldClick { ask: map.input.clicks.ClickAsk, place: Option<map.raids.Offer
 /// A sound of the interface. `control`: what was clicked, so that a second click begins it anew.
 struct Heard { effect: str, control: Option<u64>, order: u64 }
 @derive(Copy, Eq)
-enum AskedFor { Click, Raid, Card, Pointer, Window(u64), Names, NextHour, Scripts, Models, Passes, Shape, Sprites, Cursors }
+enum AskedFor { Click, Raid, Card, Pointer, Window(u64), Names, NextHour, Scripts, Models, Passes, Shape, Sprites, Cursors, Ahead }
 /// A job that was handed out and has not come back. `question`: of those that ask about the picture on the screen.
 @derive(Copy, Eq)
 struct UnderWay { ticket: u64, asked: AskedFor, question: Option<Question> = .None }

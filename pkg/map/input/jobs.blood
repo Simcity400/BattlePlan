@@ -81,6 +81,27 @@ enum CardAsk {
 /// A card, and the hours in which it stays as it is.
 struct CardMade { tip: map.base.Tooltip, held: record.hour.Held }
 
+/// The kinds of window that have a first one of their own.
+@derive(Copy, Eq)
+enum AheadKind { State, Sea, Air, Land, Naval }
+/// Any one of the kind that there is at the hour. None: no battle is fought, say.
+fn AheadKind.any(kind: AheadKind, world: map.world.World, seen: JobSeen) -> Option<map.reads.combat.Selection> {
+    let basis = world.basis()
+    match kind {
+        .State => {
+            let found: Option<u32> = .None
+            basis.states.definitions().for_each { _, state => if found is .None && !state.provinces.is_empty() { found = .Some(state.provinces[0]) } }
+            if found is .Some(province) { .Some(.State(province)) } else { .None }
+        }
+        .Sea | .Air => {
+            let found: Option<u32> = .None
+            basis.regions.for_each { area, _ => if found is .None { found = .Some(area) } }
+            if found is .Some(area) { .Some(if kind == .Sea { .NavalRegion(area) } else { .AirRegion(area) }) } else { .None }
+        }
+        .Land => if seen.engagements.first(.Land) is .Some(battle) { .Some(.Land(battle)) } else { .None }
+        .Naval => if seen.engagements.first(.Naval) is .Some(battle) { .Some(.Naval(battle)) } else { .None }
+    }
+}
 enum JobWhat {
     Click { ask: map.input.clicks.ClickAsk, at: record.file.RunHour }
     /// The list of targets of a province, which a click has opened.
@@ -91,6 +112,8 @@ enum JobWhat {
     /// `seek`: the jump that it is read after.
     Window { ask: map.windows.land_combat.host.WindowAsk, seek: u64, seen: JobSeen }
     Names(JobSeen)
+    /// A window of this kind that nobody sees (`LiveMap.ask_ahead`).
+    Ahead { kind: AheadKind, at: record.file.RunHour, seen: JobSeen }
     /// In a list, one: it is so wide that the compiler takes no pattern of a job that has it in it.
     NextHour(Vec<map.view.NextHour>)
     Scripts(map.view.ScriptsAsked)
@@ -114,6 +137,7 @@ fn JobWhat.label(what: JobWhat) -> str {
         .Pointer { .. } => "pointer"
         .Window { .. } => "window"
         .Names(_) => "names"
+        .Ahead { .. } => "window ahead"
         .NextHour(_) => "next hour"
         .Scripts(_) => "scripts"
         .Models(_) => "models"
@@ -173,7 +197,7 @@ fn JobWhat.reads_hours(what: JobWhat) -> bool { what is .NextHour(_) || what.hou
 /// Of which hour it reads what the memory keeps decoded of it (`MapGiven.look`). The next hour of a play needs none of that.
 fn JobWhat.hour(what: JobWhat) -> Option<record.file.RunHour> {
     match what {
-        .Click { at, .. } => .Some(at)
+        .Click { at, .. } | .Ahead { at, .. } => .Some(at)
         .Targets { seen, .. } | .Card { seen, .. } | .Pointer { seen, .. } | .Window { seen, .. } | .Names(seen) => .Some(seen.moment.at)
         .Scripts(asked) => .Some(asked.hour())
         .Battle(reads) => .Some(reads.first.at)
@@ -206,6 +230,8 @@ enum JobTold {
     Card(CardMade)
     Window(map.windows.land_combat.host.WindowHour)
     Names(map.windows.controls.SearchIndex)
+    /// Whether it was written to its end.
+    Ahead(bool)
     NextHour(Vec<map.view.NextHour>)
     Scripts(map.view.ScriptsRead)
     Cursors(map.units.Cursors)
@@ -237,6 +263,7 @@ fn JobTold.with_rows(move told: JobTold) -> (JobTold, AnswerRows) {
             (JobTold.Names(move index), rows)
         }
         .NextHour(next) => (JobTold.NextHour(move next), AnswerRows { what: .Other })
+        .Ahead(is_whole) => (JobTold.Ahead(is_whole), AnswerRows { what: .Other })
         .Scripts(read) => (JobTold.Scripts(move read), AnswerRows { what: .Other })
         .Cursors(cursors) => (JobTold.Cursors(move cursors), AnswerRows { what: .Other })
         .Battle(hours) => {
@@ -326,6 +353,8 @@ pub struct MapFiles {
     pub takes_both: bool = false
     /// `MapQueue.hour`.
     pub hour: Option<view map.base.HourNow> = .None
+    /// `MapQueue.way`.
+    pub way: Option<view map.base.GiveWay> = .None
     /// The state of the shown hour, for `MapFiles.map`.
     pub state: Option<view record.hour.StateShelf> = .None
     /// For a window that is written once more with the pictures that it lacked (`WindowGiven.coming`).
@@ -444,6 +473,21 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             made.seek = seek
             if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
             MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
+        }
+        .Ahead { kind, seen, .. } => {
+            let .Some(selection) = kind.any(given.world, seen) else { return MapDone.with(ticket, .Ahead(true)) }
+            let ask = map.windows.land_combat.host.WindowAsk.unseen(selection, seen.style.nato)
+            let rosters = if kind == .Air { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
+            bench.layouts.fit(given.world.basis().interface, seen.extent)
+            let ours = map.windows.land_combat.host.WindowGiven { way: files.way, ..window_given(seen, rosters, for_windows(given, bench.layouts), files) }
+            let made = bench.windows.read(ours, files.scripts, ask)
+            if map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)) }
+            let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
+            if files.takes_both && move made.lacked() is .Some(more) {
+                more.for_later = true
+                bench.bring_pictures(given, files, move more, mut brought)
+            }
+            MapDone.with(ticket, .Ahead(true)).and_pictures(move brought)
         }
         .Battle(reads) => {
             let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
@@ -765,20 +809,24 @@ pub struct MapQueue {
     open_hours: std.sync.Atomic<u64>
     /// At which hour the map is that all this is for (`map.raids.OfferStop`).
     hour: map.base.HourNow
+    /// Whether somebody waits for the lane of the windows: then one that is written ahead ends.
+    way: map.base.GiveWay
     /// A word from each lane that has left, for whoever waits for the last one.
     gone: std.sync.Channel<bool>
 }
 pub fn MapQueue.hour(queue: MapQueue) -> view map.base.HourNow from { queue } { queue.hour }
+pub fn MapQueue.way(queue: MapQueue) -> view map.base.GiveWay from { queue } { queue.way }
 /// The next picture is of this hour, or of one that plays: what is worked out for another one ends. Before each picture; a look.
 pub fn MapQueue.go_to(queue: MapQueue, hour: Option<i32>) { queue.hour.go_to(hour) }
 pub fn MapQueue.new() -> MapQueue {
     MapQueue {
         telling: std.sync.Channel.unbounded<MapJob>(), cards: std.sync.Channel.unbounded<MapJob>(), scripts: std.sync.Channel.unbounded<MapJob>(), making: std.sync.Channel.unbounded<MapJob>(), hours: std.sync.Channel.unbounded<MapJob>(), left: std.sync.Channel.unbounded<MapJob>()
-        is_ended: std.sync.Atomic.new(false), are_hours_ended: std.sync.Atomic.new(false), open: std.sync.Atomic.new(0u64), open_hours: std.sync.Atomic.new(0u64), gone: std.sync.Channel.unbounded<bool>(), hour: map.base.HourNow.new()
+        is_ended: std.sync.Atomic.new(false), are_hours_ended: std.sync.Atomic.new(false), open: std.sync.Atomic.new(0u64), open_hours: std.sync.Atomic.new(0u64), gone: std.sync.Channel.unbounded<bool>(), hour: map.base.HourNow.new(), way: map.base.GiveWay.new()
     }
 }
 /// Never waits: 0.3 us. Behind `end` it is kept for the next round.
 pub fn MapQueue.put(queue: MapQueue, move job: MapJob) {
+    if job.lane == .Telling { queue.way.ask(!(job.what is .Ahead { .. })) }
     let sent = match job.lane { .Telling => queue.telling.try_send(move job), .Cards => queue.cards.try_send(move job), .Scripts => queue.scripts.try_send(move job), .Making => queue.making.try_send(move job), .Hours => queue.hours.try_send(move job) }
     match move sent {
         .Ok(_) => {}
@@ -792,6 +840,7 @@ fn MapQueue.keep(queue: MapQueue, move job: MapJob) {
 }
 /// The lanes begin nothing more. What they are at they finish and answer. Only the next hour of a play goes on until `end`: one job of another lane may take seconds, and the map would stand as long.
 pub fn MapQueue.end_others(queue: MapQueue) {
+    queue.way.ask(true)
     queue.is_ended.store(true, .Release)
     queue.telling.close()
     queue.cards.close()

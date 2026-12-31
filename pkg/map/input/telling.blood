@@ -528,6 +528,7 @@ fn job_name(asked: AskedFor) -> str {
         .Shape => "The size of the picture"
         .Sprites => "Flags and pictures"
         .Cursors => "Cursor"
+        .Ahead => "A window written ahead"
     }
 }
 fn counted(notes: std.BTreeMap<str, u64>, before: str, mut out: Vec<str>) { notes.for_each { reason, count => out.push("$before$reason ($count)") } }
