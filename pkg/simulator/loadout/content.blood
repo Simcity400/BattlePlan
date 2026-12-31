@@ -134,7 +134,7 @@ priv const STATICS: [str; 15] = [
 pub fn Content.read(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading, lua.Native } fails { content.Failure } {
     // Which DLC there are is asked of all files at once: inside of the piece it would hold for none that changes.
     let dlc = layers.recorded_only().dlc_names()?
-    let own = layers.kept(KEPT, form_of("2", dlc), { stack => try Read.made(stack, rules, dlc) })?
+    let own = layers.kept(KEPT, form_of("3", dlc), { stack => try Read.made(stack, rules, dlc) })?
     let Read { library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready } = move own
     Content { words: words_of(layers.words()), library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready, dlc, digest: digest_of(layers) }
 }

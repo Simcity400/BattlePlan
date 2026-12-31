@@ -33,6 +33,7 @@ pub struct OperationPhase {
     pub map_icon: str
 }
 
+/// Of a phase the files say its pictures alone, which are today's (`content.layers.Unasked.Art`).
 @derive(Default)
 pub struct OperationPhases {
     pub definitions: std.BTreeMap<str, OperationPhase>

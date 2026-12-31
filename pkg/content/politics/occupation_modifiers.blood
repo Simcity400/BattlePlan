@@ -20,7 +20,7 @@ pub struct Definition {
 pub struct Definitions {
     /// For the badges and their order. What a modifier says is told by `Definitions.find`.
     pub definitions: std.BTreeMap<str, Definition>
-    priv known: content.layers.Proof
+    pub known: content.layers.Proof
     pub notes: Vec<str>
     pub refusals: Vec<str>
 }

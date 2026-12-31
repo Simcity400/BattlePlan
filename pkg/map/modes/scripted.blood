@@ -28,6 +28,7 @@ priv const WHOLE: i64 = 100_000
 ///     painting.take_script(program.apply(.None), given)
 pub fn Modes.script(modes: Modes, name: str, given: script.triggers.Given, hour: map.hour.Hour, viewer: map.reads.Viewer) -> record.derive.ScriptedProjection fails { map.hour.Withheld } {
     let .Some(mode) = modes.scripted.get(name) else { fail map.hour.Withheld { why: "The scripted map mode $name is not declared by this recording's content" } }
+    modes.scripted.known.holds(name) catch { content.Refused { why } => fail map.hour.Withheld { why: "Scripted map mode $why" } }
     let forced = try forced_refresh(modes, name, hour)
     let temps: script.triggers.Temps = if forced is .Ok(false) { .Fresh } else { .Inherited }
     let run = ScriptRun { modes, name, given, hour, viewer, temps }
@@ -47,6 +48,7 @@ pub fn Modes.script(modes: Modes, name: str, given: script.triggers.Given, hour:
 priv fn forced_refresh(modes: Modes, name: str, hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
     let what = "Scripted map mode $name: "
     let .Some(place) = modes.scripted.modes.find_index({ own => own.name == name }) else { return false }
+    if modes.scripted.moved is .Some(why) { fail map.hour.Withheld { why: "${what}which mode a forced refresh means is not known: $why" } }
     let _ = core_table(hour, .MapEvents) catch { map.hour.Withheld { why } => fail map.hour.Withheld { why: "${what}forced refresh events unavailable: $why" } }
     let frame = map.reads.frame_of(hour, EVENT_READS)?
     let read: Result<Vec<record.tables.domains.events.MapEventsRow>, record.Invalid> = try frame.complete()

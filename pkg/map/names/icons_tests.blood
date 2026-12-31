@@ -51,8 +51,9 @@ test "the number over an occupied state" {
 priv fn known_modifier(token: str, threshold: i64) -> content.politics.occupation_modifiers.Definition {
     content.politics.occupation_modifiers.Definition { token: token.clone(), kind: .StateResistance, threshold, margin: 0, sprite: "GFX_$token", frame: 1, tooltip: "", state_modifier: [], on_enable: [], on_disable: [], visible: [], enabled: [] }
 }
-priv fn made_marks() -> OccupationRules {
-    let definitions = content.politics.occupation_modifiers.Definitions.default()
+/// `doubted`: those that are not surely the campaign's, and why.
+priv fn made_marks(doubted: Map<str, str> = Map.new()) -> OccupationRules {
+    let definitions = content.politics.occupation_modifiers.Definitions { known: content.layers.Proof.of(content.layers.reach.Catalogue.of(.None, doubted.clone())), ..content.politics.occupation_modifiers.Definitions.default() }
     for (token, threshold) in [("high", 90i64), ("low", 10i64), ("middle", 50i64), ("same", 50i64)] { let _ = definitions.definitions.insert(token.clone(), known_modifier(token, threshold)) }
     OccupationRules { definitions, tokens: ["high", "low", "middle", "same"], cutoff: 900.0f32, badge_cutoff: 500.0f32, reenable: 10, priority: 0, resistance_colors: [], compliance_colors: [] }
 }
@@ -78,6 +79,10 @@ test "which states are occupied, and the badges that they have" {
     // One that is not known takes the others of its kind along.
     let odd = mark_of(5, 3, .None, ["low", "odd", "odd"], ["middle"])
     assert odd.badges_in(false).is_empty() && odd.badges_in(true).len() == 1 && odd.unknown.len() == 1 && odd.unknown[0].count == 2 && !odd.unknown[0].is_compliance
+    // So does one that another file says today.
+    let doubted: Map<str, str> = Map.new()
+    doubted.insert("low", "changed")
+    assert (try made_marks(doubted).modifier("low")) is .Err(refused) && refused.why.contains("changed") && (try made_marks().modifier("low")).is_ok()
     let torn = OccupationMark { level: 5, ..OccupationMark.of(64) }
     torn.take(made_marks(), 3, .None)
     assert torn.kind == .Occupied && torn.badges.is_empty() && [one.is_compliance for one in torn.unknown] == [false, true]
