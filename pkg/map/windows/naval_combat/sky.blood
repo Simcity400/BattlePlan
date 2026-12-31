@@ -241,21 +241,29 @@ priv fn adjusts(own: content.script.terrain.TerrainAdjuster) -> bool { own.movem
 /// let text = sky_text(words, prefix, Block.of_values([(rain, -20_000)]), Block.of_values([]), ["weather_rain_light"], definitions)?
 /// ```
 pub fn sky_text(words: map.windows.land_combat.texts.Wording, prefix: str, weather: map.windows.land_combat.texts.Block, night: map.windows.land_combat.texts.Block, active: [str], definitions: map.windows.land_combat.texts.Definitions) -> str fails { content.Refused } {
-    let listed = map.windows.land_combat.texts.Describing { prefix: LISTED, mask: 1 }
-    let by_weather = weather.describe(definitions, words, listed)?
-    let by_night = night.describe(definitions, words, listed)?
+    let by_weather = listed_block(words, weather, definitions, 1)?
+    let by_night = listed_block(words, night, definitions, 1)?
     let names: Vec<str> = []
     for name in active { names.push(words.token(name, [])?) }
     if active.is_empty() { names.push(words.token("weather_none", [])?) }
     let heading = words.say("WEATHER_MODIFIERS", [("WEA", .Text(std.text.join(names, ", ")))])?
     let text = "${map.base.with_newlines(prefix, 2)}\u{11}H$heading\u{11}!\n"
-    if !by_weather.is_empty() { text.push("$LISTED${without_marks(by_weather)}") }
+    text.push(by_weather)
     if !by_night.is_empty() {
-        text = "${map.base.with_newlines(text, 2)}\n\u{11}H${words.say("NIGHT_MODIFIERS", [])?}\u{11}!\n$LISTED${without_marks(by_night)}"
+        text = "${map.base.with_newlines(text, 2)}\n\u{11}H${words.say("NIGHT_MODIFIERS", [])?}\u{11}!\n$by_night"
     }
     text
 }
 priv const LISTED: str = "  - "
+/// The modifiers of one of the categories in `mask`, a line for each behind a mark. Without any it is empty.
+///
+/// ```blood
+/// let lines = listed_block(words, Block.of_values([(rain, -20_000)]), definitions, 2)?
+/// ```
+pub fn listed_block(words: map.windows.land_combat.texts.Wording, block: map.windows.land_combat.texts.Block, definitions: map.windows.land_combat.texts.Definitions, mask: u32) -> str fails { content.Refused } {
+    let lines = block.describe(definitions, words, map.windows.land_combat.texts.Describing { prefix: LISTED, mask })?
+    if lines.is_empty() { "" } else { "$LISTED${without_marks(lines)}" }
+}
 /// Without the marks at the beginning, however many there are.
 priv fn without_marks(text: str) -> str {
     let rest: view str = text
