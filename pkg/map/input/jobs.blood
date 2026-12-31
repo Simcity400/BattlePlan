@@ -239,6 +239,8 @@ pub linear struct MapDone {
     rows: Option<AnswerRows> = .None
     unread: Option<str> = .None
     pub is_for_still: bool
+    /// Into whose own still map its pictures belong (`JobsOf.still`). None: into the round's.
+    pub still: Option<u64> = .None
     told: Vec<JobTold>
     refused: Vec<JobRefusal>
     models: Vec<map.view.ModelsRead>
@@ -336,9 +338,9 @@ pub struct MapBench {
     /// For which other campaign than the round's own it works.
     whose: Option<u16> = .None
 }
-/// With what the jobs of another campaign than the round's own are done. `whose`: any number that no other one has.
+/// With what the jobs of another campaign than the round's own are done. `whose`: any number that no other one has. `still`: the number of its own still map, if it has one.
 @derive(Copy)
-pub struct JobsOf { pub whose: u16, pub given: map.view.MapGiven, pub files: MapFiles }
+pub struct JobsOf { pub whose: u16, pub given: map.view.MapGiven, pub files: MapFiles, pub still: Option<u64> = .None }
 /// Whose job it is.
 pub fn MapJob.is_of(mut job: MapJob, whose: Option<u16>) { job.whose = whose }
 pub fn MapBench.new() -> MapBench { MapBench { cards: map.cards.CardRoom.new(), windows: map.windows.land_combat.host.WindowRoom.new() } }
@@ -655,6 +657,7 @@ fn lacked_of(hours: [BattleHour]) -> Option<map.gui.sprites.Wanted> {
 pub fn MapDone.split(move done: MapDone) -> (MapDone, MapDone) {
     let (own, told) = (move done, MapDone.new(0))
     told.ticket = own.ticket
+    told.still = own.still
     told.question = own.question
     told.rows = own.rows
     told.unread = own.unread.clone()
@@ -971,7 +974,7 @@ priv fn let_go_benches(mut benches: Vec<MapBench>, others: [JobsOf]) {
 }
 /// With what its campaign lends, on that one's bench. One whose campaign has gone since is dropped: whoever asked is gone with it.
 priv fn do_job(move job: MapJob, mut benches: Vec<MapBench>, given: map.view.MapGiven, files: MapFiles, others: [JobsOf], mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
-    let .Some(whose) = job.whose else { return do_with(move job, mut benches[0], given, files, mut hand, done) }
+    let .Some(whose) = job.whose else { return do_with(move job, mut benches[0], given, files, .None, mut hand, done) }
     let .Some(place) = others.find_index({ own => own.whose == whose }) else { return }
     let at: u64 = 0
     while at < benches.len() && benches[at].whose != .Some(whose) { at += 1 }
@@ -980,15 +983,20 @@ priv fn do_job(move job: MapJob, mut benches: Vec<MapBench>, given: map.view.Map
         bench.whose = .Some(whose)
         benches.push(bench)
     }
-    do_with(move job, mut benches[at], others[place].given, others[place].files, mut hand, done)
+    do_with(move job, mut benches[at], others[place].given, others[place].files, others[place].still, mut hand, done)
     // A job that got no answer from the file leaves a new bench.
     benches[at].whose = .Some(whose)
 }
-priv fn do_with(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
-    let .Some(own) = files.marks else { return answer(done, sent_ahead(job.run(mut bench, given, files), mut hand)) }
+priv fn do_with(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, still: Option<u64>, mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+    let .Some(own) = files.marks else {
+        let made = sent_ahead(job.run(mut bench, given, files), mut hand)
+        made.still = still
+        return answer(done, move made)
+    }
     let (from, name) = (own.begin(), if own.is_on() { job.what.told() } else { "" })
     let made = sent_ahead(job.run(mut bench, given, files), mut hand)
     own.end(from, { => "map $name" })
+    made.still = still
     answer(done, move made)
 }
 /// The two tasks of `Hours` beside `turns`, each on a thread of its own and none of the pool. The pool has a place for each processor, and whoever waits for a file keeps his: with four of those on four threads the hour that a

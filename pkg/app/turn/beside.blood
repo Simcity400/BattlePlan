@@ -117,7 +117,7 @@ fn App.map_beside_to_open(a: App) -> Option<settings.pages.PlacementId> {
 fn App.beside_ask(mut a: App, with_: RoundGiven, hours: StillHours, others: [OtherHours]) -> Option<LiveAsk> needs { glyph.fonts.Folders, std.sys.Fs } {
     let id = a.map_beside_to_open()?
     let key = a.key_for(id)
-    if key is .Some(own) { for other in others { if other.key == own { return if other.has_first_parts() { a.beside_ask_of(with_, id, key, other.hours) } else { .None } } } }
+    if key is .Some(own) { for other in others { if other.key == own { return a.beside_ask_of(with_, id, key, other.hours) } } }
     if key is .Some(_) { return .None }
     a.beside_ask_of(with_, id, key, hours)
 }
