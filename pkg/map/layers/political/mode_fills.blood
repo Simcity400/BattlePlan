@@ -10,16 +10,17 @@ pub struct ModeFills {
     /// Who rules the seas, worked out here: the layer Naval belongs to the plain political map alone.
     pub dominance: map.modes.Dominance
     pub painting: map.modes.Painting
-    /// The borders follow the owner in every mode, as on the political map.
-    pub classes: map.lines.BorderClasses
     /// The demilitarised states that exist, rising. Empty at an hour at which StateFlags or States is not whole.
     pub zoned: Vec<u32>
     /// The name of the country of `painting.quiet`. None when there is something to show, and when nobody can say the name.
     quiet_name: Option<str>
 }
 
+/// Who owns the land, for the borders: `map.lines.LinesHour.areas`.
+pub fn ModeFills.areas(out: ModeFills) -> map.lines.BorderAreas from { out } { map.lines.BorderAreas { owners: out.territory.owners, states: out.territory.states, zoned: out.zoned } }
+
 pub fn ModeFills.nothing() -> ModeFills {
-    ModeFills { mode: .Stock(.Default), territory: map.modes.Territory.nothing(), dominance: map.modes.Dominance.nothing(), painting: map.modes.Painting.nothing(), classes: map.lines.BorderClasses.nothing(), zoned: [], quiet_name: .None }
+    ModeFills { mode: .Stock(.Default), territory: map.modes.Territory.nothing(), dominance: map.modes.Dominance.nothing(), painting: map.modes.Painting.nothing(), zoned: [], quiet_name: .None }
 }
 
 /// The modes that can have nothing to show, and then say so with the name of the country.
@@ -45,7 +46,6 @@ pub fn ModeFills.build(mut out: ModeFills, given: map.layers.run.LayerGiven) nee
     let mode = given.mode()
     if mode.is(.Default) || mode is .Scripted(_) { fail map.hour.Withheld { why: "The mode fills layer does not draw map mode ${mode.token()}" } }
     let fills = given.world.fills()?
-    let borders = given.world.borders()?
     let viewer = given.viewer()?
     out.mode = mode.to_owned()
     out.quiet_name = .None
@@ -55,7 +55,6 @@ pub fn ModeFills.build(mut out: ModeFills, given: map.layers.run.LayerGiven) nee
     let selected: Option<u32> = if mode.is(.Diplomacy) { given.selected() } else { .None }
     let made = map.modes.PaintGiven { hour: given.hour, viewer, territory: out.territory, dominance: out.dominance, modes: fills.modes, selected }
     out.painting.build(mode, made)?
-    borders.classify(map.lines.BorderAreas { owners: out.territory.owners, states: out.territory.states, zoned: out.zoned }, mut out.classes)
     if out.painting.quiet is .Some(quiet) { out.quiet_name = name_of(given, country_of(quiet)) }
 }
 

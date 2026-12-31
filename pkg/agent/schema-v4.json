@@ -1201,7 +1201,7 @@
         ],
         "type": "object"
       },
-      "summary": "Makes a naval battle to simulate, as JSON to edit and a code to share.",
+      "summary": "Experimental. Makes a naval battle to simulate, as JSON to edit and a code to share.",
       "unstable": false
     },
     {
@@ -1785,7 +1785,7 @@
         ],
         "type": "object"
       },
-      "summary": "Fights a naval battle many times with the game's maths: win chance, losses and why.",
+      "summary": "Experimental. Fights a naval battle many times with the game's maths: win chance, losses and why.",
       "unstable": false
     },
     {
@@ -2117,7 +2117,7 @@
         ],
         "type": "object"
       },
-      "summary": "Finds the best fleet for a goal by changing yours within limits and fighting each one.",
+      "summary": "Experimental. Finds the best fleet for a goal by changing yours within limits and fighting each one.",
       "unstable": false
     },
     {
@@ -2461,7 +2461,7 @@
         "required": [],
         "type": "object"
       },
-      "summary": "Lists the ships, parts, research and enemies to simulate with, and a recording's fleets and battles.",
+      "summary": "Experimental. Lists the ships, parts, research and enemies to simulate with, and a recording's fleets and battles.",
       "unstable": false
     },
     {
@@ -2540,6 +2540,7 @@
         "20"
       ],
       "name": "library list",
+      "notes": "`format` is `current`, `older` (it opens as it is and updates are disabled in this build), `upgradable` (it opens, and `recording upgrade` brings it up to date), `tooOld` (made by an early BattlePlan, it can't be opened), `newer` (only a newer BattlePlan opens it) or `unknown` (`unread` says why).",
       "positional": [],
       "result": {
         "properties": {
@@ -2554,6 +2555,17 @@
               "properties": {
                 "bytes": {
                   "type": "integer"
+                },
+                "format": {
+                  "enum": [
+                    "current",
+                    "older",
+                    "upgradable",
+                    "tooOld",
+                    "newer",
+                    "unknown"
+                  ],
+                  "type": "string"
                 },
                 "id": {
                   "type": "string"
@@ -2583,7 +2595,8 @@
                 "name",
                 "id",
                 "bytes",
-                "modified"
+                "modified",
+                "format"
               ],
               "type": "object"
             },
@@ -3492,6 +3505,133 @@
         "type": "object"
       },
       "summary": "Renames a recording's file or sets the flag its campaign shows.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recording"
+        ],
+        "type": "object"
+      },
+      "effect": "writes-file",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording is in an older format this BattlePlan does not open"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "refused",
+          "code": "recording.notUpgradable",
+          "meaning": "the recording opens, but its format can't be upgraded"
+        },
+        {
+          "class": "failed",
+          "code": "recording.notUpgraded",
+          "meaning": "the recording was not upgraded and is as it was; the message says why"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "recording",
+        "upgrade",
+        "spain.battleplan"
+      ],
+      "name": "recording upgrade",
+      "notes": "For files listed as `older`, this build refuses the update. For `upgradable` files it writes the recording itself, once a whole new file has been compared with the old one. Until then, and after a cancel or a failure, the old file is untouched. Older BattlePlan versions can't open it afterwards. A recording that is up to date already is left alone (`upgraded` is false). `--progress` tells the bytes done.",
+      "positional": [
+        "recording"
+      ],
+      "result": {
+        "properties": {
+          "bytes": {
+            "type": "integer"
+          },
+          "bytesBefore": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "seconds": {
+            "type": "number"
+          },
+          "upgraded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "upgraded",
+          "bytesBefore",
+          "bytes",
+          "seconds"
+        ],
+        "type": "object"
+      },
+      "summary": "Updates an older recording to this version's format, in place.",
       "unstable": false
     },
     {
@@ -6691,7 +6831,7 @@
             "type": "boolean"
           },
           "place": {
-            "description": "map, analytics, page:PAGE or settings[:SECTION]",
+            "description": "map, analytics, simulator, page:PAGE or settings[:SECTION] (including settings:labs)",
             "type": "string"
           },
           "session": {
@@ -6733,6 +6873,11 @@
           "class": "usage",
           "code": "section.unknown",
           "meaning": "Settings has no such section"
+        },
+        {
+          "class": "refused",
+          "code": "simulator.disabled",
+          "meaning": "The Naval Battle Simulator is off. Turn it on in Settings, Labs."
         },
         {
           "class": "failed",
@@ -6923,7 +7068,7 @@
         ],
         "type": "object"
       },
-      "summary": "Shows the map, the analytics pages, one page, or Settings.",
+      "summary": "Shows the map, the analytics pages, one page, the experimental naval simulator, or Settings.",
       "unstable": false
     },
     {
@@ -9081,22 +9226,22 @@
         {
           "class": "refused",
           "code": "path.exists",
-          "meaning": "--out exists; add --overwrite to replace it"
+          "meaning": "--file exists; choose a new file path instead"
         },
         {
           "class": "refused",
           "code": "path.protected",
-          "meaning": "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"
+          "meaning": "--file is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"
         },
         {
           "class": "refused",
           "code": "path.extension",
-          "meaning": "--out has the wrong extension for this command"
+          "meaning": "--file has the wrong extension for this action"
         },
         {
           "class": "refused",
           "code": "path.isRecording",
-          "meaning": "--out is a recording; BattlePlan never writes into one"
+          "meaning": "--file is a recording; BattlePlan never writes into one"
         },
         {
           "class": "failed",
@@ -13974,6 +14119,101 @@
         "type": "object"
       },
       "summary": "Reports what each part of a recording costs on disk.",
+      "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "description": "the tool's own arguments, passed through unchanged",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "effect": "read",
+      "errors": [
+        {
+          "class": "failed",
+          "code": "dev.failed",
+          "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "dev",
+        "check",
+        "spain.battleplan"
+      ],
+      "name": "dev check",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
+      "positional": [
+        "args"
+      ],
+      "result": {
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exitCode"
+        ],
+        "type": "object"
+      },
+      "summary": "Reads every stored cell and reports whether the recording is intact.",
       "unstable": true
     },
     {

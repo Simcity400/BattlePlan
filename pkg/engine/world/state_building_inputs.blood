@@ -118,8 +118,8 @@ pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKe
 
 /// The same for several threads: each reads a share, and `in_order` puts the rows together. Whatever refuses the table does so here, in the order of the roster, so it makes no difference who reads what.
 ///
-/// `together`: how many states a share is meant to have. One with a controller of more has more.
-pub fn StateBuildingInputs.shares(game_state: u64, mut held: StateBuildingInputsKeys, together: u64) -> Vec<StateBuildingInputsShare> needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// `together`: how many states a share is meant to have. One with a controller of more has more. `max_shares`: at most this many shares are made, matching the workers that can read them at once.
+pub fn StateBuildingInputs.shares(game_state: u64, mut held: StateBuildingInputsKeys, together: u64, max_shares: u64 = std.u64.MAX) -> Vec<StateBuildingInputsShare> needs { engine.memory.Game } fails { engine.memory.Refused } {
     held.resolve()?
     let keys = [input_key(key) for key in held.keys]
     let countries = engine.country.CountryReader.new(game_state)?
@@ -128,7 +128,7 @@ pub fn StateBuildingInputs.shares(game_state: u64, mut held: StateBuildingInputs
     let state_table = site(State.VTABLE_RVA, NO_TABLE)?
     let status_table = site(engine.equipment.ProductionStatus.VTABLE_RVA, NO_TABLE)?
     let states = listed_states(list, state_table)?
-    let (dealt, count) = dealt_by_controller(countries, states, together)
+    let (dealt, count) = dealt_by_controller(countries, states, together, max_shares)
     let shares: Vec<StateBuildingInputsShare> = [StateBuildingInputsShare { game_state, status_table, keys: keys.clone(), resources: resources.clone(), states: [] } for _ in 0..count]
     for i in 0..states.len() { shares[dealt[i]].states.push(states[i]) }
     shares
@@ -172,7 +172,7 @@ priv fn listed_states(list: engine.memory.List, state_table: u64) -> Vec<ListedS
 }
 
 /// The share of each state, and how many there are. The controllers with the most states are dealt first, each to the share that has the fewest so far.
-priv fn dealt_by_controller(countries: engine.country.CountryReader, states: [ListedState], together: u64) -> (Vec<u64>, u64) needs { engine.memory.Game } {
+priv fn dealt_by_controller(countries: engine.country.CountryReader, states: [ListedState], together: u64, max_shares: u64) -> (Vec<u64>, u64) needs { engine.memory.Game } {
     // Two numbers can mean one country. One that means none is a group of its own.
     let by_number: Map<u32, u64> = Map.new()
     let by_slot: Map<u32, u64> = Map.new()
@@ -192,7 +192,7 @@ priv fn dealt_by_controller(countries: engine.country.CountryReader, states: [Li
         by_number.insert(state.controller, group)
         group_of.push(group)
     }
-    let wanted = if together >= states.len() { 1 } else { std.num.min((states.len() + together - 1) / together, sizes.len()) }
+    let wanted = if together >= states.len() { 1 } else { std.num.max(std.num.min(std.num.min((states.len() + together - 1) / together, sizes.len()), max_shares), 1) }
     let order: Vec<u64> = [group for group in 0..sizes.len()]
     order.sort_by { a, b => if sizes[a] == sizes[b] { a.cmp(b) } else { sizes[b].cmp(sizes[a]) } }
     let loads: Vec<u64> = Vec.filled(wanted, 0)

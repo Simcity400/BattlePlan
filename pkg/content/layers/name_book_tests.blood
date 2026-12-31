@@ -98,9 +98,9 @@ test "an index of form 4 still says which names a changed file gave" {
                 let .Some(hash) = layer.name_hash() else { continue }
                 for kind in [NameKind.Texts, NameKind.Scripts] {
                     let rows: Vec<FileKeys> = []
-                    for path in name_paths(layer, kind, "english") { if member_of(layer.inventory, path) is .Some(at) { rows.push(FileKeys { path: path.clone(), digest: layer.inventory.members[at].digest, keys: definitions_in(kind, path, mount.layers().read(path)?, "english").keys }) } }
+                    for path in name_paths(layer, kind, "english") { if member_of(layer.inventory, path) is .Some(at) { rows.push(FileKeys { path: path.clone(), digest: layer.inventory.digest(at), keys: definitions_in(kind, path, mount.layers().read(path)?, "english").keys }) } }
                     // Programs of then named the texts of files that the game never reads.
-                    if kind == .Texts && member_of(layer.inventory, unread) is .Some(at) { rows.push(FileKeys { path: std.bytes.of_str(unread), digest: layer.inventory.members[at].digest, keys: ["NAMELESS"] }) }
+                    if kind == .Texts && member_of(layer.inventory, unread) is .Some(at) { rows.push(FileKeys { path: std.bytes.of_str(unread), digest: layer.inventory.digest(at), keys: ["NAMELESS"] }) }
                     // Written out: recordings of then have files of these names.
                     let digest = std.hash.Blake3.new()
                     digest.update(b"installed name sources 4")

@@ -117,14 +117,14 @@ pub fn lay(given: TimelineGiven, state: TimelineState, room: widget.core.BodyGiv
 priv fn plan_for(given: TimelineGiven, state: TimelineState, body: draw.marks.Rect, of: draw.marks.Stamp, move held: Option<Plan>, cx: widget.core.Cx) -> (Plan, Same) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let is_kept = if held is .Some(own) { own.of == of || is_same_plan(own.made, given, state, body) } else { false }
     match move held {
-        .None => (make_plan(given, state, body, of, cx), Same {})
+        .None => (make_plan(given, state, body, of, state.held.going_on(state.time, body.width(), cx), cx), Same {})
         .Some(own) => {
             let was = own
             if is_kept {
                 was.of = of
                 return (was, Same { geo: true, colours: true })
             }
-            let new = make_plan(given, state, body, of, cx)
+            let new = make_plan(given, state, body, of, was.held.going_on(state.time, body.width(), cx), cx)
             let same = Same { geo: was.geo == new.geo, colours: was.series == new.series && was.alike == new.alike && was.geo.is_compact == new.geo.is_compact }
             (new, same)
         }

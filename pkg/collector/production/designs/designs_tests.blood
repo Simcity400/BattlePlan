@@ -114,29 +114,30 @@ test "the hours of two designs" {
         assert rows_in(first.stats).len() == 2 && rows_in(first.stats)[1].values_0 == .Some(0)
         assert rows_in(first.observer) == [record.tables.domains.economy.DesignObserverContextRow { fog: 1 }]
         assert rows_in(first.bonuses) == [record.tables.domains.economy.VariantBonusSnapshotRow.of(number, bonus(20_000))]
-        // Both designs ask for the same: what a tank costs, what it costs to convert it, and what their kind names.
-        assert [(row.country, row.modifier, row.value) for row in rows_in(first.country_modifiers)] == [(1u32, 0u32, Option.Some(0i64)), (1, 0xdc, .Some(0)), (1, 0x1d7, .Some(0)), (1, 0x1d9, .Some(0))]
+        // Both designs ask for the same costs. Country terms for the division and organisation windows stand independently.
+        let keys: Vec<u32> = [0, 0xdc, 0x16f, 0x170, 0x1d7, 0x1d9, 0x260, 0x261, 0x262, 0x263, 0x267, 0x268, 0x269, 0x26a, 0x26b, 0x274]
+        assert [(row.country, row.modifier, row.value) for row in rows_in(first.country_modifiers)] == [(1u32, key, Option.Some(0i64)) for key in keys]
         assert [(row.country, row.failure) for row in rows_in(first.country_templates)] == [(1u32, 2u8)]
         assert designs.withheld_figures().total_withheld == 0
 
         // Nobody touches anything.
         let quiet = hour(mut designs, ground, 8, [], mut told)
-        assert quiet.definitions is .NotRead && quiet.stats is .NotRead && quiet.changes == .Whole([]) && quiet.observer == .Same { on: 7 } && quiet.bonuses == .Same { on: 7 }
+        assert quiet.definitions == .Same { on: 7 } && quiet.stats == .Same { on: 7 } && quiet.changes == .Whole([]) && quiet.observer == .Same { on: 7 } && quiet.bonuses == .Same { on: 7 }
 
         // A design that is touched and doesn't change takes a number and gives no row without re-reading it.
         DESIGNS.touch_also(FIRST)
         let same = hour(mut designs, ground, 9, [], mut told)
-        assert same.definitions == .Same { on: 7 } && same.stats == .Same { on: 7 } && same.changes == .Whole([])
+        assert same.definitions == .Same { on: 8 } && same.stats == .Same { on: 8 } && same.changes == .Whole([])
         DESIGNS.touch_also(FIRST)
         let seen = hour(mut designs, ground, 10, [], mut told)
-        assert seen.definitions == .Same { on: 9 } && seen.stats is .NotRead && seen.changes == .Whole([])
+        assert seen.definitions == .Same { on: 9 } && seen.stats == .Same { on: 9 } && seen.changes == .Whole([])
 
         // It gets another name. The other design is named by nobody.
         put(mut ground, FIRST, 1, b"Mark Ib")
         put(mut ground, SECOND, 2, b"Mark IIb")
         DESIGNS.touch_also(FIRST)
         let renamed = hour(mut designs, ground, 11, [], mut told)
-        assert [row.display_name.clone() for row in rows_in(renamed.definitions)] == [b"Mark Ib".to_vec()] && renamed.stats == .Same { on: 9 }
+        assert [row.display_name.clone() for row in rows_in(renamed.definitions)] == [b"Mark Ib".to_vec()] && renamed.stats == .Same { on: 10 }
         let changes = rows_in(renamed.changes)
         assert changes.len() == 1 && changes[0].sequence == 3 && changes[0].hour == 11 && changes[0].variant == handle(1) && changes[0].snapshot.is_some()
 
@@ -157,18 +158,18 @@ test "the hours of two designs" {
         let written = record.tables.domains.economy.variant_bonus_snapshot_id(bonus(30_000))
         let sources = rows_in(bonuses.changes)
         assert sources.len() == 1 && sources[0].sequence == 6 && sources[0].variant == handle(1) && sources[0].sources == .Some(record.tables.domains.economy.VariantSourceReferences { direct: [written], named: [] })
-        assert rows_in(bonuses.definitions).len() == 1 && bonuses.stats is .NotRead && [row.id for row in rows_in(bonuses.bonuses)] == [written]
+        assert rows_in(bonuses.definitions).len() == 1 && bonuses.stats == .Same { on: 12 } && [row.id for row in rows_in(bonuses.bonuses)] == [written]
 
         // Nobody can say what has changed: all are read, and the changes say nothing.
         DESIGNS.touch_every()
         let lost = hour(mut designs, ground, 14, [], mut told)
         assert rows_in(lost.definitions).len() == 2 && lost.changes == .Whole([])
 
-        // Without the hooks the tables hold for the hour in which they are due.
+        // Without the hooks only a fresh read can tell what is available.
         let at = collector.production.at(15)
         provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } { designs.read(at, [], .Some("gone")) }
         let unheard = designs.tell(collector.projection.Stretch.from_hour(1, 0), at)
-        assert unheard.changes == .Unavailable("variant change observer not prepared") && unheard.definitions is .Unavailable(_) && unheard.country_templates is .Unavailable(_)
+        assert unheard.changes == .Unavailable("variant change observer not prepared") && unheard.definitions is .Whole(_) && unheard.country_templates is .Unavailable(_)
         assert !Quiet.now().holds()
         designs.settled()
         let due = hour(mut designs, ground, 22, [], mut told)
@@ -177,7 +178,7 @@ test "the hours of two designs" {
         // A table that the recording doesn't have is told whole, though nobody touches anything.
         designs.figures_told.forget()
         let again = hour(mut designs, ground, 23, [], mut told)
-        assert again.stats is .Whole(_) && again.definitions is .NotRead
+        assert again.stats is .Whole(_) && again.definitions == .Same { on: 22 }
 
         // Who writes to a design is heard of as long as he does, and afterwards by the count.
         let quiet_now = Quiet.now()
@@ -320,8 +321,8 @@ test "a country is asked for what its designs ask for, until the last of them go
 test "of what the content asks for a value of nothing goes without saying" {
     let ground = collector.production.Ground.new(1)
     let height = record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT
-    let wanted = Wanted { place: 0, number: 1, asked: [5, 9], is_listed: true, wants_modifiers: true, wants_templates: false }
-    let content: Vec<u32> = [5, 6, height]
+    let wanted = Wanted { place: 0, number: 1, asked: [5, 9, ORGANISATION_CHANGE], is_listed: true, wants_modifiers: true, wants_templates: false }
+    let content: Vec<u32> = [5, 6, height, 0x267, 0x260]
     content.sort()
     let job = CountriesJob { world: collector.production.WORLD, wanted: [wanted], content, spare: Spare { memo: engine.world.DefinitionMemo.try_with_capacity(8), room: [] } }
     provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing } {
@@ -329,12 +330,16 @@ test "of what the content asks for a value of nothing goes without saying" {
         assert read.countries[0].owner == 1
         let rows = [(row.modifier, row.value, row.failure) for row in read.countries[0].modifiers]
         let expected: Vec<(u32, Option<i64>, u8)> = [(9, .Some(0), 0), (height, .Some(0), 0)]
+        // A missing country term in an older file cannot stand for a measured zero.
+        for key in [0x16fu32, 0x170, 0x260, 0x261, 0x262, 0x263, 0x274] { expected.push((key, .Some(0), 0)) }
+        for key in 0x267u32..0x26c { expected.push((key, .Some(0), 0)) }
         expected.sort_by { a, b => a.0.cmp(b.0) }
         assert rows == expected
         // Nobody has the number 8.
         let lost = CountriesJob { world: collector.production.WORLD, wanted: [Wanted { place: 0, number: 8, asked: [5, 9], is_listed: true, wants_modifiers: true, wants_templates: true }], content: [5, 6], spare: Spare { memo: engine.world.DefinitionMemo.try_with_capacity(8), room: [] } }
         let none = countries_read(move lost)
-        assert [(row.modifier, row.failure) for row in none.countries[0].modifiers] == [(5u32, 1u8), (6, 1), (9, 1)] && none.countries[0].templates.failure == 1
+        let missing: Vec<u32> = [5, 6, 9, 0x16f, 0x170, 0x260, 0x261, 0x262, 0x263, 0x267, 0x268, 0x269, 0x26a, 0x26b, 0x274]
+        assert [(row.modifier, row.failure) for row in none.countries[0].modifiers] == [(key, 1u8) for key in missing] && none.countries[0].templates.failure == 1
     }
 }
 

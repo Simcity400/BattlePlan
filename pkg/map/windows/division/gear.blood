@@ -99,11 +99,24 @@ priv fn Gear.add_kind(mut gear: Gear, around: Around, edit: Edit, excluded: Vec<
     }
 }
 
+fn permission_hover(texts: content.texts.localisation.Localisation, label: str, disabled: str, allowed: bool) -> map.windows.host.Hover {
+    let title = map.windows.equipment.text_or_key(texts, label)
+    if !allowed {
+        let extra = map.windows.equipment.text_or_key(texts, disabled)
+        if !title.ends_with("\n") { title.push("\n") }
+        if !title.ends_with("\n\n") { title.push("\n") }
+        title.push(extra)
+    }
+    map.windows.host.Hover { title }
+}
+
 /// Before `lay`. `holder`: the part of the window for a division or a headquarters.
-fn Gear.write(gear: Gear, mut form: map.windows.host.Form, holder: str) {
+fn Gear.write(gear: Gear, mut form: map.windows.host.Form, texts: content.texts.localisation.Localisation, holder: str) {
     if gear.state == .Open {
         form.frame("$PANEL/is_allowed_button", if gear.takes_new { 2 } else { 1 })
         form.frame("$PANEL/foreign_equipment_allowed_button", if gear.takes_foreign { 2 } else { 1 })
+        form.hover("$PANEL/is_allowed_button", permission_hover(texts, "REINFORCE_WITH_RESEARCHED_EQUIPMENT", "REINFORCE_WITH_RESEARCHED_EQUIPMENT_FORBIDDEN", gear.takes_new))
+        form.hover("$PANEL/foreign_equipment_allowed_button", permission_hover(texts, "ALLOW_FOREIGN_EQUIPMENT_TT", "ALLOW_FOREIGN_EQUIPMENT_DISABLED_TT", gear.takes_foreign))
         return
     }
     form.hide(PANEL)
@@ -129,6 +142,10 @@ priv fn GearLine.label(line: GearLine, texts: content.texts.localisation.Localis
     }
 }
 
+fn allowed_count(texts: content.texts.localisation.Localisation, allowed: u64, total: u64) -> str {
+    filled_text(texts, "ALLOWED_EQUIPMENT_STRING_FORMAT", [("ALLOWED", .Text("$allowed")), ("TOTAL", .Text("$total"))])
+}
+
 /// Behind `lay`. `source` has the pictures of the designs.
 fn Gear.show<S: map.windows.equipment.DesignSource>(gear: Gear, mut form: map.windows.host.Form, given: DivisionGiven, around: Around, edit: Edit, source: S, tag: str, holder: str) needs { sys.maths.C, sys.maths.C64 } {
     if gear.state != .Open {
@@ -149,7 +166,7 @@ fn Gear.show<S: map.windows.equipment.DesignSource>(gear: Gear, mut form: map.wi
             .Type(_) => row.text(given.given, "archetype_name", labels[at])
             .Kind { allowed, total, expand, toggle, .. } => {
                 row.text(given.given, "type_name", labels[at])
-                row.text(given.given, "equipment_counter", "$allowed/$total")
+                row.text(given.given, "equipment_counter", allowed_count(given.given.texts, allowed, total))
                 row.frame("is_type_allowed_button", if allowed == 0 { 1 } else if allowed == total { 2 } else { 3 })
                 row.press("is_type_allowed_button", map.windows.host.Press { act: .Show(toggle.clone()) })
                 row.press("toggle_collapse_button", map.windows.host.Press { act: .Show(expand.clone()) })

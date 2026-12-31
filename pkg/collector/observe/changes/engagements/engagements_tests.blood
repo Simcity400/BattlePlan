@@ -42,6 +42,32 @@ test "a side is told from the other one, and a battle whose sides are one is ref
     assert why(seen(battle(), .UnitJoins, 0)) == "combat engagement refresh combatant null"
 }
 
+/// The same at sea.
+priv fn sea_battle(handle: Option<u64>) -> collector.observe.changes.Made {
+    let made = battle()
+    made.put_64(COMBAT, BASE + engine.ship.NavalCombat.VTABLE_RVA.at)
+    if handle is .Some(own) { made.put_64(COMBAT + engine.ship.NavalCombat.HANDLE.offset, own) }
+    made.put_64(COMBAT + engine.ship.NavalCombat.ATTACKER.offset, ATTACKER)
+    made.put_64(COMBAT + engine.ship.NavalCombat.DEFENDER.offset, DEFENDER)
+    for side in [ATTACKER, DEFENDER] {
+        made.put_64(side, BASE + engine.ship.NavalCombatant.VTABLE_RVA.at)
+        made.put_64(side + engine.ship.NavalCombatant.COMBAT.offset, COMBAT)
+    }
+    made
+}
+
+test "the round that planes fight against ships outside of a battle is none, and the hour stays readable" {
+    for spot in [Spot.UnitJoins, .UnitLeaves, .TransferJoins] {
+        for side in [ATTACKER, DEFENDER] {
+            assert seen(sea_battle(.Some(0)), spot, side) == .Ok([0, 0])
+            assert why(seen(sea_battle(.Some(0x7_0000_0011)), spot, side)) == "combat engagement refresh local viewer unreadable"
+        }
+    }
+    let ashore = battle()
+    ashore.put_64(COMBAT + engine.army.LandCombat.HANDLE.offset, 0)
+    assert why(seen(move ashore, .UnitJoins, ATTACKER)) == "combat engagement refresh land combat handle unreadable"
+}
+
 test "an hour of the battles is told when somebody else looks at them after it" {
     provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE }), engine.memory.Known.Nothing } {
         for (before, after, told) in [(3u32, 3u32, 0u64), (3, 5, 1), (3, 0, 1)] {

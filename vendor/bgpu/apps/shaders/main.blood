@@ -144,6 +144,36 @@ priv fn wgsl(text: str) -> str {
     }
 }
 
+/// Baseline SPIR-V 1.0 capabilities present on every Vulkan 1.0+ device bgpu opens.
+priv const PORTABLE_CAPS: [u32; 7] = [
+    bnaga.spv.CAP_SHADER, 0u32, bnaga.spv.CAP_SAMPLED_1D, bnaga.spv.CAP_IMAGE_1D, bnaga.spv.CAP_IMAGE_QUERY,
+    bnaga.spv.CAP_DERIVATIVE_CONTROL, bnaga.spv.CAP_STORAGE_IMAGE_EXTENDED_FORMATS,
+]
+
+/// Portable SPIR-V 1.0 options matching bgpu-hal Vulkan without any card-specific extensions or Y-flip.
+priv fn portable_options() -> bnaga.spv.Options {
+    bnaga.spv.Options {
+        minor: 0,
+        flags: bnaga.spv.FORCE_POINT_SIZE,
+        fake_missing_bindings: true,
+        capabilities: .Some(PORTABLE_CAPS.to_vec()),
+        bounds: bnaga.back.BoundsChecks { index: .Restrict, buffer: .Restrict, image_load: .Restrict, binding_array: .Unchecked },
+        zero_initialize: .Polyfill,
+        storage_input_output_16: false,
+    }
+}
+
+/// Compiles WGSL to portable Vulkan SPIR-V 1.0 and checks that bnaga's SPIR-V reader parses the emitted words cleanly.
+priv fn compile_portable(text: str, name: str) -> Result<Vec<u8>, str> {
+    let parsed = try { bnaga.lower(bnaga.wgsl.parse(text, bnaga.wgsl.Options { capabilities: caps() })?)? } catch { e => return .Err("$name: parse/lower: ${e.emit_to_string(text)}") }
+    let info = try { bnaga.validate(parsed, bnaga.ValidationOptions { capabilities: caps(), cooperative_matrices: .Some([]) })? } catch { e => return .Err("$name: validate wgsl: ${e.emit_to_string_with_path(text, name)}") }
+    let words = try { bnaga.spv.write(parsed, info, portable_options(), .None)? } catch { e => return .Err("$name: spv write: ${e.text()}") }
+    let _ = try { bnaga.spv_in.parse(words, bnaga.spv_in.Options { adjust_coordinate_space: false })? } catch { e => return .Err("$name: spv round-trip parse: ${e.emit_to_string("")}") }
+    let out: Vec<u8> = Vec.with_capacity(words.len() * 4)
+    for w in words { out.push_u32_le(w) }
+    .Ok(out)
+}
+
 /// The shader as finished SPIR-V, or nothing where it is refused.
 priv fn finished(text: str) -> Vec<u8> {
     let out: Vec<u8> = []
@@ -189,11 +219,30 @@ priv fn short(told: str) -> str {
     if line.len() > 160 { std.text.from_utf8_lossy(std.bytes.of_str(line)[..160]) } else { line }
 }
 
-priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    if args[0] == "compile" {
+        let lines = [line.clone() for line in std.sys.Fs.read_text(args[1])?.split("\n") if !line.is_empty()]
+        for line in lines {
+            let parts = line.split("\t")
+            if parts.len() != 2 {
+                std.sys.Stdio.eprintln("bad manifest line: $line")
+                return 2
+            }
+            let src = std.sys.Fs.read_text(parts[0])?
+            match move compile_portable(src, parts[0]) {
+                .Ok(spv) => std.sys.Fs.write(parts[1], spv)?
+                .Err(why) => {
+                    std.sys.Stdio.eprintln(why)
+                    return 2
+                }
+            }
+        }
+        return 0
+    }
     if args[0] == "one" {
         let bytes = std.sys.Fs.read(args[2])?
         std.sys.Stdio.write_out("${if args[1] == "spv" { spirv(words_of(bytes)) } else { wgsl(std.text.from_utf8_lossy(bytes)) }}\n")?
-        return
+        return 0
     }
     let files = [f.clone() for f in std.sys.Fs.read_text(args[1])?.split("\n") if !f.is_empty()]
     if args[0] == "finish" {
@@ -205,7 +254,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks }
             made += 1
         }
         std.sys.Stdio.write_out("$made of ${files.len()} are finished\n")?
-        return
+        return 0
     }
     if args[0] == "dump" {
         let seed = std.num.parse_u64(args[2]) ?? 0
@@ -213,7 +262,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks }
         let out: Vec<u8> = []
         for w in words { out.push_u32_le(w) }
         std.sys.Fs.write(args[3], out)?
-        return
+        return 0
     }
     if args[0] == "pool" {
         // Every file on a worker of the pool, as an app compiles them.
@@ -222,7 +271,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks }
         let good = std.sync.Atomic.new(0u64)
         std.tasks.par_for([at for at in 0..codes.len()]) { at => if std.text.starts_with(spirv(codes[at]), "ok") { let _ = good.fetch_add(1u64, .SeqCst) } }
         std.sys.Stdio.write_out("${good.load(.SeqCst)} of ${codes.len()} are ok on workers\n")?
-        return
+        return 0
     }
     let (from, to) = (std.num.parse_u64(args[2]) ?? 0, std.num.parse_u64(args[3]) ?? 0)
     for seed in from..to {
@@ -236,12 +285,12 @@ priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks }
         }
         std.sys.Stdio.write_out("R ${short(told)}\n")?
     }
+    0
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
     try {
         provide { std.tasks.PoolTasks } { run(args)? }
-        0
     } catch { _ => 2 }
 }

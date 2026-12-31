@@ -35,8 +35,8 @@ pub struct ChoiceLog {
     /// How things stood at the end of the run while runs are being joined.
     end: Option<(i32, bool, Waiting)> = .None
 }
-/// Releases the cached end-of-run state once all runs of the log have been joined.
-pub fn ChoiceLog.drop_end(mut log: ChoiceLog) { log.end = .None }
+/// Lets go of what was open at the run's beginning and at its end, once all runs of the log have been joined: as `facts.naval.BattlesLog.drop_ends`.
+pub fn ChoiceLog.drop_ends(mut log: ChoiceLog) { log.start = Waiting.nothing(); log.end = .None }
 priv fn Waiting.memory(waiting: Waiting) -> u64 {
     facts.sweep.list_bytes(waiting.all) + words_bytes(waiting.words) + waiting.open.capacity() * std.mem.size_of<((u64, u32), u32)>() + waiting.seen.len() * std.mem.size_of<(u64, u64)>()
 }

@@ -1,0 +1,348 @@
+/// A number for all that a layer hands on at an hour, for two programs that are held against each other: `behind .. drag-profile digests`. A line for each hour of a pull and each layer. Equal lines of two programs mean equal results.
+///
+/// The numbers that a layer gives its texts (`GroundText.stamp`) are left out: they tell one list's texts apart and begin with the clock.
+namespace parity_m2
+
+@derive(Copy)
+struct Digest { held: u64 = 0xcbf2_9ce4_8422_2325 }
+fn Digest.number(mut own: Digest, value: u64) {
+    own.held = (own.held ^ value).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    own.held = own.held ^ own.held >> 29
+}
+fn Digest.float(mut own: Digest, value: f32) { own.number(value.to_bits().to_u64()) }
+fn Digest.floats(mut own: Digest, values: [f32]) { for value in values { own.float(value) } }
+fn Digest.flag(mut own: Digest, value: bool) { own.number(if value { 1 } else { 2 }) }
+fn Digest.text(mut own: Digest, value: str) {
+    let bytes = std.bytes.of_str(value)
+    own.number(bytes.len())
+    for byte in bytes { own.number(byte.to_u64()) }
+}
+fn Digest.notes(mut own: Digest, notes: map.layers.run.Notes) {
+    for line in notes.first { own.text(line) }
+    for line in notes.last { own.text(line) }
+    own.flag(notes.fog)
+}
+priv fn Digest.borrowed(mut own: Digest, hq: Option<map.reads.BorrowedHQ>) {
+    let .Some(held) = hq else { return own.flag(false) }
+    own.number(held.unit)
+    own.number(held.owner.to_u64() << 32 | held.province.to_u64())
+}
+
+priv fn Digest.ribbon(mut own: Digest, ribbon: map.view.ribbons.Ribbon) {
+    for value in [ribbon.arrow, ribbon.choice, ribbon.first, ribbon.count] { own.number(value.to_u64()) }
+    for kind in [content.settings.map_display.PlanKind.Front, .Offensive, .Movement, .Invasion, .Paradrop] { own.flag(ribbon.kind == kind) }
+    for value in [ribbon.is_air, ribbon.is_general, ribbon.execution.active, ribbon.execution.prerequisites] { own.flag(value) }
+    own.borrowed(ribbon.borrowed)
+    own.float(ribbon.size)
+    match ribbon.lift {
+        .Ground => own.number(1)
+        .Arch(arch) => own.floats([arch.first, arch.last, arch.height])
+        .Air(ends) | .Ballistic(ends) => own.floats([ends.distance, ends.first, ends.last])
+    }
+    for color in [ribbon.color, ribbon.second, ribbon.outer, ribbon.bounds] { own.floats(color) }
+    own.float(ribbon.cut)
+    own.number(if ribbon.label is .Some(label) { label.to_u64() } else { std.u64.MAX })
+}
+priv fn Digest.plans(mut own: Digest, plans: map.cards.plans.Plans, hour: map.hour.Hour) {
+    for ribbon in plans.ribbons.rows { own.ribbon(ribbon) }
+    for point in plans.ribbons.points { own.number(point[0].to_u64()); own.number(point[1].to_u64()) }
+    for variant in plans.ribbons.variants { own.number(variant.to_u64()) }
+    for plate in plans.plates.rows {
+        own.number(plate.country.to_u64() << 32 | plate.state.to_u64())
+        own.flag(plate.is_ours)
+        own.flag(plate.is_listed)
+        own.floats(plate.position)
+        own.float(plate.diameter)
+        own.number(if plate.angle is .Some(angle) { angle.to_u64() } else { 7 })
+        if plate.tint is .Some(tint) { own.floats(tint) }
+        own.borrowed(plate.borrowed)
+    }
+    for order in plans.orders { own.number(order.0.group); own.number(order.0.instance.to_u64()); own.number(if order.1 is .Some(part) { part.to_u64() } else { std.u64.MAX }) }
+    for text in plans.labels.texts {
+        own.number(text.count.to_u64())
+        own.floats(text.low)
+        own.floats(text.high)
+        own.flag(text.wrapped)
+        own.float(text.alpha)
+        for letter in plans.labels.letters.view_of()[text.first.to_u64()..text.first.to_u64() + text.count.to_u64()] {
+            for corner in letter.corners { own.floats(corner) }
+            own.floats(letter.uv)
+            own.floats(letter.color)
+            own.number(letter.page.at.to_u64())
+        }
+    }
+    let report: view map.cards.plans.PlanReport = plans.report
+    for value in [report.reached, report.drawn, report.child_sections, report.child_labels, report.no_arrow, report.too_short, report.snapped, report.offset_fronts, report.labels, report.labels_unfitted, report.transports_omitted, report.gap_max.to_u64(), report.gap_mean.to_u64()] { own.number(value) }
+    report.kinds.for_each { kind, count => own.text(kind); own.number(count) }
+    own.notes(plans.notes(hour))
+}
+
+priv fn Digest.rails(mut own: Digest, rails: map.layers.infrastructure.Rails) {
+    let network: view map.lines.RailNetwork = rails.network
+    for list in [network.starts.view_of(), network.neighbours.view_of()] { own.number(list.len()); for value in list { own.number(value.to_u64()) } }
+    for level in network.levels { own.number(level.to_u64()) }
+    // How far the list reaches says nothing.
+    for at in 0..network.kinds.len() { if network.kinds[at] != 0 { own.number(at << 8 | network.kinds[at].to_u64()) } }
+    for run in rails.strips.runs {
+        for value in [run.province.to_u64(), run.segments, run.unanchored, run.samples, run.stamp, run.vertices.len()] { own.number(value) }
+        for vertex in run.vertices { own.floats(vertex) }
+    }
+    for bridge in rails.strips.bridges {
+        own.floats(bridge.position)
+        own.float(bridge.rotation)
+        own.flag(bridge.kind == .Large)
+    }
+}
+priv fn Digest.aircraft(mut own: Digest, flights: map.aircraft.Flights, figures: [map.units.Figures]) {
+    for sortie in flights.sorties {
+        for value in [sortie.scene, sortie.area, sortie.province] { own.number(value.to_u64()) }
+        own.floats(sortie.origin)
+        own.floats([sortie.yaw, sortie.phase])
+        for actor in sortie.actors { if actor is .Some(plane) { own.number(plane.wing); own.floats(plane.start); own.model(figures, .Some(plane.entity)) } else { own.flag(false) } }
+        own.flag(sortie.impact is .Some(_))
+    }
+    for launch in flights.launches { own.number(launch.wing); own.model(figures, .Some(launch.entity)); own.floats(launch.position); own.float(launch.leaves_after); own.number(launch.seed.to_u64()) }
+    own.number(flights.targets.len())
+    for line in flights.told { own.text(line) }
+}
+/// A model by its name.
+priv fn Digest.model(mut own: Digest, figures: [map.units.Figures], entity: Option<map.units.EntityId>) { if entity is .Some(id) && !figures.is_empty() { own.text(figures[0].name(id)) } else { own.flag(false) } }
+priv fn Digest.unit(mut own: Digest, unit: map.base.Unit) { match unit { .Division(id) => { own.number(1); own.number(id) }, .RailwayGun(id) => { own.number(2); own.number(id) }, .TaskForce(id) => { own.number(3); own.number(id) } } }
+priv fn Digest.standing(mut own: Digest, figures: [map.units.Figures], one: map.units.Standing) {
+    own.model(figures, .Some(one.entity))
+    own.unit(one.unit)
+    for value in [one.occupant, one.province.to_u64(), one.order.to_u64(), one.part.to_u64(), one.instance.seed.to_u64(), one.instance.identity.to_u64()] { own.number(value) }
+    own.floats(one.origin)
+    own.floats(one.instance.position)
+    own.floats([one.instance.rotation, one.instance.scale, one.instance.phase])
+}
+priv fn Digest.report(mut own: Digest, report: map.units.ModelReport) {
+    for value in [report.stacks, report.ship_hulls, report.transports, report.moving, report.unseen, report.unanchored, report.untemplated, report.unknown_identity, report.undecided_missions, report.support_places] { own.number(value.to_u64()) }
+    for count in report.by_level { own.number(count.to_u64()) }
+    // A reason's own number says when it was heard first.
+    let often: Vec<u32> = [reason.1 for reason in report.reasons]
+    often.sort()
+    for count in often { own.number(count.to_u64()) }
+}
+priv fn Digest.unit_places(mut own: Digest, places: [map.units.UnitPlace]) { for place in places { own.unit(place.unit); own.floats(place.position.standing); own.floats([place.rotation, place.scale]) } }
+priv fn Digest.units(mut own: Digest, units: map.layers.forces.Units, figures: [map.units.Figures]) {
+    for one in units.figures { own.standing(figures, one) }
+    own.unit_places(units.places)
+    for unit in units.stacked { own.unit(unit) }
+    own.report(units.report)
+    own.text(units.refused ?? "")
+}
+priv fn Digest.ships(mut own: Digest, ships: map.layers.forces.Ships, figures: [map.units.Figures]) {
+    own.unit_places(ships.fleet.places)
+    for one in ships.fleet.candidates { own.unit(one.unit); own.number(one.province.to_u64()); own.number(one.kind.to_u64()) }
+    for hull in ships.fleet.hulls {
+        own.number(hull.ship)
+        own.number(hull.flags)
+        for place in hull.places { if place is .Some(one) { own.standing(figures, one) } else { own.flag(false) } }
+    }
+    for own_hull in ships.fleet.mission_hulls { own.model(figures, own_hull) }
+    own.report(ships.fleet.report)
+    own.text(ships.refused ?? "")
+}
+priv fn Digest.trains(mut own: Digest, trains: map.layers.infrastructure.Trains) {
+    let plan: view map.lines.TrainPlan = trains.plan
+    for value in [plan.country.to_u64(), plan.fleet.to_u64(), plan.designs.len(), plan.senders.len(), plan.routes.len()] { own.number(value) }
+    own.float(plan.longest)
+    // A way stands wherever it was worked out first, so only what lies on it is told.
+    for route in plan.routes {
+        let way: view map.lines.TrainWay = plan.ways[route.to_u64()]
+        for province in way.key { own.number(province.to_u64()) }
+        for point in way.points { own.floats(point) }
+        own.floats(way.distances)
+        own.flag(way.is_open)
+        own.number(way.seed.to_u64())
+    }
+    for place in plan.sent_over { own.number(place.to_u64()) }
+    for line in plan.unresolved { own.text(line) }
+    own.text(trains.refused ?? "")
+}
+priv fn Digest.places(mut own: Digest, places: [map.counters.naval.PlaceIcon]) { own.number(places.len()); for place in places { own.number(place.province.to_u64()); own.floats(place.place); own.text(place.sprite) } }
+priv fn Digest.installations(mut own: Digest, made: map.counters.naval.Installations) {
+    for base in made.naval_bases {
+        own.number(base.province.to_u64() << 32 | base.frame.to_u64())
+        own.flag(base.enabled)
+        match base.capacity {
+            .Err(why) => own.text(why)
+            .Ok(.None) => own.flag(false)
+            .Ok(.Some(full)) => { own.number(full.used.to_u64()); own.number(full.level.to_u64()); own.flag(full.colour == .Red); own.flag(full.colour == .Plain) }
+        }
+    }
+    own.places(made.headquarters)
+    own.places(made.facilities)
+    own.places(made.locations)
+    for token in made.refused_tokens { own.text(token) }
+    match made.homes { .Ok(homes) => for home in homes { own.number(home.0); own.number(home.1.to_u64()) }, .Err(why) => own.text(why) }
+    for gap in made.gaps { own.text(gap.1); own.number(gap.2) }
+}
+priv fn Digest.lists(mut own: Digest, lists: [(str, Vec<u64>)]) { for one in lists { own.text(one.0); for number in one.1 { own.number(number) } } }
+priv fn Digest.sea_force(mut own: Digest, force: map.counters.naval.SeaForce) {
+    for value in [force.row, force.id, force.fleet, force.mission.to_u64(), force.province.to_u64(), force.kind.to_u64(), force.ordinal.to_u64(), force.owner.to_u64(), force.flag_owner.to_u64(), force.byte.to_u64(), force.strength.to_u64()] { own.number(value) }
+    own.number(if force.logical is .Some(slot) { slot.to_u64() } else { 99_999 })
+    own.number(if force.ships is .Some(count) { count.to_u64() } else { 99_999 })
+    own.flag(force.sight == .Full)
+    own.floats(force.position.standing)
+    own.floats(force.position.at())
+}
+priv fn Digest.sea(mut own: Digest, sea: map.counters.naval.SeaForces) {
+    for list in [sea.at_sea.view_of(), sea.in_port.view_of()] { own.number(list.len()); for force in list { own.sea_force(force) } }
+    for port in sea.ports { own.number(port.province.to_u64()); own.floats(port.place); own.number(port.members.from.to_u64() << 32 | port.members.to.to_u64()); own.text(port.undecided ?? "") }
+    own.lists(sea.refused)
+    own.lists(sea.standing)
+    own.lists(sea.port_refused)
+    own.number(sea.unplaced_ports)
+    own.flag(sea.ships_are_told)
+    for list in [sea.sea_terms.view_of(), sea.port_terms.view_of()] { for term in list {
+        for value in [term.roster.to_u64(), term.logical.to_u64(), term.expeditionary.to_u64(), term.strength.to_u64(), term.organisation.to_u64(), term.signs.to_u64(), term.hulls.from.to_u64() << 32 | term.hulls.to.to_u64()] { own.number(value) }
+        own.number(if term.capitals is .Some(count) { count.to_u64() } else { 99_999 })
+        own.flag(term.first_carrier_has_wings == .Some(true))
+        own.flag(term.reserve == .Some(true))
+    } }
+    for hull in sea.hulls { own.number(sea.models[hull.model.to_u64()].ship); own.number(sea.models[hull.model.to_u64()].variant); own.number(hull.strength.to_u64()) }
+}
+priv fn Digest.battles(mut own: Digest, sea: map.counters.naval.SeaBattles) {
+    for icon in sea.icons {
+        for value in [icon.battle, icon.province.to_u64(), icon.home.to_u64(), icon.ordinal.to_u64(), icon.variant.to_u64()] { own.number(value) }
+        own.flag(icon.is_home)
+        own.floats(icon.place)
+        own.number(if icon.progress is .Some(far) { far.to_u64() } else { 99_999 })
+    }
+    for bar in sea.bars {
+        own.number(bar.battle)
+        own.flag(bar.is_turned == .Ok(true))
+        own.flag(bar.has_second == .Ok(true))
+        match bar.sides { .Err(why) => own.text(why), .Ok(sides) => for side in sides { own.number(side.counters.from.to_u64() << 32 | side.counters.to.to_u64()); own.number(side.convoys.to_u64()) } }
+    }
+    own.sea(sea.ships)
+    for span in sea.counters { own.number(span.from.to_u64() << 32 | span.to.to_u64()) }
+    for lost in sea.lost { own.number(lost.battle); own.number(lost.province.to_u64()); own.text(lost.why) }
+    for one in sea.headquarters { own.number(one.0); own.flag(one.1 == .Ok(true)); own.flag(one.1 == .Ok(false)) }
+    for battle in sea.live { own.number(battle) }
+    for battle in sea.gated { own.number(battle) }
+    own.text(sea.live_gap)
+    own.lists(sea.gaps)
+    own.lists(sea.limits)
+    own.number(sea.unplaced)
+}
+priv fn Digest.buildings(mut own: Digest, hour: map.buildings.BuildingsHour, still: map.buildings.Buildings) {
+    for lot in 0..hour.lots.len() {
+        let .Some(row) = hour.built(lot.to_u32()) else { continue }
+        for value in [lot, row.token.to_u64(), row.level.to_u64(), row.healthy_level.to_u64(), row.partial_health.to_u64()] { own.number(value) }
+        own.flag(row.is_known == .Some(true))
+        own.flag(row.is_known is .None)
+    }
+    for fog in hour.fog { own.number(fog.to_u64()) }
+    for province in 0u32..65536 { if hour.has_port(province) { own.number(province.to_u64()) } }
+    for lies in hour.harbours { own.flag(lies == .Some(true)); own.flag(lies is .None) }
+    for state in hour.states { own.number(state.to_u64()) }
+    for list in [hour.state_health.view_of(), hour.province_health.view_of()] { for at in 0..list.len() { if list[at] != 100000 { own.number(at); own.number(list[at].to_u64()) } } }
+    own.flag(hour.ports_are_whole)
+    for line in hour.told(still) { own.text(line) }
+}
+priv fn tell(place: str, at: u64, hour: i32, layer: str, digest: Digest, size: u64) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("DIGEST\t$place\t$at.$hour\t$layer\t${digest.held}\t$size") }
+
+/// The hours of a pull in the order that is asked for: `forward`, `mixed` (to and fro, near and far), or as they come.
+priv fn ordered(hours: [i32], word: str) -> Vec<i32> {
+    let out = hours.to_vec()
+    if word.contains("forward") { out.reverse() }
+    if word.contains("mixed") {
+        out.clear()
+        for at in 0..hours.len() { out.push(hours[at * 37 % hours.len()]); if at % 4 == 0 { out.push(hours[at * 37 % hours.len()] + 1) } }
+    }
+    out
+}
+
+/// With `lane` each hour is worked out as under a hand in the app: beside the picture, by sets of layers that change places with those on screen.
+fn layer_digests(of: WholeHour, passes: shade.Passes, place: str, heights: map.layers.run.Heights, ground: map.layers.run.Ground, own: map.view.OwnReads, held: map.view.Held, pull: [i32], word: str) needs { All, std.sys.Clock, std.sys.Stdio } {
+    let hours = ordered(pull, word)
+    let slot = map.view.HourSlot.new(held.history)
+    slot.pair.keep_sections()
+    let uses_lane = word.contains("lane")
+    let ask = map.view.HourAsk { options: of.options, camera: heights, ground, world: of.world, own: .Some(own), later: uses_lane, jumps: true, is_served: true }
+    let source = map.view.Source { on: of.on, held, line: of.line }
+    let given = map.view.MapGiven { world: of.world, passes, shaders: of.bench.shaders, facts: .Some(of.asked.facts) }
+    let lane = map.view.NextLane.new()
+    if uses_lane { let _ = try slot.turn(source, hours[0], map.view.HourAsk { later: false, ..ask }, .Every) }
+    let took: Vec<Vec<i64>> = [[] for _ in 0..map.layers.run.LAYER_COUNT]
+    let walls: Vec<i64> = []
+    for at in 0..hours.len() {
+        let hour = hours[at]
+        slot.layers.begin_picture()
+        let begun = std.perf.now_ns()
+        if uses_lane {
+            let sought = map.view.HourAsk { plays: .Some(map.view.Plays { speed: 0.0, position: hour.to_f64(), is_sought: true }), ..ask }
+            if lane.asks(slot, source, sought, false, 0) is .Some(next) {
+                next.work(source, given)
+                lane.receive(move next)
+            }
+            let _ = try slot.turn_on(mut lane, source, hour, sought, .Every)
+            if !(slot.shown is .Some(shown) && shown.hour == hour) { continue }
+        } else if (try slot.turn(source, hour, ask, .Every)) is .Err(_) { continue }
+        walls.push((std.perf.now_ns() - begun).to_i64() / 1000)
+        for layer in slot.layers.built_here() { if slot.layers.slot(layer) is .Some(made) { took[layer.index()].push(made.took.to_i64() / 1000) } }
+        let look = slot.pair.shown.look(held.history)
+        if slot.layers.out(.Orders) is .Some(out) {
+            let digest = Digest {}
+            digest.plans(out.orders[0].plans, look)
+            tell(place, at, hour, "orders", digest, out.orders[0].plans.ribbons.points.len())
+        }
+        if slot.layers.out(.Rails) is .Some(out) {
+            let digest = Digest {}
+            digest.rails(out.rails[0])
+            tell(place, at, hour, "rails", digest, out.rails[0].strips.runs.len())
+        }
+        if slot.layers.out(.Trains) is .Some(out) {
+            let digest = Digest {}
+            digest.trains(out.trains[0])
+            tell(place, at, hour, "trains", digest, out.trains[0].plan.routes.len())
+        }
+        if slot.layers.out(.Aircraft) is .Some(out) {
+            let digest = Digest {}
+            digest.aircraft(out.aircraft[0].flights, of.world.parts.figures)
+            tell(place, at, hour, "aircraft", digest, out.aircraft[0].flights.sorties.len())
+        }
+        if slot.layers.out(.Buildings) is .Some(out) && !of.world.parts.buildings.is_empty() {
+            let digest = Digest {}
+            digest.buildings(out.buildings[0].hour, of.world.parts.buildings[0])
+            tell(place, at, hour, "buildings", digest, out.buildings[0].hour.lots.len())
+        }
+        if slot.layers.out(.NavalMarkers) is .Some(out) {
+            let digest = Digest {}
+            digest.battles(out.naval_markers[0].battles)
+            tell(place, at, hour, "naval_markers", digest, out.naval_markers[0].battles.icons.len())
+        }
+        if slot.layers.out(.Units) is .Some(out) {
+            let digest = Digest {}
+            digest.units(out.units[0], of.world.parts.figures)
+            tell(place, at, hour, "units", digest, out.units[0].figures.len())
+        }
+        if slot.layers.out(.Ships) is .Some(out) {
+            let digest = Digest {}
+            digest.ships(out.ships[0], of.world.parts.figures)
+            tell(place, at, hour, "ships", digest, out.ships[0].fleet.hulls.len())
+        }
+        if slot.layers.out(.NavalForces) is .Some(out) {
+            let digest = Digest {}
+            digest.sea(out.naval_forces[0])
+            tell(place, at, hour, "naval_forces", digest, out.naval_forces[0].at_sea.len())
+        }
+        if slot.layers.out(.Installations) is .Some(out) {
+            let digest = Digest {}
+            digest.installations(out.installations[0])
+            tell(place, at, hour, "installations", digest, out.installations[0].naval_bases.len())
+        }
+    }
+    for at in 0..took.len() {
+        if took[at].is_empty() { continue }
+        took[at].sort()
+        let count = took[at].len()
+        std.sys.Stdio.eprintln("TOOK\t$place\tt=${std.tasks.Tasks.width()}\t${map.layers.run.Layer.of(at).name()}\t$count\t${took[at][count / 10]}\t${took[at][count / 2]}\t${took[at][count * 9 / 10]}\t${took[at][count - 1]}")
+    }
+    walls.sort()
+    if !walls.is_empty() { std.sys.Stdio.eprintln("WHOLE\t$place\t$word\t${walls.len()} hours\t${walls[walls.len() / 2]}\t${walls[walls.len() * 9 / 10]}") }
+    std.sys.Stdio.eprintln("MEMORY\t$place\t$word\t${sys.process.memory().private / 1024} KB")
+}

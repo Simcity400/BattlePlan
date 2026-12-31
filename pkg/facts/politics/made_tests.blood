@@ -389,3 +389,77 @@ test "main7: nuclear strike manpower loss keeps full i64 integer without scaling
     assert rows == 8
     assert answer.figure(3, 4) == .Known(value.number.Fixed.integer(-9_223_372_036_854_775_807))
 }
+
+/// Decisions of Germany and Italy over eight days, an hour with events each day. One of Germany's fails, one of Italy's is taken off and spoken of once more, one of Germany's is chosen in a reading that was not whole and
+/// goes on. `at`: the number of the day.
+priv fn eventful_day(reads: [facts.kit.Field], at: u64, is_told: bool) -> Vec<facts.kit.TableAt> {
+    let all: [(u64, u64, i64, i64, Option<i64>); 9] = [
+        (0, 10, ACTIVATED, 1, .None), (1, 20, SELECTED, 2, .None), (2, 30, TIMED_OUT, 1, .Some(10)), (3, 40, SELECTED, 1, .None), (3, 41, READ_INCOMPLETE, 1, .None)
+        (4, 50, REMOVED, 2, .Some(20)), (5, 60, SELECTED, 2, .Some(20)), (6, 70, DURATION_CHANGED, 1, .Some(40)), (7, 80, COMPLETED, 2, .Some(20))
+    ]
+    let rows: Vec<(record.file.Key, Vec<(facts.kit.Field, facts.kit.Made)>)> = []
+    for (day, number, kind, country, opener) in all {
+        let hour = START.to_i64() + day.to_i64() * 24
+        let cells: Vec<(facts.kit.Field, facts.kit.Made)> = [(HOUR, count(hour)), (READ_HOUR, count(hour)), (KIND, count(kind)), (ACTOR_ID, count(country)), (ACTOR_SLOT, count(country + 4)), (EVENT_INSTANCE, count(7)), (TOKEN, facts.kit.text("word_$country"))]
+        if opener is .Some(own) { cells.push((OPENER, count(own))) }
+        if kind == SELECTED { cells.push((POLITICAL_POWER, count(-25_000))) }
+        if kind == READ_INCOMPLETE { cells.push((FEED_COVERAGE, count(1))) }
+        rows.push((facts.kit.key(GENERATION, number), cells))
+    }
+    let events = filled(facts.kit.FEED_EVENTS, reads, rows)
+    for row in 0..all.len() { if all[row].0 > at { events = facts.kit.without(events.clone(), row) } }
+    if !is_told { events.stand = .Unavailable }
+    let step = Step { sequence: [10u64, 20, 30, 40, 50, 60, 70, 80][at], kind: [ACTIVATED, SELECTED, TIMED_OUT, SELECTED, REMOVED, SELECTED, DURATION_CHANGED, COMPLETED][at], list: game.model.decisions.TIMED, state: .Some(0), days: .None }
+    [two_holders(true), events, history_of(reads, START + at.to_i32() * 24, step, .Read)]
+}
+/// A sweep through some of these days. `behind`: it is a stretch that begins with the last hour of the one before it. `dark`: a day whose events nobody could read.
+priv fn led_through_days(move of: DecisionSweep, days: (u64, u64), dark: Option<u64>) -> DecisionSweep {
+    let sweep = move of
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let first = START + days.0.to_i32() * 24
+    let past = facts.sweep.Past.starting_for(sweep, facts.kit.standing(first, reads, eventful_day(reads, days.0, dark != .Some(days.0))).held.clone())
+    for day in days.0..=days.1 {
+        let hour = START + day.to_i32() * 24
+        past.becomes(hour, first, facts.kit.standing(hour, reads, eventful_day(reads, day, dark != .Some(day))).held.clone())
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, START + days.1.to_i32() * 24)
+    move sweep
+}
+priv fn asking(country: Option<u32>) -> DecisionSweep {
+    let sweep = DecisionSweep.new(3)
+    if country is .Some(own) { let _ = facts.sweep.Sweep.about(mut sweep, facts.sweep.CountriesAsked { slots: [own + 4], countries: [own] }) }
+    move sweep
+}
+/// `is_later`: another stretch lies before it.
+priv fn stretch_of_days(country: Option<u32>, days: (u64, u64), is_later: bool, dark: Option<u64>) -> DecisionSweep {
+    let sweep: DecisionSweep = facts.sweep.Parted.begin()
+    facts.sweep.Parted.of_run(mut sweep, 3)
+    if country is .Some(own) { let _ = facts.sweep.Sweep.about(mut sweep, facts.sweep.CountriesAsked { slots: [own + 4], countries: [own] }) }
+    if is_later { facts.sweep.Parted.takes_over(mut sweep, START + days.0.to_i32() * 24) }
+    led_through_days(move sweep, days, dark)
+}
+test "decisions of stretches side by side are told as one sweep tells them, wherever the run is cut" {
+    let told: u64 = 0
+    for country in [Option<u32>.None, .Some(1), .Some(2)] {
+        let led = led_through_days(asking(country), (0, 7), .None)
+        let whole = led.found()
+        assert whole.rows.len() == (if country is .None { 4u64 } else { 2 }) && !whole.changes.is_empty()
+        for cut in 0u64..7 {
+            for other in cut..7 {
+                let parts: Vec<DecisionSweep> = [stretch_of_days(country, (0, cut), false, .None), stretch_of_days(country, (cut, other), true, .None), stretch_of_days(country, (other, 7), true, .None)]
+                assert facts.sweep.Parted.fit(parts)
+                let told_by_all: DecisionSweep = facts.sweep.Parted.joined(move parts, [START, START, START])
+                assert told_by_all.found() == whole
+                told += 1
+            }
+        }
+    }
+    assert told == 84
+}
+test "stretches leave decisions to one sweep where an event came unseen or an hour before them can't be told" {
+    // The event of the third day comes while nobody can read the feed; then the stretch begins with that day.
+    assert !facts.sweep.Parted.fit([stretch_of_days(.None, (0, 4), false, .Some(2)), stretch_of_days(.None, (4, 7), true, .None)])
+    assert !facts.sweep.Parted.fit([stretch_of_days(.None, (0, 2), false, .None), stretch_of_days(.None, (2, 7), true, .Some(2))])
+}

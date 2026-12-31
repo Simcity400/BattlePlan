@@ -1,0 +1,209 @@
+/// What the columns that somebody reads by the hour would take as FLAT pages: lists of whole bytes, each beginning at a multiple of four, that a compute shader reads as they lie. Same stretches of hours as in the file.
+///
+/// A flat page: the rows that are there (left out when they are 0, 1, 2 and so on), then either the code of each and what the codes stand for, or the values themselves, whichever is shorter; then the changes, row by
+/// row, as three lists: the place of the row, the hour from the page's first one on, the new code or value. Numbers count from the lowest of the page and take 1, 2, 4 or 8 bytes. Texts lie beside it, by code: they never go to the card.
+namespace parity_r4
+
+/// One stretch as a flat page, and its texts.
+priv struct Flat { bytes: Vec<u8>, texts: Vec<u8> }
+/// What a column takes: in the file today, flat and packed two ways, and unpacked over all hours; and its page of the hour in the middle.
+priv struct Flattened { line: str, zstd: Vec<u8>, lz4: Vec<u8>, raw: u64 }
+
+priv fn width_of(most: u64) -> u64 { if most <= 0xff { 1 } else if most <= 0xffff { 2 } else if most <= 0xffff_ffff { 4 } else { 8 } }
+priv fn put(mut out: Vec<u8>, number: u64, width: u64) { for at in 0..width { out.push((number >> (8 * at) & 0xff).to_u8()) } }
+priv fn pad(mut out: Vec<u8>) { while out.len() % 4 != 0 { out.push(0) } }
+
+@overflow(wrap)
+priv fn flat_of(trace: record.file.Trace) -> Flat {
+    let changes = trace.changes()
+    // The rows that are there at some hour, and the codes in the order in which their cells come.
+    let (places, codes, starts): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], Vec.filled(trace.cells.states.len(), std.u32.MAX), [])
+    let picked: Vec<u32> = []
+    let begins: Vec<u32> = Vec.filled(std.num.max(trace.rows(), trace.start.len()), 0u32)
+    for row in 0..trace.start.len() { begins[row] = trace.start[row] }
+    let has_changes: Vec<bool> = Vec.filled(begins.len(), false)
+    for run in trace.runs { if run.changes > 0 { has_changes[run.row.to_u64()] = true } }
+    let place_of: Vec<u32> = Vec.filled(begins.len(), 0u32)
+    for row in 0..begins.len() {
+        if begins[row] == 0 && !has_changes[row] { continue }
+        place_of[row] = places.len().to_u32()
+        places.push(row.to_u32())
+        starts.push(code_for(begins[row], mut codes, mut picked))
+    }
+    let (at_rows, at_hours, at_codes): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+    let at: u64 = 0
+    for run in trace.runs {
+        for change in changes[at..at + run.changes.to_u64()] {
+            at_rows.push(place_of[run.row.to_u64()])
+            at_hours.push((change >> 32).to_u32())
+            at_codes.push(code_for(change.to_u32(), mut codes, mut picked))
+        }
+        at += run.changes.to_u64()
+    }
+    let (low, high): (i64, i64) = (std.i64.MAX, std.i64.MIN)
+    let is_plain = trace.kind == .Number
+    let texts: Vec<u8> = []
+    for cell in picked {
+        let state = trace.cells.states[cell.to_u64()]
+        if state != .Value { is_plain = false }
+        if trace.kind == .Bytes {
+            if state == .Value {
+                let text = trace.cells.bytes(cell.to_u64())
+                put(mut texts, text.len(), 4)
+                texts.push_bytes(text)
+            } else { put(mut texts, 0, 4) }
+            continue
+        }
+        if state != .Value && state != .Missing { continue }
+        low = std.num.min(low, trace.cells.numbers[cell.to_u64()])
+        high = std.num.max(high, trace.cells.numbers[cell.to_u64()])
+    }
+    if low > high {
+        low = 0
+        high = 0
+    }
+    let (wide, narrow) = (width_of(high.to_u64() - low.to_u64()), width_of(picked.len()))
+    let cells = starts.len() + at_codes.len()
+    let is_direct = is_plain && cells * wide <= cells * narrow + picked.len() * wide
+    let is_dense = places.is_empty() || places[places.len() - 1].to_u64() + 1 == places.len()
+    let out: Vec<u8> = []
+    put(mut out, starts.len(), 4)
+    put(mut out, at_rows.len(), 4)
+    put(mut out, picked.len(), 4)
+    let marks: u64 = (if is_direct { 1 } else { 0 }) + (if is_dense { 2 } else { 0 })
+    put(mut out, wide + narrow * 256 + marks * 65_536, 4)
+    put(mut out, low.to_u64(), 8)
+    if !is_dense { for row in places { put(mut out, row.to_u64(), 4) } }
+    let values: Vec<u64> = Vec.with_capacity(picked.len())
+    for cell in picked {
+        let state = trace.cells.states[cell.to_u64()]
+        values.push(if trace.kind == .Number && (state == .Value || state == .Missing) { trace.cells.numbers[cell.to_u64()].to_u64() - low.to_u64() } else { 0u64 })
+    }
+    let width = if is_direct { wide } else { narrow }
+    for code in starts { put(mut out, if is_direct { values[code.to_u64()] } else { code.to_u64() }, width) }
+    pad(mut out)
+    let (row_wide, hour_wide) = (width_of(starts.len()), width_of((trace.last.to_i64() - trace.first.to_i64()).to_u64()))
+    for row in at_rows { put(mut out, row.to_u64(), row_wide) }
+    pad(mut out)
+    for hour in at_hours { put(mut out, hour.to_u64(), hour_wide) }
+    pad(mut out)
+    for code in at_codes { put(mut out, if is_direct { values[code.to_u64()] } else { code.to_u64() }, width) }
+    pad(mut out)
+    if !is_direct {
+        for cell in picked {
+            let state: u64 = match trace.cells.states[cell.to_u64()] { .Value => 0, .Missing => 1, .Unrecorded => 2, .Absent => 3 }
+            put(mut out, state, 1)
+        }
+        pad(mut out)
+        if trace.kind == .Number { for code in 0..picked.len() { put(mut out, values[code], wide) } }
+        pad(mut out)
+    }
+    Flat { bytes: out, texts }
+}
+priv fn code_for(cell: u32, mut codes: Vec<u32>, mut picked: Vec<u32>) -> u32 {
+    let at = cell.to_u64()
+    if codes[at] == std.u32.MAX {
+        codes[at] = picked.len().to_u32()
+        picked.push(cell)
+    }
+    codes[at]
+}
+
+fn say_flat(path: str, part: u64, parts: u64, mut out: std.bytes.Bytes) -> u8 needs { Timed } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    let runs: Vec<record.file.RunDirectory> = []
+    for run in container.runs {
+        let own = try container.run_directory(run, mut unpacker)
+        if move own is .Ok(directory) { runs.push(directory) }
+    }
+    unpacker.close()
+    let asked: Vec<ColumnAsked> = []
+    let count: u64 = 0
+    for run in 0..runs.len() { for table in 0..runs[run].tables.len() { for column in 0..runs[run].tables[table].columns.len() {
+        let own: view record.file.TableDirectory = runs[run].tables[table]
+        if own.shape != .State || record.layout.reader_of(record.file.Column { table: own.table, field: own.columns[column].field }) == .Nobody { continue }
+        count += 1
+        if count % parts == part { asked.push(ColumnAsked { run, table, column }) }
+    } } }
+    let told: Vec<Result<Flattened, record.file.Refused>> = std.tasks.par_map_dynamic(asked, 1) { one => try flattened(container, runs[one.run], one) }
+    let (zstd, lz4, raws): (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<u64>) = ([], [], [])
+    for own in told {
+        let .Ok(made) = own else { continue }
+        out.push_str("${made.line}\n")
+        if made.raw == 0 { continue }
+        zstd.push(made.zstd)
+        lz4.push(made.lz4)
+        raws.push(made.raw)
+    }
+    let (best_zstd, best_lz4, raw) = (std.u64.MAX, std.u64.MAX, 0u64)
+    for own in raws { raw += own }
+    let own_unpacker = codec.zstd.Unpacker.new()
+    for _ in 0..9u64 {
+        let began = std.perf.now_ns()
+        for at in 0..zstd.len() {
+            let room: Vec<u8> = Vec.zeroed_u8(raws[at])
+            let _ = own_unpacker.unpack(zstd[at], mut room) catch { codec.zstd.Refused { why } => fail record.file.damaged("a flat page", why) }
+        }
+        let middle = std.perf.now_ns()
+        for at in 0..lz4.len() {
+            let room: Vec<u8> = Vec.zeroed_u8(raws[at])
+            let _ = lz4_into(lz4[at], mut room)?
+        }
+        best_zstd = std.num.min(best_zstd, middle - began)
+        best_lz4 = std.num.min(best_lz4, std.perf.now_ns() - middle)
+    }
+    out.push_str("HOUR\tcolumns ${raws.len()}\traw $raw\tone thread unpacks zstd in ${best_zstd / 1_000} us\tlz4 in ${best_lz4 / 1_000} us\n")
+    0
+}
+priv fn lz4_into(stored: [u8], mut room: Vec<u8>) -> u64 fails { record.file.Refused } {
+    let target = room.slice_mut(0, room.len())
+    lz4.decompress_block_slice(stored, mut target) catch { why => fail record.file.damaged("a flat page", std.text.show(why)) }
+}
+
+priv fn packed(mut packer: codec.zstd.Packer, raw: [u8]) -> Vec<u8> fails { record.file.Refused } {
+    let out: Vec<u8> = []
+    if raw.is_empty() { return out }
+    packer.pack(raw, mut out) catch { codec.zstd.Refused { why } => fail record.file.damaged("a flat page", why) }
+    out
+}
+priv fn flattened(container: record.file.Container, run: record.file.RunDirectory, one: ColumnAsked) -> Flattened needs { record.file.Reading } fails { record.file.Refused } {
+    let table: view record.file.TableDirectory = run.tables[one.table]
+    let column: view record.file.ColumnDirectory = table.columns[one.column]
+    let (unpacker, walker) = (container.unpacker(), container.walker())
+    let done = try flattened_in(container, run, table, column, mut unpacker, mut walker)
+    unpacker.close()
+    walker.close()
+    done?
+}
+priv fn flattened_in(container: record.file.Container, run: record.file.RunDirectory, table: record.file.TableDirectory, column: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker, mut walker: record.file.Walker) -> Flattened needs { record.file.Reading } fails { record.file.Refused } {
+    let middle = run.first + (run.through - run.first) / 2
+    let (now, in_zstd, in_lz4) = (0u64, 0u64, 0u64)
+    let (texts, raw_hours, stretches) = (0u64, 0u64, 0u64)
+    let held = Flattened { line: "", zstd: [], lz4: [], raw: 0 }
+    let packer = codec.zstd.Packer.new(.Settled)
+    for place in container.every_epoch(column, mut unpacker)? {
+        for part in place.parts {
+            let raw = container.section(part.section.extent, mut unpacker)?
+            let (stored, _) = own_part(raw, part.section)?
+            now += stored
+        }
+        walker.walk(container, place, record.file.Chunks.for_rows(table.rows()))?
+        let flat = flat_of(walker.trace)
+        let zstd = packed(mut packer, flat.bytes)?
+        let words = packed(mut packer, flat.texts)?
+        let lz4 = codec.lz4.compress(flat.bytes)
+        in_zstd += zstd.len()
+        in_lz4 += lz4.len()
+        texts += words.len()
+        stretches += 1
+        raw_hours += flat.bytes.len() * (place.entry.last.to_i64() - place.entry.first.to_i64() + 1).to_u64()
+        if place.entry.first <= middle && middle <= place.entry.last { held = Flattened { line: "", zstd, lz4, raw: flat.bytes.len() } }
+    }
+    let name: str = if table.table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "?" }
+    let field: str = if column.field is .Value(at) { "$at" } else if column.field == .Alive { "alive" } else { "read" }
+    let reader = record.layout.reader_of(record.file.Column { table: table.table, field: column.field }).number()
+    held.line = "${run.run}\t$name\t$field\t$reader\t${(run.through.to_i64() - run.first.to_i64() + 1).to_u64()}\t$stretches\t$now\t$in_zstd\t$in_lz4\t$texts\t$raw_hours"
+    held
+}

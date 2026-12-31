@@ -4,6 +4,8 @@ namespace collector.production
 /// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
 pub fn each_picture(mut production: collector.capture.sampling.Production, visit: (mut collector.raw.Picture) -> ()) {
     production.orders.each_picture(visit)
+    production.industry.each_picture(visit)
+    production.equipment.each_picture(visit)
     production.modifiers.each_picture(visit)
     production.organisations.each_picture(visit)
 }

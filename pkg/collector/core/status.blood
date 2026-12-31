@@ -24,6 +24,8 @@ priv struct CaptureStatus {
     beside_ns: u64
     beside_max_ns: u64
     batch_publication: str
+    /// Written hours that ended with a game update. A snapshot taken at load has no update.
+    updates_written: u64
     /// Hours that ended and are on their way into the recording.
     hours_waiting: u64
     hours_lost_to_load: u64
@@ -76,7 +78,7 @@ priv struct Status {
     state: str
     session: u64
     process_start_time: u64
-    /// Hours that are in the recording, and hours that never will be. The tray app shows the second to the user as a failure.
+    /// All hours in the recording, including those read at load, and hours that never will be (excluding hours skipped by a save load, which `capture.hours_lost_to_load` counts). The tray app shows the second to the user as a failure.
     hours: u64
     dropped_frames: u64
     dropped_spool_stalled: u64 = 0
@@ -87,7 +89,6 @@ priv struct Status {
     @std.Json(omit_empty: true) restoration_error: Option<str> = .None
     worker_panic: Option<str>
     sample_boundary: str = "after_hourly_update"
-    build: Build
     failed_hook_families: Vec<Refusal>
     capture: CaptureStatus
     hook_timing: HookTiming
@@ -113,8 +114,18 @@ priv struct Status {
     all_exceptions: Option<u64>
 }
 
-/// What the status rests on. Each of the three is made once and then only read, so no trap of whoever reads it takes it from the others: the last status still says whose it is.
-priv struct Known { identity: Identity, build: Build, frequency: u64, folder: str }
+/// What the status rests on. Each of the fields is made once and then only read, so no trap of whoever reads it takes it from the others: the last status still says whose it is. `build_json` and `commands_withheld` are precomputed once so status polls and family checks do not clone or re-encode thousands of withheld columns on an unknown build.
+priv struct Known { identity: Identity, build_json: str, commands_withheld: Option<str>, frequency: u64, folder: str }
+priv fn known_of(identity: Identity, build: Build, frequency: u64, folder: str) -> Known {
+    let commands_withheld: Option<str> = .None
+    for one in build.withheld {
+        if one.part == COMMANDS {
+            commands_withheld = .Some("${one.part} withheld: ${one.reason}")
+            break
+        }
+    }
+    Known { identity, build_json: std.json.encode(build), commands_withheld, frequency, folder: folder.clone() }
+}
 priv const KNOWN: collector.slots.Fixed<Known> = collector.slots.Fixed.at(.CollectorKnown)
 /// The families that didn't get into the game. None before all hooks are placed.
 priv const REFUSED: collector.slots.Fixed<Vec<Refusal>> = collector.slots.Fixed.at(.CollectorRefused)
@@ -174,16 +185,28 @@ fn in_ns(ticks: u64, frequency: u64) -> u64 { if frequency == 0 { 0 } else { tic
 
 /// Before the first capture there is nothing to tell but the state. The fields are Rust's.
 @derive(std.Json)
-priv struct EarlyStatus { state: str, session: u64, @std.Json(omit_empty: true) campaign: Option<str>, hours: u64, build: Build }
-priv fn write_early(session: Session, state: str, move campaign: Option<str>, move build: Build) -> bool needs { Core } {
-    let status = EarlyStatus { state: state.clone(), session: session.start.identity.session, campaign, hours: 0, build }
-    Core.file_write(.Status, std.bytes.of_str(std.json.encode(status))) != 0
+priv struct EarlyStatus { state: str, session: u64, @std.Json(omit_empty: true) campaign: Option<str>, hours: u64 }
+priv fn early_status_json(state: str, session: u64, move campaign: Option<str>, build_json: str) -> str {
+    let text = std.json.encode(EarlyStatus { state: state.clone(), session, campaign, hours: 0 })
+    "${text[..text.len() - 1]},\"build\":$build_json}"
+}
+priv fn write_early(session: Session, state: str, move campaign: Option<str>, build_json: str) -> bool needs { Core } {
+    Core.file_write(.Status, std.bytes.of_str(early_status_json(state.clone(), session.start.identity.session, move campaign, build_json))) != 0
 }
 /// What the recorder's word alone says of the build, before anybody has looked for a site.
 priv fn unchecked_build(session: Session) -> Build { Build { recognised: session.start.exe.is_recognised(), warning: session.start.exe.warning(.Some(session.start.game_version.clone())), withheld: [] } }
+priv fn unchecked_build_json(session: Session) -> str { std.json.encode(unchecked_build(session)) }
+
+priv fn status_json(status: Status, build_json: str, more: str) -> str {
+    let text = std.json.encode(status)
+    if more != "" { "${text[..text.len() - 1]},\"build\":$build_json,$more}" } else { "${text[..text.len() - 1]},\"build\":$build_json}" }
+}
 
 /// `content.json`: whether the game runs with what the recorder took for granted.
 fn write_content(text: str) -> bool needs { Core } { Core.file_write(.Content, std.bytes.of_str(text)) != 0 }
+
+/// Hours skipped by a save load are reported separately in `capture.hours_lost_to_load` so the tray app does not show them as recording failures.
+priv fn dropped_frames_of(account: Account) -> u64 { account.lost.saturating_sub(account.lost_to_load) }
 
 priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, collector.workers.balance.Balances, collector.slots.Native } {
     let account = Account {}
@@ -203,9 +226,9 @@ priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, 
     let ended = state == "detached" || state == "pinned"
     let thrown = count_exceptions()
     let panicked = Core.first_panic().to_str() ?? ""
-    let known = KNOWN.look { known => (known.identity, known.build.clone(), known.frequency) }
+    let known = KNOWN.look { known => (known.identity, known.build_json.clone(), known.frequency) }
     // Before there is one, nobody asks: `write_early` tells how the start goes.
-    let .Some((identity, build, frequency)) = known else { return false }
+    let .Some((identity, build_json, frequency)) = known else { return false }
     let refusals = REFUSED.look { refused => refused.clone() } ?? []
     refusals.append_move(withdrawn())
     let proven = gate.batches_seen != 0
@@ -214,14 +237,13 @@ priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, 
         state: state.clone()
         session: identity.session
         process_start_time: identity.process_start
-        hours: account.written
-        dropped_frames: account.lost
+        hours: account.frames
+        dropped_frames: dropped_frames_of(account)
         drain_complete: ended && error is .None
         error: move error
         warning: staying.clone()
         restoration_error: move staying
         worker_panic: if panicked == "" { .None } else { .Some(panicked.clone()) }
-        build
         failed_hook_families: refusals
         capture: CaptureStatus {
             placement: if gate.admitted == 0 && !read { "not admitted" } else if gate.beside != 0 { "beside the game" } else { "holding the game" }
@@ -233,6 +255,7 @@ priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, 
             beside_ns: in_ns(gate.shut, frequency)
             beside_max_ns: in_ns(gate.longest_shut, frequency)
             batch_publication: if proven { "proven: no thread was inside the command batch when its hook was published, so every batch is observed" } else { "unproven: a thread may have been inside the command batch when its hook was published, so every capture holds the game straight after its update" }
+            updates_written: account.written
             hours_waiting: account.ended - account.written - account.lost
             hours_lost_to_load: account.lost_to_load
             hours_late: gate.late
@@ -260,10 +283,9 @@ priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, 
         cpp_exceptions: if thrown is .Some(counted) { .Some(counted.0) } else { .None }
         all_exceptions: if thrown is .Some(counted) { .Some(counted.1) } else { .None }
     }
-    let text = std.json.encode(status)
     // The fields of the other parts stand behind ours, in the same object.
     let more = LAST_FIELDS.look { fields => fields.clone() } ?? collector.capture.status_fields(account)
-    if more != "" { text = "${text[..text.len() - 1]},$more}" }
+    let text = status_json(status, build_json, more)
     Core.file_write(.Status, std.bytes.of_str(text)) != 0
 }
 

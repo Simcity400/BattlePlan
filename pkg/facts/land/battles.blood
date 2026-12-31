@@ -80,8 +80,15 @@ priv const BORN: u32 = 0x8000_0000
 priv const GONE: u32 = std.u32.MAX
 pub fn BattleJoin.memory(join: BattleJoin) -> u64 {
     let bytes = facts.sweep.log_bytes(join.log) + facts.sweep.list_bytes(join.rows) + facts.sweep.list_bytes(join.states) + facts.sweep.list_bytes(join.numbers) + facts.sweep.list_bytes(join.shifts) + facts.sweep.list_bytes(join.words)
+    bytes += join.begun.len() * (std.mem.size_of<(u64, i32)>() + std.mem.size_of<i32>())
+    bytes += join.carried_numbers.len() * (std.mem.size_of<(u32, u32)>() + std.mem.size_of<BattleNumber>())
+    bytes += join.origins.len() * (std.mem.size_of<u32>() + std.mem.size_of<(u32, u32)>())
     for word in join.words { bytes += word.len() }
     for rows in join.births { bytes += facts.sweep.list_bytes(rows) }
+    bytes += join.word_at.len() * (std.mem.size_of<str>() + std.mem.size_of<u32>())
+    join.word_at.for_each { key, _ => bytes += key.len() }
+    bytes += join.called.len() * (std.mem.size_of<Vec<u8>>() + std.mem.size_of<str>())
+    join.called.for_each { key, value => bytes += key.cap() + value.len() }
     bytes
 }
 /// The log of hours that nobody has told yet, for those in front of the newest battles (`facts.all.NewestLog`).
@@ -128,7 +135,7 @@ fn joined_battles(found: [facts.all.Found], place: u64, first: i32, from: Option
         find_fates(found, own, told_from, way, mut fates, mut repeated)
         let carried: Set<u32> = Set.new()
         if on_before(found, way) is .Some(on) { carried = find_going_on(found, own, told_from, on, mut fates, mut repeated) }
-        vanished = gone_between(found, own, told_from, way, carried)
+        vanished = gone_between(found, own, told_from, runs, carried)
         for origin in vanished { told.push((facts.kit.Amended { run: origin.0, row: origin.1, hour: told_from }, GONE)) }
     }
     let run = found[place].run
@@ -225,23 +232,23 @@ fn first_told(dark: [facts.kit.DarkHours], first: i32) -> i32 {
 }
 /// Battles that were on when the line left the last run that could tell of battles, and that this run never saw: the run that saw each begin,
 /// and its row there. `carried`: the rows of that last run whose battles this one found going on (`find_going_on`).
-priv fn gone_between(found: [facts.all.Found], own: LandBattles, told_from: i32, way: facts.all.GoesOn, carried: Set<u32>) -> Vec<(u32, u32)> {
+priv fn gone_between(found: [facts.all.Found], own: LandBattles, told_from: i32, runs: [(u64, i32, i32)], carried: Set<u32>) -> Vec<(u32, u32)> {
     let gone: Vec<(u32, u32)> = []
     let seen: Set<(u64, i32)> = Set.new()
     for row in 0..own.battles.len() {
         let battle = own.battles[row]
         if battle.result_hour is .None && own.log.born[row].hour <= told_from { let _ = seen.insert((battle.combat, battle.start)) }
     }
-    for (at, last) in runs_before(found, way) {
+    for (at, _, shown) in runs {
         let (.Some(earlier), .Some(join)) = (facts.all.lent(found[at].land_battles), facts.all.lent(found[at].battle_join)) else { return gone }
         // A run in which nobody could tell of battles did not say either that one is gone.
-        if join.told_from > last { continue }
+        if join.told_from > shown { continue }
         let run = found[at].run
         for row in 0..earlier.battles.len() {
-            if earlier.log.born[row].hour > last { break }
+            if earlier.log.born[row].hour > shown { break }
             let battle = earlier.battles[row]
-            if battle.result_hour is .Some(_) || battle.closed <= last || carried.contains(row.to_u32()) || seen.contains((battle.combat, battle.start)) || earlier.said_at(run, row.to_u32(), last).result == RESULT_VANISHED { continue }
-            if join.origin_of(run, earlier.row_of(row)) is .Some(origin) { gone.push(origin) }
+            if battle.result_hour is .Some(_) || battle.closed <= shown || carried.contains(row.to_u32()) || seen.contains((battle.combat, battle.start)) || earlier.said_at(run, row.to_u32(), shown).result == RESULT_VANISHED { continue }
+            if join.origin_of(run, earlier.row_of(row)) is .Some(origin) && !is_gone_before(found, runs, origin) { gone.push(origin) }
         }
         return gone
     }
@@ -395,12 +402,12 @@ fn province_kept(texts: [Vec<u8>], place: u32) -> u32 { if kept_place(texts, pla
 /// among the findings. `shown`: its last visible hour, including a repeated load hour.
 priv struct OnBefore { at: u64, shown: i32, rows: Map<u64, u32> }
 priv fn on_before(found: [facts.all.Found], way: facts.all.GoesOn) -> Option<OnBefore> {
-    for (at, last, shown) in runs_before_spans(found, way) {
+    for (at, _, shown) in runs_before_spans(found, way) {
         let (.Some(earlier), .Some(join)) = (facts.all.lent(found[at].land_battles), facts.all.lent(found[at].battle_join)) else { return .None }
-        if join.told_from > last { continue }
+        if join.told_from > shown { continue }
         let on = OnBefore { at, shown, rows: Map.new() }
         for row in 0..earlier.battles.len() {
-            if earlier.log.born[row].hour > last { break }
+            if earlier.log.born[row].hour > shown { break }
             let battle = earlier.battles[row]
             // One that ended in the hour of the load is over in both runs, and its number is free.
             if battle.result_hour is .Some(_) || battle.closed <= shown || earlier.said_at(found[at].run, row.to_u32(), shown).result == RESULT_VANISHED { continue }

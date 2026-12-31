@@ -1,0 +1,130 @@
+/// `ProductionLines` and `ProductionLineModifiers`: every line of every country, and what its output is worked out from, as the game has them in this hour.
+///
+/// **What it costs a frame.** The game writes to lines without a hook of ours, so each country is a piece of a kept picture: the pass compares what its lines were read from, and only a country of which a byte is another one is read again. What a line has made, which grows all the
+/// time and is recorded by nobody, isn't among the bytes.
+namespace collector.production.industry
+
+/// A table with rows for each line.
+struct Lines<R> {
+    table: record.tables.Table
+    each: collector.governance.EachCountry<Result<Vec<R>, engine.memory.Refused>>
+    /// What was found in an hour that doesn't know its countries.
+    lone: Option<Result<Vec<R>, engine.memory.Refused>>
+    /// All of them by their keys, as they were told last.
+    all: Vec<R>
+    went: engine.memory.Outcome
+    rows: collector.projection.Rows<R>
+}
+priv const NOT_READ: str = "production lines weren't read yet"
+fn Lines.new<R>(table: record.tables.Table) -> Lines<R> { Lines { table, each: collector.governance.EachCountry.new(table.name()), lone: .None, all: [], went: .Unavailable(NOT_READ), rows: collector.projection.Rows.new() } }
+fn Lines.forget<R>(mut lines: Lines<R>) {
+    lines.each.forget()
+    lines.lone = .None
+    lines.all.clear()
+    lines.went = .Unavailable(NOT_READ)
+    lines.rows.forget()
+}
+
+/// Behind the closed gate and behind the pass. `read` gives the rows of one country, and the log has all that it read.
+fn Lines.read<R: std.Storable>(
+    mut lines: Lines<R>, at: collector.projection.At, grounds: collector.governance.Grounds, mut withheld: collector.memory.Withheld, read: (engine.memory.Country, mut collector.raw.Log) -> Result<Vec<R>, engine.memory.Refused> from {}
+) needs { engine.memory.Game } {
+    let table = lines.table
+    lines.lone = .None
+    if at.is_forced { lines.each.forget() }
+    if grounds.census.is_known() {
+        let _ = withheld.reading(table, { => lines.each.read(grounds, read) })
+        return
+    }
+    lines.each.forget()
+    lines.lone = .Some(withheld.reading(table, { => try of_all(at.game, read) }))
+}
+/// Whoever looks for the countries himself finds out why the hour doesn't know them.
+priv fn of_all<R>(game: u64, read: (engine.memory.Country, mut collector.raw.Log) -> Result<Vec<R>, engine.memory.Refused> from {}) -> Vec<R> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let (all, has_country): (Vec<R>, bool) = ([], false)
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        has_country = true
+        let nobodys = collector.raw.Log.new()
+        let own = (read(country, mut nobodys))?
+        for row in move own { all.push(move row) }
+    }
+    if !has_country { fail engine.memory.Refused { why: "country table has no readable countries" } }
+    all
+}
+
+/// The gate is open again.
+fn Lines.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut lines: Lines<R>, stretch: collector.projection.Stretch, at: collector.projection.At) -> collector.projection.Told<R> {
+    let moment = stretch.at(lines.table, at.hour)
+    if lines.lone.is_none() && !lines.each.is_other() { if lines.rows.carried(moment, collector.governance.STANDS) is .Some(on) { return .Same { on } } }
+    let why: Option<str> = .None
+    lines.all.clear()
+    if lines.lone is .Some(read) { push_lines(read, mut lines.all, mut why) } else {
+        // The first country that can't be read says why.
+        for one in lines.each.rows() { if one is .Some(read) { push_lines(read, mut lines.all, mut why) } }
+        lines.each.is_told(why.is_none())
+    }
+    if why is .Some(reason) {
+        lines.went = .Unavailable(reason.clone())
+        lines.all.clear()
+    } else { lines.went = .Rows(lines.all.len()) }
+    let _ = collector.projection.by_key(mut lines.all)
+    let told = lines.rows.tell(moment, lines.went.clone(), lines.all.clone())
+    lines.rows.vouch(collector.governance.STANDS)
+    told
+}
+fn Lines.missed<R>(mut lines: Lines<R>, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<R> {
+    lines.each.forget()
+    lines.all.clear()
+    lines.went = .Unavailable(why.clone())
+    lines.rows.missed(lines.table, stretch.at(lines.table, at.hour), at.is_forced, why)
+}
+priv fn push_lines<R: std.Clone>(read: Result<Vec<R>, engine.memory.Refused>, mut all: Vec<R>, mut why: Option<str>) {
+    match read {
+        .Ok(own) => for row in own { all.push(row.clone()) }
+        .Err(refused) => if why.is_none() { why = .Some(refused.why.clone()) }
+    }
+}
+
+fn lines_of(country: engine.memory.Country, mut log: collector.raw.Log) -> Result<Vec<record.tables.domains.economy.ProductionLineRow>, engine.memory.Refused> needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting() } {
+        let found: Vec<engine.equipment.ProductionStatusEquipmentLineRow> = []
+        let read = try engine.equipment.ProductionStatus.walk_country_lines(country, mut found)
+        log.add(collector.raw.Noted.taken())
+        if read is .Err(refused) {
+            log.fail_tables(collector.production.HERE)
+            return .Err(refused.clone())
+        }
+        .Ok([line_row(row) for row in found])
+    }
+}
+/// What the line has made is no longer recorded.
+priv fn line_row(row: engine.equipment.ProductionStatusEquipmentLineRow) -> record.tables.domains.economy.ProductionLineRow {
+    record.tables.domains.economy.ProductionLineRow {
+        handle: row.handle, country: row.country, kind: row.kind, variant: row.variant, mio: row.mio, active_factories: row.active_factories, requested_factories: row.requested_factories
+        cost_raw: row.cost_raw, speed_raw: row.speed_raw, produced_raw: record.rows.Retired { value: 0 }, priority: row.priority, amount: row.amount, max_factories: row.max_factories, efficiency_raw: row.efficiency_raw
+    }
+}
+
+fn modifiers_of(country: engine.memory.Country, mut log: collector.raw.Log) -> Result<Vec<record.tables.domains.economy.ProductionLineModifiersRow>, engine.memory.Refused> needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting() } {
+        let found = engine.production.ProductionModifiersBuffers.new()
+        let read = try engine.production.ProductionModifiers.walk_country_lines(country, mut found)
+        log.add(collector.raw.Noted.taken())
+        if read is .Err(refused) {
+            log.fail_tables(collector.production.HERE)
+            return .Err(refused.clone())
+        }
+        .Ok([modified_row(line, found.efficiencies) for line in found.lines])
+    }
+}
+priv fn modified_row(line: engine.production.ProductionModifiersLine, efficiencies: [i64]) -> record.tables.domains.economy.ProductionLineModifiersRow {
+    record.tables.domains.economy.ProductionLineModifiersRow {
+        line: line.handle, country: line.country, variant: line.variant, organisation: line.organisation, kind: line.kind, active_factories: line.active_factories, resource_penalty_raw: line.resource_penalty
+        organisation_dirty: line.organisation_dirty, conversion: record.rows.Retired { value: false }, bonuses: line.bonuses
+        factory_efficiencies: efficiencies[line.efficiencies[0]..line.efficiencies[0] + line.efficiencies[1]].to_vec()
+        naval_efficiency: line.naval_efficiency, naval_output: line.naval_output, licensed: line.licensed, conversion_output: line.conversion_output, refit_output: line.refit_output, converting: .Value(line.conversion)
+    }
+}

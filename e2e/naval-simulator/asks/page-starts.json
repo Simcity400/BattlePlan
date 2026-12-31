@@ -17,6 +17,7 @@
     "figures = lambda seen: [line for line in labels(seen) if ' of ' in line or line.endswith('%')]",
     "panels = ['Task Forces', 'Ship Designs', 'Research', 'Doctrine', 'Admiral', 'Spirits And Advisors', 'Air Wings', 'Sea And Air Support']"]},
   {"fresh": "page"},
+  {"settings": "$(changed(defaults.settings, 'labs', {'naval_simulator': True}))"},
   {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Share", "frames": 6000}}, "$(still)"],
    "with": ["--recording", "$(navy)", "--game", "$(painted)", "--user", "$(user)"], "size": "1600x1000", "points": true,
    "so": [

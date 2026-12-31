@@ -77,6 +77,11 @@ pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found],
     out.charts.truncate(questions.len())
     out.drawn.due.clear()
     let left = FEW_HOURS
+    // Somebody works out a page at rest beside the frames: no frame waits for it, and what it has comes onto the page in one picture.
+    let is_job = out.searches.has_time && !out.searches.is_played
+    let ground = ChartGround { on, kept, found, entries, of_line, line, halt: .None }
+    // What is drawn here, one for one: all of it side by side, once it is known.
+    let (places, sources, plans): (Vec<u64>, Vec<ChartSource>, Vec<Plan>) = ([], [], [])
     for place in 0..questions.len() {
         if place == out.charts.len() { out.charts.push(GivenLines { dataset: questions[place].dataset, reach: questions[place].reach, lists: [], which: .All, line: 0, lines: facts.kit.Lines.nothing(hour) }) }
         let at = questions[place].hour ?? hour
@@ -87,14 +92,14 @@ pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found],
             continue
         }
         let is_back = out.drawn.is_beside && out.take_drawn(place, questions, line.id, at, hour)
-        let ground = ChartGround { on, kept, found, entries, of_line, line, halt: .None }
-        let source = ChartSource.of(on, questions[place], brought[place])
-        let plan = ground.plan(source, at, is_back, mut out.charts[place])
+        let source = ChartSource.of(questions[place], brought[place])
+        let plan = ground.plan(mut source, at, is_back, mut out.charts[place])
         out.charts[place].is_waiting = false
         let is_by_hours = source.over is .Drawn(_) | .Compared(_)
         // Temperatures are found whole already, and too many to be sent.
         let can_wait = out.drawn.is_beside && !(source.over is .Never) && !(questions[place].dataset is .WeatherTemperature)
-        if can_wait && plan.hours > (if is_by_hours { left } else { FEW_HOURS }) {
+        let is_long = if is_job { ground.swept(source, plan) > plan.few_hours() } else { plan.hours > (if is_by_hours { left } else { FEW_HOURS }) }
+        if can_wait && is_long {
             out.charts[place].is_new = false
             // Of a dataset that is not ready nothing can be drawn, and its widget waits for it anyway.
             if brought[place].any({ entry => entry is .None }) && !questions[place].asks_lights() { continue }
@@ -103,17 +108,23 @@ pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found],
             continue
         }
         if is_by_hours { left -= plan.hours }
-        let (sources, plans): (Vec<ChartSource>, Vec<Plan>) = ([move source], [move plan])
-        let pieces = pieces_of(plans)
-        let shelf = ground.shelf_for(sources, plans)?
-        let made = ground.draw_pieces(sources, plans, pieces, shelf, record.write.Stop.new())?
-        for own in move made { let (piece, points) = move own; plans[0].take(pieces[piece], move points, mut out.charts[place].lines) }
-        plans[0].settle(at, line, mut out.charts[place])
+        places.push(place)
+        sources.push(move source)
+        plans.push(move plan)
+    }
+    out.drawn.drawn.clear()
+    if places.is_empty() { return }
+    let pieces = pieces_of(plans)
+    let shelf = ground.shelf_for(sources, plans)?
+    let made = ground.draw_pieces(sources, plans, pieces, shelf, record.write.Stop.new())?
+    for own in move made { let (piece, points) = move own; let chart = pieces[piece].chart; plans[chart].take(pieces[piece], move points, mut out.charts[places[chart]].lines) }
+    for chart in 0..places.len() {
+        let place = places[chart]
+        plans[chart].settle(questions[place].hour ?? hour, line, mut out.charts[place])
         out.charts[place].is_new = true
         out.made += 1
         out.charts[place].lines.version = out.made
     }
-    out.drawn.drawn.clear()
 }
 /// Puts lines that somebody drew under a question, if they are of it. Prefers an exact hour match when two copies of one chart stand at different hours; otherwise an earlier hour is gone on from without taking an exact match owed to a later question.
 priv fn Answers.take_drawn(mut out: Answers, place: u64, questions: [LinesQuestion], line: u64, hour: i32, page_hour: i32) -> bool {
@@ -209,8 +220,8 @@ pub fn draw_lines(
     let ground = ChartGround { on, kept, found, entries, of_line, line, halt: if is_ahead { Option<view record.write.Stop>.Some(stop) } else { Option<view record.write.Stop>.None } }
     let (sources, plans, had): (Vec<ChartSource>, Vec<Plan>, Vec<GivenLines>) = ([], [], given)
     for at in 0..dues.len() {
-        let source = ChartSource.of(on, dues[at].question, brought[at])
-        plans.push(ground.plan(source, dues[at].hour, false, mut had[at]))
+        let source = ChartSource.of(dues[at].question, brought[at])
+        plans.push(ground.plan(mut source, dues[at].hour, false, mut had[at]))
         sources.push(move source)
     }
     let pieces = pieces_of(plans)
@@ -326,27 +337,38 @@ priv struct ChartGround {
     /// Who may end a piece in the middle, where nobody waits for it.
     halt: Option<view record.write.Stop>
 }
-/// Where the lines of a dataset come from. `over`: how they are made; each piece draws with a drawing of its own.
+/// Where the lines of a dataset come from. `over`: how they are made, once something of them has to be drawn (`ChartGround.plan`); each piece draws with a drawing of its own.
 priv struct ChartSource {
     question: LinesQuestion
     over: Way
     /// By stretch: the entry that the line has there, or `NONE`.
     brought: Vec<u64>
-    /// Where the recording holds whole steps of its lines.
+    /// Where the recording holds whole steps of its lines. Looked for when a block is lacking (`ChartGround.plan`).
     steps: Option<StepLogs>
 }
 priv const NONE: u64 = std.u64.MAX
-priv fn ChartSource.of(on: record.file.Recording, question: LinesQuestion, brought: [Option<u64>]) -> ChartSource needs { facts.kit.Content } {
-    let over = Way.of(question.over_time())
-    let steps = step_logs(on, question, over)
-    ChartSource { question: question.clone(), over: move over, brought: [entry ?? NONE for entry in brought], steps: move steps }
+priv fn ChartSource.of(question: LinesQuestion, brought: [Option<u64>]) -> ChartSource {
+    ChartSource { question: question.clone(), over: .Never, brought: [entry ?? NONE for entry in brought], steps: .None }
 }
 /// What a chart lacks at an hour. `opens`: the hours of the running step are to be drawn. `jobs`: whole steps. `hours`: how many hours that
 /// comes to.
 priv struct Plan { reach: facts.kit.Reach, frame: facts.kit.Frame, edge: i32, opens: bool, jobs: Vec<BlockJob>, hours: i64 }
+/// How many hours of a plan are drawn one by one: those that no whole step of the recording tells.
+priv fn ChartGround.swept(ground: ChartGround, source: ChartSource, plan: Plan) -> i64 {
+    let .Some(logs) = source.steps else { return plan.hours }
+    let hours = plan.hours
+    for job in plan.jobs {
+        let wishes = job.wishes(ground.line, logs, plan.frame.shift)
+        for wish in wishes { hours -= wish.until - wish.first }
+        hours += hours_untold(ground.on, wishes)
+    }
+    hours
+}
+/// So many hours are drawn along with a page that is worked out beside the frames: the running step, and as many again for the edges of whole ones. Longer steps are those of a chart of more years, so it holds for any campaign.
+priv fn Plan.few_hours(plan: Plan) -> i64 { std.num.max(2i64 << std.num.max(plan.frame.shift, facts.kit.BLOCK_STEPS).to_i64(), FEW_HOURS) }
 /// Makes a place ready for the lines of a dataset up to an hour of a line of history, and says what has to be drawn. `given`: what stood at this
 /// place before. `is_back`: it was drawn for this question just now, so nothing of it is looked for again.
-priv fn ChartGround.plan(ground: ChartGround, source: ChartSource, hour: i32, is_back: bool, mut given: GivenLines) -> Plan {
+priv fn ChartGround.plan(ground: ChartGround, mut source: ChartSource, hour: i32, is_back: bool, mut given: GivenLines) -> Plan needs { facts.kit.Content } {
     let line = ground.line
     let same = given.lines.version > 0 && given.draws(source.question, line.id)
     // What could not be read is looked for again.
@@ -361,12 +383,16 @@ priv fn ChartGround.plan(ground: ChartGround, source: ChartSource, hour: i32, is
     let first = if edge > began { edge - 1 } else { edge }
     let opens = !given.lines.open_for.holds(first) || !given.lines.open_for.holds(frame.last)
     let jobs: Vec<BlockJob> = if edge > frame.first { blocks_lacking(line, frame, edge, mut given.lines) } else { [] }
+    // While a chart goes on hour by hour nothing of it is drawn anew, and nobody asks the game's files for its rules or the recording for its steps.
+    if opens || !jobs.is_empty() { source.over = Way.of(source.question.over_time()) }
+    if !jobs.is_empty() { source.steps = step_logs(ground.on, source.question, source.over) }
     let hours: i64 = 0
     for job in jobs { let (from, last) = hours_in(line, frame.shift, job); hours += last.to_i64() - from.to_i64() + 1 }
     if opens { let (from, last) = open_hours(line, frame.shift, edge); hours += last.to_i64() - from.to_i64() + 1 }
-    // The hours of the running step are drawn with its block if that is drawn at all.
+    // The hours of the running step are drawn with its block if that is drawn at all. Where the recording has whole steps the block comes out of those: from the running step on it would be swept to its end, 64 times as many hours.
     let last = jobs.len()
-    if opens && last > 0 && jobs[last - 1].to == facts.kit.step_of(edge, frame.shift + facts.kit.BLOCK_STEPS) { jobs[last - 1].single = .Some(open_hours(line, frame.shift, edge).0) }
+    let has_steps = source.steps is .Some(_) && frame.shift >= LEVELS[0].shift
+    if opens && !has_steps && last > 0 && jobs[last - 1].to == facts.kit.step_of(edge, frame.shift + facts.kit.BLOCK_STEPS) { jobs[last - 1].single = .Some(open_hours(line, frame.shift, edge).0) }
     Plan { reach: source.question.reach, frame, edge, opens, jobs, hours }
 }
 /// What a reach shows at an hour, and the first hour behind its last whole step.

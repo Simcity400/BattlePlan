@@ -126,8 +126,8 @@ priv fn Texts.country_pronoun(texts: Texts, mut x: Expander, slot: u32, word: st
         let rows = texts.given.world.rows
         if first_leader(texts, at) is .Some(leader) {
             if rows.party_leaders[leader].character is .Some(id) {
-                let .Some(person) = script.triggers.at_number(rows.characters, id) else { fail refused("character $id's gender: ${record.tables.Table.Characters.words()}: ${texts.gap(.Characters)}") }
-                female = rows.characters[person].gender == 2
+                let .Some(person) = rows.characters.place_of(id) else { fail refused("character $id's gender: ${record.tables.Table.Characters.words()}: ${texts.gap(.Characters)}") }
+                female = rows.characters.gender(person) == 2
             }
         } else if !texts.is_complete(.PartyLeaders) { fail refused("$word: party leaders: ${texts.gap(.PartyLeaders)}") }
     }

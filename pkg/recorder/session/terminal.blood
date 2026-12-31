@@ -225,6 +225,11 @@ fn terminal_outcome(session: str, id: u64, process_start_time: u64, requested_de
 }
 
 priv fn number_in(value: std.json.Value, key: str) -> f64 { game.json.f64_at(value, key) ?? 0.0 }
+/// What a session says that has written no hour yet. Started again at a paused game, the recording has the hour already at which the game stands.
+fn before_first_hour(status: std.json.Value) -> str {
+    let state = game.json.text_at(status, "state") ?? "Attached"
+    if i64_at(status, "last_hour").is_some() { "$state; the recording already has the hour at which the game stands and goes on with the next one." } else { "$state; waiting for the first recorded game hour." }
+}
 /// The line about a collector that runs, once a minute and at the end.
 fn print_status(session: str) needs { std.sys.Fs, std.sys.Stdio } {
     let .Some(value) = read_status(path_in(session, "status.json")) else {
@@ -239,7 +244,7 @@ fn print_status(session: str) needs { std.sys.Fs, std.sys.Stdio } {
     let stalled = game.json.u64_at(value, "dropped_spool_stalled") ?? 0
     if stalled > 0 { std.sys.Stdio.eprintln("Collector: $stalled hours dropped: spool stalled") }
     if (game.json.u64_at(value, "hours") ?? 0) == 0 {
-        say("${game.json.text_at(value, "state") ?? "Attached"}; waiting for the first recorded game hour.")
+        say(before_first_hour(value))
         return
     }
     let frames = game.json.copy_at(game.json.copy_at(value, "acquisition_work"), "frames")

@@ -3,6 +3,7 @@
  "recording": "long8",
  "stack": "campaign",
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
   ["app", "show", "simulator", "--timeout", "900"],

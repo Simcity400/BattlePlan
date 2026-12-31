@@ -7,6 +7,7 @@ pub struct Sizes {
     pub before: u64
     pub after: u64
     @std.Json(omit_empty: true) pub damaged: Option<u64> = .None
+    @std.Json(omit_empty: true) pub left_out: Option<u64> = .None
 }
 
 /// Why a recording is left as it is without anything being wrong.
@@ -27,6 +28,14 @@ pub enum Reason {
     Empty
 }
 
+/// A later part ended after an earlier revision had already committed a warning.
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+pub enum Interruption { Stopped, Left(Reason), Failed(str) }
+
+@derive(Eq, std.Json)
+pub struct Interrupted { pub sizes: Sizes, pub cause: Interruption }
+
 /// What became of a recording. It is a value in every case, and one line of JSON (`std.json.encode`), because this
 /// belongs into a process of its own: a trap would end the recorder.
 @derive(Eq, sys.json.Cases)
@@ -41,6 +50,7 @@ pub enum Outcome {
     Left(Reason)
     /// Somebody asked to stop. What was made until then and is whole lies in the recording: the findings, or nothing yet. The next pass goes on with what is lacking.
     Stopped
+    Interrupted(Interrupted)
     /// Nothing was added, for this reason.
     Failed(str)
 }
@@ -51,13 +61,39 @@ pub fn Outcome.line(outcome: Outcome, path: str) -> Option<str> {
         .Failed(why) => .Some("$path is saved, and opening it works its findings out: $why")
         .Unpacked(why) => .Some("$path is whole and keeps its size: $why")
         .Left(.InUse) => .Some("$path is in use. Findings were deferred.")
-        .Completed(sizes) => if sizes.damaged is .Some(count) && count > 0 { .Some("$path: ${damage_line(count)}") } else { .None }
+        .Interrupted(report) => {
+            let words = report.sizes.notices()
+            match report.cause {
+                .Left(.InUse) => .Some("$path is in use. $words")
+                .Failed(why) => .Some("$path: $words $why")
+                .Stopped | .Left(_) => .Some("$path: $words")
+            }
+        }
+        .Completed(sizes) => {
+            let words = sizes.notices()
+            if words.is_empty() { .None } else { .Some("$path: $words") }
+        }
         .Already | .Left(_) | .Stopped => .None
     }
 }
 
-priv fn damage_line(count: u64) -> str {
-    if count == 1 { "One damaged analytics table was left out." } else { "$count damaged analytics tables were left out." }
+fn Sizes.notices(sizes: Sizes) -> str {
+    let words: Vec<str> = []
+    if sizes.damaged is .Some(count) && count > 0 {
+        words.push(if count == 1 { "One damaged analytics table was left out." } else { "$count damaged analytics tables were left out." })
+    }
+    if sizes.left_out is .Some(count) && count > 0 {
+        let what = if count == 1 { "one finding" } else { "$count findings" }
+        words.push("There was no room for $what. BattlePlan will calculate missing findings when you open the recording.")
+    }
+    std.text.join(words, " ")
+}
+
+/// A later revision (including packing) must carry the omissions of the earlier ones.
+fn Sizes.after_part(sizes: Sizes, earlier: Outcome) -> Sizes {
+    let .Completed(first) = earlier else { return sizes }
+    let left_out = (first.left_out ?? 0) + (sizes.left_out ?? 0)
+    Sizes { before: first.before, left_out: if left_out == 0 { .None } else { .Some(left_out) }, ..sizes }
 }
 
 /// Puts the findings that the finished runs of the recording at `path` lack into it, and behind them the whole steps of its charts, which take longer: whoever starts the game again meanwhile has the findings. And with `options` the looks of the map as well: they need the game's defines, so the game's
@@ -73,10 +109,16 @@ priv fn damage_line(count: u64) -> str {
 ///
 ///     let stop = record.write.Stop.new()      // another thread asks for the end with `stop.ask()`
 ///     match recorder.after.complete(path, .None, stop) { .Completed(_) => recordings_changed(), .Stopped => return, _ => () }
-pub fn complete(path: str, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop) -> Outcome needs { publish.Outside } {
+pub fn complete(path: str, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop) -> Outcome needs { publish.Outside } { complete_and_tell(path, options, stop, { _, _ => () }) }
+/// The same, and `tells` puts in what only the map's rules and those of the charts can say (`past.tell`), which this package doesn't have. It is asked once, with the recording's path and its game files: behind the findings and
+/// the steps, for they count more, and before the packing, so that what it adds is packed with the rest. A recording that is packed is not asked for again: what could not be told of it then the app works out.
+pub fn complete_and_tell(path: str, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop, tells: (str, content.layers.ResolveOptions) -> ()) -> Outcome needs { publish.Outside } {
     if stop.is_asked() { return .Stopped }
-    let done = try complete_claimed(path, options, stop)
-    match done {
+    outcome_of(try complete_claimed(path, options, stop, tells))
+}
+
+priv fn outcome_of(result: Result<Outcome, publish.live.Failed>) -> Outcome {
+    match result {
         .Ok(outcome) => outcome.clone()
         .Err(.Recording(.Stopped)) => .Stopped
         .Err(.Unopened(.Busy { .. })) => .Left(.InUse)
@@ -90,7 +132,7 @@ priv enum Part { Findings, Steps, Packing }
 /// What is to be done with a recording once it was read.
 priv enum Found { Leave(Outcome), Add(WorkedOut) }
 
-priv fn complete_claimed(path: str, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop) -> Outcome needs { publish.Outside } fails { publish.live.Failed } {
+priv fn complete_claimed(path: str, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop, tells: (str, content.layers.ResolveOptions) -> ()) -> Outcome needs { publish.Outside } fails { publish.live.Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     // Only so that nobody is kept from a file that is left alone. All of it is asked again of the file that is claimed.
@@ -101,12 +143,13 @@ priv fn complete_claimed(path: str, options: Option<content.layers.ResolveOption
     }
     let done: Outcome = .Already
     for part in [Part.Findings, .Steps, .Packing] {
+        if part == .Packing && options is .Some(own) && !stop.is_asked() && !is_packed_at(path, mut unpacker)? { tells(path, own) }
         loop {
-            if stop.is_asked() { return .Stopped }
-            let now = put_in(path, part, options, stop, mut unpacker)?
+            let result: Result<Outcome, publish.live.Failed> = if stop.is_asked() { .Ok(.Stopped) } else { try put_in(path, part, options, stop, mut unpacker, done) }
+            let now = next_outcome(result, done)
             match now {
                 .Already => break
-                .Completed(sizes) => done = .Completed(Sizes { before: if done is .Completed(earlier) { earlier.before } else { sizes.before }, ..sizes })
+                .Completed(sizes) => done = .Completed(sizes)
                 _ => return now
             }
             if part != .Steps { break }
@@ -115,7 +158,27 @@ priv fn complete_claimed(path: str, options: Option<content.layers.ResolveOption
     done
 }
 
-priv fn put_in(path: str, part: Part, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Outcome needs { publish.Outside } fails { publish.live.Failed } {
+/// Nobody holds the recording meanwhile: whoever tells claims it when he writes.
+priv fn is_packed_at(path: str, mut unpacker: record.file.Unpacker) -> bool needs { publish.Outside } fails { publish.live.Failed } {
+    let looked = record.file.Container.open(path, .Today) catch { why => fail .Recording(.Held(why)) }
+    defer looked.close()
+    record.write.is_packed(looked, mut unpacker)
+}
+
+fn next_outcome(result: Result<Outcome, publish.live.Failed>, done: Outcome) -> Outcome {
+    let now = outcome_of(result)
+    let .Completed(sizes) = done else { return now }
+    if sizes.left_out.is_none() && sizes.damaged.is_none() { return now }
+    let cause: Interruption = match now {
+        .Stopped => .Stopped
+        .Left(reason) => .Left(reason)
+        .Failed(why) => .Failed(why.clone())
+        .Already | .Completed(_) | .Unpacked(_) | .Interrupted(_) => return now
+    }
+    .Interrupted(Interrupted { sizes, cause })
+}
+
+priv fn put_in(path: str, part: Part, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop, mut unpacker: record.file.Unpacker, earlier: Outcome = .Already) -> Outcome needs { publish.Outside } fails { publish.live.Failed } {
     let (claim, container) = publish.live.Claim.take(path)?
     let opened = try record.file.Recording.from_container(move container, mut unpacker)
     let on = match move opened {
@@ -131,11 +194,14 @@ priv fn put_in(path: str, part: Part, options: Option<content.layers.ResolveOpti
         .Ok(.Add(worked)) => {
             let added = WorkedOut.added(move worked)
             let revised = if part == .Packing { claim.write_and_pack(on.container, added, stop)? } else { claim.write(on.container, added)? }
-            if revised.unpacked is .Some(why) {
-                return .Unpacked(if revised.damaged == 0 { why.clone() } else { "$why. ${damage_line(revised.damaged)}" })
-            }
             let damaged: Option<u64> = if revised.damaged == 0 { .None } else { .Some(revised.damaged) }
-            .Completed(Sizes { before: on.container.length, after: revised.revision.length, damaged })
+            let left_out: Option<u64> = if revised.left_out == 0 { .None } else { .Some(revised.left_out) }
+            let sizes = Sizes { before: on.container.length, after: revised.revision.length, damaged, left_out }.after_part(earlier)
+            if revised.unpacked is .Some(why) {
+                let words = sizes.notices()
+                return .Unpacked(if words.is_empty() { why.clone() } else { "$why. $words" })
+            }
+            .Completed(sizes)
         }
         .Ok(.Leave(outcome)) => {
             claim.give_back()

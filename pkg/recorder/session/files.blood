@@ -5,7 +5,7 @@ fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() } }
 /// Rust's `failure_text`: the file first, then what is wrong with it.
 fn failed_at(path: str, why: str) -> publish.Failed { publish.Failed { why: "$path: $why" } }
 /// Why the system refused a file, in its own words.
-fn words_for(path: str, error: std.sys.IoError) -> str needs { sys.files.Native } { sys.files.why_unreadable(path) ?? error.kind.message() }
+fn words_for(path: str, error: std.sys.IoError) -> str needs { sys.files.Native } { sys.files.why_refused(path, error) ?? error.kind.message() }
 fn refused_at(path: str, error: std.sys.IoError) -> publish.Failed needs { sys.files.Native } { failed_at(path, words_for(path, error)) }
 
 fn path_in(folder: str, name: str) -> str { sys.files.join(folder, name) }

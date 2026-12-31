@@ -63,18 +63,20 @@ pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted
     let stand = stand_of(table, planes.standing, planes.at.hour)
     if !stand.has_rows() { return Held.without(table, stand) }
     let keys = table_keys(on, kept, wanted, planes.at.run) catch { record.Invalid { why } => return Held.without(table, .Unavailable { reason: why }) }
-    held_by(wanted, move stand, keys, move planes)
+    held_by(wanted, move stand, keys, move planes, .None)
 }
 /// `held_of` for whoever got the keys together with the cells (`record.hour.Following`).
-pub fn held_with(on: record.file.Recording, wanted: Wanted, move own: record.hour.Keyed) -> Held {
+pub fn held_with(on: record.file.Recording, wanted: Wanted, move own: record.hour.Keyed) -> Held { held_after(on, wanted, move own, .None) }
+/// The same for whoever has the table of another hour of the run: from one hour to the next hardly a row comes or goes, and the others stand in their order already.
+pub fn held_after(on: record.file.Recording, wanted: Wanted, move own: record.hour.Keyed, before: Option<view Held>) -> Held {
     let record.hour.Keyed { planes, keys } = move own
     let table = wanted.table
     let stand = stand_of(table, planes.standing, planes.at.hour)
     if !stand.has_rows() { return Held.without(table, stand) }
     let known = usable_keys(on, wanted, planes.at.run, move keys) catch { record.Invalid { why } => return Held.without(table, .Unavailable { reason: why }) }
-    held_by(wanted, move stand, known, move planes)
+    held_by(wanted, move stand, known, move planes, before)
 }
-priv fn held_by(wanted: Wanted, move stand: Stand, keys: [record.file.Key], move planes: record.hour.Planes) -> Held {
+priv fn held_by(wanted: Wanted, move stand: Stand, keys: [record.file.Key], move planes: record.hour.Planes, before: Option<view Held>) -> Held {
     let table = wanted.table
     let described = table.columns()
     let places: Vec<u32> = Vec.with_capacity(keys.len())
@@ -84,8 +86,44 @@ priv fn held_by(wanted: Wanted, move stand: Stand, keys: [record.file.Key], move
         if !places.is_empty() && keys[row] < keys[places[places.len() - 1].to_u64()] { sorted = false }
         places.push(row.to_u32())
     }
+    if !sorted && before is .Some(old) && in_order_of(old.places, old.keys, keys, places) is .Some(ordered) {
+        places = ordered
+        sorted = true
+    }
     let record.hour.Planes { columns, .. } = move planes
     held_from(table, move stand, described, wanted.mask, keys, move places, sorted, move columns)
+}
+/// These rows, each once, in the order of their keys: `places` had nearly all of them in that order, with the keys `before`. None when it hadn't, or was of rows with other keys.
+fn in_order_of(places: [u32], before: [record.file.Key], keys: [record.file.Key], shown: [u32]) -> Option<Vec<u32>> {
+    // Which are shown, and behind the loop which of those are new.
+    let is_open: Vec<bool> = Vec.filled(keys.len(), false)
+    for row in shown { is_open[row.to_u64()] = true }
+    let kept: Vec<u32> = Vec.with_capacity(shown.len())
+    for at in 0..places.len() {
+        let row = places[at].to_u64()
+        if row >= keys.len() || !is_open[row] { continue }
+        if keys[row] != before[at] { return .None }
+        is_open[row] = false
+        kept.push(places[at])
+    }
+    if kept.len() == shown.len() { return .Some(kept) }
+    // A few have come: they are sorted by themselves and put among the others.
+    let fresh = [row for row in shown if is_open[row.to_u64()]]
+    if 8 * fresh.len() > shown.len() { return .None }
+    fresh.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
+    let (out, next): (Vec<u32>, u64) = (Vec.with_capacity(shown.len()), 0)
+    for row in kept {
+        while next < fresh.len() && keys[fresh[next].to_u64()] < keys[row.to_u64()] {
+            out.push(fresh[next])
+            next += 1
+        }
+        out.push(row)
+    }
+    while next < fresh.len() {
+        out.push(fresh[next])
+        next += 1
+    }
+    .Some(out)
 }
 
 /// One table at one hour, built in parallel by `held_of_many`.
@@ -165,10 +203,17 @@ priv fn held_from_keys(on: record.file.Recording, wanted: Wanted, loaded: Option
 
 /// The keys of all rows that a run ever has in a table, by the number of the row. Refused when nobody can tell its rows.
 fn table_keys(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, run: u32) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
-    let table = wanted.table
-    let .Some(held) = on.run(run) else { return [] }
-    let .Some(directory) = held.directory.table(.Recorded(table.id())) else { return [] }
-    usable_keys(on, wanted, run, try on.keys_of(kept, directory))?
+    match move keys_or_why(on, kept, wanted, run) { .Ok(keys) => keys, .Err(NoKeys { why, .. }) => fail record.Invalid { why } }
+}
+/// Why a table has no keys. `unread`: the refusal of a read that may go well another time.
+pub struct NoKeys { pub why: str, pub unread: Option<record.file.Refused> }
+/// The same for whoever notes something for good.
+fn keys_or_why(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, run: u32) -> Result<Vec<record.file.Key>, NoKeys> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(held) = on.run(run) else { return .Ok([]) }
+    let .Some(directory) = held.directory.table(.Recorded(wanted.table.id())) else { return .Ok([]) }
+    let read = try on.keys_of(kept, directory)
+    let unread: Option<record.file.Refused> = if read is .Err(refused) && !refused.is_damage() { .Some(refused.clone()) } else { .None }
+    match move (try usable_keys(on, wanted, run, move read)) { .Ok(keys) => .Ok(keys), .Err(record.Invalid { why }) => .Err(NoKeys { why, unread }) }
 }
 /// Those keys, unless they were refused or the table is one whose rows nobody can tell.
 priv fn usable_keys(on: record.file.Recording, wanted: Wanted, run: u32, move keys: Result<Vec<record.file.Key>, record.file.Refused>) -> Vec<record.file.Key> fails { record.Invalid } {

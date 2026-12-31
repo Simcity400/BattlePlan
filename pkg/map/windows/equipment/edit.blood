@@ -9,6 +9,7 @@ pub enum TeamOrder { Recorded, ByName, BySize }
 pub enum Menu {
     Models
     Pictures
+    ShipNames
     /// The icons of the role.
     Niches
     /// The companies that can design it.
@@ -43,8 +44,11 @@ pub struct Edit {
     pub is_role_list_open: bool
     pub tried: Option<Tried>
     pub menu: Option<Menu>
+    pub comparison: Option<Comparison>
     /// The empty name is the model that the game would take by itself.
     pub model: Option<str>
+    /// Empty for no theme, absent for the design's recorded theme.
+    pub ship_group: Option<str>
     pub picture: Option<ChosenPicture>
     /// The company; 0 takes it away.
     pub team: Option<u64>
@@ -65,7 +69,7 @@ pub fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } {
 }
 
 /// The names that the Rust app writes, in its order.
-priv const NAMES: [str; 13] = ["f", "p", "l", "r", "o", "h", "menu", "model", "picture", "team", "niche", "version", "automatic"]
+priv const NAMES: [str; 15] = ["f", "p", "l", "r", "o", "h", "menu", "model", "picture", "team", "niche", "version", "automatic", "ship_group", "compare"]
 priv fn edit_of(bytes: [u8]) -> Edit fails { game.json.Unread } {
     let r = game.json.Reader.new()
     let edit = Edit.default()
@@ -84,7 +88,9 @@ priv fn edit_of(bytes: [u8]) -> Edit fails { game.json.Unread } {
             9 => { edit.team = if r.null(bytes)? { .None } else { .Some(r.whole(bytes, "u64", std.u64.MAX)?) } }
             10 => { edit.niche = if r.null(bytes)? { .None } else { .Some(signed(mut r, bytes)?) } }
             11 => { edit.shows_version = if r.null(bytes)? { .None } else { .Some(r.flag(bytes)?) } }
-            _ => { edit.is_automatic = if r.null(bytes)? { .None } else { .Some(r.flag(bytes)?) } }
+            12 => { edit.is_automatic = if r.null(bytes)? { .None } else { .Some(r.flag(bytes)?) } }
+            13 => { edit.ship_group = if r.null(bytes)? { .None } else { .Some(r.text(bytes)?) } }
+            _ => { edit.comparison = if r.null(bytes)? { .None } else { .Some(comparison_of(mut r, bytes)?) } }
         }
     }
     form.close(mut r)
@@ -150,6 +156,7 @@ priv fn menu_of(mut r: game.json.Reader, bytes: [u8]) -> Menu fails { game.json.
         "Models" => .Models
         "Pictures" => .Pictures
         "Niches" => .Niches
+        "ShipNames" => .ShipNames
         "Teams" => {
             if !(held is .Object { .. }) { fail r.refusal(bytes, "expected struct variant Menu::Teams") }
             let .Some(sort) = held.get_view("sort") else { return .Teams(.Recorded) }
@@ -157,7 +164,7 @@ priv fn menu_of(mut r: game.json.Reader, bytes: [u8]) -> Menu fails { game.json.
             let .Some(by_size) = sort.as_bool() else { fail r.refusal(bytes, "invalid type, expected a boolean") }
             .Teams(if by_size { .BySize } else { .ByName })
         }
-        _ => fail r.refusal(bytes, "unknown variant `$name`, expected one of `Models`, `Pictures`, `Niches`, `Teams`")
+        _ => fail r.refusal(bytes, "unknown variant `$name`, expected one of `Models`, `Pictures`, `Niches`, `ShipNames`, `Teams`")
     }
 }
 priv fn picture_of(mut r: game.json.Reader, bytes: [u8]) -> ChosenPicture fails { game.json.Unread } {
@@ -198,6 +205,7 @@ pub fn Edit.text(edit: Edit) -> str {
     if edit.tried is .Some(own) { put_pair(mut out, "h", own.slot, "m", own.module) }
     if edit.menu is .Some(own) {
         let shown: str = match own {
+            .ShipNames => "\"ShipNames\""
             .Models => "\"Models\""
             .Pictures => "\"Pictures\""
             .Niches => "\"Niches\""
@@ -220,6 +228,8 @@ pub fn Edit.text(edit: Edit) -> str {
     if edit.niche is .Some(own) { put_plain(mut out, "niche", "$own") }
     if edit.shows_version is .Some(own) { put_plain(mut out, "version", if own { "true" } else { "false" }) }
     if edit.is_automatic is .Some(own) { put_plain(mut out, "automatic", if own { "true" } else { "false" }) }
+    if edit.ship_group is .Some(own) { put_plain(mut out, "ship_group", quoted(own)) }
+    if edit.comparison is .Some(own) { put_plain(mut out, "compare", own.text()) }
     out.push("}")
     out
 }
@@ -244,10 +254,13 @@ priv fn put_pair(mut out: str, name: str, slot: str, second: str, other: Option<
 /// Whether the design itself is another one.
 fn Edit.is_edited(edit: Edit) -> bool { !edit.fit.is_empty() || !edit.levels.is_empty() || edit.role is .Some(_) || edit.team is .Some(_) }
 /// Whether anything of it is another one, also how it looks.
-fn Edit.is_changed(edit: Edit) -> bool { edit.is_edited() || edit.model is .Some(_) || edit.picture is .Some(_) || edit.niche is .Some(_) || edit.shows_version is .Some(_) || edit.is_automatic is .Some(_) }
+fn Edit.is_changed(edit: Edit) -> bool { edit.is_edited() || edit.ship_group is .Some(_) || edit.model is .Some(_) || edit.picture is .Some(_) || edit.niche is .Some(_) || edit.shows_version is .Some(_) || edit.is_automatic is .Some(_) }
 
 fn Edit.toggling_roles(edit: Edit) -> Edit { Edit { is_role_list_open: !edit.is_role_list_open, pick: .None, menu: .None, ..edit.clone() } }
 fn Edit.choosing_role(edit: Edit, mask: u64, recorded: u64) -> Edit { Edit { role: if mask != recorded { .Some(mask) } else { .None }, is_role_list_open: false, pick: .None, ..edit.clone() } }
+fn Edit.level(edit: Edit, upgrade: str, recorded: Option<u8>) -> Option<u8> {
+    if edit.levels.get_cloned(upgrade) is .Some(own) { .Some(own) } else { recorded }
+}
 /// The recorded level is no change.
 fn Edit.leveled(edit: Edit, upgrade: str, level: u8, recorded: Option<u8>) -> Edit {
     let out = Edit { pick: .None, ..edit.clone() }
@@ -262,7 +275,8 @@ fn Edit.browsing(edit: Edit, category: Option<str>) -> Edit { Edit { pick: if ed
 fn Edit.closed(edit: Edit) -> Edit { Edit { pick: .None, ..edit.clone() } }
 fn Edit.with_menu(edit: Edit, menu: Option<Menu>) -> Edit { Edit { menu, ..edit.clone() } }
 /// The design with its changes and nothing open.
-fn Edit.design_text(edit: Edit) -> str { Edit { menu: .None, pick: .None, is_role_list_open: false, tried: .None, ..edit.clone() }.text() }
+fn Edit.without_menus(edit: Edit) -> Edit { Edit { menu: .None, pick: .None, is_role_list_open: false, tried: .None, ..edit.clone() } }
+pub fn Edit.design_text(edit: Edit) -> str { Edit { comparison: .None, ..edit.without_menus() }.text() }
 
 /// The recorded module is no change.
 fn Edit.fitting(edit: Edit, slot: str, module: Option<str>, recorded: Option<str>) -> Edit {
@@ -271,3 +285,44 @@ fn Edit.fitting(edit: Edit, slot: str, module: Option<str>, recorded: Option<str
     out
 }
 fn Edit.trying(edit: Edit, slot: str, module: Option<str>) -> Edit { Edit { tried: .Some(Tried { slot: slot.clone(), module: module.clone() }), ..edit.clone() } }
+
+/// The comparison tray is independent of a picker. It is never part of a saved design.
+@derive(Eq)
+pub struct Comparison {
+    pub own: bool = true
+    pub foreign: bool = false
+    pub obsolete: bool = false
+    pub excluded: Vec<u32> = []
+    pub reference: Option<u64> = .None
+}
+priv fn comparison_of(mut r: game.json.Reader, bytes: [u8]) -> Comparison fails { game.json.Unread } {
+    let own = Comparison {}
+    let form = r.form(bytes, "Comparison", ["own", "foreign", "obsolete", "excluded", "reference"])?
+    while form.next(mut r, bytes)? is .Some(at) {
+        match at {
+            0 => { own.own = r.flag(bytes)? }
+            1 => { own.foreign = r.flag(bytes)? }
+            2 => { own.obsolete = r.flag(bytes)? }
+            3 => {
+                let first = r.list(bytes)?
+                while r.item(bytes, mut first)? { own.excluded.push(r.whole(bytes, "u32", std.u32.MAX.to_u64())?.to_u32()) }
+            }
+            _ => { own.reference = .Some(r.whole(bytes, "u64", std.u64.MAX)?) }
+        }
+    }
+    form.close(mut r)
+    own
+}
+priv fn Comparison.text(own: Comparison) -> str {
+    let out = "{"
+    if !own.own { put_plain(mut out, "own", "false") }
+    if own.foreign { put_plain(mut out, "foreign", "true") }
+    if own.obsolete { put_plain(mut out, "obsolete", "true") }
+    if !own.excluded.is_empty() {
+        let slots = ["$slot" for slot in own.excluded]
+        put_plain(mut out, "excluded", "[${std.text.join(slots, ",")}]")
+    }
+    if own.reference is .Some(id) { put_plain(mut out, "reference", "$id") }
+    out.push("}")
+    out
+}

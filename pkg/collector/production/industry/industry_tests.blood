@@ -5,7 +5,7 @@ priv const TRAINING: u64 = collector.production.GROUND + 0x5_0000
 priv const DESIGN: u64 = collector.production.GROUND + 0x6_0000
 priv const KIND: u64 = collector.production.GROUND + 0x6_1000
 priv const ARCHETYPE: u64 = collector.production.GROUND + 0x6_2000
-priv const LINE: u64 = collector.production.GROUND + 0x6_3000
+const LINE: u64 = collector.production.GROUND + 0x6_3000
 priv const RECORD: u64 = collector.production.GROUND + 0x6_4000
 priv const CONVEYOR: u64 = collector.production.GROUND + 0x6_5000
 priv const TRAINED: u64 = collector.production.GROUND + 0x6_6000
@@ -16,7 +16,7 @@ priv const LISTS: u64 = collector.production.GROUND + 0x7_0000
 priv const HANDLE: u64 = 0x9_0000_0046
 
 /// Two countries. The first has a line with three factories of five efficiencies, a stock of two, two licences, a licence with its record, and a conveyor with one line. The second has nothing.
-priv fn game() -> collector.production.Ground {
+fn game() -> collector.production.Ground {
     let ground = collector.production.Ground.new(2)
     for number in 1u64..=2 {
         let country = collector.production.country_at(number)
@@ -95,7 +95,7 @@ priv fn hour(mut industry: Industry, ground: collector.production.Ground, hour: 
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } { industry.tell(collector.projection.Stretch.from_hour(1, 0), at) }
     }
 }
-priv fn all<R: record.rows.Row + std.Clone>(told: collector.projection.Told<R>) -> Vec<R> { if told is .Whole(rows) { rows.clone() } else { [] } }
+fn all<R: record.rows.Row + std.Clone>(told: collector.projection.Told<R>) -> Vec<R> { if told is .Whole(rows) { rows.clone() } else { [] } }
 
 test "the copy holds everything that the readers ask for" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
@@ -118,25 +118,38 @@ test "the copy holds everything that the readers ask for" {
     }
 }
 
-test "nothing is read in the hours between, and the next day tells what is new" {
+test "stock, licences and training change in the hour the game changes them" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let industry = Industry.new()
         let ground = game()
-        let _ = hour(mut industry, ground, 8)
-        for between in [9i32, 31] {
-            let told = hour(mut industry, ground, between)
-            assert told.lines is .NotRead && told.stockpiles is .NotRead && told.conveyors is .NotRead && told.equipment is .NotRead
-        }
-        assert industry.lines().is_empty() && industry.lines_outcome().is_none()
+        let _ = play(mut industry, ground.image(), 8)
+        let quiet = play(mut industry, ground.image(), 9)
+        assert quiet.stockpiles == .Same { on: 8 } && quiet.conveyors == .Same { on: 8 } && quiet.equipment == .Same { on: 8 }
+        assert !industry.parts.any({ part => part.changed })
+        assert industry.lines_outcome() == .Some(.Rows(1))
         ground.amount(LISTS + 0x208, 900)
+        ground.amount(GATHERED + engine.research.GATHERING_TRAINING.offset, 87)
+        ground.amount(LISTS + 0xa08, 17)
+        ground.half(LISTS + 0xb00 + engine.country.ManpowerValueEntry.COUNT.offset, 700)
+        ground.half(STATUS + 0x1000 + engine.equipment.ProductionStatus.LICENSES.offset + engine.memory.List.COUNT.offset, 1)
         // Without a limit of its own the design has that of the game's defines.
         ground.byte(ARCHETYPE + engine.equipment.EquipmentType.MAX_MIL_FACTORIES.original + 4, 0)
-        let told = hour(mut industry, ground, 32)
-        assert told.stockpiles == .Changed { on: 8, rows: [record.tables.domains.economy.StockpileRow { country: 1, ordinal: 0, variant_handle: HANDLE, amount_raw: 900 }], gone: [], kept: [] }
+        let told = play(mut industry, ground.image(), 10)
+        assert told.stockpiles == .Changed { on: 9, rows: [record.tables.domains.economy.StockpileRow { country: 1, ordinal: 0, variant_handle: HANDLE, amount_raw: 900 }], gone: [], kept: [] }
+        assert told.licenses is .Changed { gone, .. } && gone.len() == 1
+        assert told.conveyor_lines is .Changed { rows, .. } && rows.len() == 1 && rows[0].training_raw == 87
+        assert told.manpower is .Changed { rows, .. } && rows.len() == 1 && rows[0].amount == 700
+        assert told.equipment is .Changed { rows, .. } && rows.len() == 1 && rows[0].amount_raw == 17
         if told.lines is .Changed { rows, .. } { assert rows.len() == 1 && rows[0].max_factories == 2 && rows[0].efficiency_raw == 15 } else { assert false }
-        assert told.licenses == .Same { on: 8 } && told.conveyors == .Same { on: 8 }
+        assert told.license_records == .Same { on: 9 } && told.conveyors == .Same { on: 9 }
         // Whoever needs all lines has them also when the table has nothing new.
-        assert hour(mut industry, ground, 56).lines == .Same { on: 32 } && industry.lines().len() == 1 && industry.lines_outcome() == .Some(.Rows(1))
+        assert play(mut industry, ground.image(), 11).lines == .Same { on: 10 } && industry.lines().len() == 1 && industry.lines_outcome() == .Some(.Rows(1))
+        let broken = play(mut industry, ground.torn(LISTS + 0x208, 8), 12)
+        assert broken.stockpiles is .Unavailable(_) && broken.conveyors == .Same { on: 11 }
+        assert all(play(mut industry, ground.image(), 13).stockpiles)[0].amount_raw == 900
+        industry.forget()
+        let next = play(mut industry, ground.image(), 14)
+        assert next.stockpiles is .Whole(_) && next.conveyor_lines is .Whole(_)
     }
 }
 
@@ -153,7 +166,7 @@ test "what is broken refuses its own table, and a missing world all of them" {
         let next = hour(mut industry, game(), 56)
         assert next.lines is .Whole(_) && next.stockpiles is .Whole(_)
         let missed = industry.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(80), "no capture")
-        assert missed.lines == .Unavailable("no capture") && industry.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(81), "no capture").lines is .NotRead
+        assert missed.lines == .Unavailable("no capture") && industry.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(81), "no capture").stockpiles == .Unavailable("no capture")
     }
 }
 priv fn why_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str { if told is .Unavailable(why) { why.clone() } else { "" } }

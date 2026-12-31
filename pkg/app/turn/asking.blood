@@ -112,11 +112,11 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
     if is_beside && !a.own.held[at].is_away() {
         // An open menu asks the campaign as well, and it is here only until the next line but one.
         a.follow_lists()
-        let ticket = a.own.held[at].next_play
+        let ticket = a.next_play
         let .Some(now) = a.state.campaigns().shown_in(role) else { return }
         let track = track_of(a.state, a.kinds, a.own.held[at], asking, now, lanes)
         if move (if moment.is_playing { a.page.play(track, moment, ticket) } else { a.page.think(track, a.own.held[at].campaign, moment, ticket) }) is .Some(job) {
-            a.own.held[at].next_play += 1
+            a.next_play += 1
             a.send_play(at, move job, ticket)
         }
     }
@@ -149,7 +149,7 @@ fn App.send_search(mut a: App, at: u64, ticket: u64, move job: campaign.open.Sea
 fn track_of(state: settings.app.App, kinds: dash.kinds.Kinds, held: Held, asking: Asking, shown: settings.campaigns.Shown, lanes: (bool, bool)) -> dash.page.Track from { state, kinds, held, asking, shown } {
     dash.page.Track {
         kinds, catalogue: state.pages().catalogue(), role: held.role, era: held.era, line: asking.line, branch: shown.branch.id, extent: shown.branch.extent, offset: asking.offset, name: asking.name.clone()
-        follow: held.follow, player: shown.branch.player_slot, is_choosing: state.is_choosing_header(held.role), countries: first(held.listed), groups: held.known_groups
+        follow: held.follow, player: shown.branch.player_slot, is_choosing: state.is_choosing_header(held.role), countries: held.told_list(held.campaign.lines[asking.line].id), groups: held.known_groups
         colours: state.notes().value().country_colours(shown.recording.id), naming: held.naming, edition: held.edition, searches_beside: lanes.0, lines_beside: lanes.1
     }
 }
@@ -229,7 +229,7 @@ priv fn App.follow_lists(mut a: App) needs { Drawing } {
     if a.page.at(placement) is .Some(tile) && !options.is_empty() {
         let track = dash.page.Track {
             kinds: a.kinds, catalogue: a.state.pages().catalogue(), role, era: a.own.held[at].era, line, branch: shown.branch.id, extent: shown.branch.extent, offset: .Some(now.saturating_sub(sample.hour()))
-            follow: a.own.held[at].follow, player: shown.branch.player_slot, countries: first(a.own.held[at].listed), groups: a.own.held[at].known_groups, naming: key.naming, edition: key.edition
+            follow: a.own.held[at].follow, player: shown.branch.player_slot, countries: a.own.held[at].told_list(a.own.held[at].campaign.lines[line].id), groups: a.own.held[at].known_groups, naming: key.naming, edition: key.edition
         }
         let shows_hidden = a.state.settings().value().show_hidden
         for option in options { made.listed.push(offered_by(a.own.held[at], mut a.page, tile, option, hour, track, shows_hidden, mut until)) }

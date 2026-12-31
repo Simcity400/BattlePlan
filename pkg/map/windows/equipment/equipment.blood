@@ -26,12 +26,23 @@ pub fn design_of(subject: str) -> u64 fails { map.windows.host.Unshown } {
 /// The tables and columns that a view of the window reads, for `record.derive.read_frame`, also those that `campaign.art.DesignHour.read` wants of
 /// the same frame. More of them once a module, a role or a company is changed or chosen, because scripts then decide. Fails when `sub_view` or
 /// `saved_edit` is no `Edit`.
-pub fn reads_of(view_: map.windows.host.WindowView) -> Vec<record.derive.Reads> fails { map.windows.host.Unshown } { reads_with(asks_scripts(view_)?) }
+pub fn reads_of(view_: map.windows.host.WindowView) -> Vec<record.derive.Reads> fails { map.windows.host.Unshown } {
+    let (scripted, comparing) = hour_needs(view_)?
+    let reads = reads_with(scripted)
+    if comparing { reads.push(record.derive.Reads { table: .CountryIntel, columns: "army air navy" }) }
+    reads
+}
 /// Whether the view also needs role definitions and the tables for naming ideas.
-pub fn asks_scripts(view_: map.windows.host.WindowView) -> bool fails { map.windows.host.Unshown } {
+pub fn asks_scripts(view_: map.windows.host.WindowView) -> bool fails { map.windows.host.Unshown } { hour_needs(view_)?.0 }
+/// Both decisions belong in the hour cache key.
+pub fn hour_needs(view_: map.windows.host.WindowView) -> (bool, bool) fails { map.windows.host.Unshown } {
     let edit = Edit.read(view_.sub_view)?
     let saved = Edit.read(view_.saved_edit)?
-    needs_teams(edit, saved) || edit.role is .Some(_) || !edit.fit.is_empty() || edit.tried is .Some(_)
+    (edit.uses_scripts(needs_teams(edit, saved) || view_.presets.browsing), edit.comparison is .Some(_))
+}
+/// The list already needs the module conditions, before any choice is hovered or fitted.
+fn Edit.uses_scripts(edit: Edit, with_teams: bool) -> bool {
+    with_teams || edit.comparison is .Some(_) || edit.pick is .Some(_) || edit.menu is .Some(.ShipNames) || edit.role is .Some(_) || !edit.fit.is_empty() || edit.tried is .Some(_)
 }
 /// Whether the companies are worked out: while they are listed, and once another one is chosen.
 fn needs_teams(edit: Edit, saved: Edit) -> bool { edit.menu is .Some(.Teams(_)) || edit.team is .Some(_) || saved.team is .Some(_) }
@@ -108,6 +119,7 @@ pub struct EquipmentGiven {
     pub frame: view record.derive.Frame
     /// Made of that frame.
     pub lists: view HourLists
+    pub folders: [game.presets.Folder] = []
     /// The hour's scripts, which decide on modules and companies, and how their conditions read. Their world is made of the same tables.
     pub scripts: Result<script.texts.Texts, view str>
     pub hour: i32

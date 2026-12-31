@@ -27,6 +27,12 @@ priv const FAULT: u32 = 1
 
 /// Behind the closed gate, and behind the pass that has compared everything. `.None`: the order of battle is what it was. Both kinds of pieces go by their address, for no group lies where a theatre does.
 fn Armies.look(mut armies: Armies, roots: [engine.army.OrdersGroupRoot]) -> Option<(engine.army.OrderOfBattle, Vec<u8>)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if armies.picture.len() == 0 {
+        armies.pieces.clear()
+        armies.rosters.clear()
+        armies.theatres.clear()
+        armies.is_laid = false
+    }
     let is_same = armies.is_laid && armies.roots.view_of() == roots
     armies.is_laid = false
     if !is_same { armies.roots = roots.to_vec() }

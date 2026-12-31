@@ -18,17 +18,17 @@ pub fn unread_commands(on: record.file.Recording, line: record.hour.Line, why: s
     commands.still_written(open_hours(on, line))
     commands
 }
-/// How many packets of orders there are of a line's runs. While it stays the same and no run grew, so do the orders.
-pub fn packets_of(on: record.file.Recording, line: record.hour.Line, controls: [record.records.Control]) -> u64 {
+/// How many packets of orders there are of a line's runs, of those of each branch (`record.session.packets_by_branch`). While it stays the same and no run grew, so do the orders.
+pub fn packets_of(on: record.file.Recording, line: record.hour.Line, packets: std.BTreeMap<u64, u64>) -> u64 {
     let branches: Vec<u64> = []
     for stretch in line.stretches { if branch_of(on, stretch.run) is .Some(branch) && !branches.contains(branch) { branches.push(branch) } }
     let count: u64 = 0
-    for control in controls { if control is .PlayerCommands { packet, .. } && branches.contains(packet.head.branch) { count += 1 } }
+    for branch in branches { count += packets.get_cloned(branch) ?? 0 }
     count
 }
 
 /// The orders of a line. Every packet is unpacked for it, so it can take as long as reading several runs: beside the frames, once a line.
-/// `records`: what the campaign read of itself at its opening. After `stop` was asked it says so in place of the orders. Refused when the places of
+/// `records`: read from the file for this (`record.session.RecordedCampaign.of`), for an open campaign keeps no single order. After `stop` was asked it says so in place of the orders. Refused when the places of
 /// the countries can't be read just now.
 pub fn commands_of(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, records: record.session.RecordedCampaign, stop: record.write.Stop) -> facts.shared.Commands needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let pieces = pieces_of(on, line, records.records.branches)

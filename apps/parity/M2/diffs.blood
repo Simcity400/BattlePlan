@@ -1,0 +1,83 @@
+/// What of each layer's input differs between two hours that a drag shows one after the other: `behind .. drag-profile count STEP,STEP..`.
+///
+/// For every layer: the rows of its tables that are there, those of which a cell that it reads is another one, and in which tables they lie. So it says how much a layer has to make anew that is made of what differs.
+namespace parity_m2
+
+/// Pairs of hours for each step, spread over the whole recording.
+priv const PAIRS: u64 = 12
+
+priv struct Counted { rows: Vec<i64>, changed: Vec<i64>, ticking: Vec<i64>, whole: u64, names: Vec<str>, sums: Vec<u64> }
+priv fn Counted.nothing() -> Counted { Counted { rows: [], changed: [], ticking: [], whole: 0, names: [], sums: [] } }
+priv fn Counted.note(mut own: Counted, name: str, count: u64) {
+    for at in 0..own.names.len() { if own.names[at] == name { own.sums[at] += count; return } }
+    own.names.push(name.clone())
+    own.sums.push(count)
+}
+/// The columns with most, a pair of hours each.
+priv fn Counted.dearest(own: Counted) -> str {
+    let dear: Vec<(u64, u64)> = [(own.sums[at], at) for at in 0..own.names.len()]
+    dear.sort_by { a, b => b.0.cmp(a.0) }
+    let told: Vec<str> = []
+    for i in 0..std.num.min(dear.len(), 6) { told.push("${own.names[dear[i].1]} ${dear[i].0 / PAIRS}") }
+    std.text.join(told, ", ")
+}
+/// What of a layer's columns is another one, by table and row.
+priv fn note_pair(mut into: Counted, slot: map.view.HourSlot, history: map.hour.History, wanted: map.hour.Wanted) {
+    let differs: Vec<map.hour.Differs> = []
+    slot.pair.differ(history, slot.pair.shown.choose(wanted), mut differs)
+    let (all, ticking): (Vec<u64>, u64) = ([], 0)
+    for one in differs {
+        if one.everything { into.whole += 1; continue }
+        ticking += one.ticking.len()
+        let place = slot.pair.shown.choose(only(one.column))
+        into.note(slot.pair.shown.name_of_column(place.columns[0]), one.rows.len())
+        let table = place.tables[0]
+        for row in one.rows { all.push(table << 32 | row.to_u64()) }
+    }
+    all.sort()
+    all.dedup()
+    into.changed.push(all.len().to_i64())
+    into.ticking.push(ticking.to_i64())
+    into.rows.push(rows_there(slot.pair.shown.look(history), wanted))
+}
+
+priv fn middle_most(values: [i64]) -> str {
+    if values.is_empty() { return "-" }
+    let all = values.to_vec()
+    all.sort()
+    "${all[all.len() / 2]}/${all[all.len() - 1]}"
+}
+
+fn count_diffs(of: WholeHour, place: str, heights: map.layers.run.Heights, ground: map.layers.run.Ground, own: map.view.OwnReads, held: map.view.Held) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    let set = map.layers.run.LayerSet.of(of.options, heights, of.bench.basis.limits)
+    let slot = map.view.HourSlot.new(held.history)
+    slot.pair.keep_sections()
+    let ask = map.view.HourAsk { options: of.options, camera: heights, ground, world: of.world, own: .Some(own), later: false, jumps: true, is_served: true }
+    let source = map.view.Source { on: of.on, held, line: of.line }
+    let stretch = of.line.stretches[0]
+    let span = (stretch.last - stretch.first).to_i64()
+    for word in of.bench.args[12].split(",") {
+        let step = content.parser.scan_i32(std.bytes.of_str(word)).stored() ?? 1
+        let counts: Vec<Counted> = [Counted.nothing() for _ in 0..set.layers.len()]
+        for pair in 0..PAIRS {
+            let first = stretch.first + (span * (pair.to_i64() * 8 + 6) / (PAIRS.to_i64() * 8 + 8)).to_i32()
+            let is_there = turns(mut slot, source, first, ask) && turns(mut slot, source, std.num.min(first + step, stretch.last), ask)
+            if !is_there { continue }
+            for at in 0..set.layers.len() { note_pair(mut counts[at], slot, held.history, set.reads[at]) }
+        }
+        for at in 0..set.layers.len() {
+            std.sys.Stdio.eprintln("COUNT\t$place\t$step\t${set.layers[at].name()}\trows ${middle_most(counts[at].rows)}\tother ${middle_most(counts[at].changed)}\tticking ${middle_most(counts[at].ticking)}\tuntold ${counts[at].whole}\t${counts[at].dearest()}")
+        }
+    }
+}
+priv fn turns(mut slot: map.view.HourSlot, source: map.view.Source, hour: i32, ask: map.view.HourAsk) -> bool needs { All, std.sys.Clock } { (try slot.turn(source, hour, ask, .Every)) is .Ok(_) }
+priv fn only(column: record.file.Column) -> map.hour.Wanted {
+    let wanted = map.hour.Wanted.nothing()
+    wanted.add(column)
+    wanted
+}
+priv fn rows_there(hour: map.hour.Hour, wanted: map.hour.Wanted) -> i64 {
+    let (count, room): (i64, Vec<u32>) = (0, [])
+    for table in wanted.tables { if (try hour.table_of(table.table)) is .Ok(own) { count += own.there(mut room).len().to_i64() } }
+    count
+}

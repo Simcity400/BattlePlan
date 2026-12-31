@@ -156,6 +156,47 @@ pub fn Protection.can_refresh_in(protection: Protection, folder: str) -> bool ne
 /// Why a file was not written, for the user.
 @derive(Eq)
 pub struct NotWritten { pub why: str }
+/// Why an export destination could not be claimed before work began.
+@derive(Copy, Eq)
+pub enum ClaimFault { Exists, Busy, Protected, FullDisk, Other }
+@derive(Eq)
+pub struct NotClaimed { pub fault: ClaimFault, pub why: str }
+/// Whether a system error number means the drive has no space left.
+pub fn is_disk_full_code(code: u32) -> bool { if std.os.target() is .Windows { code == 39 || code == 112 } else { code == 28 } }
+/// Exclusive claim on an export destination from the start of an export until it finishes or fails.
+pub linear struct Claim { priv lock: sys.places.Lock, priv path: str }
+priv fn claim_path(destination: str) -> str needs { std.sys.Fs, sys.files.Native } {
+    let folder = game.text.parent_path(destination) ?? "."
+    let dir = (try sys.files.canonical(if folder.is_empty() { "." } else { folder })).ok() ?? folder
+    let name = settings.paths.Path.of(destination).name() ?? "export"
+    let key = if std.os.target() is .Windows { game.text.lower(name) } else { name.to_owned() }
+    game.text.join_path(dir, ".$key.export.lock")
+}
+pub fn Claim.take(protection: Protection, destination: str, overwrite: Overwrite) -> Claim needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotClaimed } {
+    if protection.judge(destination) is .Some(why) { fail NotClaimed { fault: .Protected, why } }
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(destination))) is .Ok(stat) && stat.kind is .Dir { fail NotClaimed { fault: .Protected, why: "$destination is a folder." } }
+    record.settings.make_folder_of(destination) catch { refused => {
+        let fault: ClaimFault = if refused.kind is .System(code) && is_disk_full_code(code) { .FullDisk } else { .Other }
+        fail NotClaimed { fault, why: "$destination could not be prepared: ${refused.why}" }
+    } }
+    let lock_path = claim_path(destination)
+    let held = sys.places.Lock.try_now(lock_path, true) catch { refused => {
+        let fault: ClaimFault = if is_disk_full_code(refused.code) { .FullDisk } else { .Other }
+        fail NotClaimed { fault, why: "$destination could not be prepared: ${sys.files.system_words(refused.code)}" }
+    } }
+    let .Some(lock) = move held else { fail NotClaimed { fault: .Busy, why: "$destination is already being written by another export." } }
+    if overwrite is .CreateOnly && (try std.sys.Fs.stat(destination)).is_ok() {
+        let _ = try std.sys.Fs.remove(lock_path)
+        lock.release()
+        fail NotClaimed { fault: .Exists, why: "$destination already exists, so the export was not saved there." }
+    }
+    Claim { lock: move lock, path: lock_path }
+}
+pub fn Claim.release(move claim: Claim) needs { std.sys.Fs, sys.places.Native } {
+    let Claim { lock, path } = move claim
+    let _ = try std.sys.Fs.remove(path)
+    lock.release()
+}
 priv fn failed(why: str) -> record.settings.Failed { record.settings.Failed { kind: .Invalid, why: why.clone() } }
 /// Puts `bytes` in place of the file, whole or not at all; the answer is a warning, if there is one. `lock`: the file that keeps
 /// other windows of the app out meanwhile. `is_stopped` is asked once more when the new file is ready, and so is the judge. `explain`

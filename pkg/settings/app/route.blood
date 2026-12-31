@@ -1,20 +1,29 @@
 /// Which part of the app takes an event, and what one part's answer means for another.
 namespace settings.app
 
+pub const SIMULATOR_OFF: str = "The Naval Battle Simulator is off. Turn it on in Settings, Labs."
+
 /// Takes an event. A refusal is shown to the user as well, until something works in the same area.
 pub fn App.step(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let area = event.area()
     app.beside_clock = !(event is .Tick(_) || (event is .Playback(own) && own is .ScrubMove(_)))
     let outcome: Result<Vec<AppEffect>, settings.machine.Undone> = .Err(settings.machine.refused(LEAVING_NOW))
     if app.leaving.is_staying() || event.counts_while_leaving() {
-        // Nothing has happened before a share code is unpacked: only its answer ends a notice and counts as a change.
-        if event is .Simulator(own) && own is .Import(_) { return simulator_effects(app.simulator.step(own)?) }
+        if event is .Go(.Simulator) | .Simulator(_) && !(event is .Simulator(.Write(_)) && !app.simulator.is_empty()) && !app.has_simulator() {
+            return app.conclude("simulator", .Err(settings.machine.refused(SIMULATOR_OFF)))?
+        }
+        if event is .Simulator(own) {
+            if app.reading_battles.is_some() { fail settings.machine.refused("Saved battles are still being read.") }
+            // Nothing has happened before a share code is unpacked: only its answer ends a notice and counts as a change.
+            if own is .Import(_) { return simulator_effects(app.simulator[0].step(own)?) }
+        }
         outcome = try app.apply(event)
     }
     app.conclude(area, move outcome)?
 }
 /// Takes what came of the simulator's effects, as `step` takes an event. It takes the answer over, so that nothing large is copied.
 pub fn App.simulated(mut app: App, move answer: settings.simulator.SimulatorAnswer) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if !app.has_simulator() || app.reading_battles.is_some() { fail .Stale }
     app.beside_clock = true
     let outcome: Result<Vec<AppEffect>, settings.machine.Undone> = .Err(settings.machine.refused(LEAVING_NOW))
     if app.leaving.is_staying() || answer.is_reply() { outcome = try app.take_answer(move answer) }
@@ -22,7 +31,7 @@ pub fn App.simulated(mut app: App, move answer: settings.simulator.SimulatorAnsw
 }
 priv fn App.take_answer(mut app: App, move answer: settings.simulator.SimulatorAnswer) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let before = app.earlier()
-    let effects = simulator_effects(app.simulator.answer(move answer)?)
+    let effects = simulator_effects(app.simulator[0].answer(move answer)?)
     app.settle(before, mut effects)
     effects
 }
@@ -37,6 +46,7 @@ priv fn App.take_listing(mut app: App, move answer: settings.library.LibraryAnsw
     let before = app.earlier()
     let is_whole = answer is .Listed { .. } | .Looked { .. }
     let effects = library_effects(app.library.take(move answer)?)
+    if is_whole { app.upgrades.forget_finished() }
     if is_whole { take(mut effects, app.relocate()) }
     app.settle(before, mut effects)
     effects
@@ -137,7 +147,50 @@ fn simulator_effects(move found: Vec<settings.simulator.SimulatorEffect>) -> Vec
     out
 }
 
-priv fn App.change_settings(mut app: App, move next: settings.choices.Settings) -> Vec<AppEffect> fails { settings.machine.Undone } { settings_effects(app.settings.change(move next)?) }
+priv fn App.change_settings(mut app: App, move next: settings.choices.Settings) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let was_enabled = app.has_simulator()
+    let effects = settings_effects(app.settings.change(move next)?)
+    if was_enabled != app.has_simulator() { app.switch_simulator(mut effects) }
+    effects
+}
+priv fn App.switch_simulator(mut app: App, mut effects: Vec<AppEffect>) {
+    let _ = app.notices.applied("simulator")
+    if app.has_simulator() {
+        // An unfinished save is newer than the file. Keep using it across a quick off and on.
+        if app.simulator.is_empty() {
+            let token = app.simulator_mint.next()
+            app.reading_battles = .Some(token)
+            app.simulator.push(settings.simulator.Simulator.new(settings.simulator.Shelf.new(), app.simulator_mint))
+            effects.push(.ReadBattles(token))
+        }
+        return
+    }
+    if app.location is .Simulator { app.location = .Map }
+    if app.back is .Simulator { app.back = .Map }
+    app.reading_battles = .None
+    let _ = app.notices.dismiss(.Document(settings.machine.Document.name<settings.simulator.Shelf>()))
+    let retired = std.mem.take(mut app.simulator)
+    for one in move retired {
+        let (mint, shelf) = one.retire()
+        app.simulator_mint = mint
+        effects.push(.CloseSimulator(app.simulator_mint.next()))
+        if !(shelf.status() is .Saved) { app.simulator.push(settings.simulator.Simulator.from_shelf(move shelf, app.simulator_mint)) }
+    }
+}
+/// A read started when Labs was switched on. Ignore a reply from before another toggle.
+pub fn App.read_battles(mut app: App, token: settings.machine.Token, move read: settings.machine.Restored<settings.simulator.Shelf>) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if app.reading_battles != .Some(token) { fail .Stale }
+    app.reading_battles = .None
+    let notices: Vec<settings.machine.Notice> = []
+    let shelf = settings.machine.restore<settings.simulator.Shelf>(move read, mut notices) ?? settings.simulator.Shelf.new()
+    for notice in notices { let _ = app.notices.raise(notice) }
+    app.simulator = [settings.simulator.Simulator.new(move shelf, app.simulator_mint)]
+    app.changes += 1
+    let effects: Vec<AppEffect> = []
+    let before = app.earlier()
+    app.follow_simulator(before, mut effects)
+    effects
+}
 /// Changes the notes where they lie, all of these at once.
 priv fn App.edit_notes(mut app: App, edits: [settings.campaigns.NoteEdit]) -> Vec<AppEffect> fails { settings.machine.Undone } {
     for edit in edits { edit.check()? }
@@ -164,15 +217,20 @@ fn App.release_grab(mut app: App) -> Vec<AppEffect> {
 priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
     match event {
         .Go(location) => {
+            if location is .Settings(.Labs) { let _ = app.notices.applied("simulator") }
             if app.location == location { fail .Unchanged }
             app.location = location
             []
         }
         .Load(path) => {
+            app.may_open(path)?
             let (role, outcome) = app.campaigns.load(path)
             campaign_effects(role, outcome?)
         }
-        .Open(path) => app.open(path)?
+        .Open(path) => {
+            app.may_open(path)?
+            app.open(path)?
+        }
         .Launch(launch) => app.begin_launch(launch)?
         .Show(role) => { app.campaigns.show(role)?; [] }
         .Campaign(role, own) => app.campaign_event(role, own)?
@@ -180,7 +238,7 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
         .Assign(id, path) => app.assign(id, path)?
         .Header(role, own) => app.header_event(role, own)?
         .PopOut(own) => {
-            if own is .Open && app.open_shown().is_none() { fail settings.machine.refused(NOTHING_TO_POP_OUT) }
+            if own is .Open && app.open_shown().is_none() && app.start.is_none() { fail settings.machine.refused(NOTHING_TO_POP_OUT) }
             if app.popout.step(own)? is .Some(effect) { [.PopOut(effect)] } else { [] }
         }
         .MapHere(id) => {
@@ -191,23 +249,27 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
             []
         }
         .Map(_, own) => app.map_event(own)?
+        .Start(own) => app.start_event(own)?
         .Files(own) => app.files_event(own)?
         .Notice(own) => { app.notices.step(own)?; [] }
         .Library(own) => library_effects(app.library.step(own)?)
         .Edits(own) => app.edits_event(own)?
+        .Upgrades(own) => app.upgrades_event(own)?
         .Note(edit) => app.note(edit)?
         .NotesWrite(own) => notes_effects(app.notes.step(own)?)
         .LayoutsWrite(own) => layouts_effects(app.layouts.step(own)?)
         .SettingsWrite(own) => settings_effects(app.settings.step(own)?)
         .Speeds(own) => { app.change_speed(own)?; [] }
         .Playback(own) => {
+            if app.start.is_some() && own is .Toggle | .Play { fail .NotNow }
             if own is .Open { .. } | .Close { fail .NotNow }
             if own is .Speed(speed) {
                 let scale = app.speed_scale()
                 app.speeds.set(scale.surface(), scale.choose(speed))
             }
             if own is .Play | .Pause | .Toggle { app.details.let_go() }
-            app.playback.step(own)?
+            if own is .Pause | .Toggle { app.stop_where_seen() }
+            app.move_clock(own)?
             []
         }
         .Details(own) => {
@@ -298,7 +360,7 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
             []
         }
         .RetryArt => [.RetryArt]
-        .Simulator(own) => simulator_effects(app.simulator.step(own)?)
+        .Simulator(own) => simulator_effects(app.simulator[0].step(own)?)
         .Visible(is_visible) => {
             if is_visible { fail .Unchanged }
             let paused = try app.playback.step(.Pause)
@@ -313,8 +375,14 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
 const RETRY_SECONDS: f64 = 2.0
 pub fn App.next_retry(app: App) -> Option<f64> {
     if !app.leaving.is_staying() { return .None }
-    if app.settings.retries() || app.layouts.retries() || app.notes.retries() || app.simulator.shelf().retries() { return .Some(app.retry_in) }
+    if app.settings.retries() || app.layouts.retries() || app.notes.retries() || (app.battles() is .Some(shelf) && shelf.retries()) { return .Some(app.retry_in) }
     .None
+}
+/// Lines about recordings that were not updated go by themselves.
+pub fn App.forget_failures(mut app: App, seconds: f64) -> bool {
+    if !app.upgrades.pass(seconds) { return false }
+    app.changes += 1
+    true
 }
 /// So many seconds have passed: whatever could not be saved is tried again when its time has come. Apart from `Tick`, which counts what the user watches.
 pub fn App.retry_unsaved(mut app: App, seconds: f64) -> Vec<AppEffect> {
@@ -325,12 +393,12 @@ pub fn App.retry_unsaved(mut app: App, seconds: f64) -> Vec<AppEffect> {
     let effects = settings_effects(app.settings.retry_unasked())
     take(mut effects, layouts_effects(app.layouts.retry_unasked()))
     take(mut effects, notes_effects(app.notes.retry_unasked()))
-    take(mut effects, simulator_effects(app.simulator.retry_unasked()))
+    for one in mut app.simulator { take(mut effects, simulator_effects(one.retry_unasked())) }
     effects
 }
 priv fn App.tick(mut app: App, seconds: f64) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let kind = app.update.kind()
-    let played = (try app.playback.step(.Tick(seconds))).is_ok()
+    let played = (try app.move_clock(.Tick(seconds))).is_ok()
     let framed = (try app.frames.step(.Tick(seconds))).is_ok()
     let updated = try app.update.step(.Tick(seconds))
     let waited = try app.leaving.tick(seconds)
@@ -353,7 +421,8 @@ priv fn App.open(mut app: App, path: settings.paths.Path) -> Vec<AppEffect> fail
     let shown = try app.campaigns.show(role)
     if loaded is .Err(undone) && undone is .Refused { .. } { fail undone.clone() }
     if shown is .Err(undone) && undone is .Refused { .. } { fail undone.clone() }
-    if loaded is .Err(undone) && shown.is_err() { fail undone.clone() }
+    if shown.is_err() { if loaded is .Err(undone) { fail undone.clone() } }
+    app.start = .None
     if loaded is .Ok(found) { campaign_effects(role, found) } else { [] }
 }
 /// Only a refusal counts; that nothing changed doesn't.
@@ -367,6 +436,16 @@ priv fn App.begin_launch(mut app: App, launch: Launch) -> Vec<AppEffect> fails {
     app.launch = .Some(Launching { role, launch: launch.clone() })
     if app.campaigns.shown_in(role).is_some() { return app.launched(role) }
     if loaded is .Ok(found) { campaign_effects(role, found) } else { [] }
+}
+/// Resting and releasing a drag both count a jump. Neither is a new choice of the last hour
+/// if a shorter save put the pointer there. A fresh drag or movement is a new choice.
+priv fn App.move_clock(mut app: App, event: settings.play.PlaybackEvent) fails { settings.machine.Undone } {
+    let holding_cut = app.playback is .Scrubbing(_) && app.hand() is .Some(before) && app.looked_back == .Some((before.generation, before.hour()))
+    app.playback.step(event)?
+    if event is .ScrubBegin(_) | .ScrubMove(_) { app.looked_back = .None }
+    if holding_cut && (event is .ScrubEnd | .Tick(_)) && app.hand() is .Some(after) {
+        app.looked_back = .Some((after.generation, after.hour()))
+    }
 }
 priv fn App.is_lost(app: App, role: settings.campaigns.Role) -> bool { app.campaigns.slot(role) is .Some(slot) && slot.open_now() is .Some(open) && open.lost }
 priv fn App.campaign_event(mut app: App, role: settings.campaigns.Role, event: settings.campaigns.CampaignEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
@@ -390,7 +469,7 @@ priv fn App.campaigned(mut app: App, role: settings.campaigns.Role, event: setti
     let is_followed = app.campaigns.slot(role) is .Some(slot) && slot.open_now() is .Some(open) && open.following.is_some()
     // The user can seek or choose another history while the new revision opens.
     let at_end = is_followed && event is .Opened(_) && app.campaigns.shown_role() == .Some(role) && app.playback is .Ready(_) &&
-        app.campaigns.shown() is .Some(shown) && shown.branch.main && app.sample() is .Some(sample) && sample.position == shown.branch.extent.last.to_f64()
+        app.campaigns.shown() is .Some(shown) && shown.branch.main && app.hand() is .Some(sample) && sample.position == shown.branch.extent.last.to_f64() && app.looked_back != .Some((sample.generation, sample.hour()))
     let was_lost = app.is_lost(role)
     let outcome = try app.campaigns.step(role, event)
     if app.launch is .Some(held) && held.role == role {
@@ -404,7 +483,7 @@ priv fn App.campaigned(mut app: App, role: settings.campaigns.Role, event: setti
     if at_end && app.campaigns.shown() is .Some(shown) && settings.campaigns.default_branch(shown.recording.branches) is .Some(id) && shown.recording.branch(id) is .Some(newest) {
         let (branch, extent) = (newest.id, newest.extent)
         let _ = try app.campaigns.step(role, .ChooseBranch(branch))
-        let goes_along = app.sample() is .Some(sample) && sample.branch == branch && (try app.playback.step(.Follow { branch, extent })).is_ok()
+        let goes_along = app.hand() is .Some(sample) && sample.branch == branch && (try app.playback.step(.Follow { branch, extent })).is_ok()
         if !goes_along { let _ = try app.playback.step(.Open { branch, extent, at: extent.last }) }
     }
     if event is .Repointed(found) && found.changed && app.campaigns.slot(role) is .Some(slot) && slot.open_now() is .Some(open) {
@@ -584,6 +663,29 @@ priv fn App.edits_event(mut app: App, event: settings.library.EditsEvent) -> Vec
     effects
 }
 
+pub const CLOSE_TO_UPGRADE: str = "Close this campaign first"
+pub const UPGRADES_NOW: str = "This recording is being updated"
+/// Nobody opens a file that is about to be replaced. One that only waits for its turn is opened, and waits no longer.
+priv fn App.may_open(mut app: App, path: settings.paths.Path) fails { settings.machine.Undone } {
+    if app.upgrades.is_running(path) { fail settings.machine.refused(UPGRADES_NOW) }
+    app.upgrades.leave_out(path)
+}
+priv fn App.upgrades_event(mut app: App, event: settings.library.UpgradesEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if event is .Start(paths) { for path in paths { if app.campaigns.holding(path) is .Some(_) { fail settings.machine.refused(CLOSE_TO_UPGRADE) } } }
+    let path: Option<settings.paths.Path> = if app.upgrades.running() is .Some(own) { .Some(own.path.clone()) } else { .None }
+    let effects: Vec<AppEffect> = [.Upgrade(own.clone()) for own in app.upgrades.step(event)?]
+    let .Done(done) = event else { return effects }
+    let .Upgraded(file) = done.result else { return effects }
+    if file.speed() is .Some(speed) {
+        let next = app.settings.value().to_owned()
+        next.upgrade_speed = .Some(speed)
+        add(mut effects, try app.change_settings(move next))
+    }
+    // The list says how the file stands now, also where nobody watches the folder.
+    if path is .Some(own) { if (try app.library.step(.Moved([own.clone()]))) is .Ok(found) { take(mut effects, library_effects(found)) } }
+    effects
+}
+
 /// The country in the header.
 priv fn App.header_event(mut app: App, role: settings.campaigns.Role, event: settings.campaigns.HeaderEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
     if event is .At(_) | .Reset | .Choose { .. } { fail .NotNow }
@@ -613,7 +715,9 @@ priv fn App.map_event(mut app: App, event: settings.map.MapEvent) -> Vec<AppEffe
     let .Changed(changed) = event else { return effects }
     // The fog and the country are the app's own, so they change there.
     if changed.change is .Toggle(setting) && setting is .Fog { add(mut effects, try app.apply(.MapChoice(.Fog(!app.settings.value().map.fog)))) }
-    if changed.change is .Observe(country) && app.campaigns.shown_role() is .Some(role) && key is .Page | .PopOut {
+    if changed.change is .Observe(country) && app.start.is_some() {
+        add(mut effects, try app.apply(.Start(.Country(country.tag.clone()))))
+    } else if changed.change is .Observe(country) && app.campaigns.shown_role() is .Some(role) && key is .Page | .PopOut {
         add(mut effects, try app.apply(.Header(role, .Pick(settings.campaigns.Pick { tag: country.tag.clone(), slot: country.slot }))))
     }
     effects
@@ -828,6 +932,7 @@ priv fn App.assign(mut app: App, id: settings.pages.PlacementId, path: settings.
         app.assigning.retain({ waiting => waiting.placement != id })
         return app.route(.Frames(.Set(id, .Reads(.Role(role)))))?
     }
+    app.may_open(path)?
     let (role, outcome) = app.campaigns.load(path)
     let effects = campaign_effects(role, outcome?)
     app.assigning.retain({ waiting => waiting.placement != id })
@@ -976,7 +1081,7 @@ fn App.carry_out(mut app: App, found: Vec<LeavingEffect>) -> Vec<AppEffect> {
                 if (try app.settings.step(.Retry)) is .Ok(writes) { take(mut effects, settings_effects(writes)) }
                 if (try app.layouts.step(.Retry)) is .Ok(writes) { take(mut effects, layouts_effects(writes)) }
                 if (try app.notes.step(.Retry)) is .Ok(writes) { take(mut effects, notes_effects(writes)) }
-                if (try app.simulator.step(.Write(.Retry))) is .Ok(writes) { take(mut effects, simulator_effects(writes)) }
+                for one in mut app.simulator { if (try one.step(.Write(.Retry))) is .Ok(writes) { take(mut effects, simulator_effects(writes)) } }
             }
         }
     }
@@ -990,7 +1095,7 @@ priv fn App.input_event(mut app: App, event: InputEvent) -> Vec<AppEffect> fails
     for effect in app.input.step(event)? {
         if effect is .Shortcut(action) && app.leaving.is_staying() { add(mut effects, try app.shortcut(action)) }
         // The finger on the timeline is gone as well.
-        if effect is .Released { pointers, .. } && pointers.any({ held => held.owner is .Chrome | .Text(_) }) { let _ = try app.playback.step(.ScrubEnd) }
+        if effect is .Released { pointers, .. } && pointers.any({ held => held.owner is .Chrome | .Text(_) }) { let _ = try app.move_clock(.ScrubEnd) }
         effects.push(.Input(effect.clone()))
     }
     effects
@@ -1003,6 +1108,7 @@ priv fn App.shortcut(mut app: App, action: settings.keys.Action) -> Vec<AppEffec
         .SpeedDown => { app.change_speed(.Down)?; return [] }
         .Play => {
             app.details.let_go()
+            app.stop_where_seen()
             app.playback.step(.Toggle)?
             return []
         }
@@ -1030,12 +1136,14 @@ priv fn App.turn_page(mut app: App, forward: bool) -> Vec<AppEffect> fails { set
     let ids = [page.id.clone() for page in document.pages]
     let shown = app.pages.shown().to_owned()
     let at = ids.find_index({ id => id == shown })
-    let here: u64 = if app.location is .Map { 0 } else if app.location is .Simulator { 1 } else if at is .Some(i) { i + 2 } else { 0 }
-    let to = (here + (if forward { 1 } else { ids.len() + 1 })) % (ids.len() + 2)
-    if to < 2 {
+    let first: u64 = if app.has_simulator() { 2 } else { 1 }
+    let here: u64 = if app.location is .Map { 0 } else if app.location is .Simulator { 1 } else if at is .Some(i) { i + first } else { 0 }
+    let count = ids.len() + first
+    let to = (here + (if forward { 1 } else { count - 1 })) % count
+    if to < first {
         app.location = if to == 0 { .Map } else { .Simulator }
         return []
     }
     app.location = .Analytics
-    app.paged(.Show(ids[to - 2].clone()))?
+    app.paged(.Show(ids[to - first].clone()))?
 }

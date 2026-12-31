@@ -301,6 +301,52 @@ test "whatever is done on a page that plays while its job is away, every widget 
             let _ = resting.read(track, opened, Moment.resting(near))
             assert same_page(resting, page)
         }
+        // Each hour brings an event whose name is read while the job is away: the page goes on with the clock all the same, and has the newest names when time stops.
+        {
+            let (page, ticket, away): (Page, u64, Vec<PlayJob>) = (Page.new(), 0, [])
+            page.show(whole, kit.cx())
+            assert go_on(mut page, track, opened, at, 3, mut ticket, mut away) == 3
+            let seen: Vec<i32> = []
+            for step in 1i32..7 {
+                let (now, naming) = (Moment { position: 5_000.0 + step.to_f64() * 40.0, ..at }, step.to_u64())
+                // What the last job has made is laid in, and the next one leaves.
+                turn_of(mut page, track.named(naming - 1), now, mut ticket, mut away)
+                assert away.len() == 1
+                seen.push(page.leaves[0].tiles[low].shown_hour ?? 0)
+                // A name comes, and turns go by before this one is back too.
+                for _ in 0..3 { turn_of(mut page, track.named(naming), now, mut ticket, mut away) }
+                bring(mut page, kinds, opened, now, mut away)
+            }
+            for i in 2..seen.len() { assert seen[i] > seen[i - 1] }
+            let named = track.named(6)
+            let _ = page.read(named, opened, Moment.resting(5_300))
+            assert page.leaves[0].fields[0].naming == 6
+            let _ = resting.read(named, opened, Moment.resting(5_300))
+            assert same_page(resting, page)
+        }
+        // So it does when the job is back before the hour it was made for, and when a hand sets the clock back meanwhile the page doesn't wait for that hour.
+        for is_set_back in [false, true] {
+            let (page, ticket, away): (Page, u64, Vec<PlayJob>) = (Page.new(), 0, [])
+            page.show(whole, kit.cx())
+            assert go_on(mut page, track, opened, at, 3, mut ticket, mut away) == 3
+            let now = Moment { position: 5_100.0, ..at }
+            page.leaves[0].fields[0].takes = 0.1
+            turn_of(mut page, track.named(0), now, mut ticket, mut away)
+            let made_for = away[0].hour.hour
+            assert made_for > 5_150
+            bring(mut page, kinds, opened, now, mut away)
+            if is_set_back {
+                turn_of(mut page, track.named(1), Moment { position: 3_000.0, jumps: 1, ..at }, mut ticket, mut away)
+                assert away.len() == 1 && page.leaves[0].fields[0].naming == 1
+                continue
+            }
+            // The name is there, the hour isn't: nobody leaves with the old names, and nothing is lost.
+            turn_of(mut page, track.named(1), now, mut ticket, mut away)
+            assert away.is_empty()
+            turn_of(mut page, track.named(1), Moment { position: made_for.to_f64(), ..at }, mut ticket, mut away)
+            assert page.leaves[0].tiles[low].shown_hour == .Some(made_for)
+            assert away.len() == 1 && page.leaves[0].fields[0].naming == 1
+        }
         // A hand sets the clock on while the job is away: that says nothing of how long it took.
         {
             let (page, ticket, away): (Page, u64, Vec<PlayJob>) = (Page.new(), 0, [])
@@ -337,7 +383,7 @@ test "a page at rest is thought about beside the frames until it is whole, and s
         let extent = game.time.Extent { first: opened.lines[0].stretches[0].first, last: opened.lines[0].through() }
         let follow: dash.countries.Follow = .Player
         let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
-        let (filled, once): (u64, u64) = (0, 0)
+        let (filled, once, set_far): (u64, u64, u64) = (0, 0, 0)
         // Every page that the app comes with, and every view there is.
         for shown_page in any_pages(catalogue) {
             let placements: [settings.pages.Placement] = shown_page.view_of()
@@ -369,10 +415,25 @@ test "a page at rest is thought about beside the frames until it is whole, and s
             let _ = read.read(track, opened, at)
             assert same_page(read, page)
             for tile in page.leaves[0].tiles { if tile.shown_hour is .Some(_) { filled += 1 } }
-            // A page that is whole reads another hour in the turn.
-            assert !rest_with(mut page, track, opened, Moment.resting(5_010), mut ticket, mut away)
-            let _ = read.read(track, opened, Moment.resting(5_010))
+            // A page that is whole reads an hour near the last one in the turn.
+            assert !rest_with(mut page, track, opened, Moment.resting(5_008), mut ticket, mut away)
+            let _ = read.read(track, opened, Moment.resting(5_008))
             assert same_page(read, page)
+            // One far from it is worked out beside the turns where there is something to work out, and all of it comes at once: until then every widget holds what it shows. And back again.
+            let before: i32 = 5_008
+            for then in [5_400i32, 5_010] {
+                let far = Moment.resting(then)
+                if rest_with(mut page, track, opened, far, mut ticket, mut away) {
+                    set_far += 1
+                    for tile in page.leaves[0].tiles { if tile.is_asking && tile.drawn.time is .Follow && tile.shown_hour is .Some(since) { assert since == before } }
+                    assert !rest_with(mut page, track, opened, far, mut ticket, mut away)
+                    bring(mut page, kinds, opened, far, mut away)
+                }
+                assert !rest_with(mut page, track, opened, far, mut ticket, mut away)
+                let _ = read.read(track, opened, far)
+                assert same_page(read, page)
+                before = then
+            }
             // Another page is clicked while the job of this one is away, and somebody comes back in another hour: what stands there says so until the hour is there.
             page.show(other, kit.cx())
             assert rest_with(mut page, track, opened, Moment.resting(5_010), mut ticket, mut away)
@@ -406,7 +467,7 @@ test "a page at rest is thought about beside the frames until it is whole, and s
                 let _ = rest_with(mut page, track, opened, now, mut ticket, mut away)
             }
         }
-        assert filled > 0 && once > 0
+        assert filled > 0 && once > 0 && set_far > 0
     }
 }
 
@@ -555,6 +616,70 @@ priv fn says_other_campaign(page: Page) -> u64 {
     let count: u64 = 0
     for tile in page.leaves[page.at].tiles { if tile.given.body is .Unavailable { message } && message == ASSIGNED { count += 1 } }
     count
+}
+/// Whether there is a picture in it, and not only a word that there is one.
+priv fn holds_something(b: Bodies) -> bool { !(b.bars.is_empty() && b.flows.is_empty() && b.upgrades.is_empty() && b.meters.is_empty() && b.cards.is_empty() && b.breakdowns.is_empty() && b.matrices.is_empty() && b.lanes.is_empty() && b.charts.is_empty() && b.timelines.is_empty() && !b.tables.any({ table => table.has_source() })) }
+test "a widget whose option is changed at rest shows its picture of before until the new one is there, also while its chart is drawn elsewhere" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let kit = widget.family.Kit.new()
+        let (kinds, icons, around) = (dash.kinds.Kinds.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let catalogue = kinds.built()
+        let role = settings.campaigns.Role { number: 0 }
+        let on = record.file.Recording.open_newest("r", mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let opened = campaign.open.Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer opened.close()
+        let extent = game.time.Extent { first: opened.lines[0].stretches[0].first, last: opened.lines[0].through() }
+        let follow: dash.countries.Follow = .Player
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [], searches_beside: true, lines_beside: true }
+        let (changed, waited): (u64, u64) = (0, 0)
+        let pages = any_pages(catalogue)
+        // One whose options need another table each.
+        if catalogue.placement(settings.pages.ViewRef { kind: "army-size", view: "lines" }, settings.pages.PlacementId { number: 1 }, .None) is .Some(own) { pages.push([own]) }
+        for shown_page in pages {
+            let placements: Vec<settings.pages.Placement> = shown_page.clone()
+            opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { why => assert why.text() == "" }
+            let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, at.to_f32() * 420.0, 700.0, at.to_f32() * 420.0 + 400.0) for at in 0..placements.len()]
+            let area = draw.marks.Rect.of(0.0, 0.0, 700.0, placements.len().to_f32() * 420.0)
+            let (page, ticket) = (Page.new(), 0u64)
+            let at = Moment.resting(5_000)
+            for is_other in [false, true] {
+                if is_other { for own in mut placements {
+                    if own.options.contains("top") { own.options.insert("top", .Count(.Some(3))) }
+                    if own.options.contains("split") { own.options.insert("split", .Toggle(true)) }
+                    if own.options.contains("countFor") { own.options.insert("countFor", .Choice("owner")) }
+                } }
+                let before: Vec<settings.pages.PlacementId> = []
+                if is_other { for tile in page.leaves[page.at].tiles { if tile.shown_hour is .Some(_) && tile.is_asking { before.push(tile.id) } } }
+                page.show(Shown { kinds, place: place_named("one"), catalogue, role, placements, rects, area, height: area.height(), icons, around, previews: [] }, kit.cx())
+                for turn in 0..12 {
+                    // The tables that the options need are made while somebody waits for them.
+                    if turn == 3 { opened.prepare(datasets_of(kinds, catalogue, placements, role, role)) catch { why => assert why.text() == "" } }
+                    ticket += 10
+                    // As the turn of the app does it: beside the frames where a page still lacks something, and else itself.
+                    if move page.think(track, opened, at, ticket) is .Some(sent) {
+                        let job = sent
+                        job.run(kinds, opened)
+                        let _ = page.played(move job, opened, at)
+                        page.show_played(track, at)
+                    } else { let _ = page.read(track, opened, at) }
+                    for tile in page.leaves[page.at].tiles { if before.contains(tile.id) {
+                        changed += 1
+                        if !tile.before.is_empty() { waited += 1 }
+                        assert tile.given.body.shows_picture() && tile.shown_hour is .Some(_) && holds_something(tile.bodies)
+                    } }
+                    let more = PlayErrands { lines: page.lines_job(role, opened, ticket + 3), search: page.search_job(role, opened, ticket + 4) }
+                    run_errands(mut page, opened, role, move more, ticket + 3, ticket + 4)
+                }
+                let _ = page.read(track, opened, at)
+            }
+        }
+        assert changed > 0
+        assert waited > 0
+    }
 }
 test "a page opened while the job of the one before is away, and a pause before it is back, says nothing of another campaign" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }

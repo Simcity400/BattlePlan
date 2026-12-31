@@ -3274,9 +3274,6 @@ pub struct ChromeStyle {
     pub button_small_pad_x: f32
     pub button_gap: f32
     pub icon_button_size: f32
-    pub designer_button_size: f32
-    pub designer_header_height: f32
-    pub designer_label_ratio: f32
     pub field_height: f32
     pub field_pad_x: f32
     pub row_height: f32
@@ -4217,9 +4214,6 @@ pub const ChromeStyle.DESIGN: ChromeStyle = ChromeStyle {
     button_small_pad_x: 10.0f32,
     button_gap: 8.0f32,
     icon_button_size: 30.0f32,
-    designer_button_size: 32.0f32,
-    designer_header_height: 40.0f32,
-    designer_label_ratio: 0.3f32,
     field_height: 30.0f32,
     field_pad_x: 10.0f32,
     row_height: 28.0f32,

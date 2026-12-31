@@ -249,6 +249,30 @@ test "looks in parts are those of the whole run" {
 }
 
 /// Looks of these hours in a run whose tables have no row.
+test "short parts say of every hour what the looks of the whole run say, and together they are those" {
+    let random = std.rand.seeded(17)
+    let whole = looks_between(made_rows(40, 130, mut random), made_rows(12, 130, mut random), 0, 130)?
+    let table = whole.short_parts(SOME_RULES)?
+    let directory = directory_for(whole)
+    assert table.born == .Some([SHORT_HOURS - 1, 129]) && table.cuts == [1, 2]
+    let parts: Vec<Looks> = []
+    for at in 0..2u64 {
+        let .Some(part) = read_part(table.columns[0].bytes(at), directory, SOME_RULES)? else { assert false; return }
+        for hour in part.first..=part.through {
+            for look in LOOKS {
+                let (own, all) = (plane_at(part.trace(look), look, hour)?, plane_at(whole.trace(look), look, hour)?)
+                for row in 0..std.num.max(own.len(), all.len()) {
+                    let there = row < own.len() && own.state(row) != .Absent
+                    assert there == (row < all.len() && all.state(row) != .Absent)
+                    if there { assert own.state(row) == all.state(row) && own.number(row) == all.number(row) || look == .Countries && own.bytes(row) == all.bytes(row) }
+                }
+            }
+        }
+        parts.push(part)
+    }
+    assert parts[0].first == 0 && parts[0].through + 1 == parts[1].first && parts[1].through == 129
+}
+
 priv fn empty_part(first: i32, through: i32) -> Looks fails { record.file.Refused } {
     let looks = Looks { run: 0, first, through, traces: [], unread: [[], [], [], [], []] }
     for look in LOOKS { looks.traces.push(trace_of([], look.kind(), first, through)?) }
@@ -341,6 +365,39 @@ priv fn asked_with(path: str, hours: (i32, i32), rules: Rules, room: u64) -> (Ve
     (asked, if looks is .Some(own) { .Some((own.first, own.through)) } else { .None })
 }
 
+/// Battles that begin in every tenth hour, saved behind each of them: so their keys lie in several blocks.
+priv fn write_battles(path: str) needs { record.write.Writing } fails { std.sys.IoError, record.write.NotWritten, record.file.Refused } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: 100, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(at, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+    for hour in 100i32..140 {
+        if hour % 10 == 0 { for key in 0..3u64 { let _ = writer.runs[at].states[0].born(record.file.Key { high: 0, low: hour.to_u32().to_u64() * 10 + key })? } }
+        writer.end_hour(at, hour)?
+        if hour % 10 == 9 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+    writer.commit()?
+}
+test "whoever goes on from hour to hour hears of battles whose keys lie in several blocks what a single look says" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_battles("battles")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("battles", .Today, mut unpacker)?
+        defer on.close()
+        assert on.runs[0].directory.tables[0].key_blocks.len() > 1
+        let shelf = record.file.Shelf.empty()
+        for hour in [105i32, 125, 126, 139] {
+            let unpacked = record.file.Unpacked.nothing()
+            let (alone, beside) = (at_hour(on, 0, hour, [.Colour], SOME_RULES), at_hour_near(on, 0, hour, [.Colour], SOME_RULES, .Some(shelf), mut unpacked))
+            shelf.follow(move unpacked)
+            let is_same = false
+            if alone[0] is .Ok(one) { if beside[0] is .Ok(other) { is_same = one.len() == 12 && other.len() == 12 && one.states == other.states && one.numbers == other.numbers } }
+            assert is_same
+        }
+    }
+}
 test "a last map part outside the run cannot hide the cost of the missing hours" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_looks("outside", [(100i32, 199i32), (300, 350)], SOME_RULES)?

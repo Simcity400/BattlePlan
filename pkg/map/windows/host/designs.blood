@@ -3,39 +3,38 @@ namespace map.windows.host
 
 /// `is_draft`: a copy is being changed. `is_edited`: what is shown is not what was recorded or saved. `is_choosing`: a menu is open.
 @derive(Copy, Eq)
-pub struct DesignButtons { pub is_draft: bool, pub is_edited: bool, pub is_choosing: bool }
+pub struct DesignButtons {
+    pub is_draft: bool
+    pub is_edited: bool
+    pub is_choosing: bool
+    /// The design meets its requirements, including the experience cost.
+    pub can_save: bool = true
+}
 
-/// Enables `duplicate_button`, `reset_button` and `save_button` as far as the installed window has them, with their tooltips and what they do.
-/// What `Told` has to say of them is `is_edited` and `lacks_button`. Before `Form.lay`.
+/// Only the controls in the installed window have actions. The window supplies their
+/// captions and hovers, including the cost and the reason a design cannot be saved.
 pub fn DesignButtons.write(buttons: DesignButtons, mut form: Form) {
-    let copies = !buttons.is_draft && !buttons.is_choosing
-    let saves = buttons.is_draft && !buttons.is_choosing
-    form.design_button("duplicate_button", .Duplicate, copies, "Duplicate", .Some("Create a custom draft from this design."))
-    form.design_button("reset_button", .Reset, buttons.is_draft || buttons.is_edited, "Reset", .Some("Discard the current edits."))
-    form.design_button("save_button", .Save, saves, "Save as a new custom design", if buttons.is_draft { .None } else { .Some("Duplicate this design first.") })
+    let changed = buttons.is_draft || buttons.is_edited
+    form.design_button("duplicate_button", .Duplicate, !buttons.is_draft && !buttons.is_choosing)
+    form.design_button("reset_button", .Reset, changed)
+    form.design_button("save_button", .Save, changed && buttons.can_save && !buttons.is_choosing)
 }
-/// Whether the installed window lacks the button that leads into a copy or out of it, so that the app shows one of its own
-/// (`Told.lacks_design_button`).
-pub fn DesignButtons.lacks_button(buttons: DesignButtons, form: Form) -> bool { !buttons.is_choosing && form.element(if buttons.is_draft { "reset_button" } else { "duplicate_button" }) is .None }
 
-priv fn Form.design_button(mut form: Form, name: str, act: Act, is_enabled: bool, label: str, body: Option<str>) {
+priv fn Form.design_button(mut form: Form, name: str, act: Act, is_enabled: bool) {
     if form.element(name) is .None { return }
-    if !is_enabled { form.change(name) { mut own => own.enabled = .Some(false) } }
-    form.hover(name, Hover { title: label.clone(), body: body.clone() })
-    if is_enabled {
-        form.press(name, Press { act: act.clone() })
-        form.label(name, label)
-    }
+    form.change(name) { mut own => own.enabled = .Some(is_enabled) }
+    if is_enabled { form.press(name, Press { act: act.clone() }) }
 }
 
-/// Lets a click on the field of a draft's name begin to change it. `path` is the edit box, `name` what stands in it. Behind `Form.lay`.
-pub fn DesignButtons.name_field(buttons: DesignButtons, mut form: Form, path: str, name: str) {
-    if !buttons.is_draft || buttons.is_choosing { return }
+/// Lets a click on the name field begin to change it. `path` is the edit box, `name` what stands in it. Behind `Form.lay`.
+pub fn DesignButtons.name_field(buttons: DesignButtons, mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, name: str) {
+    if buttons.is_choosing { return }
     let .Some(element) = form.element(path) else { return }
     let .Some(field) = element.edit_box() else { return }
     let (at, size, called) = (field.position(), field.size(), element.path.clone())
     let .Some(around) = form.frame_around(path) else { return }
-    form.add_region(Region { path: called, rect: [around[0] + at[0].to_f32(), around[1] + at[1].to_f32(), size[0].to_f32(), size[1].to_f32()], label: .Some(name.clone()), press: .Some(Press { act: .Rename }) })
+    let carets: Vec<[i32; 2]> = if element.font is .Some(id) { map.gui.files.edit_stops(given.pictures.art.font(id), field, name) } else { [] }
+    form.add_region(Region { path: called, rect: [around[0] + at[0].to_f32(), around[1] + at[1].to_f32(), size[0].to_f32(), size[1].to_f32()], label: .Some(name.clone()), press: .Some(Press { act: .Rename, carets }) })
 }
 /// The corner of what an element lies in: a container, or the frame of a drop-down, which is asked for by the drop-down's name.
 priv fn Form.frame_around(form: Form, path: str) -> Option<[f32; 2]> {

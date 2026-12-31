@@ -40,8 +40,9 @@ priv fn told(text: str) -> Coverage { Coverage.of(.Some(game.json.read(std.bytes
 test "what is recorded names the families that are missing by their reason, and counts lost hours" {
     let general = Coverage.of(.None)
     assert general.missed_hours == 0 && general.text.starts_with("Native Linux recording. ") && told("{}") == general && told("[]") == general
-    let some = told("{\"dropped_frames\":3,\"failed_hook_families\":[{\"family\":\"a\",\"cause\":\"no place\"},{\"family\":\"b\",\"cause\":\"changed\"},{\"family\":\"c\",\"cause\":\"no place\"},{\"cause\":\"x\"}],\"build\":{\"withheld\":[{\"part\":\"p\"},{\"part\":\"q\"}]}}")
-    assert some.missed_hours == 3
+    let some = told("{\"dropped_frames\":3,\"capture\":{\"hours_lost_to_load\":2},\"failed_hook_families\":[{\"family\":\"a\",\"cause\":\"no place\"},{\"family\":\"b\",\"cause\":\"changed\"},{\"family\":\"c\",\"cause\":\"no place\"},{\"cause\":\"x\"}],\"build\":{\"withheld\":[{\"part\":\"p\"},{\"part\":\"q\"}]}}")
+    assert some.missed_hours == 5
+    assert told("{\"dropped_frames\":0,\"capture\":{\"hours_lost_to_load\":2}}").missed_hours == 2
     assert some.text == "${general.text} Not recorded as it happens (no place): a, c. Not recorded as it happens (changed): b. 2 places of the game are not known in this build, and a table that needs one of them is missing."
 }
 

@@ -74,7 +74,7 @@ struct Kept {
     history: History
     source: Source
 }
-/// `inputs` are missing when it couldn't be read; that stands until the next daily hour as well.
+/// `inputs` are missing when it couldn't be read. That is tried again in every hour.
 struct Supply { inputs: Option<engine.army.UnitSupplyInputs>, origins: Option<Vec<engine.army.UnitSupplyInputsOrigin>> }
 
 fn Kept.new(pointer: u64, division: u64) -> Kept {
@@ -84,10 +84,23 @@ fn Kept.new(pointer: u64, division: u64) -> Kept {
     }
 }
 
-/// What a division may say otherwise than in the hour before: no more of its way than `MARCHING`, no more of its state than `RUNNING`, or anything.
+/// What a division may say otherwise than in the hour before: of its way no more than `MARCHING` or anything (`OTHER_WAY`), of its state no more than `RUNNING` or anything (`OTHER_STATE`), its numbers, its men. In most hours the weather hinders every second one more or less than before, and that is one number.
 const MOVES: u8 = 1
 const LIVES: u8 = 2
-const OTHER: u8 = 4
+const OTHER_WAY: u8 = 4
+const OTHER_STATE: u8 = 8
+const OTHER_SUMS: u8 = 16
+const OTHER_MEN: u8 = 32
+/// What may be another one of a division of which these pieces were read. Its history and where its numbers come from are told by themselves; of the latter only the choice stands in its state.
+fn said_by(pieces: u16) -> u8 {
+    let said: u8 = 0
+    if pieces & (CONDITION | CALLED | SERVICE | LEADERSHIP | SOURCES) != 0 { said |= OTHER_STATE }
+    // Its way says its speed, where its numbers don't.
+    if pieces & CONDITION != 0 { said |= OTHER_SUMS | OTHER_WAY }
+    if pieces & MARCH != 0 { said |= OTHER_WAY }
+    if pieces & MANPOWER != 0 { said |= OTHER_MEN }
+    said
+}
 struct Part {
     /// The place of its first division in the census.
     first: u64
@@ -106,7 +119,7 @@ struct Part {
     land: Vec<Land>
     told_at: u32
     changes: Vec<u32>
-    /// What the divisions hang on besides, for those that rest (rest.blood), and what of them may be another one than in the hour before: 0, `MOVES`, `LIVES`, `OTHER`. `.None`: anything of any.
+    /// What the divisions hang on besides, for those that rest (rest.blood), and what of them may be another one than in the hour before: `MOVES` and so on, 0 for nothing. `.None`: anything of any.
     rest: Rest
     others: Option<Vec<u8>>
     has_read: u64
@@ -286,20 +299,20 @@ fn Part.read(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, hear
     part.has_read = woken.who.len()
     part.woken = woken.why
     part.read_of = woken.read
-    part.read_pieces(seeds, woken, hour, heard, edits, mut withheld)
+    part.read_pieces(seeds, woken, hour, heard, said, edits, mut withheld)
     withheld.reading(table, { => part.goes_to_rest(seeds, mut woken, hour) })
     part.withheld = move withheld
 }
 /// The seeds of the divisions at these places, empty when that is all of them.
 priv fn picked(seeds: [engine.army.DivisionSeed], who: [u64]) -> Vec<engine.army.DivisionSeed> { if who.len() == seeds.len() { [] } else { [seeds[i].clone() for i in who] } }
 /// Reads those pieces that are awake. One of which nothing is read stands as it was found last.
-priv fn Part.read_pieces(mut part: Part, seeds: [engine.army.DivisionSeed], woken: Woken, hour: Hour, heard: Heard, edits: Option<[u64]>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+priv fn Part.read_pieces(mut part: Part, seeds: [engine.army.DivisionSeed], woken: Woken, hour: Hour, heard: Heard, said: Said, edits: Option<[u64]>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     if hour.has_status {
         let (states, named, served, lived, sourced) = (woken.of(CONDITION), woken.of(CALLED), woken.of(SERVICE), woken.of(HISTORY), woken.of(SOURCES))
         withheld.reading(.DivisionStatus, { =>
             read_names(mut part.kept, seeds, named, hour, heard)
             part.read_states(seeds, states, hour, heard)
-            part.read_supply(seeds, woken.who, hour)
+            part.read_supply(seeds, hour, said)
             part.read_service(seeds, served, hour, heard)
         })
         part.read_leadership(seeds, woken.of(LEADERSHIP), hour, mut withheld)
@@ -414,12 +427,21 @@ fn Part.ask_orders(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour
     let are_same = said.other_orders.is_empty()
     for i in 0..count { if part.changes[i] & ITS_ARMY != 0 || !are_same && said.other_orders.contains(seeds[i].orders_group ?? 0) { part.rest.orders[i] = said.has_order(seeds[i]) } }
 }
-/// The supply is a sample of the last daily hour, or of the hour in which the division was new.
-priv fn Part.read_supply(mut part: Part, seeds: [engine.army.DivisionSeed], who: [u64], hour: Hour) needs { collector.core.Reading } {
+/// The supply of every division as the game has it in this hour. Only those of whom any byte of it is another are read. The daily hour reads all, whatever the bytes say.
+priv fn Part.read_supply(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, said: Said) needs { collector.core.Reading } {
     // A state that was refused takes the samples of its hour with it, as in Rust.
-    if part.found.status.is_some() { return }
-    let takes_all = hour.is_daily() || !part.does_supply_stand
-    let wanted: Vec<u64> = if takes_all { Vec.from_fn(seeds.len(), { i => i }) } else { [i for i in who if part.kept[i].supply.is_empty()] }
+    if part.found.status.is_some() {
+        // Whose supply was another one in this hour stands nowhere in the next.
+        part.does_supply_stand = false
+        return
+    }
+    let takes_all = hour.is_daily() || !part.does_supply_stand || said.supplied.len() < part.first + seeds.len()
+    let wanted: Vec<u64> = []
+    for i in 0..seeds.len() {
+        // Whose sources couldn't be read is asked again, though the bytes are the same.
+        let is_known = !part.kept[i].supply.is_empty() && part.kept[i].supply[0].origins.is_some()
+        if takes_all || !is_known || said.supplied[part.first + i] { wanted.push(i) }
+    }
     part.does_supply_stand = true
     if wanted.is_empty() { return }
     let units: Vec<engine.army.UnitSupplyCapture> = []
@@ -433,16 +455,15 @@ priv fn Part.read_supply(mut part: Part, seeds: [engine.army.DivisionSeed], who:
             if inputs.origins_len is .Ok(length) && units[k].origins_start + length <= origins.len() { supply.origins = .Some(origins[units[k].origins_start..units[k].origins_start + length].to_vec()) }
         }
         part.kept[wanted[k]].keep_supply(move supply, hour.at.look)
-        if part.kept[wanted[k]].supply_at == hour.at.look { part.says_other(wanted[k]) }
+        if part.kept[wanted[k]].supply_at == hour.at.look { part.says(wanted[k], OTHER_STATE) }
     }
 }
 /// Somebody has written into these pieces of a division behind its reading: its row says something else in this hour, though it may have rested, and in the next it is read again, for what was written stands in none of its sources.
 fn Part.is_written_into(mut part: Part, place: u64, pieces: u16) {
-    part.says_other(place)
+    part.says(place, said_by(pieces))
     part.rest.keeps_awake(place, pieces)
 }
-/// The row of a division is another one than in the hour before, though the division may have rested.
-priv fn Part.says_other(mut part: Part, place: u64) { part.says(place, OTHER) }
+/// The rows of a division say something else of this than in the hour before, though the division may have rested.
 priv fn Part.says(mut part: Part, place: u64, what: u8) { if std.mem.replace(mut part.others, .None) is .Some(others) {
     others[place] |= what
     part.others = .Some(others)

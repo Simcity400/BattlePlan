@@ -53,8 +53,30 @@ fn Drawn.empty(mut drawn: Drawn) {
     drawn.is_unfitted = false
     drawn.sprites = 0
 }
-/// Takes the clicks on a window's own buttons. Its rows have none that anybody asks for.
-fn Drawn.take_clicks(mut drawn: Drawn, window: BoundWindow) { for click in window.clicks { if click.row is .None { drawn.clicks.push(click.clone()) } } }
+/// A press on an order has already had its native sound and appearance.
+/// Leave it out of the actions sent to the map and the battle widget.
+priv fn Clicked.gives_order(click: Clicked) -> bool {
+    let .Ok(part) = (try std.text.rsplit_once(click.path, ".")) else { return false }
+    let name: view str = part.after
+    if click.path.starts_with("countrystateview.") { return name is "scorched_earth_state_button" | "select_law_button" | "template_garrison_button" }
+    if click.path.starts_with("navalregionview.") { return name is "naval_access_rule_allowed" | "naval_access_rule_avoid" | "naval_access_rule_blocked" }
+    if click.path.starts_with("navalcombatview.") { return name == "disengage" }
+    if click.path.starts_with("raid_instance_view.") { return name is "create" | "start" | "cancel" | "risk_taking_switch_low" | "risk_taking_switch_medium" | "risk_taking_switch_high" | "auto_complete" }
+    false
+}
+/// The key of a division row is the unit itself. Other repeating controls use unrelated keys.
+pub fn Clicked.division(click: Clicked) -> Option<u64> {
+    let .Some(row) = click.row else { return .None }
+    if click.path.ends_with(".unit_button") {
+        for list in DIVISION_LISTS { if list == row.0 { return .Some(row.1) } }
+    }
+    .None
+}
+fn Drawn.take_clicks(mut drawn: Drawn, window: BoundWindow) {
+    for click in window.clicks {
+        if click.row is .None && !click.gives_order() || click.division() is .Some(_) { drawn.clicks.push(click.clone()) }
+    }
+}
 fn Drawn.move_clicks(mut drawn: Drawn, by: [f32; 2]) { for own in mut drawn.clicks { own.rect = [own.rect[0] + by[0], own.rect[1] + by[1], own.rect[2], own.rect[3]] } }
 /// Notes what lies where in a window: the buttons that its code knows by their names, what scrolls, and its hovers (Rust: `controls`, `append_hovers`).
 fn Drawn.take_window(mut drawn: Drawn, window: BoundWindow, is_popup: bool, takes_hovers: bool) {

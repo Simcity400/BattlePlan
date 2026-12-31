@@ -42,22 +42,25 @@ test "differences and refusals stay with their group" {
 
 test "a group of daily tables that were not read is carried" {
     let hours: std.BTreeMap<record.tables.Table, i32> = std.BTreeMap.new()
-    hours.insert(.DeploymentLines, 8)
-    hours.insert(.DeploymentManpower, 32)
+    hours.insert(.PurchaseContracts, 41)
     let report = Report.new(.Some(hours))
-    report.hour = 32
-    let ran = false
-    assert report.attempt("production Deployment") { mut _report => ran = true; .Ok(()) }
-    assert ran && report.carried.len() == 0
     report.hour = 41
+    let ran = false
+    assert report.attempt("market PurchaseContracts") { mut _report => ran = true; .Ok(()) }
+    assert ran && report.carried.len() == 0
+    report.hour = 50
     ran = false
+    assert report.attempt("market PurchaseContracts") { mut _report => ran = true; .Ok(()) }
+    assert !ran && report.carried.get_cloned("market PurchaseContracts") == .Some(.Some(41))
+    // Production is read in every hour.
     assert report.attempt("production Deployment") { mut _report => ran = true; .Ok(()) }
-    assert !ran && report.carried.get_cloned("production Deployment") == .Some(.Some(32))
+    assert ran
+    ran = false
     assert report.attempt("a group without a table") { mut _report => ran = true; .Ok(()) }
     assert ran
     report.forced_full = true
     ran = false
-    assert report.attempt_table(.DeploymentLines) { mut _report => ran = true; .Ok(()) }
+    assert report.attempt_table(.PurchaseContracts) { mut _report => ran = true; .Ok(()) }
     assert ran
 }
 

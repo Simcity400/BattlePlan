@@ -89,8 +89,27 @@ struct LabelRoom {
     priv path: Vec<[f32; 2]>
     priv numbers: Vec<u32>
     priv lengths: Vec<f32>
+    /// Behind each stretch of the path how long it is up to there. Stretches without a length in front of all others end before the beginning, for no letter lies on one.
+    priv ends: Vec<f32>
+    /// The names of the hour before, and the still map that they were laid over (`LayerGiven.parts_version`).
+    priv kept: Vec<KeptName> = []
+    priv turn: u64 = 0
+    priv map: Option<u64> = .None
 }
-fn LabelRoom.new() -> LabelRoom { LabelRoom { sprites: map.gui.sprites.LabelRoom.new(), styled: [], letters: [], runs: [], path: [], numbers: [], lengths: [] } }
+/// A name that was laid along a curve in full. From hour to hour few curves are others, and the names beside them hardly ever.
+priv struct KeptName { points: Vec<[i64; 2]>, words: str, size: f32, offset: f32, arch: Option<map.view.ribbons.Arch>, letters: Vec<map.names.GroundLetter>, used: u64 }
+/// Another hour begins.
+fn LabelRoom.begin(mut room: LabelRoom, map: u64) {
+    if room.map != .Some(map) { room.kept.clear() }
+    room.map = .Some(map)
+    room.turn += 1
+}
+/// Lets go of what the hour did not ask for.
+fn LabelRoom.end(mut room: LabelRoom) {
+    let turn = room.turn
+    room.kept.retain { own => own.used == turn }
+}
+fn LabelRoom.new() -> LabelRoom { LabelRoom { sprites: map.gui.sprites.LabelRoom.new(), styled: [], letters: [], runs: [], path: [], numbers: [], lengths: [], ends: [] } }
 
 /// Puts the letters of a text side by side, with its middle at 0.
 priv fn LabelRoom.lay_out(mut room: LabelRoom, font: map.gui.files.Font, text: str, size: f32) {
@@ -209,11 +228,14 @@ priv fn LabelRoom.fit(mut room: LabelRoom, points: u64, offset: f32, heights: ma
         high = high.max(own.bottom).max(own.top)
     }
     room.lengths.clear()
-    let whole = 0.0f32
+    room.ends.clear()
+    let (whole, sum) = (0.0f32, 0.0f32)
     for at in 1..std.num.max(room.path.len(), 1) {
         let length = map.view.ribbons.span(room.path[at - 1], room.path[at])
         room.lengths.push(length)
         whole += length
+        if length > 0.0f32 { sum += length }
+        room.ends.push(if sum > 0.0f32 { sum } else { -std.f32.INFINITY })
     }
     let (half, width) = ((high - low) * 0.5f32, right - left)
     if whole < width { return .TooWide }
@@ -224,24 +246,15 @@ priv fn LabelRoom.fit(mut room: LabelRoom, points: u64, offset: f32, heights: ma
         let center = (own.right - own.left) * 0.5f32 + own.left
         if index > 0 { along += center - before }
         before = center
-        let sum = 0.0f32
-        let found: Option<u64> = .None
-        for at in 0..room.lengths.len() {
-            if room.lengths[at] <= 0.0f32 { continue }
-            sum += room.lengths[at]
-            if sum >= along {
-                found = .Some(at)
-                break
-            }
-        }
-        let .Some(at) = found else {
+        let at = room.ends.view_of().partition_point({ end => end < along })
+        if at == room.ends.len() {
             out.take_back()
             return .PastEnd
         }
         let way: [f32; 2] = [room.path[at + 1][0] - room.path[at][0], room.path[at + 1][1] - room.path[at][1]]
         if at > 0 { way = [(way[0] + room.path[at][0] - room.path[at - 1][0]) * 0.5f32, (way[1] + room.path[at][1] - room.path[at - 1][1]) * 0.5f32] }
         let ahead = straight(way)
-        let into = along - (sum - room.lengths[at])
+        let into = along - (room.ends[at] - room.lengths[at])
         let anchor: [f32; 2] = [room.path[at][0] + ahead[0] * into, room.path[at][1] + ahead[1] * into]
         let normal = straight([0.0f32 - ahead[1], ahead[0]])
         let share = room.numbers[at].to_f32() / std.num.max(points, 1).to_f32()
@@ -270,11 +283,22 @@ struct LabelGiven {
 
 /// Lays the first of the three texts that fits along a curve. None when nothing fits. `text` gives each text.
 fn LabelRoom.place(mut room: LabelRoom, given: LabelGiven, points: [[i64; 2]], mut out: map.names.GroundTexts, text: Wording -> Result<str, str>) -> Option<u32> needs { sys.maths.C } fails { content.Refused } {
-    room.take_path(points)
-    if room.path.len() < 2 { return .None }
+    let is_known = room.kept.any({ own => own.points == points })
+    if !is_known {
+        room.take_path(points)
+        if room.path.len() < 2 { return .None }
+    }
     let first = text(.Full)
     let full = map.cards.answered(first)?
     if full.is_empty() { return .None }
+    if is_known {
+        let place = room.kept.find_index({ own => own.size == given.size && own.offset == given.offset && own.arch == given.arch && own.words == full && own.points == points })
+        if place is .Some(at) {
+            room.kept[at].used = room.turn
+            for letter in room.kept[at].letters { out.letter(letter) }
+            return out.end(given.alpha)
+        }
+    }
     for wording in [Wording.Full, Wording.Middle, Wording.Short] {
         let shown = full.clone()
         if wording != .Full {
@@ -290,7 +314,12 @@ fn LabelRoom.place(mut room: LabelRoom, given: LabelGiven, points: [[i64; 2]], m
             room.take_whole_path(points)
             fit = room.fit(points.len(), given.offset, given.heights, given.arch, mut out)
         }
-        if fit == .Placed { return out.end(given.alpha) }
+        if fit != .Placed { continue }
+        let begun = out.begun
+        let placed = out.end(given.alpha)
+        // The two shorter texts say something of the order besides, so only the full one is known by its words.
+        if wording == .Full { room.kept.push(KeptName { points: points.to_vec(), words: full.clone(), size: given.size, offset: given.offset, arch: given.arch, letters: out.letters.view_of()[begun..].to_vec(), used: room.turn }) }
+        return placed
     }
     .None
 }

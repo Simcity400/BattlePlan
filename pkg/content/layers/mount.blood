@@ -58,7 +58,7 @@ pub fn Layer.path(layer: Layer) -> str { match layer.source { .Folder(path) => p
 /// The files that belong to the recording's identity, sorted by path.
 pub fn Layer.covered_files(layer: Layer) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
-    for at in 0..layer.inventory.members.len() { if layer.inventory.members[at].covered { out.push(layer.inventory.path(at).to_vec()) } }
+    for at in 0..layer.inventory.count() { if layer.inventory.is_covered(at) { out.push(layer.inventory.path(at).to_vec()) } }
     out
 }
 pub fn Layer.is_overlay(layer: Layer) -> bool { layer.visual_mod_name is .Some(_) }
@@ -113,6 +113,24 @@ pub linear struct Mount {
     priv standing: Standing
 }
 priv struct Recording { identity: Identity, options: ResolveOptions }
+/// What the files of a recording's own content are, for whoever keeps something that was worked out from them. None: this is no recording's content, or not all of it is at hand as it was. The comparison may be put off: until
+/// it is done nobody knows that, and what it finds then counts.
+pub fn Mount.content_digest(mount: Mount) -> Option<[u8; 32]> {
+    if mount.recording is .None || !mount.is_compared() { return .None }
+    let found = mount.compared()
+    if !found.changed.is_empty() || found.base_uncompared { return .None }
+    let all: Vec<u8> = []
+    for at in mount.recorded.at {
+        let layer: view Layer = mount.layers[at]
+        let .Some(own) = layer.recorded else { return .None }
+        if layer.withheld is .Some(_) { return .None }
+        let id = std.bytes.of_str(layer.id)
+        all.push_u32_le(id.len().to_u32())
+        all.push_bytes(id)
+        all.push_bytes(own.hash)
+    }
+    .Some(std.crypto.sha256(all))
+}
 /// What has to match for two mounts to give the same files. The flag keeps reporting changes discovered after the drawings were made.
 pub linear struct FileSource {
     priv recording: Option<Recording>

@@ -1,0 +1,62 @@
+/// The secondary click dismisses all reports at this location. The result window dismisses only its own.
+namespace map.input
+
+struct ReportControls {
+    province: Option<u32> = .None
+    key: Option<map.windows.controls.KeyChord> = .None
+}
+pub fn LiveMap.exchange_reports(mut own: LiveMap, move cleared: map.counters.naval.Dismissals) -> map.counters.naval.Dismissals {
+    if own.reports.province is .Some(_) { own.answer_reports(.Decline) }
+    own.is_restless = true
+    std.mem.replace(mut own.over[0].counters.canvas.cleared, move cleared)
+}
+pub fn LiveMap.rewind_reports(mut own: LiveMap, hour: i32) {
+    if own.over[0].counters.canvas.cleared.rewind(hour) { own.is_restless = true }
+}
+
+fn ReportControls.follow(mut own: ReportControls, given: map.view.MapGiven) {
+    if own.key.is_some() { return }
+    let .Some(root) = report_window(given.world.interface(), "navalcombatresultswindow") else { return }
+    if root.path_named("dismiss_button") is .Some(part) && part.button() is .Some(button) && !button.shortcuts.is_empty() {
+        if (try std.text.from_utf8_slice(button.shortcuts[0])) is .Ok(key) { own.key = map.windows.controls.KeyChord.parse(key) }
+    }
+}
+priv fn report_window(interface: map.gui.files.Interface, window: str) -> Option<content.gui.native.Element> {
+    let index = interface.number(std.bytes.of_str(window))?
+    .Some(interface.window(index))
+}
+fn LiveMap.report_sound(mut own: LiveMap, given: map.view.MapGiven, window: str, part: str) {
+    let interface = given.world.interface()
+    let .Some(root) = report_window(interface, window) else { return }
+    let .Some(element) = root.path_named(part) else { return }
+    let .Some(button) = element.button() else { return }
+    let sprite: Vec<u8> = if interface.registry.sprite(button.sprite) is .Some(facts) { facts.kind.click_sound() } else { [] }
+    if button.sounds(sprite, interface.guis().default_sounds()).click is .Some(effect) {
+        own.sounds.push(Heard { effect: std.text.from_utf8_lossy(effect), control: .Some(draw.marks.Key.of("$window $part").bits), order: 0 })
+    }
+}
+fn LiveMap.right_report(mut own: LiveMap, given: map.view.MapGiven, id: u64) {
+    if own.shown is .None || own.over[0].question.is_open() { return }
+    let reports = own.over[0].counters.canvas.hits.reports_of(id)
+    if reports.is_empty() { return }
+    let (province, count) = (reports[0].province, reports.len())
+    own.report_sound(given, map.gui.files.NAVAL_RESULT_WINDOW, "bg_btn")
+    own.reports.province = .Some(province)
+    if count == 1 { return own.answer_reports(.Accept) }
+    let basis = given.world.basis()
+    own.over[0].question.ask(words_for(basis, "NAVAL_COMBAT_RESULT_DISPATCH_TITLE"), words_for(basis, "NAVAL_COMBAT_RESULT_DISPATCH_IN_LOCATION_DESC"))
+    own.is_restless = true
+}
+fn LiveMap.answer_reports(mut own: LiveMap, answer: map.windows.controls.ConfirmationControl) {
+    own.over[0].question.close()
+    if answer is .Accept && own.reports.province is .Some(province) && own.shown is .Some(shown) && shown.viewer is .Some(viewer) {
+        own.over[0].counters.canvas.cleared.dismiss(viewer, .Province(province), shown.at.hour)
+    }
+    own.reports.province = .None
+    own.is_restless = true
+}
+fn LiveMap.dismiss_open_report(mut own: LiveMap) {
+    if own.shown is .Some(shown) && shown.viewer is .Some(viewer) && own.over[0].windows[MAIN_WINDOW].selection is .Some(.NavalResult(id)) {
+        own.over[0].counters.canvas.cleared.dismiss(viewer, .Result(id), shown.at.hour)
+    }
+}

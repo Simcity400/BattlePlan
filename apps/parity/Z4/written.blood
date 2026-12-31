@@ -89,15 +89,15 @@ priv fn journal_hours(mut journal: record.journal.Journal, capture: u32) needs {
 /// Every hour that the spool of `folder` holds, and what it says besides.
 priv fn spools(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let segments = record.spool.recover_folder(folder) catch { why => fail Problem { why: why.text() } }
-    let decoder = record.frame.FrameDecoder.new(.Some([.Clock, COUNTRIES]))
     for (number, recovery) in segments {
+        let decoder = record.frame.FrameDecoder.new(.Some([.Clock, COUNTRIES]))
         let bytes = std.sys.Fs.read(std.path.join(folder, record.spool.segment_name(number)))?
         for found in recovery.found {
             let line = ""
             match found {
                 .Frame(frame) => {
                     let from = frame.place.offset + record.spool.HEADER_BYTES
-                    decoder.advance(bytes[from + 1..from + frame.place.length]) catch { refused => fail wrong(refused) }
+                    decoder.take_spooled(bytes[from + 1..from + frame.place.length], frame.place.format == record.spool.ROW_FORMAT) catch { refused => fail wrong(refused) }
                     line = "hour $number ${frame.head.branch} ${frame.head.hour} ${frame.load_signal ?? -1}"
                     if decoder.view(COUNTRIES) is .Rows(.Countries(rows)) { for row in rows { line.push(" | ${row.id} ${row.political_power_raw ?? 0} ${row.command_power_raw}") } }
                 }

@@ -115,7 +115,10 @@ pub fn choose(ask: VideoAsk, allowed: Allowed, worker: Worker, beside: str, stop
                 own.skipped = move tried
                 return own
             }
-            .Err(refused) => tried.push((backend, refused.why.clone()))
+            .Err(refused) => {
+                if is_disk_full_text(refused.why) { fail NoEncoder { tried: [(backend, refused.why.clone())] } }
+                tried.push((backend, refused.why.clone()))
+            }
         }
     }
     fail NoEncoder { tried }
@@ -129,7 +132,7 @@ priv fn choose_ffmpeg(ask: VideoAsk, path: Option<str>, worker: Worker, beside: 
         match move made {
             .Ok(chosen) => return chosen
             .Err(refused) => {
-                if refused.is_stopped { fail refused }
+                if refused.is_stopped || is_disk_full_text(refused.why) { fail refused }
                 failures.push("$encoder: ${refused.why}")
             }
         }

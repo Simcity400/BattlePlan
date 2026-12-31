@@ -49,7 +49,7 @@ priv fn daily(which: u64, owner: u32, name: str) -> record.tables.base.DivisionT
     record.tables.base.DivisionTemplateRow { template: handle(which), owner, name: std.bytes.of_str(name), unit_type: 1, name_key: .Value(std.bytes.of_str("KEY")) }
 }
 priv fn chosen(country: u32, selected_staff: u64) -> record.tables.domains.land.CountryTemplateStateRow {
-    record.tables.domains.land.CountryTemplateStateRow { country, selected_staff, lock_all: 0, garrisons: .Value(.None), next_hq_order: 0, garrison_priority: .Value(.None) }
+    record.tables.domains.land.CountryTemplateStateRow { country, selected_staff, lock_all: 0, garrisons: .Value(.None), next_hq_order: 0, garrison_priority: .Value(.None), garrison_fallback: .NotRecorded }
 }
 /// Every column of the icons but this one.
 priv fn all_but(column: u64) -> u64 { ((1u64 << 21) - 1) ^ (1u64 << column) }
@@ -117,12 +117,18 @@ fn scenario() needs { collector.slots.Native, collector.timing.Marking, collecto
 
     // The template of a country's garrisons is another one. No hook says so, and only that country is read.
     made.put_64(collector.designs.country(2) + engine.country.Country.OCCUPATION_STATUS.offset, OCCUPATION)
+    made.put_table(OCCUPATION, engine.projects.STATUS_VTABLE_RVA)
+    made.put_table(OCCUPATION + engine.projects.STATUS_SECONDARY.offset, engine.projects.STATUS_SECONDARY_VTABLE_RVA)
     told = play(mut unit, 24, stretch, made)
     unit.settled()
-    assert unit.nations[1].garrison == .Some(0) && unit.nations[0].garrison == .Some(0)
+    assert unit.nations[1].garrison == .Some((0, 0)) && unit.nations[0].garrison == .Some((0, 0))
+    assert unit.nations[1].row.garrison_fallback == .Value(.None)
     made.put_64(OCCUPATION + engine.projects.STATUS_TEMPLATE.offset, template(OWN))
     assert is_read_again(mut unit, 25, stretch, made) == [2u32]
-    assert is_read_again(mut unit, 26, stretch, made).is_empty()
+    made.put_64(OCCUPATION + engine.projects.STATUS_FALLBACK_TEMPLATE.offset, template(OWN))
+    assert is_read_again(mut unit, 26, stretch, made) == [2u32]
+    assert unit.nations[1].row.garrison_fallback == .Value(.Some(handle(OWN)))
+    let occupied = unit.nations[1].row.clone()
 
     // The first one goes. The others of its country weren't read, but each stands one place further to the front.
     let left: Vec<u64> = Vec.from_fn(OWN - 1) { i => i + 1 }
@@ -151,7 +157,7 @@ fn scenario() needs { collector.slots.Native, collector.timing.Marking, collecto
     made.put_table(INFANTRY, engine.army.SubUnitDefinition.VTABLE_RVA)
     told = play(mut unit, 30, stretch, made)
     assert told.templates is .Whole(rows) && rows.len() == OWN + 1 && rows[1] == daily(1, 1, "Guards")
-    assert told.countries == .Whole([chosen(1, 0), chosen(2, handle(OWN))]) && told.icons is .Whole(rows) && rows.len() == OWN + 1
+    assert told.countries == .Whole([chosen(1, 0), occupied]) && told.icons is .Whole(rows) && rows.len() == OWN + 1
     unit.settled()
     hooks()
 }

@@ -35,11 +35,12 @@ fn as_running(root: str, game: Running) -> Gathered needs { content.Reading } fa
 }
 
 @derive(Copy, Eq)
-priv enum Change { Nothing, DlcOff, ModAdded, ModRemoved, Order, FolderGone, DescriptorGone, AnotherFolder, AnotherReplace, NoSettings, DlcGone }
+priv enum Change { Nothing, Stale, DlcOff, ModAdded, ModRemoved, Order, FolderGone, DescriptorGone, AnotherFolder, AnotherReplace, NoSettings, DlcGone }
 fn change(root: str, what: Change) needs { std.sys.Fs } fails { std.sys.IoError } {
     let own = "$root/player/mod"
     match what {
         .Nothing => ()
+        .Stale => enable(root, ["mod/mine.mod", "mod/alpha.mod", "mod/beta.mod", "mod/left_years_ago.mod"], [])?
         .DlcOff => enable(root, ["mod/mine.mod", "mod/alpha.mod", "mod/beta.mod"], ["dlc/dlc001_one/dlc001.dlc"])?
         .ModAdded => enable(root, ["mod/mine.mod", "mod/alpha.mod", "mod/beta.mod", "mod/gamma.mod"], [])?
         .ModRemoved => enable(root, ["mod/mine.mod", "mod/beta.mod"], [])?
@@ -56,7 +57,7 @@ fn change(root: str, what: Change) needs { std.sys.Fs } fails { std.sys.IoError 
 test "the game's mounts decide what a recording is made with, whatever was changed on the disk since" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let cases: Vec<(Change, str)> = [
-            (.Nothing, ""), (.DlcOff, "DLC dlc001_one is switched off there, and the game runs with it"), (.ModAdded, "mod/gamma.mod is enabled there, and the game runs without it"), (.ModRemoved, "mod/alpha.mod is not enabled there, and the game runs with it")
+            (.Nothing, ""), (.Stale, ""), (.DlcOff, "DLC dlc001_one is switched off there, and the game runs with it"), (.ModAdded, "mod/gamma.mod is enabled there, and the game runs without it"), (.ModRemoved, "mod/alpha.mod is not enabled there, and the game runs with it")
             (.Order, "the game mounted the mods in another order than their descriptors give"), (.FolderGone, "the folder of mod/alpha.mod is gone"), (.DescriptorGone, "the descriptor mod/mine.mod is gone or cannot be read")
             (.AnotherFolder, "the descriptor mod/alpha.mod names another folder than the game mounted"), (.AnotherReplace, "the descriptor mod/beta.mod replaces other folders than it did for the game"), (.NoSettings, "dlc_load.json cannot be read"), (.DlcGone, "")
         ]
@@ -185,5 +186,20 @@ test "a mount that none of the game's mods names is a layer by its folder" {
         assert found.mods.len() == count + 2 && found.mods[count].id == "odd" && found.mods[count].hash != WITHHELD_HASH
         assert found.mods[count + 1].id == "gone" && found.mods[count + 1].hash == WITHHELD_HASH && found.withheld.len() == 1
         assert game_notation(found.expected_mounts[0]) == "$root/elsewhere/gone"
+    }
+}
+
+test "a stale playset entry whose .mod file is gone does not report launcher settings changed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-stale")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        played_game(root)?
+        let (game, before) = started(root)?
+        enable(root, ["mod/mine.mod", "mod/alpha.mod", "mod/beta.mod", "mod/stale.mod"], [])?
+        let found = as_running(root, game)?
+        assert found.differs.is_none()
+        assert [one.id.clone() for one in found.mods] == [one.id.clone() for one in before.mods]
+        assert found.withheld.is_empty()
     }
 }

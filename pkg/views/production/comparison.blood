@@ -11,7 +11,7 @@ priv const LEADING_DESIGNS: u64 = 2
 
 /// `COMPARED_DESIGNS`: any designs of all countries.
 fn compared_designs_option() -> views.shared.Offer {
-    let choices = views.shared.Choices { dataset: .EquipmentDesigns, label: "name", art: .Some("flag"), group: .Some("country"), choose: CHOOSE_DESIGNS.clone(), find: "Find A Design", unset: .Follow(views.shared.LeadRule { pick: most_produced }) }
+    let choices = views.shared.Choices { dataset: .EquipmentDesigns, label: "name", art: .Some("flag"), group: .Some("country"), choose: CHOOSE_DESIGNS.clone(), find: "Find A Design", unset: .Follow(.MostProduced) }
     views.shared.Offer { name: COMPARED_DESIGNS.clone(), label: "Designs", kind: .Rows(Box.new(choices)) }
 }
 

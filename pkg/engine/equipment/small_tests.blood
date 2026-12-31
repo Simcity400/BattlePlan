@@ -396,6 +396,12 @@ test "a category is asked for once while the definitions stand" {
         cache.prepare(.Some((1, 2, 4)))
         assert is_refused(try cache.classify(0x2000, 0x40), "equipment category identity unreadable")
     }
+    // What couldn't be read is asked again in the next hour, though no definition is another.
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert is_refused(try cache.classify(0x2000, 0x40), "equipment category identity unreadable")
+        cache.prepare(.Some((1, 2, 4)))
+        assert cache.classify(0x2000, 0x40)?
+    }
 }
 
 test "a stored text keeps the reasons that are recorded" {

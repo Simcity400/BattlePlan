@@ -73,7 +73,13 @@ priv fn Playback.rest_at(mut playback: Playback, clock: game.time.Clock, hour: i
     playback = .Ready(next)
 }
 /// Another clock below what the finger holds.
-priv fn Playback.with_clock(mut playback: Playback, clock: game.time.Clock) { playback = if playback is .Scrubbing(scrub) { .Scrubbing(Scrub { clock, ..scrub }) } else { .Ready(clock) } }
+priv fn Playback.with_clock(mut playback: Playback, clock: game.time.Clock) {
+    if playback is .Scrubbing(scrub) && clock.extent() is .Some(hours) {
+        // The clock may still fit a shorter history even when the pointer has moved past its end.
+        let at = scrub.at.clamp(hours.first.to_f64(), hours.last.to_f64())
+        playback = .Scrubbing(Scrub { clock, at, ..scrub })
+    } else { playback = .Ready(clock) }
+}
 
 pub fn Playback.step(mut playback: Playback, event: PlaybackEvent) fails { settings.machine.Undone } {
     let clock = playback.clock()
@@ -180,6 +186,13 @@ pub fn Playback.step(mut playback: Playback, event: PlaybackEvent) fails { setti
             playback = .Scrubbing(Scrub { clock: next, still: .Committed, ..scrub })
         }
     }
+}
+/// The time that plays goes back to what is seen of it. No jump: the clock had only gone ahead of the pictures.
+pub fn Playback.fall_back(mut playback: Playback, seen: game.time.Sample) {
+    let .Ready(clock) = playback else { return }
+    let next = clock
+    next.fall_back(seen)
+    playback = .Ready(next)
 }
 /// Plays from where the clock is. At the last hour there is nothing to play.
 priv fn Playback.start(mut playback: Playback, clock: game.time.Clock) fails { settings.machine.Undone } {

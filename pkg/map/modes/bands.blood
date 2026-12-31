@@ -1,0 +1,105 @@
+/// How strong the bands along borders are: the card works that out, for a country's goes by its size, and after a far jump each has another.
+namespace map.modes
+
+/// What a band is made from, four words: one over how wide it is, where it begins, how far it reaches, and how many squares of distances that is.
+priv const BAND_WORDS: u64 = 4
+
+const BANDS_WGSL: str = "struct Params { stride: u32, bands: u32, spare1: u32, spare2: u32 }
+struct Band { inverse: f32, center: f32, reach: f32, squares: u32 }
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage, read> asked: array<Band>;
+@group(0) @binding(2) var<storage, read> roots: array<f32>;
+@group(0) @binding(3) var<storage, read_write> strengths: array<u32>;
+
+fn strength(square: u32, band: Band) -> u32 {
+    let distance = roots[square];
+    if distance > band.reach { return 0u; }
+    var value: i32;
+    if band.center < distance { value = (255 - i32((distance - band.center) * band.inverse * 255.0)) - i32(band.center); }
+    else { value = 255 - (i32(distance) & 0xff); }
+    return u32(clamp(value - 8, 0, 255));
+}
+@compute @workgroup_size(64)
+fn bands(@builtin(global_invocation_id) at: vec3<u32>) {
+    let band = at.y + at.z * 65535u;
+    if at.x * 4u >= p.stride || band >= p.bands { return; }
+    let own = asked[band];
+    var word = 0u;
+    for (var one = 0u; one < 4u; one++) {
+        let square = at.x * 4u + one;
+        if square < own.squares { word |= strength(square, own) << (one * 8u); }
+    }
+    strengths[band * (p.stride / 4u) + at.x] = word;
+}
+"
+
+fn open_bands(card: wgpu.Card) -> map.base.Program needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    map.base.Program.open_spirv(card, "strengths of bands", BANDS_SPV, BANDS_WGSL, "bands", [
+        map.base.compute_slot(0, .Uniform { size: 16, moves: false }), map.base.compute_slot(1, .Storage { size: BAND_WORDS * 4, moves: false }), map.base.compute_slot(2, READ_WORDS), map.base.compute_slot(3, WRITTEN_WORDS)
+    ])?
+}
+
+/// The different bands that some areas have, and what the card makes each from.
+struct BandShapes {
+    /// How many squares of distances each has room for.
+    stride: u32
+    /// How wide each is and where it begins, as the bits of both.
+    shapes: Vec<u64> = []
+    words: Vec<u32> = []
+}
+fn BandShapes.begin(mut own: BandShapes) {
+    own.words.clear()
+    own.shapes.clear()
+}
+/// Which band an area has that is so wide and begins there. Most modes give all areas the same, and two countries of one size share theirs.
+fn BandShapes.place(mut own: BandShapes, field: map.base.FieldDefines, thickness: f32, center: f32) -> u32 {
+    let shape = thickness.to_bits().to_u64() << 32 | center.to_bits().to_u64()
+    let count = own.shapes.len()
+    if count > 0 && own.shapes[count - 1] == shape { return count.to_u32() - 1 }
+    if own.shapes.find_index({ one => one == shape }) is .Some(at) { return at.to_u32() }
+    own.shapes.push(shape)
+    // Beyond `reach` a band has no strength, and beyond `stride` no pixel looks.
+    let reach = field.optimization_range.max(center + thickness)
+    let has_band = thickness.is_finite() && thickness > 0.0f32 && reach >= 0.0f32
+    let squares = if has_band { std.num.min((reach * reach).floor().to_u64() + 1, own.stride.to_u64()).to_u32() } else { 0 }
+    for word in [(1.0f32 / thickness).to_bits(), center.to_bits(), reach.to_bits(), squares] { own.words.push(word) }
+    count.to_u32()
+}
+/// The bands of a layer's areas, each different one once: the strength of each at so many squares of distances, a byte for each.
+struct BandsMade {
+    numbers: wgpu.Buffer
+    asked: map.base.Growing = map.base.Growing { label: "bands of areas", usage: wgpu.BufferUsage.STORAGE }
+    strengths: map.base.Growing = map.base.Growing { label: "strengths of bands", usage: wgpu.BufferUsage.STORAGE }
+    group: Vec<wgpu.BindGroup> = []
+    asks: BandShapes
+}
+fn BandsMade.open(stride: u32, card: wgpu.Card) -> BandsMade needs { wgpu.Gpu } fails { wgpu.CardFault } { BandsMade { numbers: blank_buffer(card, "numbers of the bands", 16, wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)?, asks: BandShapes { stride } } }
+fn BandsMade.release(own: BandsMade) needs { wgpu.Gpu } {
+    for group in own.group { group.release() }
+    own.numbers.release()
+    for buffer in own.asked.held { buffer.release() }
+    for buffer in own.strengths.held { buffer.release() }
+}
+
+/// Sends them. Whether the strengths lie in another buffer than before.
+fn BandsMade.settle(mut own: BandsMade, program: map.base.Program, roots: wgpu.Buffer, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let size = std.num.max(own.asks.shapes.len(), 1) * own.asks.stride.to_u64()
+    if size > card.limits.storage_bytes || size > card.limits.buffer_bytes { fail wgpu.CardFault { why: "${own.asks.shapes.len()} exact alpha lookups of ${own.asks.stride} bytes exceed the device storage limit ${card.limits.storage_bytes}", lost: false } }
+    let grown = own.strengths.fit(card, size, 64 * own.asks.stride.to_u64())?
+    if own.asked.fit(card, std.num.max(own.asks.words.len(), BAND_WORDS) * 4, 64 * BAND_WORDS * 4)? || grown || own.group.is_empty() {
+        let group = card.new_group(program.group, [wgpu.Entry { binding: 0, bound: .Buffer(own.numbers.whole()) }, wgpu.Entry { binding: 1, bound: .Buffer(own.asked.buffer().whole()) }, wgpu.Entry { binding: 2, bound: .Buffer(roots.whole()) }, wgpu.Entry { binding: 3, bound: .Buffer(own.strengths.buffer().whole()) }])?
+        for before in own.group { before.release() }
+        own.group = [group]
+    }
+    writes.put(own.asked.buffer(), 0, own.asks.words)
+    writes.put(own.numbers, 0, [own.asks.stride, own.asks.shapes.len().to_u32(), 0, 0])
+    grown
+}
+/// A band has a row of groups. A card takes at most 65,535 rows, and then the same once more behind them.
+fn BandsMade.run(own: BandsMade, program: map.base.Program, mut pass: wgpu.ComputePass) needs { wgpu.Gpu } {
+    let count = own.asks.shapes.len()
+    if own.group.is_empty() || count == 0 { return }
+    pass.set_pipeline(program.pipeline)
+    pass.set_group(0, own.group[0], [])
+    pass.dispatch((own.asks.stride / 4 + 63) / 64, std.num.min(count, 65_535).to_u32(), ((count + 65_534) / 65_535).to_u32())
+}

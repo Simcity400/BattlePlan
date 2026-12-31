@@ -1,6 +1,12 @@
 /// The helper beside a recording, where something goes wrong around it.
 namespace recorder.session
 
+test "the helper leaves room for the workers that serve it" {
+    assert thread_shortage(HELPER_THREADS + 4, 16, 40).is_none()
+    assert thread_shortage(HELPER_THREADS + 4, 16, 25).is_none()
+    assert thread_shortage(HELPER_THREADS + 4, 16, 24) is .Some(why) && why.contains("25 threads") && why.contains("only 24")
+}
+
 test "a replacement helper with the same process number cannot use an earlier answer" {
     provide { std.sys.Host, sys.files.Native, sys.places.Native, sys.opened.Native } {
         let folder = std.r#test.TempDir.with_prefix("reused-pid")?
@@ -80,7 +86,7 @@ priv fn answers_to(orders: [Order]) -> Vec<News> needs { Helping } fails { publi
     inbox.hear(mut came)
     std.sync.Channel.close(inbox.lines)
     let printed = provide { std.sys.Stdio.Capture } {
-        serve(inbox)
+        serve(inbox, { _ => () })
         std.sys.Stdio.Capture.stdout_text() ?? ""
     }
     inbox.close()
@@ -196,8 +202,8 @@ priv fn says(session: str, rests: bool, beat: u64) needs { std.sys.Fs } {
         std.sys.Fs.close_quiet(move file)
     }
 }
-/// Beside a helper whose game runs at full speed, until it waits. How long the recording was once it was there, half a second later, and as soon as it grew again, plus how many hours stood in it while the game ran.
-priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder) -> (Vec<u64>, Option<u64>, Vec<str>) needs { publish.Outside, std.tasks.Tasks, sys.process.Native } {
+/// Beside a helper whose game runs at full speed, until it waits or a viewer starts watching. How long the recording was once it was there, half a second later, and as soon as it grew again, plus how many hours stood in it while the game ran.
+priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder, watching: Option<str>) -> (Vec<u64>, Option<u64>, Vec<str>) needs { publish.Outside, std.tasks.Tasks, sys.process.Native, Files } {
     let (lengths, told): (Vec<u64>, Vec<str>) = ([], [])
     let while_running: Option<u64> = .None
     let (beat, waited): (u64, u32) = (1, 0)
@@ -241,12 +247,16 @@ priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str
         let _ = try std.tasks.sleep(std.time.millis(500))
         lengths.push((std.sys.Fs.stat(path) ?? continue).len)
         while_running = (try publish.made.count_right_hours(path)).ok()
-        rests = true
+        let viewer: Option<HoursShown> = if watching is .Some(folder) { show_hours(folder) } else { .None }
+        if watching is .Some(folder) {
+            inbox.takes(.Look(Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: [], hours_shown: are_hours_shown(folder) }))
+        }
+        rests = watching.is_none()
         beat += 1
-        says(session, true, beat)
+        says(session, rests, beat)
         for step in 0..600u32 {
             let _ = try std.tasks.sleep(std.time.millis(100))
-            if step % 5 == 4 { beat += 1; says(session, true, beat) }
+            if step % 5 == 4 { beat += 1; says(session, rests, beat) }
             while lines.try_recv() is .Ok(more) {
                 let text = game.text.trim(more).to_owned()
                 if news_in(text) is .Some(next) {
@@ -255,42 +265,46 @@ priv fn plays_and_rests(inbox: Inbox, lines: std.sync.Channel<str>, session: str
                 }
             }
             let now = (std.sys.Fs.stat(path) ?? continue).len
-            if now > lengths[1] { lengths.push(now); break }
+            if now > lengths[1] && ((try publish.made.count_right_hours(path)).ok() ?? 0) > 1 { lengths.push(now); break }
         }
+        if move viewer is .Some(shown) { shown.end() }
         inbox.takes(.Rest)
     }
     std.sync.Channel.close(inbox.lines)
     inbox.came.release(1)
     (lengths, while_running, told)
 }
-test "while the game takes all that it can get only the first hour is written, and the others when it waits" {
+test "a game at full speed writes its next hours when a viewer opens the recording or the game rests" {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
-        let folder = std.r#test.TempDir.with_prefix("full-speed")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let root = folder.path().clone()
-        let places = a_left_session(root)?
-        std.sys.Fs.write(path_in(places.session, COMPLETED_FILE), b"{}")?
-        says(places.session, false, 1)
-        let gather = no_installation()
-        let write = WriteOrder {
-            root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gather.installation.clone(), saves: .None
-            now: Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: [] }
+        for watch in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("full-speed")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().clone()
+            let places = a_left_session(root)?
+            std.sys.Fs.write(path_in(places.session, COMPLETED_FILE), b"{}")?
+            says(places.session, false, 1)
+            let gather = no_installation()
+            let write = WriteOrder {
+                root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gather.installation.clone(), saves: .None
+                now: Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: [] }
+            }
+            let (inbox, lines) = (Inbox.new(), std.sync.Channel.unbounded<str>())
+            inbox.takes(.Gather(gather))
+            inbox.takes(.Write(write))
+            let (session, end) = (places.session.clone(), an_end())
+            let watching: Option<str> = if watch { .Some(places.recordings.clone()) } else { .None }
+            let (lengths, while_running, told) = scope {
+                let plays = fork { plays_and_rests(inbox, lines, session, end, watching) }
+                provide { Overheard(lines) } { serve(inbox, { _ => () }) }
+                plays.join_ok()
+            }
+            inbox.close()
+            lines.release()
+            assert lengths.len() == 3 && lengths[0] == lengths[1] && lengths[2] > lengths[1] && while_running == .Some(1)
+            let recordings: Vec<str> = []
+            for line in told { if news_in(line) is .Some(.Finished(ended)) { recordings = ended.recordings.clone() } }
+            assert recordings.len() == 1 && publish.made.count_right_hours(recordings[0])? == 460
         }
-        let (inbox, lines) = (Inbox.new(), std.sync.Channel.unbounded<str>())
-        inbox.takes(.Gather(gather))
-        inbox.takes(.Write(write))
-        let (session, end) = (places.session.clone(), an_end())
-        let (lengths, while_running, told) = scope {
-            let plays = fork { plays_and_rests(inbox, lines, session, end) }
-            provide { Overheard(lines) } { serve(inbox) }
-            plays.join_ok()
-        }
-        inbox.close()
-        lines.release()
-        assert lengths.len() == 3 && lengths[0] == lengths[1] && lengths[2] > lengths[1] && while_running == .Some(1)
-        let recordings: Vec<str> = []
-        for line in told { if news_in(line) is .Some(.Finished(ended)) { recordings = ended.recordings.clone() } }
-        assert recordings.len() == 1 && publish.made.count_right_hours(recordings[0])? == 460
     }
 }
 test "the disk that hours may wait on is half of what is free, and work goes on beside the game until half of that is gone" {
@@ -303,28 +317,32 @@ test "the disk that hours may wait on is half of what is free, and work goes on 
     assert told == [false, false, true, true, true, false, false]
 }
 
-/// What a writer in the middle of a step finds when this order comes: how it may work, whether it rests, whether the order still waits to be taken, and whether it can
+/// What a writer in the middle of a step finds when this order comes, or when the recorder is gone behind it: how it may work, whether it rests, whether the order still waits to be taken, and whether it can
 /// still go below the game, which only Windows knows.
-priv fn heard_in_a_step(order: Order) -> str needs { std.sys.Fs, std.sys.Clock, sys.process.Native } {
+priv fn heard_in_a_step(order: Order, is_last: bool) -> str needs { std.sys.Fs, std.sys.Clock, sys.process.Native } {
     let inbox = Inbox.new()
     let came = std.bytes.Bytes.new()
     came.push_str(order_line(order))
     inbox.hear(mut came)
+    if is_last { inbox.fall_silent() }
     let (manner, holds_back, waits, is_below) = (inbox.pace.manner(), inbox.pace.step(.Writer), inbox.has_news(), inbox.give_way(true))
     inbox.hurry()
     inbox.close()
     "${manner.name()}${if holds_back { ", rests" } else { "" }}${if waits { ", waits" } else { "" }}${if is_below { ", below" } else { "" }}"
 }
-test "nothing is held back from the moment on that the recorder says so, also in the middle of a commit" {
+test "nothing is held back from the moment on that the recorder says so or is gone, also in the middle of a commit" {
     provide { std.tasks.PoolTasks, std.sys.Host, sys.process.Native } {
         let can_give_way = sys.process.give_way(true)
         let _ = sys.process.give_way(false)
         let told = scope {
-            let hears = fork { [heard_in_a_step(.GameSaved(GameSaved { campaign: "a", hour: 1 })), heard_in_a_step(.Promote), heard_in_a_step(.Rest)] }
+            let hears = fork {
+                let saved = Order.GameSaved(GameSaved { campaign: "a", hour: 1 })
+                [heard_in_a_step(saved, false), heard_in_a_step(.Promote, false), heard_in_a_step(.Rest, false), heard_in_a_step(saved, true)]
+            }
             hears.join_ok()
         }
         let playing = if can_give_way { "background, rests, waits, below" } else { "background, rests, waits" }
-        assert told == [playing, "foreground, waits", "foreground, waits"]
+        assert told == [playing, "foreground, waits", "foreground, waits", "foreground, waits"]
     }
 }
 
@@ -578,7 +596,7 @@ priv fn hurried_answers(orders: [Order]) -> Vec<News> needs { Helping } fails { 
         inbox.hear(mut came)
         std.sync.Channel.close(inbox.lines)
         let printed = provide { std.sys.Stdio.Capture } {
-            provide { SlowAfterFinish(fast) } { serve(inbox) }
+            provide { SlowAfterFinish(fast) } { serve(inbox, { _ => () }) }
             std.sys.Stdio.Capture.stdout_text() ?? ""
         }
         inbox.close()
@@ -743,7 +761,7 @@ test "a disk that is full for a moment at Stop costs no hour: the campaign is sa
             let session = places.session.clone()
             let told = scope {
                 let records = fork { full_for_a_moment(inbox, lines, session, decided) }
-                provide { Overheard(lines) } { provide { SlowAfterFinish(fast) } { serve(inbox) } }
+                provide { Overheard(lines) } { provide { SlowAfterFinish(fast) } { serve(inbox, { _ => () }) } }
                 records.join_ok()
             }
             inbox.close()

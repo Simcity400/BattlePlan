@@ -18,7 +18,6 @@ namespace map.view
 
 /// A plain value: it borrows nothing of the view.
 pub struct ModelsAsked {
-    flights: Vec<map.aircraft.FlightAsk>
     /// Units with ships, and planes.
     figures: Vec<map.units.EntityId>
     planes: Vec<map.units.EntityId>
@@ -33,7 +32,6 @@ pub struct ModelsAsked {
 }
 
 pub linear struct ModelsRead {
-    flights: Option<map.aircraft.FlightRead> = .None
     /// One each, or none.
     figures: Vec<map.units.Fetched>
     planes: Vec<map.units.Fetched>
@@ -53,23 +51,19 @@ pub fn View.asks(view_: View) -> Option<ModelsAsked> {
     let lacking: view [Vec<map.units.EntityId>; 2] = view_.figures.lacking
     let pictures = view_.figures.unpainted(view_.passes.lines)
     let check_planes = view_.figures.needs_judgment
-    let flights: [map.aircraft.FlightAsk] = view_.figures.flights.pending
     if lacking[0].is_empty() && lacking[1].is_empty() {
-        if pictures.is_empty() && !check_planes && flights.is_empty() { return .None }
+        if pictures.is_empty() && !check_planes { return .None }
         let nothing = map.units.Stock.new()
-        return .Some(ModelsAsked { flights: flights.to_vec(), figures: [], planes: [], check_planes, pictures, figure_shard: nothing.shard(), plane_shard: nothing.shard(), quality: view_.passes.quality })
+        return .Some(ModelsAsked { figures: [], planes: [], check_planes, pictures, figure_shard: nothing.shard(), plane_shard: nothing.shard(), quality: view_.passes.quality })
     }
-    .Some(ModelsAsked { flights: flights.to_vec(), figures: lacking[0].clone(), planes: lacking[1].clone(), check_planes, pictures, figure_shard: view_.figures.unit_stock.shard(), plane_shard: view_.figures.plane_stock.shard(), quality: view_.passes.quality })
+    .Some(ModelsAsked { figures: lacking[0].clone(), planes: lacking[1].clone(), check_planes, pictures, figure_shard: view_.figures.unit_stock.shard(), plane_shard: view_.figures.plane_stock.shard(), quality: view_.passes.quality })
 }
 
 /// Reads them, brings them to the card and makes their pipelines, several side by side: 5 to 50 ms for each. What cannot be read is told when the view receives it,
 /// and is not asked for again.
 pub fn ModelsAsked.read(move asked: ModelsAsked, load: map.world.LoadGiven, given: MapGiven) -> ModelsRead needs { map.world.Loading, std.tasks.Tasks } {
-    let ModelsAsked { figures, planes, check_planes, pictures, figure_shard, plane_shard, quality, flights } = move asked
+    let ModelsAsked { figures, planes, check_planes, pictures, figure_shard, plane_shard, quality } = move asked
     let read = ModelsRead { figures: [], planes: [], judged: [], pictures: [], given_up: [], notes: [], effects: [], uploads: Vec.new_linear<map.base.Uploads>() }
-    if !flights.is_empty() && !given.world.parts.aircraft.is_empty() {
-        read.flights = .Some(map.aircraft.measure_flights(flights, given.world.parts.aircraft[0], load.basis.heights()))
-    }
     let uploads = map.base.Uploads.new(load.card)
     read.fetch_all(load, given, figures, planes, move figure_shard, move plane_shard, quality, mut uploads)
     // These need nothing of the units' part, which may come later than theirs.
@@ -133,7 +127,7 @@ priv fn ModelsRead.give_up(mut read: ModelsRead, entities: Vec<map.units.EntityI
 /// Make the received models available together for the next picture.
 pub fn View.receive(mut view_: View, given: MapGiven, move read: ModelsRead, mut card: wgpu.Card, mut notes: Vec<str>) needs { map.world.Loading } fails { wgpu.CardFault } {
     let sent = try read.send(mut card)
-    let ModelsRead { figures, planes, judged, pictures, given_up, notes: told, effects, uploads, flights } = move read
+    let ModelsRead { figures, planes, judged, pictures, given_up, notes: told, effects, uploads } = move read
     uploads.drain_with { move left => left.discard() }
     if sent is .Err(fault) {
         for own in figures { own.art.release() }
@@ -160,9 +154,6 @@ pub fn View.receive(mut view_: View, given: MapGiven, move read: ModelsRead, mut
         view_.figures.is_judged = true
     }
     view_.figures.needs_judgment = false
-    if move flights is .Some(measured) && !given.world.parts.aircraft.is_empty() {
-        view_.figures.flights.receive(move measured, given.world.parts.aircraft[0], view_.figures.plane_stock)
-    }
     for own in move effects { view_.figures.models.learn(move own) }
     for at in 0..FIGURE_KINDS {
         if !view_.figures.unopened[at] { continue }

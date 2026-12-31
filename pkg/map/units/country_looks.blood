@@ -27,6 +27,11 @@ fn Past.begin<T>(mut past: Past<T>, since: Since) {
 /// The place of the value that the thing has at this hour, if it was read already.
 fn Past.known<T>(past: Past<T>, thing: u64) -> Option<u32> { past.now.get_cloned(thing) }
 
+/// The place of the last value of a thing that nobody had seen before. Whether the thing still has it, whoever asks finds out.
+fn Past.latest<T>(past: Past<T>, thing: u64) -> Option<u32> { past.newest.get_cloned(thing) }
+/// Says that the thing has the value at this place at this hour.
+fn Past.again<T>(mut past: Past<T>, thing: u64, place: u32) { past.now.insert(thing, place) }
+
 /// Takes in the value that the thing has at this hour and answers its place.
 fn Past.keep<T: std.Eq>(mut past: Past<T>, thing: u64, move value: T) -> u32 {
     let last = past.newest.get_cloned(thing) ?? NOBODY
@@ -44,7 +49,13 @@ fn Past.keep<T: std.Eq>(mut past: Past<T>, thing: u64, move value: T) -> u32 {
 
 /// Since when the cells of some tables hold.
 @derive(Copy, Eq)
-struct Since { recording: u64, changes: [map.hour.LastChange; 8], is_known: bool }
+struct Since {
+    recording: u64
+    changes: [map.hour.LastChange; 8]
+    /// Which answers the words have that it is made of (`Since.with_words`).
+    words: u64 = 0
+    is_known: bool
+}
 priv const NO_CHANGE: map.hour.LastChange = map.hour.LastChange { run: 0, hour: std.i32.MIN }
 
 fn Since.never() -> Since { Since { recording: 0, changes: [NO_CHANGE; 8], is_known: false } }
@@ -90,8 +101,8 @@ fn looks_since(hour: map.hour.Hour) -> Since {
     since_of(hour, [(.CountryLinks, [LINK_SLOT.column]), (.Countries, [COUNTRY_SLOT.column, COUNTRY_TAG.column]), (.CountryAppearance, [COSMETIC_TAG.column, NAME_TAG.column, CULTURE.column]), (.PoliticalParties, [IS_RULING.column, PARTY_TOKEN.column])])
 }
 /// What their places in the world are read from.
-fn places_since(hour: map.hour.Hour) -> Since {
-    since_of(hour, [(.CountryLinks, [LINK_SLOT.column]), (.Countries, [COUNTRY_SLOT.column, COUNTRY_TAG.column]), (.Politics, [CAPITAL.column, FIRST_CAPITAL.column]), (.Factions, []), (.FactionMembers, [MEMBER_FACTION.column, MEMBER_ORDINAL.column]), (.States, [CONTINENT.column]), (.LexicalTokens, [LITERAL.column])])
+fn places_since(hour: map.hour.Hour, words: WordMemory) -> Since {
+    since_of(hour, [(.CountryLinks, [LINK_SLOT.column]), (.Countries, [COUNTRY_SLOT.column, COUNTRY_TAG.column]), (.Politics, [CAPITAL.column, FIRST_CAPITAL.column]), (.Factions, []), (.FactionMembers, [MEMBER_FACTION.column, MEMBER_ORDINAL.column]), (.States, [CONTINENT.column])]).with_words(words)
 }
 
 /// The rows that are there, also when the recorder left some out. None when there are none to have.
@@ -199,7 +210,7 @@ struct WorldPlace {
 fn unknown_place(why: str) -> WorldPlace { WorldPlace { tag: "", faction_tags: [], continent: .Ok(.None), fault: why.clone() } }
 
 /// The same for the country at a slot (Rust: `Prepared::read` with `context`).
-fn read_place(hour: map.hour.Hour, viewer: map.reads.Viewer, continents: Result<content.graphics.equipment_graphics.context.Content, content.Failure>, slot: u32, mut room: Vec<u8>) -> WorldPlace fails { map.hour.Withheld } {
+fn read_place(hour: map.hour.Hour, viewer: map.reads.Viewer, continents: Result<content.graphics.equipment_graphics.context.Content, content.Failure>, slot: u32, mut words: WordMemory, mut room: Vec<u8>) -> WorldPlace fails { map.hour.Withheld } {
     let (countries, politics) = (hour.whole(.Countries)?, hour.whole(.Politics)?)
     let .Some(country) = country_row(countries, viewer, slot)? else { return unknown_place("country slot $slot is absent") }
     let .Some(tag) = utf8_or_none(countries.bytes(COUNTRY_TAG)?.value(country, mut room) ?? []) else { return unknown_place("country ${countries.key(country).low} tag is not UTF-8") }
@@ -208,7 +219,7 @@ fn read_place(hour: map.hour.Hour, viewer: map.reads.Viewer, continents: Result<
     if capital == 0 { capital = politics.numbers(CAPITAL)?.value(row) ?? 0 }
     let friends = match (faction_of(hour, viewer, countries, slot, mut room)?) { .Ok(own) => own, .Err(why) => return unknown_place(why) }
     let states = hour.whole(.States)?
-    let continent: Result<Option<str>, str> = if capital > 0 { continent_of_state(hour, states, continents, capital, mut room)? } else { .Ok(.None) }
+    let continent: Result<Option<str>, str> = if capital > 0 { continent_of_state(hour, states, continents, capital, mut words, mut room)? } else { .Ok(.None) }
     WorldPlace { tag, faction_tags: friends, continent, fault: "" }
 }
 
@@ -235,7 +246,7 @@ priv fn faction_of(hour: map.hour.Hour, viewer: map.reads.Viewer, countries: map
     .Ok(out)
 }
 
-fn continent_of_state(hour: map.hour.Hour, states: map.hour.TableAt, continents: Result<content.graphics.equipment_graphics.context.Content, content.Failure>, capital: i64, mut room: Vec<u8>) -> Result<Option<str>, str> fails { map.hour.Withheld } {
+fn continent_of_state(hour: map.hour.Hour, states: map.hour.TableAt, continents: Result<content.graphics.equipment_graphics.context.Content, content.Failure>, capital: i64, mut words: WordMemory, mut room: Vec<u8>) -> Result<Option<str>, str> fails { map.hour.Withheld } {
     let .Some(row) = states.find(number_key(capital.to_u64())) else { return .Ok(.None) }
     let cells = states.numbers(CONTINENT)?
     match cells.state(row) {
@@ -244,9 +255,11 @@ fn continent_of_state(hour: map.hour.Hour, states: map.hour.TableAt, continents:
             if token == 0 { return .Ok(.None) }
             let read = try hour.whole(.LexicalTokens)
             if read is .Err(refused) { return .Err("capital state $capital continent spelling is unavailable: ${refused.why}") }
-            let words = hour.whole(.LexicalTokens)?
-            let .Some(word) = words.find(number_key(token.to_u64())) else { return .Err("capital state $capital continent token $token has no recorded spelling") }
-            let .Some(name) = utf8_or_none(words.bytes(LITERAL)?.value(word, mut room) ?? []) else { return .Err("capital state $capital continent token $token is not UTF-8") }
+            // Asked for here, it is compared at the hours that follow.
+            let _ = words.word(hour, token.to_u32(), mut room)
+            let spelt = hour.whole(.LexicalTokens)?
+            let .Some(word) = spelt.find(number_key(token.to_u64())) else { return .Err("capital state $capital continent token $token has no recorded spelling") }
+            let .Some(name) = utf8_or_none(spelt.bytes(LITERAL)?.value(word, mut room) ?? []) else { return .Err("capital state $capital continent token $token is not UTF-8") }
             .Ok(.Some(std.text.ascii_lower_str(name)))
         }
         .Missing => .Err("capital state $capital continent capture unavailable")

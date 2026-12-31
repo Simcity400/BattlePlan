@@ -47,6 +47,24 @@ pub fn read(layers: content.layers.Layers) -> Vec<Railway> needs { content.Readi
     parse(bytes)?
 }
 
+/// Each supply node in the map files is a level followed by a province.
+pub fn supply_nodes(layers: content.layers.Layers, provinces: u64) -> std.BTreeMap<u32, u8> needs { content.Reading } fails { content.Failure } {
+    let out: std.BTreeMap<u32, u8> = std.BTreeMap.new()
+    let path = "map/supply_nodes.txt"
+    if !layers.has(path)? { return out }
+    let lexed = content.script.native.lex(layers.read(path)?, .KeepMark)
+    let reader = content.script.native.Reader.new(move lexed)
+    loop {
+        let (any, level) = next(mut reader)
+        if !any { return out }
+        let (there, province) = next(mut reader)
+        if !there || province <= 0 || province.to_u64() >= provinces || level < 0 || level > 255 {
+            fail content.Failure.content("$path line ${reader.current.line}: invalid supply node")
+        }
+        out.insert(province.to_u32(), level.to_u8())
+    }
+}
+
 priv fn RailwayAdjacency.of(move lists: Vec<Vec<u32>>, authored: [u8]) -> RailwayAdjacency fails { content.Failure } {
     let _ = content.map.adjacencies.append_authored(mut lists, authored)?
     RailwayAdjacency { neighbors: lists }

@@ -239,8 +239,8 @@ pub struct OperationLog {
     /// How things stood at the end of the run while runs are being joined.
     end: Option<(i32, OpenOperations)> = .None
 }
-/// Releases the cached end-of-run state once all runs of the log have been joined.
-pub fn OperationLog.drop_end(mut log: OperationLog) { log.end = .None }
+/// Lets go of what was open at the run's beginning and at its end, once all runs of the log have been joined: as `facts.naval.BattlesLog.drop_ends`.
+pub fn OperationLog.drop_ends(mut log: OperationLog) { log.start = OpenOperations.nothing(); log.end = .None }
 priv fn OpenOperations.memory(open: OpenOperations) -> u64 {
     open.open.len() * std.mem.size_of<(u64, GoingOn)>() + open.told.len() * std.mem.size_of<record.file.Key>() + words_bytes(open.words)
 }

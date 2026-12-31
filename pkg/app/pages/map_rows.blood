@@ -64,6 +64,7 @@ pub fn switch_shown(graphics: content.settings.map_display.MapGraphics, switch: 
         .TheatrePins => graphics.theatre_pins
         .LandCombatMarkers => graphics.land_combat_markers
         .NavalMarkers => graphics.naval_markers
+        .NavalReports => graphics.naval_reports
         .RaidIcons => graphics.raid_icons
         .NatoCounters => false
         .MovementArrows => graphics.movement_arrows
@@ -137,7 +138,7 @@ const LAYER_GROUPS: [LayerGroup; 4] = [
         Layer { switch: .Units, label: "3D Units", parts: [(.UnitFigures, "Unit Figures"), (.Aircraft, "Aircraft")] }
         Layer { switch: .Counters, label: "Counters And Icons", parts: [
             (.LandCounters, "Division Counters"), (.RailwayGunCounters, "Railway-Gun Counters"), (.NavalCounters, "Naval Counters"), (.PortCounters, "Ships In Port"), (.BaseIcons, "Base Icons"),
-            (.TheatrePins, "Theatre Pins"), (.LandCombatMarkers, "Land Combat Markers"), (.NavalMarkers, "Naval Combat Markers"), (.RaidIcons, "Raid Icons"),
+            (.TheatrePins, "Theatre Pins"), (.LandCombatMarkers, "Land Combat Markers"), (.NavalMarkers, "Naval Combat Markers"), (.NavalReports, "Show Naval Battle Results"), (.RaidIcons, "Raid Icons"),
         ] }
         Layer { switch: .NatoCounters, label: "NATO Counters", parts: [] }
         Layer { switch: .MovementArrows, label: "Selected Unit Arrows", parts: [] }

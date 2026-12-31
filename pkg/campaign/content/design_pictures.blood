@@ -204,7 +204,7 @@ priv fn Sources.file(sources: Sources, path: str) -> Option<facts.kit.Picture> f
         .Some(.Ok(is_there)) => if is_there { .Some(.Path(path.clone())) } else { .None }
         .Some(.Err(why)) => fail .Because(why.clone())
         .None => {
-            sources.own.asked.with { mut asked => if !asked.pictures.contains(path) { asked.pictures.push(path.clone()) } }
+            std.sync.Shared.with_mutex(sources.own.asked) { mut asked => if !asked.pictures.contains(path) { asked.pictures.push(path.clone()) } }
             fail .Because(NOT_YET.clone())
         }
     }
@@ -332,7 +332,7 @@ fn Sources.continent_of(sources: Sources, state: u32) -> Result<Option<str>, str
         .Some(.Ok(geography)) => match (try geography.view().state_continent(state)) { .Ok(continent) => .Ok(continent.clone()), .Err(refused) => .Err(refused.why.clone()) }
         .Some(.Err(why)) => .Err(why.clone())
         .None => {
-            sources.own.asked.with { mut asked => asked.continents = true }
+            std.sync.Shared.with_mutex(sources.own.asked) { mut asked => asked.continents = true }
             fail .Because(NOT_YET.clone())
         }
     }

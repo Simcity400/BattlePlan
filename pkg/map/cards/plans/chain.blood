@@ -27,9 +27,17 @@ priv fn Land.controller(land: Land, province: u32) -> Option<u32> {
     .Some(own.to_u32())
 }
 /// Whether the point lies in a province of whoever holds `source`.
-priv fn Land.same_controller(land: Land, source: u32, point: [i64; 2]) -> bool {
+priv fn Land.same_controller(land: Land, source: u32, point: [i64; 2], mut holders: Vec<HeldAlike>) -> bool {
     let target = land.province_at(point[0] / SCALE, point[1] / SCALE)
     if target == 0 { return false }
+    // Points side by side lie in few provinces.
+    for at in 0..holders.len() { if holders[at].target == target && holders[at].source == source { return holders[at].is_same } }
+    let is_same = land.held_alike(source, target)
+    holders.push(HeldAlike { source, target, is_same })
+    is_same
+}
+/// Whether two provinces are held by the same country.
+priv fn Land.held_alike(land: Land, source: u32, target: u32) -> bool {
     let (.Some(a), .Some(b)) = (land.controller(source), land.controller(target)) else { return false }
     a.to_i32() > 0 && b.to_i32() > 0 && (a == b || (land.links.slot(a) ?? a) == (land.links.slot(b) ?? b))
 }
@@ -38,7 +46,7 @@ priv fn Land.same_controller(land: Land, source: u32, point: [i64; 2]) -> bool {
 @derive(Copy, Eq)
 struct Pair { source: u32, target: u32, units: u8 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 struct ChainRules { subdivided: bool, smoothing: map.view.ribbons.Smoothing, more_units: u8, offset: i64, most_tests: i32, asks_teeth: bool }
 
 /// `side` says on which side of the curve the source lies, where somebody asked and it could be told.
@@ -48,8 +56,102 @@ struct Chain { points: Vec<[i64; 2]>, side: Option<i32>, moved: bool }
 priv fn steps_between(a: [i32; 2], b: [i32; 2]) -> i32 { (a[0] - b[0]).abs() + (a[1] - b[1]).abs() }
 priv fn pixel(raw: [u16; 2]) -> [i32; 2] { [raw[0].to_i32(), raw[1].to_i32()] }
 
+/// The curves of the hour before, for whoever makes the next one: most fronts stand from hour to hour. A curve follows from its pairs, its rules and the still map, and from who holds the provinces beside it; with all of that the
+/// same it is the same curve, whatever hour it was made for.
+struct KeptChains {
+    rows: Vec<KeptChain>
+    snaps: Vec<KeptSnap>
+    turn: u64
+    /// The still map that they were made with (`LayerGiven.parts_version`).
+    map: Option<u64>
+}
+priv struct KeptChain {
+    pairs: Vec<Pair>
+    rules: ChainRules
+    /// Which provinces were compared by their holders, and whether those were the same.
+    holders: Vec<HeldAlike>
+    chain: Chain
+    used: u64
+}
+/// The border that an offensive line lies on, which follows from the still map alone.
+priv struct KeptSnap { line: Vec<u32>, approach: Vec<u32>, snap: Option<Snap>, used: u64 }
+@derive(Copy, Eq)
+priv struct HeldAlike { source: u32, target: u32, is_same: bool }
+fn KeptChains.nothing() -> KeptChains { KeptChains { rows: [], snaps: [], turn: 0, map: .None } }
+/// Another hour begins.
+fn KeptChains.begin(mut kept: KeptChains, map: u64) {
+    if kept.map != .Some(map) {
+        kept.rows.clear()
+        kept.snaps.clear()
+    }
+    kept.map = .Some(map)
+    kept.turn += 1
+}
+/// Lets go of what the hour did not ask for.
+fn KeptChains.end(mut kept: KeptChains) {
+    let turn = kept.turn
+    kept.rows.retain { own => own.used == turn }
+    kept.snaps.retain { own => own.used == turn }
+}
+/// `snapped`, looked for anew only for another line or another arrow.
+fn KeptChains.snap(mut kept: KeptChains, line: [u32], approach: [u32], land: Land) -> Option<Snap> {
+    let place = kept.snaps.find_index({ own => own.line == line && own.approach == approach })
+    if place is .Some(at) {
+        kept.snaps[at].used = kept.turn
+        return kept.snaps[at].snap.clone()
+    }
+    let snap = snapped(line, approach, land)
+    kept.snaps.push(KeptSnap { line: line.to_vec(), approach: approach.to_vec(), snap: snap.clone(), used: kept.turn })
+    snap
+}
+/// The curve of these pairs, made anew only when something behind it is another.
+fn KeptChains.of(mut kept: KeptChains, pairs: [Pair], land: Land, rules: ChainRules) -> Chain needs { sys.maths.C } {
+    let place = kept.rows.find_index({ own => own.rules == rules && own.pairs == pairs && own.holders.all({ held => land.held_alike(held.source, held.target) == held.is_same }) })
+    if place is .Some(at) {
+        kept.rows[at].used = kept.turn
+        return kept.rows[at].chain.clone()
+    }
+    let holders: Vec<HeldAlike> = []
+    let chain = chain_of(pairs, land, rules, mut holders)
+    kept.rows.push(KeptChain { pairs: pairs.to_vec(), rules, holders, chain: chain.clone(), used: kept.turn })
+    chain
+}
+
+/// What came out of `kept_fronts`: how many borders were drawn, how many have another curve at the second hour, and how many of all were not what is made anew.
+pub struct FrontsChecked { pub asked: u64, pub moved: u64, pub wrong: u64 }
+/// For a comparison with a recording: draws the border from each of these provinces to its neighbours as a front that is moved aside, at the first hour, and asks at the second one for the same again.
+pub fn kept_fronts(world: map.world.World, hours: [map.hour.Hour], viewers: [view map.reads.Viewer], provinces: [(u32, u32)]) -> FrontsChecked needs { sys.maths.C } fails { map.hour.Withheld } {
+    let (basis, arrows) = (world.basis(), world.arrows()?)
+    let read = try basis.movement()
+    let .Ok(movement) = read else { fail map.hour.withheld("the ways of the map could not be read") }
+    let rules = ChainRules { subdivided: true, smoothing: arrows.orders.root_front, more_units: 0, offset: arrows.orders.root_front_offset, most_tests: arrows.orders.most_tests_order, asks_teeth: false }
+    let checked = FrontsChecked { asked: 0, moved: 0, wrong: 0 }
+    let holders = [hours[0].known(.Provinces)?, hours[1].known(.Provinces)?]
+    let lands = [Land { geometry: basis.geometry, provinces: basis.provinces, ways: movement.map, heights: basis.heights(), links: viewers[at].links, holders: holders[at], controllers: holders[at].numbers(HOLDER_OF)? } for at in 0..2u64]
+    for (province, _) in provinces {
+        let .Some(beside) = movement.map.neighbours(province) else { continue }
+        for other in beside {
+            for pair in [Pair { source: other, target: province, units: 1 }, Pair { source: province, target: other, units: 1 }] {
+                let (kept, alone) = (KeptChains.nothing(), KeptChains.nothing())
+                kept.begin(0)
+                let first = kept.of([pair], lands[0], rules)
+                kept.begin(0)
+                let second = kept.of([pair], lands[1], rules)
+                alone.begin(0)
+                let anew = alone.of([pair], lands[1], rules)
+                if anew.points.is_empty() { continue }
+                checked.asked += 1
+                if first != anew { checked.moved += 1 }
+                if second != anew { checked.wrong += 1 }
+            }
+        }
+    }
+    checked
+}
+priv const HOLDER_OF: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+
 @overflow(wrap)
-fn chain_of(pairs: [Pair], land: Land, rules: ChainRules) -> Chain needs { sys.maths.C } {
+priv fn chain_of(pairs: [Pair], land: Land, rules: ChainRules, mut holders: Vec<HeldAlike>) -> Chain needs { sys.maths.C } {
     let chain = Chain { points: [], side: .None, moved: false }
     let ends: Option<([i32; 2], [i32; 2])> = .None
     let oriented = false
@@ -84,7 +186,7 @@ fn chain_of(pairs: [Pair], land: Land, rules: ChainRules) -> Chain needs { sys.m
         let units = pair.units.to_i32() + rules.more_units.to_i32()
         if units == 0 || kept.len() < 2 { for own in kept { chain.points.push(map.view.ribbons.from_pixel(own)) } } else {
             chain.moved = true
-            push_moved(kept, pair.source, units, rules.offset, land, mut chain.points)
+            push_moved(kept, pair.source, units, rules.offset, land, mut chain.points, mut holders)
         }
     }
     if !chain.points.is_empty() {
@@ -113,13 +215,13 @@ priv fn teeth_side(land: Land, kept: [[i32; 2]], source: u32, target: u32) -> Op
 
 /// The border moved into the land of whoever holds the source.
 @overflow(wrap)
-priv fn push_moved(kept: [[i32; 2]], source: u32, units: i32, offset: i64, land: Land, mut out: Vec<[i64; 2]>) {
+priv fn push_moved(kept: [[i32; 2]], source: u32, units: i32, offset: i64, land: Land, mut out: Vec<[i64; 2]>, mut holders: Vec<HeldAlike>) {
     let (probe, distance) = (offset * 150_000 / SCALE, units.to_i64() * SCALE * offset / SCALE)
     let first = out.len()
     for own in kept { out.push(map.view.ribbons.from_pixel(own)) }
     let count = kept.len()
     let hits: u64 = 0
-    for at in 0..count { if land.same_controller(source, beside(out, first, at, probe)) { hits += 1 } }
+    for at in 0..count { if land.same_controller(source, beside(out, first, at, probe), mut holders) { hits += 1 } }
     let far = if hits > count / 2 { distance } else { -distance }
     // Each point goes along the normal of the points as they were, so the one before is kept.
     let normals: Vec<[i64; 2]> = Vec.with_capacity(count)

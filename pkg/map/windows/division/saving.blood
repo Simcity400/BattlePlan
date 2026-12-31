@@ -1,0 +1,103 @@
+/// The save button uses the effective choices, as the game's division template manager does.
+/// A choice of the original value, or opening and closing a menu, is no change.
+namespace map.windows.division
+
+/// The fields compared alongside the name and the three grids. A missing choice uses the template's value.
+fn Edit.settings(edit: Edit, template: Template) -> Edit {
+    let new: Option<bool> = .None
+    let foreign: Option<bool> = .None
+    if template.settings is .Ok(own) {
+        new = .Some(own.allow_new_equipment != 0)
+        foreign = .Some(own.allow_foreign_equipment != 0)
+    }
+    Edit {
+        priority: if edit.priority is .Some(_) { edit.priority } else { template.priority() }
+        icon: .Some(edit.icon ?? template.symbol)
+        niche: if edit.niche is .Some(_) { edit.niche } else { template.niche() }
+        names: .Some(edit.names.clone() ?? template.names() ?? "")
+        model: .Some(edit.model.clone() ?? template.model.clone() ?? "")
+        model_category: chosen_category(edit, template)
+        allow_new: if edit.allow_new is .Some(_) { edit.allow_new } else { new }
+        allow_foreign: if edit.allow_foreign is .Some(_) { edit.allow_foreign } else { foreign }
+        excluded: .Some(excluded_now(edit, template))
+    }
+}
+
+/// Names are stored without surrounding whitespace. The same comparison decides both
+/// whether the name changed and whether to check for a clash with another design.
+fn renamed(view_: map.windows.host.WindowView, title: str, texts: content.texts.localisation.Localisation, template: Template) -> bool {
+    if view_.is_draft { return true }
+    let before = view_.saved_name.clone() ?? shown_name(template.name, texts)
+    game.text.trim(title) != before
+}
+
+fn changed(view_: map.windows.host.WindowView, title: str, texts: content.texts.localisation.Localisation, template: Template, edit: Edit, editing: Option<view Editing>, layout: record.tables.base.TemplateLayout) -> bool {
+    if renamed(view_, title, texts, template) { return true }
+    if view_.saved_edit is .None && !edit.is_edited() { return false }
+    let .Ok(saved) = try Edit.read(view_.saved_edit) else { return true }
+    if edit.settings(template) != saved.settings(template) { return true }
+    if edit.changes == saved.changes { return false }
+    if editing is .Some(own) { return layout != own.original() }
+    if template.layout is .Ok(recorded) { return layout != saved.plain_layout(recorded) }
+    false
+}
+
+/// Only the first structural failure is shown, followed by any cost failures.
+fn invalid_template(is_changed: bool, title: str, layout: record.tables.base.TemplateLayout) -> Option<str> {
+    if !is_changed { return .Some("DESIGNER_NO_CHANGES") }
+    if game.text.trim(title).is_empty() { return .Some("DESIGNER_EMPTY_NAME") }
+    if !layout.regiments.cells.any({ cell => cell.occupied }) { return .Some("DESIGNER_EMPTY_REGIMENT") }
+    .None
+}
+
+/// The game spends whole army experience, but compares the exact price including its fraction.
+fn can_pay(held: i64, cost: i64) -> bool { held / 100_000 * 100_000 >= cost }
+
+struct Saving {
+    reasons: Vec<str> = []
+    gaps: Vec<str> = []
+}
+fn Saving.allowed(saving: Saving) -> bool { saving.reasons.is_empty() && saving.gaps.is_empty() }
+fn Saving.prices(mut saving: Saving, price: Result<i64, str>, funds: Result<i64, str>, delta: Result<i64, str>, power: Option<i64>) {
+    match price {
+        .Err(why) => saving.gaps.push(why.clone())
+        .Ok(cost) => if cost > 0 {
+            match funds {
+                .Ok(held) => if !can_pay(held, cost) { saving.reasons.push("DESIGNER_EXPENSIVE") }
+                .Err(why) => saving.gaps.push(why.clone())
+            }
+        }
+    }
+    match delta {
+        .Err(why) => saving.gaps.push(why.clone())
+        .Ok(cost) => if cost > 0 {
+            if power is .Some(held) {
+                if cost > held { saving.reasons.push("DESIGNER_HQ_CP_INSUFFICIENT") }
+            } else { saving.gaps.push("The country's command power was not recorded for this hour.") }
+        }
+    }
+}
+
+fn Saving.of(given: DivisionGiven, around: Around, view_: map.windows.host.WindowView, layout: record.tables.base.TemplateLayout, is_changed: bool, title: str) -> Saving {
+    let saving = Saving {}
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    if invalid_template(is_changed, title, layout) is .Some(key) {
+        saving.reasons.push(key.clone())
+    } else if renamed(view_, title, texts, around.template) {
+        match (try name_taken(given.hour.now.tables.frame, texts, around.template, title, around.is_copy, view_.copies)) {
+            .Ok(taken) => if taken { saving.reasons.push("DESIGNER_TEMPLATE_NAME_EXISTS") }
+            .Err(why) => saving.gaps.push(why.why.clone())
+        }
+    }
+    saving
+}
+
+/// The command power change is information on both an allowed and a refused save.
+fn Saving.hover(saving: Saving, texts: content.texts.localisation.Localisation, caption: str, power: Option<(i64, i64)>) -> map.windows.host.Hover {
+    let lines = [map.windows.equipment.text_or_key(texts, key) for key in saving.reasons]
+    if saving.allowed() { lines.push(caption.clone()) }
+    if power is .Some((old, now)) && old != now {
+        lines.push(filled_text(texts, "DESIGNER_HQ_CP_COST_CHANGE", [("OLD", .Fixed5(old)), ("NEW", .Fixed5(now))]))
+    }
+    map.windows.host.Hover { body: body_of(lines), missing: saving.gaps.clone() }
+}

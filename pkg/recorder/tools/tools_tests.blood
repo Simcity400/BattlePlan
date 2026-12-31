@@ -101,6 +101,13 @@ test "waiting for an end is given up when nothing moves, later while its program
         assert !busy.is_stalled(now, Signs { activity: .Some(recorder.session.Activity { time: now, read: 0, written: 0 }), ..nothing })
     }
     assert busy.is_stalled(QUIET, Signs { activity: .Some(recorder.session.Activity { time: QUIET, read: 0, written: 0 }), ..nothing })
+    // Adding remaining hours also times out when progress stalls instead of hanging forever.
+    let clock = std.sync.Atomic.new(0u64)
+    let stalled = try wait_for_adding({ => true }, { => clock.load(.Relaxed) }, { => nothing }, { => { let _ = clock.fetch_add(STALL / 2, .Relaxed) } })
+    assert why_not(stalled).contains("adding the remaining hours stopped making progress")
+    let steps = std.sync.Atomic.new(0u64)
+    let finished = try wait_for_adding({ => steps.load(.Relaxed) < 3 }, { => steps.load(.Relaxed) * (STALL / 2) }, { => Signs { work: .Some(steps.load(.Relaxed)), ..nothing } }, { => { let _ = steps.fetch_add(1, .Relaxed) } })
+    assert finished.is_ok() && steps.load(.Relaxed) == 3
 }
 
 test "an end is believed only with everything it has to say" {

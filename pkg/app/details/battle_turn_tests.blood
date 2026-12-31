@@ -10,6 +10,14 @@ priv fn app_with(move catalogue: settings.pages.Catalogue) -> settings.app.App {
     })
     app
 }
+/// A battle whose answer has arrived and whose pane can switch to the map.
+pub fn DetailWindows.give_battle_for_turn(mut windows: DetailWindows, show_map: bool) {
+    if windows.open[0].battles[0].told.is_empty() {
+        windows.open[0].take_battle(BattleTold { link: [a_link(100, 196)], course: [a_course()] }, false)
+    }
+    windows.open[0].battles[0].shows_map = show_map
+}
+
 priv fn held_battle(window: settings.details.Window) -> Held {
     let held = Held.of(window, .LandBattle)
     held.battles = [BattleHeld.of(.LandBattle, settings.choices.BattleView.new())]
@@ -29,11 +37,13 @@ test "a battle's window appears when it has the size that the game's window need
             let .Some(area) = turn_battle(mut held, window, own, look, 0.016) else { assert false; return }
             assert held.is_resizing && !held.is_ready() && area.w > 0.0 && area.h > 300.0
             window.rect = area
-            assert turn_battle(mut held, window, own, look, 0.016) is .None && held.is_ready() && held.battles[0].title == "Sedan"
-            // The game says how large its window is; what the user looks at keeps its middle.
+            assert turn_battle(mut held, window, own, look, 0.016) is .None && !held.is_ready() && held.battles[0].title == "Sedan"
+            // Having its usual size is not enough. The first picture may need another size.
             held.battles[0].answered(100, BattleAnswer { shown: .Some((100, 1)), extent: .Some([600.0, 400.0]) })
-            window.seen = true
-            assert turn_battle(mut held, window, own, look, 0.016) is .Some(_) && held.is_resizing
+            let .Some(final) = turn_battle(mut held, window, own, look, 0.016) else { assert false; return }
+            assert held.is_resizing && !held.is_ready()
+            window.rect = final
+            assert turn_battle(mut held, window, own, look, 0.016) is .None && held.is_ready()
         }
     }
 }
@@ -357,4 +367,35 @@ test "E640: a late sinking stub that later links to a naval battle re-centres ve
             assert (linked.y - expected_y).abs() < 1.0
         }
     }
+}
+
+priv fn turn_at(mut held: Held, window: settings.details.Window, app: settings.app.App, look: app.bars.Look, now: f64) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let _ = held.follow_battle(window, Given { app, room: ROOM, is_shown: true, map: draw.marks.Key.of("map"), countries: 1 }, look, .Free, 0.016, now, { _, _ => .Some(CountryNamed { name: "Land" }) })
+}
+test "a battle's window says that it waits only once it has waited, and from the beginning the next time" {
+    let has_waited = false
+    provide { Ruled, value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let own = an_app()
+            let window = opened(.LandBattle, 300.0)
+            let held = held_battle(window)
+            let delay = look.cx.styles.frame.held_badge_delay_ms.to_f64() / 1000.0
+            held.battles[0].answered(100, BattleAnswer { note: .Some(.Busy) })
+            turn_at(mut held, window, own, look, 5.0)
+            assert held.battles[0].is_busy() && held.battles[0].phase is .None
+            turn_at(mut held, window, own, look, 5.0 + delay * 0.9)
+            assert held.battles[0].phase is .None
+            turn_at(mut held, window, own, look, 5.0 + delay)
+            assert held.battles[0].phase is .Some(_)
+            held.battles[0].state = .There
+            held.battles[0].answered(100, BattleAnswer { shown: .Some((100, 1)) })
+            turn_at(mut held, window, own, look, 6.0)
+            assert !held.battles[0].is_busy() && held.battles[0].phase is .None
+            held.battles[0].answered(100, BattleAnswer { note: .Some(.Busy) })
+            turn_at(mut held, window, own, look, 7.0)
+            assert held.battles[0].is_busy() && held.battles[0].phase is .None
+            has_waited = true
+        }
+    }
+    assert has_waited
 }

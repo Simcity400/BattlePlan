@@ -46,7 +46,7 @@ pub fn Kind.title(kind: Kind) -> str {
         .Division => "Division Designer"
     }
 }
-fn Kind.is_battle(kind: Kind) -> bool { kind is .LandBattle | .NavalBattle | .Sinking }
+pub fn Kind.is_battle(kind: Kind) -> bool { kind is .LandBattle | .NavalBattle | .Sinking }
 /// Whether it is a window of facts: a title, a date and lines.
 fn Kind.is_facts(kind: Kind) -> bool { kind is .Faction | .Navy | .Project | .Technology | .Entity }
 /// Whether it is one of the game's own windows that stands by itself.

@@ -96,11 +96,11 @@ fn RaidDesk.counterplay_of(own: RaidDesk, input: ChanceInput, modifier: content.
 priv fn RaidDesk.counterplay_text(own: RaidDesk, modifier: content.raids.tooltips.Modifier, raw: i64, value: i64, limits: [i64; 2]) -> str fails { content.Refused } {
     let texts = own.desk.texts()
     let head = "success_modifier_${modifier.name}"
-    let key = if texts.get("${head}_counterplay") is .Some(_) { "${head}_counterplay" } else { "${head}_improvement" }
-    let out = if texts.get(key) is .Some(_) { own.plain(key)? } else { "" }
+    let key = if texts.defines("${head}_counterplay") { "${head}_counterplay" } else { "${head}_improvement" }
+    let out = if texts.defines(key) { own.plain(key)? } else { "" }
     let end = if modifier.weight <= modifier.start_weight { modifier.reference } else { modifier.start_reference }
-    let source_key = if texts.get("${head}_source_counterplay") is .Some(_) { "${head}_source_counterplay" } else { "${head}_source" }
-    let source = if texts.get(source_key) is .Some(_) { own.say(source_key, [("VAL", .Fixed5(raw)), ("MAX", .Fixed5(end))])? } else { "" }
+    let source_key = if texts.defines("${head}_source_counterplay") { "${head}_source_counterplay" } else { "${head}_source" }
+    let source = if texts.defines(source_key) { own.say(source_key, [("VAL", .Fixed5(raw)), ("MAX", .Fixed5(end))])? } else { "" }
     let (now, most) = (own.effect_text(negative(value), limits)?, own.effect_text(negative(std.num.min(modifier.weight, modifier.start_weight)), limits)?)
     let detail = if source.is_empty() { own.say("tooltip_raid_modifier_effect_improvement_no_source", [("VALUE", .Text(now)), ("MAX", .Text(most))])? } else { own.say("tooltip_raid_modifier_effect_improvement", [("VALUE", .Text(now)), ("MAX", .Text(most)), ("SOURCE", .Text(source))])? }
     if detail.is_empty() { out } else { "${map.base.with_newlines(out, 1)}$detail" }
@@ -109,9 +109,9 @@ priv fn RaidDesk.counterplay_text(own: RaidDesk, modifier: content.raids.tooltip
 fn RaidDesk.improvement_text(own: RaidDesk, modifier: content.raids.tooltips.Modifier, raw: i64, value: i64, limits: [i64; 2]) -> str fails { content.Refused } {
     let texts = own.desk.texts()
     let head = "success_modifier_${modifier.name}"
-    let out = if texts.get("${head}_improvement") is .Some(_) { own.plain("${head}_improvement")? } else { "" }
+    let out = if texts.defines("${head}_improvement") { own.plain("${head}_improvement")? } else { "" }
     let end = if modifier.weight >= modifier.start_weight { modifier.reference } else { modifier.start_reference }
-    let source = if texts.get("${head}_source") is .Some(_) { own.say("${head}_source", [("VAL", .Fixed5(raw)), ("MAX", .Fixed5(end))])? } else { "" }
+    let source = if texts.defines("${head}_source") { own.say("${head}_source", [("VAL", .Fixed5(raw)), ("MAX", .Fixed5(end))])? } else { "" }
     let (now, most) = (own.effect_text(value, limits)?, own.effect_text(std.num.max(modifier.weight, modifier.start_weight), limits)?)
     let detail = if source.is_empty() { own.say("tooltip_raid_modifier_effect_improvement_no_source", [("VALUE", .Text(now)), ("MAX", .Text(most))])? } else { own.say("tooltip_raid_modifier_effect_improvement", [("VALUE", .Text(now)), ("MAX", .Text(most)), ("SOURCE", .Text(source))])? }
     "${map.base.with_newlines(out, 1)}$detail"

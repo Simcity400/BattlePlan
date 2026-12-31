@@ -41,8 +41,11 @@ pub struct RowInfo {
     pub tips: Vec<TipLine> = []
     pub band: Option<Vec<str>> = .None
     pub collect: Option<Collect> = .None
+    pub saved_design: Option<widget.family.SavedId> = .None
     pub fold: Option<Fold> = .None
 }
+
+fn RowInfo.has_button(info: RowInfo) -> bool { info.collect is .Some(_) || info.saved_design is .Some(_) }
 
 /// A country, a person or a thing by its name, its picture or its colour. `note` stands behind the name, `sub` below it.
 @derive(Eq)

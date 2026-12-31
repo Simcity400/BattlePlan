@@ -17,7 +17,13 @@ pub fn told_by(files: Files, own: Content, records: record.session.RecordedCampa
         let counts = if files.mounts[0].names_withheld is .Some(_) { own.withheld_counts() } else { "" }
         mods = .Some(if mods is .Some(also) { "$also; $why$counts" } else { "$why$counts" })
     }
-    campaign.open.ToldByContent { builds, mods, dlc: files.dlc_names(), levels }
+    let missing_mods: Vec<str> = []
+    if !files.mounts.is_empty() {
+        for layer in files.mounts[0].layers {
+            if layer.role == .Mod && layer.art_unmounted.is_some() && !layer.is_overlay() { missing_mods.push(layer.id.clone()) }
+        }
+    }
+    campaign.open.ToldByContent { builds, mods, dlc: files.dlc_names(), levels, missing_mods }
 }
 
 /// A page can first ask for a rule long after the keeper has finished.

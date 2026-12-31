@@ -180,15 +180,9 @@ fn rows_of_chosen(options: views.shared.Options, on: views.shared.Ground, ask: u
 }
 /// The tag that the rows of a table of one country are said to be about.
 fn chosen_tag(options: views.shared.Options) -> Option<str> { if options.country(views.shared.COUNTRY) is .Some(tag) { .Some(views.shared.tag_part(tag).to_owned()) } else { .None } }
-/// What is said when rows could not be given to a country: "Why (2 templates)." `what`: one of them, `otherwise`: "are not listed", for when
-/// the recording gives no reason.
-fn left_out(population: value.missing.Population, what: str, otherwise: str) -> Option<str> {
-    let count = population.unplaced
-    if count == 0 { return .None }
-    let things: str = if count == 1 { what.clone() } else { "${what}s" }
-    .Some(if population.refused is .Some(why) { "${why.text()} ($count $things)." } else { "$count ${what}s $otherwise." })
+fn warn_of(population: value.missing.Population, one: str, many: str, action: str, mut table: widget.table.Builder) {
+    if views.shared.unplaced_rows(population, one, many, action) is .Some(why) { table.warn(why) }
 }
-fn warn_of(population: value.missing.Population, what: str, otherwise: str, mut table: widget.table.Builder) { if left_out(population, what, otherwise) is .Some(why) { table.warn(why) } }
 /// A figure in percent with its bar.
 fn percent_cell(points: value.Value<value.number.Fixed>) -> widget.table.Figure { widget.table.Figure { amount: points.clone(), bar: .Some(fraction(points)) } }
 /// The share that a number of percent is, as incomplete as that one.

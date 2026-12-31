@@ -94,7 +94,7 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
     let buttons = DesignButtons { is_draft: true, is_edited: false, is_choosing: false }
     buttons.write(mut form)
     form.lay(given)
-    buttons.name_field(mut form, "design_name", "Destroyer")
+    buttons.name_field(mut form, given, "design_name", "Destroyer")
     form.cover("module_picker")
 
     let count: u64 = 500
@@ -112,7 +112,7 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
     form.overlap("traits", 5)
     form.add_region(Region { path: "stats", rect: form.rect("stats") ?? [0.0, 0.0, 1.0, 1.0], lets_through: true })
     form.say("title", "Design", .Ok("Destroyer"))
-    form.tell(Told { title: .Some("Destroyer"), back: .Some(.Show("design")), is_edited: true })
+    form.tell(Told { title: .Some("Destroyer"), back: .Some(.Show("design")) })
     form.warn("a line")
     form.wait()
     if form.element("title") is .None || form.scrolled("stats/list") < 0.0 || !form.absent().is_empty() { form.fail_with(.Failed("no title")) }

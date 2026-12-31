@@ -30,3 +30,12 @@ test "what was done to a widget of another page is not taken for the newest way 
     hold_in(mut late, 2, one, .Moved(draw.marks.Point { x: 2.0, y: 0.0 }))
     assert heard(late) == ["1 moved 1", "1 moved 2"] && late[0].visit != late[1].visit
 }
+test "a widget waits for the pictures that it lacks from the turn that ordered them until they are there, for a tenth of a second at most and never when somebody does something" {
+    let ends = 5.0 + UNDRESSED_FOR
+    // Taken in just now: nobody has ordered them yet, so that nobody awaits them says nothing.
+    assert dress_of(5.0, ends, 5.0, false, true) == .Waits
+    assert dress_of(5.0, ends, 5.01, true, true) == .Waits && dress_of(5.0, ends, 5.01, false, true) == .Again
+    assert dress_of(5.0, ends, ends, true, true) == .AsItIs && dress_of(5.0, ends, ends, false, true) == .Again
+    // Somebody has done something: no picture is waited for, nor is it laid out once more first.
+    assert dress_of(5.0, ends, 5.01, true, false) == .AsItIs && dress_of(5.0, ends, 5.01, false, false) == .AsItIs
+}

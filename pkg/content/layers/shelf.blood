@@ -7,7 +7,7 @@
 namespace content.layers
 
 /// Raised with every change of what a layer's file holds or of the rules by which a layer is walked.
-priv const LAYER_FORM: str = "content layer 3"
+priv const LAYER_FORM: str = "content layer 4"
 priv const LIST_FORM: str = "content mount 2"
 
 struct Shelf {
@@ -35,6 +35,7 @@ struct Shelf {
 
 /// Validated warm shelf snapshot shared by concurrent mounts (`Walks.shelf`).
 struct ShelfHit { listed: Vec<u8>, rows: Vec<(str, Known)>, sources: Vec<LayerSource>, found: Vec<(u64, Inventory)>, searches: Vec<Search>, sound: Vec<bool> }
+fn ShelfHit.twin(hit: ShelfHit) -> ShelfHit needs { sys.files.Native } { ShelfHit { listed: hit.listed.clone(), rows: hit.rows.clone(), sources: hit.sources.clone(), found: [(own.0, own.1.twin()) for own in hit.found], searches: hit.searches.clone(), sound: hit.sound.clone() } }
 
 priv fn load_shelf_hit(folder: str, list: str, list_key: [u8; 32], shown: bool, stop: Option<view Stop>) -> Option<ShelfHit> needs { content.Reading } {
     let bytes = content.kept.read(list, list_key)?
@@ -89,6 +90,7 @@ fn Shelf.take(mut shelf: Shelf, source: LayerSource, stop: Option<view Stop>) ->
 }
 /// A layer that was looked through before its turn: what it holds, and what was seen on the way.
 struct LookedThrough { found: Result<Inventory, content.Failure>, seen: Seen }
+fn LookedThrough.twin(own: LookedThrough) -> LookedThrough needs { sys.files.Native } { LookedThrough { found: match own.found { .Ok(inventory) => .Ok(inventory.twin()), .Err(failure) => .Err(failure.clone()) }, seen: own.seen.clone() } }
 /// Looks through all of these layers of which nothing is kept, side by side: at a first opening that is every one, and one after the other they take as
 /// long as all readers together. `writes`: each is kept at once, before anything that a recording carries comes into it. `walks`: with whoever mounts at the same time.
 fn Shelf.look_ahead(mut shelf: Shelf, sources: [LayerSource], doubted: Set<str>, writes: bool, stop: Option<view Stop>, walks: Option<view Walks>) needs { content.Reading } {
@@ -131,6 +133,7 @@ priv fn looked_through(folder: str, shown: bool, source: LayerSource, doubted: S
     if source is .Folder(root) { seen.names(root, "") }
     let taken = try take_inventory(source, shown, mut seen, stop)
     let own = match move taken { .Ok(own) => own, .Err(failure) => return LookedThrough { found: .Err(failure), seen } }
+    if folder != "" { own.files = std.mem.replace(mut own.files, content.kept.Held.nothing()).laid_down(folder) }
     // What cannot be written is made anew the next time.
     if writes && folder != "" && is_fresh(own) && !(stop is .Some(asked) && asked.requested()) { own.is_kept = (try write_layer(folder, shown, source, own)).is_ok() }
     LookedThrough { found: .Ok(own), seen }
@@ -167,7 +170,7 @@ fn Shelf.keep_one(shelf: Shelf, layer: Layer, stop: Option<view Stop>) needs { s
     let _ = try write_layer(shelf.folder, shelf.shown, layer.source, layer.inventory)
 }
 /// Whether something of it is not kept yet that may be.
-priv fn is_fresh(own: Inventory) -> bool { !own.is_kept && own.tops is .Some(_) && !own.members.is_empty() }
+priv fn is_fresh(own: Inventory) -> bool { !own.is_kept && own.tops is .Some(_) && own.count() != 0 }
 priv fn write_layer(folder: str, shown: bool, source: LayerSource, own: Inventory) needs { std.sys.Fs } fails { std.sys.IoError } {
     let key = layer_key(source, shown)
     content.kept.write(layer_file(folder, key), key, push_layer(source, own))?
@@ -288,8 +291,8 @@ priv fn folder_still_into(kept: WalkedFolder, mut rows: Vec<u8>) -> Still needs 
 /// A layer from its file, if the layer's top still has the same folders and what its folders cannot vouch for is as it was.
 priv fn read_layer(folder: str, shown: bool, source: LayerSource) -> Option<Inventory> needs { content.Files } {
     let key = layer_key(source, shown)
-    let bytes = content.kept.read(layer_file(folder, key), key)?
-    let taken = try take_layer(bytes)
+    let bytes = content.kept.read_in_place(layer_file(folder, key), key)?
+    let taken = try take_layer(move bytes)
     let .Ok((path, inventory)) = move taken else { return .None }
     if path != path_of(source) || !has_same_top(source, mut inventory) { return .None }
     .Some(inventory)
@@ -307,7 +310,7 @@ priv fn has_same_top(source: LayerSource, mut inventory: Inventory) -> bool need
             for name in tops { if is_link(joined(root, name)) { return false } }
             for at in inventory.several {
                 let .Ok(name) = (try text_of(inventory.path(at))) else { return false }
-                if (try stamp_of(joined(root, name))).ok() != inventory.members[at].stamp { return false }
+                if (try stamp_of(joined(root, name))).ok() != inventory.member(at).stamp { return false }
             }
             true
         }
@@ -358,12 +361,8 @@ priv fn push_counted(mut out: Vec<u8>, bytes: [u8]) {
 }
 priv fn push_dates(mut out: Vec<u8>, stamp: FileStamp) { for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { push_word(mut out, word) } }
 
-/// One file: its flags and the length of its name, its size, its record, its stamp and its digest.
-priv const ROW: u64 = 96
-priv fn flags_of(own: Member) -> u64 { (if own.covered { 1u64 } else { 0 }) | (if own.link { 2u64 } else { 0 }) | (if own.linked { 4u64 } else { 0 }) | (if own.stamp is .Some(_) { 8u64 } else { 0 }) }
-
 priv fn push_layer(source: LayerSource, own: Inventory) -> Vec<u8> {
-    let out = content.kept.begin(own.names.len() * 2 + own.members.len() * 100 + own.folders.len() * 200 + 1024)
+    let out = content.kept.begin(own.files.view_of().len() + own.folders.len() * 200 + 1024)
     push_counted(mut out, path_of(source))
     let tops = own.tops.clone() ?? []
     push_word(mut out, tops.len())
@@ -382,25 +381,16 @@ priv fn push_layer(source: LayerSource, own: Inventory) -> Vec<u8> {
     push_dates(mut out, own.stamp ?? FileStamp { length: 0, volume: 0, identity: 0, modified: 0, changed: 0 })
     push_word(mut out, if own.archive is .Some(_) { 1 } else { 0 })
     if own.archive is .Some(contents) { push_contents(mut out, contents) }
-    push_counted(mut out, own.names)
-    out.push_bytes(own.lowers)
-    push_word(mut out, own.members.len())
-    for one in own.members {
-        push_word(mut out, one.length.to_u64() << 8 | flags_of(one))
-        push_word(mut out, one.size)
-        push_word(mut out, one.record)
-        push_dates(mut out, one.stamp ?? FileStamp { length: 0, volume: 0, identity: 0, modified: 0, changed: 0 })
-        out.push_bytes(one.digest)
-    }
-    for place in own.by_lower { for part in 0u32..4 { out.push((place >> (part * 8)).to_u8()) } }
     push_word(mut out, own.several.len())
     for place in own.several { push_word(mut out, place) }
+    out.push_bytes(own.files.view_of())
     out
 }
-priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
-    let at = content.kept.HEAD
+/// From the file as `content.kept.read_in_place` answers it.
+priv fn take_layer(move bytes: Vec<u8>) -> (str, Inventory) fails { std.Malformed } {
+    let at = content.kept.HEAD_IN_PLACE
     let path = take_text(bytes, mut at)?
-    let own = Inventory { is_kept: true }
+    let own = Inventory { files: content.kept.Held.nothing(), is_kept: true }
     let tops: Vec<str> = []
     for _ in 0..take_count(bytes, mut at, 8)? { tops.push(take_text(bytes, mut at)?) }
     own.tops = .Some(tops)
@@ -420,43 +410,21 @@ priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
     let stamp = stamp_at(take_piece(bytes, mut at, 40)?, 0)
     if has_stamp { own.stamp = .Some(stamp) }
     let has_archive = take_word(bytes, mut at)? != 0
-    let records: u64 = 0
+    let records: Option<u64> = .None
     if has_archive {
         let contents = take_contents(bytes, mut at)?
-        records = contents.records.len()
+        records = .Some(contents.records.len())
         own.archive = .Some(contents)
-    }
-    own.names = take_bytes(bytes, mut at)?.to_vec()
-    own.lowers = take_piece(bytes, mut at, own.names.len())?.to_vec()
-    let count = take_count(bytes, mut at, ROW + 4)?
-    let rows = take_piece(bytes, mut at, count * ROW)?
-    own.members = Vec.with_capacity(count)
-    let from: u64 = 0
-    for place in 0..count {
-        let row = place * ROW
-        let head = std.bytes.load_u64_le(rows, row)
-        let length = head >> 8
-        if length > own.names.len() - from || length > std.u32.MAX.to_u64() { fail cut_off(at) }
-        own.members.push(Member {
-            from, length: length.to_u32(), covered: head & 1 != 0, link: head & 2 != 0, linked: head & 4 != 0
-            size: std.bytes.load_u64_le(rows, row + 8), record: std.bytes.load_u64_le(rows, row + 16), stamp: if head & 8 != 0 { .Some(stamp_at(rows, row + 24)) } else { .None }, digest: digest_in(rows, row + 64)
-        })
-        from += length
-    }
-    own.by_lower = Vec.with_capacity(count)
-    let places = take_piece(bytes, mut at, count * 4)?
-    for place in 0..count {
-        let member = std.bytes.load_u32_le(places, place * 4)
-        if member.to_u64() >= count { fail cut_off(at) }
-        own.by_lower.push(member)
     }
     for _ in 0..take_count(bytes, mut at, 8)? {
         let place = take_word(bytes, mut at)?
-        if place >= count { fail cut_off(at) }
         own.several.push(place)
     }
-    if has_archive { for one in own.members { if one.record >= records { fail cut_off(at) } } }
-    if at != bytes.len() { fail cut_off(at) }
+    let .Some(tables) = content.kept.Flat.open(bytes[at..]) else { fail cut_off(at) }
+    if !fits(tables, records) { fail cut_off(at) }
+    let count = tables.bytes(FILE_ROWS).len() / ROW
+    if own.several.any({ place => place >= count }) { fail cut_off(at) }
+    own.files = content.kept.Held.behind(bytes, at)
     (path, own)
 }
 

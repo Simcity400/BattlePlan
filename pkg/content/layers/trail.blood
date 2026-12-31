@@ -21,8 +21,12 @@ enum Question {
     /// The answer depends on an earlier campaign's evidence. Its consumers cannot share an
     /// installation-only piece even if every file on this machine is the same.
     Campaign
+    /// That today's definitions in these folders are the campaign's, all of them where none is named. Only a campaign of which that is true as well gives the same answer.
+    Undoubted(Vec<str>)
     /// What one layer's own file of this path holds, whoever lies above it (`Layers.read_of`).
     Copy { layer: str, path: Vec<u8> }
+    /// The names of the DLC, those that come with the game included.
+    DlcNames
 }
 @derive(Eq, Ord, content.kept.Keep)
 struct Asked { sees: Sees, question: Question }
@@ -235,7 +239,7 @@ fn Layers.live_stamps(layers: Layers, asked: [Asked]) -> Vec<Live> needs { conte
         let .Some(hit) = answering.file_asked(asked[at]) else { continue }
         let .Some(member) = hit.member else { continue }
         let layer: view Layer = layers.mount.layers[hit.layer]
-        if hit.fact is .None && layer.source is .Folder(_) && !layer.inventory.members[member].link && !layer.inventory.members[member].linked { files.push((at, hit.layer, member)) }
+        if hit.fact is .None && layer.source is .Folder(_) { files.push((at, hit.layer, member)) }
     }
     files.sort_by { a, b => a.1.cmp(b.1).then(a.2.cmp(b.2)) }
     let (folders, single): (Vec<(u64, u64)>, Vec<u64>) = ([], [])
@@ -298,7 +302,8 @@ fn Layers.live_stamps(layers: Layers, asked: [Asked]) -> Vec<Live> needs { conte
         for place in folders[at].0..folders[at].1 {
             let (question, layer, member) = files[place]
             let own: view Inventory = layers.mount.layers[layer].inventory
-            if same_by_group[at] && !own.several.contains(member) { out[question] = .Told(own.members[member].stamp) } else { single.push(place) }
+            let entry = own.member(member)
+            if same_by_group[at] && entry.covered && !own.several.contains(member) && !entry.link && !entry.linked { out[question] = .Told(entry.stamp) } else { single.push(place) }
         }
     }
     let missing_files: Vec<(u64, u64)> = []
@@ -371,6 +376,15 @@ fn Answering.state(own: Answering, asked: Asked, words: [u32], live: Live) -> St
         .Language(wanted) => told_state("language", layers.language_for(wanted))
         .Everything => State { bytes: .Some(layers.context_digest()), dated: .None }
         .Campaign => NOBODY_KNOWS
+        .Undoubted(folders) => if layers.doubts_told().is_clear_in(folders) { told_state("undoubted", b"") } else { NOBODY_KNOWS }
+        .DlcNames => match (try layers.dlc_names()) {
+            .Ok(names) => {
+                let all = std.bytes.Bytes.new()
+                names.for_each { name => push_framed(mut all, name) }
+                told_state("dlc", all)
+            }
+            .Err(_) => NOBODY_KNOWS
+        }
         .Copy { .. } => if own.file_asked(asked) is .Some(hit) { own.state_of(layers.mount, hit, live) } else { NOBODY_KNOWS }
     }
 }
@@ -389,7 +403,7 @@ priv fn Answering.found(own: Answering, layers: Layers, path: [u8]) -> Option<Hi
         if at < stack.effective.len() && topmost_path(layers.mount.layers, stack.effective[at]) == path {
             let (index, member) = (stack.effective[at].layer.to_u64(), stack.effective[at].member.to_u64())
             let layer: view Layer = layers.mount.layers[index]
-            let file: view Member = layer.inventory.members[member]
+            let file = layer.inventory.member(member)
             if !file.linked && !file.beaten && (file.fact is .Some(_) || layer.source is .Folder(_)) { return .Some(Hit { layer: index, member: .Some(member), path: path.to_vec(), password: .None, fact: file.fact }) }
         }
     }
@@ -411,16 +425,15 @@ priv fn Answering.state_of(own: Answering, mount: Mount, hit: Hit, live: Live) -
     push_told(mut named, layer.visual_mod_name)
     if hit.fact is .Some(file) { return State { bytes: .Some(with_digest(named, mount.packs[0].pieces[file.to_u64()].digest)), dated: .None } }
     let .Some(at) = hit.member else { return NOBODY_KNOWS }
-    let file: view Member = layer.inventory.members[at]
-    if file.link || file.linked { return NOBODY_KNOWS }
-    // The shelf records the directory's account of a file. A write via a second name can
-    // change the file without touching that directory, even between mounting and the first read.
+    let file = layer.inventory.member(at)
+    // The shelf records the directory's account of a file. A write via a second name or symlink
+    // target can change the file without touching that directory, so linked entries always stat live.
     let stamp: Option<FileStamp> = match layer.source.clone() {
         .Archive(_) => layer.inventory.stamp
         .Folder(_) => .Some((if live is .Told(told) { told } else { live_stamp(layer, at) }) ?? return NOBODY_KNOWS)
     }
     let bytes: Option<[u8; 32]> = .None
-    if file.covered && layer.hashed && (layer.source is .Archive(_) || stamp == file.stamp) { bytes = .Some(with_digest(named, file.digest)) } else if file.covered && own.reads {
+    if file.covered && layer.hashed && (layer.source is .Archive(_) || (!file.link && stamp == file.stamp)) { bytes = .Some(with_digest(named, file.digest)) } else if file.covered && own.reads {
         if (try load(mount, layer, hit)) is .Ok(read) { bytes = .Some(with_digest(named, std.crypto.sha256(read))) }
     }
     let .Some(date) = stamp else { return State { bytes, dated: .None } }
@@ -444,8 +457,8 @@ priv fn names_state(layers: Layers, start: [u8], endings: Vec<Vec<u8>>, counting
         if layers.sees == .Base && index != 0 { continue }
         let layer: view Layer = layers.mount.layers[index]
         let is_first = true
-        for place in layer.inventory.first_from(start)..layer.inventory.by_lower.len() {
-            let at = layer.inventory.by_lower[place].to_u64()
+        for place in layer.inventory.first_from(start)..layer.inventory.count() {
+            let at = layer.inventory.place(place)
             if !std.bytes.starts_with(layer.inventory.lower(at), start) { break }
             if !is_asked(layer, at, endings, counting) { continue }
             if is_first {
@@ -460,7 +473,7 @@ priv fn names_state(layers: Layers, start: [u8], endings: Vec<Vec<u8>>, counting
     told_state("files", all)
 }
 priv fn is_asked(layer: Layer, at: u64, endings: Vec<Vec<u8>>, counting: bool) -> bool {
-    let file: view Member = layer.inventory.members[at]
+    let file = layer.inventory.member(at)
     if counting && (!file.covered || layer.facts == .Carried && (file.fact is .None || file.beaten)) { return false }
     endings.is_empty() || ends_so(layer.inventory.lower(at), endings)
 }
@@ -477,25 +490,25 @@ fn Answering.is_own(own: Answering, asked: Asked) -> bool needs { content.Readin
     let layers = Layers { sees: asked.sees, trail: .None, ..own.layers }
     match asked.question {
         .File(path) | .From(path) => {
-            if (try own.found(layers, path)) is .Ok(.Some(hit)) { return if hit.member is .Some(at) { layers.mount.layers[hit.layer].inventory.members[at].is_own } else { false } }
+            if (try own.found(layers, path)) is .Ok(.Some(hit)) { return if hit.member is .Some(at) { layers.mount.layers[hit.layer].inventory.member(at).is_own } else { false } }
             let lower = content.parser.lower(path)
             layers.mount.layers.any({ layer => layer.inventory.left_out.any({ one => one == lower }) })
         }
         .Listed { start, ending } => has_own(layers, start, [ending.clone()], true)
         .Folder { folder, endings } => has_own(layers, folder, endings, false)
-        .Words | .Grammar | .Language(_) => false
-        .Copy { .. } => if own.file_asked(asked) is .Some(hit) && hit.member is .Some(at) { layers.mount.layers[hit.layer].inventory.members[at].is_own } else { true }
-        .Everything | .Campaign => true
+        .Words | .Grammar | .Language(_) | .Undoubted(_) => false
+        .Copy { .. } => if own.file_asked(asked) is .Some(hit) && hit.member is .Some(at) { layers.mount.layers[hit.layer].inventory.member(at).is_own } else { true }
+        .Everything | .Campaign | .DlcNames => true
     }
 }
 priv fn has_own(layers: Layers, start: [u8], endings: Vec<Vec<u8>>, counting: bool) -> bool {
     for index in stack_of(layers).at {
         let layer: view Layer = layers.mount.layers[index]
         if layer.inventory.left_out.any({ one => std.bytes.starts_with(one, start) && (endings.is_empty() || ends_so(one, endings)) }) { return true }
-        for place in layer.inventory.first_from(start)..layer.inventory.by_lower.len() {
-            let at = layer.inventory.by_lower[place].to_u64()
+        for place in layer.inventory.first_from(start)..layer.inventory.count() {
+            let at = layer.inventory.place(place)
             if !std.bytes.starts_with(layer.inventory.lower(at), start) { break }
-            if layer.inventory.members[at].is_extra && is_asked(layer, at, endings, counting) { return true }
+            if layer.inventory.member(at).is_extra && is_asked(layer, at, endings, counting) { return true }
         }
     }
     false

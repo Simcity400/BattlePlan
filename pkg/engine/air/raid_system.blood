@@ -49,7 +49,7 @@ pub fn RaidSystem.walk(game_state: u64, mut rows: RaidSystemRows, mut tokens: en
 pub fn RaidSystemWalk.refused(why: str) -> RaidSystemWalk { RaidSystemWalk { parents: .Unavailable(why.clone()), instances: .Unavailable(why.clone()), cooldowns: .Unavailable(why.clone()) } }
 
 /// The raids of one country. `kinds` are the kinds that it may plan and, from `row.used_start` on, those that it has used, by the addresses of their definitions.
-pub struct RaidParent { row: engine.world.CountryRaidStatusRow, kinds: Vec<u64>, cooldowns: Vec<CooldownRow>, cooldowns_left_out: u32, pub instances: Vec<u64> }
+pub struct RaidParent { row: engine.world.CountryRaidStatusRow, kinds: Vec<u64>, cooldowns: Vec<CooldownRow>, cooldowns_left_out: u32, pub instances: Vec<u64>, pub instances_refused: Option<str> }
 /// A raid, and the countries that see it.
 pub struct RaidRead { row: RaidInstanceRow, show_for: Vec<u32> }
 /// The definitions of all kinds that these countries name, each once.
@@ -85,6 +85,7 @@ pub fn RaidSystem.join(parents: [Result<RaidParent, engine.memory.Refused>], tok
                 rows.parents.push(engine.world.CountryRaidStatusRow { eligible_start: start, used_start: start + parent.row.used_start, ..parent.row })
                 rows.cooldowns.append_copy(parent.cooldowns.clone())
                 cooldowns_left_out += parent.cooldowns_left_out
+                if why.is_none() { why = parent.instances_refused.clone() }
                 for i in 0..parent.instances.len() {
                     match raids.get_view(parent.instances[i]) {
                         .Some(.Ok(raid)) => {
@@ -136,14 +137,23 @@ pub fn RaidSystem.read_parent(game_state: u64, roster: engine.memory.List, ordin
     let record = Vec.zeroed_u8(engine.world.CountryRaidStatus.PARENT_BYTES)
     engine.world.CountryRaidStatus.copy_parents(roster, ordinal, 1, mut record)?
     let (row, children) = engine.world.CountryRaidStatus.parse_row(record, ordinal, countries)?
-    let parent = RaidParent { row, kinds: [], cooldowns: [], cooldowns_left_out: 0, instances: [] }
+    let parent = RaidParent { row, kinds: [], cooldowns: [], cooldowns_left_out: 0, instances: [], instances_refused: .None }
     push_kinds(children.eligible, mut parent.kinds)?
     parent.row.eligible_len = children.eligible.count.to_u64()
     parent.row.used_start = parent.kinds.len()
     push_kinds(children.used, mut parent.kinds)?
     parent.row.used_len = children.used.count.to_u64()
     push_cooldowns(children.cooldowns, ordinal, mut parent)?
-    children.instances.pointers("raid instance pointer unreadable or null") { _, address => parent.instances.push(address) }?
+    // They cost only the raids. What the country may plan and which targets rest is read already.
+    let .Some(instances) = children.instances else {
+        parent.instances_refused = .Some("raid instance array invalid")
+        return parent
+    }
+    let listed = try instances.pointers("raid instance pointer unreadable or null") { _, address => parent.instances.push(address) }
+    if listed is .Err(refused) {
+        parent.instances.clear()
+        parent.instances_refused = .Some(refused.why.clone())
+    }
     parent
 }
 priv fn push_kinds(kinds: engine.memory.List, mut to: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {

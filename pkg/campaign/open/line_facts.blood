@@ -106,7 +106,7 @@ fn orders_of(on: record.file.Recording, line: record.hour.Line, full: bool, mut 
             }
         }
     }
-    let packets = campaign.content.packets_of(on, line, records[0].records.controls)
+    let packets = campaign.content.packets_of(on, line, record.session.packets_by_branch(records[0].records.controls))
     if !full {
         let .Some(played) = campaign.content.clock_of(on, line, records[0], stop) else { fail Unmade.Stopped }
         on.container.answered(since) catch { why => fail unread(why) }

@@ -43,7 +43,7 @@ priv fn lf_last_opening(works: std.sync.Channel<Work>) -> Option<OpeningAsk> {
     last
 }
 
-priv fn lf_open(mut own: App, path: str, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> Option<(settings.machine.Token, u64)> needs { Drawing, record.file.Reading, std.tasks.Tasks } {
+priv fn lf_open(mut own: App, path: str, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>, role: settings.campaigns.Role = LF_ROLE) -> Option<(settings.machine.Token, u64)> needs { Drawing, record.file.Reading, std.tasks.Tasks } {
     let rec = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new<str, str>() }, record.write.Stop.new()) catch { _ => return .None }
     let _ = own.act(.Open(settings.paths.Path.of(path)))
     let .Some(ask) = lf_last_opening(works) else {
@@ -52,12 +52,12 @@ priv fn lf_open(mut own: App, path: str, works: std.sync.Channel<Work>, orders: 
     }
     let (stops, lists) = (std.sync.Shared.new(Stops.new()), LaneLists.new())
     let q0: Vec<settings.app.AppEvent> = []
-    own.take_piece(Piece { of: LF_ROLE, token: ask.token, what: .Reachable(Reached.of(orders, lists, making, stops)) }, mut q0)
+    own.take_piece(Piece { of: role, token: ask.token, what: .Reachable(Reached.of(orders, lists, making, stops)) }, mut q0)
     lists.close()
     stops.release()
     let about = Box.new(rec.about(campaign.open.ToldByContent {}))
     let line = rec.lines[0].id
-    own.take_piece(Piece { of: LF_ROLE, token: ask.token, what: .Started(CampaignStarted { campaign: move rec, about, line: .Some(line), is_rewritten: false, begun: [] }) }, mut q0)
+    own.take_piece(Piece { of: role, token: ask.token, what: .Started(CampaignStarted { campaign: move rec, about, line: .Some(line), is_rewritten: false, begun: [] }) }, mut q0)
     own.drain(move q0)
     .Some((ask.token, line))
 }
@@ -209,13 +209,26 @@ priv fn lf_case_71(mut own: App, works: std.sync.Channel<Work>, orders: std.sync
     kept_on_drag && cleared_on_refix
 }
 
+/// Two copies of one recording are open, and what a widget of the second one lacked goes to the second one.
+priv fn lf_case_copies(mut own: App, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> bool needs { Drawing, record.file.Reading, std.tasks.Tasks } {
+    let second = settings.campaigns.Role { number: 1 }
+    if lf_open(mut own, LF_FILE, works, orders, making) is .None || lf_open(mut own, "r2.battleplan", works, orders, making, second) is .None { return false }
+    let _ = own.act(.Show(second))
+    let .Some(of) = own.laid_of() else { return false }
+    let is_same_id = own.state.campaigns().shown_in(LF_ROLE) is .Some(first) && first.recording.id.text == of.recording
+    let while_shown = own.place_laid(of)
+    let _ = own.act(.Show(LF_ROLE))
+    is_same_id && while_shown is .Some(_) && while_shown == own.place_of(second) && own.place_laid(of) == while_shown && own.place_laid(LaidOf { role: second, recording: "another" }) is .None
+}
+
 priv fn lf_run_with(which: u32, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>, inbox: Inbox) -> bool needs { Drawing, record.file.Reading, std.tasks.Tasks } {
     let own = lf_app("nowhere", dash.kinds.Kinds.new().built())
     let ok = if which == 1 { lf_case_e639(mut own, works, orders, making) }
         else if which == 2 { lf_case_e632(mut own, works, orders, making) }
         else if which == 3 { lf_case_n121(mut own, inbox, works, orders, making) }
         else if which == 4 { lf_case_e386(mut own, works, orders, making) }
-        else { lf_case_71(mut own, works, orders, making) }
+        else if which == 5 { lf_case_71(mut own, works, orders, making) }
+        else { lf_case_copies(mut own, works, orders, making) }
     own.close()
     ok
 }
@@ -228,13 +241,14 @@ test "look faults in app.turn: E639, E632, N121, 71, and E386" {
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
         let inbox = Inbox.new()
-        let (ok_e639, ok_e632, ok_n121, ok_e386, ok_71) = (false, false, false, false, false)
+        let (ok_e639, ok_e632, ok_n121, ok_e386, ok_71, ok_copies) = (false, false, false, false, false, false)
         provide { LfCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
             ok_e639 = lf_run_with(1, works, orders, making, inbox)
             ok_e632 = lf_run_with(2, works, orders, making, inbox)
             ok_n121 = lf_run_with(3, works, orders, making, inbox)
             ok_e386 = lf_run_with(4, works, orders, making, inbox)
             ok_71 = lf_run_with(5, works, orders, making, inbox)
+            ok_copies = lf_run_with(6, works, orders, making, inbox)
         } }
         inbox.close()
         host.close()
@@ -246,5 +260,6 @@ test "look faults in app.turn: E639, E632, N121, 71, and E386" {
         assert ok_n121
         assert ok_e386
         assert ok_71
+        assert ok_copies
     }
 }

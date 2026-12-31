@@ -14,6 +14,13 @@ fn one_decimal(raw: i64) -> str {
 /// A text of the game with its blanks filled in, or its key where there is none.
 fn filled_text(texts: content.texts.localisation.Localisation, key: str, blanks: [(str, content.texts.localisation.Argument)]) -> str { if texts.localise_with_fallbacks(key, blanks).0 is .Ok(words) { words } else { key.clone() } }
 
+/// Hover titles have their own line break in the host.
+fn header(texts: content.texts.localisation.Localisation, name: str) -> str {
+    if !texts.defines("HEADER") { return coloured("H", name) }
+    let words = filled_text(texts, "HEADER", [("KEY", .Text(name.clone()))])
+    game.text.trim(words).to_owned()
+}
+
 /// What a figure is called, without the colon that some texts end with.
 fn label_of(texts: content.texts.localisation.Localisation, key: str) -> str {
     let words: str = game.text.trim(map.windows.equipment.text_or_key(texts, key)).to_owned()
@@ -27,13 +34,13 @@ fn short_name(texts: content.texts.localisation.Localisation, tag: str, key: str
     let own = "${std.text.ascii_upper_str(tag)}_${key}_short"
     if !tag.is_empty() && texts.defines(own) { return map.windows.equipment.text_or_key(texts, own) }
     let short = "${key}_short"
-    map.windows.equipment.text_or_key(texts, if texts.get(short) is .Some(_) { short } else { key.clone() })
+    map.windows.equipment.text_or_key(texts, if texts.defines(short) { short } else { key.clone() })
 }
 /// The same by its whole name.
 fn country_name(texts: content.texts.localisation.Localisation, tag: str, key: str) -> str {
     let own = "${std.text.ascii_upper_str(tag)}_$key"
     if !tag.is_empty() && texts.defines(own) { return map.windows.equipment.text_or_key(texts, own) }
-    if texts.get(key) is .Some(_) { map.windows.equipment.text_or_key(texts, key) } else { key.clone() }
+    if texts.defines(key) { map.windows.equipment.text_or_key(texts, key) } else { key.clone() }
 }
 /// The name of a template: its own, that of its key, or none.
 fn shown_name(name: Result<str, str>, texts: content.texts.localisation.Localisation) -> str {

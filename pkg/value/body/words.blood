@@ -48,7 +48,7 @@ pub fn Body.text(body: Body, subject: Subject) -> StateText needs { value.missin
         .Unavailable { message } => titled(message)
         .NotOverTime { .. } | .NotShown { .. } => titled(value.missing.BLANK)
         .NotUpToDate { .. } => titled("Analytics Not Up To Date")
-        .UpdatingAnalytics { progress, quiet, .. } => if quiet { nothing() } else { StateText { title: .Some("Waiting For Save Upgrade"), detail: progress.clone(), actions: [], alert: false } }
+        .UpdatingAnalytics { progress, quiet, .. } => if quiet { nothing() } else { StateText { title: .Some("Updating Analytics"), detail: progress.clone(), actions: [], alert: false } }
         .Refused(refusal) => {
             report(subject, refusal.reason, refusal.cause)
             StateText { title: .Some(value.missing.BLANK.clone()), detail: .None, actions: time_actions(subject), alert: false }

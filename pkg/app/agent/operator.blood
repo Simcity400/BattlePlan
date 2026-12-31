@@ -319,15 +319,15 @@ priv fn Operator.wait(mut own: Operator, request: agent.request.Request, asker: 
 priv fn is_met(began: u64) -> std.json.Value needs { std.sys.Clock } { game.json.object([("met", game.json.of_bool(true)), ("waitedSeconds", game.json.of_f64(std.sys.Clock.now().saturating_sub(began).to_f64() / 1e9))]) }
 priv fn Operator.wait_until(mut own: Operator, request: agent.request.Request, asker: Asker, timeout: f64, end: u64) needs { Outside, Frames } fails { agent.Failure } {
     let (shown, gone, for_picture) = (request.text("shown"), request.text("gone"), request.flag("pictured"))
-    let (met_before, had_failed) = (false, false)
+    let (met_before, had_failed, stepped) = (false, false, false)
     // In a window time goes on while it is waited for: the map may be a turn or two behind the playhead then, but not before the hour at which the waiting began.
     let since: Option<i32> = .None
     loop {
         if since is .None && own.seen.sample is .Some(sample) { since = .Some(sample.hour()) }
         let met = if shown is .Some(name) { own.list_nodes()?; own.memory.nodes.any({ node => node.is_visible && node.name == name }) } else if gone is .Some(name) {
             own.list_nodes()?
-            !own.memory.nodes.any({ node => node.name == name })
-        } else if for_picture { own.seen.is_pictured() } else { fail agent.Failure.internal("`app wait` was asked for nothing") }
+            !own.memory.nodes.any({ node => node.is_visible && node.name == name })
+        } else if for_picture { own.seen.is_pictured() && !own.seen.moving.is_turning && (own.place.kind == .Window || !own.seen.moving.is_opening) } else { fail agent.Failure.internal("`app wait` was asked for nothing") }
         if met && (!for_picture || met_before || !own.seen.has_window) { return }
         met_before = met
         if !met && for_picture && own.seen.map_closed() is .Some(why) {
@@ -336,9 +336,10 @@ priv fn Operator.wait_until(mut own: Operator, request: agent.request.Request, a
         let has_failed = for_picture && own.seen.has_failed()
         if has_failed && had_failed { fail agent.Failure.timeout("What is missing has failed, and waiting brings nothing more: ${own.seen.awaited[0].reason ?? own.seen.awaited[0].title}").with_details(game.json.object([("waiting", waiting_json(own.seen.awaited))])) }
         had_failed = has_failed
-        if !met && is_past(end) { fail agent.Failure.timeout("The condition wasn't met within ${agent.registry.shown(timeout)} seconds.").with_details(game.json.object([("waiting", waiting_json(own.seen.awaited))])) }
+        if !met && is_past(end) && (own.only_looks || stepped) { fail agent.Failure.timeout("The condition wasn't met within ${agent.registry.shown(timeout)} seconds.").with_details(game.json.object([("waiting", waiting_json(if for_picture { own.seen.unsettled() } else { own.seen.awaited }))])) }
         own.turn(asker, Turn { seconds: FRAME_SECONDS, look: Look { since } })?
-        own.breathe()?
+        stepped = true
+        if !is_past(end) { own.breathe()? }
     }
 }
 
@@ -534,6 +535,7 @@ priv fn section_named(name: str) -> settings.app.Section fails { agent.Failure }
         "map" => .Map(.Graphics)
         "widgets" => .Widgets
         "key-bindings" | "keybindings" => .KeyBindings
+        "labs" => .Labs
         "about" => .About
         _ => fail agent.Failure.usage("section.unknown", "Settings has no section ${game.text.quoted(name)}.")
     }
@@ -545,12 +547,16 @@ priv fn place_events(now: settings.app.App, place: str) -> Vec<settings.app.AppE
     if place.starts_with("page:") { return [.Go(.Analytics), .Pages(.Show(page_named(now, "${place["page:".len()..]}")?))] }
     if place == "settings" { return [.Go(.Settings(.Folders))] }
     if place.starts_with("settings:") { return [.Go(.Settings(section_named("${place["settings:".len()..]}")?))] }
-    fail agent.Failure.usage("args.invalid", "`app show` takes map, analytics, page:PAGE or settings[:SECTION], not ${game.text.quoted(place)}.")
+    fail agent.Failure.usage("args.invalid", "`app show` takes map, analytics, simulator, page:PAGE or settings[:SECTION], not ${game.text.quoted(place)}.")
 }
 priv fn Operator.show(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
     let now = own.app()?
     let events = place_events(now, request.text("place") ?? "")?
     own.turn(asker, Turn { events: move events })?
+    if own.seen.refused is .Some(why) {
+        if why.message == settings.app.SIMULATOR_OFF { fail agent.Failure.refused("simulator.disabled", why.message) }
+        fail why.clone()
+    }
     let out = own.observed(request, asker, [])?
     let state = own.state(["location", "page"])?
     for key in ["location", "page"] { out.push((key.clone(), game.json.copy_at(state, key))) }

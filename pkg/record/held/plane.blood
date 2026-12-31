@@ -36,6 +36,33 @@ pub fn Era.plane(era: Era, kind: record.file.ColumnKind, hour: i32, listed: Opti
     plane
 }
 
+/// Room for `Era.take_on`, from column to column.
+pub struct StepRoom { hours: Vec<i32> = [], rows: Vec<u32> = [], codes: Vec<u32> = [], text: Vec<u8> = [], every: Vec<u16> = [] }
+/// Takes a plane with a cell for each row to an hour that the era holds: a plane that is right at an earlier hour of it by the cells that changed in between, any other as a whole. Whether `room.rows`
+/// has the rows that may be others now.
+pub fn Era.take_on(era: Era, hour: i32, mut plane: record.file.Plane, mut room: StepRoom) -> bool fails { record.file.Refused } {
+    let from = std.num.max(plane.since, era.first)
+    if from <= hour && from < plane.until && plane.len() == era.rows.to_u64() {
+        if era.changes_between(from, hour, era.rows.to_u64() / 2 + 64, mut room.hours, mut room.rows, mut room.codes) is .Some((since, until)) {
+            for at in 0..room.rows.len() {
+                let code = room.codes[at].to_u64()
+                let state = era.book.state(code)
+                let text: [u8] = if plane.kind == .Bytes && state == .Value { era.book.bytes(code, mut room.text) } else { [] }
+                plane.set(room.rows[at].to_u64(), state, era.book.number(code), text)?
+            }
+            plane.since = since
+            plane.until = until
+            return true
+        }
+    }
+    // Back to an earlier hour the cells are read as a whole, and the changes on the way say which rows are others.
+    let is_told = hour < plane.since && plane.since <= era.last && plane.since < plane.until && plane.len() == era.rows.to_u64() && era.changes_between(hour, plane.since, std.u64.MAX, mut room.hours, mut room.rows, mut room.codes) is .Some(_)
+    plane = era.plane(plane.kind, hour, .None, mut room.every)?
+    is_told
+}
+/// The rows that the last step has touched.
+pub fn StepRoom.touched(room: StepRoom) -> Vec<u32> { room.rows.clone() }
+
 /// The cells that these codes stand for.
 priv fn Book.plane(book: Book, kind: record.file.ColumnKind, codes: [u16]) -> record.file.Plane fails { record.file.Refused } {
     let plane = record.file.Plane.with_capacity(kind, 0)

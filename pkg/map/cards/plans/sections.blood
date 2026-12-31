@@ -23,7 +23,7 @@ fn more_units(plan: record.tables.domains.land.ArmyOrderPlanRow) -> u8 fails { c
 priv struct Share { place: u32, group: u64, from: u64, to: u64 }
 
 /// `refuse` is told why a part is missing. It fails when none of them can be told.
-fn sections_of(plan: record.tables.domains.land.ArmyOrderPlanRow, pairs: [Pair], land: Land, kinds: map.view.ribbons.ArrowTypes, arrow: Option<u32>, rules: map.view.ribbons.OrderDefines, mut refusals: Vec<str>) -> Vec<Section> needs { sys.maths.C } fails { content.Refused } {
+fn sections_of(plan: record.tables.domains.land.ArmyOrderPlanRow, pairs: [Pair], land: Land, kinds: map.view.ribbons.ArrowTypes, arrow: Option<u32>, rules: map.view.ribbons.OrderDefines, mut kept: KeptChains, mut refusals: Vec<str>) -> Vec<Section> needs { sys.maths.C } fails { content.Refused } {
     let unknown = "army-group child inputs unavailable"
     if !(plan.child_fronts is .Value(.Some(_))) { fail map.cards.refused(unknown) }
     let .Value(.Some(inputs)) = plan.child_fronts else { fail map.cards.refused(unknown) }
@@ -34,7 +34,7 @@ fn sections_of(plan: record.tables.domains.land.ArmyOrderPlanRow, pairs: [Pair],
     let out: Vec<Section> = []
     for own in shares {
         if own.from == own.to { continue }
-        let chain = chain_of(pairs[own.from..own.to], land, ChainRules { subdivided: true, smoothing: rules.root_front, more_units: 0, offset: rules.root_front_offset, most_tests: rules.most_tests_order, asks_teeth: kinds.rows[kind.to_u64()].culling != 0 })
+        let chain = kept.of(pairs[own.from..own.to], land, ChainRules { subdivided: true, smoothing: rules.root_front, more_units: 0, offset: rules.root_front_offset, most_tests: rules.most_tests_order, asks_teeth: kinds.rows[kind.to_u64()].culling != 0 })
         out.push(Section { place: own.place, group: own.group, side: chain.side ?? 0, points: chain.points })
     }
     out

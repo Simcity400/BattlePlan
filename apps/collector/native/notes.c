@@ -53,7 +53,7 @@ enum { NOTE_HOOK, NOTE_CALLER, NOTE_ARGUMENTS };
 static u64 cursor(void) {
     if (!near_at) return core_cursor;
     u64 at;
-    __asm__("movq %%gs:(%1), %0" : "=r"(at) : "r"((u64)near_at));
+    __asm__ volatile("movq %%gs:(%1), %0" : "=r"(at) : "r"((u64)near_at) : "memory");
     return at;
 }
 static SRWLOCK pausing = SRWLOCK_INIT;
@@ -62,7 +62,7 @@ static u32 has_due;
 #if defined(_WIN32) && !defined(__clang__)
 static inline u64 read_gs_64(u32 off) {
     u64 v;
-    __asm__("movq %%gs:(%1), %0" : "=r"(v) : "r"((u64)off));
+    __asm__ volatile("movq %%gs:(%1), %0" : "=r"(v) : "r"((u64)off) : "memory");
     return v;
 }
 #endif

@@ -166,8 +166,10 @@ priv fn Shown.write(own: Shown, mut row: map.windows.host.Form, given: DivisionG
     row.text(given.given, "name", own.name)
     row.text(given.given, "cost", own.cost)
     if own.sprite is .Some(sprite) { row.sprite(given.given, "subunit_icon", sprite) } else { row.hide("subunit_icon") }
-    if own.is_special { row.frame("special_forces_icon", 2) } else { row.hide("special_forces_icon") }
-    if own.is_dropped { row.frame("can_paradrop_icon", 2) } else { row.hide("can_paradrop_icon") }
+    if !own.is_group {
+        if own.is_special { row.frame("special_forces_icon", 2) } else { row.hide("special_forces_icon") }
+        if own.is_dropped { row.frame("can_paradrop_icon", 2) } else { row.hide("can_paradrop_icon") }
+    }
     // An entry without a background is hit wherever it is.
     let target: str = if row.element("Background") is .Some(_) { "Background" } else { "" }
     if own.act is .Some(act) { row.press(target, map.windows.host.Press { act: act.clone() }) }

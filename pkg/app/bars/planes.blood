@@ -18,9 +18,9 @@ fn Lit.glow_of(lit: Lit, act: draw.acts.BarAct) -> f32 {
     for own in lit.glow { if own.0 == act { return own.1 } }
     if lit.hovered == .Some(act) { 1.0 } else { 0.0 }
 }
-/// What is on its way. `paused`: from 0 for play to 1 for pause; `filled`: how many steps of speed; `was_speed`: the one before, and how much of it is
+/// What is on its way. `filled`: how many steps of speed; `was_speed`: the one before, and how much of it is
 /// left; `actions`: how clearly the buttons of the page are seen; `line_dim`: how much of the timeline is left.
-struct Going { paused: f32 = 0.0f32, filled: f32 = 0.0f32, was_speed: str = "", speed_left: f32 = 0.0f32, actions: f32 = 1.0f32, line_dim: f32 = 1.0f32, tint: Option<f32> = .None, shown: f32 = 1.0f32 }
+struct Going { filled: f32 = 0.0f32, was_speed: str = "", speed_left: f32 = 0.0f32, actions: f32 = 1.0f32, line_dim: f32 = 1.0f32, tint: Option<f32> = .None, shown: f32 = 1.0f32 }
 
 /// Everything that is read to draw a plane. `is_speed_open`, `is_settings_open`: the menu of that button is open.
 struct Scene { laid: view Laid, model: view Model, lit: view Lit, going: view Going, look: Look, is_on: bool, brand: Option<draw.marks.ArtId>, now: f64, is_speed_open: bool, is_settings_open: bool }
@@ -176,20 +176,12 @@ fn Scene.put_text(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, text: 
 fn Scene.draw_sign(s: Scene, mut out: draw.marks.Out, key: draw.marks.Key, items: Vec<Placed>, at: u64, icon: draw.icons.Icon, ink: Ink) needs { sys.maths.C } {
     let colour = s.shade_of(items, at, ink)
     let rect = s.r(items[at].rect)
-    let act: Option<draw.acts.BarAct> = .None
     if items[at].owner is .Some(of) { if items[of.to_u64()].what is .Control(own, skin) {
-        act = .Some(own)
         if skin.is_pressing && s.lit.pressed == .Some(own) && s.model.can(own, s.is_on) && !s.look.is_reduced {
             let by = s.look.cx.tokens.lens.hover.press_scale
             rect = rect.centred(rect.width() * by, rect.height() * by)
         }
     } }
-    if act == .Some(.Play) && icon is .Play | .Pause {
-        let paused = s.going.paused.clamp(0.0, 1.0)
-        if paused < 1.0 { widget.core.draw_icon(mut out, key.child("play"), rect, .Play, colour.faded(1.0 - paused), s.look.cx) }
-        if paused > 0.0 { widget.core.draw_icon(mut out, key.child("pause"), rect, .Pause, colour.faded(paused), s.look.cx) }
-        return
-    }
     widget.core.draw_icon(mut out, key, rect, icon, colour, s.look.cx)
 }
 /// A line on whole pixels at the lower or the right edge of its box.

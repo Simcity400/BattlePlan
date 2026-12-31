@@ -1,0 +1,210 @@
+namespace map.hour
+
+priv const LONG: i32 = 400
+/// So low a price for a byte that nearly everything that is read by the hour becomes a page.
+priv const EAGER: record.write.Shares = record.write.Shares { kappa: 10, states: 1_000, grown: 1_000, ..record.write.SHARES }
+
+/// A finished run of states, each of whose columns changes at a pace of its own, laid out in pages. Every nine hours a row comes, with a lower key than those before, and the oldest ones go one by one.
+priv fn write_pages() needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError, record.file.Refused, record.file.NotOpened } {
+    let writer = record.write.Writer.create(std.sys.Fs.open("plain", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(0, record.file.RunStart { first: BEGAN, ..record.file.RunStart.nowhere() })?
+    let table = record.tables.Table.States
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 0)]
+    for at in 0..table.columns().len() { fields.push((.Value(at.to_u16()), if table.column_kind(at) == .Some(.Bytes) { .Bytes } else { .Number }, 0)) }
+    let _ = writer.declare(run, record.write.table_of(.Recorded(table.id()), .State, fields))?
+    // A table beside it that a memory may hold alone.
+    let _ = writer.declare(run, record.write.table_of(.Recorded(record.tables.Table.id(.Divisions)), .State, [(.Alive, .Number, 0), (.Value(0), .Number, 0)]))?
+    let rows: Vec<u32> = []
+    for hour in BEGAN..BEGAN + LONG {
+        let passed = (hour - BEGAN).to_u64()
+        if passed % 50 == 0 {
+            let row = writer.runs[run].states[1].born(record.file.Key { high: 0, low: passed + 1 })?
+            writer.runs[run].states[1].set(row, 0, .Number(passed.to_i64()))?
+        }
+        if passed % 9 == 0 { for _ in 0..if passed == 0 { 120u64 } else { 1 } { rows.push(writer.runs[run].states[0].born(record.file.Key { high: 0, low: 9_000 - rows.len() })?) } }
+        if passed % 31 == 30 { writer.runs[run].states[0].died(rows[passed / 31])? }
+        for i in 40..rows.len() {
+            for at in 0..table.columns().len() {
+                let turn = passed + i + at
+                if passed != 0 && turn % (3 + 5 * at) != 0 { continue }
+                let cell: record.write.Cell = if table.column_kind(at) == .Some(.Bytes) { .Bytes(std.bytes.of_str("state $i on day ${passed / 24}, with ${turn % 7} of whatever it is that this column tells")) } else { .Number((turn * 37).to_i64()) }
+                writer.runs[run].states[0].set(rows[i], at.to_u16(), cell)?
+            }
+        }
+        writer.end_hour(run, hour)?
+    }
+    writer.finish_run(0, [])?
+    in_pages("plain")?
+}
+/// The recording laid out in pages, as `r`.
+priv fn in_pages(path: str) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused, record.file.NotOpened } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let _ = record.write.treat(container, std.sys.Fs.open("r", .ReadWriteCreate)?, [], [], [], EAGER, record.write.Stop.new())?
+}
+priv fn at_run(hour: i32) -> Moment { Moment { at: record.file.RunHour { run: 0, hour }, read_from: BEGAN } }
+/// How many columns of the hour came as pages.
+priv fn paged(columns: HourColumns) -> u64 {
+    let count: u64 = 0
+    for column in columns.columns { if column.is_read && column.own_of is .Some(key) && key.chapter >= 0x8000_0000 { count += 1 } }
+    count
+}
+
+test "an hour out of pages is the hour that the file holds, whatever the memory has of it" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_pages()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let (even, odd) = halves(wanted)
+        // One of these has some of the table's columns, so the rows are the memory's.
+        let rows_alone = Wanted.nothing()
+        rows_alone.table(.States)
+        let (most, told): (u64, u64) = (0, 0)
+        for held in [Wanted.nothing(), rows_alone.clone(), even, odd, wanted.clone()] {
+            let history = History.fill(on, held, wanted, FAR_SHARE)
+            let (pair, chosen) = (Pair.of(history, wanted), HourColumns.of(history, wanted).choose(wanted))
+            let is_first = true
+            for hour in [BEGAN, BEGAN + 7, BEGAN + 8, BEGAN + 7, BEGAN + 7, BEGAN + 300, BEGAN + 301, BEGAN + LONG - 1, BEGAN + 1] {
+                let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run: 0, first: BEGAN, last: BEGAN + LONG - 1, read_from: BEGAN, began: BEGAN }], joins: [], gaps: [], live: false }
+                pair.go(on, history, Near.nothing(), line, hour, chosen)?
+                let cells: u64 = 0
+                assert pair.shown.has(chosen) && pair.shown.differences(history, on, chosen, mut cells) == [] && cells > 0
+                most = std.num.max(most, paged(pair.shown))
+                // What is said to differ from the hour before is what a look at every cell finds.
+                if !is_first {
+                    let differs: Vec<Differs> = []
+                    pair.differ(history, chosen, mut differs)
+                    told += check_told(pair.spare.look(history), pair.shown.look(history), wanted, differs)?
+                }
+                is_first = false
+                // Another reader of the hour, with a table that he had read already.
+                let own = HourColumns.of(history, wanted)
+                let first = own.choose(rows_alone)
+                show(on, history, Near.nothing(), at_run(hour), first, mut own)
+                show(on, history, Near.nothing(), at_run(hour), chosen, mut own)
+                assert own.differences(history, on, chosen, mut cells) == []
+            }
+        }
+        assert most > 3 && told > 0
+    }
+}
+
+test "the rows of a page come as the hour counts them, in every chapter and where nobody knows the run" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_pages()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (wanted, rows_alone) = (every_column(on), Wanted.nothing())
+        rows_alone.table(.States)
+        let history = History.begun(on, rows_alone, wanted, FAR_SHARE)
+        history.cut_weight = 1_000
+        assert history.take(history.follow(on)) && history.chapters.len() > 1
+        let plain = History.nothing()
+        for (is_known, held) in [(true, history), (false, plain)] {
+            let shown = HourColumns.of(held, wanted)
+            let chosen = shown.choose(wanted)
+            for hour in [BEGAN, BEGAN + 7, BEGAN + 95, BEGAN + LONG - 1, BEGAN + 205, BEGAN + 204] {
+                let cells: u64 = 0
+                // As if the hour before had been one of a chapter with few rows.
+                if !is_known {
+                    shown.tables[0].count = 1
+                    shown.tables[0].counted_in = .Some(0)
+                }
+                show(on, held, Near.nothing(), at_run(hour), chosen, mut shown)
+                assert paged(shown) > 0 && shown.differences(held, on, chosen, mut cells) == [] && cells > 0
+                let table = shown.look(held).known(.States)?
+                for at in shown.tables[0].from..shown.tables[0].to { if shown.look(held).numbers_of(at).coded() is .Some(coded) { assert coded.codes.len() == table.count } }
+            }
+        }
+    }
+}
+
+test "whoever asks for the shown hour once more keeps the rows of a table that the memory doesn't know" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_pages()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (wanted, others) = (every_column(on), Wanted.nothing())
+        others.add(record.file.Column { table: .Recorded(record.tables.Table.id(.Divisions)), field: .Value(0) })
+        let history = History.fill(on, others, others, FAR_SHARE)
+        assert history.chapters.len() > 0
+        assert !history.rows.has(.Recorded(record.tables.Table.id(.States)))
+        let shown = HourColumns.of(history, wanted)
+        let chosen = shown.choose(wanted)
+        for hour in [BEGAN + 7, BEGAN + 300] {
+            let cells: u64 = 0
+            show(on, history, Near.nothing(), at_run(hour), chosen, mut shown)
+            let counts: Vec<u64> = [table.count for table in shown.tables]
+            assert paged(shown) > 0 && counts.any({ count => count > 100 })
+            show(on, history, Near.nothing(), at_run(hour), chosen, mut shown)
+            let again: Vec<u64> = [table.count for table in shown.tables]
+            assert again == counts && shown.differences(history, on, chosen, mut cells) == [] && cells > 0
+        }
+    }
+}
+
+test "a column that the run doesn't have is answered as well when nothing else of its table is left to read" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_pages()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (rows_alone, unknown) = (Wanted.nothing(), Wanted.nothing())
+        rows_alone.table(.States)
+        unknown.add(record.file.Column { table: .Recorded(record.tables.Table.id(.States)), field: .Value(900) })
+        let (all, plain) = (rows_alone.clone(), History.nothing())
+        all.add_all(unknown)
+        let shown = HourColumns.of(plain, all)
+        let first = shown.choose(rows_alone)
+        show(on, plain, Near.nothing(), at_run(BEGAN + 7), first, mut shown)
+        let (count, chosen) = (shown.tables[0].count, shown.choose(unknown))
+        assert !shown.has(chosen)
+        show(on, plain, Near.nothing(), at_run(BEGAN + 7), chosen, mut shown)
+        assert shown.has(chosen) && shown.tables[0].count == count
+    }
+}
+
+test "a table with a damaged page is refused by name, and the columns that others read of it as well" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_pages()?
+        let (whole, extent) = (std.sys.Fs.read("r")?, place_of_page()?)
+        let broken = whole.clone()
+        broken[extent.offset + extent.stored.to_u64() / 2] ^= 0x55
+        std.sys.Fs.write("r", broken)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (wanted, plain) = (every_column(on), History.nothing())
+        let shown = HourColumns.of(plain, wanted)
+        let chosen = shown.choose(wanted)
+        show(on, plain, Near.nothing(), at_run(BEGAN + 300), chosen, mut shown)
+        let cells: u64 = 0
+        assert (try shown.look(plain).known(.States)) is .Err(_) && shown.differences(plain, on, chosen, mut cells) == []
+    }
+}
+/// Where the page of the owners lies.
+priv fn place_of_page() -> record.file.Extent needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened, record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    defer on.close()
+    let column = column(.States, "owner")
+    let .Some(run) = on.run(0) else { return record.file.Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 } }
+    if run.directory.table(column.table) is .Some(table) && table.column(column.field) is .Some(held) && on.container.epoch_at(held, run.directory.first, BEGAN + 300, mut unpacker)? is .Some(place) { return place.parts[0].section.extent }
+    record.file.Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 }
+}

@@ -31,6 +31,7 @@ pub enum AppEvent {
     @game.json.Serde(fields: true) ChooseJoin(JoinChosen)
     Header(settings.campaigns.Role, settings.campaigns.HeaderEvent)
     Map(settings.map.MapSurface, settings.map.MapEvent)
+    Start(StartEvent)
     PopOut(settings.map.PopOutEvent)
     /// The map goes into this widget.
     MapHere(settings.pages.PlacementId)
@@ -38,6 +39,7 @@ pub enum AppEvent {
     Files(FilesEvent)
     Library(settings.library.LibraryEvent)
     Edits(settings.library.EditsEvent)
+    Upgrades(settings.library.UpgradesEvent)
     Note(settings.campaigns.NoteEdit)
     NotesWrite(settings.machine.SaveEvent)
     Playback(settings.play.PlaybackEvent)
@@ -95,6 +97,7 @@ fn AppEvent.counts_while_leaving(event: AppEvent) -> bool {
         .Files(own) => own.reply().is_some()
         .Library(own) => own.reply().is_some()
         .Edits(own) => own.reply().is_some()
+        .Upgrades(own) => own.reply().is_some()
         .NotesWrite(own) => own.reply().is_some()
         .LayoutsWrite(own) => own.reply().is_some()
         .SettingsWrite(own) => own.reply().is_some()
@@ -110,10 +113,10 @@ pub fn AppEvent.area(event: AppEvent) -> str {
         .Go(_) => "navigation"
         .Load(_) | .Open(_) | .Launch(_) | .Show(_) | .Campaign(_, _) | .ChooseJoin(_) => "campaign"
         .Header(_, _) => "header country"
-        .Map(_, _) | .PopOut(_) | .MapHere(_) => "map"
+        .Map(_, _) | .Start(_) | .PopOut(_) | .MapHere(_) => "map"
         .Notice(_) => "notices"
         .Files(_) => "appearance files"
-        .Library(_) | .Edits(_) => "library"
+        .Library(_) | .Edits(_) | .Upgrades(_) => "library"
         .Note(_) | .NotesWrite(_) => "campaign notes"
         .Playback(_) | .Speeds(_) => "playback"
         .Pages(_) | .LayoutsWrite(_) => "pages"
@@ -146,6 +149,7 @@ pub enum AppEffect {
     Files(FilesEffect)
     Library(settings.library.LibraryEffect)
     Edits(settings.library.RunJob)
+    Upgrade(settings.library.UpgradeEffect)
     Notes(settings.machine.Write<settings.campaigns.CampaignNotes>)
     Layouts(settings.machine.Write<settings.pages.PagesDocument>)
     Settings(settings.machine.Write<settings.choices.Settings>)
@@ -157,5 +161,7 @@ pub enum AppEffect {
     FollowInstall
     RetryArt
     Simulator(settings.simulator.SimulatorEffect)
+    ReadBattles(settings.machine.Token)
+    CloseSimulator(settings.machine.Token)
     Exit
 }

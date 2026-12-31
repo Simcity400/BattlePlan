@@ -47,9 +47,9 @@ pub enum SessionEnd {
 /// `completed.json` or `waiting.json`.
 pub fn SessionEnd.file_name(ended: SessionEnd) -> str { match ended { .Completed => "completed.json", .Waiting => "waiting.json" } }
 
-/// Writes that record, after every discard that was noted has been carried out.
+/// Waiting records decisions before each campaign is settled. Only completion requires every discard to have succeeded.
 pub fn write_session_end(places: Places, ended: SessionEnd, value: std.json.Value) needs { publish.Outside } fails { publish.Failed } {
-    reconcile_session(places)?
+    if ended is .Completed { reconcile_session(places)? }
     write_json(sys.files.join(places.session, ended.file_name()), value)?
 }
 
@@ -57,7 +57,7 @@ pub fn write_session_end(places: Places, ended: SessionEnd, value: std.json.Valu
 fn failure(path: str, why: str) -> publish.Failed { publish.Failed { why: "$path: $why" } }
 
 /// The same about a file that the system refused, in its own words.
-fn refused(path: str, error: std.sys.IoError) -> publish.Failed needs { sys.files.Native } { failure(path, sys.files.why_unreadable(path) ?? std.text.show(error)) }
+fn refused(path: str, error: std.sys.IoError) -> publish.Failed needs { sys.files.Native } { failure(path, sys.files.why_refused(path, error) ?? std.text.show(error)) }
 
 /// Whether it is a file, or leads to one.
 fn is_file(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(there) && there.kind == .File }
@@ -93,6 +93,18 @@ pub fn write_json(path: str, value: std.json.Value) needs { publish.Outside } fa
 
 /// The recording of a campaign, saved or not. Two are refused, one here and one there: nobody could say which goes on.
 pub fn locate(recordings: str, campaign: str) -> Option<str> needs { publish.Outside } fails { publish.Failed } {
+    let found = located(recordings, campaign)?
+    if found.is_some() { return found }
+    // On Windows an updated recording gets its name in two steps. Whoever looked in between, or looks behind a power cut there, would begin a second file for the campaign. The folder may
+    // have been read before the second step, so it is read once more in any case.
+    let folders: [str; 2] = [recordings.clone(), record.settings.unsaved_folder(recordings)]
+    for folder in folders { if publish.live.nameless(folder) is .Some(_) { publish.live.clear_upgrades(folder) } }
+    let again = located(recordings, campaign)?
+    if again.is_some() { return again }
+    for folder in folders { if publish.live.nameless(folder) is .Some(path) { fail failure(path, "a recording that was being updated has no name of its own yet, and another program holds it; nothing is recorded into a second file") } }
+    .None
+}
+priv fn located(recordings: str, campaign: str) -> Option<str> needs { publish.Outside } fails { publish.Failed } {
     let unsaved = record.settings.unsaved_recording(recordings, campaign) catch { why => fail failure(recordings, why.why) }
     let saved = record.settings.recording_of(recordings, campaign) catch { why => fail failure(recordings, why.why) }
     if unsaved is .Some(waiting) && saved is .Some(own) { fail failure(own, "a recording of this campaign is here while hours of it wait in $waiting; move one of them away") }

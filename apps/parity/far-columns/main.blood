@@ -1,0 +1,274 @@
+/// `far_columns RECORDING HOUR..`: for every column that the map wants, who reads it by `record.layout`, and what the epoch that holds each hour takes: raw bytes and changes, whole and up to that hour.
+namespace far_columns
+
+priv const LIMITS: map.layers.run.Limits = map.layers.run.Limits {
+    counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+    bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+    names: 260.0f32, snow_grade: 700.0f32
+}
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    provide { std.tasks.PoolTasks, codec.zstd.Library, std.Unsafe } {
+        let unpacker = record.file.Unpacker.open()
+        let opened = try record.file.Recording.open_runs(args[0], .Today, mut unpacker)
+        match move opened {
+            .Err(_) => {}
+            .Ok(on) => {
+                on.hold_epochs()
+                choose(on, args, mut unpacker)
+                on.close()
+            }
+        }
+        unpacker.close()
+    }
+    0u8
+}
+priv fn asked() -> map.hour.Wanted {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    map.layers.run.LayerSet.of(options, map.layers.run.Heights { height: 150.0f32, target: .None }, LIMITS).wanted(.Every)
+}
+priv fn reader_word(reader: record.layout.Reader) -> str { match reader { .Map => "map", .Page => "page", .Both => "both", .Nobody => "nobody" } }
+priv fn tell(on: record.file.Recording, args: Vec<str>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.sys.Stdio } {
+    for wanted in asked().tables {
+        let .Recorded(id) = wanted.table else { continue }
+        let name: str = if record.tables.Table.of(id) is .Some(known) { "${known.name()}" } else { "$id" }
+        for field in wanted.fields {
+            let word = reader_word(record.layout.reader_of(record.file.Column { table: wanted.table, field }))
+            let number: str = if field is .Value(at) { "$at" } else { "-" }
+            for text in args[1..] {
+                let hour = (try std.num.parse_u64(text)).ok() ?? 0
+                for run in on.runs {
+                    if hour.to_i32() < run.directory.first || hour.to_i32() > run.directory.through { continue }
+                    let .Some(table) = run.directory.table(wanted.table) else { continue }
+                    let .Some(column) = table.column(field) else { continue }
+                    if move (try on.container.epoch_at(column, run.directory.first, hour.to_i32(), mut unpacker)) is .Ok(.Some(place)) {
+                        let (whole, until): (u64, u64) = (0, 0)
+                        for part in place.parts {
+                            whole += part.section.extent.raw.to_u64()
+                            if part.after <= hour.to_i32() { until += part.section.extent.raw.to_u64() }
+                        }
+                        std.sys.Stdio.eprintln("$name\t$number\t$word\t$hour\t${run.directory.run}\t$whole\t$until\t${place.entry.changes}\t${place.entry.first}\t${place.entry.last}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the marks of battles follow, over the 600 hours before each: every epoch that touches them.
+priv fn back(on: record.file.Recording, args: Vec<str>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.sys.Stdio } {
+    for table_ in [record.tables.Table.LandCombats, .LandCombatSides, .NavalCombats, .NavalCombatDetails, .NavalCombatParticipants, .NavalCombatShips, .TaskForces] {
+        for text in args[2..] {
+            let hour = ((try std.num.parse_u64(text)).ok() ?? 0).to_i32()
+            for run in on.runs {
+                if hour < run.directory.first || hour > run.directory.through { continue }
+                let .Some(table) = run.directory.table(.Recorded(table_.id())) else { continue }
+                for column in table.columns {
+                    if column.field == .Slot { continue }
+                    let (epochs, raw, changes, at, stop): (u64, u64, u64, i32, i32) = (0, 0, 0, hour, std.num.max(run.directory.first, hour - 600))
+                    while at >= stop {
+                        let found = try on.container.epoch_at(column, run.directory.first, at, mut unpacker)
+                        let .Ok(.Some(place)) = found else { break }
+                        epochs += 1
+                        changes += place.entry.changes.to_u64()
+                        for part in place.parts { raw += part.section.extent.raw.to_u64() }
+                        at = place.entry.first - 1
+                    }
+                    let number: str = match column.field { .Value(own) => "$own", .Alive => "alive", _ => "read" }
+                    std.sys.Stdio.eprintln("${table_.name()}\t$number\t${reader_word(record.layout.reader_of(record.file.Column { table: .Recorded(table_.id()), field: column.field }))}\t$hour\t$epochs\t$raw\t$changes")
+                }
+            }
+        }
+    }
+}
+
+/// The marks of battles at each hour, worked out from nothing as at a click, and the steps of their tables over the 600 hours before.
+priv fn marks(on: record.file.Recording, args: Vec<str>) needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
+    for text in args[2..] {
+        let hour = ((try std.num.parse_u64(text)).ok() ?? 0).to_i32()
+        for run in on.runs {
+            if hour < run.directory.first || hour > run.directory.through { continue }
+            for turn in 0..2u32 {
+                let (known, began) = (map.reads.BattleMarks.none(), std.perf.now_ns())
+                let at = record.file.RunHour { run: run.directory.run, hour }
+                if known.next(on, at, hour) is .Some(due) {
+                    let _ = known.follow(on, due, { => true })
+                    if turn == 1 { std.sys.Stdio.eprintln("$hour run ${run.directory.run} marks ${(std.perf.now_ns() - began) / 1_000} us") }
+                }
+            }
+            if args[1] == "walk" { continue }
+            for table in [record.tables.Table.LandCombats, .LandCombatSides, .NavalCombats, .NavalCombatDetails, .NavalCombatParticipants, .NavalCombatShips, .TaskForces] {
+                let .Some(own) = run.directory.table(.Recorded(table.id())) else { continue }
+                let fields: Vec<record.file.Field> = [column.field for column in own.columns if column.field is .Value(_)]
+                let began = std.perf.now_ns()
+                let made = record.hour.steps(on, record.hour.Kept.nothing(), [record.hour.Wish { table: .Recorded(table.id()), fields, rows: .All }], run.directory.run, std.num.max(run.directory.first, hour - 600), hour)
+                let word: str = match made[0].start.standing { .Complete => "complete", .Unreadable(damage) => "UNREADABLE (${if damage.epoch is .Some(epoch) { "$epoch" } else { "-" }}: ${if damage.why is .Some(why) { why.text() } else { "no reason" }})", _ => "other" }
+                let count: u64 = made[0].alive.steps.len()
+                for column in made[0].columns { count += column.steps.len() }
+                std.sys.Stdio.eprintln("   ${table.name()}: $word, through ${made[0].through - hour}, $count steps, ${(std.perf.now_ns() - began) / 1_000} us")
+            }
+        }
+    }
+}
+
+/// For every table that the marks need: at how many of the 600 hours the steps don't lead on, and what reading the table at one hour takes.
+priv fn drops(on: record.file.Recording, args: Vec<str>) needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
+    for text in args[2..] {
+        let hour = ((try std.num.parse_u64(text)).ok() ?? 0).to_i32()
+        for run in on.runs {
+            if hour < run.directory.first || hour > run.directory.through { continue }
+            let from = std.num.max(run.directory.first, hour - 600)
+            for table in [record.tables.Table.LandCombats, .LandCombatSides, .NavalCombats, .NavalCombatDetails, .NavalCombatParticipants, .NavalCombatShips, .TaskForces, .CountryLinks, .LocalPlayer, .Players, .HumanControllers, .FactionMembers, .WarRelations, .Subjects, .CountryCounterInputs, .ReservedCountryNaming, .CombatEngagementRefreshes] {
+                let .Some(own) = run.directory.table(.Recorded(table.id())) else { continue }
+                if own.shape != .State { continue }
+                let fields: Vec<record.file.Field> = [column.field for column in own.columns if column.field is .Value(_)]
+                let wish = record.hour.Wish { table: .Recorded(table.id()), fields, rows: .All }
+                let kept = record.hour.Kept.nothing()
+                let made = record.hour.steps(on, kept, [wish.clone()], run.directory.run, from, hour)
+                let (planes, lost, spent) = (made[0].start.clone(), 0u64, 0u64)
+                for at in from + 1..hour + 1 {
+                    let moved = record.hour.Moved.nothing()
+                    if planes.held.holds(at) || planes.step(made[0], at, mut moved) { continue }
+                    lost += 1
+                    let began = std.perf.now_ns()
+                    for own in move record.hour.read(on, kept, [wish.clone()], [record.file.RunHour { run: run.directory.run, hour: at }]) { planes = move own }
+                    spent += std.perf.now_ns() - began
+                }
+                std.sys.Stdio.eprintln("$hour ${table.name()}\t$lost\t${if lost == 0 { 0u64 } else { spent / lost / 1_000 }}\t${own.refresh is .Hourly}")
+            }
+        }
+    }
+}
+
+/// How the standing of the game's looks at battles goes on over the 600 hours before each.
+priv fn stands(on: record.file.Recording, args: Vec<str>) needs { std.sys.Stdio } {
+    for text in args[2..] {
+        let hour = ((try std.num.parse_u64(text)).ok() ?? 0).to_i32()
+        for run in on.runs {
+            if hour < run.directory.first || hour > run.directory.through { continue }
+            let .Some(own) = run.directory.table(.Recorded(record.tables.Table.CombatEngagementRefreshes.id())) else { continue }
+            let said: Vec<str> = []
+            for held in own.standings { if held.from > hour - 600 && held.from <= hour { said.push("${hour - held.from}${match held.standing { .Complete => "c", .Truncated { missing } => "t$missing", _ => "-" }}") } }
+            std.sys.Stdio.eprintln("$hour run ${run.directory.run}: ${own.standings.len()} in the run, ${said.len()} here, keys ${own.keys}: ${std.text.join(said, " ")}")
+        }
+    }
+}
+
+priv fn choose(on: record.file.Recording, args: Vec<str>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
+    match args[1] {
+        "stands" => stands(on, args)
+        "rows" => some_rows(on, args)
+        "drops" => drops(on, args)
+        "marks" | "walk" => marks(on, args)
+        "back" => back(on, args, mut unpacker)
+        "show" => show(on, args)
+        "runs" => runs(on)
+        "tables" => tables(on, args)
+        _ => tell(on, args, mut unpacker)
+    }
+}
+
+/// Whether the steps of some rows alone are told, for the first tenth of each table and for its last.
+priv fn some_rows(on: record.file.Recording, args: Vec<str>) needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
+    for text in args[2..] {
+        let hour = ((try std.num.parse_u64(text)).ok() ?? 0).to_i32()
+        for run in on.runs {
+            if hour < run.directory.first || hour > run.directory.through { continue }
+            for own in run.directory.tables {
+                let .Recorded(id) = own.table else { continue }
+                if own.shape != .State || own.keys < 20 { continue }
+                let fields: Vec<record.file.Field> = [column.field for column in own.columns if column.field is .Value(_)]
+                for is_last in [false, true] {
+                    let count = own.keys / 10
+                    let begins = if is_last { own.keys - count } else { 0 }
+                    let wish = record.hour.Wish { table: own.table, fields: fields.clone(), rows: .Rows([begins + at for at in 0..count]) }
+                    let made = record.hour.steps(on, record.hour.Kept.nothing(), [wish], run.directory.run, std.num.max(run.directory.first, hour - 600), hour)
+                    if made[0].start.standing is .Unreadable(damage) {
+                        let name: str = if record.tables.Table.of(id) is .Some(known) { "${known.name()}" } else { "$id" }
+                        std.sys.Stdio.eprintln("$hour $name of ${own.keys} rows, ${if is_last { "last" } else { "first" }} tenth: ${if damage.why is .Some(why) { why.text() } else { "no reason" }}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn moment_of(on: record.file.Recording, text: str) -> Option<map.hour.Moment> {
+    let hour = ((try std.num.parse_u64(text)).ok() ?? 0).to_i32()
+    for run in on.runs { if run.directory.first <= hour && hour <= run.directory.through { return .Some(map.hour.Moment { at: record.file.RunHour { run: run.directory.run, hour }, read_from: run.directory.first }) } }
+    .None
+}
+/// `show FIRST HOUR..`: the whole hour of the map at each of them, as a far click reads it behind a first picture at FIRST: microseconds, twice, one round behind the other.
+priv fn show(on: record.file.Recording, args: Vec<str>) needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(first) = moment_of(on, args[2]) else { return }
+    let wanted = asked()
+    let (history, columns) = map.hour.History.at_first(on, wanted, first)
+    let chosen = columns.choose(wanted)
+    for round in 0..2u32 {
+        let said: Vec<str> = []
+        let sum: u64 = 0
+        for text in args[3..] {
+            let .Some(moment) = moment_of(on, text) else { continue }
+            let began = std.perf.now_ns()
+            map.hour.show(on, history, map.hour.Near.nothing(), moment, chosen, mut columns)
+            let took = (std.perf.now_ns() - began) / 1_000
+            sum += took
+            said.push("$took")
+        }
+        std.sys.Stdio.eprintln("round $round: ${chosen.count()} columns, sum $sum us: ${std.text.join(said, " ")}")
+    }
+}
+/// The same table by table: what each takes at all these hours together, the lesser of two rounds.
+priv fn tables(on: record.file.Recording, args: Vec<str>) needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(first) = moment_of(on, args[2]) else { return }
+    for one in asked().tables {
+        let .Recorded(id) = one.table else { continue }
+        for looks in [false, true] {
+            let wanted = map.hour.Wanted.nothing()
+            if !looks { wanted.add(record.file.Column { table: one.table, field: .Alive }) }
+            for field in one.fields { if (record.looks.Look.of(record.file.Column { table: one.table, field }) is .Some(_)) == looks { wanted.add(record.file.Column { table: one.table, field }) } }
+            if wanted.tables.is_empty() { continue }
+            let (history, columns) = map.hour.History.at_first(on, wanted, first)
+            let chosen = columns.choose(wanted)
+            let least = std.u64.MAX
+            for _ in 0..2u32 {
+                let began = std.perf.now_ns()
+                for text in args[3..] { if moment_of(on, text) is .Some(moment) { map.hour.show(on, history, map.hour.Near.nothing(), moment, chosen, mut columns) } }
+                least = std.num.min(least, (std.perf.now_ns() - began) / 1_000)
+            }
+            let name: str = if record.tables.Table.of(id) is .Some(known) { "${known.name()}" } else { "$id" }
+            std.sys.Stdio.eprintln("$name${if looks { " LOOKS" } else { "" }}\t${chosen.count()}\t$least")
+        }
+    }
+}
+
+/// What a view reads once for every run it comes to: the notes, and the keys of the map's tables. Microseconds, bytes in the file and unpacked.
+priv fn runs(on: record.file.Recording) needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
+    let wanted = asked()
+    for run in on.runs {
+        for turn in 0..2u32 {
+            let began = std.perf.now_ns()
+            let _ = try on.read_marks_parallel(run)
+            let (notes, blocks, stored, raw, rows, most) = (std.perf.now_ns() - began, 0u64, 0u64, 0u64, 0u64, (0u64, "none"))
+            began = std.perf.now_ns()
+            for one in wanted.tables {
+                let .Some(held) = run.directory.table(one.table) else { continue }
+                let own = std.perf.now_ns()
+                let _ = try on.keys_of(record.hour.Kept.nothing(), held)
+                let took = (std.perf.now_ns() - own) / 1_000
+                if took > most.0 { most = (took, "${if one.table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { "${known.name()}" } else { "?" }} ${held.keys} keys ${held.key_blocks.len()} blocks") }
+                for block in held.key_blocks {
+                    blocks += 1
+                    stored += block.section.extent.stored.to_u64()
+                    raw += block.section.extent.raw.to_u64()
+                    rows += block.count.to_u64()
+                }
+            }
+            if turn == 1 { std.sys.Stdio.eprintln("run ${run.directory.run} ${run.directory.first}..${run.directory.through}: notes ${notes / 1_000} us, keys ${(std.perf.now_ns() - began) / 1_000} us: $rows keys in $blocks blocks, $stored bytes, $raw unpacked; dearest ${most.0} us ${most.1}") }
+        }
+    }
+}

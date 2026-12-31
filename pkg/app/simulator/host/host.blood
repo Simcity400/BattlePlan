@@ -55,6 +55,8 @@ pub struct Host {
     priv windows: Mutex<Vec<WindowWork>>
     priv loans: Loans
     priv is_over: Atomic<bool>
+    /// Disabled during a read or an hour. Jobs at or below this token cannot put data back.
+    priv retired: Atomic<u64>
 }
 /// `token`: of the `Read` that made it. `role`: whose files its pictures come from; none: the installed game's.
 linear struct KeptBench { token: settings.machine.Token, role: Option<settings.campaigns.Role>, bench: Shared<Bench> }
@@ -74,7 +76,7 @@ pub fn Host.new() -> Host {
     Host {
         workers: simulator.fights.Workers.new(), benches: Mutex.new<Vec<KeptBench>>(Vec.new_linear<KeptBench>()), texts: Mutex.new<Vec<KeptTexts>>([]), words: Mutex.new<Vec<KeptWords>>(Vec.new_linear<KeptWords>()), stager: std.sync.Semaphore.new(1), keys: Mutex.new<Vec<KeptKeys>>([])
         centres: Mutex.new<Vec<KeptCentres>>([]), running: Mutex.new<Vec<Running>>(Vec.new_linear<Running>()), reports: Mutex.new<Vec<KeptReport>>(Vec.new_linear<KeptReport>())
-        stages: Mutex.new<Vec<Staging>>(Vec.new_linear<Staging>()), windows: Mutex.new<Vec<WindowWork>>(Vec.new_linear<WindowWork>()), loans: Loans.new(), is_over: Atomic.new(false)
+        stages: Mutex.new<Vec<Staging>>(Vec.new_linear<Staging>()), windows: Mutex.new<Vec<WindowWork>>(Vec.new_linear<WindowWork>()), loans: Loans.new(), is_over: Atomic.new(false), retired: Atomic.new(0u64)
     }
 }
 /// After all tasks have ended.
@@ -173,12 +175,18 @@ fn Host.keep_texts(host: Host, token: settings.machine.Token, move texts: Texts,
     let oldest = host.lab_number() ?? 0
     let held = KeptWords { token, words: Vec.new_linear(), why: texts.why.clone() }
     for one in move words { held.words.push_linear(Shared.new(one)) }
-    let gone = host.words.with { mut all => with_newer_words(mut all, move held, oldest) }
+    let gone = host.words.with { mut all =>
+        if host.retired(token.number) {
+            let old = Vec.new_linear<KeptWords>()
+            old.push_linear(move held)
+            old
+        } else { with_newer_words(mut all, move held, oldest) }
+    }
     for one in move gone { one.release() }
     let next: Vec<KeptTexts> = [KeptTexts { token, texts }]
     host.texts.with { mut all =>
         all.retain({ one => one.token.number >= oldest })
-        all.append_move(std.mem.take(mut next))
+        if !host.retired(token.number) { all.append_move(std.mem.take(mut next)) }
     }
 }
 /// Answers those that go.
@@ -197,7 +205,11 @@ priv fn texts_of(mut all: Vec<KeptTexts>, lab: u64) -> Vec<KeptTexts> {
     for one in move before { if one.token.number == lab { found.push(move one) } else { all.push(move one) } }
     found
 }
-fn Host.put_texts(host: Host, move texts: Vec<KeptTexts>) { host.texts.with { mut all => all.append_move(std.mem.take(mut texts)) } }
+fn Host.put_texts(host: Host, move texts: Vec<KeptTexts>) {
+    host.texts.with { mut all =>
+        if !texts.is_empty() && !host.retired(texts[0].token.number) { all.append_move(std.mem.take(mut texts)) }
+    }
+}
 /// Takes the middles of the provinces of a lab out, if a battle has been read with it before. One job reads at a time (`Loans.borrow`), so nobody else misses them.
 fn Host.take_centres(host: Host, token: settings.machine.Token) -> Vec<KeptCentres> {
     let kept = host.centres.with { mut all => std.mem.take(mut all) }
@@ -206,7 +218,7 @@ fn Host.take_centres(host: Host, token: settings.machine.Token) -> Vec<KeptCentr
 }
 fn Host.put_centres(host: Host, token: settings.machine.Token, move centres: campaign.navies.Centres) {
     let next: Vec<KeptCentres> = [KeptCentres { token, centres }]
-    host.centres.with { mut all => all = std.mem.take(mut next) }
+    host.centres.with { mut all => if !host.retired(token.number) { all = std.mem.take(mut next) } }
 }
 /// The report that a window is made from: the copy that is kept, or else one of the state's own.
 fn Host.report_of(host: Host, state: settings.simulator.Simulator, number: u64) -> Vec<Shared<naval.setup.Report>> {
@@ -241,11 +253,12 @@ pub enum Step {
 }
 
 /// What nobody needs any more. A lab holds all of the game's ships, so giving it back takes longer than a turn has: `Errands.throw_away(.Simulator(gone))`.
-pub linear struct Gone { benches: Vec<KeptBench>, reports: Vec<KeptReport>, centres: Vec<KeptCentres>, stages: Vec<Staging> }
-fn Gone.nothing() -> Gone { Gone { benches: Vec.new_linear(), reports: Vec.new_linear(), centres: [], stages: Vec.new_linear() } }
-pub fn Gone.is_empty(gone: Gone) -> bool { gone.benches.is_empty() && gone.reports.is_empty() && gone.centres.is_empty() && gone.stages.is_empty() }
+pub linear struct Gone { benches: Vec<KeptBench>, reports: Vec<KeptReport>, centres: Vec<KeptCentres>, stages: Vec<Staging>, words: Vec<KeptWords>, texts: Vec<KeptTexts> }
+fn Gone.nothing() -> Gone { Gone { benches: Vec.new_linear(), reports: Vec.new_linear(), centres: [], stages: Vec.new_linear(), words: Vec.new_linear(), texts: [] } }
+pub fn Gone.is_empty(gone: Gone) -> bool { gone.benches.is_empty() && gone.reports.is_empty() && gone.centres.is_empty() && gone.stages.is_empty() && gone.words.is_empty() && gone.texts.is_empty() }
 pub fn Gone.release(move gone: Gone) {
-    let Gone { benches, reports, stages, .. } = move gone
+    let Gone { benches, reports, stages, words, .. } = move gone
+    for one in move words { one.release() }
     for one in move stages { one.release() }
     for one in move benches { one.release() }
     for one in move reports { one.release() }
@@ -268,6 +281,7 @@ pub service Simulating {
     /// Another campaign is shown, or this one with other names. Gives back what was lent, for `Errands.throw_away(.Held(..))`, one or none: when a job reads from it now, that one closes it when it is done. A window
     /// no longer waits for pictures of that campaign, whose keeper may be gone. 0.1 us. See `app.turn.App.let_simulator_go`.
     fn let_go() -> Vec<app.turn.Held>
+    fn disable(through: settings.machine.Token) -> Gone
     /// Another number for each lab, for `play`; nothing before the ships are read. 20 ns.
     fn art() -> Option<u64>
     /// The hours of the window: stage.blood.
@@ -290,6 +304,7 @@ pub layer Through(host: view Host): Simulating {
         host.loans.end()
     }
     fn art() -> Option<u64> { host.lab_number() }
+    fn disable(through: settings.machine.Token) -> Gone { host.disable(through) }
     fn stage(state: settings.simulator.Simulator, scene: map.windows.simulated.Scene, asks: Vec<map.windows.simulated.PictureAsk>) -> Vec<Step> { host.begin_hour(state, scene, asks) }
     fn staged() -> Option<Staged> { host.whole_hour() }
     fn window(move work: WindowWork) -> Step { host.begin_window(move work) }
@@ -297,6 +312,21 @@ pub layer Through(host: view Host): Simulating {
     fn end() { host.end() }
 }
 
+fn Host.retired(host: Host, number: u64) -> bool { number <= host.retired.load(std.sync.Ordering.Acquire) }
+/// Unlike program exit, leave the host ready for a new opt-in. Publish the cutoff before emptying each lock.
+fn Host.disable(host: Host, through: settings.machine.Token) -> Gone {
+    host.retired.store(through.number, std.sync.Ordering.Release)
+    host.stop(.None)
+    host.keys.with { mut all => all = [] }
+    Gone {
+        benches: host.benches.with { mut all => std.mem.replace(mut all, Vec.new_linear<KeptBench>()) }
+        reports: host.reports.with { mut all => std.mem.replace(mut all, Vec.new_linear<KeptReport>()) }
+        centres: host.centres.with { mut all => std.mem.take(mut all) }
+        stages: host.stages.with { mut all => std.mem.replace(mut all, Vec.new_linear<Staging>()) }
+        words: host.words.with { mut all => std.mem.replace(mut all, Vec.new_linear<KeptWords>()) }
+        texts: host.texts.with { mut all => std.mem.take(mut all) }
+    }
+}
 fn Host.end(host: Host) {
     host.is_over.store(true, std.sync.Ordering.Release)
     host.stop(.None)

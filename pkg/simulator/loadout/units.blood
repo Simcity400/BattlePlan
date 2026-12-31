@@ -200,6 +200,26 @@ fn parsed_files(layers: content.layers.Layers, paths: [Vec<u8>]) -> Vec<Vec<cont
     for file in move read { match move file { .Ok(items) => files.push(items), .Err(failure) => fail failure } }
     files
 }
+
+/// The priority used to choose a starting division's counter.
+pub fn counter_priorities(layers: content.layers.Layers) -> Map<str, i32> needs { content.Reading } fails { content.Failure } {
+    let out = Map.new<str, i32>()
+    for file in parsed_files(layers, content.names.unit_leader.sub_units.sub_unit_files(layers)?)? {
+        for root in file {
+            if !root.keyword_is("sub_units") { continue }
+            let .Some(entries) = root.value.items() else { continue }
+            for entry in entries {
+                let .Some(fields) = entry.value.items() else { continue }
+                for field in fields {
+                    if field.keyword_is("priority") && field.value.scalar() is .Some(text) {
+                        out.insert(content.politics.word(entry), content.parser.decimal_i32(text))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
 priv fn parsed_file(layers: content.layers.Layers, path: Vec<u8>) -> Vec<content.parser.Item> needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read(path)?
     let document = content.parser.parse(bytes) catch { content.Failure { why, .. } => fail content.Failure.content("${content.politics.shown(path)}: $why") }

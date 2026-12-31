@@ -1,0 +1,152 @@
+/// What a sprite is drawn with, kept from picture to picture. Where it stands, how it is cut and its constants are written for each picture; its pipeline, pictures and corners stay the same for as long
+/// as the window that it belongs to is the same one, and finding them out again took most of a picture's time.
+namespace map.gui.sprites
+
+@derive(Copy, Eq)
+enum FormState {
+    New
+    Made
+    /// It can't be drawn by itself: it leans on what was bound before it, or it is a kind that is made anew each time.
+    Leaning
+}
+
+/// `corners` lie in `Forms.words`, `whole` words each; the last word of each names the sprite's record. `shelf` is the number of its group of pictures, which holds for the `turn` it was asked in.
+@derive(Copy)
+struct Form { state: FormState, ready: Ready, shelf: u32, turn: u64 = 0, holds_still: bool, corners: Run, whole: u32 }
+priv const NEW_FORM: Form = Form { state: .New, ready: Ready { pen: 0, declaration: .Sprite, pictures: [Place { stack: 0, layer: 0 }; 16], many: 0 }, shelf: 0, holds_still: false, corners: Run {}, whole: 1 }
+const NO_FORM: u64 = 0xffff_ffff_ffff_ffff
+
+/// The forms of one window's sprites: two for each, onto the screen and onto a layer.
+@derive(Copy)
+struct WindowForms { version: u64, first: u64, count: u64 }
+
+struct Forms {
+    windows: Map<WindowKey, WindowForms>
+    all: Vec<Form>
+    words: Vec<u32>
+    /// By sprite of the painting its forms, or `NO_FORM`.
+    of_quad: Vec<u64>
+    /// Sprites that were drawn without binding anything, since something was bound last.
+    skipped: Vec<(u32, Handed)>
+    /// How many forms the painting has.
+    used: u64
+    /// Goes up whenever the groups of pictures get other numbers: a text that nobody shows any more is enough for that.
+    turn: u64
+    /// The version of the art that they were made with: with another one a picture may lie elsewhere on the card.
+    art: u64
+}
+
+fn Forms.nothing() -> Forms { Forms { windows: Map.new(), all: [], words: [], of_quad: [], skipped: [], used: 0, turn: 0, art: 0 } }
+
+/// Pipelines have other numbers now, or pictures lie elsewhere.
+fn Forms.clear(mut forms: Forms) {
+    forms.windows.clear()
+    forms.all.clear()
+    forms.words.clear()
+    forms.of_quad.clear()
+}
+
+/// Finds the forms of each window that has the version of the last time, and makes room for the others.
+fn Forms.begin(mut forms: Forms, own: Painting, art: u64) {
+    // Those of windows that have gone or changed are let go together, once they are most of all.
+    if forms.art != art || forms.all.len() > 4 * forms.used + 4096 { forms.clear() }
+    forms.art = art
+    forms.skipped.clear()
+    forms.of_quad.clear()
+    forms.used = 0
+    for section in own.sections {
+        while forms.of_quad.len() < section.from.quads { forms.of_quad.push(NO_FORM) }
+        let count = section.to.quads - section.from.quads
+        if count == 0 { continue }
+        let first = forms.all.len()
+        if forms.windows.get_cloned(section.key) is .Some(held) && held.version == section.version && held.count == count { first = held.first } else {
+            forms.windows.insert(section.key, WindowForms { version: section.version, first, count })
+            for _ in 0..2 * count { forms.all.push(NEW_FORM) }
+        }
+        for at in 0..count { forms.of_quad.push(first + 2 * at) }
+        forms.used += 2 * count
+    }
+    while forms.of_quad.len() < own.quads.len() { forms.of_quad.push(NO_FORM) }
+}
+
+/// The place of a sprite's form. None for texts and for draws with constants of a second buffer.
+fn Forms.place_of(forms: Forms, at: u32, draw: Draw, is_layer: bool) -> u64 {
+    let own = forms.of_quad[at.to_u64()]
+    if own == NO_FORM || draw.bake is .Some(_) || draw.extras.count > 0 { return NO_FORM }
+    own + if is_layer { 1 } else { 0 }
+}
+
+/// Nothing is bound any more.
+fn Painter.unbind(mut painter: Painter, mut bound: Bound) {
+    bound = Bound.nothing()
+    painter.forms.skipped.clear()
+}
+/// Binds what the sprites before would have bound, for one that may lean on them.
+fn Painter.catch_up(mut painter: Painter, art: Art, own: Painting, mut bound: Bound) {
+    let skipped = std.mem.replace(mut painter.forms.skipped, [])
+    for one in skipped { if own.quads[one.0.to_u64()].exact is .Some(exact) { painter.take(art, own, own.draws[exact.draw.to_u64()], one.1, .None, mut bound) } }
+    skipped.clear()
+    painter.forms.skipped = skipped
+}
+
+/// Works out the form of a sprite as if nothing were bound. What that is enough for it is drawn the same with, whatever else is bound.
+fn Painter.make_form(mut painter: Painter, form: u64, card: wgpu.Card, passes: shade.Passes, art: Art, own: Painting, draw: Draw, given: Handed, onto: Onto) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    painter.forms.all[form].state = .Leaning
+    let bound = Bound.nothing()
+    let (floats, corners, records, strokes, holds_still, passed) = (painter.floats.len(), painter.corners.len(), painter.records.len(), painter.strokes.len(), painter.holds_still, painter.passed)
+    let rows: Vec<u64> = [area.len() for area in painter.rows]
+    let count = if strokes > 0 { painter.strokes[strokes - 1].count } else { 0u32 }
+    painter.holds_still = false
+    if painter.bind(card, passes, art, own, draw, given, onto, false, .None, mut bound) is .None && painter.pens.all[painter.ready.pen.to_u64()].joins {
+        if painter.put(card, art, own, draw, bound, .Screen, .None, [1, 1])? is .Ok(_) {
+            let last = painter.strokes[painter.strokes.len() - 1]
+            let from = painter.forms.words.len()
+            append_items(mut painter.forms.words, painter.corners.view_of()[corners..])
+            let vertices = (draw.vertices.count / draw.stride).to_u64()
+            // A strip has been laid out as single triangles by now.
+            let drawn = if draw.strip { 3 * vertices.saturating_sub(2) } else { vertices - vertices % 3 }
+            let whole = (painter.corners.len() - corners) / std.num.max(drawn, 1)
+            if last.kind is .Joined { shelf, .. } && whole > 0 {
+                painter.forms.all[form] = Form { state: .Made, ready: painter.ready, shelf, turn: painter.forms.turn, holds_still: painter.holds_still, corners: Run { at: from.to_u32(), count: (painter.corners.len() - corners).to_u32() }, whole: whole.to_u32() }
+            }
+        }
+    }
+    // None of it stays in the lists.
+    painter.floats.truncate(floats)
+    painter.corners.truncate(corners)
+    painter.records.truncate(records)
+    painter.strokes.truncate(strokes)
+    if strokes > 0 { painter.strokes[strokes - 1].count = count }
+    for area in 0..painter.rows.len() { painter.rows[area].truncate(if area < rows.len() { rows[area] } else { 0 }) }
+    painter.holds_still = holds_still
+    painter.passed = passed
+}
+
+/// The number that a form's group of pictures has now.
+fn Painter.find_shelf(mut painter: Painter, form: u64, card: wgpu.Card, art: Art) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    painter.ready = painter.forms.all[form].ready
+    painter.forms.all[form].shelf = painter.shelf_group(card, art)?
+    painter.forms.all[form].turn = painter.forms.turn
+}
+
+/// Draws a sprite by its form: only its constants, its cut and the numbers of its record are written.
+fn Painter.put_form(mut painter: Painter, form: u64, own: Painting, draw: Draw, given: Handed, onto: Sheeted, cut: Option<[u32; 4]>, out: [u32; 2]) -> Lies needs { sys.maths.C } {
+    let made = painter.forms.all[form]
+    painter.ready = made.ready
+    if made.holds_still { painter.holds_still = true }
+    let begin = painter.floats.len()
+    append_items(mut painter.floats, own.clip_matrix(draw, given.by, given.viewport, given.clip))
+    append_items(mut painter.floats, own.constants.view_of()[draw.constants.start() + 16..draw.constants.end()])
+    let constants: Option<Held> = .Some(Held { floats: run_from(begin, painter.floats.len()), visible: draw.visible, known: .Upto(draw.constants.count * 4) })
+    let record = (painter.records.len() / RECORD_WORDS).to_u32()
+    let lies = painter.put_record(draw.pixel_constants, [constants, if draw.pixel_constants { constants } else { .None }, .None, .None], cut, out)
+    let (first, whole) = (painter.corners.len(), made.whole.to_u64())
+    append_items(mut painter.corners, painter.forms.words.view_of()[made.corners.start()..made.corners.end()])
+    let at = first + whole - 1
+    while at < painter.corners.len() {
+        painter.corners[at] = record
+        at += whole
+    }
+    painter.join_stroke(.Joined { pen: made.ready.pen, shelf: made.shelf }, onto, first, whole)
+    lies
+}

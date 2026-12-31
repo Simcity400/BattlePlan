@@ -9,7 +9,7 @@ pub struct SpriteType {
     pub texture: Option<str>
     pub frames: u32
     pub source_file: str
-    pub facts: view content.gui.native.sprites.SpriteFacts
+    pub facts: content.gui.native.sprites.SpriteFacts
 }
 
 /// Everything about the interface's sprites and fonts, and in front of it what may not be shown.
@@ -24,12 +24,12 @@ pub struct SpriteSet {
     priv some: Option<Some> = .None
 }
 /// `files`: which were read, by their places, in order. `known`: the names that they were read for, so that `was_read_for` answers at once: a table asks for thousands, again and again.
-priv struct Some { names: content.gui.native.sprites.NamesInFiles, files: Vec<u32>, known: Set<str> }
+priv struct Some { names: content.gui.native.sprites.NamesInFiles, files: Vec<u32>, read_files: Vec<(str, content.gui.native.sprites.Sprites)>, known: Set<str> }
 
 /// What the pieces that are made of a whole set name behind it (`content.layers.Layers.kept_after`).
 pub const PIECE: str = "interface-sprites"
 /// All sprites. What an unproven layer may have changed is refused.
-pub fn read(layers: content.layers.Layers) -> SpriteSet needs { content.Reading } fails { content.Failure } { proven(layers, SpriteSet.of(layers.kept_joined(PIECE, "1", { stack => try content.gui.native.resources.Registry.load(stack) })?)) }
+pub fn read(layers: content.layers.Layers) -> SpriteSet needs { content.Reading } fails { content.Failure } { proven(layers, SpriteSet.of(layers.kept_joined(PIECE, "2", { stack => try content.gui.native.resources.Registry.load(stack) })?)) }
 /// The same for whoever has the registry of these layers with the objects beside the models, as the map's interface has it: some hundred files are not taken apart once more.
 pub fn of_registry(layers: content.layers.Layers, registry: content.gui.native.resources.Registry) -> SpriteSet needs { content.Reading } { proven(layers, SpriteSet.of(registry.without_objects())) }
 priv fn proven(layers: content.layers.Layers, move set: SpriteSet) -> SpriteSet needs { content.Reading } {
@@ -43,10 +43,11 @@ pub fn SpriteSet.is_whole(set: SpriteSet) -> bool { set.some is .None }
 pub fn may_read_some(layers: content.layers.Layers) -> bool needs { content.Reading } { layers.all_carried() && !layers.shows_visual_mods() && content.layers.reach.of(layers).is_empty() }
 /// The sprites of these names, beside those that were there before. Of all others `knows` says that nobody has looked, and `find` and `declared` are not to be asked.
 pub fn read_some(layers: content.layers.Layers, before: Option<view SpriteSet>, wanted: [str]) -> SpriteSet needs { content.Reading } fails { content.Failure } {
-    let (names, held, known): (Option<content.gui.native.sprites.NamesInFiles>, Vec<u32>, Set<str>) = (.None, [], Set.new())
+    let (names, held, held_files, known): (Option<content.gui.native.sprites.NamesInFiles>, Vec<u32>, Vec<(str, content.gui.native.sprites.Sprites)>, Set<str>) = (.None, [], [], Set.new())
     if before is .Some(set) && set.some is .Some(own) {
         names = .Some(own.names.clone())
         held = own.files.clone()
+        held_files = own.read_files.clone()
         known = own.known.clone()
     }
     let all = match move names { .Some(own) => own, .None => content.gui.native.sprites.NamesInFiles.read(layers)? }
@@ -64,13 +65,14 @@ pub fn read_some(layers: content.layers.Layers, before: Option<view SpriteSet>, 
         if fresh < news.len() && news[fresh] == file {
             together.push(read[fresh].clone())
             fresh += 1
-        } else if before is .Some(set) {
-            together.push(set.registry.files[old].clone())
+        } else {
+            together.push(held_files[old].clone())
             old += 1
         }
     }
+    let saved = together.clone()
     let set = SpriteSet.of(content.gui.native.resources.Registry.from_files(move together))
-    set.some = .Some(Some { names: all, files, known })
+    set.some = .Some(Some { names: all, files, read_files: saved, known })
     set
 }
 /// Whether somebody wanted this name, or all of them.
@@ -81,7 +83,7 @@ pub fn SpriteSet.knows(set: SpriteSet, name: str) -> bool {
     own.names.are_among(name, own.files)
 }
 pub fn SpriteSet.of(move registry: content.gui.native.resources.Registry) -> SpriteSet {
-    let refused = content.gui.native.sprites.Refused.of(registry.files)
+    let refused = registry.refused()
     SpriteSet { registry, refusals: refused.names, misses: .None, refused: refused.lines }
 }
 pub fn SpriteSet.withhold(mut set: SpriteSet, catalogue: content.layers.reach.Catalogue) {
@@ -105,7 +107,11 @@ priv fn SpriteSet.reason(set: SpriteSet, name: str) -> Option<str> {
     if set.refusals.get_cloned(name) is .Some(why) { .Some(why) } else { set.refusals.get_cloned(std.text.ascii_lower_str(name)) }
 }
 priv fn SpriteSet.is_refused(set: SpriteSet, name: str) -> bool { set.reason(name) is .Some(_) }
-priv fn SpriteSet.facts(set: SpriteSet, name: str) -> Option<view content.gui.native.sprites.SpriteFacts> from { set } {
+priv fn SpriteSet.has_facts(set: SpriteSet, name: str) -> bool {
+    let bytes: [u8] = name
+    std.bytes.find_byte(bytes, 0, bytes.len(), 0) == bytes.len() && set.registry.has_sprite(bytes)
+}
+priv fn SpriteSet.facts(set: SpriteSet, name: str) -> Option<content.gui.native.sprites.SpriteFacts> {
     let bytes: [u8] = name
     // A name ends for the registry at a zero byte, and no sprite is called so.
     if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { .None } else { set.registry.sprite(bytes) }
@@ -114,23 +120,23 @@ priv fn SpriteSet.facts(set: SpriteSet, name: str) -> Option<view content.gui.na
 /// Why the sprite can't be shown. Nothing if it can, or if no file declares it.
 pub fn SpriteSet.refusal(set: SpriteSet, name: str) -> Option<str> {
     if set.reason(name) is .Some(why) { return .Some("sprite $name is refused: $why") }
-    if set.misses is .Some(why) && set.facts(name) is .None { return .Some("sprite $name is not recorded: $why") }
+    if set.misses is .Some(why) && !set.has_facts(name) { return .Some("sprite $name is not recorded: $why") }
     .None
 }
 /// Nothing if no file declares the sprite.
-pub fn SpriteSet.find(set: SpriteSet, name: str) -> Option<SpriteType> from { set } fails { content.Refused } {
+pub fn SpriteSet.find(set: SpriteSet, name: str) -> Option<SpriteType> fails { content.Refused } {
     if set.refusal(name) is .Some(why) { fail content.Refused { why } }
     let .Some(facts) = set.facts(name) else { return .None }
     let (own, texture, frames) = content.gui.native.sprites.usable(facts) catch { content.Refused { why } => fail content.Refused { why: "sprite $name is refused: $why" } }
     .Some(SpriteType { name: own, texture, frames, source_file: set.registry.sprite_file(name) ?? "", facts })
 }
-pub fn SpriteSet.lookup(set: SpriteSet, name: str) -> SpriteType from { set } fails { content.Refused } {
+pub fn SpriteSet.lookup(set: SpriteSet, name: str) -> SpriteType fails { content.Refused } {
     if set.find(name)? is .Some(sprite) { return sprite }
     fail content.Refused { why: "interface/*.gfx declares no sprite $name" }
 }
 pub fn SpriteSet.declared(set: SpriteSet, name: str) -> bool fails { content.Refused } {
     if set.refusal(name) is .Some(why) { fail content.Refused { why } }
-    set.facts(name) is .Some(_)
+    set.has_facts(name)
 }
 /// Why a sprite that no file declares may still exist in the game.
 pub fn SpriteSet.misses(set: SpriteSet) -> Option<str> { set.misses.clone() }

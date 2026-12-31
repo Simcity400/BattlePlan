@@ -8,6 +8,7 @@ pub shareable extern service Native {
     @target(os = "windows") fn keep(from_: [u8], to: [u8], previous: [u8]) -> u64 = "sys_place_keep"
     @target(os = "linux") fn exchange(from_: [u8], to: [u8]) -> u64 = "sys_place_exchange"
     fn no_writers(path: [u8]) -> i32 = "sys_place_no_writers"
+    fn can_add_file(folder: [u8]) -> i32 = "sys_place_can_add_file"
     fn rename_new(from_: [u8], to: [u8]) -> u64 = "sys_place_rename_new"
     fn sync(path: [u8]) -> u64 = "sys_place_sync"
     fn sync_name(path: [u8]) -> u64 = "sys_place_sync_name"

@@ -62,6 +62,12 @@ fn Targets.read(mut targets: Targets, at: collector.projection.At) needs { engin
     targets.went = .Some(move went)
 }
 priv fn Targets.look(mut targets: Targets) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if targets.picture.len() == 0 {
+        targets.listed.clear()
+        targets.targets.clear()
+        targets.counts = Counts { refused: 0, left_out: 0 }
+        targets.is_anew = true
+    }
     let listed = look_at_list(mut targets.picture, targets.game)?
     let first: u64 = 0
     if move listed is .Some(now) {

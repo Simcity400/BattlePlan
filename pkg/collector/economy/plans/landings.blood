@@ -1,0 +1,123 @@
+/// How far each naval invasion is prepared (Rust: the invasions of `collector-plans`).
+///
+/// An invasion is a piece, by the address of its order. How far it is prepared counts on in every hour and nothing follows from it, so it is only taken; what it depends on is looked at.
+namespace collector.economy.plans
+
+struct Landings {
+    picture: collector.raw.Picture
+    /// The orders, and where the count of each lies among the bytes of its piece.
+    orders: Vec<u64>
+    priv places: Vec<Option<u64>>
+    found: collector.economy.Found<engine.land.InvasionPreparationsRow>
+    priv memo: engine.world.DefinitionMemo
+}
+fn Landings.new() -> Landings { Landings { picture: collector.raw.Picture.new("InvasionPreparations"), orders: [], places: [], found: collector.economy.Found.nothing(), memo: engine.world.DefinitionMemo.try_with_capacity(3) } }
+fn Landings.forget(mut landings: Landings) {
+    landings.picture.forget()
+    landings.orders.clear()
+}
+/// Behind the closed gate. `is_same`: the orders are those of the hour before. `are_known`: the countries are.
+fn Landings.look(mut landings: Landings, is_same: bool, are_known: bool, orders: engine.land.OrderExecutionOrders, census: [engine.equipment.CensusPart], countries: engine.country.NativeReferenceContext, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let is_other = false
+    if !is_same {
+        let now = invasions_of(census)
+        if now != landings.orders {
+            landings.orders = move now
+            is_other = true
+        }
+    }
+    if !are_known { landings.picture.forget() }
+    if landings.orders.is_empty() {
+        landings.found.rows.clear()
+        landings.found.end = .Rows(0)
+        return
+    }
+    if landings.has_read(is_other, countries, game, mut withheld) { return }
+    // The walk over all of them says what is wrong, and whether it is. The orders are still these.
+    landings.picture.forget()
+    landings.places.clear()
+    landings.memo.clear()
+    landings.found.rows.clear()
+    withheld.reading(.InvasionPreparations, { =>
+        let read = try engine.land.InvasionPreparations.walk(game, orders.visits, orders.lists.census(), orders.source, landings.memo, countries, mut landings.found.rows)
+        landings.found.ends(read)
+    })
+}
+/// The addresses of all invasions, army by army.
+priv fn invasions_of(census: [engine.equipment.CensusPart]) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for part in census {
+        if !part.rows.any({ row => row.order_type == engine.equipment.OrderInstance.TYPE_INVASION }) { continue }
+        for visit in part.visits {
+            if visit.pointer == 0 { continue }
+            if part.rows.any({ row => row.instance == visit.instance() && row.order_type == engine.equipment.OrderInstance.TYPE_INVASION }) { all.push(visit.pointer) }
+        }
+    }
+    all
+}
+/// Whether every one of them could be read. `is_other`: they aren't those that the rows belong to.
+fn Landings.has_read(mut landings: Landings, is_other: bool, countries: engine.country.NativeReferenceContext, game: u64, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading } {
+    let count = landings.orders.len()
+    let stands = !is_other && landings.found.rows.len() == count && landings.places.len() == count
+    if stands {
+        let differing = walk_again(mut landings.picture, landings.orders, mut landings.found.rows, mut landings.places, countries, game, mut withheld)
+        if move differing is .Some(others) {
+            for i in 0..count { if others.any({ one => one.0 == landings.orders[i] }) && !landings.renew(i) { return false } }
+            return true
+        }
+    }
+    landings.picture.forget()
+    landings.found.rows = Vec.filled(count, std.Default.default<engine.land.InvasionPreparationsRow>())
+    landings.places = Vec.filled(count, .None)
+    landings.found.end = .Rows(count)
+    for i in 0..count {
+        look_at_order(mut landings.picture, landings.orders[i], mut landings.found.rows[i], mut landings.places[i], countries, game, mut withheld)
+        if !landings.renew(i) { return false }
+    }
+    true
+}
+/// Puts in how far one is prepared by now. False when anything of it couldn't be read.
+priv fn Landings.renew(mut landings: Landings, i: u64) -> bool {
+    let order = landings.orders[i]
+    let .Some(place) = landings.places[i] else { return false }
+    if (try landings.picture.has_failed(order, HERE)) != .Ok(false) { return false }
+    let .Ok(bytes) = try landings.picture.bytes(order) else { return false }
+    landings.found.rows[i].progress = std.bytes.load_u64_le(bytes, place).to_i64()
+    true
+}
+/// Those that differ. `.None`: nothing was compared.
+priv fn walk_again(
+    mut picture: collector.raw.Picture, orders: [u64], mut rows: Vec<engine.land.InvasionPreparationsRow>, mut places: Vec<Option<u64>>, countries: engine.country.NativeReferenceContext, game: u64, mut withheld: collector.memory.Withheld
+) -> Option<Vec<(u64, collector.raw.Seen)>> needs { collector.core.Reading } {
+    picture.again() { order, mut log => for i in 0..orders.len() { if orders[i] == order { walk_order(mut log, order, mut rows[i], mut places[i], countries, game, mut withheld) } } }
+}
+priv fn look_at_order(
+    mut picture: collector.raw.Picture, order: u64, mut row: engine.land.InvasionPreparationsRow, mut place: Option<u64>, countries: engine.country.NativeReferenceContext, game: u64, mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    let _ = picture.piece(order) { mut log => walk_order(mut log, order, mut row, mut place, countries, game, mut withheld) }
+}
+priv fn walk_order(
+    mut log: collector.raw.Log, order: u64, mut row: engine.land.InvasionPreparationsRow, mut place: Option<u64>, countries: engine.country.NativeReferenceContext, game: u64, mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    let memo = engine.world.DefinitionMemo.try_with_capacity(3)
+    let noted = provide { engine.memory.Memory.Noting() } {
+        match withheld.reading(.InvasionPreparations, { => try engine.land.InvasionPreparations.of(game, order, memo, countries) }) {
+            .Ok(read) => row = read
+            .Err(_) => log.fail_tables(HERE)
+        }
+        collector.raw.Noted.taken()
+    }
+    let progress = engine.land.InvasionPreparations.progress_at(order)
+    place = .None
+    let bytes = noted.bytes()
+    for span in noted.spans() {
+        if span.address == progress && span.length == 8 { place = log.take(progress, 8, HERE) } else { log.keep(span.address, bytes[span.start.to_u64()..(span.start + span.length).to_u64()]) }
+    }
+}
+fn invasion_row(one: engine.land.InvasionPreparationsRow) -> record.tables.domains.land.InvasionPreparationRow {
+    let none = record.rows.Retired { value: 0u8 }
+    record.tables.domains.land.InvasionPreparationRow {
+        owner_group: one.owner_group, instance: one.instance, progress: one.progress, target: one.target, country_term: one.country_term, relation_term: one.relation_term, relation_bonus: one.relation_bonus, leader_term: one.leader_term
+        leader_applies: one.leader_applies, days_term: one.days_term, unit_owner: one.unit_owner, zero_war_present: none, zero_war_retired: none, zero_co_belligerent: none, co_belligerents: record.rows.Retired { value: [] }
+    }
+}

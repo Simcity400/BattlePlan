@@ -66,17 +66,22 @@ fn units_in(icons: facts.kit.TableAt, row: u32, owner: u32) -> Result<TemplateUn
 
 /// What `land.templates` keeps from hour to hour, for one recording: which designs were picked, and the figures of the templates with what
 /// they were made from. When only divisions were counted anew, a template then costs a look at four cells instead of about 5 us.
-pub struct TemplatesKept { run: u32, designer: Vec<Designer>, figures: Map<u64, KeptFigures> }
+/// `books`: by run, what the game's files say of its designs, for whoever comes back to it.
+pub struct TemplatesKept { run: u32, designer: Vec<Designer>, figures: Map<u64, KeptFigures>, books: Map<u32, Map<u64, Rated>> }
 /// `units`, `excluded`: as recorded.
 @derive(Eq)
 priv struct MadeFrom { owner: u32, country: Option<i64>, units: Option<Vec<u8>>, excluded: Option<Vec<u8>> }
 priv struct KeptFigures { made_from: MadeFrom, figures: Result<DesignerFigures, str> }
-pub fn TemplatesKept.nothing() -> TemplatesKept { TemplatesKept { run: 0, designer: [], figures: Map.new() } }
+pub fn TemplatesKept.nothing() -> TemplatesKept { TemplatesKept { run: 0, designer: [], figures: Map.new(), books: Map.new() } }
 /// Afterwards there is a designer for the hour of the tables. The figures go with it, because they rest on the designs it picked.
 priv fn TemplatesKept.go_to(mut kept: TemplatesKept, tables: facts.kit.Tables, at: record.file.RunHour) needs { facts.kit.Content } {
     if kept.run == at.run && !kept.designer.is_empty() && kept.designer[0].held.holds(at.hour) { return }
+    let next = Designer.at(tables)
+    // Designs are made of the same for as long as they are there: the ratings of another hour of the run go on.
+    if !kept.designer.is_empty() { kept.books.insert(kept.run, std.mem.replace(mut kept.designer[0].book, Map.new())) }
+    if kept.books.remove(at.run) is .Some(book) { next.book = book }
     kept.run = at.run
-    kept.designer = [Designer.at(tables)]
+    kept.designer = [next]
     kept.figures = Map.new()
 }
 

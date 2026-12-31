@@ -28,12 +28,41 @@ const SIDES_UNKNOWN: str = "Per-side air superiority is not known at this hour"
 const SIDE_SCORE_UNKNOWN: str = "One or more sides had unrecorded air superiority scores in this region at this hour"
 const UNKEYED: str = "Per-side air superiority over time cannot be shown for this side at this hour"
 
-pub fn sides_reads() -> Vec<facts.kit.Field> {
-    let fields: Vec<facts.kit.Field> = [FRIENDLY, ENEMY, facts.kit.COUNTRY_READS[0], facts.kit.FACTIONS.rows(), MEMBER_FACTION, MEMBER_ORDINAL, WAR_START, WAR_END]
+priv fn book_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [facts.kit.COUNTRY_READS[0], facts.kit.FACTIONS.rows(), MEMBER_FACTION, MEMBER_ORDINAL, WAR_START, WAR_END]
     for field in facts.kit.HOLDING_READS { fields.push(field) }
     fields
 }
+pub fn sides_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [FRIENDLY, ENEMY]
+    for field in book_reads() { fields.push(field) }
+    fields
+}
 pub fn sides_name_reads() -> Vec<facts.kit.Field> { [FACTION_NAME, FACTION_TEMPLATE] }
+
+/// What `air.superiority-sides` keeps from hour to hour, for one recording: who stands with whom (`SideBook`) and the
+/// hours in which its tables and active truces stand unchanged.
+pub struct SidesKept { run: u32, held: record.hour.Held, book: Vec<SideBook>, builds: u64 }
+pub fn SidesKept.nothing() -> SidesKept { SidesKept { run: 0, held: facts.kit.no_hour(0), book: [], builds: 0 } }
+pub fn SidesKept.builds(kept: SidesKept) -> u64 { kept.builds }
+priv fn SidesKept.go_to(mut kept: SidesKept, tables: facts.kit.Tables, holding: facts.kit.Holding, at: record.file.RunHour) -> Result<(), value.missing.Missing> {
+    if kept.run == at.run && !kept.book.is_empty() && kept.held.holds(at.hour) { return .Ok(()) }
+    kept.book = []
+    let made = SideBook.at(tables, holding)
+    match move made {
+        .Ok(own) => {
+            kept.run = at.run
+            kept.held = tables.held(book_reads()).and(own.held)
+            kept.book.push(move own)
+            kept.builds += 1
+            .Ok(())
+        }
+        .Err(why) => {
+            kept.held = facts.kit.no_hour(at.hour)
+            .Err(why)
+        }
+    }
+}
 
 /// Who stands with whom at an hour. A tag is known by its place in `tags`.
 priv struct SideBook {
@@ -46,10 +75,9 @@ priv struct SideBook {
     /// The hours in which no truce begins or runs out.
     held: record.hour.Held
 }
-priv fn SideBook.at(tables: facts.kit.Tables) -> Result<SideBook, value.missing.Missing> {
+priv fn SideBook.at(tables: facts.kit.Tables, holding: facts.kit.Holding) -> Result<SideBook, value.missing.Missing> {
     if !tables.at(facts.kit.TAG_HOLDERS).complete() { return .Err(value.missing.Missing.whole(SIDES_UNKNOWN)) }
-    for table in [facts.kit.RAID_AIR_SCORES, facts.kit.COUNTRY_LINKS, facts.kit.FACTIONS, facts.kit.FACTION_MEMBERS, facts.kit.WAR_RELATIONS] { if refused_alone(tables, table, "Per-side air superiority is") is .Some(why) { return .Err(why) } }
-    let holding = facts.kit.Holding.at(tables)
+    for table in [facts.kit.COUNTRY_LINKS, facts.kit.FACTIONS, facts.kit.FACTION_MEMBERS, facts.kit.WAR_RELATIONS] { if refused_alone(tables, table, "Per-side air superiority is") is .Some(why) { return .Err(why) } }
     if holding.unplaced() is .Some(_) { return .Err(value.missing.Missing.whole(SIDES_UNKNOWN)) }
     let by_slot: Map<u32, str> = Map.new()
     let lowest: std.BTreeMap<str, u32> = std.BTreeMap.new()
@@ -196,14 +224,17 @@ priv fn settle_bids(mut bids: Vec<Bid>) {
 
 /// A row for each side in each region where something flies, or one that says why the region's sides cannot be told. In the key stands the
 /// region above and the side (`side_part`) below.
-/// In a frame: who fights whom is worked out from the factions and wars of the hour, then one pass over `RaidAirScores`. It ends to hold
-/// when a truce runs out, also if no table moves.
-pub fn sides(tables: facts.kit.Tables, _desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
-    let made = SideBook.at(tables)
-    let book = match move made {
-        .Ok(own) => move own
-        .Err(why) => return facts.kit.Answer.refused(at, SIDE_DECIMALS, why)
+/// In a frame: who fights whom is kept in `kept` while factions, wars, links and holders stand and no truce runs out, then one pass over
+/// `RaidAirScores`. It ends to hold when a truce runs out, also if no table moves.
+pub fn sides(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, mut kept: SidesKept) -> facts.kit.Answer {
+    if !tables.at(facts.kit.TAG_HOLDERS).complete() {
+        kept.book = []
+        kept.held = facts.kit.no_hour(at.hour)
+        return facts.kit.Answer.refused(at, SIDE_DECIMALS, value.missing.Missing.whole(SIDES_UNKNOWN))
     }
+    if refused_alone(tables, facts.kit.RAID_AIR_SCORES, "Per-side air superiority is") is .Some(why) { return facts.kit.Answer.refused(at, SIDE_DECIMALS, why) }
+    if kept.go_to(tables, desk.holding(), at) is .Err(why) { return facts.kit.Answer.refused(at, SIDE_DECIMALS, why) }
+    let book: view SideBook = kept.book[0]
     let answer = facts.kit.Answer.new(at, SIDE_DECIMALS)
     answer.held = book.held
     let table: view facts.kit.TableAt = tables.at(facts.kit.RAID_AIR_SCORES)
@@ -333,7 +364,7 @@ priv fn push_country_side(desk: facts.shared.Desk, recipe: str, hour: i32, mut n
     let tag: str = if parts.len() > 1 { parts[1].clone() } else { "" }
     let name: value.Value<value.Text> = value.text_or(.Some(tag), value.Reason.of("Side country name was not recorded at this hour"))
     let paint: Option<facts.kit.Rgb> = .None
-    if has_slot(country_slots(desk), slot) {
+    if desk.shows(slot) {
         let identity = facts.shared.country_identity(desk, slot, hour)
         name = identity.name.clone()
         paint = identity.paint
@@ -421,7 +452,9 @@ impl facts.sweep.Drawing for SidesDrawing {
         let anew = drawing.books.is_empty() || past.whole || scores.stood || !drawing.books[0].held.holds(past.hour) || rivals.any({ table => past.moved(table) || past.moves(table).stood })
         if anew {
             drawing.books = []
-            let made = SideBook.at(past.tables)
+            if !past.tables.at(facts.kit.TAG_HOLDERS).complete() { out.blind(SIDES_UNKNOWN); return }
+            if refused_alone(past.tables, facts.kit.RAID_AIR_SCORES, "Per-side air superiority is") is .Some(why) { out.blind(why.why); return }
+            let made = SideBook.at(past.tables, facts.kit.Holding.at(past.tables))
             match move made {
                 .Err(why) => { out.blind(why.why); return }
                 .Ok(own) => drawing.books.push(move own)

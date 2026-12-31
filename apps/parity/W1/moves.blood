@@ -162,9 +162,9 @@ priv fn build_rows(plan: Plan, kind: u64, mut out: draw.marks.Out, mut moves: wi
     for n in 0..plan.rows.len() {
         let row = plan.rows[n]
         if plan.clips {
-            let bar: Option<(f32, f32)> = if row.version == 0 { .Some((4.0, 16.0)) } else { .None }
-            let clips = moves.clip_row(mut out, slot_key(row.id), draw.marks.Rect.of(0.0, 0.0, 300.0, 120.0), plan.offset + row.y, 20.0, bar)
-            out.set_clip(clips.1)
+            let bar: Option<draw.marks.Key> = if row.version == 0 { .Some(bar_key(row.id)) } else { .None }
+            let clips = moves.clip_row(mut out, slot_key(row.id), draw.marks.Rect.of(0.0, 0.0, 300.0, 120.0), plan.offset + row.y, 20.0, (bar, .None))
+            out.set_clip(clips)
         }
         if kind <= 1 { let _ = moves.carry(mut out, widget.core.Moving { key: slot_key(row.id), y: row.y, offset: plan.offset, glide: true }) } else { let _ = moves.slide(mut out, slide_of(plan, n, kind == 2)) }
         put_mark(mut out, slot_key(row.id), row.id)

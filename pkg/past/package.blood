@@ -1,0 +1,13 @@
+/// What the game's files and the hours before tell of runs that ended, put into a recording once, so that no opening works it out: battles, raids and straits, and whole steps of the charts that rest on rules of the game.
+/// Only this package has both the map's rules and those of the charts. The app asks it behind an upgrade, the recorder's helper behind play (`recorder.after.complete`).
+Package {
+    name: "past"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "map", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "publish", caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+    ]
+}

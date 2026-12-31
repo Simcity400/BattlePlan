@@ -365,6 +365,7 @@ priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: record.
     if !writer.copy_down(plan.copies, step, go_on)? || !go_on() { return false }
     for (at, bytes) in plan.written { writer.file.write_at(at, bytes)? }
     writer.file.write_at(plan.end, root)?
+    writer.tell_format()?
     writer.file.sync()?
     writer.file.write_at(plan.end + root.len(), encode_footer(plan.end, root))?
     writer.file.sync()?

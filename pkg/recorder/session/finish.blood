@@ -156,25 +156,42 @@ priv fn ask_recorder(load: publish.session.Load, places: publish.session.Places,
 }
 /// Which campaigns go into a recording at all has to be known before the rest: the journals of those without a load that was let in are read to the first one that is. That is over at once, however
 /// many hours wait, for none of them is written. All other loads are decided about when their hours are taken over.
+/// Undecided loads are asked in load time (`qpc`) order across campaigns so "record the first loaded campaign" never picks by folder name.
 /// Answers the campaigns whose load could not be decided about now, on a disk that is full for a moment. Whoever takes their hours over asks once more, so they still count as the session's.
 priv fn settle_campaigns(mut live: publish.session.Live, places: publish.session.Places, lent: publish.live.Lent, inbox: Inbox) -> Vec<str> needs { Helping } fails { publish.Failed } {
     let open: Vec<str> = []
-    for campaign in publish.session.journal_campaigns(places.session)? {
-        let asked: Vec<i64> = []
-        loop {
-            if publish.session.session_admissions(places.session)? is .Some(held) && held.holds(campaign) { break }
+    let done: Vec<str> = []
+    let asked: Vec<(str, i64)> = []
+    let campaigns = publish.session.journal_campaigns(places.session)?
+    loop {
+        let admissions = publish.session.session_admissions(places.session)?
+        let waiting: Vec<publish.session.Load> = []
+        for campaign in campaigns {
+            if done.contains(campaign) { continue }
+            if admissions is .Some(held) && held.holds(campaign) {
+                done.push(campaign.clone())
+                continue
+            }
             let .Some(load) = live.next_undecided(places, campaign, lent) else {
                 // Its journal is read once the hours of the session before are in.
-                if live.awaits(campaign) { open.push(campaign.clone()) }
-                break
+                if live.awaits(campaign) && !open.contains(campaign) { open.push(campaign.clone()) }
+                done.push(campaign.clone())
+                continue
             }
-            if asked.contains(load.load) { break }
-            asked.push(load.load)
-            if (try ask_recorder(load, places, inbox)) is .Err(refused) {
-                say("Load ${load.load} of campaign $campaign could not be decided, and is asked about once more: ${refused.why}")
-                open.push(campaign.clone())
-                break
+            if asked.any({ own => own.0 == load.campaign && own.1 == load.load }) {
+                done.push(campaign.clone())
+                continue
             }
+            waiting.push(load)
+        }
+        if waiting.is_empty() { break }
+        waiting.sort_by { a, b => if a.qpc == b.qpc { a.campaign.cmp(b.campaign) } else { a.qpc.cmp(b.qpc) } }
+        let next = waiting[0].clone()
+        asked.push((next.campaign.clone(), next.load))
+        if (try ask_recorder(next, places, inbox)) is .Err(refused) {
+            say("Load ${next.load} of campaign ${next.campaign} could not be decided, and is asked about once more: ${refused.why}")
+            if !open.contains(next.campaign) { open.push(next.campaign.clone()) }
+            done.push(next.campaign.clone())
         }
     }
     open
@@ -245,13 +262,16 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     } }
     let recorded_here = publish.session.written_campaigns(places.session)?
     let choices: Vec<Choice> = []
+    let discarded_here: Vec<str> = []
     for choice in latest_choices(order.decisions) {
         if !recorded_here.contains(choice.campaign) {
             settle_decision(root, places, choice, naming, asks, mut terminal.issues)
+            if choice.discard { discarded_here.push(choice.campaign.clone()) }
             continue
         }
         if choice.discard {
             live.forget_save(choice.campaign)
+            discarded_here.push(choice.campaign.clone())
             // With its journal, so that nothing of it is brought into the recording first. What can't go now is tried once more at the end.
             if terminal.recovery_allowed && (try discard_unsaved(mut live, root, places, choice.campaign)) is .Ok(_) { continue }
         }
@@ -280,14 +300,22 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
         }
     }
     if wish is .Some(.Err(undiscarded)) { say("Nothing is discarded: ${undiscarded.reason()}.") }
+    // A helper may have noted a discard and been interrupted before it could carry it out.
+    let blocked_discards = publish.session.noted_discards(places.session)?
     if discarded.is_some() {
+        for campaign in dropped { if !discarded_here.contains(campaign) { discarded_here.push(campaign.clone()) } }
         if others_keep {
             if dropped.len() > 0 { say("Discarding campaign ${dropped[0]} of this session.") }
+            for campaign in dropped {
+                if (try live.discard(places, campaign, .Session)) is .Err(refused) {
+                    terminal.issues.push("campaign $campaign is not discarded yet: ${refused.why}; the discard stands and is finished when the session is next taken up")
+                }
+            }
         } else {
             say(if order.process_exited { "Game process exited; discarding this session." } else { "Collector journal closed; discarding this session." })
+            discard_dropped(mut live, places, dropped)?
+            return discarded_end(places, terminal, order.requested_detach, current)
         }
-        discard_dropped(mut live, places, dropped)?
-        if !others_keep { return discarded_end(places, terminal, order.requested_detach, current) }
     }
 
     let open: Vec<str> = []
@@ -301,11 +329,12 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     // What was let in just now is in the session's file.
     let admitted: Option<Vec<str>> = .None
     if order.admitted.is_some() { admitted = if publish.session.session_admissions(places.session)? is .Some(held) { .Some(held.loads.keys_cloned()) } else { .Some([]) } }
-    let decisions = Decisions { choices, admitted, open, current: current.clone(), saves_by_itself: order.saves_by_itself ?? true, was_asked: order.ending.is_some(), is_discarding, blocked: [] }
+    let decisions = Decisions { choices, admitted, open, current: current.clone(), saves_by_itself: order.saves_by_itself ?? true, was_asked: order.ending.is_some(), is_discarding, blocked: blocked_discards }
     let spooled = publish.session.written_campaigns(places.session)?
     let set_aside: Vec<str> = []
     let listed: Vec<std.json.Value> = []
     let saved_now: Vec<std.json.Value> = []
+    let saving: Vec<str> = []
     for campaign in spooled {
         if !terminal.recovery_allowed || !decisions.publishes(campaign) { continue }
         match decisions.destination(campaign) {
@@ -313,17 +342,20 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
                 set_aside.push(campaign.clone())
                 listed.push(waiting_json(campaign, live.unsaved(campaign)))
             }
-            .Recording => saved_now.push(waiting_json(campaign, .None))
+            .Recording => {
+                saving.push(campaign.clone())
+                saved_now.push(waiting_json(campaign, .None))
+            }
             .Neither => ()
         }
     }
     for entry in saved_now { listed.push(entry.clone()) }
-    if !spooled.is_empty() { publish.session.write_session_end(places, .Waiting, game.json.object([("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(move listed))]))? }
+    if !spooled.is_empty() { publish.session.write_session_end(places, .Waiting, game.json.object([("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(move listed)), (SAVES, game.json.of_texts(saving))]))? }
 
     // Campaigns that were let in and wrote nothing: what waits of them from before is saved.
     let recordings: Vec<str> = []
     for campaign in decisions.admitted.clone() ?? [] {
-        if spooled.contains(campaign) || order.is_refusal_noted || decisions.destination(campaign) != .Recording { continue }
+        if spooled.contains(campaign) || discarded_here.contains(campaign) || order.is_refusal_noted || decisions.destination(campaign) != .Recording { continue }
         match (try save_if_present(root, places.recordings, campaign, naming)) {
             .Ok(saved) => if saved is .Some(found) { recordings.push(found.path.clone()) }
             .Err(refused) => {

@@ -20,6 +20,8 @@ pub linear struct Writer {
     pub runs: Vec<OpenRun>
     /// Where the facts end that were written before the first run. They stay in their place.
     facts_end: u64
+    /// Whether the file's first bytes name an older format.
+    is_older: bool
 }
 
 /// Begins a recording in an empty file that is open for reading and writing.
@@ -38,7 +40,7 @@ pub fn Writer.create(move fd: std.os.Fd, rules: CloseRules) -> Writer needs { Wr
         fail why
     }
     Writer {
-        file: move file, presses: Presses.new(), rules, newest: record.file.RevisionPlace { number: 0, length: 0, digest: (0, 0) }, facts: [], forms: [], named: [], finished: [], finished_list: .None, is_list_old: false, runs: [], facts_end: 0
+        file: move file, presses: Presses.new(), rules, newest: record.file.RevisionPlace { number: 0, length: 0, digest: (0, 0) }, facts: [], forms: [], named: [], finished: [], finished_list: .None, is_list_old: false, runs: [], is_older: false, facts_end: 0
     }
 }
 
@@ -512,6 +514,14 @@ pub fn Writer.waited(writer: Writer) -> u64 { writer.file.waited }
 /// How much a disk writes whole or not at all.
 priv const SECTOR: u64 = 512
 
+/// Names today's format in a file of an older one. An older version must not take a state for all there is that may hold what it doesn't know, so this is on the disk before the state's
+/// footer, and whoever opens a file without adding to it leaves it as it is.
+fn Writer.tell_format(mut writer: Writer) needs { std.sys.Fs } fails { NotWritten } {
+    if !writer.is_older { return }
+    writer.file.write_at(0, encode_header())?
+    writer.is_older = false
+}
+
 /// Writes the root behind everything it names, and the footer once all of that is on the disk: whoever finds a footer after a power cut finds
 /// its revision whole. The footer lies within one sector, so that there is never half of one.
 fn Writer.publish(mut writer: Writer, move open: Vec<record.file.RunRef>) needs { Writing } fails { NotWritten } {
@@ -525,6 +535,7 @@ fn Writer.publish(mut writer: Writer, move open: Vec<record.file.RunRef>) needs 
     if over > SECTOR - record.file.FOOTER_BYTES { writer.file.append(Vec.zeroed_u8(SECTOR - over))? }
     let at = writer.file.len()
     writer.file.append(root)?
+    writer.tell_format()?
     writer.file.sync()?
     writer.file.append(encode_footer(at, root))?
     writer.file.sync()?

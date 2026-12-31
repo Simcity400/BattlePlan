@@ -141,7 +141,10 @@ fn Held.capture(held: Held, found: publish.games.GameProcess, shelves: Shelves, 
             match move admitted {
                 .Err(_) => { process.close(); After { is_put_off: true } }
                 .Ok(receipt) => {
-                    let after = if held.known.with({ mut known => let answer = known.course.may_begin(); held.settle(mut known); answer }) { held.capture_admitted(move process, shelves, is_wanted, loaded, probe, seen.why) } else { process.close(); After {} }
+                    let after = if held.known.with({ mut known => let answer = known.course.may_begin(); held.settle(mut known); answer }) {
+                        held.pause_treating()
+                        held.capture_admitted(move process, shelves, is_wanted, loaded, probe, seen.why)
+                    } else { process.close(); After {} }
                     held.gives_back(move receipt)
                     // The recorder rests now, perhaps for days: what the recording needed goes back to the system.
                     sys.heap.return_freed()
@@ -260,6 +263,7 @@ fn Held.follow_adding(held: Held) needs { Outside } {
             let admitted = try held.admit(.Recovery)
             match move admitted {
                 .Ok(receipt) => {
+                    held.pause_treating()
                     held.follow(mut following)
                     held.gives_back(move receipt)
                 }

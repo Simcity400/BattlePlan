@@ -59,7 +59,7 @@ fn alone(bench: Bench, known: Known) needs { All } fails { Broken } {
     let times: Vec<Times> = [Times { what: "raids", all: [] }, Times { what: "straits", all: [] }, Times { what: "marks", all: [] }, Times { what: "all three, one after the other", all: [] }]
     let hours: Vec<record.file.RunHour> = [bench.hour_at(bench.hour)]
     let count = (last - stretch.first + 1).to_u64()
-    for i in 1..200u64 { hours.push(bench.hour_at(stretch.first + (i * 2_654_435_761 % count).to_i32())) }
+    for i in 1..if bench.args.contains("times") { 40u64 } else { 200 } { hours.push(bench.hour_at(stretch.first + (i * 2_654_435_761 % count).to_i32())) }
     // First, so that it is seen while the walk goes on.
     let found: Vec<Told> = []
     let dearest: (u64, i32) = (0, 0)
@@ -73,6 +73,8 @@ fn alone(bench: Bench, known: Known) needs { All } fails { Broken } {
     }
     for own in times { say(own.told()) }
     say("the dearest hour is ${dearest.1}")
+    // Times alone: what the file tells is held against another one elsewhere.
+    if bench.args.contains("times") { return }
     let whole = walked(bench, known, moves, countries, last)?
     let (wrong, standings, fights): (u64, u64, u64) = (0, 0, 0)
     for at in 0..hours.len() {

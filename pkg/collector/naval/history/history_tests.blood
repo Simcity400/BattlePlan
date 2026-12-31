@@ -139,6 +139,115 @@ test "a result whose headquarters can't be read goes alone, and one that is as i
     }
 }
 
+/// A province bucket and the game's list agree even after dismissal takes the first report away.
+priv fn filed(mut game: collector.naval.MadeGame, pointers: [u64]) {
+    let map = collector.naval.MADE_STATE + engine.world.GameState.NAVAL_RESULTS_BY_PROVINCE.offset
+    let node: u64 = 0x48000
+    for (at, word) in engine.memory.made_hashed(map, 0x47000, [node]) { game.put_64(at, word) }
+    let pair = node + engine.memory.HashedMap.PAYLOAD
+    game.put_64(pair, 2791)
+    game.pointers(pair + 8, 0x49000, pointers)
+    game.pointers(collector.naval.MADE_STATE + engine.world.GameState.NAVAL_COMBAT_RESULTS.offset, 0x40000, pointers)
+}
+
+test "dismissing the last reader keeps the report through the extra days of a merge in this branch alone" {
+    provide { std.sys.Clock.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping } {
+        let history = History.new(.None, .Full)?
+        let game = results()
+        filed(mut game, [0x30000, 0x32000])
+        for report in [0x30000u64, 0x32000] {
+            game.put_32(report + 0x108, 2791)
+            game.put_32(report + engine.naval.NavalCombatResults.RESULT_HOUR.offset, 20)
+            game.put_32(report + 0x138, if report == 0x30000 { 55 } else { 103 })
+        }
+        let readers: u64 = 0x30000 + 0x150
+        game.list(readers, 0x50000, 2)
+        game.put_32(0x50000, 7)
+        game.put_32(0x50004, 11)
+        let first = hour(mut history, game, 20)
+        assert first.results is .Whole(rows) && rows.len() == 2 && rows[1].province_ordinal == 1
+        assert first.countries is .Whole(rows) && rows.len() == 2
+        game.list(readers, 0x50004, 1)
+        assert hour(mut history, game, 21).countries == .Same { on: 20 }
+        game.put_32(0x30000 + engine.naval.NavalCombatResults.RESULT_HOUR.offset, 22)
+        game.put_32(0x30000 + 0x138, 79)
+        game.put_64(SHIP + 0x30, 50_000)
+        let merged = hour(mut history, game, 22)
+        assert merged.results is .Changed { rows, .. } && rows.len() == 1 && rows[0].result_hour == 22 && rows[0].retire_hour == 79
+        game.list(readers, 0, 0)
+        assert hour(mut history, game, 23).countries == .Same { on: 22 }
+        filed(mut game, [0x32000])
+        let swept = hour(mut history, game, 24)
+        assert swept.results == .Same { on: 23 } && swept.members == .Same { on: 23 } && swept.countries == .Same { on: 23 }
+        assert swept.details is .Changed { rows, gone, .. } && gone.is_empty() && rows.len() == 1 && rows[0].sides[0].ships[0].strength_ratio == 50_000
+        assert hour(mut history, game, 48).details == .Same { on: 24 }
+        assert hour(mut history, game, 71).results == .Same { on: 48 }
+        let expired = hour(mut history, game, 72)
+        assert expired.results is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].id == 3 && rows[0].province_ordinal == 0 && gone.len() == 1
+        assert expired.countries is .Changed { gone, .. } && gone.len() == 2
+        assert expired.members is .Changed { gone, .. } && gone.len() == 1
+        assert expired.details is .Changed { gone, .. } && gone.len() == 1
+        history.forget()
+        filed(mut game, [])
+        assert hour(mut history, game, 24).results == .Whole([])
+    }
+}
+
+test "a failed province bucket cannot lose an intact ship change or a newly admitted reader" {
+    provide { std.sys.Clock.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping } {
+        let history = History.new(.None, .Full)?
+        let game = results()
+        filed(mut game, [0x30000, 0x32000])
+        for report in [0x30000u64, 0x32000] {
+            game.put_32(report + 0x108, 2791)
+            game.put_32(report + engine.naval.NavalCombatResults.RESULT_HOUR.offset, 20)
+            game.put_32(report + 0x138, 79)
+        }
+        let readers: u64 = 0x30000 + 0x150
+        game.list(readers, 0x50000, 1)
+        game.put_32(0x50000, 7)
+        assert hour(mut history, game, 20).countries is .Whole(rows) && rows.len() == 1
+        game.put_32(0x48000 + engine.memory.HashedMap.PAYLOAD, 2792)
+        game.put_64(SHIP + 0x30, 50_000)
+        game.put_32(0x50000, 11)
+        let merged = hour(mut history, game, 22)
+        assert merged.results is .Unavailable(_)
+        assert merged.details is .Changed { rows, .. } && rows[0].sides[0].ships[0].strength_ratio == 50_000
+        assert merged.countries is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].country == 11 && rows[0].ordinal == 1 && gone.is_empty()
+        game.put_32(0x48000 + engine.memory.HashedMap.PAYLOAD, 2791)
+        game.list(readers, 0, 0)
+        let repaired = hour(mut history, game, 23)
+        assert repaired.results is .Whole(_) && repaired.details == .Same { on: 22 } && repaired.countries == .Same { on: 22 }
+        filed(mut game, [0x32000])
+        let swept = hour(mut history, game, 24)
+        assert swept.countries == .Same { on: 23 }
+        assert swept.details is .Changed { rows, gone, .. } && gone.is_empty() && rows.len() == 1 && rows[0].sides[0].ships[0].strength_ratio == 50_000
+    }
+}
+
+test "the sweep cannot restore pre-merge detail when the merged ship was unreadable" {
+    provide { std.sys.Clock.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping } {
+        let history = History.new(.None, .Full)?
+        let game = results()
+        filed(mut game, [0x30000, 0x32000])
+        for report in [0x30000u64, 0x32000] {
+            game.put_32(report + 0x108, 2791)
+            game.put_32(report + engine.naval.NavalCombatResults.RESULT_HOUR.offset, 20)
+            game.put_32(report + 0x138, 79)
+        }
+        assert hour(mut history, game, 20).details is .Whole(rows) && rows.len() == 2
+        game.put_32(0x30000 + engine.naval.NavalCombatResults.RESULT_HOUR.offset, 22)
+        game.put_64(SHIP + 0x30, 50_000)
+        game.put_64(SHIP, 0)
+        assert hour(mut history, game, 22).details is .Unavailable(_)
+        filed(mut game, [0x32000])
+        let swept = hour(mut history, game, 24)
+        assert swept.details is .Unavailable(_) && swept.results == .Same { on: 22 }
+        assert hour(mut history, game, 71).details is .Unavailable(_)
+        assert hour(mut history, game, 72).details is .Whole(rows) && rows.len() == 1 && rows[0].result == 3
+    }
+}
+
 test "the ships that were sunk are one row, made when it differs" {
     let history = History.new(.None, .Full)?
     history.ship_names = std.bytes.of_str("HoodBismarck")

@@ -50,33 +50,6 @@ priv fn grants_of(all: [engine.research.UnitBonusesGrant], stats: [engine.resear
     Vec.from_fn(part.len()) { i => record.tables.domains.economy.UnitBonusGrant { category_token: part[i].category_token, add: part[i].add, display_as_percentage: part[i].display_as_percentage, stats: stats_of(stats, part[i].stats) } }
 }
 
-/// What a bonus says beside its name and whom it is for. Those go into the record.
-@derive(Copy, Eq)
-struct BonusNote { source_kind: u8, source_id: u32, source_number: i32 }
-
-fn note_bonus(tables: engine.research.UnitBonusTables, row: engine.research.UnitBonusesRow, mut record: collector.projection.Record) -> (uint.U128, Option<BonusNote>) {
-    record.text(part_of(tables.labels, row.label))
-    record.number(row.targets.len)
-    for target in part_of(tables.targets, row.targets) {
-        record.number(if target.category { 1 } else { 0 })
-        record.number(target.token.to_u64())
-        record.number(target.combat_width_raw.to_u64())
-        note_stats(tables.stats, target.stats, mut record)
-        record.number(target.grants.len)
-        for grant in part_of(tables.grants, target.grants) {
-            record.number(grant.category_token.to_u64() << 16 | grant.add.to_u64() << 8 | grant.display_as_percentage.to_u64())
-            note_stats(tables.stats, grant.stats, mut record)
-        }
-    }
-    (uint.U128.from_u64(row.country.to_u64() << 32 | row.ordinal.to_u64()), .Some(BonusNote { source_kind: row.source_kind, source_id: row.source_id, source_number: row.source_number }))
-}
-priv fn note_stats(all: [engine.research.UnitBonusesStat], span: engine.equipment.ReferencedDivisionTemplateSpan, mut record: collector.projection.Record) {
-    record.number(span.len)
-    for stat in part_of(all, span) {
-        record.number(stat.selector.to_u64())
-        record.number(stat.value_raw.to_u64())
-    }
-}
 fn bonus_row(tables: engine.research.UnitBonusTables, row: engine.research.UnitBonusesRow) -> record.tables.domains.economy.CountryUnitBonusRow {
     let targets = part_of(tables.targets, row.targets)
     record.tables.domains.economy.CountryUnitBonusRow {

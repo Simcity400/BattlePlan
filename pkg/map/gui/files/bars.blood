@@ -733,7 +733,8 @@ priv fn Sight.extended_parts<P: Pictures>(sight: Sight<P>, mut walk: Walk, eleme
     }
 }
 
-priv const CARET: str = "cursor"
+const CARET: str = "cursor"
+const SELECTION: str = "gfx_transparency_white"
 @overflow(wrap)
 fn Sight.edit_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement) fails { Refusal } {
     let element = sight.element(at)
@@ -742,10 +743,27 @@ fn Sight.edit_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: 
         walk.note_no_text(element)
         return
     }
-    if sight.control(at).caret is .Some(caret) {
-        let width = sight.edit_measure(mut walk, element, edit, text, caret)?
-        let from = edit_text_origin(edit, place.origin, place.parent)
-        let _ = sight.state_part(mut walk, at, at, Drawing { name: Called { name: CARET, own: sight.window.caret }, frame: -1, by_state: false, state: .Up, scale: 1.0, rotation: 0.0, at: [from[0] + width, from[1]], centre: .None, clip: place.clip })?
+    let control = sight.control(at)
+    if control.caret is .Some(caret) {
+        let font = Pictures.font<P>(sight.pictures, sight.font(element)?)
+        let from = plus(edit_text_origin(edit, place.origin, place.parent), edit.cursor())
+        // Wrap the full text first. Taking a prefix can move the word under
+        // the caret to the previous line and misplace both selection ends.
+        let stops = edit_stops(font, edit, text)
+        let end = offset_in(stops, caret)
+        let cursor = plus(plus(from, end), plus(font.cursor_offset, sight.interface.registry.cursor_offset))
+        sight.sprite_part(mut walk, at, at, Called { name: CARET, own: sight.window.caret }, -1, cursor, place.clip)?
+        // The game's edit box gives the selection its own stretched tile and offsets.
+        if control.anchor is .Some(anchor) && anchor != caret {
+            let start = offset_in(stops, anchor)
+            let corner = [std.num.min(start[0], end[0]), std.num.min(start[1], end[1])]
+            let selected = plus(plus(from, corner), plus(font.selection_offset, sight.interface.registry.selection_offset))
+            let size = [(end[0] - start[0]).abs(), (end[1] - start[1]).abs() + font.line_height]
+            walk.sized = .Some(size)
+            let drawn = try sight.sprite_part(mut walk, at, at, Called { name: SELECTION, own: sight.window.selection }, -1, selected, place.clip)
+            walk.sized = .None
+            if drawn is .Err(refused) { fail refused.clone() }
+        }
     }
     let to = plus(place.origin, edit.position())
     if edit.flags() & 2 == 0 {
@@ -759,13 +777,47 @@ fn Sight.edit_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: 
         special: edit.flags() & 4 != 0, color_code: 0, technique: .None
     }, place.clip)?
 }
-/// How wide the first letters of a text are.
-priv fn Sight.edit_measure<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: Element, edit: content.gui.native.EditBox, text: str, count: u64) -> i32 fails { Refusal } {
-    let font = Pictures.font<P>(sight.pictures, sight.font(element)?)
-    letters_of(text, mut walk.letters)
-    walk.letters.truncate(count)
-    sight.lay_out(mut walk, element.path, NOTHING, font, false, Limits { width: 0, height: std.i32.MAX, border: [0, 0], newlines: false, preserve_indent: false, ellipsis: false, multiline: false, special: edit.flags() & 4 != 0, icons_add_height: font.icons_add_height })?
-    if walk.laid.widths.len() > 0 { walk.laid.widths[0] } else { 0 }
+/// The edit box compares the pointer to adjacent prefix widths.
+/// Keep one position per character boundary, even when a line wraps by itself.
+@overflow(wrap)
+pub fn edit_stops(font: Font, edit: content.gui.native.EditBox, text: str) -> Vec<[i32; 2]> {
+    let border = edit.border_size()
+    let start = [std.num.max(border[0], 0), std.num.max(border[1], 0)]
+    let letters: Vec<u32> = []
+    letters_of(text, mut letters)
+    let laid = Laid.default()
+    if edit.is_multiline() {
+        let limits = Limits { width: or_200(edit.size()[0]), height: std.i32.MAX, border, newlines: true, preserve_indent: false, ellipsis: false, multiline: true, special: false, icons_add_height: font.icons_add_height }
+        if (try lay_letters(font, letters, limits, false, { _ => Option<u64>.None }, { _ => Option<TextIcon>.None }, { _ => "" }, mut laid)) is .Err(_) { return [] }
+    }
+    let out: Vec<[i32; 2]> = [start]
+    let pen = start
+    let previous: Option<u32> = .None
+    let shown: [u32] = if edit.is_multiline() { laid.text } else { letters }
+    for letter in shown {
+        if letter is '\n' | '\r' {
+            previous = .None
+            pen = [start[0], pen[1] + font.line_height]
+            let index = out.len() - 1
+            if index < letters.len() && letters[index] != letter {
+                out[index] = pen
+                continue
+            }
+        } else if font.glyph(letter) is .Some(glyph) {
+            pen[0] += glyph.advance + (if previous is .Some(before) { font.kerning(before, letter) } else { 0 })
+            previous = .Some(glyph.letter)
+        } else { previous = .None }
+        out.push(pen)
+    }
+    out
+}
+
+/// Stops are relative to the control. The text origin already includes its border.
+@overflow(wrap)
+priv fn offset_in(stops: [[i32; 2]], count: u64) -> [i32; 2] {
+    if stops.is_empty() { return [0, 0] }
+    let point = stops[std.num.min(count, stops.len() - 1)]
+    [point[0] - stops[0][0], point[1] - stops[0][1]]
 }
 @overflow(wrap)
 priv fn edit_text_origin(edit: content.gui.native.EditBox, origin: [i32; 2], parent: [i32; 2]) -> [i32; 2] {
@@ -793,29 +845,28 @@ priv fn Sight.edit_text_sprite<P: Pictures>(sight: Sight<P>, mut walk: Walk, at:
     let _ = sight.bake(mut walk, at, at, bake, effect, .Some(draw), -1, .Up, to, [0, 0], 0.0, clip)?
 }
 /// Before which letter of an edit box's text a point lies.
-pub fn edit_caret_at<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut walk: Walk, text: str, origin: [i32; 2], parent: [i32; 2], point: [i32; 2]) -> u64 fails { Refusals } {
+@overflow(wrap)
+pub fn edit_caret_at<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut _walk: Walk, text: str, origin: [i32; 2], parent: [i32; 2], point: [i32; 2]) -> u64 fails { Refusals } {
     let sight: Sight<P> = Sight.bare(given, window, .None)
     let element = window.element(spot)
     let .Some(edit) = element.edit_box() else { fail Refusals.one(refusal(element.path, .Reader, "is not an edit box")) }
-    let found = try sight.caret_at(mut walk, element, edit, text, point[0] - edit_text_origin(edit, origin, parent)[0])
-    match found { .Ok(caret) => caret, .Err(refused) => fail Refusals.one(refused.clone()) }
+    let font_id = sight.font(element) catch { why => fail Refusals.one(why.clone()) }
+    let font = Pictures.font<P>(sight.pictures, font_id)
+    let stops = edit_stops(font, edit, text)
+    if stops.is_empty() { return 0 }
+    let start = edit_text_origin(edit, origin, parent)
+    let x = point[0] - start[0] + stops[0][0]
+    let y = point[1] - start[1] + stops[0][1]
+    nearest_stop(stops, x.to_f32(), y.to_f32())
 }
-priv fn Sight.caret_at<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: Element, edit: content.gui.native.EditBox, text: str, x: i32) -> u64 fails { Refusal } {
-    let letters: Vec<u32> = []
-    letters_of(text, mut letters)
-    let caret = letters.len()
-    for count in 1..=letters.len() {
-        if x <= sight.edit_measure(mut walk, element, edit, text, count)? {
-            caret = count - 1
-            break
-        }
+/// Choose the closest letter boundary on the clicked line. A tie goes left.
+pub fn nearest_stop(stops: [[i32; 2]], x: f32, y: f32) -> u64 {
+    let best: u64 = 0
+    for at in 1..stops.len() {
+        if stops[at][1] > stops[best][1] && stops[at][1].to_f32() > y { break }
+        if stops[at][1] > stops[best][1] || (stops[at][0].to_f32() - x).abs() < (stops[best][0].to_f32() - x).abs() { best = at }
     }
-    if caret < letters.len() {
-        let behind = sight.edit_measure(mut walk, element, edit, text, caret + 1)?
-        let before = sight.edit_measure(mut walk, element, edit, text, caret)?
-        if (behind - x).abs() < (before - x).abs() { caret += 1 }
-    }
-    std.num.min(caret, letters.len())
+    best
 }
 
 priv fn Sight.drop_down_viewport<P: Pictures>(sight: Sight<P>, path: str) -> [i32; 2] fails { Refusal } {

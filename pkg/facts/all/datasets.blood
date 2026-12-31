@@ -1397,6 +1397,8 @@ priv fn produced_over_time(move drawing: facts.production.ProducedDrawing) -> Ov
     let own = AnyDrawing.Produced(Box.new(move drawing))
     if is_total { .Drawn(move own) } else { .Compared(move own) }
 }
+/// Whether a dataset is told over time. What its lines are drawn by follows from the dataset alone, so none of the game's files is read for it.
+pub fn Dataset.has_lines(dataset: Dataset, lists: [Vec<u32>]) -> bool { provide { facts.kit.NoContent } { !(dataset.over_time(lists, .All) is .Never) } }
 /// Asked once a question, never beside other threads: a drawing gets here what it needs of the game's files. `lists`, `which`: those of the question.
 pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>], which: facts.kit.Which) -> OverTime needs { facts.kit.Content } {
     let _ = lists.len()

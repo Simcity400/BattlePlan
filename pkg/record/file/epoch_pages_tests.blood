@@ -18,7 +18,7 @@ priv fn of_everything(on: Recording, mut unpacker: Unpacker) -> str needs { Read
 }
 priv fn is_nowhere(move found: PagesFound) -> bool {
     match move found {
-        .There(own) => { own.release(); false }
+        .There(own) => { let_go(move own); false }
         .Awaited(done) => { done.release(); false }
         .Begun => false
         .Nowhere => true
@@ -37,7 +37,7 @@ priv fn three_tell(plain: Recording, first: Recording, link: PagesLink, mut unpa
     let another: Option<(str, str)> = try another_hand(first, link, mut unpacker)
     .Some((by_file, by_first, another?))
 }
-priv fn count_of(on: Recording) -> u64 { on.container.pages[0].strong_count() }
+priv fn count_of(on: Recording) -> u64 { on.container.pages[0].pages.strong_count() }
 
 test "every hand on a campaign looks into the same pages, and they answer as the file does" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }

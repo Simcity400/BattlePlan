@@ -123,12 +123,15 @@ priv fn Shelf.show_anew(mut shelf: Shelf) {
     shelf.revision += 1
     shelf.invalidation += 1
 }
+/// Supplied by the app even when there is no campaign open.
+priv fn local_picture(handle: str) -> bool { stored_name(handle).is_some() || handle.starts_with("mod-thumbnail:") || handle.starts_with("start-flag:") }
+
 /// The files could not be opened: everything but the user's own pictures is refused with this reason.
 pub fn Shelf.refuse(mut shelf: Shelf, why: str) {
     shelf.can_load = false
     shelf.refused = .Some(why.clone())
     // Nobody will answer what was ordered.
-    shelf.entries.for_each_mut { handle, mut entry => if stored_name(handle) is .None { entry.awaited.clear() } }
+    shelf.entries.for_each_mut { handle, mut entry => if !local_picture(handle) { entry.awaited.clear() } }
     shelf.count_missing(why)
 }
 /// The window has another scale: pictures are asked for in their new size, and until then the old ones are shown.
@@ -150,7 +153,7 @@ pub fn Shelf.orders(mut shelf: Shelf) -> Vec<Want> {
     let orders: Vec<Want> = []
     for want in move list {
         let (handle, size) = (want.key(), want.size)
-        if want.compared is .None && stored_name(handle) is .None {
+        if want.compared is .None && !local_picture(handle) {
             if shelf.refused is .Some(why) { shelf.withhold(handle, why); continue }
             if !shelf.can_load { continue }
         }
@@ -164,6 +167,8 @@ pub fn Shelf.orders(mut shelf: Shelf) -> Vec<Want> {
 }
 /// An ordered size is still missing, even if a smaller picture stands in for it.
 pub fn Shelf.is_waiting(shelf: Shelf) -> bool { shelf.entries.values_view().any({ entry => !entry.awaited.is_empty() }) }
+/// Whether one of these is still to come.
+pub fn Shelf.awaits(shelf: Shelf, wants: [Want]) -> bool { wants.any({ want => shelf.entries.get_view(want.key()) is .Some(entry) && entry.awaited.contains(want.size) }) }
 /// Something waits for `put`, although no picture was loaded.
 pub fn Shelf.has_news(shelf: Shelf) -> bool { shelf.blank is .Some(_) && !shelf.is_blank_on_card }
 /// Brings loaded pictures to the card. Where it has no room, those go that no sheet shows. One that may be tried again is ordered again,
@@ -375,7 +380,7 @@ priv fn Shelf.picture_from(shelf: Shelf, handle: str, original: str, size: [u32;
 priv fn look_up(entries: Map<str, Entry>, blank: Option<u32>, is_refused: bool, handle: str, size: [u32; 2]) -> (Option<draw.marks.ArtId>, bool) {
     let nothing: Option<draw.marks.ArtId> = if blank is .Some(number) { .Some(draw.marks.ArtId { number }) } else { .None }
     // Where nothing can be loaded the page says so at once.
-    let instead: Option<draw.marks.ArtId> = if is_refused && stored_name(handle) is .None { nothing } else { .None }
+    let instead: Option<draw.marks.ArtId> = if is_refused && !local_picture(handle) { nothing } else { .None }
     let found: Option<view Entry> = entries.get_view(handle)
     let .Some(entry) = found else { return (instead, true) }
     if entry.is_missing { return (nothing, false) }

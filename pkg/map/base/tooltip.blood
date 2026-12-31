@@ -82,7 +82,7 @@ pub fn country_localised(localisation: content.texts.localisation.Localisation, 
 /// The same for a description: there a wording that may not be told counts as none.
 pub fn country_description(localisation: content.texts.localisation.Localisation, tag: Result<str, str>, key: str) -> str fails { content.Refused } {
     let qualified = "${known_tag(tag, key)?}_$key"
-    localised(localisation, if localisation.get(qualified) is .Some(_) { qualified } else { key.clone() }, [])?
+    localised(localisation, if localisation.defines(qualified) { qualified } else { key.clone() }, [])?
 }
 
 priv fn known_tag(tag: Result<str, str>, key: str) -> str fails { content.Refused } {
@@ -94,7 +94,7 @@ pub fn wing_short_name(localisation: content.texts.localisation.Localisation, ta
     let short = "${key}_short"
     let qualified = "${tag}_$short"
     if localisation.defines(qualified) { return localised(localisation, qualified, [])? }
-    if localisation.get(short) is .Some(_) { return localised(localisation, short, [])? }
+    if localisation.defines(short) { return localised(localisation, short, [])? }
     country_localised(localisation, .Ok(tag.clone()), key)?
 }
 

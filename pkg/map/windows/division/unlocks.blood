@@ -1,0 +1,91 @@
+/// Older recordings have the country's designs, but no unlock bit on each battalion and company.
+namespace map.windows.division
+
+const OLD_UNLOCKS: str = "This recording predates sub-unit unlocks. Division choices use the country's technologies and templates."
+
+/// Never infer a choice over an explicit locked entry.
+fn KnownUnits.needs_unlocks(units: KnownUnits) -> bool {
+    !units.all.is_empty() && !units.all.any({ own => own.listing is .Some(_) })
+}
+
+/// Evidence for one country at this hour. A gap in one source still leaves the other.
+struct Unlocks {
+    used: Set<u32>
+    researched: Set<str>
+    gaps: Vec<str>
+}
+
+fn Unlocks.read(given: DivisionGiven, owner: u32) -> Unlocks {
+    let known = Unlocks { used: Set.new(), researched: Set.new(), gaps: [] }
+    let frame: view record.derive.Frame = given.hour.now.tables.frame
+    if (try known.templates(frame, owner)) is .Err(refused) { known.gaps.push(refused.why.clone()) }
+    // Read this pair only for a recording without unlocks. HourWorld supplies missing rows on the next bring.
+    given.hour.now.world.look_at(.ResearchTechnologies)
+    given.hour.now.world.look_at(.TechnologyDefinitions)
+    if !given.hour.now.world.lacks_rows() && (try known.technologies(given, owner)) is .Err(refused) { known.gaps.push(refused.why.clone()) }
+    known
+}
+
+priv fn Unlocks.templates(mut known: Unlocks, frame: record.derive.Frame, owner: u32) fails { record.Invalid } {
+    let owners = frame.column(.DivisionTemplates, "owner")?
+    let units = frame.loose_column(.DivisionTemplateIcons, "subunits")?
+    let settings = frame.loose_column(.DivisionTemplateIcons, "settings")?
+    for at in 0..units.len() {
+        let .Some(place) = owners.find(units.keys()[at].low) else { continue }
+        if owners.number(place).to_u32() != owner { continue }
+        let flags: record.rows.Recorded<Option<record.tables.base.TemplateSettings>> = settings.nested(at)?
+        if flags is .Value(.Some(own)) && own.fake_intel != 0 { continue }
+        let roster: Vec<record.tables.base.TemplateSubunit> = units.nested(at)?
+        for own in roster { if own.count > 0 { let _ = known.used.insert(own.token) } }
+    }
+}
+
+priv fn Unlocks.technologies(mut known: Unlocks, given: DivisionGiven, owner: u32) fails { content.Refused } {
+    let names = map.windows.equipment.researched_by(given.hour.now.tables.frame, owner)?
+    let catalog = match given.content.technologies {
+        .Ok(own) => own
+        .Err(why) => fail content.Refused { why: why.to_owned() }
+    }
+    let evaluator = script.triggers.Evaluator.new()
+    let country: Result<script.triggers.Scopes, str> = match asking_slot(given.hour, owner) {
+        .Ok(slot) => asking_scope(mut evaluator, slot)
+        .Err(why) => .Err(why)
+    }
+    let code = script.triggers.Code.new(.Caller)
+    let asked = script.triggers.Given { world: given.hour.now.world, facts: given.facts, words: given.content.words, battle: .None, code, texts: .Some(given.given.texts) }
+    let all: Vec<str> = []
+    names.for_each { name => all.push(name.clone()) }
+    for name in all {
+        let .Some(technology) = catalog.get(name)? else { continue }
+        for entry in technology.sub_units {
+            let opened = unlock_names(entry) { conditions =>
+                let scope = country.clone()?
+                let answer = evaluator.evaluate(asked, conditions, scope)
+                match (try script.triggers.Eval.decided(move answer)) { .Ok(yes) => .Ok(yes), .Err(failure) => .Err(failure.message.clone()) }
+            }
+            match opened {
+                .Ok(keys) => for key in keys { let _ = known.researched.insert(key.clone()) }
+                .Err(why) => known.gaps.push("$name: $why")
+            }
+        }
+    }
+}
+
+/// The scalar and block forms of enable_subunits. The block's limit applies to the whole list.
+fn unlock_names(entry: content.parser.Item, holds: ([content.parser.Item]) -> Result<bool, str>) -> Result<Vec<str>, str> {
+    if entry.value.scalar_str() is .Some(one) { return .Ok([std.text.ascii_lower_str(one)]) }
+    let keys: Vec<str> = []
+    for item in (entry.value.items() ?? []) {
+        if item.keyword_is("limit") {
+            let .Some(conditions) = item.value.items() else { return .Err("A sub-unit unlock has an unreadable limit") }
+            if !holds(conditions)? { return .Ok([]) }
+        } else if item.value.scalar_str() is .Some(one) { keys.push(std.text.ascii_lower_str(one)) }
+    }
+    .Ok(keys)
+}
+
+fn Unlocks.allows(known: Unlocks, own: Listed, sheet: script.texts.sub_units.Sheet, facts: script.triggers.Facts) -> bool {
+    if known.used.contains(own.unit.token) { return true }
+    for (key, value) in sheet.words { if key == "required_dlc" && !facts.has_dlc(value) { return false } }
+    says_yes(sheet, "active", false) || known.researched.contains(std.text.ascii_lower_str(own.key))
+}

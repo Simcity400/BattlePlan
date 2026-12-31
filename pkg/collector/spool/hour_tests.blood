@@ -60,6 +60,8 @@ test "a table that was looked at without a time says so, and one that nobody loo
     let times: Vec<u64> = Vec.filled(record.tables.TABLE_COUNT, 0)
     times[std.arena.Ordinal.index(record.tables.Table.Clock)] = 7
     times[std.arena.Ordinal.index(record.tables.Table.Ships)] = 9
+    times[std.arena.Ordinal.index(record.tables.Table.Fleets)] = 11
+    times[std.arena.Ordinal.index(record.tables.Table.Divisions)] = 13
     hour.took(123, times)
     assert hour.given.metrics.total_ns == 123
     assert hour.given.metrics.table_ns[std.arena.Ordinal.index(record.tables.Table.Clock)] == 7

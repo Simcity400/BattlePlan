@@ -33,9 +33,6 @@ pub struct Told {
     pub art_label: Option<str> = .None
     /// Where Escape leads before it closes the window.
     pub back: Option<Act> = .None
-    /// Of a designer: whether the shown design was changed, and whether the installed window lacks the button for a copy, so that the app shows one.
-    pub is_edited: bool = false
-    pub lacks_design_button: bool = false
 }
 
 /// A line for screen readers and agents: what it is, and its words or why there are none.
@@ -70,29 +67,48 @@ pub struct Region {
 @derive(Eq)
 pub enum Act {
     Close
+    /// An order to the running game. The button lights and presses, then does nothing.
+    Order
     /// Another tab, menu or design, by the text that `WindowView.sub_view` takes.
     Show(str)
     Duplicate
+    /// A new draft with the game's initial name and the design from which editing begins.
+    BeginDesign { name: str, edit: str }
     Rename
     Save
     Reset
     OpenTemplate(u64)
+    OpenSaved(u64)
+    /// A portable design action, encoded for a region with the same representation as a script.
+    Preset(str)
     OpenOrganisation(u64)
 }
-priv const PLAIN_ACTS: [(str, Act); 5] = [("close", .Close), ("designer:duplicate", .Duplicate), ("designer:rename", .Rename), ("designer:save", .Save), ("designer:reset", .Reset)]
+priv const PLAIN_ACTS: [(str, Act); 6] = [("close", .Close), ("game:order", .Order), ("designer:duplicate", .Duplicate), ("designer:rename", .Rename), ("designer:save", .Save), ("designer:reset", .Reset)]
+priv const BEGIN: str = "designer:begin:"
+priv const PRESET: str = "designer:preset:"
+priv const SAVED: str = "designer:saved:"
 priv const TEMPLATE: str = "designer:template:"
 priv const ORGANISATION: str = "designer:organisation:"
 /// As the Rust app writes it, for names and scripts: `designer:save`, `designer:template:7`, or the text of `Show`.
 pub fn Act.text(act: Act) -> str {
     match act {
         .Show(text) => text.clone()
+        .BeginDesign { name, edit } => "$BEGIN[${std.json.encode(name)},${std.json.encode(edit)}]"
         .OpenTemplate(id) => "$TEMPLATE$id"
+        .OpenSaved(key) => "$SAVED$key"
+        .Preset(text) => "$PRESET$text"
         .OpenOrganisation(id) => "$ORGANISATION$id"
+        .Order => "game:order"
         .Close => "close", .Duplicate => "designer:duplicate", .Rename => "designer:rename", .Save => "designer:save", .Reset => "designer:reset"
     }
 }
 pub fn Act.of(text: str) -> Act {
     for (name, act) in PLAIN_ACTS { if text == name { return act.clone() } }
+    if std.text.starts_with(text, BEGIN) && (try std.json.Value.parse(text[BEGIN.len()..])) is .Ok(fields) && fields.is_array() && fields.len() == 2 {
+        if fields.at_view(0) is .Some(first) && first.as_str() is .Some(name) && fields.at_view(1) is .Some(second) && second.as_str() is .Some(edit) { return .BeginDesign { name, edit } }
+    }
+    if text.starts_with(PRESET) { return .Preset(text[PRESET.len()..].clone()) }
+    if number_behind(text, SAVED) is .Some(key) { return .OpenSaved(key) }
     if number_behind(text, TEMPLATE) is .Some(id) { return .OpenTemplate(id) }
     if number_behind(text, ORGANISATION) is .Some(id) { return .OpenOrganisation(id) }
     .Show(text.clone())
@@ -100,17 +116,19 @@ pub fn Act.of(text: str) -> Act {
 priv fn number_behind(text: str, prefix: str) -> Option<u64> { if std.text.starts_with(text, prefix) { (try std.num.parse_u64(text[prefix.len()..])).ok() } else { .None } }
 
 @derive(Copy, Eq, Hash)
-pub struct Modifiers { pub shift: bool = false, pub ctrl: bool = false }
+pub struct Modifiers { pub shift: bool = false, pub ctrl: bool = false, pub secondary: bool = false }
 
 @derive(Eq)
 pub struct Press {
     pub act: Act
-    /// What it does instead with keys held down.
+    /// What it does with keys held down or on a secondary click.
     pub modified: Vec<(Modifiers, Act)> = []
+    /// Where a press in a name or note puts the caret, in pixels relative to its region.
+    pub carets: Vec<[i32; 2]> = []
 }
 pub fn Press.with(press: Press, modifiers: Modifiers) -> Act {
     if modifiers != (Modifiers {}) { for (held, act) in press.modified { if held == modifiers { return act.clone() } } }
-    press.act.clone()
+    if modifiers.secondary { .Order } else { press.act.clone() }
 }
 
 /// A tooltip. All texts may hold the game's colours, icons and flags.

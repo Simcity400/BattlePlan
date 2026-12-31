@@ -1,0 +1,208 @@
+/// Country files provide the default colour and graphical culture. The
+/// country colour table overrides those defaults by tag.
+namespace map.start
+
+pub struct Choice { pub tag: str, pub name: str, pub flags: Vec<str> }
+
+/// Resolve the same cosmetic, ideology and subject names that label
+/// the map. Offer only countries that hold land at this bookmark.
+fn Rows.choices(rows: Rows, starts: Map<str, simulator.loadout.history.CountryStart>, texts: content.texts.localisation.Localisation) -> Vec<Choice> {
+    let owners = std.BTreeSet.new<u32>()
+    for state in rows.states { if state.owner > 0 { let _ = owners.insert(state.owner) } }
+    let choices: Vec<Choice> = []
+    for id in owners.to_vec_cloned() {
+        let tag = std.text.from_utf8_lossy(rows.countries[id.to_u64() - 1].tag)
+        // Names and flags don't wait for a colour: a country without one has no appearance row.
+        let cosmetic = ""
+        let party: Option<str> = .None
+        if starts.get_view(tag) is .Some(start) {
+            cosmetic = start.cosmetic.clone() ?? ""
+            party = start.ruling.clone()
+        }
+        let group = if party is .Some(name) { "_$name" } else { "" }
+        let naming = record.derive.names.Operands { tag: tag.clone(), cosmetic: cosmetic.clone(), overlord: .None, overlord_suffix: "", subtype_suffix: "", group_suffix: group, autonomy_suffix: "" }
+        if rows.subjects.find_index({ own => own.subject == id }) is .Some(bond) && rows.autonomy.find_index({ own => own.subject == id }) is .Some(status) {
+            let master = rows.subjects[bond].overlord
+            naming.overlord = .Some(master)
+            naming.overlord_suffix = "_${std.text.from_utf8_lossy(rows.countries[master.to_u64() - 1].tag)}"
+            naming.autonomy_suffix = "_${std.text.from_utf8_lossy(rows.autonomy[status].state)}"
+        }
+        let key = naming.name_key("", { name => texts.get(name).is_some() }) ?? tag.clone()
+        let flags = record.derive.names.flag_keys(.Some(tag.clone()), cosmetic, party)
+        choices.push(Choice { tag: tag.clone(), name: texts.get(key) ?? tag.clone(), flags })
+    }
+    choices.sort_by { a, b => game.text.lower(a.name).cmp(game.text.lower(b.name)).then(a.tag.cmp(b.tag)) }
+    choices
+}
+
+priv struct Tint { hue: f32, saturation: f32, brightness: f32 }
+
+priv fn tint(rules: content.defines_values.Defines, prefix: str) -> Tint fails { content.Failure } {
+    Tint {
+        hue: map.base.define(rules, "NGraphics", "${prefix}_HUE_MODIFIER")?
+        saturation: map.base.define(rules, "NGraphics", "${prefix}_SATURATION_MODIFIER")?
+        brightness: map.base.define(rules, "NGraphics", "${prefix}_BRIGHTNESS_MODIFIER")?
+    }
+}
+
+priv fn hsv(rgb: [f32; 4]) -> [f32; 3] {
+    // The game's RGBToHSV normalizes by value first, then computes the
+    // hue in degrees. Reordering these operations changes country colours.
+    let value = rgb[0].max(rgb[1]).max(rgb[2])
+    if value == 0.0f32 { return [0.0f32, 0.0f32, 0.0f32] }
+    let (r, g, b) = (rgb[0] / value, rgb[1] / value, rgb[2] / value)
+    let least = r.min(g).min(b)
+    let spread = r.max(g).max(b) - least
+    if spread == 0.0f32 { return [0.0f32, 0.0f32, value] }
+    r = (r - least) / spread
+    g = (g - least) / spread
+    b = (b - least) / spread
+    let peak = r.max(g).max(b)
+    let degrees = if peak == r { (g - b) * 60.0f32 } else if peak == g { (b - r) * 60.0f32 + 120.0f32 } else { (r - g) * 60.0f32 + 240.0f32 }
+    if degrees < 0.0f32 { degrees += 360.0f32 }
+    [degrees / 360.0f32, spread, value]
+}
+
+priv fn script_color(item: content.parser.Item) -> [f32; 3] fails { content.Failure } {
+    if item.value is .Tagged { tag, .. } && content.parser.same_word(tag, "hsv") {
+        let values = [0.0f32, 0.0f32, 0.0f32]
+        if item.value.items() is .Some(fields) && fields.len() >= 3 {
+            for i in 0..3 {
+                if fields[i].value.scalar() is .Some(text) && content.parser.scan_f32(text) is .Some(number) { values[i] = number }
+                else { fail content.Failure.content("Invalid country HSV component.") }
+            }
+            let rgb = map.base.hsv_to_rgb(values)
+            return hsv([rgb[0], rgb[1], rgb[2], 1.0f32])
+        }
+        fail content.Failure.content("Expected three country HSV components.")
+    }
+    let reads = content.script.color_reads.ColorReads.new()
+    reads.read(item)
+    hsv(reads.color)
+}
+
+priv fn Tint.apply(tint: Tint, values: [f32; 3]) -> [f32; 3] {
+    map.base.hsv_to_rgb([values[0] + tint.hue, values[1] * tint.saturation, values[2] * tint.brightness])
+}
+
+@derive(content.kept.Keep)
+priv struct Appearance {
+    color: Option<[f32; 3]> = .None
+    ui: Option<[f32; 3]> = .None
+    culture: Vec<u8> = []
+    culture_2d: Vec<u8> = []
+}
+
+priv fn Appearance.apply(mut own: Appearance, fields: Vec<content.parser.Item>) fails { content.Failure } {
+    for item in fields {
+        if item.keyword_is("color") { own.color = .Some(script_color(item)?) }
+        if item.keyword_is("color_ui") { own.ui = .Some(script_color(item)?) }
+        if item.value.scalar() is .Some(value) {
+            if item.keyword_is("graphical_culture") { own.culture = value.to_vec() }
+            if item.keyword_is("graphical_culture_2d") { own.culture_2d = value.to_vec() }
+        }
+    }
+}
+
+priv fn defaults(layers: content.layers.Layers) -> Vec<(str, Appearance)> needs { content.Reading } fails { content.Failure } {
+    let index = content.names.country_tags.country_tag_index(layers)?
+    let tags: Vec<str> = []
+    index.files.for_each { tag, _ => tags.push(tag.clone()) }
+    if tags.is_empty() { fail content.Failure.content("No country tags in common/country_tags.") }
+    let out: Vec<(str, Appearance)> = []
+    for tag in tags {
+        let .Some(file) = index.files.get_view(tag) else { continue }
+        let own = Appearance {}
+        if layers.has(file)? { own.apply(content.parser.parse_file(file, layers.read(file)?)?.items)? }
+        out.push((tag.clone(), own))
+    }
+    out
+}
+
+fn overrides(layers: content.layers.Layers) -> Map<str, Vec<content.parser.Item>> needs { content.Reading } fails { content.Failure } {
+    let colors = Map.new<str, Vec<content.parser.Item>>()
+    for path in ["common/countries/colors.txt", "common/countries/cosmetic.txt"] {
+        if !layers.has(path)? { continue }
+        for item in content.parser.parse_file(path, layers.read(path)?)?.items {
+            if item.key is .Some(key) && item.value.items() is .Some(fields) { colors.insert(std.text.from_utf8_lossy(key), fields.to_vec()) }
+        }
+    }
+    colors
+}
+
+fn Rows.read_countries(mut rows: Rows, layers: content.layers.Layers, starts: Map<str, simulator.loadout.history.CountryStart>, rules: content.defines_values.Defines, colors: Map<str, Vec<content.parser.Item>>) needs { content.Reading } fails { content.Failure } {
+    let entries = layers.kept("starting-defaults", "1", { stack => try defaults(stack) })?
+    let map_tint = tint(rules, "COUNTRY_COLOR")?
+    let ui_tint = tint(rules, "COUNTRY_UI_COLOR")?
+    for (tag, entry) in move entries {
+        let id = rows.countries.len().to_u32() + 1
+        rows.tags.insert(tag.clone(), id)
+        let country: record.tables.domains.world.CountryRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+        country.canonical_slot = id
+        country.tag = std.bytes.of_str(tag)
+        rows.countries.push(country)
+        rows.links.push(record.tables.domains.world.CountryLinkRow { id, canonical_slot: id })
+        let own: record.tables.domains.presentation.CountryAppearanceRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+        own.name_tag = std.bytes.of_str(tag)
+        // A bookmark country has its own tag, even when a cosmetic tag
+        // supplies the first flag to try.
+        own.original_tag_reference = .Value(.Some(0))
+        if starts.get_view(tag) is .Some(start) {
+            if start.cosmetic is .Some(cosmetic) { own.cosmetic_tag = std.bytes.of_str(cosmetic) }
+            let politics: record.tables.domains.politics.PoliticsRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+            if start.capital is .Some(state) && state <= std.i32.MAX.to_u32() { politics.capital = state.to_i32() }
+            if start.ruling is .Some(party) {
+                let token = rows.token(party)
+                politics.ruling_party = .Some(token)
+                let ruling: record.tables.domains.politics.PoliticalPartyRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64() << 32 | token.to_u64()))
+                ruling.token = std.bytes.of_str(party)
+                ruling.is_ruling = 1
+                rows.parties.push(ruling)
+            }
+            rows.politics.push(politics)
+        }
+        if colors.get_view(tag) is .Some(other) { entry.apply(other)? }
+        if starts.get_view(tag) is .Some(start) && start.cosmetic is .Some(name) && colors.get_view(name) is .Some(other) { entry.apply(other)? }
+        let .Some(values) = entry.color else { continue }
+        own.graphical_culture = entry.culture
+        own.graphical_culture_2d = entry.culture_2d
+        let rgb = map_tint.apply(values)
+        let interface = ui_tint.apply(entry.ui ?? values)
+        own.red = rgb[0].to_bits()
+        own.green = rgb[1].to_bits()
+        own.blue = rgb[2].to_bits()
+        own.alpha = 1.0f32.to_bits()
+        own.ui_red = interface[0].to_bits()
+        own.ui_green = interface[1].to_bits()
+        own.ui_blue = interface[2].to_bits()
+        own.ui_alpha = 1.0f32.to_bits()
+        rows.appearance.push(own)
+    }
+}
+
+fn Rows.read_subjects(mut rows: Rows, starts: Map<str, simulator.loadout.history.CountryStart>, hour: i32) fails { content.Failure } {
+    let masters = Map.new<u32, u32>()
+    for country in rows.countries {
+        let tag = std.text.from_utf8_lossy(country.tag)
+        let .Some(start) = starts.get_view(tag) else { continue }
+        for (target, state) in start.subjects.entries_cloned() {
+            let .Some(subject) = rows.tags.get_cloned(target) else { continue }
+            let overlord = country.canonical_slot
+            if subject == overlord { continue }
+            if masters.contains(subject) { fail content.Failure.content("Two countries make $target a subject in history.") }
+            masters.insert(subject, overlord)
+            let bond: record.tables.domains.politics.SubjectRow = record.rows.Row.blank(uint.U128.from_u64(overlord.to_u64() << 32 | subject.to_u64()))
+            bond.start_hour = hour
+            bond.state = std.bytes.of_str(state)
+            rows.subjects.push(bond)
+            if state.is_empty() { continue }
+            let status: record.tables.domains.politics.AutonomyRow = record.rows.Row.blank(uint.U128.from_u64(subject.to_u64()))
+            status.state = std.bytes.of_str(state)
+            rows.autonomy.push(status)
+        }
+    }
+    for at in 0..rows.appearance.len() {
+        let subject = rows.appearance[at].country
+        rows.appearance[at].overlord = if masters.get_cloned(subject) is .Some(id) { id.to_i32() } else { -1 }
+    }
+}

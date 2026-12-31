@@ -37,22 +37,26 @@
 ///
 /// makes the picture of every view that may ask for lines of these datasets, with each choice of any two of its options, also where it then asks for no lines because somebody has to choose first,
 /// and holds it against the picture made of all lines. A view that looks for lines that it didn't ask for stops the program. `VIEW|widget?choices|hour|what came|same or DIFFERS`.
+///
+///     RECORDING GAME USER CACHE steps 0
+///
+/// puts into RECORDING itself the whole steps of charts that it lacks, those that rest on rules of the game's files among them (`facts.all.step_tables`), one revision for each run. `MADE|run|logs|ms|ms of processor time|bytes of the file`.
 namespace parity_charts_now
 
 struct Failed { message: str }
 priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
-bundle Reads = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native, sys.heap.Native, sys.maths.C, sys.maths.C64 }
+bundle Reads = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native, sys.heap.Native, sys.maths.C, sys.maths.C64, publish.Outside }
 /// What a worker has that draws lines beside another, and no more: not all that a comparison reads may go to a second thread.
 bundle Drawing = { record.file.Reading, std.tasks.Tasks, std.sys.Clock, facts.kit.Content }
-priv const USAGE: str = "RECORDING GAME USER CACHE time ROUNDS|switch ROUNDS|same HOURS [planted]|alone HOURS [planted]|views HOURS [planted]|seeded SEED|loads SEED [DATASET ..]"
+priv const USAGE: str = "RECORDING GAME USER CACHE time ROUNDS|switch ROUNDS|same HOURS [planted]|alone HOURS [planted]|views HOURS [planted]|seeded SEED|loads SEED|steps 0 [DATASET ..]"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     let done = try {
-        if args.len() < 6 || (args[4] != "time" && args[4] != "same" && args[4] != "alone" && args[4] != "said" && args[4] != "views" && args[4] != "switch" && args[4] != "seeded" && args[4] != "loads") { fail failed(USAGE) }
+        if args.len() < 6 || (args[4] != "time" && args[4] != "same" && args[4] != "alone" && args[4] != "said" && args[4] != "views" && args[4] != "switch" && args[4] != "seeded" && args[4] != "loads" && args[4] != "steps") { fail failed(USAGE) }
         let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
         let count = std.num.parse_u64(args[5]) catch { _ => fail failed(USAGE) }
-        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, sys.maths.C, sys.maths.C64 } { told(args[0], places, args[4], count, args[6..])? }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, lua.Native, sys.maths.C, sys.maths.C64 } { told(args[0], places, args[4], count, args[6..])? }
     }
     if done is .Err(Failed { message }) { std.sys.Stdio.eprintln(message); return 1 }
     0
@@ -110,9 +114,21 @@ priv fn told(path: str, places: content.layers.ResolveOptions, what: str, count:
     known.read(files, parts, stop) catch { failure => fail failed(failure.why) }
     provide { campaign.content.Recorded(known, countries, telling, beside.recording, history, false) } {
         for dataset in datasets { if (try own.prepare([dataset])) is .Err(why) { fail failed(why.text()) } }
+        if what == "steps" { put_steps(path, beside.recording)?; return }
         if what == "views" { pictures_held(mut own, line, player, asked, count, is_planted)?; return }
         for one in move types_asked(own, line, hour, asked)? { asked.push(move one) }
         match what { "time" => timed(own, line, hour, asked, count)?, "switch" => switched(own, line, hour, asked, count)?, "same" => held_against(own, line, asked, count, is_planted)?, "said" => said(own, line, asked, count)?, "seeded" => seeded(own, line, asked, count, false)?, "loads" => seeded(own, line, asked, count, true)?, _ => held_alone(own, line, asked, count, is_planted)? }
+    }
+}
+priv fn put_steps(path: str, on: record.file.Recording) needs { Reads, facts.kit.Content } fails { Failed } {
+    for run in on.runs {
+        let (clock, before) = (std.time.Timer.start(), sys.process.process_ns())
+        let tables = facts.all.step_tables(on, run, [], record.write.Stop.new()) catch { why => fail failed(why.text()) }
+        if tables.is_empty() { continue }
+        let (took, spent, count) = (clock.elapsed_ms(), (sys.process.process_ns() - before) / 1_000_000, tables.len())
+        let revised = publish.live.revise(path, publish.live.Added { found: tables, keeps_date: true, ..publish.live.Added.nothing() }) catch { why => fail failed(why.text()) }
+        if revised.left_out > 0 { fail failed("${revised.left_out} logs had no room") }
+        say("MADE|${run.directory.run}|$count|$took|$spent|${revised.revision.length}")?
     }
 }
 /// Every question for lines that any view of the catalogue asks, whether a built-in page has it or not: with the options that the view begins with and with each choice of any two of them, over all of the time.
@@ -333,7 +349,8 @@ priv fn words_of(lines: facts.kit.Lines, question: facts.all.LinesQuestion, is_p
     for key in lines.stepped() { if is_asked(key, question) { lines.each_step(key, { step, sum, why => words.push("$key $step ${sum.first + moved} ${sum.last} ${sum.min} ${sum.max} ${reason(lines, why)}") }) } }
     for line in 0..lines.open.len() {
         if !is_asked(lines.open[line].key, question) { continue }
-        for hour in lines.edge - 1..=lines.hour {
+        // A chart shows nothing behind its zoom, and what stands there depends on how far somebody happened to draw.
+        for hour in lines.edge - 1..=std.num.min(lines.hour, lines.frame.last) {
             match lines.reading(line, hour) {
                 .Absent => {}
                 .Value(units) => words.push("${lines.open[line].key} at $hour ${units + moved}")
@@ -501,7 +518,8 @@ priv fn seeded(own: campaign.open.Campaign, line: u64, asked: [Asked], seed: u64
         let is_wide = !question.dataset.draws_countries()
         if question.dataset.draws_countries() {
             is_wide = next_of(mut state, 12) == 0
-            question.which = if is_wide { .All } else { .Of([1 + next_of(mut state, 200).to_u32() for _ in 0..1 + next_of(mut state, 3)]) }
+            let slots: Vec<u32> = if is_wide { [] } else { [1 + next_of(mut state, 200).to_u32() for _ in 0..1 + next_of(mut state, 3)] }
+            question.which = if is_wide { .All } else { facts.kit.Which.countries(slots) }
         }
         question.reach = facts.kit.Reach { across: 40 + next_of(mut state, if is_wide { 160 } else { 1_400 }).to_u32() }
         match next_of(mut state, 4) {

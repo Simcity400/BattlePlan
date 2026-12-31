@@ -16,14 +16,14 @@ test "a late text reply leaves the new save's request at the very same hour in f
     let current = record.file.RevisionPlace { number: 2, length: 1470, digest: (4, 5) }
     let waiting = waits(4000)
     let _ = telling.find(current, waiting.name, 4000)
-    telling.kept.with { mut kept => kept.wait_for(waiting.clone()) }
+    std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.wait_for(waiting.clone()) }
     assert telling.due() is .Some(_)
     let old = Stood { held: record.hour.Held.EVER, answer: .Ok("old") }
     let rewritten = record.file.RevisionPlace { digest: (8, 9), ..current }
     for (mount, revision) in [(7u64, earlier), (7u64, rewritten), (6u64, current)] {
         assert telling.take(TextsTold { mount, revision, order: 1, is_last: true, texts: [(waiting.clone(), old.clone())] }) is .None
     }
-    let still_waiting = telling.kept.with({ mut kept => !kept.waiting.is_empty() }) && telling.find(current, waiting.name, 4000) is .None
+    let still_waiting = std.sync.Shared.with_mutex(telling.kept, { mut kept => !kept.waiting.is_empty() }) && telling.find(current, waiting.name, 4000) is .None
     assert still_waiting && telling.due() is .None
     let here = Stood { held: record.hour.Held.EVER, answer: .Ok("new") }
     assert telling.take(TextsTold { mount: 7, revision: current, order: 1, is_last: true, texts: [(waiting.clone(), here)] }) == .Some(true)
@@ -44,23 +44,23 @@ test "a world goes on from the one that is there as long as most of its tables s
         let (reader, held) = (facts.kit.WorldReader.new(), record.hour.Kept.nothing())
         // The first one has nothing to go on from, and there is room for another one beside it.
         for (hour, goes_on) in [(6_500i32, false), (6_501, true), (6_502, true)] {
-            telling.kept.with { mut kept => kept.wait_for(waits(hour)) }
+            std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.wait_for(waits(hour)) }
             let wanted = telling.wanted(4)
             assert wanted.waiting == 1 && wanted.worlds.len() == 1 && wanted.worlds[0].at.hour == hour && wanted.worlds[0].goes_on == goes_on
             for read in move reader.read(on, held, move wanted) {
                 let at = read.at
                 assert read.world.hour() == hour
                 let coming: Vec<script.triggers.World> = [move read.world]
-                telling.kept.with { mut kept =>
+                std.sync.Shared.with_mutex(telling.kept) { mut kept =>
                     let _ = kept.waiting.remove((at.run, at.hour))
                     if coming.try_remove(0) is .Some(world) { kept.worlds.push(Standing { at, world, names: script.texts.Names.nothing() }) }
                 }
             }
         }
-        assert telling.kept.with({ mut kept => kept.worlds.len() }) == 1
+        assert std.sync.Shared.with_mutex(telling.kept, { mut kept => kept.worlds.len() }) == 1
         // Of the tables of these three hours only those of the first were read: this recording has them in no hour, and that never changes.
         assert telling.did() == TellingDid { worlds: 3, tables: 2 }
-        for hour in [6_700i32, 6_600, 6_650, 6_800] { telling.kept.with { mut kept => kept.wait_for(waits(hour)) } }
+        for hour in [6_700i32, 6_600, 6_650, 6_800] { std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.wait_for(waits(hour)) } }
         let many = telling.wanted(3)
         assert many.waiting == 4 && many.worlds.len() == 3
         for at in 0..3u64 { assert many.worlds[at].at.hour == [6_600i32, 6_650, 6_700][at] }
@@ -73,7 +73,7 @@ priv fn made_telling() -> (Telling, record.file.RevisionPlace) {
     let _ = telling.find(revision, "", 0)
     (telling, revision)
 }
-priv fn Telling.waits_at(telling: Telling, hour: i32, name: str) { telling.kept.with { mut kept => kept.wait_for(Waiting { name: name.clone(), is_sent: kept.page.ordered.contains(name), ..waits(hour) }) } }
+priv fn Telling.waits_at(telling: Telling, hour: i32, name: str) { std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.wait_for(Waiting { name: name.clone(), is_sent: kept.page.ordered.contains(name), ..waits(hour) }) } }
 test "an order names all that is waited for, and what is still on its way is not ordered again" {
     let (telling, revision) = made_telling()
     defer telling.close()
@@ -96,11 +96,53 @@ test "an order names all that is waited for, and what is still on its way is not
     telling.waits_at(4000, "a")
     assert telling.due() is .Some(again) && again.order == 3 && again.texts.len() == 1
 }
+test "what one text was seen to look at, all others with the same words wait for, and none of them is worked out in vain" {
+    let (telling, _) = made_telling()
+    defer telling.close()
+    let (known, more) = (script.triggers.TableSet.of([.CountryLinks, .Countries]), script.triggers.TableSet.of([.LexicalTokens]))
+    // A world of which nothing was read, and one that has every table.
+    let (bare, whole) = (script.triggers.World.unread_at(4000), script.triggers.World.of(script.triggers.Rows.empty(4000)))
+    let asked = std.sync.Shared.with_mutex(telling.kept) { mut kept =>
+        // Nobody has told a text with these words yet: the first is worked out to see what it looks at.
+        assert !kept.waits_on(waits(4000), bare) && kept.waiting.is_empty()
+        kept.note_looks("key", more)
+        for name in ["a", "b"] { assert kept.waits_on(Waiting { name: name.clone(), ..waits(4000) }, bare) }
+        assert !kept.waits_on(Waiting { key: "other", ..waits(4000) }, bare) && !kept.waits_on(waits(4000), whole)
+        let due = kept.first_waiting(4)
+        assert due.len() == 1 && due[0].2 == known.and(more) && (kept.waiting.get_cloned((1, 4000)) ?? []).len() == 2
+        due.len()
+    }
+    assert asked == 1
+}
+test "a world that will be read with the game's words gets those of a kept world whose hour nobody waits for" {
+    let (telling, _) = made_telling()
+    defer telling.close()
+    let words = script.triggers.TableSet.of([.LexicalTokens])
+    let has_more = std.sync.Shared.with_mutex(telling.kept) { mut kept =>
+        for hour in [4000i32, 4001] {
+            let rows = script.triggers.Rows.empty(hour)
+            rows.lexical_tokens = script.triggers.Tokens.of([record.tables.domains.politics.LexicalTokenRow { token: 1, literal: std.bytes.of_str("at $hour") }])
+            rows.source = .Some(script.triggers.Source { run: 1, directory: record.file.Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 } })
+            kept.worlds.push(Standing { at: record.file.RunHour { run: 1, hour }, world: script.triggers.World.of(move rows), names: script.texts.Names.nothing() })
+        }
+        // Somebody waits for the later of the two hours: that one keeps its words.
+        kept.wait_for(waits(4001))
+        let own = facts.kit.WorldWanted { at: record.file.RunHour { run: 1, hour: 5000 }, floor: 4000, tables: words, before: .None }
+        kept.lend_words(mut own)
+        assert !own.goes_on && own.before is .Some(before) && before.rows.lexical_tokens.len() == 1 && before.rows.lexical_tokens.literal(0) == b"at 4000" && !before.has_read(words)
+        assert !kept.worlds[0].world.has_read(words) && kept.worlds[1].world.has_read(words)
+        // Nobody else has any to give.
+        let other = facts.kit.WorldWanted { at: record.file.RunHour { run: 1, hour: 5001 }, floor: 4000, tables: words, before: .None }
+        kept.lend_words(mut other)
+        other.before is .Some(_)
+    }
+    assert !has_more
+}
 test "the hours that a page shows first are told first" {
     let (telling, _) = made_telling()
     defer telling.close()
     for hour in [6_700i32, 6_600, 6_650, 6_800] { telling.waits_at(hour, "$hour") }
-    telling.kept.with { mut kept =>
+    std.sync.Shared.with_mutex(telling.kept) { mut kept =>
         assert [own.0.hour for own in kept.first_waiting(3)] == [6_600i32, 6_650, 6_700]
         kept.is_newest_first = true
         assert [own.0.hour for own in kept.first_waiting(3)] == [6_800i32, 6_700, 6_650]

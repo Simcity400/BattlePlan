@@ -146,7 +146,12 @@ pub struct Crossing {
 }
 
 @derive(Copy)
-pub struct Edge { pub to: u32, pub cost: Cost, pub crossing: u32, pub distance: Option<i64> }
+pub struct Edge { pub to: u32, pub crossing: u32, priv length: i64 }
+priv const NOT_KNOWN: i64 = std.i64.MIN
+@inline
+pub fn Edge.distance(edge: Edge) -> Option<i64> { if edge.length == NOT_KNOWN { .None } else { .Some(edge.length) } }
+@inline
+pub fn Edge.cost(edge: Edge) -> Cost { if edge.length == 0 { .Zero } else if edge.length == NOT_KNOWN { .Unknown } else { .Moving } }
 
 @derive(Eq)
 pub struct SelectedNeighbour { pub through: Result<Option<u32>, str> }
@@ -174,7 +179,7 @@ pub fn MoveGraph.new(graph: content.map.province_graph.ProvinceGraph, geometry: 
     let ids: Vec<u32> = geometry.centroids.keys_cloned()
     graph.edges.for_each { from, neighbours =>
         ids.push(from)
-        for edge in neighbours { ids.push(edge.0) }
+        for nth in 0..neighbours.len() { ids.push(neighbours.at(nth).0) }
     }
     ids.sort()
     ids.dedup()
@@ -193,13 +198,14 @@ pub fn MoveGraph.new(graph: content.map.province_graph.ProvinceGraph, geometry: 
         crossings.push(Crossing { impassable: crossing.kind == content.map.adjacencies.IMPASSABLE, strait: strait_of(crossing, geometry), rule: rule_of(crossing, graph.rules) })
     }
     let ranges: Vec<Option<(u32, u32)>> = Vec.filled(ids.len(), .None)
-    let edges: Vec<Edge> = []
+    let count: u64 = 0
+    graph.edges.for_each { _, neighbours => count += neighbours.len() }
+    let edges: Vec<Edge> = Vec.with_capacity(count)
     graph.edges.for_each { from, neighbours =>
         let start = edges.len().to_u32()
-        for edge in neighbours {
-            let (to, distance) = edge
-            let cost: Cost = if distance is .Some(far) { if far == 0 { .Zero } else { .Moving } } else { .Unknown }
-            edges.push(Edge { to: index[to.to_u64()], cost, crossing: pairs.get_cloned(pair(from, to)) ?? NONE, distance })
+        for nth in 0..neighbours.len() {
+            let (to, distance) = neighbours.at(nth)
+            edges.push(Edge { to: index[to.to_u64()], crossing: pairs.get_cloned(pair(from, to)) ?? NONE, length: distance ?? NOT_KNOWN })
         }
         ranges[index[from.to_u64()].to_u64()] = .Some((start, edges.len().to_u32()))
     }
@@ -381,7 +387,7 @@ pub fn MoveGraph.reachable<W: MoveWorld>(graph: MoveGraph, world: W, exfiltrates
     for from in 0..count {
         let .Some(edges) = graph.neighbours(from) else { continue }
         for edge in edges {
-            if edge.to == NONE || edge.to.to_u64() == from || edge.cost == .Zero || graph.blocked(edge) || graph.class_refused(world, exfiltrates, from, edge.to.to_u64()) { continue }
+            if edge.to == NONE || edge.to.to_u64() == from || edge.cost() == .Zero || graph.blocked(edge) || graph.class_refused(world, exfiltrates, from, edge.to.to_u64()) { continue }
             let a = root(mut parent, from.to_u32())
             let b = root(mut parent, edge.to)
             parent[a.to_u64()] = b
@@ -678,9 +684,9 @@ priv fn crosses_other_war<W: MoveWorld>(world: W, owner: u32, from: u32, to: u32
 }
 /// Whether the army can make this step.
 priv fn MoveGraph.admit<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, mut memo: Memo, from: u64, edge: Edge) -> Result<bool, content.Refused> {
-    if edge.cost == .Zero || graph.blocked(edge) || edge.to.to_u64() == from { return .Ok(false) }
+    if edge.cost() == .Zero || graph.blocked(edge) || edge.to.to_u64() == from { return .Ok(false) }
     let (from_id, to_id) = (graph.ids[from], graph.ids[edge.to.to_u64()])
-    let answer: Result<bool, content.Refused> = if edge.cost == .Unknown { .Err(content.Refused { why: "edge $from_id->$to_id distance is unavailable: ${graph.unavailable_reason(from_id, to_id)}" }) } else { .Ok(true) }
+    let answer: Result<bool, content.Refused> = if edge.cost() == .Unknown { .Err(content.Refused { why: "edge $from_id->$to_id distance is unavailable: ${graph.unavailable_reason(from_id, to_id)}" }) } else { .Ok(true) }
     if memo.nodes[edge.to.to_u64()] is .None { memo.nodes[edge.to.to_u64()] = .Some(graph.destination(world, army, to_id)) }
     let node: Result<bool, content.Refused> = if memo.nodes[edge.to.to_u64()] is .Some(known) { known.clone() } else { .Ok(false) }
     answer = both(answer, { => node.clone() })

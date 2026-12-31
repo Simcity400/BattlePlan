@@ -273,8 +273,9 @@ pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
     for maker in makers { if place_of_country(tables, desk, maker) != .Stands { answer.population.unplaced += 1 } }
     say_unplaced(desk, MODELS_UNPLACED, mut answer)
     let shown: Vec<(u32, Vec<u32>)> = []
+    let numbers = desk.countries(tables)
     for slot in asked_slots(desk, which) {
-        let own: Vec<u32> = [id for id in desk.ids_of(tables, slot) if makers.contains(id)]
+        let own: Vec<u32> = [id for id in numbers.of(slot) if makers.contains(id)]
         if own.is_empty() { continue }
         let recorded = wholes.complete() && own.any({ id => wholes.find(0, id.to_u64()) is .Some(_) })
         push_country_row(mut answer, tables, coverage, slot, own, (if recorded { WAS_RECORDED } else { 0 }) | (if coverage.has_rockets { HAS_ROCKETS } else { 0 }))

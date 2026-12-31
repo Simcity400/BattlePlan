@@ -226,12 +226,12 @@ priv fn show_designer(mut window: map.windows.equipment.EquipmentWindow, g: Game
     let read = try hour.texts(desk)
     let why = if read is .Err(lost) { lost.why() } else { "" }
     let scripts: Result<script.texts.Texts, view str> = match read { .Ok(texts) => .Ok(texts), .Err(_) => .Err(why) }
-    let art = desk.host.window_art(.None, seen.scale)
+    let art = desk.host.designer_art(hour.shields.get_view(0), seen.scale)
     let given = desk.host.given(desk.drawings.interface, held_part(desk.lent.texts)?, art)
     let lent = design_content(desk.files.words, organisations, desk.drawings, desk.sources, sheets, desk.lent)
     let portraits = std.mem.replace(mut pens.portraits, map.windows.equipment.Portraits.new())
     let answers = Answers { at: hour.designs, own: desk.own, roster: desk.drawings.roster(), notes: std.mem.replace(mut pens, Pens.new()) }
-    let own = map.windows.equipment.EquipmentGiven { given, files: designs, content: lent, frame: hour.now.tables.frame, lists: hour.lists[0], scripts, hour: hour.of.hour }
+    let own = map.windows.equipment.EquipmentGiven { given, files: designs, content: lent, frame: hour.now.tables.frame, lists: hour.lists[0], folders: g.state.folders, scripts, hour: hour.of.hour }
     let done = try window.show(own, mut answers, mut portraits, design, seen)
     pens = answers.notes
     pens.portraits = portraits
@@ -251,7 +251,7 @@ priv fn show_division(mut window: map.windows.division.DivisionWindow, g: GameHe
     let hour = g.hour()?
     if hour.division.is_empty() { fail map.windows.host.Unshown.Refused(NO_HOUR_YET) }
     let texts = hour.texts(desk)?
-    let art = desk.host.window_art(.None, seen.scale)
+    let art = desk.host.designer_art(hour.shields.get_view(0), seen.scale)
     let given = desk.host.given(desk.drawings.interface, held_part(desk.lent.texts)?, art)
     let organisations = organisations_in(desk)?
     let (files, designs) = (read_part(desk.files.divisions)?, read_part(desk.files.designs)?)

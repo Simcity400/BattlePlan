@@ -115,18 +115,33 @@ test "whatever ends the second step just before the end, the next start has ever
     }
 }
 
-priv fn both_unsaved(places: Places, naming: Naming, lent: publish.live.Lent) -> (Finalized, Finalized) needs { publish.Outside } fails { publish.Failed } {
+priv fn both_ends(places: Places, naming: Naming, lent: publish.live.Lent, destination: Destination) -> (Finalized, Finalized) needs { publish.Outside } fails { publish.Failed } {
     let live = Live.new()
-    let early = try finalize_soon(places, mut live, naming, lent, { _ => .Unsaved }, { => true }, { => true }, { _ => .Ok(()) })
-    let late = try finalize_session(places, move live, naming, lent, { _ => .Unsaved }, { => true })
+    let early = try finalize_soon(places, mut live, naming, lent, { _ => destination }, { => true }, { => true }, { _ => .Ok(()) })
+    let late = try finalize_session(places, move live, naming, lent, { _ => destination }, { => true })
     ((move early)?, (move late)?)
 }
+test "a name chosen between sessions stays when the last hours arrive later" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("later-name")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let first = whole_one(folder.path())?
+        let places = behind_the_first(folder.path())?
+        let chosen = sys.files.join(places.recordings, "My campaign.battleplan")
+        std.sys.Fs.rename(first, chosen)?
+        let (early, late) = with_recorder(places.session, { naming, lent => try both_ends(places, naming, lent, .Recording) })?
+        assert early.later.contains(CAMPAIGN) && early.recordings == [chosen.clone()]
+        assert late.errors == [] && late.recordings == [chosen.clone()]
+        assert publish.made.count_right_hours(chosen)? == 480
+    }
+}
+
 test "hours that wait to be saved are not told as saved in either step" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("later-unsaved")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let places = a_session(folder.path(), 0, true)?
-        let (early, late) = with_recorder(places.session, { naming, lent => try both_unsaved(places, naming, lent) })?
+        let (early, late) = with_recorder(places.session, { naming, lent => try both_ends(places, naming, lent, .Unsaved) })?
         assert early.later.contains(CAMPAIGN) && late.later.len() == 0
         for one in [early, late] { assert one.errors == [] && one.recordings.is_empty() && one.saved_campaigns.len() == 0 && one.unsaved.len() == 1 && is_unsaved_recording(one.unsaved[0]) }
         assert unsaved(places.recordings, CAMPAIGN)? is .Some(held) && held.hours == 460

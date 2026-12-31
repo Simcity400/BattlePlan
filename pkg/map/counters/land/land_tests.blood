@@ -686,12 +686,22 @@ test "places of counters under the pointer are used again" {
     hits.add(.Division, true, [0.0f32, 0.0f32, 10.0f32, 10.0f32], .None, 3, false, false)
     hits.add_member(8)
     hits.add_member(9)
+    hits.begin_parts(.Division(8), 7, [0.0f32, 0.0f32], .None)
     hits.add_part(.Supply, [1.0f32, 1.0f32, 2.0f32, 2.0f32], map.gui.files.Spot { window: 0, at: 1 })
-    assert hits.counters().len() == 1 && hits.counters()[0].unit.members == [8u64, 9] && hits.all_parts()[0].counter == 0 && hits.all_parts()[0].contains([2.0f32, 2.0f32])
+    assert hits.counters().len() == 1 && hits.counters()[0].unit.members == [8u64, 9] && hits.part_at(0, [2.0f32, 2.0f32]) is .Some(_) && hits.part_at(0, [4.0f32, 4.0f32]) is .None
     hits.clear()
-    assert hits.counters().is_empty() && hits.all_parts().is_empty()
+    assert hits.counters().is_empty()
     hits.add(.RailwayGun, false, [5.0f32, 0.0f32, 1.0f32, 1.0f32], .None, 4, true, true)
     assert hits.counters().len() == 1 && hits.counters()[0].unit.members.is_empty() && hits.counters()[0].is_coarse && !hits.counters()[0].unit.ours
+    hits.begin_parts(.RailwayGun(8), 7, [5.0f32, 0.0f32], .None)
+    // The same counter elsewhere, with its parts of the last picture. One that shows something else has none there.
+    assert hits.find_parts(.Division(8), 6) is .None && hits.find_parts(.Division(9), 7) is .None
+    let kept = hits.find_parts(.Division(8), 7)
+    hits.add(.Division, true, [20.0f32, 30.0f32, 10.0f32, 10.0f32], .None, 3, false, false)
+    assert kept is .Some(_)
+    if kept is .Some(last) { hits.take_parts(last, [20.0f32, 30.0f32]) }
+    assert hits.part_at(0, [22.0f32, 32.0f32]) is .None && hits.part_at(1, [2.0f32, 2.0f32]) is .None
+    assert hits.part_at(1, [22.0f32, 32.0f32]) is .Some(found) && found.control == .Supply && found.rect == [21.0f32, 31.0f32, 2.0f32, 2.0f32]
 }
 
 test "how far an upright bar stands aside" {
@@ -759,13 +769,23 @@ test "the first counter report names undeclared sheets and respects the mod's sp
     assert notes.any({ line => line.starts_with("GFX_bar is not drawn on map icons: ") })
 }
 
+test "a save of the counters' font or sprite alone asks for new pictures" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [])?
+    let before = map.gui.files.sample_interface(WINDOWS)
+    assert before.map_assets(texts) == map.gui.files.sample_interface(WINDOWS.replace("x = 5 y = 6", "x = 9 y = 6")).map_assets(texts)
+    for (old, new) in [("font = small", "font = large"), ("GFX_plate", "GFX_other_plate")] {
+        assert before.map_assets(texts) != map.gui.files.sample_interface(WINDOWS.replace(old, new)).map_assets(texts)
+    }
+}
+
 test "the number of an element leads back to it" {
     let interface = map.gui.files.sample_interface(WINDOWS)
     let .Some(root) = interface.guis().template(LAND_WINDOW) else { assert false }
     for at in 0..root.children.len() {
         let .Some(spot) = spot_of(interface, LAND_WINDOW, at) else { assert false }
         let left = spot.at
-        assert element_at(interface.window(spot.window), mut left) is .Some(element) && element.path == root.children[at].path
+        let win = interface.window(spot.window)
+        assert element_at(win, mut left) is .Some(element) && element.path == root.children[at].path
     }
     assert spot_of(interface, LAND_WINDOW, 99) is .None && spot_of(interface, "nothing", 0) is .None
 }

@@ -1,0 +1,116 @@
+/// Mods chosen directly. A descriptor's launcher path cannot redirect the chosen folder.
+namespace content.layers
+
+@derive(Eq)
+pub struct ModFolder {
+    pub path: str
+    pub name: str
+    /// A recording's mod id and digest, when chosen for that exact version.
+    pub recorded: Option<str> = .None
+}
+pub fn ModFolder.id(folder: ModFolder) -> str { "folder/${folder.path}" }
+pub fn Mod.folder_key(one: Mod) -> str {
+    let key = "${one.id}/"
+    for byte in one.hash { content.push_hex_byte(mut key, byte) }
+    key
+}
+
+priv fn has_descriptor(entries: [std.sys.DirEntry]) -> bool {
+    entries.any({ entry => entry.kind is .File && std.text.eq_ignore_ascii_case(entry.name, "descriptor.mod") })
+}
+priv fn has_content(entries: [std.sys.DirEntry]) -> bool { entries.any({ entry => entry.kind is .Dir && mod_directory(entry.name) }) }
+
+/// Accept one enclosing folder or a direct child such as gfx. Never pick
+/// the first of several mods in filesystem order.
+priv fn find_mod_root(path: str) -> str needs { content.Files } fails { content.Failure } {
+    let root = canonical(path)?
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    if has_descriptor(entries) { return root }
+    if mod_directory(last_name(root)) {
+        let parent = folder_of(root)
+        if parent != "" && parent != root { return parent }
+    }
+    if has_content(entries) { return root }
+    let found: Option<str> = .None
+    for entry in entries {
+        if !(entry.kind is .Dir) { continue }
+        let child = joined(root, entry.name)
+        if (try std.sys.Fs.list(child)) is .Ok(contents) && (has_descriptor(contents) || has_content(contents)) {
+            if found.is_some() { fail content.Failure.invalid("Choose one mod folder.") }
+            found = .Some(child)
+        }
+    }
+    found ?? fail content.Failure.invalid("No mod files found.")
+}
+
+pub fn choose_mod_folder(path: str) -> ModFolder needs { content.Files } fails { content.Failure } {
+    let root = find_mod_root(path)?
+    let folder = ModFolder { path: plain(root), name: last_name(root) }
+    let candidate = added_mod(folder)?
+    folder.name = candidate.item.name.clone()
+    folder
+}
+
+/// Give the normal dependency sorter a name even without a launcher descriptor.
+priv fn named_document(mut document: content.parser.Document, name: str) fails { content.Failure } {
+    if (scalar(document, "name")? ?? "") != "" { return }
+    document.items.retain({ item => !item.has_key("name") })
+    document.items.push(content.parser.Item {
+        key: .Some(std.bytes.of_str("name")), key_quoted: false, operator: .Equals
+        value: .Scalar(std.bytes.of_str(name)), kind: .Quoted
+    })
+}
+
+priv fn added_mod(folder: ModFolder) -> Candidate needs { content.Files } fails { content.Failure } {
+    let candidate = new_candidate(folder.id(), last_name(folder.path), "${folder.path}.mod", "")
+    let root = candidate.rests.root(folder.path)?
+    if !is_folder(root) { fail content.Failure.not_found("Folder not found") }
+    let names = folded(root, "descriptor.mod", false)?
+    let document = content.parser.Document { items: [] }
+    if names.is_empty() {
+        candidate.rests.file(joined(root, "descriptor.mod"))
+    } else {
+        candidate.descriptor = names[0].clone()
+        candidate.rests.file(candidate.descriptor)
+        document = read_document(candidate.descriptor)?
+    }
+    named_document(mut document, candidate.item.name)?
+    describe(mut candidate, document)?
+    candidate.item.source = plain(root)
+    candidate.item.thumbnail = mod_picture(root, document)
+    if candidate.item.thumbnail is .Some(path) { candidate.item.thumbnail_stamp = stamp(path) }
+    candidate.document = .Some(document)
+    candidate.source = .Some(.Folder(root))
+    candidate
+}
+
+priv fn mod_picture(root: str, document: content.parser.Document) -> Option<str> needs { content.Files } {
+    for name in [quietly(document, "picture"), "thumbnail.png", "thumbnail.jpg"] {
+        if name == "" { continue }
+        let .Some(file) = sys.files.join_inside(root, name) else { continue }
+        if is_file(file) && (try canonical(file)) is .Ok(real) && lies_below(real, root) { return .Some(real.clone()) }
+    }
+    .None
+}
+
+pub fn read_thumbnail(path: str) -> content.image.Rgba needs { std.sys.Fs } fails { content.Failure } {
+    let bytes = whole_file(path)?
+    let texture = content.image.decode_texture(path, move bytes, content.image.Decode { force_pow2_textures: false }, .None) catch { why => fail content.Failure.invalid(why.why().to_owned()) }
+    content.image.base_pixels(texture)?
+}
+
+priv fn folder_candidate(folder: ModFolder) -> Candidate needs { content.Files } {
+    added_mod(folder) catch { content.Failure { cause, why } => {
+        let one = unreadable(folder.id(), folder.name, if cause == .NotFound { "Folder not found" } else { why })
+        one.item.source = folder.path.clone()
+        one
+    } }
+}
+
+pub fn matches_mod(folder: ModFolder, recorded: Mod, stop: Stop) -> bool needs { content.Reading } fails { content.Failure } {
+    let candidate = added_mod(folder)?
+    if candidate.item.name == recorded.display_name && candidate.document is .Some(document) && quietly(document, "version") == recorded.declared_version { return true }
+    let layer = new_layer(.Mod, recorded.id.clone(), .Folder(folder.path.clone()))
+    if candidate.descriptor != "" { layer.descriptor = .Some(candidate.descriptor.clone()) }
+    layer.check_mod(stop)? == recorded.hash
+}

@@ -319,8 +319,9 @@ priv fn find_control(path: str) -> Option<Control> {
 priv fn keys_of_find(interface: map.gui.files.Interface) -> Vec<(KeyChord, FindControl)> {
     let out: Vec<(KeyChord, FindControl)> = []
     let .Some(number) = interface.number(FIND_WINDOW) else { return out }
+    let root = interface.window(number)
     for (name, control) in [("find_button", FindControl.Find), ("goto_home_button", FindControl.Home), ("back_button", FindControl.Back)] {
-        if keys_at(interface.window(number), name) is .Some(keys) && KeyChord.parse(keys) is .Some(chord) { out.push((chord, control)) }
+        if keys_at(root, name) is .Some(keys) && KeyChord.parse(keys) is .Some(chord) { out.push((chord, control)) }
     }
     out
 }

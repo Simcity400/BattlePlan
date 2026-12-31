@@ -80,9 +80,11 @@ int32_t sys_process_memory(uint64_t process, uint64_t *out, size_t room) {
     out[2] = out[3] = older.WorkingSetSize;
     return 1;
 }
-uint64_t sys_available_memory(void) {
+int32_t sys_available_memory(uint64_t *out) {
     MEMORYSTATUSEX status = {.dwLength = sizeof status};
-    return GlobalMemoryStatusEx(&status) ? status.ullAvailPhys : 0;
+    if (!GlobalMemoryStatusEx(&status)) return 0;
+    *out = status.ullAvailPhys;
+    return 1;
 }
 int32_t sys_memory_is_short(void) {
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;

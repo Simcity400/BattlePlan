@@ -133,7 +133,7 @@ priv fn MapHits.look_at_units(hits: MapHits, mut top: Topmost, point: [f32; 2]) 
         let part = sea.parts[at]
         let whole = part.flotilla.to_u64()
         let is_in_port = sea.flotillas[whole].unit.port
-        let has_card = !is_in_port || part.control != .Unbound || part.authored(hits.interface) is .Some(_)
+        let has_card = !is_in_port || part.control != .Unbound || part.has_words
         let hit: MapHit = if !part.is_supported || !has_card { .Blocked } else if is_in_port && part.control == .Unbound { .PortPart(at.to_u32()) } else { .Flotilla(part.flotilla) }
         hits.look(mut top, sea.flotillas[whole].family, sea.flotillas[whole].unit.layer, if is_in_port { 1 } else { 5 }, stacks.len() + whole, point, hit) { own => part.contains(hits.art, own) }
     }

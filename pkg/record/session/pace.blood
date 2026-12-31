@@ -155,8 +155,11 @@ pub fn Pace.step_unless(pace: Pace, hand: Hand, is_awaited: () -> bool) -> bool 
     true
 }
 
-/// The same answer of the writer within an hour, which rests only in a run's first one.
-pub fn Pace.goes_on(pace: Pace, is_first: bool) -> bool needs { std.sys.Fs, std.sys.Clock } { if is_first { pace.step(.Writer) } else { pace.manner() == .Background } }
+/// Only the first hour is long enough to rest within it. Its whole tables can be shared while the game itself is paused.
+pub fn Pace.goes_on(pace: Pace, is_first: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !is_first { return pace.manner() == .Background }
+    pace.step(.Writer) && pace.game_rests() != .Some(true)
+}
 
 /// How long it takes to pay for so many bytes.
 priv fn cost(bytes: u64) -> u64 { bytes / BYTES_A_SECOND * SECOND + bytes % BYTES_A_SECOND * SECOND / BYTES_A_SECOND }

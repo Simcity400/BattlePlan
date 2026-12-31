@@ -18,6 +18,8 @@ pub struct Control {
     pub clip: Option<[i32; 4]>
     /// Before which letter the caret of an edit box stands.
     pub caret: Option<u64>
+    /// The fixed end of the selection, when it differs from the caret.
+    pub anchor: Option<u64>
     pub position: Option<[i32; 2]>
     /// The country of a masked shield, by its place in the atlas of flags.
     pub shield: Option<i32>
@@ -28,7 +30,7 @@ pub struct Control {
     layout_parent: Option<[i32; 2]>
 }
 pub const Control.NONE: Control = Control {
-    frame: .None, color: .None, progress: .None, progress_float: .None, texture: .None, stretch: .None, offset: .None, rotation: .None, scale: .None, clip: .None, caret: .None, position: .None, shield: .None, checked: .None, enabled: .None
+    frame: .None, color: .None, progress: .None, progress_float: .None, texture: .None, stretch: .None, offset: .None, rotation: .None, scale: .None, clip: .None, caret: .None, anchor: .None, position: .None, shield: .None, checked: .None, enabled: .None
     resolved_flags: false, layout_parent: .None
 }
 

@@ -385,6 +385,8 @@ test "a piece of a few files is made anew when one of these changes or comes, an
     }
 }
 fn few(layers: Layers) -> str needs { content.Reading } fails { content.Failure } {
+    // Which DLC there are is no matter of what the files hold.
+    let _ = layers.dlc_names()?
     let asked: Vec<Vec<u8>> = [b"gfx/FX/a.shader", b"gfx/models/b.fxh", b"gfx/FX/c.fxh"]
     let texts: Vec<str> = []
     for path in asked { texts.push(if layers.open_request(path)? is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "-" }) }
@@ -461,5 +463,99 @@ test "the names for after an update are kept in pieces that can be broken off, a
         let more = try other.remember_some("english", Stop.new())
         let _ = other.close()
         assert more == .Ok(false) && name_indexes("$root/own") == 0
+    }
+}
+
+test "pieces built from symlinked and hardlinked files are kept and invalidated when their target changes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-linked-pieces")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (real_game, link_game) = ("$root/real", "$root/linked")
+        put("$real_game/hoi4.exe", "exe")?
+        put("$real_game/dlc/readme.txt", "")?
+        put("$real_game/common/ideas/a.txt", "ideas = { a = 1 }")?
+        put("$real_game/gfx/FX/a.shader", "one")?
+        put("$real_game/gfx/models/b.fxh", "two")?
+        put("$real_game/gfx/FX/c.fxh", "three")?
+        put("$root/player/settings.txt", "language=\"l_english\"\n")?
+        put("$root/player/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")?
+        let (base_mount, found) = gather(GatherOptions { game_dir: real_game.clone(), user_dir: "$root/player", cache_dir: "", dlc_order: .None })?
+        let nobody = Roster { dlc: [], mods: [] }
+        let identity = Identity { exe_hash: std.crypto.sha256("exe"), vanilla_hash: found.vanilla_hash, dlc: [], mods: [], loaded: Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
+        let written = try write_pack(base_mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")
+        let _ = base_mount.close()
+        let pack_bytes = written?
+        std.sys.Fs.make_dir_all("$link_game/gfx/FX")?
+        std.sys.Fs.make_dir_all("$link_game/gfx/models")?
+        std.sys.Fs.make_dir_all("$link_game/common/ideas")?
+        std.sys.Fs.make_dir_all("$link_game/dlc")?
+        put("$link_game/hoi4.exe", "exe")?
+        put("$link_game/dlc/readme.txt", "")?
+        // File symlinks (covered and uncovered) and a hardlink in one game directory.
+        let sym_file = try std.sys.Fs.symlink("$real_game/gfx/FX/a.shader", "$link_game/gfx/FX/a.shader")
+        if sym_file is .Err(_) && std.os.target() is .Windows { return }
+        sym_file?
+        std.sys.Fs.symlink("$real_game/common/ideas/a.txt", "$link_game/common/ideas/a.txt")?
+        std.sys.Fs.symlink("$real_game/gfx/models/b.fxh", "$link_game/gfx/models/b.fxh")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$real_game/gfx/FX/c.fxh"), std.path.OsPath.from_str("$link_game/gfx/FX/c.fxh"))?
+        let options = ResolveOptions { game_dir: link_game.clone(), user_dir: "$root/player", cache_dir: "$root/cache", program: "1", is_for_map: true }
+        let steps: [(str, str, bool, str, bool)] = [
+            ("", "", false, "one two three", true)
+            ("", "", false, "one two three", false)
+            ("$real_game/gfx/FX/a.shader", "ONE1", false, "ONE1 two three", true)
+            ("", "", false, "ONE1 two three", false)
+            ("$real_game/gfx/models/b.fxh", "TWO2", false, "ONE1 TWO2 three", true)
+            ("", "", false, "ONE1 TWO2 three", false)
+            ("$real_game/gfx/FX/c.fxh", "THREE3", true, "ONE1 TWO2 THREE3", true)
+            ("", "", false, "ONE1 TWO2 THREE3", false)
+        ]
+        for (edit, text, in_place, wanted, is_new) in steps {
+            if edit != "" { if in_place { write_into(edit, text)? } else { put(edit, text)? } }
+            let pack = Pack.open(.Held(pack_bytes.clone()), pack_bytes.len())?
+            let mount = mount_recorded(identity, .Some(move pack), "", options)?
+            mount.keep_in("$root/cache/pieces", "1")
+            mount.reports_uncovered = true
+            let is_made = false
+            let got = try mount.layers().kept("linked-few", "1", { stack =>
+                is_made = true
+                try few_with_copy(stack)
+            })
+            let faults = mount.keep_made()
+            let _ = mount.close()
+            assert got? == wanted && is_made == is_new && faults.is_empty()
+        }
+    }
+}
+fn few_with_copy(layers: Layers) -> str needs { content.Reading } fails { content.Failure } {
+    let text = few(layers)?
+    let _ = layers.read_of(0, b"common/ideas/a.txt")?
+    text
+}
+
+priv fn put_le(mut dst: Vec<u8>, n: u64, bytes: u64) { for at in 0..bytes { dst.push(if at < 8 { (n >> (8 * at) & 0xff).to_u8() } else { 0 }) } }
+priv fn tiny_bmp() -> Vec<u8> {
+    let out: Vec<u8> = ['B', 'M']
+    for number in [54u64 + 4, 0, 54, 40, 1, 1] { put_le(mut out, number, 4) }
+    put_le(mut out, 1, 2)
+    put_le(mut out, 24, 2)
+    put_le(mut out, 0, 24)
+    out.push(30); out.push(20); out.push(10); out.push(0)
+    out
+}
+
+test "keep_made retires WalkedOnce so later readers do not re-retain the province raster" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-walked-retire")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let mount = keeping(root, "1", 1)?
+        defer { let _ = mount.close() }
+        let defs = std.bytes.of_str("0;0;0;0;land;false;unknown;0\n1;10;20;30;land;true;plains;1\n")
+        let bmp = tiny_bmp()
+        assert mount.walked().raster(defs, bmp) is .Some(_)
+        let _ = mount.keep_made()
+        assert mount.walked().raster(defs, bmp) is .None && mount.walked().walked(defs, bmp) is .None
     }
 }

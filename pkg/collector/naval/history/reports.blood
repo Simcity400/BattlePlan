@@ -1,0 +1,183 @@
+/// Dismissing a report removes a reader from list 2. The game then deletes the whole report at the next daily update if the list is empty.
+/// Replay has its own dismissals. Keep what this branch has seen until the game's retire day, including any extension from a merged battle.
+namespace collector.naval.history
+
+struct Reports {
+    priv branch: Option<u64>
+    priv live: Set<u64>
+    priv unread: Map<u64, u8>
+    priv results: Vec<engine.naval.NavalCombatResultsRow>
+    priv members: Vec<engine.naval.MemberRow>
+    priv countries: Vec<engine.naval.CountryRow>
+    priv details: Vec<record.tables.domains.land.NavalCombatResultDetailsRow>
+}
+fn Reports.new() -> Reports { Reports { branch: .None, live: Set.new(), unread: Map.new(), results: [], members: [], countries: [], details: [] } }
+
+const REPORT_HEADER: u8 = 1
+const MEMBERS: u8 = 2
+const COUNTRIES: u8 = 4
+const DETAILS: u8 = 8
+
+/// A failed walk may have missed a merge. Only reports still in the game's hands could have changed.
+fn Reports.missed(mut reports: Reports) {
+    for row in reports.results {
+        if reports.live.contains(row.id) { let _ = reports.unread.insert(row.id, REPORT_HEADER | MEMBERS | COUNTRIES | DETAILS) }
+    }
+}
+
+/// Remember a refusal until a live read repairs it or the report retires. If the daily sweep got
+/// there first, a successful walk of the remaining results says nothing about this one's last state.
+fn Reports.finish(mut reports: Reports, mut tables: Tables) -> u8 {
+    let failed: u8 = 0
+    if tables.results is .Unavailable(_) | .NotRead { failed |= REPORT_HEADER }
+    if tables.members is .Unavailable(_) | .NotRead { failed |= MEMBERS }
+    if tables.countries is .Unavailable(_) | .NotRead { failed |= COUNTRIES }
+    if tables.details is .Unavailable(_) | .NotRead { failed |= DETAILS }
+    reports.remember(tables.details)
+    if failed == 0 && reports.unread.is_empty() { return 0 }
+    let missing: u8 = 0
+    let now: Map<u64, u8> = Map.new()
+    for row in reports.results {
+        if reports.live.contains(row.id) {
+            if failed != 0 { let _ = now.insert(row.id, failed) }
+        } else if reports.unread.lookup(row.id) is .Some(flags) {
+            missing |= flags
+            let _ = now.insert(row.id, flags)
+        }
+    }
+    reports.unread = move now
+    if missing & REPORT_HEADER != 0 { tables.results = .Unavailable("a dismissed naval report could not be read before the daily update") }
+    if missing & MEMBERS != 0 { tables.members = .Unavailable("the members of a dismissed naval report could not be read before the daily update") }
+    if missing & COUNTRIES != 0 { tables.countries = .Unavailable("the countries of a dismissed naval report could not be read before the daily update") }
+    if missing & DETAILS != 0 { tables.details = .Unavailable("the details of a dismissed naval report could not be read before the daily update") }
+    missing
+}
+
+/// After the gate opens. A live result always supplies its current outcome, sides and members. The countries admitted earlier still count.
+fn Reports.extend(mut reports: Reports, at: collector.projection.Moment, identities: Option<Vec<u64>>, mut results: Found<engine.naval.NavalCombatResultsRow>, mut members: Found<engine.naval.MemberRow>, mut countries: Found<engine.naval.CountryRow>, mut details: Details, mut detailed: Option<engine.memory.Outcome>) {
+    if reports.branch != .Some(at.branch) {
+        reports = Reports.new()
+        reports.branch = .Some(at.branch)
+    }
+    let .Some(ids) = identities else { return }
+    let live: Set<u64> = Set.new()
+    for id in ids {
+        if live.contains(id) { return }
+        let _ = live.insert(id)
+    }
+    let retained: Set<u64> = Set.new()
+    for row in reports.results {
+        if !live.contains(row.id) && at.hour / 24 < row.retire_hour / 24 { let _ = retained.insert(row.id) }
+    }
+    if !retained.is_empty() {
+        if results.went is .Some(.Rows(_)) {
+            reports.restore_order(retained, mut results.rows)
+            results.went = .Some(.Rows(results.rows.len()))
+        }
+        if detailed is .Some(.Rows(_)) {
+            for place in 0..reports.details.len() {
+                let id = reports.details[place].result
+                if retained.contains(id) { details.results.push(ResultFound { id, first_side: 0, kept: .Some(place) }) }
+            }
+            detailed = .Some(.Rows(details.results.len()))
+        }
+    }
+    if members.went is .Some(.Rows(_)) {
+        for row in reports.members { if retained.contains(row.result) { members.rows.push(row) } }
+        members.went = .Some(.Rows(members.rows.len()))
+        reports.members = members.rows.clone()
+    }
+    if countries.went is .Some(.Rows(_)) {
+        reports.restore_readers(live, retained, mut countries.rows)
+        countries.went = .Some(.Rows(countries.rows.len()))
+        reports.countries = countries.rows.clone()
+    }
+    if results.went is .Some(.Rows(_)) { reports.results = results.rows.clone() }
+    else { reports.results.retain { row => live.contains(row.id) || retained.contains(row.id) } }
+    reports.live = move live
+}
+
+/// Lay the retained reports in the places they had, closing the holes of those that timed out. Leave the surviving live reports in the game's order.
+priv fn Reports.restore_order(reports: Reports, retained: Set<u64>, mut rows: Vec<engine.naval.NavalCombatResultsRow>) {
+    let earlier = reports.results.clone()
+    earlier.sort_by { a, b => if a.province == b.province { a.province_ordinal.cmp(b.province_ordinal) } else { a.province.cmp(b.province) } }
+    let live = [i for i in 0..rows.len()]
+    live.sort_by { i, j =>
+        let a = rows[i]
+        let b = rows[j]
+        if a.province == b.province { a.province_ordinal.cmp(b.province_ordinal) } else { a.province.cmp(b.province) }
+    }
+    let place: u32 = 0
+    let last: Option<u32> = .None
+    let present: Set<(u32, u64)> = Set.new()
+    for row in rows { let _ = present.insert((row.province, row.id)) }
+    for old in earlier {
+        if last != .Some(old.province) {
+            last = .Some(old.province)
+            place = 0
+        }
+        if retained.contains(old.id) {
+            rows.push(engine.naval.NavalCombatResultsRow { province_ordinal: place, ..old })
+        } else if !present.contains((old.province, old.id)) { continue }
+        place += 1
+    }
+    let offset: u32 = 0
+    let past: u64 = 0
+    last = .None
+    for i in live {
+        if last != .Some(rows[i].province) {
+            last = .Some(rows[i].province)
+            offset = 0
+        }
+        while past + live.len() < rows.len() {
+            let prior = rows[past + live.len()]
+            if prior.province > rows[i].province { break }
+            if prior.province == rows[i].province {
+                if prior.province_ordinal > rows[i].province_ordinal + offset { break }
+                offset += 1
+            }
+            past += 1
+        }
+        rows[i].province_ordinal += offset
+    }
+}
+
+/// A merge can add readers. Keep the original admission order and append newly admitted countries in the order the game gives them.
+priv fn Reports.restore_readers(reports: Reports, live: Set<u64>, retained: Set<u64>, mut rows: Vec<engine.naval.CountryRow>) {
+    let earlier: Map<(u64, u32), u32> = Map.new()
+    let next: Map<u64, u32> = Map.new()
+    for row in reports.countries {
+        if retained.contains(row.result) { rows.push(row) }
+        else if row.list == 2 && live.contains(row.result) {
+            let _ = earlier.insert((row.result, row.country), row.ordinal)
+            let _ = next.insert(row.result, std.num.max(next.lookup(row.result) ?? 0, row.ordinal + 1))
+        }
+    }
+    for row in mut rows {
+        if row.list != 2 || !live.contains(row.result) { continue }
+        if earlier.remove((row.result, row.country)) is .Some(ordinal) { row.ordinal = ordinal }
+        else {
+            row.ordinal = next.lookup(row.result) ?? 0
+            let _ = next.insert(row.result, row.ordinal + 1)
+        }
+    }
+    for (result, country) in earlier.keys() {
+        rows.push(engine.naval.CountryRow { result, country, list: 2, ordinal: earlier.lookup((result, country)) ?? 0 })
+    }
+}
+
+/// The note of a retained detail differs once, on the transition from live to retained. Only changed rows ever need another copy of the lists of ships and planes.
+fn Reports.detail(reports: Reports, place: u64) -> record.tables.domains.land.NavalCombatResultDetailsRow { reports.details[place].clone() }
+priv fn Reports.remember(mut reports: Reports, told: collector.projection.Told<record.tables.domains.land.NavalCombatResultDetailsRow>) {
+    match told {
+        .Whole(rows) => reports.details = rows.clone()
+        .Changed { rows, gone, .. } => {
+            let replace: Set<u64> = Set.new()
+            for row in rows { let _ = replace.insert(row.result) }
+            for id in gone { let _ = replace.insert(id.low_u64()) }
+            reports.details.retain { row => !replace.contains(row.result) }
+            for row in rows { reports.details.push(row.clone()) }
+        }
+        _ => ()
+    }
+}

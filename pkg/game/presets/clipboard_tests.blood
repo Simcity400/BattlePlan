@@ -1,0 +1,135 @@
+namespace game.presets
+
+priv const SPELLED: Words = Words { are_spelled: true }
+
+test "a ship clipboard starts with the database version and wraps one design in the ship category" {
+    // The game's own writer. Two-byte strings let every token start on a word boundary.
+    let bytes = std.bytes.Bytes.new()
+    for word in [
+        0xeeu16, 1, 0xc, 0, 0
+        0x3286, 1, 3, 0x2be, 1, 0x2e95, 0x2f4e, 1, 3
+        0x1b, 1, 0xf, 2, 0x3153
+        0x3b88, 1, 3, 0x36be, 1, 0xd, 0xe100, 0x05f5, 0, 0
+        0xe1, 1, 0xf, 2, 0x6261
+        0x3b6b, 1, 3, 0xf, 2, 0x316d, 1, 0xf, 2, 0x326d, 4
+        0x3069, 1, 3, 0xf, 2, 0x3175, 1, 0xd, 0x0d40, 3, 0, 0, 4, 4, 4, 4
+    ] { bytes.push_u16_le(word) }
+    let design = Design.new("S1", "ab")
+    design.modules.insert("m1", "m2")
+    design.upgrades.insert("u1", 200000)
+    let folder = Folder { kind: .Ship, name: "", designs: [design] }
+    let text = std.enc.base64_str(bytes.view_of(), .Standard)
+    assert folder.clipboard(.Some(0), SPELLED) == .Some(text.clone())
+    assert from_clipboard(text, SPELLED) == .Some([folder.clone()])
+    for last in 0..bytes.view_of().len() {
+        assert from_clipboard(std.enc.base64_str(bytes.view_of()[..last], .Standard), SPELLED) is .None
+    }
+}
+test "a whole folder and a selection carry non-ASCII names and artwork while designer notes stay local" {
+    for kind in [Kind.Tank, Kind.Ship, Kind.Plane] {
+        let first = Design.new("Bl\u{e5}", "hull")
+        first.model = "model"
+        first.company = "team"
+        first.icon = "icon"
+        first.note = "one\ntwo"
+        first.weight = -50000
+        let second = Design.new("B", "other")
+        let folder = Folder { kind, name: "\u{17d}lut\u{fd}", designs: [first, second.clone()] }
+        let .Some(all) = folder.clipboard(.None, SPELLED) else { assert false; return }
+        let exported = folder.clone()
+        exported.designs[0].note = ""
+        assert from_clipboard(all, SPELLED) == .Some([exported])
+        assert folder.designs[0].note == "one\ntwo"
+        let .Some(one) = folder.clipboard(.Some(1), SPELLED) else { assert false; return }
+        assert from_clipboard(one, SPELLED) == .Some([Folder { kind, name: "\u{17d}lut\u{fd}", designs: [second] }])
+        assert folder.clipboard(.Some(2), SPELLED) is .None
+        let bytes = std.enc.base64_decode_vec(all, .Standard)?
+        bytes[16] = 0
+        assert from_clipboard(std.enc.base64_str(bytes, .Standard), SPELLED) is .None
+    }
+    assert from_clipboard("other clipboard", SPELLED) is .None
+}
+
+test "a build that numbers one word of the stream otherwise neither copies nor pastes, and says which word" {
+    let folder = Folder { kind: .Ship, name: "", designs: [Design.new("S1", "ab")] }
+    let unknown = Words { are_spelled: false }
+    assert folder.clipboard(.None, unknown) is .None && export_selected([folder.clone()], .Ship, [""], unknown) is .None
+    let .Some(text) = folder.clipboard(.None, SPELLED) else { assert false; return }
+    assert from_clipboard(text, unknown) is .None
+    for word in USED {
+        let read = Words.of({ asked => if asked == word { .Some(asked.mismatch()) } else { .None } })
+        assert read is .Err(why) && why == word.mismatch()
+    }
+    assert Words.of({ _ => .None }) is .Ok(own) && own.are_spelled
+}
+
+test "folder actions address a single designer and deleting the folder keeps its designs" {
+    let folders: Vec<Folder> = []
+    add(mut folders, .Ship, "Blue", Design.new("I", "hull"))
+    add(mut folders, .Ship, "Blue", Design.new("II", "hull"))
+    add(mut folders, .Tank, "Blue", Design.new("III", "chassis"))
+    let at = Item { folder: 0, index: 1 }
+    assert dialog(folders, .Plane, .Move(at)) is .None
+    let .Some(note) = dialog(folders, .Ship, .Note(at)) else { assert false; return }
+    note.text = "reserve"
+    assert note.apply(.Ship, mut folders)
+    let .Some(task) = dialog(folders, .Ship, .Move(at)) else { assert false; return }
+    assert task.choice == "Blue"
+    task.text = "Green"
+    assert task.apply(.Ship, mut folders)
+    assert folders.len() == 3 && folders[0].designs.len() == 1 && folders[2].designs[0].note == "reserve"
+    let .Some(rename_) = dialog(folders, .Ship, .Rename(2)) else { assert false; return }
+    rename_.text = "Blue"
+    assert rename_.apply(.Ship, mut folders) && folders.len() == 2 && folders[0].designs.len() == 2
+    let .Some(remove) = dialog(folders, .Ship, .Rename(0)) else { assert false; return }
+    remove.text = ""
+    assert remove.apply(.Ship, mut folders)
+    assert folders[0].kind == .Tank && folders[0].name == "Blue" && folders[1].name.is_empty() && folders[1].designs[1].name == "II"
+    assert dialog(folders, .Ship, .Rename(1)) is .None
+    let .Some(bin) = dialog(folders, .Ship, .Delete(Item { folder: 1, index: 1 })) else { assert false; return }
+    assert bin.apply(.Ship, mut folders) && !bin.apply(.Ship, mut folders) && count(folders) == 2
+}
+
+test "exporting selected folders and pasting into another designer" {
+    let folders: Vec<Folder> = []
+    add(mut folders, .Ship, "", Design.new("I", "hull"))
+    add(mut folders, .Plane, "F", Design.new("II", "frame"))
+    add(mut folders, .Ship, "F", Design.new("III", "boat"))
+    add(mut folders, .Ship, "G", Design.new("IV", "hull"))
+    let .Some(text) = export_selected(folders, .Ship, ["", "F"], SPELLED) else { assert false; return }
+    let target: Vec<Folder> = []
+    assert !paste(mut target, .Ship, "bad", SPELLED, { _, _ => true }).valid && target.is_empty()
+    let wrong = paste(mut target, .Plane, text, SPELLED, { _, _ => true })
+    assert wrong.other == ["I", "III"] && wrong.accepted.is_empty() && target.is_empty()
+    let right = paste(mut target, .Ship, text, SPELLED, { _, _ => true })
+    assert right.accepted == [("I", "hull"), ("III", "boat")] && target == [folders[0].clone(), folders[2].clone()]
+    assert export_selected(folders, .Ship, [], SPELLED) is .None
+}
+
+test "the storage limit includes equipment in other designers but still permits overwriting" {
+    let folders: Vec<Folder> = [Folder { kind: .Tank, name: "", designs: [Design.new("t", "c") for _ in 0..LIMIT - 1] }]
+    let source = Folder { kind: .Plane, name: "", designs: [Design.new("0", "absent"), Design.new("1", "a"), Design.new("2", "b")] }
+    let .Some(text) = source.clipboard(.None, SPELLED) else { assert false; return }
+    let result = paste(mut folders, .Plane, text, SPELLED, { _, design => design.equipment != "absent" })
+    assert result.incompatible == ["0"] && folders[1].designs.len() == 1
+    assert result.excess == 1 && result.accepted == [("1", "a")] && count(folders) == LIMIT
+    let .Some(dialog_) = dialog(folders, .Plane, .Save(Design.new("3", "a")), .Some(Item { folder: 1, index: 0 })) else { assert false; return }
+    assert !dialog_.apply(.Plane, mut folders)
+    dialog_.replaces = true
+    assert dialog_.apply(.Plane, mut folders) && folders[1].designs[0].name == "3" && count(folders) == LIMIT
+}
+
+test "overwriting a loaded preset keeps its local notes in the same folder and across a move" {
+    let folders: Vec<Folder> = []
+    let first = Design.new("1", "hull")
+    first.note = "two\nlines"
+    add(mut folders, .Ship, "A", first.clone())
+    let item = Item { folder: 0, index: 0 }
+    let .Some(save) = dialog(folders, .Ship, .Save(Design.new("2", "hull")), .Some(item)) else { assert false; return }
+    save.replaces = true
+    assert save.apply(.Ship, mut folders)
+    assert folders[0].designs[0].name == "2" && folders[0].designs[0].note == first.note
+    save.text = "B"
+    assert save.apply(.Ship, mut folders)
+    assert folders[0].designs.is_empty() && folders[1].designs[0].note == first.note
+}

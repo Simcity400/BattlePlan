@@ -137,6 +137,11 @@ pub fn Card.of(hour: i32, move spec: Spec, move head: (Option<value.Art>, Option
     let all = widget.meter.Meters.of(hour, spec.meter.clone(), meters) catch { refused => fail Refused { why: refused.why.clone(), row: refused.row.text.clone() } }
     Card { hour, spec, flag: head.0.clone(), profile: head.1.clone(), heroes: head.2.clone(), rows, meters: all, meter_at }
 }
+/// The same card shown at another hour, including the meters made from its profile and rows.
+pub fn Card.go_to(mut card: Card, hour: i32) {
+    card.hour = hour
+    card.meters.hour = hour
+}
 pub const NO_NAME: str = "This recording does not hold this name"
 /// A change is written with its sign.
 pub fn signed(format: value.format.Format) -> value.format.Format {

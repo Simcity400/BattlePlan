@@ -67,6 +67,19 @@ fn CellBook.clear(mut book: CellBook) {
     for at in 0..FIRST_SLOTS { book.text_slots[at] = 0 }
 }
 
+/// Keeps only the cells that are `used`, which get new numbers. Returns those by the old ones.
+pub fn CellBook.keep(mut book: CellBook, used: [bool]) -> Vec<u32> fails { Refused } {
+    let old = std.mem.replace(mut book, CellBook.new())
+    let is_text = !old.spans.is_empty()
+    let numbers: Vec<u32> = Vec.filled(old.states.len(), 0u32)
+    for cell in 1..old.states.len() {
+        if !used[cell] { continue }
+        let (state, number) = (old.states[cell], old.numbers[cell])
+        numbers[cell] = if state != .Value { book.empty(state, number) } else if is_text { book.text(old.bytes(cell))? } else { book.value(number) }
+    }
+    numbers
+}
+
 /// The bytes of a cell in a column of bytes, none when it has no value.
 pub fn CellBook.bytes(book: CellBook, cell: u64) -> [u8] {
     if book.states[cell] != .Value { return book.heap.view_of()[..0] }

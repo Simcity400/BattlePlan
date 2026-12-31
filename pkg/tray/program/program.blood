@@ -6,7 +6,7 @@
 /// | File | What | On |
 /// |---|---|---|
 /// | hub | the state behind one lock, and the services over it | every task |
-/// | watch, capture | looks for games, records one | a task of its own; while it records it keeps one place of the pool |
+/// | watch, capture | looks for games, records one | a thread of its own |
 /// | front, placing | the icon and the panel | a task of its own |
 /// | identity | the names by which others find the program | |
 /// | listing, library, names | the list, names, flags, the pass over finished recordings | the task that asks, and three that rest until something is wanted |
@@ -119,6 +119,8 @@ priv fn found(looked: Result<str, publish.Failed>) -> Result<str, str> { match l
 
 /// This is the only recorder of this person. `opens`: the panel comes up by itself.
 priv fn run_alone(name: str, identity: Identity, made: update.Made, folders: sys.process.Folders, opens: bool) -> u8 needs { System } {
+    // The thirteen tasks of run_beside, the connection owner and the watcher for Stop during packing.
+    if recorder.session.too_few_threads(13 + 2) is .Some(why) { return tell(name, "BattlePlan Recorder Couldn\u{2019}t Start", why) }
     let linux = recorder.proton.from_linux()
     if linux.is_none() { mark_start_with_windows(identity.run_value) }
     // The main thread has the icon and moves the window, and sleeps otherwise: it answers also while the game has every processor.
@@ -200,21 +202,21 @@ priv fn run_beside(
     let attendance = tray.answers.Attendance.new(std.sys.Clock.now())
     let whereabouts = glyph.fonts.Whereabouts.read()
     let updates: Option<Result<update.State, str>> = if has_updates { .Some(.Ok(update.Updates.state())) } else { .None }
-    scope {
-        let front = fork { front_and_leave(places, updates, opens, told, asks, bell, fonts) }
-        let leaving = fork { leave_in_order(places.name, done, stoppers, endings) }
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
+        let front = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { front_and_leave(places, updates, opens, told, asks, bell, fonts) } }
+        let leaving = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { leave_in_order(places.name, done, stoppers, endings) } }
         let others = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        others.push_linear(fork { Hub.record() })
-        others.push_linear(fork { Hub.name_recordings() })
-        others.push_linear(fork { Hub.find_flags() })
-        others.push_linear(fork { Hub.treat_recordings() })
-        others.push_linear(fork { Hub.follow_adding() })
-        others.push_linear(fork { pass_on(told, session) })
-        others.push_linear(fork { read_fonts(whereabouts, fonts, told) })
-        others.push_linear(fork { follow_session(session, followers) })
-        others.push_linear(fork { answer_callers(callers, places.profile(), attendance) })
-        others.push_linear(fork { answer_setup(servers) })
-        others.push_linear(fork { if has_updates { update.Updates.poll() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.record() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.name_recordings() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.find_flags() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.treat_recordings() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { Hub.follow_adding() } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { pass_on(told, session) } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { read_fonts(whereabouts, fonts, told) } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { follow_session(session, followers) } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { answer_callers(callers, places.profile(), attendance) } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { answer_setup(servers) } })
+        others.push_linear(fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { if has_updates { update.Updates.poll() } } })
         if (try desk.run()) is .Err(refused) {
             std.sys.Stdio.eprintln("BattlePlan Recorder\u{2019}s window loop stopped: ${refused.why}")
             Hub.leaves(false)
@@ -224,7 +226,7 @@ priv fn run_beside(
         Hub.closed()
         std.tasks.Task.join_ok(move leaving)
         code
-    }
+    } }
 }
 
 /// The panel's task, and after it the desk's end.

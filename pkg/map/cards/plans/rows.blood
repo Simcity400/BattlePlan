@@ -24,12 +24,12 @@ pub const PLAN_READS: [record.derive.Reads; 10] = [
     record.derive.Reads { table: .OrdersGroupCounterInputs, columns: "hq_distance hq_nearest_front" }
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
 ]
-priv const ORDER_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .ArmyOrders, columns: "country order_type active paradrop_target path target_states" }, record.derive.Reads { table: .ArmyOrderPlans, columns: PLAN_NAMES }]
+priv const ORDER_READS: [record.derive.Wanted; 2] = [record.derive.wanted_of(.ArmyOrders, "country order_type active paradrop_target path target_states"), record.derive.wanted_of(.ArmyOrderPlans, PLAN_NAMES)]
 /// Without the name of a group, which no plan shows.
-priv const GROUP_READS: [record.derive.Reads; 3] = [
-    record.derive.Reads { table: .OrdersGroups, columns: "country is_army_group motorization_level theatre theatre_ordinal theater_group parent leader hq_provider" }
-    record.derive.Reads { table: .OrdersGroupPlans, columns: ROOT_NAMES }
-    record.derive.Reads { table: .Fronts, columns: FRONT_NAMES }
+priv const GROUP_READS: [record.derive.Wanted; 3] = [
+    record.derive.wanted_of(.OrdersGroups, "country is_army_group motorization_level theatre theatre_ordinal theater_group parent leader hq_provider")
+    record.derive.wanted_of(.OrdersGroupPlans, ROOT_NAMES)
+    record.derive.wanted_of(.Fronts, FRONT_NAMES)
 ]
 
 /// What an order is, as the game draws it.
@@ -87,31 +87,39 @@ priv const THEATRE_ORDINAL: map.hour.NumberColumn = map.hour.number(.LandTheatre
 
 /// A group with its place in the drawing order.
 @derive(Copy)
-priv struct Root { country: u32, theatre: u32, is_army: bool, ordinal: u32, group: u64, at: u32 }
+priv struct Root { country: u32, theatre: u32, is_army: bool, ordinal: u32, group: u64 }
 
 /// The groups whose plans are shown, in the order in which they are drawn: by country, theatre, army groups first, and their place in the theatre. It goes over the columns and
 /// makes no rows.
-fn group_order(hour: map.hour.Hour, links: record.derive.Links, countries: [u32], with_allies: bool, mut tally: Tally) -> Vec<u64> fails { map.hour.Withheld } {
+fn group_order(hour: map.hour.Hour, links: record.derive.Links, countries: [u32], with_allies: bool, mut pairs: map.reads.RowPairs, mut tally: Tally) -> Vec<u64> fails { map.hour.Withheld } {
     let (groups, theatres, plans) = (hour.known(.OrdersGroups)?, hour.known(.LandTheatres)?, hour.known(.OrdersGroupPlans)?)
     let (owners, are_armies, stand_in, ordinals) = (groups.numbers(GROUP_COUNTRY)?, groups.numbers(GROUP_IS_ARMY_GROUP)?, groups.numbers(GROUP_THEATRE)?, groups.numbers(GROUP_ORDINAL)?)
     let (holders, places) = (theatres.numbers(THEATRE_OWNER)?, theatres.numbers(THEATRE_ORDINAL)?)
     let roots: Vec<Root> = []
-    let rows: Vec<u32> = []
-    let there = plans.there(mut rows).to_vec()
-    there.sort_by { a, b => plans.key(a.to_u64()).cmp(plans.key(b.to_u64())) }
-    for own in there {
-        let handle = plans.key(own.to_u64()).low
-        let found: Option<u64> = if groups.find(record.file.Key { high: 0, low: handle }) is .Some(row) && groups.holds(row) { .Some(row) } else { .None }
+    let (.Some(plan_rows), .Some(_)) = (plans.rows(), groups.rows()) else { return [] }
+    pairs.match_up(plans, groups)
+    // Groups that follow each other often stand in one theatre.
+    let before: Option<(u64, Option<u64>)> = .None
+    let room: Vec<u32> = []
+    // Those of other countries, nearly all, are passed over at a glance.
+    let last_country: Option<i64> = .None
+    for own in plans.there(mut room) {
+        let found: Option<u64> = if pairs.of(own.to_u64()) is .Some(partner) && groups.holds(partner) { .Some(partner) } else { .None }
+        if !with_allies && last_country is .Some(foreign) && found is .Some(known) && owners.value(known) == .Some(foreign) { continue }
         let .Some(group) = found else {
             tally.add("group plan whose orders group is not recorded", 1)
             continue
         }
         let country = (owners.value(group) ?? 0).to_u32()
         let slot: Option<u32> = if country == 0 { .Some(0) } else { links.slot(country) }
-        if !with_allies && slot is .Some(known) && known != countries[0] { continue }
+        if !with_allies && slot is .Some(known) && known != countries[0] {
+            last_country = owners.value(group)
+            continue
+        }
         let theatre = record.file.Key { high: 0, low: (stand_in.value(group) ?? 0).to_u64() }
-        let place: Option<u64> = if theatres.find(theatre) is .Some(row) && theatres.holds(row) { .Some(row) } else { .None }
-        let .Some(ground) = place else {
+        if !(before is .Some(held) && held.0 == theatre.low) { before = .Some((theatre.low, if theatres.find(theatre) is .Some(row) && theatres.holds(row) { Option<u64>.Some(row) } else { .None })) }
+        let ground_row: Option<u64> = if before is .Some(held) { held.1 } else { .None }
+        let .Some(ground) = ground_row else {
             tally.add("group whose theatre roster is not recorded", 1)
             continue
         }
@@ -130,10 +138,10 @@ fn group_order(hour: map.hour.Hour, links: record.derive.Links, countries: [u32]
             tally.add("group without a theatre roster position", 1)
             continue
         }
-        roots.push(Root { country: owner, theatre: (places.value(ground) ?? 0).to_u32(), is_army: (are_armies.value(group) ?? 0) == 0, ordinal: ordinal.to_u32(), group: handle, at: roots.len().to_u32() })
+        roots.push(Root { country: owner, theatre: (places.value(ground) ?? 0).to_u32(), is_army: (are_armies.value(group) ?? 0) == 0, ordinal: ordinal.to_u32(), group: plan_rows.key(own.to_u64()).low })
     }
-    roots.sort_by { a, b => a.country.cmp(b.country).then(a.theatre.cmp(b.theatre)).then(a.is_army.cmp(b.is_army)).then(a.ordinal.cmp(b.ordinal)).then(a.at.cmp(b.at)) }
-    // Of two groups in one place the later one is drawn.
+    roots.sort_by { a, b => a.country.cmp(b.country).then(a.theatre.cmp(b.theatre)).then(a.is_army.cmp(b.is_army)).then(a.ordinal.cmp(b.ordinal)).then(a.group.cmp(b.group)) }
+    // Of two groups in one place the one with the higher number is drawn.
     let kept: Vec<Root> = []
     for own in roots {
         let last = kept.len()
@@ -156,13 +164,17 @@ struct PlanRows {
     roots: Vec<record.tables.domains.land.OrdersGroupPlanRow>
     fronts: Vec<record.tables.domains.land.FrontRow>
 }
-/// Reads the orders and plans of `shown`, the rows of the groups they name, and their fronts.
-fn PlanRows.read(hour: map.hour.Hour, shown: [u64]) -> PlanRows fails { content.Refused } {
+/// Reads the orders and plans of `shown`, the rows of the groups they name, and their fronts. A row whose cells are those of the hour before is taken out of `kept`.
+fn PlanRows.read(hour: map.hour.Hour, shown: [u64], mut kept: KeptPlanRows) -> PlanRows fails { content.Refused } {
+    let .Some(now) = hour.hour() else { fail map.cards.refused("no hour is shown") }
     let near = shown.to_vec()
     near.sort()
     near.dedup()
-    let first = withheld_as(try map.reads.frame_of_rows(hour, ORDER_READS, { _, key => map.cards.holds(near, map.reads.upper_unit(key)) }))?
-    let plans = map.cards.told(try first.available<record.tables.domains.land.ArmyOrderPlanRow>())?.rows
+    let stretches = [((OrderPlace { group, instance: 0 }).key(), (OrderPlace { group, instance: std.u32.MAX }).key()) for group in near]
+    let new_orders = withheld_as(try kept.orders.sort_out(hour, ORDER_READS[0], stretches))?
+    let new_plans = withheld_as(try kept.plans.sort_out(hour, ORDER_READS[1], stretches))?
+    let first = withheld_as(try map.reads.frame_of_keys(hour, now, ORDER_READS, { table => if table == .ArmyOrders { new_orders.clone() } else { new_plans.clone() } }))?
+    let plans = kept.plans.join(map.cards.told(try first.available<record.tables.domains.land.ArmyOrderPlanRow>())?.rows)
     // The groups and the fronts that these plans name.
     let (fronts, named): (Vec<u64>, Vec<u64>) = ([], near.clone())
     for plan in plans {
@@ -170,17 +182,34 @@ fn PlanRows.read(hour: map.hour.Hour, shown: [u64]) -> PlanRows fails { content.
         if plan.owner_override != 0 { named.push(plan.owner_override) }
         if plan.child_fronts is .Value(.Some(inputs)) && inputs.sections is .Some(sections) { for own in sections { named.push(own.group) } }
     }
-    fronts.sort()
-    fronts.dedup()
-    named.sort()
-    named.dedup()
-    let second = withheld_as(try map.reads.frame_of_rows(hour, GROUP_READS, { table, key => map.cards.holds(if table == .Fronts { fronts } else { named }, key.low) }))?
+    let (of_fronts, of_groups) = (rows_with(mut fronts), rows_with(mut named))
+    let new_groups = withheld_as(try kept.groups.sort_out(hour, GROUP_READS[0], of_groups))?
+    let new_roots = withheld_as(try kept.roots.sort_out(hour, GROUP_READS[1], of_groups))?
+    let new_fronts = withheld_as(try kept.fronts.sort_out(hour, GROUP_READS[2], of_fronts))?
+    let second = withheld_as(try map.reads.frame_of_keys(hour, now, GROUP_READS, { table => if table == .OrdersGroups { new_groups.clone() } else if table == .OrdersGroupPlans { new_roots.clone() } else { new_fronts.clone() } }))?
     PlanRows {
-        orders: map.cards.told(try first.available<record.tables.domains.land.ArmyOrderRow>())?.rows, plans
-        groups: map.cards.told(try second.available<record.tables.domains.land.OrdersGroupRow>())?.rows, roots: map.cards.told(try second.available<record.tables.domains.land.OrdersGroupPlanRow>())?.rows
-        fronts: map.cards.told(try second.available<record.tables.domains.land.FrontRow>())?.rows, frame: first
+        orders: kept.orders.join(map.cards.told(try first.available<record.tables.domains.land.ArmyOrderRow>())?.rows), plans
+        groups: kept.groups.join(map.cards.told(try second.available<record.tables.domains.land.OrdersGroupRow>())?.rows)
+        roots: kept.roots.join(map.cards.told(try second.available<record.tables.domains.land.OrdersGroupPlanRow>())?.rows)
+        fronts: kept.fronts.join(map.cards.told(try second.available<record.tables.domains.land.FrontRow>())?.rows), frame: first
     }
 }
+/// The rows with these numbers, each once.
+priv fn rows_with(mut numbers: Vec<u64>) -> Vec<(record.file.Key, record.file.Key)> {
+    numbers.sort()
+    numbers.dedup()
+    [row_with(record.file.Key { high: 0, low: number }) for number in numbers]
+}
+/// The one row with this key, as `map.reads.frame_of_keys` wants it.
+fn row_with(key: record.file.Key) -> (record.file.Key, record.file.Key) { (key, key) }
+/// All rows of a table.
+const EVERY_ROW: (record.file.Key, record.file.Key) = (record.file.Key { high: 0, low: 0 }, record.file.Key { high: std.u64.MAX, low: std.u64.MAX })
+/// Whether an order is an invasion that leads somewhere.
+fn PlanRows.is_sailing(rows: PlanRows, place: OrderPlace) -> bool { rows.order(place) is .Some(own) && own.order_type == TYPE_INVASION && !own.path.is_empty() }
+/// The orders that are invasions.
+fn PlanRows.invasions(rows: PlanRows) -> Vec<OrderPlace> { [OrderPlace.of(order) for order in rows.orders if order.order_type == TYPE_INVASION] }
+/// The first division that an order names, 0 for none.
+fn PlanRows.first_sent(rows: PlanRows, place: OrderPlace) -> u64 { if rows.plan(place) is .Some(plan) && !plan.assigned_divisions.is_empty() { plan.assigned_divisions[0] } else { 0 } }
 fn withheld_as<T>(move answer: Result<T, map.hour.Withheld>) -> T fails { content.Refused } {
     match move answer {
         .Ok(value) => value

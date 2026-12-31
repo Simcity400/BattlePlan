@@ -222,3 +222,36 @@ test "a picture that is missing is drawn again when it has another short name" {
     let (a, b) = (missing_stamps("A"), missing_stamps("B"))
     assert a.0 != b.0 && a.1 != b.1 && a == missing_stamps("A")
 }
+priv fn titled(name: str, outcome: str, stamp: u64) -> TimelineGiven {
+    let lane = a_lane("a")
+    lane.name = words(name)
+    lane.outcome = .Some(words(outcome))
+    timeline_given(a_timeline(1000, a_spec(), [lane, a_lane("b")], [a_run("a", "one", 10, .None)]), stamp)
+}
+test "the plot stands still through play when names and outcomes are shorter, and has its own place once a hand sets the hour" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let playing = TimelineState { time: widget.core.Played { is_playing: true, jumps: 3 } }
+        let long = laid(titled("Extensive Conscription", "Unconditional Surrender", 1), playing, 900.0, .None, kit)
+        let wide = long.plan.geo.plot
+        let short = laid(titled("Volunteers", "Won", 2), playing, 900.0, .Some(long), kit)
+        assert short.plan.geo.plot == wide
+        // A longer name gets its room at once.
+        let longer = laid(titled("Service by Requirement of All", "Won", 3), playing, 900.0, .Some(short), kit)
+        assert longer.plan.geo.plot.0 > wide.0 && longer.plan.geo.plot.1 == wide.1
+        let most = longer.plan.geo.plot
+        // A picture that comes throws the layout away: what the page keeps of it leaves the plot where it is.
+        let kept = TimelineState { time: widget.core.Played { is_playing: true, jumps: 3 } }
+        kept.settle(titled("Volunteers", "Won", 4), longer)
+        assert laid(titled("Volunteers", "Won", 4), kept, 900.0, .None, kit).plan.geo.plot == most
+        // It stays when time stops, and as long as nobody sets the hour.
+        let stopped = laid(titled("Volunteers", "Won", 4), TimelineState { time: widget.core.Played { jumps: 3 } }, 900.0, .Some(longer), kit)
+        assert stopped.plan.geo.plot == most
+        let set = laid(titled("Volunteers", "Won", 5), TimelineState { time: widget.core.Played { jumps: 4 } }, 900.0, .Some(stopped), kit)
+        let fresh = laid(titled("Volunteers", "Won", 5), TimelineState { time: widget.core.Played { jumps: 4 } }, 900.0, .None, kit)
+        assert set.plan.geo == fresh.plan.geo && set.plan.geo.plot.0 < wide.0 && set.plan.geo.plot.1 > wide.1
+        // In another width nothing is kept.
+        let other = laid(titled("Volunteers", "Won", 6), playing, 1100.0, .Some(set), kit)
+        assert other.plan.geo == laid(titled("Volunteers", "Won", 6), playing, 1100.0, .None, kit).plan.geo
+    }
+}

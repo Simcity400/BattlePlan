@@ -119,7 +119,7 @@ priv fn Telling.bonus_stat(telling: Telling, mut w: Work, at: u64, value: i64, s
     let (_, label, _) = content.script.equipment_stats.stat_metadata(telling.texts.given.words)?[at]
     let name = telling.localised(mut w, label, [], scopes, false)?
     let own = "${label}_MOD_VALUE"
-    "$name${telling.localised(mut w, if telling.texts.localisation.get(own) is .Some(_) { own } else { "STAT_MODIFIER_VALUE" }, [("VALUE", .Fixed5(value))], scopes, false)?}"
+    "$name${telling.localised(mut w, if telling.texts.localisation.defines(own) { own } else { "STAT_MODIFIER_VALUE" }, [("VALUE", .Fixed5(value))], scopes, false)?}"
 }
 priv fn Telling.bonus_adjuster(telling: Telling, mut w: Work, adjuster: content.names.unit_leader.Adjuster, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let lines = telling.adjuster_lines(mut w, adjuster, scopes)?
@@ -212,7 +212,7 @@ priv fn Telling.add_equipment_bonuses(telling: Telling, mut w: Work, mut entries
             let (_, label, positive) = content.script.equipment_stats.stat_metadata(words)?[at]
             let shown = telling.localised(mut w, label, [], scopes, false)?
             let own = "${label}_MOD_DIFF"
-            let key = if telling.texts.localisation.get(own) is .Some(_) { own } else if positive { "STAT_MODIFIER_DIFF" } else { "STAT_MODIFIER_DIFF_NEG" }
+            let key = if telling.texts.localisation.defines(own) { own } else if positive { "STAT_MODIFIER_DIFF" } else { "STAT_MODIFIER_DIFF_NEG" }
             lines.push("    $shown${telling.localised(mut w, key, [("VALUE", .Fixed5(value))], scopes, false)?}")
         }
         entries.push("\u{11}Y$name\u{11}!: \n${std.text.join(lines, "\n")}")

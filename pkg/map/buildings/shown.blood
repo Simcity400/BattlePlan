@@ -36,6 +36,18 @@ priv struct Memory {
     generation: u32 = 0
 }
 
+/// What the hour said that was taken last, and which groups each piece of it decides about. A new hour wakes only those of which something is another now; at the fastest speed that is every second picture.
+priv struct HourBefore {
+    /// By lot what was built (`turn` is 0 where nothing was), then what was seen and where harbours lay, and by group whether its province had a port.
+    built: Vec<BuiltLot> = []
+    fog: Vec<u8> = []
+    harbours: Vec<Option<bool>> = []
+    ports: Vec<bool> = []
+    /// The groups of each lot, behind them those of each place of the fog and those of each harbour's sea: where the stretch of each begins in `owners`, and the end.
+    starts: Vec<u32> = []
+    owners: Vec<u32> = []
+}
+
 /// The stretch of the map whose figures were handed to the crowd.
 @derive(Copy, Eq)
 priv enum Handed { Nothing, Everything, Within([f32; 4]) }
@@ -49,6 +61,7 @@ pub struct BuildingsShown {
     /// By group whether the camera is near enough to it, whether every place in it shows what it will, and how many are near.
     is_near: Vec<bool> = []
     is_settled: Vec<bool> = []
+    before: HourBefore = HourBefore {}
     near: u64 = 0
     /// The groups of which anything is remembered.
     is_touched: Vec<bool> = []
@@ -108,6 +121,7 @@ fn BuildingsShown.fit(mut shown: BuildingsShown, buildings: Buildings) {
     shown.is_near = Vec.filled(buildings.groups.len(), false)
     shown.is_settled = Vec.filled(buildings.groups.len(), false)
     shown.is_touched = Vec.filled(buildings.groups.len(), false)
+    shown.before = HourBefore {}
     shown.touched.clear()
     shown.near = 0
     shown.candidates_for = .None
@@ -126,8 +140,73 @@ pub fn BuildingsShown.take(mut shown: BuildingsShown, buildings: Buildings, hour
         shown.last_view = .None
         shown.crowd.restart()
     }
-    shown.unsettle()
+    shown.wake(buildings, hour)
     shown.is_dirty = true
+}
+/// Looks for what this hour says otherwise than the one before, and lets go of the groups that hang on it.
+priv fn BuildingsShown.wake(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour) {
+    let (lots, fogs, seas) = (hour.lots.len(), hour.fog.len(), hour.harbours.len())
+    if shown.before.built.len() != lots || shown.before.fog.len() != fogs || shown.before.harbours.len() != seas || shown.before.ports.len() != buildings.groups.len() {
+        shown.before = HourBefore.of(buildings, hour)
+        return shown.unsettle()
+    }
+    for at in 0..lots {
+        // Read where they lie: there are thousands, and nearly all are as they were.
+        let is_there = hour.lots[at].turn == hour.turn && hour.lots[at].row.level > 0
+        let was_there = shown.before.built[at].turn != 0
+        if is_there == was_there && (!is_there || hour.lots[at].row == shown.before.built[at].row) { continue }
+        shown.before.built[at] = BuiltLot { turn: if is_there { 1 } else { 0 }, row: hour.lots[at].row }
+        shown.let_go(at)
+    }
+    for at in 0..fogs {
+        if hour.fog[at] == shown.before.fog[at] { continue }
+        shown.before.fog[at] = hour.fog[at]
+        shown.let_go(lots + at)
+    }
+    for at in 0..seas {
+        if hour.harbours[at] == shown.before.harbours[at] { continue }
+        shown.before.harbours[at] = hour.harbours[at]
+        shown.let_go(lots + fogs + at)
+    }
+    for number in 0..buildings.groups.len() {
+        let has_port = hour.has_port(buildings.groups[number].province)
+        if has_port == shown.before.ports[number] { continue }
+        shown.before.ports[number] = has_port
+        shown.is_settled[number] = false
+    }
+}
+priv fn BuildingsShown.let_go(mut shown: BuildingsShown, piece: u64) { for at in shown.before.starts[piece]..shown.before.starts[piece + 1] { shown.is_settled[shown.before.owners[at.to_u64()].to_u64()] = false } }
+
+priv fn HourBefore.of(buildings: Buildings, hour: BuildingsHour) -> HourBefore {
+    let (lots, fogs, seas) = (hour.lots.len(), hour.fog.len(), hour.harbours.len())
+    let owners: Vec<(u32, u32)> = []
+    for number in 0..buildings.groups.len() {
+        let group = buildings.groups[number]
+        for turn in group.first.to_u64()..(group.first + group.count).to_u64() {
+            let stand: view Stand = buildings.stands[buildings.grouped[turn].to_u64()]
+            for at in stand.first..stand.first + stand.count {
+                let lot = buildings.choices[at.to_u64()].lot
+                if lot.to_u64() < lots { owners.push((lot, number.to_u32())) }
+            }
+            if stand.watched.to_u64() < fogs { owners.push(((lots + stand.watched.to_u64()).to_u32(), number.to_u32())) }
+            if stand.sea.to_u64() < seas { owners.push(((lots + fogs + stand.sea.to_u64()).to_u32(), number.to_u32())) }
+        }
+    }
+    owners.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let out = HourBefore {
+        built: [BuiltLot { turn: if own.turn == hour.turn && own.row.level > 0 { 1 } else { 0 }, row: own.row } for own in hour.lots], fog: hour.fog.clone(), harbours: hour.harbours.clone(), ports: [hour.has_port(group.province) for group in buildings.groups]
+    }
+    let next: u64 = 0
+    for piece in 0..lots + fogs + seas {
+        out.starts.push(out.owners.len().to_u32())
+        while next < owners.len() && owners[next].0.to_u64() == piece {
+            // Many places of a group hang on the same lot.
+            if next == 0 || owners[next] != owners[next - 1] { out.owners.push(owners[next].1) }
+            next += 1
+        }
+    }
+    out.starts.push(out.owners.len().to_u32())
+    out
 }
 
 /// A jump backwards restarts construction. Pausing idle animation alone leaves growth running.

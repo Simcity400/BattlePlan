@@ -226,14 +226,13 @@ priv const LEFT_OUT: collector.slots.Root<Vec<(u32, str)>> = collector.slots.Roo
 /// Why nobody could hear a family, though its hooks could be placed: the game's file doesn't tell what its callbacks go by, or `collector.capture.open` has said so
 /// (`leave_out`).
 priv fn deaf(family: u32, name: str) -> Option<str> needs { collector.slots.Native } {
-    let withheld = KNOWN.look { known => known.build.withheld.clone() } ?? []
-    let why: Option<Option<str>> = LEFT_OUT.with { mut left_out => why_deaf(family, name, left_out, withheld) }
+    let commands: Option<str> = if name == "player_commands" { KNOWN.look { known => known.commands_withheld.clone() } ?? .None } else { .None }
+    let why: Option<Option<str>> = LEFT_OUT.with { mut left_out => why_deaf_known(family, name, left_out, commands) }
     why ?? .None
 }
-priv fn why_deaf(family: u32, name: str, left_out: [(u32, str)], withheld: [WithheldPart]) -> Option<str> {
+priv fn why_deaf_known(family: u32, name: str, left_out: [(u32, str)], commands_withheld: Option<str>) -> Option<str> {
     for one in left_out { if one.0 == family { return .Some(one.1.clone()) } }
-    if name != "player_commands" { return .None }
-    for one in withheld { if one.part == COMMANDS { return .Some("${one.part} withheld: ${one.reason}") } }
+    if name == "player_commands" { return commands_withheld.clone() }
     .None
 }
 /// Each kind of event on the map is a family of its own, with the kind behind this.

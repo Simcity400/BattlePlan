@@ -117,6 +117,12 @@ fn Lists.after(move before: Lists, same: Unchanged, rows: Rows) -> Lists {
     }
 }
 
+/// Lets go of what follows from the words of the tokens, but not of the list of those.
+fn Lists.forget_words(mut lists: Lists, characters: u64) {
+    lists.characters = Words { table: Late.room(characters * 2), next: Late.room(characters) }
+    lists.unspelled = Late.room(1)
+    lists.clear = Late.room(1)
+}
 /// The word at a place of a list; none if there is no telling. `World.words` has looked at the tables.
 priv fn World.word_at(world: World, list: Wordlist, at: u64) -> Option<[u8]> from { world } {
     let rows = world.looked()
@@ -124,7 +130,7 @@ priv fn World.word_at(world: World, list: Wordlist, at: u64) -> Option<[u8]> fro
         .Tokens => .Some(rows.lexical_tokens.literal(at))
         .Variables => .Some(rows.script_variable_names[at].name.view_of())
         .Technologies => .Some(content.parser.c_string(rows.technology_definitions[at].id))
-        .Characters => world.script_name(rows.characters[at])
+        .Characters => world.script_name(rows.characters.name_token(at))
         .Tags => .Some(world.country_row(at).tag.view_of())
         .Advisors => .Some(rows.advisor_tokens[at].token.view_of())
     }
@@ -146,7 +152,7 @@ priv fn World.words(world: World, list: Wordlist) -> view Words from { world } {
         let short = false
         for at in 0..next.len() {
             let .Some(word) = world.word_at(list, at) else {
-                if rows.characters[at].name_token_id > 0 { short = true }
+                if rows.characters.name_token(at) > 0 { short = true }
                 continue
             }
             let hash = word_hash(word)
@@ -462,7 +468,7 @@ fn World.spells_all(world: World) -> bool {
     let list: view Late = world.lists.unspelled
     list.once { =>
         // The list of words says nothing of number 0.
-        let lost = world.rows.lexical_tokens.place(0) is .None && world.rows.characters.any({ row => row.name_token_id == 0 })
+        let lost = world.rows.lexical_tokens.place(0) is .None && world.rows.characters.has_token_0()
         list.fill([if lost { 1 } else { 0 }], false)
     }
     list.at(0) == 0
@@ -477,7 +483,7 @@ fn World.follows_rosters(world: World) -> bool {
     list.once { =>
         let whole = true
         for rows in [world.rows.country_characters.view_of(), world.rows.country_retired_characters.view_of()] {
-            for row in rows { if row.character is .Some(id) && (world.link(row.country) is .None || at_number(world.rows.characters, id) is .None) { whole = false } }
+            for row in rows { if row.character is .Some(id) && (world.link(row.country) is .None || world.rows.characters.place_of(id) is .None) { whole = false } }
         }
         list.fill([if whole { 1 } else { 0 }], false)
     }
@@ -488,7 +494,7 @@ fn World.called(world: World, name: [u8]) -> Vec<u32> from {} {
     world.look_at(.Characters)
     let found: Vec<u32> = []
     world.each_called(.Characters, name, { at =>
-        found.push(world.rows.characters[at].id)
+        found.push(world.rows.characters.id(at))
         true
     })
     found

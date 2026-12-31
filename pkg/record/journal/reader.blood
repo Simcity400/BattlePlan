@@ -508,7 +508,7 @@ priv fn whole_behind(file: std.os.Fd, from: u64, is_last: bool) -> Option<Whole>
             if length > MOST_RECORD_BYTES || next + at + FRAMING + length > end || !may_be(bytes[at], length, bytes[at + HEAD..]) { continue }
             // A damaged hour of 20 MB has some 100,000 such places, so nobody reads all that each of them claims.
             let whole = FRAMING + length
-            let sum: Option<u32> = if whole <= bytes.len() - at && whole <= TELLING { .Some(std.hash.crc32(bytes[at..at + whole])) } else { sums.of(file, next + at, next + at + whole)? }
+            let sum: Option<u32> = if whole <= bytes.len() - at && whole <= TELLING { .Some(std.hash.crc32(bytes[at..at + whole])) } else { sums.of_in(file, next + at, next + at + whole, next, bytes)? }
             if sum != .Some(WITH_ITS_SUM) { continue }
             found = .Some(Whole { kind: bytes[at], at: next + at + HEAD, length })
             if !is_last { return found }
@@ -557,6 +557,91 @@ pub fn Journal.next_run(journal: Journal, is_known: u64 -> bool) -> Option<u32> 
     .None
 }
 
+/// Later segments that begin with a run, with their segment number and branch id.
+pub fn Journal.later_runs(journal: Journal) -> Vec<(u32, u64)> needs { std.sys.Fs } fails { Failed } {
+    let runs: Vec<(u32, u64)> = []
+    for held in journal.held()? {
+        if held > journal.segment && journal.first_of(held) is .Some(.Run { branch, .. }) { runs.push((held, branch)) }
+    }
+    runs
+}
+
+/// All whole `Controls` records behind the current position in this segment, and in any later segments before `before_segment`.
+pub fn Journal.controls_behind(journal: Journal, before_segment: u32) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { Failed } {
+    let out: Vec<Vec<u8>> = []
+    if journal.file is .Some(file) {
+        scan_controls(file, journal.at + 1, mut out)?
+    } else if (try std.sys.Fs.open(journal.path(journal.segment), .Read)) is .Ok(opened) {
+        let read = try scan_controls(opened, journal.at + 1, mut out)
+        std.sys.Fs.close_quiet(move opened)
+        read?
+    }
+    for held in journal.held()? {
+        if held <= journal.segment || held >= before_segment { continue }
+        let other = Journal.open(journal.folder, journal.capture, true)
+        other.seek(held)
+        let read = try collect_controls(mut other, held, mut out)
+        other.close()
+        read?
+    }
+    out
+}
+
+priv fn collect_controls(mut other: Journal, segment: u32, mut out: Vec<Vec<u8>>) needs { std.sys.Fs } fails { Failed } {
+    while other.segment == segment {
+        let .Ok(.Some(found)) = try other.record() else { break }
+        if found is .Controls(controls) { for control in controls { out.push(control.clone()) } }
+        other.advance()
+    }
+    if other.segment == segment && other.file is .Some(file) { scan_controls(file, other.at + 1, mut out)? }
+}
+
+priv fn may_be_controls(length: u64, body: [u8]) -> bool {
+    let at: u64 = 0
+    let .Ok(count) = try record.columnar.leaf.take_varint(body, mut at) else { return false }
+    if count == 0 || count > length { return false }
+    let .Ok(first) = try record.columnar.leaf.take_varint(body, mut at) else { return false }
+    at <= length && first <= length - at
+}
+
+priv fn scan_controls(file: std.os.Fd, from: u64, mut out: Vec<Vec<u8>>) needs { std.sys.Fs } fails { Failed } {
+    let end = size_of(file)?
+    if from >= end { return }
+    let window = std.bytes.Bytes.with_capacity(PIECE + TELLING)
+    let sums = Sums.new(from)
+    let next = from
+    while next + FRAMING <= end {
+        window.clear()
+        read_into(file, next, std.num.min(PIECE + TELLING, end - next), mut window)?
+        if window.len() < FRAMING { return }
+        let bytes = window.view_of()
+        let count = std.num.min(PIECE, bytes.len() - FRAMING + 1)
+        for at in 0..count {
+            if bytes[at] != CONTROLS { continue }
+            let length = std.bytes.load_u32_le(bytes, at + 1).to_u64()
+            if length == 0 || length > MOST_RECORD_BYTES || next + at + FRAMING + length > end || !may_be_controls(length, bytes[at + HEAD..]) { continue }
+            let whole = FRAMING + length
+            let sum: Option<u32> = if whole <= bytes.len() - at && whole <= TELLING { .Some(std.hash.crc32(bytes[at..at + whole])) } else { sums.of_in(file, next + at, next + at + whole, next, bytes)? }
+            if sum != .Some(WITH_ITS_SUM) { continue }
+            let body = std.bytes.Bytes.with_capacity(length)
+            if HEAD + length <= bytes.len() - at {
+                body.push_bytes(bytes[at + HEAD..at + HEAD + length])
+            } else {
+                read_into(file, next + at + HEAD, length, mut body)?
+            }
+            if body.len() == length {
+                let off: u64 = 0
+                if (try take_fields(body.view_of(), mut off, "controls")) is .Ok(fields) && off == length {
+                    for field in move fields { out.push(field) }
+                    count = at + whole
+                    break
+                }
+            }
+        }
+        next += count
+    }
+}
+
 /// The first hour of each run of the capture, with the mark of the load that it follows, as far as the segments that are there tell.
 pub fn Journal.run_starts(journal: Journal) -> Vec<(u64, i32, Option<i64>)> needs { std.sys.Fs } fails { Failed } {
     let starts: Vec<(u64, i32, Option<i64>)> = []
@@ -568,6 +653,21 @@ pub fn Journal.run_starts(journal: Journal) -> Vec<(u64, i32, Option<i64>)> need
         if found is .Ok(.Some(start)) { starts.push(start) }
     }
     starts
+}
+
+/// The hours that this capture's segments hold, stretch by stretch.
+pub fn Journal.hour_spans(journal: Journal) -> Vec<(u64, i32, i32)> needs { std.sys.Fs } fails { Failed } {
+    let spans: Vec<(u64, i32, i32)> = []
+    let held = journal.held()?
+    for at in 0..held.len() {
+        let is_last = at + 1 == held.len()
+        let path = journal.path(held[at])
+        let file = std.sys.Fs.open(path, .Read) catch { error => fail .File(error) }
+        let done = try add_hours(file, is_last, mut spans)
+        std.sys.Fs.close_quiet(move file)
+        if done is .Err(error) { fail .File(error) }
+    }
+    spans
 }
 
 /// The branch and the first hour of every segment that is still there: what lies before them was given up already.

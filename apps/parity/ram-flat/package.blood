@@ -1,0 +1,7 @@
+/// What tables in a mapped file cost and save against tables in memory, with the game's own texts.
+Package {
+    name: "parity_ram_flat"
+    entry: "parity_ram_flat.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
+}

@@ -47,6 +47,8 @@ struct Held {
     /// The recordings that get what they lack next.
     treats: Mutex<Treats>
     stops_treating: std.sync.Atomic<bool>
+    stop_treats: std.sync.Semaphore
+    treating_idle: std.sync.Semaphore
     /// What wakes each of the tasks: the one that records, the panel's, and those that work things out.
     wake: std.sync.Semaphore
     rung: std.sync.Semaphore
@@ -71,6 +73,8 @@ struct Held {
     generation: str
     /// The finished recordings were packed since the last game.
     has_packed: std.sync.Atomic<bool>
+    /// Something else than a game broke that off, so it is still owed.
+    packs_again: std.sync.Atomic<bool>
     /// The sessions of recorders that stopped before this one began were looked at once.
     has_looked: std.sync.Atomic<bool>
     /// Windows waits for the end.
@@ -83,9 +87,9 @@ fn Held.new(places: Places) -> Held needs { std.sys.Clock, std.sys.Process } {
     let icon = tray.icon.Shown.of(course.snapshot(), places.name, false, false)
     Held {
         places: places.clone(), known: Mutex.new<Known>(Known { course, icon }), control: recorder.session.Control.new(), exit: record.settings.Exit.new(), library: Mutex.new<Library>(Library.new())
-        names: Mutex.new<Names>(Names {}), flags: Mutex.new<FlagAsks>(FlagAsks {}), treats: Mutex.new<Treats>(Treats {}), stops_treating: std.sync.Atomic.new(false), wake: std.sync.Semaphore.new(0), rung: std.sync.Semaphore.new(0)
+        names: Mutex.new<Names>(Names {}), flags: Mutex.new<FlagAsks>(FlagAsks {}), treats: Mutex.new<Treats>(Treats {}), stops_treating: std.sync.Atomic.new(false), stop_treats: std.sync.Semaphore.new(0), treating_idle: std.sync.Semaphore.new(1), wake: std.sync.Semaphore.new(0), rung: std.sync.Semaphore.new(0)
         names_wanted: std.sync.Semaphore.new(0), flags_wanted: std.sync.Semaphore.new(0), treats_wanted: std.sync.Semaphore.new(0), followed: Mutex.new<Vec<Following>>(Vec.new_linear<Following>()), adding_wanted: std.sync.Semaphore.new(0), adding: std.sync.Atomic.new(0u64), owes_hours: std.sync.Atomic.new(false), leaving: std.sync.Semaphore.new(0), is_launching: std.sync.Atomic.new(false), launches: Mutex.new<Vec<tray.state.Launch>>([]), launches_wanted: std.sync.Semaphore.new(0), is_in_vain: std.sync.Atomic.new(false), board: Mutex.new<Board>(Board {}), panels: std.sync.Atomic.new(0u64)
-        generation: "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}", has_packed: std.sync.Atomic.new(false), has_looked: std.sync.Atomic.new(false), is_hurried: std.sync.Atomic.new(false)
+        generation: "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}", has_packed: std.sync.Atomic.new(false), packs_again: std.sync.Atomic.new(false), has_looked: std.sync.Atomic.new(false), is_hurried: std.sync.Atomic.new(false)
         is_over: std.sync.Atomic.new(false), has_closed: std.sync.Atomic.new(false)
     }
 }
@@ -443,7 +447,7 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     fn name_recordings() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.name_recordings() } }
     fn find_flags() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.find_flags() } }
     fn treat_recordings() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.treat_recordings() } }
-    fn stop_treating() { held.stops_treating.store(true, .Release) }
+    fn stop_treating() { held.signal_stop_treating() }
     fn follow_adding() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.follow_adding() } }
 
     fn leaves(is_hurried: bool) {
@@ -464,6 +468,7 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
         held.names_wanted.release(1)
         held.flags_wanted.release(1)
         held.treats_wanted.release(1)
+        held.signal_stop_treating()
         held.adding_wanted.release(1)
         held.launches_wanted.release(1)
     }

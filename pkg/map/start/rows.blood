@@ -1,0 +1,232 @@
+/// Static facts at a bookmark. Country and lexical numbers are local to
+/// this revision. Province and state numbers come from the map itself.
+namespace map.start
+
+struct Rows {
+    tags: Map<str, u32> = Map.new()
+    tokens: Map<str, u32> = Map.new()
+    countries: Vec<record.tables.domains.world.CountryRow> = []
+    links: Vec<record.tables.domains.world.CountryLinkRow> = []
+    appearance: Vec<record.tables.domains.presentation.CountryAppearanceRow> = []
+    politics: Vec<record.tables.domains.politics.PoliticsRow> = []
+    parties: Vec<record.tables.domains.politics.PoliticalPartyRow> = []
+    subjects: Vec<record.tables.domains.politics.SubjectRow> = []
+    autonomy: Vec<record.tables.domains.politics.AutonomyRow> = []
+    states: Vec<record.tables.domains.world.StateRow> = []
+    cores: Vec<record.tables.domains.politics.StateCoreRow> = []
+    provinces: Vec<record.tables.domains.world.ProvinceRow> = []
+    weather: Vec<record.tables.domains.weather.WeatherProvinceRow> = []
+    divisions: Vec<record.tables.domains.land.DivisionRow> = []
+    templates: Vec<record.tables.domains.presentation.DivisionTemplateIconRow> = []
+    icons: Vec<record.tables.domains.presentation.ArmyIconInputRow> = []
+    fleets: Vec<record.tables.domains.naval.FleetRow> = []
+    forces: Vec<record.tables.domains.naval.TaskForceRow> = []
+    motions: Vec<record.tables.domains.weather.TaskForceMapMotionRow> = []
+    orders: Vec<record.tables.domains.presentation.ProvinceUnitOrderRow> = []
+    order_at: Map<u32, u64> = Map.new()
+    ships: Vec<record.tables.domains.naval.ShipRow> = []
+    state_buildings: Vec<record.tables.domains.economy.BuildingRow> = []
+    province_buildings: Vec<record.tables.domains.economy.BuildingRow> = []
+    resources: Vec<record.tables.domains.economy.StateBaseResourceRow> = []
+    definitions: Vec<record.tables.domains.economy.ResourceDefinitionRow> = []
+    words: Vec<record.tables.domains.politics.LexicalTokenRow> = []
+    rails: Vec<record.tables.domains.land.RailEdgeRow> = []
+    hubs: Vec<record.tables.domains.land.ProvinceSupplyRow> = []
+    ports: Vec<record.tables.domains.presentation.NavalBaseRow> = []
+}
+
+fn Rows.token(mut rows: Rows, name: str) -> u32 {
+    if rows.tokens.get_cloned(name) is .Some(id) { return id }
+    let token = rows.words.len().to_u32() + 1
+    rows.words.push(record.tables.domains.politics.LexicalTokenRow { token, literal: std.bytes.of_str(name) })
+    rows.tokens.insert(name.clone(), token)
+    token
+}
+
+fn Rows.country(rows: Rows, tag: str) -> u32 fails { content.Failure } {
+    rows.tags.get_cloned(tag) ?? fail content.Failure.content("Unknown country $tag in state history.")
+}
+
+priv fn Rows.take_buildings(mut rows: Rows, location: u32, country: u32, buildings: std.BTreeMap<str, content.map.states.BuildingLevel>, provincial: bool, basis: map.world.Basis) fails { content.Failure } {
+    let names: Vec<str> = []
+    buildings.for_each { name, _ => names.push(name.clone()) }
+    for name in names {
+        let .Some(built) = buildings.get_view(name) else { continue }
+        if built.conditional { continue }
+        if built.level < 0 || built.level > std.i16.MAX.to_i32() { fail content.Failure.content("Invalid level of $name at $location.") }
+        let token = rows.token(name)
+        let level = built.level.to_i16()
+        let row = record.tables.domains.economy.BuildingRow {
+            location, country, building_type: token, level, healthy_level: level, ordinal: 0, status_flags: 0, partial_health: 0, active: true
+        }
+        if !provincial { rows.state_buildings.push(row); continue }
+        rows.province_buildings.push(row)
+        if level <= 0 || location.to_u64() >= rows.hubs.len() { continue }
+        if basis.names.buildings is .Some(types) && types.by_token(name)? is .Some(kind) {
+            if kind.is_port || kind.supply_node {
+                if level > 255 { fail content.Failure.content("Invalid supply level at $location.") }
+                if kind.supply_node { rows.hubs[location.to_u64()].supply_node_level = level.to_u8() }
+                if kind.is_port {
+                    rows.hubs[location.to_u64()].naval_base_level = level.to_u8()
+                    let port: record.tables.domains.presentation.NavalBaseRow = record.rows.Row.blank(uint.U128.from_u64(location.to_u64()))
+                    port.country = country
+                    port.level = built.level
+                    port.healthy_level = built.level
+                    if rows.order_at.get_cloned(location) is .Some(place) {
+                        for id in rows.orders[place].naval {
+                            let owner = rows.forces[id / 2 - 1].roster_owner
+                            if !port.countries.contains(owner) { port.countries.push(owner) }
+                        }
+                    }
+                    rows.ports.push(port)
+                }
+            }
+        }
+    }
+}
+
+priv fn Rows.state(mut rows: Rows, state: content.map.states.StateDefinition, basis: map.world.Basis, resources: content.names.resources.Resources) fails { content.Failure } {
+    let id = state.id
+    let .Some(control) = state.control else { fail content.Failure.content("State $id has no starting history.") }
+    let owner = if control.owner is .Some(tag) { rows.country(tag)? } else { 0u32 }
+    let controller = if control.controller is .Some(tag) { rows.country(tag)? } else { owner }
+    let core: record.tables.domains.politics.StateCoreRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+    for tag in control.cores { core.cores.push(rows.country(tag)?) }
+    let claims: Vec<u32> = []
+    for tag in control.claims { claims.push(rows.country(tag)?) }
+    core.claims = .Value(claims)
+    rows.cores.push(core)
+    let own: record.tables.domains.world.StateRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+    own.owner = owner
+    own.controller = controller
+    own.single_controller = .Value(.Some(controller))
+    own.category = .Value(if state.category is .Some(kind) { .Some(rows.token(kind)) } else { .None })
+    own.population = if state.manpower is .Some(people) { .Value(people) } else { .NotRecorded }
+    if basis.names.buildings is .Some(types) {
+        let infra = types.infrastructure() catch { content.Refused { why } => fail content.Failure.content(why) }
+        if infra is .Some(kind) {
+            let level = if state.buildings.get_view(std.text.ascii_lower_str(kind.name)) is .Some(built) { built.level } else { 0i32 }
+            let maximum = kind.base_maximum(basis.rules)?
+            own.infrastructure = .Value(.Some(record.tables.domains.world.StateInfrastructure { building_type: rows.token(kind.name), level, maximum }))
+        }
+    }
+    rows.states.push(own)
+    for province in state.provinces {
+        let at = province.to_u64()
+        if at == 0 || at >= rows.provinces.len() { fail content.Failure.content("State $id has unknown province $province.") }
+        if rows.provinces[at].state != 0 { fail content.Failure.content("Province $province belongs to two states.") }
+        rows.provinces[at].state = id
+        rows.provinces[at].owner = owner
+        rows.provinces[at].controller = controller
+        if state.province_buildings.get_view(province) is .Some(buildings) { rows.take_buildings(province, owner, buildings, true, basis)? }
+    }
+    for (province, points) in state.victory_points {
+        if province > 0 && province.to_u64() < rows.provinces.len() { rows.provinces[province.to_u64()].victory_points = points }
+    }
+    rows.take_buildings(id, owner, state.buildings, false, basis)?
+    if state.resources is .Ok(amounts) {
+        for (name, amount) in amounts {
+            if resources.numbered().find_index({ own => content.parser.same_word(own.token, name) }) is .Some(place) {
+                rows.resources.push(record.tables.domains.economy.StateBaseResourceRow { state: id, resource: place.to_u32(), ordinal: 0, amount: amount.to_i64() })
+            }
+        }
+    }
+}
+
+priv fn Rows.network(mut rows: Rows, basis: map.world.Basis, layers: content.layers.Layers, count: u64) needs { content.Reading } fails { content.Failure } {
+    let edges = std.BTreeMap.new<(u32, u32), i32>()
+    let tracks = std.BTreeMap.new<u32, u8>()
+    let lines = layers.followed("starting-rails", { stack => try content.map.railways.read(stack) })?
+    for line in lines {
+        if line.level < 0 || line.level > 255 { fail content.Failure.content("map/railways.txt: invalid rail level ${line.level}.") }
+        for at in 1..line.provinces.len() {
+            let a = line.provinces[at - 1]
+            let b = line.provinces[at]
+            if a <= 0 || b <= 0 || a.to_u64() >= count || b.to_u64() >= count { fail content.Failure.content("map/railways.txt: unknown province on $a to $b.") }
+            // An edge is traversable both ways. Several lines can use it.
+            let ends = (std.num.min(a, b).to_u32(), std.num.max(a, b).to_u32())
+            edges.insert(ends, std.num.max(line.level, edges.get_cloned(ends) ?? 0))
+            tracks.insert(a.to_u32(), line.level.to_u8())
+            tracks.insert(b.to_u32(), line.level.to_u8())
+        }
+    }
+    for ((a, b), level) in edges.entries_cloned() {
+        rows.rails.push(record.tables.domains.land.RailEdgeRow { r#from: a, to: b, level })
+        rows.rails.push(record.tables.domains.land.RailEdgeRow { r#from: b, to: a, level })
+    }
+    let nodes = layers.followed("starting-nodes", { stack => try content.map.railways.supply_nodes(stack, count) })?
+    nodes.for_each { id, level => rows.hubs[id.to_u64()].supply_node_level = level }
+    let .Some(types) = basis.names.buildings else { return }
+    if types.by_token("rail_way")? is .Some(kind) { rows.network_buildings(kind.name, tracks) }
+    for name in types.declaration_order {
+        if types.types.get_view(name) is .Some(kind) && kind.supply_node {
+            rows.network_buildings(kind.name, nodes)
+            break
+        }
+    }
+}
+
+priv fn Rows.network_buildings(mut rows: Rows, name: str, levels: std.BTreeMap<u32, u8>) {
+    let token = rows.token(name)
+    let built = Set.new<u32>()
+    for building in rows.province_buildings {
+        if building.building_type == token { let _ = built.insert(building.location) }
+    }
+    for (location, amount) in levels.entries_cloned() {
+        if built.contains(location) { continue }
+        let level = amount.to_i16()
+        rows.province_buildings.push(record.tables.domains.economy.BuildingRow {
+            location, country: rows.provinces[location.to_u64()].owner, building_type: token, level, healthy_level: level
+            ordinal: 0, status_flags: 0, partial_health: 0, active: true
+        })
+    }
+}
+
+/// Writes down how long each step of the start took, for whoever measures the app.
+@derive(Copy)
+priv struct Steps { marks: Option<view sys.marks.Marks>, at: u64 }
+priv fn Steps.done(mut steps: Steps, what: str) {
+    let .Some(marks) = steps.marks else { return }
+    let now = std.perf.now_ns()
+    marks.tell(steps.at, now, 0, { => "start: $what" })
+    steps.at = now
+}
+
+pub fn open(basis: map.world.Basis, hour: i32, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, replacement: Option<view content.layers.Mount> = .None, revised: Option<view content.texts.localisation.Localisation> = .None, marks: Option<view sys.marks.Marks> = .None) -> (record.file.Recording, Vec<Choice>) needs { content.Reading } fails { content.Failure } {
+    let steps = Steps { marks, at: std.perf.now_ns() }
+    let layers = basis.layers()
+    let rows = Rows {}
+    let shown = if replacement is .Some(next) { next.layers_as_found() } else { layers }
+    let palette = shown.followed("starting-colours", { stack => try overrides(stack) })?
+    let starts = layers.recorded_only().kept_after("starting-countries", "5-$hour", ["names", "rules"], { stack => try simulator.loadout.history.countries_at(stack, basis.names, rules, hour) })?
+    steps.done("history of the countries")
+    rows.read_countries(shown, starts, basis.rules, palette)?
+    rows.read_subjects(starts, hour)?
+    steps.done("countries")
+    rows.deploy(basis, mut starts)?
+    steps.done("units and fleets")
+    let (resources, _) = content.names.resources.read(layers)?
+    for resource in resources.numbered() {
+        let token = rows.token(resource.token)
+        rows.definitions.push(record.tables.domains.economy.ResourceDefinitionRow { id: rows.definitions.len().to_u32(), token, active: 1, factory_cost: 0 })
+    }
+    let count = basis.provinces.definitions.len()
+    for at in 0..count {
+        rows.provinces.push(record.rows.Row.blank<record.tables.domains.world.ProvinceRow>(uint.U128.from_u64(at)))
+        rows.hubs.push(record.rows.Row.blank<record.tables.domains.land.ProvinceSupplyRow>(uint.U128.from_u64(at)))
+    }
+    let ids: Vec<u32> = []
+    basis.states.definitions().for_each { id, _ => ids.push(id) }
+    for id in ids { if basis.states.get(id) is .Some(state) { rows.state(state, basis, resources)? } }
+    steps.done("provinces and states")
+    rows.network(basis, shown, count)?
+    steps.done("railways and supply")
+    rows.provinces.retain({ row => row.id != 0 })
+    rows.weather_at(basis, hour)?
+    steps.done("weather")
+    rows.hubs.retain({ row => row.supply_node_level > 0 || row.naval_base_level > 0 })
+    let texts: view content.texts.localisation.Localisation = if revised is .Some(next) { next } else { basis.texts }
+    let recording = open_hour(rows, hour)?
+    steps.done("the hour written")
+    (recording, rows.choices(starts, texts))
+}

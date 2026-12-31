@@ -118,8 +118,28 @@ COLLECTOR_INLINE int is_idle_after(const Call *call, const Idle *idle) {
     if (idle->what != WHILE_AS_LONG) return !call->kept[0] && !call->kept[1];
     return call->kept[0] && call->kept[0] == length_of(call->arguments[idle->argument] + (u64)idle->offset);
 }
+COLLECTOR_INLINE int enter_callback(Thread *t) {
+    for (;;) {
+        atomic_store_explicit(&t->in_callback, 1, memory_order_relaxed);
+        if (atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic_thread_fence(memory_order_seq_cst);
+        else atomic_signal_fence(memory_order_seq_cst);
+        if (!atomic_load(&core_gate) && !atomic_load(&core_lapsed)) return 1;
+        if (!core_reads_past(t)) return 1;
+        atomic_store_explicit(&t->in_callback, 0, memory_order_release);
+        if (atomic_load(&core_lapsed)) return 0;
+        core_wait_at_gate();
+    }
+}
 COLLECTOR_INLINE u32 ask_callback(void *callback, void *of, const Rules *rules, u32 hook) {
+    Thread *t = core_own;
+    int writer = t && atomic_load_explicit(&t->inside, memory_order_relaxed);
+    if (writer && !enter_callback(t)) {
+        const char *why = "the game resumed while a collector callback was waiting for a capture";
+        if (!core_family_withdraw(rules->family, why)) core_stop(FAILED, rules->name, why);
+        return 0;
+    }
     u32 answer = core_try(callback, of, rules->name);
+    if (writer) atomic_store_explicit(&t->in_callback, 0, memory_order_release);
     if (!answer && !core_is_gone()) core_give_family_up(hook);
     return answer;
 }

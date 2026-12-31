@@ -61,6 +61,9 @@ priv fn read_land_art(basis: map.world.Basis, layers: content.layers.Layers, use
     let authored = people.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("the characters were not read") }
     LandArt { types, portraits: PortraitsGround.of((move authored)?, sprites) }
 }
+/// Only the presence of the ability grid changes which counter data is loaded.
+pub fn uses_abilities(interface: map.gui.files.Interface) -> bool { Layouts.read(interface.guis()).abilities.is_some() }
+
 /// The same for whoever has no card.
 fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure } {
     let mounted = basis.layers()
@@ -99,14 +102,14 @@ fn Layouts.tell(layouts: Layouts, registry: content.gui.native.resources.Registr
     for reason in layouts.unsupported { notes.push("$MAPICONS_GUI $reason; it is not drawn.") }
     // Art reports damaged pictures, but a sheet without a declaration has no picture to load.
     layouts.sprites().for_each { raw =>
-        if registry.sprite(raw) is .None {
+        if !registry.has_sprite(raw) {
             let name = std.text.from_utf8_lossy(raw)
             notes.push("$name is not drawn on map icons: interface/*.gfx declares no sprite $name")
         }
     }
     // The two fallback sheets for recorded counters are looked up even when no layout names them.
     for name in [map.reads.counters.UNKNOWN_LEADER, map.reads.counters.ROCKET_SITE_ICON] {
-        if registry.sprite(name) is .None { notes.push("$name is not drawn on recorded counters: interface/*.gfx declares no sprite $name") }
+        if !registry.has_sprite(name) { notes.push("$name is not drawn on recorded counters: interface/*.gfx declares no sprite $name") }
     }
 }
 

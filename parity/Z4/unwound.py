@@ -2,8 +2,9 @@
 Does Windows walk through every instruction of it? Each function's row in .pdata against its own code: what the beginning pushes and takes is what the row says, at the right byte;
 each register that the row calls kept lies where Windows looks for it, counted from the frame's own register if there is one, and nobody changes rbx, rbp or r12 to r15 without having kept them, nor who is offered to C rsi, rdi and xmm6 to 15 (among themselves Blood's functions may);
 behind it rsp moves only on a way out that Windows knows by itself (add rsp or lea rsp, pops, ret or a jump out of the function), and nothing but a leaf stands without a row."""
-import bisect, re, struct, sys
+import bisect, os, re, struct, sys
 from collections import Counter
+from pathlib import Path
 path = sys.argv[1]; b = open(path, "rb").read()
 pe = struct.unpack_from("<I", b, 0x3C)[0]; n, opt = struct.unpack_from("<H", b, pe + 6)[0], struct.unpack_from("<H", b, pe + 20)[0]
 base = struct.unpack_from("<Q", b, pe + 48)[0]
@@ -155,4 +156,113 @@ for at in sorted(calls):
         if t.startswith(("push", "pop", "call")) or re.match(r"(sub|add|lea|mov) rsp,", t): wrong("no row, and no leaf", at, f"+{a - at:x} {t}"); break
         if changes(t, at): wrong("it changes a register that it hasn't kept", at, f"+{a - at:x} {t}"); break
         if t.startswith(("ret", "jmp")) or t == "int 0x29": break
+def looks_hook_sets():
+    root = Path(__file__).resolve().parents[2]
+    sets = []
+    for rel in ("pkg/collector/native/hooks.def", "parity/Z4/dll/native/hooks.def"):
+        p = root / rel
+        if not p.is_file(): continue
+        names = set()
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.match(r"\s*HOOK\(\s*(\w+)\s*,[^,]+,[^,]+,\s*LOOKS\s*,", line)
+            if m: names.add(m.group(1))
+        if names: sets.append((rel, names))
+    return sets
+def rva_is_code(rva):
+    for name, vs, va, rs, ra in secs:
+        if va <= rva < va + max(vs, rs): return name.rstrip(b"\x00") == b".text"
+    return False
+def quick_from_rules(expected_names):
+    found = {}
+    for name, vs, va, rs, ra in secs:
+        if name.rstrip(b"\x00") not in (b".data", b".rdata"): continue
+        for o in range(0, rs - 128, 64):
+            name_va = struct.unpack_from("<Q", b, ra + o)[0]
+            if name_va < base: continue
+            no = off(name_va - base)
+            if no is None: continue
+            end_s = b.find(b"\x00", no, no + 80)
+            if end_s < 0: continue
+            hname = b[no:end_s].decode("ascii", "ignore")
+            if hname not in expected_names: continue
+            duty = struct.unpack_from("<I", b, ra + o + 32)[0]
+            entry_va = struct.unpack_from("<Q", b, ra + o + 56)[0]
+            quick_va = struct.unpack_from("<Q", b, ra + o + 120)[0]
+            if duty == 0 and entry_va >= base and quick_va >= base and rva_is_code(entry_va - base) and rva_is_code(quick_va - base):
+                found[f"quick_{hname}"] = quick_va - base
+    return found
+def quick_symbols():
+    sym_off, sym_cnt = struct.unpack_from("<II", b, pe + 8)
+    found = {}
+    if sym_off and sym_cnt:
+        str_off = sym_off + sym_cnt * 18
+        i = 0
+        while i < sym_cnt:
+            raw, val, sec, _, sc, aux = struct.unpack_from("<8sIhHBB", b, sym_off + i * 18)
+            i += 1 + aux
+            if sec < 1 or sec > len(secs) or sc not in (2, 3): continue
+            if raw[:4] == b"\x00\x00\x00\x00":
+                so = struct.unpack_from("<I", raw, 4)[0]
+                end_s = b.find(b"\x00", str_off + so)
+                name = b[str_off + so:end_s].decode("utf-8", "replace")
+            else:
+                name = raw.rstrip(b"\x00").decode("utf-8", "replace")
+            if name.startswith("quick_"):
+                found[name] = secs[sec - 1][2] + val
+    exp_at, exp_size = dirof(0)
+    if exp_size and off(exp_at) is not None:
+        _, _, num_names, funcs_rva, names_rva, ords_rva = struct.unpack_from("<6I", b, off(exp_at) + 16)
+        if num_names and off(funcs_rva) is not None and off(names_rva) is not None and off(ords_rva) is not None:
+            funcs = struct.unpack_from(f"<{struct.unpack_from('<I', b, off(exp_at) + 20)[0]}I", b, off(funcs_rva))
+            names = struct.unpack_from(f"<{num_names}I", b, off(names_rva))
+            ords = struct.unpack_from(f"<{num_names}H", b, off(ords_rva))
+            for n_rva, o in zip(names, ords):
+                no = off(n_rva)
+                if no is None: continue
+                end_s = b.find(b"\x00", no)
+                name = b[no:end_s].decode("utf-8", "replace")
+                if name.startswith("quick_") and o < len(funcs):
+                    found[name] = funcs[o]
+    if not found:
+        sets = looks_hook_sets()
+        for rel, names in sets:
+            matched = quick_from_rules(names)
+            if matched:
+                found.update(matched)
+                missing = sorted(names - {k[6:] for k in matched})
+                if missing:
+                    wrong("missing quick_ wrapper from hooks table", 0, f"{rel}: {missing[:4]}")
+                break
+        if not found and sets:
+            wrong("no quick_ wrappers found despite hooks.def LOOKS hooks", 0, f"expected from {sets[0][0]} ({len(sets[0][1])} LOOKS hooks)")
+    return found
+for name, rva in sorted(quick_symbols().items()):
+    if off(rva) is None: continue
+    kinds["quick_tails"] += 1
+    q = bisect.bisect_right(starts, rva) - 1
+    if q >= 0 and rows[q][0] == rva:
+        begin, end = rows[q][0], rows[q][1]
+        ins = list(lines(begin, end))
+    else:
+        begin, ins, far = rva, [], rva
+        for a, t in lines(rva, rva + 256):
+            ins.append((a, t))
+            if (bm := re.match(r"j\w+ (0x[0-9a-f]+)$", t)) and rva < num(bm[1]) < rva + 256:
+                far = max(far, num(bm[1]))
+            if a >= far and (t.startswith(("ret", "repz ret")) or t.startswith("jmp ")):
+                break
+        end = (ins[-1][0] + 1) if ins else rva
+    jumps = 0
+    for a, t in ins:
+        if t.startswith(("ret", "repz ret")):
+            wrong("quick_ wrapper returns instead of tail-jumping", rva, f"{name} +{a - begin:x} {t}")
+        elif t.startswith("call "):
+            if not re.match(r"call 0x[0-9a-f]+$", t):
+                wrong("quick_ wrapper makes an indirect call instead of a tail jump", rva, f"{name} +{a - begin:x} {t}")
+        elif t.startswith("jmp "):
+            m = re.match(r"jmp (0x[0-9a-f]+)$", t)
+            if not m or not (begin <= num(m[1]) < end):
+                jumps += 1
+    if jumps == 0:
+        wrong("quick_ wrapper has no tail jump", rva, name)
 print(dict(kinds)); print("FAIL" if bad else "PASS", dict(bad)); sys.exit(bool(bad))

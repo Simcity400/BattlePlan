@@ -92,6 +92,13 @@ test "the height of the ground and of the water" {
     assert field.surface_height(0.0f32, 0.0f32) == 10.0f32 && field.surface_height(0.0f32, 1.0f32) == 20.0f32
     // The water covers what is lower, and nothing is asked of a field that is too small.
     assert HeightField { width: 2, height: 2, values: [0u8, 0u8, 0u8, 0u8] }.surface_height(0.5f32, 0.5f32) == WATER_HEIGHT
+    // Inside, over the seam, on both edges and beyond them: the same as from its four corners, each looked up by itself.
+    let values: Vec<u8> = [(100 + (at * 37) % 101).to_u8() for at in 0u64..40]
+    let rough = HeightField { width: 8, height: 5, values: values.view_of() }
+    for across in 0u64..61 { for up in 0u64..41 {
+        let (x, z) = (across.to_f32() * 0.25f32 - 4.0f32, up.to_f32() * 0.25f32 - 3.0f32)
+        assert rough.surface_height(x, z).to_bits() == rough.surface_height(x + 8.0f32, z).to_bits()
+    } }
     assert HeightField { width: 2, height: 2, values: [0u8] }.surface_height(0.5f32, 0.5f32) == WATER_HEIGHT
     assert field.fixed_height(50000, 100000, 2) == 20.0f32
     assert (try HeightField { width: 0, height: 2, values: [] }.validate()) is .Err(_)
@@ -170,6 +177,21 @@ test "the fleet across the four province map projects behind the eye over provin
     }
 }
 
+test "whoever flies sees no name of what lies behind him in the sky" {
+    provide { sys.maths.C } {
+        let map = MapSize { width: 5632, height: 2048 }
+        let free = Free.new(0.0f32, 0.0f32, Lens.MAP)
+        let camera = Camera { pose: .Free(free), ..Placement.over([2800.0f32, 1000.0f32], 100.0f32).on(map, DEFINES) }
+        let (eye, forward, matrix) = (camera.eye(), free.forward(), camera.view_projection([1280, 720]))
+        let (ahead, behind) = (eye, eye)
+        for axis in 0u64..3 {
+            ahead[axis] += forward[axis] * 200.0f32
+            behind[axis] -= forward[axis] * 200.0f32
+        }
+        assert camera.project_map_icon_with(matrix, ahead, [1280, 720]) is .Some(_) && camera.project_map_icon_with(matrix, behind, [1280, 720]) is .None
+    }
+}
+
 test "the province under a pixel, and what a camera admits" {
     provide { sys.maths.C } {
         let small = MapSize { width: 64, height: 32 }
@@ -242,10 +264,14 @@ test "a picture that no card takes is refused by name" {
     assert (try check_picture("sky", coarse, .Srgb)) is .Err(why) && why.why == "a B5G6R5 texture has no sRGB format in the engine"
 }
 
+fn runs_in(picture: RunPicture) -> Vec<(u32, u8)> {
+    let tables = picture.held.tables()
+    [(tables.numbers(0).at(at), tables.bytes(1)[at]) for at in 0..tables.bytes(1).len()]
+}
 test "a picture kept as runs is laid out as it was" {
     let picture = content.image.Indexed { width: 5, height: 3, indices: [7, 7, 7, 7, 7, 7, 1, 1, 2, 7, 7, 7, 7, 7, 0], palette: [[1, 2, 3, 4]] }
     let runs = RunPicture.of(picture)
-    assert runs.ends == [6u32, 8, 9, 14, 15] && runs.laid_out() == picture
+    assert runs_in(runs) == [(6u32, 7u8), (8, 1), (9, 2), (14, 7), (15, 0)] && runs.laid_out() == picture
     let nothing = content.image.Indexed { width: 0, height: 0, indices: [], palette: [] }
     assert RunPicture.of(nothing).laid_out() == nothing
 }
@@ -298,6 +324,11 @@ test "the piece of the map below a picture holds what the picture shows, and ser
         let camera = Placement.over([2000.0f32, 900.0f32], 300.0f32).on(SIZE, DEFINES)
         camera.pose = .Free(Free.new(0.6f32, -0.05f32, Lens.MAP))
         assert Footing.of(camera.view_projection(SCREEN), 5.0f32, 30.0f32) is .None
+        // Behind a look at the horizon less than all of the map counts again.
+        let piece = Footing.of(Placement.over([2000.0f32, 900.0f32], 300.0f32).on(SIZE, DEFINES).view_projection(SCREEN), 5.0f32, 30.0f32)
+        let held = HeldGround {}
+        assert held.follow(.None, [0.0f32]) is .Some(_) && held.follow(.None, [0.0f32]) is .None
+        assert piece is .Some(_) && held.follow(piece, [0.0f32]) is .Some(_) && held.ground is .Some(_) && held.follow(piece, [0.0f32]) is .None
     }
 }
 
@@ -328,10 +359,10 @@ test "parallel RunPicture and terrain_marks match serial results across chunk bo
         let picture = content.image.Indexed { width: 200_003, height: 1, indices, palette: [[1, 2, 3, 4]] }
         let serial = RunPicture.of(picture)
         let parallel = RunPicture.of_parallel(picture)
-        assert parallel.ends == serial.ends && parallel.values == serial.values && parallel.laid_out() == picture
+        assert parallel == serial && parallel.laid_out() == picture
         let uniform = content.image.Indexed { width: 140_000, height: 1, indices: Vec.filled(140_000, 5u8), palette: [] }
         let u_runs = RunPicture.of_parallel(uniform)
-        assert u_runs.ends == [140_000u32] && u_runs.values == [5u8]
+        assert runs_in(u_runs) == [(140_000u32, 5u8)]
         let palette: std.BTreeMap<u8, content.script.terrain.TerrainType> = std.BTreeMap.new()
         palette.insert(0u8, content.script.terrain.TerrainType { name: "plains", category: .None, atlas_index: 3, perm_snow: false, spawn_city: true })
         palette.insert(1u8, content.script.terrain.TerrainType { name: "snow", category: .None, atlas_index: 5, perm_snow: true, spawn_city: false })

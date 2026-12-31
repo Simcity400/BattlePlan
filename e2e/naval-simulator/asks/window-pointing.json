@@ -39,6 +39,7 @@
     "labelled = lambda seen, *parts_of_it: [each for each in seen.accessibility if isinstance(each.label, str) and all([part in each.label for part in parts_of_it])]",
     "drawn_window = lambda seen: labelled(seen, '4 Picket\\n2 Anvil')[0]"]},
   {"fresh": "page"},
+  {"settings": "$(changed(defaults.settings, 'labs', {'naval_simulator': True}))"},
   {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Add To Compare", "frames": 6000}}, "$(still)", "$(pasted(shared_code))", {"snapshot": "window"}],
    "with": ["--recording", "$(navy)", "--game", "$(painted)", "--user", "$(user)"], "size": "1600x1000", "points": true,
    "so": [

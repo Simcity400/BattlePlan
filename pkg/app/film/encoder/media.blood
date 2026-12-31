@@ -303,7 +303,13 @@ priv fn Making.begin(mut making: Making, only_software: bool) needs { Serving } 
         let opened = try making.open(way)
         match opened {
             .Ok(_) => return
-            .Err(why) => last = why.why.clone()
+            .Err(why) => {
+                if is_disk_full_text(why.why) {
+                    let _ = try std.sys.Fs.remove(making.asked.path)
+                    fail why
+                }
+                last = why.why.clone()
+            }
         }
     }
     let _ = try std.sys.Fs.remove(making.asked.path)
@@ -319,7 +325,8 @@ priv fn Making.add(mut making: Making) -> bool needs { Serving } fails { Broken 
     let is_other = false
     let written = Media.with_stream(method(making.writer, WRITER_WRITE), making.writer, making.stream, sample)
     if written < 0 {
-        if !making.is_hardware || making.frames > 0 { check_as("WriteSample(video)", written)? }
+        let code = written.to_u32()
+        if !making.is_hardware || making.frames > 0 || code == 0x8007_0070 || code == 0x8007_0027 { check_as("WriteSample(video)", written)? }
         making.close_writer()
         making.begin(true)?
         check_as("WriteSample(video-sw)", Media.with_stream(method(making.writer, WRITER_WRITE), making.writer, making.stream, sample))?
@@ -496,7 +503,7 @@ priv fn serve_on_windows(mut room: wgpu.Room) needs { Serving } fails { Broken }
         // `MF_SINK_WRITER_STATISTICS`, whose own size stands first.
         statistics: room.longs([112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
     }
-    making.begin(ask.is_software) catch { why => fail Broken { why: "Media Foundation rejected ${ask.size[0]}x${ask.size[1]} @ ${ask.fps} fps H.264 (hardware and software): ${why.why}" } }
+    making.begin(ask.is_software) catch { why => fail if is_disk_full_text(why.why) { why } else { Broken { why: "Media Foundation rejected ${ask.size[0]}x${ask.size[1]} @ ${ask.fps} fps H.264 (hardware and software): ${why.why}" } } }
     answer(READY, std.bytes.of_str(making.label))
     let done = try making.take_pictures(head)
     if done is .Ok(true) { return }

@@ -60,12 +60,15 @@ struct GameHeld {
     spread: Spread = Spread { corner: draw.marks.Point {}, scale: 1.0 }
     /// The place, the room and the pixels of a point that its scale was found for.
     fitted_for: Option<(settings.details.Area, Option<settings.details.Area>, f32)> = .None
+    anchor: Option<Anchor> = .None
 
     // The pointer, in pixels from the corner of the app's window, and what a button went down on, by its name: the window can be written anew before the button comes up.
     pointing: map.windows.host.Pointing
     at: Option<draw.marks.Point> = .None
     pressed: Option<draw.acts.DetailAct> = .None
     is_held: bool = false
+    held_button: window.input.Button = .Primary
+    notches: window.input.Notches = window.input.Notches {}
     /// The region that has the keyboard, by its key, also while it is not listed.
     focus: Option<draw.marks.Key> = .None
     /// Where the tooltip stands in the app's window, and how large it is there.
@@ -146,8 +149,6 @@ fn GameHeld.regions(g: GameHeld) -> [map.windows.host.Region] from { g } { if g.
 fn GameHeld.is_ready(g: GameHeld) -> bool { g.is_whole || g.is_unnamed || g.failed is .Some(_) || g.unhosted is .Some(_) }
 /// Whether the app shows a button of its own to close it: no window of the game is there that has one.
 fn GameHeld.own_close(g: GameHeld) -> bool { g.picture() is .None }
-/// Whether the installed window lacks the button for a copy, so that the app shows one.
-fn GameHeld.needs_button(g: GameHeld) -> bool { g.state.version() is .Some(_) && (if g.picture() is .Some(own) { own.told.lacks_design_button } else { false }) }
 /// Whether the shown window is the one that was asked for last.
 fn GameHeld.is_current(g: GameHeld) -> bool { g.current == .Some((g.state.changes, g.state.hour)) }
 /// The hour whose values it shows.
@@ -175,8 +176,8 @@ fn GameHeld.find_needs(mut g: GameHeld) {
     g.needs = match found { .Ok(own) => own, .Err(_) => .None }
     g.turn_to_hour()
 }
-/// A following clock can overtake the reply before the next draw. Use the newest
-/// complete answer on the way to it, never a future hour, another tab or an older picture.
+/// A following clock can overtake the reply before the next draw, forward or back and across gaps.
+/// Use the newest complete answer for this tab (including a lost-hour notice), unless it was only borrowed from another window at a different hour.
 fn GameHeld.has_hour(g: GameHeld) -> bool {
     // An event that asks for its texts has none to be written with.
     if g.state.kind is .Event && facts.politics.awaited_log(g.state.subject) is .Some(_) { return false }
@@ -184,11 +185,10 @@ fn GameHeld.has_hour(g: GameHeld) -> bool {
     if g.hours.is_empty() { return false }
     let read: view GameHour = g.hours[0]
     if read.of.what != own.what { return false }
-    if read.lost is .Some(_) { return read.of.hour == own.hour }
+    let accepts_other = g.follows && !read.is_borrowed
+    if read.lost is .Some(_) { return read.of.hour == own.hour || accepts_other }
     if read.tables != g.tables.len() || read.lacks_rows() { return false }
-    if read.of.hour == own.hour { return true }
-    if !g.follows || read.of.hour > own.hour { return false }
-    true
+    read.of.hour == own.hour || accepts_other
 }
 fn GameHeld.at_target(g: GameHeld) -> bool {
     if g.is_replaced { return true }
@@ -218,6 +218,7 @@ fn GameHeld.take_kept(mut g: GameHeld, mut kept: KeptHours) {
     let .Some(at) = std.slice.find_index(kept.hours, { hour => hour.of.what == own.what }) else { return }
     if (try kept.hours.remove(at)) is .Ok(held) {
         g.tables = kept.tables.clone()
+        held.is_borrowed = true
         g.hours.push(move held)
         g.hours_read += 1
     }
@@ -252,6 +253,7 @@ fn GameHeld.is_answered(mut g: GameHeld) { g.asked = .None }
 fn GameHeld.take_hour(mut g: GameHeld, move own: GameHour) {
     if g.asked != .Some(own.of) { return }
     g.asked = .None
+    own.is_borrowed = false
     g.hours_read += 1
     if std.slice.find_index(g.hours, { hour => hour.of.what == own.of.what }) is .Some(at) {
         g.hours[at] = move own
@@ -276,6 +278,14 @@ fn GameHeld.begin_anew(mut g: GameHeld) {
     g = GameHeld { state: g.state.clone(), at: g.at, focus: g.focus, revision: g.revision + 1, pointing: map.windows.host.Pointing.new() }
 }
 
+/// The recorder has laid the file anew: its hours are read once more, and until they are there the window stands as it was written last.
+fn GameHeld.read_anew(mut g: GameHeld) {
+    g.hours = []
+    g.hours_read += 1
+    g.asked = .None
+    g.drafted = .None
+}
+
 /// Why a picture of it is not whole yet, in the words of the Rust app. `is_out`: work for it is with the task beside the frames. With `runs_on`, tooltip delays do not count.
 fn GameHeld.put_waits(g: GameHeld, is_out: bool, runs_on: bool, mut out: Vec<str>) {
     if is_out && (g.is_waiting || !g.is_ready()) { out.push("a game window is being composed") } else if !runs_on && g.pointing.waits() { out.push("the game's own delay before a tooltip") } else if !g.is_ready() { out.push("a game window has no picture") }
@@ -287,14 +297,28 @@ fn GameHeld.put_waits(g: GameHeld, is_out: bool, runs_on: bool, mut out: Vec<str
 fn GameHeld.expect_scale(mut g: GameHeld, density: f32) { if g.written is .None && g.composition() is .None && density > 0.0 { g.scale = density } }
 /// The size and the place that the app's window needs for it, in points, and the scale at which it is written then. `place`: where it is to stand, its own place or that of the window that it
 /// comes instead of. `density`: pixels of a point.
-fn GameHeld.fit(mut g: GameHeld, place: settings.details.Area, room: Option<settings.details.Area>, density: f32) -> settings.details.Area {
-    let size: Option<[u32; 2]> = if g.composition() is .Some(own) { .Some(own.size) } else { .None }
-    let .Some(own) = size else {
+fn GameHeld.fit(mut g: GameHeld, place: settings.details.Area, details: settings.details.Details, density: f32) -> settings.details.Area {
+    let .Some(form) = g.form() else {
         g.scale = density
         return place
     }
-    let rect = snug(own, place, room) ?? place
-    g.scale = scale_in(own, rect, density)
+    let .Some(own) = form.composition() else {
+        g.scale = density
+        return place
+    }
+    let size = own.size
+    let rect = snug(size, place, details.viewport()) ?? place
+    let scale = scale_in(size, rect, 1.0)
+    if form.window() is .Some(window) {
+        let anchor = Anchor {
+            window: window.number
+            menu: own.told.back is .Some(_)
+            origin: [(own.origin[0].to_f32() * scale).round(), (own.origin[1].to_f32() * scale).round()]
+        }
+        rect = anchor.placed(g.anchor, place, rect, details)
+        g.anchor = .Some(anchor)
+    }
+    g.scale = scale * density
     rect
 }
 /// Where the game's window lies in the app's, whose size in pixels is `rect`.
@@ -329,9 +353,6 @@ fn GameHeld.act_of(g: GameHeld, hit: Hit) -> draw.acts.DetailAct {
     match hit {
         .Close => .Close
         .Body => .Body
-        .PreviousDesign => .PreviousDesign
-        .NextDesign => .NextDesign
-        .DesignButton => .DesignButton
         .Region(place) => if place < g.regions().len() { .Region(draw.acts.region_of(g.regions()[place].path)) } else { .Body }
     }
 }
@@ -339,15 +360,13 @@ fn GameHeld.act_of(g: GameHeld, hit: Hit) -> draw.acts.DetailAct {
 fn GameHeld.hit_of(g: GameHeld, act: draw.acts.DetailAct) -> Option<Hit> {
     match act {
         .Close => .Some(.Close)
-        .PreviousDesign => .Some(.PreviousDesign)
-        .NextDesign => .Some(.NextDesign)
-        .DesignButton => .Some(.DesignButton)
         .Region(key) => if std.slice.find_index(g.regions(), { own => draw.acts.region_of(own.path) == key }) is .Some(place) { .Some(.Region(place)) } else { .None }
         _ => .None
     }
 }
 /// A button went down on it.
-fn GameHeld.hold(mut g: GameHeld, hit: Hit) {
+fn GameHeld.hold(mut g: GameHeld, hit: Hit, button: window.input.Button = .Primary) {
+    g.held_button = button
     g.pressed = .Some(g.act_of(hit))
     g.is_held = true
 }
@@ -359,15 +378,16 @@ fn GameHeld.let_go(mut g: GameHeld) -> Option<draw.acts.DetailAct> {
 }
 
 /// Where the keyboard stops, one after the other.
-fn GameHeld.stops(g: GameHeld) -> Vec<Hit> { g.state.stops(g.regions(), g.own_close(), g.needs_button()) }
+fn GameHeld.stops(g: GameHeld) -> Vec<Hit> { control_stops(g.regions(), g.own_close()) }
 
 /// Does what a press or a key on it means.
-fn GameHeld.press(mut g: GameHeld, hit: Hit, at: Option<draw.marks.Point>, mods: window.input.Mods) -> Pressed {
+fn GameHeld.press(mut g: GameHeld, hit: Hit, at: Option<draw.marks.Point>, mods: window.input.Mods, secondary: bool = false) -> Pressed {
     let point: Option<[f32; 2]> = if at is .Some(own) { .Some(g.inside(own)) } else { .None }
-    let (is_current, needs_button, hour) = (g.is_current(), g.needs_button(), g.shown_hour())
+    let (is_current, hour) = (g.is_current(), g.shown_hour())
     // The state is another field than the window that it is asked about.
     let state = std.mem.replace(mut g.state, State.of(g.state.kind, "", 0, false))
-    let done = state.press(hit, point, map.windows.host.Modifiers { shift: mods.shift, ctrl: mods.ctrl }, g.regions(), is_current, needs_button, hour)
+    let held = if secondary { map.windows.host.Modifiers { secondary: true } } else { map.windows.host.Modifiers { shift: mods.shift, ctrl: mods.ctrl } }
+    let done = state.press(hit, point, held, g.regions(), is_current, hour)
     g.state = move state
     done
 }
@@ -379,10 +399,12 @@ fn GameHeld.pull(mut g: GameHeld, at: draw.marks.Point) {
 }
 /// What a wheel is for at a point, by its place.
 fn GameHeld.list_at(g: GameHeld, at: draw.marks.Point, art: map.gui.sprites.Art) -> Option<u64> { if g.picture() is .Some(shown) { shown.region_at(art, g.inside(at), true) } else { .None } }
-/// A wheel over a list scrolls it by one step, however far it was turned.
-fn GameHeld.wheel(mut g: GameHeld, place: Option<u64>, by: f32) {
+/// A wheel over a list scrolls it by one step, however far it was turned; a touchpad does once it has turned as far as a notch.
+fn GameHeld.wheel(mut g: GameHeld, place: Option<u64>, by: f32, unit: window.input.WheelUnit) {
+    let step = g.notches.step(by, unit)
+    if step == 0 { return }
     let state = std.mem.replace(mut g.state, State.of(g.state.kind, "", 0, false))
-    let _ = state.wheel(g.regions(), place, by)
+    let _ = state.wheel(g.regions(), place, step.to_f32())
     g.state = move state
 }
 /// A key that means something in a list that has the keyboard.

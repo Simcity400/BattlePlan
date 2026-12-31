@@ -58,6 +58,7 @@ pub fn PageBar.of(bar: ui.controls.Bar, way: ui.controls.Way, look: ui.controls.
 pub enum Plate { Nothing, Welcome, Elsewhere(settings.map.MapSurface), Status { box: ui.controls.Status, retry: Option<Wish> }, Empty }
 pub const OPENING: str = "Opening The Campaign"
 pub const LOADING_MAP: str = "Loading Map"
+pub const MAP_NOT_FOLLOWING: str = "Map Not Following Playback"
 pub const COULD_NOT_OPEN_MAP: str = "Map Couldn\u{2019}t Open"
 pub const SET_UP_MAP: str = "Set up map"
 pub const IN_POPOUT: str = "In The Pop-Out Window"
@@ -70,6 +71,7 @@ pub fn plate_of(given: Given) -> Plate {
     let state = given.app
     let page = state.page()
     if !(page is .Map | .Analytics) { return .Nothing }
+    if state.starting().is_some() { return map_plate(state, .Page) }
     let campaigns = state.campaigns()
     let is_opening = false
     if campaigns.shown_role() is .Some(role) && campaigns.slot(role) is .Some(slot) {
@@ -164,6 +166,8 @@ pub const ABOUT_DASHBOARD: str = "dashboard"
 pub const ABOUT_WATCHER: str = "recordings folder watcher"
 pub const ABOUT_REFUSED: str = "refused"
 pub const ABOUT_FRAME: str = "frame"
+/// The run before this one ended by itself.
+pub const ABOUT_LAST_STOP: str = "last stop"
 pub const ABOUT_DETAIL: str = "detail window"
 pub const ABOUT_FLAGS: str = "flags"
 pub const ABOUT_CAMPAIGN_FLAGS: str = "Campaign Flags"
@@ -197,12 +201,12 @@ pub fn notice_title(about: settings.machine.About) -> str {
         .Fact(what) => fact_title(what)
     }
 }
-const FACTS: [(str, str); 18] = [
+const FACTS: [(str, str); 19] = [
     (ABOUT_DEVICE, "Graphics Device Reset"), (ABOUT_DASHBOARD, "Dashboard Not Drawn"), (ABOUT_WATCHER, "Recordings Folder Not Watched"), (ABOUT_REFUSED, CHANGE_REFUSED),
     (ABOUT_FRAME, "Window Not Drawn"), (ABOUT_DETAIL, "Detail Window Unavailable"), (ABOUT_FLAGS, "Art Could Not Be Loaded"), (ABOUT_CAMPAIGN_FLAGS, "Art Could Not Be Loaded"),
     (ABOUT_DETECTION, "Folders Not Found"), (ABOUT_BACKDROP, "Backdrop Unavailable"), (ABOUT_CLEAR_BACKDROP, "Clear Backdrop Unavailable"), (ABOUT_THEME, "Theme Unavailable"),
     (ABOUT_EXPORT, "Export Failed"), (ABOUT_COUNTRY, "Country Unavailable"), (settings.app.CHECK_FAILED_NOTICE, "Update Check Failed"), (settings.app.DOWNLOAD_FAILED_NOTICE, "Update Not Downloaded"),
-    (ABOUT_STYLES, "Styles Not Reloaded"), (ABOUT_SESSION, "Styles Not Reloaded"),
+    (ABOUT_STYLES, "Styles Not Reloaded"), (ABOUT_SESSION, "Styles Not Reloaded"), (ABOUT_LAST_STOP, "Closed Unexpectedly"),
 ]
 fn fact_title(what: str) -> str {
     for own in FACTS { if own.0 == what { return own.1.clone() } }
@@ -222,6 +226,7 @@ pub fn notice_lines(app: settings.app.App) -> Vec<NoticeLine> {
         if folders.user is .None { warnings.push(no_folder("Paradox User Folder Not Set", "Mod flags and art aren\u{2019}t drawn.")) }
     }
     for notice in app.notices().shown() {
+        if notice.about == .Refusal("simulator") && notice.text == settings.app.SIMULATOR_OFF { continue }
         let is_art = notice.about == .Fact(ABOUT_FLAGS)
         if is_art && (notice.text == NO_GAME_FOLDER || notice.text == NO_USER_FOLDER) { continue }
         let status = ui.controls.failure(notice_title(notice.about), if is_art { TRY_AGAIN } else { "" }, notice.text)
@@ -248,8 +253,19 @@ pub fn failed_saves(app: settings.app.App) -> Vec<FailedSave> {
     if save_box(app.settings(), "Settings Not Saved", "Saving Settings Again") is .Some(box) { failed.push(FailedSave { name: "Settings Not Saved", box, retry: .SettingsWrite(.Retry) }) }
     if save_box(app.layouts(), "Pages Not Saved", "Saving Pages Again") is .Some(box) { failed.push(FailedSave { name: "Pages Not Saved", box, retry: .LayoutsWrite(.Retry) }) }
     if save_box(app.notes(), "Notes Not Saved", "Saving Notes Again") is .Some(box) { failed.push(FailedSave { name: "Notes Not Saved", box, retry: .NotesWrite(.Retry) }) }
-    if save_box(app.simulator().shelf(), "Simulator Not Saved", "Saving Simulator Again") is .Some(box) { failed.push(FailedSave { name: "Simulator Not Saved", box, retry: .Simulator(.Write(.Retry)) }) }
+    if app.battles() is .Some(shelf) && save_box(shelf, "Simulator Not Saved", "Saving Simulator Again") is .Some(box) { failed.push(FailedSave { name: "Simulator Not Saved", box, retry: .Simulator(.Write(.Retry)) }) }
     failed
+}
+/// What stands at the lower edge of the window by itself: that the run before ended by itself, until somebody has closed the box, for his last changes may be lost; and below it what is not on the disk.
+fn standing_boxes(app: settings.app.App) -> Vec<FailedSave> {
+    let boxes: Vec<FailedSave> = []
+    let about: settings.machine.About = .Fact(ABOUT_LAST_STOP)
+    if app.notices().about(about) is .Some(notice) {
+        let title = notice_title(about)
+        boxes.push(FailedSave { name: title.clone(), box: ui.controls.Status { tone: .Error, title, action: .Some("Close"), reason: .Some(notice.text.clone()) }, retry: .Notice(.Dismiss(about)) })
+    }
+    for save in failed_saves(app) { boxes.push(FailedSave { name: save.name.clone(), box: save.box.clone(), retry: save.retry.clone() }) }
+    boxes
 }
 fn save_box<T>(document: settings.machine.Persisted<T>, title: str, again: str) -> Option<ui.controls.Status> {
     if document.why() is .Some(why) {

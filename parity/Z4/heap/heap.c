@@ -20,6 +20,11 @@ __declspec(thread) uint64_t core_anchor;
 void core_handles_watch(void) {}
 uint32_t core_heap_enters(void) { return 0; }
 void core_heap_leaves(uint32_t own) { (void)own; }
+static _Atomic(uint64_t) refused_to_reading;
+void core_reading_refused(uint64_t bytes) { atomic_store(&refused_to_reading, bytes); }
+static _Atomic(uint32_t) asked, still_waits;
+void core_side_waits(void) { atomic_fetch_add(&asked, 1); atomic_fetch_add(&still_waits, 1); }
+void core_side_waited(void) { atomic_fetch_sub(&still_waits, 1); }
 
 enum { THREADS = 4, BLOCKS = 200, SWAPS = 64 };
 typedef struct Block { uint8_t *at; size_t size; uint8_t mark; } Block;
@@ -112,6 +117,14 @@ int main(int count, char **words) {
     SAYS(block && !kept(), "pages asked for in the other way get it as well%s", "");
     refuse_no_more();
     for (uint32_t h = 0; h < 60; h++) core_heap_hour();
+    refuses_beyond(0, 0);
+    atomic_store(&core_was_refused, 0);
+    atomic_store(&refused_to_reading, 0);
+    block = VirtualAlloc(NULL, 4096, MEM_RESERVE, PAGE_NOACCESS);
+    SAYS(!block && GetLastError() == ERROR_NOT_ENOUGH_MEMORY && atomic_load(&core_was_refused) && atomic_load(&refused_to_reading) == 16,
+         "refusing the 16-byte reservation list entry reports the refused bytes (%llu)", (unsigned long long)atomic_load(&refused_to_reading));
+    refuse_no_more();
+    for (uint32_t h = 0; h < 60; h++) core_heap_hour();
     _aligned_free(_aligned_malloc(LARGE, 16));
     refuses_beyond(1 << 20, 100);
     for (uint32_t i = 0; i < THREADS; i++) thread[i] = CreateThread(NULL, 0, asks, (void *)(size_t)(20 * i), 0, NULL);
@@ -119,6 +132,7 @@ int main(int count, char **words) {
     DWORD got_it = 0;
     for (uint32_t i = 0; i < THREADS; i++) { DWORD one; GetExitCodeThread(thread[i], &one); got_it += one; }
     SAYS(got_it == THREADS, "%lu of %d threads that are refused while the only block is being given back get theirs", (unsigned long)got_it, THREADS);
+    SAYS(atomic_load(&asked) && !atomic_load(&still_waits), "whoever waits for another one at the shelves asks for him first, and says when he has them: %lu times", (unsigned long)atomic_load(&asked));
     _pRawDllMain(NULL, DLL_PROCESS_DETACH, NULL);
     return bad;
 }

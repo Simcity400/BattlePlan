@@ -56,6 +56,9 @@ test "the first hour behind a recorder that was started again says from when on 
         let again = a_head(FIRST + 1, 1)
         again.world = 3
         assert !hand_campaign(mut writer, again, .None)?
+        // As long as the game stands still, the status says where the recording is, and that this session has written nothing.
+        let standing = writer.progress.clone()
+        assert standing.campaign == .Some(CAMPAIGN) && standing.first_hour == .Some(FIRST) && standing.last_hour == .Some(FIRST + 1) && standing.previous.is_none() && standing.interval_hours == 0
         // The hour behind it, in the same world and after the same load. It may end before anybody has heard of that, and stands on the one that isn't written.
         let next = a_head(FIRST + 2, 1)
         next.world = 3

@@ -21,7 +21,6 @@ priv fn read_at(at: collector.projection.At, owed: collector.capture.sampling.Ow
         events: []
         launch: .Unavailable
         transports: .Err(engine.memory.Refused { why: "no transports" })
-        new_divisions: .Same { on: 7 }
         market: move market
         feed: move feed
     }
@@ -48,7 +47,7 @@ test "each kind of recording has all its tables in every hour, and every part is
                 // What the recorder works out itself nobody can tell here.
                 assert hour.untold().all({ table => table.is_derived() })
                 assert hour.given(.Clock) is .Whole(_) && hour.given(.Campaign) is .Whole(_)
-                assert hour.given(.NewDivisionEquipment) is .Same { .. }
+                assert hour.given(.NewDivisionEquipment) is .Whole(.NewDivisionEquipment(rows)) && rows.is_empty()
                 assert hour.given(.EventFeedHistory) is .Whole(_) == (mode == .Full) && hour.given(.CountryMarket) is .Same { .. } == (mode == .Full)
                 parts.settled()
             }
@@ -60,7 +59,7 @@ test "each kind of recording has all its tables in every hour, and every part is
 test "a table that was read before its time is told in that hour, and no other one with it" {
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         // These ask once more in their `tell` whether they are due, and none of them is at 9 o'clock. Each belongs to a part of its own.
-        let daily: Vec<record.tables.Table> = [.CountryExperience, .CountryFuel, .PurchaseContracts, .HubMotorization]
+        let daily: Vec<record.tables.Table> = [.PurchaseContracts, .HubMotorization]
         for owed in daily {
             let parts = new_parts(.Full)?
             let telling = Telling.new(.Full)
@@ -146,10 +145,10 @@ test "what this build withholds from the battles, the new divisions and the word
         let parts = new_parts(.Full)?
         assert withheld_of(parts).told().is_empty()
         let _ = parts.army.battles.withheld.reading(.LandCombatSides, { => exe.sites.at(site) })
-        let _ = parts.army.new_divisions.withheld.reading(.NewDivisionEquipment, { => exe.sites.at(site) })
+        let _ = parts.production.equipment.withheld.reading(.DivisionEquipment, { => exe.sites.at(site) })
         let _ = parts.words.withheld.reading(.LexicalTokens, { => exe.sites.at(site) })
         let told = [one.0 for one in withheld_of(parts).told()]
-        for table in [record.tables.Table.LandCombatSides, .NewDivisionEquipment, .LexicalTokens] { assert told.contains(table) }
+        for table in [record.tables.Table.LandCombatSides, .DivisionEquipment, .LexicalTokens] { assert told.contains(table) }
         assert told.len() == 3
     }
 }

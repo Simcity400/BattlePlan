@@ -1,5 +1,5 @@
 /// What the production lines and the construction queues have made and spent since we have been watching (Rust: `collector-output`). The hooks tell each tick (`seeing.blood`); these two add them up, line
-/// by line, and once a day the queues say which lines there are.
+/// by line, and each hour the queues say which lines there are.
 ///
 ///     let made = lines.tell(at, events, stretch, hook, queue)                    // K8 has told `ProductionLines` before
 ///     clock.production_sample = .Value(lines.sample())                           // behind it

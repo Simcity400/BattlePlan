@@ -19,6 +19,9 @@ pub fn Answers.made_lines(dataset: Dataset, lines: facts.kit.Lines) -> Answers {
     answers.charts.push(GivenLines { dataset, reach: facts.kit.Reach { across: 100 }, lists: [], which: .All, line: 0, lines: lines.clone() })
     answers
 }
+pub fn Answers.with_spans(mut answers: Answers, dataset: Dataset, hour: i32, spans: facts.kit.Spans) {
+    answers.spans.push(GivenSpans { dataset, line: 0, hour, held: record.hour.Held.EVER, version: 1, missing: .None, spans: spans.clone(), own: [] })
+}
 
 test "answers that a test made stand where the questions of a page would" {
     let answer = facts.kit.Answer.new(record.file.RunHour { run: 1, hour: 5 }, [0])

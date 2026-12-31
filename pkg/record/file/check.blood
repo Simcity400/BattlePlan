@@ -1,0 +1,96 @@
+/// The library and the command line check the newest revision. Every stored cell is decoded once
+/// from its snapshot or change. An unchanged hour needs no second reading of the same cell.
+namespace record.file
+
+pub fn check_result(hours: u64) -> str {
+    if hours == 1 { "The recording is intact. Checked 1 hour." } else { "The recording is intact. Checked $hours hours." }
+}
+
+/// The number of hours checked, or nothing if the caller stopped the check.
+pub fn check_recording(path: str, go_on: () -> bool) -> Option<u64> needs { Reading } fails { Refused } {
+    let file = Container.open(path, .Today)?
+    defer file.close()
+    if file.damaged_roots > 0 { fail damaged("the latest revision", "failed its integrity check") }
+    let before = file.check_state()?
+    let unpacker = file.unpacker()
+    defer unpacker.close()
+    let hours: u64 = 0
+    for run in file.runs {
+        if !go_on() { return .None }
+        let directory = file.run_directory(run, mut unpacker)?
+        let _ = file.lexicon(directory, mut unpacker)?
+        for table in directory.tables {
+            let checked = file.check_table_cells(table, go_on, mut unpacker) catch { refused => {
+                if refused is .Damaged { what, detail } { fail damaged("${file.root.table_name(table.table)} (run ${run.run}), $what", detail) }
+                fail refused
+            } }
+            if !checked { return .None }
+        }
+        if run.through >= run.first { hours += (run.through.to_i64() - run.first.to_i64() + 1).to_u64() }
+    }
+    for named in file.root.named {
+        if !go_on() { return .None }
+        if named.name == RECORDS { let _ = file.records(mut unpacker)? }
+        else { let _ = open_section(.Named, file.section(named.extent, mut unpacker)?)? }
+    }
+    for fact in file.root.facts {
+        if !go_on() { return .None }
+        if fact.extent.codec == .Packed {
+            if !file.check_plain_fact(fact.extent, go_on)? { return .None }
+        } else { let _ = open_section(.Facts, file.section(fact.extent, mut unpacker)?)? }
+    }
+    file.check_current(before)?
+    .Some(hours)
+}
+
+priv fn Container.check_table_cells(file: Container, table: TableDirectory, go_on: () -> bool, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
+    let keys: u64 = 0
+    for block in table.key_blocks {
+        if !go_on() { return false }
+        let sections = file.sections([block.section.extent], mut unpacker)
+        if block.first.to_u64() != keys || sections.keys_of_block(block)?.len() != block.count.to_u64() { fail damaged(KEY_BLOCK, "differs from its directory entry") }
+        keys += block.count.to_u64()
+    }
+    if table.shape == .State && keys != table.keys.to_u64() { fail damaged(KEY_BLOCK, "doesn't hold the declared number of keys") }
+    for column in table.columns {
+        if !go_on() { return false }
+        for place in file.every_epoch(column, mut unpacker)? {
+            if !go_on() { return false }
+            let sections = file.sections([part.section.extent for part in place.parts], mut unpacker)
+            // Ask past the last change, including the last part of a one-hour epoch.
+            let plane = sections.cells_at(place.entry, place.parts, std.i32.MAX)?
+            if plane.kind != column.kind { fail damaged(EPOCH, "has a different kind of cell from its column") }
+        }
+    }
+    for block in table.log_blocks {
+        if !go_on() { return false }
+        let rows = file.log_rows(table, block, mut unpacker)?
+        for at in 0..std.num.min(rows.columns.len(), table.columns.len()) {
+            if rows.columns[at].kind != table.columns[at].kind { fail damaged(LOG_BLOCK, "has a different kind of cell from its column") }
+        }
+    }
+    for block in table.amendments {
+        if !go_on() { return false }
+        let _ = file.log_amendments(table, block, mut unpacker)?
+    }
+    true
+}
+
+/// A plain content pack can be the size of the whole installation. Check it a window at a time.
+@overflow(wrap)
+priv fn Container.check_plain_fact(file: Container, extent: Extent, go_on: () -> bool) -> bool needs { std.sys.Fs } fails { Refused } {
+    if extent.offset < HEADER_BYTES || extent.end() > file.length || extent.stored != extent.raw || extent.raw == 0 { fail damaged(FACT_PACK, "has an invalid extent") }
+    let bytes = std.bytes.Bytes.new()
+    let hash = extent.stored.to_u64() * CHECK_MULTIPLIER
+    let at = extent.offset
+    while at < extent.end() {
+        if !go_on() { return false }
+        bytes.clear()
+        read_onto(file.file(), at, std.num.min(SCAN_WINDOW, extent.end() - at), mut bytes)?
+        if at == extent.offset { let _ = open_section(.Facts, bytes.view_of())? }
+        hash = check_words(hash, bytes.view_of())
+        at += bytes.len()
+    }
+    if finish_check(hash, bytes.view_of()) != extent.check { fail damaged(FACT_PACK, "failed its integrity check") }
+    true
+}

@@ -130,7 +130,7 @@ fn Texts.victory_point_name(texts: Texts, mut x: Expander, id: u32) -> str fails
 pub fn place_name(localisation: content.texts.localisation.Localisation, province: u32, tag: str) -> str fails { content.Refused } {
     let keys = game.values.place_names.victory_point_keys(province, .Some(tag.clone()))
     for at in 0..keys.len() {
-        let held = if at + 1 < keys.len() { localisation.defines(keys[at]) } else { localisation.get(keys[at]) is .Some(_) }
+        let held = localisation.defines(keys[at])
         if held { return localisation.localise(keys[at]) catch { why => fail refused(why.why()) } }
     }
     ""

@@ -113,6 +113,7 @@ pub fn read(capture: collector.core.Capture) -> u32 {
             .Staged => 1
             .Unreadable => 2
             .Nothing => 3
+            .NoRoom => 4
         }
     }
 }

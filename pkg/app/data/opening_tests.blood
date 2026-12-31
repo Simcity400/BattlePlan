@@ -19,9 +19,13 @@ test "the first reader asks outside the recording and the next reader sees a rep
         let opens = readings.opens()
         defer Shared.release_atomic(move opens)
         assert score_at(readings, path, 1_000) == "hour.outside"
-        assert opens.with({ count => count.load(.Acquire) }) == 1
+        assert opens.with({ count => count.load(.Acquire) }) == 1 && readings.settles() == 0
         assert score_at(readings, path, 40) == "ok"
-        assert opens.with({ count => count.load(.Acquire) }) == 1
+        assert opens.with({ count => count.load(.Acquire) }) == 1 && readings.settles() == 1
+        // A cancelled read also returns without waiting on Naming.settle.
+        let stop = agent.channel.Cancel.new()
+        stop.set()
+        assert score_at(readings, path, 40, .Some(stop)) == "request.cancelled" && readings.settles() == 1
         // The first save ends earlier. Returning the old answer would make hour 40 readable.
         std.sys.Fs.write(path, file.slice(0, 661))?
         assert score_at(readings, path, 40) == "hour.outside"

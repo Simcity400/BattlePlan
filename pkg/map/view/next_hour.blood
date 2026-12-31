@@ -540,6 +540,25 @@ priv fn HourSlot.take_near(mut slot: HourSlot, mut lane: NextLane, source: Sourc
     }
     if !lane.taken.is_empty() { slot.take_next(mut lane, source, at, ask) }
 }
+/// Which of those that have come the next picture can go to, by its place, as `NextLane.goal` takes them: of the hours to which somebody has gone the asked one and else the newest wish, of a play's the latest that the clock has reached.
+/// `shown`: the hour on the screen. `is_led`: somebody has gone to `wish`. `serves`: whether it was made for what this picture shows.
+fn NextLane.ready(lane: NextLane, line: u64, rooms: u64, shown: i32, wish: AskedHour, is_led: bool, serves: NextHour -> bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_rank: u64 = 0
+    for at in 0..lane.come.len() {
+        let own: view NextHour = lane.come[at]
+        let hour = own.at.at.hour
+        let is_own = hour == wish.hour
+        let is_of_use = if is_led { own.is_sought && (is_own || wish.pace.jumps() || wish.pace is .Runs(_) && hour <= wish.hour) } else { hour > shown && hour <= wish.hour }
+        if !is_of_use || own.line != line || !own.fits(rooms) || !serves(own) { continue }
+        let rank: u64 = if is_own { std.u64.MAX } else if is_led { own.asked_ns } else { (hour.to_i64() + 0x8000_0000).to_u64() }
+        if best is .None || rank > best_rank {
+            best = .Some(at)
+            best_rank = rank
+        }
+    }
+    best
+}
 /// Where a picture goes while time plays.
 @derive(Copy, Eq)
 enum NextGoal {

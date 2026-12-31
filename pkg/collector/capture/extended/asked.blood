@@ -76,7 +76,6 @@ priv fn add_army(mut all: collector.memory.Withheld, army: collector.capture.sam
     all.add(army.provinces.withheld)
     all.add(army.speeds.withheld)
     all.add(army.battles.withheld)
-    all.add(army.new_divisions.withheld)
 }
 priv fn add_people(mut all: collector.memory.Withheld, people: collector.capture.sampling.People) {
     all.add(people.characters.withheld)

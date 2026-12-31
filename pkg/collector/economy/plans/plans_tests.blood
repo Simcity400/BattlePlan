@@ -29,24 +29,40 @@ priv fn world(name: str, blitz: u8, kind: i32) -> collector.observe.changes.Made
     made
 }
 /// What the walk over the orders finds in it.
-priv fn walked(made: collector.observe.changes.Made) -> engine.land.OrderExecutionOrders {
+priv struct Walked { orders: engine.land.OrderExecutionOrders, census: Vec<engine.equipment.CensusPart>, parts: Vec<engine.equipment.PlanPart> }
+priv fn walked(made: collector.observe.changes.Made) -> Walked needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
     let roots: Vec<engine.army.OrdersGroupRoot> = [engine.army.OrdersGroupRoot { pointer: GROUP, handle: HANDLE, country: 1 }]
-    let rows: Vec<engine.equipment.OrderInstanceRow> = []
-    let geometry: Vec<u32> = []
-    let visits: Vec<engine.equipment.OrderInstanceVisit> = []
-    let lists = engine.equipment.SuccessorLists {}
-    let walk = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        engine.equipment.OrderInstance.walk_listing_successors_of(mut rows, mut geometry, roots, .Rows(1), mut visits, mut lists)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let withheld = collector.memory.Withheld.nothing()
+        let (part, plan) = collector.production.orders.read_army(roots, mut withheld)
+        let drawn = [engine.army.OrdersGroup.plan_of(roots[0], 0, part.visits)]
+        let (rows, geometry): (Vec<engine.equipment.OrderInstanceRow>, Vec<u32>) = ([], [])
+        let visits: Vec<engine.equipment.OrderInstanceVisit> = []
+        let lists = engine.equipment.SuccessorLists {}
+        let census: Vec<engine.equipment.CensusPart> = []
+        census.push(move part)
+        let parts: Vec<engine.equipment.PlanPart> = []
+        parts.push(move plan)
+        let walk = engine.equipment.OrderInstance.stitch_census(census, mut rows, mut geometry, mut visits, mut lists)
+        Walked {
+            orders: engine.land.OrderExecutionOrders { roots: move roots, root_source: .Rows(1), visits: move visits, rows: move rows, source: walk.outcome.clone(), geometry: move geometry, lists: move lists, drawn: move drawn }
+            census: move census, parts: move parts
+        }
     }
-    engine.land.OrderExecutionOrders { roots: move roots, root_source: .Rows(1), visits: move visits, rows: move rows, source: walk.outcome.clone(), geometry: move geometry, lists: move lists }
 }
 priv fn at_hour(hour: i32) -> collector.projection.At { collector.projection.At { game: GAME, world: 1, hour, look: 1, is_forced: false } }
-priv fn hour(mut plans: Plans, made: collector.observe.changes.Made, hour: i32) -> PlanTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } { play(mut plans, made, walked(made), hour) }
-priv fn play(mut plans: Plans, made: collector.observe.changes.Made, orders: engine.land.OrderExecutionOrders, hour: i32) -> PlanTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+priv fn hour(mut plans: Plans, made: collector.observe.changes.Made, hour: i32) -> PlanTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+    let orders = walked(made)
+    play(mut plans, made, mut orders, hour)
+}
+priv fn play(mut plans: Plans, made: collector.observe.changes.Made, mut orders: Walked, hour: i32) -> PlanTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
     let times = collector.timing.TableTimes.new()
+    // The army was walked in this hour, whatever came of it.
+    orders.orders.stamp = hour.to_u64()
+    orders.orders.others = .Some([0])
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         plans.each_picture() { mut picture => picture.compare_by_reading() }
-        plans.read(at_hour(hour), orders, [], mut times)
+        plans.read(at_hour(hour), orders.orders, orders.census, orders.parts, mut times)
         let told = plans.tell(at_hour(hour), collector.projection.Stretch.from_hour(1, 1), mut times)
         plans.each_picture() { mut picture => picture.settled() }
         told
@@ -67,6 +83,13 @@ test "a plan and an army are told anew only when something of them is another on
         assert third.orders == .Same { on: 2 } && third.groups is .Changed { rows, .. } && rows.len() == 1 && rows[0].name == std.bytes.of_str("Nord")
         let fourth = hour(mut plans, world("Nord", 0, line), 4)
         assert fourth.orders is .Changed { rows, .. } && rows[0].blitz == 0 && fourth.groups == .Same { on: 3 }
+        // The army lets go of its only order, and gets it back.
+        let idle = world("Nord", 0, line)
+        idle.put_list(GROUP + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, 0x50000, [])
+        let fifth = hour(mut plans, idle, 5)
+        assert fifth.orders is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1 && fifth.groups is .Changed { rows, .. } && rows.len() == 1 && rows[0].primary_orders.is_empty()
+        let sixth = hour(mut plans, world("Nord", 0, line), 6)
+        assert sixth.orders is .Changed { rows, gone, .. } && rows.len() == 1 && gone.is_empty() && sixth.groups is .Changed { rows, .. } && rows.len() == 1
     }
 }
 
@@ -78,25 +101,27 @@ test "what can't be read of an invasion costs its table, and without orders ther
         assert told.orders is .Whole(rows) && rows[0].execution is .Value(.Some(execution)) && execution.route_is_ok == .Some(0) && execution.paradrop.is_none()
         assert told.groups is .Whole(_) && told.fronts == .Whole([]) && told.invasions is .Unavailable(_)
         let lost = walked(world("Mitte", 0, invasion))
-        lost.source = .Unavailable("order pointer unreadable")
-        let nothing = play(mut plans, world("Mitte", 0, invasion), lost, 2)
+        lost.orders.source = .Unavailable("order pointer unreadable")
+        let nothing = play(mut plans, world("Mitte", 0, invasion), mut lost, 2)
         assert nothing.orders == .Unavailable("order pointer unreadable") && nothing.groups == .Unavailable("order pointer unreadable") && nothing.fronts == .Unavailable("order pointer unreadable") && nothing.invasions == .Unavailable("order pointer unreadable")
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-            assert (try plans.transports(at_hour(2), lost, [], .Rows(0))) is .Err(refused) && refused.why == "order pointer unreadable"
+            assert (try plans.transports(at_hour(2), lost.orders, nobody(.Rows(0)))) is .Err(refused) && refused.why == "order pointer unreadable"
         }
     }
 }
 
+priv fn nobody(outcome: engine.memory.Outcome) -> collector.divisions.Census { collector.divisions.Census { seeds: [], outcome: outcome.clone(), viewers: [], viewers_outcome: .Rows(0) } }
 test "without an invasion nobody's transports are read, and an incomplete census is refused all the same" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
         let plans = Plans.new()
         let line = engine.equipment.OrderInstance.TYPE_LINE
         let made = world("Mitte", 0, line)
         let orders = walked(made)
-        let _ = play(mut plans, made, orders, 1)
+        let _ = play(mut plans, made, mut orders, 1)
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-            assert (try plans.transports(at_hour(1), orders, [], .Rows(0))) == .Ok([])
-            assert (try plans.transports(at_hour(1), orders, [], .Unavailable("no census"))) is .Err(refused) && refused.why == "no census"
+            assert (try plans.transports(at_hour(1), orders.orders, nobody(.Rows(0)))) == .Ok([])
+            plans.sailing.picture.begins_alone()
+            assert (try plans.transports(at_hour(1), orders.orders, nobody(.Unavailable("no census")))) is .Err(refused) && refused.why == "no census"
         }
     }
 }
@@ -126,38 +151,49 @@ priv fn known() -> engine.intel.CountryMemory needs { engine.memory.Game } {
 }
 priv fn read_field(mut plans: Plans, orders: collector.production.orders.Orders, hour: i32) needs { collector.core.Reading } {
     let times = collector.timing.TableTimes.new()
-    plans.read(collector.production.at(hour), orders.walked(), orders.plan_parts(), mut times)
+    plans.read(collector.production.at(hour), orders.walked(), orders.census_parts(), orders.plan_parts(), mut times)
 }
 priv fn assert_same(kept: Plans, plain: Plans) {
     assert kept.why == plain.why
     // Without the orders every table gives that reason, and nobody asks for the rest.
     if kept.why.is_some() { return }
-    assert kept.sources.source == plain.sources.source
-    assert kept.sources.plans == plain.sources.plans
-    assert kept.links == plain.links && kept.names == plain.names
-    assert kept.sections == plain.sections
-    assert kept.sources.group_source == plain.sources.group_source && kept.sources.groups == plain.sources.groups && kept.sources.primary == plain.sources.primary && kept.group_names == plain.group_names
-    assert kept.sources.assigned == plain.sources.assigned && kept.sources.assigned_source == plain.sources.assigned_source
-    assert kept.sources.hosts.pointers().eq(plain.sources.hosts.pointers())
+    assert_joined(kept.joined, plain.joined)
     assert kept.fronts.end == plain.fronts.end && kept.fronts.all.len() == plain.fronts.all.len()
-    assert kept.invasions.end == plain.invasions.end && kept.invasions.rows == plain.invasions.rows
+    assert kept.landings.found.end == plain.landings.found.end && kept.landings.found.rows.len() == plain.landings.found.rows.len()
+    for row in plain.landings.found.rows { assert kept.landings.found.rows.contains(row) }
     for i in 0..kept.fronts.all.len() {
         let (own, other) = (kept.fronts.all[i].rows.len(), plain.fronts.all[i].rows.len())
         assert own == other && kept.fronts.all[i].handle == plain.fronts.all[i].handle && kept.fronts.all[i].why == plain.fronts.all[i].why && kept.fronts.all[i].sections == plain.fronts.all[i].sections && kept.fronts.all[i].pairs == plain.fronts.all[i].pairs
     }
+}
+priv fn assert_joined(own: Joined, other: Joined) {
+    assert own.sources.source == other.sources.source
+    assert own.links == other.links && own.names == other.names
+    assert own.armies.len() == other.armies.len()
+    for i in 0..own.armies.len() { assert own.armies[i].root == other.armies[i].root && own.armies[i].from == other.armies[i].from && own.armies[i].size == other.armies[i].size && own.armies[i].sections == other.armies[i].sections }
+    assert own.sources.plans == other.sources.plans
+    assert own.sources.group_source == other.sources.group_source && own.sources.groups == other.sources.groups && own.sources.primary == other.sources.primary && own.group_names == other.group_names
+    assert own.sources.assigned == other.sources.assigned && own.sources.assigned_source == other.sources.assigned_source
+    assert own.sources.hosts.pointers().eq(other.sources.hosts.pointers())
+    assert own.order.rows().eq(other.order.rows())
 }
 test "plans and fronts that are kept are those that are read anew, whatever changes" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let field = collector.production.orders.Battlefield.new()
         let (orders, plans) = (collector.production.orders.Orders.new(), Plans.new())
         let (fronts, sections, ways, walked, still): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        let (whole, told_rows, all_rows): (u64, u64, u64) = (0, 0, 0)
+        let (sailing, resting): (u64, u64) = (0, 0)
+        let known_seeds: Vec<engine.army.DivisionSeed> = []
         let front_rows: Map<uint.U128, record.tables.domains.land.FrontRow> = Map.new()
         let plan_rows: Map<uint.U128, record.tables.domains.land.ArmyOrderPlanRow> = Map.new()
         let army_rows: Map<uint.U128, record.tables.domains.land.OrdersGroupPlanRow> = Map.new()
         let stretch = collector.projection.Stretch.from_hour(1, 0)
-        for hour in 0i32..400 {
+        for hour in 0i32..700 {
             field.mend()
-            for _ in 0u64..(if hour % 3 == 0 { 0u64 } else { 2 }) { field.stir() }
+            // In every fortieth hour somebody is handed a front, and in the next he is gone and nothing else has changed.
+            let hands = hour % 40
+            if hands == 20 { field.hand_on(true) } else if hands == 21 { field.list_armies(3) } else { for _ in 0u64..(if hour % 3 == 0 { 0u64 } else { 2 }) { field.stir() } }
             if hour % 61 == 60 { field.break_order() }
             if hour % 13 == 12 { field.tear() }
             provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(field.image()) } {
@@ -170,6 +206,24 @@ test "plans and fronts that are kept are those that are read anew, whatever chan
                     plain.each_picture() { mut picture => picture.begins_alone() }
                     read_field(mut plain, orders, hour)
                     assert_same(plans, plain)
+                    let seeds = field.divisions()
+                    engine.army.DivisionSeed.capture(mut seeds[..])
+                    let others: Vec<u32> = [i.to_u32() for i in 0..seeds.len() if i >= known_seeds.len() || seeds[i] != known_seeds[i]]
+                    let places: Map<u64, u32> = Map.new()
+                    for i in 0..seeds.len() { let _ = places.insert(seeds[i].pointer, i.to_u32()) }
+                    let census = collector.divisions.Census { seeds: move seeds, outcome: .Rows(8), viewers: [], viewers_outcome: .Rows(0), look: hour.to_u32() + 2, before: hour.to_u32() + 1, others: if hour % 4 == 0 { .None } else { .Some(others.clone()) }, places: places.clone(), changes: [if others.contains(place) { std.u32.MAX } else { 0u32 } for place in 0u32..8] }
+                    let sails = try plans.transports(collector.production.at(hour), orders.walked(), census)
+                    if plans.why.is_none() {
+                        // The walk over all divisions and all orders, which keeps nothing.
+                        let countries = engine.country.NativeReferenceContext.new(collector.production.WORLD)
+                        let walk = try plain.execution.capture_units(collector.production.WORLD, census.seeds, census.outcome, orders.walked(), plain.joined.sources, countries)
+                        if walk is .Ok(units) {
+                            assert sails is .Ok(own) && own == units
+                            if !units.is_empty() { sailing += 1 }
+                            if units.any({ one => one.inputs is .Some(inputs) && inputs.naval_weight.is_some() }) && plans.sailing.picture.cost().walked == 0 { resting += 1 }
+                        } else { assert sails is .Err(refused) && walk is .Err(own) && own.why == refused.why }
+                    } else { assert sails.is_err() }
+                    known_seeds = census.seeds.clone()
                     // What a recording takes in of the kept ones is what the others say as a whole.
                     let times = collector.timing.TableTimes.new()
                     let told = plans.tell(collector.production.at(hour), stretch, mut times)
@@ -182,8 +236,11 @@ test "plans and fronts that are kept are those that are read anew, whatever chan
                 }
             }
             if plans.fronts.end is .Rows(count) { fronts += count }
-            sections += plans.sections.len()
-            ways += plans.ways.cost().walked
+            for army in plans.joined.armies { sections += army.sections.len() }
+            ways += plans.ways.picture.cost().walked
+            if plans.joined.changed.is_whole { whole += 1 }
+            for place in plans.joined.changed.rows { if hour >= 0 && place < plans.joined.sources.plans.len() { told_rows += 1 } }
+            all_rows += plans.joined.sources.plans.len()
             walked += plans.faces.cost().walked
             // A frame was lost.
             if hour % 53 == 52 { plans.forget() } else {
@@ -195,5 +252,31 @@ test "plans and fronts that are kept are those that are read anew, whatever chan
         assert fronts > 400
         assert sections > 100
         assert walked < fronts / 2 && still > 60
+        // Only now and then did nothing stand, and of the plans most got no new row.
+        assert ways > 50 && whole < 100 && told_rows * 3 < all_rows
+        assert sailing > 100 && resting > 20
+    }
+}
+
+test "how far an invasion is prepared runs on without a walk, and what it rests on is walked again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        let made = engine.land.landing()
+        let landings = Landings.new()
+        landings.orders = [engine.land.LANDING]
+        let withheld = collector.memory.Withheld.nothing()
+        // Each hour the count goes on, and in the third the country of the way changes hands.
+        for (hour, progress, holder, walks) in [(1u64, 1_234_567i64, 3u32, 1u64), (2, 1_234_999, 3, 0), (3, 1_240_000, 2, 1), (4, 0, 2, 0)] {
+            made.put_i64(engine.land.LANDING + engine.equipment.OrderInstance.ACCUMULATED_PREPARATION.offset, progress)
+            made.put_u32(0xb000 + engine.world.State.CONTROLLER.offset, holder)
+            provide { engine.memory.Memory.Recorded(made.image()), engine.memory.Known.Nothing } {
+                let countries = engine.country.NativeReferenceContext.new(0x1000)
+                landings.picture.compare_by_reading()
+                assert landings.has_read(hour == 1, countries, 0x1000, mut withheld)
+                let plain = engine.land.InvasionPreparations.of(0x1000, engine.land.LANDING, engine.world.DefinitionMemo.try_with_capacity(3), countries)?
+                assert landings.found.rows == [plain] && plain.progress == progress && plain.target == holder
+                assert landings.picture.cost().walked == walks
+                landings.picture.settled()
+            }
+        }
     }
 }

@@ -26,7 +26,7 @@ fn Hour.of(world: script.triggers.World) -> Hour {
     let slots = slots_of(world)
     let hour = Hour { countries: [slots[at] for at in spread(slots.len(), 24)], states: [], others: [.Province(300), .Combat, .State(0), .Raid(77), .Unit(5), .Project { owner: 1, id: 2 }, .UnitLeader(1)], factions: [], turn: world.hour().unsigned_abs().to_u64() }
     if rows.is_complete(.States) { hour.states = [rows.states[at].id for at in spread(rows.states.len(), 24)] }
-    if rows.is_complete(.Characters) { for at in spread(rows.characters.len(), 5) { hour.others.push(.Character(rows.characters[at].id)) } }
+    if rows.is_complete(.Characters) { for at in spread(rows.characters.len(), 5) { hour.others.push(.Character(rows.characters.id(at))) } }
     if rows.is_complete(.UnitLeaders) {
         for at in spread(rows.unit_leaders.len(), 3) { hour.others.push(.UnitLeader(reference_of(rows.unit_leaders[at].id, rows.unit_leaders[at].reference_type))) }
         for at in spread(rows.unit_leaders.len(), 2) { hour.others.push(.CountryUnitLeader { country: 1, leader: reference_of(rows.unit_leaders[at].id, rows.unit_leaders[at].reference_type) }) }

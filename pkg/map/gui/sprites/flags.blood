@@ -163,6 +163,17 @@ priv fn Flags.place_of(flags: Flags, name: [u8], key: str) -> Option<u64> {
 /// Whether there is a flag of that name that can be shown.
 pub fn Flags.contains(flags: Flags, key: str) -> bool { flags.place(key) is .Some(_) }
 
+/// Ask for the first file that can serve this size. A refused file gives way to the next key on the next pass.
+fn Flags.ask_country(flags: Flags, keys: [str], mut wanted: Wanted) -> bool {
+    for key in keys {
+        let .Some(at) = flags.place(key) else { continue }
+        if flags.cells[at] != WANTED { return false }
+        wanted.country([key.clone()])
+        return true
+    }
+    false
+}
+
 /// The page and the sides of the first of these flags that is here. The first that is not is asked for.
 pub fn Flags.resolve(flags: Flags, keys: [str]) -> Option<(u32, [f32; 4])> {
     let asked = false
@@ -334,7 +345,7 @@ priv fn new_page(card: wgpu.Card, size: [u32; 2], usage: u64) -> Stack needs { w
     let texture = card.new_texture(wgpu.TextureAsk { label: "GUI flags", size: wgpu.Extent { width: size[0], height: size[1] }, format: .Rgba8Unorm, usage: usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
     errdefer texture.release()
     let view_ = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, dimension: .D2Array, layers: 1, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
-    Stack { texture, view_, format: .Rgba8Unorm, mips: 1, layers: 1, used: 1, bytes: size[0].to_u64() * size[1].to_u64() * 4 }
+    Stack { texture, size, view_, format: .Rgba8Unorm, mips: 1, layers: 1, used: 1, bytes: size[0].to_u64() * size[1].to_u64() * 4 }
 }
 
 priv fn read_flag(layers: content.layers.Layers, recorded: Option<content.layers.Layers>, path: str, cell: [u32; 2]) -> Option<content.image.Rgba> needs { content.Reading } {
@@ -424,6 +435,7 @@ priv fn no_flag(why: str) -> map.gui.files.NoFlag { map.gui.files.NoFlag { why: 
 pub struct WindowArt {
     pub art: view Art
     pub flags: Option<WindowFlags> = .None
+    pub shields: Option<view ShieldSlots> = .None
     /// The size of the app's window in pixels of the screen.
     pub physical_viewport: Option<[i32; 2]> = .None
 }

@@ -8,6 +8,23 @@ pub shareable extern service Linux {
     @target(os = "linux") fn wait(mut files: [Waiting], milliseconds: i32) -> i32 = "poll"
     @target(os = "linux") fn read(file: i32, mut into: [u8]) -> i64 = "read"
     @target(os = "linux") fn close(file: i32) -> i32 = "close"
+    @target(os = "linux") fn filesystem(path: std.ffi.CStr, @ptr mut result: [u64]) -> i32 = "statfs"
+}
+
+/// inotify watches a network mount successfully, but remote writes do not
+/// pass through the local kernel. Include FUSE (sshfs, rclone, ...) and
+/// unknown filesystems. Local disks sleep until the kernel tells us.
+pub fn needs_rescan(folder: str) -> bool needs { Linux } {
+    if !(std.os.target() is .Linux) { return false }
+    // Linux x86_64 struct statfs, whose first long is f_type.
+    let data: [u64; 15] = [0; 15]
+    let status = provide { std.mem.Arena } { Linux.filesystem((try std.ffi.CStr.from_str(folder)).ok() ?? c"", mut data) }
+    if status != 0 { return true }
+    match data[0].to_u32() {
+        // ext, btrfs, xfs, tmpfs, overlay, f2fs, ZFS, NTFS, FAT, exFAT
+        0xef53 | 0x9123683e | 0x58465342 | 0x01021994 | 0x794c7630 | 0xf2f52010 | 0x2fc12fc1 | 0x5346544e | 0x4d44 | 0x2011bab0 => false
+        _ => true
+    }
 }
 
 /// `struct pollfd`.

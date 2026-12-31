@@ -21,7 +21,9 @@ priv const GROWS: f32 = 2.0
 
 /// `size`: how far the farthest corner of a tree is from its foot.
 fn TreeRows.of(field: TreeField, size: f32) -> TreeRows {
-    let out = TreeRows { words: [number.to_bits() for number in field.trees], reach: size * GROWS, low: std.f32.MAX, high: std.f32.MIN }
+    let words: Vec<u32> = Vec.with_capacity(field.trees.len())
+    for number in field.trees { words.push(number.to_bits()) }
+    let out = TreeRows { words, reach: size * GROWS, low: std.f32.MAX, high: std.f32.MIN }
     for bucket in field.buckets {
         out.of_bucket.push(out.firsts.len().to_u32())
         let last = std.f32.NAN

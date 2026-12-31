@@ -121,7 +121,8 @@ priv fn check_border(from_: u32, to: u32, ground: WayGround) fails { content.Ref
     let .Some(area) = ground.regions.get_view(from_) else { fail refused("sea region ${from_} has no provinces") }
     for province in area.provinces {
         let .Some(edges) = ground.topology.graph.edges.get_view(province) else { continue }
-        for (neighbour, _) in edges.view_of() {
+        for nth in 0..edges.len() {
+            let (neighbour, _) = edges.at(nth)
             if ground.topology.areas.get_cloned(neighbour) != .Some(to) { continue }
             if ground.topology.graph.crossing(province, neighbour) is .Some(crossing) && (crossing.kind == content.map.adjacencies.SEA_CROSSING || crossing.rule is .Some(_)) {
                 fail refused("restricted trade crossing $province/$neighbour: endpoint controllers' trade permission and fleet blockade are not recorded")
@@ -251,7 +252,8 @@ priv fn SearchRoom.note_port(mut room: SearchRoom, province: u32, sea: u32) { if
 priv fn SearchRoom.go_on(mut room: SearchRoom, from_: u32, target: u32, naval: bool, ground: WayGround) fails { content.Refused } {
     let .Some(edges) = ground.topology.graph.edges.get_view(from_) else { return }
     if !room.admits(from_, naval, ground) { return }
-    for (to, length) in edges.view_of() {
+    for nth in 0..edges.len() {
+        let (to, length) = edges.at(nth)
         let is_known = to.to_u64() < room.cost.len()
         if is_known && room.closed[to.to_u64()] { continue }
         if !room.admits(to, naval, ground) { continue }

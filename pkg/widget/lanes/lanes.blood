@@ -122,9 +122,10 @@ pub fn Target.lane(target: Target) -> Option<str> { match target { .Lane(own) | 
 @derive(Eq)
 pub struct Drag { pub lane: str, pub from: draw.marks.Point, pub at: draw.marks.Point, pub grab: f32, pub is_moved: bool }
 /// What somebody does with lanes. Whoever keeps the widget keeps it beside it. `at`: where the pointer is. `order`: the lanes in
-/// an order of their own, until the option of the widget says it.
+/// an order of their own, until the option of the widget says it. `columns`, `stood`: how wide the last layout was beside the plot, and its lanes from the top: while time plays none changes its place, for what stands first is what happens now, and that is
+/// another lane every few hours.
 @derive(Eq, Default)
-pub struct State { pub at: Option<draw.marks.Point> = .None, pub drag: Option<Drag> = .None, pub order: Option<Vec<str>> = .None, pub is_legend_open: bool = false, priv revision: u64 = 0 }
+pub struct State { pub at: Option<draw.marks.Point> = .None, pub drag: Option<Drag> = .None, pub order: Option<Vec<str>> = .None, pub is_legend_open: bool = false, pub time: widget.core.Played = widget.core.Played {}, priv columns: widget.core.HeldColumns = widget.core.HeldColumns {}, priv stood: Vec<u64> = [], priv revision: u64 = 0 }
 pub fn State.new() -> State { State {} }
 /// The lanes of this hour. `next`: those of the next one, if there is one; a list, because looking into an `Option` copies all
 /// that is in it. `stamp`: another one for other lanes.

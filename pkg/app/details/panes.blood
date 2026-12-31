@@ -15,15 +15,15 @@ pub linear struct MapFiles {
     drawings: app.details.games.Drawings
 }
 /// A window may outlive the map. It needs the pictures and their size but never the mount or the rest of the map.
-pub fn MapFiles.of(installation: u64, basis: map.world.Basis) -> Vec<MapFiles> {
+pub fn MapFiles.of(installation: u64, basis: map.world.Basis) -> Vec<MapFiles> needs { sys.files.Native } {
     let out = Vec.new_linear<MapFiles>()
     if !basis.mount.shown.is_empty() || !basis.interface.guis().fits_viewport(map.windows.host.VIEWPORT) { return out }
     let size = basis.size()
     let models: Result<map.world.Models, str> = match (try basis.models()) {
-        .Ok(own) => .Ok(own.to_owned())
+        .Ok(own) => .Ok(own.twin())
         .Err(failure) => .Err(failure.why.clone())
     }
-    let read = app.details.games.OwnDrawings { interface: basis.interface.clone(), models: app.details.games.HeldModels.of(move models), map_size: [size.width, size.height] }
+    let read = app.details.games.OwnDrawings { interface: basis.interface.twin(), models: app.details.games.HeldModels.of(move models), map_size: [size.width, size.height] }
     let drawings = app.details.games.Drawings { held: std.sync.Shared.new(read), is_of_map: true }
     out.push_linear(MapFiles { installation, source: basis.mount.source_for_windows(), drawings: move drawings })
     out

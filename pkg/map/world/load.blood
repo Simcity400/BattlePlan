@@ -144,7 +144,7 @@ fn needed_at(options: map.layers.run.MapOptions, camera: map.layers.run.Heights,
     if graphics.rivers { wanted[Step.Rivers.index()] = true }
     if graphics.trees && camera.below(trees_until) { wanted[Step.Trees.index()] = true }
     if interface { for step in [Step.Sprites, Step.Controls] { wanted[step.index()] = true } }
-    for layer in map.layers.run.LayerSet.of(options, camera, limits).layers { for step in layer.steps(options) { wanted[step.index()] = true } }
+    for layer in map.layers.run.layers_shown(options, camera, limits) { for step in layer.steps(options) { wanted[step.index()] = true } }
     [Step.of(at) for at in 0..STEPS if wanted[at]]
 }
 

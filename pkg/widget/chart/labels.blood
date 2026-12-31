@@ -40,12 +40,19 @@ priv fn figure_font(strong: bool, st: draw.style.TimeChartStyle) -> draw.style.T
 pub struct MoreLabel { pub lines: Vec<u64>, pub line: draw.text.Line, pub rect: draw.marks.Rect }
 
 /// The widest a figure on this axis can get, kept as long as the axis is the same.
-pub struct FigureWidths { priv of: Option<draw.marks.Stamp> = .None, priv width: f32 = 0.0f32 }
+pub struct FigureWidths { priv of: Option<draw.marks.Stamp> = .None, priv width: f32 = 0.0f32, priv names: widget.core.HeldColumns = widget.core.HeldColumns {} }
 priv fn figure_slot(mut held: FigureWidths, form: Form, format: value.format.Format, low: f64, high: f64, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
     let texts = figure_texts(form, format, low, high)
     let of = draw.marks.Stamp.of(texts)
-    if held.of != .Some(of) { held = FigureWidths { of: .Some(of), width: widest_figure(texts, cx) } }
+    if held.of != .Some(of) { held.of = .Some(of); held.width = widest_figure(texts, cx) }
     held.width
+}
+/// The room of the names in this layout (`widget.core.HeldColumns`): a longer name gets its own over some pictures, not in one: a part of what is missing each time the chart is laid out, which is about twice a picture.
+priv fn hold_names(mut held: widget.core.HeldColumns, floor: widget.core.HeldColumns, mut own: ShownLabels, across: f32, time: widget.core.Played, cx: widget.core.Cx) {
+    if !own.has_labels { return }
+    let more = own.named - floor.names
+    if floor.is_on() { if more <= 0.0 { own.named = floor.names } else if time.is_playing { own.named = floor.names + (more * cx.tokens.followers.axis_follower.name_grow_ratio).max(1.0).min(more) } }
+    held = widget.core.HeldColumns.of(own.named, 0.0, own.names, floor, time, across, cx)
 }
 /// The shapes that figures between these can have, every digit as a 0.
 priv fn figure_texts(form: Form, format: value.format.Format, low: f64, high: f64) -> Vec<str> needs { value.missing.Met } {
@@ -155,14 +162,14 @@ priv fn first_labels(given: ChartGiven, keys: [u64], spoken: [NamedLine], form: 
     if !(form is .Share) { write_figures(mut labels, spec.format, cx) }
     labels
 }
-priv fn known_figure(label: EndLabel) -> Option<value.number.Fixed> { if label.reading is .Some(.At { figure, .. }) { figure.figure() } else { .None } }
+priv fn known_figure(reading: Option<Answer>) -> Option<value.number.Fixed> { if reading is .Some(.At { figure, .. }) { figure.figure() } else { .None } }
 /// Writes all figures in one way: whole while they have room, and otherwise all short.
 priv fn write_figures(mut labels: Vec<EndLabel>, format: value.format.Format, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.time_chart
     let figures: Vec<value.number.Fixed> = []
     let (low, high): (f64, f64) = (0.0, 0.0)
     for label in labels {
-        let .Some(x) = known_figure(label) else { continue }
+        let .Some(x) = known_figure(label.reading) else { continue }
         figures.push(x)
         low = low.min(x.plotted().to_f64())
         high = high.max(x.plotted().to_f64())
@@ -178,14 +185,14 @@ priv fn write_figures(mut labels: Vec<EndLabel>, format: value.format.Format, cx
         let widest: f32 = 0.0
         for label in labels {
             let text: Option<str> = .None
-            if known_figure(label) is .Some(x) { text = (try value.format.format_shared(x, format, forms[i])).ok() }
+            if known_figure(label.reading) is .Some(x) { text = (try value.format.format_shared(x, format, forms[i])).ok() }
             if text is .Some(own) { widest = widest.max(cx.width(own, figure_font(label.is_strong, st))) }
             texts.push(text)
         }
         if i >= first_compact || widest <= room { break }
     }
     for i in 0..labels.len() {
-        if known_figure(labels[i]) is .None { continue }
+        if known_figure(labels[i].reading) is .None { continue }
         let text = texts[i].clone() ?? labels[i].drawn.clone()
         let line = cx.shape(text, figure_font(labels[i].is_strong, st), .None)
         labels[i].width += line.width - labels[i].figure.width
@@ -196,7 +203,7 @@ priv fn write_figures(mut labels: Vec<EndLabel>, format: value.format.Format, cx
 
 priv struct LabelRoom { form: Form, window: (f32, f32), body: draw.marks.Rect, top: f32, bottom: f32, is_small: bool, is_keyed: bool, names_all: bool, lit: Option<u64>, listed: Vec<u64> }
 /// The labels that have room, and what the column for them has to hold. `order`: the lines of all labels before some were left out.
-priv struct ShownLabels { labels: Vec<EndLabel>, order: Vec<value.RowKey>, missing: Vec<u64>, more: Option<draw.text.Line>, has_labels: bool, named: f32, has_named_flags: bool, keep: f32 }
+priv struct ShownLabels { labels: Vec<EndLabel>, order: Vec<value.RowKey>, missing: Vec<u64>, more: Option<draw.text.Line>, has_labels: bool, named: f32, has_named_flags: bool, names: Option<bool>, keep: f32 }
 /// How wide the column is, with figures this wide.
 priv fn labels_column(own: ShownLabels, figure: f32, body: draw.marks.Rect, cx: widget.core.Cx) -> f32 {
     let st = cx.styles.time_chart
@@ -212,7 +219,7 @@ priv fn drop_name(mut label: EndLabel, st: draw.style.TimeChartStyle) {
     label.width -= name_width(label) + st.end_label_inner_gap
     label.name = .None
 }
-priv fn fit_labels(given: ChartGiven, state: ChartState, move labels: Vec<EndLabel>, keys: [u64], room: LabelRoom, paints: Paints, cx: widget.core.Cx) -> ShownLabels needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn fit_labels(given: ChartGiven, state: ChartState, move labels: Vec<EndLabel>, keys: [u64], room: LabelRoom, paints: Paints, floor: widget.core.HeldColumns, cx: widget.core.Cx) -> ShownLabels needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let c = given.now
     let st = cx.styles.time_chart
     let form = room.form
@@ -244,7 +251,7 @@ priv fn fit_labels(given: ChartGiven, state: ChartState, move labels: Vec<EndLab
     let column = st.end_label_offset + st.end_label_pad
     for label in labels { column = column.max(st.end_label_offset + label.width + st.end_label_pad) }
     if form is .Lines && labels.len() > places && column > body.width() * st.end_label_max_ratio { for label in mut labels { if label.art is .Some(art) { if !art.is_flag() { drop_name(mut label, st) } } } }
-    // Names beside flags stay only if there is room for all of them.
+    // Names beside flags stay only if there is room for all of them; while time plays they neither come nor go.
     let flagged = [label.full_name.clone() for label in labels if is_flag_named(label)]
     let least = cx.least_widths(flagged, st.end_label_font)
     let (widest, at): (f32, u64) = (0.0, 0)
@@ -253,11 +260,12 @@ priv fn fit_labels(given: ChartGiven, state: ChartState, move labels: Vec<EndLab
         if is_flag_named(label) { own = label.width - name_width(label) + least[at]; at += 1 }
         widest = widest.max(own)
     }
-    let names_fit = cx.names && (st.end_label_offset + widest + st.end_label_pad).ceil() <= (body.width() - st.y_axis_min_width - cx.styles.frame.named_time_plot_least).min(body.width() * st.end_label_max_ratio)
+    let have_room = (st.end_label_offset + widest + st.end_label_pad).ceil() <= (body.width() - st.y_axis_min_width - cx.styles.frame.named_time_plot_least).min(body.width() * st.end_label_max_ratio)
+    let names_fit = cx.names && (floor.is_named ?? have_room)
     if !names_fit { for label in mut labels { if is_flag_named(label) { drop_name(mut label, st) } } }
     if !room.is_keyed && form is .Lines { labels = tied(c, move labels, state.labels, body.width() - st.y_axis_min_width - cx.styles.frame.time_plot_least - st.end_label_offset - st.end_label_pad, cx) }
 
-    let out = ShownLabels { labels: [], order: [], missing: [], more: .None, has_labels: false, named: 0.0, has_named_flags: false, keep: cx.styles.frame.time_plot_least }
+    let out = ShownLabels { labels: [], order: [], missing: [], more: .None, has_labels: false, named: 0.0, has_named_flags: false, names: if flagged.is_empty() { .None } else { .Some(names_fit) }, keep: cx.styles.frame.time_plot_least }
     let labelled: Set<u64> = Set.new()
     for label in labels { for line in all_lines(label) { out.order.push(c.lines[line].key.clone()); let _ = labelled.insert(line) } }
     if !room.names_all { out.missing = [line for line in keys if !(c.lines[line].role is .Tail) && !labelled.contains(line) && is_seen_in(c, line, form, room.window)] }
@@ -291,14 +299,24 @@ priv fn line_words(c: TimeChart, line: u64) -> str needs { value.missing.Met } {
 /// Which labels stay when only `keep` have room: those that are lit, then followed, then the largest; with paired lines as many of
 /// one kind as of the other.
 priv fn most_wanted(c: TimeChart, labels: [EndLabel], lit: Option<u64>, is_paired: bool, keep: u64) -> Vec<bool> {
-    let (ranks, sizes): (Vec<u64>, Vec<f64>) = ([], [])
+    let (ranks, sizes, firsts): (Vec<u64>, Vec<f64>, Vec<u64>) = ([], [], [])
     for label in labels {
+        // Ties keep their previous places, even within a shared label. Rank it by its first line in this chart.
+        let first = label.line
+        for line in label.with { first = std.num.min(first, line) }
+        firsts.push(first)
         let is_lit = if lit is .Some(own) { own == label.line || label.with.contains(own) } else { false }
-        ranks.push((if is_lit { 2 } else { 0 }) + (if is_followed(c, label.line) { 1 } else { 0 }))
-        sizes.push(if known_figure(label) is .Some(x) { x.plotted().abs().to_f64() } else { std.f64.NEG_INFINITY })
+        let followed = is_followed(c, label.line) || label.with.any({ line => is_followed(c, line) })
+        ranks.push((if is_lit { 2 } else { 0 }) + (if followed { 1 } else { 0 }))
+        let amount = if first == label.line { known_figure(label.reading) } else { known_figure(c.answer(first, c.hour())) }
+        sizes.push(if amount is .Some(x) { x.plotted().abs().to_f64() } else { std.f64.NEG_INFINITY })
     }
     let order = [i for i in 0..labels.len()]
-    order.sort_by({ a, b => if ranks[a] != ranks[b] { if ranks[a] > ranks[b] { .Less } else { .Greater } } else { game.number.total_cmp(sizes[b], sizes[a]) } })
+    order.sort_by({ a, b =>
+        if ranks[a] != ranks[b] { std.Ord.cmp(ranks[b], ranks[a]) }
+        else if sizes[a] != sizes[b] { game.number.total_cmp(sizes[b], sizes[a]) }
+        else { std.Ord.cmp(firsts[a], firsts[b]) }
+    })
     if is_paired {
         let turns: Vec<u64> = Vec.filled(labels.len(), 0)
         let (solid, dashed): (u64, u64) = (0, 0)
@@ -405,8 +423,8 @@ priv fn tied(c: TimeChart, move labels: Vec<EndLabel>, before: [value.RowKey], w
     out
 }
 
-/// Cuts names that are wider than what is left beside the plot.
-priv fn cut_labels(mut labels: Vec<EndLabel>, budget: f32, form: Form, cx: widget.core.Cx) needs { draw.text.Measure } {
+/// Cuts names that are wider than what is left beside the plot. `stay`: also where two can't be told apart for some pictures, because the room for a longer one is on its way.
+priv fn cut_labels(mut labels: Vec<EndLabel>, budget: f32, form: Form, stay: bool, cx: widget.core.Cx) needs { draw.text.Measure } {
     let st = cx.styles.time_chart
     let (names, rooms): (Vec<str>, Vec<f32>) = ([], [])
     for label in labels {
@@ -414,7 +432,7 @@ priv fn cut_labels(mut labels: Vec<EndLabel>, budget: f32, form: Form, cx: widge
         names.push(label.full_name.clone())
         rooms.push(if label.width <= budget { std.f32.INFINITY } else { (budget - (label.width - name_width(label) - st.end_label_inner_gap) - st.end_label_inner_gap).max(0.0) })
     }
-    let set = cx.flag_set(names, rooms, st.end_label_font)
+    let set: widget.core.FlagSet = if stay && cx.names { .Named } else { cx.flag_set(names, rooms, st.end_label_font) }
     for label in mut labels {
         let is_flagged = if label.art is .Some(art) { art.is_flag() } else { false }
         if label.name is .Some(name) && (label.width > budget || is_flagged && set is .Bare) {

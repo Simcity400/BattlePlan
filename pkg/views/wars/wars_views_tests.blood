@@ -165,3 +165,65 @@ test "point 110d: faction absent from readable faction-names uses Rust Labels::r
     let refused: value.Value<value.Text> = value.not_recorded(value.Reason.of("Factions were not recorded"))
     assert told_words(faction_missing_name(refused, true)) == "Factions were not recorded"
 }
+
+priv fn scoreboard_model(recording: record.file.Recording, hour: i32, naming: u64, first_factories: i64, move older: Option<widget.table.Model>) -> (widget.table.Model, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let at = record.file.RunHour { run: 0, hour }
+    let board = facts.kit.Answer.new(at, facts.all.Dataset.Scoreboard.decimals())
+    let factories = facts.kit.Answer.new(at, facts.all.Dataset.Factories.decimals())
+    let casualties = facts.kit.Answer.new(at, facts.all.Dataset.CasualtyTotals.decimals())
+    let fcols = views.shared.Columns.of(.Factories)
+    let (avail_col, built_col) = (fcols.figure("all.available"), fcols.figure("all.built"))
+    for slot in 1u64..31 {
+        board.keys.push(facts.kit.RowKey { high: slot, low: 0 })
+        for col in 0..board.figures.len() { board.push(col, .Known((slot * 10 + col).to_i64())) }
+        board.ids.push(.Number(slot))
+        factories.keys.push(facts.kit.RowKey { high: slot, low: 0 })
+        for col in 0..factories.figures.len() {
+            let v: i64 = if col == avail_col { if slot == 1 { first_factories } else { (slot * 5).to_i64() } } else if col == built_col { (slot * 2).to_i64() } else { 0 }
+            factories.push(col, .Known(v))
+        }
+        factories.ids.push(.Number(slot))
+        casualties.keys.push(facts.kit.RowKey { high: slot, low: 0 })
+        for col in 0..casualties.figures.len() {
+            if col == facts.wars.TOTALS_LAST_HOUR { casualties.push(col, .Nothing) } else { casualties.push(col, .Known((slot * 100).to_i64())) }
+        }
+        casualties.ids.push(.Number(slot))
+    }
+    let kept = record.hour.Kept.nothing()
+    let none: Vec<facts.all.Found> = []
+    let (world, tenures) = (views.shared.World.nobody(), facts.shared.Tenures.none("not recorded"))
+    let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: naming } }
+    let work = views.shared.Work.nothing()
+    work.answers = facts.all.Answers.made_of([(.Scoreboard, board), (.Factories, factories), (.CasualtyTotals, casualties)])
+    let places = facts.all.Places { rows: [0, 1, 2] }
+    let options = views.shared.Options.defaults(WarsView.Scoreboard.sheet().offers)
+    let before: Option<views.shared.Made> = .None
+    if move older is .Some(model) {
+        let empty = views.shared.made(on, mut work, places, options, .None, { mut _ => .Ok(.Blocked(value.body.Blocked.not_recorded("nothing"))) }) catch { _ => { assert false; return (model, 0) } }
+        before = .Some(empty.with_spares([model]))
+        for given in mut work.answers.of { given.answer.version += 1 }
+    }
+    let alloc_before = std.perf.heap_allocs()
+    let made = views.shared.made(on, mut work, places, options, before, { mut own => try WarsView.Scoreboard.make(options, on, mut own) }) catch { _ => { assert false; return (widget.table.Model.empty(), 0) } }
+    let allocs = std.perf.heap_allocs() - alloc_before
+    match std.mem.replace(mut made.picture, .Blocked(value.body.Blocked.not_recorded(""))) {
+        .Table(held) => (std.Box.take(mut held), allocs)
+        _ => { assert false; (widget.table.Model.empty(), allocs) }
+    }
+}
+test "scoreboard keeps unchanged country rows across playback hours" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let (first, _) = scoreboard_model(recording, 100, 1, 50, .None)
+        assert first.lends_rows() && first.rows.len() == 30
+        let (cold, allocs_cold) = scoreboard_model(recording, 101, 1, 75, .None)
+        let (warm, allocs_warm) = scoreboard_model(recording, 101, 1, 75, .Some(first))
+        assert warm.rows.len() == cold.rows.len() && allocs_warm < allocs_cold
+        for i in 0..cold.rows.len() { assert warm.rows[i].key == cold.rows[i].key && warm.rows[i].cells == cold.rows[i].cells }
+    }
+}

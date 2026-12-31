@@ -162,9 +162,9 @@ priv fn has_told_all(on: record.file.Recording, run: record.file.RunDirectory, o
     if !ends_with(own, run.through) { return false }
     for table in run.tables {
         let .Form(number) = table.table else { continue }
-        if table.shape != .Log || number.to_u64() >= on.container.root.forms.len() { continue }
-        let name: view str = on.container.root.forms[number.to_u64()].name
-        if record.write.has_last_part(name) && !ends_with(table, run.through) { return false }
+        // Nearly all of them end there, and this is asked for each finding of a run: only the names of the others are looked at.
+        if table.shape != .Log || ends_with(table, run.through) || number.to_u64() >= on.container.root.forms.len() { continue }
+        if record.write.has_last_part(on.container.root.forms[number.to_u64()].name) { return false }
     }
     true
 }

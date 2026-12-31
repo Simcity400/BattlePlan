@@ -66,7 +66,71 @@ priv fn waiting(told: collector.projection.Told<record.tables.domains.economy.In
     }
 }
 
-test "what nobody has touched is taken over from the day before, and what a hook named is read" {
+test "history keeps its native order across a change of slots with the same variants" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        defer collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        let organisations = Organisations.new()
+        let ground = game()
+        let history = FIRST + engine.production.IndustrialOrganisation.HISTORY.offset
+        let first = LISTS + 0x100
+        let last = first + 3 * engine.production.HISTORY_STRIDE
+        ground.word(history, first)
+        ground.half(history + 8, 2)
+        ground.half(history + 12, 1)
+        ground.byte(history + 16, 3)
+        ground.byte(first + 4, 1)
+        ground.byte(last + 4, 2)
+        let earlier = 9u64 << 32 | 70
+        let later = 3u64 << 32 | 70
+        ground.word(first + 8, earlier)
+        ground.word(last + 8, later)
+        let before = hour(mut organisations, ground, 22)
+        let .Whole(rows) = before.history else { assert false; return }
+        assert rows.len() == 2 && rows[0].variant == later && rows[0].traversal_ordinal == .Value(1) && rows[1].traversal_ordinal == .Value(0)
+        ground.word(first + 8, later)
+        ground.word(last + 8, earlier)
+        let after = hour(mut organisations, ground, 23)
+        assert after.history is .Changed { rows, .. } && rows.len() == 2 && rows[0].traversal_ordinal == .Value(0) && rows[1].traversal_ordinal == .Value(1)
+        assert hour(mut organisations, ground, 24).history == .Same { on: 23 }
+    }
+}
+
+test "organisation modifiers change independently between hours with the same policies" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        defer collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        let organisations = Organisations.new()
+        let ground = game()
+        let definitions: Vec<u8> = []
+        definitions.push_u64_le(0x3000_0000)
+        ground.global(engine.world.ModifierDefinition.TABLE_RVA, definitions)
+        ground.global(exe.Rva { at: 0x3000_0000 }, Vec.zeroed_u8(0x4_0000))
+        let list = LISTS + 0x200
+        ground.list(collector.production.country_at(1) + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, list, 3)
+        ground.half(list, 0x26c)
+        ground.amount(list + 8, -25_000)
+        ground.half(list + 16, 0x26d)
+        ground.amount(list + 24, 0)
+        ground.half(list + 32, 0x26f)
+        ground.amount(list + 40, 15_000)
+        let first = hour(mut organisations, ground, 8)
+        assert first.policies is .Whole(rows) && rows[0].size_cost_modifier_raw == .Value(.Some(-25_000)) && rows[0].funds_gain_modifier_raw == .Value(.Some(0))
+        ground.amount(list + 24, 12_345)
+        let next = hour(mut organisations, ground, 9)
+        assert next.policies is .Changed { rows, .. } && rows[0].funds_gain_modifier_raw == .Value(.Some(12_345))
+        let torn = hour_of(mut organisations, ground.torn(list + 8, 8), 10)
+        assert torn.policies is .Changed { rows, .. } && rows[0].size_cost_modifier_raw == .NotRecorded && rows[0].funds_gain_modifier_raw == .Value(.Some(12_345))
+        let again = hour(mut organisations, ground, 11)
+        assert again.policies is .Changed { rows, .. } && rows[0].size_cost_modifier_raw == .Value(.Some(-25_000)) && rows[0].cooldown_modifier_raw == .Value(.Some(15_000))
+        ground.amount(list + 40, -3_000)
+        assert hour(mut organisations, ground, 12).policies is .Changed { rows, .. } && rows[0].cooldown_modifier_raw == .Value(.Some(-3_000))
+        let missing = hour_of(mut organisations, ground.torn(list + 40, 8), 13)
+        assert missing.policies is .Changed { rows, .. } && rows[0].cooldown_modifier_raw is .NotRecorded && rows[0].funds_gain_modifier_raw == .Value(.Some(12_345))
+    }
+}
+
+test "what nobody has touched is taken over from the preceding hour, and what a hook named is read" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
         let organisations = Organisations.new()
@@ -76,15 +140,18 @@ test "what nobody has touched is taken over from the day before, and what a hook
         assert rows.len() == 2 && rows[1].organisation == 2u64 << 32 | 79 && rows[1].name == b"Rheinmetall-Borsig".to_vec() && rows[1].icon == b"icon".to_vec() && rows[1].ordinal == 1
         assert waiting(told.details) == [(1u64, 10u32), (2, 20)]
         // Without a modifier the policies cost what they cost: 0, and not unknown.
-        assert told.policies == .Whole([record.tables.domains.economy.IndustrialOrganisationPoliciesRow { country: 1, policies: [], cost_modifier_raw: .Value(.Some(0)) }]) && told.history == .Whole([])
-        assert hour(mut organisations, ground, 9).details is .NotRead
+        assert told.policies == .Whole([record.tables.domains.economy.IndustrialOrganisationPoliciesRow {
+            country: 1, policies: [], cost_modifier_raw: .Value(.Some(0)), size_cost_modifier_raw: .Value(.None), funds_gain_modifier_raw: .Value(.None)
+            cooldown_modifier_raw: .Value(.None)
+        }]) && told.history == .Whole([])
+        assert hour(mut organisations, ground, 9).details == .Same { on: 8 }
 
-        // Nobody says that the traits have changed. The points are read every day.
+        // Nobody says that the traits have changed. The points are read every hour.
         ground.half(FIRST + 0x408, 11)
         ground.half(SECOND + 0x408, 21)
         ground.half(SECOND + POINTS, 5)
         let next = hour(mut organisations, ground, 32)
-        assert waiting(next.details) == [(2u64, 20u32)] && next.organisations == .Same { on: 8 } && next.policies == .Same { on: 8 }
+        assert waiting(next.details) == [(2u64, 20u32)] && next.organisations == .Same { on: 9 } && next.policies == .Same { on: 9 }
 
         // A new organisation before the two others doesn't cost what is known of them.
         put(mut ground, NEW, 3, 30)

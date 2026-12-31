@@ -70,8 +70,8 @@ impl facts.kit.Parted for RaidSaid {
 }
 /// The rows of a run, each with its raider, and what the run did to those of the runs before it. `changes`: one for each of `log.amended`. `end`: how things stood in its last hour.
 pub struct RaidLog { pub log: facts.kit.LogRows, rows: Vec<(u32, RaidSaid)>, changes: facts.kit.HeldList<RaidSaid>, words: Vec<str>, start: OpenRaids, end: Option<(i32, OpenRaids)> = .None }
-/// Releases the cached end-of-run state once all runs of the log have been joined.
-pub fn RaidLog.drop_end(mut log: RaidLog) { log.end = .None }
+/// Lets go of what was open at the run's beginning and at its end, once all runs of the log have been joined: as `facts.naval.BattlesLog.drop_ends`.
+pub fn RaidLog.drop_ends(mut log: RaidLog) { log.start = OpenRaids.nothing(); log.end = .None }
 pub fn RaidLog.memory(log: RaidLog) -> u64 {
     let going = log.start.memory() + (if facts.all.lent(log.end) is .Some(end) { end.1.memory() } else { 0 })
     facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + log.changes.memory() + words_bytes(log.words) + going

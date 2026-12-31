@@ -24,13 +24,14 @@ const MADE: str = "
 	containerWindowType = { name = Design size = { width = 100 height = 60 } clipping = no
 		buttonType = { name = duplicate_button quadTextureSprite = GFX_button }
 		buttonType = { name = reset_button quadTextureSprite = GFX_button position = { x = 30 y = 0 } }
+        buttonType = { name = save_button quadTextureSprite = GFX_button position = { x = 60 y = 0 } }
 	}"
 
 struct Bench { interface: map.gui.files.Interface, texts: content.texts.localisation.Localisation, art: map.gui.sprites.Art }
 fn bench_interface(windows: str) -> map.gui.files.Interface {
     let numbered: Vec<(u32, str)> = []
     let number: u32 = 100
-    for word in "${map.gui.files.WORDS} smoothlistboxtype pdx_tooltip show_animation_type hide_animation_type show_sound hide_sound".split(" ") {
+    for word in "${map.gui.files.WORDS} smoothlistboxtype pdx_tooltip pdx_tooltip_delayed show_animation_type hide_animation_type show_sound hide_sound".split(" ") {
         numbered.push((number, word.clone()))
         number += 1
     }
@@ -77,6 +78,48 @@ fn write_popup(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Window
     form.lights("ok")
     if is_small { form.hide("leave") }
     form.finish(given)?
+}
+
+priv const LABEL_ROW: str = "containerWindowType = { name = LabelRow size = { width = 30 height = 10 } instantTextBoxType = { name = label font = made maxWidth = 30 maxHeight = 10 fixedSize = no } }"
+
+test "a row grows past its nominal height for wrapped text, inline pictures and line breaks" {
+    let bench = Bench.of("$MADE $LABEL_ROW")?
+    let art = art_of(bench.art)
+    let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+    let form = Form.new()
+    form.begin(given, "Board", WindowView {})
+    assert form.row_text_height(given, "LabelRow", "label", "aaa") == .Some(10)
+    assert form.row_text_height(given, "LabelRow", "label", "aaa bbb") == .Some(20)
+    assert form.row_text_height(given, "LabelRow", "label", "aaa \u{13}plain ") == .Some(20)
+    assert form.row_text_height(given, "LabelRow", "label", "a\nb\nc") == .Some(30)
+    assert form.row_text_height(given, "LabelRow", "", "aaa") is .None && form.element("roll") is .Some(_)
+}
+
+test "an inline icon arriving for a preview row keeps the last whole window on screen" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("$MADE $LABEL_ROW")?
+        let form = Form.new()
+        let ask = RowAsk { name: "change", of: .Window("LabelRow") }
+        {
+            let art = art_of(bench.art)
+            let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+            assert write_board(mut form, given, ["one"])? == .New
+            let before = whole_of(form).version
+            form.begin(given, "Board", WindowView {})
+            form.row(given, "grid", ask) { mut row => row.text(given, "label", "a \u{13}late ") }
+            assert form.finish(given)? == .Waits && whole_of(form).version == before
+            let wanted = form.take_wanted()
+            assert wanted.sprites.contains(b"GFX_late")
+        }
+        bench.art.take(delivery_of([(2, shown_sprite([10, 10], 1, 4))], false))
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        form.begin(given, "Board", WindowView {})
+        // The bench has a font for measuring, but no shader for drawing letters.
+        assert form.row_text_height(given, "LabelRow", "label", "a \u{13}late ") == .Some(10)
+        assert !form.kit.wants() && !form.is_waiting
+        assert write_board(mut form, given, ["one", "two"])? == .New
+    }
 }
 
 test "a window is as large as what is drawn of it, stays the same while the same is written, and is another one otherwise" {
@@ -191,6 +234,47 @@ test "a window waits for the pictures that it names, and appears whole when they
             form.sprite(given, "picture", "GFX_late")
             assert form.finish(given)? == .New && whole_of(form).size == [75, 20]
         }
+    }
+}
+
+test "a designer shield waits for its own country even when there are no sprites or fonts left to ask for" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let slots = map.gui.sprites.ShieldSlots {
+            hour: 123, by_slot: Map.new()
+            countries: map.gui.sprites.CountryFlags { slots: [.Some(map.gui.sprites.CountryFlag { tag: "AAA", keys: ["AAA_party", "AAA"], refusal: .None })] }
+        }
+        slots.by_slot.insert(0xffff_fffe, 0)
+        let art = art_of(bench.art)
+        art.shields = .Some(slots)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Popup", WindowView {})
+        form.shield(given, "picture", 0xffff_fffe)
+        assert form.kit.wants()
+        assert form.finish(given)? == .Waits
+        let wanted = form.take_wanted()
+        assert wanted.countries == [["AAA_party", "AAA"]]
+    }
+}
+
+test "button hovers keep file delays and the keycap below a panel's own words" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("containerWindowType = { name = w size = { width = 64 height = 20 }
+            buttonType = { name = close quadTextureSprite = GFX_button pdx_tooltip = NOW pdx_tooltip_delayed = LATER shortcut = ESCAPE }
+        }")?
+        let texts = content.texts.localisation.Localisation.from_pairs("english", [("NOW", "first"), ("LATER", "more"), ("SHORTCUT", r"use $KEY$")])?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, texts, art)
+        let form = Form.new()
+        form.begin(given, "w", WindowView {})
+        form.closes("close")
+        assert form.finish(given)? == .New
+        assert whole_of(form).regions[0].hover == .Some(Hover { title: "first", later: .Some("more"), shortcut: .Some("use \u{13}ESCAPE ") })
+        form.begin(given, "w", WindowView {})
+        form.hover("close", Hover { title: "changed" })
+        assert form.finish(given)? == .New
+        assert whole_of(form).regions[0].hover == .Some(Hover { title: "changed", shortcut: .Some("use \u{13}ESCAPE ") })
     }
 }
 
@@ -370,17 +454,19 @@ test "the buttons of a design are open as far as they lead somewhere" {
         let art = art_of(bench.art)
         let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
         let form = Form.new()
-        for is_draft in [false, true] {
-            let buttons = DesignButtons { is_draft, is_edited: false, is_choosing: false }
+        for (draft, edited, can_save, enabled) in [(false, false, true, false), (true, false, true, true), (false, true, true, true), (false, true, false, false)] {
+            let buttons = DesignButtons { is_draft: draft, is_edited: edited, is_choosing: false, can_save }
             form.begin(given, "Design", WindowView {})
+            for name in ["duplicate_button", "reset_button", "save_button"] { form.hover(name, Hover { title: name.clone() }) }
             buttons.write(mut form)
-            assert !buttons.lacks_button(form) && form.finish(given)? == .New && whole_of(form).regions.len() == 2
-            let (copy, reset): (view Region, view Region) = (whole_of(form).regions[0], whole_of(form).regions[1])
-            assert copy.is_disabled == is_draft && reset.is_disabled != is_draft && copy.press is .Some(_) != is_draft && reset.press is .Some(_) == is_draft
-            assert copy.hover == .Some(Hover { title: "Duplicate", body: .Some("Create a custom draft from this design.") })
+            let _ = form.finish(given)?
+            let parts: view Composition = whole_of(form)
+            assert parts.regions.len() == 3
+            let (copy, reset, save): (view Region, view Region, view Region) = (parts.regions[0], parts.regions[1], parts.regions[2])
+            assert copy.is_disabled == draft && reset.is_disabled != (draft || edited) && copy.press is .Some(_) != draft && reset.press is .Some(_) == (draft || edited)
+            assert copy.hover == .Some(Hover { title: "duplicate_button" })
+            assert save.is_disabled != enabled && save.press is .Some(_) == enabled
         }
-        form.begin(given, "Popup", WindowView {})
-        assert (DesignButtons { is_draft: false, is_edited: false, is_choosing: false }).lacks_button(form) && !(DesignButtons { is_draft: false, is_edited: false, is_choosing: true }).lacks_button(form)
     }
 }
 
@@ -452,7 +538,7 @@ test "of several places under the pointer the last painted counts, within its cl
 }
 
 test "what a click does has a text, and comes back from it" {
-    for own in [Act.Close, .Show("doctrine:3"), .Duplicate, .Rename, .Save, .Reset, .OpenTemplate(7), .OpenOrganisation(12)] { assert Act.of(own.text()) == own }
+    for own in [Act.Close, .Order, .Show("doctrine:3"), .Duplicate, .BeginDesign { name: "Draft: 7", edit: "{\"blank\":true}" }, .Rename, .Save, .Reset, .OpenTemplate(7), .OpenSaved(91), .OpenOrganisation(12)] { assert Act.of(own.text()) == own }
     assert (Act.OpenTemplate(7)).text() == "designer:template:7" && Act.of("designer:template:x") == Act.Show("designer:template:x")
     let press = Press { act: .Show("a"), modified: [(Modifiers { shift: true }, .Show("b"))] }
     assert press.with(Modifiers {}) == Act.Show("a") && press.with(Modifiers { shift: true }) == Act.Show("b") && press.with(Modifiers { ctrl: true }) == Act.Show("a")
@@ -518,5 +604,50 @@ test "a waiting form still gathers its recorded hover icons in the first pass" {
         assert form.finish(given)? == .Waits
         let wanted = form.take_wanted()
         assert wanted.sprites.contains(b"GFX_late")
+    }
+}
+
+test "a window that waits for its pictures is read once, and anew when the files or the texts are others" {
+    let (bench, other) = (Bench.new()?, Bench.of(MADE.replace("name = Late size = { width = 20", "name = Late size = { width = 44"))?)
+    let art = art_of(bench.art)
+    let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+    let changed = map.gui.files.Given.of(other.interface, bench.texts, art)
+    let .Some(number) = given.interface.number("Late") else { assert false }
+    assert changed.interface.number("Late") == .Some(number) && given.interface.mark() != changed.interface.mark()
+    let form = Form.new()
+    form.kit.begin(given, WindowView {})
+    // Its picture was not read yet.
+    for _ in 0..3 { assert (try form.kit.window_of(given, number)) is .Ok(.None) && form.kit.wants() && form.kit.declared.len() == 1 }
+    assert form.size_of(given, "Late") == .Some([20, 20]) && form.size_of(changed, "Late") == .Some([44, 20])
+    assert (try form.kit.window_of(changed, number)) is .Ok(.None) && form.kit.declared.len() == 1
+    assert form.size_of(changed, "Late") == .Some([44, 20]) && form.size_of(given, "Late") == .Some([20, 20])
+    let withheld = bench.texts.clone().withholding("MADE_TEXT", "nobody knows it")
+    assert withheld.mark() != bench.texts.mark() && bench.texts.clone().mark() == bench.texts.mark()
+    let before = form.kit.declared[0].texts
+    let _ = try form.kit.window_of(map.gui.files.Given.of(other.interface, withheld, art), number)
+    assert form.kit.declared.len() == 1 && form.kit.declared[0].texts != before
+}
+
+test "a window that stands ready is made anew when the files or the texts behind it are others" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let (bench, other) = (Bench.new()?, Bench.of(MADE.replace("name = one quadTextureSprite = GFX_alpha position = { x = 2", "name = one quadTextureSprite = GFX_alpha position = { x = 9"))?)
+        let art = art_of(bench.art)
+        let form = Form.new()
+        let lefts: Vec<f32> = []
+        for is_other in [false, true, false] {
+            let given = if is_other { map.gui.files.Given.of(other.interface, bench.texts, art) } else { map.gui.files.Given.of(bench.interface, bench.texts, art) }
+            form.begin(given, "Row", WindowView {})
+            form.press("one", Press { act: .Show("next") })
+            let _ = form.finish(given)?
+            lefts.push((form.rect("one") ?? [0.0f32, 0.0, 0.0, 0.0])[0])
+        }
+        assert lefts[1] == lefts[0] + 7.0f32 && lefts[2] == lefts[0]
+        // The same files with other texts: what a window says is laid out once.
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let withheld = bench.texts.clone().withholding("MADE_TEXT", "nobody knows it")
+        form.kit.begin(given, WindowView {})
+        let before = form.kit.stamp
+        form.kit.begin(map.gui.files.Given.of(bench.interface, withheld, art), WindowView {})
+        assert form.kit.stamp != before
     }
 }

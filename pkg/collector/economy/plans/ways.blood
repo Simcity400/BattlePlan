@@ -1,0 +1,96 @@
+/// What a plan says beside its order: whether an invasion or a paradrop has a way, and which fronts an army group hands on to its armies. Both rest on what lies behind the order, a province, an area, a relation, so each army is a piece of its own, by its address. It is
+/// walked again when any of that is another, or its orders are.
+namespace collector.economy.plans
+
+struct Ways { picture: collector.raw.Picture, priv scratch: engine.equipment.OrderInstanceChildFrontsScratch }
+fn Ways.new() -> Ways { Ways { picture: collector.raw.Picture.new("ArmyOrderPlans"), scratch: engine.equipment.OrderInstanceChildFrontsScratch {} } }
+
+/// Brings the plans to the hour, after `Joined.follow`, and adds those that are others to `joined.changed`. `census` are the orders of each army, as `joined.armies` has them, and `are_known`: the countries are those of the hour before.
+fn Ways.look(
+    mut ways: Ways, mut joined: Joined, census: [engine.equipment.CensusPart], roots: [engine.army.OrdersGroupRoot], countries: engine.country.NativeReferenceContext, game: u64, are_known: bool, mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    if !are_known || joined.changed.is_whole { ways.picture.forget() }
+    if joined.changed.is_whole { for army in mut joined.armies { army.has_way = false } }
+    if !(joined.sources.source is .Rows(_)) { return }
+    // Also one that came to lie where another one was.
+    for place in joined.changed.armies { ways.picture.walk_again(joined.armies[place].root.pointer) }
+    // Whom an army group hands a front to is said by the list of all armies, and that stands in no log.
+    if joined.changed.are_other_armies { for i in 0..joined.armies.len() { if joined.armies[i].hands_on && !joined.changed.armies.any({ place => place == i }) { ways.picture.walk_again(joined.armies[i].root.pointer) } } }
+    if !joined.changed.has_lost_armies {
+        let differing = look_at_all(mut ways.picture, mut ways.scratch, mut joined, census, roots, countries, game, mut withheld)
+        if differing {
+            for i in 0..joined.changed.armies.len() {
+                let place = joined.changed.armies[i]
+                if !joined.armies[place].has_way && has_way(joined, census[place], place) { ways.look_at(mut joined, census, roots, countries, game, place, mut withheld) }
+            }
+            return
+        }
+    }
+    for place in 0..joined.armies.len() { if joined.armies[place].has_way || has_way(joined, census[place], place) { ways.look_at(mut joined, census, roots, countries, game, place, mut withheld) } }
+}
+/// Whether anything of an army's plans rests on more than its orders.
+priv fn has_way(joined: Joined, census: engine.equipment.CensusPart, place: u64) -> bool {
+    let from = joined.armies[place].from.rows
+    for i in 0..census.rows.len() {
+        let row = census.rows[i]
+        if row.path_len != 0 && joined.sources.plans[from + i].front_valid != 0 || row.order_type == engine.equipment.OrderInstance.TYPE_INVASION || row.order_type == engine.equipment.OrderInstance.TYPE_PARADROP { return true }
+    }
+    false
+}
+/// False when nothing was compared.
+priv fn look_at_all(
+    mut picture: collector.raw.Picture, mut scratch: engine.equipment.OrderInstanceChildFrontsScratch, mut joined: Joined, census: [engine.equipment.CensusPart], roots: [engine.army.OrdersGroupRoot], countries: engine.country.NativeReferenceContext, game: u64
+    mut withheld: collector.memory.Withheld
+) -> bool needs { collector.core.Reading } {
+    let differing = picture.again() { army, mut log => if joined.place_of.lookup(army) is .Some(place) { walk_army(mut log, mut scratch, mut joined, census[place], roots, countries, game, place, mut withheld) } }
+    differing.is_some()
+}
+priv fn Ways.look_at(
+    mut ways: Ways, mut joined: Joined, census: [engine.equipment.CensusPart], roots: [engine.army.OrdersGroupRoot], countries: engine.country.NativeReferenceContext, game: u64, place: u64, mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    look_at_piece(mut ways.picture, mut ways.scratch, mut joined, census[place], roots, countries, game, place, mut withheld)
+}
+priv fn look_at_piece(
+    mut picture: collector.raw.Picture, mut scratch: engine.equipment.OrderInstanceChildFrontsScratch, mut joined: Joined, census: engine.equipment.CensusPart, roots: [engine.army.OrdersGroupRoot], countries: engine.country.NativeReferenceContext, game: u64, place: u64
+    mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    let _ = picture.piece(joined.armies[place].root.pointer) { mut log => walk_army(mut log, mut scratch, mut joined, census, roots, countries, game, place, mut withheld) }
+}
+/// Fills in what the plans of one army say of their ways and fronts, and notes which say something else than before.
+priv fn walk_army(
+    mut log: collector.raw.Log, mut scratch: engine.equipment.OrderInstanceChildFrontsScratch, mut joined: Joined, census: engine.equipment.CensusPart, roots: [engine.army.OrdersGroupRoot], countries: engine.country.NativeReferenceContext, game: u64, place: u64
+    mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    let army = joined.armies[place].root
+    let (from, count) = (joined.armies[place].from.rows, joined.armies[place].size.rows)
+    let before: Vec<(Option<engine.equipment.OrderInstanceChildFrontsInputs>, Option<engine.equipment.OrderExecutionInputs>)> = [(plan.child_fronts, plan.execution) for plan in joined.sources.plans[from..from + count]]
+    let old = std.mem.take(mut joined.armies[place].sections)
+    let sections: Vec<engine.equipment.OrderInstanceChildFrontsSection> = []
+    // Much of it may be missing without a refusal. `Noting` sees to it that it is looked for again.
+    provide { engine.memory.Memory.Noting() } {
+        withheld.reading(.ArmyOrderPlans, { => fill_army(mut joined.sources.plans[from..from + count], mut joined.handles, mut sections, mut scratch, army, census, roots, countries, game) })
+        log.add(collector.raw.Noted.taken())
+    }
+    for i in 0..count {
+        let plan = joined.sources.plans[from + i]
+        if plan.execution != before[i].1 || !are_same_fronts(plan.child_fronts, sections, before[i].0, old) { joined.changed.rows.push(from + i) }
+    }
+    joined.armies[place].sections = move sections
+    joined.armies[place].has_way = true
+    joined.armies[place].hands_on = joined.sources.plans[from..from + count].any({ plan => if plan.child_fronts is .Some(fronts) { fronts.count is .Some(some) && some != 0 } else { false } })
+}
+priv fn fill_army(
+    mut plans: [engine.equipment.PlanRow], mut handles: engine.equipment.GroupHandles, mut sections: Vec<engine.equipment.OrderInstanceChildFrontsSection>, mut scratch: engine.equipment.OrderInstanceChildFrontsScratch, army: engine.army.OrdersGroupRoot
+    census: engine.equipment.CensusPart, roots: [engine.army.OrdersGroupRoot], countries: engine.country.NativeReferenceContext, game: u64
+) needs { engine.memory.Game } {
+    engine.land.OrderExecutionPrepared.capture_army(game, army, census.visits, census.rows, census.geometry, mut plans, countries)
+    let areas = engine.equipment.OrderInstanceChildFronts.walk_areas(game, [army], census.visits, census.rows, census.geometry, .Rows(plans.len()), mut plans, [], [], mut scratch)
+    let _ = engine.equipment.OrderInstanceChildFronts.walk_groups_among([army], roots, mut handles, mut plans, mut sections, mut scratch, areas)
+}
+/// The sections by what they are, wherever each list has them.
+priv fn are_same_fronts(one: Option<engine.equipment.OrderInstanceChildFrontsInputs>, ones: [engine.equipment.OrderInstanceChildFrontsSection], other: Option<engine.equipment.OrderInstanceChildFrontsInputs>, others: [engine.equipment.OrderInstanceChildFrontsSection]) -> bool {
+    let (.Some(a), .Some(b)) = (one, other) else { return one.is_none() && other.is_none() }
+    if a.area_province_count != b.area_province_count || a.count != b.count || a.group_child_count != b.group_child_count { return false }
+    let (.Some((start, length)), .Some((from, size))) = (a.sections, b.sections) else { return a.sections.is_none() && b.sections.is_none() }
+    ones[start..start + length] == others[from..from + size]
+}

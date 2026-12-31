@@ -1,0 +1,91 @@
+namespace map.raids
+
+priv const FIRST: i32 = 1_000
+priv const LAST: i32 = 1_900
+/// Two raids of a session: one is told anew three times and has a unit under way, the other says why nobody can draw it.
+priv fn known_raids() -> RaidMemory {
+    let memory = RaidMemory.nothing()
+    let (why, names) = (memory.word("a table is missing"), memory.word("plane_a\nplane_b"))
+    let told_to = memory.list([4, 9, 77])
+    let _ = memory.ways.take(RaidWay { asked: (12, 700, .Naval), route: [], is_land: [], distance: .None, why: .Some("no sea is there") })
+    let way = memory.ways.take(RaidWay { asked: (12, 15, .Land), route: [12, 900, 15], is_land: [true, false, true], distance: .Some(-5), why: .None })
+    let plain = RaidLook { is_there: true, owner: 3, has_owner: true, ordinal: 0, phase: 2, outcome: -1, is_detected: false, told_to: 0, aimed: 15, group: 15, anchor: 15, kind: 4, glyph: 0, building: memory.word("dam"), category: .Yes }
+    let flies = RaidMove { travelled: 5_000, speed: 700, distance: 90_000, names, designer: 0xffff_ffff_ff, plane: 8, wing: 12, owner: 3 }
+    let shown = RaidTrack {
+        key: 41, looks: [(FIRST, plain), (1_200, RaidLook { is_detected: true, start: 12, way, is_ready: true, ..plain }), (LAST, RaidLook { is_there: false, outcome: 3, told_to, ..plain })]
+        moves: [(1_200, .Some(flies)), (1_201, .Some(RaidMove { travelled: 5_700, ..flies })), (1_300, .None), (1_301, .Some(RaidMove { why, travelled: -4, ..RaidMove {} }))]
+    }
+    let withheld = RaidTrack { key: 0x1_0000_0000, looks: [(1_100, RaidLook { aimed: NOWHERE, aimed_why: why, group: NOWHERE, anchor: NOWHERE, kind: NOWHERE, uncertain: 2, category: .Unknown, glyph: 2, ..plain })], moves: [] }
+    memory.runs = [RunRaids { run: 7, first: FIRST, last: LAST, raids: [shown, withheld], faults: [RaidFault { hour: 1_150, icons: why, arrows: 0 }, RaidFault { hour: 1_160, icons: 0, arrows: 0 }] }]
+    memory
+}
+
+test "what is known of a session's raids comes back whole from its bytes" {
+    let memory = known_raids()
+    let .Some(bytes) = memory.bytes(7, FIRST, LAST) else { assert false; return }
+    let back = signed(bytes, FIRST_SIGNS)?
+    let (tracks, differs) = memory.compared(back)
+    assert tracks == 2 && differs is .None
+    for hour in [FIRST, 1_149, 1_150, 1_160, 1_200, 1_250, 1_300, 1_301, LAST] { assert memory.compared_at(back, record.file.RunHour { run: 7, hour }) is .None }
+    assert back.bytes(7, FIRST, LAST) == .Some(bytes)
+    // Somebody who knows raids already takes them in, with words and ways of his own.
+    let other = RaidMemory.nothing()
+    let _ = other.word("another word")
+    other.take_in(back, RaidMemory.nothing())
+    assert other.compared(memory).1 is .None
+}
+
+/// The signs that a player's artwork has, by name in the order of the alphabet, as `Raids.glyphs`.
+priv const FIRST_SIGNS: [str; 3] = ["kind4_dam", "kind5", "unknown"]
+/// With a visual mod that brings two more, one of them before all others.
+priv const MORE_SIGNS: [str; 5] = ["another", "kind4", "kind4_dam", "kind5", "unknown"]
+/// And with one that lacks the sign of the building.
+priv const FEWER_SIGNS: [str; 2] = ["kind4", "unknown"]
+priv fn sign_named(signs: [str], name: str) -> u32 { if signs.find_index({ own => own == name }) is .Some(at) { at.to_u32() } else { NO_GLYPH } }
+/// The memory for somebody with these signs, whose content has five kinds of raids and three that it can't use.
+priv fn signed(raw: [u8], signs: [str]) -> RaidMemory fails { record.file.Refused } {
+    let memory = RaidMemory.unsigned(raw, 7, FIRST, LAST)?
+    memory.sign(5, 3, sign_named(signs, "unknown")) { kind, building =>
+        let special = sign_named(signs, "kind${kind}_${building ?? ""}")
+        if special != NO_GLYPH { special } else if sign_named(signs, "kind$kind") != NO_GLYPH { sign_named(signs, "kind$kind") } else { sign_named(signs, "unknown") }
+    }?
+    memory
+}
+
+test "a raid shows its own sign, whatever artwork whoever stored it had and whoever looks has" {
+    let .Some(bytes) = known_raids().bytes(7, FIRST, LAST) else { assert false; return }
+    for (signs, name) in [(FIRST_SIGNS.to_vec(), "kind4_dam"), (MORE_SIGNS.to_vec(), "kind4_dam"), (FEWER_SIGNS.to_vec(), "kind4")] {
+        let told = signed(bytes, signs)?
+        for (_, look) in told.runs[0].raids[0].looks { assert signs[look.glyph.to_u64()] == name }
+        // The other one is of a kind that nobody can use.
+        for (_, look) in told.runs[0].raids[1].looks { assert signs[look.glyph.to_u64()] == "unknown" }
+        // Stored again with this artwork the bytes are the same: no sign is in them.
+        assert told.bytes(7, FIRST, LAST) == .Some(bytes.clone())
+    }
+    // Artwork without any of these signs has none, and that is not kept for whoever looks next.
+    let bare = signed(bytes, [])?
+    assert bare.runs[0].raids[0].looks[0].1.glyph == NO_GLYPH && signed(bare.bytes(7, FIRST, LAST) ?? [], FIRST_SIGNS)?.runs[0].raids[0].looks[0].1.glyph == 0
+    // A kind that the content doesn't have is no kind.
+    let other = RaidMemory.unsigned(bytes, 7, FIRST, LAST)?
+    assert (try other.sign(4, 3, 0, { _kind, _building => 0 })) is .Err(_)
+}
+
+test "nothing is stored of a session that is not known from its first hour to its last" {
+    let memory = known_raids()
+    assert memory.bytes(7, FIRST - 1, LAST) is .None && memory.bytes(7, FIRST, LAST + 1) is .None && memory.bytes(6, FIRST, LAST) is .None
+}
+
+test "damaged bytes of raids are refused or tell other raids, and never end the program" {
+    let .Some(bytes) = known_raids().bytes(7, FIRST, LAST) else { assert false; return }
+    for length in 0..bytes.len() { assert (try signed(bytes[..length], FIRST_SIGNS)) is .Err(_) }
+    for at in 0..bytes.len() {
+        for value in [0u8, 1, 2, 47, 127, 128, 255] {
+            let hurt = bytes.clone()
+            hurt[at] = value
+            let .Ok(told) = (try signed(hurt, FIRST_SIGNS)) else { continue }
+            for hour in [FIRST, 1_200, 1_301, LAST] { let _ = told.compared_at(known_raids(), record.file.RunHour { run: 7, hour }) }
+            let other = RaidMemory.nothing()
+            other.take_in(told, RaidMemory.nothing())
+        }
+    }
+}

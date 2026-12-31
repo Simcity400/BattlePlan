@@ -32,6 +32,7 @@ struct GameHour {
     operands: script.effects.Operands
     designs: Result<facts.shared.DesignHour, str>
     designs_of: u64
+    shields: Vec<map.gui.sprites.ShieldSlots> = []
 }
 priv fn GameHour.nothing() -> GameHour { GameHour { hour: 0, now: script.triggers.HourWorld.nothing(), division: [], code: script.triggers.Code.new(.Caller), names: [], operands: script.effects.Operands.nothing(), designs: .Err(""), designs_of: 0 } }
 priv fn GameHour.shown(own: GameHour) -> view script.triggers.HourWorld from { own } { if own.division.is_empty() { own.now } else { own.division[0].now } }
@@ -59,6 +60,7 @@ priv fn read_hour(bench: Bench, case: Case, tables: Vec<record.tables.Table>, ow
             let brought: Result<(), record.file.Refused> = own.with_roles({ roles => try read.division[0].bring(bench.on, bench.kept, layers, roles, case.seen, at) })
             if brought is .Err(refused) { fail map.windows.host.Unshown.Refused(refused.text()) }
             tell_grids(read.division[0], case)
+            read.shields = [map.windows.host.flags_at(read.shown().tables.frame, case.hour)]
         }
         "organisation" => {
             let tab = map.windows.organisation.Tab.of(case.seen.sub_view)?
@@ -66,9 +68,10 @@ priv fn read_hour(bench: Bench, case: Case, tables: Vec<record.tables.Table>, ow
             read.now.bring(bench.on, bench.kept, record.derive.gathered(tab.reads()), .OwnTables, at)
         }
         "designer" => {
-            let is_scripted = map.windows.equipment.asks_scripts(case.seen)?
+            let (is_scripted, is_comparing) = map.windows.equipment.hour_needs(case.seen)?
             read.now.bring(bench.on, bench.kept, record.derive.gathered(map.windows.equipment.reads_of(case.seen)?), .AllTables, at)
             if is_scripted { own.with_roles({ roles => read.now.learn_roles(roles, layers) }) }
+            if is_comparing { read.shields = [map.windows.host.flags_at(read.shown().tables.frame, case.hour)] }
             if bench.without_dlc != 0 { hide_dlc(mut read.now.tables.frame, bench.without_dlc) }
         }
         _ => return read
@@ -172,7 +175,7 @@ priv fn write_designer(desk: Desk, case: Case, hour: GameHour, mut window: map.w
     let read = try hour.texts(desk)
     let why = if read is .Err(lost) { lost.why() } else { "" }
     let scripts: Result<script.texts.Texts, view str> = match read { .Ok(texts) => .Ok(texts), .Err(_) => .Err(why) }
-    let art = desk.host.window_art(.None, case.seen.scale)
+    let art = desk.host.designer_art(hour.shields.get_view(0), case.seen.scale)
     let given = desk.host.given(desk.interface, held_part(desk.lent.texts)?, art)
     let organisations = organisations_in(desk)?
     let lent = design_content(desk.files.words, organisations, desk.files.models, desk.sources, desk.files.sheets, desk.lent)
@@ -189,7 +192,7 @@ priv fn write_designer(desk: Desk, case: Case, hour: GameHour, mut window: map.w
 priv fn write_division(desk: Desk, case: Case, hour: GameHour, mut window: map.windows.division.DivisionWindow, mut pens: Pens) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64, facts.kit.Content } fails { map.windows.host.Unshown } {
     let shown = map.windows.division.shown_of(case.subject)?
     let texts = hour.texts(desk)?
-    let art = desk.host.window_art(.None, case.seen.scale)
+    let art = desk.host.designer_art(hour.shields.get_view(0), case.seen.scale)
     let given = desk.host.given(desk.interface, held_part(desk.lent.texts)?, art)
     let organisations = organisations_in(desk)?
     let lent = design_content(desk.files.words, organisations, desk.files.models, desk.sources, desk.files.sheets, desk.lent)
@@ -249,7 +252,11 @@ priv fn read_lacking(bench: Bench, mut own: campaign.content.Content, files: Gam
 /// What a window reads for a menu or a tab. It keeps an hour for each, which goes on with it while time passes.
 priv fn hour_key(case: Case) -> str {
     let more: str = match case.kind {
-        "designer" => if (try map.windows.equipment.asks_scripts(case.seen)) is .Ok(true) { "scripts" } else { "" }
+        "designer" => match (try map.windows.equipment.hour_needs(case.seen)) {
+            .Ok((_, true)) => "comparison"
+            .Ok((true, false)) => "scripts"
+            _ => ""
+        }
         "division" => if map.windows.division.asks_scripts(case.seen) { "scripts" } else { "" }
         "organisation" => case.seen.sub_view ?? "traits"
         _ => ""
@@ -345,8 +352,6 @@ priv fn tell_window(bench: Bench, case: Case, lent: campaign.content.Lent, inter
     head.or_none(told.title)
     head.raw(if told.read_hour is .Some(hour) { "$hour" } else { "~" })
     head.or_none(if told.back is .Some(act) { .Some(act.text()) } else { .None })
-    head.b(told.is_edited)
-    head.b(told.lacks_design_button)
     head.s(told.art_label ?? "Artwork from current installation")
     out.push(head.done())
     let walk = map.gui.files.Walk.new()

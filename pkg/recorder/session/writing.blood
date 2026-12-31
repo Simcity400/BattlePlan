@@ -215,7 +215,10 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
             say("The writer was held up for ${game.text.fixed(held_up.to_f64() / 1e9, 1)} s by a commit or a compaction; ${hours_waiting(journal_hours(writing.places.session), lent.pace)} hours wait in the journal.")
         }
         // The next hours may wait for long, and a recording without a commit can't be opened.
-        if grew && !has_written && lent.pace.game_rests().is_some() { live.work_ahead(writing.places, saves, lent, { => true }) }
+        // At Stop answer Rest first: the last commit can take these hours with it.
+        if grew && !has_written && lent.pace.manner() != .Foreground && lent.pace.game_rests().is_some() {
+            live.work_ahead(writing.places, saves, lent, { => !inbox.is_rest_asked() })
+        }
         has_written = has_written || grew
         if has_written { writing.tell_recordings(live) }
         if std.sys.Clock.now() < yield_at && !inbox.has_news() { writing.is_called_for = false }
@@ -271,7 +274,7 @@ priv fn Writing.go_ahead(writing: Writing, mut live: publish.session.Live, mut h
         }
         if grew {
             // A commit takes longer the more hours came since the last one, and the order may come at any moment.
-            live.work_ahead(writing.places, saves, lent, { => true })
+            live.work_ahead(writing.places, saves, lent, { => !inbox.has_order() })
             stretch = std.num.min(stretch * 2, MOST_AHEAD)
             continue
         }
@@ -528,16 +531,16 @@ priv fn Writing.settle(mut writing: Writing, mut live: publish.session.Live, nam
 fn write_session(order: WriteOrder, move taken: Vec<Taken>, missing: Missing, inbox: Inbox, ahead: Ahead) needs { Helping } {
     let (beside, finder, foreseen, exit) = (publish.live.Beside.new(), recorder.after.finder(), publish.live.Foreseen.new(), record.settings.Exit.new())
     let installed = order.installation.own_options()
-    scope {
-        let works = fork { beside.work(inbox.pace) }
-        let finds = fork { recorder.after.find_beside(finder, inbox.pace) }
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
+        let works = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { beside.work(inbox.pace) } }
+        let finds = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { recorder.after.find_beside(finder, inbox.pace) } }
         let lent = publish.live.Lent { pace: inbox.pace, beside: .Some(beside), installed, finder: .Some(finder), foreseen: .Some(foreseen) }
-        run_session(order, move taken, missing, inbox, ahead, lent, foreseen, exit)
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } { run_session(order, move taken, missing, inbox, ahead, lent, foreseen, exit) }
         beside.end()
         finder.end()
         works.join_ok()
         finds.join_ok()
-    }
+    } }
     beside.close()
     finder.close()
     exit.close()
@@ -556,49 +559,57 @@ priv fn run_session(order: WriteOrder, move taken: Vec<Taken>, missing: Missing,
     }
     let is_missing = taken.is_empty()
     let live = publish.session.Live.new()
-    let texts = scope {
-        let foresees = fork {
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
+        let can_read = facts.is_ok()
+        let foresees = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             // What is being read already is there in a moment.
             ahead.wait()
-            if identity is .Some(own) && facts.is_ok() { foreseen.read(order.session, own, lent.installed, true) } else { foreseen.give_up() }
-        }
-        let texts = writing.run(mut live, move taken, identity, inbox, lent, exit)
-        foresees.join_ok()
-        texts
-    }
-    // By the end the installation may be whole again.
-    if is_missing && missing.order is .Some(again) && identity is .Some(own) {
-        match move (try take_content(again, inbox.quit)) {
-            .Ok(made) => {
-                let (content, _) = move made
-                if facts.is_err() { facts = packed_facts(content, order.session, own) }
-                let late = Vec.new_linear<Taken>()
-                late.push_linear(move content)
-                texts = read_and_close(move late, identity, content_verdict(order.session))
-            }
-            .Err(refused) => std.sys.Stdio.eprintln("Countries are named by tag: ${refused.why}")
-        }
-    }
-    let naming = publish.session.Naming { texts: lent_texts(texts), settings: order.settings.clone(), exit }
-    while inbox.wait() is .Some(next) {
-        match next {
-            .DiscardHeld(held) => tell(match (try discard_held(mut live, writing.places, held)) { .Ok(_) => News.Done, .Err(refused) => .Failed(refused.why.clone()) })
-            .Finish(finish) => {
-                let ended = try finish_session(finish, writing.root, writing.places, mut live, facts, naming, lent, inbox)
-                let first: Option<FinishedNews> = if ended is .Ok(news) && !news.later.is_empty() { .Some(news.clone()) } else { .None }
-                // Taken before the recorder writes down that hours are owed, so that nobody else begins with them.
-                let alone = Vec.new_linear<Alone>()
-                if first.is_some() { match move (try try_alone(path_in(order.session, ADDING_LOCK))) { .Ok(.Some(own)) => alone.push_linear(move own), .Ok(.None) | .Err(_) => () } }
-                tell(match ended { .Ok(news) => News.Finished(news.clone()), .Err(refused) => .Failed(refused.why.clone()) })
-                if first is .Some(news) {
-                    let added = try add_later(news, writing.root, writing.places, order.installation, !finish.process_exited, mut live, naming, lent, inbox)
-                    tell(match added { .Ok(all) => News.Finished(all.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+            if identity is .Some(own) && can_read { foreseen.read(order.session, own, lent.installed, true) } else { foreseen.give_up() }
+        } }
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            let texts = writing.run(mut live, move taken, identity, inbox, lent, exit)
+            // By the end the installation may be whole again.
+            if is_missing && missing.order is .Some(again) && identity is .Some(own) {
+                match move (try take_content(again, inbox.quit)) {
+                    .Ok(made) => {
+                        let (content, _) = move made
+                        if facts.is_err() { facts = packed_facts(content, order.session, own) }
+                        let late = Vec.new_linear<Taken>()
+                        late.push_linear(move content)
+                        texts = read_and_close(move late, identity, content_verdict(order.session))
+                    }
+                    .Err(refused) => std.sys.Stdio.eprintln("Countries are named by tag: ${refused.why}")
                 }
-                alone.drain_with({ move own => own.release() })
-                break
             }
-            _ => ()
+            let naming = publish.session.Naming { texts: lent_texts(texts), settings: order.settings.clone(), exit }
+            while inbox.wait() is .Some(next) {
+                match next {
+                    .DiscardHeld(held) => tell(match (try discard_held(mut live, writing.places, held)) { .Ok(_) => News.Done, .Err(refused) => .Failed(refused.why.clone()) })
+                    .Finish(finish) => {
+                        let ended = try finish_session(finish, writing.root, writing.places, mut live, facts, naming, lent, inbox)
+                        let first: Option<FinishedNews> = if ended is .Ok(news) && !news.later.is_empty() { .Some(news.clone()) } else { .None }
+                        // Taken before the recorder writes down that hours are owed, so that nobody else begins with them.
+                        let alone = Vec.new_linear<Alone>()
+                        if first.is_some() { match move (try try_alone(path_in(order.session, ADDING_LOCK))) { .Ok(.Some(own)) => alone.push_linear(move own), .Ok(.None) | .Err(_) => () } }
+                        tell(match ended { .Ok(news) => News.Finished(news.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+                        if first is .Some(news) {
+                            if alone.is_empty() {
+                                let _ = inbox.wait()
+                                tell(.Failed("another recorder is already adding the remaining hours of this session; spool retained"))
+                            } else {
+                                let added = try add_later(news, writing.root, writing.places, order.installation, !finish.process_exited, mut live, naming, lent, inbox)
+                                tell(match added { .Ok(all) => News.Finished(all.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+                            }
+                        }
+                        alone.drain_with({ move own => own.release() })
+                        break
+                    }
+                    _ => ()
+                }
+            }
         }
-    }
+        // A writer waits for definitions when it first needs them. An empty session can answer Stop immediately.
+        foresees.join_ok()
+    } }
     live.close()
 }

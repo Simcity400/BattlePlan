@@ -116,7 +116,7 @@ pub struct SubjectDrag { pub column: str, pub start: draw.marks.Point, pub at: d
 @derive(Eq)
 pub struct Anchor { pub key: str, pub top: f32, pub scroll: f32, pub newest: Option<i32> }
 /// Everything a table remembers that is no list: `sort` and `cell` by the key of a column, `open` by those of rows, where
-/// somebody opened or closed them. `top`: how many rows are wanted. `forms`: how the figures of each column were written last.
+/// somebody opened or closed them. `top`: how many rows are wanted.
 /// `seen`: the number of the first row that is seen of a table with pages. `revision` counts the changes that are drawn.
 pub struct TableState {
     pub sort: Option<(str, value.Direction)> = .None
@@ -127,7 +127,6 @@ pub struct TableState {
     pub resizing: Option<Resize> = .None
     pub dragging: Option<SubjectDrag> = .None
     pub anchor: Option<Anchor> = .None
-    pub forms: Vec<(str, value.format.Shared)> = []
     pub seen: Option<u64> = .None
     pub revision: u64 = 0
 }

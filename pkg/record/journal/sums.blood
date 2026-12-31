@@ -4,6 +4,7 @@ namespace record.journal
 
 /// The sum so far is noted at the beginning of each page.
 priv const PAGE: u64 = 4_096
+priv const CACHE_PAGES: u64 = 64
 priv const POLYNOMIAL: u32 = 0xedb8_8320
 
 /// What bytes and their own checksum behind them sum up to, and nothing else does.
@@ -17,9 +18,10 @@ struct Sums {
     /// By how much a sum changes when 2^n bits follow, for each n.
     powers: Vec<u32>
     piece: std.bytes.Bytes
-    /// The pages where the last stretch began and ended. Places that follow each other mostly lie in the same ones.
-    first: Page
-    last: Page
+    /// Where `piece` begins in the file when non-empty.
+    piece_start: u64
+    /// Direct-mapped cache of pages read outside the caller's window.
+    cache: Vec<Page>
 }
 
 priv struct Page { number: Option<u64>, bytes: std.bytes.Bytes }
@@ -31,17 +33,21 @@ fn Sums.new(start: u64) -> Sums {
         powers.push(times(half, half))
     }
     let empty = std.hash.crc32([])
-    Sums {
-        start, pages: [empty], powers, piece: std.bytes.Bytes.new(), first: Page { number: .None, bytes: std.bytes.Bytes.new() }
-        last: Page { number: .None, bytes: std.bytes.Bytes.new() }
-    }
+    let cache: Vec<Page> = Vec.with_capacity(CACHE_PAGES)
+    for _ in 0..CACHE_PAGES { cache.push(Page { number: .None, bytes: std.bytes.Bytes.new() }) }
+    Sums { start, pages: [empty], powers, piece: std.bytes.Bytes.new(), piece_start: start, cache }
 }
 
 /// The sum of the bytes from `from` to `to`, or nothing when the file ends before that.
 fn Sums.of(mut sums: Sums, file: std.os.Fd, from: u64, to: u64) -> Option<u32> needs { std.sys.Fs } fails { Failed } {
+    sums.of_in(file, from, to, 0, [])?
+}
+
+/// The same, reusing `window` (bytes from `window_start` on) to avoid re-reading pages already in memory.
+fn Sums.of_in(mut sums: Sums, file: std.os.Fd, from: u64, to: u64, window_start: u64, window: [u8]) -> Option<u32> needs { std.sys.Fs } fails { Failed } {
     if from < sums.start || to < from || !sums.reach(file, to)? { return .None }
-    let .Some(before) = sum_to(sums.pages, sums.start, file, from, mut sums.first)? else { return .None }
-    let .Some(all) = sum_to(sums.pages, sums.start, file, to, mut sums.last)? else { return .None }
+    let .Some(before) = sums.sum_to(file, from, window_start, window)? else { return .None }
+    let .Some(all) = sums.sum_to(file, to, window_start, window)? else { return .None }
     // The sum of two stretches is that of the first, moved on by the length of the second, against that of the second.
     let (moved, place, left) = (before, 3u64, to - from)
     while left != 0 {
@@ -55,8 +61,10 @@ fn Sums.of(mut sums: Sums, file: std.os.Fd, from: u64, to: u64) -> Option<u32> n
 /// Notes the sums up to the page where `to` lies.
 priv fn Sums.reach(mut sums: Sums, file: std.os.Fd, to: u64) -> bool needs { std.sys.Fs } fails { Failed } {
     while sums.pages.len() <= (to - sums.start) / PAGE {
+        let base = sums.start + (sums.pages.len() - 1) * PAGE
         sums.piece.clear()
-        read_into(file, sums.start + (sums.pages.len() - 1) * PAGE, PIECE, mut sums.piece)?
+        sums.piece_start = base
+        read_into(file, base, PIECE, mut sums.piece)?
         let whole = sums.piece.len() / PAGE
         if whole == 0 { return false }
         for page in 0..whole {
@@ -67,16 +75,27 @@ priv fn Sums.reach(mut sums: Sums, file: std.os.Fd, to: u64) -> bool needs { std
     true
 }
 
-priv fn sum_to(pages: [u32], start: u64, file: std.os.Fd, at: u64, mut page: Page) -> Option<u32> needs { std.sys.Fs } fails { Failed } {
-    let (number, within) = ((at - start) / PAGE, (at - start) % PAGE)
-    if page.number != .Some(number) {
-        page.number = .None
-        page.bytes.clear()
-        read_into(file, start + number * PAGE, PAGE, mut page.bytes)?
-        page.number = .Some(number)
+priv fn Sums.sum_to(mut sums: Sums, file: std.os.Fd, at: u64, window_start: u64, window: [u8]) -> Option<u32> needs { std.sys.Fs } fails { Failed } {
+    let (number, within) = ((at - sums.start) / PAGE, (at - sums.start) % PAGE)
+    if within == 0 { return .Some(sums.pages[number]) }
+    let page_start = sums.start + number * PAGE
+    if !window.is_empty() && page_start >= window_start && page_start + within <= window_start + window.len() {
+        let off = page_start - window_start
+        return .Some(std.hash.crc32_from(sums.pages[number], window[off..off + within]))
     }
-    if page.bytes.len() < within { return .None }
-    .Some(std.hash.crc32_from(pages[number], page.bytes.view_of()[..within]))
+    if sums.piece.len() > 0 && page_start >= sums.piece_start && page_start + within <= sums.piece_start + sums.piece.len() {
+        let off = page_start - sums.piece_start
+        return .Some(std.hash.crc32_from(sums.pages[number], sums.piece.view_of()[off..off + within]))
+    }
+    let slot = number % CACHE_PAGES
+    if sums.cache[slot].number != .Some(number) {
+        sums.cache[slot].number = .None
+        sums.cache[slot].bytes.clear()
+        read_into(file, page_start, PAGE, mut sums.cache[slot].bytes)?
+        sums.cache[slot].number = .Some(number)
+    }
+    if sums.cache[slot].bytes.len() < within { return .None }
+    .Some(std.hash.crc32_from(sums.pages[number], sums.cache[slot].bytes.view_of()[..within]))
 }
 
 /// Multiplies in the field of the checksum, whose highest bit stands for one.

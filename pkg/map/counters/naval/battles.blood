@@ -273,7 +273,11 @@ priv fn SeaBattles.place_icons(mut out: SeaBattles, hour: map.hour.Hour, engagem
         tell(mut out.gaps, cause, one.1)
     }
     if placed.spill_gap is .Some(reason) { for own in census.battles { tell(mut out.gaps, "spillover icons omitted: $reason", own.id) } }
-    let (members, members_gap) = (Members.read(hour, mut out.room.rows)?, lack_of(hour, .NavalCombatShips)?)
+    let going_on = [own.battle for own in details]
+    for own in census.battles { going_on.push(own.id) }
+    going_on.sort()
+    going_on.dedup()
+    let (members, members_gap) = (Members.read(hour, going_on)?, lack_of(hour, .NavalCombatShips)?)
     out.find_headquarters(hour, vision.seen.ours, details, members, members_gap)?
     let limit = engagements.provenance.limitation()
     let ships = record.derive.engaged.censuses(members.census)
@@ -357,15 +361,27 @@ priv fn SeaBattles.read_bar(mut out: SeaBattles, hour: map.hour.Hour, engagement
 /// group: side by side.
 struct Members { census: Vec<record.derive.engaged.CensusMember>, ranks: Vec<u32> }
 
-/// None when not all were recorded.
-fn Members.read(hour: map.hour.Hour, mut rows: Vec<u32>) -> Members fails { map.hour.Withheld } {
+/// Those of these battles, rising. The table keeps the ships of every battle that ever was, and nobody asks for others than those that go on. None when not all were recorded.
+fn Members.read(hour: map.hour.Hour, battles: [u64]) -> Members fails { map.hour.Withheld } {
     let members = Members { census: [], ranks: [] }
     let .Some(table) = complete(hour, .NavalCombatShips)? else { return members }
     let (ships, sources, groups, places) = (table.numbers(FIGHTER_SHIP)?, table.numbers(FIGHTER_SOURCE)?, table.numbers(FIGHTER_GROUP)?, table.numbers(FIGHTER_PLACE)?)
     let (convoys, alive, flags) = (table.numbers(FIGHTER_CONVOY)?, table.numbers(FIGHTER_ALIVE)?, table.numbers(FIGHTER_FLAGS)?)
-    by_key(table, mut rows)
-    for own in rows {
-        let (row, key) = (own.to_u64(), table.key(own.to_u64()))
+    let rows: Vec<u64> = []
+    if table.rows() is .Some(all) {
+        for battle in battles {
+            let place = map.reads.first_place(all, record.file.Key { high: battle >> 31, low: battle << 33 })
+            while place < all.len() {
+                let row = all.by_key(place)
+                let key = all.key(row)
+                if key.high << 31 | key.low >> 33 != battle { break }
+                place += 1
+                if table.holds(row) { rows.push(row) }
+            }
+        }
+    }
+    for row in rows {
+        let key = table.key(row)
         members.census.push(record.derive.engaged.CensusMember {
             combat: key.high << 31 | key.low >> 33, side: (key.low >> 32 & 1).to_u8(), ship: cell(ships, row).to_u64(), member_source: cell(sources, row).to_u8(), group_index: cell(groups, row).to_u32()
             live_convoy: cell(convoys, row).to_u8(), live_ship: cell(alive, row).to_u8(), formation_flags: cell(flags, row).to_u64()

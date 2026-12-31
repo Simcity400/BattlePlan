@@ -24,6 +24,21 @@ pub struct Shadows {
     /// From the world to a texel of that.
     pub received: [[f32; 4]; 4]
 }
+/// `received` for a free camera and a shader that knows it (`knowing_area`): everything but the depth is twice as large, which a division takes away again, and by the last number the shader sees that the area counts.
+pub fn Shadows.of_area(shadows: Shadows) -> [[f32; 4]; 4] {
+    let out = shadows.received
+    for row in mut out { row = [row[0] * 2.0f32, row[1] * 2.0f32, row[2], row[3] * 2.0f32] }
+    out
+}
+
+/// What the game's passes for shadows ask at a place `NAME` of the light's picture. That picture is set to repeat itself, and the light sees the ground up to five times the eye's height: enough for the game's own camera, which never sees more. A free one looks farther
+/// over the land, which would lie in the shadows of what stands near the camera. Beyond the light's area nothing lies in its shadow, and nothing is looked up. Of the map's own camera every pixel is asked as before.
+priv const ASKS_LIGHT: str = "float fShadowTerm = CalculateShadow( NAME.vShadowProj, ShadowMap);"
+priv const ASKS_IN_AREA: str = "float fShadowTerm = 1.0f; float4 vInLight = NAME.vShadowProj; bool bIsInLight = true; if( vInLight.w > 1.5f ) { vInLight = float4( vInLight.xy * 0.5f, vInLight.z, 1.0f ); bIsInLight = vInLight.x >= 0.0f && vInLight.x <= 1.0f && vInLight.y >= 0.0f && vInLight.y <= 1.0f; } if( bIsInLight ) { fShadowTerm = CalculateShadow( vInLight, ShadowMap); }"
+/// The technique with that question. None where its shader, as one of a mod, asks otherwise: that one stays as it is.
+fn knowing_area(opening: Making, effect: shade.Effect, technique: str, input: str) -> Option<shade.Compiled> needs { map.world.Loading } fails { shade.ShaderFault } {
+    opening.shaders.compiled_with(effect, technique, std.text.replace(ASKS_LIGHT, "NAME", input), std.text.replace(ASKS_IN_AREA, "NAME", input))?
+}
 
 /// How the view draws. Other pipelines are needed when one of these changes.
 @derive(Copy, Eq)

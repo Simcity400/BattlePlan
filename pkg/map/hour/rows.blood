@@ -120,7 +120,9 @@ fn RowsOfTable.turn_to(mut rows: RowsOfTable, run: u32, blocks: Vec<record.file.
 }
 
 /// Reads the keys that these runs of the recording have elsewhere in the file than before.
-fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
+fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } { rows.follow_with(on, record.hour.Kept.nothing(), runs) }
+/// The same for whoever has unpacked the sections with the keys: many tables have theirs in one.
+fn RowsOfTable.follow_with(rows: RowsOfTable, on: record.file.Recording, kept: record.hour.Kept, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
     let news = RowsNews.nothing()
     let added: Map<record.file.Key, u32> = Map.new()
     for run in runs {
@@ -130,7 +132,7 @@ fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [recor
             news.runs.push(.Reused(at))
             continue
         }
-        let read = try on.keys_of(record.hour.Kept.nothing(), held)
+        let read = try on.keys_of(kept, held)
         news.add(rows, run.directory.run, held.key_blocks.clone(), move read.map_err({ move refused => refused.text() }), mut added)
     }
     news

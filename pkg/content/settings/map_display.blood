@@ -99,6 +99,7 @@ pub struct MapGraphics {
     pub land_combat_markers: bool
     /// Naval combat, result and mission icons.
     pub naval_markers: bool
+    pub naval_reports: bool
     pub raid_icons: bool
     /// Capital and victory-point names and symbols.
     pub city_names: bool
@@ -176,6 +177,7 @@ impl Default for MapGraphics {
             theatre_pins: true
             land_combat_markers: true
             naval_markers: true
+            naval_reports: true
             raid_icons: true
             city_names: true
             tooltips: true
@@ -253,6 +255,7 @@ pub struct MapGraphicsOverrides {
     pub theatre_pins: Option<bool>
     pub land_combat_markers: Option<bool>
     pub naval_markers: Option<bool>
+    pub naval_reports: Option<bool>
     pub raid_icons: Option<bool>
     pub city_names: Option<bool>
     pub tooltips: Option<bool>
@@ -326,6 +329,7 @@ pub fn MapGraphicsOverrides.resolve(own: MapGraphicsOverrides, parent: MapGraphi
         theatre_pins: own.theatre_pins ?? parent.theatre_pins
         land_combat_markers: own.land_combat_markers ?? parent.land_combat_markers
         naval_markers: own.naval_markers ?? parent.naval_markers
+        naval_reports: own.naval_reports ?? parent.naval_reports
         raid_icons: own.raid_icons ?? parent.raid_icons
         city_names: own.city_names ?? parent.city_names
         tooltips: own.tooltips ?? parent.tooltips

@@ -1,7 +1,6 @@
 /// The title, the bar and the lists of divisions of a battle on land (Rust: `Bindings::land`, and the lists of `details::land`).
 namespace map.windows.land_combat
 
-const DASH: str = "—"
 /// Stands at the beginning of the warning that is taken back once the rows of the battle are there.
 priv const NOT_BOUND: str = "Combat UI: LandCombatDetails/"
 
@@ -26,16 +25,13 @@ fn Land.bind_roster(land: Land, mut out: map.windows.land_combat.host.Bindings, 
     }
     out.bind("combat_progress", .Fill(progress))
     for side in 0u64..2 {
-        let prefix = side_name(side)
-        let label = (try land.words().say("COMBAT_COMMITED_LABEL", [("COUNT", .Text(DASH))])).map_err({ move refusal => content.Refused { why: "Land combat $prefix committed label is hidden: ${refusal.why}." } })
-        out.bind("${prefix}_window/${prefix}_committed_label", .Text(label))
         let units: [u64] = if side == 0 { battle.combats[0].attackers.view_of() } else { battle.combats[0].defenders.view_of() }
         for unit in units {
             let values = land.roster_entry(mut out, unit)?
             out.entries[side].push(map.windows.land_combat.host.DivisionEntry { unit, values })
         }
     }
-    out.warnings.push("${NOT_BOUND}LandCombatDivisions/LandCombatModifiers are not bound in this recording. Commander identity/portrait/skill, division names, active-versus-reserve membership, tactics, combat widths, side strength/result tint, combat heading, effective attack/defense, modifiers, battle weather and CAS values remain empty or dash. DivisionTemplateIcons supplies icons; it does not supply individual division names. Legacy participant order is shown in the main list; commitment placement is unavailable until LandCombatDivisions is available.")
+    out.warnings.push("${NOT_BOUND}LandCombatDivisions/LandCombatModifiers are not bound in this recording. Commander identity/portrait/skill, division names, active-versus-reserve membership and counts, tactics, combat widths, side strength/result tint, combat heading, effective attack/defense, modifiers, battle weather and CAS values remain empty. DivisionTemplateIcons supplies icons; it does not supply individual division names. Legacy participant order is shown in the main list; commitment placement is unavailable until LandCombatDivisions is available.")
 }
 priv fn Land.title(land: Land, battle: Battle) -> str fails { content.Refused } {
     let .Some(is_border_war) = battle.is_border_war else { fail content.Refused { why: "no LandCombatModifiers row records whether it is a border war, so the title is undecided" } }
@@ -52,12 +48,14 @@ priv const TEMPLATE: u64 = record.derive.column_at(.Divisions, "template")
 priv fn Land.roster_entry(land: Land, mut out: map.windows.land_combat.host.Bindings, unit: u64) -> map.windows.land_combat.host.Values fails { content.Refused } {
     let frame = land.frame()
     let values = map.windows.land_combat.host.Values.new()
-    values.hide("unit_button")
     let .Some(own) = frame.spot(.Divisions, number_key(unit)) else {
-        out.withhold_in(mut values, ["unit_icon", "str_bar", "org_bar"], "Land combat division $unit: its Divisions row is missing; its icon and bars are hidden.")
+        out.withhold_in(mut values, ["unit_button", "unit_icon", "str_bar", "org_bar"], "Land combat division $unit: its Divisions row is missing; its icon and bars are hidden.")
         return values
     }
-    out.bind_in(mut values, "unit_icon", .Sprite(try land.unit_picture(unit, own.number(TEMPLATE).to_u64())))
+    let raw = own.number(ROSTER_OWNER).to_u32()
+    let owner = land.desk.links.slot(raw)
+    if owner is .None { out.refuse("Land combat division $unit: no CountryLinks row for roster owner $raw. Its picture cannot select it.") }
+    bind_unit_picture(mut out, mut values, owner, land.desk.viewer.ours, try land.unit_picture(unit, own.number(TEMPLATE).to_u64()))
     let .Some(state) = told(try map.reads.combat.condition_of(frame, unit))? else { return values }
     if frame.spot(.DivisionPanelStats, number_key(unit)) is .None {
         out.withhold_in(mut values, ["str_bar", "org_bar"], "Land combat division $unit: its DivisionPanelStats row is missing; its bars are hidden.")
@@ -71,6 +69,12 @@ priv fn Land.roster_entry(land: Land, mut out: map.windows.land_combat.host.Bind
         out.bind_in(mut values, bar, .Fill(fill))
     }
     values
+}
+/// Both lists switch the same picture between a button for the viewer's roster and an icon for everyone else.
+fn bind_unit_picture(mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, owner: Option<u32>, viewer: u32, move sprite: Result<str, content.Refused>) {
+    let (shown, hidden) = if owner == .Some(viewer) { ("unit_button", "unit_icon") } else { ("unit_icon", "unit_button") }
+    values.hide(hidden)
+    out.bind_in(mut values, shown, .Sprite(move sprite))
 }
 /// The picture of what a division is made of.
 priv fn Land.unit_picture(land: Land, unit: u64, template: u64) -> str fails { content.Refused } {
@@ -168,21 +172,20 @@ fn EntryKit.bind_side(kit: EntryKit, mut out: map.windows.land_combat.host.Bindi
     let lists = battle.lists(side)
     for reserve in 0u64..2 {
         for unit in lists[reserve] {
-            let values = map.windows.land_combat.host.Values.new()
-            let had = before.find_index({ entry => entry.unit == unit })
-            if had is .Some(at) { values = std.mem.replace(mut before[at].values, map.windows.land_combat.host.Values.new()) }
-            values.hide("unit_button")
-            if had is .None { values.hide("unit_icon") }
+            let values = if before.find_index({ entry => entry.unit == unit }) is .Some(at) {
+                std.mem.replace(mut before[at].values, map.windows.land_combat.host.Values.new())
+            } else { land.roster_entry(mut out, unit)? }
             if battle.member(side, unit) is .Some(member) { kit.entry(mut out, mut values, side, member, reserve == 0, mut undecided, mut cuts)? } else {
                 out.warnings.push("LandCombatDivisions: missing combat ${battle.id} side $side division $unit; entry values remain unknown.")
             }
             out.entries[side + 2 * reserve].push(map.windows.land_combat.host.DivisionEntry { unit, values })
         }
-        let (kind, key) = if reserve == 0 { ("committed", "COMBAT_COMMITED_LABEL") } else { ("reserves", "COMBAT_RESERVES_LABEL") }
         let is_counted = battle.details.len() > 0 || battle.members.rows.len() > 0 && land.frame().is_complete(.LandCombatDivisions)
-        let count: str = if is_counted { "${lists[reserve].len()}" } else { DASH.clone() }
-        let label = (try land.words().say(key, [("COUNT", .Text(count))])).map_err({ move refusal => content.Refused { why: "Land combat $prefix $kind label is hidden: ${refusal.why}." } })
-        out.bind("${prefix}_window/${prefix}_${kind}_label", .Text(label))
+        if is_counted {
+            let (kind, key) = if reserve == 0 { ("committed", "COMBAT_COMMITED_LABEL") } else { ("reserves", "COMBAT_RESERVES_LABEL") }
+            let label = (try land.words().say(key, [("COUNT", .Text("${lists[reserve].len()}"))])).map_err({ move refusal => content.Refused { why: "Land combat $prefix $kind label is hidden: ${refusal.why}." } })
+            out.bind("${prefix}_window/${prefix}_${kind}_label", .Text(label))
+        }
     }
 }
 priv fn EntryKit.entry(kit: EntryKit, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, side: u64, member: u64, is_committed: bool, mut undecided: Undecided, mut cuts: Cuts) fails { content.Refused } {

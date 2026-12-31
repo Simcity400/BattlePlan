@@ -101,8 +101,16 @@ priv fn place_among(asked: [(u32, u32)], key: u32) -> u64 {
     low
 }
 
-/// Changing the organisation costs influence, by a modifier of the organisation's country.
-priv const ORGANISATION_CHANGE: u32 = 0x269
+priv const ORGANISATION_CHANGE: u32 = game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_DESIGN_TEAM_CHANGE_COST
+/// The organisation window uses these country terms even before the first design is assigned.
+/// Keep them in key order. A recorded zero distinguishes an absent modifier from an older recording.
+priv const ORGANISATION_TERMS: [u32; 5] = [
+    game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_RESEARCH_BONUS
+    game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_DESIGN_TEAM_ASSIGN_COST
+    ORGANISATION_CHANGE
+    game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_MANUFACTURER_ASSIGN_COST
+    game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_TASK_CAPACITY
+]
 
 /// A design is there, or is read anew.
 fn Context.add(mut context: Context, design: Known) {
@@ -185,7 +193,7 @@ priv fn Context.take(mut context: Context, move read: CountryRead, sees_template
     }
 }
 
-/// What the content asks for, and which countries there are. A part of it that can't be read takes all of it, and then only the designs ask.
+/// The country list supplies organisation and division terms when the design definitions cannot be read.
 priv fn Context.read_content(mut context: Context, world: u64, reloads: u64, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
     if context.content_of != .Some(reloads) || context.content.is_empty() {
         // What is known of the definitions of the modifiers is of the content before.
@@ -201,7 +209,7 @@ priv fn Context.read_content(mut context: Context, world: u64, reloads: u64, mut
             context.countries[i].is_old = true
         }
     }
-    if move listed is .Ok(numbers) { if !context.content.is_empty() { for number in numbers { context.admit(number) } } }
+    if move listed is .Ok(numbers) { for number in numbers { context.admit(number) } }
 }
 priv fn Context.admit(mut context: Context, number: u32) {
     let place = context.place(number)
@@ -227,7 +235,7 @@ priv fn Context.find_old(mut context: Context, since: u32, is_anew: bool) needs 
     if !touched.is_empty() {
         for i in 0..context.countries.len() { if holds(touched, context.countries[i].own_number()) { context.countries[i].is_old = true } }
         // One that nobody has known before has come into the world.
-        if !context.content.is_empty() { for number in touched { if number <= std.u32.MAX.to_u64() { context.admit(number.to_u32()) } } }
+        for number in touched { if number <= std.u32.MAX.to_u64() { context.admit(number.to_u32()) } }
     }
     let written: Vec<u64> = []
     let is_vouched = !is_anew && TEMPLATES.touched(since, mut written)
@@ -300,9 +308,12 @@ priv const NO_VALUE: u8 = 2
 priv fn push_modifiers(country: Option<engine.memory.Country>, wanted: Wanted, content: [u32], mut spare: Spare, mut rows: Vec<record.tables.domains.economy.DesignCountryModifierRow>) needs { engine.memory.Game } {
     let height = record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT
     let explicit = wanted.asked.clone()
-    if wanted.is_listed && holds_key(content, height) && !holds_key(explicit, height) {
-        explicit.push(height)
+    if wanted.is_listed {
+        if holds_key(content, height) { explicit.push(height) }
+        for key in ORGANISATION_TERMS { explicit.push(key) }
+        for key in game.values.modifier_keys.SPECIAL_FORCES_LIMIT { explicit.push(key) }
         explicit.sort()
+        explicit.dedup()
     }
     let listed: Vec<u32> = if wanted.is_listed { content.to_vec() } else { [] }
     let .Some(owner) = country else {
@@ -314,7 +325,8 @@ priv fn push_modifiers(country: Option<engine.memory.Country>, wanted: Wanted, c
     let modifiers = owner.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset)
     engine.world.ModifierAccumulator.requested_effective_many_with_census_memo(modifiers, explicit, listed, [], mut spare.room, spare.memo) { key, value =>
         let known: Option<i64> = if value is .Ok(amount) { .Some(amount) } else { .None }
-        let goes_without_saying = known == .Some(0) && key != height && holds_key(listed, key)
+        let recorded = key == height || holds_key(ORGANISATION_TERMS, key) || holds_key(game.values.modifier_keys.SPECIAL_FORCES_LIMIT, key)
+        let goes_without_saying = known == .Some(0) && !recorded && holds_key(listed, key)
         if !goes_without_saying { rows.push(record.tables.domains.economy.DesignCountryModifierRow { country: wanted.number, modifier: key, value: known, failure: if known.is_some() { 0 } else { NO_VALUE } }) }
     }
     rows.sort_by { a, b => a.modifier.cmp(b.modifier) }

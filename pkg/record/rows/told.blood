@@ -23,7 +23,9 @@ pub struct ToldChanges {
     pub gone: Vec<u32>
     /// Every told row is new, and none stands in `changed`: the table held nothing.
     pub all_new: bool
-    scratch: std.bytes.Bytes
+    /// What the look has packed, and for each of `changed` that it has looked at the first cell of it.
+    packed: Packed
+    firsts: Vec<u64>
 }
 
 /// Every row is told as a new one.
@@ -33,12 +35,25 @@ pub fn ToldChanges.all_rows() -> ToldChanges {
     told
 }
 
-pub fn ToldChanges.new() -> ToldChanges { ToldChanges { changed: [], gone: [], all_new: false, scratch: std.bytes.Bytes.new() } }
+pub fn ToldChanges.new() -> ToldChanges { ToldChanges { changed: [], gone: [], all_new: false, packed: Packed.new(), firsts: [] } }
 
 pub fn ToldChanges.clear(mut told: ToldChanges) {
     told.changed.clear()
     told.gone.clear()
     told.all_new = false
+    told.packed.clear()
+    told.firsts.clear()
+}
+
+/// The cells of a changed row, as `put_row_cells` puts them, without packing again what the look has packed.
+fn ToldChanges.write_cells<T: Row>(told: ToldChanges, at: u64, row: T, columns: u64, mut cells: Cells) fails { record.Invalid } {
+    if at >= told.firsts.len() || cells.only_asked { return put_row_cells(row, columns, mut cells)? }
+    let until = if at + 1 < told.firsts.len() { told.firsts[at + 1] } else { told.packed.cells.len() }
+    let packed = told.packed.cells.view_of()[told.firsts[at]..until]
+    let others = columns
+    for one in packed { others &= ~(1u64 << one.column) }
+    put_row_cells(row, others, mut cells)?
+    for one in packed { cells.fill(one.column, told.packed.bytes.view_of()[one.from..one.to]) }
 }
 
 pub fn ToldChanges.is_empty(told: ToldChanges) -> bool { told.changed.is_empty() && told.gone.is_empty() && !told.all_new }
@@ -47,6 +62,12 @@ pub fn ToldChanges.is_empty(told: ToldChanges) -> bool { told.changed.is_empty()
 /// rows, and those they don't name are gone. `kept` is empty or has for each row the columns that say nothing. False when a row can't
 /// be recorded: `check_rows` and `check_all_told` say why.
 pub fn find_told<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: record.columnar.table.Table, texts: record.columnar.texts.Texts, mut told: ToldChanges) -> bool fails { record.Invalid } {
+    find_with_gaps(rows, kept, by_key, table, texts, mut told, 0)?
+}
+
+/// A journal may explicitly store an unrecorded cell in the named columns. Unlike a kept cell,
+/// that replaces any value the row had at the previous hour. The row form of the spool has no such state.
+pub fn find_with_gaps<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: record.columnar.table.Table, texts: record.columnar.texts.Texts, mut told: ToldChanges, allowed: u64) -> bool fails { record.Invalid } {
     let all = full_mask(table.columns.len())
     let bits = Row.key_bits<T>()
     let before = uint.U128.ZERO
@@ -57,7 +78,7 @@ pub fn find_told<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: r
         let key = Row.key(row)
         let asked = if kept.is_empty() { all } else { all & ~kept[i] }
         let fits = bits >= 128 || key.shr(bits).is_zero()
-        if !fits || i != 0 && !before.lt(key) || Row.unrecorded(row) & asked != 0 || (try Row.check_read(row, all)).is_err() { return false }
+        if !fits || i != 0 && !before.lt(key) || Row.unrecorded(row) & asked & ~allowed != 0 || (try Row.check_read(row, all)).is_err() { return false }
         before = key
         if told.all_new { continue }
         let slot = record.columnar.table.NONE
@@ -80,10 +101,15 @@ pub fn find_told<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: r
         if slot == record.columnar.table.NONE {
             if asked != all { fail record.Invalid { why: "a new row leaves out a column" } }
             told.changed.push(ToldRow { row: i.to_u32(), slot: NEW_ROW, columns: all })
+            told.firsts.push(told.packed.cells.len())
             continue
         }
-        let columns = Row.unlike(row, asked, table.columns, slot, texts, mut told.scratch)?
-        if columns != 0 { told.changed.push(ToldRow { row: i.to_u32(), slot: slot.to_u32(), columns }) }
+        let first = told.packed.cells.len()
+        let columns = Row.unlike(row, asked, table.columns, slot, texts, mut told.packed)?
+        if columns != 0 {
+            told.changed.push(ToldRow { row: i.to_u32(), slot: slot.to_u32(), columns })
+            told.firsts.push(first)
+        }
     }
     if by_key is .Some(by_key) { for i in next..by_key.len() { told.gone.push(by_key[i]) } }
     true
@@ -93,16 +119,18 @@ pub fn find_told<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: r
 pub fn push_told<T: Row>(rows: [T], told: ToldChanges, mut batch: record.columnar.writer.Batch, mut cells: Cells) fails { record.Invalid } {
     let all = std.u64.MAX
     batch.make_room(if told.all_new { rows.len() } else { told.changed.len() })
-    if told.all_new { for row in rows { push_told_row(row, NEW_ROW, all, mut batch, mut cells)? } }
-    for change in told.changed {
-        push_told_row(rows[change.row.to_u64()], change.slot, change.columns, mut batch, mut cells)?
+    if told.all_new { for row in rows {
+        cells.clear()
+        put_row_cells(row, all, mut cells)?
+        batch.push_at(NEW_ROW, Row.key(row), cells)?
+    } }
+    for at in 0..told.changed.len() {
+        let change = told.changed[at]
+        let row = rows[change.row.to_u64()]
+        cells.clear()
+        told.write_cells(at, row, change.columns, mut cells)?
+        batch.push_at(change.slot, Row.key(row), cells)?
     }
-}
-
-priv fn push_told_row<T: Row>(row: T, slot: u32, columns: u64, mut batch: record.columnar.writer.Batch, mut cells: Cells) fails { record.Invalid } {
-    cells.clear()
-    put_row_cells(row, columns, mut cells)?
-    batch.push_at(slot, Row.key(row), cells)?
 }
 
 /// Writes the changes as a frame of the spool holds them: the changed columns of each changed row, a number as the distance from the
@@ -130,7 +158,7 @@ pub fn put_told<T: Row>(rows: [T], told: ToldChanges, table: record.columnar.tab
             }
         }
         cells.clear()
-        put_row_cells(row, change.columns, mut cells)?
+        if told.all_new { put_row_cells(row, change.columns, mut cells)? } else { told.write_cells(i, row, change.columns, mut cells)? }
         put_changed_row<T>(key, last, change.columns, kinds, cells, past, mut out)?
         last = key
     }

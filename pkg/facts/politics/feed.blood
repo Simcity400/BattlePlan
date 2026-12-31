@@ -120,6 +120,28 @@ pub fn feed_kind(answer: facts.kit.Answer, row: u64) -> (str, Option<str>) {
     let .Some(named) = kind_of_event(kind.to_u8()) else { return ("", .None) }
     (named.0, .Some(named.1))
 }
+/// The rows of a page whose texts a feed says, with those below them. News go to a hundred countries and more, a row each, and the feed tells them once: in the words of the first row, of the first that names its
+/// country, and of the countries `seen_by`, through whose eyes somebody reads them. Of the others it only says which countries they are, and working out their texts takes longer than all else on the page.
+pub fn feed_rows_told(page: facts.kit.Page, seen_by: [u32]) -> Vec<u32> {
+    let rows: Vec<u32> = []
+    let (moment, has_country): (Option<u64>, bool) = (.None, false)
+    for row in page.rows {
+        let place = row.first.to_u64()
+        if feed_kind(page.answer, place).0 == FEED_SWITCHES[1].word {
+            let country = page.answer.figure(ACTOR_FIGURE, place).figure()
+            let is_first = moment != .Some(row.position)
+            if is_first { moment = .Some(row.position); has_country = false }
+            let names_country = country is .Some(_) && !has_country
+            if names_country { has_country = true }
+            let is_chosen = if country is .Some(own) && (try own.trunc().to_i64()) is .Ok(number) { std.slice.any(seen_by, { slot => slot.to_i64() == number }) } else { false }
+            if !is_first && !names_country && !is_chosen { continue }
+        }
+        for at in place..place + std.num.max(row.count.to_u64(), 1) { rows.push(at.to_u32()) }
+    }
+    rows
+}
+/// Who did it, among the figures of a row.
+priv const ACTOR_FIGURE: u64 = 1
 /// The text of a row, or nothing when it is made from the game's files (`feed_word`).
 pub fn feed_text(answer: facts.kit.Answer, row: u64) -> Option<value.Value<value.Text>> {
     let at = row * FEED_IDS + 1

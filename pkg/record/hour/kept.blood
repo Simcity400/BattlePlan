@@ -43,6 +43,8 @@ priv const SHARE: u64 = 4
 
 pub fn Kept.nothing() -> Kept { Kept { keys: record.file.Shelf.empty(), columns: [] } }
 
+/// Whether no column is held, of whatever hours.
+pub fn Kept.holds_nothing(kept: Kept) -> bool { kept.columns.is_empty() }
 /// Whether the section of a table's keys is already held.
 pub fn Kept.has_key_section(kept: Kept, extent: record.file.Extent) -> bool { kept.keys.holds(extent) }
 
@@ -69,6 +71,13 @@ pub fn Kept.of_hours(on: record.file.Recording, columns: [record.file.Column], h
 /// The keys of these tables in the runs with these numbers and no cell, for whoever looks at them again and again.
 pub fn Kept.of_keys(on: record.file.Recording, tables: [record.file.TableId], runs: [u32]) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
     Kept { keys: keys_shelf(on, tables, runs), columns: [] }
+}
+/// Of the keys of these tables in these runs only the packs that several blocks lie in, for whoever reads them all, each table by itself: a pack is unpacked once and not for each of its tables. What it is not in here the
+/// reader takes from the file.
+pub fn Kept.of_shared_keys(on: record.file.Recording, tables: [record.file.TableId], runs: [u32]) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+    let packs: Vec<record.file.Extent> = []
+    for run in runs { if on.run(run) is .Some(own) { for table in tables { if own.directory.table(table) is .Some(held) { for block in held.key_blocks { if block.section.slot is .Some(_) { packs.push(block.section.extent) } } } } } }
+    Kept { keys: on.container.shelf(move packs), columns: [] }
 }
 fn keys_shelf(on: record.file.Recording, tables: [record.file.TableId], runs: [u32]) -> record.file.Shelf needs { record.file.Reading, std.tasks.Tasks } {
     let keys: Vec<record.file.Extent> = []
@@ -242,6 +251,34 @@ fn Kept.era_for(kept: Kept, run: u32, column: record.file.Column, place: record.
     }
     .None
 }
+
+/// Where the column of a run is held at an hour, for `Kept.take_on`. Nothing where it is not, or where the file has the run in another place by now.
+pub fn Kept.held_at(kept: Kept, on: record.file.Recording, run: u32, column: record.file.Column, hour: i32) -> Option<(u64, u64)> {
+    let at = kept.find(run, column)?
+    let eras: view Vec<record.held.Era> = kept.columns[at].eras
+    // Where one epoch closes and the next opens, both answer: the later one.
+    let past = std.slice.partition_point(eras, { era => era.first <= hour })
+    if past == 0 || eras[past - 1].last < hour || !eras[past - 1].is_open() || !on.container.runs.contains(kept.columns[at].run) { return .None }
+    .Some((at, past - 1))
+}
+/// Whether the era at this place tells every change up to `through`.
+fn Kept.tells_through(kept: Kept, at: EraPlace, through: i32) -> bool {
+    let era: view record.held.Era = kept.columns[at.column].eras[at.era]
+    era.is_open() && !era.is_by_row() && through <= era.last
+}
+/// Tells a collector the changes that such an era has behind an hour and up to another.
+fn Kept.tell_changes(kept: Kept, at: EraPlace, after: i32, through: i32, mut collector: Collector) {
+    let era: view record.held.Era = kept.columns[at.column].eras[at.era]
+    let (hours, rows, codes, text): (Vec<i32>, Vec<u32>, Vec<u32>, Vec<u8>) = ([], [], [], [])
+    let _ = era.changes_between(after, through, std.u64.MAX, mut hours, mut rows, mut codes)
+    for i in 0..rows.len() {
+        let code = codes[i].to_u64()
+        let state = era.book.state(code)
+        if collector.start.kind == .Bytes && state == .Value { collector.push_bytes(rows[i].to_u64(), hours[i], era.book.bytes(code, mut text)) } else { collector.push(rows[i].to_u64(), hours[i], state, era.book.number(code)) }
+    }
+}
+/// Takes a plane with all rows of such a column to that hour, as `Era.take_on`. Reads nothing.
+pub fn Kept.take_on(kept: Kept, at: (u64, u64), hour: i32, mut plane: record.file.Plane, mut room: record.held.StepRoom) -> bool fails { record.file.Refused } { kept.columns[at.0].eras[at.1].take_on(hour, mut plane, mut room)? }
 
 fn Kept.plane(kept: Kept, at: EraPlace, kind: record.file.ColumnKind, hour: i32, listed: Option<Vec<u32>>, mut codes: Vec<u16>) -> record.file.Plane fails { record.file.Refused } { kept.columns[at.column].eras[at.era].plane(kind, hour, listed, mut codes)? }
 

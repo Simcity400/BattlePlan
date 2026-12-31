@@ -45,7 +45,7 @@ fn Facts.say(facts: Facts, key: str, arguments: [(str, content.texts.localisatio
 /// The state's name for a text that needs it.
 fn Facts.state_name(facts: Facts) -> str fails { content.Refused } { read_of(facts.name)?.to_owned() }
 /// The strategic region that the province lies in.
-fn Facts.area(facts: Facts) -> u32 fails { content.Refused } { map.cards.present(map.windows.naval_combat.region_of(facts.desk.world, facts.province.id), "province ${facts.province.id} has no strategic region")? }
+fn Facts.area(facts: Facts) -> u32 fails { content.Refused } { map.cards.present(facts.desk.region_of(facts.province.id), "province ${facts.province.id} has no strategic region")? }
 /// The provinces of the state, as the files list them.
 fn Facts.members(facts: Facts) -> [u32] from { facts } fails { content.Refused } {
     let .Some(own) = facts.desk.world.basis().states.get(facts.state.id) else { fail map.cards.refused("state ${facts.state.id} has no provinces in the content") }
@@ -61,10 +61,11 @@ priv fn land_of(desk: map.windows.land_combat.host.Desk, province: u32) -> Optio
 
 /// The window of a state, opened by a click on one of its provinces (Rust: `state_view::bind`).
 pub fn bind_state(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, province: u32) {
-    let .Some(sheet) = Sheet.of(desk.world.interface(), STATE_WINDOW) else {
+    let .Some(window) = declared(desk.world.interface(), STATE_WINDOW) else {
         out.refuse("state view window is absent from the recorded content stack")
         return
     }
+    let sheet = Sheet.of(window)
     seed(mut out, desk, sheet, "state view text key is not UTF-8", "", { _ => .None })
     let row = try state_row(desk, province)
     let name: Result<str, content.Refused> = match row { .Ok(own) => try state_name(desk, own), .Err(refusal) => .Err(refusal.clone()) }

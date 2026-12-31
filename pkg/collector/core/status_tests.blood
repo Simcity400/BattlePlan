@@ -2,15 +2,36 @@ namespace collector.core
 
 test "before the first capture the status says what is being done, in Rust's fields" {
     let build = Build { recognised: true, warning: .None, withheld: [WithheldPart { part: "a part", reason: "a reason" }] }
+    let build_json = std.json.encode(build)
     let tail = "\"hours\":0,\"build\":{\"recognised\":true,\"warning\":null,\"withheld\":[{\"part\":\"a part\",\"reason\":\"a reason\"}]}}"
-    let early = EarlyStatus { state: "preparing campaign history", session: 7, campaign: .Some("21b7cc84-3028-4f65-8e0d-adf2f37ca1a6"), hours: 0, build }
-    assert std.json.encode(early) == "{\"state\":\"preparing campaign history\",\"session\":7,\"campaign\":\"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6\",$tail"
-    early.campaign = .None
-    early.state = "starting"
-    assert std.json.encode(early) == "{\"state\":\"starting\",\"session\":7,$tail"
+    assert early_status_json("preparing campaign history", 7, .Some("21b7cc84-3028-4f65-8e0d-adf2f37ca1a6"), build_json) == "{\"state\":\"preparing campaign history\",\"session\":7,\"campaign\":\"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6\",$tail"
+    assert early_status_json("starting", 7, .None, build_json) == "{\"state\":\"starting\",\"session\":7,$tail"
 }
 
 test "ticks become nanoseconds, however long the game runs" {
     assert in_ns(25_000_000, 10_000_000) == 2_500_000_000 && in_ns(7, 0) == 0
     assert in_ns(10_000_000 * 86_400 * 365, 10_000_000) == 31_536_000_000_000_000
+}
+
+test "hours lost to a save load do not count as dropped frames" {
+    assert dropped_frames_of(Account { ended: 10, written: 8, lost: 2, lost_to_load: 2 }) == 0
+    assert dropped_frames_of(Account { ended: 10, written: 5, lost: 5, lost_to_load: 2 }) == 3
+    assert dropped_frames_of(Account { ended: 10, written: 9, lost: 1, lost_to_load: 3 }) == 0
+}
+
+test "cached build JSON and indexed command refusal avoid cloning and re-encoding unknown-build losses" {
+    let withheld: Vec<WithheldPart> = []
+    for i in 0u64..3496 {
+        withheld.push(WithheldPart { part: "Table$i.column_$i", reason: "the reader cannot distinguish this column's inputs in an unknown build" })
+    }
+    withheld.push(WithheldPart { part: COMMANDS, reason: "command base type missing" })
+    let build = Build { recognised: false, warning: .Some("Unrecognised game build"), withheld }
+    let expected_build_json = std.json.encode(build)
+    let known = known_of(Identity { session: 7, process_start: 1 }, build, 10_000_000, "/tmp")
+    assert known.build_json == expected_build_json
+    assert known.commands_withheld == .Some("player command table withheld: command base type missing")
+    let cached = early_status_json("preparing campaign history", 7, .None, known.build_json.clone())
+    assert cached == early_status_json("preparing campaign history", 7, .None, expected_build_json)
+    assert why_deaf_known(7, "player_commands", [], known.commands_withheld.clone()) == .Some("player command table withheld: command base type missing")
+    assert why_deaf_known(7, "hourly", [], known.commands_withheld.clone()) is .None
 }

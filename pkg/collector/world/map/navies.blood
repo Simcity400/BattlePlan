@@ -6,11 +6,14 @@ pub struct Navies {
     priv game: u64
     priv countries: Vec<engine.memory.Country>
     priv rosters: Vec<Vec<u64>>
+    priv was_reset: bool = false
 }
 pub fn Navies.new() -> Navies { Navies { game: 0, countries: [], rosters: [] } }
 pub fn Navies.countries(navies: Navies) -> [engine.memory.Country] from { navies } { navies.countries.view_of() }
 /// Where the fleets of a country lie, by its place in `countries`.
 pub fn Navies.fleets(navies: Navies, country: u64) -> [u64] from { navies } { navies.rosters[country].view_of() }
+/// Whether the last `look` forgot the picture because the game or its list of countries changed.
+pub fn Navies.was_reset(navies: Navies) -> bool { navies.was_reset }
 
 /// The key of the piece. A picture that has it keeps its other pieces under addresses of the game, which are never 1.
 priv const ROSTERS: u64 = 1
@@ -18,6 +21,7 @@ priv const NO_ROSTER: u32 = 1
 
 /// Behind the closed gate, and before anything else is asked of the picture. True when a fleet came or went, or when nothing that was kept stands any more: then the picture has been forgotten.
 pub fn Navies.look(mut navies: Navies, mut picture: collector.raw.Picture, game: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    navies.was_reset = false
     let countries: Vec<engine.memory.Country> = []
     let reader = engine.country.CountryReader.new(game)?
     for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { countries.push(country) } }
@@ -26,6 +30,7 @@ pub fn Navies.look(mut navies: Navies, mut picture: collector.raw.Picture, game:
         picture.forget()
         navies.game = game
         navies.countries = move countries
+        navies.was_reset = true
     }
     let read: Option<Vec<Vec<u64>>> = look_at_rosters(mut picture, navies.countries)?
     if move read is .Some(found) {

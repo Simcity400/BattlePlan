@@ -46,7 +46,13 @@ struct Design {
     /// The equipment's slots, each with the name of its picture.
     slots: Vec<(str, str)>
     modules: Modules
+    fitting: Fitting = Fitting { equipment: 0, slots: [], now: .None }
+    /// The game's own reasons why a modular design cannot be saved.
+    invalid: str = ""
+    meets_requirements: bool = false
     deltas: Vec<(u32, Vec<(u64, i64)>)>
+    mission_exclusions: Vec<(str, u32)>
+    overweight: u32
     levels: Levels
     stats: Stats
     figures: Option<Figures>
@@ -63,6 +69,8 @@ struct Design {
 
     // What was changed
     edit: Edit
+    /// Prices start from the selected copy. The persisted edit is still relative to the recording.
+    paid: Edit = Edit.default()
     tried: Option<Tried>
     compared: Vec<Compared>
     /// The company that is no change.
@@ -74,12 +82,12 @@ struct Design {
     /// Where the buttons beside a level lead, down and up.
     steps: std.BTreeMap<str, Step>
     unlocked: Option<Result<Vec<str>, str>>
-    /// What the button for newer modules leads to.
-    newer: Option<Result<Option<str>, str>>
+    /// Whether an upgrade is available for the button to show.
+    newer: Option<Result<bool, str>>
     /// Why the changed design can't be worked out.
     refusal: Option<str>
 }
-struct Step { down: Option<str>, up: Result<str, str> }
+struct Step { down: Option<map.windows.host.Press>, up: Result<map.windows.host.Press, str> }
 
 /// Things that were worked out once and serve every change of the design.
 struct Kept {
@@ -171,6 +179,7 @@ fn Site.recorded(site: Site, mut kept_: Kept) -> Design {
     let stats = site.recorded_stats(mut warnings)
     let modules = site.recorded_modules(mut warnings)
     let levels = site.recorded_levels(mut warnings)
+    let mission_exclusions: Vec<(str, u32)> = []
     let equipment: view content.names.equipment.Equipment = database.equipment[hour.at]
     let slots: Vec<(str, str)> = []
     for at in 0..equipment.module_slots.len() {
@@ -180,6 +189,13 @@ fn Site.recorded(site: Site, mut kept_: Kept) -> Design {
     let (manpower, resources): (Option<i32>, Option<Vec<ResourceNeed>>) = (.None, .None)
     let (group, niche, automatic): (Option<str>, Option<i32>, Option<bool>) = (.None, .None, .None)
     if hour.state() is .Some(state) {
+        for excluded in state.module_mission_exclusions {
+            if site.word(excluded.module_token) is .Some(name) {
+                mission_exclusions.push((name, excluded.mask))
+            } else {
+                warnings.push("Not recorded: excluded mission module ${excluded.module_token} is not spelled in LexicalTokens.")
+            }
+        }
         manpower = .Some(state.manpower)
         niche = .Some(std.num.max(state.role_icon_index, 1))
         automatic = .Some(state.auto_upgraded != 0)
@@ -193,7 +209,6 @@ fn Site.recorded(site: Site, mut kept_: Kept) -> Design {
         }
         resources = .Some(needs)
     }
-    if group is .Some(name) && site.given.files.ship_names.get_cloned(std.text.ascii_lower_str(name)) is .Some(text) { group = .Some(text) }
     let unit: Option<Result<UnitPart, str>> = .None
     let figures: Option<Figures> = .None
     if hour.kind.is_modular() {
@@ -212,7 +227,7 @@ fn Site.recorded(site: Site, mut kept_: Kept) -> Design {
     Design {
         key: hour.key.clone(), at: hour.at, archetype: hour.archetype.clone(), categories: row.classifier_flags, air_frame: air_frame_of(database, hour.key, hour.at)
         name: readable(row.display_name) ?? "", suffix: readable(row.variant_name) ?? "", shows_version: row.append_variant_name != 0, is_automatic: automatic, names_group: group, niche
-        company: site.recorded_company(), teams: .None, renewable: .Ok(.None), slots, modules, deltas: if hour.state() is .Some(_) { ask.deltas() } else { [] }, levels
+        company: site.recorded_company(), teams: .None, renewable: .Ok(.None), slots, modules, deltas: ask.deltas(mut warnings), mission_exclusions, overweight: ask.overweight_missions(), levels
         build_cost: stats.lane(record.tables.domains.economy.VariantStatsRow.BUILD_COST_IC), stats, figures, manpower, conversion: .None, resources, unit
         sources: .Err("The design's stat sources have not been worked out"), naval: .None, save: .Ok(0), upgrade_save: .None, warnings
         edit: Edit.default(), tried: .None, compared: [], unchanged_team: .None, recorded: std.BTreeMap.new(), recorded_levels: std.BTreeMap.new(), original: site.original_stats()
@@ -330,18 +345,19 @@ fn Design.module_in(design: Design, slot: str) -> Option<str> { design.edit.modu
 // With the changes
 
 /// The design with the changes of `edit`. `with_teams`: the companies are listed or changed, so all of them are worked out.
-fn Site.edited(site: Site, recorded: Design, edit: Edit, with_teams: bool, unlocked_only: bool, mut kept_: Kept) -> Design {
+fn Site.edited(site: Site, recorded: Design, edit: Edit, paid: Edit, with_teams: bool, unlocked_only: bool, mut kept_: Kept) -> Design {
     let (hour, database, kind) = (site.hour, site.database, site.hour.kind)
     let design = recorded.clone()
     let is_licensed = hour.design.origin_link != 0
     design.edit = edit.clone()
+    design.paid = paid.clone()
     design.recorded = design.modules.fit()
     if design.levels is .Known { entries, unspelled } {
         let changed: Vec<(str, Option<u8>)> = []
         for (key, level) in entries {
             let name = std.text.ascii_lower_str(key)
             if level is .Some(own) { design.recorded_levels.insert(name.clone(), own) }
-            changed.push((key.clone(), if edit.levels.get_cloned(name) is .Some(own) { .Some(own) } else { level }))
+            changed.push((key.clone(), edit.level(name, level)))
         }
         design.levels = .Known { entries: changed, unspelled: unspelled.clone() }
     }
@@ -397,11 +413,101 @@ fn Site.edited(site: Site, recorded: Design, edit: Edit, with_teams: bool, unloc
             design.refusal = .Some(why.clone())
         }
     }
-    if design.edit.pick is .Some(_) && unlocked_only { design.unlocked = .Some(kept(try site.unlocked_modules())) }
+    if unlocked_only && (design.edit.pick is .Some(_) || kind == .Tank && design.edit.is_role_list_open) {
+        design.unlocked = .Some(kept(try site.unlocked_modules()))
+    }
+    if kind.is_modular() { site.validate_design(mut design, mut kept_.allowances) }
     if kind.is_modular() && !is_licensed && design.edit.pick is .None && design.edit.menu is .None && !design.edit.is_role_list_open { design.newer = .Some(kept(try site.newer_modules(design))) }
     site.set_steps(mut design, unlocked_only)
     if kind == .Ship { design.naval = .Some(site.seaworthy(design)) }
     design
+}
+
+/// The game compares absolute weight and thrust. Each mission group can
+/// override either value, independently of the no-mission group in the table.
+fn UnitAsk.overweight_missions(ask: UnitAsk) -> u32 {
+    let .Some(lanes) = ask.lanes else { return 0 }
+    let weight_lane = record.tables.domains.economy.VariantStatsRow.WEIGHT
+    let thrust_lane = record.tables.domains.economy.VariantStatsRow.THRUST
+    let .Some(weight) = lanes[weight_lane] else { return 0 }
+    let .Some(thrust) = lanes[thrust_lane] else { return 0 }
+    let mask: u32 = 0
+    for (missions, values) in ask.missions {
+        if missions == 0 { continue }
+        let (load, power) = (weight, thrust)
+        for (stat, amount) in values {
+            if stat == record.tables.domains.economy.VariantStatsRow.LANE_STATS[weight_lane].to_u64() { load = amount }
+            if stat == record.tables.domains.economy.VariantStatsRow.LANE_STATS[thrust_lane].to_u64() { power = amount }
+        }
+        if load > power { mask = mask | missions }
+    }
+    mask
+}
+
+fn slow_tank(texts: content.texts.localisation.Localisation, speed: i64, minimum: i64) -> Option<str> {
+    if speed >= minimum { return .None }
+    let limit = stat_text(texts, "STAT_COMMON_MAXIMUM_SPEED_VALUE", .Some(minimum)) ?? fixed5(minimum, 1)
+    .Some(said(texts, "EQUIPMENT_DESIGNER_BELOW_MINIMUM_SPEED", [("SPEED", .Text(limit))]))
+}
+
+priv fn Site.performance_problem(site: Site, design: Design) -> Option<str> fails { content.Refused } {
+    let texts = site.given.given.texts
+    if design.categories & game.values.native.equipment_type.TANK_MASK != 0 {
+        let .Some(speed) = design.stats.lane(record.tables.domains.economy.VariantStatsRow.MAXIMUM_SPEED) else { fail refused(design.stats.gap.clone()) }
+        return slow_tank(texts, speed, site.fixed("NMilitary", "SLOWEST_SPEED")?)
+    }
+    if design.categories & game.values.native.equipment_type.PLANE_MASK == 0 { return .None }
+    let .Some(weight) = design.stats.lane(record.tables.domains.economy.VariantStatsRow.WEIGHT) else { fail refused(design.stats.gap.clone()) }
+    let .Some(thrust) = design.stats.lane(record.tables.domains.economy.VariantStatsRow.THRUST) else { fail refused(design.stats.gap.clone()) }
+    if weight > thrust { return .Some(text_or_key(texts, "EQUIPMENT_DESIGNER_WEIGHT_EXCEEDS_THRUST")) }
+    if design.overweight == 0 { return .None }
+    let out = ""
+    for (name, mask) in site.active_missions(design)? {
+        if mask & design.overweight == 0 { continue }
+        if out.is_empty() { out = text_or_key(texts, "EQUIPMENT_DESIGNER_WEIGHT_EXCEEDS_THRUST_FOR_MISSIONS") }
+        out.push("\n   - ")
+        out.push(coloured("Y", mission_name(texts, name)))
+    }
+    non_empty(.Some(out))
+}
+
+/// Check what is actually fitted once per edit. An unreadable slot cannot be
+/// reported as empty, even if the equipment requires a module there.
+priv fn Site.validate_design(site: Site, mut design: Design, mut known_: content.names.equipment.KnownAllowances) {
+    design.fitting = Fitting { equipment: design.at, slots: [(slot.clone(), design.module_in(slot)) for (slot, _) in design.slots], now: .None }
+    let .Known { slots, unplaced: .None } = design.modules else { return }
+    let incomplete = false
+    slots.for_each { _, held => if held is .Unknown(_) { incomplete = true } }
+    if incomplete { return }
+    let checked = try design.fitting.judged(site.database, .None, mut known_)
+    if checked is .Err(why) {
+        design.warnings.push("The design's module requirements could not be checked: ${why.why}")
+        return
+    }
+    let texts = site.given.given.texts
+    let issues = ""
+    let forbidden = site.forbidden_tank_role(design)
+    if forbidden {
+        let key = role_key(texts, site.words(), design.categories, design.archetype)
+        issues = said(texts, "ILLEGAL_EQUIPMENT_CATEGORY", [("ROLE", .Text(text_or_key(texts, key)))])
+    }
+    let performance = try site.performance_problem(design)
+    match performance {
+        .Ok(.Some(problem)) => {
+            ensure_line_ends(mut issues, 2)
+            issues.push(problem)
+        }
+        .Ok(.None) => ()
+        .Err(why) => {
+            design.warnings.push("The design's performance requirements could not be checked: ${why.why}")
+        }
+    }
+    if checked is .Ok(problems) {
+        design.meets_requirements = !forbidden && problems.is_empty() && performance is .Ok(.None)
+        site.speaker().push_problems(mut issues, problems)
+        design.fitting.now = .Some(problems.clone())
+    }
+    design.invalid = without_line_ends(issues)
 }
 
 /// The categories of a design after its changes: a tank takes the chosen role, a plane the one that its first weapon gives it.
@@ -631,7 +737,9 @@ priv fn Site.apply(site: Site, mut design: Design, made: Ingredients, archetype_
     for index in 0..summed.stats.len() { ask.cache.push((index, summed.stats[index])) }
     let fitted: Vec<str> = [own.1.clone() for own in made.slots]
     for token in kept_.numbers_of(site, fitted) { if token is .Some(own) && own != 0 { ask.modules.push(own) } }
-    design.deltas = ask.deltas()
+    design.deltas = ask.deltas(mut design.warnings)
+    design.mission_exclusions = summed.excluded.clone()
+    design.overweight = ask.overweight_missions()
     if hour.units is .Err(why) {
         design.figures = .None
         design.unit = .Some(.Err("the sub-unit the design fits, from sub-units missing at this hour ($why)"))
@@ -681,7 +789,7 @@ priv fn Site.save_cost_of(site: Site, design: Design, archetype_token: u32, mut 
         let slot = std.text.from_utf8_lossy(name)
         let before = design.recorded.get_cloned(slot)
         if unknown is .Some(why) && before is .None && !unresolved.contains(slot) { unresolved.insert(slot.clone(), why.clone()) }
-        slots.push((slot.clone(), before.clone(), design.edit.module(slot, before)))
+        slots.push((slot.clone(), design.paid.module(slot, before), design.edit.module(slot, before)))
     }
     let (upgrades, upgrades_missing): (Vec<(str, Option<u8>, Option<u8>)>, Option<str>) = ([], .None)
     match design.levels {
@@ -690,7 +798,7 @@ priv fn Site.save_cost_of(site: Site, design: Design, archetype_token: u32, mut 
             upgrades_missing = unspelled.clone()
             for (key, level) in entries {
                 let name = std.text.ascii_lower_str(key)
-                upgrades.push((name.clone(), design.recorded_levels.get_cloned(name), level))
+                upgrades.push((name.clone(), design.paid.level(name, design.recorded_levels.get_cloned(name)), level))
             }
         }
     }
@@ -705,7 +813,7 @@ priv fn Site.save_cost_of(site: Site, design: Design, archetype_token: u32, mut 
         }
         for (name, _, _) in upgrades { proof.key(name)? }
     }
-    let saving = Saving { slots, unresolved, upgrades, upgrades_missing, changes_levels: !design.edit.levels.is_empty(), is_licensed, category: design.categories, archetype }
+    let saving = Saving { slots, unresolved, upgrades, upgrades_missing, changes_levels: design.edit.levels != design.paid.levels, is_licensed, category: design.categories, archetype }
     let token: Option<u32> = .None
     if (try equipment.name_str()) is .Ok(name) { token = if site.word(hour.design.equipment_token) is .Some(word) && std.text.eq_ignore_ascii_case(word, name) { .Some(hour.design.equipment_token) } else { kept_.numbers_of(site, [name])[0] } }
     let costs = Costs { site, equipment: [token, if archetype_token != 0 { .Some(archetype_token) } else { .None }] }
@@ -716,10 +824,13 @@ priv fn Site.save_cost_of(site: Site, design: Design, archetype_token: u32, mut 
 }
 priv fn Site.save_with_company(site: Site, design: Design, saving: Saving, costs: Costs) -> i64 fails { content.Refused } {
     let change: Result<i64, str> = .Ok(0)
-    if design.edit.team is .Some(id) {
+    let previous = design.paid.team
+    if previous == design.unchanged_team { previous = .None }
+    if design.edit.team != previous {
+        let .Some(state) = site.hour.state() else { fail refused("Missing original design team") }
+        let id = design.edit.team ?? state.design_team
         if id == 0 {
-            let .Some(state) = site.hour.state() else { fail refused("Missing original design team") }
-            let terms = site.terms_of(state.design_team, design.key, { _ => true })?
+            let terms = site.terms_of(previous ?? state.design_team, design.key, { _ => true })?
             change = terms.change_xp.clone()
         } else {
             let at = selected(design, id)?
@@ -730,7 +841,7 @@ priv fn Site.save_with_company(site: Site, design: Design, saving: Saving, costs
 }
 
 /// The modules that the country knows: recorded by themselves, or in older recordings out of its technologies and what its designs have.
-priv fn Site.unlocked_modules(site: Site) -> Vec<str> fails { content.Refused } {
+fn Site.unlocked_modules(site: Site) -> Vec<str> fails { content.Refused } {
     let numbers: Vec<u32> = match site.hour.links { .Ok(own) => own.clone(), .Err(why) => fail refused(why) }
     let row = site.known_modules(numbers) catch { content.Refused { why } => fail refused("The country's unlocked modules are missing at this hour: $why") }
     if row is .Some(own) {
@@ -760,7 +871,8 @@ priv fn Site.unlocked_modules(site: Site) -> Vec<str> fails { content.Refused } 
     for module in fitted { if module.definition_active != 0 && own.contains(module.variant) && site.word(module.definition_token) is .Some(name) && seen.insert(std.text.ascii_lower_str(name)) { out.push(std.text.ascii_lower_str(name)) } }
     out
 }
-/// None: this recording doesn't list them, or lists none for the country.
+/// Only recordings made before the table existed reconstruct unlocks. A missing
+/// country in a complete table says nothing about what it has unlocked.
 priv fn Site.known_modules(site: Site, numbers: [u32]) -> Option<record.tables.domains.economy.CountryEquipmentModuleRow> fails { content.Refused } {
     let .Some(held) = site.given.frame.table(.CountryEquipmentModules) else { fail refused(record.derive.NOT_SELECTED) }
     match held.stand {
@@ -769,33 +881,49 @@ priv fn Site.known_modules(site: Site, numbers: [u32]) -> Option<record.tables.d
         .Unavailable { reason } => if reason.ends_with(record.tables.NOT_IN_SESSION) { return .None } else { fail refused(reason.clone()) }
         .Complete => ()
     }
+    let creator = site.hour.design.creator_link
+    let alias: Option<record.tables.domains.economy.CountryEquipmentModuleRow> = .None
+    let exact: Option<record.tables.domains.economy.CountryEquipmentModuleRow> = site.given.frame.find_by(creator.to_u64()) catch { record.Invalid { why } => fail refused(why) }
+    if exact is .Some(_) { return exact }
     for number in numbers {
+        if number == creator { continue }
         let found: Option<record.tables.domains.economy.CountryEquipmentModuleRow> = site.given.frame.find_by(number.to_u64()) catch { record.Invalid { why } => fail refused(why) }
-        if found is .Some(_) { return found }
+        if found is .None { continue }
+        if alias is .Some(_) { fail refused("more than one country has module rows for link $creator") }
+        alias = found
     }
-    .None
+    if alias is .None { fail refused("no module row for country link $creator") }
+    alias
 }
-/// The design with the newest module of each line that it has an older one of. None: it has the newest of all.
-priv fn Site.newer_modules(site: Site, design: Design) -> Option<str> fails { content.Refused } {
+fn Fitting.can_upgrade(fitting: Fitting, database: content.names.equipment.Database, slot: str, rule: content.names.equipment.ModuleSlot, candidates: [str]) -> bool {
+    let choices = fitting.choices_in(database, slot, rule, true)
+    !fitting.available(database, slot, choices, candidates).is_empty()
+}
+/// A button can light up without constructing an edited design.
+priv fn Site.newer_modules(site: Site, design: Design) -> bool fails { content.Refused } {
     let numbers: Vec<u32> = match site.hour.links { .Ok(own) => own.clone(), .Err(why) => fail refused(why) }
     let found = site.known_modules(numbers)?
     let .Some(row) = found else { fail refused("No module list for this country at this hour") }
-    let better: Map<str, str> = Map.new()
+    let better: Map<str, Vec<str>> = Map.new()
     for token in row.newest {
         let .Some(word) = site.word(token) else { fail refused("Unknown module token $token") }
         let name = std.text.ascii_lower_str(word)
         if site.database.module_design(name) is .None { fail refused("Unknown module $name") }
         for parent in ancestors(site.database, name) {
             let old = std.text.ascii_lower_str(parent)
-            if !better.contains(old) { better.insert(old, name.clone()) }
+            let upgrades = better.get_cloned(old) ?? []
+            upgrades.push(name.clone())
+            better.insert(old, upgrades)
         }
     }
-    let edit = design.edit.clone()
-    let equipment: view content.names.equipment.Equipment = site.database.equipment[design.at]
-    design.modules.fit().for_each { slot, current =>
-        if better.get_cloned(std.text.ascii_lower_str(current)) is .Some(name) && slot_rule(equipment, slot) is .Some(rule) && site.database.module_design(name) is .Some(module) && is_allowed(rule, module.category) { edit = edit.fitting(slot, .Some(name), design.recorded.get_cloned(slot)) }
+    let equipment: view content.names.equipment.Equipment = site.database.equipment[site.hour.at]
+    let fitting: view Fitting = design.fitting
+    for (slot, held) in fitting.slots {
+        let .Some(current) = held else { continue }
+        let .Some(candidates) = better.get_cloned(std.text.ascii_lower_str(current)) else { continue }
+        if slot_rule(equipment, slot) is .Some(rule) && fitting.can_upgrade(site.database, slot, rule, candidates) { return true }
     }
-    if edit == design.edit { .None } else { .Some(edit.text()) }
+    false
 }
 /// Where the buttons beside the levels lead. The older designers can't take back what was recorded.
 priv fn Site.set_steps(site: Site, mut design: Design, unlocked_only: bool) {
@@ -805,10 +933,34 @@ priv fn Site.set_steps(site: Site, mut design: Design, unlocked_only: bool) {
         let .Some(own) = level else { continue }
         let name = std.text.ascii_lower_str(key)
         let before = design.recorded_levels.get_cloned(name)
-        let floor: u8 = if site.hour.kind.is_modular() { 0 } else { before ?? 0 }
-        let down: Option<str> = if own > floor { .Some(design.edit.leveled(name, own - 1, before).text()) } else { .None }
-        let up: Result<str, str> = .Err("The upgrade is at its highest level")
-        if own < 255 { up = match (try reach(site.database.upgrade_design(key), own + 1, researched)) { .Ok(_) => .Ok(design.edit.leveled(name, own + 1, before).text()), .Err(why) => .Err(why.why.clone()) } }
+        let floor: u8 = if site.hour.kind.is_modular() { 0 } else { design.paid.level(name, before) ?? 0 }
+        let down: Option<map.windows.host.Press> = if own > floor { .Some(design.edit.level_press(name, before, own, floor)) } else { .None }
+        let upgrade = site.database.upgrade_design(key)
+        let raise = try level_above(upgrade, own, researched)
+        let up: Result<map.windows.host.Press, str> = match raise {
+            .Ok(last) => .Ok(design.edit.level_press(name, before, own, last))
+            .Err(why) => .Err(why.why.clone())
+        }
         design.steps.insert(name, Step { down, up })
     }
+}
+
+/// Ctrl and Shift take as many of the five or ten steps as the country can use.
+fn level_above(upgrade: Option<view content.names.equipment.design.UpgradeDesign>, level: u8, researched: Option<Result<std.BTreeSet<str>, str>>) -> u8 fails { content.Refused } {
+    if level == std.u8.MAX { fail refused("The upgrade is at its highest level") }
+    let last = level + 1
+    reach(upgrade, last, researched)?
+    while last < level.saturating_add(10) && (try reach(upgrade, last + 1, researched)) is .Ok(_) { last += 1 }
+    last
+}
+fn Edit.level_press(edit: Edit, key: str, before: Option<u8>, level: u8, limit: u8) -> map.windows.host.Press {
+    let values: Vec<map.windows.host.Act> = []
+    for amount in [1u8, 5, 10] {
+        let next = if limit > level { std.num.min(level.saturating_add(amount), limit) } else { level - std.num.min(amount, level - limit) }
+        values.push(.Show(edit.leveled(key, next, before).text()))
+    }
+    map.windows.host.Press { act: values[0].clone(), modified: [
+        (map.windows.host.Modifiers { ctrl: true }, values[1].clone())
+        (map.windows.host.Modifiers { shift: true }, values[2].clone())
+    ] }
 }

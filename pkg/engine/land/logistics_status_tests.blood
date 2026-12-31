@@ -275,6 +275,14 @@ priv fn supplies_of(made: engine.ship.MadeGame, is_postern: bool) -> Vec<(u32, u
 /// What the countries list of what `supplying` made.
 priv fn all_listed() -> Vec<(u32, u32, u8)> { [(2u32, 0u32, 1u8), (2, 1, 1), (2, 2, 1), (2, 3, 1), (3, 1, 2), (3, 2, 1), (3, 3, 1)].to_vec() }
 
+/// A game for the collector, where only the first country's trains and its need for them change.
+pub fn supplied_with_trains(stock: i64, needed: i32) -> (u64, engine.memory.Image) {
+    let made = supplying(0)
+    made.put_i64(trade_history(PLAYED, false) + 0x818, stock)
+    made.put_i32(TRADE_COMPANIONS + engine.parts.SupplyCompanion.STRIDE + engine.parts.SupplyCompanion.REQUIRED_TRAINS.offset, needed)
+    (TRADE_GAME, made.image())
+}
+
 test "every country lists the kinds that it has any of, and convoys that nobody has counted are undecided" {
     // The first country has spent its stock on trucks, trains and convoys, and the last one has less than no weapons.
     let expected = all_listed()

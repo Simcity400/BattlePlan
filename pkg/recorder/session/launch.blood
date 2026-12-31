@@ -227,7 +227,8 @@ pub fn Coverage.at_the_end(session: str) -> Option<Coverage> needs { std.sys.Fs 
 pub fn Coverage.of(status: Option<std.json.Value>) -> Coverage {
     let coverage = Coverage { text: COVERAGE.clone(), missed_hours: 0 }
     let .Some(told) = status else { return coverage }
-    coverage.missed_hours = game.json.u64_at(told, "dropped_frames") ?? 0
+    let lost_to_load = game.json.u64_at(game.json.copy_at(told, "capture"), "hours_lost_to_load") ?? 0
+    coverage.missed_hours = (game.json.u64_at(told, "dropped_frames") ?? 0).saturating_add(lost_to_load)
     // The families by their reason, for most of them share one.
     let reasons: Vec<str> = []
     let families: Vec<Vec<str>> = []

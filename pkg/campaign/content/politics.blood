@@ -74,7 +74,7 @@ fn Content.idea_description_key(own: Content, token: str) -> Option<str> fails {
     own.known(.Ideas, found)?
 }
 priv fn first_with_text(texts: content.texts.localisation.Localisation, keys: [str]) -> Option<str> {
-    for key in keys { if texts.get(key) is .Some(_) { return .Some(key.clone()) } }
+    for key in keys { if texts.defines(key) { return .Some(key.clone()) } }
     .None
 }
 fn Content.idea_icon(own: Content, token: str, character: Option<str>, tag: Option<str>) -> Option<facts.rules.IconAsset> fails { content.Refused } {
@@ -339,7 +339,7 @@ priv fn Content.with_event<R>(own: Content, token: str, f: (HeldEvent) -> Result
         _ => .Err(piece.refusal())
     } }?
     if (move found).found() is .Some(answer) { return answer }
-    own.asked.with { mut asked => if !asked.events.contains(token) { asked.events.push(token.clone()) } }
+    std.sync.Shared.with_mutex(own.asked) { mut asked => if !asked.events.contains(token) { asked.events.push(token.clone()) } }
     fail refusal(NOT_YET.clone())
 }
 priv fn usable(held: HeldEvent) -> view content.events.Event from { held } fails { content.Refused } {
@@ -537,7 +537,7 @@ priv fn goal_of(texts: content.texts.localisation.Localisation, goal: str, defin
     if definition.category is .Some(category) {
         let word = utf8(category, "The faction goal's term")?
         let key = std.text.ascii_upper_str(word)
-        if texts.get(key) is .Some(_) && (try content.texts.localisation.localised(texts, key, .Plain)) is .Ok(shown) && !shown.is_empty() { term_name = .Some(shown.clone()) }
+        if texts.defines(key) && (try content.texts.localisation.localised(texts, key, .Plain)) is .Ok(shown) && !shown.is_empty() { term_name = .Some(shown.clone()) }
         term = .Some(word)
     }
     facts.rules.GoalDetails { name: goal_name(texts, goal, definition, words), description, description_scripted, term, term_name }

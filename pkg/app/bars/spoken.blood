@@ -131,6 +131,8 @@ fn Bars.name_of(bars: Bars, act: draw.acts.BarAct) -> str {
         .Update => if bars.update.is_empty() { "" } else { bars.update[0].name.clone() }
         .Pin(at) => if bars.row_at(at) is .Some(i) { "${if bars.laid.rows[i].is_pinned == .Some(true) { "Unpin" } else { "Pin" }} ${bars.laid.rows[i].title}" } else { "" }
         .Close(at) => if bars.row_at(at) is .Some(i) { bars.laid.rows[i].closes.clone() } else { "" }
+        .BeginUpgrade(at) => if bars.row_at(at) is .Some(i) { "$UPDATE_FORMAT, ${bars.laid.rows[i].title}" } else { UPDATE_FORMAT }
+        .CancelUpgrade(at) => if bars.row_at(at) is .Some(i) { "Cancel Update, ${bars.laid.rows[i].title}" } else { CANCEL }
         _ => ""
     }
 }
@@ -169,8 +171,14 @@ fn Bars.node_of(bars: Bars, act: draw.acts.BarAct, given: Given, play: str) -> w
             .Action { label, .. } => ui.spoken.button(label, .Open)
             _ => if bars.row_at(at) is .Some(i) { chosen(bars.laid.rows[i].said, bars.laid.rows[i].is_current) } else { ui.spoken.button("", .Open) }
         }
+        .BeginUpgrade(at) => {
+            let (hover, is_held): (str, bool) = if bars.row_at(at) is .Some(i) { (bars.laid.rows[i].format.button_hover(), bars.laid.rows[i].format.is_held()) } else { ("", false) }
+            let node = ui.spoken.button(bars.name_of(act), draw.controls.Availability.held_if(is_held, hover))
+            if !is_held { node.description = hover }
+            node
+        }
         .Upgrade(at) => {
-            let node = ui.spoken.holder(.ProgressIndicator, if bars.row_at(at) is .Some(i) { "Upgrading save format · ${bars.laid.rows[i].title}" } else { "" })
+            let node = ui.spoken.holder(.ProgressIndicator, if bars.row_at(at) is .Some(i) { if bars.laid.rows[i].format is .Runs { .. } { "Updating ${bars.laid.rows[i].title}" } else { "Refreshing recording · ${bars.laid.rows[i].title}" } } else { "" })
             if bars.row_at(at) is .Some(i) { if bars.laid.rows[i].progress is .Some(progress) {
                 node.value = .Some(value.format.format_whole_percent(progress.to_f64()))
                 node.range = .Some(window.access.Range { value: progress.to_f64(), least: .Some(0.0), most: .Some(1.0) })
@@ -186,7 +194,7 @@ fn Bars.node_of(bars: Bars, act: draw.acts.BarAct, given: Given, play: str) -> w
             node
         }
         .Country => if model.country.is_empty() { ui.spoken.button("Country", .Open) } else { ui.spoken.combo(model.country[0].said, model.country[0].title, given.popups.is_open(BarMenu.Country.key()), .Open) }
-        .History => ui.spoken.combo(BRANCHES, model.history, given.popups.is_open(BarMenu.Branches.key()), .Open)
+        .History => if model.bookmark.is_empty() { ui.spoken.combo(BRANCHES, model.history, given.popups.is_open(BarMenu.Branches.key()), .Open) } else { ui.spoken.combo("Start Date", model.bookmark, given.popups.is_open(BarMenu.Branches.key()), .Open) }
         .Play => {
             // Nodes have no field for shortcuts, so it is said behind the name.
             let node = ui.spoken.button(bars.name_of(act), .Open)
@@ -284,7 +292,7 @@ fn Bars.tip(bars: Bars, act: draw.acts.BarAct, state: settings.app.App, popups: 
             if page.is_renaming { "" } else if bars.shows(act, page.label, look) { page_words(page) } else { "${page.label} · ${page_words(page)}" }
         }
         .Country => if model.country.is_empty() || popups.is_open(BarMenu.Country.key()) { "" } else if model.country[0].note.is_empty() { model.country[0].said.clone() } else { "${model.country[0].said} · ${model.country[0].note}" }
-        .History => "$BRANCHES · ${model.history}"
+        .History => if model.bookmark.is_empty() { "$BRANCHES · ${model.history}" } else { "Start Date" }
         .Play => {
             let shortcut = state.keymap().first(.Play)
             if shortcut is .Some(chord) { "${bars.name_of(act)} · ${chord.text()}" } else { bars.name_of(act) }
@@ -296,8 +304,10 @@ fn Bars.tip(bars: Bars, act: draw.acts.BarAct, state: settings.app.App, popups: 
         .Tool(tool) => if tool is .FullScreen && !model.cut.is_empty() { "$FULL_SCREEN · ${model.cut}" } else { bars.name_of(act) }
         .More => if bars.laid.is_aircraft_folded && is_flying { "" } else if bars.laid.folded.contains(.FullScreen) && !model.cut.is_empty() { "$MORE_TOOLS · ${model.cut}" } else { MORE_TOOLS }
         // Its bar of progress lies on it and is pointed at with it, so that one has none of its own.
-        .Line(at) => bars.line_tip(at)
+        .Line(at) => if model.shelf.lines[at.to_u64()] is .Action { enter, .. } && enter is .UpgradeAll { upgrade_all_hover(state) } else { bars.line_tip(at) }
         .Upgrade(_) => ""
+        .BeginUpgrade(at) => if bars.row_at(at) is .Some(i) { bars.laid.rows[i].format.button_hover() } else { "" }
+        .CancelUpgrade(_) => CANCEL
         // One with a card of what is new has no tip beside it.
         .Update => if bars.update.is_empty() || bars.update[0].has_notes { "" } else { bars.update[0].tip.clone() }
         .Campaign | .Map | .Simulator | .Analytics | .Archive | .Search | .PageName | .Done | .DoneMenu | .Discard | .Scrim | .Rail | .Timeline | .Date => ""
@@ -310,8 +320,11 @@ fn Bars.line_tip(bars: Bars, at: u32) -> str {
     let .Some(i) = bars.row_at(at) else { return "" }
     let row: view LibRow = bars.laid.rows[i]
     let path: str = if row.path is .Some(own) { own.text.clone() } else { "" }
+    if row.format is .TooOld { return if path.is_empty() { TOO_OLD } else { "$TOO_OLD\n$path" } }
     if !row.is_upgrading { return path }
-    let title: str = if row.progress is .Some(progress) { "Upgrading save format · ${value.format.format_whole_percent(progress.to_f64())}" } else { "Upgrading save format" }
+    // An opening says nothing of its time.
+    if row.format is .Runs { left, .. } { return left.clone() }
+    let title: str = if row.progress is .Some(progress) { "Refreshing recording · ${value.format.format_whole_percent(progress.to_f64())}" } else { "Refreshing recording" }
     if path.is_empty() { title } else { "$title\n$path" }
 }
 /// Whether a word of the control says what its tip says, and is seen as a whole.

@@ -427,8 +427,13 @@ test "what the game's files say is kept for the next recording, and read anew wh
         for at in 0u64..32 { key[at] = file[8 + at] }
         content.kept.write(path, key, file)?
         assert toys_in(root, 1, [], "1")? == .Ok(4712)
+        let old = "$root/cache/recorder/recording-definitions-0a0b0c0d0e0f0123.bin"
+        let other = "$root/cache/recorder/recording-definitions-0a0b0c0d0e0f0124.bin"
+        std.sys.Fs.write(old, std.sys.Fs.read(path)?)?
+        std.sys.Fs.write(other, std.bytes.of_str("unrelated"))?
         // Who asks for more, or for less, reads it, and leaves what was kept for the first list where it is.
         assert toys_in(root, 1, [.Define(Define { section: "NToy", name: "OTHERS", form: .Int32 })], "1")? == .Ok(4711)
+        assert !std.sys.Fs.exists(old)? && std.sys.Fs.exists(other)?
         assert toys_in(root, 1, [], "1")? == .Ok(4712)
         // The files say the same whichever collector recorded.
         assert toys_in(root, 2, [], "1")? == .Ok(4712)

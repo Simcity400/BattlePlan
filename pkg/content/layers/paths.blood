@@ -8,6 +8,11 @@ priv const COVERED: [str; 13] = [
     "map", "common", "history", "events", "localisation", "interface", "gfx/flags", "gfx/interface", "gfx/texticons", "gfx/leaders", "gfx/fonts",
     "gfx/fx", "gfx/posteffect_volumes.txt",
 ]
+fn mod_directory(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    lower == "gfx" || lower == "music" || lower == "sound" || COVERED.any({ root => root == lower })
+}
+
 /// Folders that never count, wherever they lie.
 priv const NEVER: [str; 9] = ["music", "sound", "video", "videos", "loadingscreens", "loading_screens", "launcher", "crash_reporter", "logs"]
 

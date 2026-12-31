@@ -25,6 +25,9 @@ fn EarlyCard.close(move own: EarlyCard) needs { wgpu.Gpu } {
 /// told, worked out when the state is another. `box`: where it was drawn last, in pixels; `area`: the same in points. `needs_draw`: behind a `go` that found something new.
 linear struct Maps {
     live: Vec<map.input.LiveMap>
+    reports: Vec<ReportHistory> = []
+    /// This history's dismissals are in the live map for drawing and input.
+    on_map: Option<u64> = .None
     /// What the app writes over it: opened and closed with it.
     over: Vec<OverMap>
     battles: Vec<BattleShown>
@@ -54,6 +57,13 @@ linear struct Maps {
     /// When its first picture was seen, and whether the hours may be read by now (`Maps.follow_first`).
     first_seen: Option<f64> = .None
     may_hold: bool = false
+    /// At which time the last picture stood, whether this turn has settled the hour already, and since when, by `Clock.now`, nobody is at an hour that is missing (`App.choose_hour`).
+    stood_at: Option<game.time.Sample> = .None
+    has_chosen: bool = false
+    /// The place in which the last picture showed the map, and whether it was lent to a battle there; and since when one is on its way to a place (`App.awaits_map_there`).
+    up_at: Option<(settings.map.MapSurface, bool)> = .None
+    comes_from: Option<f64> = .None
+    idle_from: Option<f64> = .None
     /// The jump that was seen last (`Maps.follow_jump`).
     seek: u64 = 0
     /// Since when something is missing that was asked for on a page, and whether the steps of the hours stand still for it (`Maps.follow_page`).
@@ -93,13 +103,17 @@ linear struct Maps {
     told_at: f64 = -1000.0
     drawn_at: f64 = -1000.0
     next: Option<f64> = .None
-    /// Where the camera stood in the last picture (x, z, height), and when that was last another place.
+    /// Where the map's own camera stood in the last picture (x, z, height), and when the view moved last, whoever led it: the map's camera, a plane, somebody who flies freely or walks, or a glide between them.
     stood: Option<[f32; 3]> = .None
     moved_at: f64 = -1000.0
     /// When it last left a place from which the map had been seen (`Maps.follow_camera`).
     led_at: f64 = NOBODY_LED
     /// The campaign is ahead of the hours that the map holds, which shows its last picture until they are there. `newer_from`: a newer state is not read before that, because the last try came to nothing.
     is_behind: bool = false
+    watches_mods: bool = false
+    replacing: Option<u64> = .None
+    reload_error: Option<str> = .None
+    start_flags: Map<str, campaign.art.Image> = Map.new()
     needs_memory: bool = false
     newer_from: f64 = 0.0
     /// The step before worked out what the hours before tell (`App.next_hours`).
@@ -234,8 +248,10 @@ fn Maps.stands(maps: Maps) -> Option<map.input.MapStands> { if maps.is_wanted() 
 /// and lays those lists out anew, so without this its borders would never be complete.
 fn has_to_draw(is_asked: bool, has_pictures: bool, live: Option<map.input.MapStands>) -> bool { is_asked || has_pictures || (if live is .Some(own) { own.is_new } else { false }) }
 /// Where the camera stands in this picture. The place that it opens at is no move, nor is any before the map was seen, on this map or on the one before it: nobody has asked for what he would see from there.
-fn Maps.follow_camera(mut maps: Maps, now: f64, stood: Option<[f32; 3]>) {
+/// `moves`: the view goes on by a camera that `stood` doesn't know (`MapStands.is_view_moving`).
+fn Maps.follow_camera(mut maps: Maps, now: f64, stood: Option<[f32; 3]>, moves: bool) {
     if !maps.has_drawn { maps.led_at = NOBODY_LED }
+    if moves { maps.moved_at = now }
     if stood == maps.stood { return }
     if maps.has_drawn && maps.stood is .Some(_) { maps.led_at = now }
     maps.stood = stood
@@ -269,6 +285,7 @@ fn App.can_tell_finding(a: App, mount: content.layers.Mount) -> bool {
 /// what the map lacks. Asked when a finding has come and when a load is there, whichever is later.
 fn App.tell_finding(mut a: App, mount: content.layers.Mount) {
     if !a.own.maps.has_finding { return }
+    if a.state.starting().is_some() { a.own.maps.has_finding = false; return }
     let .Some(role) = a.state.campaigns().shown_role() else { a.own.maps.has_finding = false; return }
     let .Some(at) = a.place_of(role) else { a.own.maps.has_finding = false; return }
     for check in move std.mem.replace(mut a.own.held[at].mod_checks, []) {
@@ -369,6 +386,7 @@ priv const CARD_RESET: str = "The graphics device was reset, so the map closed."
 /// Whether everything is there that a load begins with. A card is not among it: mount, basis and the first hour are read of files, and only the parts need one (`App.rounds`). What the game itself is set to is:
 /// with another fineness of its pictures the load would begin anew. A script may have refused that question, so with a card nobody waits for its answer.
 fn App.has_all_for_map(a: App) -> bool {
+    if a.state.starting().is_some() { return a.asked.is_game_read || !a.own.screen.is_empty() }
     let .Some(role) = a.state.campaigns().shown_role() else { return false }
     let .Some(at) = a.place_of(role) else { return false }
     (a.asked.is_game_read || !a.own.screen.is_empty()) && a.own.held[at].campaign.records() is .Some(_) && a.line_shown(at) is .Some(_)
@@ -383,21 +401,35 @@ fn App.map_ask(mut a: App) -> Option<StillAsk> needs { Drawing } {
         return .None
     }
     a.follow_map_choices()
+    a.current_map(places)
+}
+/// Snapshot the current revision, branch, hour and settings for a load.
+/// A watcher asks at save time, after any recording handoffs.
+fn App.current_map(mut a: App, move places: content.layers.ResolveOptions) -> Option<StillAsk> needs { Drawing } {
+    let box = if a.map_box() is .Some(own) { own.box } else { whole_pixels(page_pixels(a.ui.bars.page_area(), a.dress.scale)) }
+    let kept: settings.map.Kept = if a.own.maps.wanted.is_empty() { a.state.map().kept().to_owned() } else { a.own.maps.wanted[0].kept.clone() }
+    let viewport = size_of_box(box)
+    let scale = if a.map_box() is .Some(own) { own.scale } else { a.shell.shape.scale }
+    if a.state.starting() is .Some(start) {
+        a.own.maps.loaded_of = .None
+        let hour = start.requested ?? if start.files is .Some(files) { files.hour } else { 0 }
+        return .Some(StillAsk {
+            installation: a.own.maps.installation, partial: .None, source: .Installed, capture: .Map
+            line: map.start.line(hour), hour, places, kept
+            options: a.own.maps.options.clone(), shown: a.own.maps.shown.clone(), viewport, projection: map.input.window_projection(scale, viewport)
+        })
+    }
     let role = a.state.campaigns().shown_role()?
     let at = a.place_of(role)?
     let line = a.line_shown(at)?
     let records = a.own.held[at].campaign.records()?
-    let box = if a.map_box() is .Some(own) { own.box } else { whole_pixels(page_pixels(a.ui.bars.page_area(), a.dress.scale)) }
     let own_line = a.own.held[at].campaign.lines[line].clone()
-    let kept: settings.map.Kept = if a.own.maps.wanted.is_empty() { a.state.map().kept().to_owned() } else { a.own.maps.wanted[0].kept.clone() }
     a.own.maps.loaded_of = if a.state.campaigns().shown() is .Some(shown) { .Some(shown.recording.id.clone()) } else { .None }
     let hour: i32 = if a.state.sample() is .Some(sample) { sample.hour() } else { own_line.stretches[0].first }
-    let viewport = size_of_box(box)
-    let scale = if a.map_box() is .Some(own) { own.scale } else { a.shell.shape.scale }
     .Some(StillAsk {
         installation: a.own.maps.installation
         partial: why_partial(records)
-        known: a.own.held[at].campaign.known(), identity: records.identity.clone(), capture: records.capture_mode, line: own_line, hour, places: a.own.held[at].map_files(places), kept
+        source: .Recorded(a.own.held[at].campaign.known(), records.identity.clone()), capture: records.capture_mode, line: own_line, hour, places: a.own.held[at].map_files(places), kept
         options: a.own.maps.options.clone(), shown: a.own.maps.shown.clone(), viewport, projection: map.input.window_projection(scale, viewport)
     })
 }
@@ -430,7 +462,7 @@ struct LiveAsk {
     fonts: draw.shapes.OwnFonts
 }
 /// What of the user's settings the live map is told by itself.
-struct LiveChoices { keymap: settings.keys.Keymap = settings.keys.Keymap.usual(), map_scale: Option<u16> = .None, is_muted: bool = true, is_noted: bool = false }
+struct LiveChoices { keymap: settings.keys.Keymap = settings.keys.Keymap.usual(), map_scale: Option<u16> = .None, is_muted: bool = true, is_noted: bool = false, caps: map.input.steer.KeyCaps = map.input.steer.KeyCaps {} }
 /// A map that was opened beside the turns. `place`: where it was told to put the camera, for whoever has asked for another place meanwhile. It is all that its case holds, or the turn would copy it (`CampaignStarted`).
 linear struct LiveThere { live: map.input.LiveMap, over: OverMap, place: Option<settings.map.Place> }
 /// What became of an opening.
@@ -524,6 +556,7 @@ fn App.take_live(mut a: App, load: u64, move opened: LiveOpened, world: map.worl
 }
 /// Closes the map and the battles' windows, with whatever they have on the card.
 fn App.close_live(mut a: App) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
+    a.own.maps.reload_error = .None
     a.own.maps.is_behind = false
     a.own.maps.needs_memory = false
     a.own.maps.newer_from = 0.0
@@ -539,6 +572,7 @@ fn App.close_live(mut a: App) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     ring.close()
 }
 fn close_all(mut maps: Maps, mut ring: wgpu.Ring) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
+    maps.put_reports_back()
     let over = std.mem.replace(mut maps.over, Vec.new_linear())
     for one in move over { one.close() }
     let live = std.mem.replace(mut maps.live, Vec.new_linear())
@@ -567,7 +601,7 @@ fn App.follow_map_choices(mut a: App) needs { Drawing } {
     if a.own.maps.options_at == .Some(a.state.changes()) { return }
     a.own.maps.options_at = .Some(a.state.changes())
     let own = a.state.settings().value()
-    a.own.maps.choices = LiveChoices { keymap: a.state.keymap().to_owned(), map_scale: own.map.map_scale, is_muted: own.map.muted, is_noted: own.map.diagnostics }
+    a.own.maps.choices = LiveChoices { keymap: a.state.keymap().to_owned(), map_scale: own.map.map_scale, is_muted: own.map.muted, is_noted: own.map.diagnostics, caps: a.shell.caps.clone() }
     a.own.maps.options = if a.own.maps.is_lent { battle_options(a.state) } else { a.state.map_options() }
     let shown = app.base.map_settings(a.asked.game.game, a.state.settings().value().map.choices)
     let is_other = shown.graphics.texture_quality != a.own.maps.shown.graphics.texture_quality || shown.visual_mods != a.own.maps.shown.visual_mods
@@ -585,11 +619,11 @@ priv fn wants_of(
     let note: Option<view str> = if game_note is .Some(why) { .Some(why) } else { .None }
     map.input.MapWants {
         options, settings: shown, camera, keymap: own.keymap, interface_scale: if own.map_scale is .Some(scale) { scale.to_f32() / 100.0 } else { game_scale }, scale_note: note
-        is_muted: own.is_muted, is_noted: own.is_noted, is_told, is_reduced: reveal == 0.0, reveal
+        is_muted: own.is_muted, is_noted: own.is_noted, is_told, is_reduced: reveal == 0.0, reveal, caps: .Some(own.caps)
     }
 }
 /// In how many seconds the first picture fades in: as long as a page turns.
-priv fn App.first_fade(a: App) -> f32 { if a.dress.is_reduced { 0.0 } else { a.dress.tokens.motion.layout.seconds() } }
+priv fn App.first_fade(a: App) -> f32 { if a.dress.is_reduced || a.own.maps.replacing == .Some(a.own.maps.load) { 0.0 } else { a.dress.tokens.motion.layout.seconds() } }
 /// How large the game itself writes on this computer's screens, for a map whose size the user has not chosen.
 priv fn App.tell_scale(mut a: App, basis: map.world.Basis) {
     let display: Result<view content.settings.Display, view str> = match basis.settings.display { .Ok(own) => .Ok(own), .Err(why) => .Err(why) }
@@ -651,7 +685,7 @@ fn looked_at(own: Option<MapBox>, playhead: game.time.Sample) -> Option<game.tim
     }
 }
 fn App.map_box(a: App) -> Option<MapBox> {
-    let sample = a.state.sample()?
+    let sample = a.state.map_sample()?
     let shown = game.time.Sample { playing: sample.playing && !a.clock.is_held, ..sample }
     let is_free = a.shell.shape.focused && !a.ui.surfaces.is_any_open(.None) && a.state.prompt() is .None
     let focus = a.state.input().focus()
@@ -662,7 +696,7 @@ fn App.map_box(a: App) -> Option<MapBox> {
     match a.state.map_place()? {
         .Page => {
             if !(a.state.page() is .Map) { return .None }
-            a.boxed(.Page, page_pixels(a.ui.bars.page_area(), a.dress.scale), shown, is_free && focus is .Map(_), true)
+            a.boxed(.Page, page_pixels(a.ui.bars.page_area(), a.dress.scale), shown, is_free && focus is .Map(_), a.state.starting().is_none())
         }
         .Widget(id) => {
             if !a.is_page_shown() { return .None }
@@ -681,7 +715,7 @@ fn App.map_box(a: App) -> Option<MapBox> {
 /// The same for a map that is only opened: where nobody sees it, as while a battle's window needs the game's files of it, it is a pixel large, as in the Rust app. None: no hour is shown.
 fn App.box_to_open(a: App) -> Option<MapBox> {
     if a.map_box() is .Some(own) { return .Some(own) }
-    let sample = a.state.sample()?
+    let sample = a.state.map_sample()?
     .Some(MapBox { at: .Page, box: draw.Area.of(0, 0, 1, 1), area: draw.marks.Rect.of(0.0, 0.0, 1.0, 1.0), sample, is_led: false, follows: true, scale: a.shell.shape.scale, rate: a.shell.rate() })
 }
 /// Whether somebody looks at the place of a map whose first whole picture is still to come. All that nobody has asked for gives way to it: what the keepers read ahead, and the findings of the pages
@@ -722,7 +756,7 @@ priv fn App.window_in_pixels(a: App) -> draw.marks.Rect { draw.marks.Rect.from_s
 fn map_is_scrubbing(follows: bool, playback: settings.play.Playback) -> bool { follows && playback is .Scrubbing(_) }
 priv fn App.map_now(a: App, own: MapBox) -> map.input.MapNow {
     map.input.MapNow {
-        at: own.at, sample: own.sample, is_scrubbing: map_is_scrubbing(own.follows, a.state.playback()), is_play_held: a.clock.is_held && a.is_hour_moving(), seconds: a.clock.now, size: size_of_box(own.box), scale: own.scale, is_led: own.is_led
+        at: own.at, sample: own.sample, hand: if own.follows && a.state.hand() is .Some(hand) { .Some(hand.position) } else { .None }, is_scrubbing: map_is_scrubbing(own.follows, a.state.playback()), is_play_held: a.clock.is_held && a.is_hour_moving(), seconds: a.clock.now, size: size_of_box(own.box), scale: own.scale, is_led: own.is_led
         refresh: map.view.Refresh { screen: own.rate, limit: .Some(a.frame_rate()) }
     }
 }
@@ -752,6 +786,85 @@ priv fn App.take_from_lane(mut a: App, given: map.view.MapGiven, move done: map.
     a.clock.is_due = true
     if a.own.screen.is_empty() { return done.discard() }
     a.take_answer(given, move done)
+}
+/// So long, in seconds, nobody may be at an hour that the recording has until the date goes on without the map: then its file doesn't answer. Between two hours of a play nobody is at one either, for some milliseconds.
+const NOBODY_COMES: f64 = 1.0
+/// Whether the date has gone on without the map: no hour is there and nobody brings one.
+fn App.is_map_left(a: App) -> bool { a.own.maps.idle_from is .Some(from) && a.clock.now - from > NOBODY_COMES }
+/// So long, in seconds, a turn sleeps at most while a map is on its way and nothing comes for it.
+const MAP_LOOKS: f64 = 0.05
+/// So long, in seconds, the picture before stands at most for a map that comes up, whoever is at work for it: hours may be worked out one behind the other and none be the one that is shown by then. The map comes as it is, and what it lacks behind it.
+const MOST_WAITED: f64 = 1.0
+fn keeps_waiting(from: f64, now: f64, is_whole: bool) -> bool { !is_whole && now - from < MOST_WAITED }
+/// Whether a map is on its way to a place in which the last picture had none: from a page, a widget, a battle's pane. Until it stands there at its hour the picture before stays on the screen, and then the map comes in one picture. A map that was left has given its
+/// targets back and has the hour of then, so one that is shown at once is black, and then of another hour (30 December, by film: 21 and 90 ms). The turn has done all else, so what the map lacks is on its way.
+///
+/// Not the first map of a load, which has a cover until it is there, and never longer than `MOST_WAITED`. In a window of its own the main window goes on, and that one opens with its first picture (`App.draw_popped`).
+fn App.awaits_map_there(mut a: App) -> bool {
+    let (.Some(own), .Some(place)) = (a.map_box(), a.state.map_place()) else {
+        a.own.maps.up_at = .None
+        a.own.maps.comes_from = .None
+        return false
+    }
+    let here: Option<(settings.map.MapSurface, bool)> = .Some((place, own.at is .Battle { .. }))
+    // The previous frame is already on the surface. Present again when
+    // the replacement has its live map, without a loading plate in between.
+    if a.own.maps.replacing == .Some(a.own.maps.load) && a.own.maps.is_wanted() && !a.state.map().is_failed() {
+        if a.own.maps.live.is_empty() {
+            a.own.maps.comes_from = .Some(a.clock.now)
+            return true
+        }
+        if !a.own.maps.live[0].stands().is_loading { a.own.maps.replacing = .None }
+        a.own.maps.comes_from = .None
+    }
+    if !a.is_windowed || a.own.maps.wanted.is_empty() || a.own.maps.live.is_empty() || a.own.maps.live[0].stands().is_loading {
+        a.own.maps.comes_from = .None
+        return false
+    }
+    if a.own.maps.up_at == here { return false }
+    let from = a.own.maps.comes_from ?? a.clock.now
+    if keeps_waiting(from, a.clock.now, a.own.maps.live[0].is_whole_at(own.sample.hour())) {
+        a.own.maps.comes_from = .Some(from)
+        return true
+    }
+    a.own.maps.comes_from = .None
+    a.own.maps.up_at = here
+    false
+}
+/// The picture is of the clock's own hour, whatever the map has.
+fn App.stand_with_clock(mut a: App) {
+    a.state.stand_at(.None)
+    a.own.maps.stood_at = .None
+    a.own.maps.has_chosen = false
+    a.own.maps.idle_from = .None
+}
+/// At which time a picture stands. `hand`: the clock, or the finger; `stood`: the picture before; `ready`: the hour to which the whole map can go; `may_come`: whether the hand's own is still to be expected.
+fn time_of_picture(hand: game.time.Sample, stood: Option<game.time.Sample>, ready: Option<i32>, may_come: bool) -> game.time.Sample {
+    if ready is .Some(hour) { return if hour == hand.hour() { hand } else { game.time.Sample { position: hour.to_f64(), ..hand } } }
+    if may_come && stood is .Some(last) && last.branch == hand.branch { last } else { hand }
+}
+/// THE HOUR OF THIS PICTURE, for the date, the page, the windows and the map alike: the clock's, once the map has all of it, and until then the latest one that is whole. So an hour that comes late makes the picture before stand
+/// longer and never mixes two of them. The clock itself goes on, so nothing is lost of the time.
+fn App.choose_hour(mut a: App, still: MapStill) needs { Drawing } {
+    let stood = a.own.maps.stood_at
+    a.state.stand_at(.None)
+    a.own.maps.has_chosen = false
+    let (.Some(lent), .Some(source), .Some(own), .Some(hand)) = (still.lent, still.source, a.map_box(), a.state.hand()) else { return a.stand_with_clock() }
+    // An agent or a script reads the hour that it has asked for.
+    if !a.is_windowed || a.clock.is_held || !own.follows || a.own.maps.wanted.is_empty() || a.own.maps.live.is_empty() || a.own.screen.is_empty() || a.goes_on_from(source.on.container.revision()) || !a.own.maps.live[0].has_hours_lane() { return a.stand_with_clock() }
+    a.fetch_sought(still, lent.given, source, a.map_now(own))
+    if a.own.maps.live.is_empty() || a.own.screen.is_empty() { return a.stand_with_clock() }
+    a.own.maps.has_chosen = true
+    let idle_from = a.own.maps.idle_from
+    a.own.maps.idle_from = .None
+    let is_shown = a.own.maps.live[0].stands().shown is .Some(shown) && shown.hour == hand.hour() && shown.branch == source.line.id
+    let ready: Option<i32> = if is_shown { .Some(hand.hour()) } else { a.own.maps.live[0].ready_hour(lent.given, source, a.map_now(own)) }
+    if ready is .None && !a.own.maps.live[0].is_at_an_hour() { a.own.maps.idle_from = .Some(idle_from ?? a.clock.now) }
+    // In a gap there is no hour that could come, and the map says so for itself.
+    let may_come = (try map.hour.Moment.of(source.line, hand.hour())).is_ok() && !a.is_map_left()
+    let at = time_of_picture(hand, stood, ready, may_come)
+    if at != hand { a.state.stand_at(.Some(at)) }
+    a.own.maps.stood_at = .Some(at)
 }
 /// Has the hour to which somebody has gone worked out beside this turn, and waits for it as long as that is worth it (`map.view.SoughtWait`): the hand's own hour and none before it. This thread sleeps meanwhile.
 /// What takes longer comes with a later picture.
@@ -844,7 +957,7 @@ priv fn zoomed(what: ui.route.Inner, zoom: f32) -> ui.route.Inner {
     match what {
         .Moved(at) => .Moved(point_grown(at, zoom))
         .Pressed { at, button, mods } => .Pressed { at: point_grown(at, zoom), button, mods }
-        .Released { at, button, mods } => .Released { at: point_grown(at, zoom), button, mods }
+        .Released { at, button, mods, is_lost } => .Released { at: point_grown(at, zoom), button, mods, is_lost }
         .Wheel { at, by, unit, mods } => .Wheel { at: point_grown(at, zoom), by: if unit is .Points { point_grown(by, zoom) } else { by }, unit, mods }
         other => other.clone()
     }
@@ -857,6 +970,10 @@ priv fn point_grown(at: draw.marks.Point, by: f32) -> draw.marks.Point { draw.ma
 ///
 /// 1.05 ms for a far step of a drag, 1.5 near the ground; nothing new: 10 us.
 fn App.map_first(mut a: App, still: MapStill) needs { Drawing } {
+    // Rewinding also undoes dismissals while another page has the screen.
+    if a.state.starting().is_none() && a.state.campaigns().shown() is .Some(shown) && a.state.sample() is .Some(sample) {
+        a.own.maps.rewind_reports(shown.recording.id, shown.branch.id, sample.hour())
+    }
     a.own.maps.needs_draw = false
     a.own.maps.has_gone = false
     a.own.maps.next = .None
@@ -888,6 +1005,7 @@ fn App.map_first(mut a: App, still: MapStill) needs { Drawing } {
         a.follow_map_choices()
     }
     let (now, is_behind) = a.map_time(own, source.on, source.line)
+    a.own.maps.lend_reports(source.line.branch.id, own.sample.hour())
     // The page and its loading notice have already been laid out this turn.
     if a.own.maps.is_behind != is_behind {
         a.own.maps.is_behind = is_behind
@@ -896,7 +1014,7 @@ fn App.map_first(mut a: App, still: MapStill) needs { Drawing } {
     if still.queue is .Some(queue) {
         queue.go_to(if now.sample.playing { .None } else { .Some(now.sample.hour()) })
     }
-    a.fetch_sought(still, lent.given, source, now)
+    if !a.own.maps.has_chosen { a.fetch_sought(still, lent.given, source, now) }
     if a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() || a.own.screen.is_empty() { return }
     let is_told = a.wants_report()
     let was_cut: Option<str> = if a.own.maps.live[0].cut_by() is .Some(name) { .Some(name.to_owned()) } else { .None }
@@ -910,6 +1028,12 @@ fn App.map_first(mut a: App, still: MapStill) needs { Drawing } {
         .Err(fault) => return a.map_fault(fault)
         .Ok(gone) => a.own.maps.needs_draw = gone != .Same
     }
+    let refusal = a.map_refusal()
+    if refusal != a.ui.map_refused {
+        a.ui.map_refused = refusal
+        // This picture is laid out already, and time may stand: the next one says it, or no longer.
+        a.clock.is_due = true
+    }
     a.own.screen[0].end_gpu_ahead()
     if stopped_scrub { source.held.stop_passing() }
     a.own.maps.was_scrubbing = is_scrubbing
@@ -921,14 +1045,14 @@ fn App.map_first(mut a: App, still: MapStill) needs { Drawing } {
     let stands = a.own.maps.live[0].stands()
     if !stands.is_loading && !a.own.maps.is_behind && a.says_map_loading() { a.clock.is_due = true }
     let stood: Option<[f32; 3]> = if stands.drawn_from is .Some(from) { .Some([from.x, from.z, from.height]) } else { .None }
-    a.own.maps.follow_camera(a.clock.now, stood)
+    a.own.maps.follow_camera(a.clock.now, stood, stands.is_view_moving)
     a.own.maps.next = wide(stands.next_due)
     a.tell_map_changes()
     // What was clicked is answered and asked for before anything is drawn.
     if !a.own.maps.live.is_empty() { a.own.maps.live[0].answer_click(lent.given, source) }
     a.send_map_jobs(still)
     a.begin_hours_step(still)
-    if !is_lent { a.follow_grab(stands.holds_pointer && own.is_led, own.at) }
+    if !is_lent { a.follow_grab(stands.holds_pointer && own.is_led, own.at) } else if stands.holds_pointer { a.own.maps.live[0].let_pointer_go() }
 }
 priv fn limit_of(state: settings.app.App) -> Option<u16> {
     let own = state.settings().value()
@@ -967,11 +1091,12 @@ fn App.tell_map_changes(mut a: App) needs { Drawing } {
         if draws { a.clock.is_due = true }
     }
 }
-/// Whether the map wants the whole pointer, to look around.
+/// Whether the map wants the whole pointer, to look around. If it can't have it the map lets go as well: it would hide the pointer and wait for movements that nobody tells it.
 priv fn App.follow_grab(mut a: App, wants: bool, at: map.input.MapAt) needs { Drawing } {
     let surface: settings.app.Surface = .Map(if at is .Tile { 2 } else if at is .PopOut { 1 } else { 0 })
     let has = a.state.input().grab() == .Some(surface)
     if wants != has { let _ = a.act(.Input(.Grab(settings.app.Grabbed { surface, on: wants }))) }
+    if wants && a.state.input().grab() != .Some(surface) && !a.own.maps.live.is_empty() { a.own.maps.live[0].let_pointer_go() }
 }
 /// Which open window of the game had no room in the last picture of the map: said by whoever shows the map. Before the bars and the page, which say it.
 fn App.tell_map_cut(mut a: App) {
@@ -1013,6 +1138,7 @@ fn Maps.waiting_for_save(maps: Maps) -> Option<str> {
 fn App.map_loads(a: App, still: MapStill) -> Option<str> {
     if a.own.maps.wanted.is_empty() || a.state.map().state() is .Failed { .. } { return .None }
     if a.own.maps.waiting_for_save() is .Some(why) { return .Some(why) }
+    if a.own.maps.replacing == .Some(a.own.maps.load) { return .None }
     if a.own.maps.live.is_empty() {
         let names: Vec<str> = if still.lent is .Some(lent) { awaited_parts(lent.given.world, still.first) } else { [] }
         return .Some(loading_words(names) ?? "")
@@ -1031,9 +1157,14 @@ fn App.says_map_loading(a: App) -> bool {
     if a.state.map_place() is .Some(.PopOut) { return a.ui.popped.plate is .Nothing && a.ui.popped.surfaces.is_said(plate_key()) }
     a.ui.surfaces.is_said(map_loading_key())
 }
+/// Why a map that is there stands still while the timeline is at another hour.
+fn App.map_refusal(a: App) -> Option<str> { if a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() { .None } else if a.own.maps.live[0].clock_refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }
+/// It is said only of a map that can be seen: not beside a plate in its place, nor while the box over it says that it still loads.
+fn refused_over(plate: app.bars.Plate, is_loading: bool, why: Option<str>) -> Option<str> { if plate is .Nothing && !is_loading { why.clone() } else { .None } }
 /// What lies over a map that is there; nothing beside a plate in its place.
-fn loading_over(plate: app.bars.Plate, loads: Option<str>) -> Option<ui.controls.Status> {
+fn loading_over(plate: app.bars.Plate, loads: Option<str>, reload_error: Option<str> = .None) -> Option<ui.controls.Status> {
     if plate is .Status { .. } { return .None }
+    if reload_error is .Some(why) { return .Some(ui.controls.Status { tone: .Error, title: "Mod Not Reloaded", reason: .Some(why.clone()) }) }
     if loads is .Some(parts) { .Some(app.bars.map_loading(parts)) } else { .None }
 }
 /// Where the map lies in the main window, in its points: on its own page or in a widget.
@@ -1119,7 +1250,7 @@ priv fn App.drop_battles(mut a: App, count: u64, openings: [app.details.BattleOp
     let all = std.mem.replace(mut a.own.maps.battles, Vec.new_linear())
     for one in move all {
         let id = one.id
-        let stays = openings.any({ own => own.window == id })
+        let stays = a.own.windows.fading_scene(id) is .Some(_) || openings.any({ own => own.window == id })
         for at in 0..count { if a.own.windows.battle_ask(at).window == id { stays = true } }
         if stays { a.own.maps.battles.push_linear(move one) } else {
             let BattleShown { window: own, .. } = move one
@@ -1212,10 +1343,13 @@ fn MapStep.of(still: MapStill, area: Option<draw.Area>, is_page: bool, is_apart:
 fn App.map_area(a: App, is_popped: bool) -> Option<draw.Area> { if !a.own.maps.live.is_empty() && !a.own.maps.wanted.is_empty() && a.own.maps.is_popped == is_popped { a.own.maps.box } else { .None } }
 fn App.is_map_page(a: App) -> bool { a.state.map_place() == .Some(.Page) && a.state.page() is .Map && a.own.windows.lend() is .None }
 /// Before the picture is drawn: what the maps have for the card.
-fn Maps.send(mut maps: Maps, step: MapStep, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+fn Maps.send(mut maps: Maps, windows: app.details.DetailWindows, step: MapStep, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let .Some(given) = step.given else { return }
     maps.send_live(step, card, mut ring, mut frame)?
-    for at in 0..maps.battles.len() { maps.battles[at].window.send(given, card, mut ring, mut frame)? }
+    for at in 0..maps.battles.len() {
+        let opacity = windows.scene_opacity(maps.battles[at].id)
+        maps.battles[at].window.send(given, opacity, card, mut ring, mut frame)?
+    }
 }
 fn Maps.send_live(mut maps: Maps, step: MapStep, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu } fails { wgpu.CardFault } { if step.given is .Some(_) && step.area is .Some(_) && !maps.live.is_empty() { maps.live[0].send(card, mut ring, mut frame)? } }
 fn Maps.put_live_news(maps: Maps, step: MapStep, number: u32, mut news: Vec<draw.card.News>) { if step.area is .Some(area) && !maps.live.is_empty() && maps.is_live_new(step.is_apart) { news.push(draw.card.News { number, area }) } }

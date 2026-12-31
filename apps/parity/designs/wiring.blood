@@ -121,7 +121,7 @@ fn Pens.find(mut pens: Pens, icon: map.windows.host.Icon) -> map.windows.equipme
     if !pens.icons.contains(icon) { pens.icons.push(icon.clone()) }
     .NotYet
 }
-fn Pens.want(mut pens: Pens, move wanted: map.gui.sprites.Wanted) { if wanted.sprites.len() + wanted.fonts.len() + wanted.textures.len() > 0 { pens.wanted.push(wanted) } }
+fn Pens.want(mut pens: Pens, move wanted: map.gui.sprites.Wanted) { if !wanted.is_empty() { pens.wanted.push(wanted) } }
 fn Pens.note_missing(mut pens: Pens, missing: script.effects.Missing, read: [script.effects.Source]) {
     for source in missing.sources { if !std.slice.any(read, { own => own == source }) && !pens.sources.contains(source) { pens.sources.push(source) } }
     for table in missing.tables {

@@ -1,0 +1,116 @@
+/// The lines of a made-up game, read hour after hour by a unit that keeps its pictures, and held against one that knows nothing.
+namespace collector.production.industry
+
+priv const COUNT: u64 = 20
+bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock }
+
+/// One hour as the pass and its driver play it, in a game that knows its countries.
+fn play(mut industry: Industry, image: engine.memory.Image, hour: i32) -> IndustryTables needs { Playing } {
+    let at = collector.production.at(hour)
+    provide { exe.sites.Sites.Synthetic(collector.production.SITES) } {
+        let known = engine.intel.CountryMemory.new()
+        provide { engine.memory.Memory.Recorded(image.clone()), engine.memory.Known.Nothing } {
+            known.prepare(at.game)
+            industry.each_picture() { mut picture => picture.compare_by_reading() }
+            provide { engine.memory.Known.Countries(known) } { industry.read(at) }
+        }
+        // The gate is open: whatever it still needs it has.
+        let told = provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), engine.memory.Known.Nothing } { industry.tell(collector.projection.Stretch.from_hour(1, 0), at) }
+        industry.each_picture() { mut picture => picture.settled() }
+        told
+    }
+}
+/// What somebody has of a table who keeps up with what is told, or why he has nothing.
+priv struct Reader<R> { rows: std.BTreeMap<u64, R>, why: str }
+priv fn Reader.new<R>() -> Reader<R> { Reader { rows: std.BTreeMap.new(), why: "" } }
+/// Answers how many rows were told.
+priv fn Reader.hears<R: record.rows.Row + std.Clone>(mut reader: Reader<R>, told: collector.projection.Told<R>) -> u64 {
+    match told {
+        .Whole(rows) => {
+            reader = Reader.new()
+            for row in rows { reader.rows.insert(record.rows.Row.key(row).low_u64(), row.clone()) }
+            rows.len()
+        }
+        .Changed { rows, gone, .. } => {
+            for key in gone { let _ = reader.rows.remove(key.low_u64()) }
+            for row in rows { reader.rows.insert(record.rows.Row.key(row).low_u64(), row.clone()) }
+            rows.len()
+        }
+        .Unavailable(why) => {
+            reader = Reader { rows: std.BTreeMap.new(), why: why.clone() }
+            0
+        }
+        _ => 0
+    }
+}
+
+test "what is told of the lines hour after hour is what a unit tells that has kept nothing" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let ground = collector.production.modifiers.made(COUNT)
+        for place in engine.equipment.LIMIT_RVAS { ground.global(place, [2u8, 0, 0, 0]) }
+        let kept = Industry.new()
+        let lines: Reader<record.tables.domains.economy.ProductionLineRow> = Reader.new()
+        let modifiers: Reader<record.tables.domains.economy.ProductionLineModifiersRow> = Reader.new()
+        let seed: u64 = 11
+        let (told, read, refused) = (0u64, 0u64, 0u64)
+        for hour in 1i32..400 {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+            let (country, some) = (1 + (seed >> 40) % COUNT, (seed >> 50) % 1000)
+            let (line, status) = (collector.production.modifiers.line_of(country), collector.production.modifiers.status_of(country))
+            match (seed >> 33) % 10 {
+                0 | 1 => ground.word(collector.production.modifiers.efficiency_of(country), some)
+                2 => ground.amount(line + engine.parts.ProductionLine.SPEED.offset, some.to_i64())
+                3 => ground.half(line + engine.parts.ProductionLine.ACTIVE_FACTORIES.offset, (some % 3).to_u32())
+                4 => ground.list(status + engine.equipment.ProductionStatus.LINES.offset, line + 0x300, some % 2)
+                // Nobody has the slot, or its country is there again.
+                5 => ground.word(collector.production.LISTED + country * 8, if some % 2 == 0 { 0 } else { collector.production.country_at(country) })
+                // The organisation of a line has another bonus or none, and its resources are short.
+                6 => ground.amount(line + engine.production.OutputLine.RESOURCE_PENALTY.offset, 0 - some.to_i64())
+                // What it has made changes no row.
+                _ => ground.amount(line + engine.parts.ProductionLine.PRODUCED.offset, some.to_i64())
+            }
+            let is_torn = hour % 47 == 46
+            let image = if is_torn { ground.torn(collector.production.modifiers.status_of(7), 0x400) } else { ground.image() }
+            if hour % 131 == 130 {
+                kept.forget()
+                lines = Reader.new()
+                modifiers = Reader.new()
+            }
+            let tables = play(mut kept, image, hour)
+            told += lines.hears(tables.lines)
+            let _ = modifiers.hears(tables.line_modifiers)
+            read += kept.lines.each.read_now().len()
+            let (fresh, own, other) = (Industry.new(), Reader.new(), Reader.new())
+            let all = play(mut fresh, image, hour)
+            let _ = own.hears(all.lines)
+            let _ = other.hears(all.line_modifiers)
+            assert lines.why == own.why && lines.rows == own.rows && modifiers.why == other.why && modifiers.rows == other.rows
+            if lines.why != "" { refused += 1 }
+        }
+        // Mostly one country is read in an hour, and no more of them told.
+        assert refused > 3 && refused < 20 && read < 1_200 && told < read
+    }
+}
+
+test "a line is told in the hour in which it changes, and what it has made is nobody's business" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let industry = Industry.new()
+        let ground = game()
+        assert all(play(mut industry, ground.image(), 8).lines).len() == 1
+        assert play(mut industry, ground.image(), 9).lines == .Same { on: 8 }
+        ground.amount(LINE + engine.parts.ProductionLine.SPEED.offset, 77_000)
+        let told = play(mut industry, ground.image(), 10)
+        assert told.lines is .Changed { on, rows, gone, .. } && on == 9 && rows.len() == 1 && rows[0].speed_raw == 77_000 && gone.is_empty()
+        assert told.stockpiles == .Same { on: 9 } && industry.lines_outcome() == .Some(.Rows(1))
+        ground.amount(LINE + engine.parts.ProductionLine.PRODUCED.offset, 5)
+        assert play(mut industry, ground.image(), 11).lines == .Same { on: 10 } && industry.lines.each.read_now().is_empty()
+        // One that can't be read is told at once, and again as soon as it can be.
+        ground.word(LINE, 1)
+        assert play(mut industry, ground.image(), 12).lines == .Unavailable("production line vtable mismatch")
+        ground.table(LINE, engine.parts.MilitaryProductionLine.VTABLE_RVA)
+        assert play(mut industry, ground.image(), 13).lines is .Whole(_)
+        // In the hour of their output whoever asks has all lines, also when none is new.
+        for between in 14i32..32 { let _ = play(mut industry, ground.image(), between) }
+        assert play(mut industry, ground.image(), 32).lines == .Same { on: 31 } && industry.lines_outcome() == .Some(.Rows(1)) && industry.lines().len() == 1
+    }
+}

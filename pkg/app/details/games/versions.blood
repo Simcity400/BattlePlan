@@ -1,6 +1,20 @@
 /// The copies that the user has made of a recorded design or division, and which of them a designer shows.
 namespace app.details.games
 
+/// A settings index changes as soon as a row is deleted. Keep the identity with the row
+/// so that a press cannot select the next design to take its place.
+pub fn design_key(own: settings.choices.CustomDesign) -> u64 {
+    draw.marks.Key.of(own.recording).child(own.branch).child(own.source).child(own.hour).child(own.edit).child(own.name).bits
+}
+/// A division row can include stat columns for a different hour. Read the saved hour again.
+pub fn saved_subject(kind: app.details.Kind, own: settings.choices.CustomDesign) -> Option<str> {
+    match kind {
+        .Division => .Some(facts.land.TemplateShown { template: app.details.template_of(own.source)?, hour: own.hour, stats: [] }.subject())
+        .Designer => if own.source.starts_with("design:") { .Some(own.source.clone()) } else { .None }
+        _ => .None
+    }
+}
+
 /// `copies`: those of this design in this history of this recording, in the order in which they were saved. `selected`: 0 is the recorded one, 1 the first copy.
 struct Versions { recording: str, branch: u64, source: str, copies: Vec<settings.choices.CustomDesign>, selected: u64 }
 /// Nothing for windows that have no copies. A division is named by its template alone, whatever figures its row had.
@@ -46,20 +60,19 @@ fn Versions.follow(mut v: Versions, designs: [settings.choices.CustomDesign]) ->
 }
 /// The copy that is shown; nothing while it is the recorded design.
 fn Versions.shown(v: Versions) -> Option<view settings.choices.CustomDesign> from { v } { if v.selected == 0 { .None } else { v.copies.get_view(v.selected - 1) } }
-/// Round and round through the recorded design and its copies.
-fn Versions.step(mut v: Versions, is_next: bool) {
-    let count = v.copies.len() + 1
-    v.selected = if is_next { (v.selected + 1) % count } else { (v.selected + count - 1) % count }
-}
 /// The draft as a copy, for the settings. A name of blanks is none.
 fn Versions.save(v: Versions, seen: map.windows.host.WindowView, hour: i32) -> Option<settings.choices.CustomDesign> {
-    if !seen.is_draft { return .None }
+    let edit = if v.source.starts_with("design:") {
+        let current = (try map.windows.equipment.Edit.read(seen.sub_view)).ok()?
+        current.design_text()
+    } else { seen.sub_view.clone() ?? "{}" }
+    if !seen.is_draft && edit == (seen.saved_edit ?? "{}") && seen.design_name == seen.saved_name { return .None }
     let name: Option<str> = .None
     if seen.design_name is .Some(own) {
         let trimmed = "${game.text.trim(own)}"
         if !trimmed.is_empty() { name = .Some(trimmed) }
     }
-    .Some(settings.choices.CustomDesign { recording: v.recording.clone(), branch: v.branch, source: v.source.clone(), hour, edit: seen.sub_view.clone() ?? "{}", name })
+    .Some(settings.choices.CustomDesign { recording: v.recording.clone(), branch: v.branch, source: v.source.clone(), hour, edit, name })
 }
 /// A copy has been saved, from this window or from another one with the same design. `is_here`: from this one, which then shows it.
 fn Versions.saved(mut v: Versions, kept: settings.choices.CustomDesign, is_here: bool) -> bool {

@@ -25,13 +25,9 @@ fn UnitAsk.recorded(site: Site) -> UnitAsk {
     }
     ask
 }
-/// The value of the design itself for a stat.
+/// The residual cache does not include the ten values kept in VariantStats.
 fn UnitAsk.value(ask: UnitAsk, index: u64) -> i64 {
-    for (mask, stats) in ask.missions {
-        if mask != 0 { continue }
-        for own in stats { if own.0 == index { return own.1 } }
-        break
-    }
+    if ask.without_mission(index) is .Some(value) { return value }
     for own in ask.cache { if own.0 == index { return own.1 } }
     0
 }
@@ -56,10 +52,19 @@ priv fn UnitAsk.without_mission(ask: UnitAsk, index: u64) -> Option<i64> {
     .None
 }
 /// What each group of missions changes about the design's values.
-fn UnitAsk.deltas(ask: UnitAsk) -> Vec<(u32, Vec<(u64, i64)>)> {
+fn UnitAsk.deltas(ask: UnitAsk, mut warnings: Vec<str>) -> Vec<(u32, Vec<(u64, i64)>)> {
     let out: Vec<(u32, Vec<(u64, i64)>)> = []
+    if ask.missions.is_empty() { return out }
+    let base = ask.values(game.values.native.equipment_variant.MAX_STAT_COUNT)
     for (mask, stats) in ask.missions { if mask != 0 {
-        let changes = [(own.0, own.1.wrapping_sub(ask.value(own.0))) for own in stats]
+        let changes: Vec<(u64, i64)> = []
+        for (index, value) in stats {
+            if index < base.len() && base[index] is .Some(own) {
+                changes.push((index, value.wrapping_sub(own)))
+            } else {
+                warnings.push("Not recorded: aircraft stat $index without a mission.")
+            }
+        }
         changes.sort_by { a, b => a.0.cmp(b.0) }
         if out.find_index({ own => own.0 == mask }) is .Some(at) { out[at].1 = changes } else { out.push((mask, changes)) }
     } }

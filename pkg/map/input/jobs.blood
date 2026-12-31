@@ -69,6 +69,7 @@ enum CardAsk {
     Terrain { province: u32, is_sea: bool, routes: Vec<map.units.TradeLine> }
     LandBattle(u64)
     SeaBattle(u64)
+    SeaReports(Vec<u64>)
     AirMission(map.counters.naval.AirWorkAsk)
     SeaMission { area: u32, mission: u32, part: map.counters.naval.MissionPart, entry: map.counters.naval.MissionEntry }
     SeaRaiders { area: u32, force: u64 }
@@ -141,7 +142,7 @@ fn CardAsk.steps(ask: CardAsk) -> Vec<map.world.Step> {
         // The air base, the launch site and the gun emplacement of a province stand where their buildings may.
         .Of(own) => if own is .Province { card, .. } && card is .Location { .. } { out.push(.Buildings) }
         .Division { .. } | .LandBattle(_) => add_steps(battle_steps(false), mut out)
-        .SeaBattle(_) => add_steps(battle_steps(true), mut out)
+        .SeaBattle(_) | .SeaReports(_) => add_steps(battle_steps(true), mut out)
         // What a sea does to ships.
         .Terrain { is_sea, .. } => if is_sea { out.push(.Regions) }
         .AirMission(_) | .SeaMission { .. } | .SeaRaiders { .. } | .Wings { .. } => add_steps([.Counters, .NavalCounters], mut out)
@@ -157,6 +158,7 @@ fn CardAsk.label(ask: CardAsk) -> str {
         .Terrain { is_sea, .. } => if is_sea { "terrain of a sea" } else { "terrain" }
         .LandBattle(_) => "land battle"
         .SeaBattle(_) => "sea battle"
+        .SeaReports(_) => "naval battle results"
         .AirMission(_) => "air mission"
         .SeaMission { .. } => "sea mission"
         .SeaRaiders { .. } => "raiders"
@@ -599,6 +601,7 @@ fn card_made(ask: CardAsk, seen: JobSeen, mut cards: map.cards.CardRoom, mut win
         .Terrain { province, is_sea, routes } => of_card(cards.terrain(ours, is_sea, routes, map.windows.regions.TERRAIN_READS, { rows => map.windows.regions.terrain_card(rows, seen.vision, province) }))
         .LandBattle(battle) => of_battle(windows.land_card(window_given(seen, rosters, given, files), files.scripts, battle, seen.style.nato))
         .SeaBattle(battle) => of_battle(windows.card(window_given(seen, rosters, given, files), files.scripts, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) }))
+        .SeaReports(ids) => of_battle(windows.card(window_given(seen, rosters, given, files), files.scripts, map.windows.naval_combat.report_reads(), { desk => map.windows.naval_combat.report_card(desk, ids) }))
         .AirMission(own) => of_card(cards.naval(ours, map.cards.CardTopic { kind: "air mission", numbers: own.wings.clone() }, map.counters.naval.air_mission_card_reads(), { naval => map.counters.naval.air_work_mission_card(naval, own) }))
         .SeaMission { area, mission, part, entry } => {
             let hit = map.counters.naval.MissionHit { area, mission, part, rect: [0.0f32; 4], layer: 0 }

@@ -148,6 +148,13 @@ priv fn timed(path: str, places: content.layers.ResolveOptions, said_hour: str, 
         let tells = Telling { hours: std.num.parse_u64(asked[1]) catch { _ => fail failed("${asked[1]} is no number of hours") }, is_planted, all_anew }
         return turned_through(mut own, mut known, countries, beside.recording, given, hour, tells, asked[from..])?
     }
+    if asked.len() > 2 && (asked[0] == "hours" || asked[0] == "figures") {
+        let steps: Vec<i32> = []
+        for part in asked[1].split(",") { steps.push(std.num.parse_i32(part) catch { _ => fail failed("$part is no number of hours") }) }
+        let count = std.num.parse_u64(asked[2]) catch { _ => fail failed("${asked[2]} is no number of steps") }
+        if asked[0] == "figures" { return figures_told(mut own, mut known, countries, beside.recording, given, hour, steps, count, asked[3..])? }
+        return hours_told(mut own, mut known, countries, beside.recording, given, hour, steps, count, asked[3..])?
+    }
     if !asked.is_empty() && asked[0] == "clicks" { return clicked_through(mut own, mut known, countries, beside.recording, given, hour, asked[1..])? }
     if asked.len() > 2 && (asked[0] == "plays" || asked[0] == "reads") {
         let speeds: Vec<f64> = []

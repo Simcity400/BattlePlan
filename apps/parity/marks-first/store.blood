@@ -1,0 +1,74 @@
+/// What the hours before tell of raids and straits, worked out for the whole run and for every country, stored as a recording holds it, and read back.
+namespace parity_marks_first
+
+fn store(bench: Bench, known: Known) needs { All } fails { Broken } {
+    let (on, stretch) = (bench.on, bench.line.stretches[0])
+    let (run, first) = (stretch.run, stretch.first)
+    let last = if bench.args.len() > 7 { std.num.min(stretch.last, first.saturating_add(number_of(bench.args[7]).to_i32() - 1)) } else { stretch.last }
+    let moves = known.moves()?
+    let rules_of_raids = known.world.raids() catch { map.hour.Withheld { why } => fail Broken { why } }
+    let countries = every_country(bench, last)
+    say("hours $first to $last of run $run, ${countries.len()} countries")
+    let begun = std.perf.now_ns()
+    let straits = map.reads.moves.StraitVerdicts.of(moves, countries)
+    straits.follow(on, record.hour.Kept.nothing(), known.basis, known.facts, moves, record.file.RunHour { run, hour: first }, last, { => true })
+    let took = std.perf.now_ns() - begun
+    let .Some(stored) = straits.bytes(run, first, last) else { fail Broken { why: "the straits are not known for all hours" } }
+    say("straits: worked out in ${ms(took)} ms, ${straits.changes()} changes, stored in ${stored.len()} bytes, ${packed(stored)} packed")
+    let back = map.reads.moves.StraitVerdicts.of_bytes(stored, run, first, last) catch { refused => fail Broken { why: refused.text() } }
+    let (asked, wrong): (u64, u64) = (0, 0)
+    for i in 0..400i32 {
+        let at = record.file.RunHour { run, hour: first + ((i.to_i64() * 7_919) % (last.to_i64() - first.to_i64() + 1)).to_i32() }
+        for rule in 0..moves.graph.rules().len() { for country in countries {
+            asked += 1
+            if verdict_text(straits, rule, country, at) != verdict_text(back, rule, country, at) { wrong += 1 }
+        } }
+    }
+    say("straits read back: $asked verdicts asked, $wrong wrong")
+    begun = std.perf.now_ns()
+    let raids = map.raids.RaidMemory.nothing()
+    if raids.lacks(record.file.RunHour { run, hour: first }, last) is .Some(gap) { raids.follow(gap, on, record.hour.Kept.nothing(), known.world, known.facts, { => true }) catch { map.hour.Withheld { why } => fail Broken { why } } }
+    took = std.perf.now_ns() - begun
+    let .Some(kept) = raids.bytes(run, first, last) else { fail Broken { why: "the raids are not known for all hours" } }
+    say("raids: worked out in ${ms(took)} ms, stored in ${kept.len()} bytes, ${packed(kept)} packed")
+    let again = map.raids.RaidMemory.of_bytes(kept, run, first, last, rules_of_raids) catch { refused => fail Broken { why: refused.text() } }
+    let (tracks, differs) = raids.compared(again)
+    say("raids read back: $tracks tracks, ${differs ?? "none differs"}")
+    if last != stretch.last { return }
+    // The same side by side over pieces of the run: it has to say what the walk says.
+    let digest: [u8; 32] = [1u8; 32]
+    begun = std.perf.now_ns()
+    let made = map.view.told_of_run(on, run, known.world, known.facts, digest, { => true })
+    took = std.perf.now_ns() - begun
+    let .Some(section) = made else { fail Broken { why: "side by side it was not made" } }
+    let .Some(own) = on.run(run) else { return }
+    let c = record.file.Cursor.over(section[33..])
+    let parts = parts_of(mut c) catch { refused => fail Broken { why: refused.text() } }
+    let beside = map.raids.RaidMemory.of_bytes(parts.0, run, first, last, rules_of_raids) catch { refused => fail Broken { why: refused.text() } }
+    let ways = map.reads.moves.StraitVerdicts.of_bytes(parts.1, run, first, last) catch { refused => fail Broken { why: refused.text() } }
+    let (all, other) = raids.compared(beside)
+    say("side by side: ${ms(took)} ms, section ${section.len()} bytes, ${packed(section)} packed; raids $all tracks, ${other ?? "none differs"}; straits ${if ways.bytes(run, first, last) == straits.bytes(run, first, last) { "byte for byte" } else { "OTHER, ${ways.changes()} changes" }}; ${own.directory.through}")
+}
+priv fn parts_of(mut c: record.file.Cursor) -> (Vec<u8>, Vec<u8>) fails { record.file.Refused } {
+    let _ = c.zigzag()?
+    let _ = c.zigzag()?
+    (c.blob()?.to_vec(), c.blob()?.to_vec())
+}
+priv fn packed(raw: [u8]) -> u64 { if (try codec.zstd.packed(.Light, raw)) is .Ok(bytes) { bytes.len() } else { raw.len() } }
+priv fn verdict_text(verdicts: map.reads.moves.StraitVerdicts, rule: u64, country: u32, at: record.file.RunHour) -> str {
+    match (try verdicts.verdict(rule, country, at)) {
+        .Err(refused) => refused.why.clone()
+        .Ok(.None) => "not worked out"
+        .Ok(.Some(.None)) => "off"
+        .Ok(.Some(.Some(own))) => match own { .Contested => "contested", .Enemy => "enemy", .Friend => "friend", .Neutral => "neutral" }
+    }
+}
+/// The slots of all countries that the run has at its end.
+priv fn every_country(bench: Bench, last: i32) -> Vec<u32> needs { All } {
+    let (frame, _) = record.derive.read_frame(bench.on, record.hour.Kept.nothing(), map.base.sight.COUNTRY_READS, record.file.RunHour { run: bench.line.stretches[0].run, hour: last })
+    let index = map.base.sight.CountryIndex.read(frame) catch { record.Invalid { .. } => return [] }
+    let slots: Vec<u32> = []
+    index.tags.for_each { slot, _tag => slots.push(slot) }
+    slots.sort()
+    slots
+}

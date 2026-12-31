@@ -1,0 +1,85 @@
+/// The sweep behind the war overview over stretches of a run that go side by side (`facts.sweep.Parted`).
+///
+/// What the overview shows follows from the tables of its hour. So a stretch looks at the hour before it as if the run began there, and has to find the scene with which the one before it ended; otherwise one sweep goes
+/// through all of it. What was listed anew in a stretch gets the place that one sweep would have given it.
+namespace facts.wars
+
+impl facts.sweep.Parted for OverviewSweep {
+    fn begin() -> OverviewSweep { OverviewSweep.new() }
+    fn looks_behind() -> bool { true }
+    // Each needs some 40 MB before it comes to its first hour, more than all of them read: two halve the time, and four took 90 MB more for 50 ms.
+    fn at_once(threads: u64) -> u64 { std.num.min(threads, 2) }
+    fn takes_over(mut sweep: OverviewSweep, hour: i32) { sweep.behind = hour }
+    fn fit(parts: [OverviewSweep]) -> bool {
+        for at in 1..parts.len() {
+            let (before, own): (view WarOverview, view WarOverview) = (parts[at - 1].found, parts[at].found)
+            if before.scenes.is_empty() || own.scenes.is_empty() || own.scenes[0].hour != parts[at].behind || parts[at - 1].is_dark { return false }
+            if !is_same_scene(before, before.scenes.len() - 1, own, 0) { return false }
+        }
+        true
+    }
+    fn joined(move parts: Vec<OverviewSweep>, _firsts: [i32]) -> OverviewSweep {
+        let whole = OverviewSweep.new()
+        for part in move parts { whole.go_on_with(part) }
+        whole
+    }
+}
+priv fn is_same_scene(one: WarOverview, at: u64, two: WarOverview, place: u64) -> bool {
+    let (a, b): (view FoundScene, view FoundScene) = (one.scenes[at], two.scenes[place])
+    if a.slot != b.slot || a.country != b.country || a.sights.len() != b.sights.len() { return false }
+    for number in 0..a.sights.len() {
+        let (own, other) = (one.sights[a.sights[number].to_u64()], two.sights[b.sights[number].to_u64()])
+        if own.instigator != other.instigator || own.defender != other.defender || one.relation_at(own.named) != two.relation_at(other.named) { return false }
+        let (group, second): (view FoundGroup, view FoundGroup) = (one.groups[own.group.to_u64()], two.groups[other.group.to_u64()])
+        if group.first != second.first || group.second != second.second || group.relations.len() != second.relations.len() { return false }
+        for which in 0..group.relations.len() { if one.relations[group.relations[which].to_u64()] != two.relations[second.relations[which].to_u64()] { return false } }
+    }
+    true
+}
+priv fn WarOverview.relation_at(found: WarOverview, place: Option<u32>) -> Option<WarRelation> { if place is .Some(at) { .Some(found.relations[at.to_u64()]) } else { .None } }
+
+/// Puts down what a stretch found behind those before it.
+priv fn OverviewSweep.go_on_with(mut whole: OverviewSweep, part: OverviewSweep) {
+    let own: view WarOverview = part.found
+    let is_later = part.behind != std.i32.MIN
+    let (texts, reasons, relations, groups, sights): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [], [], [])
+    for text in own.texts { texts.push(facts.sweep.place_of(mut whole.found.texts, std.text.from_utf8_lossy(text))) }
+    for text in own.reasons { reasons.push(facts.sweep.place_of(mut whole.found.reasons, std.text.from_utf8_lossy(text))) }
+    for relation in own.relations { let place = whole.place_of_relation(relation); relations.push(place) }
+    for group in own.groups { let place = whole.place_of_group(FoundGroup { first: group.first.clone(), second: group.second.clone(), relations: [relations[at.to_u64()] for at in group.relations] }); groups.push(place) }
+    for sight in own.sights { let place = whole.place_of_sight(FoundSight { group: groups[sight.group.to_u64()], named: if sight.named is .Some(at) { .Some(relations[at.to_u64()]) } else { .None }, ..sight }); sights.push(place) }
+    whole.begun = std.num.min(whole.begun, part.begun)
+    // The first scene of a later stretch is the last one of those before.
+    for at in (if is_later { 1u64 } else { 0 })..own.scenes.len() {
+        let scene: view FoundScene = own.scenes[at]
+        whole.found.scenes.push(FoundScene { hour: scene.hour, slot: scene.slot, country: scene.country, sights: [sights[sight.to_u64()] for sight in scene.sights] })
+    }
+    for at in 0..own.again.len() * 64 { if (own.again[at / 64] >> (at % 64)) & 1 == 1 { whole.mark_again((part.begun.to_i64() + at.to_i64()).to_i32()) } }
+    let shares = whole.found.shares.len().to_u32()
+    for share in own.shares { whole.found.shares.push(FoundShare { tag: texts[share.tag.to_u64()], unknown: if share.unknown is .Some(why) { .Some(texts[why.to_u64()]) } else { .None }, ..share }) }
+    for note in own.notes { whole.found.notes.push(FoundNote { hour: note.hour, sight: sights[note.sight.to_u64()], operands: note.operands.clone(), shares: note.shares + shares }) }
+    whole.take_falls(part, texts)
+    for dark in own.dark { whole.found.dark.push(facts.kit.DarkHours { why: reasons[dark.why.to_u64()], ..dark }) }
+}
+/// Who fell in a stretch, but for those who were told already or were not seen before they fell. Behind it `since` says of everybody since when he was seen without a break.
+priv fn OverviewSweep.take_falls(mut whole: OverviewSweep, part: OverviewSweep, texts: [u32]) {
+    let doubtful: Map<u64, u32> = Map.new()
+    for (at, number) in part.doubtful { doubtful.insert(at, number) }
+    for at in 0..part.found.falls.len() {
+        let fall = part.found.falls[at]
+        let tag = texts[fall.tag.to_u64()]
+        if doubtful.get_cloned(at) is .Some(number) {
+            let first: i32 = if whole.since.get_cloned(number) is .Some(seen) && seen.0 == fall.slot && seen.1 == tag { seen.2 } else { part.behind }
+            if fall.capitulated < first { continue }
+        }
+        if whole.fallen.insert((fall.slot, fall.capitulated, tag)) { whole.found.falls.push(FoundFall { tag, ..fall }) }
+    }
+    let since: Map<u32, (u32, u32, i32)> = Map.new()
+    for number in part.since.keys_view() {
+        let .Some((slot, local, first)) = part.since.get_cloned(number) else { continue }
+        let tag = texts[local.to_u64()]
+        let begun: i32 = if first == part.behind && whole.since.get_cloned(number) is .Some(seen) && seen.0 == slot && seen.1 == tag { seen.2 } else { first }
+        since.insert(number, (slot, tag, begun))
+    }
+    whole.since = move since
+}

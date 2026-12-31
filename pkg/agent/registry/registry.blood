@@ -135,7 +135,7 @@ pub fn Group.title(group: Group) -> str {
         .Discovery => "Discovery"
         .Library => "Library and recordings"
         .Data => "Data"
-        .Simulator => "Naval simulator"
+        .Simulator => "Naval simulator (experimental)"
         .Export => "Render and export"
         .Session => "Headless sessions"
         .App => "The app (headless session or the user's window)"

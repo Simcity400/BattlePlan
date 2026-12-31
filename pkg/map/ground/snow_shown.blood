@@ -185,7 +185,7 @@ pub fn SnowShown.prepare(mut shown: SnowShown, snow: Snow, mut writes: map.base.
         }
         let has_edges: u32 = if shown.now.edges.is_empty() { 0 } else { 1 }
         let had_edges: u32 = if !from_before { has_edges } else if shown.before.edges.is_empty() { 0 } else { 1 }
-        writes.put(shown.buffers[0], 0, [snow.grid[0], snow.grid[1], count.to_u32(), if snow.is_wide { 0u32 } else { 1u32 }, if from_before { 0u32 } else { 1u32 }, has_edges, had_edges, 0])
+        writes.put(shown.buffers[0], 0, [snow.grid[0], snow.grid[1], count.to_u32(), if snow.cells.is_wide { 0u32 } else { 1u32 }, if from_before { 0u32 } else { 1u32 }, has_edges, had_edges, 0])
         writes.put(shown.buffers[5], 0, [(snow.grid[0] + 7) / 8, (snow.grid[1] + 7) / 8, 1, 0])
         shown.due = .None
         shown.holds_before = from_before

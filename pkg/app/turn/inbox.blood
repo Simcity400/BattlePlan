@@ -59,7 +59,7 @@ fn Inbox.lend_card(inbox: Inbox, card: wgpu.Card) needs { wgpu.Gpu } {
     left.drain_with { move one => one.close() }
 }
 /// From here on, as long as the map is drawn from them, windows of the game can have a share.
-fn Inbox.lend_files(inbox: Inbox, installation: u64, basis: map.world.Basis) {
+fn Inbox.lend_files(inbox: Inbox, installation: u64, basis: map.world.Basis) needs { sys.files.Native } {
     let fresh = app.details.MapFiles.of(installation, basis)
     inbox.files.with { mut held => std.mem.swap(mut held, mut fresh) }
     fresh.drain_with { move one => one.close() }

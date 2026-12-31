@@ -499,6 +499,7 @@ priv fn said_to_words(pace: Pace, session: str) -> Vec<str> needs { std.sys.Fs, 
     told.push("full speed: ${pace.holds_back()} ${pace.asks_again_in()}")
     pace.want(true)
     told.push("wanted: ${pace.holds_back()}")
+    assert pace.goes_on(true) && pace.goes_on(false)
     pace.want(false)
     pace.call()
     told.push("called: ${pace.holds_back()}")
@@ -507,6 +508,7 @@ priv fn said_to_words(pace: Pace, session: str) -> Vec<str> needs { std.sys.Fs, 
     says(session, true, 2)?
     std.sys.Clock.sleep(std.time.nanos(later))
     told.push("rests: ${pace.holds_back()} ${pace.step(.Writer)} ${pace.asks_again_in()}")
+    assert !pace.goes_on(true) && pace.goes_on(false)
     says(session, false, 3)?
     std.sys.Clock.sleep(std.time.nanos(later))
     told.push("again: ${pace.holds_back()} ${pace.asks_again_in()}")
@@ -519,6 +521,7 @@ priv fn said_to_words(pace: Pace, session: str) -> Vec<str> needs { std.sys.Fs, 
     told.push("back: ${pace.holds_back()}")
     pace.promote()
     told.push("over: ${pace.holds_back()}")
+    assert !pace.goes_on(true) && !pace.goes_on(false)
     told
 }
 test "nothing is done while the game takes all that it can get, unless somebody waits or its collector says nothing more" {

@@ -42,7 +42,7 @@ pub struct AppLent {
 pub struct MapLent { pub given: map.view.MapGiven, pub held: view map.view.Held, pub are_scripts_coming: bool = false }
 
 /// Where the file goes. `protection`: what must not be written to, with the folders of this program.
-pub struct Writes { pub overwrite: dash.files.Overwrite, pub protection: dash.files.Protection }
+pub struct Writes { pub overwrite: dash.files.Overwrite, pub protection: dash.files.Protection, pub is_claimed: bool = false }
 
 /// Everything that decides about the pixels of an export, copied when it begins: the job, its widgets with their options, theme and ground, whom the page follows, the user's colours and icons, the
 /// settings of the map. What the user changes afterwards changes no film. It borrows nothing.

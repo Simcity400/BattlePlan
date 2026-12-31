@@ -166,6 +166,36 @@ class Engine(unittest.TestCase):
         self.assertTrue(rows)
         self.assertEqual(known["Field", "world.Province", 0xc8], linux.Known(0xe8, "between"))
 
+    def test_linux_native_ci_inputs_cover_all_local_imports(self):
+        import ast, fnmatch, tomllib
+        root = Path(__file__).resolve().parents[2]
+        pipeline = tomllib.loads((root / "tools/ci.toml").read_text(encoding="utf-8"))
+        job = next(j for j in pipeline["job"] if j["name"] == "linux-native")
+        inputs = job["inputs"]
+        search_dirs = [root / "tools/blood", root / "tools", root / "tools/local"]
+        seen, todo = set(), [root / "tools/blood/linux_probe.py"]
+        while todo:
+            path = todo.pop()
+            rel = path.relative_to(root).as_posix()
+            if rel in seen:
+                continue
+            seen.add(rel)
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            names = []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names.extend(a.name.split(".")[0] for a in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names.append(node.module.split(".")[0])
+            for name in names:
+                for base in search_dirs:
+                    cand = base / f"{name}.py"
+                    if cand.is_file():
+                        todo.append(cand)
+                        break
+        missing = [rel for rel in sorted(seen) if not any(fnmatch.fnmatch(rel, pat) for pat in inputs)]
+        self.assertEqual(missing, [], f"linux-native CI inputs missing transitive imports: {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()

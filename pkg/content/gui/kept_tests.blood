@@ -56,7 +56,7 @@ test "the interface's sprites come out of the registry with the objects beside t
         mount.words = content.gui.sample_words()
         let (all, alone) = (content.gui.native.resources.Registry.load_with_objects(mount.layers())?, content.gui.native.resources.Registry.load(mount.layers())?)
         let own = all.without_objects()
-        assert all.sprite(b"GFX_beside") is .Some(_) && own.sprite(b"GFX_beside") is .None && own.files.len() == 2 && own.files == alone.files
+        assert all.sprite(b"GFX_beside") is .Some(_) && own.sprite(b"GFX_beside") is .None && own.file_names.len() == 2 && own.file_names == alone.file_names && own.names() == alone.names()
         // The last declaration counts, and that is another one without the files beside the models.
         assert all.sprite(b"GFX_both") is .Some(beside) && own.sprite(b"GFX_both") is .Some(kept) && alone.sprite(b"GFX_both") is .Some(read) && kept == read && beside != kept
         assert own.sprite(b"GFX_first") is .Some(_) && own.sprite(b"GFX_own") is .Some(_)

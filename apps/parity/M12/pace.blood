@@ -139,7 +139,7 @@ priv fn icons(stage: Stage, art: map.gui.sprites.Art, ground: map.gui.sprites.Gr
         let (begin, before) = (sys.process.Native.thread_cycles(), std.perf.heap_allocs())
         for turn in 0..turns {
             free.center[0] = 1500.0f32 + (turn % 9).to_f32() * 0.1f32
-            looks.present(mut batch, map.gui.sprites.Seen { camera: free, viewport: [1280, 720], ui_scale: 1.0, ground: .Some(ground), head: map.gui.sprites.Head { hour: 0, fraction: 0.0 } })
+            looks.present(mut batch, map.gui.sprites.Seen { camera: free, viewport: [1280, 720], ui_scale: 1.0, world: 0, ground: .Some(ground), head: map.gui.sprites.Head { hour: 0, fraction: 0.0 } })
         }
         let took = (sys.process.Native.thread_cycles() - begin) / turns
         seen.allocs = std.perf.heap_allocs() - before
@@ -261,7 +261,7 @@ priv fn on_card_with(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.s
                     if moved is .Err(why) { failed = .Some(why.why()) }
                 } else if looks_on {
                     let free = map.base.Camera { center: [1500.0f32 + (turn % 9).to_f32() * 0.1f32, 860.0], height: 120.0, pose: .Free(map.base.Free.new(0.1, -0.9, map.base.Lens { fov_y: 0.8, near: 1.0, far: 900.0 })), ..stage.placed }
-                    looks.present(mut painter.batch, map.gui.sprites.Seen { camera: free, viewport: [1280, 720], ui_scale: 1.0, ground: .Some(map.gui.sprites.Ground { field, sight }), head })
+                    looks.present(mut painter.batch, map.gui.sprites.Seen { camera: free, viewport: [1280, 720], ui_scale: 1.0, world: 0, ground: .Some(map.gui.sprites.Ground { field, sight }), head })
                     for quad in painter.batch.now.quads { if painter.batch.look_of(quad.anchor) is .Some(look) && look.shown { quads += 1 } }
                 } else {
                     paint_as_the_app(mut painter.batch, stage.layouts, count, stage.placed, art, own, turn)

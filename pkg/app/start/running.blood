@@ -74,8 +74,8 @@ fn Running.given(own: Running, cleanup: Option<view sys.process.Folders>) -> app
     app.turn.WorkGiven { places: own.places, exit: own.closing.exit(), faults: own.faults, design: own.design, shades: own.shades(), simulator: own.simulator, cleanup }
 }
 fn Running.shades(own: Running) -> app.turn.Shades from { own } { app.turn.Shades { store: own.store, artwork: own.artwork } }
-/// What a run begins with, beside its folders: `size` and `scale` until the window has said its own.
-struct Begins { args: Args, aside: settings.choices.Folders, size: window.Size, scale: f32, made: update.Made, prepared: Prepared }
+/// What a run begins with, beside its folders: `size` and `scale` until the window has said its own. `stopped`: how the run before it ended by itself, from `previous_stop`.
+struct Begins { args: Args, aside: settings.choices.Folders, size: window.Size, scale: f32, made: update.Made, prepared: Prepared, stopped: Option<str> = .None }
 /// Whether something that the user has set is still on its way to the disk. A save that waits until another program lets go of the file has no receipt yet, so the jobs are asked as well.
 fn Running.is_saving(own: Running) -> bool { own.beside.running().1 != 0 || own.closing.exit().held() is .Some(_) }
 /// Tells every task that nothing more comes. None is waited for here.
@@ -111,7 +111,7 @@ fn run_hidden(own: Running, begins: Begins, serves: app.agent.Desk, door: app.ag
     defer own.saved.close()
     if is_over.load(std.sync.Ordering.Acquire) { return }
     let has_recording = begins.args.recording.is_some()
-    match move (try prepare(begins.args, own.places.clone(), begins.aside, own.closing.exit(), begins.size, begins.scale, begins.made, begins.prepared)) {
+    match move (try prepare(begins.args, own.places.clone(), begins.aside, own.closing.exit(), begins.size, begins.scale, begins.made, begins.prepared, begins.stopped)) {
         .Ok(ready) => serve_until_over(move ready, own, serves, door, is_over, has_recording)
         .Err(refused) => { let _ = own.saved.send([refused.why.clone()]) }
     }
@@ -137,7 +137,7 @@ priv fn serve_until_over(move ready: app.turn.Ready, own: Running, serves: app.a
 /// neither needs the other. `bell`: where the desktop's comes as soon as it is there; closed when it can't be had, and whoever opened it says why. The desktop is let go of at the very end.
 fn run_window(own: Running, begins: Begins, asks: std.sync.Channel<window.Ask>, bell: std.sync.Channel<window.Bell>, door: app.agent.instance.Door, desk: app.agent.Desk, script_desk: Option<view app.agent.Desk>) -> Vec<str> needs { Program } {
     go_first()
-    let read = try prepare(begins.args, own.places.clone(), begins.aside, own.closing.exit(), begins.size, begins.scale, begins.made, begins.prepared)
+    let read = try prepare(begins.args, own.places.clone(), begins.aside, own.closing.exit(), begins.size, begins.scale, begins.made, begins.prepared, begins.stopped)
     app.base.reached("documents read")
     match move read {
         .Ok(ready) => turn_until_left(move ready, own, asks, bell, door, desk, script_desk)

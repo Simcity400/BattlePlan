@@ -24,7 +24,7 @@ pub fn App.act(mut a: App, event: settings.app.AppEvent, reopen: Option<(str, st
     if event is .Library(.Refresh) && a.books.first_list is .None { a.books.watched = .None }
     let queue: Vec<settings.app.AppEvent> = []
     let came = a.step(event, mut queue)
-    if came is .Refused(why) { queue.push(notice(.Fact(app.bars.ABOUT_REFUSED), why, .ByUser)) }
+    if came is .Refused(why) && why != settings.app.SIMULATOR_OFF { queue.push(notice(.Fact(app.bars.ABOUT_REFUSED), why, .ByUser)) }
     if !(came is .Nothing) { a.clock.is_due = true }
     a.drain(move queue)
     came
@@ -39,7 +39,14 @@ fn App.step(mut a: App, event: settings.app.AppEvent, mut queue: Vec<settings.ap
     let was_loan = shown_loan(a.state)
     a.trace_pages(event)
     let covered = a.state.location() is .Settings(_)
+    let folders_changed = event is .Settings(next) && next.map.choices.mod_folders != a.state.settings().value().map.choices.mod_folders
+    let rebound = folders_changed && event is .Settings(next) && recorded_folders(next.map.choices) != recorded_folders(a.state.settings().value().map.choices)
+    // The opening camera has not necessarily moved or sent a Place event.
+    let compare: Option<settings.map.Place> = if event is .Start(.Toggle) | .Start(.Date(_)) && a.own.maps.stands() is .Some(own) { own.drawn_from } else { .None }
     let came = try a.state.step(event)
+    if folders_changed && came.is_ok() {
+        if rebound { a.change_content() } else { a.asked.is_mods_asked = false }
+    }
     if shown_loan(a.state) != was_loan {
         a.show_art(false)
         a.let_simulator_go()
@@ -51,7 +58,9 @@ fn App.step(mut a: App, event: settings.app.AppEvent, mut queue: Vec<settings.ap
     if !covered && a.state.location() is .Settings(_) && a.ui.focus_told is .Widget(_) {
         a.ui.router.focus(a.ui.layers, .None, mut a.ui.told)
     }
-    a.do_all(move came, mut queue)
+    let outcome = a.do_all(move came, mut queue)
+    if compare.is_some() && !a.own.maps.wanted.is_empty() { a.own.maps.wanted[0].kept.place = compare }
+    outcome
 }
 fn outcome_of(undone: settings.machine.Undone) -> Outcome {
     match undone {
@@ -166,8 +175,15 @@ fn App.do_effect(mut a: App, move effect: settings.app.AppEffect, mut queue: Vec
         .Edits(run) => {
             let far: Option<str> = .None
             if a.state.folders().recordings is .Some(folder) && app.base.is_over_network(folder.text) { far = .Some(folder.text.clone()) }
-            Errands.say_saving(true)
+            if !(run.job is .Check(_)) { Errands.say_saving(true) }
             Errands.send(.Edit { run, unchecked: far })
+        }
+        .Upgrade(own) => match own {
+            .Run(run) => {
+                let places = a.resolving()
+                Errands.send(.Upgrade { run: run.clone(), places })
+            }
+            .Stop(token) => Errands.cancel_file(UPGRADES, token)
         }
         .Notes(write) => a.write(.Notes(Box.new(write.document)), write.token)
         .Layouts(write) => a.write(.Layouts(Box.new(write.document)), write.token)
@@ -192,6 +208,8 @@ fn App.do_effect(mut a: App, move effect: settings.app.AppEffect, mut queue: Vec
             queue.push(.Notice(.Dismiss(.Fact(app.bars.ABOUT_FLAGS))))
         }
         .Simulator(own) => return a.do_simulator(move own, mut queue)
+        .ReadBattles(token) => Errands.send(.ReadBattles(token))
+        .CloseSimulator(token) => a.close_simulator(token)
         .Exit => {
             a.give_up_opening(.None)
             a.exits = true
@@ -307,6 +325,12 @@ fn App.grant(mut a: App, move wish: app.bars.Wish) needs { Drawing } {
         .DetectFolders => Errands.send(.Detect)
         .ForgetImage(name) => a.forget_image(name)
         .RefreshMods => a.ask_mods()
+        .PickMod(pick) => a.pick(window.dialog.Pick { what: .Folder, title: if pick.replacing.is_none() && pick.recorded.is_none() { "Add Folder" } else { "Choose Folder" } }, .Mod(pick.clone()))
+        .RemoveMod(path) => {
+            let event = app.bars.with_settings(a.state, { mut next => next.map.choices.remove_folder(path) })
+            let _ = a.act(event)
+        }
+        .UseMod(yes) => if std.mem.replace(mut a.asked.different, .None) is .Some((folder, replacing)) && yes { a.add_mod(folder, replacing) }
         .CopyReport => a.copy_text(a.told())
         .OpenLink(link) => Errands.send(.OpenLink(link))
         .Reveal(placement) => a.reveal(placement)
@@ -318,6 +342,7 @@ fn App.grant(mut a: App, move wish: app.bars.Wish) needs { Drawing } {
         .ShowDetail(detail) => a.ui.own_pages.show_failure(detail)
         .Rename(path) => a.ui.menus.rename(mut a.ui.surfaces, path, a.state)
         .CopyText(text) => a.copy_text(text)
+        .ImportDesigns(ticket) => Errands.ask(.ReadText(ticket))
         .MoveDivider { divider, to } => a.move_divider(divider, to)
         .ToggleAircraft => a.aircraft.is_open = !a.aircraft.is_open
         .Aircraft(what) => a.do_aircraft(what)
@@ -381,17 +406,6 @@ priv fn App.move_divider(mut a: App, divider: app.bars.Divider, to: f32) needs {
     let .Some(laid) = dash.stack.lay(placement.stack, rect, least) else { return }
     if dash.stack.resized(laid, divider.at, to * scale, least) is .Some(stack) { let _ = a.act(.Frames(.Set(divider.owner, .Stack(stack)))) }
 }
-priv fn App.do_aircraft(mut a: App, what: app.pages.AircraftAct) {
-    match what {
-        .Close => a.aircraft.is_open = false
-        .Query(text) => a.aircraft.query = text.clone()
-        .Origin(origin) => a.aircraft.origin = origin.clone()
-        .Installed(on) => a.aircraft.has_installed = on
-        .Retry => a.aircraft.failed = .None
-        .Flags(tags) => a.aircraft.tags = tags.clone()
-    }
-}
-
 /// A notice for the user, which stays until it is dismissed (`.ByUser`), replaced or ended. One with the same `about` takes the place of the earlier one.
 ///
 ///     own.post(.Fact(app.bars.ABOUT_EXPORT), why, .ByUser)
@@ -410,6 +424,7 @@ fn App.end_notice(mut a: App, about: settings.machine.About) needs { Drawing } {
 /// What a picked path is for. G3 and NS12 add theirs.
 @derive(Eq)
 pub enum Then {
+    Mod(app.bars.ModPick)
     Folder(app.bars.FolderWish)
     Recording { instead_of: Option<settings.campaigns.Role> }
     Theme

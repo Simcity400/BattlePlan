@@ -6,6 +6,9 @@ namespace widget.flow
 /// `cued`: some node of the side can be opened.
 @derive(Copy)
 priv struct FlowColumns { is_named: bool, names: [widget.core.FlagSet; 2], is_short: [bool; 2], left: f32, right: f32, centre: f32, left_label: f32, right_label: f32, cued: [bool; 2] }
+/// The columns of a layout and what they were made for, and whether they stand there from a play: then they stay until a hand sets another hour (`widget.core.HeldColumns`). A picture that comes throws the layout away, but not this.
+@derive(Copy)
+pub struct HeldFlow { priv columns: FlowColumns, priv room: draw.marks.Rect, priv opened: Option<(Side, u16)>, priv form: Form, priv look: u64, priv jumps: u64, priv is_played: bool }
 priv fn column_bar(own: FlowColumns, side: Side) -> f32 { match side { .Left => own.left, .Right => own.right, .Centre => own.centre } }
 priv fn column_room(own: FlowColumns, side: Side) -> f32 { match side { .Left => own.left_label, .Right => own.right_label, .Centre => 0.0 } }
 priv fn side_number(side: Side) -> u64 { if side is .Right { 1 } else { 0 } }
@@ -34,6 +37,14 @@ priv fn SideWish.names_fit(own: SideWish, room: f32, form: u64, cx: widget.core.
     if !cx.names { return false }
     for flag in own.flags { if flag.least > room - flag.beside[form] { return false } }
     true
+}
+/// Whether it fits beside the bars as they stand.
+priv fn SideWish.has_room(own: SideWish, columns: FlowColumns, k: u64, cx: widget.core.Cx) -> bool {
+    let room = if k == 0 { columns.left_label } else { columns.right_label }
+    if own.has_nodes != room > 0.0 { return false }
+    let (form, is_written): (u64, bool) = (if columns.is_short[k] { 1 } else { 0 }, columns.names[k] is .Named)
+    if is_written && !own.names_fit(room, form, cx) { return false }
+    is_written || own.wanted(false, form) <= room + 1.0
 }
 priv fn SideWish.wanted(own: SideWish, is_named: bool, form: u64) -> f32 { if is_named { own.want[form] } else { own.bare[form] } }
 
@@ -101,12 +112,14 @@ priv fn FlowRoom.side(own: FlowRoom, has: bool, want: f32) -> widget.core.RoomWi
 }
 
 /// `filled`: how high the nodes are where they do not fill the room, so that the ribbons do not get wider than suits them.
-priv fn columns_of(flow: Flow, plan: Plan, now: Reading, body: draw.marks.Rect, is_named: bool, filled: f32, cx: widget.core.Cx) -> FlowColumns needs { draw.text.Measure, value.missing.Met } {
+priv fn columns_of(flow: Flow, plan: Plan, now: Reading, body: draw.marks.Rect, is_named: bool, filled: f32, held: Option<FlowColumns>, cx: widget.core.Cx) -> FlowColumns needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.flow
     let cued: [bool; 2] = [false, false]
     for entry in plan.entries { if !(entry.side is .Centre) { if drill_into(flow.spec, entry.end) is .Some(_) { cued[side_number(entry.side)] = true } } }
     let left = side_wish(flow, plan, now, .Left, is_named, cued[0], cx)
     let right = side_wish(flow, plan, now, .Right, is_named, cued[1], cx)
+    // Time plays: both sides stay where they are as long as all that is written there has room.
+    if held is .Some(own) { if own.is_named == is_named && own.cued == cued && left.has_room(own, 0, cx) && right.has_room(own, 1, cx) { return own } }
     let total = (body.width() - st.node_bar_width - st.node_bar_width).max(0.0)
     let least = (if flow.spec.form is .Centred { st.ribbon_centred_min_span } else { st.ribbon_min_span }).max((body.width() * st.ribbon_min_ratio).round())
     let own = FlowRoom { total, least, most: (filled * st.ribbon_span_ratio).round().min(total).max(least), has: [left.has_nodes, right.has_nodes], label_min: st.label_width_min }

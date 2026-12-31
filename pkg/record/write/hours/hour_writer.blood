@@ -141,7 +141,10 @@ pub fn HourWriter.rebuild(mut writer: HourWriter, container: record.file.Contain
     let open = going.at
     let extras = StoreExtras.decode(going.extras) catch { why => fail .Held(why) }
     let at = writer.file.run_at(open.run)?
-    for table in writer.recorded { check_declared(writer.file.runs[at], table.declared)? }
+    for table in mut writer.recorded {
+        table.follow_run(writer.file.runs[at])
+        check_declared(writer.file.runs[at], table.declared)?
+    }
     let .Some(listed) = container.root.open.find_index({ held => held.run == open.run }) else { fail .Misused { why: "run ${open.run} is not under way in the recording" } }
     let apart = rebuild_store(container, container.root.open[listed], mut store, writer.recorded, extras, pin)?
     if !writer.forms.is_empty() {
@@ -221,6 +224,12 @@ pub fn HourWriter.hour(mut writer: HourWriter, mut store: record.columnar.store.
 /// The same for whoever writes beside somebody that wants the processor. `step` is asked between pieces of work, most of them far below a millisecond, and may
 /// take its time. True says that the work stays on this thread; then sections aren't packed side by side. The recording has the same bytes either way.
 pub fn HourWriter.hour_in_steps(mut writer: HourWriter, mut store: record.columnar.store.Store, hour: i32, step: () -> bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+    writer.hour_with_limit(mut store, hour, step, { _width => std.u64.MAX })?
+}
+
+/// When the recorder catches up during play it may share tables, up to the number of workers it can spare.
+/// Ask for that limit at the point of sharing, since Stop can arrive during the hour.
+pub fn HourWriter.hour_with_limit(mut writer: HourWriter, mut store: record.columnar.store.Store, hour: i32, step: () -> bool, limit: (u64) -> u64) needs { record.write.Writing } fails { record.write.NotWritten } {
     writer.file.usable()?
     let open: HoursOpen = if writer.going is .Some(going) { going.at } else { fail .Misused { why: "an hour is written with no run under way" } }
     if hour != open.next { fail .Misused { why: "hour $hour is written where hour ${open.next} is next" } }
@@ -233,7 +242,7 @@ pub fn HourWriter.hour_in_steps(mut writer: HourWriter, mut store: record.column
         .None => .Err(.Misused { why: "run ${open.run} disappeared before hour $hour" })
     }
     let hours = writer.file.or_shut(move tables)?
-    let done = try hours.hour(mut store, mut writer.file, at, hour, step)
+    let done = try hours.hour(mut store, mut writer.file, at, hour, step, limit)
     writer.going = .Some(Going { at: HoursOpen { next: if done is .Ok(_) { hour + 1 } else { hour }, ..open }, tables: .Some(move hours), extras: [] })
     // Part of the hour is in the tables then, and nothing takes it out again.
     writer.file.or_shut(move done)?

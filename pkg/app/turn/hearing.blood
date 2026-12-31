@@ -25,6 +25,7 @@ fn App.pass_time_as(mut a: App, seconds: f64, play_seconds: f64) needs { Drawing
     if !a.advance_finish(seconds) { let _ = a.step(.Tick(if a.clock.is_held { 0.0 } else { play_seconds }), mut queue) }
     if app.base.undo_seconds_shown(a.state.frames().state()) != undo_before { a.clock.is_due = true }
     if !a.clock.is_held {
+        if a.state.forget_failures(seconds) { a.clock.is_due = true }
         let again = a.state.retry_unsaved(seconds)
         if !again.is_empty() { let _ = a.do_all(.Ok(move again), mut queue) }
     }
@@ -95,7 +96,15 @@ fn App.hear(mut a: App, move input: Vec<window.input.Event>, reader: [window.acc
     // Where the keyboard went by what was carried out is told once more, for whoever has gained or lost it.
     if !a.ui.told.is_empty() || a.state.input().focus() != a.ui.focus_told { a.hear_round([]) }
     if a.ui.wants_let_go { a.let_go() }
-    for request in reader { a.hear_reader(request) }
+    // What the last picture says of a node is over once a request of this turn has opened or closed it.
+    let folded: Vec<(window.access.NodeId, bool)> = []
+    for request in reader {
+        let known = folded.find_index({ own => own.0 == request.node })
+        a.hear_reader(request, if known is .Some(at) { .Some(folded[at].1) } else { a.ui.spoken.expanded(request.node) })
+        if request.action is .Expand | .Collapse {
+            if known is .Some(at) { folded[at].1 = request.action is .Expand } else { folded.push((request.node, request.action is .Expand)) }
+        }
+    }
     a.carry_kept()
 }
 /// Where the user's hand is, for agents, who keep away from a window that somebody uses.
@@ -228,7 +237,7 @@ priv fn App.hear_round(mut a: App, events: [window.input.Event]) needs { Drawing
     a.follow_focus()
     let was_on_control = is_on_control(a.ui.router)
     a.ui.router.turn(a.ui.layers, events, a.clock.now, mut a.ui.told)
-    if shows(events, was_on_control, a.ui.router) { a.clock.is_due = true }
+    if shows(events, was_on_control, a.ui.router) || !a.ui.told.is_empty() { a.clock.is_due = true }
     a.ui.hearing = std.mem.replace(mut a.ui.told, [])
     a.trace_keys()
     a.ui.is_escape_kept = a.state.prompt() is .Some(_) || a.ui.surfaces.holds_escape() || a.ui.bars.holds_escape(a.ui.surfaces.popups)
@@ -263,8 +272,9 @@ priv fn App.hear_menus(mut a: App, mut wishes: Vec<app.bars.Wish>) needs { Drawi
     a.ui.menus.hear(mut a.ui.surfaces, menus_given(a.state, a.ui.bars, a.head, a.page), mut wishes)
     a.ui.widget_menus.hear(mut a.ui.surfaces, widgets_given(a.state, a.kinds, a.page, a.head, a.said), mut wishes)
     a.ui.bar_menus.hear(mut a.ui.surfaces, bar_menus_given(a.state, a.ui.bars, a.asked, a.head), mut wishes)
-    a.ui.own_pages.hear(mut a.ui.surfaces, pages_given(a.state, a.ui.bars, a.version, a.kinds, a.asked, a.head, a.said), look, a.ui.router, a.clock.now, mut wishes)
-    a.ui.simulator.hear(mut a.ui.surfaces, simulator_given(a.state, a.own.stage), look, a.clock.now, mut wishes)
+    let aircraft = a.aircraft.list()
+    a.ui.own_pages.hear(mut a.ui.surfaces, pages_given(a.state, a.ui.bars, a.version, a.kinds, a.asked, a.head, a.said, aircraft), look, a.ui.router, a.clock.now, mut wishes)
+    for page in mut a.ui.simulator { page.hear(mut a.ui.surfaces, simulator_given(a.state, a.own.stage), look, a.clock.now, mut wishes) }
 }
 priv fn App.hear_dialogs(mut a: App, mut wishes: Vec<app.bars.Wish>) needs { Drawing } {
     let adding = adding_given(a.said, a.own.films)
@@ -315,7 +325,7 @@ priv fn App.hear_page(mut a: App) needs { Drawing } {
     for told in all {
         match told {
             .Into { key, what } => if a.page.at_key(key) is .Some(at) { if a.page.is_out(at) { a.hold_input(at, what) } else { a.hear_widget(at, what) } }
-            .Wheel { layer, by, unit, mods, .. } => if (layer == .Some(draw.marks.Key.of(PAGE_LAYER)) || layer == .Some(app.dialogs.EditLayout.layer_key()) || layer is .None) && !mods.ctrl { a.scroll_page(by, unit) }
+            .Wheel { layer, at, by, unit, mods } => if !mods.ctrl && wheel_for_page(layer, at, a.ui.bars.page_area()) && !a.page.is_pulling() { a.scroll_page(by, unit) }
             .Key { .. } => if key_for_page(told, a.ui.surfaces.is_any_open(.None)) is .Some(key) { a.scroll_by_key(key) }
             _ => {}
         }
@@ -323,6 +333,10 @@ priv fn App.hear_page(mut a: App) needs { Drawing } {
     a.ui.hearing = all
     let changes = a.page.take_changes()
     for own in changes { let _ = a.act(.Frames(.Set(own.placement, own.change.clone()))) }
+}
+/// The docked sidebar and timeline share the page's layer. An uncovered point can belong to either bar.
+fn wheel_for_page(layer: Option<draw.marks.Key>, at: draw.marks.Point, area: draw.marks.Rect) -> bool {
+    area.contains(at) && (layer is .None || layer == .Some(draw.marks.Key.of(PAGE_LAYER)) || layer == .Some(app.dialogs.EditLayout.layer_key()))
 }
 /// A key that goes to nobody scrolls the page, unless a menu lies over it: that would be pulled along with the page and begin at its first row again.
 fn key_for_page(told: ui.route.Told, is_covered: bool) -> Option<window.input.Key> { if told is .Key { to: .None, key, .. } && !is_covered { .Some(key) } else { .None } }
@@ -466,6 +480,13 @@ priv fn App.do_intent(mut a: App, at: u64, placement: settings.pages.PlacementId
         .Copy(text) => a.copy_text(text)
         .Announce(text) => a.announce(text)
         .OpenDetail(open) => a.open_detail(at, placement, open)
+        .DeleteDesign(id) => {
+            let shown: view settings.choices.Settings = a.state.settings().value()
+            if id.at >= shown.windows.designs.len() || app.details.games.design_key(shown.windows.designs[id.at]) != id.key { return }
+            let next = shown.to_owned()
+            let _ = try next.windows.designs.remove(id.at)
+            let _ = a.act(.Settings(move next))
+        }
         .ChooseColumns => {
             // A further view of a stack is lifted to the top, where its settings are those of the widget.
             let whose = placement
@@ -668,9 +689,11 @@ fn App.let_go(mut a: App) needs { Drawing } {
 /// Does what a reader asks for. What it names may be gone by now, and then it hears so.
 /// The map has no single thing to press: whoever presses it goes there, in the window as in its own.
 fn pressed_as(key: draw.marks.Key, action: window.access.Action) -> window.access.Action { if key == map_layer() && action is .Click { .Focus } else { action } }
-priv fn App.hear_reader(mut a: App, request: window.access.Request) needs { Drawing } {
+priv fn App.hear_reader(mut a: App, request: window.access.Request, is_expanded: Option<bool>) needs { Drawing } {
     a.clock.is_due = true
     let .Some((group, key, _)) = a.ui.spoken.who(request.node) else { return a.announce(app.base.STALE) }
+    a.list_places()
+    if ui.route.is_behind_dialog(a.ui.layers, group) || ui.route.is_behind_dialog(a.ui.layers, key) { return a.announce(app.base.STALE) }
     // Deliver each edit before the next request can read or replace the same settings.
     if request.given is .Text(text) && a.ui.surfaces.write_in(key, text) { return a.hear_round([]) }
     if request.given is .TextSelection(marks) {
@@ -696,7 +719,7 @@ priv fn App.hear_reader(mut a: App, request: window.access.Request) needs { Draw
     a.list_places()
     a.ui.hearing = []
     let target = if action is .Focus { a.own.windows.focus_key(group, key) } else { key }
-    if a.ui.router.asked(a.ui.layers, target, action, mut a.ui.hearing, a.ui.spoken.expanded(request.node)) {
+    if a.ui.router.asked(a.ui.layers, target, action, mut a.ui.hearing, is_expanded) {
         let wishes: Vec<app.bars.Wish> = []
         a.hear_surfaces([])
         a.hear_menus(mut wishes)

@@ -181,7 +181,7 @@ bool window_sound_lost(uint64_t at) { return window_sound_lost_kind(at) != 0; }
 #else
 
 typedef struct snd_pcm snd_pcm_t;
-enum { PLAYBACK = 0, NONBLOCK = 1, INTERLEAVED = 3, S16_LE = 2, FLOAT_LE = 14, PREPARED = 2, AGAIN = -11 };
+enum { PLAYBACK = 0, NONBLOCK = 1, INTERLEAVED = 3, S16_LE = 2, FLOAT_LE = 14, PREPARED = 2, AGAIN = -11, UNPLUGGED = -19 };
 enum { ROOM = 100000 };
 
 static struct {
@@ -282,6 +282,7 @@ int64_t window_sound_write(uint64_t at, const float *samples, uint64_t frames, c
 uint64_t window_sound_waiting(uint64_t at) {
     Out *o = (Out *)(uintptr_t)at;
     long free_ = alsa.avail_update(o->pcm);
+    if (free_ == UNPLUGGED) o->is_lost = true;
     return free_ < 0 || (unsigned long)free_ >= o->room ? 0 : o->room - (unsigned long)free_;
 }
 

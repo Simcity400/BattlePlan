@@ -383,7 +383,11 @@ priv fn push_raid_roster(state: u64, reader: engine.country.CountryReader, mut t
     }
 }
 priv fn push_raid_country(row: engine.world.CountryRaidStatusRow, lists: engine.world.CountryRaidStatusChildren, mut tokens: engine.world.TypeTokens, mut out: str) needs { engine.memory.Game } {
-    say(mut out, "raid parent", ((row.canonical_slot, row.country), lists.instances, lists.eligible, lists.used, lists.cooldowns))
+    let .Some(instances) = lists.instances else {
+        out.push("raid parent ${row.canonical_slot} !raid instance array invalid\n")
+        return
+    }
+    say(mut out, "raid parent", ((row.canonical_slot, row.country), instances, lists.eligible, lists.used, lists.cooldowns))
     for list in [lists.eligible, lists.used] {
         let kinds: Vec<u32> = Vec.filled(std.num.min(list.count, 4_000).to_u64(), 0u32)
         let read = try engine.world.CountryRaidStatus.copy_type_tokens(list, mut kinds, mut tokens)
@@ -403,8 +407,8 @@ priv fn push_raid_country(row: engine.world.CountryRaidStatusRow, lists: engine.
         }
         push_target(mut out, "raid target", try engine.world.RaidTarget.read_row(lists.cooldowns.data + i.to_u64() * 0x40 + 0x10))
     }
-    for i in 0..std.num.min(lists.instances.count, 40) {
-        let raid = engine.memory.read<u64>(lists.instances.data + i.to_u64() * 8)
+    for i in 0..std.num.min(instances.count, 40) {
+        let raid = engine.memory.read<u64>(instances.data + i.to_u64() * 8)
         let .Some(raid) = raid else { continue }
         let target = engine.memory.read<u64>(raid.wrapping_add(0xa0))
         let .Some(target) = target else { continue }

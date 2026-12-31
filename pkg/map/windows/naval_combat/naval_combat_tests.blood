@@ -16,6 +16,28 @@ priv fn some_ship() -> Member {
     }
 }
 
+test "naval reports group sunk ships of the same country in the order first seen" {
+    let links = record.derive.Links.of([(4, 0), (7, 0), (9, 8)])
+    let ship: record.tables.domains.land.NavalResultShip = record.rows.Value.zero()
+    ship.owner = 4
+    ship.sunk_by = [65]
+    let ships: Vec<record.tables.domains.land.NavalResultShip> = [ship.clone()]
+    ship.owner = 9
+    ships.push(ship.clone())
+    ship.owner = 7
+    ship.is_convoy = 1
+    ships.push(ship.clone())
+    ship.is_convoy = 0
+    ships.push(ship.clone())
+    ship.formation_type = 1
+    ships.push(ship.clone())
+    ship.sunk_by.clear()
+    ships.push(ship.clone())
+    assert (report_groups(ships, 4, links) ?? []) == [(0u64, 2i32), (2, 1), (4, 1)]
+    assert (report_groups(ships, 0, links) ?? []).is_empty()
+    assert (try report_groups(ships, 12, links)) is .Err(_)
+}
+
 test "a ship is told with its flag, state, strength and hits" {
     let texts = few_texts()?
     let words = map.windows.land_combat.texts.Wording.bare(texts)
@@ -310,4 +332,29 @@ test "the ships of a battle are put together once for all that tell of it" {
     assert held.is_of(7) && !held.is_of(4) && asked_six_times(held) == 18
     // There is no table of details, so there is no such row; and nobody takes the ships of one battle for those of another.
     assert held.details(7)?.is_empty() && (try held.details(4)).is_err() && !SeaRows.nothing().is_of(7)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn lookup_all_prides(column: record.derive.Column, count: u32) -> u64 fails { content.Refused } {
+    let sum: u64 = 0
+    for country in 1u32..count + 1 {
+        sum += pride_of_owner(column, country)?
+        sum += pride_of_slot(.Some(column), [country], country)?
+    }
+    sum
+}
+test "pride_of_the_fleet column is prepared once per battle and reused with zero allocations across ships" {
+    let rows: Vec<record.tables.domains.presentation.CountryCounterInputRow> = []
+    for country in 1u32..101 {
+        let own: record.tables.domains.presentation.CountryCounterInputRow = record.rows.blank_row(uint.U128.from_u64(country.to_u64()))?
+        own.pride_of_the_fleet = 1000 + country.to_u64()
+        rows.push(own)
+    }
+    let frame = record.derive.Frame.empty(9)
+    frame.put(record.derive.Held.of_rows(rows, .Complete, .None)?)
+    let .Some(column) = pride_column(frame)? else { assert false; return }
+    assert lookup_all_prides(column, 100)? == 2 * (100 * 1000 + 5050)
+    // Of multiple raw rows for one country slot the later one counts; missing rows refuse cleanly.
+    assert pride_of_slot(.Some(column), [5, 42], 5)? == 1042
+    assert (try pride_of_owner(column, 999)).is_err() && (try pride_of_slot(.Some(column), [999], 999)).is_err() && (try pride_of_slot(.None, [1], 1)).is_err()
 }

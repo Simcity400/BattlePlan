@@ -17,9 +17,32 @@ pub struct Buildings {
     priv levels: Vec<i64> = []
     priv healthy: Vec<i64> = []
     priv partial: Vec<i64> = []
+    priv before: BuildingsBefore
 }
+/// What the hour before was made of, for one that goes on from it.
+priv struct BuildingsBefore {
+    /// Whether there is one, and with which still map it was made.
+    is_there: bool
+    map: u64
+    bases: map.hour.SeenCells
+    provinces: map.hour.SeenCells
+    /// Of StateBuildings and of ProvinceBuildings.
+    rows: [BuiltRows; 2]
+    changed: Vec<u32>
+}
+priv struct BuiltRows {
+    seen: map.hour.SeenCells
+    /// By row the place of the word that it was counted under, and one more. 0 for none.
+    words: Vec<u32>
+    /// The rows that are others than in the hour before.
+    changed: Vec<u32>
+    /// The rows of kinds that only those see who know of them. What the country knows hangs on other tables, so these are looked at in every hour.
+    hidden: Vec<u32>
+}
+priv fn BuiltRows.nothing() -> BuiltRows { BuiltRows { seen: map.hour.SeenCells.nothing(), words: [], changed: [], hidden: [] } }
+priv fn BuildingsBefore.nothing() -> BuildingsBefore { BuildingsBefore { is_there: false, map: 0, bases: map.hour.SeenCells.nothing(), provinces: map.hour.SeenCells.nothing(), rows: [BuiltRows.nothing(), BuiltRows.nothing()], changed: [] } }
 
-pub fn Buildings.nothing() -> Buildings { Buildings { hour: map.buildings.BuildingsHour.nothing(), words: BuildingWords.nothing() } }
+pub fn Buildings.nothing() -> Buildings { Buildings { hour: map.buildings.BuildingsHour.nothing(), words: BuildingWords.nothing(), before: BuildingsBefore.nothing() } }
 
 /// What StateBuildings and ProvinceBuildings both have.
 @derive(Copy, Eq)
@@ -61,6 +84,7 @@ const NO_KIND: u32 = 0xffff_ffff
 /// A word that a recording has for a kind of building.
 @derive(Copy, Eq)
 struct BuildingWord {
+    token: u32
     kind: u32
     is_provincial: bool
     is_hidden: bool
@@ -78,6 +102,9 @@ struct BuildingWords {
     held: Vec<BuildingWord>
     /// Why it stands for no kind.
     reasons: Vec<str>
+    /// What the recording has for it: whether there is a row, and its text.
+    priv literals: Vec<(bool, Option<Vec<u8>>)>
+    priv are_whole: bool
     priv made_of: Option<WordsMadeOf>
 }
 
@@ -85,27 +112,48 @@ struct BuildingWords {
 @derive(Copy, Eq)
 priv struct WordsMadeOf { recording: u64, world: u64, change: map.hour.LastChange }
 
-fn BuildingWords.nothing() -> BuildingWords { BuildingWords { places: map.reads.PairMemo.new(), held: [], reasons: [], made_of: .None } }
+fn BuildingWords.nothing() -> BuildingWords { BuildingWords { places: map.reads.PairMemo.new(), held: [], reasons: [], literals: [], are_whole: false, made_of: .None } }
 
-/// Begins an hour. Forgets the words when others are recorded, or when nobody can tell.
-priv fn BuildingWords.begin(mut words: BuildingWords, given: map.layers.run.LayerGiven, names: Option<map.hour.TableAt>) fails { map.hour.Withheld } {
+/// Begins an hour. Forgets the words when one of them is recorded otherwise. The game gets a new word every few hours, and the buildings' stay what they are. Answers whether they are the ones of the hour before.
+priv fn BuildingWords.begin(mut words: BuildingWords, given: map.layers.run.LayerGiven, names: WordTable) -> bool fails { map.hour.Withheld } {
     let made_of: Option<WordsMadeOf> = .None
-    if lent(names) is .Some(own) {
+    if lent(names.table) is .Some(own) {
         let changed = own.last_change([LITERAL.column])?
         if changed is .Some(change) { made_of = .Some(WordsMadeOf { recording: given.hour.recording(), world: given.parts_version(), change }) }
     }
-    if made_of is .Some(_) && made_of == words.made_of {
-        for at in 0..words.held.len() { words.held[at].rows = 0 }
-        return
+    if made_of is .Some(now) && words.made_of is .Some(before) {
+        words.made_of = made_of
+        if now == before || now.recording == before.recording && now.world == before.world && words.stand_in(names)? { return true }
     }
     words.made_of = made_of
+    words.are_whole = names.are_whole
     words.forget()
+    false
 }
+/// Whether each of them is recorded as when it was learnt.
+priv fn BuildingWords.stand_in(words: BuildingWords, names: WordTable) -> bool fails { map.hour.Withheld } {
+    if words.are_whole != names.are_whole { return false }
+    let .Some(table) = lent(names.table) else { return false }
+    let (cells, room): (map.hour.Bytes, Vec<u8>) = (table.bytes(LITERAL)?, [])
+    for at in 0..words.held.len() {
+        let row = table.find(map_key(words.held[at].token.to_u64()))
+        let text: Option<[u8]> = if row is .Some(own) { cells.value(own, mut room) } else { .None }
+        if words.literals[at].0 != row.is_some() || !is_text(words.literals[at].1, text) { return false }
+    }
+    true
+}
+priv fn is_text(held: Option<Vec<u8>>, text: Option<[u8]>) -> bool {
+    if held is .Some(own) && text is .Some(other) { return own.view_of() == other }
+    held is .None && text is .None
+}
+/// No row of the hour was counted yet.
+priv fn BuildingWords.count_anew(mut words: BuildingWords) { for at in 0..words.held.len() { words.held[at].rows = 0 } }
 
 fn BuildingWords.forget(mut words: BuildingWords) {
     words.places.clear()
     words.held.clear()
     words.reasons.clear()
+    words.literals.clear()
 }
 
 /// The place of a word, which is not 0.
@@ -114,16 +162,19 @@ priv fn BuildingWords.place(mut words: BuildingWords, buildings: map.buildings.B
     if lent(names.table) is .Some(own) && own.find(map_key(token.to_u64())) is .Some(row) {
         let cells = own.bytes(LITERAL)?
         let room: Vec<u8> = []
-        return words.learn(buildings, token, buildings.kind_of(token, true, cells.value(row, mut room), names.are_whole))
+        let text = cells.value(row, mut room)
+        words.literals.push((true, if text is .Some(own_text) { .Some(own_text.to_vec()) } else { .None }))
+        return words.learn(buildings, token, buildings.kind_of(token, true, text, names.are_whole))
     }
+    words.literals.push((false, .None))
     words.learn(buildings, token, buildings.kind_of(token, false, .None, names.are_whole))
 }
 
 /// Notes what a word stands for, and answers its place.
 priv fn BuildingWords.learn(mut words: BuildingWords, buildings: map.buildings.Buildings, token: u32, stands_for: map.buildings.TokenKind) -> u64 {
     match stands_for {
-        .Kind(kind) => words.add(token, BuildingWord { kind, is_provincial: buildings.kinds[kind.to_u64()].provincial(), is_hidden: buildings.is_hidden_kind(kind), is_unnamed: false, rows: 0 }, "")
-        .Refused { why, is_unnamed } => words.add(token, BuildingWord { kind: NO_KIND, is_provincial: false, is_hidden: false, is_unnamed, rows: 0 }, why)
+        .Kind(kind) => words.add(token, BuildingWord { token, kind, is_provincial: buildings.kinds[kind.to_u64()].provincial(), is_hidden: buildings.is_hidden_kind(kind), is_unnamed: false, rows: 0 }, "")
+        .Refused { why, is_unnamed } => words.add(token, BuildingWord { token, kind: NO_KIND, is_provincial: false, is_hidden: false, is_unnamed, rows: 0 }, why)
     }
 }
 
@@ -175,25 +226,43 @@ struct LaidHarbour {
 /// Refused, in the Rust app's words, without a vision and without a whole CountryLinks. Other tables that are missing cost only what they say;
 /// what that is for the towns stands in `hour`.
 ///
-/// A frame: nothing while no named column changed and the vision was not built anew. Else every row of StateBuildings and ProvinceBuildings
-/// once, and a byte for each province with a place. It does not ask for the camera, so moving that costs nothing here.
+/// A frame: nothing while no named column changed and the vision was not built anew. Else a comparison of StateBuildings and ProvinceBuildings with the hour before, a look at each row that is another one,
+/// and a byte for each province with a place. It does not ask for the camera, so moving that costs nothing here.
 pub fn Buildings.build(mut out: Buildings, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     let hour = given.hour
     let seen: view map.base.sight.Vision = given.vision()?.seen
     if why_not_whole(hour, .CountryLinks) is .Some(why) { fail map.hour.Withheld { why: "hour ${hour_in_words(hour)} $why; $CORE_TABLES" } }
     let buildings = given.world.buildings()?
-    out.hour.begin(buildings)
-    let bases = readable(hour, .NavalBases)?
-    if lent(bases) is .Some(own) { for row in own.there(mut out.rows) { out.hour.port(own.key(row.to_u64()).low.to_u32()) } }
-    out.hour.ports_are_whole = hour.seen(.NavalBases)? == .Complete
     let names = WordTable { table: readable(hour, .LexicalTokens)?, are_whole: hour.seen(.LexicalTokens)? == .Complete }
-    out.words.begin(given, names.table)?
+    let was_there = out.before.is_there && out.before.map == given.parts_version()
+    // Until the end nobody goes on from it.
+    out.before.is_there = false
+    out.before.map = given.parts_version()
+    let are_same_words = out.words.begin(given, names)?
+    let bases = readable(hour, .NavalBases)?
+    // A word that is not known also withholds the towns, by the lowest row that has it.
+    let keeps = was_there && are_same_words && lent(bases) is .Some(_) && !out.words.held.any({ word => word.is_unnamed && word.rows > 0 })
+    // Whoever goes on needs to know what changed in each of the tables, so all of them are looked at whatever the first one says.
+    let follows = [out.follow_ports(lent(bases), false)?, out.look_at_rows(hour, false)?, out.look_at_rows(hour, true)?]
+    keeps = keeps && follows[0] && follows[1] && follows[2]
     let holders = HolderTables { provinces: readable(hour, .Provinces)?, states: readable(hour, .States)?, links: readable(hour, .CountryLinks)? }
     let targets_are_whole = hour.seen(.RaidTargetStatuses)? == .Complete
     out.targets.clear()
     if targets_are_whole { out.gather_targets(hour.whole(.RaidTargetStatuses)?, buildings, names, seen.ours)? }
-    let of_states = out.gather_rows(hour, buildings, names, holders, seen.ours, targets_are_whole, false)?
-    let of_provinces = out.gather_rows(hour, buildings, names, holders, seen.ours, targets_are_whole, true)?
+    if keeps {
+        out.hour.go_on(buildings)
+        let _ = out.follow_ports(lent(bases), true)?
+        keeps = out.follow_rows(hour, buildings, names, holders, seen.ours, targets_are_whole, false)? && out.follow_rows(hour, buildings, names, holders, seen.ours, targets_are_whole, true)?
+    }
+    let (of_states, of_provinces): (Option<u64>, Option<u64>) = (.None, .None)
+    if !keeps {
+        out.hour.begin(buildings)
+        out.words.count_anew()
+        if lent(bases) is .Some(own) { for row in own.there(mut out.rows) { out.hour.port(own.key(row.to_u64()).low.to_u32()) } }
+        of_states = out.gather_rows(hour, buildings, names, holders, seen.ours, targets_are_whole, false)?
+        of_provinces = out.gather_rows(hour, buildings, names, holders, seen.ours, targets_are_whole, true)?
+    }
+    out.hour.ports_are_whole = hour.seen(.NavalBases)? == .Complete
     for at in 0..out.words.held.len() {
         let word = out.words.held[at]
         if word.kind == NO_KIND && word.rows > 0 { out.hour.refuse(out.words.reasons[at], word.rows) }
@@ -205,6 +274,7 @@ pub fn Buildings.build(mut out: Buildings, given: map.layers.run.LayerGiven) nee
     let first: Option<u64> = if of_states is .Some(_) { of_states } else { of_provinces }
     let unnamed: Option<str> = if first is .Some(at) { .Some(out.words.reasons[at].clone()) } else { .None }
     out.hour.finish(buildings, out.states, why_no_towns(hour, unnamed))
+    out.before.is_there = true
 }
 
 /// The hour that the words of a refusal begin with. A result that has it holds for this hour alone.
@@ -246,6 +316,83 @@ fn is_bit_set(bits: [u8], slot: u32) -> bool {
     at < bits.len() && bits[at] >> (slot & 7).to_u8() & 1 == 1
 }
 
+/// Looks at NavalBases once an hour, and with `lays` gives the hour the ports that came and went. False when nobody knows which those are.
+priv fn Buildings.follow_ports(mut out: Buildings, bases: Option<view map.hour.TableAt>, lays: bool) -> bool fails { map.hour.Withheld } {
+    let .Some(table) = bases else {
+        out.before.bases.forget()
+        return false
+    }
+    if lays {
+        for row in out.before.changed { out.hour.names_port(table.key(row.to_u64()).low.to_u32(), table.holds(row.to_u64())) }
+        return true
+    }
+    out.before.changed.clear()
+    out.before.bases.changed(table, [], mut out.before.changed)?
+}
+
+/// Looks at the cells of one of the two tables. Which rows are others lies in `BuiltRows.changed` then. False when any row may be another one.
+priv fn Buildings.look_at_rows(mut out: Buildings, hour: map.hour.Hour, is_provincial: bool) -> bool fails { map.hour.Withheld } {
+    let (columns, at): (BuildingColumns, u64) = if is_provincial { (OF_PROVINCES, 1) } else { (OF_STATES, 0) }
+    out.before.rows[at].changed.clear()
+    let read = readable(hour, if is_provincial { .ProvinceBuildings } else { .StateBuildings })?
+    let .Some(table) = lent(read) else {
+        out.before.rows[at].seen.forget()
+        return false
+    }
+    out.before.rows[at].seen.changed(table, [columns.country, columns.flags, columns.level, columns.healthy, columns.partial], mut out.before.rows[at].changed)?
+}
+
+/// Lays the buildings of the rows that are others than an hour before, and those that not everybody knows of. False when the hour has to be made from the start: a word of a row is not known, or two rows may fall on one lot and one of them is gone.
+priv fn Buildings.follow_rows(mut out: Buildings, hour: map.hour.Hour, buildings: map.buildings.Buildings, names: WordTable, holders: HolderTables, ours: u32, targets_are_whole: bool, is_provincial: bool) -> bool fails { map.hour.Withheld } {
+    let (columns, own): (BuildingColumns, u64) = if is_provincial { (OF_PROVINCES, 1) } else { (OF_STATES, 0) }
+    let read = readable(hour, if is_provincial { .ProvinceBuildings } else { .StateBuildings })?
+    let .Some(table) = lent(read) else { return false }
+    let cells = [table.numbers(columns.country)?, table.numbers(columns.flags)?, table.numbers(columns.level)?, table.numbers(columns.healthy)?, table.numbers(columns.partial)?]
+    out.before.rows[own].changed.sort()
+    out.before.rows[own].changed.dedup()
+    let count = out.before.rows[own].changed.len()
+    for at in 0..count + out.before.rows[own].hidden.len() {
+        // The hidden ones come behind the others, also those that have only just come.
+        let row = if at < count { out.before.rows[own].changed[at].to_u64() } else { out.before.rows[own].hidden[at - count].to_u64() }
+        let key = table.key(row).low
+        let (location, token) = ((key >> 32).to_u32(), key.to_u32())
+        if token == 0 { continue }
+        let (is_there, before) = (table.holds(row), out.before.rows[own].words[row])
+        if !is_there && before == 0 { continue }
+        let place = out.words.place(buildings, names, token)?
+        if is_there && before == 0 {
+            out.words.held[place].rows += 1
+            out.before.rows[own].words[row] = place.to_u32() + 1
+        } else if !is_there {
+            out.words.held[place].rows -= 1
+            out.before.rows[own].words[row] = 0
+        }
+        let word = out.words.held[place]
+        if word.is_unnamed { return false }
+        if word.kind == NO_KIND || word.is_provincial != is_provincial { continue }
+        let .Some(lot) = buildings.lot(word.kind, location) else { continue }
+        if !is_there {
+            for other in out.words.held { if other.kind == word.kind && other.token != token { return false } }
+            out.hour.raze(lot, token)
+            continue
+        }
+        let row_of = [cells[0].value(row), cells[1].value(row), cells[2].value(row), cells[3].value(row), cells[4].value(row)]
+        if row_of.any({ cell => cell is .None }) {
+            out.hour.rebuild(lot, map.buildings.BuildingRow { token, level: 0, healthy_level: 0, partial_health: 0, is_known: .None })
+            continue
+        }
+        let is_known: Option<bool> = if word.is_hidden { is_known_to(ours, token, location, (row_of[1] ?? 0).to_u32(), (row_of[0] ?? 0).to_u32(), holders, out.targets, targets_are_whole) } else { .None }
+        out.hour.rebuild(lot, map.buildings.BuildingRow { token, level: (row_of[2] ?? 0).to_i16(), healthy_level: (row_of[3] ?? 0).to_i16(), partial_health: row_of[4] ?? 0, is_known })
+    }
+    // A row that is hidden and new was laid with the others; from the next hour on it is among these.
+    for at in 0..count {
+        let row = out.before.rows[own].changed[at]
+        let place = out.before.rows[own].words[row.to_u64()]
+        if place != 0 && out.words.held[place.to_u64() - 1].is_hidden && !out.before.rows[own].hidden.contains(row) { out.before.rows[own].hidden.push(row) }
+    }
+    true
+}
+
 /// Gives the hour every building of one of the two tables. Answers with the place of the word of the lowest key whose word is not known.
 priv fn Buildings.gather_rows(mut out: Buildings, hour: map.hour.Hour, buildings: map.buildings.Buildings, names: WordTable, holders: HolderTables, ours: u32, targets_are_whole: bool, is_provincial: bool) -> Option<u64> fails { map.hour.Withheld } {
     let columns = if is_provincial { OF_PROVINCES } else { OF_STATES }
@@ -259,6 +406,9 @@ priv fn Buildings.gather_rows(mut out: Buildings, hour: map.hour.Hour, buildings
     let levels = table.numbers(columns.level)?.of_rows(rows, none, mut out.levels)
     let healthy = table.numbers(columns.healthy)?.of_rows(rows, none, mut out.healthy)
     let partial = table.numbers(columns.partial)?.of_rows(rows, none, mut out.partial)
+    let own: u64 = if is_provincial { 1 } else { 0 }
+    map.reads.fill(mut out.before.rows[own].words, table.count, 0u32)
+    out.before.rows[own].hidden.clear()
     let first: Option<(u64, u64)> = .None
     for at in 0..rows.len() {
         let key = out.keys[at]
@@ -266,7 +416,9 @@ priv fn Buildings.gather_rows(mut out: Buildings, hour: map.hour.Hour, buildings
         if token == 0 { continue }
         let place = out.words.place(buildings, names, token)?
         out.words.held[place].rows += 1
+        out.before.rows[own].words[rows[at].to_u64()] = place.to_u32() + 1
         let word = out.words.held[place]
+        if word.is_hidden { out.before.rows[own].hidden.push(rows[at]) }
         if word.is_unnamed && !(first is .Some(before) && before.0 <= key) { first = .Some((key, place)) }
         if word.kind == NO_KIND || word.is_provincial != is_provincial { continue }
         let .Some(lot) = buildings.lot(word.kind, location) else { continue }
@@ -340,8 +492,23 @@ fn harbour_lies(country: Option<i64>, flags: Option<i64>, are_whole: bool, harbo
 
 /// Writes down the state of each province that the map has.
 priv fn Buildings.lay_states(mut out: Buildings, provinces: Option<map.hour.TableAt>, end: u32) fails { map.hour.Withheld } {
+    let .Some(table) = lent(provinces) else {
+        out.before.provinces.forget()
+        map.reads.fill(mut out.states, end.to_u64(), map.buildings.NO_ROW)
+        return
+    }
+    out.before.changed.clear()
+    if out.before.provinces.changed(table, [PROVINCE_STATE], mut out.before.changed)? && out.states.len() == end.to_u64() {
+        let states = table.numbers(PROVINCE_STATE)?
+        for row in out.before.changed {
+            let province = table.key(row.to_u64()).low
+            if province >= end.to_u64() { continue }
+            let state: Option<i64> = if table.holds(row.to_u64()) { states.value(row.to_u64()) } else { .None }
+            out.states[province] = if state is .Some(own) { own.to_u32() } else { map.buildings.NO_ROW }
+        }
+        return
+    }
     map.reads.fill(mut out.states, end.to_u64(), map.buildings.NO_ROW)
-    let .Some(table) = lent(provinces) else { return }
     let rows = table.there(mut out.rows)
     low_keys(table, rows, mut out.keys)
     let states = table.numbers(PROVINCE_STATE)?.of_rows(rows, NO_NUMBER, mut out.levels)

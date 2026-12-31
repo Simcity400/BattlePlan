@@ -41,6 +41,8 @@ pub struct ForceHit {
     /// The element, for the words that the game's file gives it (`ForceHit.authored`).
     pub spot: map.gui.files.Spot
     pub is_disabled: bool
+    /// Whether the file gives it words, for whoever looks at all parts under the pointer: `authored` unpacks the whole window.
+    pub has_words: bool
 }
 pub fn ForceHit.contains(hit: ForceHit, art: map.gui.sprites.WindowArt, point: [f32; 2]) -> bool { if hit.reach is .Some(area) { area.contains(art, point) } else { map.base.rect_holds(hit.rect, point) } }
 /// The words of the game's file for this element. None for one without any.
@@ -113,6 +115,7 @@ pub struct SeaHits {
     pub areas: Vec<AreaHit>
     /// Battles and results that a click opens, and those that only show a card because the country that looks takes no part.
     pub battles: Vec<map.reads.combat.Hit>
+    reports: Reports = Reports {}
     pub observed: Vec<map.reads.combat.Hit>
     wings: Vec<u64>
 }
@@ -126,6 +129,7 @@ fn SeaHits.clear(mut hits: SeaHits) {
     hits.missions.clear()
     hits.areas.clear()
     hits.battles.clear()
+    hits.reports.clear()
     hits.observed.clear()
     hits.wings.clear()
 }

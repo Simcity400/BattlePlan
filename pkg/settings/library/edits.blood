@@ -1,4 +1,4 @@
-/// What is changed about a recording's file: its name and the flag of its campaign.
+/// The jobs run from a recording's menu in the library.
 namespace settings.library
 
 @derive(Eq, game.json.Serde)
@@ -6,9 +6,13 @@ pub struct Rename { pub recording: settings.campaigns.RecordingId, pub path: set
 @derive(Eq, game.json.Serde)
 pub struct Flag { pub recording: settings.campaigns.RecordingId, pub tag: Option<str> }
 @derive(Eq, game.json.Serde)
-pub enum Job { @game.json.Serde(fields: true) Rename(Rename), @game.json.Serde(fields: true) Flag(Flag) }
-pub fn Job.name(job: Job) -> str { if job is .Rename(_) { "recording rename" } else { "campaign flag" } }
-pub fn Job.failure(job: Job) -> str { if job is .Rename(_) { "Recording Not Renamed" } else { "Campaign Flag Not Changed" } }
+pub enum Job { @game.json.Serde(fields: true) Rename(Rename), @game.json.Serde(fields: true) Flag(Flag), Check(settings.paths.Path) }
+pub fn Job.name(job: Job) -> str {
+    match job { .Rename(_) => "recording rename", .Flag(_) => "campaign flag", .Check(_) => "recording check" }
+}
+pub fn Job.failure(job: Job) -> str {
+    match job { .Rename(_) => "Recording Not Renamed", .Flag(_) => "Campaign Flag Not Changed", .Check(_) => "Recording Check Failed" }
+}
 @derive(Eq, game.json.Serde)
 pub struct Finished {
     pub warning: Option<str>
@@ -17,9 +21,9 @@ pub struct Finished {
     @game.json.Serde(default: true, leave_out: true) pub renamed: Option<settings.paths.Path>
 }
 @derive(Eq, game.json.Serde)
-pub enum JobResult { Ok(Finished), Err(str) }
+pub enum JobResult { Ok(Finished), Err(str), Checked(u64) }
 @derive(Eq)
-pub enum Task { Idle, Running { job: Job, token: settings.machine.Token }, Failed { job: Job, why: str }, Warned { why: str } }
+pub enum Task { Idle, Running { job: Job, token: settings.machine.Token }, Failed { job: Job, why: str }, Warned { why: str }, Checked { path: settings.paths.Path, hours: u64 } }
 @derive(Eq, game.json.Serde)
 pub struct DoneJob { pub token: settings.machine.Token, pub result: JobResult }
 @derive(Eq, game.json.Serde)
@@ -50,12 +54,14 @@ pub fn Edits.flag(edits: Edits, recording: settings.campaigns.RecordingId) -> Op
 /// Where the file lies that was renamed last.
 pub fn Edits.renamed(edits: Edits) -> Option<view settings.paths.Path> from { edits } { if edits.renamed is .Some(path) { .Some(path) } else { .None } }
 pub fn Edits.is_busy(edits: Edits) -> bool { edits.task is .Running { .. } }
+pub fn Edits.is_saving(edits: Edits) -> bool { edits.task is .Running { job, .. } && !(job is .Check(_)) }
 pub fn Edits.kind(edits: Edits) -> str {
     match edits.task {
         .Idle => "idle"
         .Running { .. } => "running"
         .Failed { .. } => "failed"
         .Warned { .. } => "warned"
+        .Checked { .. } => "checked"
     }
 }
 pub fn Edits.awaited(edits: Edits) -> Option<settings.machine.Token> { if edits.task is .Running { token, .. } { .Some(token) } else { .None } }
@@ -75,7 +81,12 @@ pub fn Edits.step(mut edits: Edits, event: EditsEvent) -> Option<RunJob> fails {
         .Done(e) => {
             let .Running { job, .. } = edits.task.clone() else { fail .NotNow }
             match e.result {
+                .Checked(hours) => {
+                    let .Check(path) = job else { fail .NotNow }
+                    edits.task = .Checked { path: path.clone(), hours }
+                }
                 .Ok(done) => {
+                    if job is .Check(_) { fail .NotNow }
                     edits.renamed = done.renamed.clone()
                     if done.flags is .Some(flags) {
                         edits.flags = flags.clone()
@@ -92,7 +103,7 @@ pub fn Edits.step(mut edits: Edits, event: EditsEvent) -> Option<RunJob> fails {
             edits.run(job)
         }
         .Dismiss => {
-            if !(edits.task is .Failed { .. } | .Warned { .. }) { fail .NotNow }
+            if !(edits.task is .Failed { .. } | .Warned { .. } | .Checked { .. }) { fail .NotNow }
             edits.task = .Idle
             .None
         }

@@ -5,14 +5,14 @@ namespace app.start
 pub const SHARED_FOLDERS: str = "shared folders"
 
 /// The four documents, the folders that the recorder shares, the widgets that there are (`Kinds.new`), the look, the letters. A document that can't be read is a notice and never fails a
-/// start. `aside`: from `Places.of`. `exit`: `Closing.exit`, for the folders of an old recorder are taken over here.
+/// start. `aside`: from `Places.of`. `exit`: `Closing.exit`, for the folders of an old recorder are taken over here. `stopped`: how the run before ended by itself; the window says it, for a box in front of the start would hold up everything behind it until somebody has pressed it.
 ///
-///     let ready = prepare(args, move places, aside, closing.exit(), size, scale, made, prepared)?
+///     let ready = prepare(args, move places, aside, closing.exit(), size, scale, made, prepared, .None)?
 ///
 /// 40 to 60 ms; on this computer's own drives only, but for the search for the game's folders, which runs only when the user hasn't chosen them. Fails only when a recording was given on the
 /// command line whose path can't be made out.
-pub fn prepare(args: Args, move places: app.base.Places, aside: settings.choices.Folders, exit: record.settings.Exit, size: window.Size, scale: f32, made: update.Made, prepared: Prepared) -> app.turn.Ready needs { Program, app.base.Drives, publish.games.Native } fails { app.base.NotBegun } {
-    let notices: Vec<settings.machine.Notice> = []
+pub fn prepare(args: Args, move places: app.base.Places, aside: settings.choices.Folders, exit: record.settings.Exit, size: window.Size, scale: f32, made: update.Made, prepared: Prepared, stopped: Option<str>) -> app.turn.Ready needs { Program, app.base.Drives, publish.games.Native } fails { app.base.NotBegun } {
+    let notices: Vec<settings.machine.Notice> = if stopped is .Some(why) { [settings.machine.Notice.fact(app.bars.ABOUT_LAST_STOP, why)] } else { [] }
     let is_shown = !args.is_headless && args.script is .None
     let session = args.session()
     let shared = shared_folders(places.shared, exit, mut notices)
@@ -56,13 +56,16 @@ pub fn prepare(args: Args, move places: app.base.Places, aside: settings.choices
     // No font of the computer is read here, unless the theme names one: the first letter that Inter lacks finds its own (an arrow, a Chinese name).
     let text = glyph.Text.open(.Installed(glyph.fonts.Whereabouts.read()))
     app.base.reached("letters")
+    let battles: settings.machine.Restored<settings.simulator.Shelf> = if saved.document() is .Some(own) && own.enabled(settings.choices.NAVAL_SIMULATOR) {
+        sources.open<settings.simulator.Shelf>(places.documents.simulator)
+    } else { .Missing }
     let start = settings.app.Start {
         catalogue: move catalogue
         pages: sources.open<settings.pages.PagesDocument>(places.documents.layouts)
         settings: saved
         shared_fallback
         notes: sources.open<settings.campaigns.CampaignNotes>(places.documents.notes)
-        simulator: sources.open<settings.simulator.Shelf>(places.documents.simulator)
+        simulator: battles
         updates_off: updates_off(made, places.lasting)
         content_ready: used.game is .Some(_) && used.user is .Some(_)
         launch

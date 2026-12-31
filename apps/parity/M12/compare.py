@@ -161,10 +161,30 @@ def came_back(x, y, was):
     return all(len(p) == len(q) == 8 for p, q in apart) and all(abs(real(p) - real(q)) <= 1 / 64 for p, q in apart)
 
 
+def number(word):
+    return struct.unpack(">f", bytes.fromhex(word))[0]
+
+
+def same_ray(x, y):
+    """Whether a line of sight says the same. Of one above the ground ours tells only that it is, by any number that isn't negative; and from an eye above all ground it adds up the
+    way in other steps, which moves how visible the icon is by less than a fortieth of a screen's smallest step."""
+    u, v = x.split(" "), y.split(" ")
+    if u[0] != "ray" or u[:-2] != v[:-2]:
+        return False
+    high, own = number(u[-2]), number(v[-2])
+    return (u[-2] == v[-2] or (high >= 0 and own >= 0)) and abs(number(u[-1]) - number(v[-1])) < 0.0001
+
+
 def compare(theirs, ours, sets, most=6):
     """How many lines differ. Of a picture its pixels and what was told are lines too. The place of a letter on a page without a size is
     no number, whichever sign that has."""
     a, b, differ = *([line.replace("0000c0ff", "0000c07f") for line in lines(own)] for own in (theirs, ours)), 0
+    if len(a) == len(b):
+        near = [at for at in range(len(a)) if a[at] != b[at] and same_ray(a[at], b[at])]
+        for at in near:
+            b[at] = a[at]
+        if near:
+            print(f"  {len(near)} lines of sight say the same in another number")
     if sets:
         for what in SETS:
             x, y = named(a, what), named(b, what)

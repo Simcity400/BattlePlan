@@ -26,6 +26,7 @@ pub struct Overlay {
     pub owners: Option<Vec<u32>>
     pub land_combats: bool
     pub naval_markers: bool
+    pub naval_reports: bool
 }
 
 pub fn Overlay.shown(graphics: content.settings.map_display.MapGraphics, move owners: Option<Vec<u32>>) -> Overlay {
@@ -34,6 +35,7 @@ pub fn Overlay.shown(graphics: content.settings.map_display.MapGraphics, move ow
         labels: graphics.city_names, land: graphics.counter(graphics.land_counters), railway_guns: graphics.counter(graphics.railway_gun_counters)
         naval: graphics.counter(graphics.naval_counters), ports: graphics.counter(graphics.port_counters), owners
         land_combats: graphics.counter(graphics.land_combat_markers), naval_markers: graphics.counter(graphics.naval_markers)
+        naval_reports: graphics.counter(graphics.naval_reports)
     }
 }
 
@@ -55,7 +57,7 @@ pub struct MapOptions {
     pub selected: Option<u32>
     /// Whether somebody looks at the list of what the map does not show. Then everything is read that has a line in it.
     pub report: bool = false
-    /// Open windows and raid details read visibility even above the fog cutoff.
+    /// Windows, raid details, Find, map cards and order cursors read visibility above the fog cutoff.
     pub needs_vision: bool = false
     /// Open raid lists and pending raid clicks need raid offers even above the raid-icon cutoff.
     pub needs_offers: bool = false

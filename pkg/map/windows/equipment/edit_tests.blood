@@ -14,15 +14,35 @@ priv fn whole_edit() -> Edit {
 }
 priv const WHOLE: str = "{\"f\":{\"gun\":\"big_gun\",\"radio\":null},\"p\":{\"s\":\"gun\",\"c\":\"guns\"},\"l\":{\"armor\":3},\"r\":36,\"o\":true,\"h\":{\"s\":\"gun\",\"m\":\"old_gun\"},\"menu\":{\"Teams\":{\"sort\":false}},\"model\":\"\",\"picture\":{\"Artwork\":{\"Path\":\"gfx/a.dds\"}},\"team\":0,\"niche\":2,\"version\":true,\"automatic\":false}"
 
+test "the role strip is read from graphics files outside the recorded content identity" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-roles")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let icons = "naval_equipment_role = { icon = { name = First } icon = { } icon = { name = \"Other Role\" } }"
+        let mount = content.script.sample_mount(folder.path(), [("gfx/army_icons/roles.txt", icons)])?
+        defer content.script.close_sample(move mount)
+        assert read_naval_roles(mount.layers())? == ["First", "", "Other Role"]
+    }
+}
+
+test "naval role names follow the installed frame order including unnamed icons" {
+    let document = content.parser.parse(b"gfx = made icon = { name = First } icon = { } icon = { name = Third }")?
+    assert naval_roles(document.items)? == ["First", "", "Third"]
+}
+
 test "an edit is written as the Rust app writes it, and read back as it was" {
     assert whole_edit().text() == WHOLE && Edit.read(.Some(WHOLE))? == whole_edit()
     assert Edit.default().text() == "{}" && Edit.read(.None)? == Edit.default() && Edit.read(.Some(""))? == Edit.default() && Edit.read(.Some("{}"))? == Edit.default()
-    let menus: [(Menu, str); 6] = [
-        (.Models, "\"Models\""), (.Pictures, "\"Pictures\""), (.Niches, "\"Niches\""), (.Teams(.Recorded), "{\"Teams\":{\"sort\":null}}"), (.Teams(.ByName), "{\"Teams\":{\"sort\":false}}"), (.Teams(.BySize), "{\"Teams\":{\"sort\":true}}")
+    let menus: [(Menu, str); 7] = [
+        (.ShipNames, "\"ShipNames\""), (.Models, "\"Models\""), (.Pictures, "\"Pictures\""), (.Niches, "\"Niches\""), (.Teams(.Recorded), "{\"Teams\":{\"sort\":null}}"), (.Teams(.ByName), "{\"Teams\":{\"sort\":false}}"), (.Teams(.BySize), "{\"Teams\":{\"sort\":true}}")
     ]
     for (menu, words) in menus {
         let text = Edit.default().with_menu(.Some(menu)).text()
         assert text == "{\"menu\":$words}" && Edit.read(.Some(text))?.menu == .Some(menu)
+    }
+    for key in ["", "Fleet"] {
+        let edit = Edit { ship_group: .Some(key.clone()), ..Edit.default() }
+        assert edit.is_changed() && !edit.is_edited() && Edit.read(.Some(edit.design_text()))? == edit
     }
     let pictures: Vec<(ChosenPicture, str)> = [(.Automatic, "\"Automatic\""), (.Artwork(.Sprite("GFX_a\"b")), "{\"Artwork\":{\"Sprite\":\"GFX_a\\\"b\"}}")]
     for (picture, words) in pictures {
@@ -53,9 +73,61 @@ test "what was recorded is no change, and a choice closes the menu that it was m
     assert open.trying("gun", .None).text() == "{\"p\":{\"s\":\"gun\"},\"h\":{\"s\":\"gun\"}}"
     assert whole_edit().design_text() == "{\"f\":{\"gun\":\"big_gun\",\"radio\":null},\"l\":{\"armor\":3},\"r\":36,\"model\":\"\",\"picture\":{\"Artwork\":{\"Path\":\"gfx/a.dds\"}},\"team\":0,\"niche\":2,\"version\":true,\"automatic\":false}"
 }
+test "a saved copy sets the price baseline even when the edit returns to the recorded values" {
+    let original: Option<str> = .Some("gun")
+    let copy = Edit.default().fitting("front", .None, original).leveled("speed", 4, .Some(1))
+    let back = copy.fitting("front", original, original).leveled("speed", 1, .Some(1))
+    assert back == Edit.default()
+    assert copy.module("front", original) is .None && back.module("front", original) == original
+    assert copy.level("speed", .Some(1)) == .Some(4) && back.level("speed", .Some(1)) == .Some(1)
+    assert copy.level("armor", .None) is .None
+}
+
 test "the companies are worked out only while they are listed or changed" {
     let (plain, listed) = (Edit.default(), Edit.default().with_menu(.Some(.Teams(.Recorded))))
     let changed = Edit { team: .Some(0), ..Edit.default() }
     assert !needs_teams(plain, plain) && needs_teams(listed, plain) && !needs_teams(plain, listed) && needs_teams(changed, plain) && needs_teams(plain, changed) && !needs_teams(plain.with_menu(.Some(.Models)), plain)
     assert design_of("design:17")? == 17 && (try design_of("design:x")) == .Err(map.windows.host.Unshown.Refused("Invalid equipment design id 'x'."))
+}
+
+test "a ship name group belongs to its listed countries, hulls and model years" {
+    let fields = content.parser.parse(b"for_countries = { USA FRA } ship_types = { light_hull carrier_2 } can_use = { always = yes }")?
+    let group = ShipGroup.read("made", "made_name", fields.items)
+    assert group.condition.len() == 1
+    assert group.matches("usa", "light_hull", "light_1") && group.matches("FRA", "carrier", "carrier_2")
+    assert !group.matches("FRA", "carrier", "carrier_1") && !group.matches("GER", "light_hull", "light_1")
+}
+
+test "a shared name in the list does not merge two ship naming themes" {
+    let old = ShipGroup.read("first", "SAME_TITLE", [])
+    let next = ShipGroup.read("second", "SAME_TITLE", [])
+    let recorded: Option<str> = .Some(old.key.clone())
+    assert next.choice(recorded) == .Some("second")
+    assert old.choice(.Some("FIRST")) is .None
+}
+
+test "a comparison survives trying a module and is absent from a saved design" {
+    let filter = Comparison { own: false, foreign: true, obsolete: true, reference: .Some(std.u64.MAX) }.toggle(12).toggle(23)
+    let edit = Edit { comparison: .Some(filter.clone()), ..whole_edit() }
+    let preview = edit.opening("gun").trying("gun", .Some("new"))
+    assert Edit.read(.Some(preview.text()))? == preview
+    assert preview.without_menus().comparison == edit.comparison
+    assert preview.design_text() == whole_edit().design_text()
+    let plain = map.windows.host.WindowView {}
+    assert !reads_of(plain)?.any({ read => read.table == .CountryIntel })
+    assert reads_of(map.windows.host.WindowView { sub_view: .Some(preview.text()) })?.any({ read => read.table == .CountryIntel })
+    assert (try Edit.read(.Some("{\"compare\":{\"excluded\":[4294967296]}}"))) is .Err(_)
+}
+
+test "the comparison filters distinguish intelligence, the original country of a licence and obsolete designs" {
+    assert !design_intel(8_000_000, 80_000) && design_intel(8_000_001, 80_000)
+    let own = Comparison {}
+    assert own.includes(8, 8, false, false)
+    assert !own.includes(8, 8, false, true) && !own.includes(8, 9, false, false) && !own.includes(8, 8, true, false)
+    let all = Comparison { foreign: true, obsolete: true }
+    assert all.includes(8, 9, false, true) && all.includes(8, 8, true, false)
+    assert !all.toggle(9).includes(8, 9, false, false) && all.toggle(9).toggle(9) == all
+    let foreign = Comparison { own: false, foreign: true }
+    assert !foreign.includes(8, 8, false, false) && foreign.includes(8, 9, true, false)
+    assert mission_frames(0x813) == [1, 2, 5]
 }

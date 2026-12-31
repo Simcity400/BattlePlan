@@ -284,6 +284,8 @@ pub fn VolunteerAir.prepare(mut air: VolunteerAir, certificate: Option<(u64, u64
     air.categories.prepare(certificate)
     air.is_asked = certificate.is_some()
 }
+/// Whether a kind in the stockpile couldn't be told, so that the count is still owed.
+pub fn VolunteerAir.owes(air: VolunteerAir, stock: LaunchStock, planes: Option<i32>) -> bool { air.is_asked && stock.sends_volunteers && planes.is_none() }
 /// `.None` when the country sends nobody, and when a kind in its stockpile can't be told.
 pub fn VolunteerAir.count(mut air: VolunteerAir, stock: LaunchStock) -> Option<i32> needs { engine.memory.Game } {
     if !air.is_asked || !stock.sends_volunteers { return .None }

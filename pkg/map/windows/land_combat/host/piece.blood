@@ -247,7 +247,6 @@ priv fn Piece.find_widgets(mut piece: Piece, window: map.gui.files.Window, value
     }
 }
 
-priv const NO_TEXT: str = "—"
 priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui.sprites.WindowArt>, own: Template, at: u64, values: Values, said: u32, mut walk: map.gui.files.Walk) {
     let window: view map.gui.files.Window = own.window
     let element: view map.gui.files.Element = window.elements[at]
@@ -258,7 +257,8 @@ priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui
     if said == NO_WIDGET {
         if has_words {
             piece.instance.control(window, spot, { mut one => one.resolved_flags = false })
-            piece.instance.set_text(given, window, spot, NO_TEXT, mut walk)
+            // An explicit empty string also clears sample figures from the GUI file.
+            piece.instance.set_text(given, window, spot, "", mut walk)
         }
         piece.set_own_sprite(given, window, at)
         piece.instance.set_hide_flag(window, spot, element.hide)
@@ -284,7 +284,8 @@ priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui
     if has_words || widget.text is .Some(_) {
         let is_said = widget.text is .Some(_)
         piece.instance.control(window, spot, { mut one => one.resolved_flags = is_said })
-        if widget.text is .Some(text) { piece.instance.set_text(given, window, spot, text.clone(), mut walk) } else { piece.instance.set_text(given, window, spot, NO_TEXT, mut walk) }
+        let written = if widget.text is .Some(text) { text.clone() } else { "" }
+        piece.instance.set_text(given, window, spot, written, mut walk)
         if widget.text_scroll_lines {
             let lines = if widget.text is .Some(text) { line_ends(text) } else { 0u64 }
             let done = try piece.instance.set_text_scroll_lines(given, window, spot, lines, mut walk)

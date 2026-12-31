@@ -296,23 +296,23 @@ fn maybe_byte(mut d: Dump, x: Option<u8>) {
 }
 fn graph_told(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, mut out: std.bytes.Bytes) {
     let d = Dump.new()
-    let at: u64 = 0
+    let ids: Vec<u32> = []
     graph.edges.for_each { id, edges =>
+        ids.push(id)
         d.u32(id)
-        for (to, distance) in edges {
+        for nth in 0..edges.len() {
+            let (to, distance) = edges.at(nth)
             d.u32(to)
             d.flag(distance is .Some(_))
             if distance is .Some(x) { d.i64(x) }
         }
-        if at % 200 == 199 {
+        if ids.len() % 200 == 0 {
             out.push_str("graph to $id ${d.shown()}\n")
             d.bytes.clear()
         }
-        at += 1
     }
     graph.crossings.for_each { pair, own => out.push_str("crossing ${pair_name(pair)} ${own.kind} ${own.through} ${debug(own.rule)}\n") }
     graph.unavailable.for_each { pair, why => out.push_str("graph unavailable ${pair_name(pair)} $why\n") }
-    let ids = graph.edges.keys_cloned()
     let random = Random { state: 31 }
     let turns: u64 = if ids.is_empty() { 0 } else if ids.len() < 100 { 20 } else { 150 }
     for _ in 0..turns {

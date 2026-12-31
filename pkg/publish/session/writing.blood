@@ -151,6 +151,11 @@ fn note_saved(folder: str, path: str) needs { publish.Outside } fails { publish.
     write_writing(folder, writing)?
 }
 
+/// Whether this session already noted a saved checkpoint for `campaign`.
+pub fn was_saved_in_session(places: Places, campaign: str) -> bool needs { publish.Outside } {
+    (try read_writing(places.campaign(campaign))).ok() is .Some(.Some(writing)) && writing.saved.is_some()
+}
+
 /// Deletes a file that may be gone already.
 priv fn delete_if_there(path: str) needs { publish.Outside } fails { publish.Failed } {
     let gone = try std.sys.Fs.remove(path)

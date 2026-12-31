@@ -6,7 +6,7 @@
 ///
 /// | Who | What he does meanwhile |
 /// |---|---|
-/// | pieces that come for the campaign: findings, columns, charts, pages of logs, names, a newer file | lie in `Owned.awaiting`, in their order (`App.take_piece`) |
+/// | pieces that come for the campaign: findings, columns, charts, pages of logs, names, a newer file | lie in `Owned.awaiting`, in their order (`App.take_piece`). Pictures don't |
 /// | the maker's list (`Held.make_missing`) | is asked for once more when it is back |
 /// | the history, the pages and the setting that are followed (`follow_campaigns`) | are looked at in the turn in which it is back |
 /// | windows with details, the rows of an open menu, a film that wants a copy | keep what they have until then |
@@ -21,7 +21,8 @@ fn Traveller.close(move own: Traveller) needs { std.sys.Fs } {
     companion.close()
 }
 /// A page's pictures to be made, and the same once they are.
-pub linear struct PlayTask { role: settings.campaigns.Role, ticket: u64, job: dash.page.PlayJob, traveller: Traveller, telling: campaign.content.Telling, own: campaign.content.Content, shows_hidden: bool }
+/// `round`: how often it was made before, for what it lacked of the game's files. `seen`: when it was sent first.
+pub linear struct PlayTask { role: settings.campaigns.Role, ticket: u64, seen: Watched, round: u64 = 0, job: dash.page.PlayJob, traveller: Traveller, telling: campaign.content.Telling, own: campaign.content.Content, shows_hidden: bool }
 fn PlayTask.close(move task: PlayTask) needs { std.sys.Fs } {
     let PlayTask { traveller, telling, own, .. } = move task
     own.close()
@@ -29,12 +30,23 @@ fn PlayTask.close(move task: PlayTask) needs { std.sys.Fs } {
     traveller.close()
 }
 /// `lacked`: what was asked of the game's files in vain. `unheld`: what the recording was found not to hold.
-pub linear struct PlayDone { role: settings.campaigns.Role, ticket: u64, job: dash.page.PlayJob, traveller: Traveller, telling: campaign.content.Telling, lacked: campaign.content.Lacked, unheld: game.values.unheld.Unheld }
+pub linear struct PlayDone { role: settings.campaigns.Role, ticket: u64, seen: Watched, round: u64, shows_hidden: bool, job: dash.page.PlayJob, traveller: Traveller, telling: campaign.content.Telling, lacked: campaign.content.Lacked, unheld: game.values.unheld.Unheld }
 fn PlayDone.close(move done: PlayDone) needs { std.sys.Fs } {
     let PlayDone { traveller, telling, .. } = move done
     telling.close()
     traveller.close()
 }
+
+/// One that lacked something, until `ends`.
+linear struct Lacking { done: PlayDone, token: settings.machine.Token, ends: f64 }
+fn Lacking.close(move own: Lacking) needs { std.sys.Fs } {
+    let Lacking { done, .. } = move own
+    done.close()
+}
+/// An event's own file is read when somebody tells of the event for the first time, in some 7 ms. A job is made so often for it at most: what one file says may name another.
+priv const ROUNDS: u64 = 3
+/// So long nobody waits for the keeper, who may be at a part that takes seconds. The pictures come as they are then, and once more when it is there.
+priv const LACKING_FOR: f64 = 0.1
 
 /// The task, until its list is closed. `kinds` are its own: they are made once and never change.
 fn play_pages(plays: std.sync.Channel<PlayTask>, inbox: Inbox) needs { Working } {
@@ -48,9 +60,10 @@ fn play_pages(plays: std.sync.Channel<PlayTask>, inbox: Inbox) needs { Working }
 }
 fn play_page(move task: PlayTask, kinds: dash.kinds.Kinds, inbox: Inbox) needs { std.sys.Clock, campaign.content.Reading, sys.maths.C64, sys.process.Native } {
     let from = inbox.marks.begin()
-    let PlayTask { role, ticket, job, traveller, telling, own, shows_hidden } = move task
+    let PlayTask { role, ticket, seen, round, job, traveller, telling, own, shows_hidden } = move task
     let (count, hour, due) = (job.count(), job.hour.hour, job)
     let unheld = game.values.unheld.Unheld.new()
+    let before = telling.did()
     provide { value.missing.Met.Gathering } {
         if due.line < traveller.companion.lines.len() && !traveller.names.is_empty() {
             telling.stand_at(hour)
@@ -59,9 +72,11 @@ fn play_page(move task: PlayTask, kinds: dash.kinds.Kinds, inbox: Inbox) needs {
         unheld = value.missing.Gathered.taken()
     }
     let lacked = own.surprises()
+    due.hear(lacked.is_empty())
     own.close()
-    inbox.marks.end(from, { => "page beside the frames: $count widgets at $hour" })
-    inbox.put_now(.Played(PlayDone { role, ticket, job: due, traveller: move traveller, telling: move telling, lacked, unheld }))
+    let told = telling.did()
+    inbox.marks.end(from, { => "page beside the frames: $count widgets at $hour, round $round, worlds read for texts ${told.worlds - before.worlds} with ${told.tables - before.tables} tables" })
+    inbox.put_now(.Played(PlayDone { role, ticket, seen, round, shows_hidden, job: due, traveller: move traveller, telling: move telling, lacked, unheld }))
 }
 
 /// Whether its weight is with the task that makes the pictures.
@@ -118,8 +133,11 @@ fn App.send_play(mut a: App, at: u64, move job: dash.page.PlayJob, ticket: u64) 
         std.mem.replace(mut telling, a.own.held[at].telling[0].apart()).close()
     }
     a.own.held[at].campaign.go_along(mut traveller.companion)
+    let sent = job
+    sent.awaits_names = a.own.held[at].is_naming()
+    sent.goes_again = sent.is_whole() && !a.own.held[at].reached.is_empty() && a.own.held[at].no_content is .None
     a.own.held[at].away = .Some(ticket)
-    Errands.play(PlayTask { role: a.own.held[at].role, ticket, job: move job, traveller: move traveller, telling: move telling, own: a.own.held[at].own[0].share(), shows_hidden: a.own.held[at].shows_hidden })
+    Errands.play(PlayTask { role: a.own.held[at].role, ticket, seen: a.watched(), job: sent, traveller: move traveller, telling: move telling, own: a.own.held[at].own[0].share(), shows_hidden: a.own.held[at].shows_hidden })
 }
 /// Some widgets are there while the others are still made.
 fn App.has_played_in_part(mut a: App, move part: dash.page.PlayPart) needs { Drawing } {
@@ -145,13 +163,92 @@ fn App.has_asked_in_part(mut a: App, move asked: dash.page.PlayAsked) needs { Dr
         a.send_search(at, search, move job, move searcher)
     }
 }
+/// The screen has moved on, but an export still needs the campaign's findings
+/// and the pieces that arrived while the page had them.
+fn App.return_retired_play(mut a: App, role: settings.campaigns.Role, ticket: u64, mut companion: campaign.open.Campaign, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    for at in 0..a.own.films.retiring.len() {
+        if a.own.films.retiring[at].role != role || a.own.films.retiring[at].away != .Some(ticket) { continue }
+        a.own.films.retiring[at].campaign.come_back(mut companion)
+        a.own.films.retiring[at].away = .None
+        if a.own.films.retiring[at].is_list_due { a.own.films.retiring[at].make_missing() }
+        for piece in move std.mem.replace(mut a.own.awaiting, Vec.new_linear()) { a.take_piece(move piece, mut queue) }
+        return
+    }
+}
+/// Pictures in which a text says that it is still being read are not shown while time plays: what they lack is asked of the keeper, and the job goes out once more with it (`plays_once_more`). The page keeps what it shows until then. The job comes back from here where
+/// nothing was lacking, or nobody can bring it.
+fn App.asks_for_lacking(mut a: App, move done: PlayDone) -> Option<PlayDone> {
+    let place: Option<u64> = .None
+    if !done.lacked.is_empty() && done.job.is_whole() && done.round + 1 < ROUNDS && a.only_watches(done.seen) {
+        for i in 0..a.own.held.len() { if a.own.held[i].role == done.role && a.own.held[i].away == .Some(done.ticket) && !a.own.held[i].reached.is_empty() && a.own.held[i].no_content is .None { place = .Some(i) } }
+    }
+    let .Some(at) = place else { return .Some(move done) }
+    a.own.held[at].ask(.Lacked(done.lacked.clone()))
+    let token = a.own.held[at].token
+    a.own.lacking.push_linear(Lacking { done: move done, token, ends: a.clock.now + LACKING_FOR })
+    .None
+}
+/// Content that answers a job which waits for it. The piece itself goes on as any other.
+fn App.hears_answer(mut a: App, move piece: Piece) -> Piece needs { Drawing } {
+    let Piece { of, token, reading, mounted, what } = move piece
+    match move what {
+        .Content { own, telling, told, answer } => {
+            if answer is .Some(lacked) { a.plays_once_more(of, token, own, lacked) }
+            Piece { of, token, reading, mounted, what: .Content { own: move own, telling: move telling, told, answer } }
+        }
+        other => Piece { of, token, reading, mounted, what: move other }
+    }
+}
+/// The keeper has read something for the campaign: a job that waits for just that goes out again.
+fn App.plays_once_more(mut a: App, role: settings.campaigns.Role, token: settings.machine.Token, own: campaign.content.Content, answer: campaign.content.Lacked) needs { Drawing } {
+    for one in move std.mem.replace(mut a.own.lacking, Vec.new_linear()) {
+        if one.token == token && one.done.role == role && one.done.lacked == answer {
+            let Lacking { done, .. } = move one
+            let round = done.round + 1
+            a.sends_once_more(move done, own, round)
+        } else { a.own.lacking.push_linear(move one) }
+    }
+}
+priv fn App.sends_once_more(mut a: App, move done: PlayDone, own: campaign.content.Content, round: u64) needs { Drawing } {
+    let PlayDone { role, ticket, seen, shows_hidden, job, traveller, telling, lacked, unheld, .. } = move done
+    if a.state.campaigns().shown_role() == .Some(role) { if a.place_of(role) is .Some(at) { a.join_unheld(at, unheld) } }
+    let again = job
+    again.name_once_more(lacked)
+    again.goes_again = round + 1 < ROUNDS
+    let on = move traveller
+    on.companion.names_came()
+    Errands.play(PlayTask { role, ticket, seen, round, job: again, traveller: move on, telling: move telling, own: own.share(), shows_hidden })
+}
+/// In how many seconds the first of them has waited long enough.
+fn App.lacking_ends_in(a: App) -> Option<f64> {
+    let first: Option<f64> = .None
+    for i in 0..a.own.lacking.len() { first = sooner(first, .Some((a.own.lacking[i].ends - a.clock.now).max(0.0))) }
+    first
+}
+/// Those that have waited long enough, those whose campaign is gone, and all as soon as somebody does something: his click needs the campaign, which is away with the job.
+fn App.end_lacking(mut a: App, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    if a.own.lacking.is_empty() { return }
+    for one in move std.mem.replace(mut a.own.lacking, Vec.new_linear()) {
+        let place = a.own.held.find_index({ held => held.role == one.done.role && held.away == .Some(one.done.ticket) })
+        let is_watched = place is .Some(_) && a.only_watches(one.done.seen)
+        if is_watched && a.clock.now < one.ends { a.own.lacking.push_linear(move one); continue }
+        let Lacking { done, .. } = move one
+        // The keeper is at something that takes long: a picture that was left out is made as it can be, by the last round of this job. Whoever clicks doesn't wait for that, the turn makes it.
+        if place is .Some(at) && is_watched && !done.job.left_out.is_empty() && !a.own.held[at].own.is_empty() {
+            let own = a.own.held[at].own[0].share()
+            a.sends_once_more(move done, own, ROUNDS - 1)
+            own.close()
+        } else { a.has_played(move done, mut queue) }
+    }
+}
 /// Everything is back: the page takes its pictures in, and what has waited for the campaign goes on.
 fn App.has_played(mut a: App, move done: PlayDone, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
-    let PlayDone { role, ticket, job, traveller, telling, lacked, unheld } = move done
+    let PlayDone { role, ticket, job, traveller, telling, lacked, unheld, .. } = move done
     let place: Option<u64> = .None
     for i in 0..a.own.held.len() { if a.own.held[i].role == role && a.own.held[i].away == .Some(ticket) { place = .Some(i) } }
     // The campaign was closed meanwhile.
     let .Some(at) = place else {
+        a.return_retired_play(role, ticket, mut traveller.companion, mut queue)
         telling.close()
         Errands.throw_away(.Traveller(move traveller))
         return

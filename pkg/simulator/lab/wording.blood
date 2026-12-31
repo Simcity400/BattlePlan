@@ -46,7 +46,7 @@ fn about(who: str, move line: naval.setup.Line) -> naval.setup.Line {
 
 /// The text without a colon at its end. None where there is none, where it can't be shown, and where the game works a part of it out.
 priv fn Wording.filled(wording: Wording, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> Option<str> {
-    if wording.texts.get(key) is .None { return .None }
+    if !wording.texts.defines(key) { return .None }
     let told = content.texts.localisation.localised_with(wording.texts, key, arguments, .Plain) catch { content.Refused { .. } => return .None }
     let trimmed: view str = game.text.trim(told)
     let end = trimmed.len()

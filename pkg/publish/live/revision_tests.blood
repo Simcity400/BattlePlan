@@ -114,3 +114,290 @@ test "a discard after a name exchange uses and releases only the opened revision
         }
     }
 }
+
+test "what a cut off upgrade left goes with the next look at the folder, and nothing else does" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("cleared")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        for name in ["a.battleplan", "a.battleplan.upgrading", "a.battleplan.upgrading.parts", "b.battleplan", "b.battleplan.upgrading", "c.battleplan", "c.battleplan.upgrading", "gone.battleplan.upgrading", "notes.txt.upgrading", "notes.txt"] { std.sys.Fs.write("${room.path()}/$name", [1u8, 2, 3])? }
+        // Somebody writes the new file of the second one, and compares that of the third: then only the recording is held.
+        {
+            let held = sys.opened.write_alone("${room.path()}/b.battleplan.upgrading", .Existing)?
+            defer std.sys.Fs.close_quiet(move held)
+            let claimed = sys.opened.write_alone("${room.path()}/c.battleplan", .Existing)?
+            defer std.sys.Fs.close_quiet(move claimed)
+            clear_upgrades(room.path())
+        }
+        let left: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list(room.path())?]
+        left.sort()
+        assert left == ["a.battleplan", "b.battleplan", "b.battleplan.upgrading", "c.battleplan", "c.battleplan.upgrading", "gone.battleplan.upgrading", "notes.txt", "notes.txt.upgrading"]
+    } }
+}
+
+/// A finished recording of so many hours in the format before today's: 6 to 8 read the same.
+priv fn write_older(path: str, hours: i32) needs { publish.Outside } fails { record.Invalid, record.frame.Refused, publish.Failed, std.sys.IoError } {
+    let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: hours, load: 0, players: 1 }])?
+    publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+    let bytes = std.sys.Fs.read(path)?
+    bytes[8] = 7
+    std.sys.Fs.write(path, bytes)?
+}
+priv fn upgraded(path: str) -> Result<Upgraded, NotUpgraded> needs { publish.Outside } { try upgrade(path, record.write.Progress.new(), record.write.Stop.new(), { => false }) }
+priv fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The lock for the folder's names stays there, hidden. Windows needs it for every upgrade, the exchange of two names in one step doesn't.
+    let names: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list(folder)? if entry.name != "recording-names.lock"]
+    names.sort()
+    names
+}
+
+/// Somebody brings another recording under the name right behind the last look at it, before the names are exchanged. It is looked at once when it is claimed, before there is a new file.
+priv layer ExchangeAfterLook(path: str, aside: str, other: str): std.sys.Fs needs { std.sys.Fs } {
+    fn stat_follow_os(path_: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let found = std.sys.Fs.stat_follow_os(path_)?
+        if path_ == std.path.OsPath.from_str(path) && std.sys.Fs.exists("$path.upgrading")? && std.sys.Fs.exists(other)? {
+            std.sys.Fs.rename(path, aside)?
+            std.sys.Fs.rename(other, path)?
+        }
+        found
+    }
+    ..
+}
+test "another recording that comes under the name while this one is upgraded keeps the name and every byte, also in the last moment" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        for is_last in [false, true] {
+            let room = std.r#test.TempDir.with_prefix("came")?
+            defer std.r#test.TempDir.close_quiet(move room)
+            let root = sys.files.canonical(room.path())?
+            let (path, aside, other) = (std.path.join(root, "a.battleplan"), std.path.join(root, "held.battleplan"), std.path.join(root, "other.battleplan"))
+            write_older(path, 3)?
+            write_older(other, 6)?
+            let (own, came) = (std.sys.Fs.read(path)?, std.sys.Fs.read(other)?)
+            let done = if is_last {
+                provide { ExchangeAfterLook(path.clone(), aside.clone(), other.clone()) } { upgraded(path) }
+            } else {
+                provide { ExchangeAtRead(path.clone(), aside.clone(), other.clone()) } { upgraded(path) }
+            }
+            assert done is .Err(.Changed)
+            assert std.sys.Fs.read(path)? == came && std.sys.Fs.read(aside)? == own
+            assert names_in(root)? == ["a.battleplan", "held.battleplan"]
+        }
+    } }
+}
+
+test "a recording is upgraded and is ours from then on, and one that never ended says so and stays as it is" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("ended")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let (path, open) = (std.path.join(room.path(), "a.battleplan"), std.path.join(room.path(), "open.battleplan"))
+        write_older(path, 5)?
+        let date = std.sys.Fs.stat(path)?.modified
+        assert upgraded(path) is .Ok(own) && own.left_out == 0
+        assert std.sys.Fs.stat(path)?.modified == date && publish.made.count_right_hours(path)? == 5 && record.file.standing(path) == .Some(.UpToDate)
+        {
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            let unpacker = container.unpacker()
+            defer unpacker.close()
+            assert container.named(record.session.OURS_NAME, mut unpacker)? is .Some(_) && record.session.is_ours(container, mut unpacker)
+        }
+        {
+            let writer = record.write.Writer.create(std.sys.Fs.open(open, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+            defer writer.close()
+            let at = writer.begin_run(0, record.file.RunStart { first: 60_000, branch: .Some(1), ..record.file.RunStart.nowhere() })?
+            for hour in 0..20i32 { writer.end_hour(at, 60_000 + hour)? }
+            writer.commit()?
+        }
+        let before = std.sys.Fs.read(open)?
+        assert upgraded(open) is .Err(.Unfinished)
+        assert std.sys.Fs.read(open)? == before && names_in(room.path())? == ["a.battleplan", "open.battleplan"]
+    } }
+}
+
+test "a cancel is heard before the start and right before the last step, whatever the clock says" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("cancel")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let path = std.path.join(room.path(), "a.battleplan")
+        write_older(path, 3)?
+        let before = std.sys.Fs.read(path)?
+        for heard_at in [0u64, 1] {
+            let asked = std.sync.Atomic<u64>.new(0)
+            let done = try upgrade(path, record.write.Progress.new(), record.write.Stop.new(), { => asked.fetch_add(1, .AcqRel) >= heard_at })
+            assert done is .Err(.Stopped) && asked.load(.Acquire) == heard_at + 1
+            assert std.sys.Fs.read(path)? == before && names_in(room.path())? == ["a.battleplan"]
+        }
+    } }
+}
+
+/// The drive opens every file and gives nothing of it.
+priv layer NothingRead: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(_fd: std.os.Fd, _at: u64, _count: u64, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail std.sys.io(.TimedOut, "") }
+    ..
+}
+test "of what lies beside a recording only its own goes, and another recording gets a name in the library" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("whose")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let (path, beside, other) = (std.path.join(room.path(), "a.battleplan"), std.path.join(room.path(), "a.battleplan.upgrading"), std.path.join(room.path(), "a (2).battleplan"))
+        write_older(path, 3)?
+        let old = std.sys.Fs.read(path)?
+        assert upgraded(path) is .Ok(_)
+        let new = std.sys.Fs.read(path)?
+        // Cut off before the exchange, and behind it.
+        for (named, left) in [(old.clone(), new.clone()), (new.clone(), old.clone())] {
+            std.sys.Fs.write(path, named)?
+            std.sys.Fs.write(beside, left)?
+            clear_upgrades(room.path())
+            assert names_in(room.path())? == ["a.battleplan"] && std.sys.Fs.read(path)? == named
+        }
+        write_older(beside, 6)?
+        let came = std.sys.Fs.read(beside)?
+        // While the drive answers nothing nobody knows whose it is, so it stays.
+        provide { NothingRead } { clear_upgrades(room.path()) }
+        assert std.sys.Fs.read(beside)? == came && std.sys.Fs.read(path)? == new
+        clear_upgrades(room.path())
+        assert names_in(room.path())? == ["a (2).battleplan", "a.battleplan"] && std.sys.Fs.read(other)? == came && std.sys.Fs.read(path)? == new
+    } }
+}
+
+/// Somebody brings another recording under the free name, right before the new file gets it.
+priv layer ComesBetween(path: str, second: str, other: str): std.sys.Fs needs { std.sys.Fs } {
+    fn stat_follow_os(path_: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let found = std.sys.Fs.stat_follow_os(path_)?
+        if path_ == std.path.OsPath.from_str(second) && std.sys.Fs.exists(other)? { std.sys.Fs.rename(other, path)? }
+        found
+    }
+    ..
+}
+test "where the system can't exchange two names, two steps do it and neither puts a file over another" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        for case in 0..3u8 {
+            let room = std.r#test.TempDir.with_prefix("steps")?
+            defer std.r#test.TempDir.close_quiet(move room)
+            let root = sys.files.canonical(room.path())?
+            let (path, beside, other) = (std.path.join(root, "a.battleplan"), std.path.join(root, "a.battleplan.upgrading"), std.path.join(root, "other.battleplan"))
+            write_older(path, 3)?
+            write_older(other, 6)?
+            let (own, came) = (std.sys.Fs.read(path)?, std.sys.Fs.read(other)?)
+            std.sys.Fs.write(beside, [1u8, 2, 3])?
+            let new = std.sys.Fs.open(beside, .Read)?
+            defer std.sys.Fs.close_quiet(move new)
+            let (claim, old) = Claim.take(path)?
+            let done: Result<(), NotUpgraded> = match case {
+                // The name leads to another one already.
+                0 => {
+                    let _ = try std.sys.Fs.rename(path, "$root/held.battleplan")
+                    let _ = try std.sys.Fs.rename(other, path)
+                    try change_names(claim, old, new, beside, path)
+                }
+                1 => provide { ComesBetween(path.clone(), "$beside.old", other.clone()) } { try change_names(claim, old, new, beside, path) }
+                _ => try change_names(claim, old, new, beside, path)
+            }
+            old.close()
+            claim.give_back()
+            if case == 2 {
+                assert done is .Ok(_) && std.sys.Fs.read(path)? == [1u8, 2, 3] && names_in(root)? == ["a.battleplan", "other.battleplan"]
+                // Cut off between the steps: the old file comes back.
+                std.sys.Fs.write("$beside.old", own)?
+                std.sys.Fs.remove(path)?
+                clear_upgrades(root)
+                assert std.sys.Fs.read(path)? == own && names_in(root)? == ["a.battleplan", "other.battleplan"]
+                continue
+            }
+            assert done is .Err(.Changed) && std.sys.Fs.read(path)? == came
+            clear_upgrades(root)
+            assert std.sys.Fs.read(path)? == came && std.sys.Fs.read(if case == 0 { "$root/held.battleplan" } else { "$root/a (2).battleplan" })? == own
+            assert names_in(root)?.len() == 2
+        }
+    } }
+}
+
+/// A disk that has room for so many bytes more, whichever file they go to.
+priv layer FullDisk(left: std.sync.Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let count = bytes.len().to_i64()
+        if std.sync.Shared.with(left, { own => own.fetch_sub(count, .AcqRel) }) < count { fail std.sys.io(.Other { code: std.os.ENOSPC }, "") }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+    ..
+}
+test "a disk that fills up anywhere in the middle leaves the old file byte for byte and nothing beside it" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("full")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let path = std.path.join(room.path(), "a.battleplan")
+        write_older(path, 5)?
+        let before = std.sys.Fs.read(path)?
+        let (failed, bytes): (u64, i64) = (0, 0)
+        loop {
+            let left = std.sync.Shared.new(std.sync.Atomic<i64>.new(bytes))
+            let done = provide { FullDisk(left) } { upgraded(path) }
+            left.release()
+            assert names_in(room.path())? == ["a.battleplan"]
+            if done is .Ok(_) { break }
+            assert done is .Err(.Failed { why }) && why.contains("space") && std.sys.Fs.read(path)? == before
+            failed += 1
+            bytes += before.len().to_i64() / 64 + 1
+        }
+        assert failed > 8 && publish.made.count_right_hours(path)? == 5
+    } }
+}
+
+/// A sync program takes the new file away and brings another recording under its name, right behind the last look at it: once in the exchange, once between the two steps.
+priv layer TakesTheNew(watched: str, beside: str, away: str, other: str): std.sys.Fs needs { std.sys.Fs } {
+    fn stat_follow_os(path_: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let found = std.sys.Fs.stat_follow_os(path_)?
+        if path_ == std.path.OsPath.from_str(watched) && std.sys.Fs.exists(other)? && std.sys.Fs.exists(beside)? && !std.sys.Fs.exists("$beside.parts")? && std.sys.Fs.stat(beside)?.len > 3 {
+            std.sys.Fs.rename(beside, away)?
+            std.sys.Fs.rename(other, beside)?
+        }
+        found
+    }
+    ..
+}
+test "only the file that was compared gets the name: another recording under the unfinished one's name never does, and nothing is lost" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        for in_steps in [false, true] {
+            let room = std.r#test.TempDir.with_prefix("taken")?
+            defer std.r#test.TempDir.close_quiet(move room)
+            let root = sys.files.canonical(room.path())?
+            let (path, beside, away, other) = (std.path.join(root, "a.battleplan"), std.path.join(root, "a.battleplan.upgrading"), std.path.join(root, "away"), std.path.join(root, "other.battleplan"))
+            write_older(path, 3)?
+            write_older(other, 6)?
+            let (own, came) = (std.sys.Fs.read(path)?, std.sys.Fs.read(other)?)
+            if in_steps {
+                std.sys.Fs.write(beside, [1u8, 2, 3, 4])?
+                let new = std.sys.Fs.open(beside, .Read)?
+                defer std.sys.Fs.close_quiet(move new)
+                let (claim, old) = Claim.take(path)?
+                let done = provide { TakesTheNew("$beside.old", beside.clone(), away.clone(), other.clone()) } { try change_names(claim, old, new, beside, path) }
+                old.close()
+                claim.give_back()
+                assert done is .Err(.Changed)
+                clear_upgrades(root)
+            } else {
+                let done = provide { TakesTheNew(beside.clone(), beside.clone(), away.clone(), other.clone()) } { upgraded(path) }
+                assert done is .Err(.Changed)
+            }
+            assert std.sys.Fs.read(path)? == own && std.sys.Fs.read("$root/a (2).battleplan")? == came
+            assert names_in(root)? == ["a (2).battleplan", "a.battleplan", "away"]
+        }
+    } }
+}
+test "a file by one of our names that another program writes stays, and the recording is not upgraded beside it" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        for ending in [".upgrading", ".upgrading.parts"] {
+            let room = std.r#test.TempDir.with_prefix("theirs")?
+            defer std.r#test.TempDir.close_quiet(move room)
+            let (path, theirs) = (std.path.join(room.path(), "a.battleplan"), std.path.join(room.path(), "a.battleplan$ending"))
+            write_older(path, 3)?
+            write_older(theirs, 6)?
+            let (own, before) = (std.sys.Fs.read(path)?, std.sys.Fs.read(theirs)?)
+            let held = sys.opened.write_alone(theirs, .Existing)?
+            defer std.sys.Fs.close_quiet(move held)
+            let done = upgraded(path)
+            assert done is .Err(.InUse) && std.sys.Fs.read(theirs)? == before && std.sys.Fs.read(path)? == own
+            assert names_in(room.path())? == ["a.battleplan", "a.battleplan$ending"]
+        }
+    } }
+}

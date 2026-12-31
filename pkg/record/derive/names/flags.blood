@@ -39,6 +39,19 @@ pub struct FlagAppearance { pub cosmetic: Vec<u8>, pub reference: record.rows.Re
 @derive(Eq)
 pub struct FlagInputs { pub appearance: Option<FlagAppearance>, pub ruling: Option<Option<u32>>, pub group: Option<Vec<u8>> }
 
+priv const RULING_PARTY: u64 = record.derive.column_at(.Politics, "ruling_party")
+priv const PARTY_GROUP: u64 = record.derive.column_at(.PoliticalParties, "token")
+/// The appearance and government of the raw country that owns a flag at this hour.
+pub fn FlagInputs.read(frame: record.derive.Frame, owner: u32) -> FlagInputs fails { record.Invalid } {
+    let look = frame.find_available<record.tables.domains.presentation.CountryAppearanceRow>(owner.to_u64())?
+    let appearance: Option<FlagAppearance> = if look is .Some(own) { .Some(FlagAppearance { cosmetic: own.cosmetic_tag.clone(), reference: own.original_tag_reference, original: own.original_tag.clone() }) } else { .None }
+    let government = frame.spot(.Politics, record.file.Key { high: 0, low: owner.to_u64() })
+    let ruling: Option<Option<u32>> = if government is .Some(own) { .Some(if own.state(RULING_PARTY) == .Value { .Some(own.number(RULING_PARTY).to_u32()) } else { .None }) } else { .None }
+    let party: Option<u32> = if ruling is .Some(own) { own } else { .None }
+    let group: Option<Vec<u8>> = if party is .Some(id) && frame.spot(.PoliticalParties, record.derive.pair_key(owner, id)) is .Some(own) { .Some(own.bytes(PARTY_GROUP).to_vec()) } else { .None }
+    FlagInputs { appearance, ruling, group }
+}
+
 pub fn FlagInputs.chain(inputs: FlagInputs, owner: u32, own: [u8]) -> FlagChain {
     let cosmetic = try cosmetic_of(inputs, owner)
     let original = try original_of(inputs, owner, own)

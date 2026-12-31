@@ -180,6 +180,10 @@ pub struct SliceReadRow {
 /// Rows are sorted by key. A table that is not whole has the rows that were read.
 @derive(Eq, Default)
 pub struct Rows {
+    /// One that is only known to stand so (`World.with_promised`).
+    promised: Option<record.tables.Table> = .None
+    /// Whether whoever asks finds out by himself, before anything else, that the tables are whole without which nothing can be placed (`World.know_core`).
+    is_core_known: bool = false
     pub hour: i32
     /// One for each of `TABLES`.
     standings: Vec<TableState>
@@ -225,7 +229,7 @@ pub struct Rows {
     pub script_variables: Vec<record.tables.domains.politics.ScriptVariablesRow>
     pub script_variable_names: Vec<record.tables.domains.politics.ScriptVariableNameRow>
     pub script_variable_values: Vec<record.tables.domains.politics.ScriptVariableValueRow>
-    pub characters: Vec<CharacterRow>
+    pub characters: People
     pub country_characters: Vec<record.tables.domains.intelligence.CountryCharacterRow>
     pub country_retired_characters: Vec<record.tables.domains.intelligence.CountryCharacterRow>
     pub unit_leaders: Vec<record.tables.domains.intelligence.UnitLeaderRow>
@@ -476,7 +480,7 @@ fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { recor
         .ScriptVariables => { rows.script_variables = typed(cut)? }
         .ScriptVariableNames => { rows.script_variable_names = typed(cut)? }
         .ScriptVariableValues => { rows.script_variable_values = typed(cut)? }
-        .Characters => { rows.characters = typed(cut)? }
+        .Characters => { rows.characters = People.of(typed(cut)?) }
         .CountryCharacters => { rows.country_characters = typed(cut)? }
         .CountryRetiredCharacters => { rows.country_retired_characters = typed(cut)? }
         .UnitLeaders => { rows.unit_leaders = typed(cut)? }
@@ -591,7 +595,7 @@ fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Inval
         .ScriptVariables => { rows.script_variables = held.rows(hour)? }
         .ScriptVariableNames => { rows.script_variable_names = held.rows(hour)? }
         .ScriptVariableValues => { rows.script_variable_values = held.rows(hour)? }
-        .Characters => { rows.characters = held.rows_of_columns(hour, part_of_table(.Characters).columns)? }
+        .Characters => { rows.characters = People.of(held.rows_of_columns(hour, part_of_table(.Characters).columns)?) }
         .CountryCharacters => { rows.country_characters = held.rows(hour)? }
         .CountryRetiredCharacters => { rows.country_retired_characters = held.rows(hour)? }
         .UnitLeaders => { rows.unit_leaders = held.rows(hour)? }

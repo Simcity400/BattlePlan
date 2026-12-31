@@ -58,18 +58,24 @@ pub fn record.file.Recording.read_marks(on: record.file.Recording, run: record.f
 /// Reads the notes of a run across its log blocks in parallel when there are multiple blocks.
 pub fn record.file.Recording.read_marks_parallel(on: record.file.Recording, run: record.file.Run) -> Option<ReadMarks> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let .Some(table) = on.marks_log(run)? else { return on.unmarked() }
-    if table.log_blocks.len() <= 1 {
+    let blocks = table.log_blocks.view_of()
+    // Those of one pack are read by one thread, which unpacks it once.
+    let jobs: Vec<(u64, u64)> = []
+    for i in 0..blocks.len() {
+        if i > 0 && blocks[i].lies_with(blocks[i - 1]) { let last = jobs.len() - 1; jobs[last].1 = i + 1 } else { jobs.push((i, i + 1)) }
+    }
+    if jobs.len() <= 1 {
         let unpacker = on.container.unpacker()
         defer unpacker.close()
         return on.read_marks(run, mut unpacker)?
     }
-    let blocks = table.log_blocks.view_of()
-    let parts = std.tasks.par_map_dynamic(Vec.from_fn(blocks.len()) { i => i }, 1) { i =>
+    let parts = std.tasks.par_map_dynamic(jobs, 1) { job =>
         let unpacker = on.container.unpacker()
         defer unpacker.close()
         let (own, idx): (ReadMarks, Vec<u64>) = (ReadMarks { tables: [] }, [])
-        let res = try own.read_block_indexed(on, table, blocks[i], .None, mut idx, mut unpacker)
-        let done: Result<ReadMarks, record.file.Refused> = match res { .Ok(_) => .Ok(own), .Err(why) => .Err(why.clone()) }
+        let done: Result<ReadMarks, record.file.Refused> = .Ok(ReadMarks { tables: [] })
+        for i in job.0..job.1 { if (try own.read_block_indexed(on, table, blocks[i], .None, mut idx, mut unpacker)) is .Err(why) { done = .Err(why.clone()); break } }
+        if done is .Ok(_) { done = .Ok(own) }
         done
     }
     let (marks, index): (ReadMarks, Vec<u64>) = (ReadMarks { tables: [] }, [])

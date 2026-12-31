@@ -344,7 +344,10 @@ pub fn asked_by(model: Model, around: widget.family.Around, target: Target) -> V
             if model.stored_order() is .Some(stored) { return stored_picks(model, stored, column) }
         }
         .HeadTool { column, tool } => if model.spec.picks is .Some(option) { return [.Rows { option: option.clone(), keys: picked(model, column, tool) }] }
-        .Collect(key) => if model.place(key) is .Some(row) { if model.rows[row].info.collect is .Some(collect) { return [.Collect { into: collect.into.clone(), option: collect.option.clone(), key: key.clone() }] } }
+        .Collect(key) => if model.place(key) is .Some(row) {
+            if model.rows[row].info.saved_design is .Some(id) { return [.DeleteDesign(id)] }
+            if model.rows[row].info.collect is .Some(collect) { return [.Collect { into: collect.into.clone(), option: collect.option.clone(), key: key.clone() }] }
+        }
         .Columns => return [.ChooseColumns]
         .Row(key) => return asked_by_row(model, around, key)
         .Cell { row, .. } => return asked_by_row(model, around, row)
@@ -356,7 +359,12 @@ priv fn asked_by_row(model: Model, around: widget.family.Around, key: str) -> Ve
     let .Some(row) = model.place(key) else { return [] }
     if model.row_drill(row) is .Some(into) { return [.Drill(into)] }
     let info = model.rows[row].info
-    if info.fold is .None && info.detail is .Some(detail) { if around.offers(detail.window) { return [opening(detail)] } }
+    if info.fold is .None && info.detail is .Some(detail) && around.offers(detail.window) {
+        if info.saved_design is .Some(id) {
+            return [.OpenDetail(widget.family.Open { window: detail.window.clone(), subject: detail.subject.clone(), hour: info.hour, saved_design: .Some(id.key) })]
+        }
+        return [opening(detail)]
+    }
     []
 }
 priv fn opening(detail: Detail) -> widget.family.Intent { .OpenDetail(widget.family.Open { window: detail.window.clone(), subject: detail.subject.clone() }) }

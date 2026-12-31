@@ -32,27 +32,6 @@ fn shares_for(lengths: [u64], worth: u64) -> Vec<Share> {
     shares
 }
 
-/// Cuts items of these raw lengths into at most `most` balanced shares. One when there is little to do.
-fn shares_capped(lengths: [u64], most: u64) -> Vec<Share> {
-    if lengths.is_empty() { return [] }
-    if most <= 1 { return [Share { from: 0, to: lengths.len() }] }
-    let total: u64 = 0
-    for length in lengths { total += length }
-    let goal = std.num.max(WORTH_A_JOB, (total + most - 1) / most)
-    let shares: Vec<Share> = []
-    let (from, bytes) = (0u64, 0u64)
-    for at in 0..lengths.len() {
-        bytes += lengths[at]
-        let is_last = shares.len() + 1 == most
-        if (!is_last && bytes >= goal) || at + 1 == lengths.len() {
-            shares.push(Share { from, to: at + 1 })
-            from = at + 1
-            bytes = 0
-        }
-    }
-    shares
-}
-
 /// Packs raw sections. An empty one stays empty. When they are few, as in most hours of a recording, they are packed here with the
 /// packers that the caller keeps: opening one takes longer than what there is to pack.
 fn press_beside(move raws: Vec<Vec<u8>>, press: Press, mut kept: Presses) -> Vec<Pressed> needs { codec.zstd.Library, std.tasks.Tasks } fails { NotWritten } {
@@ -120,8 +99,7 @@ fn Work.length(work: Work) -> u64 {
 priv fn Stretch.length(stretch: Stretch) -> u64 {
     let bytes: u64 = 0
     for part in stretch.parts { bytes += part.section.extent.raw.to_u64() }
-    for source in stretch.sources { for part in source.parts { bytes += part.section.extent.raw.to_u64() } }
-    bytes
+    bytes + (if stretch.made is .Some(own) { own.pressed.raw.to_u64() } else { 0 })
 }
 
 /// A section that is to be packed as small as it gets.
@@ -132,6 +110,8 @@ struct TightJob {
     /// The section of an earlier run that it may build on, and its raw bytes.
     base: Option<record.file.Extent>
     whole: Vec<u8>
+    /// Whether it is taken over byte by byte and then told where the section lies that it builds on.
+    relinks: bool
 }
 
 enum TightSource {
@@ -145,41 +125,53 @@ struct TightMade {
     may_carry: bool
 }
 
-/// Makes and packs sections as small as they get.
-fn tighten_beside(container: record.file.Container, jobs: [TightJob], stop: Stop) -> Vec<TightMade> needs { Writing } fails { NotWritten } {
-    let lengths: Vec<u64> = [match job.source { .Made(work) => work.length() * 4, .Taken(extent) => extent.raw.to_u64() * 4 } for job in jobs]
-    let shares = shares_capped(lengths, MAX_BACKGROUND_SHARES)
-    if shares.len() < 2 {
+/// The threads that take part, one item each: whoever is done takes the next piece of work. At most `beside`, so that work that nobody waits for leaves processors to the app.
+fn hands_of(beside: u64, jobs: u64) -> Vec<u64> needs { std.tasks.Tasks } { [at for at in 0..std.num.min(std.num.min(beside, std.tasks.Tasks.width()), jobs)] }
+fn hands(shares: Shares, jobs: u64) -> Vec<u64> needs { std.tasks.Tasks } { hands_of(shares.beside, jobs) }
+
+/// How many raw bytes are packed side by side before they are stored: what is packed of them waits in memory.
+fn Shares.round(shares: Shares) -> u64 needs { std.tasks.Tasks } { std.num.max(ROUND, ROUND / 2 * std.num.min(shares.beside, std.tasks.Tasks.width())) }
+
+/// Makes and packs sections.
+fn tighten_beside(container: record.file.Container, jobs: [TightJob], shares: Shares, stop: Stop) -> Vec<TightMade> needs { Writing } fails { NotWritten } {
+    // The largest first, so that none of them is left for the end.
+    let order: Vec<(u64, u64)> = [(std.u64.MAX - (match jobs[at].source { .Made(work) => work.length(), .Taken(extent) => extent.raw.to_u64() }), at) for at in 0..jobs.len()]
+    order.sort()
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let made = std.tasks.par_map_dynamic(hands(shares, jobs.len()), 1) { _ =>
         let presses = Presses.new()
         let unpacker = container.unpacker()
         defer unpacker.close()
-        let all: Vec<TightMade> = Vec.with_capacity(jobs.len())
-        for job in jobs { all.push(tighten_one(container, job, mut presses, mut unpacker, stop)?) }
-        return all
+        let own: Vec<(u64, Result<TightMade, NotWritten>)> = []
+        loop {
+            let at = next.fetch_add(1, .Relaxed)
+            if at >= order.len() { break }
+            own.push((order[at].1, try tighten_one(container, jobs[order[at].1], shares.press, mut presses, mut unpacker, stop)))
+        }
+        own
     }
-    let made = std.tasks.par_map_dynamic(shares, 1) { share =>
-        let presses = Presses.new()
-        let unpacker = container.unpacker()
-        defer unpacker.close()
-        [try tighten_one(container, jobs[at], mut presses, mut unpacker, stop) for at in share.from..share.to]
-    }
-    let all: Vec<TightMade> = []
-    for share in move made {
-        for one in move share { all.push((move one)?) }
-    }
-    all
+    let all: Vec<Option<TightMade>> = Vec.from_fn(jobs.len()) { _ => .None }
+    for hand in move made { for (at, one) in move hand { all[at] = .Some((move one)?) } }
+    let out: Vec<TightMade> = Vec.with_capacity(jobs.len())
+    for one in move all { if move one is .Some(own) { out.push(own) } }
+    out
 }
 
-priv fn tighten_one(container: record.file.Container, job: TightJob, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> TightMade needs { record.file.Reading } fails { NotWritten } {
+priv fn tighten_one(container: record.file.Container, job: TightJob, press: Press, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> TightMade needs { record.file.Reading } fails { NotWritten } {
     stop.check()?
+    if job.source is .Taken(extent) && press != .Tight && (job.relinks || (extent.codec != .ZstdOn && job.base.is_none())) {
+        let stored = container.stored(extent) catch { why => fail .Held(why) }
+        if record.file.check_of(stored) != extent.check { fail .Held(record.file.damaged("an extent", "at ${extent.offset} differs from its check")) }
+        return TightMade { packed: Pressed { bytes: stored, raw: extent.raw, codec: extent.codec }, may_carry: extent.raw.to_u64() <= BASE_MOST }
+    }
     let raw: Vec<u8> = match job.source {
         .Made(work) => make_raw(container, work, mut unpacker, stop)?
         .Taken(extent) => container.section(extent, mut unpacker) catch { why => fail .Held(why) }
     }
     let alone = match job.source {
-        .Made(_) => presses.press_tight(raw.clone(), stop)?
-        .Taken(extent) => smaller(Pressed { bytes: container.stored(extent) catch { why => fail .Held(why) }, raw: extent.raw, codec: extent.codec }, raw, mut presses, stop)?
+        .Made(_) => presses.press_new(press, raw.clone(), stop)?
+        .Taken(extent) => smaller(Pressed { bytes: container.stored(extent) catch { why => fail .Held(why) }, raw: extent.raw, codec: extent.codec }, raw, press, mut presses, stop)?
     }
-    let packed = smaller_on(alone, raw, job.base, job.whole, mut presses, stop)?
+    let packed = smaller_on(alone, raw, job.base, job.whole, press, mut presses, stop)?
     TightMade { packed, may_carry: raw.len() <= BASE_MOST }
 }

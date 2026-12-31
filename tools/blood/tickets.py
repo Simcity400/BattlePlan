@@ -150,7 +150,7 @@ def covered(kinds):
 
 
 @contextlib.contextmanager
-def ticket(folder, kinds, who, why, room, quiet):
+def ticket(folder, kinds, who, why, room, quiet, *, plays_game=None):
     """Waits for its turn. What runs inside, here or in a command started with `run`, is covered by this ticket."""
     if covered(kinds):
         waiting = Waiting("the quiet to end")
@@ -160,6 +160,8 @@ def ticket(folder, kinds, who, why, room, quiet):
         yield
         return
     request = {"kinds": sorted(kinds), "who": who, "why": why, "pid": os.getpid()}
+    if plays_game is False:
+        request["plays_game"] = False
     waiting = Waiting(f"a {'+'.join(request['kinds'])} ticket")
     with gate(folder):
         requests(folder)

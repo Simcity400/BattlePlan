@@ -330,13 +330,20 @@ fn an_app(folder: str) -> App needs { Drawing } { an_app_of(folder, settings.pag
 fn an_app_of(folder: str, catalogue: settings.pages.Catalogue) -> App needs { Drawing } {
     an_app_finding(folder, catalogue, .None)
 }
-priv fn an_app_finding(folder: str, catalogue: settings.pages.Catalogue, move found_user: Option<settings.paths.Path>) -> App needs { Drawing } {
+fn simulator_app(folder: str, catalogue: settings.pages.Catalogue) -> App needs { Drawing } { an_app_finding(folder, catalogue, .None, true) }
+priv fn an_app_finding(folder: str, catalogue: settings.pages.Catalogue, move found_user: Option<settings.paths.Path>, simulator: bool = false) -> App needs { Drawing } {
     let places = app.base.Places {
         config: folder.clone(), lasting: folder.clone(), data: folder.clone(), content_cache: folder.clone(), documents: settings.files.Documents.under(folder), roots: [folder.clone()], is_own_data: true, recorder: "$folder/recorder.json"
         shared: record.settings.FolderStore { path: "$folder/folders.json", recorder: "$folder/recorder.json", default_recordings: "$folder/recordings" }
     }
+    let start = a_start(catalogue)
+    if simulator {
+        let saved = settings.choices.Settings.new()
+        saved.set_lab(settings.choices.NAVAL_SIMULATOR, true)
+        start.settings = .Read(saved)
+    }
     let ready = Ready.of(
-        a_start(catalogue), move places, dash.kinds.Kinds.new(), app.dialogs.Shelf.new(), glyph.Text.open(.BuiltIn), draw.style.Design.built_in(), app.pages.SystemLook {},
+        start, move places, dash.kinds.Kinds.new(), app.dialogs.Shelf.new(), glyph.Text.open(.BuiltIn), draw.style.Design.built_in(), app.pages.SystemLook {},
         Beginning { size: window.Size { width: 1500, height: 950 }, scale: 1.0, version: "1.0.0", shared: SharedNow { stamp: .None, folders: .None }, found_user },
     )
     App.open(move ready, false)
@@ -365,7 +372,7 @@ test "a turn says which place it shows and which deed brought the user there, an
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let host = app.simulator.host.Host.new()
         provide { Unheard, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
-            let own = an_app("C:/nowhere")
+            let own = simulator_app("C:/nowhere", settings.pages.Catalogue.new())
             let _ = own.turn(Turn { seconds: 0.01, events: [.Go(.Settings(.Appearance))] }, MapStill.none())
             let unmeasured = own.clock.visits.number
             own.clock.is_measured = true
@@ -474,12 +481,52 @@ test "only a file dropped on the main window opens a campaign" {
             own.hear_early([.Dropped { window: POPOUT, path: "C:/map.battleplan" }, .Dropped { window: CONTROLS, path: "C:/controls.battleplan" }])
             let stayed = own.state.campaigns().roles().is_empty()
             own.hear_early([.Dropped { window: MAIN, path: "C:/main.battleplan" }])
+            assert own.asked.mod_picks == 1
+            own.mod_read(.File("C:/main.battleplan"))
             let chosen = own.state.campaigns().shown_slot() is .Some(slot) && slot.path() is .Some(path) && path.text == "C:/main.battleplan"
             own.close()
             assert stayed
             assert chosen
         } }
         host.close()
+    }
+}
+
+test "a dropped mod and a folder picked again use the same settings and never write into the mod" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        let room = std.r#test.TempDir.with_prefix("dropped-mod")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = sys.files.join(room.path(), "Garden")
+        let art = sys.files.join(folder, "gfx")
+        std.sys.Fs.make_dir_all(art)?
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            own.hear_early([.Dropped { window: MAIN, path: folder.clone() }])
+            own.mod_read(read_mod_folder(folder, app.bars.ModPick {}, true, content.layers.Stop.new()))
+            let first = own.state.settings().value().map.choices.clone()
+            assert first.mod_folders.len() == 1 && first.visual_mods is .Some(list) && list.len() == 1 && list[0].name == "Garden"
+            let _ = own.act(.MapChoice(.VisualMods(.None)))
+            let remembered = own.state.settings().value().map.choices.mod_folders == first.mod_folders
+            own.has_picked(.Mod(app.bars.ModPick {}), .Path(art.clone()))
+            own.mod_read(read_mod_folder(art, app.bars.ModPick {}, false, content.layers.Stop.new()))
+            let enabled = own.state.settings().value().map.choices == first
+            own.grant(.RemoveMod(first.mod_folders[0].path.clone()))
+            let removed = own.state.settings().value().map.choices.mod_folders.is_empty()
+            let old = sys.files.join(room.path(), "Gone")
+            own.add_mod(settings.choices.ModFolder { path: old.clone(), name: "Lost", recorded: .Some("recorded/old") }, .None)
+            let pick = own.resolve_pick(app.bars.ModPick { replacing: .Some(old.clone()) })
+            own.has_picked(.Mod(pick.clone()), .Path(folder.clone()))
+            own.mod_read(read_mod_folder(folder, pick, false, content.layers.Stop.new()))
+            assert own.asked.different.is_some() && own.state.settings().value().map.choices.mod_folders[0].path == old
+            own.grant(.UseMod(true))
+            let saved = own.state.settings().value().map.choices.mod_folders.clone()
+            assert saved.len() == 1 && saved[0].name == "Garden" && saved[0].recorded == .Some("recorded/old")
+            own.close()
+            assert remembered && enabled && removed
+        } }
+        host.close()
+        assert std.sys.Fs.list(folder)?.len() == 1 && std.sys.Fs.list(art)?.is_empty()
     }
 }
 
@@ -667,11 +714,33 @@ priv fn a_side(tag: str) -> naval.setup.Side {
     side.nations = [nation]
     side
 }
+test "turning the simulator off during a fight closes its page and rejects a late result" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = simulator_app("C:/nowhere", settings.pages.Catalogue.new())
+            let _ = try own.state.step(.Go(.Simulator))
+            let _ = try own.state.step(.Simulator(.Change(settings.simulator.NewSetup { setup: naval.setup.Setup { sides: [a_side("DEN"), a_side("ENG")], ..naval.setup.Setup.usual() }, step: .None })))
+            let _ = try own.state.simulated(.Read { token: settings.machine.Token { number: 1 }, result: .Ok(naval.setup.Catalogue.usual().finish()) })
+            let _ = own.turn(Turn { seconds: 0.01, is_asked: true }, MapStill.none())
+            let fighting = own.state.simulator().is_running() && !own.ui.simulator.is_empty()
+            let _ = own.act(.Go(.Settings(.Labs)))
+            let off = own.state.settings().value().to_owned()
+            off.set_lab(settings.choices.NAVAL_SIMULATOR, false)
+            let _ = own.act(.Settings(off))
+            let closed = own.state.page() == .Map && own.ui.simulator.is_empty() && !own.state.has_simulator()
+            let late = try own.state.simulated(.Fought { token: settings.machine.Token { number: 2 }, report: game.json.Serde.blank<naval.setup.Report>() })
+            own.close()
+            assert fighting && closed && late is .Err(.Stale)
+        } }
+        host.close()
+    }
+}
 test "a simulated battle plays on although nobody touches anything" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let host = app.simulator.host.Host.new()
         provide { Unheard, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
-            let own = an_app("C:/nowhere")
+            let own = simulator_app("C:/nowhere", settings.pages.Catalogue.new())
             // The ships were read and the battles are fought: the first question has the number 1, the battles 2.
             let _ = try own.state.step(.Go(.Simulator))
             let _ = try own.state.step(.Simulator(.Change(settings.simulator.NewSetup { setup: naval.setup.Setup { sides: [a_side("DEN"), a_side("ENG")], ..naval.setup.Setup.usual() }, step: .None })))
@@ -690,13 +759,13 @@ test "a simulated battle plays on although nobody touches anything" {
             own.list_places()
             let is_pressed = own.ui.router.asked(own.ui.layers, play, .Click, mut own.ui.told)
             for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.001 }, MapStill.none()) }
-            let is_playing = own.ui.simulator.is_playing()
+            let is_playing = own.ui.simulator_playing()
             let hours: Vec<Option<u64>> = [own.state.simulator().view().hour]
             for _ in 0..3 {
                 let _ = own.turn(Turn { seconds: 5.0 }, MapStill.none())
                 hours.push(own.state.simulator().view().hour)
             }
-            let is_over = !own.ui.simulator.is_playing()
+            let is_over = !own.ui.simulator_playing()
             own.close()
             assert is_pressed && is_playing
             assert hours == [.None, .Some(1), .Some(2), .Some(2)]
@@ -710,7 +779,7 @@ test "a click opens its menu while the app rests, also when the pointer comes wi
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let host = app.simulator.host.Host.new()
         provide { Unheard, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
-            let own = an_app("C:/nowhere")
+            let own = simulator_app("C:/nowhere", settings.pages.Catalogue.new())
             let _ = try own.state.step(.Go(.Simulator))
             let _ = try own.state.simulated(.Read { token: settings.machine.Token { number: 1 }, result: .Ok(naval.setup.Catalogue.usual().finish()) })
             for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.01, is_asked: true }, MapStill.none()) }
@@ -839,6 +908,26 @@ test "freed memory goes back once a second, and not while a button is down" {
             }
             own.close()
             assert answers == [false, true, false, false, false, true, false]
+        } }
+        host.close()
+    }
+}
+
+test "freed memory goes back by wall time even when turn seconds stay zero" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let _ = own.turn(Turn { seconds: 0.0 }, MapStill.none())
+            let before_wait = own.gives_back()
+            own.clock.gave_back_wall = own.clock.gave_back_wall.saturating_sub(1_050_000_000)
+            let _ = own.turn(Turn { seconds: 0.0 }, MapStill.none())
+            let after_wait = own.gives_back()
+            let right_after = own.gives_back()
+            own.close()
+            assert !before_wait
+            assert after_wait
+            assert !right_after
         } }
         host.close()
     }
@@ -1156,7 +1245,7 @@ test "the theme inspector picks the topmost drawn layer across menus, floating s
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         let host = app.simulator.host.Host.new()
         provide { Unheard, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
-            let own = an_app("C:/nowhere")
+            let own = simulator_app("C:/nowhere", settings.pages.Catalogue.new())
             let _ = try own.state.step(.Go(.Simulator))
             let _ = try own.state.simulated(.Read { token: settings.machine.Token { number: 1 }, result: .Ok(naval.setup.Catalogue.usual().finish()) })
             for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.01, is_asked: true }, MapStill.none()) }
@@ -1512,4 +1601,36 @@ test "an unchanged paper frame does not lay again" {
         host.close()
     }
     sent.release()
+}
+
+test "a reader's requests of one turn build on each other, and none reaches what lies behind a dialog" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        provide { Unheard, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.1, is_asked: true }, MapStill.none()) }
+            let .Some(archive) = spoken_by_label(own.spoken().whole(), app.bars.LIBRARY) else { own.close(); host.close(); assert false; return }
+            let was_open = archive.expanded
+            let seen: Vec<Option<bool>> = []
+            let rounds: [Vec<window.access.Action>; 3] = [[.Expand, .Expand], [.Collapse, .Expand, .Collapse], [.Expand]]
+            for actions in rounds {
+                let _ = own.turn(Turn { seconds: 0.1, reader: [window.access.Request { node: archive.id, action, given: .Nothing } for action in actions], is_asked: true }, MapStill.none())
+                for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.1, is_asked: true }, MapStill.none()) }
+                seen.push(if spoken_by_label(own.spoken().whole(), app.bars.LIBRARY) is .Some(node) { node.expanded } else { .None })
+            }
+            // Settings is modal, for a reader as for the pointer.
+            let _ = own.act(.Go(.Settings(.Folders)))
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.1, is_asked: true }, MapStill.none()) }
+            let is_told = spoken_by_label(own.spoken().whole(), app.bars.LIBRARY) is .Some(_)
+            let _ = own.turn(Turn { seconds: 0.1, reader: [window.access.Request { node: archive.id, action: .Collapse, given: .Nothing }], is_asked: true }, MapStill.none())
+            let _ = own.act(.Go(.Map))
+            for _ in 0..3 { let _ = own.turn(Turn { seconds: 0.1, is_asked: true }, MapStill.none()) }
+            let behind: Option<bool> = if spoken_by_label(own.spoken().whole(), app.bars.LIBRARY) is .Some(node) { node.expanded } else { .None }
+            own.close()
+            assert was_open == .Some(false)
+            assert seen == [.Some(true), .Some(false), .Some(true)]
+            if behind != .Some(true) { std.r#test.fail_msg("told behind the dialog: $is_told") }
+        } }
+        host.close()
+    }
 }

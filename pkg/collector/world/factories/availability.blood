@@ -1,0 +1,99 @@
+/// A country can run out of equipment or get it back between two midnights. Only its own stock and commitments matter once the supply tables and kinds of equipment are known.
+namespace collector.world.factories
+
+@derive(Eq)
+priv struct Available { read: engine.land.AvailabilityRead, rows: Vec<engine.land.LogisticsStatusAvailabilityRow> }
+
+struct Availability {
+    priv world: collector.governance.Whole<Result<engine.land.AvailabilityWorld, engine.memory.Refused>>
+    priv slots: collector.world.Objects<Available>
+    priv keys: Vec<u64>
+    priv told: collector.projection.Rows<record.tables.domains.economy.EquipmentAvailabilityRow>
+    priv is_read: bool
+    priv refusal: Option<str>
+}
+fn Availability.new() -> Availability {
+    Availability {
+        world: collector.governance.Whole.new("EquipmentAvailability"), slots: collector.world.Objects.new("EquipmentAvailability"), keys: []
+        told: collector.projection.Rows.new(), is_read: false, refusal: .None
+    }
+}
+fn Availability.each_picture(mut available: Availability, visit: (mut collector.raw.Picture) -> ()) {
+    available.world.each_picture(visit)
+    available.slots.each_picture(visit)
+}
+fn Availability.forget(mut available: Availability) {
+    available.world.forget()
+    available.slots.forget()
+    available.told.forget()
+    available.is_read = false
+    available.refusal = .None
+}
+
+/// The census supplies the country identities. The picture of the world covers the shared tables and their layout.
+fn Availability.read(mut available: Availability, game: u64, roster: u64, is_forced: bool) needs { engine.memory.Game } {
+    if is_forced { available.forget() }
+    available.is_read = true
+    let walked = try available.look(game, roster)
+    available.refusal = if walked is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+}
+priv fn Availability.look(mut available: Availability, game: u64, roster: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let changed = available.world.read(roster) { mut log =>
+        provide { engine.memory.Memory.Noting(), engine.memory.Known.OfCountries() } {
+            let read = try engine.land.AvailabilityWorld.read(game)
+            log.add(collector.raw.Noted.taken())
+            if read.is_err() { log.fail_tables(1) }
+            read
+        }
+    }
+    if changed { available.slots.forget() }
+    let .Some(read) = available.world.found() else { fail engine.memory.Refused { why: "equipment availability inputs unreadable" } }
+    if read is .Err(refused) { fail refused.clone() }
+    if read is .Ok(world) {
+        if changed {
+            // Empty slots are read too: a supply system in one of them is a broken link.
+            available.keys = [slot * 2 for slot in 1..std.num.max(world.count().to_u64(), 1)]
+        }
+        let stock: Vec<u8> = []
+        available.slots.look_at(available.keys) { key => read_available(world, (key / 2).to_u32(), mut stock) }?
+    }
+}
+
+priv fn read_available(world: engine.land.AvailabilityWorld, slot: u32, mut stock: Vec<u8>) -> collector.world.ObjectRead<Available> needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.OfCountries() } {
+        let rows: Vec<engine.land.LogisticsStatusAvailabilityRow> = []
+        let result = try world.append(slot, mut stock, mut rows)
+        let lacks = result is .Ok(.Undecided(_))
+        let went: Result<Available, engine.memory.Refused> = match move result {
+            .Ok(read) => .Ok(Available { read, rows })
+            .Err(refused) => .Err(refused)
+        }
+        collector.world.ObjectRead { went, log: collector.raw.Noted.taken(), lacks }
+    }
+}
+
+/// Check every slot before vouching for the table. A refused country reports its uncertainty on each affected hour.
+fn Availability.tell(mut available: Availability, at: collector.projection.Moment, mut refusals: Refusals) -> collector.projection.Told<record.tables.domains.economy.EquipmentAvailabilityRow> {
+    if !std.mem.replace(mut available.is_read, false) { return .NotRead }
+    if available.refusal is .Some(why) {
+        available.told.forget()
+        return .Unavailable(why.clone())
+    }
+    let check = engine.land.AvailabilityCheck.new()
+    for one in available.slots.rows() { check.add(one.read) }
+    match (try check.finish()) {
+        .Ok(.Some(lack)) => refusals.note(lack)
+        .Ok(.None) => ()
+        .Err(refused) => {
+            available.told.forget()
+            return .Unavailable(refused.why.clone())
+        }
+    }
+    let witness = [available.slots.number()]
+    if available.told.carried(at, witness) is .Some(on) { return .Same { on } }
+    let rows: Vec<record.tables.domains.economy.EquipmentAvailabilityRow> = []
+    for one in available.slots.rows() { for row in one.rows { rows.push(availability_of(row)) } }
+    let told = available.told.tell(at, .Rows(rows.len()), move rows)
+    available.told.vouch(witness)
+    told
+}

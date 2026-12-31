@@ -1,0 +1,112 @@
+/// The characters as scripts ask for them: who has a role as an advisor, and which leaders one can be. Read once for a stack of mods and kept (`Cast.held`), so no opening goes through
+/// the game's files of characters again, and none of the thousands of roles lies in memory.
+namespace content.names.characters
+
+@derive(content.kept.Keep)
+pub struct Cast {
+    priv shelves: content.kept.Shelves
+    /// Those whose definitions disagree.
+    priv doubted_advisors: Set<str>
+    priv doubted_leaders: Set<str>
+    priv unconditional_startup: std.BTreeSet<str>
+    priv unplaced: Map<Vec<u8>, str>
+    priv advisor_coverage: content.parser.Coverage
+    priv character_coverage: content.parser.Coverage
+}
+/// `AdvisorRole` by the idea's name in small letters.
+priv const ADVISORS: u64 = 0
+/// All `LeaderRole` of a character.
+priv const LEADERS: u64 = 1
+/// `TaggedRoles` by file and line (`site_key`).
+priv const BUILT: u64 = 2
+/// `Authored` by character.
+priv const NAMES: u64 = 3
+impl content.kept.InPlace for Cast {
+    fn lift(mut x: Self) -> content.kept.Held { x.shelves.lift() }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.shelves.lay(held) }
+}
+
+pub fn Characters.cast(characters: Characters) -> Cast {
+    let (advisors, leaders, built, names) = (content.kept.Shelf.new(), content.kept.Shelf.new(), content.kept.Shelf.new(), content.kept.Shelf.new())
+    let found: view Map<str, AdvisorRole> = characters.advisors.found
+    for at in 0..found.len() { advisors.put(std.bytes.of_str(found.keys_view()[at]), found.values_view()[at]) }
+    let sets: view Map<str, Vec<LeaderRole>> = characters.leader_sets.found
+    for at in 0..sets.len() { leaders.put(std.bytes.of_str(sets.keys_view()[at]), sets.values_view()[at]) }
+    for at in 0..characters.built.len() {
+        let site: view (Vec<u8>, u32) = characters.built.keys_view()[at]
+        built.put(site_key(site.0, site.1), characters.built.values_view()[at])
+    }
+    for at in 0..characters.names.len() { names.put(std.bytes.of_str(characters.names.keys_view()[at]), characters.names.values_view()[at]) }
+    let own = Cast {
+        shelves: content.kept.Shelves.of([advisors, leaders, built, names]), doubted_advisors: characters.advisors.ambiguous.clone(), doubted_leaders: characters.leader_sets.ambiguous.clone()
+        unconditional_startup: characters.unconditional_startup.clone(), unplaced: characters.unplaced.clone(), advisor_coverage: characters.advisor_coverage.clone(), character_coverage: characters.character_coverage.clone()
+    }
+    own.advisor_coverage.finish()
+    own.character_coverage.finish()
+    own
+}
+priv fn site_key(file: [u8], line: u32) -> Vec<u8> {
+    let key = file.to_vec()
+    key.push(0)
+    for part in 0u32..4 { key.push((line >> (part * 8)).to_u8()) }
+    key
+}
+/// `advisors`: what the ideas say of them, kept as `ideas`. `names`: kept as `names`.
+pub fn Cast.held(layers: content.layers.Layers, names: content.script.key_names.KeyNames, advisors: Characters) -> Cast needs { content.Reading } fails { content.Failure } {
+    layers.kept_in_place_after("cast", "1", ["names", "ideas"], { stack => match (try read(stack, names, advisors.clone())) { .Ok(found) => .Ok(found.0.cast()), .Err(failure) => .Err(failure) } })?
+}
+
+/// The advisor's role. None for one that the files don't define, or define in several ways.
+pub fn Cast.advisor(cast: Cast, idea_token: str) -> Option<AdvisorRole> fails { content.parser.Gap } {
+    let identity = content.parser.fold_token(idea_token)
+    if advisor_gap(cast.advisor_coverage, identity) is .Some(gap) { fail gap.to_owned() }
+    cast.shelves.get<AdvisorRole>(ADVISORS, std.bytes.of_str(identity))
+}
+/// The advisor role that somebody holds. Where the content defines it in several ways, `built` settles which is meant.
+pub fn Cast.held_advisor(cast: Cast, idea_token: str, built: Result<BuiltTemplate, str>) -> Option<AdvisorRole> fails { content.Refused } {
+    let known = cast.advisor(idea_token) catch { gap => fail content.Refused { why: gap.text() } }
+    if known is .Some(_) { return known }
+    if !cast.doubted_advisors.contains(content.parser.fold_token(idea_token)) { return .None }
+    let disagree = "advisor $idea_token: its character's alternatives define it differently, so its role is that of the template its holder was built from"
+    let built = match built { .Ok(built) => built.clone(), .Err(reason) => fail content.Refused { why: "$disagree, and $reason" } }
+    let file = std.text.from_utf8_lossy(built.file)
+    let place = "${built.tag} at $file:${built.line}"
+    if built.generated { fail content.Refused { why: "$disagree, and template $place was made by generate_character, whose roles content does not define" } }
+    let site: Option<Vec<TaggedRoles>> = if built.line >= 0 { cast.shelves.get(BUILT, site_key(built.file, built.line.to_u32())) } else { .None }
+    let candidate: Option<u64> = .None
+    let count: u64 = 0
+    if site is .Some(templates) {
+        for at in 0..templates.len() {
+            if content.parser.same_word(templates[at].tag, built.tag) {
+                candidate = .Some(at)
+                count += 1
+            }
+        }
+    }
+    if count > 1 { fail content.Refused { why: "$disagree, and several content character templates are $place" } }
+    let .Some(templates) = site else { fail cast.unknown_place(built.file, file, disagree, place) }
+    let .Some(candidate) = candidate else { fail cast.unknown_place(built.file, file, disagree, place) }
+    let roles: [AdvisorRole] = templates[candidate].advisors
+    let first: Option<u64> = .None
+    for at in 0..roles.len() {
+        if !content.parser.same_word(roles[at].idea_token, idea_token) { continue }
+        if first is .Some(first) { if roles[at] != roles[first] { fail content.Refused { why: "$disagree, and template $place defines advisor role $idea_token more than once, differently" } } } else { first = .Some(at) }
+    }
+    let .Some(first) = first else { fail content.Refused { why: "$disagree, and template $place has no advisor role $idea_token" } }
+    .Some(roles[first].clone())
+}
+priv fn Cast.unknown_place(cast: Cast, path: Vec<u8>, file: str, disagree: str, place: str) -> content.Refused {
+    if cast.unplaced.get_view(path) is .Some(reason) { return content.Refused { why: "$disagree, and the templates of $file cannot be placed by line: $reason" } }
+    content.Refused { why: "$disagree, and no content character template with an advisor role is $place" }
+}
+pub fn Cast.leader_roles(cast: Cast, character: str) -> Option<Vec<LeaderRole>> fails { content.Refused } {
+    if cast.character_coverage.unknown(character) is .Some(gap) { fail content.Refused { why: gap.text() } }
+    if cast.doubted_leaders.contains(character) { fail content.Refused { why: "character $character: different template roles need the unrecorded template tag-map winner" } }
+    cast.shelves.get<Vec<LeaderRole>>(LEADERS, std.bytes.of_str(character))
+}
+pub fn Cast.name(cast: Cast, character: str) -> Option<Authored> fails { content.parser.Gap } {
+    if cast.character_coverage.unknown(character) is .Some(gap) { fail gap.to_owned() }
+    cast.shelves.get<Authored>(NAMES, std.bytes.of_str(character))
+}
+/// Whether one of the character's templates holds from the start in every campaign.
+pub fn Cast.template_has_unconditional_startup(cast: Cast, character: str) -> bool { cast.unconditional_startup.contains(character) }

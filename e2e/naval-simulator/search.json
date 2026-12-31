@@ -2,6 +2,7 @@
  "about": "Find Best Fleet: before a search, its goals and enemies, what was found, the changes of a second fleet, and the found fleet in the battle. A running search never stands still, so it has no picture",
  "stack": "vanilla",
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "simulator", "--timeout", "900"],
   ["app", "click", "New Battle"],
   {"click": "Choose A Fleet: No Fleet"},

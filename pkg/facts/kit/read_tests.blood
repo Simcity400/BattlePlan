@@ -318,3 +318,52 @@ test "bringing a missing column at the same hour after a jump does not step 64 h
         assert tables.held.len() == 1 && tables.held[0].table == STOCK.table
     }
 }
+
+/// What a column holds in each row, and in front of it whether the row is there.
+priv fn held_in(table: TableAt, field: Field) -> Vec<(bool, Option<i64>, Vec<u8>)> { [(table.holds(row.to_u32()), if field.kind() == .Bytes { .None } else { table.number(field, row.to_u32()) }, if field.kind() == .Bytes && table.bytes(field, row.to_u32()) is .Some(own) { own.to_vec() } else { [] }) for row in 0..table.keys.len()] }
+test "a table that went from hour to hour names every row that is another one than at an earlier hour, or says that nobody knows" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let columns = [record.file.Column { table: .Recorded(STOCK.table), field: .Value(STOCK.column) }, record.file.Column { table: .Recorded(STOCK.table), field: .Value(STOCK_NAME.column) }]
+        // Hour by hour, over the end of an epoch, in jumps both ways and through hours in which the table is missing.
+        let hours: Vec<i32> = [hour for hour in 3_992..4_006i32]
+        for hour in [4_100i32, 3_990, 6_500, 6_600, 6_998, 7_004, 7_020, 6_990, 1_250, 1_251, 1_249, 4_001] { hours.push(hour) }
+        // In short steps from one stretch that is read together into the next, over all hours in which something of the table changes.
+        for step in 0..160i32 { hours.push(3_600 + step * 5) }
+        for step in 0..140i32 { hours.push(6_400 + step * 5) }
+        for step in 0..60i32 { hours.push(1_100 + step * 5) }
+        // With the columns held in memory, and with none.
+        for is_held in [true, false] {
+            let kept = if is_held { record.hour.Kept.of(on, columns, [1]) } else { record.hour.Kept.nothing() }
+            // Whether changes were ever collected out of the file for some hours together.
+            let collected = false
+            let (tables, seen, known): (Tables, Vec<(i32, Vec<(bool, Option<i64>, Vec<u8>)>, Vec<(bool, Option<i64>, Vec<u8>)>)>, u64) = (Tables.none(), [], 0)
+            for hour in hours {
+                tables.bring(on, kept, wanted([STOCK, STOCK_NAME]), record.file.RunHour { run: 1, hour })?
+                if !tables.ahead.is_empty() { collected = true }
+                let table = tables.at(Table { id: STOCK.table, name: "", columns: "" })
+                if !table.complete() { continue }
+                let (stock, names) = (held_in(table, STOCK), held_in(table, STOCK_NAME))
+                for before in seen {
+                    let gone = table.rows_since(ROWS_ONLY, before.0)
+                    for (field, was, now) in [(STOCK, before.1.clone(), stock.clone()), (STOCK_NAME, before.2.clone(), names.clone())] {
+                        let (.Some(moved), .Some(others)) = (table.rows_since(field.column, before.0), gone.clone()) else { continue }
+                        known += 1
+                        let is_named = Vec.filled(now.len(), false)
+                        for row in moved { is_named[row.to_u64()] = true }
+                        for row in others { is_named[row.to_u64()] = true }
+                        for row in 0..now.len() { assert is_named[row] || row < was.len() && was[row] == now[row] }
+                    }
+                }
+                seen.push((hour, stock, names))
+            }
+            assert known > 0 && collected == !is_held
+        }
+    }
+}

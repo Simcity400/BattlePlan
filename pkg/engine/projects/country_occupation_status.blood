@@ -5,14 +5,15 @@ namespace engine.projects
 @derive(Copy)
 pub struct CountryOccupationStatus {}
 
-priv const STATUS_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00e18 }
-priv const STATUS_SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00e50 }
+pub const STATUS_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00e18 }
+pub const STATUS_SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00e50 }
 priv const STATUS_PRIORITY: engine.memory.Field<CountryOccupationStatus, i32> = engine.memory.Field { offset: 0x8 }
 pub const STATUS_SECONDARY: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x18 }
 /// The `CCountryOccupationData` of each country, by the slot of that country, and the same in the order of the game.
 pub const STATUS_COUNTRIES: engine.memory.Field<CountryOccupationStatus, engine.memory.HashTable> = engine.memory.Field { offset: 0x48 }
 pub const STATUS_ROSTER: engine.memory.Field<CountryOccupationStatus, engine.memory.List> = engine.memory.Field { offset: 0x60 }
 pub const STATUS_TEMPLATE: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x78 }
+pub const STATUS_FALLBACK_TEMPLATE: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x80 }
 pub const STATUS_MANPOWER: engine.memory.Field<CountryOccupationStatus, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x90 }
 pub const STATUS_DEFAULT_LAW: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x118 }
 
@@ -194,6 +195,12 @@ priv fn occupation_status(country: u64) -> u64 needs { engine.memory.Game } fail
 
 pub fn CountryOccupationStatus.template_priority(country: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     object<CountryOccupationStatus>(occupation_status(country)?).expect(STATUS_PRIORITY, "garrison reinforcement priority unreadable")?
+}
+
+/// The final choice after the state, occupation group and country default, as the game makes it.
+pub fn CountryOccupationStatus.template_fallback(country: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<CountryOccupationStatus>(occupation_status(country)?)
+    chosen_template(status.address_of(STATUS_FALLBACK_TEMPLATE))?
 }
 
 priv fn visit_status(status: u64, country: u32, countries: engine.country.CountryReader, states: Result<engine.memory.List, engine.memory.Refused>, mut walk: OccupationWalk, mut output: OccupationTables) needs { engine.memory.Game } {

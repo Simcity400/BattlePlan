@@ -187,8 +187,8 @@ test "a map whose sounds cannot be read is silent" {
 
 test "a word for a building is found again until the words are forgotten" {
     let words = BuildingWords.nothing()
-    let first = words.add(12, BuildingWord { kind: 3, is_provincial: true, is_hidden: false, is_unnamed: false, rows: 0 }, "")
-    let second = words.add(77, BuildingWord { kind: NO_KIND, is_provincial: false, is_hidden: false, is_unnamed: true, rows: 0 }, "no such word")
+    let first = words.add(12, BuildingWord { token: 12, kind: 3, is_provincial: true, is_hidden: false, is_unnamed: false, rows: 0 }, "")
+    let second = words.add(77, BuildingWord { token: 77, kind: NO_KIND, is_provincial: false, is_hidden: false, is_unnamed: true, rows: 0 }, "no such word")
     assert first == 0 && second == 1 && words.places.held(77) == .Some(1) && words.reasons[1] == "no such word"
     words.forget()
     assert words.places.held(77) is .None && words.held.is_empty()

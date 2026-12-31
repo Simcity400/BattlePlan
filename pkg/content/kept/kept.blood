@@ -9,13 +9,35 @@ priv const MARK: str = "BPKEPT01"
 /// Where the content of a kept file begins.
 pub const HEAD: u64 = 56
 
+/// Retire only one of our own cache files. An unrelated file can have an old cache name.
+pub fn retire(path: str) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return }
+    let header = std.bytes.Bytes.new()
+    let read = try std.sys.Fs.read_at(fd, 0, HEAD, mut header)
+    std.sys.Fs.close_quiet(move fd)
+    if read is .Err(_) { return }
+    let bytes = header.into_vec()
+    if bytes.len() == HEAD && bytes.starts_with(std.bytes.of_str(MARK)) { let _ = try std.sys.Fs.remove(path) }
+}
+
 /// The whole file if it is whole and has this key. Its content begins at `HEAD`.
 pub fn read(path: str, key: [u8; 32]) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let read = try std.sys.Fs.read(path)
     let .Ok(bytes) = read else { return .None }
-    if bytes.len() < HEAD || bytes[..8] != std.bytes.of_str(MARK) || bytes[8..40] != key || std.bytes.load_u64_le(bytes, 40) != bytes.len() - HEAD { return .None }
-    if std.hash.xxh64(bytes[HEAD..], 0) != std.bytes.load_u64_le(bytes, 48) { return .None }
-    .Some(bytes)
+    if is_whole(bytes, key) { .Some(bytes) } else { .None }
+}
+/// Where the content begins in what `read_in_place` answers.
+pub const HEAD_IN_PLACE: u64 = sys.files.FRONT + HEAD
+/// The same for whoever goes on using the file itself: see `sys.files.Opened.in_place`.
+pub fn read_in_place(path: str, key: [u8; 32]) -> Option<Vec<u8>> needs { std.sys.Fs, sys.files.Native } {
+    let .Ok(opened) = (try sys.files.open_dated(path)) else { return .None }
+    let read = try opened.in_place()
+    opened.shut()
+    let .Ok(bytes) = move read else { return .None }
+    if is_whole(bytes[sys.files.FRONT..], key) { .Some(bytes) } else { .None }
+}
+priv fn is_whole(file: [u8], key: [u8; 32]) -> bool {
+    file.len() >= HEAD && file[..8] == std.bytes.of_str(MARK) && file[8..40] == key && std.bytes.load_u64_le(file, 40) == file.len() - HEAD && std.hash.xxh64(file[HEAD..], 0) == std.bytes.load_u64_le(file, 48)
 }
 
 /// Bytes with room for the head, for `write`.

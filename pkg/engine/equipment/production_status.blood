@@ -101,12 +101,18 @@ priv fn visit_live(list: engine.memory.List, why: str, each: (u32, u64) -> () fa
 pub struct AvailableEquipmentRow { pub country: u32, pub roster_kind: u8, pub ordinal: u32, pub variant: u64 }
 
 priv fn visit_rosters(game_state: u64, each: (u32, u8, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
-    let _ = visit_production(game_state) { country, status =>
-        let invalid = "equipment roster invalid"
-        each(country.id, 0, need(status.list(ProductionStatus.AVAILABLE_EQUIPMENT, 8), invalid)?)?
-        each(country.id, 1, need(status.list(ProductionStatus.FOREIGN_EQUIPMENT, 8), invalid)?)?
-        each(country.id, 2, need(status.list(ProductionStatus.BEST_VARIANT_CANDIDATES, 8), invalid)?)?
-    }?
+    let _ = visit_production(game_state) { country, status => visit_country_rosters(country, status, each)? }?
+}
+priv fn visit_country_rosters(country: engine.memory.Country, status: engine.memory.Object<ProductionStatus>, each: (u32, u8, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let invalid = "equipment roster invalid"
+    each(country.id, 0, need(status.list(ProductionStatus.AVAILABLE_EQUIPMENT, 8), invalid)?)?
+    each(country.id, 1, need(status.list(ProductionStatus.FOREIGN_EQUIPMENT, 8), invalid)?)?
+    each(country.id, 2, need(status.list(ProductionStatus.BEST_VARIANT_CANDIDATES, 8), invalid)?)?
+}
+/// The country's own, foreign and preferred equipment, with each variant's current identity.
+pub fn ProductionStatus.walk_country_equipment(country: engine.memory.Country, mut output: Vec<AvailableEquipmentRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = engine.memory.Object<ProductionStatus> { address: ProductionStatus.manager(country)? }
+    visit_country_rosters(country, status) { id, roster_kind, roster => push_roster(id, roster_kind, roster, mut output)? }?
 }
 
 pub fn ProductionStatus.count_available_equipment(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -142,22 +148,28 @@ priv fn push_roster(country: u32, roster_kind: u8, roster: engine.memory.List, m
 /// Pushes the production lines of all countries.
 pub fn ProductionStatus.walk_lines_buffer(game_state: u64, mut output: Vec<ProductionStatusEquipmentLineRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let defines = LineDefines { values: .None }
-    let has_country = visit_production(game_state) { country, status =>
-        let lines = need(status.list(ProductionStatus.LINES, 8), "production line array unreadable or invalid")?
-        let null = "production line pointer unreadable or null"
-        lines.pages(null) { _first, page =>
-            let live: Vec<u64> = []
-            for pointer in page {
-                if pointer == 0 { break }
-                live.push(pointer)
-            }
-            let is_cut = live.len() < page.len()
-            let rows = engine.memory.gather(move live, LINE_SHAPE)
-            for i in 0..rows.len() { output.push(read_line(rows, i, status.address, country.id, mut defines)?) }
-            if is_cut { return refuse(null)? }
-        }?
-    }?
+    let has_country = visit_production(game_state) { country, status => push_lines(country, status, mut defines, mut output)? }?
     if !has_country { return refuse(NO_COUNTRY)? }
+}
+/// Pushes those of one country.
+pub fn ProductionStatus.walk_country_lines(country: engine.memory.Country, mut output: Vec<ProductionStatusEquipmentLineRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let defines = LineDefines { values: .None }
+    push_lines(country, engine.memory.Object { address: ProductionStatus.manager(country)? }, mut defines, mut output)?
+}
+priv fn push_lines(country: engine.memory.Country, status: engine.memory.Object<ProductionStatus>, mut defines: LineDefines, mut output: Vec<ProductionStatusEquipmentLineRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lines = need(status.list(ProductionStatus.LINES, 8), "production line array unreadable or invalid")?
+    let null = "production line pointer unreadable or null"
+    lines.pages(null) { _first, page =>
+        let live: Vec<u64> = []
+        for pointer in page {
+            if pointer == 0 { break }
+            live.push(pointer)
+        }
+        let is_cut = live.len() < page.len()
+        let rows = engine.memory.gather(move live, LINE_SHAPE)
+        for i in 0..rows.len() { output.push(read_line(rows, i, status.address, country.id, mut defines)?) }
+        if is_cut { return refuse(null)? }
+    }?
 }
 
 /// A design that a country may build under licence.

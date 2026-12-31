@@ -1,0 +1,41 @@
+/// Equipment designs that can travel between campaigns. All references are the mod stack's names.
+/// The clipboard groups each item by equipment category. Folder names live on the items.
+namespace game.presets
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Kind { Tank, Ship, Plane }
+
+@derive(Eq, game.json.Serde)
+pub struct Folder {
+    pub kind: Kind
+    pub name: str
+    pub designs: Vec<Design>
+}
+
+@derive(Eq, game.json.Serde)
+pub struct Design {
+    pub name: str
+    pub equipment: str
+    pub company: str = ""
+    pub model: str = ""
+    pub icon: str = ""
+    pub note: str = ""
+    /// The game assigns this fixed-point value to an entry made in the designer.
+    pub weight: i64 = 100000000
+    pub modules: std.BTreeMap<str, str>
+    /// Like the weight, in hundred-thousandths.
+    pub upgrades: std.BTreeMap<str, i64>
+}
+pub fn Design.new(name: str, equipment: str) -> Design {
+    Design { name: name.clone(), equipment: equipment.clone(), modules: std.BTreeMap.new(), upgrades: std.BTreeMap.new() }
+}
+/// Empty folders live in the app too. The game has no clipboard representation of one.
+pub fn add(mut folders: Vec<Folder>, kind: Kind, name: str, move design: Design) {
+    for folder in mut folders {
+        if folder.kind == kind && folder.name == name {
+            folder.designs.push(move design)
+            return
+        }
+    }
+    folders.push(Folder { kind, name: name.clone(), designs: [move design] })
+}

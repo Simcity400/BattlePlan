@@ -23,7 +23,8 @@ pub struct SeenHour {
 /// view_.give_back(move lent)
 /// ```
 ///
-/// Whoever comes first moves the figures: the other thread at once, or this one where none was free. So nobody waits for somebody who has not begun.
+/// Whoever comes first moves the units: the other thread at once, or this one where none was free. So nobody waits for somebody who has not begun. The interface needs only them, so all other figures move beside
+/// it, on the thread that writes the ground down (`View.take_figures`).
 pub linear struct LentPicture {
     pub seen: SeenHour
     /// Whether figures are lent with it: not those of a far picture, which have moved before.
@@ -31,14 +32,16 @@ pub linear struct LentPicture {
     todo: std.sync.Channel<FiguresToMove>
     moved: std.sync.Channel<FiguresMoved>
     gliding: std.sync.Channel<map.reads.routes.Glides>
+    falling: std.sync.Channel<Falling>
+    fallen: std.sync.Channel<Falling>
 }
 struct FiguresToMove { figures: FiguresShown, glides: map.reads.routes.Glides, left: FiguresLeft }
-struct FiguresMoved { figures: FiguresShown, glides_run: bool }
+struct FiguresMoved { figures: FiguresShown, glides_run: bool, left: Option<FiguresLeft> }
 
 pub fn View.lend(mut view_: View, given: MapGiven) -> LentPicture {
     if view_.camera.is_free() && view_.terrain.is_empty() { view_.terrain = [map.gui.sprites.TerrainSight.new(given.world.basis().heights())] }
     let glides = std.mem.replace(mut view_.glides, map.reads.routes.Glides.new())
-    let lent = LentPicture { seen: view_.take_seen(), has_figures: !view_.left.is_empty(), todo: std.sync.Channel.unbounded<FiguresToMove>(), moved: std.sync.Channel.unbounded<FiguresMoved>(), gliding: std.sync.Channel.unbounded<map.reads.routes.Glides>() }
+    let lent = LentPicture { seen: view_.take_seen(), has_figures: !view_.left.is_empty(), todo: std.sync.Channel.unbounded<FiguresToMove>(), moved: std.sync.Channel.unbounded<FiguresMoved>(), gliding: std.sync.Channel.unbounded<map.reads.routes.Glides>(), falling: std.sync.Channel.unbounded<Falling>(), fallen: std.sync.Channel.unbounded<Falling>() }
     let left = view_.left.swap_remove(0) catch {
         std.NotFound {} => {
             view_.glides_run = glides.are_running()
@@ -55,8 +58,16 @@ priv fn LentPicture.move_figures(lent: LentPicture, given: MapGiven, source: Sou
     let FiguresToMove { figures, glides, left } = move work
     figures.go_on(left, lent.seen, given, source, mut glides)
     let glides_run = glides.are_running()
+    let _ = lent.falling.send(figures.lend_weather(left, given))
     let _ = lent.gliding.send(glides)
-    let _ = lent.moved.send(FiguresMoved { figures, glides_run })
+    let _ = lent.moved.send(FiguresMoved { figures, glides_run, left: .Some(left) })
+}
+/// Lets fall what falls out of the sky, unless somebody has begun it: work for whoever has laid nothing yet, for the thread that writes needs it last of all figures.
+pub fn LentPicture.let_fall(lent: LentPicture, given: MapGiven) needs { sys.maths.C } {
+    let .Ok(own) = lent.falling.try_recv() else { return }
+    let own = move own
+    own.fall(lent.seen, given)
+    let _ = lent.fallen.send(own)
 }
 /// What glides, once the figures have moved.
 pub fn LentPicture.glides(lent: LentPicture, given: MapGiven, source: Source) -> map.reads.routes.Glides needs { sys.maths.C } {
@@ -68,11 +79,24 @@ pub fn LentPicture.lay_back(lent: LentPicture, move glides: map.reads.routes.Gli
 priv fn View.take_figures(mut view_: View, lent: LentPicture, given: MapGiven, source: Source) needs { sys.maths.C } {
     if !lent.has_figures { return }
     lent.move_figures(given, source)
-    view_.put_figures(lent.moved.recv() catch { std.sync.ChannelClosed {} => return })
+    let moved = lent.moved.recv() catch { std.sync.ChannelClosed {} => return }
+    if std.mem.replace(mut moved.left, .None) is .Some(left) {
+        moved.figures.go_on_with_rest(left, lent.seen, given) { =>
+            lent.let_fall(given)
+            let own = lent.fallen.recv() catch { std.sync.ChannelClosed {} => return [] }
+            own.weather
+        }
+    }
+    view_.put_figures(move moved)
+}
+/// The place of what is lent stays, for the next picture to put its own there: it is large, and taking memory for it each time costs the picture more than moving it.
+priv fn View.keep_room(mut view_: View, move empty: FiguresShown) {
+    view_.figures_room.clear()
+    view_.figures_room.push(move empty)
 }
 priv fn View.put_figures(mut view_: View, move moved: FiguresMoved) {
-    let FiguresMoved { figures, glides_run } = move moved
-    view_.figures_room = [std.mem.replace(mut view_.figures, figures)]
+    let FiguresMoved { figures, glides_run, .. } = move moved
+    view_.keep_room(std.mem.replace(mut view_.figures, figures))
     view_.glides_run = glides_run
 }
 priv fn View.take_seen(mut view_: View) -> SeenHour {
@@ -80,16 +104,20 @@ priv fn View.take_seen(mut view_: View) -> SeenHour {
     SeenHour { slot: std.mem.replace(mut view_.slot, empty), sight: std.mem.replace(mut view_.sight, []), terrain: std.mem.replace(mut view_.terrain, []), camera: view_.camera, size: view_.shape.size, went: view_.went }
 }
 pub fn View.give_back(mut view_: View, move lent: LentPicture) {
-    let LentPicture { seen, todo, moved, gliding, .. } = move lent
+    let LentPicture { seen, todo, moved, gliding, falling, fallen, .. } = move lent
     // Nobody has taken them where the picture has failed before.
     if todo.try_recv() is .Ok(work) {
         let FiguresToMove { figures, glides, left } = move work
-        view_.figures_room = [std.mem.replace(mut view_.figures, figures)]
+        view_.keep_room(std.mem.replace(mut view_.figures, figures))
         view_.glides = glides
         view_.left = [left]
     }
     if moved.try_recv() is .Ok(own) { view_.put_figures(own) }
     if gliding.try_recv() is .Ok(own) { view_.glides = own }
+    if falling.try_recv() is .Ok(own) { view_.figures.weather = own.weather }
+    if fallen.try_recv() is .Ok(own) { view_.figures.weather = own.weather }
+    falling.release()
+    fallen.release()
     todo.release()
     moved.release()
     gliding.release()
@@ -97,7 +125,8 @@ pub fn View.give_back(mut view_: View, move lent: LentPicture) {
 }
 priv fn View.put_seen(mut view_: View, move seen: SeenHour) {
     let SeenHour { slot, sight, terrain, .. } = move seen
-    view_.slot_room = [std.mem.replace(mut view_.slot, slot)]
+    view_.slot_room.clear()
+    view_.slot_room.push(std.mem.replace(mut view_.slot, slot))
     view_.sight = sight
     view_.terrain = terrain
 }
@@ -174,7 +203,7 @@ priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, painting:
     if !given.world.parts.fills.is_empty() {
         // What it answers is about its own commands, which stand in the head of the picture and are never kept.
         let time: Option<f32> = if now.moved.jumps || now.times.film_starts || now.times.went_back { .None } else { .Some(now.times.gliding) }
-        for own in mut passes.fills { let _ = own.prepare(given.world.parts.fills[0], painting, hour.fleets.seas, card, mut writes, stripes.air_targets, time)? }
+        for own in mut passes.fills { own.prepare(given.world.parts.fills[0], painting, hour.fleets.seas, card, mut writes, stripes.air_targets, time, .Some(sight.camera.view_projection(sight.size)), sight.copies)? }
         if stripes.any { for own in mut passes.stripes { own.prepare(given.world.parts.fills[0], stripes, mut writes) } }
     }
     if !given.world.parts.snow.is_empty() { for own in mut passes.snow { own.prepare(given.world.parts.snow[0], mut writes) } }
@@ -319,9 +348,10 @@ priv fn View.direct_bytes(view_: View) -> u64 {
     sum
 }
 
-/// Clears pending direct writes after they have been written or abandoned.
-priv fn View.forget_direct(mut view_: View) {
+/// Clears what was pending once it has been written down or abandoned, so behind `compute`. `computes`: whether that ran, for colours that nobody filled stay due.
+priv fn View.forget_direct(mut view_: View, computes: bool) {
     view_.passes.lines.has_run()
+    if computes { for own in mut view_.passes.fills { own.has_run() } }
     for own in mut view_.passes.names { own.forget_direct() }
     for own in mut view_.passes.labels { own.forget_direct() }
 }
@@ -336,8 +366,8 @@ priv fn View.write_head(mut view_: View, seen: SeenHour, world: map.world.World,
         let labels: view map.names.GroundTexts = if seen.slot.out(.Orders) is .Some(out) { out.orders[0].plans.labels } else { view_.hour.no_labels }
         write_direct_lists(world, view_.passes, names, labels, mut piece, mut encoder)
     }
-    view_.forget_direct()
     if computes { compute(world, view_.passes, view_.has_stripes(), mut encoder) }
+    view_.forget_direct(computes)
     view_.pieces.push_linear(move piece)
     view_.work.push_linear(encoder.finish()?)
 }
@@ -408,7 +438,7 @@ priv fn View.write_picture(mut view_: View, lent: LentPicture, given: MapGiven, 
     let (drawing, heading) = (view_.drawing(given.world, view_.key), Heading { writes: view_.writes, names, labels, computes: !is_halved, has_stripes: view_.has_stripes() })
     let (theirs, ours) = map.world.beside({ => drawing.write_lists(heading, desk) }, { => drawing.write_lists(heading, desk) })
     view_.writes.forget()
-    view_.forget_direct()
+    view_.forget_direct(!is_halved)
     due.close_drain { move list => drop_due(move list) }
     pieces.close_drain { move piece => view_.pieces.push_linear(move piece) }
     take_written(move before, mut view_.work)
@@ -759,11 +789,12 @@ priv fn View.note_due(mut view_: View, seen: SeenHour, given: MapGiven, now: Pic
     view_.due = Due { moves: next, gradient }
 }
 
-/// Whether light, texts, names, snow or arrows are still on their way, by the clock of what glides.
+/// Whether light, texts, names, snow, arrows or the colours of ground out of sight are still on their way, by the clock of what glides.
 priv fn View.glides_on(view_: View, world: map.world.World, now: PictureNow, key: OverKey) -> bool {
     if now.light_moves || view_.texts.moves() || view_.glide_head.arrives { return true }
     if view_.names_fade is .Some(fade) && key.names && fade != map.names.NamesFade.settled(view_.camera) { return true }
     for own in view_.passes.snow { if own.is_changing() { return true } }
+    for own in view_.passes.fills { if own.fills() { return true } }
     key.arrows && !now.times.jumps && !world.parts.arrows.is_empty() && view_.passes.moving[0].is_moving(world.parts.arrows[0].moving)
 }
 

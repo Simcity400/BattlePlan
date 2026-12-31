@@ -256,7 +256,7 @@ priv fn with_people(word: i32) -> script.triggers.World {
         row.country = country
         row.name_token_id = token
         row.name = std.bytes.of_str("Mr $id")
-        rows.characters.push(row)
+        rows.characters.add(row)
         let whose: record.tables.domains.intelligence.CountryCharacterRow = record.rows.Row.blank(uint.U128.from_u64(country.to_u64() << 32 | id.to_u64()))
         whose.country = country
         whose.character = .Some(id)

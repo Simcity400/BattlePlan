@@ -54,6 +54,7 @@ priv fn settled(state: ChartState, given: ChartGiven, l: ChartLayout) -> ChartSt
     }
     if own.over is .Some(place) { if !is_drawn(l, given.now, place) { own.over = .None } }
     own.labels = l.label_order.clone()
+    own.names = l.figures.names
     own
 }
 /// Lets go of what is no longer there. The page need not call it: the layout, every input and every card do.

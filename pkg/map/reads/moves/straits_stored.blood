@@ -1,0 +1,115 @@
+/// How the rules of canals and straits stood for every country through a session that ended, as bytes that stand in the recording. Most countries share what is told of a rule, so each such story stands there once.
+namespace map.reads.moves
+
+/// The hours of a run from its first to its last one. None: they are not all known.
+pub fn StraitVerdicts.bytes(verdicts: StraitVerdicts, run: u32, first: i32, last: i32) -> Option<Vec<u8>> {
+    let .Some(place) = verdicts.runs.find_index({ own => own.is_whole && own.run == run && own.first == first && own.last == last }) else { return .None }
+    let own: view RunVerdicts = verdicts.runs[place]
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, verdicts.countries.len())
+    let before: u32 = 0
+    for slot in verdicts.countries {
+        record.codec.push_varint_u64(mut out, (slot - before).to_u64())
+        before = slot
+    }
+    record.codec.push_varint_u64(mut out, verdicts.rules)
+    record.codec.push_varint_u64(mut out, verdicts.refusals.len())
+    for why in verdicts.refusals {
+        record.codec.push_varint_u64(mut out, std.bytes.of_str(why).len())
+        out.push_bytes(std.bytes.of_str(why))
+    }
+    let (stories, places): (Vec<u64>, Vec<u64>) = ([], [])
+    for at in 0..own.tracks.len() {
+        let known = stories.find_index({ held => own.tracks[held] == own.tracks[at] })
+        places.push(known ?? stories.len())
+        if known is .None { stories.push(at) }
+    }
+    record.codec.push_varint_u64(mut out, stories.len())
+    for at in stories {
+        record.codec.push_varint_u64(mut out, own.tracks[at].len())
+        let hour = first.to_i64()
+        for since in own.tracks[at] {
+            record.codec.push_zigzag(mut out, since.hour.to_i64() - hour)
+            record.codec.push_varint_u64(mut out, if since.told == NOT_FOLLOWED { 0u64 } else { since.told.to_u64() + 1 })
+            hour = since.hour.to_i64()
+        }
+    }
+    for at in places { record.codec.push_varint_u64(mut out, at) }
+    .Some(out.into_vec())
+}
+
+/// The same back. Whatever doesn't fit together is refused.
+pub fn StraitVerdicts.of_bytes(raw: [u8], run: u32, first: i32, last: i32) -> StraitVerdicts fails { record.file.Refused } {
+    let c = record.file.Cursor.over(raw)
+    let countries: Vec<u32> = []
+    let slot: u64 = 0
+    for at in 0..c.count()? {
+        let step = c.count32()?.to_u64()
+        if at > 0 && step == 0 { fail unfit() }
+        slot += step
+        if slot > 0xffff_ffff { fail unfit() }
+        countries.push(slot.to_u32())
+    }
+    let rules = c.count()?
+    let refusals: Vec<str> = []
+    for _ in 0..c.count()? { refusals.push(std.text.from_utf8_lossy(c.blob()?)) }
+    let stories: Vec<Vec<Since>> = []
+    for _ in 0..c.count()? {
+        let story: Vec<Since> = []
+        let hour = first.to_i64()
+        for at in 0..c.count()? {
+            let step = c.zigzag()?
+            if step < 0 || at > 0 && step == 0 || step > last.to_i64() - hour { fail unfit() }
+            hour += step
+            let told = c.count32()?
+            if told.to_u64() > FIRST_REFUSAL.to_u64() + refusals.len() { fail unfit() }
+            story.push(Since { hour: hour.to_i32(), told: if told == 0 { NOT_FOLLOWED } else { told - 1 } })
+        }
+        stories.push(story)
+    }
+    // Every country has a place for every rule, each at least one byte.
+    if countries.len() > 0 && rules > c.remaining() / countries.len() { fail unfit() }
+    let tracks: Vec<Vec<Since>> = []
+    for _ in 0..rules * countries.len() {
+        let at = c.count()?
+        if at >= stories.len() { fail unfit() }
+        tracks.push(stories[at].clone())
+    }
+    c.finish("how straits stood in a session")?
+    StraitVerdicts.of_run(countries, rules, refusals, RunVerdicts { run, first, last, is_whole: true, tracks })
+}
+/// Whether it was made for as many rules as the still map has.
+pub fn StraitVerdicts.fits(verdicts: StraitVerdicts, content: MoveContent) -> bool { verdicts.rules == content.graph.rules().len() }
+priv fn unfit() -> record.file.Refused { record.file.damaged("how straits stood in a session", "doesn't fit together") }
+/// A run in which no rule was ever asked, for tests.
+pub fn StraitVerdicts.of_quiet_run(countries: [u32], run: u32, first: i32, last: i32) -> StraitVerdicts { StraitVerdicts.of_run(countries.to_vec(), 0, [], RunVerdicts { run, first, last, is_whole: true, tracks: [] }) }
+
+/// Puts stretches of one run together that follow each other without a gap, each worked out by itself for the same countries.
+pub fn StraitVerdicts.joined(parts: [StraitVerdicts]) -> Option<StraitVerdicts> {
+    if parts.is_empty() || parts[0].runs.len() != 1 { return .None }
+    let first: view RunVerdicts = parts[0].runs[0]
+    let all = RunVerdicts { run: first.run, first: first.first, last: first.last, is_whole: true, tracks: first.tracks.clone() }
+    let refusals = parts[0].refusals.clone()
+    for part in parts[1..] {
+        if part.runs.len() != 1 || part.countries != parts[0].countries || part.rules != parts[0].rules { return .None }
+        let own: view RunVerdicts = part.runs[0]
+        if own.run != all.run || own.first.to_i64() != all.last.to_i64() + 1 || own.tracks.len() != all.tracks.len() { return .None }
+        let words: Vec<u32> = []
+        for why in part.refusals {
+            let known = refusals.find_index({ held => held == why })
+            words.push((known ?? refusals.len()).to_u32())
+            if known is .None { refusals.push(why.clone()) }
+        }
+        for at in 0..own.tracks.len() {
+            for since in own.tracks[at] {
+                let told = if since.told < FIRST_REFUSAL || since.told == NOT_FOLLOWED { since.told } else { FIRST_REFUSAL + words[(since.told - FIRST_REFUSAL).to_u64()] }
+                // What still holds behind the seam is told already.
+                let last = all.tracks[at].len()
+                if last > 0 && all.tracks[at][last - 1].told == told { continue }
+                all.tracks[at].push(Since { hour: since.hour, told })
+            }
+        }
+        all.last = own.last
+    }
+    .Some(StraitVerdicts.of_run(parts[0].countries.clone(), parts[0].rules, refusals, all))
+}

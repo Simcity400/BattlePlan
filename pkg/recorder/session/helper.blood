@@ -39,6 +39,11 @@ priv fn Inbox.read(inbox: Inbox) needs { std.sys.Stdio, std.sys.Clock, sys.proce
         if count == 0 { break }
         inbox.hear(mut came)
     }
+    inbox.fall_silent()
+}
+/// The recorder is gone or orders nothing more. The next one waits for the session's file, so a commit at hand is ended without a rest.
+fn Inbox.fall_silent(inbox: Inbox) needs { std.sys.Clock, sys.process.Native } {
+    inbox.hurry()
     inbox.rest.store(true, .Release)
     inbox.break_off()
     std.sync.Channel.close(inbox.lines)
@@ -101,18 +106,24 @@ fn Inbox.wait(inbox: Inbox) -> Option<Order> needs { std.sys.Stdio } {
     }
 }
 
+/// What the past of a recording is to be told from. `stop` and `quit` say the same.
+@derive(Copy)
+pub struct TellAsk { pub path: view str, pub places: view content.layers.ResolveOptions, pub stop: view record.write.Stop, pub quit: view content.layers.Stop }
+
 /// What `main` does then, before anything else: no window, no lock against a second recorder, no update. Answers the exit code.
 ///
-///     if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..]) }
-pub fn help(_args: [str]) -> u8 needs { Helping } {
+/// `tells`: puts what the game's rules tell of the past into a finished recording (`recorder.after.complete_and_tell`).
+///
+///     if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..], { asked => .. }) }
+pub fn help(_args: [str], tells: (TellAsk) -> ()) -> u8 needs { Helping } {
+    if too_few_threads(HELPER_THREADS) is .Some(why) {
+        std.sys.Stdio.eprintln(why)
+        return 1
+    }
     // Whoever signs out ends every program, but the recorder has something to save, and says so when nothing is left to do.
     if std.os.target() is .Linux { let _ = Native.stay() }
     let inbox = Inbox.new()
-    scope {
-        let reads = fork { inbox.read() }
-        serve(inbox)
-        reads.join_ok()
-    }
+    sys.called.beside({ => inbox.read() }) { => serve(inbox, tells) }
     inbox.close()
     0
 }
@@ -151,19 +162,17 @@ fn Ahead.wait(ahead: Ahead) {
 fn Ahead.end(ahead: Ahead) { std.sync.Channel.close(ahead.jobs) }
 
 /// Carries out the orders. Beside them definitions are read ahead.
-fn serve(inbox: Inbox) needs { Helping } {
+fn serve(inbox: Inbox, tells: (TellAsk) -> ()) needs { Helping } {
     let ahead = Ahead.new()
-    scope {
-        let works = fork { ahead.work() }
-        serve_orders(inbox, ahead)
+    sys.called.beside({ => ahead.work() }) { =>
+        serve_orders(inbox, ahead, tells)
         ahead.end()
-        works.join_ok()
     }
     ahead.close()
 }
 /// Carries out one order after the other. The installation that was gathered goes to the session that is written next. One that can't be
 /// gathered holds no hour back: a mod's folder may go away while somebody plays, and the hours need only the journals.
-priv fn serve_orders(inbox: Inbox, ahead: Ahead) needs { Helping } {
+priv fn serve_orders(inbox: Inbox, ahead: Ahead, tells: (TellAsk) -> ()) needs { Helping } {
     let exit = record.settings.Exit.new()
     let stacks = Stacks.none()
     let held: Option<Taken> = .None
@@ -202,10 +211,15 @@ priv fn serve_orders(inbox: Inbox, ahead: Ahead) needs { Helping } {
                 stacks.keep(asked.waiting, asked.installation)
                 tell(.Named([stacks.predict(one, asked, exit) for one in asked.waiting]))
             }
-            .Flag(asked) => tell(match (try stacks.flag(asked)) { .Ok(found) => News.Flag(found.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+            .Flag(asked) => {
+                let _ = inbox.give_way(true)
+                let looked = try stacks.flag(asked)
+                let _ = inbox.give_way(false)
+                tell(match looked { .Ok(found) => News.Flag(found.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+            }
             .Treat(asked) => {
                 let _ = inbox.give_way(true)
-                let outcome = recorder.after.complete(asked.path, if asked.with_looks { .Some(asked.installation.own_options()) } else { .None }, inbox.stop)
+                let outcome = recorder.after.complete_and_tell(asked.path, if asked.with_looks { .Some(asked.installation.own_options()) } else { .None }, inbox.stop, { path, places => tells(TellAsk { path, places, stop: inbox.stop, quit: inbox.quit }) })
                 let _ = inbox.give_way(false)
                 tell(.Treated(outcome))
             }
@@ -295,7 +309,7 @@ priv fn TreatingHeld.look(mut held: TreatingHeld, is_stopped: bool) -> Treated n
         .Said(.Treated(outcome)) => {
             held.at += 1
             if outcome is .Stopped { held.at = held.files.len(); return .Over }
-            if is_stopped { held.at = held.files.len() } else { held.order() }
+            if is_stopped || outcome is .Interrupted(report) && report.cause is .Stopped { held.at = held.files.len() } else { held.order() }
             .Ready(TreatedFile { path, outcome: outcome.clone() })
         }
         .Said(_) | .Quiet => .Later

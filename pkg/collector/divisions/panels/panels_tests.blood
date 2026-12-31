@@ -133,17 +133,16 @@ test "what a division shows is told once, and then only what is another" {
         assert quiet.status == .Same { on: 10 } && quiet.stats == .Same { on: 10 } && quiet.movement == .Same { on: 10 } && quiet.land_inputs == .Same { on: 10 }
         assert quiet.retreat_bans == .Same { on: 10 } && quiet.history == .Same { on: 10 } && quiet.sources == .Same { on: 10 }
 
-        // A1 has dug in. It has asked for supply as well, which is told once a day.
+        // A1 has dug in. It has asked for supply as well, and both are told in this hour.
         world.i64(collector.divisions.A1 + engine.army.Army.ENTRENCHMENT.offset, 8)
         world.i64(collector.divisions.A1 + engine.army.UnitSupplyInputs.ASKED.offset, 5_000)
         let dug = play(mut panels, world, 12)
         assert [row.division for row in rows_of(dug.status)] == [NINE] && rows_of(dug.status)[0].entrenchment == 8
-        assert left_out(dug.status) & 1 == 0 && left_out(dug.status) >> 1 & 1 == 1 && left_out(dug.status) >> 19 & 1 == 1
+        assert left_out(dug.status) & 1 == 0 && left_out(dug.status) >> 1 & 1 == 1 && left_out(dug.status) >> 19 & 1 == 0
+        assert rows_of(dug.status)[0].supply is .Value(.Some(footer)) && footer.asked == 5_000
         assert dug.stats == .Same { on: 11 }
-        let evening = play(mut panels, world, 18)
-        let row = rows_of(evening.status)[0].clone()
-        assert row.division == NINE && left_out(evening.status) & 1 == 1 && left_out(evening.status) >> 19 & 1 == 0
-        assert row.supply is .Value(.Some(footer)) && footer.asked == 5_000
+        // The daily hour reads the supply of all once more and finds nothing.
+        assert play(mut panels, world, 18).status == .Same { on: 12 }
 
         // A2 is gone, from every table.
         world.u64(collector.divisions.FIRST_ROSTER + 16, 0)
@@ -194,6 +193,57 @@ test "a name is told with what the player typed" {
         let renamed = play(mut panels, world, 11)
         assert rows_of(renamed.status).len() == 1 && rows_of(renamed.status)[0].name == .Value(.Some(b"3. Beta".to_vec()))
         assert left_out(renamed.status) >> 14 & 1 == 0 && left_out(renamed.status) >> 21 & 1 == 0 && left_out(renamed.status) & 1 == 1
+    }
+}
+
+test "a division's supply is told in the hour in which it changes, whether the division rests or not" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let panels = Panels.new()
+        let world = dressed_world()
+        let _ = play(mut panels, world, 10)
+        assert play(mut panels, world, 11).status == .Same { on: 10 }
+        for (hour, offset) in [(12, engine.army.UnitSupplyInputs.DISRUPTION.offset), (14, engine.army.UnitSupplyInputs.RECEIVED.offset), (16, engine.army.UnitSupplyInputs.FROM_STATE.offset)] {
+            world.i64(collector.divisions.A2 + offset, 35_000)
+            assert rows_of(play(mut panels, world, hour).status).len() == 1
+            assert play(mut panels, world, hour + 1).status == .Same { on: hour }
+        }
+    }
+}
+
+priv const ORIGIN: u64 = ENTRIES + 0x400
+/// A place that the look at all divisions gets and nobody who asks for it by itself, as when the game moves a list between the two.
+priv layer engine.memory.Memory.Fleeting(from: u64, length: u64): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> { if address >= from && address < from + length { .None } else { engine.memory.Memory.word(address, width) } }
+    fn copy(address: u64, mut to: [u8]) -> bool { !(address >= from && address < from + length) && engine.memory.Memory.copy(address, mut to) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 { if objects.any({ one => one == from }) { 0 } else { engine.memory.Memory.rows(objects, parts, stride, mut to) } }
+    fn hint(address: u64, length_ahead: u64) { engine.memory.Memory.hint(address, length_ahead) }
+    fn spans(spans: [engine.memory.Copied], mut to: [u8]) -> u64 { engine.memory.Memory.spans(spans, mut to) }
+}
+test "a supply that was read only half is read again in the next hour, though nothing of it has changed" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = dressed_world()
+        world.list(collector.divisions.A2 + engine.army.UnitSupplyInputs.ORIGINS.offset, ORIGIN, 1)
+        world.i64(ORIGIN + engine.army.UnitSupplyInputsOrigin.REQUESTED.offset, 90_000)
+        world.i64(ORIGIN + engine.army.UnitSupplyInputsOrigin.RECEIVED.offset, 80_000)
+        world.u32(ORIGIN + engine.army.UnitSupplyInputsOrigin.PROVINCE.offset, 2)
+        let panels = Panels.new()
+        let before = rows_of(play(mut panels, world, 10).status)[1].clone()
+        world.i64(collector.divisions.A2 + engine.army.UnitSupplyInputs.DISRUPTION.offset, 35_000)
+        let at = collector.divisions.at_hour(11)
+        provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+            provide { engine.memory.Memory.Fleeting(ORIGIN, engine.army.UnitSupplyInputsOrigin.STRIDE) } {
+                let reader = collector.divisions.CensusReader.new()
+                let census = reader.read_alone(at)
+                panels.each_picture() { mut picture => picture.begins_alone() }
+                panels.read_alone(at, census, BLIND, true)
+            }
+        }
+        let half = rows_of(tell_at(mut panels, 11).status)
+        let whole = rows_of(play(mut panels, world, 12).status)
+        let fresh = Panels.new()
+        let expected = rows_of(play(mut fresh, world, 12).status)[1].clone()
+        assert half.len() == 1 && half[0].supply != expected.supply && before.supply != expected.supply
+        assert whole.len() == 1 && whole[0].supply == expected.supply
     }
 }
 

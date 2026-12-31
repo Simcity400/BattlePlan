@@ -163,4 +163,25 @@ pub fn NativeGame.status_build(game: NativeGame, version: Option<str>) -> Build 
     withheld.append_move(game.withheld.clone())
     Build { recognised: game.identity.is_recognised(), warning: game.identity.warning(version), withheld }
 }
+/// Progress lines for `native_build`: individual site and table refusals, plus a single count for withheld columns so an unknown build does not write thousands of progress lines at attach.
+pub fn NativeGame.progress_steps(game: NativeGame, located: exe.sites.Located) -> Vec<(str, Option<i64>)> {
+    let steps: Vec<(str, Option<i64>)> = []
+    for (_, refusal) in located.withheld() {
+        steps.push(("site ${refusal.part}: ${refusal.reason}", .None))
+    }
+    if !located.missing_columns.is_empty() {
+        steps.push(("columns_withheld", .Some(located.missing_columns.len().to_i64())))
+    }
+    for one in game.withheld {
+        steps.push(("${one.part}: ${one.reason}", .None))
+    }
+    steps
+}
+/// The same, reading the located sites that `load_native` placed in `LOCATED`.
+pub fn NativeGame.status_progress_steps(game: NativeGame) -> Vec<(str, Option<i64>)> needs { collector.slots.Native } {
+    if (LOCATED.look { found => game.progress_steps(found.sites) }) is .Some(steps) { return steps }
+    let steps: Vec<(str, Option<i64>)> = [("site sites: the executable has not been located yet", .None)]
+    for one in game.withheld { steps.push(("${one.part}: ${one.reason}", .None)) }
+    steps
+}
 priv const PROGRAM: str = "/proc/self/exe"

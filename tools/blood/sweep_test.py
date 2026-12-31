@@ -15,6 +15,9 @@ import judge
 import sweep
 import tickets
 
+REAL_PLAYED = sweep.blood.played
+REAL_WARM = sweep.Sweep.warm
+
 PLAN = {index: case for index, case in enumerate(judge.cases(), 1) if not case[2] and "stack" not in judge.read(case[1])}
 PARTS = list(PLAN)[:6]
 RIGHT = {"passed": 1, "planned": 1, "error": None, "seconds": 1.0}
@@ -42,7 +45,7 @@ class Said:
 
 
 @contextlib.contextmanager
-def a_ticket(kinds, why):
+def a_ticket(kinds, why, **more):
     with mock.patch.dict(os.environ, {tickets.HELD: ",".join(kinds)}):
         yield
 
@@ -136,7 +139,7 @@ class Sweeps(unittest.TestCase):
         closed.write_text("a flight")
 
         @contextlib.contextmanager
-        def ticket(kinds, why):
+        def ticket(kinds, why, **more):
             asked.append(closed.exists())
             with a_ticket(kinds, why):
                 yield
@@ -188,7 +191,7 @@ class Sweeps(unittest.TestCase):
         asked = []
 
         @contextlib.contextmanager
-        def ticket(kinds, why):
+        def ticket(kinds, why, **more):
             asked.append(kinds)
             with a_ticket(kinds, why):
                 yield
@@ -199,6 +202,19 @@ class Sweeps(unittest.TestCase):
             self.sweep().run(PARTS)
         self.assertEqual(asked, [["card", "game"]])
         self.assertEqual(sorted(Said.begun), sorted(PARTS))
+
+    def test_another_sweeps_recorder_ticket_does_not_read_as_the_game_being_played(self):
+        folder = self.folder / "tickets"
+        folder.mkdir()
+        one, other = self.sweep(), self.sweep()
+        other.playing = False
+        with mock.patch.object(sweep.blood, "shared", lambda: self.folder), mock.patch.object(sweep.blood, "played", REAL_PLAYED), \
+                mock.patch.object(sweep.blood, "ticket", lambda kinds, why, **more: tickets.ticket(folder, kinds, "other", why, {"card": 2, "game": 1}, self.folder / "QUIET", **more)), \
+                mock.patch.object(sweep.tickets, "game_lock", contextlib.nullcontext):
+            with one.recorders_turn(PARTS):
+                self.assertIsNone(other.in_the_way())
+            with tickets.ticket(folder, ["game"], "player", "play hoi4", {"card": 2, "game": 1}, self.folder / "QUIET"):
+                self.assertEqual(other.in_the_way(), "the game is played")
 
     def runs(self, *parts):
         return [SimpleNamespace(part=part, began=0) for part in parts]
@@ -298,8 +314,30 @@ class Sweeps(unittest.TestCase):
             sweep.main([str(self.folder / "battleplan.exe"), "--out", str(out), "--only", PLAN[PARTS[0]][0]])
 
     def test_a_part_without_a_verdict_is_no_failure(self):
-        for error, wanted in ((None, "pass"), ("step 2. not so", "fail"), ("more than 90 s elapsed", "refused"), ("Refused: requires linux", "refused"), ("MemoryError: Windows job hit its limit of 8 GiB memory", "refused")):
-            self.assertEqual(sweep.verdict({"error": error}), wanted)
+        for error, wanted in (
+            (None, "pass"),
+            ("step 2. not so", "fail"),
+            ("step 2. not so: len(rows) == 247", "fail"),
+            ("more than 90 s elapsed", "refused"),
+            ("Refused: requires linux", "refused"),
+            ("MemoryError: Windows job hit its limit of 8 GiB memory", "refused"),
+            ("step 1. `app open` gave no JSON (exit 247): ", "refused"),
+            ("step 1. `app open` was refused (exit 247): null", "refused"),
+            ("step 1. `app open` ended with 247: ", "refused"),
+            ("step 1. play end: the run ended with 247, not 0: ", "refused"),
+            ("Refused: `app state` gave no reply (exit 247): ", "refused"),
+        ):
+            self.assertEqual(sweep.verdict({"error": error}), wanted, error)
+
+    def test_warm_failure_continues_without_warm(self):
+        one = self.sweep()
+        one.out.mkdir()
+        for trouble in (inputs.Refused("Session warm didn't stop in time"), sweep.subprocess.TimeoutExpired("warm", 9)):
+            with mock.patch.object(sweep.Sweep, "warm", REAL_WARM), mock.patch.object(one, "said", side_effect=trouble):
+                self.assertEqual(one.warm(), {"card": {}, "other": {}})
+        with mock.patch.object(sweep.Sweep, "warm", REAL_WARM), mock.patch.object(sweep.Sweep, "said", side_effect=inputs.Refused("Session warm didn't stop in time")):
+            self.sweep().run(PARTS[:2])
+        self.assertEqual(json.loads((self.folder / "out/warm.json").read_text(encoding="utf-8")), {"card": {}, "other": {}})
 
     def test_names_mean_parts_and_an_unknown_one_is_refused(self):
         case = PLAN[PARTS[0]]

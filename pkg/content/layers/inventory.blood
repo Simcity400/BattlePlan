@@ -22,15 +22,10 @@ struct Member {
     is_extra: bool = false
 }
 
-/// The files of a layer. The names lie one behind the other, so that forty thousand of them are one piece of memory.
+/// The files of a layer.
 struct Inventory {
-    names: Vec<u8> = []
-    /// The names in small letters, each at the same place.
-    lowers: Vec<u8> = []
-    /// Sorted by path.
-    members: Vec<Member> = []
-    /// The places of the members, sorted by their paths in small letters. Of equal ones the one that counts comes first.
-    by_lower: Vec<u32> = []
+    /// Their names and rows: see `file_rows`.
+    files: content.kept.Held
     archive: Option<Contents> = .None
     covers: u64 = 0
     /// How many bytes the covered files have.
@@ -55,42 +50,45 @@ struct Inventory {
     /// All of this lies in the cache folder.
     is_kept: bool = false
 }
-priv fn empty_inventory() -> Inventory { Inventory {} }
-fn Inventory.path(inventory: Inventory, at: u64) -> [u8] from { inventory } { inventory.names[inventory.members[at].from..inventory.members[at].from + inventory.members[at].length.to_u64()] }
-fn Inventory.lower(inventory: Inventory, at: u64) -> [u8] from { inventory } { inventory.lowers[inventory.members[at].from..inventory.members[at].from + inventory.members[at].length.to_u64()] }
+priv fn empty_inventory() -> Inventory { FileRows.with_capacity(0, 0).into_inventory() }
 /// The member with exactly this path, or one that differs only in the case of its letters.
 priv fn find_member(inventory: Inventory, lower: [u8]) -> Option<u64> {
     let at = inventory.first_from(lower)
-    if at < inventory.by_lower.len() && inventory.lower(inventory.by_lower[at].to_u64()) == lower { .Some(inventory.by_lower[at].to_u64()) } else { .None }
+    if at < inventory.count() && inventory.lower(inventory.place(at)) == lower { .Some(inventory.place(at)) } else { .None }
 }
-/// The first place in `by_lower` whose path is not less.
-fn Inventory.first_from(inventory: Inventory, lower: [u8]) -> u64 { std.slice.partition_point(inventory.by_lower, { place => std.slice.cmp(inventory.lower(place.to_u64()), lower) == .Less }) }
+/// The first place by small letters whose path is not less.
+fn Inventory.first_from(inventory: Inventory, lower: [u8]) -> u64 {
+    let (low, high) = (0u64, inventory.count())
+    while low < high {
+        let middle = (low + high) / 2
+        if std.slice.cmp(inventory.lower(inventory.place(middle)), lower) == .Less { low = middle + 1 } else { high = middle }
+    }
+    low
+}
 
 /// The files sorted by path, by the names that lie in `names`.
 priv fn arranged(names: [u8], given: [Member]) -> Inventory {
     let order: Vec<u32> = Vec.with_capacity(given.len())
     for at in 0..given.len() { order.push(at.to_u32()) }
     put_in_order(mut order, { a, b => std.slice.cmp(name_at(names, given[a.to_u64()]), name_at(names, given[b.to_u64()])) })
-    let out = Inventory { names: Vec.with_capacity(names.len()), members: Vec.with_capacity(given.len()), by_lower: Vec.with_capacity(given.len()) }
+    let rows = FileRows.with_capacity(given.len(), names.len())
+    let members: Vec<Member> = Vec.with_capacity(given.len())
     for at in order {
         let own = given[at.to_u64()]
-        let from = out.names.len()
-        out.names.push_bytes(name_at(names, own))
+        let from = rows.names.len()
+        rows.names.push_bytes(name_at(names, own))
         own.from = from
-        out.members.push(own)
+        members.push(own)
     }
-    out.make_small()
-    for at in 0..out.members.len() {
-        let is_covered = covered_lower(out.lower(at))
-        out.members[at].covered = is_covered
-        if !is_covered { continue }
-        out.covers += 1
-        out.covered_bytes += out.members[at].size
-    }
-    for at in 0..out.members.len() { out.by_lower.push(at.to_u32()) }
-    let places = std.mem.replace(mut out.by_lower, [])
-    put_in_order(mut places, { a, b => std.slice.cmp(out.lower(a.to_u64()), out.lower(b.to_u64())).then((!out.members[a.to_u64()].covered).cmp(!out.members[b.to_u64()].covered)).then(a.cmp(b)) })
-    out.by_lower = places
+    let lowers = rows.names.clone()
+    for byte in mut lowers { byte = content.parser.small(byte) }
+    for own in mut members { own.covered = covered_lower(name_at(lowers, own)) }
+    let places: Vec<u32> = [at.to_u32() for at in 0..members.len()]
+    put_in_order(mut places, { a, b => std.slice.cmp(name_at(lowers, members[a.to_u64()]), name_at(lowers, members[b.to_u64()])).then((!members[a.to_u64()].covered).cmp(!members[b.to_u64()].covered)).then(a.cmp(b)) })
+    rows.lowers = lowers
+    rows.places = places
+    for own in members { rows.push(own) }
+    let out = rows.into_inventory()
     out.dated = out.named(false)
     out
 }
@@ -144,26 +142,21 @@ priv fn put_in_order(mut order: Vec<u32>, compared: (u32, u32) -> std.Ordering) 
     }
 }
 priv fn name_at(names: [u8], member: Member) -> [u8] from { names } { names[member.from..member.from + member.length.to_u64()] }
-fn Inventory.make_small(mut inventory: Inventory) {
-    let lowers = inventory.names.clone()
-    for byte in mut lowers { byte = content.parser.small(byte) }
-    inventory.lowers = lowers
-}
 /// Of the covered files whose names differ only in the case of their letters the first that is a second one.
 fn Inventory.ambiguous(inventory: Inventory) -> Option<u64> {
     let found: Option<u64> = .None
-    for at in 1..std.num.max(inventory.by_lower.len(), 1) {
-        let (before, own) = (inventory.by_lower[at - 1].to_u64(), inventory.by_lower[at].to_u64())
-        if !inventory.members[own].covered || inventory.lower(before) != inventory.lower(own) || found is .Some(first) && first < own { continue }
+    for at in 1..std.num.max(inventory.count(), 1) {
+        let (before, own) = (inventory.place(at - 1), inventory.place(at))
+        if !inventory.is_covered(own) || inventory.lower(before) != inventory.lower(own) || found is .Some(first) && first < own { continue }
         found = .Some(own)
     }
     found
 }
 /// A digest of all covered files but those that a recording carries: their names, their sizes, and their digests or their dates.
 fn Inventory.named(inventory: Inventory, by_digest: bool) -> [u8; 32] {
-    let all = std.bytes.Bytes.with_capacity(inventory.names.len() + inventory.covers * 48)
-    for at in 0..inventory.members.len() {
-        let own: view Member = inventory.members[at]
+    let all = std.bytes.Bytes.with_capacity(inventory.name_bytes() + inventory.covers * 48)
+    for at in 0..inventory.count() {
+        let own = inventory.member(at)
         if !own.covered || own.fact is .Some(_) { continue }
         all.push_u64_le(own.length.to_u64())
         all.push_bytes(inventory.path(at))
@@ -180,7 +173,7 @@ fn Inventory.named(inventory: Inventory, by_digest: bool) -> [u8; 32] {
 /// The covered files with their digests, by path.
 fn Inventory.digests(inventory: Inventory) -> std.BTreeMap<Vec<u8>, [u8; 32]> {
     let files = std.BTreeMap.new<Vec<u8>, [u8; 32]>()
-    for at in 0..inventory.members.len() { if inventory.members[at].covered { files.insert(inventory.path(at).to_vec(), inventory.members[at].digest) } }
+    for at in 0..inventory.count() { if inventory.is_covered(at) { files.insert(inventory.path(at).to_vec(), inventory.digest(at)) } }
     files
 }
 
@@ -488,13 +481,13 @@ priv fn whole_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { content.Fa
 }
 priv fn look_below(book: HashBook, root: str, inventory: Inventory, at: u64, stop: Option<view Stop>) -> Answer needs { content.Files } fails { content.Failure } {
     going_on(stop)?
-    let own: view Member = inventory.members[at]
+    let own = inventory.member(at)
     // Behind a link the entry's own stamp says nothing of the file.
     book_look(book, joined(root, text_of(inventory.path(at))?), if own.link { .None } else { own.stamp })?
 }
 priv fn look_below_into(book: HashBook, root: str, inventory: Inventory, at: u64, stop: Option<view Stop>, mut piece: Vec<u8>) -> Answer needs { content.Files } fails { content.Failure } {
     going_on(stop)?
-    let own: view Member = inventory.members[at]
+    let own = inventory.member(at)
     book_look_into(book, joined(root, text_of(inventory.path(at))?), if own.link { .None } else { own.stamp }, mut piece)?
 }
 
@@ -512,11 +505,12 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
         return []
     }
     book.open()
+    inventory.take_in()
     let refreshed: Vec<u64> = []
     match source {
         .Folder(root) => {
             let places: Vec<u64> = []
-            for index in 0..inventory.members.len() { if inventory.members[index].covered { places.push(index) } }
+            for index in 0..inventory.count() { if inventory.is_covered(index) { places.push(index) } }
             let held: view Inventory = inventory
             let known: view HashBook = book
             let workers = std.num.min(std.num.max(std.tasks.Tasks.width(), 1), std.num.max(places.len(), 1))
@@ -537,22 +531,24 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
                 for (index, res) in move batch {
                     match move res {
                         .Ok(answer) => {
-                            let listed = inventory.members[index].stamp
-                            let is_synced = std.os.target() is .Windows && answer.read && !inventory.members[index].link && listed is .Some(old) && old != answer.stamp && (!answer.one_name || same_content_stamp(old, answer.stamp))
+                            let own = inventory.member(index)
+                            let listed = own.stamp
+                            let is_synced = std.os.target() is .Windows && answer.read && !own.link && listed is .Some(old) && old != answer.stamp && (!answer.one_name || same_content_stamp(old, answer.stamp))
                             if !answer.one_name {
                                 inventory.several.push(index)
                                 // Another name may have brought it to a state that this folder has not heard of.
-                                if !inventory.members[index].link { inventory.members[index].stamp = .Some(answer.stamp) }
+                                if !own.link { own.stamp = .Some(answer.stamp) }
                             }
                             if is_synced {
-                                inventory.members[index].stamp = .Some(answer.stamp)
-                                if answer.stamp.length != inventory.members[index].size {
-                                    inventory.covered_bytes = inventory.covered_bytes - inventory.members[index].size + answer.stamp.length
-                                    inventory.members[index].size = answer.stamp.length
+                                own.stamp = .Some(answer.stamp)
+                                if answer.stamp.length != own.size {
+                                    inventory.covered_bytes = inventory.covered_bytes - own.size + answer.stamp.length
+                                    own.size = answer.stamp.length
                                 }
                                 if listed is .Some(old) { synced.push((index, old, answer.stamp)) }
                             }
-                            inventory.members[index].digest = book_settle(mut book, move answer, inventory.members[index].size)
+                            own.digest = book_settle(mut book, move answer, own.size)
+                            inventory.set(index, own)
                         }
                         .Err(failure) => fail failure
                     }
@@ -569,8 +565,8 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
             if inventory.stamp != .Some(stamp) { fail content.Failure.invalid("archive changed since inventory") }
             let name = book_name(path)
             let opened = open_archive(path)?
-            for index in 0..inventory.members.len() {
-                if !inventory.members[index].covered { continue }
+            for index in 0..inventory.count() {
+                if !inventory.is_covered(index) { continue }
                 if (try going_on(stop)) is .Err(failure) {
                     close_archive(move opened)
                     fail failure.clone()
@@ -578,13 +574,15 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
                 let own = display(inventory.path(index))
                 let key = record_key(name, inventory.path(index))
                 let answer = if book_known(book, key, stamp) is .Some((digest, settled, one_name)) { Answer { key, stamp, digest, settled, one_name, read: false } } else {
-                    let digest = archive_digest(mut opened, contents.records[inventory.members[index].record]) catch { content.Failure { cause, why } => {
+                    let digest = archive_digest(mut opened, contents.records[inventory.member(index).record]) catch { content.Failure { cause, why } => {
                         close_archive(move opened)
                         fail content.Failure.invalid("$own: $why")
                     } }
                     Answer { key, stamp, digest, settled: false, one_name: false, read: true }
                 }
-                inventory.members[index].digest = book_settle(mut book, move answer, inventory.members[index].size)
+                let own = inventory.member(index)
+                own.digest = book_settle(mut book, move answer, own.size)
+                inventory.set(index, own)
             }
             close_archive(move opened)
             if stamp_of(path)? != stamp { fail content.Failure.invalid("archive changed while hashing") }
@@ -660,27 +658,61 @@ priv fn push_layer_entry(mut hash: std.crypto.Sha256, path: [u8], digest: [u8; 3
     hash.update(path)
     hash.update(digest)
 }
-/// The digest of a layer's covered files (and an optional descriptor) streamed directly from the sorted inventory without building a map.
-fn Inventory.layer_hash_with(inventory: Inventory, extra: Option<(Vec<u8>, [u8; 32])>) -> [u8; 32] fails { content.Failure } {
-    let hash = std.crypto.Sha256.new()
+/// Both kinds of digest use the same order and descriptor collision rule.
+priv fn Inventory.entries_for_hash(inventory: Inventory, extra: Option<(Vec<u8>, [u8; 32])>, include_art: bool, add: ([u8], [u8; 32]) -> ()) fails { content.Failure } {
     let extra_done = extra is .None
-    for at in 0..inventory.members.len() {
-        if !inventory.members[at].covered { continue }
+    for at in 0..inventory.count() {
+        if !inventory.is_covered(at) { continue }
         let path = inventory.path(at)
         if !extra_done && extra is .Some((key, digest)) {
             match std.slice.cmp(key, path) {
                 .Less => {
-                    push_layer_entry(mut hash, key, digest)
+                    add(key, digest)
                     extra_done = true
                 }
                 .Equal => fail content.Failure.invalid("descriptor path collides with a covered layer file")
                 .Greater => {}
             }
         }
-        push_layer_entry(mut hash, path, inventory.members[at].digest)
+        if include_art || !is_art(inventory.lower(at)) { add(path, inventory.digest(at)) }
     }
-    if !extra_done && extra is .Some((key, digest)) { push_layer_entry(mut hash, key, digest) }
+    if !extra_done && extra is .Some((key, digest)) { add(key, digest) }
+}
+/// The digest of all covered files including artwork, as used by older recordings.
+fn Inventory.layer_hash_with(inventory: Inventory, extra: Option<(Vec<u8>, [u8; 32])>) -> [u8; 32] fails { content.Failure } {
+    let hash = std.crypto.Sha256.new()
+    inventory.entries_for_hash(extra, true) { path, digest => push_layer_entry(mut hash, path, digest) }?
     hash.finish()
+}
+
+/// Only a file's direct parent changes. A subfolder's files can interleave
+/// those of its parent, so keep each running hash until the walk ends.
+pub fn Layer.folder_digests(layer: Layer) -> Vec<(Vec<u8>, [u8; 32])> fails { content.Failure } {
+    if !layer.hashed { fail content.Failure.invalid("${layer.name()} has not been hashed") }
+    let descriptor: Option<(Vec<u8>, [u8; 32])> = .None
+    if layer.descriptor is .Some(path) && layer.descriptor_digest is .Some(digest) {
+        let key = if layer.role == .Mod { std.bytes.of_str("\0descriptor") } else { normalize_path(last_name(path))? }
+        descriptor = .Some((key, digest))
+    }
+    let folders: Map<Vec<u8>, u64> = Map.new()
+    let hashes: Vec<(Vec<u8>, std.crypto.Sha256)> = []
+    layer.inventory.entries_for_hash(descriptor, false) { path, digest =>
+        let parent = folder_part(path)
+        let at = hashes.len()
+        if !hashes.is_empty() && hashes[hashes.len() - 1].0.view_of() == parent {
+            at -= 1
+        } else if folders.get_cloned(parent.to_vec()) is .Some(known) {
+            at = known
+        } else {
+            folders.insert(parent.to_vec(), at)
+            hashes.push((parent.to_vec(), std.crypto.Sha256.new()))
+        }
+        push_layer_entry(mut hashes[at].1, path, digest)
+    }?
+    let out: Vec<(Vec<u8>, [u8; 32])> = []
+    for (path, hash) in move hashes { out.push((path, hash.finish())) }
+    out.sort_by { a, b => std.slice.cmp(a.0, b.0) }
+    out
 }
 /// The digest of a layer from the digests of its files, in the order of their paths.
 priv fn layer_hash(files: std.BTreeMap<Vec<u8>, [u8; 32]>) -> [u8; 32] {

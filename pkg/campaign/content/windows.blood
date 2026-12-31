@@ -36,19 +36,19 @@ const NO_DESIGNS: str = "Couldn\u{2019}t read aircraft from the recording: "
 const OUTSIDE_STACK: str = "This installed model\u{2019}s mod is outside the recording\u{2019}s stack."
 
 /// The aircraft that the map's list offers.
-pub struct Aircraft { pub recording: content.aircraft.RecordingIndex, pub shown: content.aircraft.model.CatalogueIndex }
-/// `revision`: names the state of the recording. `before`: what was read of it before; it is taken over if it is of the same state and
-/// the same files. `with_installed`: also those of mods that the recording was not made with, marked as such. Each of these mods is laid
-/// over `files` in turn, so give files of their own then. Not in a frame: it reads the game's models.
-pub fn Aircraft.read(mut own: Content, mut files: Files, on: record.file.Recording, kept: record.hour.Kept, revision: str, move before: Option<Aircraft>, with_installed: bool, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Aircraft needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
-    if files.refusal() is .None || files.mounts.is_empty() { return Aircraft.read_with(mut own, mut files, on, kept, revision, move before, with_installed, places, stop)? }
+///
+/// `revision`: names the state of the recording. `known`: what was read of a recording before, one or none; it is used again if it is of the same state and the same files, and replaced otherwise.
+/// `with_installed`: also those of mods that the recording was not made with, marked as such. Each of these mods is laid over `files` in turn, so give files of their own. Never in a frame: it reads what
+/// the game's models are made of, and every hour's designs.
+pub fn aircraft_of(mut own: Content, mut files: Files, on: record.file.Recording, revision: str, mut known: Vec<content.aircraft.RecordingIndex>, with_installed: bool, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> content.aircraft.model.CatalogueIndex needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    if files.refusal() is .None || files.mounts.is_empty() { return read_aircraft(mut own, mut files, on, revision, mut known, with_installed, places, stop)? }
     // Names and definitions are withheld, but the aircraft can be chosen, as in the Rust app.
     let despite = Content.despite(files) catch { content.Refused { why } => fail refusal("$NOT_INSTALLED$why") }
-    let read = try Aircraft.read_with(mut despite, mut files, on, kept, revision, move before, with_installed, places, stop)
+    let read = try read_aircraft(mut despite, mut files, on, revision, mut known, with_installed, places, stop)
     despite.close()
     (move read)?
 }
-priv fn Aircraft.read_with(mut own: Content, mut files: Files, on: record.file.Recording, kept: record.hour.Kept, revision: str, move before: Option<Aircraft>, with_installed: bool, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Aircraft needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+priv fn read_aircraft(mut own: Content, mut files: Files, on: record.file.Recording, revision: str, mut known: Vec<content.aircraft.RecordingIndex>, with_installed: bool, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> content.aircraft.model.CatalogueIndex needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
     check_cancelled(stop)?
     own.read(files, [.Texts, .Sprites, .Keys], stop) catch { failure => fail refusal("$NOT_INSTALLED${failure.why}") }
     let warnings = own.catalogue_warnings()
@@ -58,26 +58,14 @@ priv fn Aircraft.read_with(mut own: Content, mut files: Files, on: record.file.R
     }
     // An empty language does no harm, but texts that can't be read end it here.
     let _ = own.with_any_texts({ _ => Result<(), content.Refused>.Ok(()) }) catch { content.Refused { why } => fail refusal("$NOT_INSTALLED$why") }
-    let held: Option<content.aircraft.RecordingIndex> = .None
-    match move before {
-        .Some(old) => {
-            let Aircraft { recording, .. } = move old
-            if recording.recording_revision == revision && recording.recorded_stack_key == key { held = .Some(recording) }
-        }
-        .None => ()
-    }
-    let recording = match move held {
-        .Some(index) => index
-        .None => {
-            let designs = recorded_designs(on, kept, files.identity, revision, stop) catch { content.Refused { why } => fail refusal(if why == CANCELLED { why } else { "$NO_DESIGNS$why" }) }
-            own.recording_index(files, designs)?
-        }
+    if known.is_empty() || known[0].recording_revision != revision || known[0].recorded_stack_key != key {
+        known.clear()
+        let designs = recorded_designs(on, record.hour.Kept.nothing(), files.identity, revision, stop) catch { content.Refused { why } => fail refusal(if why == CANCELLED { why } else { "$NO_DESIGNS$why" }) }
+        known.push(own.recording_index(files, designs)?)
     }
     check_cancelled(stop)?
-    let shown = own.with_any_texts({ texts => .Ok(presented(recording, files, texts, own.language, warnings)) })?
-    if !with_installed { return Aircraft { recording, shown } }
-    let expanded = own.with_mods(mut files, recording, shown, places, stop)?
-    Aircraft { recording, shown: expanded }
+    let shown = own.with_any_texts({ texts => .Ok(presented(known[0], files, texts, own.language, warnings)) })?
+    if with_installed { own.with_mods(mut files, known[0], shown, places, stop)? } else { shown }
 }
 priv fn check_cancelled(stop: content.layers.Stop) fails { content.Refused } { if stop.requested() { fail refusal(CANCELLED.clone()) } }
 

@@ -13,6 +13,7 @@ fn triggers(count: i64) -> Vec<content.parser.Item> {
 }
 fn read_ground(path: str) -> Ground needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let ground = Ground { graph: content.map.province_graph.ProvinceGraph.default(), geometry: content.map.province_geometry.ProvinceGeometry.default(), members: std.BTreeMap.new(), sea: std.BTreeSet.new() }
+    let lists: std.BTreeMap<u32, Vec<(u32, Option<i64>)>> = std.BTreeMap.new()
     for line in parity_c2.lines(path)? {
         let word = line.split(" ")
         match word[0] {
@@ -32,7 +33,7 @@ fn read_ground(path: str) -> Ground needs { std.sys.Fs } fails { std.sys.IoError
                     let parts = word[at].split(":")
                     edges.push((small(parts[0]), if parts[1] == "-" { .None } else { .Some(number(parts[1])) }))
                 }
-                ground.graph.edges.insert(small(word[1]), edges)
+                lists.insert(small(word[1]), edges)
             }
             "unavailable" => ground.graph.unavailable.insert((small(word[1]), small(word[2])), rest(word, 3))
             "rule" => {
@@ -61,6 +62,7 @@ fn read_ground(path: str) -> Ground needs { std.sys.Fs } fails { std.sys.IoError
             }
         }
     }
+    ground.graph.edges = content.map.province_graph.Neighbours.of(lists, [])
     ground
 }
 
@@ -136,7 +138,8 @@ fn moves(mut out: std.bytes.Bytes, work: str, name: str) needs { std.sys.Fs } fa
     let harbours: Vec<u32> = []
     ground.graph.edges.for_each { from, edges =>
         if ground.geometry.kind_flags(from) == Option.Some(1u8) {
-            for edge in edges.view_of() {
+            for nth in 0..edges.len() {
+                let edge = edges.at(nth)
                 if ground.geometry.kind_flags(edge.0) != Option.Some(0u8) { continue }
                 port.insert(from, edge.0)
                 harbours.push(from)
@@ -164,7 +167,7 @@ fn moves(mut out: std.bytes.Bytes, work: str, name: str) needs { std.sys.Fs } fa
 
 fn push_place(mut out: std.bytes.Bytes, ground: Ground, graph: content.units.unit_path.MoveGraph, id: u32) {
     let to: u32 = 5
-    if ground.graph.edges.get_view(id) is .Some(edges) { if edges.len() > 0 { to = edges[edges.len() - 1].0 } }
+    if ground.graph.edges.get_view(id) is .Some(edges) { if edges.len() > 0 { to = edges.at(edges.len() - 1).0 } }
     let is_land = try graph.selected_land(id)
     let index = try graph.selected_neighbour_index(id, to)
     let neighbour = try graph.selected_neighbour(id, to)
@@ -201,7 +204,7 @@ fn push_reaches(mut out: std.bytes.Bytes, ground: Ground, graph: content.units.u
                 1 => army.location
                 2 => {
                     let near: u32 = 3
-                    if ground.graph.edges.get_view(army.location) is .Some(edges) { near = edges[random.below(edges.len())].0 }
+                    if ground.graph.edges.get_view(army.location) is .Some(edges) { near = edges.at(random.below(edges.len())).0 }
                     near
                 }
                 _ => land[random.below(land.len())]
@@ -230,7 +233,7 @@ fn push_moves(mut out: std.bytes.Bytes, ground: Ground, graph: content.units.uni
     let strategic = random.below(2) == 0
     let local_option = random.below(2) == 0
     let to = army.location
-    for _ in 0..random.below(14) { if ground.graph.edges.get_view(to) is .Some(edges) { if edges.len() > 0 { to = edges[random.below(edges.len())].0 } } }
+    for _ in 0..random.below(14) { if ground.graph.edges.get_view(to) is .Some(edges) { if edges.len() > 0 { to = edges.at(random.below(edges.len())).0 } } }
     let route = try graph.counter_route(world, army, army.location, to, content.units.unit_path.CounterRequest { class, strategic, local_option })
     out.push_str("$turn route ${army.location} $to ${class_name(class)} | ${show_route(route)}\n")
     let stop: Option<u32> = if random.below(3) == 0 { .Some(world.country(random.next())) } else { .None }

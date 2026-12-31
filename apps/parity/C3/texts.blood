@@ -186,7 +186,7 @@ fn circle(mut d: Dump, all: content.texts.localisation.Localisation, key: str, a
     match all.localise_with_deferred(key, arguments, ["X", "D", "N"]) { .Told(own) => d.text(told(own)), .Needs(at) => d.text("needs $at") }
     d.text(or_why(try content.texts.localisation.localised(all, key, .Plain)))
     d.text(or_why(try content.texts.localisation.localised(all, key, .Scripted)))
-    let raw: str = if all.get(key) is .Some(own) { own.to_owned() } else { "" }
+    let raw: str = all.get(key) ?? ""
     maybe_text(mut d, content.texts.localisation.elide_scripted(raw))
     d.text(or_why(try content.texts.localisation.display_text(raw)))
     for piece in content.texts.localisation.pieces(raw) {

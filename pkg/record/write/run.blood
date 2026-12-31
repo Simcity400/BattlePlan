@@ -164,7 +164,7 @@ const HOUR_PACKED: u8 = 0
 const HOUR_STEPS: u8 = 1
 const HOUR_STEPS_OF_STEPS: u8 = 2
 
-priv fn ChangeRun.push_by_hour(run: ChangeRun, kind: record.file.ColumnKind, mut out: std.bytes.Bytes) {
+fn ChangeRun.push_by_hour(run: ChangeRun, kind: record.file.ColumnKind, mut out: std.bytes.Bytes) {
     out.push_byte(BY_HOUR)
     record.codec.push_varint_u64(mut out, run.hours.len())
     let before = run.after

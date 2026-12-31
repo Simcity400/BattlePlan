@@ -30,7 +30,7 @@ priv fn two_divisions() -> Battles {
     battles.modifiers = [engine.land.DivisionCombatInputsModifier { id: 1, value_a: 2, value_b: 3 }, engine.land.DivisionCombatInputsModifier { id: 4, value_a: 5, value_b: 6 }]
     battles.modified.push(Modified { combat: 8, side: 0, ordinal: 0, division: 100, first: 0, count: 0 })
     battles.modified.push(Modified { combat: 8, side: 1, ordinal: 0, division: 101, first: 0, count: 2 })
-    battles.sets.push(engine.army.CountrySetsRow { combat: 8, indicator: 1, flags: [2, 3], start: 1, lens: [1, 0, 2, 1] })
+    battles.sets.push(engine.army.CountrySetsRow { combat: 8, indicator: 1, flags: [2, 3], engaged: .Some([0, 1]), start: 1, lens: [1, 0, 2, 1] })
     battles.set_tags = [9, 10, 11, 12, 13]
     battles
 }
@@ -49,10 +49,25 @@ test "each table takes its own part of the lists, and a division whose own row t
     assert divisions[0].width_terms == [record.tables.domains.land.LandDivisionWidthTerm { subunit: 2, count: 3, width: 4 }]
     assert divisions[0].reinforcement_speed == .Some(15)
     let side = all(told.sides)[0].clone()
+    assert side.engaged == .Value(.Some([0, 1]))
     assert side.attacker_primary == [10] && side.attacker_secondary.is_empty() && side.defender_primary == [11, 12] && side.defender_secondary == [13]
     let modifiers = all(told.division_modifiers)
     assert modifiers[0].entries.is_empty() && modifiers[1].entries.len() == 2
     assert modifiers[0].division.is_none() && modifiers[1].division.is_none()
+}
+
+test "the battle can disappear for the player while both countries and all divisions stay" {
+    let battles = two_divisions()
+    let stretch = since(5)
+    let _ = battles.tell(stretch, 5) { _ => false }
+    battles.sets[0].engaged = .Some([0, 0])
+    let hidden = battles.tell(stretch, 6) { _ => false }
+    assert hidden.sides is .Changed { .. } && hidden.divisions is .Same { .. }
+    battles.sets[0].engaged = .None
+    let unknown = battles.tell(stretch, 7) { _ => false }
+    assert unknown.sides is .Changed { .. }
+    let same = battles.tell(stretch, 8) { _ => false }
+    assert same.sides is .Same { .. }
 }
 
 test "only a row in which something differs is told again, and not when only its places in the lists do" {

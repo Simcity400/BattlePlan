@@ -116,7 +116,7 @@ fn made_ways(rules: [content.map.adjacency_rules.AdjacencyRule]) -> content.map.
         edges[from.to_u64()].push((to, .Some(far * 100_000)))
         edges[to.to_u64()].push((from, .Some(far * 100_000)))
     }
-    for id in 1u64..10 { graph.edges.insert(id.to_u32(), edges[id].clone()) }
+    graph.edges.change({ mut lists => for id in 1u64..10 { lists.insert(id.to_u32(), edges[id].clone()) } })
     for (from, to) in [(3u32, 8u32), (8, 3)] { graph.crossings.insert((from, to), content.map.province_graph.Crossing { kind: content.map.adjacencies.SEA_CROSSING, through: 4, rule: .Some("CANAL") }) }
     for (from, to) in [(1u32, 9u32), (9, 1)] { graph.crossings.insert((from, to), content.map.province_graph.Crossing { kind: content.map.adjacencies.IMPASSABLE, through: -1, rule: .None }) }
     graph

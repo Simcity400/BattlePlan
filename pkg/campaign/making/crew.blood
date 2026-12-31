@@ -213,14 +213,15 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
             continue
         }
         if missing.needs_no_hours() { hours.clear() }
-        if is_halted { ahead.go_on(); continue }
+        if is_halted { behind.hold_page(false, ahead_charts); ahead.go_on(); continue }
         if !missing.works_ahead() { ahead.again() }
-        for job in move missing.to_fly_if(on, { bytes => sys.process.memory_fits(bytes) }) {
+        for job in move missing.to_fly_if(on, { bytes => sys.process.memory_carries(bytes) }) {
             let is_ahead = job.is_ahead()
             let given = job_given(move job, names)
             if is_ahead { give(ahead_jobs, move given) } else { give(jobs, move given) }
         }
-        match missing.ahead(behind.is_held()) { .GoesOn => ahead.go_on(), .Waits => ahead.hold(most_held()), .Ends => ahead.ask() }
+        behind.hold_page(missing.is_awaited(), ahead_charts)
+        match missing.ahead(behind.charts_held()) { .GoesOn => ahead.go_on(), .Waits => ahead.hold(most_held()), .Ends => ahead.ask() }
         let from = setting.now()
         let done = try next_here(on, mut missing, names, setting, stop)
         match move done {
@@ -235,7 +236,8 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
             }
             .Ok(.Nothing) => {
                 // Nobody does anything for the page: whatever it still lacks comes from outside.
-                if !missing.is_awaited() && !behind.is_held() { ahead.go_on() }
+                behind.hold_page(missing.is_awaited(), ahead_charts)
+                if !missing.is_awaited() && !behind.charts_held() { ahead.go_on() }
                 if !missing.is_flying() && !is_told {
                     is_told = true
                     tell_lacked(names, mut lacked, out)
@@ -310,16 +312,24 @@ priv fn fly(on: record.file.Recording, move given: (campaign.open.Job, Vec<Named
 /// What the one who draws is told.
 linear enum ChartWork { Lines { ticket: u64, job: campaign.open.LinesJob }, Names(Named), Parts(campaign.content.Content), Free, Stop }
 fn ChartWork.discard(move work: ChartWork) { match move work { .Names(named) => named.close(), .Parts(own) => own.close(), .Lines { .. } | .Free | .Stop => {} } }
-/// The lane of the charts that nobody waits for. `wanted`: how many jobs that somebody waits for are not done; none of these is begun before they are, and `.Free` wakes it then.
-struct Behind { hurry: record.write.Stop, wanted: std.sync.Atomic<u64> }
-fn Behind.new() -> Behind { Behind { hurry: record.write.Stop.new(), wanted: std.sync.Atomic.new(0) } }
+/// The lane of the charts that nobody waits for. `wanted`: how many chart jobs that somebody waits for are not done; `page_busy`: whether the shown page still awaits non-chart work (tables, logs, sweeps). None of these is begun while either holds, and `.Free` wakes it once both clear.
+struct Behind { hurry: record.write.Stop, wanted: std.sync.Atomic<u64>, page_busy: std.sync.Atomic<bool> }
+fn Behind.new() -> Behind { Behind { hurry: record.write.Stop.new(), wanted: std.sync.Atomic.new(0), page_busy: std.sync.Atomic.new(false) } }
 /// Somebody waits for charts now. Counted before the word, so that whoever hears that knows.
 fn Behind.wait(behind: Behind) {
     let _ = behind.wanted.fetch_add(1, .AcqRel)
     behind.hurry.ask()
 }
-priv fn Behind.is_held(behind: Behind) -> bool { behind.wanted.load(.Acquire) > 0 }
-priv fn Behind.is_done(behind: Behind, ahead_charts: std.sync.Channel<ChartWork>) { if behind.wanted.fetch_sub(1, .AcqRel) == 1 { send_chart(ahead_charts, .Free) } }
+fn Behind.charts_held(behind: Behind) -> bool { behind.wanted.load(.Acquire) > 0 }
+fn Behind.is_held(behind: Behind) -> bool { behind.wanted.load(.Acquire) > 0 || behind.page_busy.load(.Acquire) }
+fn Behind.hold_page(behind: Behind, busy: bool, ahead_charts: std.sync.Channel<ChartWork>) {
+    if busy {
+        if !behind.page_busy.swap(true, .AcqRel) { behind.hurry.ask() }
+    } else if behind.page_busy.swap(false, .AcqRel) && behind.wanted.load(.Acquire) == 0 {
+        send_chart(ahead_charts, .Free)
+    }
+}
+priv fn Behind.is_done(behind: Behind, ahead_charts: std.sync.Channel<ChartWork>) { if behind.wanted.fetch_sub(1, .AcqRel) == 1 && !behind.page_busy.load(.Acquire) { send_chart(ahead_charts, .Free) } }
 fn send_chart(to: std.sync.Channel<ChartWork>, move work: ChartWork) { match move to.send(move work) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() } }
 priv fn next_chart(charts: std.sync.Channel<ChartWork>, waits: bool) -> Option<ChartWork> {
     if !waits { if move charts.try_recv() is .Ok(own) { return .Some(move own) }; return .None }

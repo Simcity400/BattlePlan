@@ -668,12 +668,6 @@ pub fn put_chromestyle(mut out: str, x: draw.style.ChromeStyle) {
     put_f32(mut out, x.button_gap)
     out.push(", icon_button_size: ")
     put_f32(mut out, x.icon_button_size)
-    out.push(", designer_button_size: ")
-    put_f32(mut out, x.designer_button_size)
-    out.push(", designer_header_height: ")
-    put_f32(mut out, x.designer_header_height)
-    out.push(", designer_label_ratio: ")
-    put_f32(mut out, x.designer_label_ratio)
     out.push(", field_height: ")
     put_f32(mut out, x.field_height)
     out.push(", field_pad_x: ")
@@ -3001,6 +2995,16 @@ pub fn put_rankfollower(mut out: str, x: draw.style.RankFollower) {
     put_u32(mut out, x.min_ms)
     out.push(", max_ms: ")
     put_u32(mut out, x.max_ms)
+    out.push(", fast_hour_count: ")
+    put_u32(mut out, x.fast_hour_count)
+    out.push(", stand_ms: ")
+    put_u32(mut out, x.stand_ms)
+    out.push(", stride_ratio: ")
+    put_f32(mut out, x.stride_ratio)
+    out.push(", uncut_ratio: ")
+    put_f32(mut out, x.uncut_ratio)
+    out.push(", clear_ratio: ")
+    put_f32(mut out, x.clear_ratio)
     out.push(" }")
 }
 pub fn put_rankcue(mut out: str, x: draw.style.RankCue) {
@@ -3023,6 +3027,8 @@ pub fn put_axisfollower(mut out: str, x: draw.style.AxisFollower) {
     put_f32(mut out, x.shrink_ratio)
     out.push(", shrink_delay_ms: ")
     put_u32(mut out, x.shrink_delay_ms)
+    out.push(", name_grow_ratio: ")
+    put_f32(mut out, x.name_grow_ratio)
     out.push(" }")
 }
 pub fn put_barfollower(mut out: str, x: draw.style.BarFollower) {

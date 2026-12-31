@@ -1,0 +1,182 @@
+namespace record.write
+
+/// A finished run of one table: one number climbs in every hour, one changes now and then, a text is told anew every day, and rows come and go.
+fn write_moving_run(path: str, table: record.tables.Table) needs { Writing } fails { NotWritten, record.Invalid, std.sys.IoError } { write_moving_run_but(path, table, .None)? }
+
+/// A cell of one hour that is another one: how many rows behind the fortieth, which column, and what it is then.
+struct Slip { hour: i32, row: u64, column: u16, cell: SlipCell }
+enum SlipCell { More(i64), Text(str), Missing(u32), Unrecorded }
+fn write_moving_run_but(path: str, table: record.tables.Table, slip: Option<view Slip>) needs { Writing } fails { NotWritten, record.Invalid, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 0)]
+    for at in 0..table.columns().len() { fields.push((.Value(at.to_u16()), if table.column_kind(at) == .Some(.Bytes) { .Bytes } else { .Number }, 0)) }
+    let _ = writer.declare(run, table_of(.Recorded(table.id()), .State, fields))?
+    let rows: Vec<u32> = []
+    for hour in 1_000i32..1_400 {
+        if hour == 1_000 || hour % 9 == 0 {
+            for _ in 0..if hour == 1_000 { 120u64 } else { 1 } { rows.push(writer.runs[run].states[0].born(record.file.Key { high: 0, low: rows.len() + 1 })?) }
+        }
+        if hour % 31 == 0 { writer.runs[run].states[0].died(rows[(hour / 31 - 32).to_u64()])? }
+        for i in 40..rows.len() {
+            for at in 0..table.columns().len() {
+                let turn = hour.to_u64() + i + at
+                if hour != 1_000 && turn % (3 + 5 * at) != 0 { continue }
+                let cell: Cell = if table.column_kind(at) == .Some(.Bytes) { .Bytes(std.bytes.of_str("state $i holds ${hour / 24} and a text that is long enough to be told as what differs from the one before, with ${turn % 7}")) } else { .Number(hour.to_i64() * (at.to_i64() + 1) * 1_000 + i.to_i64()) }
+                writer.runs[run].states[0].set(rows[i], at.to_u16(), cell)?
+            }
+        }
+        if slip is .Some(own) && own.hour == hour {
+            let text: str = if own.cell is .Text(said) { said.clone() } else { "" }
+            let cell: Cell = match own.cell {
+                .More(more) => .Number(hour.to_i64() * (own.column.to_i64() + 1) * 1_000 + (own.row + 40).to_i64() + more)
+                .Text(_) => .Bytes(std.bytes.of_str(text))
+                .Missing(reason) => .Missing(reason)
+                .Unrecorded => .Unrecorded
+            }
+            writer.runs[run].states[0].set(rows[own.row + 40], own.column, cell)?
+        }
+        writer.end_hour(run, hour)?
+    }
+    writer.finish_run(1, [])?
+}
+
+test "one other cell in one hour is found in a recording that is laid out in pages, whatever kind of cell it is and wherever it stands" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_moving_run("a", .States)?
+        let plain = record.file.Container.open("a", .Today)?
+        defer plain.close()
+        let _ = treat(plain, std.sys.Fs.open("laid", .ReadWriteCreate)?, [], [], [], Shares { kappa: 5_000, states: 1_000, ..TREATED }, Stop.new())?
+        let laid = record.file.Container.open("laid", .Today)?
+        defer laid.close()
+        tells_the_same(plain, laid, Stop.new())?
+        let (numbers, texts): (Vec<u16>, Vec<u16>) = ([], [])
+        let table: record.tables.Table = .States
+        for at in 0..table.columns().len() { if table.column_kind(at) == .Some(.Bytes) { texts.push(at.to_u16()) } else { numbers.push(at.to_u16()) } }
+        let (number, text, last) = (numbers[0], texts[0], numbers[numbers.len() - 1])
+        let slips: Vec<Slip> = [
+            Slip { hour: 1_000, row: 0, column: number, cell: .More(1) }
+            Slip { hour: 1_399, row: 5, column: number, cell: .More(-1) }
+            Slip { hour: 1_200, row: 70, column: number, cell: .More(1) }
+            Slip { hour: 1_201, row: 3, column: last, cell: .More(4_294_967_296) }
+            Slip { hour: 1_107, row: 11, column: number, cell: .Missing(1) }
+            Slip { hour: 1_107, row: 11, column: last, cell: .Unrecorded }
+            Slip { hour: 1_000, row: 9, column: text, cell: .Text("state") }
+            Slip { hour: 1_399, row: 0, column: text, cell: .Text("") }
+            Slip { hour: 1_250, row: 60, column: text, cell: .Text("state 100 holds 52 and a text that is long enough to be told as what differs from the one before, with 9") }
+            Slip { hour: 1_333, row: 20, column: text, cell: .Missing(2) }
+        ]
+        for at in 0..slips.len() {
+            let path = "slip$at"
+            write_moving_run_but(path, .States, .Some(slips[at]))?
+            let other = record.file.Container.open(path, .Today)?
+            defer other.close()
+            assert (try tells_the_same(other, laid, Stop.new())) is .Err(.Held(_))
+        }
+    }
+}
+
+test "a recording that gets too large at a low price is laid out again at a higher one, and one that no price brings within the limit keeps its sections" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_moving_run("a", .States)?
+        let plain = record.file.Container.open("a", .Today)?
+        defer plain.close()
+        let (raised, given_up) = (0u64, 0u64)
+        for kappa in [10u64, 300, 2_000, 10_000, 40_000] {
+            let into = "b$kappa"
+            let kept = treat(plain, std.sys.Fs.open(into, .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, ..SHARES }, Stop.new())?
+            if !kept.is_laid_out { given_up += 1 } else if kept.kappa > kappa { raised += 1 }
+            assert kept.after <= kept.plain + kept.plain / 100 * MOST_GROWN
+            let written = record.file.Container.open(into, .Today)?
+            defer written.close()
+            tells_the_same(plain, written, Stop.new())?
+        }
+        assert raised > 0 && given_up > 0
+    }
+}
+
+test "a low price cuts what the map reads by the hour more often, and nothing else" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        // Nobody reads all of its columns.
+        write_moving_run("a", .Divisions)?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        let progress = Progress.new()
+        let (ordinary, low) = (plan_cuts(container, directory, SHARES, record.layout.KAPPA, RunPart { progress, own: 0, all: 1 }, Stop.new())?, plan_cuts(container, directory, SHARES, 100, RunPart { progress, own: 0, all: 1 }, Stop.new())?)
+        let (more, others) = (0u64, 0u64)
+        for table in directory.tables {
+            for column in table.columns {
+                let .Some(before) = ordinary.of(table.table, column.field) else { continue }
+                let .Some(after) = low.of(table.table, column.field) else { continue }
+                let reader = record.layout.reader_of(record.file.Column { table: table.table, field: column.field })
+                if reader == .Map || reader == .Both {
+                    if after.len() > before.len() { more += 1 }
+                } else {
+                    others += 1
+                    assert after.len() == before.len()
+                }
+            }
+        }
+        assert more > 0 && others > 0
+    }
+}
+
+test "a recording of an older format keeps its number until something is added, and then says today's" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_moving_run("a", .States)?
+        let today = std.sys.Fs.read("a")?
+        for format in [6u8, 7, 8] {
+            let (older, path) = (today.clone(), "b$format")
+            older[record.file.MAGIC.len()] = format
+            std.sys.Fs.write(path, older)?
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            assert container.format == format.to_u32()
+            let idle = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, LIVE_RULES)?
+            idle.close()
+            assert std.sys.Fs.read(path)? == older
+            let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, LIVE_RULES)?
+            defer writer.close()
+            writer.commit()?
+            let gone_on = record.file.Container.open(path, .Today)?
+            defer gone_on.close()
+            assert gone_on.format == record.file.FORMAT
+            tells_the_same(container, gone_on, Stop.new())?
+        }
+    }
+}
+
+test "a copy with the same directories is read all the same: one bit that turned in a section is found, and so is a section that nobody named" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_moving_run("a", .States)?
+        let plain = record.file.Container.open("a", .Today)?
+        defer plain.close()
+        let bytes = std.sys.Fs.read("a")?
+        std.sys.Fs.write("whole", bytes.clone())?
+        {
+            let whole = record.file.Container.open("whole", .Today)?
+            defer whole.close()
+            tells_the_same(plain, whole, Stop.new())?
+        }
+        let unpacker = plain.unpacker()
+        defer unpacker.close()
+        let (_, extents) = run_sections(plain, 0, mut unpacker)?
+        for extent in [extents[0], extents[extents.len() / 2], extents[extents.len() - 1]] {
+            let turned = bytes.clone()
+            turned[extent.offset] = turned[extent.offset] ^ 1
+            std.sys.Fs.write("turned", turned)?
+            let other = record.file.Container.open("turned", .Today)?
+            defer other.close()
+            assert other.runs[0] == plain.runs[0] && (try tells_the_same(plain, other, Stop.new())) is .Err(_)
+        }
+        let _ = treat(plain, std.sys.Fs.open("named", .ReadWriteCreate)?, [], [("somebody.else", [1u8, 2].to_vec())], [], TREATED, Stop.new())?
+        let named = record.file.Container.open("named", .Today)?
+        defer named.close()
+        assert (try tells_the_same(plain, named, Stop.new())) is .Err(.Held(_))
+        tells_a_share(plain, named, ["somebody.else"], 0, 1, Progress.new(), Stop.new(), MAX_BACKGROUND_SHARES)?
+    }
+}

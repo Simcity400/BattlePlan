@@ -121,6 +121,18 @@ uint64_t sys_place_keep(const uint8_t *from, size_t from_length, const uint8_t *
     return answer;
 }
 
+int32_t sys_place_can_add_file(const uint8_t *path, size_t length) {
+    uint32_t refusal;
+    wchar_t *name = whole_path(path, length, &refusal);
+    if (!name) return 0;
+    HANDLE folder = CreateFileW(name, FILE_ADD_FILE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    drop(name);
+    if (folder == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(folder);
+    return 1;
+}
+
 int32_t sys_place_no_writers(const uint8_t *path, size_t length) {
     uint32_t refusal = 0;
     wchar_t *name = whole_path(path, length, &refusal);

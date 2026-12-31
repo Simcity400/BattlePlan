@@ -126,6 +126,8 @@ test "what no signal touched is not read again, and what one touched is" {
             assert cache.has_orders(seeds)[0] == .Ok(false)
             quiet.set(6)
             assert cache.has_orders(seeds)[0].is_err()
+            // Without a division there is no answer, not that of an earlier pass.
+            assert cache.has_orders([]).is_empty()
         }
     }
 }

@@ -1,0 +1,24 @@
+/// A page of the file as an era that is open for one hour: its codes stand for the cells of its book, and nothing of other hours is held.
+namespace record.held
+
+/// The era, and by the row of the run its code at the hour. None where two bytes can't name all of its cells.
+pub fn Era.of_page(move page: record.page.Opened, rows: u64, origin: Origin) -> Option<(Era, Vec<u16>)> {
+    if page.states.len() > MOST_CODES { return .None }
+    let record.page.Opened { places, codes: given, states, numbers, values, since, until, .. } = move page
+    let codes = Vec.filled(rows, 0u16)
+    for at in 0..places.len() { codes[places[at].to_u64()] = given[at].to_u16() }
+    let book = Book { states, small: [], large: [], values }
+    let (least, most): (i64, i64) = (0, 0)
+    for number in numbers {
+        least = std.num.min(least, number)
+        most = std.num.max(most, number)
+    }
+    if least < std.i32.MIN.to_i64() || most > std.i32.MAX.to_i64() { book.large = move numbers } else if least != 0 || most != 0 {
+        book.small = [number.to_i32() for number in numbers]
+    }
+    let era = Era {
+        first: since, last: until.saturating_sub(1), rows: rows.to_u32(), changes: 0, book, origin, shape: .Pairs, blocks: [], narrow: [], wide: [], moves: []
+        by_row: RowSteps { from: [], steps: [], hours: [] }
+    }
+    .Some((era, codes))
+}

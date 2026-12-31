@@ -19,10 +19,12 @@ int blood_cdylib_last_trap(void);
 const char *blood_last_trap_msg(void);
 void core_gate_take(void) {}
 __declspec(thread) uint32_t core_idles;
-void core_side_rises(uint32_t cause) { (void)cause; }
+void core_side_waits(void) {}
+void core_side_waited(void) {}
 uint32_t core_heap_enters(void) { return 0; }
 void core_heap_leaves(uint32_t own) { (void)own; }
 void core_gate_give(void) {}
+uint32_t hooks_gate_closed(void) { return 0; }
 void core_join(char *out, size_t room, const char *a, const char *b, const char *c) {
     const char *parts[] = {a, b, c}; size_t n = 0;
     for (int i = 0; i < 3; i++) for (const char *p = parts[i]; p && *p && n + 1 < room;) out[n++] = *p++;

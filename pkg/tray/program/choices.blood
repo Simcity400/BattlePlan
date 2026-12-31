@@ -112,7 +112,7 @@ fn Held.open(held: Held, what: tray.state.Opens) needs { Outside } fails { tray.
         .RecordingsFolder => {
             let (folders, default, _) = held.places.shared(held.exit)
             let folder = folders.effective_recordings(default)
-            std.sys.Fs.make_dir_all(folder) catch { refused => fail tray.state.Fault.of(refused, "$folder: ${sys.files.why_unreadable(folder) ?? refused.kind.message()}") }
+            std.sys.Fs.make_dir_all(folder) catch { refused => fail tray.state.Fault.of(refused, "$folder: ${sys.files.why_refused(folder, refused) ?? refused.kind.message()}") }
             open_by_system(folder, "", folder)?
         }
         .InFolder(path) => {

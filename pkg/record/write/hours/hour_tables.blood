@@ -90,7 +90,7 @@ fn refused(why: record.Invalid) -> record.write.NotWritten { .Misused { why: why
 priv struct TextNote { key: record.file.Key, number: Option<u32> }
 
 /// Writes the hour that the store holds. `step`: see `HourWriter.hour_in_steps`.
-fn HourTables.hour(mut hours: HourTables, mut store: record.columnar.store.Store, mut writer: record.write.Writer, at: u64, hour: i32, step: () -> bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+fn HourTables.hour(mut hours: HourTables, mut store: record.columnar.store.Store, mut writer: record.write.Writer, at: u64, hour: i32, step: () -> bool, limit: (u64) -> u64) needs { record.write.Writing } fails { record.write.NotWritten } {
     let whole = store.is_first() || !hours.has_begun
     hours.has_begun = true
     hours.numbers.learn(mut store.strings)
@@ -98,15 +98,26 @@ fn HourTables.hour(mut hours: HourTables, mut store: record.columnar.store.Store
     if whole { for table in 0..hours.tables.len() { tables.push(table) } } else {
         for table in store.present { if table < hours.places.len() && hours.places[table] != 0 { tables.push(hours.places[table].to_u64() - 1) } }
     }
-    let shares = if step() { 1u64 } else { hours.shares_for(store, tables, whole) }
-    if shares > 1 { hours.tables_beside(mut store, mut writer, at, tables, hour, whole, shares)? } else {
-        for table in tables {
-            hours.bring_keys(mut store, mut writer, at, table, whole)?
-            hours.table_hour(mut store, mut writer.runs[at], table, hour, whole, step)?
-            let _ = step()
-            // Each table is packed at once: the cells of all of them would take too much memory.
-            if whole { writer.end_table_in_steps(at, hours.tables[table].at, hour, step)? }
+    // Stop may come halfway through the first hour. Give out only the tables nobody has begun.
+    let width = std.tasks.Tasks.width()
+    let can_share = width > 1
+    for next in 0..tables.len() {
+        if !step() && can_share {
+            let most = std.num.min(limit(width), 4 * width)
+            let rest = tables[next..]
+            let shares = hours.shares_for(store, rest, whole, most)
+            if shares > 1 {
+                hours.tables_beside(mut store, mut writer, at, rest, hour, whole, shares)?
+                break
+            }
+            // Only a lack of work lasts. Stop can release a one-worker budget before the next table.
+            can_share = most < 2
         }
+        let table = tables[next]
+        hours.bring_keys(mut store, mut writer, at, table, whole)?
+        hours.table_hour(mut store, mut writer.runs[at], table, hour, whole, step)?
+        // Each table is packed at once: the cells of all of them would take too much memory.
+        if whole { writer.end_table_in_steps(at, hours.tables[table].at, hour, step)? }
     }
     for id in hours.strings_held..store.strings.next() {
         let row = writer.runs[at].logs[hours.strings].born(hour, record.file.Key { high: 0, low: id }, [.Bytes(text_of(store.strings, id.to_u32())?)])?
@@ -119,12 +130,11 @@ fn HourTables.hour(mut hours: HourTables, mut store: record.columnar.store.Store
 /// How many cells are worth a thread of their own: it takes some hundredths of a millisecond to wake one.
 priv const WORTH_A_THREAD: u64 = 2_048
 /// Into how many shares the tables of an hour are cut when several threads may write them. 1 when one of them is as quick alone.
-priv fn HourTables.shares_for(hours: HourTables, store: record.columnar.store.Store, tables: [u64], whole: bool) -> u64 needs { std.tasks.Tasks } {
-    let width = std.tasks.Tasks.width()
-    if width < 2 { return 1 }
+priv fn HourTables.shares_for(hours: HourTables, store: record.columnar.store.Store, tables: [u64], whole: bool, most: u64) -> u64 {
+    if most < 2 { return 1 }
     let cells: u64 = 0
     for table in tables { cells += hours.cells_in(store, table, whole) }
-    std.num.max(std.num.min(cells / WORTH_A_THREAD, 4 * width), 1)
+    std.num.max(std.num.min(cells / WORTH_A_THREAD, most), 1)
 }
 /// Roughly how many cells the hour writes in a table.
 priv fn HourTables.cells_in(hours: HourTables, store: record.columnar.store.Store, at: u64, whole: bool) -> u64 {

@@ -13,7 +13,8 @@ test "the capture identity selects all the earlier insert widths and refuses an 
     let earlier: Vec<(record.tables.Table, u64)> = [
         (.States, 15), (.Divisions, 10), (.RailwayGunCounterInputs, 32)
         (.StateBuildingInputs, 12), (.NuclearStrikes, 13), (.MapEvents, 7)
-        (.Raids, 21), (.MarketContractTerms, 20), (.IntelligenceAgencies, 15)
+        (.Raids, 21), (.MarketContractTerms, 20), (.IntelligenceAgencies, 15), (.IndustrialOrganisationPolicies, 2), (.CountryTemplateState, 5), (.IndustrialOrganisationHistory, 2)
+        (.LandCombatSides, 6)
     ]
     for (table, count) in earlier { assert widths[table.id().to_u64()] > count }
     let raids = record.tables.Table.Raids.id().to_u64()
@@ -28,10 +29,37 @@ test "the capture identity selects all the earlier insert widths and refuses an 
     let agencies = record.tables.Table.IntelligenceAgencies.id().to_u64()
     assert widths[agencies] == 16 && widths[contracts] == 21
     let deliveries = record.tables.Table.WarLendLeaseHistories.id().to_u64()
+    let policies = record.tables.Table.IndustrialOrganisationPolicies.id().to_u64()
+    let templates = record.tables.Table.CountryTemplateState.id().to_u64()
+    assert widths[policies] == 5 && widths[templates] == 6
+    let earlier_widths = widths.clone()
+    let sides = record.tables.Table.LandCombatSides.id().to_u64()
+    kinds[sides].truncate(6)
+    earlier_widths[sides] = 6
+    let pre_engaged = record.columnar.store.Store.new(store_shapes([]))
+    assert capture_columns(mut pre_engaged, record.columnar.section.schema_digest(kinds))? == earlier_widths
+    let history = record.tables.Table.IndustrialOrganisationHistory.id().to_u64()
+    kinds[history].truncate(2)
+    earlier_widths[history] = 2
+    let pre_order = record.columnar.store.Store.new(store_shapes([]))
+    assert capture_columns(mut pre_order, record.columnar.section.schema_digest(kinds))? == earlier_widths
+    kinds[templates].truncate(5)
+    earlier_widths[templates] = 5
+    let pre_fallback = record.columnar.store.Store.new(store_shapes([]))
+    assert capture_columns(mut pre_fallback, record.columnar.section.schema_digest(kinds))? == earlier_widths
+    kinds[policies].truncate(4)
+    earlier_widths[policies] = 4
+    let pre_cooldown = record.columnar.store.Store.new(store_shapes([]))
+    assert capture_columns(mut pre_cooldown, record.columnar.section.schema_digest(kinds))? == earlier_widths
+    kinds[policies].truncate(2)
+    earlier_widths[policies] = 2
+    let pre_modifiers = record.columnar.store.Store.new(store_shapes([]))
+    assert capture_columns(mut pre_modifiers, record.columnar.section.schema_digest(kinds))? == earlier_widths
+    assert pre_modifiers.tables[policies].shape.columns == ["policies", "cost_modifier_raw"]
     assert kinds[deliveries] == [.OptionalI64, .OptionalI64, .OptionalI64, .OptionalI64]
     kinds[deliveries] = [.I64, .I64, .I64, .I64]
     let before_balances = record.columnar.store.Store.new(store_shapes([]))
-    assert capture_columns(mut before_balances, record.columnar.section.schema_digest(kinds))? == widths
+    assert capture_columns(mut before_balances, record.columnar.section.schema_digest(kinds))? == earlier_widths
     assert before_balances.tables[deliveries].shape.kinds == kinds[deliveries]
     kinds[agencies].truncate(15)
     let market = record.columnar.store.Store.new(store_shapes([]))
@@ -49,7 +77,7 @@ test "the capture identity selects all the earlier insert widths and refuses an 
     assert base.tables[raids].shape.columns.len() == 21
     for (table, _) in earlier {
         if table is .Raids | .MarketContractTerms | .IntelligenceAgencies { continue }
-        assert prior[table.id().to_u64()] == widths[table.id().to_u64()]
+        assert prior[table.id().to_u64()] == earlier_widths[table.id().to_u64()]
     }
     let old = capture_columns(mut store, schema)?
     store.begin_run(1)
@@ -428,5 +456,62 @@ test "whole records behind a damaged first hour of real size are found without s
             assert Shared.with_mutex(count) { count => count } < 20 * bytes.len()
             std.sys.Fs.remove_tree(SESSION)?
         }
+    }
+}
+
+/// Counts both how many `read_at` calls were issued and how many bytes were asked for.
+priv layer CountReadCalls(calls: Shared<Mutex<u64>>, bytes: Shared<Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, most: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        Shared.with_mutex(calls) { mut c => c += 1 }
+        Shared.with_mutex(bytes) { mut b => b += most }
+        std.sys.Fs.read_at(fd, at, most, mut into)?
+    }
+    ..
+}
+
+/// Varied false HOUR headers every 64 bytes whose end offsets fall inside the 256 KB window and across a handful of later pages.
+priv fn varied_like_hours(length: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(length, 0u8)
+    let at: u64 = 0
+    let idx: u64 = 0
+    while at + 16 <= length {
+        // Alternate lengths within the 256 KB window (80..200_000) and across 16 distinct pages beyond it.
+        let claimed: u32 = if idx % 2 == 0 { (80 + (idx * 977) % 190_000).to_u32() } else { (PIECE + ((idx / 2) % 16) * PAGE + 123).to_u32() }
+        out[at] = HOUR
+        out[at + 1] = claimed.to_u8()
+        out[at + 2] = (claimed >> 8).to_u8()
+        out[at + 3] = (claimed >> 16).to_u8()
+        out[at + 4] = (claimed >> 24).to_u8()
+        out[at + 5] = 0
+        out[at + 6] = 8
+        out[at + 7] = 8
+        out[at + 8] = 8
+        at += 64
+        idx += 1
+    }
+    out
+}
+
+test "scanning varied false hour candidates behind damage reuses the window and cached pages instead of re-reading per candidate" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        let sections = varied_like_hours(3_000_000)
+        let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+        defer writer.close()
+        let _ = is_none(writer.next_segment()?)
+        writer.run(7, RUN_WHY, -3)?
+        writer.hour(.None, b"manifest", sections)?
+        let bytes = std.sys.Fs.read(std.path.join(SESSION, "columnar.0.1.h4j"))?
+        bytes[100] ^= 1
+        let calls: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+        let read_bytes: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+        defer Shared.release_mutex(move calls)
+        defer Shared.release_mutex(move read_bytes)
+        let left = provide { CountReadCalls(calls, read_bytes) } { left_when(bytes)? }
+        let n_calls = Shared.with_mutex(calls) { c => c }
+        let n_bytes = Shared.with_mutex(read_bytes) { b => b }
+        assert left == Behind.Unfinished { is_hour: true }
+        if n_calls >= 2_000 { fail wrong("too many read_at calls: calls=$n_calls bytes=$n_bytes") }
+        std.sys.Fs.remove_tree(SESSION)?
     }
 }

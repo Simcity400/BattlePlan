@@ -67,5 +67,20 @@ test "a policy's price refuses modifier definitions only when a trait or policy 
         priced.token = 114
         let failed = try policy_cost(rules, offers, given, roster, priced, details)
         assert failed is .Err(.Unknown(why)) && why.contains("ModifierDefinitions")
+
+        let complete = script.triggers.sample_rows()
+        let org: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.from_u64(114))
+        org.literal = std.bytes.of_str("cost_org")
+        complete.lexical_tokens.push(org)
+        let name: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.from_u64(115))
+        name.literal = std.bytes.of_str("military_industrial_organization_policy_cost")
+        complete.lexical_tokens.push(name)
+        let key = game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST
+        let definition: record.tables.domains.politics.ModifierDefinitionRow = record.rows.Row.blank(uint.U128.from_u64(key.to_u64()))
+        definition.token = 115
+        complete.modifier_definitions.push(definition)
+        let whole = script.triggers.World.of(move complete)
+        let costs = policy_cost(ModifierRules.of(whole)?, offers, script.triggers.Given { world: whole, ..given }, roster, priced, details)?
+        assert costs == PolicyCost { local: -25_000, country: -15_000 } && costs.quote(100) == 60
     }
 }

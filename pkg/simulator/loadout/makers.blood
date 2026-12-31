@@ -38,7 +38,7 @@ fn Makers.of(catalog: content.military.mio_traits.Catalog) -> Makers {
         } }
         let .Some(tree) = found else { continue }
         let first: Vec<MakerTrait> = if tree.initial is .Some(own) { [MakerTrait.of(own)] } else { [] }
-        let icon: Option<str> = if tree.icon is .Some(name) { .Some(name.to_owned()) } else { .None }
+        let icon = tree.icon.clone()
         makers.named.insert(token.clone(), MadeBy { equipment: tree.equipment_types.to_vec(), icon, first, traits: [MakerTrait.of(own) for own in tree.traits] })
     }
     makers

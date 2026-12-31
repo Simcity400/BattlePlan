@@ -94,7 +94,7 @@ fn settled_resources(pool: [(str, i64)], most: u64) -> Vec<(str, i64)> {
     }
     [(own.0.clone(), own.1 / SCALE * SCALE) for own in kept if own.1 / SCALE * SCALE > 0]
 }
-priv fn mission_terms(words: content.script.Vocabulary, database: content.names.equipment.Database, modules: [str]) -> Vec<content.names.equipment.design.MissionTerm> fails { content.Refused } {
+fn mission_terms(words: content.script.Vocabulary, database: content.names.equipment.Database, modules: [str]) -> Vec<content.names.equipment.design.MissionTerm> fails { content.Refused } {
     let terms: Vec<content.names.equipment.design.MissionTerm> = []
     for name in modules {
         let .Some(design) = database.module_design(name) else { continue }
@@ -131,6 +131,39 @@ fn ancestors(database: content.names.equipment.Database, module: str) -> Vec<str
         if database.module_design(parent) is .None { break }
         out.push(parent.clone())
         at = parent
+    }
+    out
+}
+
+/// An installed module can open a category in another slot. The old module in
+/// the slot being replaced cannot allow or forbid its replacement.
+fn Fitting.choices_in(fitting: Fitting, database: content.names.equipment.Database, slot: str, base: content.names.equipment.ModuleSlot, unlocked_only: bool) -> content.names.equipment.ModuleSlot {
+    let rule = base.clone()
+    let forbidden: Vec<Vec<u8>> = []
+    for (where_, name) in fitting.slots {
+        if content.parser.same_word(where_, slot) { continue }
+        let .Some(module) = name else { continue }
+        let .Some(design) = database.module_design(module) else { continue }
+        for (target, category) in design.allowed_module_categories {
+            if content.parser.same_word(target, slot) && !is_allowed(rule, category) { rule.categories.push(category.clone()) }
+        }
+        if unlocked_only { for category in design.forbidden_categories { forbidden.push(category.clone()) } }
+    }
+    if !forbidden.is_empty() { rule.categories = [own.clone() for own in rule.categories if !std.slice.any(forbidden, { other => content.parser.same_word(own, other) })] }
+    rule
+}
+/// A candidate can itself forbid a module already in a different slot.
+fn Fitting.available(fitting: Fitting, database: content.names.equipment.Database, slot: str, rule: content.names.equipment.ModuleSlot, unlocked: [str]) -> Vec<str> {
+    let occupied: Vec<Vec<u8>> = []
+    for (where_, name) in fitting.slots {
+        if !content.parser.same_word(where_, slot) && name is .Some(module) && database.module_design(module) is .Some(design) { occupied.push(design.category.clone()) }
+    }
+    let out: Vec<str> = []
+    for name in unlocked {
+        let .Some(design) = database.module_design(name) else { continue }
+        if !is_allowed(rule, design.category) { continue }
+        if std.slice.any(design.forbidden_categories, { category => std.slice.any(occupied, { own => content.parser.same_word(own, category) }) }) { continue }
+        out.push(name.clone())
     }
     out
 }
@@ -178,30 +211,33 @@ fn every_module(database: content.names.equipment.Database, rule: content.names.
 struct Fitting {
     equipment: u64
     slots: Vec<(str, Option<str>)>
-    /// The slots that have a module from the start.
-    defaults: Option<Vec<Vec<u8>>>
-    /// What it says against the design as it is. None: nobody can say.
+    /// What the game says against the design as it is. None when the facts are missing.
     now: Option<Vec<content.names.equipment.validity.ModuleProblem>>
 }
-fn Fitting.new(database: content.names.equipment.Database, equipment: u64, move slots: Vec<(str, Option<str>)>) -> Fitting {
-    let read = try database.default_modules(database.equipment[equipment])
-    let defaults: Option<Vec<Vec<u8>>> = if read is .Ok(held) { .Some([own.0.clone() for own in held]) } else { .None }
-    let fitting = Fitting { equipment, slots, defaults, now: .None }
-    fitting.now = fitting.judged(database, .None)
-    fitting
-}
-/// The same with another module in a slot, or with none.
-fn Fitting.problems(fitting: Fitting, database: content.names.equipment.Database, slot: str, module: Option<str>) -> Option<Vec<content.names.equipment.validity.ModuleProblem>> { fitting.judged(database, .Some((slot.clone(), module.clone()))) }
-priv fn Fitting.judged(fitting: Fitting, database: content.names.equipment.Database, change: Option<(str, Option<str>)>) -> Option<Vec<content.names.equipment.validity.ModuleProblem>> {
-    let .Some(defaults) = fitting.defaults else { return .None }
+/// The picker can remove even a default. Explicitly mark an empty slot inactive
+/// so the equipment's original module cannot return while validating a change.
+fn Fitting.judged(fitting: Fitting, database: content.names.equipment.Database, change: Option<(str, Option<str>)>, mut known_: content.names.equipment.KnownAllowances) -> Vec<content.names.equipment.validity.ModuleProblem> fails { content.Refused } {
     let assignments: Vec<content.names.equipment.validity.Assignment> = []
     for (slot, held) in fitting.slots {
         let module: Option<str> = if change is .Some(own) && own.0 == slot { own.1.clone() } else { held.clone() }
-        if module is .Some(name) {
-            assignments.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: std.bytes.of_str(name), active: true })
-        } else if std.slice.any(defaults, { own => content.parser.same_word(own, slot) }) { assignments.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: [], active: false }) }
+        assignments.push(content.names.equipment.validity.Assignment {
+            slot: std.bytes.of_str(slot), module: std.bytes.of_str(module ?? ""), active: module is .Some(_)
+        })
     }
-    match (try database.validate_modules(database.equipment[fitting.equipment], assignments)) { .Ok(validity) => .Some(validity.problems.clone()), .Err(_) => .None }
+    database.validate_more(database.equipment[fitting.equipment], assignments, mut known_)?.problems
+}
+fn Fitting.problems(fitting: Fitting, database: content.names.equipment.Database, slot: str, module: Option<str>) -> Option<Vec<content.names.equipment.validity.ModuleProblem>> {
+    let known = content.names.equipment.KnownAllowances.nothing()
+    (try fitting.judged(database, .Some((slot.clone(), module.clone())), mut known)).ok()
+}
+/// The corner indicator is for an installed module which lost its
+/// prerequisite. An empty required slot has its own tooltip.
+fn Fitting.missing_dependency(fitting: Fitting, slot: str) -> bool {
+    let .Some(problems) = fitting.now else { return false }
+    for problem in problems {
+        if problem is .MissingDependency { slot: target, .. } && content.parser.same_word(target, slot) { return true }
+    }
+    false
 }
 @derive(Copy, Eq)
 enum Validity { Breaks, Fixes }

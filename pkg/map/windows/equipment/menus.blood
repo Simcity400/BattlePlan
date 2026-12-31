@@ -10,6 +10,7 @@ pub struct Choice {
     pub does: ChoiceDoes
     /// The model whose picture stands in the entry, in the place of its sprite.
     pub model: Option<str> = .None
+    pub broadside: bool = false
 }
 @derive(Eq)
 pub enum ChoiceDoes {
@@ -29,19 +30,28 @@ pub enum ChoiceDoes {
 ///
 /// 1 to 12 us for an entry that is new or another, nearly nothing for an equal one (N1's rows).
 pub fn show_choices(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, template: str, choices: [Choice], mut portraits: Portraits, fill: (u64, mut map.windows.host.Form) -> ()) needs { sys.maths.C, sys.maths.C64 } {
+    grid_rows(mut form, given, path, template, choices.len()) { at, cell, mut row =>
+        let choice = choices[at].clone()
+        row.text(given, "name", choice.name)
+        if choice.model is .Some(model) { put_model(mut row, given, model, choice.broadside, cell, mut portraits) }
+        // A badge's three icons can each replace the tooltip of the whole row.
+        if choice.does is .Tell(_) { put_choice(mut row, given, choice) }
+        fill(at, mut row)
+        if choice.does is .Press(_) { put_choice(mut row, given, choice) }
+    }
+}
+
+/// Lay out just the visible cells. A long list need not build a command or find artwork for every row.
+fn grid_rows(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, template: str, count: u64, fill: (u64, [i32; 2], mut map.windows.host.Form) -> ()) needs { sys.maths.C, sys.maths.C64 } {
     let .Some(page) = page_of(mut form, given, path) else { return }
     let called = if form.element(path) is .Some(own) { own.path.clone() } else { path.clone() }
     let columns = page.columns
-    let last_row = (choices.len() + columns - 1) / columns
+    let last_row = (count + columns - 1) / columns
     let start = form.steps(called, page.area, last_row.saturating_sub(page.rows), page.rows) * columns
-    let shown = std.num.min(choices.len().saturating_sub(start), page.rows * columns)
+    let shown = std.num.min(count.saturating_sub(start), page.rows * columns)
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$called:${start + at}", of: .Window(template.clone()), place: .Slot([(at % columns).to_i32(), (at / columns).to_i32()]) } for at in 0..shown]
     form.rows(given, path, asks) { at, mut row =>
-        let choice = choices[start + at].clone()
-        row.text(given, "name", choice.name)
-        if choice.model is .Some(model) { put_model(mut row, given, model, page.cell, mut portraits) }
-        fill(start + at, mut row)
-        put_choice(mut row, given, choice)
+        fill(start + at, page.cell, mut row)
     }
 }
 /// What fits into a grid at once.
@@ -70,7 +80,7 @@ priv fn page_of(mut form: map.windows.host.Form, given: map.gui.files.Given<map.
 }
 /// A model in the place of an entry's sprite, and the entry's name to the right of it.
 @overflow(wrap)
-priv fn put_model(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, model: str, cell: [i32; 2], mut portraits: Portraits) {
+priv fn put_model(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, model: str, broadside: bool, cell: [i32; 2], mut portraits: Portraits) {
     for name in ["sprite", "icon_slot_shadow", "priority"] { row.hide(name) }
     let (inset, width) = shadow_of(row, given, cell[1])
     let at: Option<[i32; 2]> = if row.element("name") is .Some(element) && element.text_box() is .Some(field) { .Some(field.position) } else { .None }
@@ -78,7 +88,7 @@ priv fn put_model(mut row: map.windows.host.Form, given: map.gui.files.Given<map
         let shift = [inset + width + 4 - own[0], 5 - own[1]]
         row.change("name") { mut text => text.offset = .Some(shift) }
     }
-    match portraits.of(model, SMALL) {
+    match portraits.of(model, SMALL, broadside) {
         .None => row.wait()
         .Some(.Ok(still)) => row.picture(.Some([(inset + (width - cell[1]) / 2).to_f32(), 0.0, cell[1].to_f32(), cell[1].to_f32()]), still)
         .Some(.Err(why)) => row.warn("Model $model: $why")

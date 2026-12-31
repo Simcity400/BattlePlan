@@ -64,7 +64,9 @@ priv fn event_of(mut app: settings.app.App, kind: str, text: str) -> Option<sett
         }
         "Retarget" => {
             let pair = game.json.from_bytes<(settings.details.DetailId, str)>(text)?
-            .Details(.Retarget { id: pair.0, subject: pair.1 })
+            // This script changes only the subject. A stale id is refused before the hour is read.
+            let hour = if app.details().window(pair.0) is .Some(window) { window.hour } else { 0 }
+            .Details(.Retarget { id: pair.0, subject: pair.1, hour, saved_design: .None })
         }
         "Seen" => {
             let pair = game.json.from_bytes<(settings.details.DetailId, bool)>(text)?

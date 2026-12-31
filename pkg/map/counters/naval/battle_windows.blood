@@ -618,7 +618,7 @@ priv fn BattleSlot.put_into(held: BattleSlot, mut out: map.gui.files.Layout, spo
 }
 
 /// What there is of past battles, where the mode and the choices show it: from every height.
-priv fn NavyAsk.results(ask: NavyAsk) -> Option<view SeaResults> from { ask } { if ask.now.options.overlay.naval_markers && ask.now.options.mode.shows().province_icons { ask.made.naval_results } else { .None } }
+priv fn NavyAsk.results(ask: NavyAsk) -> Option<view SeaResults> from { ask } { if ask.now.options.overlay.naval_reports && ask.now.options.mode.shows().province_icons { ask.made.naval_results } else { .None } }
 
 fn SeaResults.note_missing(all: SeaResults, previous: [map.gui.sprites.Owner<u32>], admits: (u32) -> bool, mut notes: SeaNotes) {
     for (province, why) in all.lost {
@@ -656,11 +656,18 @@ priv fn BattleWindows.show_results(mut windows: BattleWindows, results: Option<v
         }
     }
     windows.result_owners.clear()
+    let pointed: Option<(u32, bool)> = .None
     if results is .Some(all) {
         for own in all.icons {
             if !now.admits(own.province) { continue }
             let .Some(projected) = now.project(own.place) else { continue }
-            windows.result_owners.push(map.gui.sprites.Owner { id: own.province, screen: projected.position, dirty: true, version: .Some(stamped(stamped_text(FRESH, own.sprite), own.frame.to_u64())) })
+            let .Some(pile) = canvas.hits.reports.add(all, own, now.hour, canvas.cleared) else { continue }
+            let version = stamped(stamped_text(FRESH, RESULT_SPRITES[pile.sprite]), pile.frame.to_u64())
+            if canvas.pointed_report is .Some((id, down)) && canvas.hits.reports.reports[pile.from].id == id {
+                pointed = .Some((own.province, down))
+                version = stamped(version, told_bits(.Some(down)))
+            }
+            windows.result_owners.push(map.gui.sprites.Owner { id: own.province, screen: projected.position, dirty: true, version: .Some(version) })
         }
     }
     if windows.result_owners.is_empty() && (windows.results.pools.is_empty() || windows.results.pools[0].live.is_empty()) {
@@ -670,16 +677,21 @@ priv fn BattleWindows.show_results(mut windows: BattleWindows, results: Option<v
     }
     let given = now.given()
     let plan = map.gui.sprites.Plan { name: map.gui.files.NAVAL_RESULT_WINDOW, kind: .CombatResults, alignment: CENTRED }
+    let reports: view Reports = canvas.hits.reports
     windows.results.present(now.presenting(ask.made), plan, windows.result_owners, { province, _, mut instance, window =>
-        let (.Some(all), .Some(spot)) = (results, window.find(window.root(), .Button, "bg_btn")) else { return .Some("the naval result window or its buttonType bg_btn is refused or not declared") }
-        if all.icon_in(province) is .Some(at) {
-            instance.set_sprite(given, window, spot, std.bytes.of_str(all.icons[at].sprite), .ButtonStandard)
-            instance.set_frame(window, spot, std.num.min(all.icons[at].frame, std.i32.MAX.to_u32() - 1).to_i32() + 1)
-        }
+        let (.Some(pile), .Some(spot)) = (reports.at(province), window.find(window.root(), .Button, "bg_btn")) else { return .Some("the naval result window or its buttonType bg_btn is refused or not declared") }
+        instance.set_sprite(given, window, spot, std.bytes.of_str(RESULT_SPRITES[pile.sprite]), .ButtonStandard)
+        instance.set_frame(window, spot, pile.frame.to_i32() + 1)
+        let button: Option<map.gui.files.Pointed> = if pointed is .Some((held, down)) && held == province {
+            .Some(map.gui.files.Pointed { path: window.element(spot).known, down })
+        } else { .None }
+        instance.point(button, [])
         .None
     }, mut canvas.walk, mut canvas.notes.held[tally_at(.Results)])
     let asked = windows.result_owners.len()
-    if results is .Some(all) { for own in windows.result_owners { if all.icon_in(own.id) is .Some(at) && !map.gui.files.sprite_resolves(given, std.bytes.of_str(all.icons[at].sprite)) { canvas.notes.count(.ResultSprites, all.icons[at].sprite, 1) } } }
+    for pile in reports.piles {
+        if !map.gui.files.sprite_resolves(given, std.bytes.of_str(RESULT_SPRITES[pile.sprite])) { canvas.notes.count(.ResultSprites, RESULT_SPRITES[pile.sprite], 1) }
+    }
     let drawn = windows.results.drawn.len()
     if drawn < asked { canvas.notes.counts.unavailable_results += asked - drawn }
 }
@@ -701,9 +713,9 @@ priv fn BattleWindows.draw_result(mut windows: BattleWindows, own: map.gui.sprit
         map.gui.sprites.count_lacking(mut canvas.notes.held[tally_at(.Results)], map.gui.files.NAVAL_RESULT_WINDOW, now.world.interface(), lacking)
         return
     }
-    if now.wants_hits && all.icons[at].results.len() > 0 && windows.results.window() is .Some(window) && windows.results.instance(own.slot) is .Some(instance) && instance.layout() is .Some(layout) && window.find(window.root(), .Button, "bg_btn") is .Some(spot) {
+    if now.wants_hits && canvas.hits.reports.at(own.owner) is .Some(pile) && windows.results.window() is .Some(window) && windows.results.instance(own.slot) is .Some(instance) && instance.layout() is .Some(layout) && window.find(window.root(), .Button, "bg_btn") is .Some(spot) {
         let found = map.gui.sprites.hit_rectangle(window, spot, layout, own.origin, now.art, .Drawn, mut canvas.notes.held[tally_at(.MapIcons)])
-        if found is .Some(hit) { canvas.hits.battles.push(map.reads.combat.Hit { selection: .NavalResult(all.numbers[all.icons[at].results.from.to_u64()]), rect: hit.rect, layer: key, order: hit.order, supported: hit.supported }) }
+        if found is .Some(hit) { canvas.hits.battles.push(map.reads.combat.Hit { selection: .NavalResult(canvas.hits.reports.reports[pile.from].id), rect: hit.rect, layer: key, order: hit.order, supported: hit.supported }) }
     }
     canvas.order.battles += 1
     canvas.notes.counts.results += 1

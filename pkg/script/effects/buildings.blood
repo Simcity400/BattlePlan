@@ -5,9 +5,9 @@ namespace script.effects
 priv fn Telling.building_kind(telling: Telling, mut w: Work, item: content.parser.Item) -> Option<view content.names.buildings.BuildingType> from { telling } fails { content.Refused } {
     if item.value_keyword() is .None { return .None }
     let token = item.value.c_str() catch { why => fail refused("${key_of(item)} building type: ${why.why()}") }
+    let all = telling.buildings()?
     if !telling.lent.products.names.counts.is_building(token) { return .None }
     telling.proven(mut w, "buildings", token)?
-    let all = telling.buildings()?
     let found = all.by_token(token) catch { why => fail from_content(why) }
     if found is .None { telling.proven_absent(mut w, "buildings")? }
     found
@@ -49,17 +49,6 @@ priv fn Telling.building_state(telling: Telling, mut w: Work, item: content.pars
 }
 /// The state whose scope it is, or the number for none.
 fn own_state(scopes: script.triggers.Scopes) -> u32 { if scopes.this is .State(state) { state } else { script.triggers.NULL_STATE } }
-priv fn has_building_tags(item: content.parser.Item) -> bool {
-    for own in (children(item) ?? []) {
-        if !own.keyword_is("tags") { continue }
-        if own.value.items() is .Some(items) && items.is_empty() { continue }
-        return true
-    }
-    false
-}
-priv fn by_tags(item: content.parser.Item) -> content.Refused {
-    refused("${key_of(item)} tag-selected building helper is unavailable; multiple matching targets need the ordered building roster, unrecorded by state buildings/province buildings")
-}
 priv fn building_tags(fields: [content.parser.Item]) -> Vec<str> {
     let out: Vec<str> = []
     for own in fields {
@@ -156,28 +145,45 @@ priv fn Telling.damage_text(telling: Telling, mut w: Work, fields: [content.pars
     }
     text
 }
+/// The first tagged building in a province and the state that owns it (`CBuilding::get_state` resolves a provincial building's status to `province.state`).
+priv fn Telling.tagged_in_province(telling: Telling, mut w: Work, province: u32, tags: [str]) -> Option<(view content.names.buildings.BuildingType, u32)> from { telling } fails { content.Refused } {
+    telling.whole(mut w, .ProvinceBuildings)?
+    telling.whole(mut w, .Provinces)?
+    let rows = telling.texts.rows()
+    let .Some(found) = telling.tagged_building(mut w, rows.province_buildings, province, tags)? else { return .None }
+    let .Some(at) = script.triggers.at_number(telling.texts.given.world.rows.provinces, province) else { return .None }
+    let state = telling.texts.given.world.rows.provinces[at].state
+    if telling.valid_state(mut w, state)? is .Some(_) { .Some((found, state)) } else { .None }
+}
 fn Telling.remove_building(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let in_province = telling.building_province(mut w, item, scopes)?.is_some()
+    let fields = children(item) ?? []
+    let province = telling.building_province(mut w, item, scopes)?
     let kind: Option<view content.names.buildings.BuildingType> = .None
-    if field_in(item, "type") is .Some(own) {
+    if field(fields, "type") is .Some(own) {
         kind = telling.building_kind(mut w, own)?
         if kind is .None { fail refused("remove_building unknown type needs null-template province_max, which content does not expose") }
     }
+    let tags = building_tags(fields)
     if kind is .Some(building) && building.provincial() {
-        if !in_province { return "" }
-        fail refused("remove_building provincial targeting: core content plumbing pending: content_reader_map::movement::MovementMap::terrain(id).flags for the province-definition land flag")
+        if province is .None { return "" }
+        fail refused("remove_building needs to know whether the selected province is land")
     }
-    if kind is .None && in_province {
-        if has_building_tags(item) { fail by_tags(item) }
-        return ""
+    let chosen: Option<(view content.names.buildings.BuildingType, u32)> = if kind is .None && province is .Some(id) {
+        if tags.is_empty() { return "" }
+        telling.tagged_in_province(mut w, id, tags)?
+    } else {
+        let .Some(state) = telling.building_state(mut w, item, scopes)? else { return "" }
+        telling.whole(mut w, .StateBuildings)?
+        let rows = telling.texts.rows()
+        if !tags.is_empty() {
+            if telling.tagged_building(mut w, rows.state_buildings, state, tags)? is .Some(found) { .Some((found, state)) } else if province is .Some(id) { telling.tagged_in_province(mut w, id, tags)? } else { .None }
+        } else if kind is .Some(building) {
+            let token = telling.token_of(mut w, building.name)?
+            let .Some(own) = token else { return "" }
+            if script.triggers.at_key(rows.state_buildings, script.triggers.pair(state, own)) is .Some(_) { .Some((building, state)) } else { .None }
+        } else { .None }
     }
-    let .Some(state) = telling.building_state(mut w, item, scopes)? else { return "" }
-    if has_building_tags(item) { fail by_tags(item) }
-    let .Some(building) = kind else { return "" }
-    let token = telling.token_of(mut w, building.name)?
-    telling.whole(mut w, .StateBuildings)?
-    let .Some(own) = token else { return "" }
-    if script.triggers.at_key(telling.texts.given.world.rows.state_buildings, script.triggers.pair(state, own)) is .None { return "" }
+    let .Some((building, state)) = chosen else { return "" }
     let place = telling.texts.state_name(state)?
     let level = telling.building_amount(mut w, item, scopes, 0)?
     telling.line(mut w, "EFFECT_REMOVE_BUILDING", [("NUMBER", .Text("$level")), ("BUILDING", .Text(telling.building_label(building, false)?)), ("LOCATION", .Text(place))], scopes, false)?
@@ -219,7 +225,7 @@ priv fn Telling.added_icon(telling: Telling, mut w: Work, item: content.parser.I
         if first is .None { first = .Some(own.icon_frame) }
     }
     let .Some(frame) = first else { fail refused("add_resource unknown resource $name needs the null resource's signed icon_frame; content does not expose it") }
-    if frame is .Some(number) { number.to_i32() } else { fail refused("add_resource resource $name signed/default/nonpositive icon_frame is not preserved by content_reader_key_names::resources::Resource.icon_frame") }
+    if frame is .Some(number) { number.to_i32() } else { fail refused("add_resource needs the original icon_frame for resource $name, which is unavailable") }
 }
 fn Telling.add_resource(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let fields = children(item) ?? []

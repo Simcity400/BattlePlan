@@ -6,6 +6,22 @@ priv const HINT_SECONDS: f64 = 3.0
 /// What stands on the keys that are used, in the keyboard's own layout.
 @derive(Eq)
 pub struct KeyCaps { pub w: str = "W", pub a: str = "A", pub s: str = "S", pub d: str = "D", pub q: str = "Q", pub e: str = "E", pub zero: str = "0", pub v: str = "V", pub c: str = "C" }
+/// Of what they type by themselves, in that order (`window.Told.Letters`). A key that types nothing to be seen keeps the American name.
+pub fn KeyCaps.of(typed: [u32; 9]) -> KeyCaps {
+    let usual = KeyCaps {}
+    KeyCaps {
+        w: on_key(typed[0], usual.w), a: on_key(typed[1], usual.a), s: on_key(typed[2], usual.s), d: on_key(typed[3], usual.d), q: on_key(typed[4], usual.q), e: on_key(typed[5], usual.e)
+        zero: on_key(typed[6], usual.zero), v: on_key(typed[7], usual.v), c: on_key(typed[8], usual.c)
+    }
+}
+priv fn on_key(typed: u32, usual: str) -> str {
+    // SDL gives keys that type nothing a number above all letters.
+    if typed <= 0x20 || (typed >= 0x7f && typed <= 0xa0) || typed > 0x10ffff { return usual.clone() }
+    if typed == '-' { return "\u{2212}" }
+    let letter = ""
+    std.text.push_scalar(mut letter, typed)
+    game.text.upper(letter)
+}
 
 /// How somebody walks or flies now. `limit`: whether he is as large or as fast as he can be (true), or as small and slow.
 pub enum HintOf {

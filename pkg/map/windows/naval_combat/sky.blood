@@ -46,13 +46,6 @@ priv fn push_pictures(mut names: Vec<str>, name: str, weather: str) {
     names.push(name.clone())
 }
 
-/// The region of a province, or none (Rust: `region_of`). Of two regions that name it the later one counts.
-fn region_of(world: map.world.World, province: u32) -> Option<u32> {
-    let found: Option<u32> = .None
-    world.basis().regions.for_each { id, own => if own.provinces.contains(province) { found = .Some(id) } }
-    found
-}
-
 /// The recorded switches are pairs of bytes.
 fn sea_switches(bytes: [u8]) -> Vec<i16> { [(bytes[2 * at].to_u16() | bytes[2 * at + 1].to_u16() << 8).to_i16() for at in 0..bytes.len() / 2] }
 
@@ -64,7 +57,7 @@ pub fn region_custom_sea(desk: map.windows.land_combat.host.Desk, area: u32, wea
         let provinces = held.column(desk.frame.hour, "province") catch { record.Invalid { why } => fail content.Refused { why } }
         let switches = held.loose_column(desk.frame.hour, "custom_sea") catch { record.Invalid { why } => fail content.Refused { why } }
         for at in 0..provinces.len() {
-            if !own.provinces.contains(provinces.number(at).to_u32()) || region_of(desk.world, provinces.number(at).to_u32()) != .Some(area) { continue }
+            if !own.provinces.contains(provinces.number(at).to_u32()) || desk.region_of(provinces.number(at).to_u32()) != .Some(area) { continue }
             let recorded: Option<Vec<u8>> = told(try switches.nested(at))?
             if recorded is .Some(bytes) { return sea_switches(bytes) }
         }

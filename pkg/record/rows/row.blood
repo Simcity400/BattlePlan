@@ -46,8 +46,8 @@ pub trait Row {
     fn settle(mut row: Self)
     /// One bit per column that differs.
     fn differing(row: Self, old: Self) -> u64
-    /// One bit per column of `mask` that says something else than the row of the slot. A number that is stored in steps must be at one.
-    fn unlike(row: Self, mask: u64, held: [record.columnar.table.Column], slot: u64, texts: record.columnar.texts.Texts, mut scratch: std.bytes.Bytes) -> u64 fails { record.Invalid }
+    /// One bit per column of `mask` that says something else than the row of the slot. A number that is stored in steps must be at one. `packed` keeps what was packed for the look and differs.
+    fn unlike(row: Self, mask: u64, held: [record.columnar.table.Column], slot: u64, texts: record.columnar.texts.Texts, mut packed: record.rows.Packed) -> u64 fails { record.Invalid }
     /// One bit per column that the row can't tell. A row with one is never written.
     fn unrecorded(row: Self) -> u64
     /// Brings every number that is stored in steps to them, also inside a value.

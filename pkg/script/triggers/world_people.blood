@@ -4,13 +4,13 @@ namespace script.triggers
 fn World.character_at(world: World, mut notes: Notes, id: u32) -> Option<u64> fails { Failure } {
     world.look_at(.Characters)
     world.whole(mut notes, .Characters)?
-    let at = at_number(world.rows.characters, id)
+    let at = world.rows.characters.place_of(id)
     if at is .None && id != 0 { let _ = notes.lost_reference(.Characters, .Some(.Character(id))) }
     at
 }
-pub fn World.character(world: World, mut notes: Notes, id: u32) -> Option<view CharacterRow> from { world } fails { Failure } {
+pub fn World.character(world: World, mut notes: Notes, id: u32) -> Option<CharacterRow> fails { Failure } {
     world.look_at(.Characters)
-    if world.character_at(mut notes, id)? is .Some(at) { .Some(world.rows.characters[at]) } else { .None }
+    if world.character_at(mut notes, id)? is .Some(at) { .Some(world.rows.characters.row(at)) } else { .None }
 }
 fn World.leader_at(world: World, mut notes: Notes, reference: u64) -> Option<u64> fails { Failure } {
     world.look_at(.UnitLeaders)
@@ -37,7 +37,7 @@ priv fn World.whole_people(world: World, mut notes: Notes, table: record.tables.
 priv fn World.person(world: World, mut notes: Notes, character: u32) -> u64 fails { Failure } {
     world.look_at(.Characters)
     world.whole_people(mut notes, .Characters)?
-    if at_number(world.rows.characters, character) is .Some(at) { at } else { fail notes.input(.Characters, "", .Some(.Character(character)), "character $character has no Characters row") }
+    if world.rows.characters.place_of(character) is .Some(at) { at } else { fail notes.input(.Characters, "", .Some(.Character(character)), "character $character has no Characters row") }
 }
 
 /// The commander that a character is: with a row of his own, or known only by reference, as operatives are.
@@ -69,7 +69,7 @@ fn World.character_tag(world: World, mut notes: Notes, character: u32, tagged: u
     let country = match world.commander_of(mut notes, character)? {
         .Some(.Direct(at)) => world.rows.unit_leaders[at].owner
         .Some(.Referenced(at)) => world.rows.character_operatives[at].owner
-        .None => world.rows.characters[world.person(mut notes, character)?].country
+        .None => world.rows.characters.country(world.person(mut notes, character)?)
     }
     if country == 0 { return false }
     world.canonical(mut notes, country)? == tagged
@@ -95,14 +95,15 @@ fn World.character_skill(world: World, mut notes: Notes, character: u32) -> i32 
 fn World.character_retired(world: World, mut notes: Notes, character: u32) -> bool fails { Failure } {
     world.look_at(.Characters)
     world.look_at(.CountryRetiredCharacters)
-    let own = world.rows.characters[world.person(mut notes, character)?]
-    if own.country.to_i32() <= 0 { return true }
-    let country = world.canonical(mut notes, own.country)?
+    let person = world.person(mut notes, character)?
+    let (link, word) = (world.rows.characters.country(person), world.rows.characters.name_token(person))
+    if link.to_i32() <= 0 { return true }
+    let country = world.canonical(mut notes, link)?
     world.whole_people(mut notes, .CountryRetiredCharacters)?
     for row in world.rows.country_retired_characters {
         if world.canonical(mut notes, row.country)? != country { continue }
-        let token = if row.character is .Some(id) { world.rows.characters[world.person(mut notes, id)?].name_token_id } else { 0 }
-        if token == own.name_token_id { return true }
+        let token = if row.character is .Some(id) { world.rows.characters.name_token(world.person(mut notes, id)?) } else { 0 }
+        if token == word { return true }
     }
     false
 }

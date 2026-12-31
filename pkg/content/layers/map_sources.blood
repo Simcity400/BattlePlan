@@ -65,7 +65,7 @@ fn Mount.extra_targets_of(mount: Mount, hashed: [Layer]) -> Option<([u8; 32], Ve
         let own: view Layer = hashed[layer]
         if !own.hashed { return .None }
         let .Some(index) = member_of(own.inventory, actual) else { return .None }
-        let digest = own.inventory.members[index].digest
+        let digest = own.inventory.digest(index)
         let names = layers.names_as_digest(layer, actual, role, digest)?
         targets.push(MapTarget { role, path, digest: half_of(digest), names })
     }

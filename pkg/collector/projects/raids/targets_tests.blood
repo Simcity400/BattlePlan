@@ -119,3 +119,30 @@ test "the targets that are told are those of a walk through the game, and only w
     }
     assert collector.sorties.why_of(targets.tell(at, stretch)) == "raid target province arm is not a province" && targets.picture.len() == 0
 }
+
+test "a target that disappears during a lost hour leaves targets and its left-out count" {
+    let targets = Targets.new()
+    let made = aimed()
+    // Target 7 has a leader that can't be read, so it is left out.
+    made.u64(AIM + 7 * 0x80 + AIM_SCOPE + engine.world.RaidTarget.PROVINCE_ARM.offset, 0)
+    made.u64(AIM + 7 * 0x80 + AIM_SCOPE + 0x18, 9 << 32 | 70)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        targets.picture.compare_by_reading()
+        targets.read(collector.sorties.hour_of(1))
+    }
+    assert targets.targets.len() == 8 && targets.counts.left_out == 1
+    targets.picture.settled()
+    // Hour 2 is lost (never settled); target 7 disappears from the list.
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        targets.picture.compare_by_reading()
+        targets.read(collector.sorties.hour_of(2))
+    }
+    let fewer: Vec<u64> = [AIM + i * 0x80 for i in 0u64..7]
+    made.longs(SYSTEM + SYSTEM_AIMS, SYSTEM + 0x1000, fewer)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        targets.picture.compare_by_reading()
+        targets.read(collector.sorties.hour_of(3))
+    }
+    assert targets.targets.len() == 7 && targets.counts.left_out == 0 && targets.counts.refused == 0
+    targets.picture.settled()
+}

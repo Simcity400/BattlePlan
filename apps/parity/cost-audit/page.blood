@@ -233,7 +233,7 @@ priv fn Page10.advance(
     b3.hour = hour
     let bg3 = widget.bars.Given { now: b3, stamp }
     p.g3.data = .Some(bg3.picture())
-    if !p.w3.keep(p.g3, hour, cx) { widget.bars.build_bars(mut p.w3, p.g3, bg3, mut p.l3, SOFT, cx, design) }
+    if !p.w3.keep(p.g3, hour, cx) { widget.bars.build_bars(mut p.w3, p.g3, mut bg3, mut p.l3, SOFT, cx, design) }
     let _ = p.w3.step(p.g3, time, cx)
     marks += p.w3.kept.sheet.mark_count()
 
@@ -242,7 +242,7 @@ priv fn Page10.advance(
     b4.hour = hour
     let bg4 = widget.bars.Given { now: b4, stamp }
     p.g4.data = .Some(bg4.picture())
-    if !p.w4.keep(p.g4, hour, cx) { widget.bars.build_bars(mut p.w4, p.g4, bg4, mut p.l4, SOFT, cx, design) }
+    if !p.w4.keep(p.g4, hour, cx) { widget.bars.build_bars(mut p.w4, p.g4, mut bg4, mut p.l4, SOFT, cx, design) }
     let _ = p.w4.step(p.g4, time, cx)
     marks += p.w4.kept.sheet.mark_count()
 

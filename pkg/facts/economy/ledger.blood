@@ -78,8 +78,8 @@ struct DealChild { hour: i32, step: DealStep, design: Option<u64> = .None, varia
 
 /// The rows of a run, with what the run did to those of the runs before it. `changes`: one for each of `log.amended`. `end`: how things stood in its last hour while runs are being joined.
 pub struct DealLog { pub log: facts.kit.LogRows, rows: Vec<DealRow>, changes: Vec<DealRow>, children: Vec<DealChild>, restored: Vec<(u64, i64)>, words: Vec<str>, start: Dealing, end: Option<(i32, Dealing)> = .None }
-/// Releases the cached end-of-run state once all runs of the log have been joined.
-pub fn DealLog.drop_end(mut log: DealLog) { log.end = .None }
+/// Lets go of what was open at the run's beginning and at its end, once all runs of the log have been joined: as `facts.naval.BattlesLog.drop_ends`.
+pub fn DealLog.drop_ends(mut log: DealLog) { log.start = Dealing.nothing(); log.end = .None }
 /// The bytes that it takes in memory.
 fn DealLog.memory(log: DealLog) -> u64 {
     let end_bytes: u64 = if facts.all.lent(log.end) is .Some(end) { facts.sweep.list_bytes(end.1.all) } else { 0 }

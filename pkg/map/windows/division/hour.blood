@@ -15,7 +15,7 @@ priv const READS: [record.derive.Reads; 25] = [
     record.derive.Reads { table: .AvailableEquipmentVariants, columns: "variant" }
     record.derive.Reads { table: .SimulationFeatures, columns: "" }
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
-    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag command_power_raw" }
     record.derive.Reads { table: .LogisticsEquipment, columns: "token available_raw" }
     record.derive.Reads { table: .EquipmentAvailability, columns: "token state" }
     record.derive.Reads { table: .CountryExperience, columns: "army_raw" }
@@ -61,8 +61,11 @@ pub struct DivisionHour {
 /// Before the first hour.
 pub fn DivisionHour.nothing() -> DivisionHour { DivisionHour { held: record.hour.Held.NEVER, now: script.triggers.HourWorld.nothing(), tables: facts.kit.Tables.none(), run: .None, version: 0 } }
 
-/// Whether the lists of names are open in a view. Their conditions ask any table; the rest of the window can only ask its own.
-pub fn asks_scripts(view_: map.windows.host.WindowView) -> bool { if (try Edit.read(view_.sub_view)) is .Ok(edit) { edit.menu == .Some(.Names) } else { false } }
+/// Name groups and technology grants on older recordings can have scripted limits.
+pub fn asks_scripts(view_: map.windows.host.WindowView) -> bool {
+    let .Ok(edit) = try Edit.read(view_.sub_view) else { return false }
+    edit.menu == .Some(.Names) || view_.unlocked_only && edit.open is .Some(_)
+}
 
 /// Takes it to an hour, of this run or another, with what the view needs. Only what has changed is read. A `sub_view` that is no text of this window counts as none here; `show` refuses it.
 ///
@@ -119,7 +122,7 @@ fn KnownUnits.read(frame: record.derive.Frame, designer: facts.land.Designer, ta
     let own = KnownUnits { all: [], shared: 0 }
     own.add(frame, designer, tables, record.tables.domains.economy.SubunitDesignRow.GLOBAL, 0)
     own.shared = own.all.len()
-    own.add(frame, designer, tables, country, 1)
+    if country != record.tables.domains.economy.SubunitDesignRow.GLOBAL { own.add(frame, designer, tables, country, 1) }
     own
 }
 priv fn KnownUnits.add(mut units: KnownUnits, frame: record.derive.Frame, designer: facts.land.Designer, tables: facts.kit.Tables, country: u32, local: u8) {
@@ -147,7 +150,10 @@ struct Around {
     /// The hour that it counts for: reasons name it. The versions of two hours that were each read for themselves may be the same.
     hour: i32
     template: Template
+    blank: bool
+    is_copy: bool
     tag: str
+    command_power: Option<i64>
     gap: Option<str>
     units: KnownUnits
     /// The country's modifiers that designs ask for, and why there are none.
@@ -160,6 +166,8 @@ struct Around {
     supplies: Supplies
     /// What the country can equip a unit with, once somebody asked: one or none.
     supply: Vec<Supply>
+    /// In recordings without the country's unlocks, what its existing templates and research allow.
+    unlocks: Vec<Unlocks> = []
     /// The designs that the country may use, once a menu showed them.
     designs: Vec<record.tables.domains.economy.VariantDefinitionRow>
     knows_designs: bool
@@ -171,24 +179,27 @@ struct Around {
     payers: Vec<Payer>
 }
 priv const NO_EXPERIENCE: str = "Whether the country can afford a change is read against its army experience, which the recording does not hold for this country at this hour"
-fn Around.read(given: DivisionGiven, designer: facts.land.Designer, id: u64) -> Around fails { map.windows.host.Unshown } {
+fn Around.read(given: DivisionGiven, designer: facts.land.Designer, id: u64, blank: bool, is_copy: bool) -> Around needs { facts.kit.Content } fails { map.windows.host.Unshown } {
     let hour: view DivisionHour = given.hour
     let frame: view record.derive.Frame = hour.now.tables.frame
     let template = Template.read(frame, id)?
+    if blank { template.start_empty() }
     let modifiers: Result<Vec<record.tables.domains.economy.DesignCountryModifierRow>, record.Invalid> = try frame.of_first(template.locals_of)
     let (rows, modifiers_gap): (Vec<record.tables.domains.economy.DesignCountryModifierRow>, Option<str>) = match move modifiers { .Ok(own) => (own, .None), .Err(refused) => ([], .Some(refused.why.clone())) }
     let units = KnownUnits.read(frame, designer, hour.tables, template.locals_of)
     let supplies = Supplies.read(frame, template.id, template.owner)
+    if is_copy { supplies.divisions = .Ok(0) }
+    let (tag, command_power) = country_of(frame, template.owner)
     let around = Around {
-        run: hour.run, version: hour.version, hour: frame.hour, tag: tag_of(frame, template.owner), gap: gap_of(frame), units, modifiers: rows, modifiers_gap
-        funds: funds_of(frame, template.owner), supplies, supply: [], designs: [], knows_designs: false, raised: [], looks: [], payers: if template.is_hq() { payers_of(frame, template.owner, template.id) } else { [] }, height: .None, template
+        blank, is_copy, run: hour.run, version: hour.version, hour: frame.hour, tag, command_power, gap: gap_of(frame), units, modifiers: rows, modifiers_gap
+        funds: funds_of(frame, template.owner), supplies, supply: [], designs: [], knows_designs: false, raised: [], looks: [], payers: if !is_copy && template.is_hq() { payers_of(frame, template.owner, template.id) } else { [] }, height: .None, template
     }
     let names: Option<Vec<str>> = match (try given.content.words.keyword_table()) { .Ok(tables) => .Some(tables.modifier_names.clone()), .Err(_) => .None }
     let checked = try record.derive.modifiers.check_recording(frame, record.derive.modifiers.DIVISION_BRIGADE_HEIGHT, record.derive.modifiers.ModifierNames { held: names })
     if checked is .Ok(_) && around.modifier(record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT, false, "") is .Ok(height) { around.height = .Some(height) }
     around
 }
-fn Around.is_of(around: Around, hour: DivisionHour, id: u64) -> bool { around.run == hour.run && around.version == hour.version && around.hour == hour.now.tables.frame.hour && around.template.id == id }
+fn Around.is_of(around: Around, hour: DivisionHour, id: u64, blank: bool, is_copy: bool) -> bool { around.blank == blank && around.is_copy == is_copy && around.run == hour.run && around.version == hour.version && around.hour == hour.now.tables.frame.hour && around.template.id == id }
 priv fn funds_of(frame: record.derive.Frame, country: u32) -> Result<i64, str> {
     let read: Result<Option<record.tables.domains.politics.CountryExperienceRow>, record.Invalid> = try frame.find_by(country.to_u64())
     match read {

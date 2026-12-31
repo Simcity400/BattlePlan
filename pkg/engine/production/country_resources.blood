@@ -33,8 +33,9 @@ priv const POOLS: [engine.memory.Field<engine.parts.CountryResources, engine.mem
     engine.parts.CountryResources.EXPORTED_POOL
 ]
 /// An amount and the keyword of its resource. Four bytes behind them are not looked at.
-priv const AMOUNT_STRIDE: u64 = engine.world.StrategicResourcePool.VALUE_STRIDE
-priv const AMOUNT_BYTES: u64 = 12
+pub const AMOUNT_STRIDE: u64 = engine.world.StrategicResourcePool.VALUE_STRIDE
+/// Of these the last four belong to nobody, and the game leaves there whatever was in its hand: for whoever compares they are no part of an amount.
+pub const AMOUNT_BYTES: u64 = 12
 
 /// Pushes a row for every country and each of `descriptors`, which are all resources in their order.
 pub fn CountryResources.walk(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<CountryResourcesRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -68,7 +69,7 @@ priv fn resources_of(countries: engine.country.CountryReader, country: engine.me
 
 /// Where the amounts of a country begin, pool by pool in the order of the row's fields, and how many trades it buys by. The amounts of a pool are `bytes` long together.
 @derive(Copy, Eq)
-pub struct ResourcePools { pub amounts: [u64; 9], pub bytes: u64, pub imports: u32 }
+pub struct ResourcePools { pub amounts: [u64; 9], pub imports: u32 }
 
 /// For whoever keeps the amounts and makes the rows from its copy with `row_of`: finds them as `walk` does and reads none. `kinds` is how many resources there are, at least one.
 pub fn CountryResources.pools(countries: engine.country.CountryReader, country: engine.memory.Country, kinds: u64) -> ResourcePools needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -80,14 +81,22 @@ pub fn CountryResources.pools(countries: engine.country.CountryReader, country: 
         amounts[i] = need(engine.world.StrategicResourcePool.from_header(header, kinds.to_u32() + 1)?.element(1, AMOUNT_STRIDE), "resource value outside pool")?
     }
     let imports = need(the<engine.parts.CountryResources>(resources).list(engine.parts.CountryResources.IMPORT_ROUTES, 8), "trade vector unreadable or invalid")?
-    ResourcePools { amounts, bytes: kinds * AMOUNT_STRIDE - (AMOUNT_STRIDE - AMOUNT_BYTES), imports: imports.count }
+    ResourcePools { amounts, imports: imports.count }
 }
-/// The row of the resource at `place` among all. `at`: where in `bytes` the copy of each pool begins.
+/// Whether two copies of a country have the same amounts of the resource at `place`, by the bytes: its row is the same then.
+pub fn CountryResources.is_same(one: [u8], other: [u8], place: u64, at: [u64; 9]) -> bool {
+    for i in 0..POOL_COUNT {
+        let from = at[i] + place * AMOUNT_BYTES
+        if std.bytes.load_u64_le(one, from) != std.bytes.load_u64_le(other, from) || std.bytes.load_u32_le(one, from + 8) != std.bytes.load_u32_le(other, from + 8) { return false }
+    }
+    true
+}
+/// The row of the resource at `place` among all. `at`: where in `bytes` the copy of each pool begins, amount by amount and nothing between them.
 pub fn CountryResources.row_of(country: u32, kind: StrategicResourceRow, place: u64, bytes: [u8], at: [u64; 9]) -> CountryResourcesRow fails { engine.memory.Refused } {
     let amounts: [i64; 9] = [0; 9]
     for i in 0..POOL_COUNT {
         let record: [u8; 12] = [0; 12]
-        let from = at[i] + place * AMOUNT_STRIDE
+        let from = at[i] + place * AMOUNT_BYTES
         sys.bytes.copy(mut record, bytes[from..from + AMOUNT_BYTES])
         amounts[i] = engine.world.StrategicResourcePool.from_record(record, kind.token)?
     }

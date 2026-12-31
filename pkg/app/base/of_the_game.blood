@@ -48,7 +48,15 @@ priv fn on_a_button(read: Result<Vec<(str, str)>, str>, id: str) -> settings.key
     }
 }
 
-/// The graphics and the sound of the map: what the game is set to with the user's own choices over it. For `map.view.ViewShape`, `MapOptions`, the settings page and the sound.
+/// The on-disk settings and the content reader have separate dependencies.
+pub fn mod_folder(folder: content.layers.ModFolder) -> settings.choices.ModFolder {
+    settings.choices.ModFolder { path: folder.path.clone(), name: folder.name.clone(), recorded: folder.recorded.clone() }
+}
+pub fn mod_folders(choices: settings.choices.MapChoices) -> Vec<content.layers.ModFolder> {
+    [content.layers.ModFolder { path: folder.path.clone(), name: folder.name.clone(), recorded: folder.recorded.clone() } for folder in choices.mod_folders]
+}
+
+/// The graphics and sound of the map with the user's choices over the game's settings.
 /// A copy of some 70 numbers; kept until `App.changes` or the game's settings are others.
 pub fn map_settings(own_game: content.settings.map_settings.Game, choices: settings.choices.MapChoices) -> content.settings.map_display.ResolvedMapSettings {
     let whole = content.settings.map_display.ResolvedMapSettings { graphics: own_game.graphics, audio: own_game.audio, visual_mods: .None }
@@ -139,6 +147,7 @@ priv fn set_switch(mut own: content.settings.map_display.MapGraphicsOverrides, s
         .TheatrePins => own.theatre_pins = .Some(on)
         .LandCombatMarkers => own.land_combat_markers = .Some(on)
         .NavalMarkers => own.naval_markers = .Some(on)
+        .NavalReports => own.naval_reports = .Some(on)
         .RaidIcons => own.raid_icons = .Some(on)
         .NatoCounters => own.nato_counters = .Some(on)
         .MovementArrows => own.movement_arrows = .Some(on)

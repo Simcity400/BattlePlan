@@ -453,6 +453,8 @@ impl facts.sweep.Sweep for BattleSweep {
         if sweep.parts.log { for ship in sweep.ships { ranges.push(facts.kit.SHIPS.between(record.file.Key { high: 0, low: ship }, record.file.Key { high: 0, low: ship })) } }
         ranges
     }
+    /// The commanders of a battle go on learning behind it, and with them the cell of its result moves nearly every day.
+    fn same_but(sweep: BattleSweep) -> Option<facts.sweep.SameBut> { if sweep.parts.has_courses() { .Some(facts.sweep.SameBut { field: RESULT_SIDES, passes_by: .NavalLearning }) } else { .None } }
     fn hour(mut sweep: BattleSweep, mut past: facts.sweep.Past) {
         let (battles, results): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.NAVAL_BATTLES), past.at(facts.kit.NAVAL_RESULTS))
         let dark: Option<str> = if !battles.complete() { .Some(battles.stand.refused("Naval battles are").why) } else if !results.complete() { .Some(results.stand.refused("Naval results are").why) } else { .None }

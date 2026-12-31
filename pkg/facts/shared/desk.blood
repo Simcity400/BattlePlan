@@ -92,6 +92,26 @@ pub fn Desk.of(tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunH
     desk.lay(tables, parts, at)
     desk
 }
+/// These of its parts alone, for somebody who lays out others himself. The words of the game are 70,000, so nobody takes what he doesn't use.
+pub fn Desk.only(desk: Desk, parts: [DeskPart]) -> Desk {
+    let own = Desk.empty()
+    own.at = desk.at
+    for part in parts {
+        let place = std.arena.Ordinal.index(part)
+        if desk.held[place] == NOT_LAID { continue }
+        match part {
+            .Holding => own.holding = desk.holding.clone()
+            .Vacant => own.vacant = desk.vacant.clone()
+            .Designs => own.designs = desk.designs.clone()
+            .Words => own.words = desk.words.clone()
+            .Modifiers => own.modifiers = desk.modifiers.clone()
+            .Resources => own.resources = desk.resources.clone()
+            .Factions => own.factions = desk.factions.clone()
+        }
+        own.held[place] = desk.held[place]
+    }
+    own
+}
 /// The hours in which these parts stay what they are: they belong into the `held` of every answer and all names made from them.
 pub fn Desk.held(desk: Desk, parts: [DeskPart]) -> record.hour.Held {
     let held = record.hour.Held.EVER
@@ -181,31 +201,46 @@ pub fn Desk.slot_of_id(desk: Desk, tables: facts.kit.Tables, id: u32) -> Option<
     }
     found
 }
-/// The numbers under which the game has the country in a slot: those whose tags stand in the slot, then those that only the links lead to
-/// it, each group in rising order. Rust: `CountryAliases`. Needs `Holding`, and `facts.kit.COUNTRY_READS` for the links.
-///
-/// A pass over both tables: for a sum over all countries ask it once a slot.
-pub fn Desk.ids_of(desk: Desk, tables: facts.kit.Tables, slot: u32) -> Vec<u32> {
+/// The numbers under which the game has the countries of all slots. Rust: `CountryAliases`.
+pub struct SlotCountries {
+    /// The slot and the number of those whose tags stand in it.
+    held: Vec<(u32, u32)>
+    /// Those that only the links lead to a slot that somebody holds.
+    linked: Vec<(u32, u32)>
+}
+/// Needs `Holding`, and `facts.kit.COUNTRY_READS` for the links. A pass over both tables.
+pub fn Desk.countries(desk: Desk, tables: facts.kit.Tables) -> SlotCountries {
     let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
     let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
-    let (ids, holding): (Vec<u32>, std.BTreeSet<u32>) = ([], std.BTreeSet.new())
+    let (countries, holding): (SlotCountries, Vec<u32>) = (SlotCountries { held: [], linked: [] }, [])
     for row in holders.rows() {
         let key = holders.key(row)
-        let (tag, place, id) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32(), key.low.to_u32())
-        if tag == std.u32.MAX || place == std.u32.MAX { continue }
-        let _ = holding.insert(id)
-        if place == slot { ids.push(id) }
+        let (tag, slot, id) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32(), key.low.to_u32())
+        if tag == std.u32.MAX || slot == std.u32.MAX { continue }
+        holding.push(id)
+        countries.held.push((slot, id))
     }
-    ids.sort()
-    ids.dedup()
-    if !links.complete() || !desk.holding().held(slot) { return ids }
-    let linked: Vec<u32> = []
+    countries.held.sort()
+    countries.held.dedup()
+    if !links.complete() { return countries }
+    holding.sort()
     for row in links.rows() {
         let id = links.key(row).low.to_u32()
-        if links.number(LINK, row) == .Some(slot.to_i64()) && !holding.contains(id) { linked.push(id) }
+        let .Some(link) = links.number(LINK, row) else { continue }
+        if link < 0 || link > std.u32.MAX.to_i64() || !desk.holding().held(link.to_u32()) { continue }
+        let at = holding.view_of().partition_point({ own => own < id })
+        if at == holding.len() || holding[at] != id { countries.linked.push((link.to_u32(), id)) }
     }
-    linked.sort()
-    for id in linked { ids.push(id) }
+    countries.linked.sort()
+    countries
+}
+/// The numbers of the country in a slot: those whose tags stand in the slot, then those that only the links lead to it, each group in rising order.
+pub fn SlotCountries.of(countries: SlotCountries, slot: u32) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for pairs in [countries.held.view_of(), countries.linked.view_of()] {
+        let at = pairs.partition_point({ pair => pair.0 < slot })
+        while at < pairs.len() && pairs[at].0 == slot { ids.push(pairs[at].1); at += 1 }
+    }
     ids
 }
 
@@ -227,7 +262,11 @@ fn Words.follow(mut words: Words, tables: facts.kit.Tables) {
         return
     }
     let rows = table.rows()
-    if words.refused is .Some(_) || !words.stand_in(table, rows) { words = Words.nothing() }
+    if words.refused is .Some(_) || !words.stand_in(table, rows) {
+        words.refused = .None
+        words.places.clear()
+        words.spellings.clear()
+    }
     if words.places.is_empty() {
         let letters: u64 = 0
         for row in rows { if table.bytes(LITERAL, row) is .Some(literal) { letters += literal.len() } }

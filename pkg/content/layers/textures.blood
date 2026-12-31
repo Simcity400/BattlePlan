@@ -65,7 +65,7 @@ pub fn texture_candidates(name: [u8]) -> Vec<Vec<u8>> {
     out
 }
 /// Without empty parts.
-priv fn request_of(candidate: [u8]) -> Vec<u8> {
+pub fn request_of(candidate: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     for byte in candidate { if byte != '/' || out.len() > 0 && out[out.len() - 1] != '/' { out.push(byte) } }
     if out.len() > 0 && out[out.len() - 1] == '/' { out.truncate(out.len() - 1) }

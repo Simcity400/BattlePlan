@@ -1,0 +1,117 @@
+/// Folder reads, including file drops, go through the installed-game worker.
+namespace app.turn
+
+/// The keeper already watches the files a game panel reads, even on a page
+/// without a map. Lend it the selected overlay while such panels are open.
+fn App.follow_window_mods(mut a: App, has_games: bool) needs { Drawing } {
+    if has_games && a.state.settings().value().map.choices.visual_mods is .Some(chosen) {
+        if a.books.window_mods == chosen { return }
+        a.books.window_mods = chosen.clone()
+    } else {
+        if a.books.window_mods.is_empty() { return }
+        a.books.window_mods = []
+    }
+    let places = a.resolving_later()
+    for held in a.own.held { held.ask(.Anew(places.clone())) }
+}
+
+pub enum ModRead {
+    File(str)
+    Failed(str)
+    Added(settings.choices.ModFolder, Option<str>)
+    Different(settings.choices.ModFolder, Option<str>)
+}
+
+fn recorded_folders(choices: settings.choices.MapChoices) -> Vec<settings.choices.ModFolder> {
+    [item.clone() for item in choices.mod_folders if item.recorded.is_some()]
+}
+
+fn App.read_mod(mut a: App, path: str, pick: app.bars.ModPick, dropped: bool) needs { Drawing } {
+    if !a.state.leaving().is_staying() || a.exits { return }
+    a.asked.mod_picks += 1
+    if !dropped && !a.books.given.is_empty() { a.books.given[0].awaits_game = true }
+    Errands.order(.ReadMod { path: path.clone(), pick: a.resolve_pick(pick), dropped })
+}
+
+/// A replacement must prove the same association as the initial choice.
+fn App.resolve_pick(a: App, pick: app.bars.ModPick) -> app.bars.ModPick {
+    let chosen = pick.clone()
+    if pick.replacing is .Some(old) {
+        for folder in a.state.settings().value().map.choices.mod_folders {
+            if folder.path != old { continue }
+            let .Some(key) = folder.recorded else { continue }
+            chosen.unverified = .Some(key.clone())
+            for held in a.own.held {
+                let .Some(records) = held.campaign.records() else { continue }
+                for item in campaign.content.mounted_as(records.identity).mods {
+                    if item.folder_key() == key { chosen.recorded = .Some(item.clone()) }
+                }
+            }
+        }
+    }
+    chosen
+}
+
+fn read_mod_folder(path: str, pick: app.bars.ModPick, dropped: bool, stop: content.layers.Stop) -> ModRead needs { content.Reading } {
+    if dropped && !app.data.is_folder(path) { return .File(path.clone()) }
+    let folder = content.layers.choose_mod_folder(path) catch { content.Failure { why, .. } => return .Failed(why) }
+    if pick.recorded is .Some(item) {
+        let same = content.layers.matches_mod(folder, item, stop) catch { content.Failure { why, .. } => return .Failed(why) }
+        folder.recorded = .Some(item.folder_key())
+        if !same { return .Different(app.base.mod_folder(folder), pick.replacing.clone()) }
+    } else if pick.unverified is .Some(key) {
+        folder.recorded = .Some(key.clone())
+        return .Different(app.base.mod_folder(folder), pick.replacing.clone())
+    }
+    .Added(app.base.mod_folder(folder), pick.replacing.clone())
+}
+
+fn App.mod_read(mut a: App, read: ModRead) needs { Drawing } {
+    a.asked.mod_picks -= 1
+    if !a.books.given.is_empty() { a.books.given[0].awaits_game = false }
+    match read {
+        .File(path) => { let _ = a.take_file(path) }
+        .Failed(why) => {
+            a.refuse_given(why)
+            a.post(.Fact("mod folder"), why, .ByUser)
+        }
+        .Added(folder, replacing) => a.add_mod(folder, replacing)
+        .Different(folder, replacing) => {
+            a.asked.different = .Some((folder.clone(), replacing.clone()))
+            let _ = a.act(.Go(.Settings(.Map(.VisualMods))))
+        }
+    }
+}
+
+fn App.add_mod(mut a: App, folder: settings.choices.ModFolder, replacing: Option<str>) needs { Drawing } {
+    a.end_notice(.Fact("mod folder"))
+    let event = app.bars.with_settings(a.state, { mut next => next.map.choices.add_folder(folder, replacing) })
+    a.act_on_file(event)
+    if folder.recorded.is_none() { let _ = a.act(.Go(.Settings(.Map(.VisualMods)))) }
+    if a.state.location() is .Settings(_) { a.ask_mods() }
+}
+
+/// Resolve handles only against the catalogue that supplied the page. A path
+/// named by game content or a recording is never a request to read a local file.
+fn App.order_thumbnails(mut a: App, mut wants: Vec<campaign.art.Want>) needs { Drawing } {
+    let requested: Vec<(campaign.art.Want, str)> = []
+    for want in wants {
+        if !want.handle.starts_with("mod-thumbnail:") { continue }
+        let path: Option<str> = .None
+        for list in a.asked.mods {
+            for item in list { if item.thumbnail.is_some() && item.thumbnail_handle() == want.handle { path = item.thumbnail.clone() } }
+        }
+        if path is .Some(file) {
+            requested.push((want.clone(), file.clone()))
+        } else {
+            a.asked.pictures.push(campaign.art.Loaded { want: want.clone(), image: .Err(campaign.art.Unavailable { reason: "Folder not found" }) })
+        }
+    }
+    wants.retain({ want => !want.handle.starts_with("mod-thumbnail:") })
+    if !requested.is_empty() { Errands.order(.Thumbnails(requested)) }
+}
+
+fn mod_thumbnail(path: str, want: campaign.art.Want) -> Result<campaign.art.Image, campaign.art.Unavailable> needs { std.sys.Fs, sys.maths.C } {
+    let pixels = content.layers.read_thumbnail(path) catch { content.Failure { why, .. } => return .Err(campaign.art.Unavailable { reason: why }) }
+    .Ok(campaign.art.Image { name: want.handle.clone(), pixels }.within(want.size))
+}

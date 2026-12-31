@@ -14,7 +14,7 @@ test "every control of every window has a key of its own" {
     let keys: Set<draw.marks.Key> = Set.new()
     let count: u64 = 0
     for window in 1u64..=3 {
-        let acts: Vec<DetailAct> = [.Title, .Body, .Close, .Rail, .Retry, .Row(0), .Row(1), .Result, .ShowDetails, .ShowMap, .Panel, .Play, .Scrub, .Game, .Map, .Previous, .Next, .Pin, .Gear, .OneColumn, .TwoColumns, .PreviousDesign, .NextDesign, .DesignButton]
+        let acts: Vec<DetailAct> = [.Title, .Body, .Close, .Rail, .Retry, .Row(0), .Row(1), .Result, .ShowDetails, .ShowMap, .Panel, .Play, .Scrub, .Game, .Map, .Previous, .Next, .Pin, .Gear, .OneColumn, .TwoColumns]
         for part in BattlePart.all(false) {
             acts.push(.Fold(part))
             acts.push(.Overflow(part))

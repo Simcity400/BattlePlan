@@ -294,6 +294,14 @@ test "told_end does not report saved for campaign A when fresh campaign B has ze
 /// What the task that works findings out has not begun yet.
 priv fn Held.given(held: Held) -> Vec<str> { held.treats.with({ treats => treats.files.clone() }) }
 
+test "a recording that was cut short in the middle is done again, whatever of it is in the file already" {
+    let sizes = recorder.after.Sizes { before: 5, after: 9, damaged: .None, left_out: .Some(1) }
+    for (outcome, is_short) in [
+        (recorder.after.Outcome.Stopped, true), (.Interrupted(recorder.after.Interrupted { sizes, cause: .Stopped }), true)
+        (.Interrupted(recorder.after.Interrupted { sizes, cause: .Failed("the disk is full") }), false), (.Completed(sizes), false), (.Already, false), (.Failed("damaged"), false)
+    ] { assert is_cut_short(outcome) == is_short }
+}
+
 test "recordings of two ends get their findings once, and not before the last hours are in" {
     provide { Whole } {
         let folder = std.r#test.TempDir.with_prefix("findings")?
@@ -337,7 +345,51 @@ test "recordings of two ends get their findings once, and not before the last ho
         held.pack_later(mut watch, shelves)
         let treatment = held.treats.with({ treats => treats.treatment })
         assert held.given() == [two.clone()] && treatment == .WithLooks && watch.is_treating
+        // Somebody saves hours meanwhile. Behind that all of it is done once more, and only when it is over the program may leave.
+        let _ = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
+        held.lacks_findings([two.clone()])
+        held.ends_packing(false)
+        held.pack_later(mut watch, shelves)
+        assert held.given() == [two.clone()] && held.treats.with({ treats => treats.treatment }) == .WithLooks && !held.has_packed.load(.Acquire)
+        let _ = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
+        held.ends_packing(true)
+        held.pack_later(mut watch, shelves)
+        assert held.given().is_empty() && held.has_packed.load(.Acquire)
         watch.close()
         held.close()
+    }
+}
+
+test "pause_treating wakes the findings stopper and waits until the active pass releases its claim" {
+    provide { Trying } {
+        let held = Held.new(places_in("/none"))
+        let entered = std.sync.WaitFlag.new()
+        let returned = std.sync.WaitFlag.new()
+        let stopped_in_order = scope {
+            let active = fork {
+                held.treating_idle.acquire(1)
+                entered.notify_all()
+                let got_signal = held.stop_treats.acquire_timeout(1, std.time.millis(500))
+                let woken = got_signal && held.stops_treating.load(.Acquire)
+                // A return while the claim is still held would let the save race the active pass.
+                let early = returned.wait_timeout(25_000_000)
+                held.treating_idle.release(1)
+                woken && !early
+            }
+            let _ = entered.wait_timeout(5 * SECOND)
+            held.pause_treating()
+            returned.notify_all()
+            std.tasks.Task.join_ok(move active)
+        }
+        returned.close()
+        let busy_while_saving = false
+        if move (try held.admit(.WaitingRecording)) is .Ok(receipt) {
+            busy_while_saving = held.is_recording_busy()
+            held.gives_back(move receipt)
+        }
+        let idle_after_saving = !held.is_recording_busy()
+        entered.close()
+        held.close()
+        assert stopped_in_order && busy_while_saving && idle_after_saving
     }
 }

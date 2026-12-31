@@ -37,15 +37,18 @@ fn ask_feed(options: views.shared.Options, on: views.shared.Known, mut asks: vie
 priv struct FeedRowSeen { named: facts.kit.RowNamed, position: u64, place: u64, count: u64, hour: i32, kind: Option<facts.politics.FeedKind>, actor: Option<u32>, target: Option<u32> }
 /// What the feed shows as one: its rows, whom it was done to, and who has seen it.
 struct Moment { key: str, hour: i32, kind: facts.politics.FeedKind, rows: Vec<FeedRowSeen>, others: Vec<u32>, seen: Vec<u32> }
-/// The page as it is read: its rows with their names, by place in the answer. `whose`: as in `facts.politics.EventSource`.
-struct FeedPage { whose: Vec<u32>, rows: Vec<FeedRowSeen>, windows: Vec<FeedRowSeen>, moments: Vec<Moment>, names: facts.kit.Names }
+/// The page as it is read: its rows with their names. `at`: for each place in the answer where its names stand, or `UNNAMED`: such a row is one more country that has seen the news (`facts.politics.feed_rows_told`).
+/// `whose`: as in `facts.politics.EventSource`.
+struct FeedPage { at: Vec<u32>, whose: Vec<u32>, rows: Vec<FeedRowSeen>, windows: Vec<FeedRowSeen>, moments: Vec<Moment>, names: facts.kit.Names }
 priv fn slot_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<u32> { if whole_at(answer, column, row) is .Some(own) && own >= 0 { .Some(own.to_u32()) } else { .None } }
-/// The page already has the newest moments first. Group their rows in that order, as the event feed does.
-fn FeedPage.of(page: facts.kit.Page, move names: facts.kit.Names) -> FeedPage {
-    let own = FeedPage { whose: whose_page(page), rows: [], windows: [], moments: [], names }
+priv const UNNAMED: u32 = std.u32.MAX
+/// `named`: the rows of the answer that `names` are of. The page already has the newest moments first. Group their rows in that order, as the event feed does.
+fn FeedPage.of(page: facts.kit.Page, named: [u32], move names: facts.kit.Names) -> FeedPage {
+    let own = FeedPage { at: Vec.filled(page.answer.keys.len(), UNNAMED), whose: whose_page(page), rows: [], windows: [], moments: [], names }
+    for i in 0..named.len() { own.at[named[i].to_u64()] = i.to_u32() }
     for row in page.rows {
         let place = row.first.to_u64()
-        let word = words_of(text_or(own.names, facts.politics.FEED_KIND, place, NOT_A_READING))
+        let word: str = if own.at[place] == UNNAMED { facts.politics.FeedKind.WorldNews.switch().word.clone() } else { words_of(own.text(facts.politics.FEED_KIND, place)) }
         let seen = FeedRowSeen { named: row.named(), position: row.position, place, count: row.count.to_u64(), hour: hour_at(page.answer, 0, place) ?? row.born, kind: facts.politics.FeedKind.of_word(word), actor: slot_at(page.answer, MOMENT_ACTOR, place), target: slot_at(page.answer, MOMENT_TARGET, place) }
         let .Some(kind) = seen.kind else {
             if word == WINDOW_WORD { own.windows.push(seen) }
@@ -65,10 +68,12 @@ fn FeedPage.of(page: facts.kit.Page, move names: facts.kit.Names) -> FeedPage {
     own.moments.sort_by_key { moment => (moment.hour, std.u64.MAX - moment.rows[0].position) }
     own
 }
-priv fn FeedPage.event_text(page: FeedPage, place: u64) -> value.Value<value.Text> { text_or(page.names, facts.politics.FEED_EVENT, place, NOT_A_READING) }
+priv fn FeedPage.text(page: FeedPage, column: u64, place: u64) -> value.Value<value.Text> { if page.at[place] == UNNAMED { value.not_recorded(value.Reason.of(NOT_A_READING)) } else { text_or(page.names, column, page.at[place].to_u64(), NOT_A_READING) } }
+priv fn FeedPage.art(page: FeedPage, place: u64) -> Option<value.Art> { if page.at[place] == UNNAMED { .None } else { page.names.arts[0][page.at[place].to_u64()].clone() } }
+priv fn FeedPage.event_text(page: FeedPage, place: u64) -> value.Value<value.Text> { page.text(facts.politics.FEED_EVENT, place) }
 /// The texts of the details of a row that are called so: "Chosen option".
 priv fn FeedPage.said(page: FeedPage, row: FeedRowSeen, what: str) -> Vec<value.Value<value.Text>> {
-    [page.event_text(row.place + step) for step in 1..std.num.max(row.count, 1) if words_of(text_or(page.names, facts.politics.FEED_KIND, row.place + step, NOT_A_READING)) == what]
+    [page.event_text(row.place + step) for step in 1..std.num.max(row.count, 1) if words_of(page.text(facts.politics.FEED_KIND, row.place + step)) == what]
 }
 
 /// What a moment says of itself. `side`: the country through whose eyes it is told; none for news that several have seen, unless one of
@@ -80,10 +85,10 @@ fn FeedPage.told(page: FeedPage, moment: Moment, side: Option<u32>) -> MomentTol
     let content = recipient ?? first
     let descriptions = page.said(content, "Description")
     let answers: Vec<value.Value<value.Text>> = if recipient is .Some(row) { page.said(row, "Chosen option") } else { [] }
-    let told = MomentTold { item: page.event_text(content.place), art: page.names.arts[0][content.place].clone(), side, description: first_of(descriptions), chosen: first_of(answers), offered: [] }
+    let told = MomentTold { item: page.event_text(content.place), art: page.art(content.place), side, description: first_of(descriptions), chosen: first_of(answers), offered: [] }
     let .Some(window) = page.window_of(moment, content, told.item) else { return told }
     if page.event_text(window.place) is .Known(title) { told.item = .Known(title.clone()) }
-    if page.names.arts[0][window.place] is .Some(art) { told.art = .Some(art.clone()) }
+    if page.art(window.place) is .Some(art) { told.art = .Some(art) }
     if first_of(page.said(window, "Description")) is .Some(.Known(text)) { told.description = .Some(.Known(text.clone())) }
     if recipient is .Some(_) { told.offered = page.said(window, "Option offered") }
     told
@@ -135,7 +140,7 @@ priv fn FeedPage.name_beside(page: FeedPage, content: FeedRowSeen, all: [FeedRow
 /// Whether a text or the picture of a row or of its details is still to come.
 priv fn FeedPage.waits(page: FeedPage, row: FeedRowSeen) -> bool {
     for at in row.place..row.place + std.num.max(row.count, 1) { if is_awaited(page.event_text(at)) { return true } }
-    is_picture_awaited(page.names.arts[0][row.place])
+    is_picture_awaited(page.art(row.place))
 }
 /// What the window of an event says. `note`, `seen`: `EventShown.note` and `.seen`.
 fn FeedPage.event(page: FeedPage, moment: Moment, told: MomentTold, side: Option<u32>, note: Option<str>, seen: [str]) -> facts.politics.EventShown {
@@ -149,7 +154,7 @@ fn FeedPage.event(page: FeedPage, moment: Moment, told: MomentTold, side: Option
 fn event_of_feed(event: facts.politics.EventShown, side: Option<u32>, page: facts.kit.Page, move names: facts.kit.Names) -> Option<facts.politics.EventShown> {
     if page.rows.is_empty() { return .None }
     let first = page.rows[0].position
-    let read = FeedPage.of(page, move names)
+    let read = FeedPage.of(page, every_row(page.answer), move names)
     let at = read.moments.find_index({ moment => moment.rows[0].position == first })?
     .Some(read.event(read.moments[at], read.told(read.moments[at], side), side, event.note, event.seen))
 }
@@ -241,9 +246,6 @@ priv fn FeedColumns.of(mut table: widget.table.Builder) -> FeedColumns {
 }
 fn event_feed(look: widget.table.Feed, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     work.has_countries(on)
-    let rows = every_row(work.page(0)?.answer)
-    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
-    let read = FeedPage.of(work.page(0)?, move names)
     let tag: Option<str> = options.single_country()
     if tag is .None && options.country(views.shared.FOLLOW) is .Some(own) { tag = .Some(own.to_owned()) }
     // The hours of the chosen country, if its tag means only one. A tag that means none or two sees no news.
@@ -252,6 +254,10 @@ fn event_feed(look: widget.table.Feed, options: views.shared.Options, on: views.
         let countries = views.shared.Work.country_stays(on, mut work, own, std.i32.MIN, on.hour())
         if countries.len() == 1 { stays = countries[0].clone() }
     }
+    let slots: Vec<u32> = [stay.slot for stay in stays]
+    let rows = facts.politics.feed_rows_told(work.page(0)?, slots)
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    let read = FeedPage.of(work.page(0)?, rows, move names)
     let kinds = chosen_kinds(options)
     let members: Vec<facts.kit.Span> = if (kinds.has(.JoinedFaction) || kinds.has(.LeftFaction)) && history_or_why(work, 0) is .Ok(spans) { spans.spans.clone() } else { [] }
     let page = work.page(0)?
@@ -268,6 +274,7 @@ fn event_feed(look: widget.table.Feed, options: views.shared.Options, on: views.
         table.push(moment_line(read, moment, told, columns, on))
     }
     let (newer, older) = around_page(page)
+    if page.bounded { table.spec.end_note = .Some(views.shared.log_count_note(page, "Event", "Events")) }
     table.spec.paged = widget.table.Paged.of(newer, older)
     views.shared.log_built(on, options, move table, page, "No Matching Events", "No Events", false)?
 }

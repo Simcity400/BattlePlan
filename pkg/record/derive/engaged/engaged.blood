@@ -1,5 +1,5 @@
-/// Whether a country is told of a battle, which the game marks on each side of it and keeps from hour to hour. The recorder does not
-/// see the mark itself. This follows the game's rules from one hour to the next and says when they do not settle the answer.
+/// Whether a country is told of a battle. The game keeps a mark on each side from hour to hour. Other viewers and
+/// hours without a recorded mark follow the game's refreshes and say when they do not settle the answer.
 namespace record.derive.engaged
 
 @derive(Copy, Eq, Ord)
@@ -64,7 +64,13 @@ pub struct TagLists { pub primary: Vec<u32>, pub secondary: Vec<u32> }
 pub enum Added { NoTrigger, Unavailable, Observed(Vec<u64>) }
 /// One side of a battle at an hour. The units are sorted.
 @derive(Eq)
-pub struct Side { pub units: Option<Vec<u64>>, pub added: Added, pub lists: Option<TagLists>, pub unit_lists: Option<TagLists> }
+pub struct Side {
+    pub units: Option<Vec<u64>>
+    pub added: Added
+    pub lists: Option<TagLists>
+    pub unit_lists: Option<TagLists>
+    pub engaged: Option<bool> = .None
+}
 pub struct HourSides { pub sides: std.BTreeMap<SideKey, Side>, pub complete: bool, pub removal: Removal }
 
 /// Which of a side's two lists the game looked at again.
@@ -404,7 +410,9 @@ pub fn History.advance(mut history: History, sample: Sample, move hour: HourSide
         let every = every_side(last, countries, sample, now)
         hour.sides.for_each { key, side =>
             let old = history.held.get_cloned(key) ?? Engaged.Unknown
-            let mark: Engaged = if looks_at(last, sample, hour, key, side, every) is .Some(looks) { marked(looks, sample, hour, key, side, countries, now, primary, secondary, old) } else { .Unknown }
+            let mark: Engaged = if sample.recording && side.engaged.is_some() { Engaged.of(side.engaged) } else if looks_at(last, sample, hour, key, side, every) is .Some(looks) {
+                marked(looks, sample, hour, key, side, countries, now, primary, secondary, old)
+            } else { .Unknown }
             held.insert(key, mark)
         }
         manager_viewers = managers_next(last, sample, countries, now, primary, secondary)
@@ -412,7 +420,8 @@ pub fn History.advance(mut history: History, sample: Sample, move hour: HourSide
     if !follows {
         hour.sides.for_each { key, side =>
             let mark: Engaged = .Unknown
-            if continuity == .Load && primary is .Some(viewer) { mark = Engaged.of(told_of(side.lists, viewer, now)) }
+            if sample.recording && side.engaged.is_some() { mark = Engaged.of(side.engaged) }
+            else if continuity == .Load && primary is .Some(viewer) { mark = Engaged.of(told_of(side.lists, viewer, now)) }
             held.insert(key, mark)
         }
         if continuity == .Load {

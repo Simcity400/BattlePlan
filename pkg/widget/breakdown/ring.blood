@@ -315,6 +315,8 @@ priv fn lay_ring(c: Scene, body: draw.marks.Rect, cx: widget.core.Cx) -> Laid ne
     } else if has_parts {
         let columns = columns_of(c.size, c.form)
         let natural = list_natural(c, columns, upper.height(), cx)
+        l.list_width = natural.0.max(c.opened.columns.going_on(c.opened.time, body.width(), cx).names)
+        natural.0 = l.list_width
         let others = body.height() - content.height() + details_wanted(c, details, cx)
         let dial = natural_dial(c.size, cx)
         let dial_width = if c.is_all { dial.max(natural.0) } else { dial }

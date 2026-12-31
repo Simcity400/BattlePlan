@@ -63,6 +63,101 @@ fn World.missing(world: World, step: Step) -> map.hour.Withheld {
 /// Which of the steps are still being read. A picture that needs one of them waits; one that failed is not waited for.
 pub fn Parts.awaits(parts: Parts, steps: [Step]) -> Vec<Step> { [step for step in steps if !parts.holds(step) && parts.faults[step.index()] is .None] }
 
+pub struct InterfaceRevision {
+    pub files: Option<map.gui.files.Interface> = .None
+    pub texts: Option<content.texts.localisation.Localisation> = .None
+    pub textures: Vec<content.layers.textures.Texture> = []
+    pub rebuild_sprites: bool = false
+}
+
+/// Only a change to files used by the interface can keep the same terrain.
+pub fn Basis.revised_interface(basis: Basis, mount: content.layers.Mount, ask: LoadAsk, stop: content.layers.Stop) -> Option<InterfaceRevision> needs { content.Reading } fails { content.Failure } {
+    let changed = mount.edits_since(basis.mount)?
+    let .Some(paths) = changed else { return .None }
+    // Only the mods can have changed: no file of the game is looked at again.
+    mount.retain_game_stamps(basis.mount)
+    let layers = mount.layers().for_load().stopped_by(stop)
+    let art = layers.presentation()
+    let edit = InterfaceRevision {}
+    let windows = false
+    let sprites = false
+    let words = false
+    let language = content.texts.localisation.piece_name(ask.language)
+    for path in paths {
+        if path.ends_with(".yml") && basis.mount.used_file(language, path) {
+            if content.texts.localisation.is_read(path, ask.language) && art.has(path)? {
+                let parsed = content.texts.localisation.parse_file(art.read(path)?, ask.language)
+                if !parsed.refused.is_empty() { fail content.Failure.content("$path:${parsed.refused[0]}") }
+                if !parsed.logged.is_empty() { fail content.Failure.content("$path:${parsed.logged[0]}") }
+            }
+            words = true
+            continue
+        }
+        let layout = path.ends_with(".gui") && basis.mount.used_file("windows", path)
+        let registry = path.ends_with(".gfx") && basis.mount.used_file("sprites", path)
+        if layout || registry {
+            if art.has(path)? { let _ = content.parser.parse_file(path, art.read(path)?)? }
+            windows = windows || layout
+            sprites = sprites || registry
+            continue
+        }
+        if !basis.mount.used_file("map-icons", path) { return .None }
+        if !(path.ends_with(".dds") || path.ends_with(".tga") || path.ends_with(".png")) { return .None }
+        if !art.has(path)? { edit.rebuild_sprites = true; continue }
+        match move content.gui.native.resources.stack_texture(art, path, basis.decode)? {
+            .Ok(texture) => edit.textures.push(texture)
+            .Err(why) => fail content.Failure.content("$path: ${why.why()}")
+        }
+    }
+    if ask.cache is .Some(folder) { mount.keep_soon(folder, ask.program) }
+    if words {
+        edit.texts = .Some(content.texts.localisation.kept(art, ask.language)?)
+    } else { mount.retain_queries(basis.mount, language) }
+    if sprites {
+        edit.files = .Some(map.gui.files.Interface.read(BasisGiven { layers: layers.strictly(), ask, decode: basis.decode })?)
+        edit.rebuild_sprites = true
+    } else {
+        mount.retain_queries(basis.mount, "sprites")
+        if windows {
+            let files = basis.interface.relayout(BasisGiven { layers, ask, decode: basis.decode })?
+            edit.files = .Some(files)
+        } else { mount.retain_queries(basis.mount, "windows") }
+        if windows || words {
+            let interface: view map.gui.files.Interface = if edit.files is .Some(next) { next } else { basis.interface }
+            let texts: view content.texts.localisation.Localisation = if edit.texts is .Some(next) { next } else { basis.texts }
+            if interface.map_assets(texts) != basis.interface.map_assets(basis.texts) { edit.rebuild_sprites = true }
+        }
+    }
+    if !edit.rebuild_sprites { mount.retain_queries(basis.mount, "map-icons") }
+    .Some(edit)
+}
+
+/// The parts that cache an interface layout, sprite number or image.
+/// Ground, geometry, effects and their card resources still serve.
+pub fn Parts.forget_interface(mut parts: Parts, sprites: bool, abilities: bool) needs { wgpu.Gpu } {
+    let before = Parts.nothing()
+    let steps: Vec<Step> = [Step.Regions]
+    std.mem.swap(mut before.regions, mut parts.regions)
+    if sprites {
+        std.mem.swap(mut before.sprites, mut parts.sprites)
+        std.mem.swap(mut before.letters, mut parts.letters)
+        std.mem.swap(mut before.ground_icons, mut parts.ground_icons)
+        std.mem.swap(mut before.raids, mut parts.raids)
+        steps.append_cloned([Step.Sprites, Step.Letters, Step.GroundIcons, Step.Raids])
+    }
+    if sprites || abilities {
+        std.mem.swap(mut before.land_counters, mut parts.land_counters)
+        steps.push(.LandCounters)
+    }
+    for step in steps {
+        parts.known[step.index()] = []
+        parts.notes[step.index()] = []
+        parts.faults[step.index()] = .None
+    }
+    parts.version += 1
+    before.release()
+}
+
 /// Takes a part that was read: sends what it still brings to the card (`Arrival.send`) and puts it into its place. When a needed part could not be read
 /// this fails, and the map is not drawn.
 pub fn Parts.arrive(mut parts: Parts, mut card: wgpu.Card, move arrival: Arrival) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {

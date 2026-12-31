@@ -1,0 +1,205 @@
+namespace record.page
+
+@overflow(wrap)
+priv fn next(mut state: u64) -> u64 {
+    state += 0x9e37_79b9_7f4a_7c15
+    let x = (state ^ state >> 30) * 0xbf58_476d_1ce4_e5b9
+    let y = (x ^ x >> 27) * 0x94d0_49bb_1331_11eb
+    y ^ y >> 31
+}
+
+@derive(Copy, Eq)
+priv struct Cell { state: record.file.State, number: i64 }
+priv const GONE: Cell = Cell { state: .Absent, number: 0 }
+
+/// A made-up column beside its plain twin: the cells of every hour, written out.
+priv struct Twin { trace: record.file.Trace, hours: Vec<Vec<Cell>> }
+
+priv fn drawn(mut state: u64, values: u64) -> Cell {
+    let (kind, number) = (next(mut state) % 16, next(mut state) % values)
+    if kind == 0 { return Cell { state: .Unrecorded, number: 0 } }
+    if kind == 1 { return Cell { state: .Missing, number: 7 } }
+    if kind < 5 { return GONE }
+    Cell { state: .Value, number: number.to_i64() * 1_000_000_007 - 5 }
+}
+
+priv fn twin(seed: u64, rows: u64, hours: u64, changes: u64, values: u64) -> Twin {
+    let state = seed
+    let now: Vec<Cell> = []
+    // The last rows are born later.
+    for _ in 0..rows - rows / 8 {
+        let cell = drawn(mut state, values)
+        now.push(cell)
+    }
+    let plane = record.file.Plane.with_capacity(.Number, now.len())
+    for row in 0..now.len() { plane.clear(row, now[row].state, now[row].number) }
+    let made = Twin { trace: record.file.Trace.over(100, 100 + hours.to_i32() - 1), hours: [] }
+    made.trace.opened(plane, 100)
+    while now.len() < rows { now.push(GONE) }
+    made.hours.push(now.clone())
+    let moves: Vec<(u64, i32, Cell)> = []
+    for hour in 1..hours {
+        for row in 0..rows {
+            if next(mut state) % rows >= changes { continue }
+            let cell = drawn(mut state, values)
+            now[row] = cell
+            moves.push((row, 100 + hour.to_i32(), cell))
+        }
+        made.hours.push(now.clone())
+    }
+    moves.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for (row, hour, cell) in moves { if cell.state == .Value { made.trace.number(row, hour, cell.number) } else { made.trace.emptied(row, hour, cell.state, cell.number) } }
+    made
+}
+
+/// Opens the pages at every hour and holds every cell against the twin. How many pages there are, and how many cells differ.
+priv fn wrong_cells(made: Twin, least: u64) -> (u64, u64) fails { record.file.Refused } {
+    let (wrong, hour, room): (u64, i32, Room) = (0, 100, Room.new())
+    let pages = pages_of(made.trace, least)
+    for page in pages {
+        if page.first != hour { wrong += 1 }
+        for at in page.first..=page.last {
+            let expected: view Vec<Cell> = made.hours[(at - 100).to_u64()]
+            let opened = open(page.bytes, 100, at, expected.len(), mut room)?
+            let codes = opened.by_row(expected.len())
+            for row in 0..expected.len() {
+                let code = codes[row].to_u64()
+                if opened.states[code] != expected[row].state || opened.numbers[code] != expected[row].number { wrong += 1 }
+            }
+            // Nothing changes in the hours that it names.
+            for other in opened.since..opened.until { if made.hours[(other - 100).to_u64()] != expected { wrong += 1 } }
+        }
+        hour = page.last + 1
+    }
+    if hour != 100 + made.hours.len().to_i32() { wrong += 1 }
+    (pages.len(), wrong)
+}
+
+test "every hour of a column comes out of its pages as it went in" {
+    let count: u64 = 0
+    for (seed, rows, hours, changes, values) in [(1u64, 40u64, 60u64, 3u64, 5u64), (2, 300, 40, 30, 100_000), (3, 8, 200, 1, 2), (4, 700, 30, 600, 40), (5, 16, 50, 0, 3)] {
+        let made = twin(seed, rows, hours, changes, values)
+        for least in [1u64, 64, 100_000] {
+            let (pages, wrong) = wrong_cells(made, least)?
+            assert wrong == 0
+            count += pages
+        }
+    }
+    // Some of them were cut.
+    assert count > 60
+}
+
+test "a page that was damaged is refused or tells other cells, and never ends the program" {
+    let made = twin(7, 120, 30, 10, 500)
+    let pages = pages_of(made.trace, 100_000)
+    assert pages.len() == 1
+    let (state, room, refused): (u64, Room, u64) = (11, Room.new(), 0)
+    for _ in 0..3_000u64 {
+        let bytes = pages[0].bytes.clone()
+        let at = next(mut state) % bytes.len()
+        let turned = (next(mut state) % 255 + 1).to_u8()
+        bytes[at] = bytes[at] ^ turned
+        if (try open(bytes, 100, 115, 120, mut room)) is .Err(_) { refused += 1 }
+    }
+    for length in 0..pages[0].bytes.len() { if (try open(pages[0].bytes.view_of()[..length], 100, 115, 120, mut room)) is .Err(_) { refused += 1 } }
+    assert refused > pages[0].bytes.len()
+}
+
+/// A column whose rows go their own way: some climb by the same step, some count the hours, some hold long texts of which a little changes.
+priv fn told_of_rows(seed: u64, is_text: bool, hours: u64) -> (record.file.Trace, Vec<Vec<(record.file.State, i64, Vec<u8>)>>) {
+    let state = seed
+    let rows: u64 = 40
+    let now: Vec<(record.file.State, i64, Vec<u8>)> = []
+    for row in 0..rows {
+        let text: Vec<u8> = []
+        for i in 0..30 + row * 9 { text.push(((i * 7 + row) % 251).to_u8()) }
+        now.push(if is_text { (.Value, 0i64, text) } else { (.Value, row.to_i64() * 1_000_000 - 7_000_000, []) })
+    }
+    let plane = record.file.Plane.with_capacity(if is_text { .Bytes } else { .Number }, rows)
+    for row in 0..rows { let _ = try plane.set(row, now[row].0, now[row].1, now[row].2) }
+    let trace = record.file.Trace.over(500, 500 + hours.to_i32() - 1)
+    trace.opened(plane, 500)
+    let all: Vec<Vec<(record.file.State, i64, Vec<u8>)>> = [now.clone()]
+    let moves: Vec<(u64, i32, record.file.State, i64, Vec<u8>)> = []
+    for hour in 1..hours {
+        for row in 0..rows {
+            let draw = next(mut state)
+            if draw % 3 == 0 { continue }
+            let cell = now[row].clone()
+            if draw % 41 == 1 { cell = (.Missing, 3i64, []) } else if draw % 41 == 2 { cell = (.Absent, 0i64, []) } else if is_text {
+                let text = if cell.2.is_empty() { b"a new beginning of a text that is long enough".to_vec() } else { cell.2 }
+                text[draw % text.len()] = (draw >> 32 & 0xff).to_u8()
+                if draw % 7 == 0 { text.push(9) }
+                cell = (.Value, 0i64, text)
+            } else { cell = (.Value, (if cell.0 == .Value { cell.1 } else { 0 }) + (if row % 2 == 0 { 2_500 * row.to_i64() } else { 5_000 }), []) }
+            now[row] = cell.clone()
+            moves.push((row, 500 + hour.to_i32(), cell.0, cell.1, cell.2))
+        }
+        all.push(now.clone())
+    }
+    moves.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for (row, hour, state_, number, text) in moves { if state_ != .Value { trace.emptied(row, hour, state_, number) } else if is_text { trace.bytes(row, hour, text) } else { trace.number(row, hour, number) } }
+    (trace, all)
+}
+
+test "steady climbs and long texts come out as they went in, and are told from what their row held before" {
+    for is_text in [false, true] {
+        let (trace, all) = told_of_rows(5, is_text, 90)
+        let (room, text, bytes): (Room, Vec<u8>, u64) = (Room.new(), [], 0)
+        for least in [100u64, 100_000] {
+            for page in pages_of(trace, least) {
+                bytes += page.bytes.len()
+                for hour in page.first..=page.last {
+                    let opened = open(page.bytes, 500, hour, 40, mut room)?
+                    let codes = opened.by_row(40)
+                    for row in 0..40u64 {
+                        let wanted = all[(hour - 500).to_u64()][row].clone()
+                        assert opened.states[codes[row].to_u64()] == wanted.0 && opened.numbers[codes[row].to_u64()] == wanted.1
+                        if is_text { assert opened.bytes(codes[row].to_u64(), mut text) == wanted.2.view_of() }
+                    }
+                }
+            }
+        }
+        // Written whole, the texts alone would take 20 times as much.
+        assert bytes < 200_000
+    }
+}
+
+test "whoever hears a page hears each row's changes in the order of their hours, and the page as it stands at the end" {
+    let (trace, all) = told_of_rows(9, false, 60)
+    let (pages, room) = (pages_of(trace, 1_000_000), Room.new())
+    assert pages.len() == 1
+    for hour in [500i32, 501, 530, 559] {
+        let heard = hear(pages[0].bytes, 500, hour, 40, mut room)?
+        let last = open(pages[0].bytes, 500, hour, 40, mut room)?
+        assert heard.last.codes == last.codes && heard.last.numbers == last.numbers && heard.last.since == last.since && heard.last.until == last.until && heard.last.reach == last.reach
+        for place in 0..heard.last.places.len() {
+            let (code, before) = (heard.start[place], 0u32)
+            for change in heard.moves_of(place) {
+                assert change.hour > before
+                before = change.hour
+                code = change.code
+                let wanted = all[change.hour.to_u64()][heard.last.places[place].to_u64()].clone()
+                assert heard.last.states[code.to_u64()] == wanted.0 && heard.last.numbers[code.to_u64()] == wanted.1
+            }
+            assert code == last.codes[place]
+        }
+    }
+}
+
+test "a page of long texts that was damaged is refused or tells other texts, and never ends the program" {
+    let (trace, _all) = told_of_rows(3, true, 40)
+    let pages = pages_of(trace, 1_000_000)
+    let (state, room, text, refused): (u64, Room, Vec<u8>, u64) = (17, Room.new(), [], 0)
+    for _ in 0..3_000u64 {
+        let bytes = pages[0].bytes.clone()
+        // The lists stand in front, and there most of what can go wrong.
+        let at = if next(mut state) % 2 == 0 { next(mut state) % bytes.len() } else { next(mut state) % 3_000 }
+        let turned = (next(mut state) % 255 + 1).to_u8()
+        bytes[at] = bytes[at] ^ turned
+        let opened = try open(bytes, 500, 520, 40, mut room)
+        if move opened is .Ok(own) { for code in own.codes { let _ = own.bytes(code.to_u64(), mut text).len() } } else { refused += 1 }
+        let _ = try hear(bytes, 500, 539, 40, mut room)
+    }
+    assert refused > 300
+}

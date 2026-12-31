@@ -6,6 +6,7 @@ pub fn each_picture(mut designs: collector.capture.sampling.Designs, visit: (mut
     designs.groups.each_picture(visit)
     designs.ships.each_picture(visit)
     designs.templates.each_picture(visit)
+    designs.subunits.each_picture(visit)
 }
 
 /// The hour was handed over.

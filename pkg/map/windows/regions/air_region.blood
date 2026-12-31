@@ -14,7 +14,7 @@ priv fn fixed_text(key: str) -> Option<str> {
 
 /// The window of an air region with the choices of `desk.asked.air` (Rust: `air_menu::bind`). It fills `out.air_chart` while the details are open.
 pub fn bind_air(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, area: u32) {
-    if Sheet.of(desk.world.interface(), AIR_WINDOW) is .Some(sheet) { seed(mut out, desk, sheet, "air menu text key is not UTF-8", "air menu ", { key => fixed_text(key) }) } else { out.refuse("air combat window is absent from the recorded content stack") }
+    if declared(desk.world.interface(), AIR_WINDOW) is .Some(window) { seed(mut out, desk, Sheet.of(window), "air menu text key is not UTF-8", "air menu ", { key => fixed_text(key) }) } else { out.refuse("air combat window is absent from the recorded content stack") }
     let menu: view map.windows.land_combat.host.AirMenu = desk.asked.air
     let name = try area_name(desk, area)
     out.bind("region_name", .Text(name))

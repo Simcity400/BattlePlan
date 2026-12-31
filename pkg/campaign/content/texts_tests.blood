@@ -61,7 +61,7 @@ priv fn asked_for(telling: Telling, count: i32) -> u64 {
         let (hour, name) = (number / 500, "$number")
         if telling.find(FIRST_SAVE, name, hour) is .Some(_) { continue }
         waits += 1
-        telling.kept.with { mut kept => kept.wait_for(Waiting { at: record.file.RunHour { run: 1, hour }, floor: 0, name: name.clone(), asked: .About(.Country(1)), key: "", text: "", tables: script.triggers.TableSet {} }) }
+        std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.wait_for(Waiting { at: record.file.RunHour { run: 1, hour }, floor: 0, name: name.clone(), asked: .About(.Country(1)), key: "", text: "", tables: script.triggers.TableSet {} }) }
     }
     waits
 }
@@ -75,7 +75,7 @@ test "a list with more than 4096 texts is told whole and never evicted while the
         if wanted.worlds.is_empty() { break }
         worlds += 1
         let at = wanted.worlds[0].at
-        let items: Vec<Waiting> = telling.kept.with { mut kept => kept.waiting.remove((at.run, at.hour)) ?? [] }
+        let items: Vec<Waiting> = std.sync.Shared.with_mutex(telling.kept) { mut kept => kept.waiting.remove((at.run, at.hour)) ?? [] }
         for held in items { telling.keep_told(FIRST_SAVE, held.name, record.hour.Held.at(at.hour), .Ok("")) }
     }
     // Nothing waits any more, and none of the 10,000 entries is evicted when more are kept.

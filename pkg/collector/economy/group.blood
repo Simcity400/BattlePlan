@@ -3,8 +3,12 @@ namespace collector.economy
 
 /// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
 pub fn each_picture(mut economy: collector.capture.sampling.Economy, visit: (mut collector.raw.Picture) -> ()) {
+    economy.experience.each_picture(visit)
     economy.plans.each_picture(visit)
+    economy.construction.each_picture(visit)
+    economy.fuel.each_picture(visit)
     economy.resources.each_picture(visit)
+    economy.supply.each_picture(visit)
     economy.wars.each_picture(visit)
 }
 

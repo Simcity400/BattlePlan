@@ -3,6 +3,7 @@
  "stack": "vanilla",
  "size": [1100, 900],
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "simulator", "--timeout", "900"],
   ["app", "click", "New Battle"],
   {"keep": "empty"},

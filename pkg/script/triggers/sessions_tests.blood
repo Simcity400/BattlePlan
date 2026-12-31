@@ -35,6 +35,30 @@ test "whether the game would show anything for a block" {
     assert (e.has_children(given, sample_items("always = yes")) ?? false) && !(e.has_children(given, sample_items("made_up = yes")) ?? true) && !(e.has_children(given, []) ?? true)
 }
 
+test "an effect tries each layer's first match before looking in the recording" {
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = given_of(world, facts, words, code)
+    for empty in [EventObject.Country(0), .State(0), .UnitLeader(0)] {
+        let graph = EventScopes.new([EventScope.of(.Country(GER)), EventScope.of(empty)])
+        graph.scopes[1].root = .Scope(0)
+        graph.save_target(0, "saved", empty)
+        graph.save_target(0, "saved", .Country(ENG))
+        graph.save_target(0, "local", .Country(ENG))
+        let e = Evaluator.new()
+        let _ = e.bind(graph)
+        let own = e.event_scopes(0)?
+        let vacant = e.event_scopes(1)?
+        e.save_global_tooltip_target(given, "saved", own)?
+        e.save_tooltip_target(given, "local", vacant)?
+        let .Some(now) = e.graph else { assert false }
+        assert now.effect_target(0, "saved") == .Some(.Country(GER))
+        assert now.effect_target(0, "local") == .Some(.Country(ENG))
+    }
+}
+
 test "targets that a description saves are gone when it ends" {
     let world = sample_world()
     let facts = sample_facts()
@@ -104,7 +128,7 @@ test "a character's name comes before a number of the same spelling" {
     let hans: CharacterRow = blank(0, 77)
     hans.country = 11
     hans.name_token_id = 103
-    rows.characters.push(hans)
+    rows.characters.add(hans)
     let place: record.tables.domains.intelligence.CountryCharacterRow = blank(11, 0)
     place.character = .Some(77)
     rows.country_characters.push(place)

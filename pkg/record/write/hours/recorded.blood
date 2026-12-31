@@ -32,6 +32,24 @@ priv const HOURLY: u8 = 0
 priv const DAILY: u8 = 1
 priv const RARE: u8 = 2
 
+/// An open run already says when this table was read. A newer collector may read it every hour,
+/// but the journal being finished still belongs to the earlier collector. Only the value columns
+/// use the daily closing rule. The ordinary declaration check still compares every field and class.
+fn Recorded.follow_run(mut recorded: Recorded, run: record.write.OpenRun) {
+    if recorded.declared.shape != .State || recorded.declared.refresh != .Hourly { return }
+    let .Some(held) = run.declared(recorded.declared.table) else { return }
+    let .Daily { slot } = held.refresh else { return }
+    if slot >= record.tables.STAGGER_PERIOD.to_u32() { return }
+    recorded.daily(slot)
+}
+
+priv fn Recorded.daily(mut recorded: Recorded, slot: u32) {
+    recorded.declared.refresh = .Daily { slot }
+    for column in mut recorded.declared.columns {
+        if column.field is .Value(_) { column.class = DAILY }
+    }
+}
+
 /// Every table that this build knows. Its number in the store is its own.
 pub fn recorded_tables(capture: record.file.CaptureMode) -> Vec<Recorded> {
     let tables: Vec<Recorded> = Vec.with_capacity(record.tables.TABLE_COUNT)
@@ -49,15 +67,38 @@ pub fn recorded_tables(capture: record.file.CaptureMode) -> Vec<Recorded> {
     tables
 }
 
+/// The last layout before the two new organisation modifiers read these tables once a day.
+/// For an open run the declaration in the file itself takes precedence.
+priv fn earlier_slot(table: record.tables.Table) -> Option<u32> {
+    match table {
+        .EquipmentAvailability => .Some(0)
+        .DivisionEquipment | .ArmyUpgradeGroups | .ArmyUpgradeRequests | .ArmyUpgradeDeliveries | .ArmyUpgradeProduced => .Some(2)
+        .BuildingConstruction | .RailwayConstruction | .ConstructionLineOutput => .Some(3)
+        .Stockpiles | .ProductionLicenses | .ProductionLicenseRecords | .DeploymentConveyors
+            | .DeploymentLines | .DeploymentManpower | .DeploymentEquipment => .Some(8)
+        .ProductionLines | .CountryProductionModifiers | .ProductionLineModifiers | .IndustrialOrganisations | .IndustrialOrganisationHistory
+            | .IndustrialOrganisationDetails | .IndustrialOrganisationPolicies | .ProductionLineOutput | .ProductionLineConversions | .RocketProductionOutput => .Some(8)
+        .CountryExperience | .CountryFuel | .CountryFuelConsumers | .FuelDemandParts | .FuelAwardRecipients => .Some(17)
+        .VariantDefinitions | .VariantModules | .VariantStats | .VariantUpgrades
+            | .AvailableEquipmentVariants | .CountryUnitBonuses | .SubunitDesigns => .Some(22)
+        _ => .None
+    }
+}
+
 /// Preserve the declaration of a recovered journal, including the daily hour that went with its building inputs.
 /// An open run must match exactly, and a run that starts later in the same capture still has the earlier columns.
 pub fn HourWriter.follow_journal(mut writer: HourWriter, widths: [u64]) {
+    let policies = record.tables.Table.IndustrialOrganisationPolicies.id().to_u64()
+    let earlier = writer.going.is_none() && policies < widths.len() && widths[policies] == 2
     for recorded in mut writer.recorded {
         let width = widths[recorded.store]
         let extra = if recorded.declared.shape == .State { 3u64 } else { 0u64 }
         if width + extra < recorded.declared.columns.len() {
             recorded.declared.columns.truncate(width + extra)
-            if recorded.store == record.tables.Table.StateBuildingInputs.id().to_u64() { recorded.declared.refresh = .Daily { slot: 14 } }
+            if recorded.store == record.tables.Table.StateBuildingInputs.id().to_u64() { recorded.daily(14) }
+        }
+        if earlier && recorded.declared.shape == .State && recorded.declared.refresh == .Hourly {
+            if earlier_slot(std.arena.Ordinal.of(recorded.store)) is .Some(slot) { recorded.daily(slot) }
         }
     }
 }

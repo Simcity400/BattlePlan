@@ -108,7 +108,7 @@ priv fn look_at_texts(move pending: Vec<str>, texts: content.texts.localisation.
         if !visited.insert(key.clone()) { continue }
         if texts.get(key) is .Some(stored) {
             let told = try texts.localise(std.bytes.of_str(key))
-            let text: str = if told is .Ok(expanded) { expanded.clone() } else { stored.to_owned() }
+            let text: str = if told is .Ok(expanded) { expanded.clone() } else { stored }
             let rest = text.clone()
             while cut_at(rest, '$') is .Some((_, behind)) {
                 let .Some((named, after)) = cut_at(behind, '$') else { break }

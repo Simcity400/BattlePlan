@@ -123,6 +123,21 @@ test "a recording that is open isn't listed again" {
     let found = find("", open, Shelf.of([entry("a", "C:/r/a.battleplan"), entry("b", "C:/r/b.battleplan")], path("C:/r")), .None, true)
     assert found.open == [settings.campaigns.Role { number: 2 }] && found.library == [0] && found.sole.is_none()
 }
+test "checking a recording is read-only, retries the same file and dismisses the result" {
+    let edits = Edits.new()
+    let path = settings.paths.Path.of("campaign.battleplan")
+    let .Some(run) = edits.step(.Do(.Check(path.clone())))? else { assert false; return }
+    assert edits.is_busy() && !edits.is_saving()
+    let _ = edits.step(.Done(DoneJob { token: run.token, result: .Err("unreadable") }))?
+    let .Some(again) = edits.step(.Retry)? else { assert false; return }
+    assert again.job == run.job && again.token != run.token
+    assert (try edits.step(.Done(DoneJob { token: run.token, result: .Checked(11) }))) is .Err(.Stale)
+    let _ = edits.step(.Done(DoneJob { token: again.token, result: .Checked(12) }))?
+    assert edits.task() is .Checked { path: checked, hours } && checked == path && hours == 12
+    let _ = edits.step(.Dismiss)?
+    assert edits.task() is .Idle
+}
+
 test "flags that the app changed itself aren't read over" {
     let edits = Edits.new()
     let job: Job = .Flag(Flag { recording: settings.campaigns.RecordingId { text: "a" }, tag: .Some("GER") })

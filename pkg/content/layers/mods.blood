@@ -206,10 +206,22 @@ priv fn usable(candidate: Candidate, mut seen: Seen) -> (LayerSource, Option<str
     (source.clone(), if candidate.descriptor == "" { .None } else { .Some(candidate.descriptor.clone()) })
 }
 
+priv fn visual_candidates(options: ResolveOptions, stop: Stop, mut seen: Seen, selected: Option<[content.layers.visual.Choice]>) -> Vec<Candidate> needs { content.Files } fails { content.Failure } {
+    let all = discover(options.game_dir, options.user_dir, .Some(stop), mut seen)?
+    for folder in options.mod_folders {
+        if selected is .Some(choices) && !choices.any({ choice => choice.id == folder.id() }) { continue }
+        stop.check()?
+        let candidate = folder_candidate(folder)
+        seen.join(candidate.rests)
+        all.push(candidate)
+    }
+    all
+}
+
 pub fn installed_mods(options: ResolveOptions, stop: Stop) -> Vec<content.layers.visual.InstalledMod> needs { content.Reading } fails { content.Failure } {
     let out: Vec<content.layers.visual.InstalledMod> = []
     let seen = Seen.new()
-    for candidate in discover(options.game_dir, options.user_dir, .Some(stop), mut seen)? { out.push(candidate.item.clone()) }
+    for candidate in visual_candidates(options, stop, mut seen, .None)? { out.push(candidate.item.clone()) }
     out.sort_by { a, b => game.text.lower(a.name).cmp(game.text.lower(b.name)).then(a.id.cmp(b.id)) }
     out
 }

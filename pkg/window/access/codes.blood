@@ -49,6 +49,7 @@ pub fn Role.code(role: Role) -> u8 {
         .Canvas => 51
         .Splitter => 115
         .ScrollBar => 107
+        .Note => 99
         .ScrollView => 108
         .ColorWell => 55
         .GenericContainer => 14

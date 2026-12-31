@@ -52,6 +52,8 @@ fn Admission.answer(mut admission: Admission, loads: [LoadNews]) -> Order needs 
     }
     .Decided
 }
+/// The session recorded the campaign and none of its loads was refused. When the settings leave it out, somebody pressed Record for it, which holds for all of the session.
+fn Admission.was_asked_for(admission: Admission, campaign: str) -> bool { admission.admitted.holds(campaign) && !admission.admitted.has_refused(campaign) }
 /// The campaigns of which a load was let in.
 fn Admission.campaigns(admission: Admission) -> Vec<str> { admission.admitted.loads.keys_cloned() }
 

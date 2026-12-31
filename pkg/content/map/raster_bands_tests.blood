@@ -69,7 +69,9 @@ test "the picture that was taken apart once says the same as one that is read al
         let is_refused = once.raster(definitions, one[..40]) is .None && once.raster(gap, one) is .None && once.walked(gap, one) is .None
         once.forget()
         let is_there = once.raster(definitions, one) is .Some(_)
+        once.retire()
+        let is_retired = once.raster(definitions, one) is .None && once.walked(definitions, one) is .None
         once.close()
-        assert is_same && is_refused && is_there && one != other
+        assert is_same && is_refused && is_there && is_retired && one != other
     }
 }

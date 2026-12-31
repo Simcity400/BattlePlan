@@ -6,7 +6,7 @@
 /// | Sea | what floats, its ships, repairs and bases, the navies and their theatres | fleets, ships and repairs · bases, repairs |
 /// | Projects | K13 | none |
 /// | Battles | the battles on land, twice | none |
-/// | Goods | K8 without the orders, the divisions and who goes by them | divisions, equipment, icons, new divisions, designs, factories |
+/// | Goods | K8 without the orders, the divisions and who goes by them | divisions, equipment, icons, designs, factories |
 /// | Air | K11 | planes, viewers |
 /// | March | how divisions get on, and in which order they stand | by the census |
 /// | Land | the states, and K14 without what floats and fights | none |
@@ -39,7 +39,7 @@ struct Sight {
 struct AirWork { air: collector.air.Air }
 struct MarchWork { provinces: collector.divisions.provinces.ProvinceUnits, speeds: collector.divisions.speeds.Speeds, models: collector.divisions.models.Models }
 struct GoodsWork {
-    divisions: collector.divisions.Divisions, equipment: collector.production.equipment.Equipment, icons: collector.world.map.Icons, new_divisions: collector.workers.divisions.NewDivisions, designs: collector.production.designs.Designs
+    divisions: collector.divisions.Divisions, equipment: collector.production.equipment.Equipment, icons: collector.world.map.Icons, designs: collector.production.designs.Designs
     industry: collector.production.industry.Industry, organisations: collector.production.organisations.Organisations, modifiers: collector.production.modifiers.Modifiers
 }
 struct EconomyWork { economy: Economy, orders: collector.production.orders.Orders, words: collector.workers.words.Words }
@@ -76,7 +76,6 @@ enum Errand {
 /// What a job leaves for the telling, besides what its parts keep.
 enum Found {
     Nothing
-    NewDivisions(collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>)
     Transports(Result<Vec<engine.land.UnitRow>, engine.memory.Refused>)
     Rest(RestLeft)
 }
@@ -119,8 +118,8 @@ fn run(move errand: Errand, sight: Sight) -> Read needs { Behind } {
         }
         .Goods(given) => {
             let (work, took) = (move given, Took.new())
-            let told = work[0].read(sight, mut took)
-            Read { errand: .Goods(move work), found: .NewDivisions(move told), is_whole: true, took: move took }
+            work[0].read(sight, mut took)
+            Read { errand: .Goods(move work), found: .Nothing, is_whole: true, took: move took }
         }
         .Air(given) => {
             let (work, took) = (move given, Took.new())
@@ -178,8 +177,9 @@ fn run(move errand: Errand, sight: Sight) -> Read needs { Behind } {
 /// Whether it is the longest job in this hour of the day, because one of its tables is due that isn't read at every hour. A job that takes long and begins late is what the game waits for in the end.
 priv fn Errand.goes_first(errand: Errand, hour: i32) -> bool {
     let tables: [record.tables.Table] = match errand {
-        .Inputs(_) => [.StateBuildingInputs]
-        .Goods(_) => [.ProductionLines, .VariantDefinitions]
+        // It is dealt only when it is due, also when an earlier hour still owes it.
+        .Inputs(_) => return true
+        .Goods(_) => [.Stockpiles, .VariantDefinitions]
         .Land(_) => [.LogisticsEquipment]
         .Economy(_) => [.CountryFuel]
         _ => []
@@ -234,7 +234,6 @@ priv fn given_back<T>(move one: Vec<T>) -> T {
 struct Left {
     launch: Option<record.tables.domains.presentation.LaunchNavalBases> = .None
     transports: Option<Result<Vec<engine.land.UnitRow>, engine.memory.Refused>> = .None
-    new_divisions: Option<collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>> = .None
     market: Vec<collector.observe.events.market.Tables> = []
     feed: Vec<record.tables.domains.events.EventFeedHistoryRow> = []
     events: Vec<collector.core.Event> = []
@@ -246,7 +245,6 @@ fn given_by<T>(move one: Option<T>) -> T {
 priv fn Left.take(mut left: Left, move found: Found) {
     match move found {
         .Nothing => {}
-        .NewDivisions(told) => left.new_divisions = .Some(told)
         .Transports(rows) => left.transports = .Some(rows)
         .Rest(rest) => {
             let RestLeft { launch, market, feed } = move rest
@@ -268,7 +266,7 @@ fn Parts.deal_out(mut parts: Parts, move sight: Sight, mut costs: Costs, is_alon
     errands.push(.Projects([ProjectsWork { projects: move parts.projects, sorties: move parts.sorties }]))
     errands.push(.Battles([BattlesWork { combats: move parts.world.combats, progress: move parts.combat.progress, battles: move parts.army.battles, battles_looked: parts.army.battles_looked }]))
     errands.push(.Goods([GoodsWork {
-        divisions: move parts.army.divisions, equipment: move parts.production.equipment, icons: move parts.world.icons, new_divisions: move parts.army.new_divisions, designs: move parts.production.designs
+        divisions: move parts.army.divisions, equipment: move parts.production.equipment, icons: move parts.world.icons, designs: move parts.production.designs
         industry: move parts.production.industry, organisations: move parts.production.organisations, modifiers: move parts.production.modifiers
     }]))
     errands.push(.Air([AirWork { air: move parts.air }]))
@@ -319,7 +317,6 @@ fn Parts.deal_out(mut parts: Parts, move sight: Sight, mut costs: Costs, is_alon
     parts.army.divisions = move goods.divisions
     parts.production.equipment = move goods.equipment
     parts.world.icons = move goods.icons
-    parts.army.new_divisions = move goods.new_divisions
     parts.production.designs = move goods.designs
     parts.production.industry = move goods.industry
     parts.production.organisations = move goods.organisations

@@ -248,12 +248,11 @@ pub fn keep_driver_shaders(folder: str) -> Vec<str> needs { Variables, std.sys.E
     kept
 }
 priv fn takes_new_files(folder: str) -> bool needs { std.sys.Fs, sys.places.Native } {
-    // One that is there took files at an earlier start. To ask again costs a file made and deleted before anything else may begin: 3 ms, and 150 on a computer at work.
-    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder))) is .Ok(stat) && stat.kind is .Dir { return true }
-    if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { return false }
-    let probe = sys.places.stage_path(game.text.join_path(folder, "probe"))
-    let is_written = (try std.sys.Fs.write(probe, b"1")) is .Ok(_)
-    (try std.sys.Fs.remove(probe)) is .Ok(_) && is_written
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder))) is .Ok(stat) {
+        if !(stat.kind is .Dir) { return false }
+    } else if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { return false }
+    // Check today's permissions without writing a probe file on the startup thread.
+    sys.places.Native.can_add_file(folder) != 0
 }
 
 /// Finished pipelines as they lie on the disk: a mark, which card and driver they are of, and what `wgpu.Card.pipelines` gave, with its own checksum.

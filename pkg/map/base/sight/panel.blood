@@ -37,8 +37,8 @@ const IDENTITY_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(IDENTIT
 /// The number under which a country is recorded, by any of its numbers. 0 for none. Needs `IDENTITY_READS`.
 pub fn country_identity(frame: record.derive.Frame, raw: u32) -> u64 fails { record.Invalid } {
     frame.check_reads(IDENTITY_NEEDS)?
-    if raw == 0 { return 0 }
     let links = record.derive.Links.read(frame)?
+    if raw == 0 { return 0 }
     let slot = links.slot_or(raw, "attrition owner country link unavailable")?
     if slot == 0 { return 0 }
     let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?

@@ -1,5 +1,4 @@
-/// How the window of a battle comes and goes, as in the Rust app: it fades in while it rises by a few pixels, and fades out where it stood. Only what BattlePlan draws of it does; the game's
-/// picture and the map in it are there at once and gone at once.
+/// The window of a battle fades in while it rises by a few pixels and fades out where it stood.
 namespace app.details
 
 /// `since`: when it got its final size, in the seconds of the app; until then its time doesn't begin. `shade`: from 0 to 1. `below`: so many pixels under its place.
@@ -17,7 +16,15 @@ fn Coming.step(mut c: Coming, is_settled: bool, now: f64, is_reduced: bool, cx: 
 fn Coming.is_moving(c: Coming) -> bool { c.since is .Some(_) && !c.is_over }
 
 /// What is left of a window that was closed: its last picture, above all that are open. `shade`: how much of it was there when it closed.
-struct Going { sheet: draw.marks.Sheet, id: draw.card.SheetId, rect: draw.marks.Rect, shade: f32, since: Option<f64> = .None }
+struct Going {
+    sheet: draw.marks.Sheet
+    id: draw.card.SheetId
+    rect: draw.marks.Rect
+    shade: f32
+    since: Option<f64> = .None
+    scene: Option<(settings.details.DetailId, draw.marks.Rect, f32)> = .None
+    sea: Vec<draw.marks.ArtId> = []
+}
 /// True: nothing of it is left.
 fn Going.step(mut g: Going, now: f64, is_reduced: bool, cx: widget.core.Cx) -> bool needs { sys.maths.C64 } {
     let since = g.since ?? now

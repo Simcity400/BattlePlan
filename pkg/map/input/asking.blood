@@ -39,6 +39,7 @@ fn LiveMap.show_input(mut own: LiveMap, shown: Option<Shown>) {
     if own.shown == shown { return }
     let (goes_on, is_other_viewer) = if own.shown is .Some(before) && shown is .Some(now) { (before.goes_on(now), before.goes_on(Shown { viewer: before.viewer, ..now })) } else { (false, false) }
     if !goes_on {
+        if own.reports.province is .Some(_) { own.answer_reports(.Decline) }
         if own.clicked is .Some(held) {
             let why = if !is_other_viewer { "the map left the hour it was clicked at before that hour's rows were read" } else if shown is .Some(now) && now.viewer is .None { "the observing country is unknown at this hour" } else { "another country has looked at the map since the click" }
             own.refuse("${click_name(held.ask.what)}: $why")
@@ -74,7 +75,7 @@ fn LiveMap.offered(own: LiveMap, group: u32) -> Option<[map.raids.OfferTarget]> 
     own.view_[0].scripts.offers.targets_in(group, whose)
 }
 /// Whether the open list is of the hour that is shown. The one of an hour before is not shown.
-fn LiveMap.has_list(own: LiveMap) -> bool { !own.details.is_empty() && own.offers_for() is .Some(now) && own.details[0].at == now.at }
+fn LiveMap.has_list(own: LiveMap) -> bool { !own.needs_raid_list && !own.details.is_empty() && own.offers_for() is .Some(now) && own.details[0].at == now.at }
 /// The targets need vision when they can be read. Offers themselves need only the viewer.
 fn LiveMap.needs_raid_vision(own: LiveMap) -> bool {
     if own.clicked is .Some(held) { return held.place is .Some(place) && own.offered(place.group) is .Some(targets) && !targets.is_empty() }
@@ -208,6 +209,10 @@ pub fn LiveMap.sought_job(mut own: LiveMap, given: map.view.MapGiven, source: ma
     let ticket = own.ticket(.NextHour)
     .Some(MapLane.Hours.job(ticket, .NextHour([move next])))
 }
+/// `map.view.View.ready_hour`: the hour to which the whole picture can go. And whether one can be waited for: somebody works hours out, and one is under way.
+pub fn LiveMap.ready_hour(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow) -> Option<i32> { own.view_[0].ready_hour(given, source, asked_at(now, source.line.id)) }
+pub fn LiveMap.has_hours_lane(own: LiveMap) -> bool { own.is_served_ahead() && own.view_[0].is_served_ahead }
+pub fn LiveMap.is_at_an_hour(own: LiveMap) -> bool { own.hours_under_way() != 0 }
 /// Whether an hour to which somebody has gone is being worked out.
 pub fn LiveMap.awaits_sought(own: LiveMap) -> bool { own.view_[0].awaits_sought() && own.hours_under_way() != 0 }
 /// `map.view.View.pays_to_wait`, `sought_room`, `goes_on` and `hands_over`: whether the picture waits for that hour and how long it may, and what pictures take behind the wait.
@@ -266,7 +271,7 @@ fn LiveMap.ask_for_targets(mut own: LiveMap, source: map.view.Source, asked: Ask
 }
 /// The list of a raid's targets that stands open, for the hour that is shown now. Until that is there none is shown; it comes back with its icon, also behind hours without a raid there.
 fn LiveMap.ask_for_raid(mut own: LiveMap, source: map.view.Source, question: Question) -> Option<MapJob> {
-    if own.details.is_empty() || own.details[0].at == question.shown.at || own.clicked is .Some(_) || own.is_asked(.Raid) { return .None }
+    if own.details.is_empty() || own.has_list() || own.clicked is .Some(_) || own.is_asked(.Raid) { return .None }
     let place = map.raids.OfferPlace { group: own.details[0].group, icon: own.details[0].province }
     own.ask_for_targets(source, .Raid, question, place)
 }
@@ -389,7 +394,8 @@ pub fn LiveMap.tell_design(mut own: LiveMap, query: facts.kit.DesignPicture, ans
 /// The campaign's content can be asked again: what it refused before counts no more.
 pub fn LiveMap.ask_designs_anew(mut own: LiveMap) {
     own.pictures = map.windows.land_combat.host.DesignPictures.answered()
-    own.is_restless = true
+    own.refusals.retain({ held => !(held.asked is .Window(_) | .Raid) })
+    own.refresh_windows()
 }
 /// Something is known of the map's files that was not: the list of what the map leaves out is made once more.
 pub fn LiveMap.tell_limits_anew(mut own: LiveMap) { own.is_restless = true }
@@ -511,6 +517,7 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
         .Targets(details) => {
             own.details.clear()
             own.details.push(move details)
+            own.needs_raid_list = false
             // The same list for the next hour touches nothing that was selected since.
             if own.clicked is .Some(_) {
                 own.clicked = .None

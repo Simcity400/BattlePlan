@@ -1,0 +1,151 @@
+/// An epoch that was read in one walk, written in either of its forms without being told again.
+namespace record.write
+
+/// Puts the changes of each row together, when an epoch's parts tell of a row more than once.
+fn settled_runs(move runs: Vec<record.file.RowRun>, move changes: Vec<u64>) -> (Vec<record.file.RowRun>, Vec<u64>) {
+    let is_settled = true
+    for at in 1..runs.len() { is_settled = is_settled && runs[at - 1].row < runs[at].row }
+    if is_settled { return (move runs, move changes) }
+    // By row, and those of a row in the order in which they were told: that is the one of their hours.
+    let order: Vec<(u32, u32, u64)> = Vec.with_capacity(runs.len())
+    let from: u64 = 0
+    for at in 0..runs.len() {
+        order.push((runs[at].row, at.to_u32(), from))
+        from += runs[at].changes.to_u64()
+    }
+    order.sort()
+    let (settled, all): (Vec<record.file.RowRun>, Vec<u64>) = (Vec.with_capacity(runs.len()), Vec.with_capacity(changes.len()))
+    for (row, at, begins) in order {
+        let count = runs[at.to_u64()].changes
+        let last = settled.len()
+        if last > 0 && settled[last - 1].row == row { settled[last - 1].changes += count } else { settled.push(record.file.RowRun { row, changes: count }) }
+        for change in changes[begins..begins + count.to_u64()] { all.push(change) }
+    }
+    (settled, all)
+}
+
+/// The changes of a trace as they are written by row. `runs` and `changes` are its own, settled.
+priv fn ByRow.told(trace: record.file.Trace, runs: [record.file.RowRun], changes: [u64]) -> ByRow {
+    let count = changes.len()
+    let sorted = ByRow { runs: Vec.with_capacity(runs.len()), hours: Vec.with_capacity(count), states: Vec.with_capacity(count), steps: Vec.with_capacity(count), places: [] }
+    let from: u64 = 0
+    let is_number = trace.kind == .Number
+    for run in runs {
+        let held = run.changes.to_u64()
+        sorted.runs.push(RowRun { row: run.row, from, count: held })
+        let before = if run.row.to_u64() < trace.start.len() { trace.start[run.row.to_u64()].to_u64() } else { 0u64 }
+        // What a step starts from: 0 behind a cell without a value.
+        let number = if is_number && trace.cells.states[before] == .Value { trace.cells.numbers[before] } else { 0i64 }
+        for change in changes[from..from + held] {
+            let cell = change & 0xffff_ffff
+            let (state, own) = (trace.cells.states[cell], trace.cells.numbers[cell])
+            sorted.hours.push((trace.first.to_i64() + (change >> 32).to_i64()).to_i32())
+            sorted.states.push(state)
+            sorted.steps.push(if state == .Value { if is_number { own.wrapping_sub(number) } else { 0 } } else if state == .Missing { own } else { 0 })
+            number = if state == .Value && is_number { own } else { 0 }
+        }
+        from += held
+    }
+    sorted
+}
+
+/// The edit of every change, by row, and where each lies.
+priv fn edits_told(trace: record.file.Trace, runs: [record.file.RowRun], changes: [u64]) -> (std.bytes.Bytes, Vec<Piece>) {
+    let (heap, pieces): (std.bytes.Bytes, Vec<Piece>) = (std.bytes.Bytes.new(), Vec.with_capacity(changes.len()))
+    let at: u64 = 0
+    for run in runs {
+        let before = if run.row.to_u64() < trace.start.len() { trace.start[run.row.to_u64()].to_u64() } else { 0u64 }
+        for change in changes[at..at + run.changes.to_u64()] {
+            let cell = change & 0xffff_ffff
+            let from = heap.len()
+            if trace.cells.states[cell] == .Value { let _ = push_edit(mut heap, trace.cells.bytes(cell), trace.cells.bytes(before)) }
+            pieces.push(Piece { from, length: heap.len() - from })
+            before = cell
+        }
+        at += run.changes.to_u64()
+    }
+    (heap, pieces)
+}
+
+/// The same changes hour by hour, for the few that are written so.
+priv fn ByRow.by_hour(sorted: ByRow, after: i32, heap: [u8], pieces: [Piece]) -> ChangeRun {
+    let order: Vec<(i32, u32, u32)> = Vec.with_capacity(sorted.hours.len())
+    for run in sorted.runs { for at in run.from..run.from + run.count { order.push((sorted.hours[at], run.row, at.to_u32())) } }
+    order.sort()
+    let run = ChangeRun.with_room(after, order.len(), heap.len())
+    for (hour, row, place) in order {
+        let at = place.to_u64()
+        run.take(hour, row, sorted.states[at], sorted.steps[at])
+        if !pieces.is_empty() { run.edits.push_bytes(pieces[at].of(heap)) }
+    }
+    run
+}
+
+/// Cells as a plane.
+fn plane_of_cells(cells: record.file.CellBook, kind: record.file.ColumnKind, start: [u32]) -> record.file.Plane fails { record.file.Refused } {
+    let plane = record.file.Plane.with_capacity(kind, start.len())
+    if kind == .Number {
+        for cell in start {
+            plane.states.push(cells.states[cell.to_u64()])
+            plane.numbers.push(cells.numbers[cell.to_u64()])
+        }
+        return plane
+    }
+    // Of a text there is one copy, however many rows hold it: hundreds of rows with one long list would take hundreds of megabytes.
+    let spans: Vec<i64> = Vec.filled(cells.len(), -1i64)
+    for own in start {
+        let cell = own.to_u64()
+        let state = cells.states[cell]
+        plane.states.push(state)
+        if state != .Value {
+            plane.numbers.push(cells.numbers[cell])
+            continue
+        }
+        if spans[cell] < 0 {
+            let text = cells.bytes(cell)
+            if plane.heap.len() + text.len() > std.u32.MAX.to_u64() { fail record.file.damaged("an epoch", "opens with more than 4 GiB of text") }
+            spans[cell] = record.file.Span { from: plane.heap.len().to_u32(), length: text.len().to_u32() }.number()
+            plane.heap.push_bytes(text)
+        }
+        plane.numbers.push(spans[cell])
+    }
+    plane
+}
+
+/// The epoch of a trace as one section: its snapshot and all changes. It opens with `trace.start`, and its changes lie row by row.
+fn epoch_told(trace: record.file.Trace) -> Vec<u8> fails { NotWritten } {
+    let (runs, changes) = (trace.runs.view_of(), trace.changes())
+    let rows = trace.start.len()
+    let plane = plane_of_cells(trace.cells, trace.kind, trace.start) catch { why => fail .Held(why) }
+    let snapshot = encode_snapshot(plane, rows) catch { why => fail .Held(why) }
+    let out = epoch_head(trace.kind, Opening { first: trace.first, through: trace.last, rows: rows.to_u32() }, snapshot.len(), changes.len())
+    out.push_bytes(snapshot)
+    let sorted = ByRow.told(trace, runs, changes)
+    if trace.kind == .Number {
+        if !sorted.push_numbers_run(trace.first, mut out) { sorted.by_hour(trace.first, [], []).push_by_hour(.Number, mut out) }
+        return out.into_vec()
+    }
+    let (heap, pieces) = edits_told(trace, runs, changes)
+    let is_many = changes.len() >= SORTED_BYTES
+    if !is_many || sorted.is_scattered() {
+        sorted.by_hour(trace.first, heap, pieces).push_by_hour(.Bytes, mut out)
+        return out.into_vec()
+    }
+    let by_row = BytesByRow { sorted, edits: pieces, heap, opening: .Some(plane) }
+    if !by_row.push(trace.first, mut out) { by_row.sorted.by_hour(trace.first, by_row.heap, by_row.edits).push_by_hour(.Bytes, mut out) }
+    out.into_vec()
+}
+
+/// An epoch of numbers that lies in one section, as a column of a bundle.
+fn BundledColumn.of(raw: [u8], entry: record.file.EpochEntry, mut trace: record.file.Trace) -> BundledColumn fails { record.file.Refused } {
+    trace.read(raw, entry)?
+    let (runs, changes) = settled_runs(trace.runs.clone(), trace.changes().to_vec())
+    let c = record.file.open_section(.Epoch, raw)?
+    let _kind = c.u8()?
+    let first = c.hour()?
+    let _through = c.hour_after(first, "an epoch")?
+    let _rows = c.count32()?
+    let _changes = c.count()?
+    let bytes = c.count()?
+    BundledColumn { through: entry.last, snapshot: c.raw(bytes)?.to_vec(), sorted: ByRow.told(trace, runs, changes) }
+}

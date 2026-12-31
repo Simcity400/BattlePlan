@@ -1,6 +1,8 @@
 /// Supply: what each province has for it, the trucks of the hubs, who is cut off, and the flights that bring supply from abroad (Rust: the supply of `economy.rs`).
 ///
-/// **What vouches for them:** nobody. The provinces are read every hour, the other three once a day, at 17 o'clock.
+/// **What vouches for them:** nobody. The provinces are compared every hour, the other three are read once a day, at 17 o'clock.
+///
+/// **From the changed word to the row:** the game's list of the provinces is a kept picture in stretches of 32 provinces, and nobody reads or decodes one that is the same. Of one that differs the words are held against those of the hour before, and only a province whose word is another one gets a row.
 namespace collector.economy.supply
 
 pub const TABLES: [record.tables.Table; 4] = [.ProvinceSupply, .HubMotorization, .DisruptedSupply, .ForeignHomebases]
@@ -16,7 +18,12 @@ pub struct SupplyTables {
 priv struct HomebaseNote { province: u32, supply: i64, start: i64, penalty: i64, added_penalty: i64, duration: i64, hours: i64, decay: i64, base: u8 }
 
 pub struct Supply {
-    /// The copy of the hour's provinces.
+    /// The list of the provinces: the way to it, which is a piece of its own, and its stretches by the number of their first province.
+    priv stretches: collector.raw.Picture
+    priv list: Option<engine.memory.List>
+    /// The stretches that differ in this hour, rising. `.None`: all provinces are read, into `log`.
+    priv others: Option<Vec<u64>>
+    /// The copy of all provinces, in an hour that needs it.
     priv log: collector.raw.Log
     /// What it says of each province from number 1 on, and what was told last.
     priv provinces: collector.economy.Found<u64>
@@ -34,7 +41,7 @@ pub struct Supply {
 }
 pub fn Supply.new() -> Supply {
     Supply {
-        log: collector.raw.Log.new(), provinces: collector.economy.Found.nothing(), told_provinces: [], hubs: collector.economy.Found.nothing(), disrupted: collector.economy.Found.nothing(), homebases: collector.economy.Found.nothing(), sources: []
+        stretches: collector.raw.Picture.new("ProvinceSupply"), list: .None, others: .None, log: collector.raw.Log.new(), provinces: collector.economy.Found.nothing(), told_provinces: [], hubs: collector.economy.Found.nothing(), disrupted: collector.economy.Found.nothing(), homebases: collector.economy.Found.nothing(), sources: []
         held_provinces: collector.projection.Keys.new(), held_hubs: collector.projection.Rows.new(), held_disrupted: collector.projection.Rows.new(), held_homebases: collector.projection.Held.new(), withheld: collector.memory.Withheld.nothing()
     }
 }
@@ -42,10 +49,14 @@ pub fn Supply.new() -> Supply {
 /// The log has one table to fail.
 priv const PROVINCES: u32 = 1
 
-/// Behind the closed gate. **Every hour** the game's list of all provinces is copied in one piece, behind the few small reads that lead to it. **At 17 o'clock** the supply system of each country is read besides.
+/// Shows its kept picture.
+pub fn Supply.each_picture(mut supply: Supply, visit: (mut collector.raw.Picture) -> ()) { visit(mut supply.stretches) }
+
+/// Behind the closed gate. **Every hour** the stretches of the game's list of all provinces are compared, and copied in one piece when nothing is known of them. **At 17 o'clock** the supply system of each country is read besides.
 pub fn Supply.read(mut supply: Supply, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let game = at.game
-    copy_provinces(mut supply.log, game, mut times, mut supply.withheld)
+    times.timed(.ProvinceSupply) { mut _inner => supply.look_at_provinces(at) }
+    if supply.others.is_none() { copy_provinces(mut supply.log, game, mut times, mut supply.withheld) }
     if !record.tables.Table.HubMotorization.should_walk(at.hour, at.is_forced) { return }
     read_hubs(mut supply.hubs, game, mut times, mut supply.withheld)
     read_disrupted(mut supply.disrupted, game, mut times, mut supply.withheld)
@@ -58,6 +69,59 @@ priv fn read_hubs(mut found: collector.economy.Found<engine.world.CountrySupplyS
 priv fn read_disrupted(mut found: collector.economy.Found<engine.production.DisruptedSupplyBucketRow>, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     found.rows.clear()
     times.timed(.DisruptedSupply) { mut _inner => withheld.reading(.DisruptedSupply, { => let read = try engine.production.DisruptedSupplyBucket.walk(game, mut found.rows); found.ends(read) }) }
+}
+/// The key of the piece with the way to the list. No stretch begins with province 0.
+priv const WAY: u64 = 0
+priv fn Supply.look_at_provinces(mut supply: Supply, at: collector.projection.At) needs { collector.core.Reading } {
+    supply.others = .None
+    let (way, list) = look_at_way(mut supply.stretches, at.game, mut supply.withheld)
+    if way == .Walked {
+        // Elsewhere, or of another length: nothing of what was kept is the same place.
+        if list != supply.list || list.is_none() { supply.forget_stretches() }
+        supply.list = list
+    }
+    let .Some(all) = supply.list else { return supply.forget_stretches() }
+    if supply.stretches.again({ first, mut log => take_stretch(mut log, all, first) }) is .Some(differing) {
+        let others: Vec<u64> = [one.0 for one in differing if one.0 != WAY]
+        for first in others { if supply.has_lost(first) { return supply.forget_stretches() } }
+        others.sort()
+        supply.others = .Some(others)
+        return
+    }
+    let first: u32 = 1
+    while first < all.count {
+        let _ = supply.stretches.piece(first.to_u64()) { mut log => take_stretch(mut log, all, first.to_u64()) }
+        // A torn header may name millions.
+        if supply.has_lost(first.to_u64()) { return supply.forget_stretches() }
+        first += engine.production.SUPPLY_STRETCH
+    }
+}
+priv fn Supply.has_lost(supply: Supply, first: u64) -> bool { (try supply.stretches.has_failed(first, PROVINCES)) != .Ok(false) }
+/// `.None` when it wasn't walked, too.
+priv fn look_at_way(mut stretches: collector.raw.Picture, game: u64, mut withheld: collector.memory.Withheld) -> (collector.raw.Seen, Option<engine.memory.List>) needs { collector.core.Reading } {
+    let list: Option<engine.memory.List> = .None
+    let seen = stretches.piece(WAY) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            list = withheld.reading(.ProvinceSupply, { => compared_list(game) })
+            log.add(collector.raw.Noted.taken())
+        }
+        if list.is_none() { log.fail_tables(PROVINCES) }
+    }
+    (seen, list)
+}
+priv fn Supply.forget_stretches(mut supply: Supply) {
+    supply.stretches.forget()
+    supply.list = .None
+}
+/// `.None` as well when the map has another number of provinces: then the reader itself says what is wrong.
+priv fn compared_list(game: u64) -> Option<engine.memory.List> needs { engine.memory.Game } {
+    let map = engine.memory.Object<engine.world.GameState> { address: game }.list(engine.world.GameState.PROVINCES, 8)
+    let list = list_of(game)
+    if list is .Some(all) && map is .Some(own) && all.count == own.count && all.count >= 2 { list } else { .None }
+}
+priv fn take_stretch(mut log: collector.raw.Log, list: engine.memory.List, first: u64) needs { engine.memory.Memory } {
+    let count = std.num.min(list.count - first.to_u32(), engine.production.SUPPLY_STRETCH)
+    let _ = log.take(list.data + first * engine.production.ProvinceSupplyData.STRIDE, engine.production.ProvinceSupplyData.stretch_bytes(count), PROVINCES)
 }
 priv fn copy_provinces(mut log: collector.raw.Log, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     log.start()
@@ -86,9 +150,7 @@ priv fn read_homebases(mut found: collector.economy.Found<engine.raids.ForeignHo
 
 /// The provinces are read out of the copy. A row is made only for one that differs from the hour before.
 pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> SupplyTables needs { collector.core.Afterwards } {
-    supply.log.prepare()
-    decode_provinces(mut supply.provinces, supply.log, at.game, mut supply.withheld)
-    let provinces = supply.tell_provinces(stretch.at(.ProvinceSupply, at.hour))
+    let provinces = supply.tell_all_provinces(at.game, stretch.at(.ProvinceSupply, at.hour))
     if !record.tables.Table.HubMotorization.should_walk(at.hour, at.is_forced) { return SupplyTables { provinces, hubs: .NotRead, disrupted: .NotRead, homebases: .NotRead } }
     SupplyTables {
         provinces
@@ -100,6 +162,48 @@ pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: col
         }
         homebases: tell_homebases(mut supply.held_homebases, stretch.at(.ForeignHomebases, at.hour), supply.homebases, supply.sources)
     }
+}
+priv fn Supply.tell_all_provinces(mut supply: Supply, game: u64, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.land.ProvinceSupplyRow> needs { collector.core.Afterwards } {
+    if std.mem.replace(mut supply.others, .None) is .Some(others) {
+        if supply.held_provinces.stands(moment) && supply.told_provinces.len() + 1 == (if supply.list is .Some(all) { all.count.to_u64() } else { 0 }) { return supply.tell_stretches(moment, others) }
+        // The recording hasn't got the hour before, and the picture has all of this one.
+        if supply.bring_all() is .Ok(_) { return supply.tell_provinces(moment) }
+        supply.forget_stretches()
+        return supply.held_provinces.missed(.ProvinceSupply, moment, true, "province supply rows unreadable")
+    }
+    supply.log.prepare()
+    decode_provinces(mut supply.provinces, supply.log, game, mut supply.withheld)
+    supply.tell_provinces(moment)
+}
+/// Every province out of the picture.
+priv fn Supply.bring_all(mut supply: Supply) -> Result<(), engine.memory.Refused> {
+    supply.provinces.rows.clear()
+    let count = if supply.list is .Some(all) { all.count } else { 1u32 }
+    let first: u32 = 1
+    while first < count {
+        let .Ok(bytes) = try supply.stretches.bytes(first.to_u64()) else { return .Err(engine.memory.Refused { why: "province supply rows unreadable" }) }
+        for i in 0..std.num.min(count - first, engine.production.SUPPLY_STRETCH).to_u64() { supply.provinces.rows.push(engine.production.ProvinceSupplyData.word_at(bytes, i)) }
+        first += engine.production.SUPPLY_STRETCH
+    }
+    supply.provinces.end = .Rows(supply.provinces.rows.len())
+    .Ok(())
+}
+/// Only these stretches differ, and in them only the provinces whose word is another one get a row.
+priv fn Supply.tell_stretches(mut supply: Supply, moment: collector.projection.Moment, others: [u64]) -> collector.projection.Told<record.tables.domains.land.ProvinceSupplyRow> {
+    let rows: Vec<record.tables.domains.land.ProvinceSupplyRow> = []
+    let covers: Vec<collector.projection.Range> = []
+    for first in others {
+        let .Ok(bytes) = try supply.stretches.bytes(first) else { continue }
+        for i in 0..std.num.min(supply.told_provinces.len() + 1 - first, engine.production.SUPPLY_STRETCH.to_u64()) {
+            let word = engine.production.ProvinceSupplyData.word_at(bytes, i)
+            let province = first + i
+            if supply.told_provinces[province - 1] == word { continue }
+            supply.told_provinces[province - 1] = word
+            rows.push(province_row(province.to_u32(), word))
+            covers.push(collector.projection.Range.one(uint.U128.from_u64(province)))
+        }
+    }
+    supply.held_provinces.tell(moment, covers, move rows)
 }
 priv fn decode_provinces(mut found: collector.economy.Found<u64>, log: collector.raw.Log, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Afterwards } {
     found.rows.clear()
@@ -141,6 +245,7 @@ priv fn tell_homebases(mut held: collector.projection.Held<HomebaseNote>, moment
 }
 pub fn Supply.settled(mut supply: Supply) { }
 pub fn Supply.forget(mut supply: Supply) {
+    supply.forget_stretches()
     supply.held_provinces.forget()
     supply.held_hubs.forget()
     supply.held_disrupted.forget()

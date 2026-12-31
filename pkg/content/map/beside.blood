@@ -1,0 +1,90 @@
+/// Which provinces lie beside which, for thirteen thousand of them, as tables that lie in the kept file of the ways (`province_graph.WaysMade`): no list of its own for each province, and a second owner takes no memory.
+namespace content.map.province_graph
+
+@derive(Eq, content.kept.Keep)
+pub struct Neighbours { priv held: content.kept.Held }
+/// The tables: by number of a province where its ways begin and end, `NO_TABLE` for one without a list; where each way leads; how long it is, `NO_LENGTH` for one that could not be measured; and by
+/// number where the provinces that touch it in the picture begin and end, and these.
+priv const SPANS: u64 = 0
+priv const TARGETS: u64 = 1
+priv const LENGTHS: u64 = 2
+priv const TOUCH_SPANS: u64 = 3
+priv const TOUCHES: u64 = 4
+priv const NO_TABLE: u32 = std.u32.MAX
+priv const NO_LENGTH: u64 = 1 << 63
+
+/// `touching` by number of the province.
+pub fn Neighbours.of(edges: std.BTreeMap<u32, Vec<(u32, Option<i64>)>>, touching: [Vec<u32>]) -> Neighbours {
+    let spans: Vec<u32> = []
+    let targets: Vec<u32> = []
+    let lengths = std.bytes.Bytes.new()
+    edges.for_each { from, ways =>
+        while spans.len() < from.to_u64() * 2 { spans.push(NO_TABLE) }
+        spans.push(targets.len().to_u32())
+        for way in ways {
+            targets.push(way.0)
+            lengths.push_u64_le(if way.1 is .Some(length) { length.to_u64() } else { NO_LENGTH })
+        }
+        spans.push(targets.len().to_u32())
+    }
+    let touch_spans: Vec<u32> = []
+    let touches: Vec<u32> = []
+    for own in touching {
+        touch_spans.push(touches.len().to_u32())
+        for other in own { touches.push(other) }
+        touch_spans.push(touches.len().to_u32())
+    }
+    let file = content.kept.FlatBuilder.new()
+    let _ = file.numbers(spans)
+    let _ = file.numbers(targets)
+    let _ = file.bytes(lengths.view_of())
+    let _ = file.numbers(touch_spans)
+    let _ = file.numbers(touches)
+    Neighbours { held: content.kept.Held.of(file.finish()) }
+}
+impl std.Default for Neighbours { fn default() -> Neighbours { Neighbours.of(std.BTreeMap.new(), []) } }
+pub fn Neighbours.twin(own: Neighbours) -> Neighbours needs { sys.files.Native } { Neighbours { held: own.held.twin() } }
+fn Neighbours.lift(mut own: Neighbours) -> content.kept.Held { std.mem.replace(mut own.held, content.kept.Held.nothing()) }
+fn Neighbours.lay(mut own: Neighbours, move held: content.kept.Held) { own.held = held }
+
+/// The ways out of one province.
+@derive(Copy)
+pub struct Beside { priv targets: content.kept.Numbers, priv lengths: [u8], priv from: u64, priv count: u64 }
+@inline
+pub fn Beside.len(own: Beside) -> u64 { own.count }
+@inline
+pub fn Beside.at(own: Beside, at: u64) -> (u32, Option<i64>) {
+    assert at < own.count
+    let length = std.bytes.load_u64_le(own.lengths, (own.from + at) * 8)
+    (own.targets.at(own.from + at), if length == NO_LENGTH { .None } else { .Some(length.to_i64()) })
+}
+/// None for a province that has no list.
+pub fn Neighbours.get_view(own: Neighbours, province: u32) -> Option<Beside> from { own } {
+    let tables = own.held.tables()
+    let spans = tables.numbers(SPANS)
+    let at = province.to_u64() * 2
+    if at >= spans.len() || spans.at(at) == NO_TABLE { return .None }
+    let from = spans.at(at).to_u64()
+    .Some(Beside { targets: tables.numbers(TARGETS), lengths: tables.bytes(LENGTHS), from, count: spans.at(at + 1).to_u64() - from })
+}
+pub fn Neighbours.contains(own: Neighbours, province: u32) -> bool { own.get_view(province) is .Some(_) }
+/// By rising numbers.
+pub fn Neighbours.for_each(own: Neighbours, visit: (u32, Beside) -> ()) {
+    for province in 0..own.held.tables().numbers(SPANS).len() / 2 { if own.get_view(province.to_u32()) is .Some(beside) { visit(province.to_u32(), beside) } }
+}
+/// Those that touch it in the picture, in the order in which they meet, without what the file of straits adds.
+pub fn Neighbours.touching(own: Neighbours, province: u32) -> Vec<u32> {
+    let tables = own.held.tables()
+    let (spans, touches) = (tables.numbers(TOUCH_SPANS), tables.numbers(TOUCHES))
+    let at = province.to_u64() * 2
+    if at >= spans.len() { return [] }
+    [touches.at(place) for place in spans.at(at).to_u64()..spans.at(at + 1).to_u64()]
+}
+/// The same with other lists, made anew as a whole.
+pub fn Neighbours.change(mut own: Neighbours, f: (mut std.BTreeMap<u32, Vec<(u32, Option<i64>)>>) -> ()) {
+    let lists: std.BTreeMap<u32, Vec<(u32, Option<i64>)>> = std.BTreeMap.new()
+    own.for_each { from, beside => lists.insert(from, [beside.at(at) for at in 0..beside.len()]) }
+    f(mut lists)
+    let touching = [own.touching(at.to_u32()) for at in 0..own.held.tables().numbers(TOUCH_SPANS).len() / 2]
+    own = Neighbours.of(lists, touching)
+}

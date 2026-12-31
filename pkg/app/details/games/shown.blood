@@ -68,6 +68,8 @@ priv fn GameHeld.refuse(mut g: GameHeld, why: map.windows.host.Unshown, desk: De
     g.is_waiting = named is .Ok(.Waits)
     g.is_unnamed = named is .Err(_)
 }
+/// Why a press could not be answered. It is said outside the panel, for the game has no such words.
+fn GameHeld.tell_refused(mut g: GameHeld, why: str) { g.unsaid.push(("Game Window", why.clone(), .Some(g.state.hour))) }
 /// What a person should hear about the window that has come: lines that the one before did not have, and what is not shown for want of recorded values.
 priv fn GameHeld.report(mut g: GameHeld) {
     let lines: Vec<str> = []

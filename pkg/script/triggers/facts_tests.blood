@@ -93,7 +93,7 @@ test "facts characters reads advisors from common/characters and recorded scope 
         mount.words = sample_words()
         defer { let _ = (move mount).close() }
         let facts = Facts.read(mount.layers(), ReadBefore {}, .Ok([]))?
-        assert facts.characters() is .Ok(chars) && chars.advisor("hero_advisor") is .Ok(.Some(_))
+        assert facts.characters() is .Ok(chars) && (try chars.advisor("hero_advisor")) is .Ok(.Some(_))
 
         let world = sample_world()
         let notes = Notes.new()

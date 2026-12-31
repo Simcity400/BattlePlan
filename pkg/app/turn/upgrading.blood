@@ -1,0 +1,79 @@
+/// Brings one recording to the format of today, beside the frames, and tells how far that is.
+namespace app.turn
+
+/// So often the bar moves, in nanoseconds.
+priv const TELLS_EVERY: u64 = 200_000_000
+priv fn megabytes(bytes: u64) -> str { "${std.num.max((bytes + 999_999) / 1_000_000, 1)} MB" }
+/// What the user reads when it did not go. Nothing when he stopped it himself.
+pub fn why_not_upgraded(why: publish.live.NotUpgraded) -> Option<str> {
+    .Some(match why {
+        .Stopped => return .None
+        .NoRoom { needed, .. } => "Needs ${megabytes(needed)} free"
+        .InUse => "In use, try again later"
+        .Changed => "File changed, try again"
+        .ReadOnly => "File is read-only"
+        .Unfinished => "Its last session never ended. Record this campaign once more, then update it."
+        .Refused(refused) => refused.text()
+        .Failed { why: own } => own.clone()
+    })
+}
+/// How a file stands, for the list.
+fn format_of(standing: Option<record.file.FormatStanding>, bytes: u64) -> settings.library.Format {
+    let .Some(own) = standing else { return .Unknown }
+    match own {
+        .UpToDate => .UpToDate
+        .TooOld { .. } => .TooOld
+        .Newer { .. } => .Newer
+        .Older { format } => {
+            if !publish.live.can_upgrade(format) { return .TooOld }
+            if record.write.UPGRADE_RECORDINGS { .Upgradable(settings.library.OfSize { bytes }) } else { .Older }
+        }
+    }
+}
+/// Bytes in a second before this computer has upgraded anything. It was measured on sixteen threads; four take twice as long, not four times.
+fn guessed_speed(threads: u64) -> u64 { publish.live.FIRST_SPEED * (std.num.clamp(threads, 1, 16) + 6) / 22 }
+
+/// Upgrades the file at `path` on a task of its own and calls `tell` with the bytes done, all bytes and the milliseconds until it has ended. `is_stopped` is asked before it begins, as often as that, and right before the new file takes the name.
+pub fn upgrade_telling(path: str, is_stopped: () -> bool, tell: (u64, u64, u64) -> ()) -> (Result<publish.live.Upgraded, publish.live.NotUpgraded>, u64) needs { publish.Outside } {
+    if !record.write.UPGRADE_RECORDINGS { return (.Err(.Failed { why: "Recording updates are disabled in this build. Open the recording as it is." }), 0) }
+    upgrade_now(path, is_stopped, tell)
+}
+fn upgrade_now(path: str, is_stopped: () -> bool, tell: (u64, u64, u64) -> ()) -> (Result<publish.live.Upgraded, publish.live.NotUpgraded>, u64) needs { publish.Outside } {
+    let (told, own, began) = (record.write.Progress.new(), record.write.Stop.new(), std.sys.Clock.now())
+    let ended = std.sync.Channel.unbounded<Result<publish.live.Upgraded, publish.live.NotUpgraded>>()
+    let result = scope {
+        let working = fork {
+            let done = try publish.live.upgrade(path, told, own, is_stopped)
+            let _ = ended.send(move done)
+        }
+        let heard = end_of(ended, told, own, began, is_stopped, tell)
+        std.tasks.Task.join_ok(move working)
+        heard
+    }
+    ended.release()
+    (move result, (std.sys.Clock.now() - began) / 1_000_000)
+}
+/// Waits for the end and tells how far it is until then.
+priv fn end_of(ended: std.sync.Channel<Result<publish.live.Upgraded, publish.live.NotUpgraded>>, told: record.write.Progress, own: record.write.Stop, began: u64, is_stopped: () -> bool, tell: (u64, u64, u64) -> ()) -> Result<publish.live.Upgraded, publish.live.NotUpgraded> needs { std.sys.Clock } {
+    loop {
+        match ended.recv_timeout(TELLS_EVERY) {
+            .Ok(done) => return done.clone()
+            .Err(.Closed) => return .Err(.Stopped)
+            .Err(.Timeout) => {
+                if is_stopped() { own.ask() }
+                tell(told.done(), told.of(), (std.sys.Clock.now() - began) / 1_000_000)
+            }
+        }
+    }
+}
+/// The app's job. Returns the new file, for what is worked out behind it.
+fn upgrade_one(run: settings.library.RunUpgrade, stop: record.write.Stop, is_stopped: () -> bool, inbox: Inbox) -> Option<publish.live.Upgraded> needs { publish.Outside } {
+    let token = run.token
+    let (done, ms) = upgrade_telling(run.path.text, { => stop.is_asked() || is_stopped() }, { done, of, so_far => inbox.put(.Events([.Upgrades(.Told(settings.library.UpgradeTold { token, done, of, ms: so_far }))])) })
+    let result: settings.library.UpgradeResult = match done {
+        .Ok(file) => .Upgraded(settings.library.UpgradedFile { bytes: file.before, ms })
+        .Err(why) => if why_not_upgraded(why) is .Some(words) { .Failed(words) } else { .Stopped }
+    }
+    inbox.put(.Events([.Upgrades(.Done(settings.library.UpgradeDone { token, result }))]))
+    if done is .Ok(file) { .Some(file) } else { .None }
+}

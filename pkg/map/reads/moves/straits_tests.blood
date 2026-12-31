@@ -22,3 +22,37 @@ test "an hour is known only once somebody has asked the rules for it that nobody
     verdicts.runs.push(RunVerdicts { run: 2, first: 20, last: 20, is_whole: false, tracks: [[Since { hour: 20, told: 3 }]] })
     assert !verdicts.wants_hour(there) && verdicts.stands(there) == 5
 }
+
+/// Three countries and two rules: what two of the countries are told of the first rule is one story.
+priv fn stood() -> StraitVerdicts {
+    let shared = [Since { hour: 10, told: 3 }, Since { hour: 25, told: 0 }]
+    StraitVerdicts.of_run([3, 8, 900], 2, ["a table is missing"], RunVerdicts {
+        run: 2, first: 10, last: 40, is_whole: true
+        tracks: [shared.to_vec(), [Since { hour: 10, told: 5 }], shared.to_vec(), [Since { hour: 10, told: NOT_FOLLOWED }], [Since { hour: 12, told: 1 }, Since { hour: 40, told: 2 }], []]
+    })
+}
+
+test "how straits stood in a session comes back whole from its bytes, and says as before what nobody can follow" {
+    let verdicts = stood()
+    let .Some(bytes) = verdicts.bytes(2, 10, 40) else { assert false; return }
+    let back = StraitVerdicts.of_bytes(bytes, 2, 10, 40)?
+    for hour in 9..42i32 { for rule in 0..3u64 { for country in [3u32, 8, 900, 5] {
+        let at = record.file.RunHour { run: 2, hour }
+        assert (try back.verdict(rule, country, at)) == (try verdicts.verdict(rule, country, at))
+    } } }
+    assert back.wants_hour(record.file.RunHour { run: 2, hour: 20 }) && back.covers([3, 900]) && back.bytes(2, 10, 40) == .Some(bytes)
+    assert verdicts.bytes(2, 10, 41) is .None && verdicts.bytes(1, 10, 40) is .None
+}
+
+test "damaged bytes of straits are refused or tell other standings, and never end the program" {
+    let .Some(bytes) = stood().bytes(2, 10, 40) else { assert false; return }
+    for length in 0..bytes.len() { assert (try StraitVerdicts.of_bytes(bytes[..length], 2, 10, 40)) is .Err(_) }
+    for at in 0..bytes.len() {
+        for value in [0u8, 1, 2, 7, 127, 128, 255] {
+            let hurt = bytes.clone()
+            hurt[at] = value
+            let .Ok(told) = (try StraitVerdicts.of_bytes(hurt, 2, 10, 40)) else { continue }
+            for hour in [10i32, 25, 40] { for rule in 0..2u64 { for country in [3u32, 8, 900] { let _ = try told.verdict(rule, country, record.file.RunHour { run: 2, hour }) } } }
+        }
+    }
+}

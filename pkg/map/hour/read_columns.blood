@@ -9,8 +9,10 @@ pub fn read_columns(on: record.file.Recording, kept: record.hour.Kept, history: 
 /// What is read for an hour, one piece beside the others.
 @derive(Copy)
 enum Piece {
-    /// The cells of all tables that are no logs.
+    /// The cells of all tables that are no logs, but for what lies as pages.
     States
+    /// The columns that do.
+    Pages
     /// The log with this place among those that are asked.
     Log(u64)
     /// The recorder's notes of the run at this place. In a long run they take longer than all keys.
@@ -24,6 +26,7 @@ enum Piece {
 priv enum PieceRead {
     Looks(Vec<Result<record.file.Plane, str>>, record.file.Unpacked)
     States(Vec<record.hour.Planes>, record.file.Unpacked)
+    Pages(Vec<PageColumn>)
     Log(u64, record.hour.LogAt)
     Notes(u64, Result<Option<record.hour.ReadMarks>, record.file.Refused>)
     Keys(u64, RowsNews)
@@ -57,9 +60,12 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
     let (logs, states): (Vec<u64>, Vec<u64>) = ([], [])
     for i in 0..asked.len() { if is_log(on, moment, out.tables[asked[i].table].table) { logs.push(i) } else { states.push(i) } }
     let chapter = history.chapter_at(moment.at)
-    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: out.tables[asked[i].table].table, fields: asked[i].fields.clone(), rows: rows_at(history, chapter, moment.at.run, out.tables[asked[i].table].table) } for i in states]
+    let paged = pages_asked(on, moment, history, chapter, out, asked, states)
+    let left = paged.left_by(asked, states, paged.is_page)
+    let wishes = wishes_of(left, out.tables, history, chapter, moment.at.run)
     let log_tables: Vec<record.file.TableId> = [out.tables[asked[i].table].table for i in logs]
     let pieces = lacks.to_vec()
+    if !paged.wishes.is_empty() { pieces.push(.Pages) }
     if !wishes.is_empty() { pieces.push(.States) }
     for i in 0..logs.len() { pieces.push(.Log(i)) }
     if !looks.is_empty() {
@@ -68,19 +74,20 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
     let lately = std.mem.replace(mut out.lately, .None)
     let shelf: Option<view record.file.Shelf> = if lately is .Some(own) { .Some(own) } else { .None }
     let tables: view Vec<TableHour> = out.tables
-    let read = std.tasks.par_map_dynamic(pieces, 1) { piece => if piece is .Looks(run) && history.looks is .Some(rules) { read_looks(on, run, moment.at.hour, looks, rules, shelf) } else { read_piece(on, kept, moment, wishes, log_tables, tables, shelf, piece) } }
+    let read = std.tasks.par_map_dynamic(pieces, 1) { piece =>
+        if piece is .Looks(run) && history.looks is .Some(rules) { read_looks(on, run, moment.at.hour, looks, rules, shelf) } else if piece is .Pages { PieceRead.Pages(read_pages(on, moment, paged.wishes, paged.rows)) } else if piece is .States { read_states(on, kept, moment, wishes, shelf) } else { read_piece(on, moment, log_tables, tables, piece) }
+    }
+    let (pages, has_come): (Vec<PageColumn>, Vec<bool>) = ([], Vec.filled(out.columns.len(), false))
     let unpacked = record.file.Unpacked.nothing()
     for one in move read {
         match move one {
             .States(planes, told) => {
                 unpacked.join(move told)
-                let next: u64 = 0
-                for table in move planes {
-                    let i = states[next]
-                    next += 1
-                    if chapter is .Some(at) && history.rows.listed_in(out.tables[asked[i].table].table, at, moment.at.run) is .Some(rows) { put_in_order(mut table, rows) }
-                    out.take_planes(on, asked[i].table, asked[i].places, moment, move table)
-                }
+                out.take_tables(on, history, chapter, moment, left, move planes)
+            }
+            .Pages(own) => {
+                for page in own { has_come[page.at] = true }
+                pages = own
             }
             .Log(at, log) => out.take_log(on, asked[logs[at]].table, asked[logs[at]].places, moment, move log)
             .Notes(at, notes) => {
@@ -106,10 +113,135 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
             }
         }
     }
+    // A page that couldn't be read is asked for as ever, which says why.
+    let refused = paged.refused(asked, states, has_come)
+    if !refused.is_empty() {
+        let (planes, told) = record.hour.read_near(on, kept, wishes_of(refused, out.tables, history, chapter, moment.at.run), [moment.at], .None)
+        let _ = told
+        out.take_tables(on, history, chapter, moment, refused, move planes)
+    }
+    out.take_paged(on, history, chapter, moment, asked, states, paged, has_come, move pages)
     if move lately is .Some(own) {
         own.follow(move unpacked)
         out.lately = .Some(move own)
     }
+}
+
+/// The columns whose tables may lie as pages, with the numbers of those, and the pages among them (`wishes`; `is_page` by the number of the column). By the number of a table its rows, and whether it is one of these.
+priv struct PagesAsked { columns: Vec<(u64, u64)>, wishes: Vec<PageWish>, is_page: Vec<bool>, rows: Vec<PageRows>, is_fit: Vec<bool> }
+priv fn pages_asked(on: record.file.Recording, moment: Moment, history: History, chapter: Option<u64>, out: HourColumns, asked: [TableAsked], states: [u64]) -> PagesAsked needs { record.file.Reading, std.tasks.Tasks } {
+    let made = PagesAsked { columns: [], wishes: [], is_page: Vec.filled(out.columns.len(), false), rows: [], is_fit: Vec.filled(out.tables.len(), false) }
+    let .Some(run) = on.run(moment.at.run) else { return made }
+    if out.leaves_pages { return made }
+    for i in states {
+        let table = asked[i].table
+        let .Some(held) = run.directory.table(out.tables[table].table) else { continue }
+        let (standing, _) = record.hour.standing_of(run, held, moment.at.hour)
+        // One that somebody has found damaged is refused as a whole.
+        if standing != .Complete || out.tables[table].is_read && out.tables[table].standing != .Complete || changed_kind(held) is .Some(_) || held.column(.Alive) is .None { continue }
+        made.is_fit[table] = true
+        if !out.columns[out.tables[table].from].is_read { made.columns.push((out.tables[table].from, table)) }
+        for at in asked[i].places { if held.column(out.columns[at].column.field) is .Some(_) { made.columns.push((at, table)) } }
+    }
+    made.wishes = find_pages(on, moment, out.tables, out.columns, made.columns)
+    if made.wishes.is_empty() { return made }
+    for wish in made.wishes { made.is_page[wish.at] = true }
+    let (tables, is_fit): (view Vec<TableHour>, view Vec<bool>) = (out.tables, made.is_fit)
+    let places: Vec<u64> = [place for place in 0..tables.len()]
+    let rows = std.tasks.par_map_dynamic(places, TABLES_A_LIST) { place => if is_fit[place] { page_rows(run.directory, history, chapter, moment.at.run, tables[place]) } else { PageRows { rows: 0, least: 0, listed: .None } } }
+    made.rows = rows
+    made
+}
+
+/// The tables of `states` that lack something beside the columns that have come, with what they lack.
+priv fn PagesAsked.left_by(paged: PagesAsked, asked: [TableAsked], states: [u64], has_come: [bool]) -> Vec<TableAsked> {
+    let is_whole = paged.is_fit.clone()
+    for (at, table) in paged.columns { if !has_come[at] { is_whole[table] = false } }
+    let left: Vec<TableAsked> = []
+    for i in states {
+        let table = asked[i].table
+        if is_whole[table] { continue }
+        let one = TableAsked { table, fields: [], places: [] }
+        for k in 0..asked[i].places.len() {
+            if has_come[asked[i].places[k]] { continue }
+            one.fields.push(asked[i].fields[k])
+            one.places.push(asked[i].places[k])
+        }
+        left.push(one)
+    }
+    left
+}
+
+/// The tables of the pages that did not come, with these columns.
+priv fn PagesAsked.refused(paged: PagesAsked, asked: [TableAsked], states: [u64], has_come: [bool]) -> Vec<TableAsked> {
+    let is_refused: Vec<bool> = Vec.filled(paged.is_fit.len(), false)
+    let is_there: Vec<bool> = Vec.filled(has_come.len(), true)
+    for wish in paged.wishes {
+        if has_come[wish.at] { continue }
+        is_refused[wish.table] = true
+        is_there[wish.at] = false
+    }
+    let out: Vec<TableAsked> = []
+    for i in states {
+        if !is_refused[asked[i].table] { continue }
+        let one = TableAsked { table: asked[i].table, fields: [], places: [] }
+        for k in 0..asked[i].places.len() {
+            if is_there[asked[i].places[k]] { continue }
+            one.fields.push(asked[i].fields[k])
+            one.places.push(asked[i].places[k])
+        }
+        out.push(one)
+    }
+    out
+}
+
+priv fn wishes_of(asked: [TableAsked], tables: Vec<TableHour>, history: History, chapter: Option<u64>, run: u32) -> Vec<record.hour.Wish> { [record.hour.Wish { table: tables[one.table].table, fields: one.fields.clone(), rows: rows_at(history, chapter, run, tables[one.table].table) } for one in asked] }
+
+priv fn read_states(on: record.file.Recording, kept: record.hour.Kept, moment: Moment, wishes: [record.hour.Wish], shelf: Option<view record.file.Shelf>) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
+    let (planes, told) = record.hour.read_near(on, kept, wishes, [moment.at], shelf)
+    .States(planes, told)
+}
+
+/// Takes the planes that were read for these tables, one behind the other.
+priv fn HourColumns.take_tables(mut out: HourColumns, on: record.file.Recording, history: History, chapter: Option<u64>, moment: Moment, asked: [TableAsked], move planes: Vec<record.hour.Planes>) {
+    let next: u64 = 0
+    for table in move planes {
+        let one: view TableAsked = asked[next]
+        next += 1
+        if chapter is .Some(at) && history.rows.listed_in(out.tables[one.table].table, at, moment.at.run) is .Some(rows) { put_in_order(mut table, rows) }
+        out.take_planes(on, one.table, one.places, moment, move table)
+    }
+}
+
+/// Takes the pages, once it is known how the tables stand of which something else was read.
+priv fn HourColumns.take_paged(mut out: HourColumns, on: record.file.Recording, history: History, chapter: Option<u64>, moment: Moment, asked: [TableAsked], states: [u64], paged: PagesAsked, has_come: [bool], move pages: Vec<PageColumn>) {
+    // Without any page nobody counted the rows, but a table of which only columns are left that the run doesn't have still waits for its answer.
+    let has_pages = !paged.wishes.is_empty()
+    let is_whole = paged.is_fit.clone()
+    for (at, table) in paged.columns { if !has_come[at] { is_whole[table] = false } }
+    for i in states {
+        let table = asked[i].table
+        if !paged.is_fit[table] { continue }
+        if has_pages && (chapter is .None || !history.rows.has(out.tables[table].table)) {
+            out.tables[table].count = paged.rows[table].rows
+            out.tables[table].counted_in = .None
+        }
+        if !is_whole[table] { continue }
+        if !out.tables[table].is_read {
+            out.stand(on, table, moment, .Complete)
+            out.columns[out.tables[table].from + 1].take(Option.None)
+        }
+        // The run does not declare the others.
+        for at in asked[i].places { if !has_come[at] { out.columns[at].take(Option.None) } }
+    }
+    for own in move pages { out.take_page(moment, own) }
+}
+priv const TABLES_A_LIST: u64 = 8
+priv fn page_rows(directory: record.file.RunDirectory, history: History, chapter: Option<u64>, run: u32, table: TableHour) -> PageRows {
+    let rows = if directory.table(table.table) is .Some(held) { held.rows() } else { 0 }
+    let .Some(place) = chapter else { return PageRows { rows, least: 0, listed: .None } }
+    if !history.rows.has(table.table) { return PageRows { rows, least: 0, listed: .None } }
+    PageRows { rows, least: table.count, listed: history.rows.listed_in(table.table, place, run) }
 }
 
 priv fn read_looks(on: record.file.Recording, run: u64, hour: i32, looks: [record.looks.Look], rules: record.looks.Rules, lately: Option<view record.file.Shelf>) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
@@ -118,16 +250,12 @@ priv fn read_looks(on: record.file.Recording, run: u64, hour: i32, looks: [recor
     .Looks(planes, unpacked)
 }
 
-priv fn read_piece(on: record.file.Recording, kept: record.hour.Kept, moment: Moment, wishes: [record.hour.Wish], logs: [record.file.TableId], tables: Vec<TableHour>, lately: Option<view record.file.Shelf>, piece: Piece) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
+priv fn read_piece(on: record.file.Recording, moment: Moment, logs: [record.file.TableId], tables: Vec<TableHour>, piece: Piece) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
     match piece {
-        .States => {
-            let (planes, unpacked) = record.hour.read_near(on, kept, wishes, [moment.at], lately)
-            .States(planes, unpacked)
-        }
         .Log(at) => .Log(at, read_log(on, logs[at], moment))
         .Notes(at) => .Notes(at, notes_of(on, at))
         .Keys { table, run } => .Keys(table, tables[table].own_rows.follow(on, on.runs.view_of()[run..run + 1]))
-        .Looks(_) => .Looks([], record.file.Unpacked.nothing())
+        .States | .Pages | .Looks(_) => .Looks([], record.file.Unpacked.nothing())
     }
 }
 
@@ -262,7 +390,7 @@ priv fn HourColumns.take_planes(mut out: HourColumns, on: record.file.Recording,
     }
 }
 
-priv fn ColumnHour.take(mut column: ColumnHour, move plane: Option<record.file.Plane>) {
+fn ColumnHour.take(mut column: ColumnHour, move plane: Option<record.file.Plane>) {
     column.is_read = true
     if move plane is .Some(cells) {
         column.form = .Plane

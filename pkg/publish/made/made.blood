@@ -44,7 +44,7 @@ priv fn write_segment(mut journal: publish.rebuilt.Rebuilding, bytes: [u8], reco
             }
             .Frame(frame) => {
                 let from = frame.place.offset + record.spool.HEADER_BYTES
-                decoder.advance(bytes[from + 1..from + frame.place.length]) catch { record.Invalid { why } => fail failed(why) }
+                decoder.take_spooled(bytes[from + 1..from + frame.place.length], frame.place.format == record.spool.ROW_FORMAT) catch { record.Invalid { why } => fail failed(why) }
                 let witness: Option<record.journal.Witness> = .None
                 if witnesses.find_index({ held => held.0 == frame.head.hour }) is .Some(at) {
                     witness = .Some(witnesses[at].1)

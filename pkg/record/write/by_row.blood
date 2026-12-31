@@ -231,7 +231,12 @@ fn ChangeRun.push_numbers_by_row(run: ChangeRun, mut out: std.bytes.Bytes) -> bo
     let sorted = run.by_row()
     // The steps say nothing of where they stood.
     sorted.places = []
-    if run.rows.len() < sorted.runs.len() * CHANGES_A_ROW || sorted.is_scattered() { return false }
+    sorted.push_numbers_run(run.after, mut out)
+}
+/// The same for changes that are in that order already.
+fn ByRow.push_numbers_run(sorted: ByRow, after: i32, mut out: std.bytes.Bytes) -> bool {
+    let count = sorted.hours.len()
+    if count < SORTED_CHANGES || count < sorted.runs.len() * CHANGES_A_ROW || sorted.is_scattered() { return false }
     let law = sorted.law()
     out.push_byte(match law.steps {
         .Once => if law.scale > 1 { BY_ROW_SCALED_ONCE } else { BY_ROW_ONCE }
@@ -247,7 +252,7 @@ fn ChangeRun.push_numbers_by_row(run: ChangeRun, mut out: std.bytes.Bytes) -> bo
         if !runs.is_empty() {
             push_row_runs(mut body, runs, chunk)
             push_flagged_marks(mut body, sorted.states_of(runs))
-            push_row_hours(mut body, runs, sorted.hours, run.after)
+            push_row_hours(mut body, runs, sorted.hours, after)
             sorted.push_numbers(mut body, runs, law)
         }
         bodies.push(ChunkBody { changes: count_of(runs), bytes: body.into_vec() })

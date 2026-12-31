@@ -347,10 +347,11 @@ pub fn lost(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.R
         if one.ended_from is .Some(from) { turns(mut held, at.hour, from) }
     }
     let ask = LossAsk { source, retention, hour: at.hour }
+    let numbers = desk.countries(tables)
     for slot in slots_with_losses(tables, found, before, sunk, at.hour, which) {
         let is_there = stands(desk, slot)
         let countries: Vec<u32> = []
-        let ids: Vec<u32> = if is_there { desk.ids_of(tables, slot) } else { [] }
+        let ids: Vec<u32> = if is_there { numbers.of(slot) } else { [] }
         for (country, has_total) in ask.countries_with_losses(tables, found, before, sunk, slot) {
             if ids.contains(country) { countries.push(country) } else if has_total && place_of_country(tables, desk, country) != .KeptFree { answer.population.unplaced += 1 }
         }

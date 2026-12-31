@@ -2,6 +2,15 @@
 /// all tables have in common.
 namespace views.shared
 
+/// Rows that could not be assigned to a country, with the recording's reason when it gives one.
+pub fn unplaced_rows(population: value.missing.Population, one: str, many: str, action: str) -> Option<str> {
+    let count = population.unplaced
+    if count == 0 { return .None }
+    let (what, verb) = if count == 1 { (one.clone(), "is") } else { (many.clone(), "are") }
+    let rows = "${value.format.grouped(count.to_u64())} $what"
+    .Some(if population.refused is .Some(why) { "${why.text()} ($rows)." } else { "$rows $verb not $action." })
+}
+
 /// A column that a table shows, by the key it has in the dataset. Its label comes from there.
 pub enum ShownColumn {
     /// With a bar behind the figure of the sorted column.

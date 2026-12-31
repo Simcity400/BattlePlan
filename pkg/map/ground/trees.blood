@@ -346,6 +346,8 @@ pub struct TreesView {
     lit_block: u32 = 0
     /// By copy the blocks of what lies in shadow, and of what casts it.
     shadowed_blocks: Vec<u32> = []
+    /// Whether the shader of trees in shadow knows that the light sees only a part of the land (`knowing_area`).
+    knows_area: bool = false
     casting_blocks: Vec<u32> = []
     shows: bool = false
     pub refusals: Vec<map.base.Refusal> = []
@@ -368,6 +370,7 @@ pub fn TreesView.open(trees: Trees, relief: map.world.Relief, opening: Opening) 
                 .Shadowed => {
                     view_.shadowed_moves = own.moves[1]
                     view_.shadowed.push(own.tied)
+                    view_.knows_area = own.knows_area
                 }
                 .Casting => view_.casting.push(own.tied)
             }
@@ -399,6 +402,7 @@ priv struct OpenedTrees {
     moves: [map.base.Moves; 2]
     by_texel: Option<str>
     reads_borders: bool
+    knows_area: bool
 }
 
 /// What the caster's block holds: a matrix, two numbers, and nothing in the rest of the places that the game writes.
@@ -415,6 +419,11 @@ priv fn made_trees(trees: Trees, relief: map.world.Relief, opening: Opening, eff
         .Casting => "treeshadow"
     }
     let (compiled, state) = technique_of(opening.making(), effect, technique)?
+    let knows_area = false
+    if which == .Shadowed && knowing_area(opening.making(), effect, technique, "In")? is .Some(own) {
+        compiled = own
+        knows_area = true
+    }
     let raster = content.gui.pdxshader.RasterizerState.new()
     let (front_face, cull) = shade.faces_of(raster)?
     let (format, depth, samples, slots) = match which {
@@ -431,7 +440,7 @@ priv fn made_trees(trees: Trees, relief: map.world.Relief, opening: Opening, eff
     let by_texel: Option<str> = if which == .Lit { shadow_by_texel(compiled, 8, technique, "tree canopy") } else { .None }
     let moves: [map.base.Moves; 2] = if which == .Casting { [map.base.NEVER_MOVES, map.base.NEVER_MOVES] } else { [map.base.moves_of(compiled, .None, .Some(13)), map.base.moves_of(compiled, .None, .None)] }
     let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, if which == .Casting { CASTING_FILLED } else { map.base.ALL_FILLED }, cubes_in(slots, relief), known, formats_of(slots, relief, formats))?
-    OpenedTrees { tied, moves, by_texel, reads_borders }
+    OpenedTrees { tied, moves, by_texel, reads_borders, knows_area }
 }
 
 /// The vertices of a form and the trees themselves.
@@ -495,7 +504,7 @@ pub fn TreesView.prepare(mut view_: TreesView, trees: Trees, seen: Seen, card: w
             view_.shadowed_blocks.push(0)
             view_.casting_blocks.push(0)
         }
-        let own = constants.add_floats(tree_block(moved_by(shadows.received, seen.copies[copy]), fade))
+        let own = constants.add_floats(tree_block(moved_by(if view_.knows_area && seen.camera.is_free() { shadows.of_area() } else { shadows.received }, seen.copies[copy]), fade))
         let cast = constants.add_floats(caster_block(moved_by(shadows.cast, seen.copies[copy])))
         if view_.shadowed_blocks[copy] != own || view_.casting_blocks[copy] != cast { changed = true }
         view_.shadowed_blocks[copy] = own

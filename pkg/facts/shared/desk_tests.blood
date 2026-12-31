@@ -46,7 +46,7 @@ test "rows are placed by the slot that their country holds, and the others are c
     let expected: Vec<(u32, u32)> = [(10, 1), (10, 3)]
     assert placed == expected && answer.population.unplaced == 2 && answer.population.refused is .Some(_)
     // The country whose tag stands in the slot, then the one that only its link leads there.
-    assert desk.ids_of(tables, 10) == [1u32, 8] && desk.slot_of_id(tables, 2) == .Some(300)
+    assert desk.countries(tables).of(10) == [1u32, 8] && desk.slot_of_id(tables, 2) == .Some(300)
     let answered = countries(tables, desk, at)
     assert [key.high for key in answered.keys] == [10u64]
 }

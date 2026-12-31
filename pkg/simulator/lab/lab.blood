@@ -59,7 +59,7 @@ pub fn Lab.open(layers: content.layers.Layers, starts: Starts, rules: Result<Vec
     let ships: Vec<simulator.loadout.Content> = [simulator.loadout.Content.read(layers, rules)?]
     let form = ships[0].form("1")
     let page = match starts {
-        .Own => layers.kept_where_sure(simulator.loadout.DOUBTED, "simulator-page", form, [simulator.loadout.KEPT], { stack => try Page.made(stack, mut ships, .Own, rules) })?
+        .Own => layers.kept_after("simulator-page", form, [simulator.loadout.KEPT], { stack => try Page.made(stack, mut ships, .Own, rules) })?
         // Two mounts have a part in it, so no single one could say whether it still holds.
         .Files(_) | .NotInstalled => Page.made(layers, mut ships, starts, rules)?
     }
@@ -71,11 +71,7 @@ pub fn Lab.open(layers: content.layers.Layers, starts: Starts, rules: Result<Vec
     (Lab { own, installed: !(starts is .NotInstalled), starts: years }, finished)
 }
 /// The game's texts in `LANGUAGE`.
-pub fn texts(layers: content.layers.Layers) -> content.texts.localisation.Localisation needs { content.Reading } fails { content.Failure } {
-    // Without visual mods they are those that the map shows in this language, and are kept under its name for them.
-    if layers.presentation().without_overlays() is .None { return content.texts.localisation.kept(layers, LANGUAGE)? }
-    layers.kept_joined("simulator-texts", "4", { stack => try content.texts.localisation.read(stack, LANGUAGE) })?
-}
+pub fn texts(layers: content.layers.Layers) -> content.texts.localisation.Localisation needs { content.Reading } fails { content.Failure } { content.texts.localisation.kept(layers, LANGUAGE)? }
 
 /// What the catalogue and the navies come to.
 @derive(content.kept.Keep)

@@ -1,0 +1,112 @@
+/// Whether an hour that was gone to by its changes says what the same hour says out of the file.
+///
+///     RECORDING GAME USER CACHE HOUR figures WAYS COUNT [PAGE ..]
+///
+///     FIGURES|page|answers held against each other: rows|charts|logs|histories|of them with something in it|that differ
+///     WRONG|what|dataset|hour|from hour
+///
+/// For each page all that its widgets ask, and beside that every row of its datasets for all countries. One side goes from hour to hour while the columns around the hour are held, as while time plays. The other is asked with nothing before it and nothing held, so
+/// everything of it comes out of the file. WAYS: hours a step, with commas, taken in turn; COUNT: how many hours.
+namespace parity_spain_pages
+
+priv fn why_of(lines: facts.kit.Lines, reading: facts.kit.Reading) -> (u8, i64, str) { match reading { .Absent => (0, 0, ""), .Value(own) => (1, own, ""), .Missing(why) => (2, 0, lines.reasons[why.to_u64()].clone()) } }
+priv fn dark_of(lines: facts.kit.Lines, light: facts.kit.Light) -> (u8, str) { match light { .Lit => (0, ""), .Gap(why) => (1, lines.reasons[why.to_u64()].clone()), .Blind(why) => (2, lines.reasons[why.to_u64()].clone()) } }
+priv fn same_cover(one: facts.kit.Lines, other: facts.kit.Lines, step: u64) -> bool {
+    let (a, b) = (one.cover(step), other.cover(step))
+    let same_dark = if a.dark is .Some(own) && b.dark is .Some(its) { dark_of(one, own) == dark_of(other, its) } else { a.dark is .None && b.dark is .None }
+    a.hours == b.hours && a.varied == b.varied && same_dark && dark_of(one, a.first) == dark_of(other, b.first) && dark_of(one, a.last) == dark_of(other, b.last)
+}
+priv fn steps_of(lines: facts.kit.Lines, key: u64) -> Vec<(u64, facts.kit.Sum)> {
+    let steps: Vec<(u64, facts.kit.Sum)> = []
+    lines.each_step(key) { at, sum, _why => steps.push((at, sum)) }
+    steps
+}
+/// Everything that a chart shows of its lines. Reasons are numbered in the order in which they were met, so they are held against each other as words.
+priv fn same_lines(one: facts.kit.Lines, other: facts.kit.Lines) -> bool {
+    if one.hour != other.hour || one.frame != other.frame || one.steps != other.steps || one.edge != other.edge || one.missing != other.missing || one.unread != other.unread { return false }
+    let keys = one.stepped()
+    if keys != other.stepped() { return false }
+    for key in keys { if steps_of(one, key) != steps_of(other, key) { return false } }
+    for step in 0..one.steps { if !same_cover(one, other, step) { return false } }
+    // A line that holds nothing in these hours may be there or not.
+    let open: Vec<u64> = [line.key for line in one.open]
+    for line in other.open { if !open.contains(line.key) { open.push(line.key) } }
+    for key in open { for hour in one.edge - 1..one.hour + 1 { if said_of(one, key, hour) != said_of(other, key, hour) { return false } } }
+    true
+}
+priv fn said_of(lines: facts.kit.Lines, key: u64, hour: i32) -> (u8, i64, str) { if lines.open.find_index({ line => line.key == key }) is .Some(at) { why_of(lines, lines.reading(at, hour)) } else { (0, 0, "") } }
+
+priv struct Tally4 { rows: u64 = 0, lines: u64 = 0, pages: u64 = 0, spans: u64 = 0, filled: u64 = 0, differ: u64 = 0 }
+priv fn Tally4.wrong(mut own: Tally4, what: str, dataset: facts.all.Dataset, at: i32, before: i32) needs { Reads } fails { Failed } {
+    own.differ += 1
+    if own.differ <= 20 { say("WRONG|$what|${dataset.descriptor().name}?${dataset.descriptor().choices}|$at|$before")? }
+}
+priv fn hold_all(mut own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, name: str, datasets: [facts.all.Dataset], hour: i32) needs { Reads } fails { Failed } {
+    let is_far = own.look_at(beside.given.line, hour)
+    if own.hold_playback(true) || is_far { let _ = made(mut own, known, beside.countries, beside.telling, beside.on, beside.given.line, name, datasets, [])? }
+}
+fn figures_told(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, on: record.file.Recording, given: Given, hour: i32, ways: [i32], count: u64, names: [str]) needs { Reads } fails { Failed } {
+    let anchor = sys.process.Anchor.now()
+    let (telling, drawing) = (campaign.content.Telling.new(), campaign.content.Telling.beside())
+    defer telling.close()
+    defer drawing.close()
+    let _ = made(mut own, known, countries, telling, on, given.line, "countries", [], [])?
+    let listed = dash.countries.Countries.of(countries.spans(own.of_line(given.line).tenures), campaign.content.without_states(on, own.held_columns(), own.lines[given.line]) catch { why => fail failed(why.text()) })
+    let beside = Beside { on, telling, drawing, countries, listed, given, meter: anchor.meter() }
+    let look = dark_look()
+    let cx = widget.core.Cx { tokens: look.tokens, styles: look.styles.view(), drawings: look.drawings }
+    let (icons, around, ticket, all_differ) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {}, 0u64, 0u64)
+    for own_page in given.catalogue.pages {
+        let name = own_page.id.text.clone()
+        if !names.is_empty() && !std.slice.any(names, { wanted => wanted == name }) { continue }
+        let placements: [settings.pages.Placement] = own_page.placements.view_of()
+        let datasets = dash.page.datasets_of(given.kinds, given.catalogue, placements, ROLE, ROLE)
+        known.read(given.files, campaign.content.parts_of(datasets), given.stop) catch { failure => fail failed(failure.why) }
+        own.want(datasets, [])
+        let tally = Tally { name: name.clone(), ticket }
+        tally.sent = [own.missing()]
+        let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, i.to_f32() * 420.0, 700.0, i.to_f32() * 420.0 + 400.0) for i in 0..placements.len()]
+        let height = placements.len().to_f32() * 420.0
+        let page = dash.page.Page.new()
+        page.show(dash.page.Shown { kinds: given.kinds, place: settings.pages.ShownPage { page: own_page.id.clone(), layout: settings.pages.LayoutId { number: 1 }, era: 0 }, catalogue: given.catalogue, role: ROLE, placements, rects, area: draw.marks.Rect.of(0.0, 0.0, 1440.0, height), height, icons, around, previews: [] }, cx)
+        let _ = settled(mut page, mut own, mut known, beside, mut tally, hour, std.time.Timer.start(), "what it asks")?
+        ticket = tally.ticket
+        let asked = page.questions(ROLE) ?? facts.all.Questions {}
+        let (questions, _) = facts.all.joined([asked, facts.all.Questions.of(datasets)])
+        let (went, at, before, told) = (facts.all.Answers.nothing(), hour, hour, Tally4 {})
+        for number in 0..count {
+            hold_all(mut own, known, beside, name, datasets, at)?
+            let line = own.lines[given.line].clone()
+            provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, countries, telling, on, line, false) } { own.answers(given.line, at, questions, mut went) catch { why => if why is .Gap(_) { } else { fail failed(why.text()) } } }
+            let _ = own.hold_playback(false)
+            let fresh = facts.all.Answers.nothing()
+            provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, countries, telling, on, line, false) } { own.answers(given.line, at, questions, mut fresh) catch { why => if why is .Gap(_) { } else { fail failed(why.text()) } } }
+            if fresh.of.len() == went.of.len() {
+                for i in 0..fresh.of.len() {
+                    told.rows += 1
+                    if !fresh.of[i].answer.keys.is_empty() { told.filled += 1 }
+                    if !went.of[i].answer.shows_the_same(fresh.of[i].answer) { told.wrong("rows", fresh.of[i].dataset, at, before)? }
+                }
+            } else if number > 0 { say("GAP|$name|$at")? }
+            for i in 0..fresh.charts.len() {
+                told.lines += 1
+                if !fresh.charts[i].lines.stepped().is_empty() { told.filled += 1 }
+                if !same_lines(went.charts[i].lines, fresh.charts[i].lines) { told.wrong("chart", fresh.charts[i].dataset, at, before)? }
+            }
+            for i in 0..fresh.pages.len() {
+                told.pages += 1
+                if !fresh.pages[i].page.answer.keys.is_empty() { told.filled += 1 }
+                if !went.pages[i].page.shows_the_same(fresh.pages[i].page) { told.wrong("log", fresh.pages[i].dataset, at, before)? }
+            }
+            for i in 0..fresh.spans.len() {
+                told.spans += 1
+                if went.spans[i].spans != fresh.spans[i].spans || went.spans[i].missing != fresh.spans[i].missing { told.wrong("history", fresh.spans[i].dataset, at, before)? }
+            }
+            before = at
+            at = std.num.min(std.num.max(at + ways[number % ways.len()], given.branch.extent.first), given.branch.extent.last)
+        }
+        all_differ += told.differ
+        say("FIGURES|$name|${told.rows}|${told.lines}|${told.pages}|${told.spans}|${told.filled}|${told.differ}")?
+    }
+    if all_differ > 0 { fail failed("an hour that was gone to by its changes says something else than the same hour out of the file") }
+}

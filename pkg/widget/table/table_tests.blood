@@ -527,6 +527,40 @@ test "a click on a row opens its design from the place that was pressed" {
         assert own.click(.Row("c0"), kit).is_empty()
     }
 }
+test "saved designs open and delete below their recorded row through sorting, including old unnamed and division copies" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        for (window, source, suffix) in [("game:equipment-designer", "design:17", ""), ("game:division-designer", "template:17", "\u{1f}2147483647\u{1f}speed=+9")] {
+            let model = countries([10, 50], HOUR)
+            let subject = "$source$suffix"
+            model.rows[0].info.detail = .Some(Detail { window: window.clone(), name: "Design", subject: subject.clone() })
+            let own = Shown.of(model, 600.0, 350.0)
+            let _ = own.draw(kit)
+            let old = widget.family.SavedDesign { id: widget.family.SavedId { at: 0, key: 333 }, window: window.clone(), role: 0, source: source.clone(), subject: subject.clone(), name: .None, hour: HOUR - 2 }
+            let saved = widget.family.SavedDesign { id: widget.family.SavedId { at: 1, key: 444 }, name: .Some("Version B"), ..old.clone() }
+            let other = widget.family.SavedDesign { role: 1, ..saved.clone() }
+            let around = widget.family.Around { designs: [old.clone(), saved.clone(), other] }
+            own.table.set_around(around)
+            let _ = own.draw(kit)
+            let rows = own.copied_model()
+            assert rows.rows.len() == 4 && rows.name(2) == "Country 0 (copy)" && rows.name(3) == "Version B"
+            assert rows.cell(3, 1) is .Blank && !rows.is_reading(3)
+            let order = Ordered.of(rows, .Some((1, .Ascending)), Map.new())
+            assert [line.row() ?? 99 for line in order.lines] == [0u64, 2, 3, 1]
+            for (row, id) in [(2u64, old.id), (3u64, saved.id)] {
+                let asked = own.click(.Row(rows.rows[row].key.clone()), kit)
+                assert asked.len() == 1 && asked[0] is .OpenDetail(open) && open.window == window && open.saved_design == .Some(id.key) && open.hour == .Some(HOUR - 2)
+                assert own.click(.Collect(rows.rows[row].key.clone()), kit) == [widget.family.Intent.DeleteDesign(id)]
+            }
+            own.table.set_around(widget.family.Around { designs: [old.clone()] })
+            let _ = own.draw(kit)
+            assert own.table.source().model.rows.len() == 3
+            own.table.set_around(widget.family.Around {})
+            let _ = own.draw(kit)
+            assert own.table.source().model.rows.len() == 2
+        }
+    }
+}
 test "the card of a row says what the columns had no room for, and what a click does" {
     provide { sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
         let kit = Kit.new()
@@ -881,6 +915,44 @@ test "a bar scale kept across hours matches one laid out from nothing when signs
         assert kl.fit() == fl.fit() && kl.scales == fl.scales && kl.scales != before_scales
     }
 }
+priv fn production_lines(hour: i32, amount: value.number.Fixed) -> Model {
+    let table = Builder.new(hour)
+    let name = table.names("name", "Line")
+    let output = table.figures("output", "Out", .Decimal1)
+    let amounts = [value.number.Fixed.integer(337), amount]
+    for i in 0..amounts.len() {
+        let line = Line.new("line$i")
+        line.put(name, Who.named("Line $i"))
+        line.amount(output, .Known(amounts[i]))
+        table.push(line)
+    }
+    built(table)
+}
+priv fn Shown.printed_outputs(mut own: Shown) -> Vec<str> {
+    let outputs: Vec<str> = []
+    for node in own.table.widget.kept.sheet.spoken() {
+        if node.said.role is .Cell && node.said.name == "Out" {
+            if node.said.value is .Some(words) { outputs.push(words.printed.clone()) }
+        }
+    }
+    outputs
+}
+test "a column of whole outputs shows tenths as soon as they occur, just like a newly opened table" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let kept = Shown.of(production_lines(HOUR, value.number.Fixed.integer(16)), 600.0, 300.0)
+        let _ = kept.draw(kit)
+        let .Ok(amount) = try value.number.Fixed.from_i64(167, 1) else { assert false; return }
+        let next = production_lines(HOUR + 1, amount)
+        kept.show(Source { model: next.clone() })
+        let _ = kept.draw(kit)
+        let fresh = Shown.of(next, 600.0, 300.0)
+        let _ = fresh.draw(kit)
+        let outputs = fresh.printed_outputs()
+        assert outputs.contains("16.7")
+        assert kept.printed_outputs() == outputs
+    }
+}
 priv fn flagged_countries(names: [str], hour: i32) -> Model {
     let table = Builder.new(hour)
     let name = table.names("name", "Country")
@@ -1177,10 +1249,12 @@ test "reordering two numeric columns redraws the sheet even when settle runs a s
         assert before_losses_x < before_gains_x
         let _ = sheet_changed(mut own)
 
-        // Reordering numeric columns makes TableState.settle reorder state.forms, triggering a second layout pass.
+        // A first row remembered from a paged table makes settle lay this unpaged table out again.
+        own.table.state.seen = .Some(0)
         own.table.state.choices.order = ["name", "gains", "losses"]
         own.table.state.revision += 1
         assert own.draw(kit)
+        assert own.table.state.seen is .None
         assert sheet_changed(mut own)
         let after_gains_x = own.at(.Head("gains"), false).x
         let after_losses_x = own.at(.Head("losses"), false).x

@@ -14,7 +14,7 @@ priv const BASE_LINES: [Line; 12] = [.Stat(0), .Stat(1), .Stat(2), .Stat(3), .St
 priv const COMBAT_LINES: [Line; 11] = [.Stat(13), .Stat(14), .Stat(15), .Stat(16), .Stat(17), .Stat(18), .Stat(19), .Stat(20), .Stat(21), .Stat(22), .Width]
 priv const COST_LINES: [Line; 4] = [.Manpower, .Training, .Stat(23), .Stat(24)]
 /// The four beside the name: hardness, organisation, strength and speed.
-priv const HEADLINES: [(str, u64); 4] = [("hardness_stat/stat_text", 12), ("org_stat/stat_text", 2), ("strength_stat/stat_text", 1), ("speed_stat/stat_text", 0)]
+priv const HEADLINES: [(str, u64); 4] = [("hardness_stat", 12), ("org_stat", 2), ("strength_stat", 1), ("speed_stat", 0)]
 fn Line.label_key(line: Line) -> str { match line { .Stat(at) => facts.land.DESIGNER_STATS[at].label_key.clone(), .Width => "DESIGNER_COMBATWIDTH", .Manpower => "DESIGNER_MANPOWER", .Training => "DESIGNER_TRAINING_TIME" } }
 
 /// What the window writes of a template. A list by the place in `DESIGNER_STATS` where it says so.
@@ -25,7 +25,7 @@ struct Stats {
     raws: Vec<Option<i64>>
     /// By place: the arrow behind a figure that is another one than recorded.
     arrows: Vec<str>
-    width: Result<str, str>
+    width: Result<i64, str>
     width_arrow: str
     /// Texts, because what is not sure is left out with a reason.
     manpower: Result<i64, str>
@@ -52,7 +52,7 @@ fn Stats.recorded(shown: facts.land.TemplateShown, hour: i32, template: Template
         texts.push(own)
     }
     Stats {
-        texts, raws: raws_of(figures), arrows: no_arrows(), width: match template.width { .Ok(raw) => .Ok(one_decimal(raw)), .Err(why) => .Err(why.clone()) }, width_arrow: "", manpower: setting_of(template, { own => own.total_manpower.to_i64() })
+        texts, raws: raws_of(figures), arrows: no_arrows(), width: template.width.clone(), width_arrow: "", manpower: setting_of(template, { own => own.total_manpower.to_i64() })
         training: setting_of(template, { own => own.training_time.to_i64() }), command_power: setting_of(template, { own => own.command_power_cost }), changes: [.None, .None]
     }
 }
@@ -70,7 +70,7 @@ fn Stats.changed(given: DivisionGiven, template: Template, figures: Result<facts
         .Ok(own) => {
             stats.texts = own.shown()
             stats.raws = raws_of(.Some(own))
-            stats.width = .Ok(one_decimal(own.width))
+            stats.width = .Ok(own.width)
             if before is .Some(old) { stats.mark(given.content.words, own.width.wrapping_sub(old.width), raws_of(before)) }
         }
     }
@@ -107,7 +107,7 @@ priv fn Stats.line_text(stats: Stats, texts: content.texts.localisation.Localisa
     match line {
         .Manpower => numbered(stats.manpower)
         .Training => numbered(stats.training)
-        .Width => match stats.width { .Ok(own) => .Ok("$own${stats.width_arrow}"), .Err(why) => .Err(why.clone()) }
+        .Width => match stats.width { .Ok(own) => .Ok("${one_decimal(own)}${stats.width_arrow}"), .Err(why) => .Err(why.clone()) }
         .Stat(at) => {
             let own = stats.text_at(texts, at, false)?
             .Ok("$own${stats.arrows[at]}")
@@ -115,11 +115,39 @@ priv fn Stats.line_text(stats: Stats, texts: content.texts.localisation.Localisa
     }
 }
 
+fn headline_hover(texts: content.texts.localisation.Localisation, at: u64, raw: Option<i64>) -> map.windows.host.Hover {
+    let key = facts.land.DESIGNER_STATS[at].label_key
+    let name = label_of(texts, key)
+    let description = map.windows.host.Hover {
+        title: coloured("Y", name)
+        body: map.windows.equipment.stat_text(texts, "${key}_DESC", .None)
+    }
+    if at != 12 { return description }
+    let hover = map.windows.host.Hover { title: header(texts, name), later: description.line() }
+    if raw is .Some(hardness) {
+        let hard = filled_text(texts, "STAT_VALUE", [("VALUE", .Fixed5(hardness))])
+        let soft = filled_text(texts, "STAT_VALUE", [("VALUE", .Fixed5(100_000i64.wrapping_sub(hardness)))])
+        let label = map.windows.equipment.text_or_key(texts, key)
+        hover.title = header(texts, "$label$hard")
+        let softer = map.windows.equipment.text_or_key(texts, "SOFT_ATTACK_TAKEN")
+        let harder = map.windows.equipment.text_or_key(texts, "HARD_ATTACK_TAKEN")
+        hover.body = .Some("$softer$soft\n$harder$hard")
+    }
+    hover
+}
+
 /// The figures beside the name, and the width. What is not known is the game's dash, with its reason.
 fn Stats.write_headlines(stats: Stats, mut form: map.windows.host.Form, given: DivisionGiven, is_hq: bool) {
     let texts: view content.texts.localisation.Localisation = given.given.texts
-    for (path, at) in HEADLINES { write_figure(mut form, given, path, stats.text_at(texts, at, true)) }
-    write_figure(mut form, given, if is_hq { "hq_overlay_images/combat_width_view_hq/combat_width_text" } else { "combat_width_view/combat_width_text" }, stats.width)
+    for (name, at) in HEADLINES {
+        write_figure(mut form, given, "$name/stat_text", stats.text_at(texts, at, true))
+        form.hover("$name/${name}_bg", headline_hover(texts, at, stats.raws[at]))
+    }
+    let path = if is_hq { "hq_overlay_images/combat_width_view_hq/combat_width_text" } else { "combat_width_view/combat_width_text" }
+    if stats.width is .Ok(raw) {
+        form.text(given.given, path, one_decimal(raw))
+        form.hover(path, map.windows.host.Hover { title: filled_text(texts, "DESIGNER_COMBATWIDTH_TOOLTIP", [("VALUE", .Fixed5(raw))]) })
+    } else if stats.width is .Err(why) { write_figure(mut form, given, path, .Err(why.clone())) }
 }
 /// A figure in an element of the window.
 fn write_figure(mut form: map.windows.host.Form, given: DivisionGiven, path: str, value: Result<str, str>) {

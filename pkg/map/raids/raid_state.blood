@@ -263,7 +263,7 @@ priv fn RaidSheet.equipment_name(sheet: RaidSheet, name: str) -> str fails { con
     if own.hour.equipment.named(name) is .Some(definition) {
         for alias in definition.aliases {
             let key = std.text.from_utf8_lossy(alias)
-            if own.desk.texts().get(key) is .Some(_) { return own.plain(key)? }
+            if own.desk.texts().defines(key) { return own.plain(key)? }
         }
     }
     own.equipment_name(name)?
@@ -431,7 +431,7 @@ priv fn RaidSheet.better_text(sheet: RaidSheet, formula: content.raids.tooltips.
 /// A modifier has another name where it takes away.
 priv fn RaidSheet.modifier_name(sheet: RaidSheet, name: str, value: i64) -> str fails { content.Refused } {
     let worse = "success_modifier_${name}_negative"
-    sheet.own.plain(if value < 0 && sheet.own.desk.texts().get(worse) is .Some(_) { worse } else { "success_modifier_$name" })?
+    sheet.own.plain(if value < 0 && sheet.own.desk.texts().defines(worse) { worse } else { "success_modifier_$name" })?
 }
 /// What each risk changes.
 priv fn RaidSheet.risk_text(sheet: RaidSheet) -> Result<str, content.Refused> { try sheet.risk_lines() }

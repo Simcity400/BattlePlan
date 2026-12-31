@@ -22,6 +22,14 @@ static char *text_of(const uint8_t *path, size_t length) {
     return text;
 }
 
+int32_t sys_place_can_add_file(const uint8_t *path, size_t length) {
+    char *folder = text_of(path, length);
+    if (!folder) return 0;
+    int allowed = faccessat(AT_FDCWD, folder, W_OK | X_OK, AT_EACCESS) == 0;
+    free(folder);
+    return allowed;
+}
+
 uint64_t sys_file_nonce(void) {
     uint64_t nonce;
     return getentropy(&nonce, sizeof(nonce)) == 0 ? nonce : 0;

@@ -15,3 +15,73 @@ test "a run is cut where the largest column begins an epoch, into stretches with
     assert cut_evenly(0, move twice, begins, 4) == [0, 200, 400, 600]
     assert cut_evenly(0, [(0, section(0, 90_000)), (100, section(1_000_000, 90_000))], [0, 100], 16) == [0]
 }
+
+priv layer Wide(n: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { n }
+    ..
+}
+priv layer CountingFs(reads: std.sync.Atomic<u64>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, offset: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let _ = reads.fetch_add(1, .Relaxed)
+        std.sys.Fs.read_at(fd, offset, count, mut into)?
+    }
+    ..
+}
+priv struct PartedStock { hours: u64 = 0 }
+impl Sweep for PartedStock {
+    fn reads(_sweep: PartedStock) -> Vec<facts.kit.Field> { [STOCK, STOCK_NAME, LATER] }
+    fn hour(mut sweep: PartedStock, mut _past: Past) { sweep.hours += 1 }
+    fn wake(_sweep: PartedStock) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: PartedStock) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: PartedStock, _through: i32) {}
+}
+impl Parted for PartedStock {
+    fn begin() -> PartedStock { PartedStock {} }
+    fn joined(move parts: Vec<PartedStock>, _firsts: [i32]) -> PartedStock {
+        let total: u64 = 0
+        for part in move parts { total += part.hours }
+        PartedStock { hours: total }
+    }
+}
+
+test "a damaged run in sweep_in_parts stops at the first damaged stretch instead of sweeping all of it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/rewritten.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let counter = std.sync.Atomic.new(0u64)
+        let firsts = provide { CountingFs(counter) } { cuts_of(on.container, on.runs[0], [STOCK, STOCK_NAME, LATER], 4, mut unpacker)? }
+        assert firsts is .Some(cuts) && cuts.len() >= 2
+        let cuts_reads = counter.load(.Relaxed)
+        counter.store(0, .Relaxed)
+        let clean = provide { Wide(4), CountingFs(counter) } { sweep_in_parts<PartedStock>(on, on.runs[0], .None, record.write.Stop.new(), mut unpacker)? }
+        assert clean is .Some(_)
+        let clean_reads = counter.load(.Relaxed)
+        assert clean_reads > cuts_reads + 10
+        let clean_sweep = clean_reads - cuts_reads
+
+        let .Some(stock_table) = on.runs[0].directory.table(.Recorded(STOCK.table)) else { assert false; return }
+        let .Some(stock_col) = stock_table.column(.Value(STOCK.column)) else { assert false; return }
+        let list = on.container.epochs_of_year(stock_col, on.runs[0].directory.first, 0, mut unpacker)?
+        let first_section = list.parts_of(list.entries[0])[0].section.extent.offset
+        let broken = file.clone()
+        broken[first_section] = broken[first_section] ^ 1
+        write_over(broken)?
+        counter.store(0, .Relaxed)
+        let damaged = provide { Wide(4), CountingFs(counter) } { sweep_in_parts<PartedStock>(on, on.runs[0], .None, record.write.Stop.new(), mut unpacker)? }
+        let damaged_reads = counter.load(.Relaxed)
+        assert damaged is .None && damaged_reads >= cuts_reads && (damaged_reads - cuts_reads) * 10 < clean_sweep * 8
+
+        let key_offset = stock_table.key_blocks[0].section.extent.offset
+        let bad_keys = file.clone()
+        bad_keys[key_offset] = bad_keys[key_offset] ^ 1
+        write_over(bad_keys)?
+        counter.store(0, .Relaxed)
+        let keyed = provide { Wide(4), CountingFs(counter) } { sweep_in_parts<PartedStock>(on, on.runs[0], .None, record.write.Stop.new(), mut unpacker)? }
+        let key_reads = counter.load(.Relaxed)
+        assert keyed is .None && key_reads >= cuts_reads && (key_reads - cuts_reads) * 2 < clean_sweep
+    }
+}

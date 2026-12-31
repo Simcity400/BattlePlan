@@ -111,6 +111,13 @@ test "the camera's frame on the world" {
     assert frame.lines[0] == (FrameLine { at: [100, 41], length: 24 }) && frame.lines[1] == (FrameLine { at: [149, 41], length: 24 }) && frame.lines[2] == (FrameLine { at: [125, 28], length: 49 }) && frame.lines[3] == (FrameLine { at: [125, 52], length: 49 })
     // The same once more at the other end of the world.
     assert frame.lines[4] == (FrameLine { at: [-203, 41], length: 24 }) && frame.lines[5] == (FrameLine { at: [-227, 28], length: 49 }) && frame.lines[6] == (FrameLine { at: [-227, 52], length: 49 })
+    ground[0][1] = 2600.0
+    ground[1][1] = 2600.0
+    ground[2][1] = -480.0
+    ground[3][1] = -480.0
+    let .Some(whole) = camera_frame(ground, [5632, 2048], [0, 0, 268, 97]) else { assert false; return }
+    assert whole.lines[2].at[1] == 2 && whole.lines[3].at[1] == 93
+    assert whole.lines[0].length == 91 && whole.lines[0].at[1] == 47
     for at in 0u64..4 { ground[at][1] = 1200.0 }
     assert camera_frame(ground, [5632, 2048], [0, 0, 352, 128]) is .None
 }
@@ -247,9 +254,11 @@ test "the question closes with a key of its file" {
     assert !question.is_open() && !question.contains([1.0, 1.0])
     question.ask("Title", "Text")
     let .Some(accept) = KeyChord.parse("return") else { assert false; return }
-    assert question.is_open() && !question.key(accept)
-    question.keys = [accept.clone()]
-    assert question.key(accept) && !question.is_open() && !question.key(accept)
+    assert question.is_open() && question.key(accept) is .None
+    question.keys = [(accept.clone(), .Accept)]
+    assert question.key(accept) == .Some(.Accept)
+    question.close()
+    assert !question.is_open() && question.key(accept) is .None
 }
 
 test "the question fades in and out in the time of its file, whatever the pace of the pictures, and comes back when it is asked again" {

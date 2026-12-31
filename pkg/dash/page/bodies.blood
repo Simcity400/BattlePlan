@@ -82,7 +82,7 @@ fn Bodies.resend(mut bodies: Bodies) {
 }
 
 /// What the picture is drawn from besides itself.
-struct Beside { around: view widget.family.Around, history: Option<(str, str)> }
+struct Beside { around: view widget.family.Around, role: u16, history: Option<(str, str)> }
 
 /// Takes a picture over, the one of the hour or, with `is_next`, that of the hour after it. A picture of another family than before
 /// begins anew; `.Blocked` is none and changes nothing.
@@ -205,7 +205,7 @@ fn Bodies.go_to(mut bodies: Bodies, hour: i32) {
     for own in mut bodies.apart { own.deeds.push(.GoTo(hour)); return }
     for own in mut bodies.bars { own.given.now.hour = hour }
     for own in mut bodies.meters { own.given.now.hour = hour }
-    for own in mut bodies.cards { own.given.now.hour = hour }
+    for own in mut bodies.cards { own.given.now.go_to(hour) }
     for own in mut bodies.flows { own.given.now.hour = hour }
     for own in mut bodies.upgrades { own.given.now.hour = hour }
     for own in mut bodies.breakdowns { own.given.now.hour = hour }
@@ -299,7 +299,7 @@ fn Bodies.zoom(bodies: Bodies) -> Option<(i32, i32)> {
 fn Bodies.set_beside(mut bodies: Bodies, beside: Beside) {
     for own in mut bodies.apart {
         if own.is_here && own.around != beside.around { own.around = beside.around.to_owned() }
-        own.deeds.push(.Beside(beside.history.clone()))
+        own.deeds.push(.Beside(beside.history.clone(), beside.role))
         return
     }
     let is_other = false
@@ -308,10 +308,18 @@ fn Bodies.set_beside(mut bodies: Bodies, beside: Beside) {
     for own in mut bodies.cards { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
     for own in mut bodies.timelines { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
     if is_other { bodies.besides += 1 }
-    for table in mut bodies.tables { if table.has_source() && table.source().around != beside.around { table.set_around(beside.around) } }
+    for table in mut bodies.tables { if table.has_source() && (table.source().around != beside.around || table.role != beside.role) { table.set_around(beside.around, beside.role) } }
 }
-/// While time runs a flow keeps the places of its nodes, and puts them in order when it stops.
-fn Bodies.set_playing(mut bodies: Bodies, on: bool) { for own in mut bodies.flows { own.given.is_playing = on } }
+/// While time runs a flow keeps the places of its nodes, and puts them in order when it stops; a breakdown keeps the colours and the order of its parts until a hand sets the hour (`jumps`).
+fn Bodies.set_playing(mut bodies: Bodies, on: bool, jumps: u64) {
+    for own in mut bodies.flows { own.given.is_playing = on; own.given.jumps = jumps }
+    let time = widget.core.Played { is_playing: on, jumps }
+    bodies.timeline.time = time
+    bodies.chart.time = time
+    bodies.parts.time = time
+    bodies.lane_state.time = time
+    for own in mut bodies.bars { own.given.time = time }
+}
 /// The hour of the page in a chart that shows more than that.
 fn Bodies.set_playback(mut bodies: Bodies, hour: Option<i32>) { bodies.chart.playback = hour }
 
@@ -429,7 +437,7 @@ priv fn Bodies.draw_given(mut bodies: Bodies, given: widget.core.WidgetGiven, fa
     }
     for own in mut bodies.bars {
         let laid = std.mem.replace(mut own.laid, .None)
-        widget.bars.build_bars(mut bodies.widget, given, own.given, mut laid, fades, cx, design)
+        widget.bars.build_bars(mut bodies.widget, given, mut own.given, mut laid, fades, cx, design)
         own.laid = move laid
         return
     }
@@ -471,7 +479,7 @@ priv fn Bodies.draw_given(mut bodies: Bodies, given: widget.core.WidgetGiven, fa
     }
     for own in mut bodies.lanes {
         let laid = std.mem.replace(mut own.laid, .None)
-        widget.lanes.build_lanes(mut bodies.widget, given, own.given, bodies.lane_state, mut laid, fades, cx, design)
+        widget.lanes.build_lanes(mut bodies.widget, given, own.given, mut bodies.lane_state, mut laid, fades, cx, design)
         own.laid = move laid
         return
     }

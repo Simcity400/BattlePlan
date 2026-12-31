@@ -35,13 +35,20 @@ Var BpCheckTarget4
 Var BpLinkTarget
 Var BpUnMigratedProgId
 
+!macro BP_SAY_STOPPED text
+  !ifmacrodef BP_LOG
+    !insertmacro BP_LOG "${text}"
+  !endif
+  MessageBox MB_ICONEXCLAMATION|MB_OK "${text}" /SD IDOK
+!macroend
+
 !macro BP_INIT_IDENTITY
   System::Call 'kernel32::GetCurrentProcessId() i .r0'
   StrCpy $BpMyPid $0
   System::Call 'kernel32::ProcessIdToSessionId(i r0, *i .r1) i .r2'
   ${If} $2 = 0
     !insertmacro BP_RELEASE_GUARD
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't identify this Windows session, so it stopped." /SD IDOK
+    !insertmacro BP_SAY_STOPPED "Setup couldn't identify this Windows session, so it stopped."
     SetErrorLevel 1603
     Abort
   ${EndIf}
@@ -50,7 +57,7 @@ Var BpUnMigratedProgId
     System::Call 'advapi32::OpenProcessToken(p -1, i 0x0008, *p .r0) i .r1'
     ${If} $1 = 0
       !insertmacro BP_RELEASE_GUARD
-      MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't verify Windows account ownership, so it stopped." /SD IDOK
+      !insertmacro BP_SAY_STOPPED "Setup couldn't verify Windows account ownership, so it stopped."
       SetErrorLevel 1603
       Abort
     ${EndIf}
@@ -61,7 +68,7 @@ Var BpUnMigratedProgId
     ${If} $4 = 0
       System::Free $2
       !insertmacro BP_RELEASE_GUARD
-      MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't read this Windows account's SID, so it stopped." /SD IDOK
+      !insertmacro BP_SAY_STOPPED "Setup couldn't read this Windows account's SID, so it stopped."
       SetErrorLevel 1603
       Abort
     ${EndIf}
@@ -266,7 +273,7 @@ Function ${un}BpWaitFileWritable
       Sleep 250
       IntOp $2 $2 + 1
       ${If} $2 > 80
-        MessageBox MB_ICONEXCLAMATION|MB_OK "$0 ${BP_SAID_IN_USE}" /SD IDOK
+        !insertmacro BP_SAY_STOPPED "$0 ${BP_SAID_IN_USE}"
         SetErrorLevel 1603
         Abort
       ${EndIf}
@@ -307,7 +314,7 @@ FunctionEnd
   StrCpy $BpCheckTarget4 "${t4}"
   Call ${un}BpFindOwnedProcess
   ${If} $BpFoundOwnedProc = -1
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't inspect running processes, so it stopped." /SD IDOK
+    !insertmacro BP_SAY_STOPPED "Setup couldn't inspect running processes, so it stopped."
     SetErrorLevel 1603
     Abort
   ${EndIf}
@@ -328,7 +335,7 @@ FunctionEnd
     ${Do}
       Call ${un}BpFindOwnedProcess
       ${If} $BpFoundOwnedProc = -1
-        MessageBox MB_ICONEXCLAMATION|MB_OK "Setup couldn't inspect running processes, so it stopped." /SD IDOK
+        !insertmacro BP_SAY_STOPPED "Setup couldn't inspect running processes, so it stopped."
         SetErrorLevel 1603
         Abort
       ${EndIf}
@@ -344,9 +351,9 @@ FunctionEnd
         ${If} $BpPipeOk <> 0
         ${AndIf} $BpPipeStatus = 78
           ${If} $BpPipeReason == ""
-            MessageBox MB_ICONEXCLAMATION|MB_OK "${busy}" /SD IDOK
+            !insertmacro BP_SAY_STOPPED "${busy}"
           ${Else}
-            MessageBox MB_ICONEXCLAMATION|MB_OK "$BpPipeReason$\r$\n$\r$\nSetup stopped. Run it again once ${name} can close." /SD IDOK
+            !insertmacro BP_SAY_STOPPED "$BpPipeReason$\r$\n$\r$\nSetup stopped. Run it again once ${name} can close."
           ${EndIf}
           SetErrorLevel 1603
           Abort
@@ -355,7 +362,7 @@ FunctionEnd
       Sleep 500
       IntOp $5 $5 + 1
       ${If} $5 > 240
-        MessageBox MB_ICONEXCLAMATION|MB_OK "${name} didn't close, so setup stopped. Close it, then run setup again." /SD IDOK
+        !insertmacro BP_SAY_STOPPED "${name} didn't close, so setup stopped. Close it, then run setup again."
         SetErrorLevel 1603
         Abort
       ${EndIf}
@@ -368,8 +375,7 @@ FunctionEnd
     nsExec::Exec /TIMEOUT=120000 '"$INSTDIR\${BP_CLI_EXE}" session stop --all --keep'
     Pop $0
     ${If} $0 == "timeout"
-      !insertmacro BP_LOG "BattlePlan sessions didn't close in time. Close them and run ${again} again."
-      MessageBox MB_ICONEXCLAMATION|MB_OK "BattlePlan sessions didn't close in time. Close them and run ${again} again." /SD IDOK
+      !insertmacro BP_SAY_STOPPED "BattlePlan sessions didn't close in time. Close them and run ${again} again."
       SetErrorLevel 1603
       Abort
     ${EndIf}
@@ -403,6 +409,7 @@ FunctionEnd
     ${EndIf}
     StrCpy $INSTDIR "${BP_DEFAULT_INSTALL_DIR}"
   ${ElseIf} ${FileExists} "$INSTDIR\${BP_LEGACY_APP_EXE}"
+  ${AndIfNot} ${FileExists} "$INSTDIR\${BP_APP_EXE}"
     ${If} $INSTDIR != "${BP_DEFAULT_INSTALL_DIR}"
       StrCpy $BpLegacyInstallDir $INSTDIR
       StrCpy $INSTDIR "${BP_DEFAULT_INSTALL_DIR}"

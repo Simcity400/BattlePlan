@@ -29,12 +29,34 @@ pub fn distance_look(distance: f32, cutoff: f32, range: f32) -> (f32, f32) {
 
 /// How visible an icon is over the hills before it.
 pub fn sight_alpha(ground: Ground, eye: [f32; 3], anchor: [f32; 3], distance: f32) -> f32 {
-    let band = SIGHT_BAND + SIGHT_BAND_GROWTH * distance
-    let floor = ground.field.surface_height(anchor[0], anchor[2])
-    smoothstep(-band, 0.0f32, ground.sight.clearance(ground.field, eye, [anchor[0], anchor[1].max(floor) + SIGHT_LIFT, anchor[2]], SIGHT_SKIP, band))
+    let own = PlaceSight.of(ground, eye, anchor, distance, 0.0f32)
+    own.alpha(ground, eye, distance)
 }
 
-priv fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
+/// What is known of a place: the point that is looked at there, and what hills do before it for all eyes around one.
+@derive(Copy)
+struct PlaceSight { at: [f32; 3], eye: [f32; 3], judged: SaidAround }
+priv fn PlaceSight.of(ground: Ground, eye: [f32; 3], anchor: [f32; 3], distance: f32, reach: f32) -> PlaceSight {
+    let floor = ground.field.surface_height(anchor[0], anchor[2])
+    let at: [f32; 3] = [anchor[0], anchor[1].max(floor) + SIGHT_LIFT, anchor[2]]
+    // Farther eyes fade a line over more.
+    PlaceSight { at, eye, judged: ground.sight.judge(ground.field, eye, at, SIGHT_SKIP, SIGHT_BAND + SIGHT_BAND_GROWTH * (distance + reach), reach) }
+}
+priv fn PlaceSight.holds(known: PlaceSight, eye: [f32; 3]) -> bool { far(known.eye, eye) <= known.judged.reach }
+/// How visible an icon there is for an eye that it holds for.
+priv fn PlaceSight.alpha(known: PlaceSight, ground: Ground, eye: [f32; 3], distance: f32) -> f32 {
+    match known.judged.said {
+        .Clear => 1.0f32
+        .Hidden => 0.0f32
+        .Open { from, to } => {
+            let band = SIGHT_BAND + SIGHT_BAND_GROWTH * distance
+            smoothstep(-band, 0.0f32, ground.sight.clearance_between(ground.field, eye, known.at, SIGHT_SKIP, band, from, to))
+        }
+    }
+}
+priv fn far(one: [f32; 3], other: [f32; 3]) -> f32 { (one[0] - other[0]).hypot(one[1] - other[1]).hypot(one[2] - other[2]) }
+
+fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
     if high <= low { return if value < low { 0.0f32 } else { 1.0f32 } }
     let t = ((value - low) / (high - low)).clamp(0.0f32, 1.0f32)
     t * t * (3.0f32 - 2.0f32 * t)
@@ -46,9 +68,15 @@ pub struct Looks {
     shown: Vec<u64> = []
     /// How visible a place is that several anchors share.
     seen: Map<PlaceKey, f32>
+    /// What was found out about the places of this picture and of the last one, which world that was in, where the eye was, and how far it came since the picture before.
+    known: Map<PlaceKey, PlaceSight>
+    before: Map<PlaceKey, PlaceSight>
+    world: u64 = 0
+    eye: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    step: f32 = 0.0f32
     pub is_empty: bool = true
 }
-pub fn Looks.new() -> Looks { Looks { seen: Map.new() } }
+pub fn Looks.new() -> Looks { Looks { seen: Map.new(), known: Map.new(), before: Map.new() } }
 
 @derive(Copy, Eq, Hash)
 struct PlaceKey { x: u32, y: u32, z: u32 }
@@ -73,9 +101,9 @@ pub fn Batch.hit(batch: Batch, family: IconFamily, layer: u64, point: [f32; 2]) 
     if own.alpha >= HIT_ALPHA { .Some((own.unscale(point), own.rank)) } else { .None }
 }
 
-/// The picture that a free camera sees.
+/// The picture that a free camera sees. `world` is another number whenever `ground` may be another one.
 @derive(Copy)
-pub struct Seen { pub camera: map.base.Camera, pub viewport: [u32; 2], pub ui_scale: f32, pub ground: Option<Ground>, pub head: Head }
+pub struct Seen { pub camera: map.base.Camera, pub viewport: [u32; 2], pub ui_scale: f32, pub world: u64, pub ground: Option<Ground>, pub head: Head }
 
 /// Gives the sprites of every anchor of a batch their look for this camera. For the map's own camera all look as they are.
 pub fn Looks.present(mut looks: Looks, mut batch: Batch, seen: Seen) needs { sys.maths.C } {
@@ -86,6 +114,13 @@ pub fn Looks.present(mut looks: Looks, mut batch: Batch, seen: Seen) needs { sys
     let (range, extent, matrix) = (camera.object_range(), extent_of(seen.viewport, seen.ui_scale), camera.view_projection(seen.viewport))
     looks.shown.clear()
     looks.seen.clear()
+    std.mem.swap(mut looks.known, mut looks.before)
+    looks.known.clear()
+    if looks.world != seen.world { looks.before.clear() }
+    looks.world = seen.world
+    let eye = camera.eye()
+    looks.step = far(looks.eye, eye)
+    looks.eye = eye
     for at in 0..batch.now.anchors.len() {
         let anchor = batch.now.anchors[at]
         let own = looks.look(seen, matrix, extent, range, anchor, batch.stands(anchor, seen.head))
@@ -124,7 +159,14 @@ priv fn Looks.visibility(mut looks: Looks, seen: Seen, world: [f32; 3], distance
     let .Some(ground) = seen.ground else { return 1.0f32 }
     let key = PlaceKey { x: world[0].to_bits(), y: world[1].to_bits(), z: world[2].to_bits() }
     if looks.seen.get_cloned(key) is .Some(own) { return own }
-    let own = sight_alpha(ground, seen.camera.eye(), world, distance)
+    let last = looks.before.get_cloned(key)
+    let known = if last is .Some(there) && there.holds(looks.eye) { there } else {
+        // Asked for two to six pictures at once, each place for another number of them, so that they aren't all due in the same one. For many more the cones would be so wide that they leave more lines open.
+        let share = ((key.x ^ key.z.wrapping_mul(0x9e37_79b9)) >> 7 & 255).to_f32() / 64.0f32
+        PlaceSight.of(ground, looks.eye, world, distance, looks.step * (2.0f32 + share))
+    }
+    looks.known.insert(key, known)
+    let own = known.alpha(ground, looks.eye, distance)
     looks.seen.insert(key, own)
     own
 }

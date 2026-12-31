@@ -3,19 +3,15 @@
   + 7 read_hour=60000001 gained=? burned=? received_army=? received_air=? received_navy=? other=? gain_base=? gain_states=? gain_oil=? gain_negative_cost=? own_gain_quantity=? incoming=? outgoing=? flat=? left_out=2 awards_reason="Applied fuel source and recipient history not recorded" continuity_start_hour=- overlapped=-
   + 8 read_hour=60000001 gained=10 burned=5 received_army=4 received_air=5 received_navy=6 other=3 gain_base=? gain_states=? gain_oil=? gain_negative_cost=? own_gain_quantity=? incoming=? outgoing=? flat=? left_out=0 awards_reason="Applied fuel source and recipient history not recorded" continuity_start_hour=- overlapped=-
   + 9 read_hour=60000001 gained=100 burned=50 received_army=4 received_air=5 received_navy=6 other=3 gain_base=? gain_states=? gain_oil=? gain_negative_cost=? own_gain_quantity=? incoming=? outgoing=? flat=? left_out=0 awards_reason="Applied fuel source and recipient history not recorded" continuity_start_hour=- overlapped=-
-60000002 FuelDays complete
-  ~ 7 read_hour=60000002
-  ~ 8 read_hour=60000002 gained=? burned=? received_army=? received_air=? received_navy=? other=? left_out=1
-  ~ 9 read_hour=60000002 gained=? burned=? received_army=? received_air=? received_navy=? other=? left_out=1
 60000005 FuelDays complete
   - 7
 60000030 FuelDays complete
-  ~ 8 read_hour=60000030 left_out=2
-  ~ 9 read_hour=60000030 gained=110 burned=50 received_army=4 received_air=5 received_navy=6 other=3 left_out=0
-60000031 FuelDays complete
-  ~ 8 read_hour=60000031 awards_reason="Applied fuel observation continuity boundary missing or later than this window" continuity_start_hour=60000025
-  ~ 9 read_hour=60000031 gained=? burned=? received_army=? received_air=? received_navy=? other=? left_out=1 awards_reason="" continuity_start_hour=60000001
-60000032 FuelDays complete
-  ~ 8 read_hour=60000032 awards_reason="Applied fuel window does not match this supplying read" continuity_start_hour=60000001
-  ~ 9 read_hour=60000032 awards_reason="lost"
-60000032 saved 333 6ec98afe1f75fca5
+  ~ 8 read_hour=60000030 gained=? burned=? received_army=? received_air=? received_navy=? other=? left_out=2
+  ~ 9 read_hour=60000030 gained=110
+60000041 FuelDays complete
+  ~ 8 read_hour=60000041 awards_reason="Applied fuel observation continuity boundary missing or later than this window" continuity_start_hour=60000025
+  ~ 9 read_hour=60000041 gained=10 burned=20 received_army=5 received_air=6 received_navy=7 other=11 gain_base=1 gain_states=2 gain_oil=3 gain_negative_cost=4 own_gain_quantity=12 incoming=8 outgoing=9 flat=10 awards_reason="" continuity_start_hour=60000001 overlapped=60000030
+60000065 FuelDays complete
+  ~ 8 read_hour=60000065 awards_reason="Applied fuel window does not match this supplying read" continuity_start_hour=60000001
+  ~ 9 read_hour=60000065 gained=999 burned=50 received_army=4 received_air=5 received_navy=6 other=3 gain_base=? gain_states=? gain_oil=? gain_negative_cost=? own_gain_quantity=? incoming=? outgoing=? flat=? awards_reason="lost" overlapped=-
+60000065 saved 333 58bc7cf6d1278f03

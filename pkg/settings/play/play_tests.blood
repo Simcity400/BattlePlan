@@ -69,3 +69,22 @@ test "every way to another hour but playing raises the number of jumps, which th
     playback.step(.Pause)?
     assert gone is .Some(before) && playback.sample() is .Some(played) && played.position > before.position && played.generation == before.generation
 }
+
+test "whoever stops the time stops it at the hour that he sees, and never at one that lies ahead, is of a jump before or of another history" {
+    let playback = Playback.new()
+    playback.step(.Open { branch: 4, extent: game.time.Extent { first: 100, last: 1_000 }, at: 200 }) catch { _ => assert false }
+    playback.step(.Play) catch { _ => assert false }
+    let seen = playback.sample() ?? game.time.Sample { branch: 0, position: 0.0, playing: false, hours_per_second: 0.0, generation: 0 }
+    playback.step(.Tick(1.0)) catch { _ => assert false }
+    let ahead = playback.sample()
+    assert ahead is .Some(own) && own.position > seen.position
+    for other in [game.time.Sample { generation: seen.generation + 1, ..seen }, game.time.Sample { branch: 5, ..seen }, game.time.Sample { position: 900.0, ..seen }] {
+        playback.fall_back(other)
+        assert playback.sample() == ahead
+    }
+    playback.fall_back(seen)
+    assert playback.sample() is .Some(back) && back.position == seen.position && back.generation == seen.generation && back.playing
+    playback.step(.Pause) catch { _ => assert false }
+    playback.fall_back(game.time.Sample { position: 150.0, ..seen })
+    assert playback.sample() is .Some(rests) && rests.position == seen.position && !rests.playing
+}

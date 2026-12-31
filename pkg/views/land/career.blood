@@ -7,7 +7,7 @@ const COMMANDER: str = "leader"
 priv const CHOOSE_CAREER: str = "Choose a country, or choose a commander"
 /// While nobody chooses, the best army commander of the country.
 fn commander_offer() -> views.shared.Offer {
-    let choices = views.shared.Choices { dataset: .LeaderChoices, label: "name", art: .Some("art"), group: .Some("country"), choose: "Choose A Commander", find: "Find A Commander", unset: .Follow(views.shared.LeadRule { pick: top_commander }) }
+    let choices = views.shared.Choices { dataset: .LeaderChoices, label: "name", art: .Some("art"), group: .Some("country"), choose: "Choose A Commander", find: "Find A Commander", unset: .Follow(.TopCommander) }
     views.shared.Offer { name: COMMANDER.clone(), label: "Commander", kind: .Row(Box.new(choices)) }
 }
 fn dossier_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "general-career", view: "dossier", title: "General Career", label: "Dossier", family: .Card, offers: [views.shared.country_option(), commander_offer()], prompt: country_prompt(CHOOSE_CAREER) } }

@@ -230,8 +230,7 @@ fn aliases(roster: content.map.mesh.descriptors.Roster, names: Vec<str>, mut out
     let made: std.BTreeMap<str, content.map.mesh.descriptors.EntityDefinition> = std.BTreeMap.new()
     let at: u64 = 0
     while at * 700 < names.len() {
-        if roster.lookup().entity(names[at * 700]) is .Some(found) {
-            let own = found.to_owned()
+        if roster.lookup().entity(names[at * 700]) is .Some(own) {
             own.name = "made_up_$at"
             own.clone = .Some(names[at * 3].clone())
             made.insert(if at == 2 { names[5].clone() } else { own.name.clone() }, own)
@@ -242,8 +241,8 @@ fn aliases(roster: content.map.mesh.descriptors.Roster, names: Vec<str>, mut out
     out.push_str("aliases ${over.entity_count()} ${over.has_entity("made_up_1")}\n")
     for name in made.keys_cloned() {
         let .Some(all) = over.inherit(name) else { continue }
-        let mesh: Option<str> = if all.mesh is .Some(x) { .Some(x.to_owned()) } else { .None }
-        let state: Option<str> = if all.default_state is .Some(x) { .Some(x.to_owned()) } else { .None }
+        let mesh: Option<str> = if all.mesh is .Some(x) { .Some(x.clone()) } else { .None }
+        let state: Option<str> = if all.default_state is .Some(x) { .Some(x.clone()) } else { .None }
         let count: u64 = 0
         for at in 0..all.states.len() { if at == 0 || all.states[at - 1].name != all.states[at].name { count += 1 } }
         let shown: Option<str> = if over.resolve_entity(name) is .Some(x) { .Some(x.definition.name.clone()) } else { .None }

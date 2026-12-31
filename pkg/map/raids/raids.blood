@@ -47,6 +47,7 @@ const UNKNOWN_OPERATIVE: str = "GFX_mapicon_operative_unknown"
 pub const NO_GLYPH: u32 = 0xffff_ffff
 
 /// The rules of raids (Rust: `RaidDefines`), in the game's fixed numbers, each with why it cannot be told: one that is withheld costs what is worked out with it, and never the map.
+@derive(Eq)
 pub struct RaidRules {
     pub base_max_command_power: Result<i64, str>
     pub naval_invasion_priority: Result<i32, str>
@@ -174,7 +175,7 @@ priv fn Raids.settle(mut out: Raids, basis: map.world.Basis, buildings: content.
     let names = [kind.name.clone() for kind in out.catalog.types]
     for kind in out.catalog.uncertain { names.push(kind.name.clone()) }
     out.kind_names = content.tables.table_access.TokenKeys.new(names)
-    out.glyphs = glyphs_of(out.catalog, buildings, { name => basis.interface.registry.sprite(name) is .Some(_) })
+    out.glyphs = glyphs_of(out.catalog, buildings, { name => basis.interface.registry.has_sprite(name) })
     match out.operations {
         .Ok(read) => for why in read.warnings { notes.push("Operatives map icons: operations: $why") }
         .Err(why) => notes.push("Operatives map icons: the operation definitions cannot be read ($why); operation icons are hidden.")
@@ -287,7 +288,7 @@ pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut w
     let nothing = content.names.buildings.Buildings.default()
     let buildings = buildings_of(basis, nothing)
     let registry: view content.gui.native.resources.Registry = basis.interface.registry
-    for name in signs_of(raid_signs(basis, layers)?, buildings, { own => registry.sprite(own) is .Some(_) }) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) }
+    for name in signs_of(raid_signs(basis, layers)?, buildings, { own => registry.has_sprite(own) }) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) }
     let _ = wanted.sprites.insert(std.bytes.of_str(RAID_FRAME))
 }
 /// The sign of each kind of raid, from an earlier opening where it can be (`content.raids.signs`).
@@ -307,7 +308,7 @@ pub fn want_operations(basis: map.world.Basis, layers: content.layers.Layers, mu
     let registry: view content.gui.native.resources.Registry = basis.interface.registry
     let names = operation_signs(basis, layers)
     names.push(UNKNOWN_OPERATIVE.clone())
-    for name in names { if registry.sprite(name) is .Some(_) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) } }
+    for name in names { if registry.has_sprite(name) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) } }
 }
 /// The same as the files have them now.
 pub fn operation_signs_of(basis: map.world.Basis, layers: content.layers.Layers) -> Vec<str> needs { content.Reading } {
@@ -318,3 +319,5 @@ pub fn operation_signs_of(basis: map.world.Basis, layers: content.layers.Layers)
     if phases is .Ok(read) { read.definitions.for_each { _, own => names.push(own.map_sprite().to_owned()) } }
     names
 }
+/// Whether what is drawn of raids goes by the campaign's own rules. A visual mod may bring other ones, and then the way of a unit is another too.
+pub fn Raids.draws_by_own_rules(raids: Raids) -> bool { raids.rules == raids.drawing }

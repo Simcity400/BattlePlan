@@ -9,6 +9,7 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     a.follow_head()
     a.follow_state()
     a.tell_map_cut()
+    a.follow_aircraft()
     a.show_bars()
     a.show_popped()
     a.note_place()
@@ -25,11 +26,13 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     let map_built = a.prepare_map_widget()
     // Behind the page, for the export of a widget is told where it lies in this turn.
     a.follow_export(still)
-    // First of all that is drawn, for the card works on its first half while everything else is done here.
+    // The card can begin at once unless a battle can take the map, move it or give it back.
+    // A window opening this turn is in the state before it is in DetailWindows.
     a.clock.laps.lap(.State)
-    a.map_first(still)
-    a.clock.laps.lap(.Told)
-    a.draw_preview(still)
+    let after_battles = a.state.map_borrowed() != .None || a.state.details().windows().any({ window =>
+        window.shown.other is .None && app.details.Kind.named(window.endpoint) is .Some(kind) && kind.is_battle()
+    })
+    if !after_battles { a.begin_map(still) }
     a.timed_read_all()
     a.throw_unwanted()
     a.tell_spots()
@@ -41,6 +44,7 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
         a.clock.is_due = true
     }
     a.finish_battles(still)
+    if after_battles { a.begin_map(still) }
     // What a window lacks is read while this picture is built and sent.
     a.send_window_jobs()
     a.fill_windows(mut wishes)
@@ -76,6 +80,14 @@ fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
     if a.own.windows.take_announcement() is .Some(text) { a.announce(text) }
     a.send_window_jobs()
     a.look_at_covers()
+}
+/// The map and its preview both see the pane and hour of this picture.
+priv fn App.begin_map(mut a: App, still: MapStill) needs { Drawing } {
+    let borrow = a.own.windows.borrow()
+    if borrow != a.state.map_borrowed() { let _ = a.act(.MapBorrowed(borrow)) }
+    a.map_first(still)
+    a.clock.laps.lap(.Told)
+    a.draw_preview(still)
 }
 /// So many steps a battle's window takes from what is told of it until it can be seen: its place with the usual size, its size with the game's window in it, and that it is seen.
 priv const STEPS_OF_A_BATTLE: u64 = 3
@@ -145,8 +157,6 @@ fn App.show_bars(mut a: App) needs { Drawing } {
     if span != a.state.timeline_span() { let _ = a.act(.TimelineSpan(span)) }
 }
 priv fn App.show_windows(mut a: App, mut wishes: Vec<app.bars.Wish>) needs { Drawing } {
-    let borrow = a.own.windows.borrow()
-    if borrow != a.state.map_borrowed() { let _ = a.act(.MapBorrowed(borrow)) }
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } {
         show_details(mut a.own.windows, a.own.held, a.state, a.ui.bars, a.shell, a.clock, a.head, a.dress.look(a.design, a.drawings, .Full), a.ui.router, mut wishes)
     } } }
@@ -155,7 +165,9 @@ priv fn App.show_windows(mut a: App, mut wishes: Vec<app.bars.Wish>) needs { Dra
 priv fn App.fill_windows(mut a: App, mut wishes: Vec<app.bars.Wish>) needs { Drawing } {
     if a.own.screen.is_empty() { return }
     a.own.windows.tidy_stage(a.state)
-    if !a.own.windows.has_games() { return }
+    let has_games = a.own.windows.has_games()
+    a.follow_window_mods(has_games)
+    if !has_games { return }
     for at in 0..a.own.held.len() {
         let other = settings.pages.Reads.Role(a.own.held[at].role).other_role(a.state.campaigns().shown_role())
         if a.own.windows.stage_for(other) is .Some(_) { a.fill_windows_of(at, other, mut wishes) }
@@ -217,6 +229,7 @@ priv fn App.show_plate(mut a: App) {
 }
 fn plate_key() -> draw.marks.Key { draw.marks.Key.of("plate of the page") }
 fn map_loading_key() -> draw.marks.Key { draw.marks.Key.of("map that loads") }
+fn map_refused_key() -> draw.marks.Key { draw.marks.Key.of("map that does not follow") }
 /// A button of the plate was pressed.
 fn App.hear_plate(mut a: App, mut wishes: Vec<app.bars.Wish>) {
     if a.said.plate.is_empty() { return }
@@ -241,17 +254,21 @@ fn hear_plate_press(press: app.pages.PlatePress, plate: app.bars.Plate, mut wish
 priv fn App.show_menus(mut a: App, still: MapStill) needs { Drawing } {
     let (window, now, dt) = (a.window_in_points(), a.clock.now, a.clock.dt)
     let map_at = a.map_in_window()
-    let loading: Option<ui.controls.Status> = if map_at is .Some(_) { loading_over(a.said.plate[0], a.map_loads(still)) } else { .None }
+    let loading: Option<ui.controls.Status> = if map_at is .Some(_) { loading_over(a.said.plate[0], a.map_loads(still), a.own.maps.reload_error) } else { .None }
+    let refused: Option<str> = if map_at is .Some(_) { refused_over(a.said.plate[0], loading is .Some(_), a.map_refusal()) } else { .None }
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { provide { campaign.art.Shelved(a.own.art) } {
         let look = a.dress.look(a.design, a.drawings, .Full)
         a.ui.surfaces.begin(look, window, now, dt)
         app.pages.show_plate(mut a.ui.surfaces, plate_key(), a.ui.bars.page_area(), a.said.plate[0], a.ui.is_plate_open, a.state.settings().value().typography.word_wrap)
         if map_at is .Some(area) && loading is .Some(box) { a.ui.surfaces.status(map_loading_key(), area, box) }
-        a.ui.simulator.show(mut a.ui.surfaces, simulator_given(a.state, a.own.stage), look, a.ui.bars.page_area())
+        if map_at is .Some(area) && refused is .Some(why) { app.pages.show_map_refused(mut a.ui.surfaces, map_refused_key(), area, why, look.c().map_notice_inset) }
+        if a.state.page() is .Simulator && a.ui.simulator.is_empty() { a.ui.simulator.push(app.simulator.SimulatorPage.new()) }
+        for page in mut a.ui.simulator { page.show(mut a.ui.surfaces, simulator_given(a.state, a.own.stage), look, a.ui.bars.page_area()) }
         a.ui.menus.show(mut a.ui.surfaces, menus_given(a.state, a.ui.bars, a.head, a.page))
         a.ui.bar_menus.show(mut a.ui.surfaces, bar_menus_given(a.state, a.ui.bars, a.asked, a.head), look)
         a.ui.widget_menus.show(mut a.ui.surfaces, widgets_given(a.state, a.kinds, a.page, a.head, a.said))
-        a.ui.own_pages.show(mut a.ui.surfaces, pages_given(a.state, a.ui.bars, a.version, a.kinds, a.asked, a.head, a.said), look, a.ui.router, window, now, dt)
+        let aircraft = a.aircraft.list()
+        a.ui.own_pages.show(mut a.ui.surfaces, pages_given(a.state, a.ui.bars, a.version, a.kinds, a.asked, a.head, a.said, aircraft), look, a.ui.router, window, now, dt)
         let adding = adding_given(a.said, a.own.films)
         let film = film_lent(a.own.films, a.state, a.kinds, a.page, a.head, a.said)
         a.ui.dialogs.show(mut a.ui.surfaces, dialogs_given(a.state, a.shelf, a.said, adding, film), look, a.ui.router, window, now, dt)
@@ -369,7 +386,8 @@ fn App.ask_mods(mut a: App) needs { Drawing } {
     a.asked.is_mods_asked = true
     a.asked.mods = []
     a.asked.mods_failed = .None
-    Errands.order(.Mods)
+    a.asked.mod_scan += 1
+    Errands.order(.Mods(a.asked.mod_scan, a.resolving()))
 }
 /// Each campaign worker receives only work for the history it holds.
 priv fn App.send_window_jobs(mut a: App) needs { wgpu.Gpu } {

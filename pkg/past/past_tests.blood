@@ -1,0 +1,140 @@
+namespace past
+
+priv const FIRST: i32 = 60_000
+priv const HOURS: i32 = 4_200
+
+/// Two runs that ended, long enough for whole steps, in which nothing is recorded that a chart shows.
+priv fn write_two_runs(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNew) catch { error => fail .File(error) }
+    let writer = record.write.hours.HourWriter.create(move fd, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
+    defer writer.close()
+    let dice: u64 = 1
+    for run in 0..2u32 {
+        writer.begin_run(run, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+        let .State(place) = writer.file.declare(0, record.write.table_of(.Recorded(900), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0), (.Value(1), .Bytes, 1)]))? else { return }
+        let at = place.to_u64()
+        for hour in FIRST..FIRST + HOURS {
+            // Enough that nobody can pack, so that the logs have room.
+            let told = "hour $hour "
+            for _ in 0..24u32 {
+                dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
+                told.push("${dice >> 8}")
+            }
+            let row = writer.file.runs[0].states[at].born(record.file.Key { high: 0, low: (hour % 50).to_u64() })?
+            writer.file.runs[0].states[at].set(row, 0, .Number(dice.to_i64()))?
+            writer.file.runs[0].states[at].set(row, 1, .Bytes(std.bytes.of_str(told)))?
+            writer.file.end_hour(0, hour)?
+        }
+        let own = record.session.RecorderState.outside(std.bytes.of_str("0123abcd-0123-4567-89ab-0123456789ab"))
+        own.saved = .Now
+        writer.finish_run(own.encode())?
+    }
+}
+
+/// One sea region that so many units hold.
+priv layer OneSea(units: i64): facts.kit.Content {
+    fn strategic_areas() -> Result<Vec<u32>, str> { .Ok([7]) }
+    fn strategic_area(_id: u32) -> Result<Option<facts.rules.Area>, str> { .Ok(.Some(facts.rules.Area { name_key: .Ok("SEA"), sea: .Ok(true), naval_terrain: .None })) }
+    fn terrain_dominance(_name: str) -> Result<Option<i64>, str> { .Ok(.Some(units)) }
+    fn define_fixed5(_group: str, _name: str) -> Result<i64, str> { .Ok(50_000) }
+}
+
+/// By run the version of each log of supremacy at sea.
+priv fn sea_logs(path: str) -> [Vec<u32>; 2] needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let found: [Vec<u32>; 2] = [[], []]
+    for run in 0..2u64 {
+        for held in on.runs[run].directory.tables {
+            let .Form(id) = held.table else { continue }
+            let form: view record.file.Form = on.container.root.forms[id.to_u64()]
+            if form.name.starts_with(record.write.STEPS) && form.name.contains("naval.supremacy") { found[run].push(form.version) }
+        }
+    }
+    found
+}
+/// Tells the runs as one pass does that is stopped behind the last of them.
+priv fn pass(path: str, runs: Vec<u64>, units: i64, stop: record.write.Stop, most: Option<u64> = .None) -> (u64, u64) needs { publish.Outside, record.file.Reading } fails { NotTold, record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let writing = Writing { path: path.clone(), revision: on.container.revision(), runs: 0, logs: 0, most }
+    let quit = content.layers.Stop.new()
+    provide { OneSea(units) } { tell_runs(on, runs, [], Stops { files: quit, hours: stop }, mut writing, mut unpacker)? }
+    (writing.logs, writing.revision.number - on.container.revision().number)
+}
+
+test "with other rules the first revision takes the old logs of every run away, and the next pass goes on with the runs that lack theirs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("past")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        write_two_runs(path)?
+        let never = record.write.Stop.new()
+        let (logs, revisions) = pass(path, [0, 1], 5, never)?
+        assert logs > 0 && revisions == 1
+        let first = sea_logs(path)?
+        assert first[0].len() == 2 && first[0] == first[1] && first[0][0] == first[0][1]
+        assert pass(path, [0, 1], 5, never)? == (0, 0)
+        // Another rule, and the pass ends behind the first run.
+        assert pass(path, [0], 6, never)? == (2, 1)
+        let between = sea_logs(path)?
+        assert between[0].len() == 2 && between[0][0] != first[0][0] && between[1].is_empty()
+        // Somebody asks to stop before anything is made: nothing is written.
+        let stop = record.write.Stop.new()
+        stop.ask()
+        assert pass(path, [0, 1], 6, stop)? == (0, 0) && sea_logs(path)? == between
+        assert pass(path, [0, 1], 6, never)? == (2, 1)
+        let last = sea_logs(path)?
+        assert last[0] == between[0] && last[1] == last[0]
+        assert pass(path, [0, 1], 6, never)? == (0, 0)
+    }
+}
+
+/// By run how many logs of steps it has that rest on no rule.
+priv fn plain_logs(path: str) -> [u64; 2] needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let found: [u64; 2] = [0, 0]
+    for run in 0..2u64 {
+        for held in on.runs[run].directory.tables {
+            let .Form(id) = held.table else { continue }
+            let form: view record.file.Form = on.container.root.forms[id.to_u64()]
+            if form.name.starts_with(record.write.STEPS) && !form.name.contains("naval.supremacy") { found[run] += 1 }
+        }
+    }
+    found
+}
+
+test "a file that may not get longer gets what rests on the game's rules and no other steps, and one with some room gets the shortest for each run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("room")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (never, full, some, free) = (record.write.Stop.new(), std.path.join(folder.path(), "full"), std.path.join(folder.path(), "some"), std.path.join(folder.path(), "free"))
+        write_two_runs(full)?
+        std.sys.Fs.write(some, std.sys.Fs.read(full)?)?
+        std.sys.Fs.write(free, std.sys.Fs.read(full)?)?
+        let length = std.sys.Fs.stat(full)?.len
+        let _ = pass(free, [0, 1], 5, never)?
+        let (all, grown) = (plain_logs(free)?, std.sys.Fs.stat(free)?.len - length)
+        assert all[0] > 100 && all[1] == all[0]
+        // No room at all.
+        assert pass(full, [0, 1], 5, never, .Some(length))?.0 == 4
+        assert sea_logs(full)? == sea_logs(free)? && plain_logs(full)? == [0, 0]
+        // What stayed out is noted, so nobody makes it again for nothing.
+        let container = record.file.Container.open(full, .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        assert record.write.missing(container, mut unpacker).len() == all[0] + all[1]
+        // Room for about half.
+        let _ = pass(some, [0, 1], 5, never, .Some(length + grown / 2))?
+        let few = plain_logs(some)?
+        assert sea_logs(some)? == sea_logs(free)? && few[0] > 0 && few[0] < all[0] && few[1] > 0 && few[1] < all[1]
+    }
+}

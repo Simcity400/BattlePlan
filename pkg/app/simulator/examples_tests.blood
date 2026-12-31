@@ -11,8 +11,10 @@ layer Ruled: draw.text.Measure {
 priv const WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1600.0f32, y1: 900.0f32 }
 
 fn started() -> settings.app.App {
+    let saved = settings.choices.Settings.new()
+    saved.set_lab(settings.choices.NAVAL_SIMULATOR, true)
     let (app, _) = settings.app.App.new(settings.app.Start {
-        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Read(saved), notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
         set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
     })
     app

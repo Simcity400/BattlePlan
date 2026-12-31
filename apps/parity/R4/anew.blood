@@ -164,7 +164,7 @@ priv fn write_epochs(container: record.file.Container, job: Job) -> Tally needs 
             let use = job.uses[i]
             if use.slot.to_u64() != i { return tally }
             let told = record.write.retell_epoch(sections, .Number, use.entry, job.parts[i], use.part.through)?
-            columns.push(record.write.BundledColumn { through: use.part.through, snapshot: record.write.encode_snapshot(told.opening, use.entry.keys.to_u64())?, run: told.run(use.entry.first)? })
+            columns.push(record.write.BundledColumn.by_hour(use.part.through, record.write.encode_snapshot(told.opening, use.entry.keys.to_u64())?, told.run(use.entry.first)?))
         }
         tally.note("bundles", place_of(job.uses[0]), raw, record.write.encode_bundle(job.uses[0].entry.first, job.uses[0].entry.keys, columns))
         return tally

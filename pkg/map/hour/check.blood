@@ -4,6 +4,11 @@ namespace map.hour
 /// Reads the chosen columns once more from the file, with every row that the run has, and names what differs, or gives nothing when every cell is
 /// the same and no row is lacking. Counts the cells it compared.
 pub fn HourColumns.differences(columns: HourColumns, history: History, on: record.file.Recording, chosen: Chosen, mut cells: u64) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } {
+    columns.look(history).differences(on, chosen, mut cells)
+}
+/// The same for whoever was given an hour, or a part of one.
+fn Hour.differences(hour: Hour, on: record.file.Recording, chosen: Chosen, mut cells: u64) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } {
+    let (columns, history) = (hour.columns, hour.history)
     let .At(moment) = columns.shown else { return ["no hour is shown"] }
     let wanted = Wanted.nothing()
     for at in chosen.columns { wanted.add(columns.columns[at].column) }
@@ -11,11 +16,12 @@ pub fn HourColumns.differences(columns: HourColumns, history: History, on: recor
     // Recompute looks from this hour's raw inputs with the same rules as the held history.
     plain.looks = history.looks
     let fresh = HourColumns.of(plain, wanted)
+    fresh.leaves_pages = true
     fresh.begin(moment)
     let every = fresh.choose(wanted)
     read_columns(on, record.hour.Kept.nothing(), plain, every.columns, mut fresh)
     let found: Vec<str> = []
-    for place in 0..fresh.tables.len() { compare_table(columns.look(history), fresh.look(plain), place, mut cells, mut found) }
+    for place in 0..fresh.tables.len() { compare_table(hour, fresh.look(plain), place, mut cells, mut found) }
     found
 }
 

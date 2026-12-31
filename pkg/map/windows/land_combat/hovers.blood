@@ -105,7 +105,7 @@ priv fn Land.bind_tactic_hover(land: Land, mut out: map.windows.land_combat.host
     let (id, prefix) = (battle.id, side_name(side))
     let sides: view [record.tables.domains.land.LandCombatSideDetails; 2] = battle.details[0].sides
     let own: view record.tables.domains.land.LandCombatSideDetails = sides[side]
-    if own.tactic_kind == 1 && land.words().texts.get(NULL_TACTIC) is .None {
+    if own.tactic_kind == 1 && !land.words().texts.defines(NULL_TACTIC) {
         out.warnings.push("Land combat $id $prefix tactic: the content has no localisation $NULL_TACTIC, used by the null tactic name; the game shows the key itself, and so does the hover.")
     }
     let (text, later): (Option<str>, Option<str>) = (.None, .None)

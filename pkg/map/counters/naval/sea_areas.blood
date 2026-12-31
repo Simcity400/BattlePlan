@@ -324,6 +324,17 @@ priv fn add_battles(hour: map.hour.Hour, provinces: [u32], links: record.derive.
 }
 priv fn add_results(results: Results, provinces: [u32], mut out: Vec<u64>) fails { map.hour.Withheld } { for province in provinces { results.add_visible(province, mut out)? } }
 
+/// The strategic region counts the same reports as the province buttons.
+fn SeaAreas.report_count(areas: SeaAreas, status: AreaStatus, now: Picture, cleared: Dismissals) -> u64 {
+    if !now.options.overlay.naval_reports { return 0 }
+    let .Ok(span) = status.results else { return 0 }
+    let count: u64 = 0
+    for id in areas.numbers[span.from.to_u64()..span.to.to_u64()] {
+        if areas.results.of(id) is .Some(facts) && facts.shows(now.hour, cleared) { count += 1 }
+    }
+    count
+}
+
 // Mines and accidents.
 
 /// The extension of the game that brought mines.

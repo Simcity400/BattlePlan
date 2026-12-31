@@ -152,12 +152,14 @@ priv fn Books.keep_contract(mut books: Books, pointer: u64, number: u64, move ro
 }
 
 /// How much a contract has delivered by now, and what it costs.
-priv fn read_contract_total(contract: u64, row: record.tables.domains.economy.MarketContractTermsRow) -> (record.tables.domains.economy.MarketPool, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_contract_total(contract: u64, row: record.tables.domains.economy.MarketContractTermsRow) -> (record.tables.domains.economy.MarketPool, Option<i64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let progress = field(contract, engine.production.PurchaseContract.EQUIPMENT_PROGRESS)?
     let completed = field(contract, engine.production.PurchaseContract.COMPLETED)?
+    if progress == 0 && completed == 0 {
+        return (record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }, (try read_cost(contract, row.price_levels)).ok())
+    }
     let cost = read_cost(contract, row.price_levels)?
-    if progress == 0 && completed == 0 { return (record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }, cost) }
-    (contract_total(row.equipment, progress, cost), cost)
+    (contract_total(row.equipment, progress, cost), .Some(cost))
 }
 
 priv const CONTRACT_HEAD: [engine.memory.Part; 2] = [
@@ -190,7 +192,7 @@ priv fn Books.read_contracts(mut books: Books, manager: u64, number: u64, look: 
             let total = try read_contract_total(pointer, row)
             if total is .Ok((delivered, price)) {
                 row.delivered = .Value(record.rows.Witnessed { value: .Some(delivered.clone()) })
-                cost = .Some(price)
+                cost = price
             } else { row.delivered = .Value(record.rows.Witnessed { value: .None }) }
             books.keep_contract(pointer, number, move row, cost, look)
         })
@@ -327,7 +329,7 @@ priv fn Books.read_marked_contract(mut books: Books, key: uint.U128, marked: Mar
                 push_missing(marked.event, true, READ_PURCHASE_TOTAL, NO_BASELINE, mut events)
             }
             books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .Some(next.clone()) })
-            books.contracts.all[at].cost = .Some(price)
+            books.contracts.all[at].cost = price
         } else {
             books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .None })
             push_missing(marked.event, true, READ_PURCHASE_TOTAL, NOT_READ, mut events)
@@ -355,7 +357,7 @@ priv fn Books.read_touched_variables(mut books: Books, look: u32, variables: col
             let total = try read_contract_total(pointer, books.contracts.all[at].row)
             if total is .Ok((delivered, price)) {
                 books.contracts.all[at].row.delivered = .Value(record.rows.Witnessed { value: .Some(delivered.clone()) })
-                books.contracts.all[at].cost = .Some(price)
+                books.contracts.all[at].cost = price
                 books.changed[CONTRACTS].push(books.contracts.keys[at])
             }
         }

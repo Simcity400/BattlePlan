@@ -138,13 +138,13 @@ fn SurfaceState.configure(mut x: SurfaceState, d: Device, config: bgpu_types.Sur
     // a refusal is another. What another device made has to go first.
     let is_same = x.device.len_linear() > 0 && x.device[0].tag == d.link.tag
     if is_same { wait_until_idle(x.device[0].locked) } else { x.let_go() }
-    let failed: Option<ConfigureSurfaceError> = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<ConfigureSurfaceError> {
+    let failed: Option<ConfigureSurfaceError> = d.unlocked(|hal: bgpu_hal.Device| -> Option<ConfigureSurfaceError> {
         try {
-            x.raws[raw].configure(l.gear[0].hal, hal_config)?
+            x.raws[raw].configure(hal, hal_config)?
             .None
         } catch { e => match e {
             .Outdated | .Lost | .Occluded | .Timeout => .Some(.InvalidSurface),
-            .Device(why) => .Some(.Device(l.state[0].hal_error(why))),
+            .Device(why) => .Some(.Device(d.hal_failed(why))),
             .Other(why) => {
                 std.Log.error("surface configuration failed: $why")
                 .Some(.InvalidSurface)

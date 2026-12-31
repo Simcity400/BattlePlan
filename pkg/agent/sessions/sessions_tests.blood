@@ -4,14 +4,14 @@ priv fn record(id: str, run: u64) -> Record {
     Record { id: id.clone(), pid: 7, pipe: "p", build: "b", schema_version: 3, started: "s", idle_minutes: 15, keep: false, run, size: Size { width: 1, height: 2 }, scale: 1.5, gpu: .Null, started_by: .None, stop_if_idle: false }
 }
 
-priv fn held_again(folder: str) -> bool needs { std.sys.Fs } {
+priv fn held_again(folder: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let second = hold(folder) catch { std.sys.IoError { .. } => return false }
     let .Some(second) = move second else { return false }
     second.release()
     true
 }
 /// Steps on one folder: `held` says who holds it afterwards.
-priv fn steps(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, agent.Failure } {
+priv fn steps(folder: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, agent.Failure } {
     let said: str = "${standing(folder)? == .Gone(.None)}"
     if hold(folder)? is .Some(held) {
         if held_again(folder) { said.push(" twice") }
@@ -70,4 +70,64 @@ test "a run's pipe has a name of its own" {
 test "names and times" {
     assert valid_id("a-1") && !valid_id("window") && !valid_id("A") && !valid_id("") && !valid_id("a.b")
     assert iso(0) == "1970-01-01T00:00:00Z" && iso(951_782_399) == "2000-02-28T23:59:59Z" && iso(951_868_800) == "2000-03-01T00:00:00Z"
+}
+
+priv layer DeniedRead(target: str, left: std.sync.Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path == target && std.sync.Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) > 0 { fail std.sys.IoError { kind: .Denied, path: path.clone() } }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+priv layer DeniedRename(target: str, left: std.sync.Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from_: str, to: str) fails { std.sys.IoError } {
+        if to == target && std.sync.Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) > 0 { fail std.sys.IoError { kind: .Denied, path: to.clone() } }
+        std.sys.Fs.rename(from_, to)?
+    }
+    ..
+}
+priv layer DeniedLockOpen(target: str, left: std.sync.Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path == target && std.sync.Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) > 0 { fail std.sys.IoError { kind: .Denied, path: path.clone() } }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+test "transient permission denied on session record or lock is retried while permanent denial still fails" {
+    provide { std.sys.Host } {
+        let below = std.r#test.TempDir.with_prefix("retry-session")?.keep()
+        let own = folder(below, "a")
+        std.sys.Fs.make_dir_all(own)?
+        let rec_path = sys.files.join(own, RECORD)
+        let expected = record("a", 0)
+        let rename_left = std.sync.Shared.new(std.sync.Atomic.new(2i64))
+        let wrote = provide { DeniedRename(rec_path, rename_left) } { try write(own, expected.clone()) }
+        rename_left.release()
+        let read_left = std.sync.Shared.new(std.sync.Atomic.new(2i64))
+        let read_back = provide { DeniedRead(rec_path, read_left) } { try read(own) }
+        read_left.release()
+        let lock_path = sys.files.join(own, LOCK)
+        std.sys.Fs.write(lock_path, [])?
+        let lock_left = std.sync.Shared.new(std.sync.Atomic.new(2i64))
+        let state = provide { DeniedLockOpen(lock_path, lock_left) } { try standing(own) }
+        lock_left.release()
+        let hold_left = std.sync.Shared.new(std.sync.Atomic.new(2i64))
+        let held_retry = provide { DeniedLockOpen(lock_path, hold_left) } {
+            let got = try hold(own)
+            match move got {
+                .Ok(.Some(h)) => { h.release(); true }
+                _ => false
+            }
+        }
+        hold_left.release()
+        let always_left = std.sync.Shared.new(std.sync.Atomic.new(100i64))
+        let always_denied = provide { DeniedRead(rec_path, always_left) } { try read(own) }
+        always_left.release()
+        std.sys.Fs.remove_tree(below)?
+        assert wrote is .Ok(_)
+        assert read_back is .Ok(got) && got == .Some(expected.clone())
+        assert state is .Ok(stood) && stood == .Gone(.Some(expected))
+        assert held_retry
+        assert always_denied is .Err(why) && why.code == "agent.folder" && why.message.contains(rec_path)
+    }
 }

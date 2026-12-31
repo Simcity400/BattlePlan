@@ -72,7 +72,7 @@ priv fn occupation_chart_options(move first: Vec<views.shared.Offer>) -> Vec<vie
 }
 /// The faction that a view of one shows. Without a choice it is that of the country in the header.
 fn faction_option() -> views.shared.Offer {
-    let choices = views.shared.Choices { dataset: .Factions, key: "faction", label: "faction-name", art: .Some("faction-flag"), choose: "Choose A Faction", find: "Find A Faction", unset: .Follow(views.shared.LeadRule { pick: leading_faction }) }
+    let choices = views.shared.Choices { dataset: .Factions, key: "faction", label: "faction-name", art: .Some("faction-flag"), choose: "Choose A Faction", find: "Find A Faction", unset: .Follow(.LeadingFaction) }
     views.shared.Offer { name: FACTION.clone(), label: "Faction", kind: .Row(Box.new(choices)) }
 }
 priv fn factions_option() -> views.shared.Offer {

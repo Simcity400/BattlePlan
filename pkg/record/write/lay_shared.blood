@@ -1,7 +1,9 @@
 /// How short epochs share sections in a recording that is laid out for reading one hour at a time.
 namespace record.write
 
-pub const SHARES: Shares = Shares { together: 262_144, apart: 32_768, by_column: false, bundled: 4_096, unread: 524_288, kappa: record.layout.KAPPA, builds: .Everything }
+pub const SHARES: Shares = Shares { together: 262_144, apart: 32_768, by_column: false, bundled: 4_096, unread: 524_288, kappa: record.layout.KAPPA, builds: .Everything, press: .Tight }
+/// For a recording that is treated: the map opens an hour of it from small sections and short epochs. How large it may get is bounded by `MOST_GROWN`. Packed as hard as this it takes 7 hundredths more than with `.Tight`, and a twelfth of the time.
+pub const TREATED: Shares = Shares { together: 65_536, apart: 16_384, kappa: record.layout.HOURLY, states: 25, builds: .Rows, press: .Live, ..SHARES }
 
 /// What decides which short epochs share a section, and in which order.
 @derive(Copy, Eq, Ord)
@@ -9,6 +11,9 @@ priv struct TimeKey {
     reader: u8
     /// Epochs that hold the whole run come first: every read of the run wants them.
     is_part: bool
+    /// Pages of a part of the run lie apart from epochs, those that last about as long together and in the order of their first hours: so the ones that hold an hour are a few stretches of the file.
+    is_paged: bool
+    lasts: u8
     column_first: u64
     first: i32
     last: i32
@@ -42,13 +47,15 @@ fn Laying.pack_by_time(mut laying: Laying, tables: [record.file.TableDirectory],
         let is_unread = reader == record.layout.Reader.Nobody.number()
         let is_part = is_unread || (entry.last.to_i64() - entry.first.to_i64() + 1) * 4 < run * 3
         let column_first: u64 = if is_part && (is_unread || laying.shares.by_column) { held.table << 32 | column } else { 0 }
-        order.push(TimeKey { reader, is_part, column_first, first: if is_part { entry.first } else { 0 }, last: if is_part { entry.last } else { 0 }, kind: kind_tag(held.kind), table: held.table, column, at })
+        let is_paged = is_part && laid[held.table].lists[held.list].epochs[held.epoch].is_paged
+        let lasts: u8 = if is_paged { (64 - (entry.last.to_i64() - entry.first.to_i64() + 1).to_u64().leading_zeros()).to_u8() } else { 0 }
+        order.push(TimeKey { reader, is_part, is_paged, lasts, column_first: if is_paged { 0 } else { column_first }, first: if is_part { entry.first } else { 0 }, last: if is_part { entry.last } else { 0 }, kind: kind_tag(held.kind), table: held.table, column, at })
     }
     order.sort()
     let from: u64 = 0
     while from < order.len() {
         let to = from
-        while to < order.len() && order[to].reader == order[from].reader && order[to].is_part == order[from].is_part { to += 1 }
+        while to < order.len() && order[to].reader == order[from].reader && order[to].is_part == order[from].is_part && order[to].is_paged == order[from].is_paged && order[to].lasts == order[from].lasts { to += 1 }
         let group: Vec<Candidate> = [mixed[held.at] for held in order[from..to]]
         let most = if order[from].reader == record.layout.Reader.Nobody.number() { laying.shares.unread } else if order[from].is_part { laying.shares.apart } else { laying.shares.together }
         for batch in batches_of(group, record.file.MAX_PACK_SLOTS, most) {

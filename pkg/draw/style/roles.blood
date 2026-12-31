@@ -700,11 +700,11 @@ pub fn FollowerRole.at(role: FollowerRole) -> u64 { std.arena.Ordinal.index(role
 pub fn FollowerRole.name(role: FollowerRole) -> str { FollowerRole.NAMES[role.at()].clone() }
 
 @derive(Copy, Eq)
-pub struct RankFollower { pub interval_count: u32, pub min_ms: u32, pub max_ms: u32 }
+pub struct RankFollower { pub interval_count: u32, pub min_ms: u32, pub max_ms: u32, pub fast_hour_count: u32, pub stand_ms: u32, pub stride_ratio: f32, pub uncut_ratio: f32, pub clear_ratio: f32 }
 @derive(Copy, Eq)
 pub struct RankCue { pub show_ms: u32, pub fade_ms: u32, pub jump_ms: u32, pub jump_hour_count: u32 }
 @derive(Copy, Eq)
-pub struct AxisFollower { pub grow_ratio: f32, pub shrink_ratio: f32, pub shrink_delay_ms: u32 }
+pub struct AxisFollower { pub grow_ratio: f32, pub shrink_ratio: f32, pub shrink_delay_ms: u32, pub name_grow_ratio: f32 }
 @derive(Copy, Eq)
 pub struct BarFollower { pub settle_ms: u32 }
 @derive(Copy, Eq)
@@ -712,9 +712,9 @@ pub struct Followers { pub rank_follower: RankFollower, pub rank_cue: RankCue, p
 /// The same rules with every duration changed by `ms`.
 pub fn Followers.timed(rules: Followers, ms: u32 -> u32) -> Followers {
     Followers {
-        rank_follower: RankFollower { interval_count: rules.rank_follower.interval_count, min_ms: ms(rules.rank_follower.min_ms), max_ms: ms(rules.rank_follower.max_ms) },
+        rank_follower: RankFollower { interval_count: rules.rank_follower.interval_count, min_ms: ms(rules.rank_follower.min_ms), max_ms: ms(rules.rank_follower.max_ms), fast_hour_count: rules.rank_follower.fast_hour_count, stand_ms: ms(rules.rank_follower.stand_ms), stride_ratio: rules.rank_follower.stride_ratio, uncut_ratio: rules.rank_follower.uncut_ratio, clear_ratio: rules.rank_follower.clear_ratio },
         rank_cue: RankCue { show_ms: ms(rules.rank_cue.show_ms), fade_ms: ms(rules.rank_cue.fade_ms), jump_ms: ms(rules.rank_cue.jump_ms), jump_hour_count: rules.rank_cue.jump_hour_count },
-        axis_follower: AxisFollower { grow_ratio: rules.axis_follower.grow_ratio, shrink_ratio: rules.axis_follower.shrink_ratio, shrink_delay_ms: ms(rules.axis_follower.shrink_delay_ms) },
+        axis_follower: AxisFollower { grow_ratio: rules.axis_follower.grow_ratio, shrink_ratio: rules.axis_follower.shrink_ratio, shrink_delay_ms: ms(rules.axis_follower.shrink_delay_ms), name_grow_ratio: rules.axis_follower.name_grow_ratio },
         bar_follower: BarFollower { settle_ms: ms(rules.bar_follower.settle_ms) },
     }
 }

@@ -138,6 +138,20 @@ priv fn refresh(
     let is_seen = seen_from(view_of, cache.rows, countries)
     if score_failure.is_none() { score_failure = reason_of(rating(countries, view_of, is_seen, mut scores[first..])) }
 }
+/// For whoever knows that the countries, their relations and all goals are those of the last walk: whether its rows stand. Beside that they rest on the country from which they are seen, and on the game's list of numbers: a war or a goal may name a country by one that isn't its own, and that
+/// one may go while every country stays. The rows are then as they were given; the strength of the
+/// countries is asked for besides.
+pub fn DiscoveryCache.stands(mut cache: DiscoveryCache, state: u64, countries: CountryReader) -> bool needs { engine.memory.Game } {
+    if !cache.is_held || cache.game_state != state { return false }
+    let lists: Vec<u8> = []
+    if !Country.copy_links_and_roster(state, mut lists) || lists != cache.lists { return false }
+    let .Some(.Ok(before)) = cache.viewpoint else { return false }
+    let .Ok(now) = (try viewed_country(state, countries)) else { return false }
+    let id = if now is .Some(country) { country.id } else { 0 }
+    if id != before { return false }
+    cache.is_carried = true
+    true
+}
 /// The country that is played or watched on this computer.
 priv fn viewed_country(state: u64, countries: CountryReader) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let at = object<engine.world.GameState>(state)

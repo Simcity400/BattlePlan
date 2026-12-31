@@ -11,6 +11,7 @@ fn dev(words: [str]) -> u8 needs { Developing } {
             let name = request.command.name()
             let args = request.list("args")
             if name == "dev sizes" { return offline(.Sizes, args) }
+            if name == "dev check" { return offline(.Check, args) }
             if name == "dev inspect" && uses_offline_inspect(args) { return offline(.Inspect, args) }
             run_recorder(request.command, args) catch { refused => failed(name, refused) }
         }

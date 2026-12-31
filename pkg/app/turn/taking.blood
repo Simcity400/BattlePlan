@@ -10,6 +10,8 @@ pub fn App.take_in(mut a: App, inbox: Inbox, still: MapStill) -> Turn needs { Dr
     while inbox.next_told() is .Some(told) { a.hear_desktop(told, mut turn) }
     let queue: Vec<settings.app.AppEvent> = []
     while move inbox.next_for_now() is .Some(made) { a.take(move made, mut queue) }
+    a.end_lacking(mut queue)
+    a.dress()
     // What is left lies in the inbox, so nobody sleeps before it was taken.
     let is_quiet = !a.is_hour_moving()
     while move inbox.next_made() is .Some(made) {
@@ -87,26 +89,36 @@ priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEve
             a.asked.keys = [read]
             a.follow_game_keys(mut queue)
         }
-        .Mods(read) => match move read {
+        .ModRead(read) => a.mod_read(read)
+        .Thumbnails(loaded) => a.asked.pictures.append_move(move loaded)
+        .Mods(scan, read) => if scan == a.asked.mod_scan { match move read {
             .Ok(list) => {
                 a.asked.mods = [list]
                 a.asked.mods_failed = .None
             }
             .Err(why) => a.asked.mods_failed = .Some(why)
-        }
+        } }
         .Pictures(loaded) => if a.state.campaigns().shown().is_none() { for one in move loaded { a.asked.pictures.push(one) } }
         .Film { number, token, end, bytes } => a.film_has_ended(number, token, move end, bytes, mut queue)
         .Found(found) => a.found_for_film(move found)
         .Hand { ticket, opened } => a.take_hand(ticket, move opened)
+        .Aircraft { number, result } => if !a.aircraft.take(number, move result) { return }
         .Failed { about, why } => a.job_has_failed(about, why)
         .Controls(done) => a.take_controls(move done)
         .Simulated(news) => a.take_news(move news, mut queue)
+        .Battles { token, revision, read } => {
+            let came = try a.state.read_battles(token, read.take())
+            if came.is_ok() {
+                a.books.sources.remember(settings.machine.Document.name<settings.simulator.Shelf>(), revision)
+                let _ = a.do_all(move came, mut queue)
+            }
+        }
         .BattleWindow(done) => a.take_stage_work(move done)
         // What comes behind the map is no reason for a picture, unless a turn has wanted the campaign while it was away (`Held.is_awaited`).
         .Played(done) => {
             let is_awaited = !a.own.awaiting.is_empty() || a.own.held.any({ held => held.role == done.role && held.is_awaited })
             let is_reason = is_awaited || a.is_page_shown()
-            a.has_played(move done, mut queue)
+            if move a.asks_for_lacking(move done) is .Some(whole) { a.has_played(move whole, mut queue) } else { return }
             if !is_reason { return }
         }
         .PlayedInPart(part) => {
@@ -127,7 +139,8 @@ priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEve
 }
 /// The bars read these directly from the documents. A failed write or a successful retry can change them without sending an event.
 priv fn save_notices(state: settings.app.App) -> [(u32, Option<str>, bool); 4] {
-    [save_notice(state.settings()), save_notice(state.layouts()), save_notice(state.notes()), save_notice(state.simulator().shelf())]
+    let battles = if state.battles() is .Some(shelf) { save_notice(shelf) } else { (0u32, .None, false) }
+    [save_notice(state.settings()), save_notice(state.layouts()), save_notice(state.notes()), battles]
 }
 priv fn save_notice<T>(document: settings.machine.Persisted<T>) -> (u32, Option<str>, bool) {
     (document.failures(), if document.why() is .Some(why) { .Some(why.to_owned()) } else { .None }, document.is_retrying())
@@ -195,8 +208,12 @@ priv fn App.hear_desktop(mut a: App, told: window.Told, mut turn: Turn) needs { 
         }
         .Closed(whose) => if whose == MAIN { a.exits = true } else if whose == POPOUT { a.popped_is_gone(mut turn) } else if whose == CONTROLS { a.controls_are_gone() }
         .NotOpened { window: whose, why } => if whose == POPOUT { a.popped_not_opened(why, mut turn) } else if whose == CONTROLS { a.controls_not_opened(why) }
-        .Dropped { window: whose, path } => if whose == MAIN { let _ = a.take_file(path) }
+        .Dropped { window: whose, path } => if whose == MAIN { a.read_mod(path, app.bars.ModPick {}, true) }
         .Theme { dark } => a.system.is_dark = dark
+        .Letters(typed) => {
+            a.shell.caps = map.input.steer.KeyCaps.of(typed)
+            a.own.maps.options_at = .None
+        }
         .Screens(screens) => {
             if a.shell.screens != screens { a.asked.is_game_asked = false }
             a.shell.screens = screens.clone()
@@ -210,6 +227,11 @@ priv fn App.hear_desktop(mut a: App, told: window.Told, mut turn: Turn) needs { 
         .ReaderLeft(whose) => if whose == MAIN { a.shell.has_reader = false } else if whose == POPOUT { a.popped_reader(false) }
         .ReaderAsks { window: whose, request } => if whose == MAIN { turn.reader.push(request.clone()) } else if whose == POPOUT { turn.popped_reader.push(request.clone()) }
         .Picked { ticket, picked } => a.is_picked(ticket, picked)
+        .TextRead { ticket, text } => {
+            if a.own.windows.import_designs(ticket, text, a.state.settings().value()) is .Some(next) {
+                let _ = a.act(.Settings(next.clone()))
+            }
+        }
         .Laid(whose) => {
             if whose == MAIN { a.is_laid() }
             return
@@ -258,7 +280,9 @@ pub fn App.hear_early(mut a: App, early: Vec<window.Told>) needs { Drawing } {
     a.judge_going()
 }
 /// The window has another size, another scale or another place, or can't be seen any more.
-fn App.is_shaped(mut a: App, shape: window.Shape) {
+fn App.is_shaped(mut a: App, told: window.Shape) {
+    let (shape, icon) = kept_shape(a.shell.shape, told, a.shell.icon)
+    a.shell.icon = icon
     if shape.size != a.shell.shape.size && !a.own.screen.is_empty() { a.own.screen[0].is_set_up = false }
     if !shape.focused && a.shell.shape.focused { a.ui.wants_let_go = true }
     a.shell.shape = shape

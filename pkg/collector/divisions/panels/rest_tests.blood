@@ -467,6 +467,16 @@ test "of a division whose numbers are summed up again they alone are read, and i
         assert beside.reads(world) && beside.panels.read_of() == [0; 8]
         assert [row.maximum_hit_points for row in beside.panels.parts[0].status[0].rows] == [230_000, 230_000, 230_000]
         assert beside.panels.parts[0].movement[0].rows[0].base_speed == .Some(5_000) && beside.panels.parts[0].movement[0].rows[1].base_speed.is_none()
+        // As long as nobody can tell the numbers, the way says its speed itself.
+        beside.fighting = [1]
+        for _ in 0..3 { assert beside.reads(world) && beside.status is .Unavailable(_) }
+        // In the hour of the day in which all are asked for, nobody would miss a mark.
+        assert beside.hour % 24 != record.tables.DIVISION_STATUS_DAILY_HOUR.to_i32() - 1
+        world.i64(SUMS + engine.army.SubUnitDefinition.MAXIMUM_SPEED.original, 6_000)
+        for one in all { collector.observe.changes.divisions.ARMY_STATS.touch_also(one) }
+        assert beside.reads(world) && beside.status is .Unavailable(_) && beside.panels.read_of() == [0; 8]
+        beside.fighting = []
+        assert beside.reads(world)
         // They can't be read any more: then it is looked at as a new one.
         world.u64(SUMS, 0)
         for one in all { collector.observe.changes.divisions.ARMY_STATS.touch_also(one) }
@@ -679,6 +689,29 @@ test "what the rows say word for word of a division is told without reading it" 
         assert beside.reads(world) && beside.panels.read_of() == [1u64, 0, 0, 0, 0, 0, 0, 1]
         world.u8(army + engine.army.Army.RETREAT.offset, 1)
         assert beside.reads(world) && beside.panels.read_of() == [0u64, 0, 0, 0, 0, 0, 0, 1]
+        for watch in watches() { watch.close() }
+    }
+}
+
+test "a division that shows other colours for its climate says so in that hour, and isn't read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        world.global(engine.parts.AcclimatizationData.CAMO_SHOW_AT_RVA, [50_000])
+        world.global(exe.Rva { at: 0x33de940 }, [KIND + 0x100])
+        world.list(KIND + 0x100, KIND + 0x140, 1)
+        world.u64(KIND + 0x140, KIND)
+        world.u32(KIND + 0x20, 7)
+        // It isn't there now, so the weather over it stays what it is.
+        world.u64(collector.divisions.A1 + engine.army.Army.ACCLIMATIZATION.offset + engine.parts.AcclimatizationData.ACTIVE.offset, 0)
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        let shown = beside.panels.parts[0].status[0].rows[0].camouflage
+        assert shown is .Some(colours) && colours.category == .Some(7)
+        world.i64(USED_TO + engine.parts.AcclimatizationEntry.WEIGHT.offset, 40_000)
+        assert beside.reads(world) && beside.panels.looked().0 == 0
+        assert beside.panels.parts[0].status[0].rows[0].camouflage is .Some(colours) && colours.category.is_none()
+        assert beside.status is .ChangedCells { cells, .. } && cells.len() == 1
         for watch in watches() { watch.close() }
     }
 }

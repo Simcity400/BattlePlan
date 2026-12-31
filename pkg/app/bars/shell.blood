@@ -302,14 +302,14 @@ fn Boxes.sidebar(mut b: Boxes, model: Model, f: Frame, is_alone: bool, margin: f
     }
     // The first entry is as high as the bar of a widget beside it.
     b.nav(.Map, model.signs[0], CAMPAIGN_MAP, model.page is .Map, .Some((b.look.styles.frame.header_height - b.hairline()).max(c.nav_parent_height)), false)
-    b.nav(.Simulator, model.signs[1], NAVAL_SIMULATOR, model.page is .Simulator, .None, false)
+    if model.simulator is .Some(sign) { b.nav(.Simulator, sign, NAVAL_SIMULATOR, model.page is .Simulator, .None, false) }
     b.side_rule(0.0)
 
     let has_pages = f.is_analytics_open && !model.pages.is_empty()
     let extent: f32 = if has_pages { pages_extent(model, c) } else { 0.0 }
     let least_pages = if has_pages && !b.is_squeezed { c.nav_child_height.min(extent) } else { 0.0f32 }
     b.open(ui.flex.Style { shrink: 1.0, min_height: .Px(c.nav_parent_height + (if has_pages { c.side_nav_gap } else { 0.0f32 }) + least_pages), ..ui.flex.Style { axis: .Column, gap_y: c.side_nav_gap } }, .Box)
-    b.section(.Analytics, model.signs[2], ANALYTICS, f.is_analytics_open, .AddPage)
+    b.section(.Analytics, model.signs[1], ANALYTICS, f.is_analytics_open, .AddPage)
     if has_pages { b.leaf(ui.flex.Style { basis: .Px(extent), shrink: 1.0, min_height: .Px(least_pages) }, .Region(.Pages)) }
     b.end()
     b.leaf(ui.flex.Style { grow: 1.0 }, .Box)
@@ -318,7 +318,7 @@ fn Boxes.sidebar(mut b: Boxes, model: Model, f: Frame, is_alone: bool, margin: f
     let least_rows = if b.is_squeezed { 0.0f32 } else { (c.lib_kept_rows_count.to_f32() * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(rows) }
     let least = c.lib_pad_top + c.nav_parent_height + c.lib_list_gap + (if f.is_unfolded { c.lib_search_height + c.lib_search_gap + c.lib_list_gap } else { 0.0f32 })
     b.open(ui.flex.Style { padding: ui.flex.Edges { left: 0.0f32, right: 0.0f32, top: c.lib_pad_top, bottom: 0.0f32 }, shrink: 1.0, min_height: .Px(least + least_rows), axis: .Column, gap_y: c.lib_list_gap }, .Box)
-    b.section(.Archive, model.signs[3], LIBRARY, f.is_unfolded, .AddRecording)
+    b.section(.Archive, model.signs[2], LIBRARY, f.is_unfolded, .AddRecording)
     if f.is_unfolded {
         b.open(ui.flex.Style { height: .Px(c.lib_search_height), padding: pads(c.lib_row_pad_left, c.lib_row_pad_right), margin: margins(0.0, 0.0, 0.0, c.lib_search_gap), ..ui.flex.row(c.lib_row_gap) }, .Control(.Search, plain_skin(.None, c.lib_row_radius)))
         b.icon_as_flag(.Search, .Faint)
@@ -408,6 +408,7 @@ fn Boxes.top_bar(mut b: Boxes, model: Model, f: Frame, fold: Fold, is_plain: boo
     b.open(ui.flex.Style { padding: pads(c.bar_pad_left, c.bar_pad_right), ..ui.flex.column(0.0) }, .Region(.Bar))
     b.open(ui.flex.Style { height: .Px(c.bar_row_height), ..ui.flex.row(0.0) }, .Region(.BarRow))
     b.bar_left(model, f, fold)
+    b.bookmark(model)
     let is_below = f.is_narrow || fold.transport
     if !model.transport.is_empty() && !is_below { b.transport(model.transport[0], 0.0) }
     b.bar_right(model, fold, is_plain)
@@ -416,6 +417,15 @@ fn Boxes.top_bar(mut b: Boxes, model: Model, f: Frame, fold: Fold, is_plain: boo
     b.leaf(ui.flex.high(b.hairline()), .Box)
     b.end()
     b.leaf(ui.flex.Style { grow: 1.0 }, .Region(.Main))
+    b.end()
+}
+fn Boxes.bookmark(mut b: Boxes, model: Model) needs { draw.text.Measure } {
+    if model.bookmark.is_empty() { return }
+    let c = b.look.c().to_owned()
+    b.chip(.History)
+    b.icon(.Calendar, draw.controls.shell_chip(c).glyph, .Quiet)
+    b.short_text(model.bookmark, c.bar_chip_font, .Text)
+    b.chevron(false)
     b.end()
 }
 fn Boxes.bar_left(mut b: Boxes, model: Model, f: Frame, fold: Fold) needs { draw.text.Measure } {
@@ -441,8 +451,8 @@ fn Boxes.bar_left(mut b: Boxes, model: Model, f: Frame, fold: Fold) needs { draw
         b.chevron(false)
         b.end()
     }
-    // A docked sidebar says already where one is.
-    if !f.has_side || !(f.float is .Docked) {
+    // A docked sidebar says already where one is, until it goes.
+    if !f.has_side || f.is_leaving || !(f.float is .Docked) {
         if !model.part_name.is_empty() && !f.is_narrow {
             b.short_text(model.part_name, c.bar_chip_font, .Quiet)
             b.chevron(true)
@@ -461,7 +471,7 @@ fn Boxes.bar_right(mut b: Boxes, model: Model, fold: Fold, is_plain: bool) needs
         for at in 0..model.list.len() - std.num.min(fold.tools, model.list.len()) {
             let tool = model.list[at]
             if at > 0 && group_of(model.list[at - 1]) != group_of(tool) { b.rule(0.0) }
-            b.action(.Tool(tool), tool_icon(tool, model.tools[0]), tool_word(tool, model.tools[0]), fold.is_bare)
+            b.action(.Tool(tool), tool_icon(tool, model.tools[0]), tool_word(tool, model.tools[0]), fold.is_bare || tool is .Starting)
         }
     }
     if fold.tools > 0 || fold.aircraft { b.ghost(.More, c.bar_ghost_size, false, .More, .Quiet, c.bar_icon_size) }
@@ -839,9 +849,13 @@ fn Boxes.recording_line(mut b: Boxes, row: LibRow) needs { draw.text.Measure } {
     }
     if row.is_renaming { b.leaf(growing(ui.flex.high(c.lib_row_height)), .Room(.Rename)) } else { b.short_text(row.title, if row.is_current { c.nav_child_current_font } else { c.nav_child_font }, if row.is_current { .Text } else { .Quiet }) }
     let count: f32 = 0.0
-    if row.is_pinned is .Some(_) || !row.closes.is_empty() {
+    // The name needs the room more than a pin that is not set. It is in the menu of the row as well.
+    let has_pin = row.is_pinned is .Some(is_set) && (is_set || row.format.is_plain())
+    if has_pin || !row.closes.is_empty() || !row.format.is_plain() {
         b.open(ui.flex.Style { margin: PUSHED, ..ui.flex.row(0.0) }, .Box)
-        if row.is_pinned is .Some(is_pinned) {
+        b.format_parts(row)
+        if row.format.is_busy() { count += 1.0 }
+        if has_pin && row.is_pinned is .Some(is_pinned) {
             count += 1.0
             if is_pinned { b.ghost(.Pin(row.line), c.lib_add_size, true, .Pin, .Accent, c.lib_add_glyph_size) } else { b.hidden(.Pin(row.line), .Pin) }
         }
@@ -856,6 +870,15 @@ fn Boxes.recording_line(mut b: Boxes, row: LibRow) needs { draw.text.Measure } {
         b.open(ui.flex.Style { position: .Loose, inset, ..ui.flex.column(0.0) }, .Control(.Upgrade(row.line), plain_skin(.None, 0.0)))
         b.leaf(ui.flex.high(c.slider_track_height), .Upgrade(row.progress))
         b.end()
+    }
+}
+/// The button of an older recording, or how far it is and the cross that cancels it.
+fn Boxes.format_parts(mut b: Boxes, row: LibRow) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    if row.format is .Offers { .. } { b.ghost(.BeginUpgrade(row.line), c.lib_add_size, true, .RefreshCw, if row.format.is_held() { .Faint } else { .Accent }, c.lib_add_glyph_size) }
+    if row.format.is_busy() {
+        b.text(row.format.words(), c.side_caption_font, .Quiet)
+        b.ghost(.CancelUpgrade(row.line), c.lib_add_size, true, .Close, .Quiet, c.lib_add_glyph_size)
     }
 }
 fn Boxes.hidden(mut b: Boxes, act: draw.acts.BarAct, icon: draw.icons.Icon) {

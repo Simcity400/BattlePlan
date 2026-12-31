@@ -140,6 +140,8 @@ pub struct Designer {
     /// By country and list.
     rosters: Map<u64, Vec<Listed>>
     ranks: Map<u64, Result<Candidate, str>>
+    /// By design: what the game's files say of it, with all that they were asked by. It holds at every hour at which the design is made of the same.
+    book: Map<u64, Rated>
     /// By country and type: the place of the design that is taken when the template forbids none, the best, and the preferred one.
     picks: Map<u64, Option<u32>>
     best: Map<u64, Option<u32>>
@@ -151,7 +153,7 @@ pub fn Designer.at(tables: facts.kit.Tables) -> Designer needs { facts.kit.Conte
     let designer = Designer {
         held: tables.held(designer_reads()), refused: .None, rules: DivisionRules { armor_vs_average: 0, pen_vs_average: 0, fuel_hours: 0, fuel_cost: 0, slowest_speed: 0, most_trickleback: 0 }
         stat_count: 0, support_category: 0, dlc_mask: 0, subunits: [], subunit_places: Map.new(), designs: [], design_places: Map.new(), groups: Map.new()
-        rosters: Map.new(), ranks: Map.new(), picks: Map.new(), best: Map.new(), preferred: Map.new()
+        rosters: Map.new(), ranks: Map.new(), book: Map.new(), picks: Map.new(), best: Map.new(), preferred: Map.new()
     }
     if designer.read_rules(tables) is .Err(why) { designer.refused = .Some(why) }
     designer
@@ -379,23 +381,49 @@ priv fn Designer.candidates(mut designer: Designer, tables: facts.kit.Tables, ow
 }
 priv fn Designer.candidate(mut designer: Designer, tables: facts.kit.Tables, handle: u64) -> Result<Candidate, str> needs { facts.kit.Content } {
     if designer.ranks.get_cloned(handle) is .Some(known) { return known }
-    let ranked = rank_design(tables, handle, designer.dlc_mask)
+    let ranked = designer.rank_design(tables, handle)
     designer.ranks.insert(handle, ranked.clone())
     ranked
 }
-priv fn rank_design(tables: facts.kit.Tables, handle: u64, dlc_mask: u32) -> Result<Candidate, str> needs { facts.kit.Content } {
+/// What the game's files say of a design. `made_from`: the numbers of its type and of all its modules, and the parts of the game that are there; a word has the same number in all of a run.
+@derive(Eq)
+struct Rated { made_from: Vec<u32>, rank: Result<facts.rules.EquipmentRank, str> }
+priv fn rated(tables: facts.kit.Tables, made_from: [u32]) -> Result<facts.rules.EquipmentRank, str> needs { facts.kit.Content } {
+    let equipment = template_word(tables, made_from[1])?
+    let modules: Vec<(str, str, bool)> = []
+    let at: u64 = 2
+    while at < made_from.len() {
+        let slot = template_word(tables, made_from[at])?
+        let word: str = if made_from[at + 1] == 0 { "" } else { template_word(tables, made_from[at + 1])? }
+        modules.push((slot, word, made_from[at + 2] != 0))
+        at += 3
+    }
+    let .Some(rank) = facts.kit.Content.equipment_rank(facts.rules.RankQuery { equipment: equipment.clone(), dlc_mask: made_from[0], modules })? else { return .Err("Equipment type $equipment is not in the recording's equipment definitions") }
+    .Ok(rank)
+}
+priv fn made_of(tables: facts.kit.Tables, handle: u64, row: u32, dlc_mask: u32) -> Vec<u32> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_MODULES)
+    let made_from: Vec<u32> = [dlc_mask, (tables.at(facts.kit.VARIANT_DEFINITIONS).number(VARIANT_WORD, row) ?? 0).to_u32()]
+    for module in rows_under(table, handle) {
+        made_from.push((table.number(MODULE_SLOT, module) ?? 0).to_u32())
+        made_from.push((table.number(MODULE_WORD, module) ?? 0).to_u32())
+        made_from.push(if (table.number(MODULE_ACTIVE, module) ?? 0) != 0 { 1 } else { 0 })
+    }
+    made_from
+}
+priv fn Designer.rank_design(mut designer: Designer, tables: facts.kit.Tables, handle: u64) -> Result<Candidate, str> needs { facts.kit.Content } {
     let variants: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     let .Some(row) = variants.find(0, handle) else { return .Err(UNRECORDED_DESIGN) }
-    let equipment = template_word(tables, (variants.number(VARIANT_WORD, row) ?? 0).to_u32())?
-    let table: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_MODULES)
-    let modules: Vec<(str, str, bool)> = []
-    for module in rows_under(table, handle) {
-        let slot = template_word(tables, (table.number(MODULE_SLOT, module) ?? 0).to_u32())?
-        let token = (table.number(MODULE_WORD, module) ?? 0).to_u32()
-        let word: str = if token == 0 { "" } else { template_word(tables, token)? }
-        modules.push((slot, word, (table.number(MODULE_ACTIVE, module) ?? 0) != 0))
+    let made_from = made_of(tables, handle, row, designer.dlc_mask)
+    let is_known = if designer.book.get_view(handle) is .Some(own) { own.made_from == made_from } else { false }
+    if !is_known {
+        let rank = rated(tables, made_from)
+        // What the game's files lack today they may have tomorrow.
+        if rank is .Err(why) { return .Err(why.clone()) }
+        designer.book.insert(handle, Rated { made_from, rank })
     }
-    let .Some(rank) = facts.kit.Content.equipment_rank(facts.rules.RankQuery { equipment: equipment.clone(), dlc_mask, modules })? else { return .Err("Equipment type $equipment is not in the recording's equipment definitions") }
+    let .Some(held) = designer.book.get_view(handle) else { return .Err(UNRECORDED_DESIGN) }
+    let rank = held.rank.clone()?
     .Ok(Candidate { handle, creator: (variants.number(VARIANT_CREATOR, row) ?? 0).to_u32(), depth: rank.depth, upgrades: if rank.modular { 0 } else { upgrades_of(tables, handle) }, plane: rank.plane, valid: rank.failures.is_empty() })
 }
 priv fn upgrades_of(tables: facts.kit.Tables, handle: u64) -> i32 {

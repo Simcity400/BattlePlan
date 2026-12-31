@@ -165,3 +165,16 @@ test "a damaged or refused model shard names its fault before and after merge wh
     library.merge(move recovery)
     assert library.failed.get_cloned("damaged_tank") is .None && library.place("damaged_tank") == .Some(2)
 }
+
+test "of two impacts on one province within a step the later hour stays, whichever is told first" {
+    let table = bare_table()
+    table.impacts[2] = .Some(2)
+    for number in [1u64, 9] {
+        let shown = StrikesShown {}
+        shown.explode(table, [Impact { reported: .Some((19, 1)), ..hit(1, 9, .CriticalBombardment) }], 1.0f32)
+        shown.receive(table, [Impact { reported: .Some((17, number)), ..hit(4, 9, .Nuclear) }], false, 1.0f32)
+        assert shown.falling.len() == 1 && shown.falling[0].impact.effect == .CriticalBombardment
+        shown.receive(table, [Impact { reported: .Some((20, 0)), ..hit(5, 9, .Nuclear) }], false, 1.0f32)
+        assert shown.falling.len() == 1 && shown.falling[0].impact.effect == .Nuclear
+    }
+}

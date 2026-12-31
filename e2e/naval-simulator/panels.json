@@ -2,6 +2,7 @@
  "about": "The eight panels of a side with what opens in them, one of the other side, and back to the battle",
  "stack": "vanilla",
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "simulator", "--timeout", "900"],
   ["app", "click", "New Battle"],
   {"click": "Choose A Fleet: No Fleet"},

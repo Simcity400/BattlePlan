@@ -1,0 +1,220 @@
+/// Design comparison. The two lists and the card below the blueprint are independent of a module preview.
+namespace map.windows.equipment
+
+struct ComparisonEntry {
+    variant: record.tables.domains.economy.VariantDefinitionRow
+    country: u32
+    key: str
+    name: str
+}
+@derive(Default)
+struct ComparisonList {
+    owner: u32
+    /// The owner and countries for which enough intelligence was recorded, in slot order.
+    countries: Vec<u32>
+    /// Other origins of designs in those countries' stockpiles.
+    origins: Vec<u32>
+    entries: Vec<ComparisonEntry>
+    warnings: Vec<str>
+}
+struct Reference { hour: Hour, design: Design }
+
+/// The game's list of variants tests strictly above the percentage in NIntel.
+fn design_intel(raw: i64, threshold: i64) -> bool { raw > threshold.wrapping_mul(100) }
+
+priv fn Site.observed(site: Site, links: record.derive.Links, owner: u32) -> Vec<u32> fails { content.Refused } {
+    let (branch, name): (record.derive.visibility.IntelBranch, str) = match site.hour.kind {
+        .Ship => (.Navy, "NAVY_MIN_INTEL_TO_SHOW_SHIP_DESIGN_DETAILS")
+        .Tank => (.Army, "ARMY_MIN_INTEL_TO_SHOW_EQUIPMENT_DESIGN_DETAILS")
+        _ => (.Air, "AIR_MIN_INTEL_TO_SHOW_EQUIPMENT_DESIGN_DETAILS")
+    }
+    let threshold = site.fixed("NIntel", name)?
+    let intel = record.derive.visibility.Intel.read(site.frame(), links) catch { record.Invalid { why } => fail refused(why) }
+    let countries: Vec<record.tables.domains.world.CountryRow> = all_rows(site.frame())?
+    let slots: Vec<u32> = []
+    for country in countries {
+        let target = country.canonical_slot
+        if target == owner || slots.contains(target) { continue }
+        let raw = intel.of(owner, target, branch) catch { record.Invalid { why } => fail refused(why) }
+        if design_intel(raw, threshold) { slots.push(target) }
+    }
+    slots
+}
+
+/// Both production lists, never the separate best-variant list. A licensed design carries its original country's flag.
+fn Site.comparisons(site: Site) -> ComparisonList {
+    let list = ComparisonList.default()
+    let .Some(owner) = site.hour.slot else {
+        list.warnings.push("Cannot compare designs without the designer's country at this hour.")
+        return list
+    }
+    list.owner = owner
+    let links = record.derive.Links.read(site.frame()) catch { record.Invalid { why } => { list.warnings.push(why); return list } }
+    list.countries = site.observed(links, owner) catch { content.Refused { why } => {
+        list.warnings.push("Foreign design intelligence is unavailable at this hour: $why")
+        []
+    } }
+    list.countries.push(owner)
+    list.countries.sort()
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    for slot in list.countries {
+        for country in links.raws_of(slot) {
+            let first = record.file.Key { high: country.to_u64() >> 30, low: country.to_u64() << 34 }
+            let last = record.file.Key { high: first.high, low: first.low | 0x1_ffff_ffff }
+            let roster: Vec<record.tables.domains.economy.AvailableEquipmentVariantRow> = site.frame().between(first, last) catch { record.Invalid { why } => {
+                list.warnings.push("The equipment lists are unavailable at this hour: $why")
+                return list
+            } }
+            for entry in roster {
+                if seen.contains(entry.variant) { continue }
+                let _ = seen.insert(entry.variant)
+                let found: Result<Option<record.tables.domains.economy.VariantDefinitionRow>, content.Refused> = try witnessed(site.frame(), entry.variant)
+                let .Ok(.Some(variant)) = found else {
+                    list.warnings.push("Comparison design ${entry.variant} is missing at this hour.")
+                    continue
+                }
+                if variant.design is .Value(state) && state.is_frame != 0 { continue }
+                let .Some(key) = site.word(variant.equipment_token) else { continue }
+                let .Some(at) = site.database.get(key) else { continue }
+                let equipment: view content.names.equipment.Equipment = site.database.equipment[at]
+                if equipment.module_slots.is_empty() { continue }
+                let kind = try designer_of(site.words(), key, true, variant.classifier_flags, site.hour.dlc_mask)
+                if !(kind is .Ok(own) && own == site.hour.kind) { continue }
+                let archetype = if equipment.archetype is .Some(place) { std.text.from_utf8_lossy(site.database.equipment[place].name) } else { site.word(variant.archetype_token) ?? key.clone() }
+                if site.blueprint(key, archetype) is .None { continue }
+                let origin = if has_origin(variant.origin_link) { variant.origin_link } else { variant.creator_link }
+                let .Some(creator) = links.slot(origin) else {
+                    list.warnings.push("Comparison design ${variant.id} has no country for link $origin.")
+                    continue
+                }
+                if !list.countries.contains(creator) && !list.origins.contains(creator) { list.origins.push(creator) }
+                let name = readable(variant.display_name) ?? ""
+                let suffix = readable(variant.variant_name) ?? ""
+                let tag = tag_at(site.frame(), site.given.lists.countries, creator)
+                let speaker = Speaker { texts: site.given.given.texts, words: site.words(), tag }
+                let title = speaker.design_name(key, name, suffix, variant.append_variant_name != 0)
+                list.entries.push(ComparisonEntry { variant, country: creator, key, name: title })
+            }
+        }
+    }
+    list
+}
+fn has_origin(link: u32) -> bool { link > 0 && link <= std.i32.MAX.to_u32() }
+fn Comparison.includes(settings: Comparison, owner: u32, creator: u32, licensed: bool, obsolete: bool) -> bool {
+    if obsolete && !settings.obsolete || settings.excluded.contains(creator) { return false }
+    if owner == creator && !settings.own { return false }
+    settings.foreign || owner == creator && !licensed
+}
+fn Comparison.toggle(settings: Comparison, slot: u32) -> Comparison {
+    let next = settings.clone()
+    if settings.excluded.contains(slot) { next.excluded = [own for own in settings.excluded if own != slot] }
+    else { next.excluded.push(slot) }
+    next
+}
+fn Edit.comparing(edit: Edit, settings: Option<Comparison>) -> map.windows.host.Press {
+    map.windows.host.Press { act: .Show(Edit { comparison: settings.clone(), ..edit.clone() }.text()) }
+}
+
+priv const TRAY: str = "designer_intel_container"
+priv const CARD: str = "referenced_info"
+fn write_comparison_head(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, edit: Edit, reference: [Reference]) {
+    let button = "toggle_comparison_button"
+    form.hover(button, map.windows.host.Hover { title: text_or_key(given.texts, "EQUIPMENT_COMPARISON") })
+    let .Some(settings) = edit.comparison else {
+        form.hide(TRAY)
+        form.hide(CARD)
+        form.press(button, edit.comparing(.Some(Comparison {})))
+        return
+    }
+    form.press(button, edit.comparing(.None))
+    let filters = [
+        ("our_filter_entry", "EQUIPMENT_DESIGNER_OWN_FILTER", settings.own, Comparison { own: !settings.own, ..settings.clone() })
+        ("foreign_filter_entry", "EQUIPMENT_DESIGNER_FOREIGN_FILTER", settings.foreign, Comparison { foreign: !settings.foreign, ..settings.clone() })
+        ("obsolete_filter_entry", "EQUIPMENT_DESIGNER_OBSOLETE_FILTER", settings.obsolete, Comparison { obsolete: !settings.obsolete, ..settings.clone() })
+    ]
+    for (name, key, enabled, next) in filters {
+        let path = "$TRAY/$name"
+        let (title, body) = first_line(text_or_key(given.texts, key))
+        form.frame("$path/Background", if enabled { 1 } else { 2 })
+        form.press(path, edit.comparing(.Some(next.clone())))
+        form.hover(path, map.windows.host.Hover { title, body: non_empty(.Some(body)) })
+    }
+    if settings.reference is .None || reference.is_empty() {
+        form.hide(CARD)
+        if settings.reference is .Some(id) { form.warn("Comparison design $id is unavailable at this hour.") }
+        return
+    }
+    form.press("$CARD/close_referenced_info", edit.comparing(.Some(Comparison { reference: .None, ..settings.clone() })))
+}
+
+fn Site.write_comparison<S: DesignSource>(site: Site, mut form: map.windows.host.Form, mut source: S, edit: Edit, settings: Comparison, list: ComparisonList, reference: [Reference], scale: Option<Result<ShipScale, str>>) needs { sys.maths.C, sys.maths.C64 } {
+    let given = site.given.given
+    for warning in list.warnings { form.warn(warning) }
+    let expander = script.texts.Expander.new()
+    let flags = [slot for slot in list.countries if (slot == list.owner && settings.own) || (slot != list.owner && settings.foreign)]
+    for slot in list.origins { flags.push(slot) }
+    grid_rows(mut form, given, "$TRAY/country_filter_container/variant_country_filter_gridbox", "designer_creator_entry", flags.len()) { at, _, mut row =>
+        let slot = flags[at]
+        row.shield(given, "creator_flag", slot)
+        if settings.excluded.contains(slot) { row.hide("flag_frame") }
+        row.press_all(given, edit.comparing(.Some(settings.toggle(slot))))
+        if site.given.scripts is .Ok(scripts) {
+            match (try scripts.country_adjective(mut expander, slot)) {
+                .Ok(adjective) => if told(given.texts, "FILTER_FLAG_VARIANT_TOOLTIP", [("COUNTRY", .Text(adjective.clone()))]) is .Some(title) {
+                    row.label_all(given, adjective)
+                    row.hover_all(given, map.windows.host.Hover { title })
+                }
+                .Err(why) => row.warn(why.why)
+            }
+        } else if site.given.scripts is .Err(why) { row.warn(why) }
+    }
+    let visible: Vec<u64> = []
+    for at in 0..list.entries.len() {
+        let entry: view ComparisonEntry = list.entries[at]
+        if settings.includes(list.owner, entry.country, has_origin(entry.variant.origin_link), entry.variant.obsolete != 0) { visible.push(at) }
+    }
+    grid_rows(mut form, given, "$TRAY/gridbox_container/acquired_variants_grid", "designer_equipment_entry", visible.len()) { at, _, mut row =>
+        let entry: view ComparisonEntry = list.entries[visible[at]]
+        let id = entry.variant.id
+        let highlighted = settings.reference == .Some(id)
+        row.text(given, "name", coloured(if highlighted { "H" } else { "W" }, entry.name))
+        row.shield(given, "creator_flag", entry.country)
+        entry.picture(mut row, given, mut source)
+        mission_icons(mut row, given, entry.variant.mission_mask)
+        row.press_all(given, edit.comparing(.Some(Comparison { reference: .Some(id), ..settings.clone() })))
+        row.label_all(given, entry.name)
+    }
+    if settings.reference is .None || reference.is_empty() { return }
+    let other = Site { given: site.given, hour: reference[0].hour, database: site.database }
+    let design: view Design = reference[0].design
+    form.text(given, "$CARD/referenced_variant_name", other.full_title(design))
+    form.lay(given)
+    let columns = other.columns(design.stats, design.figures, design.manpower, design.naval)
+    let grids = ["ref_base_stats", "ref_combat_stats", "ref_misc_stats"]
+    for at in 0u64..3 { other.write_grid(mut form, design, "$CARD/${grids[at]}/stats_grid", STAT_ENTRY, columns[at], scale) }
+}
+priv fn ComparisonEntry.picture<S: DesignSource>(entry: ComparisonEntry, mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut source: S) {
+    let icon: Option<map.windows.host.Icon> = .None
+    match source.picture(entry.variant, entry.key) {
+        .Ok(.Some(asked)) => match map.windows.equipment.DesignSource.find(mut source, asked) {
+            .NotYet => row.wait()
+            .Found { icon: found, .. } => { icon = .Some(found.clone()) }
+            .Refused { why, .. } | .Missing(why) | .Failed(why) => row.warn(why)
+        }
+        .Ok(.None) => ()
+        .Err(why) => row.warn(why)
+    }
+    row.icon(given, "equipment", icon)
+}
+
+/// The game walks mission bits from the lowest and omits training.
+fn mission_frames(mask: u32) -> Vec<i32> {
+    let active = mask & ~record.tables.domains.air.AIR_MISSION_TRAINING
+    [bit.to_i32() + 1 for bit in 0u64..32 if active & (1u32 << bit.to_u32()) != 0]
+}
+priv fn mission_icons(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mask: u32) needs { sys.maths.C, sys.maths.C64 } {
+    let frames = mission_frames(mask)
+    if frames.is_empty() { return }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "mission:$at", of: .Window("mission_grid_item"), place: .Slot([at.to_i32(), 0]), is_silent: true } for at in 0..frames.len()]
+    row.rows(given, "missions/mission_grid", asks) { at, mut item => item.frame("mission_icon", frames[at]) }
+}

@@ -28,12 +28,17 @@ fn App.settle(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
 }
 /// The simulator reads the game's ships when the user comes to it, with the mods of the campaign that is shown.
 /// Whenever the shown campaign slot, recording, revision or branch changes (on any page), recorded-fleet tokens die with their loan.
-priv fn App.follow_simulator(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
+fn App.follow_simulator(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
+    if app.simulator.is_empty() || app.reading_battles.is_some() { return }
+    if !app.has_simulator() {
+        if app.simulator[0].shelf().status() is .Saved { app.simulator = [] }
+        return
+    }
     let same_loan = before.role == app.campaigns.shown_role() && settings.details.is_still(before.shown, app.campaigns.shown())
-    if !same_loan { app.simulator.forget_recorded() }
+    if !same_loan { app.simulator[0].forget_recorded() }
     if !(app.page() is .Simulator) { return }
     let source: Option<view settings.campaigns.RecordingId> = if app.campaigns.shown() is .Some(shown) { .Some(shown.recording.id) } else { .None }
-    take(mut effects, simulator_effects(app.simulator.follow(source)))
+    take(mut effects, simulator_effects(app.simulator[0].follow(source)))
 }
 
 priv fn App.follow_settings(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
@@ -51,7 +56,7 @@ fn App.follow_folders(mut app: App, previous: settings.choices.Folders, mut effe
     if folders.recordings != previous.recordings {
         if folders.recordings is .Some(folder) { if (try app.library.set_folder(folder)) is .Ok(list) { take(mut effects, library_effects(list)) } } else { let _ = try app.library.clear() }
     }
-    if folders.game != previous.game || folders.user != previous.user { app.simulator.forget() }
+    if !app.simulator.is_empty() && (folders.game != previous.game || folders.user != previous.user) { app.simulator[0].forget() }
     if (folders.game != previous.game || folders.user != previous.user) && app.map.is_failed() {
         // The map may have failed for want of the right folder.
         app.step_map(app.map_key(), .Retry, mut effects)
@@ -78,20 +83,31 @@ priv fn App.follow_shown(mut app: App, before: Option<settings.details.Shown>, m
     }
     let .Some(shown) = now else {
         let _ = try app.playback.step(.Close)
+        app.looked_back = .None
         return
     }
     let branch = shown.branch.id
     let hours = axis ?? shown.branch.extent
     let sample = app.playback.sample()
+    let cut_back = false
     if before is .Some(held) && held.recording == shown.recording.id && held.branch == branch && sample is .Some(own) && own.branch == branch {
         // The same history with more hours, or from a file that was written anew: the clock keeps its place. A save is no jump, or it would take the click and the window that are open from the user.
-        if (try app.playback.step(.Extend { branch, extent: hours })).is_ok() { return }
+        cut_back = app.playback.extent() is .Some(previous) && hours.last < previous.last && own.position >= hours.last.to_f64() && (own.position < previous.last.to_f64() || app.playback is .Scrubbing(_))
+        if (try app.playback.step(.Extend { branch, extent: hours })).is_ok() {
+            if cut_back && app.playback.sample() is .Some(next) { app.looked_back = .Some((next.generation, next.hour())) }
+            return
+        }
     }
     let at = shown.branch.extent.last
     if sample is .Some(own) && own.hour() >= hours.first && own.hour() <= hours.last { at = own.hour() }
     if resumed is .Some(hour) && hour >= hours.first && hour <= hours.last { at = hour }
     let was_playing = is_same && sample is .Some(own) && own.playing
+    // A session that goes on can take the place of the history under the finger: the finger keeps hold of it.
+    let under_finger: Option<f64> = if app.playback is .Scrubbing(scrub) && before is .Some(held) && held.recording == shown.recording.id { .Some(scrub.at) } else { .None }
     let _ = try app.playback.step(.Open { branch, extent: hours, at })
+    // The user could move past the new end while a save was opening. Open has counted another jump.
+    app.looked_back = if cut_back && app.playback.sample() is .Some(next) { .Some((next.generation, next.hour())) } else { .None }
+    if under_finger is .Some(position) { let _ = try app.playback.step(.ScrubBegin(position)) }
     if was_playing { let _ = try app.playback.step(.Play) }
 }
 priv fn App.follow_details(mut app: App, mut effects: Vec<AppEffect>) {
@@ -99,15 +115,9 @@ priv fn App.follow_details(mut app: App, mut effects: Vec<AppEffect>) {
         let now: Option<settings.details.Shown> = if app.campaigns.shown() is .Some(shown) { .Some(settings.details.Shown.of(shown)) } else { .None }
         add(mut effects, try app.follow_with_details(now))
     }
-    if !app.details.windows().is_empty() {
-        // A compared campaign can be closed, replaced or switched to another history independently.
-        let stale: Vec<settings.details.DetailId> = []
-        for window in app.details.windows() {
-            if window.shown.other is .Some(role) && !window.shown.matches(app.campaigns.shown_in(role)) { stale.push(window.id) }
-        }
-        for id in stale {
-            if (try app.details.step(.Close(id))) is .Ok(closed) { take(mut effects, app.detailed(closed)) }
-        }
+    let stale = app.details.follow_compared(app.campaigns)
+    for id in stale {
+        if (try app.details.step(.Close(id))) is .Ok(closed) { take(mut effects, app.detailed(closed)) }
     }
 }
 
@@ -137,7 +147,7 @@ priv fn App.follow_header(mut app: App, before: Option<settings.campaigns.Moment
 
 /// Where the map belongs now.
 priv fn App.wanted_place(app: App) -> Option<settings.map.MapSurface> {
-    if app.campaigns.shown().is_none() { return .None }
+    if app.campaigns.shown().is_none() && app.start.is_none() { return .None }
     if app.popout.is_open() { return .Some(.PopOut) }
     let place: Option<settings.map.MapSurface> = .None
     match app.page() {
@@ -155,7 +165,8 @@ priv fn App.wanted_place(app: App) -> Option<settings.map.MapSurface> {
     }
 }
 priv fn App.follow_maps(mut app: App, mut effects: Vec<AppEffect>) {
-    let is_open = app.open_shown().is_some()
+    if !(app.page() is .Map) { app.start = .None }
+    let is_open = app.open_shown().is_some() || app.start.is_some()
     if !is_open && !app.popout.is_closed() && (try app.popout.step(.Close)) is .Ok(found) && found is .Some(effect) { effects.push(.PopOut(effect)) }
     if app.chosen.get_cloned(app.pages.shown()) is .Some(id) && !app.is_map_tile(id) { let _ = app.chosen.remove(app.pages.shown()) }
     let left = app.map_key()
@@ -164,6 +175,12 @@ priv fn App.follow_maps(mut app: App, mut effects: Vec<AppEffect>) {
     app.place = next
     let is_wanted = is_open && (app.place.is_some() || app.popout.is_opening())
     if !is_wanted { app.step_map(left, .Close, mut effects) }
+    if app.start is .Some(start) {
+        let target = settings.map.Showing.starting(start.requested)
+        if !(app.map.showing() is .Some(now) && now == target) { app.step_map(app.map_key(), .Shows(.Some(target)), mut effects) }
+        if is_wanted && app.map.is_closed() { app.step_map(app.map_key(), .Open, mut effects) }
+        return
+    }
     let .Some(open) = app.open_shown() else {
         if app.map.end_parked() is .Some(effect) { effects.push(.Map(left, effect)) }
         return

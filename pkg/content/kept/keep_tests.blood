@@ -102,3 +102,39 @@ test "what waits to be written lies packed, and is the same bytes again" {
         assert Packed.nothing().whole().is_empty() && Packed.of([7]).whole() == [7]
     }
 }
+
+test "flat tables are read where they lie, and a file that is cut short is none" {
+    let file = FlatBuilder.new()
+    assert file.bytes(b"abc") == 0 && file.numbers([7u32, 0xffff_ffff, 9]) == 1 && file.bytes([]) == 2
+    let bytes = file.finish()
+    let .Some(tables) = Flat.open(bytes) else { assert false; return }
+    let numbers = tables.numbers(1)
+    assert tables.bytes(0) == b"abc" && numbers.len() == 3 && numbers.at(1) == 0xffff_ffff && numbers.at(2) == 9 && tables.bytes(2).is_empty()
+    for length in 0..bytes.len() { assert Flat.open(bytes[..length]) is .None }
+}
+
+test "a kept file used where it lies says what it says when it is read, also once another has taken its place" {
+    provide { std.sys.Host, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("piece.bin")?
+        let key = [3u8; 32]
+        // A small one is read, a large one is mapped where the system can.
+        for count in [10u64, 90_000] {
+            let file = begin(0)
+            for at in 0..count { file.push((at % 251).to_u8()) }
+            write(path, key, file)?
+            let .Some(own) = read_in_place(path, key) else { assert false; return }
+            let .Some(read) = read(path, key) else { assert false; return }
+            assert own[sys.files.FRONT..] == read
+            assert read_in_place(path, [4u8; 32]) is .None
+            write(path, key, begin(0))?
+            assert own[sys.files.FRONT..] == read && own.clone() == own
+            let cut = read.clone()
+            cut.truncate(read.len() - 1)
+            std.sys.Fs.write(path, cut)?
+            assert read_in_place(path, key) is .None
+        }
+        assert read_in_place(folder.join("none")?, key) is .None
+    }
+}

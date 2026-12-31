@@ -37,6 +37,7 @@ struct Lane<S> {
     remembered: i32
     looked: u64 = 0
     is_stopped: bool = false
+    is_bailed: bool = false
     /// Logs, by their places here, that the app knows in another form than they are written in.
     strange: Vec<u64> = []
 }
@@ -69,9 +70,14 @@ priv fn Lane.fill<S: Sweep>(mut lane: Lane<S>, shared: Shared) {
         begun.push(if lane.seen.reads_rows(lane.tables[at].table) || !lane.tables[at].fields.is_empty() { table.with_only(lane.tables[at]) } else { table.without_rows() })
     }
     let past = Past.new(move begun)
-    for table in mut past.tables.held { table.look_only_at([range for range in lane.ranges if range.table == table.table]) }
+    for table in mut past.tables.held {
+        table.look_only_at([range for range in lane.ranges if range.table == table.table])
+        table.start_small()
+    }
     past.over = over_after_first(lane.sweep.reads(), lane.sweep.reads_first(), past.tables.held)
     past.keeps = lane.sweep.goes_back()
+    // A row that is gone gives its place to one that comes.
+    past.beside = true
     lane.named = [Looks.at(table).named.clone() for table in past.tables.held]
     for table in 0..lane.tables.len() {
         let number = lane.tables[table].table
@@ -100,18 +106,20 @@ fn Lane.work<S>(lane: Lane<S>, walks: [Walk]) -> u64 {
 }
 
 /// One year of the run, up to the hour `end`. Behind the last one the sweep is told that the run is over, and its tables are let go of.
-fn Lane.go_through<S: Sweep>(mut lane: Lane<S>, shared: Shared, walks: [Walk], logs: [LogWalk], blocks: [LogBlock], asked: [(u64, Readable)], end: i32, stop: record.write.Stop) {
+fn Lane.go_through<S: Sweep>(mut lane: Lane<S>, shared: Shared, walks: [Walk], logs: [LogWalk], blocks: [LogBlock], asked: [(u64, Readable)], end: i32, stop: record.write.Stop, bail_on_damage: Option<view record.write.Stop>) {
     if lane.is_filled { lane.lend_keys(shared) } else { lane.fill(shared) }
-    lane.go_on(shared, walks, logs, blocks, asked, end, stop)
-    if lane.is_stopped { return }
+    lane.go_on(shared, walks, logs, blocks, asked, end, stop, bail_on_damage)
+    if lane.is_stopped || lane.is_bailed { return }
     if end < lane.through { lane.take_keys(); return }
     lane.sweep.end(lane.through)
     lane.past = Past.new([])
 }
 /// `asked`: the hours for which tables stand of which nobody reads anything.
-priv fn Lane.go_on<S: Sweep>(mut lane: Lane<S>, shared: Shared, walks: [Walk], logs: [LogWalk], blocks: [LogBlock], asked: [(u64, Readable)], end: i32, stop: record.write.Stop) {
+priv fn Lane.go_on<S: Sweep>(mut lane: Lane<S>, shared: Shared, walks: [Walk], logs: [LogWalk], blocks: [LogBlock], asked: [(u64, Readable)], end: i32, stop: record.write.Stop, bail_on_damage: Option<view record.write.Stop>) {
+    if bail_on_damage is .Some(damaged) && damaged.is_asked() { lane.is_bailed = true; return }
     let begins = lane.hour
     lane.take_blocks(shared.run.directory, logs, blocks)
+    if bail_on_damage is .Some(damaged) && !lane.strange.is_empty() { damaged.ask(); lane.is_bailed = true; return }
     lane.standings_until(shared.run, walks, logs, asked, shared.keyed, (begins, end))
     lane.standings.sort_by { a, b => a.hour.cmp(b.hour) }
     let next_standing: u64 = 0
@@ -122,7 +130,10 @@ priv fn Lane.go_on<S: Sweep>(mut lane: Lane<S>, shared: Shared, walks: [Walk], l
     while lane.hour <= end {
         lane.looked += 1
         // Somebody who waits for something else may need this processor.
-        if lane.looked % HOURS_WITHOUT_ASKING == 0 && (try stop.check()) is .Err(_) { lane.is_stopped = true; return }
+        if lane.looked % HOURS_WITHOUT_ASKING == 0 {
+            if (try stop.check()) is .Err(_) { lane.is_stopped = true; return }
+            if bail_on_damage is .Some(damaged) && damaged.is_asked() { lane.is_bailed = true; return }
+        }
         let hour = lane.hour
         lane.past.begin(hour, lane.first)
         let is_due = hour == begins || hour == lane.through || lane.woken <= hour

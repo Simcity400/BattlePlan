@@ -4,6 +4,7 @@ namespace collector.designs
 priv fn played(which: u64) needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
     let all: Vec<collector.timing.Watch> = []
     for (watch, _) in watches() { all.push(watch) }
+    if which == 0 { for watch in subunits.UNLOCKS { all.push(watch) } }
     let _ = collector.observe.changes.begin(all)
     match which {
         0 => subunits.scenario()

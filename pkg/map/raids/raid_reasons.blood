@@ -238,7 +238,7 @@ priv fn RaidDesk.unit_needs(own: RaidDesk, mut pen: RaidPen, mut lines: Vec<TipL
 priv fn RaidDesk.equipment_need(own: RaidDesk, need: content.raids.EquipmentRequirement) -> str fails { content.Refused } {
     let texts = own.desk.texts()
     let name = ""
-    if texts.get("none") is .Some(_) { name = own.plain("none")? } else {
+    if texts.defines("none") { name = own.plain("none")? } else {
         if own.hour.raids.equipment_lost is .Some(why) { fail refused(why) }
         let names: Vec<Vec<u8>> = [std.bytes.of_str(one) for one in need.types]
         let (seen, path): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
@@ -270,7 +270,7 @@ priv fn RaidDesk.group_name(own: RaidDesk, groups: content.names.equipment.group
         if called is .Some(named) && groups.group(name)? is .Some(inner) {
             if path.any({ outer => content.parser.same_word(outer, inner.name) }) { fail refused("equipment group ${std.text.from_utf8_lossy(inner.name)} contains itself; recursive expansion has no guard") }
             let key = std.text.from_utf8_slice(named) catch { std.Malformed { .. } => fail refused("equipment group key is not UTF-8") }
-            if own.desk.texts().get(key) is .Some(_) {
+            if own.desk.texts().defines(key) {
                 groups.expand_into(inner.members, mut seen)?
                 out.push(own.plain(key)?)
             } else {

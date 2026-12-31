@@ -129,8 +129,7 @@ test "the ships of battles with numbers of more than 31 bits" {
         hand.numbers(.NavalCombatShips, "member_index", [8, 9])
         for field in ["member_source", "group_index", "live_convoy", "live_ship", "formation_flags"] { hand.all(.NavalCombatShips, field, 1) }
         hand.done()?
-        let rows: Vec<u32> = []
-        let members = Members.read(hand.look(), mut rows)?
+        let members = Members.read(hand.look(), [5u64, 0x100_0000_0000])?
         assert members.census.len() == 2 && members.ranks == [8, 9]
         assert members.census[0].combat == 5 && members.census[0].side == 1 && members.census[0].ship == 1
         assert members.census[1].combat == 0x100_0000_0000 && members.census[1].side == 0 && members.census[1].ship == 2

@@ -18,7 +18,7 @@ pub fn Writer.resume(move fd: std.os.Fd, container: record.file.Container, rules
             }
             Writer {
                 file: move file, presses: Presses.new(), rules, newest: container.revision(), facts: root.facts.clone(), forms: root.forms.clone(), named: root.named.clone()
-                finished, finished_list: root.finished, is_list_old: false, runs, facts_end
+                finished, finished_list: root.finished, is_list_old: false, runs, facts_end, is_older: container.format < record.file.FORMAT
             }
         }
         .Err(why) => {

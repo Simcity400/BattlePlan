@@ -53,13 +53,11 @@ test "a table of once a day is told whole in its hour and then not looked at" {
             engine.land.LogisticsStatusRow { country: 4, archetype: 1, token: 0x5002, balance_raw: -11_200_000, stock_raw: 0, balance_history: 1, balance_values: 2, available_raw: .Some(0) }
             engine.land.LogisticsStatusRow { country: 4, archetype: 0, token: 0x5001, balance_raw: std.i64.MIN, stock_raw: 14_507_500_000, balance_history: 1, balance_values: 2, available_raw: .None }
         ])
-        factories.availability = Daily.of(.Ok(()), [engine.land.LogisticsStatusAvailabilityRow { country: 7, archetype: 0, token: 0x5001, state: engine.land.LogisticsStatusAvailability.UNDECIDED }])
         let told = tell(mut factories, 0)
         assert told.logistics == .Whole([
             record.tables.domains.economy.LogisticsEquipmentRow { country: 4, archetype: 0, token: 0x5001, balance_raw: std.i64.MIN, stock_raw: 14_507_500_000, available_raw: .Value(.None) }
             record.tables.domains.economy.LogisticsEquipmentRow { country: 4, archetype: 1, token: 0x5002, balance_raw: -11_200_000, stock_raw: 0, available_raw: .Value(.Some(0)) }
         ])
-        assert told.availability == .Whole([record.tables.domains.economy.EquipmentAvailabilityRow { country: 7, archetype: 0, token: 0x5001, state: 2 }])
         let next = tell(mut factories, 1)
         assert next.logistics is .NotRead && next.availability is .NotRead
     }
@@ -76,7 +74,7 @@ test "a game that can't be read refuses each table in the hours in which it is d
             }
             let told = tell(mut factories, hour)
             assert told.factories is .Unavailable(_)
-            assert (told.logistics is .Unavailable(_)) == has_logistics && (told.availability is .Unavailable(_)) == has_logistics
+            assert (told.logistics is .Unavailable(_)) == has_logistics && told.availability is .Unavailable(_)
         }
     }
 }
@@ -98,7 +96,33 @@ test "what uses factories follows the game's list of countries, and a reason sta
     }
 }
 
-test "countries with an odd stock are counted on each of their days, with the reason of the last one" {
+priv fn trains(mut available: Availability, hour: i32, needed: i32) -> collector.projection.Told<record.tables.domains.economy.EquipmentAvailabilityRow> {
+    let (game, image) = engine.land.supplied_with_trains(300_000, needed)
+    let at = collector.projection.Stretch.from_hour(1, 21).at(.EquipmentAvailability, hour)
+    let refusals = Factories.new().refusals()
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        available.each_picture({ mut picture => picture.compare_by_reading() })
+        available.read(game, 1, false)
+        let told = available.tell(at, mut refusals)
+        available.each_picture({ mut picture => picture.settled() })
+        assert refusals.undecided_countries == 0
+        told
+    }
+}
+
+test "a train becomes available at 23 and is needed again the next hour" {
+    let available = Availability.new()
+    assert trains(mut available, 21, 3) is .Whole(rows) && rows.len() == 7 && rows[4].country == 3 && rows[4].state == 2
+    assert trains(mut available, 22, 3) == .Same { on: 21 }
+    let .Changed { rows, gone, .. } = trains(mut available, 23, 2) else { assert false; return }
+    // The country in slot 1 has ID 4.
+    assert gone.is_empty() && rows.len() == 1 && rows[0].country == 4 && rows[0].archetype == 3 && rows[0].state == 1
+    assert trains(mut available, 24, 3) is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+    available.forget()
+    assert trains(mut available, 21, 3) is .Whole(rows) && rows.len() == 7
+}
+
+test "countries with an odd stock are counted on each affected hour, with the reason of the last one" {
     let refusals = Factories.new().refusals()
     assert refusals == Refusals { undecided_countries: 0, why: .None }
     for (countries, why) in [(1u32, "country 3: logistics stock value unreadable for archetype 2"), (2, "country 1: country convoy pool unreadable")] { refusals.note(engine.land.LogisticsStatusAvailabilityLack { countries, why: why.clone() }) }

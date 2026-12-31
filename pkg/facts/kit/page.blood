@@ -126,6 +126,8 @@ pub struct Page {
     pub total: u64
     /// The log has gaps, so there may be more.
     pub bounded: bool
+    /// Earlier hours of this log are still being read (only the newest window is ready so far).
+    pub reading_earlier: bool = false
     /// The gaps from the oldest shown row on, all of them on the last page.
     pub gaps: Vec<LogGap>
     pub reasons: Vec<str>
@@ -136,5 +138,5 @@ pub struct Page {
 }
 /// Whether two pages show the same.
 pub fn Page.shows_the_same(page: Page, other: Page) -> bool {
-    page.offset == other.offset && page.total == other.total && page.bounded == other.bounded && page.rows == other.rows && page.gaps == other.gaps && page.reasons == other.reasons && page.light == other.light && page.filter == other.filter && page.answer.shows_the_same(other.answer)
+    page.offset == other.offset && page.total == other.total && page.bounded == other.bounded && page.reading_earlier == other.reading_earlier && page.rows == other.rows && page.gaps == other.gaps && page.reasons == other.reasons && page.light == other.light && page.filter == other.filter && page.answer.shows_the_same(other.answer)
 }

@@ -175,10 +175,9 @@ priv fn give_way(mut sized: Vec<(u64, f32)>, least: [Option<f32>], over: f32) ->
 /// Which heads are written short.
 @derive(Copy, Eq)
 pub enum Heads { Whole, ShortUnsorted, Short }
-/// What is asked for. `shown`: the rows that count for the depth of the tree. `forms`: how the figures of each column were
-/// written last. `chip`: the room for the sign that columns are hidden.
+/// What is asked for. `shown`: the rows that count for the depth of the tree. `chip`: room for the sign that columns are hidden.
 @derive(Copy)
-pub struct Asked { choices: view Choices, forms: [(str, value.format.Shared)], shown: [u64], width: f32, chip: f32 }
+pub struct Asked { choices: view Choices, shown: [u64], width: f32, chip: f32 }
 
 /// Fits the columns into a width.
 pub fn Measures.fit(mut m: Measures, basis: Basis, asked: Asked) -> Fit needs { draw.text.Measure, value.missing.Met } {
@@ -831,9 +830,7 @@ pub fn Measures.place_columns(mut m: Measures, basis: Basis, asked: Asked, f: Fi
         if !own.is_pinned && i > 0 || !is_reached { is_pinning = false }
         if is_pinned { out.pinned = x + width }
         let is_short = f.compacted.contains(column)
-        let before: Option<value.format.Shared> = .None
-        for held in asked.forms { if held.0 == own.key { before = .Some(held.1) } }
-        let form = if own.kind is .Figure | .TwoWay { m.fitted_form(basis, column, (width - lead - trail - pad - pad).max(0.0), is_short, before) } else if own.kind.is_numeric() { m.set_form(basis, column, is_short) } else { column_form(model, column, is_short) }
+        let form = if own.kind is .Figure | .TwoWay { m.fitted_form(basis, column, (width - lead - trail - pad - pad).max(0.0), is_short) } else if own.kind.is_numeric() { m.set_form(basis, column, is_short) } else { column_form(model, column, is_short) }
         let has_bars = draws_bars(model, choices, column, basis.sorted) && own.kind is .Figure
         let slot: f32 = 0.0
         if own.kind is .Share { slot = st.share_figure_slot } else if model.spec.summary is .Some(_) && own.kind is .Figure { slot = m.figures(basis, column, form, true, false).ceil() } else if has_bars || own.subject is .Some(_) || own.kind is .TwoWay | .Track | .Skill || is_progress(model, column) { slot = m.figure_slot(basis, column, form) }

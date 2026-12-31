@@ -119,6 +119,8 @@ pub fn gathered<Of>(move objects: Vec<u64>, shape: Shape<Of>, bytes: [u8]) -> Op
 
 pub fn Gathered.len<Of>(rows: Gathered<Of>) -> u64 { rows.objects.len() }
 pub fn Gathered.object<Of>(rows: Gathered<Of>, row: u64) -> Object<Of> { Object { address: rows.objects[row] } }
+/// All that was copied of one object. Of use only when the row is whole.
+pub fn Gathered.row<Of>(rows: Gathered<Of>, row: u64) -> [u8] from { rows } { rows.bytes.view_of()[row * rows.shape.stride..(row + 1) * rows.shape.stride] }
 /// Whether every field of the row was read.
 pub fn Gathered.is_whole<Of>(rows: Gathered<Of>, row: u64) -> bool { row < rows.objects.len() && (rows.all_whole || rows.whole[row]) }
 

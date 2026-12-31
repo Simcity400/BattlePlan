@@ -4,7 +4,7 @@ namespace draw.acts
 
 /// A button for the map that is shown. `Camera`: 0 the map as in the game, 1 flying, 2 walking, as in `app.bars.CAMERAS`.
 @derive(Copy, Eq, Hash)
-pub enum MapTool { Settings, Restart, PopOut, FullScreen, Camera(u8), Overlays, Export, Mute }
+pub enum MapTool { Settings, Starting, Restart, PopOut, FullScreen, Camera(u8), Overlays, Export, Mute }
 
 /// `Page`: its place among the pages. `Line`, `Upgrade`, `Pin` and `Close`: the place of the line among all lines of the library, also of
 /// those out of sight. `PageName`: the field in which a page of the sidebar gets another name. `Rail`: the edge by which the sidebar is made
@@ -27,7 +27,10 @@ pub enum BarAct {
     Search
     ClearSearch
     Line(u32)
+    /// The bar of its progress.
     Upgrade(u32)
+    BeginUpgrade(u32)
+    CancelUpgrade(u32)
     Pin(u32)
     Close(u32)
     Settings
@@ -123,6 +126,8 @@ priv fn BarAct.numbers(act: BarAct) -> (u8, u32) {
         .ZoomOut => (44, 0)
         .PageName => (45, 0)
         .Monitor => (46, 0)
+        .BeginUpgrade(at) => (47, at)
+        .CancelUpgrade(at) => (48, at)
     }
 }
 priv fn MapTool.number(tool: MapTool) -> u32 {
@@ -135,5 +140,6 @@ priv fn MapTool.number(tool: MapTool) -> u32 {
         .Export => 5
         .Mute => 6
         .Camera(way) => 7 + way.to_u32()
+        .Starting => 10
     }
 }

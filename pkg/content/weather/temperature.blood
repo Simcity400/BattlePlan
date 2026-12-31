@@ -90,7 +90,7 @@ priv fn settings_from(items: [content.parser.Item], terrains: content.script.ter
     }
     settings
 }
-priv fn terrain_modifier(fields: [content.parser.Item], terrains: content.script.terrain.TerrainDefinitions) -> game.weather.temperature.TerrainModifier {
+pub fn terrain_modifier(fields: [content.parser.Item], terrains: content.script.terrain.TerrainDefinitions) -> game.weather.temperature.TerrainModifier {
     let out = game.weather.temperature.TerrainModifier { terrain: -1, value: 0 }
     for field in fields {
         if field.keyword_is("type") {
@@ -121,7 +121,7 @@ priv fn from_parts(graph: content.map.province_graph.ProvinceGraph, geometry: co
     for modifier in settings.terrain { if modifier.terrain == 0 { null_named = true } }
     let provinces: Vec<game.weather.temperature.Province> = Vec.with_capacity(at.to_u64() + 1)
     for id in 0u32..at + 1 {
-        let neighbours: Vec<u32> = if id > 0 && graph.edges.get_view(id) is .Some(edges) { [edge.0 for edge in edges.view_of()] } else { [] }
+        let neighbours: Vec<u32> = if id > 0 && graph.edges.get_view(id) is .Some(edges) { [edges.at(nth).0 for nth in 0..edges.len()] } else { [] }
         provinces.push(game.weather.temperature.Province { active: id > 0 && geometry.bounds.contains(id), neighbours, area: area_of.get_cloned(id), terrain: terrain_of(rows, id, terrains, null_named) })
     }
     game.weather.temperature.Content { provinces, periods, settings }

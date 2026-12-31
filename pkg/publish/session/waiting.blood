@@ -139,3 +139,19 @@ pub fn reconcile_session(places: Places) needs { publish.Outside } fails { publi
 }
 
 priv fn reconcile_locked(places: Places) needs { publish.Outside } fails { publish.Failed } { for name in campaigns_being_written(places.session)? { finish_discard(places, name, .None)? } }
+
+/// Carries out each written discard independently so one locked or missing recording cannot block other campaigns in the session.
+pub fn reconcile_session_each(places: Places) -> Vec<(str, str)> needs { publish.Outside } fails { publish.Failed } {
+    let lock = names_lock(places.recordings)?
+    let done = try reconcile_each_locked(places)
+    lock.release()
+    done?
+}
+
+priv fn reconcile_each_locked(places: Places) -> Vec<(str, str)> needs { publish.Outside } fails { publish.Failed } {
+    let failed: Vec<(str, str)> = []
+    for name in campaigns_being_written(places.session)? {
+        if (try finish_discard(places, name, .None)) is .Err(publish.Failed { why }) { failed.push((name.clone(), why.clone())) }
+    }
+    failed
+}

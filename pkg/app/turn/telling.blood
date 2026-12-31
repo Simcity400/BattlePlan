@@ -1,0 +1,47 @@
+/// What the past of an upgraded recording tells, worked out behind its upgrade (`past.tell`): raids and straits, and whole steps of charts. It takes some minutes for a long campaign where the upgrade takes seconds, and without it
+/// the app works the same out at every look. So it runs only while no upgrade does and no campaign is open, and ends within a moment when one begins.
+namespace app.turn
+
+/// An upgraded recording, how long its file may get by steps of charts, and by what it is known again: the name may lead to another one when its turn comes.
+@derive(Eq)
+struct Untold { path: str, places: content.layers.ResolveOptions, most: u64, revision: record.file.RevisionPlace }
+/// `ahead`: how many upgrades run and campaigns are open. `is_telling`: one at a time.
+struct Untolds { waiting: Vec<Untold>, ahead: u64, is_telling: bool }
+fn Untolds.none() -> Untolds { Untolds { waiting: [], ahead: 0, is_telling: false } }
+/// By this one it is stopped (`Beside.stop_of`). No other task has such a number.
+const TELLS: settings.machine.Token = settings.machine.Token { number: std.u64.MAX }
+
+/// Whether somebody has to begin.
+fn Untolds.one_less(mut held: Untolds, next: Option<Untold>) -> bool {
+    held.ahead -= 1
+    if next is .Some(own) { held.waiting.push(own.clone()) }
+    held.ahead == 0 && !held.is_telling && !held.waiting.is_empty()
+}
+fn Untolds.take(mut held: Untolds) -> Option<Untold> {
+    if held.ahead > 0 || held.is_telling || held.waiting.is_empty() { return .None }
+    let first = held.waiting[0].clone()
+    held.waiting = held.waiting.view_of()[1..].to_vec()
+    held.is_telling = true
+    .Some(first)
+}
+/// `again`: it was stopped, and is the next one. Whether there is more to do now.
+fn Untolds.has_ended(mut held: Untolds, again: Option<Untold>) -> bool {
+    held.is_telling = false
+    if again is .Some(own) {
+        let all: Vec<Untold> = [own.clone()]
+        for one in held.waiting { all.push(one.clone()) }
+        held.waiting = all
+    }
+    held.ahead == 0 && !held.waiting.is_empty()
+}
+/// What is left of it when it was stopped. Why a recording stays without nobody needs to hear.
+fn Untold.told(own: Untold, shades: shade.Store, stops: Stops) -> Option<Untold> needs { past.Telling } {
+    let done = past.tell(own.path, own.places, shades, past.Stops { files: stops.files, hours: stops.recording }, .Some(own.most), .Some(own.revision))
+    if done is .Stopped(revision) { .Some(Untold { revision, ..own.clone() }) } else { .None }
+}
+/// Whether somebody plays: then all processors are the game's.
+fn does_game_run() -> bool needs { publish.games.Native, sys.files.Native } {
+    if std.os.target() is .Windows { return !(publish.games.game_numbers() ?? []).is_empty() }
+    let found = try publish.games.game_processes()
+    if found is .Ok(games) { !games.is_empty() } else { false }
+}

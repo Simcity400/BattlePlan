@@ -261,6 +261,7 @@ pub fn Router.asked(mut r: Router, layers: [Layer], key: draw.marks.Key, action:
     r.is_led_by_keys = true
     r.quiet = .None
     let .Some(p) = place_of(layers, key) else { return false }
+    if is_behind_dialog(layers, key) { return false }
     match action {
         .Click => {
             if !p.sense.clicks { return false }

@@ -104,36 +104,42 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
         _ => ()
     }
 }
-/// Releases cached end-of-run replay states once all runs of a log have been joined.
+/// Lets go of what each run of a log began and ended with, once all of them have been joined.
 pub fn Dataset.drop_log_ends(dataset: Dataset, mut found: Vec<Found>) {
     match dataset {
         .EventChoices => for at in 0..found.len() {
             match std.mem.replace(mut found[at].choice_log, .None) {
-                .Some(held) => { let log = move held; log.drop_end(); found[at].choice_log = .Some(move log) }
+                .Some(held) => { let log = move held; log.drop_ends(); found[at].choice_log = .Some(move log) }
                 .None => ()
             }
         }
         .OperationsLog => for at in 0..found.len() {
             match std.mem.replace(mut found[at].operation_log, .None) {
-                .Some(held) => { let log = move held; log.drop_end(); found[at].operation_log = .Some(move log) }
+                .Some(held) => { let log = move held; log.drop_ends(); found[at].operation_log = .Some(move log) }
                 .None => ()
             }
         }
         .RaidLog => for at in 0..found.len() {
             match std.mem.replace(mut found[at].raid_log, .None) {
-                .Some(held) => { let log = move held; log.drop_end(); found[at].raid_log = .Some(move log) }
+                .Some(held) => { let log = move held; log.drop_ends(); found[at].raid_log = .Some(move log) }
                 .None => ()
             }
         }
         .MarketLedger => for at in 0..found.len() {
             match std.mem.replace(mut found[at].deal_log, .None) {
-                .Some(held) => { let log = move held; log.drop_end(); found[at].deal_log = .Some(move log) }
+                .Some(held) => { let log = move held; log.drop_ends(); found[at].deal_log = .Some(move log) }
                 .None => ()
             }
         }
         .Naval(.BattlesLog) => for at in 0..found.len() {
             match std.mem.replace(mut found[at].battles_log, .None) {
-                .Some(held) => { let log = move held; log.drop_end(); found[at].battles_log = .Some(move log) }
+                .Some(held) => { let log = move held; log.drop_ends(); found[at].battles_log = .Some(move log) }
+                .None => ()
+            }
+        }
+        .Naval(.SinkingsLog) => for at in 0..found.len() {
+            match std.mem.replace(mut found[at].sinkings_log, .None) {
+                .Some(held) => { let log = move held; log.drop_ends(); found[at].sinkings_log = .Some(move log) }
                 .None => ()
             }
         }

@@ -66,7 +66,15 @@ static DWORD WINAPI box(void *unused) {
     MessageBoxW(NULL, L"" SENTENCE, L"BattlePlan", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return 0;
 }
+static BOOL CALLBACK hide(HWND window, LPARAM unused) {
+    (void)unused;
+    DWORD owner = 0;
+    GetWindowThreadProcessId(window, &owner);
+    if (owner == GetCurrentProcessId() && IsWindowVisible(window)) ShowWindowAsync(window, SW_HIDE);
+    return TRUE;
+}
 static void show(void) {
+    EnumWindows(hide, 0);
     HANDLE thread = CreateThread(NULL, 0, box, NULL, 0, NULL);
     if (thread) WaitForSingleObject(thread, INFINITE);
 }

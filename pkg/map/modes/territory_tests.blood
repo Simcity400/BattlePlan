@@ -31,6 +31,22 @@ test "land wears the colour of who holds it" {
     assert grey.holders[7] == 13 && grey.states[7] == 9 && grey.all_states[7] == 9 && grey.first_held == [map.reads.NO_SLOT, 2, 3, 1]
 }
 
+test "one linked controller without a Countries row leaves the other colours and recorded control in place" {
+    let made = made_countries()
+    made[0].rows.push(row(5, [.Number(15)]))
+    made.push(made_provinces([(1, 1, 1), (2, 2, 5), (3, 3, 3), (4, 5, 5), (0, 0, 0), (0, 0, 0), (0, 0, 0)]))
+    made.push(autonomy(3, "puppet"))
+    made.push(subjects([subject(5, 3, 0, 0, 0)]))
+    let (columns, history) = made_hour(all_wanted(.Stock(.Default)), made)
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let territory = Territory.nothing()
+    territory.read(hour, viewer, made_land())?
+    assert territory.holders == [0u32, 12, 16, 14, 16, 0, 0, 0] && territory.owners[4] == 16 && territory.states[2] == 2
+    assert territory.places == [0u32, 1, 0, 3, 0, 0, 0, 0] && territory.colors[0] == 0x00_00ff && territory.colors[2] == UNKNOWN_COLOR
+    assert territory.warnings.len() == 2 && territory.warnings[0].contains("slot 15") && territory.warnings[1].contains("slot 15")
+}
+
 priv fn autonomy(number: u64, state: str) -> MadeTable { MadeTable { table: .Autonomy, fields: ["state"], rows: [row(number, [.Text(state.clone())])] } }
 priv fn subject(overlord: u64, own: u64, start: i64, end: i64, cancel: i64) -> (record.file.Key, Vec<Cell>) { row(overlord << 32 | own, [.Number(start), .Number(end), .Number(cancel)]) }
 priv fn subjects(rows: Vec<(record.file.Key, Vec<Cell>)>) -> MadeTable { MadeTable { table: .Subjects, fields: ["start_hour", "end_hour", "cancel"], rows: rows.clone() } }

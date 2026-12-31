@@ -107,6 +107,12 @@ test "what the kept picture has of the countries is what a reading of everything
                 for kind in 0u64..2 { made.u64(KINDS + kind * 0x1000 + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, if kind == 1 { game.values.native.equipment_type.PLANE_MASK } else { 0 }) }
                 KIND_CHANGES.touch_also(1)
             }
+            // A kind can't be read when it is asked for, and an hour later it can, with nothing else changed.
+            if hour == 110 {
+                made.u64(KINDS + 0x1000, 1)
+                KIND_CHANGES.touch_also(1)
+            }
+            if hour == 111 { made.u64(KINDS + 0x1000, collector.sorties.PROGRAM + engine.equipment.EquipmentType.VTABLE_RVA.at) }
             // A country is gone, and the countries behind it stand at other places.
             if hour == 140 { made.u64(collector.sorties.GAME + 0x8000 + 16, 0) }
             let at = collector.sorties.hour_of(hour)

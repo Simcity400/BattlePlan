@@ -1103,10 +1103,13 @@ pub struct LayFor {
 }
 /// Lays the window out, unless its last layout still holds. Answers whether it was laid anew. The layout is `instance.layout()`.
 pub fn Instance.lay<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, for_: LayFor, mut walk: Walk) -> bool needs { sys.maths.C } {
+    instance.lay_with(given, window, for_, .None, mut walk)
+}
+fn Instance.lay_with<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, for_: LayFor, pointer: Option<view Pointer>, mut walk: Walk) -> bool needs { sys.maths.C } {
     let laid: view Laying = instance.laid
     let flags_version = Pictures.flags_version<P>(given.pictures)
     if laid.known && laid.revision == instance.revision && laid.regions == for_.regions && laid.stamp == for_.stamp && (laid.flag_stamp == for_.flag_stamp && laid.flags_version == flags_version || laid.drawn && !laid.layout.read_flags) { return false }
-    let done = try instance.lay_into(given, window, mut walk, for_.regions, .None)
+    let done = try instance.lay_into(given, window, mut walk, for_.regions, pointer)
     instance.laid.refused.clear()
     instance.laid.drawn = false
     match done {

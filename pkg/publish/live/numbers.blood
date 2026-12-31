@@ -78,18 +78,33 @@ fn told_in(controls: [Vec<u8>]) -> Vec<record.spool.SpoolRecord> fails { Failed 
     read
 }
 
-/// Looks up at which hours the runs begin of the branches that these records begin, where that decides whether the recording has the branch already. False when the journal does not say it yet.
+/// Looks up the hour spans of branches that these records begin, where that decides whether the recording has the branch already,
+/// and the load marks of same-process branches for parentage ordering. False when the journal does not say it yet.
 fn LiveWriter.foresee(mut writer: LiveWriter, read: [record.spool.SpoolRecord], mut journal: record.journal.Journal, is_over: bool) -> bool needs { publish.Outside } fails { Failed } {
     writer.begins.clear()
     let is_asked = false
+    let needs_loads = false
     for told in read {
         let .Some((start, world)) = begun_by(told) else { continue }
-        if !writer.renumbers(start) || writer.numbers.any({ own => own.told.id == start.id }) || !writer.known.branches.any({ held => writer.may_be(held, start) }) { continue }
+        if !writer.renumbers(start) || writer.numbers.any({ own => own.told.id == start.id }) { continue }
+        let asks_load = writer.is_beside() && start.loaded_hour.is_some()
+        let asks_span = writer.known.branches.any({ held => writer.may_be(held, start) })
+        if !asks_span && !asks_load { continue }
         if !is_over && !is_run_told(read, journal, world)? && (journal.is_producing() catch { why => fail .Journal(why) }) { return false }
-        is_asked = true
+        if asks_span { is_asked = true }
+        if asks_load { needs_loads = true }
     }
     // Behind the answers above: the collector may have written the run just then.
-    if is_asked { for (branch, hour, _) in journal.run_starts() catch { why => fail .Journal(why) } { writer.begins.push((branch, hour)) } }
+    if is_asked {
+        for span in journal.hour_spans() catch { why => fail .Journal(why) } { writer.begins.push(span) }
+    }
+    if needs_loads {
+        for (branch, _, load) in journal.run_starts() catch { why => fail .Journal(why) } {
+            if load is .Some(raw) && record.records.load_marker(raw) is .Some(mark) && !writer.told_branch_loads.any({ known => known.0 == branch }) {
+                writer.told_branch_loads.push((branch, mark))
+            }
+        }
+    }
     true
 }
 
@@ -136,13 +151,13 @@ fn same_beginning(held: record.records.BranchStart, told: record.records.BranchS
 }
 
 /// The branch of the recording that this one goes on with. Each capture tells of the session's branches again, and so does the next recording of the same game. When the state of
-/// the one before is gone, because another session was written since, only the beginning itself says which branch it is. Two alike come in the order of their numbers. A branch has each hour
-/// once: one that has an hour with which a run begins here is another one, as when the same save was loaded twice.
+/// the one before is gone, because another session was written since, only the beginning itself says which branch it is. Two alike come in the order of their numbers.
+/// A continuation must start after the last recorded hour. A new run can still be growing towards it when we first see the journal.
 priv fn LiveWriter.goes_on_with(writer: LiveWriter, told: record.records.BranchStart) -> Option<record.records.BranchStart> {
     for held in writer.known.branches {
         if !writer.may_be(held, told) { continue }
-        let has_them = writer.begins.any({ run => run.0 == told.id && writer.recorded.any({ span => span.0 == held.id && span.1 <= run.1 && run.1 <= span.2 }) })
-        if !has_them { return .Some(held) }
+        let goes_back = writer.begins.any({ run => run.0 == told.id && writer.recorded.any({ span => span.0 == held.id && run.1 <= span.2 }) })
+        if !goes_back { return .Some(held) }
     }
     .None
 }
@@ -153,16 +168,38 @@ fn LiveWriter.began_later(writer: LiveWriter, session: u64) -> bool {
     session != current.session.id && writer.known.sessions.any({ held => held.id == session && held.process_start_time > current.session.process_start_time })
 }
 
+/// Also true for a branch written by a later recording of the same running game, when its load mark is strictly newer.
+fn LiveWriter.branch_began_later(writer: LiveWriter, start: record.records.BranchStart, own_load: Option<i64>) -> bool {
+    if writer.began_later(start.session) { return true }
+    if writer.is_beside() && !writer.is_own(start) && writer.session_id == .Some(start.session) && own_load is .Some(mark) {
+        return writer.other_branch_loads.any({ held => held.0 == start.id && held.1 > mark })
+    }
+    false
+}
+
+/// The non-zero load mark of a journal branch, if `foresee` saw it.
+fn LiveWriter.told_load_of(writer: LiveWriter, told_id: u64) -> Option<i64> {
+    for (id, mark) in writer.told_branch_loads { if id == told_id { return .Some(mark) } }
+    .None
+}
+
+/// The non-zero load mark of a branch in recording numbers, if known.
+fn LiveWriter.own_load_of(writer: LiveWriter, branch_id: u64) -> Option<i64> {
+    for own in writer.numbers { if own.start.id == branch_id { return writer.told_load_of(own.told.id) } }
+    writer.told_load_of(branch_id)
+}
+
 /// The branch that a loaded game was saved on, by the rule of `record.records.BranchTracker`: the only one that holds the hour. The collector has asked its own
 /// branches and the lower ones of the recording. The others came in without its knowledge.
 priv fn LiveWriter.parent_in_recording(writer: LiveWriter, told: record.records.BranchStart) -> record.records.Parentage {
     let .Some(loaded) = told.loaded_hour else { return .Unknown }
+    let own_load = writer.told_load_of(told.id)
     let first = told.id
     for own in writer.numbers { first = std.num.min(first, own.told.id) }
     let parent: record.records.Parentage = .Unknown
     // The collector knew the recording's branches as well, and tells only of its own how they began. Those of the recording have the lower numbers.
     if told.parent is .Probable { branch, hour } && number_in(writer.numbers, branch) is .Some(own) {
-        let excluded = writer.known.start_of(own) is .Some(start) && !writer.is_own(start) && (branch >= first || writer.began_later(start.session))
+        let excluded = writer.known.start_of(own) is .Some(start) && !writer.is_own(start) && (branch >= first || writer.branch_began_later(start, own_load))
         if !excluded { parent = .Probable { branch: own, hour } }
     }
     let unknown: Vec<u64> = []
@@ -172,7 +209,7 @@ priv fn LiveWriter.parent_in_recording(writer: LiveWriter, told: record.records.
     for (branch, from, through) in spans {
         if loaded < from || loaded > through { continue }
         let .Some(start) = writer.known.start_of(branch) else { continue }
-        if writer.began_later(start.session) { continue }
+        if writer.branch_began_later(start, own_load) { continue }
         if writer.is_own(start) || branch < first { is_held = true } else if !unknown.contains(branch) { unknown.push(branch) }
     }
     if unknown.is_empty() { return parent }

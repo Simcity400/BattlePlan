@@ -214,17 +214,21 @@ pub fn Passage.read_year_of<S: Sweep>(mut passage: Passage<S>, recording: record
     let heard = (first, std.i32.MAX)
     let from = year_start(first, year)
     let year_end = if year + 1 == years_of(run.directory) { through } else { year_start(first, year + 1) - 1 }
-    let plan = planned_year(recording.container, run, heard, passage.tables, year, from, STRETCH_BYTES, mut passage.walks, mut unpacker) catch { why => fail .Held(why) }
-    for stretch in 0..plan.from.len() {
+    let plan = planned_year(recording.container, run, heard, passage.tables, year, from, 1, mut passage.walks, mut unpacker) catch { why => fail .Held(why) }
+    let (growth, stretch) = (Growth { most: STRETCH_BYTES, raw: 0, held: 0 }, 0u64)
+    while stretch < plan.from.len() {
         stop.check()?
-        hear_stretch(recording.container, heard, plan, stretch, passage.looks, mut passage.walks, mut unpacker) catch { why => fail .Held(why) }
+        let next = growth.reach(plan, stretch)
+        hear_stretch(recording.container, heard, plan, (stretch, next), passage.looks, std.tasks.Tasks.width(), mut passage.walks, mut unpacker) catch { why => fail .Held(why) }
+        growth.note(plan, (stretch, next), passage.walks)
         let begins = if stretch == 0 { from } else { plan.from[stretch] }
-        let end = if stretch + 1 < plan.from.len() { plan.from[stretch + 1] - 1 } else { year_end }
+        let end = if next < plan.from.len() { plan.from[next] - 1 } else { year_end }
         let blocks = read_blocks(recording.container, run, passage.tables, end, mut passage.logs) catch { why => fail .Held(why) }
         passage.take_blocks(run.directory, blocks, std.num.min(passage.remembered, begins.saturating_sub(1)))
         for sweep in 0..passage.sweeps.len() { standings_within(run.directory, passage.tables, passage.walks, passage.logs, passage.keyed, (begins, end), sweep, passage.seen[sweep], mut passage.stands[sweep], mut passage.standings) }
         passage.standings.sort_by { a, b => a.hour.cmp(b.hour) }
         passage.go_to(end, stop)?
+        stretch = next
     }
     if year == 0 { passage.close_first() }
 }

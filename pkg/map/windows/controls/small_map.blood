@@ -68,7 +68,7 @@ fn camera_frame(ground: [[f32; 2]; 5], land: [i32; 2], image: [i32; 4]) -> Optio
     let depth = top - bottom
     if depth.abs() < 0.1f32 { return .None }
     let (y, w, h) = (image[1], image[2], image[3])
-    let (x0, middle_y) = (across(left, land, image), down(middle[1], land, image))
+    let x0 = across(left, land, image)
     let x1 = (across(right, land, image).to_f32() - 1.0f32).to_i32()
     let middle_x = across(middle[0], land, image)
     let y0 = down(top, land, image)
@@ -84,8 +84,13 @@ fn camera_frame(ground: [[f32; 2]; 5], land: [i32; 2], image: [i32; 4]) -> Optio
         x0 = x0 - more / 2
         x1 = (x1 - more / 2) + more
     }
-    let (shown_top, shown_bottom) = (std.num.max(y0, y), std.num.min(y1, h + y - 2))
-    let (height, width) = (y1 - y0, x1 - x0)
+    // The rim is painted over the frame. Leave a stroke inside it at both
+    // poles, and end the uprights at the visible horizontal strokes.
+    let shown_top = std.num.max(y0, y + 2)
+    let shown_bottom = std.num.min(y1, h + y - 4)
+    if shown_bottom <= shown_top { return .None }
+    let (height, width) = (shown_bottom - shown_top, x1 - x0)
+    let middle_y = if y0 == shown_top && y1 == shown_bottom { down(middle[1], land, image) } else { shown_top + height / 2 }
     // On which side the frame goes on at the other end of the world.
     let (beyond, shift) = if left >= 0.0f32 { (x1 - w, 0 - w) } else { (x0 + w, w) }
     .Some(CameraFrame { lines: [

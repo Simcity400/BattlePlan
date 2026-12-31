@@ -63,6 +63,7 @@ pub struct Host {
     pub rules: Result<map.gui.sprites.TooltipDefines, str>
     tip: Result<map.gui.files.Window, str>
     stills: Vec<HeldStill>
+    shields: Vec<map.gui.sprites.Shields> = []
     /// What the reader of the interface told, where it was read for the windows alone.
     told: Vec<str>
     /// What a person should hear about the files. It belongs to every window.
@@ -161,6 +162,38 @@ pub fn Host.window_art(host: Host, flags: Option<view NamedFlags>, scale: f32) -
         physical_viewport: .Some([(VIEWPORT[0].to_f32() * own).round().to_i32(), (VIEWPORT[1].to_f32() * own).round().to_i32()])
     }
 }
+/// The names to look for by canonical slot, using the raw country for appearance, government and party rows.
+pub fn flags_at(frame: record.derive.Frame, hour: i32) -> map.gui.sprites.ShieldSlots {
+    let out = map.gui.sprites.ShieldSlots { hour, by_slot: Map.new(), countries: map.gui.sprites.CountryFlags { slots: [] } }
+    let rows = frame.available<record.tables.domains.world.CountryRow>() catch {
+        record.Invalid { why } => {
+            out.refusal = .Some(why.clone())
+            return out
+        }
+    }
+    for row in rows.rows {
+        if row.id.to_i32() <= 0 { continue }
+        let keys = try record.derive.names.FlagInputs.read(frame, row.id)
+        let chain = match keys {
+            .Ok(inputs) => inputs.chain(row.id, row.tag)
+            .Err(lost) => record.derive.names.FlagChain { candidates: [], refusal: .Some(lost.why.clone()) }
+        }
+        let tag = std.text.from_utf8_lossy(content.parser.c_string(row.tag))
+        out.by_slot.insert(row.canonical_slot, out.countries.slots.len())
+        out.countries.slots.push(.Some(map.gui.sprites.CountryFlag { tag, keys: chain.candidates, refusal: chain.refusal }))
+    }
+    out
+}
+
+/// A designer lends the countries of its hour to the host's flag pictures.
+pub fn Host.designer_art(host: Host, slots: Option<view map.gui.sprites.ShieldSlots>, scale: f32) -> map.gui.sprites.WindowArt from { host, slots } {
+    let art = host.window_art(.None, scale)
+    art.shields = slots
+    if slots is .Some(own) && !host.shields.is_empty() {
+        art.flags = .Some(map.gui.sprites.WindowFlags { small: host.shields[0].small, large: host.shields[0].large, countries: own.countries })
+    }
+    art
+}
 /// What windows are laid out and drawn with, `art` being what `window_art` gave.
 ///
 ///     let art = host.window_art(.None, view_.scale)
@@ -168,15 +201,29 @@ pub fn Host.window_art(host: Host, flags: Option<view NamedFlags>, scale: f32) -
 pub fn Host.given(_host: Host, interface: map.gui.files.Interface, texts: content.texts.localisation.Localisation, art: view map.gui.sprites.WindowArt) -> map.gui.files.Given<map.gui.sprites.WindowArt> from { interface, texts, art } { map.gui.files.Given { interface, texts, pictures: art } }
 
 /// Pictures, letters and shaders that windows asked for, for `Host.arrive`.
-pub linear struct HostArrival { read: map.gui.sprites.Delivery, uploads: map.base.Uploads }
+pub linear struct HostArrival {
+    read: map.gui.sprites.Delivery
+    uploads: map.base.Uploads
+    shields: Vec<map.gui.sprites.Shields>
+    flags: Vec<map.gui.sprites.ShieldDelivery>
+}
 /// Reads what forms are waiting for. On any thread, one at a time; it borrows the host only to read, so pictures go on meanwhile. Milliseconds.
 pub fn Host.read(host: Host, given: HostGiven, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> HostArrival needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
     let uploads = map.base.Uploads.new(card)
     errdefer uploads.discard()
     host.art.want_again(mut wanted)
-    let read = host.art.read(given.art(), wanted, false)?
+    let from = given.art()
+    let read = host.art.read(from, wanted, false)?
     read.light(card, mut uploads)?
-    HostArrival { read, uploads }
+    errdefer read.pictures.release()
+    let shields: Vec<map.gui.sprites.Shields> = []
+    let flags: Vec<map.gui.sprites.ShieldDelivery> = []
+    if !wanted.countries.is_empty() {
+        if host.shields.is_empty() { shields.push(map.gui.sprites.Shields.open(from.layers, given.defines, map.base.page_limit(card))?) }
+        let indexed: view map.gui.sprites.Shields = if shields.is_empty() { host.shields[0] } else { shields[0] }
+        flags.push(indexed.read(from.layers, wanted.countries, host.art, card, mut uploads)?)
+    }
+    HostArrival { read, uploads, shields, flags }
 }
 /// Puts it among what is shown, between two pictures. Every form that waits is filled once more afterwards.
 pub fn Host.arrive(mut host: Host, move arrival: HostArrival, mut card: wgpu.Card) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
@@ -185,13 +232,16 @@ pub fn Host.arrive(mut host: Host, move arrival: HostArrival, mut card: wgpu.Car
 }
 /// The same for whoever has the host for himself and hands it on: a window can be laid out with it from now on, and drawn once the uploads have been sent.
 pub fn Host.put(mut host: Host, move arrival: HostArrival) -> map.base.Uploads needs { wgpu.Gpu } {
-    let HostArrival { read, uploads } = move arrival
+    let HostArrival { read, uploads, shields, flags } = move arrival
     host.art.take(move read)
+    if !shields.is_empty() { host.shields = move shields }
+    for one in move flags { host.shields[0].take(move one, mut host.art) }
     host.tell()
     uploads
 }
 pub fn HostArrival.discard(move arrival: HostArrival) needs { wgpu.Gpu } {
-    let HostArrival { read, uploads } = move arrival
+    let HostArrival { read, uploads, flags, .. } = move arrival
+    for one in flags { one.release() }
     read.pictures.release()
     uploads.discard()
 }

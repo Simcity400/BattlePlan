@@ -233,7 +233,7 @@ priv fn parts_of(basis: map.world.Basis) -> Vec<(str, [u8; 32])> {
     let out: Vec<(str, [u8; 32])> = [
         ("names", summed(basis.names)), ("texts", summed(basis.texts)), ("regions", summed(basis.regions)), ("states", summed(basis.states)), ("stacks", summed(basis.stacks)), ("boxes", summed(boxes))
         ("provinces", summed(basis.provinces.picture)), ("definitions", summed(basis.provinces.definitions)), ("colours", summed(basis.provinces.country_colors)), ("geometry", summed(basis.geometry))
-        ("snow", summed(basis.bitmaps.permanent_snow)), ("towns", summed(basis.bitmaps.spawn_city)), ("sprites", summed(basis.interface.registry)), ("windows", summed(basis.interface.guis())), ("warnings", summed(basis.warnings))
+        ("snow", summed(basis.bitmaps.permanent_snow().packed().to_vec())), ("towns", summed(basis.bitmaps.spawn_city().packed().to_vec())), ("sprites", summed(basis.interface.registry)), ("windows", summed(basis.interface.guis())), ("warnings", summed(basis.warnings))
     ]
     if (try basis.movement()) is .Ok(ways) { out.push(("movement", summed(ways.map))) }
     if (try basis.models()) is .Ok(models) { out.push(("models", summed(models.roster))) }

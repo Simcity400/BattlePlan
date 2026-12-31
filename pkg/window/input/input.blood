@@ -16,6 +16,19 @@ pub enum Button { Primary, Secondary, Middle, Back, Forward }
 
 @derive(Copy, Eq)
 pub enum WheelUnit { Lines, Points }
+/// How many points of a touchpad are a notch of a wheel.
+pub const POINTS_A_NOTCH: f32 = 40.0f32
+/// For lists that go by whole steps. A wheel tells notches; a touchpad tells many small parts of one, on Windows too, and only together do they make a step.
+@derive(Copy, Eq)
+pub struct Notches { left: f32 = 0.0f32 }
+/// 1 up, -1 down, 0 until a notch is whole. One step however far it was turned at once, and what is left of a notch is over when the wheel turns round.
+pub fn Notches.step(mut own: Notches, by: f32, unit: WheelUnit) -> i32 {
+    if !by.is_finite() || by == 0.0 { return 0 }
+    let turned = if unit is .Points { by / POINTS_A_NOTCH } else { by }
+    let sum = if own.left * turned < 0.0 { turned } else { own.left + turned }
+    own.left = sum - sum.trunc()
+    if sum >= 1.0 { 1 } else if sum <= -1.0 { -1 } else { 0 }
+}
 
 /// What became of a finger. `Lost`: the system took it away, so whatever it began counts for nothing. No `Button` tells then that
 /// the press of the first finger is over, because that would be a click.
@@ -100,6 +113,11 @@ pub fn Reader.left(mut reader: Reader, mut out: Vec<Event>) {
 /// `number` is SDL's. A press before the pointer was seen in the window has no place, so it counts for nothing.
 pub fn Reader.button(reader: Reader, number: u8, pressed: bool, mut out: Vec<Event>) {
     let .Some(at) = reader.at else { return }
+    reader.button_at(number, pressed, at, mut out)
+}
+
+/// A native button message may give its own position after the pointer left the window.
+pub fn Reader.button_at(reader: Reader, number: u8, pressed: bool, at: Point, mut out: Vec<Event>) {
     let button: Button = match number {
         1 => .Primary
         2 => .Middle

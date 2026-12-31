@@ -17,16 +17,41 @@ struct NameBook {
     hours: Vec<i32>
     /// So many of the first places were named with nothing of the game's files lacking: more of these files changes nothing about them.
     whole: u64 = 0
+    /// Some of those behind them were named while something was lacking that is not there yet.
+    is_short: bool = false
 }
 priv const ALWAYS: i32 = std.i32.MIN
 fn NameBook.new() -> NameBook { NameBook { run: NO_RUN, held: no_hour(0), places: Map.new(), texts: [], arts: [], paints: [], lists: [], hours: [] } }
 fn NameBook.is_empty(book: NameBook) -> bool { book.hours.is_empty() }
 /// Nothing was lacking when the names that stand in it were given.
 fn NameBook.is_whole_so_far(mut book: NameBook) { book.whole = book.hours.len() }
+/// After a page was made of it: whether the game's files had all that its names asked for since this was said last.
+fn NameBook.hear(mut book: NameBook, has_all: bool) {
+    if !has_all { book.is_short = true }
+    if book.is_short { return }
+    book.forget_awaited()
+    book.is_whole_so_far()
+}
+/// Something that waits for the world of its hour is no name yet: whoever asks next asks for the rows that have such a thing, and for no other one.
+fn NameBook.forget_awaited(mut book: NameBook) {
+    let texts = [[is_text_awaited(own) for own in column.told] for column in book.texts]
+    let arts = [[is_art_awaited(own) for own in column.told] for column in book.arts]
+    let lists = [[is_list_awaited(own) for own in column.told] for column in book.lists]
+    let gone: Set<u32> = Set.new()
+    for place in 0..book.hours.len() {
+        let is_awaited = false
+        for at in 0..texts.len() { if texts[at][book.texts[at].which[place].to_u64()] { is_awaited = true } }
+        for at in 0..arts.len() { if arts[at][book.arts[at].which[place].to_u64()] { is_awaited = true } }
+        for at in 0..lists.len() { if lists[at][book.lists[at].which[place].to_u64()] { is_awaited = true } }
+        if is_awaited { let _ = gone.insert(place.to_u32()) }
+    }
+    if !gone.is_empty() { book.places.retain { _, place => !gone.contains(place) } }
+}
 /// More of the game's files is there, of the same ones: only what was named with something lacking is asked for again.
 fn NameBook.keep_whole(mut book: NameBook) {
     let whole = book.whole
     if whole == 0 { book = NameBook.new() }
+    book.is_short = false
     if whole == book.hours.len() && book.places.len() == whole { return }
     book.places.retain { _, place => place.to_u64() < whole }
     for column in mut book.texts { column.which.truncate(whole) }
@@ -141,6 +166,7 @@ fn NameBook.some_of(book: NameBook, answer: Answer, rows: [u32], at: record.file
     let more = book.names_at(places, at.hour)
     more.held = book.held
     few.take_in(move more, places.len(), at, book.held)
+    few.is_short = book.is_short
     few
 }
 /// Merges known names for `rows` from `other` into `book`, skipping rows already known at `at.hour`.
@@ -155,6 +181,12 @@ fn NameBook.take_from(mut book: NameBook, other: NameBook, answer: Answer, rows:
     let more = other.names_at(places, at.hour)
     more.held = other.held
     book.take_in(move more, places.len(), at, other.held)
+    if other.is_short { book.is_short = true }
+}
+/// Those of some rows that have no name in it yet.
+fn NameBook.unnamed(book: NameBook, answer: Answer, rows: [u32], at: record.file.RunHour) -> Vec<u32> {
+    let stands = book.run == at.run && book.held.holds(at.hour)
+    [row for row in rows if !stands || book.find(answer, row, at.hour) is .None]
 }
 priv fn NameBook.find(book: NameBook, answer: Answer, row: u32, hour: i32) -> Option<u32> {
     let place = book.places.get_cloned(answer.id_bytes(row))?

@@ -15,7 +15,7 @@ priv fn led_rows() -> Rows {
     let hans: CharacterRow = blank(0, 77)
     hans.country = 11
     hans.name_token_id = token_called("Hans").to_i32()
-    rows.characters.push(hans)
+    rows.characters.add(hans)
     let seeds: record.tables.domains.politics.ScriptVariablesRow = blank(1, 11)
     seeds.seed = .Value(.Some(7))
     rows.script_variables.push(seeds)

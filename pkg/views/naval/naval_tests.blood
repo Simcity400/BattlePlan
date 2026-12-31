@@ -55,9 +55,9 @@ test "rows stand below the row they belong to" {
 }
 test "what is not listed is counted" {
     let nobody = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
-    assert withheld_rows(nobody, "refit line") is .None && withheld_rows(value.missing.Population { unplaced: 2, ..nobody.clone() }, "refit line") == .Some("2 refit lines are not listed.")
+    assert withheld_rows(nobody, "Refit Line") is .None && withheld_rows(value.missing.Population { unplaced: 2, ..nobody.clone() }, "Refit Line") == .Some("2 Refit Lines are not listed.")
     let refused = value.missing.Population { refused: .Some(value.Reason.of("No country")), unplaced: 1, breakdown: .None }
-    assert withheld_rows(refused, "repair port") == .Some("No country (1 repair port).")
+    assert withheld_rows(refused, "Repair Port") == .Some("No country (1 Repair Port).")
     assert repair_summary(.Some(3), .Some(2), .Some(10)) == .Some("3 Waiting \u{b7} 2 Of 10 Dockyards In Use") && repair_summary(.Some(0), .None, .Some(10)) is .None
 }
 test "a battle was won or lost by the country that led one side of it" {
@@ -138,10 +138,10 @@ test "the list of battles at sea has those as well that the chosen country came 
     let options = views.shared.Options.of(NavalView.NavalBattles.sheet(), chosen) catch { failure => { assert failure.detail == ""; return } }
     assert battles_ask(options, on).filter == .Some(facts.kit.Filter.of_countries(facts.naval.BATTLES_COUNTRY, [5, facts.kit.joined_later(5)]))
 }
-test "point 117: withheld_rows matches Rust wording and ungrouped count" {
+test "missing refit lines use the singular for one and group thousands" {
     let nobody = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
-    assert withheld_rows(value.missing.Population { unplaced: 1, ..nobody.clone() }, "refit line") == .Some("1 refit lines are not listed.")
-    assert withheld_rows(value.missing.Population { unplaced: 1000, ..nobody.clone() }, "refit line") == .Some("1000 refit lines are not listed.")
+    assert withheld_rows(value.missing.Population { unplaced: 1, ..nobody.clone() }, "Refit Line") == .Some("1 Refit Line is not listed.")
+    assert withheld_rows(value.missing.Population { unplaced: 1000, ..nobody.clone() }, "Refit Line") == .Some("1,000 Refit Lines are not listed.")
     let refused = value.missing.Population { refused: .Some(value.Reason.of("No country")), unplaced: 1000, breakdown: .None }
-    assert withheld_rows(refused, "refit line") == .Some("No country (1000 refit lines).")
+    assert withheld_rows(refused, "Refit Line") == .Some("No country (1,000 Refit Lines).")
 }

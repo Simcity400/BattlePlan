@@ -112,6 +112,10 @@ fn effect_text(effect: settings.app.AppEffect) -> str {
         }
         .Library(own) => library_text(own)
         .Edits(run) => "edits run ${j(run.token)} ${j(run.job)} ${run.job.failure()}"
+        .Upgrade(own) => match own {
+            .Run(run) => "upgrade run ${j(run.token)}"
+            .Stop(token) => "upgrade stop ${j(token)}"
+        }
         .Notes(write) => write_text("notes", write)
         .Layouts(write) => write_text("layouts", write)
         .Settings(write) => write_text("settings", write)
@@ -126,6 +130,8 @@ fn effect_text(effect: settings.app.AppEffect) -> str {
         .Input(own) => "input ${input_text(own)}"
         .RetryArt => "retry art"
         .Simulator(_) => "simulator"
+        .ReadBattles(_) => "read battles"
+        .CloseSimulator(_) => "close simulator"
         .Exit => "exit"
     }
 }

@@ -171,8 +171,9 @@ priv fn Sight.backgrounds<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32,
         let own = element.backgrounds[index]
         let .Some(button) = sight.element(own).button() else { continue }
         let place = [button.position[0] + sides[0], button.position[1] + sides[1]]
-        if sides[0] == 0 && sides[1] == 0 && sides[2] == 0 && sides[3] == 0 { place = button.position }
-        walk.sized = .Some([frame.size[0] - (sides[0] + sides[2]) - place[0], frame.size[1] - (sides[1] + sides[3]) - place[1]])
+        // The position moves the whole background. Only its margins inset the
+        // drawable area. Designer name frames extend past the drop-down's edge.
+        walk.sized = .Some([frame.size[0] - (sides[0] + sides[2]), frame.size[1] - (sides[1] + sides[3])])
         let before = walk.background
         walk.background = .Some(index.to_u32())
         let done = try sight.drag_button(mut walk, own, own, button.frame, [origin[0] + place[0], origin[1] + place[1]], clip)

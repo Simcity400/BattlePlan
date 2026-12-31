@@ -29,6 +29,14 @@ priv fn is_same(a: [u8], b: [u8]) -> bool {
 }
 
 pub fn Spellings.new() -> Spellings { Spellings { letters: [], ends: [], tokens: [], slots: [], shared: Map.new() } }
+/// Forgets all words and keeps the room that they took, for those of another run are about as many.
+pub fn Spellings.clear(mut spellings: Spellings) {
+    spellings.letters.clear()
+    spellings.ends.clear()
+    spellings.tokens.clear()
+    spellings.shared = Map.new()
+    for slot in mut spellings.slots { slot = 0 }
+}
 /// Room for so many more words of so many letters in all, so that nothing is moved while they are added.
 pub fn Spellings.expect(mut spellings: Spellings, words: u64, letters: u64) {
     spellings.letters.reserve(letters)

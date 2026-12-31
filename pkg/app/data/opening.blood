@@ -200,7 +200,7 @@ priv const KEPT_OPEN: u64 = 4
 /// the opening took. By then it could have opened it itself, which it does. An export is long: nobody waits for one, and it leaves what others want and opens its own.
 pub struct OpenRecordings { priv shelf: Mutex<Shelf>, priv opens: Shared<Atomic<u64>> }
 /// `out`: what readings have at this moment. `bells`: of those who wait for one of them.
-priv linear struct Shelf { free: Vec<OpenRecording>, out: Vec<Lent>, bells: Vec<Bell>, next: u64 }
+priv linear struct Shelf { free: Vec<OpenRecording>, out: Vec<Lent>, bells: Vec<Bell>, next: u64, settles: u64 = 0 }
 /// Only those already waiting on this loan can share its opening failure.
 priv linear struct Bell { waiter: u64, loan: u64, say: std.sync.Sink<Option<agent.Failure>> }
 priv fn Bell.release(move bell: Bell) {
@@ -218,6 +218,7 @@ pub fn OpenRecordings.new() -> OpenRecordings {
 /// How often a recording was opened from its file, also after `close`. To be released with `Shared.release_atomic`.
 pub fn OpenRecordings.opens(kept: OpenRecordings) -> Shared<Atomic<u64>> { kept.opens.share() }
 fn OpenRecordings.waiting(kept: OpenRecordings) -> u64 { kept.shelf.with { mut shelf => shelf.bells.len() } }
+fn OpenRecordings.settles(kept: OpenRecordings) -> u64 { kept.shelf.with { mut shelf => shelf.settles } }
 /// Closes them all.
 pub fn OpenRecordings.close(move kept: OpenRecordings) needs { app.agent.Outside } {
     let OpenRecordings { shelf, opens } = move kept
@@ -387,7 +388,13 @@ priv fn read_once(all: Prepared, asker: app.agent.Asker, command: str, mut out: 
     // A command line has its answer before anything is kept for the next one, and its process ends with it: nothing is let go of one by one.
     let ended: Result<(), agent.Failure> = if told is .Ok(summary) && !command.is_empty() { try end_printed(all, summary, mut out) } else { .Ok(()) }
     // Whoever keeps it open looks once more whether the game's files are still those that were read. For one command it is enough that what is written of them is looked at.
-    if asker.readings is .Some(_) { has_changed = has_changed || !after.naming.settle() } else { after.naming.files.keep_made() }
+    // A cancelled or refused reading returns at once without waiting on the name cache.
+    if !asker.is_cancelled() && told is .Ok(_) && ended is .Ok(_) {
+        if asker.readings is .Some(shelf) {
+            shelf.shelf.with { mut own => own.settles += 1 }
+            has_changed = has_changed || !after.naming.settle()
+        } else { after.naming.files.keep_made() }
+    }
     if told is .Ok(_) && ended is .Ok(_) && !command.is_empty() { app.agent.end_at_once(0) }
     if asker.readings is .Some(shelf) {
         if !has_changed && after.naming.is_sound() && after.own.damage() is .None { shelf.keep(number, move after) } else {
@@ -428,15 +435,27 @@ fn export_over(request: agent.request.Request, all: Prepared, asker: app.agent.A
         for folder in own.folders { protection.folders.push(folder.clone()) }
         protection.asked = own.asked.clone()
     }
-    let stage = dash.files.Stage.create(protection, all.out) catch { refused => fail not_exported(refused.why) }
+    let overwrites = request.flag("overwrite")
+    let claim = dash.files.Claim.take(protection, all.out, if overwrites { .Confirmed } else { .CreateOnly }) catch { refused => {
+        match refused.fault {
+            .Exists => fail app.agent.already_exists(all.out)
+            .Protected => fail agent.Failure.refused("path.protected", refused.why)
+            _ => fail not_exported(refused.why)
+        }
+    } }
+    let stage = dash.files.Stage.create(protection, all.out) catch { refused => {
+        claim.release()
+        fail not_exported(refused.why)
+    } }
     let (summary, bytes) = written_over(stage.path(), all, asker, mut warnings) catch { refused => {
         stage.discard()
+        claim.release()
         fail refused.clone()
     } }
-    let overwrites = request.flag("overwrite")
     let exit = record.settings.Exit.new()
     let saved = try stage.publish(exit, protection, if overwrites { .Confirmed } else { .CreateOnly }, { => asker.is_cancelled() }, { _ => .None })
     exit.close()
+    claim.release()
     match saved {
         .Ok(published) => Exported { summary, bytes, warning: published.warning.clone() }
         .Err(refused) => fail if !overwrites && (is_file(all.out) || is_folder(all.out)) { app.agent.already_exists(all.out) } else { not_exported(refused.why) }

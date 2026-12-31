@@ -222,6 +222,14 @@ pub fn OrdersGroup.plan_of(root: OrdersGroupRoot, owner: u64, visits: [engine.eq
     let read = try read_plan(engine.memory.gather([root.pointer], PLAN), 0, root, owner, visits, mut orders, mut names)
     GroupPlans { read: move read, orders: move orders, names: move names }
 }
+/// Whether the plan of a group says what a joined one says, whose lists are these.
+pub fn GroupPlans.is_drawn_as(part: GroupPlans, row: PlanRow, orders: [u32], names: [u8]) -> bool {
+    let .Ok(own) = part.read else { return false }
+    own.group == row.group && own.red == row.red && own.green == row.green && own.blue == row.blue && own.alpha == row.alpha
+        && part.orders[own.primary_start..own.primary_start + own.primary_len] == orders[row.primary_start..row.primary_start + row.primary_len]
+        && part.orders[own.fallback_start..own.fallback_start + own.fallback_len] == orders[row.fallback_start..row.fallback_start + row.fallback_len]
+        && part.names[own.name_start..own.name_start + own.name_len] == names[row.name_start..row.name_start + row.name_len]
+}
 /// What `walk_plans` answers, from the plans of all groups in their order.
 pub fn OrdersGroup.join_plans(parts: [GroupPlans], mut output: Vec<PlanRow>, mut orders: Vec<u32>, mut names: Vec<u8>) fails { engine.memory.Refused } {
     for i in 0..parts.len() {

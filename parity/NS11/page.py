@@ -42,6 +42,7 @@ def session(side, program, out, asked):
     settings = {"version": 2, "document": json.loads((Path(__file__).with_name("settings.json")).read_text(encoding="utf-8"))}
     settings["document"]["folders"] = {"game": os.environ["GAME_COPY"]}
     settings["document"]["appearance"]["scheme"] = asked.scheme
+    settings["document"]["labs"] = {"naval_simulator": True}
     (home / "home/BattlePlan/settings.json").write_text(json.dumps(settings), encoding="utf-8")
     places = {name: str(home / "home") for name in ("LOCALAPPDATA", "APPDATA", "USERPROFILE")}
     env = {**os.environ, **places, "BATTLEPLAN_AGENT_DIR": str(home / "agent"), "BATTLEPLAN_CACHE": str(out / f"cache-{side}"), "HERE": "card"}

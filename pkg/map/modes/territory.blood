@@ -20,7 +20,7 @@ pub struct Territory {
     told_of_ties: u64
     /// The state of every province, of the sea too.
     all_states: Vec<u32>
-    /// By province the place of its holder in `Viewer.slots` plus one.
+    /// By province the place of its holder in `Viewer.slots` plus one. A linked holder without a country row has no place.
     places: Vec<u32>
     /// By the place in `Viewer.slots` the number of the country, of two in one slot the higher. `Viewer.numbers` has the lower.
     numbers: Vec<u32>
@@ -116,11 +116,11 @@ fn Territory.read_hour(mut territory: Territory, hour: map.hour.Hour, viewer: ma
     let _ = provinces.numbers(PROVINCE_STATE)?.of_rows(rows, map.reads.NOTHING, mut territory.one)
     let _ = provinces.numbers(PROVINCE_OWNER)?.of_rows(rows, map.reads.NOTHING, mut territory.two)
     let _ = provinces.numbers(PROVINCE_HOLDER)?.of_rows(rows, map.reads.NOTHING, mut territory.three)
-    let in_land = territory.paint(viewer)
     territory.ties.tell(mut territory.warnings)
+    let in_land = territory.paint(viewer)
+    let in_colors = territory.find_sources(viewer)
     territory.told_of_ties = territory.warnings.len()
     territory.tell_nobody()
-    let in_colors = territory.find_sources(viewer)
     // Of both the one in the lower province is told.
     let colors_first = in_colors is .Some(b) && !(in_land is .Some(a) && a.province <= b.province)
     let fault = if colors_first { in_colors } else { in_land }
@@ -236,7 +236,6 @@ enum Wrong {
     OwnerLink(u32)
     OwnerSlot
     HolderLink(u32)
-    HolderCountry { number: u32, slot: u32 }
     HolderSlot
     Color(str)
 }
@@ -249,7 +248,6 @@ fn Wrong.text(wrong: Wrong, province: u32, hour: map.hour.Hour) -> str {
         .OwnerLink(number) => missing_link(number, "owner")
         .OwnerSlot => "owner country slot exceeds the border key range"
         .HolderLink(number) => missing_link(number, "controller")
-        .HolderCountry { number, slot } => "political fill country link $number resolves to missing country slot $slot"
         .HolderSlot => "country slot exceeds the gradient border region key range"
         .Color(why) => why.clone()
     }
@@ -336,12 +334,17 @@ priv fn Territory.paint_one(mut territory: Territory, viewer: map.reads.Viewer, 
     } else {
         let place = place_of_number(territory.by_number, viewer, holder)
         if place == map.reads.NO_SLOT { return .Some(Wrong.HolderLink(holder)) }
-        if place == NO_COUNTRY { return .Some(Wrong.HolderCountry { number: holder, slot: viewer.links.slot(holder) ?? 0 }) }
-        let slot = viewer.slots[place.to_u64() - 1]
+        let slot = if place == NO_COUNTRY { viewer.slot_or_none(holder) } else { viewer.slots[place.to_u64() - 1] }
         if slot == map.reads.NO_SLOT { return .Some(Wrong.HolderSlot) }
         territory.holders[at] = slot + 1
-        territory.places[at] = place
-        if id < territory.first_held[place.to_u64() - 1] { territory.first_held[place.to_u64() - 1] = id }
+        // CountryLinks can still say who holds the province while Countries lacks its row.
+        if place == NO_COUNTRY {
+            let line = "Controller link $holder resolves to slot $slot without a Countries row. Its political fill is withheld."
+            if !territory.warnings.contains(line) { territory.warnings.push(line) }
+        } else {
+            territory.places[at] = place
+            if id < territory.first_held[place.to_u64() - 1] { territory.first_held[place.to_u64() - 1] = id }
+        }
     }
     territory.owners[at] = owned
     territory.states[at] = state
@@ -358,7 +361,10 @@ priv fn Territory.find_sources(mut territory: Territory, viewer: map.reads.Viewe
         let (wears, wrong): (u32, Option<str>) = match source_of {
             .Err(map.hour.Withheld { why }) => (map.reads.NO_SLOT, .Some(why.clone()))
             .Ok(.None) => (map.reads.NO_SLOT, .None)
-            .Ok(.Some(source)) => if place_of_slot(viewer.slots, source) is .Some(other) { (territory.numbers[other], .None) } else { (map.reads.NO_SLOT, .Some("political fill country slot $source has no Countries row")) }
+            .Ok(.Some(source)) => if place_of_slot(viewer.slots, source) is .Some(other) { (territory.numbers[other], .None) } else {
+                if territory.first_held[place] != map.reads.NO_SLOT { territory.warnings.push("Country slot ${viewer.slots[place]} inherits from slot $source without a Countries row. Its colour is withheld.") }
+                (map.reads.NO_SLOT, .None)
+            }
         }
         territory.wears.push(wears)
         let first = territory.first_held[place]

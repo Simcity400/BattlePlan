@@ -19,6 +19,16 @@ pub shareable extern service Native {
     fn file_state(file: u64, mut told: [u64]) -> u32 = "sys_file_state"
     fn read_on(file: u64, mut to: [u8]) -> u64 = "sys_read_on"
     fn shut_file(file: u64) = "sys_shut_file"
+    /// The next block for so many bytes that this thread takes can be handed over to a file by `map`.
+    fn await_block(bytes: u64) = "sys_heap_await"
+    /// From now on what lies behind the first `FRONT` bytes of this block is the file itself. 0 where the block stays memory.
+    fn map(file: u64, mut block: [u8]) -> i32 = "sys_heap_map"
+    /// As `map`, for a file of `file_nameless`, which belongs to the block from then on.
+    fn map_nameless(file: u64, mut block: [u8]) -> i32 = "sys_heap_map_nameless"
+    /// A new file in this folder with these bytes, open; the system removes it when it is shut, also behind a program that was ended. 0 where there can be none.
+    fn file_nameless(folder: [u8], bytes: [u8]) -> u64 = "sys_file_nameless"
+    fn is_mapped(block: [u8]) -> i32 = "sys_heap_is_mapped"
+    fn map_again(from_: [u8], mut block: [u8]) -> i32 = "sys_heap_map_again"
     // For `drive.blood`. None of them asks the drive itself, but for `has_link`, which asks the drives before it.
     fn drive_of(path: [u8], mut name: [u8], mut told: [u64]) -> u32 = "sys_drive_of"
     fn has_link(path: [u8]) -> u32 = "sys_drive_has_link"
@@ -61,4 +71,18 @@ pub fn why_unreadable(path: str) -> Option<str> needs { Native } {
     }
     let .Ok(code) = read else { return .None }
     if code == 0 { .None } else { .Some(system_words(code)) }
+}
+/// Why the system refused something about this file or folder, which may have been to make it or to write it. What the error says itself comes first: of a full disk the file knows nothing.
+/// Nothing when neither can tell.
+pub fn why_refused(path: str, refused: std.sys.IoError) -> Option<str> needs { Native } {
+    if refused.kind is .Other { code } && own_code(code) != 0 { return .Some(system_words(own_code(code))) }
+    let read = why_unreadable(path)
+    // That it isn't there is no reason why it couldn't be made.
+    if !(refused.kind is .NotFound) && read is .Some(why) && (why.ends_with("(os error 2)") || why.ends_with("(os error 3)")) { return .None }
+    read
+}
+/// The system's number for one that the library names as Linux does, or 0.
+pub fn own_code(code: i32) -> u32 {
+    if !(std.os.target() is .Windows) { return std.num.max(code, 0).to_u32() }
+    if code == std.os.ENOSPC { 112 } else if code == std.os.EMFILE { 4 } else if code == std.os.ENOMEM { 8 } else if code == std.os.ENAMETOOLONG { 206 } else if code == std.os.EXDEV { 17 } else if code == std.os.EBUSY { 170 } else { 0 }
 }

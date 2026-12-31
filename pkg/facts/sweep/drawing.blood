@@ -22,8 +22,17 @@ pub trait Drawing {
     /// Whether its lines follow from what the run recorded and from nothing else: no finding, nothing that the line brought into the run, none of the game's files. Such lines are told in whole steps once and for all
     /// (`facts.all.step_tables`).
     fn is_plain(drawing: Self) -> bool { let _ = drawing; false }
+    /// Where its lines rest on what the run recorded and on rules out of the game's files, and on nothing else: a digest of those rules (`digest_of`). None when one of them could not be read. Such lines are told in whole steps as well, in logs whose
+    /// version is made of the digest, so nobody who goes by other rules takes them.
+    fn rules(drawing: Self) -> Option<u32> { let _ = drawing; .None }
 }
 
+/// A number for some rules, each written so that no two different ones come to the same words, in an order that depends on nothing but them.
+pub fn digest_of(rules: [str]) -> u32 {
+    let all: Vec<u8> = []
+    for rule in rules { all.append_copy(std.bytes.of_str("${rule.len()}:$rule")) }
+    std.bytes.load_u32_le(std.hash.blake3(all), 0)
+}
 /// Draws hours of a run. They begin with everything new, and with the tables of the hour before them where the run has them. In the hours
 /// that something damaged answers for, its table stands as not available, as when one of them is asked alone. Fails only when the recording
 /// was written anew. `halt`: who may ask for the end in the middle, for lines that nobody waits for; what was drawn by then is of no use.

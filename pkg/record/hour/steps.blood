@@ -120,7 +120,7 @@ priv fn Collector.add(mut collector: Collector, place: u64, step: Step) {
 
 /// A cell without bytes of its own: a number, or one without a value.
 @inline
-priv fn Collector.push(mut collector: Collector, row: u64, hour: i32, state: record.file.State, number: i64) {
+fn Collector.push(mut collector: Collector, row: u64, hour: i32, state: record.file.State, number: i64) {
     let .Some(place) = collector.place(row) else { return }
     let at = place.to_u64()
     let before = collector.last_of(at)
@@ -130,7 +130,7 @@ priv fn Collector.push(mut collector: Collector, row: u64, hour: i32, state: rec
     } else { collector.start.state(at) == state && (!state.carries() || collector.start.number(at) == number) }
     if !is_same { collector.add(at, Step { number, hour, place, before, state }) }
 }
-priv fn Collector.push_bytes(mut collector: Collector, row: u64, hour: i32, bytes: [u8]) {
+fn Collector.push_bytes(mut collector: Collector, row: u64, hour: i32, bytes: [u8]) {
     let .Some(place) = collector.place(row) else { return }
     let at = place.to_u64()
     let before = collector.last_of(at)
@@ -265,6 +265,10 @@ priv struct StepJob {
     /// Whether its cells at the start come out of its first epoch as well (`Collector.start`).
     tells_start: bool
     lists_rows: bool
+    /// Whether all of its epochs are the campaign's words, which lie in the memory.
+    words: bool = false
+    /// Where the column is held in memory with all these changes: then no epoch of the file is looked at.
+    held: Option<EraPlace> = .None
 }
 
 /// Every change of the wished cells after the hour `from` and up to `through`, in one run, and the cells at `from`. The rows
@@ -302,17 +306,18 @@ priv fn steps_by(on: record.file.Recording, kept: Kept, wishes: [Wish], run: u32
     let planes = begun(on, kept, wishes, plans, at_once)
     let last = if on.run(run) is .Some(held) { std.num.min(through, held.directory.through) } else { from }
     let broken: Vec<Option<Damage>> = [.None for _ in wishes]
-    let jobs = step_jobs(on, wishes, plans, planes, last, at_once, mut unpacker, mut broken)
+    let jobs = step_jobs(on, kept, wishes, plans, planes, last, at_once, mut unpacker, mut broken)
     unpacker.close()
     let wanted: Vec<record.file.Extent> = []
     for job in jobs {
+        if job.words { continue }
         for place in job.epochs {
             for part in record.file.parts_due(place.parts, last) { wanted.push(part.section.extent) }
         }
     }
     let sections = kept.with(on, move wanted)
     let turns = turns_of(jobs)
-    let read = std.tasks.par_map_dynamic(turns, 1) { turn => collect(turn, jobs, planes, sections, last) }
+    let read = std.tasks.par_map_dynamic(turns, 1) { turn => collect(on.container, turn, jobs, planes, kept, sections, last) }
     let collected: Vec<Collected> = [Collected.nothing() for _ in jobs]
     for turn in move read { for (at, own) in move turn { collected[at.to_u64()] = move own } }
     let made: Vec<Steps> = Vec.with_capacity(wishes.len())
@@ -387,7 +392,7 @@ priv fn Steps.refuse(mut steps: Steps, damage: Damage) {
 }
 
 /// The columns to go through, in the order of the wishes, with all epochs of each that the stretch touches.
-priv fn step_jobs(on: record.file.Recording, wishes: [Wish], plans: [Plan], planes: [Planes], through: i32, at_once: bool, mut unpacker: record.file.Unpacker, mut broken: Vec<Option<Damage>>) -> Vec<StepJob> needs { record.file.Reading } {
+priv fn step_jobs(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: [Plan], planes: [Planes], through: i32, at_once: bool, mut unpacker: record.file.Unpacker, mut broken: Vec<Option<Damage>>) -> Vec<StepJob> needs { record.file.Reading } {
     let jobs: Vec<StepJob> = []
     for i in 0..wishes.len() {
         if !planes[i].standing.has_values() { continue }
@@ -400,12 +405,19 @@ priv fn step_jobs(on: record.file.Recording, wishes: [Wish], plans: [Plan], plan
             let .Some(column) = table.column(fields[source]) else { continue }
             // A plan has no place for the marks where nobody looks at them.
             let from: view Source = plans[i].sources[if source > 1 && !plans[i].marks_reads { source - 1 } else { source }]
+            if from is .Kept { at, .. } && kept.tells_through(at, through) {
+                jobs.push(StepJob { wish: i, source, epochs: [], chunks: chunks_of(planes[i], table), tells_start: false, lists_rows: planes[i].listed is .Some(_), held: .Some(at) })
+                continue
+            }
             let found = try epochs_from(on, column, run.directory.first, from, planes[i].at.hour, through, mut unpacker)
             match found {
                 .Err(refused) => { broken[i] = .Some(Damage { epoch: .None, why: .Some(refused) }) }
                 .Ok(epochs) => {
                     if epochs.is_empty() { broken[i] = .Some(Damage { epoch: .None, why: .None }) }
-                    jobs.push(StepJob { wish: i, source, epochs, chunks: chunks_of(planes[i], table), tells_start: at_once && from is .Epoch(_), lists_rows: planes[i].listed is .Some(_) })
+                    let chunks = chunks_of(planes[i], table)
+                    // Out of the memory rows are named from the table's first one on.
+                    let words = are_words(wishes[i].table, fields[source]) && chunks.from == 0 && chunks.to > 0 && !epochs.is_empty() && epochs.all({ place => on.container.has_words(place, table.rows()) })
+                    jobs.push(StepJob { wish: i, source, epochs, chunks, tells_start: at_once && from is .Epoch(_), lists_rows: planes[i].listed is .Some(_), words })
                 }
             }
         }
@@ -479,14 +491,15 @@ priv fn StepJob.weight(job: StepJob) -> u64 {
 }
 
 /// Goes through some columns side by side, epoch after epoch.
-priv fn collect(turn: Vec<u32>, jobs: Vec<StepJob>, planes: Vec<Planes>, sections: record.file.Sections, through: i32) -> Vec<(u32, Collected)> {
+priv fn collect(container: record.file.Container, turn: Vec<u32>, jobs: Vec<StepJob>, planes: Vec<Planes>, kept: Kept, sections: record.file.Sections, through: i32) -> Vec<(u32, Collected)> {
     let (collectors, broken, most): (Vec<Collector>, Vec<Option<Damage>>, u64) = ([], [], 0)
     for at in turn {
         let job: view StepJob = jobs[at.to_u64()]
         let start: view Planes = planes[job.wish]
         let held: view record.file.Plane = start.column_of(if job.source > 1 && start.read is .None { job.source - 1 } else { job.source })
         let begins = if job.tells_start { record.file.Plane.with_capacity(.Number, 0) } else { held.to_owned() }
-        collectors.push(Collector.new(start.at.hour, start.listed.clone(), job.chunks.first_row(), begins, job.tells_start, job.room(sections, through)))
+        collectors.push(Collector.new(start.at.hour, start.listed.clone(), if job.held is .Some(_) { 0 } else { job.chunks.first_row() }, begins, job.tells_start, job.room(sections, through)))
+        if job.held is .Some(at) { let last = collectors.len() - 1; kept.tell_changes(at, start.at.hour, through, mut collectors[last]) }
         broken.push(.None)
         most = std.num.max(most, job.epochs.len())
     }
@@ -497,7 +510,7 @@ priv fn collect(turn: Vec<u32>, jobs: Vec<StepJob>, planes: Vec<Planes>, section
             if number >= job.epochs.len() || broken[i] is .Some(_) { continue }
             let epoch: view record.file.EpochPlace = job.epochs[number]
             std.mem.swap(mut collectors[i].room, mut room)
-            let told = try sections.watch_beside(epoch.entry, epoch.parts, through, job.chunks, mut events, mut collectors[i])
+            let told: Result<record.file.Plane, record.file.Refused> = if job.words && container.tell_words(epoch, through, job.chunks, mut collectors[i]) is .Some(plane) { .Ok(plane) } else { try sections.watch_beside(epoch.entry, epoch.parts, through, job.chunks, mut events, mut collectors[i]) }
             collectors[i].settle()
             std.mem.swap(mut collectors[i].room, mut room)
             match move told {
@@ -647,6 +660,9 @@ priv fn Steps.tell(steps: Steps, planes: Planes, to: i32) -> bool {
     // In between it may have stood differently: the steps go on through those hours.
     steps.standings[steps.standing_at(planes.at.hour)].standing == planes.standing && steps.standings[steps.standing_at(to)].standing == planes.standing
 }
+
+/// Whether the table has values at an hour of the stretch, also where nobody can step there.
+pub fn Steps.has_values_at(steps: Steps, hour: i32) -> bool { !steps.standings.is_empty() && steps.standings[steps.standing_at(hour)].standing.has_values() }
 
 /// The number of the standing that holds at `hour`.
 priv fn Steps.standing_at(steps: Steps, hour: i32) -> u64 {

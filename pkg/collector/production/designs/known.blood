@@ -31,12 +31,10 @@ struct Known {
     keys: Vec<u32>
     maker: Option<u32>
     has_keys: bool
-    /// Whether a touched-design hour has already checked this design since `read_all`.
-    was_seen: bool
     witness: Witness
 }
 fn Known.nobody() -> Known {
-    Known { id: 0, address: 0, definition: Definition.default(), modules: [], upgrades: [], figures: [.None; 10], direct: [], provider: .None, keys: [], maker: .None, has_keys: false, was_seen: false, witness: Witness.none() }
+    Known { id: 0, address: 0, definition: Definition.default(), modules: [], upgrades: [], figures: [.None; 10], direct: [], provider: .None, keys: [], maker: .None, has_keys: false, witness: Witness.none() }
 }
 
 /// How many figures were left out, by lane, and the last of them with the reason.

@@ -100,7 +100,7 @@
 /// anywhere: then they only have the time of a processor that the game leaves idle. In its next batch the game's helpers want the processors, and where those are few a thread of ours at the game's own priority makes one of them wait until
 /// ours has had its turn. Before that batch some are idle, so giving way can win something only for work that lasts into it. Today's app does the same with the threads that write. A thread below the game may stand still for seconds, so each of these raises both of them at once:
 /// - the hour's end, before the gate is shut, and the next hour's end when the last one isn't told yet;
-/// - a thread of the game that waits for a lock of ours, and then above the game, and none of our own (they wait for each other in three of four hours, and nobody of the game for them), for at its own priority the thread that holds it would queue behind others (`core_take`, `lock_take`, `slots_pause`, and `wait_or_fall`, where Blood's own locks sleep). A thread of ours that only waits for work says so (`core_waits_idle`);
+/// - a thread of the game that waits for a lock of ours, and then above the game, and none of our own (they wait for each other in three of four hours, and nobody of the game for them), for at its own priority the thread that holds it would queue behind others (`core_take`, `lock_take`, `slots_pause`, and `wait_or_fall`, where Blood's own locks sleep). Most of these ask once and then sleep, so each is counted until it has its lock (`game_waits`), and nobody is lowered while one is. A thread of ours that only waits for work says so (`core_waits_idle`);
 /// - whoever of the game wants memory while one of the two is in the heap, whose lock Windows holds and nobody can try. Each side says that it goes in before it looks for the other, so one of them sees the other: ours steps back
 ///   then, and theirs looks a hundred times, for whoever is in there and has a processor is out within a microsecond or so;
 /// - half a second without an end, looked at 50 times a second by the collector's own thread, for a paused game ends no hour. It asks nobody whether anything is left to do: the world behind a load, and what the writer does behind an hour's record and between hours, stand in no count;
@@ -189,6 +189,7 @@ pub fn read(capture: collector.core.Capture) -> u32 {
             .Staged => 1
             .Unreadable => 2
             .Nothing => 3
+            .NoRoom => 4
         }
     }
 }

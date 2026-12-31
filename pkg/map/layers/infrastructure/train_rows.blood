@@ -93,18 +93,15 @@ struct TrainRoom {
     priv keys: Vec<u64>
     priv values: Vec<i64>
     priv kinds: Vec<i64>
+    /// The cells that `holders` was made of.
+    priv seen_holders: map.hour.SeenCells
 }
 
-fn TrainRoom.nothing() -> TrainRoom { TrainRoom { countries: [], ends: map.reads.Buckets.new(), far: [], own: [], country: .None, has_unknown_kind: false, has_unknown_country: false, holders: [], rows: [], keys: [], values: [], kinds: [] } }
+fn TrainRoom.nothing() -> TrainRoom { TrainRoom { countries: [], ends: map.reads.Buckets.new(), far: [], own: [], country: .None, has_unknown_kind: false, has_unknown_country: false, holders: [], rows: [], keys: [], values: [], kinds: [], seen_holders: map.hour.SeenCells.nothing() } }
 
 /// Reads the nodes of all countries, and who holds what. `provinces` is how many provinces the map has.
 fn TrainRoom.gather(mut room: TrainRoom, tables: TrainTables, ours: u32, provinces: u64) fails { map.hour.Withheld } {
     room.countries.clear()
-    room.far.clear()
-    room.own.clear()
-    room.has_unknown_kind = false
-    room.has_unknown_country = false
-    room.ends.begin()
     if lent(tables.countries) is .Some(countries) {
         let rows = countries.there(mut room.rows)
         let slots = countries.numbers(COUNTRY_SLOT)?.of_rows(rows, NO_NUMBER, mut room.values)
@@ -112,9 +109,16 @@ fn TrainRoom.gather(mut room: TrainRoom, tables: TrainTables, ours: u32, provinc
         room.countries.sort_by { a, b => a.number.cmp(b.number) }
     }
     room.country = room.first_of(ours)
-    room.holders.clear()
     // Without one of the seven tables nobody asks for the nodes, nor who holds what.
-    if tables.are_whole { room.gather_holders(tables, provinces)? }
+    if tables.are_whole { room.gather_holders(tables, provinces)? } else {
+        room.holders.clear()
+        room.seen_holders.forget()
+    }
+    room.far.clear()
+    room.own.clear()
+    room.has_unknown_kind = false
+    room.has_unknown_country = false
+    room.ends.begin()
     if tables.are_whole && lent(tables.nodes) is .Some(nodes) {
         let rows = nodes.there(mut room.rows)
         low_keys(nodes, rows, mut room.keys)
@@ -148,7 +152,20 @@ fn TrainRoom.gather(mut room: TrainRoom, tables: TrainTables, ours: u32, provinc
 /// Notes who holds each province of the map. A plan asks for every province of every way, thousands of times, and a search each time would cost
 /// more than going through the table once.
 priv fn TrainRoom.gather_holders(mut room: TrainRoom, tables: TrainTables, provinces: u64) fails { map.hour.Withheld } {
-    let .Some(table) = lent(tables.provinces) else { return }
+    let .Some(table) = lent(tables.provinces) else {
+        room.holders.clear()
+        room.seen_holders.forget()
+        return
+    }
+    room.rows.clear()
+    if room.seen_holders.changed(table, [HOLDER], mut room.rows)? && room.holders.len() == provinces {
+        let numbers = table.numbers(HOLDER)?
+        for row in room.rows {
+            let province = table.key(row.to_u64()).low
+            if province < provinces { room.holders[province] = if table.holds(row.to_u64()) { numbers.value(row.to_u64()) ?? 0 } else { NO_NUMBER } }
+        }
+        return
+    }
     map.reads.fill(mut room.holders, provinces, NO_NUMBER)
     let rows = table.there(mut room.rows)
     let numbers = table.numbers(HOLDER)?.of_rows(rows, 0, mut room.values)

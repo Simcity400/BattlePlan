@@ -358,7 +358,7 @@ impl E6Cells for engine.equipment.ProductionStatusEquipmentLicenseRow {
 impl E6Cells for engine.equipment.ProductionStatusEquipmentLineRow {
     fn e6_cells(value: engine.equipment.ProductionStatusEquipmentLineRow, mut out: str) {
         out.push(" ${value.handle} ${value.country} ${value.kind} ${value.variant} ${value.mio} ${value.active_factories} ${value.requested_factories} ${value.cost_raw}")
-        out.push(" ${value.speed_raw} ${value.produced_raw} ${value.priority} ${value.amount} ${value.max_factories} ${value.efficiency_raw}")
+        out.push(" ${value.speed_raw} ${value.priority} ${value.amount} ${value.max_factories} ${value.efficiency_raw}")
     }
 }
 impl E6Cells for engine.equipment.ProductionStatusEquipmentModulesUnlocks {

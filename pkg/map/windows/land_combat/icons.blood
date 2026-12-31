@@ -153,7 +153,7 @@ priv fn Exiles.lacks(exiles: Exiles, table: record.tables.Table, name: str, key:
     } }
 }
 priv const EXPEDITIONARY_OWNER: u64 = record.derive.column_at(.Divisions, "expeditionary_owner")
-priv const ROSTER_OWNER: u64 = record.derive.column_at(.Divisions, "roster_owner")
+const ROSTER_OWNER: u64 = record.derive.column_at(.Divisions, "roster_owner")
 /// The country that a division fights for.
 fn Exiles.owner(exiles: Exiles, division: u64) -> u32 fails { content.Refused } {
     let .Some(own) = exiles.frame.spot(.Divisions, number_key(division)) else { fail exiles.lacks(.Divisions, "Divisions", "division $division") }

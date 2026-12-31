@@ -77,7 +77,7 @@ fn true_path(path: str) -> str needs { std.sys.Fs, sys.files.Native } { sys.file
 /// The folder of the recordings, made if it isn't there. Why not, in words that `tray.state.Notice.of_recording` knows.
 fn Shelves.made_root(shelves: Shelves) -> str needs { std.sys.Fs, sys.files.Native } fails { publish.Failed } {
     let root = shelves.root()
-    std.sys.Fs.make_dir_all(root) catch { refused => fail publish.Failed { why: "Recordings folder $root: ${sys.files.why_unreadable(root) ?? refused.kind.message()}" } }
+    std.sys.Fs.make_dir_all(root) catch { refused => fail publish.Failed { why: "Recordings folder $root: ${sys.files.why_refused(root, refused) ?? refused.kind.message()}" } }
     sys.files.canonical(root) catch { refused => fail publish.Failed { why: "Recordings folder $root: ${refused.kind.message()}" } }
 }
 

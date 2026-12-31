@@ -1,0 +1,15 @@
+namespace app.turn
+
+test "what is told behind an upgrade waits for every upgrade and open campaign, one at a time, and one that was stopped is the next" {
+    let one = Untold { path: "a", places: content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }, most: 1, revision: record.file.RevisionPlace { number: 3, length: 9, digest: (1, 2) } }
+    let two = Untold { path: "b", ..one.clone() }
+    let held = Untolds.none()
+    held.ahead = 2
+    assert !held.one_less(.Some(one.clone())) && held.take() is .None
+    assert held.one_less(.Some(two.clone())) && held.take() == .Some(one.clone()) && held.take() is .None
+    // A campaign is opened: the first one is stopped, and goes on when that is closed.
+    held.ahead += 1
+    assert !held.has_ended(.Some(one.clone())) && held.take() is .None
+    assert held.one_less(.None) && held.take() == .Some(one.clone())
+    assert held.has_ended(.None) && held.take() == .Some(two.clone()) && !held.has_ended(.None)
+}

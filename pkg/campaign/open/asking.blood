@@ -56,6 +56,9 @@ fn Campaign.answer_over_time(campaign: Campaign, line: u64, hour: i32, questions
 fn Campaign.answer_rows(campaign: Campaign, line: u64, hour: i32, questions: [facts.all.Question], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     if questions.is_empty() { out.of.clear(); return }
     let asks = campaign.asks_for(line, hour, questions)
+    // What figures and names look at comes in one reading, that of every hour beside the others.
+    let due = out.lacking(asks)
+    facts.all.read_together(campaign.recording, campaign.kept, asks, due, [], mut out)?
     facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), asks, mut out)?
     for place in 0..questions.len() { campaign.hold_to_run(line, asks[place].at.hour, mut out.of[place].answer) }
 }
@@ -137,6 +140,8 @@ pub fn Campaign.names(campaign: Campaign, line: u64, mut out: facts.all.Answers,
     names.held = names.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     names
 }
+/// `facts.all.name_pages` for the answers of a board.
+pub fn Campaign.name_pages(campaign: Campaign, mut out: facts.all.Answers, places: [u64]) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { facts.all.name_pages(campaign.recording, campaign.kept, campaign.found, mut out, places)? }
 /// The same for the rows of the page of a log at `place`, counted as in `Page.answer`.
 pub fn Campaign.page_names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let names = facts.all.page_names(campaign.recording, campaign.kept, campaign.found, mut out, place, rows)?

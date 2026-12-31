@@ -23,15 +23,15 @@ test "every table that isn't due at every hour belongs to a part, and no other d
 test "the part of a table that is asked for reads everything, and nobody else does" {
     let at = collector.projection.At { game: 1, world: 1, hour: 9, look: 1, is_forced: false }
     let owed = Owed.nothing()
-    assert !hour_of_part(at, owed, .Fuel).is_forced
-    owed.add(.CountryFuel)
-    assert hour_of_part(at, owed, .Fuel).is_forced && !hour_of_part(at, owed, .Industry).is_forced && hour_of_part(at, owed, .Fuel).hour == 9
+    assert !hour_of_part(at, owed, .Resources).is_forced
+    owed.add(.PurchaseContracts)
+    assert hour_of_part(at, owed, .Resources).is_forced && !hour_of_part(at, owed, .Research).is_forced && hour_of_part(at, owed, .Resources).hour == 9
     // The last part, and a table that is due at every hour.
     owed.add(.LendLeaseEquipment)
-    assert hour_of_part(at, owed, .Fuel).is_forced && hour_of_part(at, owed, .CombatLog).is_forced
+    assert hour_of_part(at, owed, .Resources).is_forced && hour_of_part(at, owed, .CombatLog).is_forced
     let nobody = Owed.nothing()
     nobody.add(.Divisions)
     assert nobody == Owed.nothing()
     let forced = collector.projection.At { is_forced: true, ..at }
-    assert hour_of_part(forced, owed, .Industry).is_forced && hour_of_part(forced, Owed.nothing(), .Words).is_forced
+    assert hour_of_part(forced, owed, .Research).is_forced && hour_of_part(forced, Owed.nothing(), .Words).is_forced
 }

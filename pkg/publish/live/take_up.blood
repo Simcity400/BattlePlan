@@ -87,6 +87,20 @@ priv fn LiveWriter.learn(mut writer: LiveWriter, fd: std.os.Fd, container: recor
         let at = writer.branch_at(run.branch)
         writer.branches[at].is_admitted = .Some(true)
     }
+    if !writer.known.others.is_empty() {
+        for run in runs {
+            if writer.other_branch_loads.any({ held => held.0 == run.branch }) { continue }
+            let .Some(start) = writer.known.start_of(run.branch) else { continue }
+            if !writer.known.others.contains(start.session) { continue }
+            let .Some(at) = container.runs.find_index({ listed => listed.run == run.run && listed.through >= listed.first }) else { continue }
+            let listed = container.runs[at]
+            if (try container.read_run(listed)) is .Ok(opened) {
+                if (try record.hour.load_signal_of(container, opened, listed.first, mut unpacker)) is .Ok(.Some(mark)) {
+                    writer.other_branch_loads.push((run.branch, mark))
+                }
+            }
+        }
+    }
     writer.runs = runs
     writer.numbers = numbers_left(container, writer.source, mut unpacker)
     if cursor is .Some(held) {

@@ -105,7 +105,7 @@ pkg/publish/inspect/coverage.blood reads_of: history failure becomes publish.Fai
 # The window of the naval simulator: made when somebody opens it, and every table that wasn't read is told in it as a gap.
 pkg/campaign/navies/ *: NotTaken, or a sentence among the gaps that the window shows; made anew when it is opened again
 # A dialog: it fails with the words, and the user asks again.
-pkg/campaign/content/windows.blood Aircraft.read Aircraft.read_with design_rows designs_in recorded_designs words_at: content.Refused with the words, and nothing is kept of it
+pkg/campaign/content/windows.blood design_rows designs_in recorded_designs words_at: content.Refused with the words, and nothing is kept of it
 
 # The picture of the map for one hour. A table that wasn't read says so, and is read again with the next hour.
 pkg/map/hour/chapters.blood lives_in name_alive plans_of some_lives: the table is held whole and not in chapters, which costs memory and changes no answer
@@ -275,7 +275,7 @@ pkg/record/file/settled.blood Container.is_given_up: no, and Container.told asks
 # Service bundles also allow a recording read in callers which delegate it to another job.
 pkg/app/film/alone.blood StillAlone.do_job StillAlone.open read_all_parts: the film passes the failure to its caller or ends with the reason from StillAlone.learn
 pkg/app/film/command.blood Gallery.open bring_content bring_pictures draw_all draw_pages draw_scripted draw_to_end draw_with_map export export_held export_with game_of open_all open_beside open_card open_mounts open_recording open_still read_for read_groups read_scripts step_once work_for: the film passes the failure to its caller or ends with the reason from StillAlone.learn
-pkg/app/film/film.blood Film.awaits_parts Film.close Film.draw_next Film.draw_one Film.go_on Film.hand_over Film.hear Film.make_finding Film.open_desk Film.start Film.step close_desk find: the film passes the failure to its caller or ends with the reason from StillAlone.learn
+pkg/app/film/film.blood Film.awaits_parts Film.close Film.draw_next Film.draw_one Film.go_on Film.hand_over Film.hear Film.open_desk Film.start Film.step close_desk: the film passes the failure to its caller or ends with the reason from StillAlone.learn
 pkg/app/film/painter.blood Painter.draw Painter.go Painter.lend_ground Painter.open_map Painter.open_tiles Painter.prepare Painter.prepare_maps Painter.put_together Painter.read_page Painter.send_lack Painter.send_maps draw_sheets draw_with_maps: the film passes the failure to its caller or ends with the reason from StillAlone.learn
 pkg/app/film/stills.blood Stills.begin Stills.draw Stills.step: the film passes the failure to its caller or ends with the reason from StillAlone.learn
 pkg/app/film/studio.blood Studio.draw Studio.draw_set_up Studio.put_up: the film passes the failure to its caller or ends with the reason from StillAlone.learn
@@ -365,3 +365,65 @@ pkg/record/hour/rows.blood Following.listed Listed.of: a missing key list asks f
 pkg/record/write/leaves.blood cells_of leaves_of_rows: a failed block discards the whole selection so find_part reads the original parts
 pkg/facts/sweep/leaves.blood leaves_in: an unread selection returns None to run_from_leaves and find_part sweeps the requested countries
 pkg/facts/all/leaves.blood part_from_leaves run_from_leaves: find_part falls back to the sweep if any country or run could not be read
+
+# What is written for good into a recording.
+pkg/map/view/told.blood told_of_run work_out_run told_piece countries_at: if_answered asks Container.answered behind all of it, and the run gets no section
+pkg/map/view/told.blood told_bytes told_raids told_straits: none, and the hours are worked out one by one, as in a recording without the section
+pkg/map/view/told.blood lacks_told: true, and whoever works it out then meets the same drive
+pkg/past/past.blood tell tell_alone: Told.Refused, and the recording stays as it was
+pkg/past/past.blood opened_for_past tell_all Writing.put: NotTold with the words of the refusal
+pkg/past/charts.blood tell_charts tell_runs Writing.put_logs Writing.put_some: NotTold with the words of the refusal, before anything is written of the run
+pkg/past/map.blood basis_of sections_of: NotTold, or no section for the run (map.view.told_of_run)
+
+# What an upgrade left beside a recording. Nothing is taken away that could not be read.
+pkg/publish/live/upgrade.blood clear_upgrades clear_upgrade clear_beside: whose says Unknown, and the file stays
+pkg/publish/live/upgrade.blood whose: Unknown says it, and so the file stays
+pkg/record/write/tighten.blood was_made_from: false, so whose gives the file a name of its own and takes nothing away
+pkg/record/file/standing.blood standing: none, as for a file that is no recording. Whoever takes files away asks standing_or_why
+
+# What is read another way, or another time, when it doesn't come.
+pkg/record/file/words.blood Container.has_words: false, and the words are read as any other column, which refuses
+pkg/record/hour/read.blood words_of: none, and read_need refuses in its place
+pkg/record/hour/kept.blood Kept.of_shared_keys: a pack that didn't come is read from the file by whoever wants its keys
+pkg/record/write/parts.blood parts_between: none, and the looks are worked out from the hours
+pkg/record/looks/parts.blood cut_short: none, and the looks stay as long as they are
+pkg/map/hour/read_columns.blood pages_asked: PagesAsked.left_by has the columns that didn't come, and read_states reads them as any other
+pkg/map/hour/read_pages.blood find_pages places_of read_pages some_sections: the column is not among the answers, and read_states reads it as any other
+
+# The refusal lies in what comes back.
+pkg/record/hour/log.blood read_parts: a Result for each block
+pkg/record/derive/frame/read.blood keys_or_why: NoKeys.unread has the refusal itself
+pkg/facts/kit/read.blood make_tables: TableMade.put has the refusal of each table
+pkg/map/hour/read_columns.blood read_states: the standing of each plane (HourColumns.take_tables)
+pkg/map/hour/rows.blood RowsOfTable.follow_with: TableInRun.refused, and the run is read again the next time
+pkg/dash/page/side_by_side.blood run_all Bench.run: Bench.done, with which make_round fails
+pkg/campaign/content/content.blood pack_of: content.Refused with its words
+pkg/campaign/content/windows.blood aircraft_of read_aircraft: content.Refused with its words
+pkg/app/film/reel.blood made_claimed: Ended with its words
+pkg/app/film/reel.blood Bench.make_finding make_finding_for: Found has how it went, and the film ends with those words
+pkg/map/hour/read_hour.blood read_hour: the standing of each table and column of the hour (HourColumns.finish)
+pkg/map/hour/check.blood Hour.differences: a check of the tools, which names the table as one that was not read
+
+# A turn of the app: they send for what they need or take what has come, and read no recording themselves.
+pkg/app/turn/aircraft.blood App.ask_hangar App.do_aircraft App.follow_aircraft App.stop_hangar: they only send, and read_hangar answers
+pkg/app/turn/campaigns.blood App.take_retiring: it takes what the keeper has read, with its reasons
+pkg/app/turn/elsewhere.blood App.close_simulator: it gives back what was held
+pkg/app/turn/films.blood App.retire_held App.tidy_retiring: they keep a campaign or give it back
+pkg/app/turn/laying_beside.blood App.dress App.takes_laid: they show a page that was laid out beside
+pkg/app/turn/lending.blood App.lend_film_token: it lends a hand on the recording, and the film says what is refused
+pkg/app/turn/live.blood App.current_map: the question for a load, without an answer
+pkg/app/turn/mods.blood App.add_mod App.follow_window_mods App.mod_read App.order_thumbnails App.read_mod: folders of mods and no recording
+pkg/app/turn/played.blood App.end_lacking App.hears_answer App.plays_once_more App.return_retired_play App.sends_once_more: they send a page's job on or take it back, and the job has its own refusal
+pkg/app/turn/reload.blood follow_map_files: files of a mod and no recording
+pkg/app/turn/rounds.blood App.keep_beside: the map's cache and no recording
+pkg/app/turn/still.blood read_start start_choices start_revision: files of the game for the starting map and no recording
+pkg/app/turn/work.blood Beside.may_tell: it asks whether the game runs
+
+# What they do says it by itself.
+pkg/app/turn/aircraft.blood read_hangar: the words stand in place of the catalogue
+pkg/app/turn/work.blood Beside.read_aircraft: the answer of read_hangar goes to the inbox
+pkg/app/turn/lending.blood copy_of_held: none, and finish_lending asks for another hand on the file
+pkg/app/turn/live.blood App.choose_hour: the hour before stays until the next one is whole
+pkg/app/turn/showing.blood App.begin_map: the standing of each layer of the map
+pkg/app/turn/telling.blood Untold.told: past.tell writes nothing then, and the recording is told another time
+pkg/app/turn/work.blood Beside.tell_pasts told_until_game: the same as in Untold.told, which they wait for

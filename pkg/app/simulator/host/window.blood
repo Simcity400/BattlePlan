@@ -134,7 +134,10 @@ priv fn WindowWork.done(move work: WindowWork, host: Host, files: campaign.conte
         for one in move theatre { one.close() }
         if opened { for one in move std.mem.replace(mut kit, Vec.new_linear<WindowKit>()) { one.close() } }
         let again = WindowWork { ticket, lab, card: move card, format, kit: move kit, wanted }
-        host.windows.with { mut all => all.push_linear(move again) }
+        let late: Option<WindowWork> = host.windows.with { mut all =>
+            if host.retired(lab) { Option.Some(move again) } else { all.push_linear(move again); Option.None }
+        }
+        if move late is .Some(old) { return .Some(old.refused(STOPPED)) }
         return .None
     }
     card.close()

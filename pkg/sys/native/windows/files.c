@@ -202,6 +202,35 @@ uint64_t sys_open_file(const uint8_t *path, size_t length, uint64_t *told, size_
     return (uint64_t)(uintptr_t)file;
 }
 
+uint64_t sys_file_nameless(const uint8_t *folder, size_t length, const uint8_t *bytes, size_t count) {
+    static volatile LONG made;
+    wchar_t *text = path_for_windows(folder, length);
+    if (!text) return 0;
+    size_t own = wcslen(text);
+    wchar_t *path = HeapAlloc(GetProcessHeap(), 0, (own + 32) * sizeof *path);
+    if (path) {
+        memcpy(path, text, own * sizeof *path);
+        wcscpy(path + own, L"\\nameless-");
+        uint64_t number = (uint64_t)GetCurrentProcessId() << 32 | (uint32_t)InterlockedIncrement(&made);
+        wchar_t *digit = path + own + 10;
+        for (int shift = 60; shift >= 0; shift -= 4) *digit++ = L"0123456789abcdef"[number >> shift & 15];
+        wcscpy(digit, L".tmp");
+    }
+    HANDLE file = path ? CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ, NULL, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL) : INVALID_HANDLE_VALUE;
+    if (path) HeapFree(GetProcessHeap(), 0, path);
+    HeapFree(GetProcessHeap(), 0, text);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    for (size_t at = 0; at < count;) {
+        DWORD put = 0, piece = count - at > 1u << 24 ? 1u << 24 : (DWORD)(count - at);
+        if (!WriteFile(file, bytes + at, piece, &put, NULL) || !put) {
+            CloseHandle(file);
+            return 0;
+        }
+        at += put;
+    }
+    return (uint64_t)(uintptr_t)file;
+}
+
 void sys_file_stands_back(uint64_t file) {
     _Alignas(8) FILE_IO_PRIORITY_HINT_INFO hint = {.PriorityHint = IoPriorityHintVeryLow};
     SetFileInformationByHandle((HANDLE)(uintptr_t)file, FileIoPriorityHintInfo, &hint, sizeof hint);

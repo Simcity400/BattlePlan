@@ -9,6 +9,25 @@ priv fn counted_beside(mut own: Vec<u64>, heard: std.sync.Channel<u64>, work: ()
         working.join_ok()
     }
 }
+test "rewinding a report from another page affects only the recording and history shown" {
+    let maps = Maps.new()
+    let one = settings.campaigns.RecordingId { text: "one" }
+    let two = settings.campaigns.RecordingId { text: "two" }
+    for (recording, branch) in [(one.clone(), 1u64), (one.clone(), 2u64), (two, 1u64)] {
+        let cleared = map.counters.naval.Dismissals.new()
+        cleared.dismiss(1, .Result(42), 100)
+        maps.reports.push(ReportHistory { recording: recording.clone(), branch, cleared })
+    }
+    maps.rewind_reports(one, 1, 90)
+    maps.rewind_reports(one, 1, 90)
+    maps.rewind_reports(one, 2, 100)
+    maps.rewind_reports(one, 2, 99)
+    let left: Vec<bool> = []
+    for history in mut maps.reports { left.push(history.cleared.rewind(98)) }
+    provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { maps.close() }
+    assert left == [true, false, true]
+}
+
 test "whoever takes turns beside a task keeps what it changes meanwhile, and hears the task" {
     provide { std.tasks.PoolTasks } {
         let (own, heard, given): (Vec<u64>, std.sync.Channel<u64>, Vec<u64>) = ([], std.sync.Channel.unbounded<u64>(), [40, 2])
@@ -37,7 +56,7 @@ test "what belongs into the still map ends the round without a turn in between" 
 }
 
 test "the still map goes on to the next recording without waiting for what the one before has thrown away" {
-    provide { wgpu.Calls, wgpu.Memory } {
+    provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory } {
         let sprites = map.gui.sprites.Sprites.bare()?
         let still = StillKept.new()
         still.notes.push("the former recording's portrait could not be read")
@@ -176,15 +195,20 @@ test "on-demand part requests deliver only asked batches and stop when closed" {
 test "the place that a map opens at is no move of its camera" {
     let maps = Maps.new()
     let (far, near): ([f32; 3], [f32; 3]) = ([2800.0f32, 1000.0f32, 2900.0f32], [2800.0f32, 1000.0f32, 300.0f32])
-    maps.follow_camera(1.0, .Some(far))
+    maps.follow_camera(1.0, .Some(far), false)
     let is_placed = maps.stood == .Some(far) && maps.moved_at == 1.0
     maps.has_drawn = true
     let lacking = map.input.MapStands { is_loading: false }
     let is_let = !is_whole_awaited(0.1, false, .Some(map.input.MapStands { is_seen_whole: true, ..lacking }))
-    maps.follow_camera(3.0, .Some(near))
+    maps.follow_camera(3.0, .Some(near), false)
     let is_moved = maps.stood == .Some(near) && maps.led_at == 3.0
+    // A plane flies: the map's own camera stands, and every beat still wants its picture.
+    maps.follow_camera(4.0, .Some(near), true)
+    let is_flown = maps.moved_at == 4.0 && maps.led_at == 3.0
+    maps.follow_camera(5.0, .Some(near), false)
+    let is_at_rest = maps.moved_at == 4.0
     provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { maps.close() }
-    assert is_placed && is_let && is_moved
+    assert is_placed && is_let && is_moved && is_flown && is_at_rest
 }
 test "no step of the hours begins while a page lacks something, and one that never gets whole keeps them away for some seconds" {
     let maps = Maps.new()
@@ -406,6 +430,33 @@ test "a file change detected by a part reader marks signs changed before parts e
     }
 }
 
+test "read_in_turn persists basis pieces after shown parts and on-demand pieces after each batch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-keep-parts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (identity, bytes, places) = a_changed_game(root)?
+        let mount = mounted_for_map(identity, bytes, places)?
+        defer { let _ = mount.close() }
+        let cache = "$root/own-pieces"
+        mount.keep_in(cache, "1")
+        let _ = mount.layers().kept("basis-piece", "1", { stack => match (try stack.read("common/ideas/mod.txt")) { .Ok(b) => .Ok(std.text.from_utf8_lossy(b)), .Err(e) => .Err(e) } })?
+        let (signs, inbox) = (MapSigns.new(1), Inbox.new())
+        defer signs.close()
+        defer inbox.close()
+        signs.ask_more([map.world.Step.Trees])
+        signs.more_parts.close()
+        let during_more: u64 = 0
+        signs.read_in_turn(mount, inbox, { => .Ok(()) }, { _ =>
+            during_more = (std.sys.Fs.list(cache) ?? []).len()
+            let _ = try mount.layers().kept("extra-piece", "1", { stack => match (try stack.read("common/ideas/mod.txt")) { .Ok(b) => .Ok(std.text.from_utf8_lossy(b)), .Err(e) => .Err(e) } })
+            .Ok(())
+        })
+        let after_more = (std.sys.Fs.list(cache) ?? []).len()
+        assert during_more == 1 && after_more == 2
+    }
+}
+
 test "a map waiting for the next save explains why it still shows the old hour" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
@@ -585,4 +636,37 @@ test "persisting camera placement or projection scale does not schedule an extra
     assert !viewer_change_draws(.ProjectionScale(.None))
     assert viewer_change_draws(.Toggle(.DayNight))
     assert viewer_change_draws(.Options(settings.map.ViewerOptions.new()))
+}
+
+test "a picture stands at the hour that the whole map has: the hand's own, the latest before it, or the one of the picture before, and at the hand's where none can come" {
+    let hand = game.time.Sample { branch: 4, position: 1_030.5, playing: true, hours_per_second: 1_440.0, generation: 7 }
+    let stood = game.time.Sample { position: 1_015.0, ..hand }
+    // With its fraction, or what glides within the hour would stand.
+    assert time_of_picture(hand, .Some(stood), .Some(1_030), true) == hand
+    assert time_of_picture(hand, .Some(stood), .Some(1_020), true) == game.time.Sample { position: 1_020.0, ..hand }
+    assert time_of_picture(hand, .Some(stood), .None, true) == stood
+    // Behind a jump the hour before stays with its own number of jumps: the clock stops there for nobody.
+    let before = game.time.Sample { generation: 6, playing: false, ..stood }
+    assert time_of_picture(hand, .Some(before), .None, true) == before
+    // A gap, a file that doesn't answer, another history, and the first picture of all.
+    assert time_of_picture(hand, .Some(stood), .None, false) == hand
+    assert time_of_picture(hand, .Some(game.time.Sample { branch: 5, ..stood }), .None, true) == hand
+    assert time_of_picture(hand, .None, .None, true) == hand
+}
+test "a window that was an icon keeps its size on the way back, and takes any other" {
+    let open = Shell.of(window.Size { width: 1_920, height: 1_080 }, 1.0f32).shape
+    let small = window.Shape { size: window.Size { width: 199, height: 34 }, minimised: true, at: window.Place { x: -32_000, y: -32_000 }, ..open }
+    let (icon, held) = kept_shape(open, small, .None)
+    assert icon.minimised && icon.size == open.size && icon.at == open.at && held == .Some(small.size)
+    // Windows says that it is one no more before it says how large it is.
+    let (back, still) = kept_shape(icon, window.Shape { minimised: false, ..small }, held)
+    assert back == open && still == held
+    let (whole, none) = kept_shape(back, open, still)
+    assert whole == open && none is .None
+    let other = window.Shape { size: window.Size { width: 1_200, height: 800 }, ..open }
+    assert kept_shape(back, other, still).0 == other
+}
+test "the picture before stands until the map that comes up is whole, and a second at most" {
+    assert keeps_waiting(5.0, 5.0, false) && !keeps_waiting(5.0, 5.0, true)
+    assert keeps_waiting(5.0, 5.9, false) && !keeps_waiting(5.0, 5.0 + MOST_WAITED, false)
 }

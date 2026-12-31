@@ -724,7 +724,8 @@ reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_comman
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | waits for ours
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | waits for ours
 
-[# asked by no Rust test] 141
+[# asked by no Rust test] 144
+shell/play-clicks | shell | script | shell/play-clicks | passes ours
 map-modes/chosen-again | map-modes | script | map-modes/chosen-again | waits for ours
 naval-simulator/four-commands | naval-simulator | script | naval-simulator/four-commands | passes Rust
 naval-simulator/page-stop-search | naval-simulator | script | naval-simulator/page-stop-search | passes Rust
@@ -804,6 +805,7 @@ export/viewport-and-follow | export | script | export/viewport-and-follow | wait
 export/widget-footer | export | script | export/widget-footer | passes ours
 export/widget-view | export | script | export/widget-view | waits for ours
 library/failed-opens | library | script | library/failed-opens | waits for ours
+library/update-format | library | script | library/update-format | waits for ours
 library/row-menu | library | script | library/row-menu | waits for ours
 map-controls/minimap-pings | map-controls | script | map-controls/minimap-pings | waits for ours
 map-controls/mode-bar | map-controls | script | map-controls/mode-bar | passes Rust
@@ -823,6 +825,7 @@ pages/tour | pages | script | pages/tour | waits for ours
 recorder-panel/panel | recorder-panel | script | recorder-panel/panel | waits for ours
 settings/battle-sections | settings | script | settings/battle-sections | passes both
 settings/country-colour | settings | script | settings/country-colour | passes Rust
+settings/labs | settings | script | settings/labs | passes ours
 settings/rebound-actions | settings | script | settings/rebound-actions | passes both
 settings/remove-image | settings | script | settings/remove-image | passes Rust
 settings/two-shortcuts | settings | script | settings/two-shortcuts | passes both

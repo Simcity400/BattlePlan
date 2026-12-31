@@ -68,6 +68,22 @@ test "a window lies about its anchor, its background fills it, and its children 
     }
 }
 
+test "an offset name background keeps the full width of the drop-down" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let gui = "containerWindowType = { name = names size = { width = 180 height = 30 } background = { name = Back spriteType = GFX_tile position = { x = 15 y = 0 } } }"
+        let interface = sample_interface(gui)
+        let (texts, art, walk) = (sample_texts()?, Sample.new(), Walk.new())
+        let given = Given.of(interface, texts, art)
+        let window = Window.new(given, b"names")?
+        let instance = Instance.new(given, window, [800, 600], mut walk)?
+        instance.gui_show(window, window.root())
+        instance.tick(given, window, Tick { time: 0.0, dt: 0.0 }, mut walk)
+        assert instance.lay(given, window, PLAIN, mut walk)
+        let .Some(layout) = instance.layout() else { assert false }
+        assert layout.rect(layout.parts[0]) == .Some([15.0, 0.0, 180.0, 30.0])
+    }
+}
+
 test "a layout holds until something is written, and laying out again takes no new memory" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = Bench.new()?
@@ -146,6 +162,28 @@ test "a button under the pointer lights up, goes down and clicks when it is let 
             assert state.is_holding() == held && state.highlighted() == (if place is .Some(_) { Option<Spot>.Some(go) } else { .None })
         }
         assert heard == [.Over, .Down, .Click, .Over, .Up] || heard == [.Over, .Down, .Click, .Up]
+    }
+}
+
+test "a map button keeps the chosen result frame as the pointer lights, presses and leaves it" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let window = Window.new(given, b"made")?
+        let go = at_name(window, "go")
+        let pool: Pool<u32> = Pool.new(window, Instance.new(given, window, [800, 600], mut bench.walk)?, 1, 0)
+        let .Some(slot) = pool.request(1) else { assert false }
+        let pass: Pass<u32> = Pass.new()
+        pool.update(window, mut pass, { _, _ => Admission.Inside([5, 6]) })
+        let states: [(Option<bool>, Technique); 4] = [(.None, .Up), (.Some(false), .Over), (.Some(true), .Down), (.None, .Up)]
+        for (button, technique) in states {
+            pool.instances[0].set_frame(window, go, 2)
+            pool.instances[0].point(if button is .Some(down) { .Some(Pointed { path: go, down }) } else { .None }, [])
+            pool.tick(given, window, Tick { time: 0.1, dt: 0.1 }, mut bench.walk)
+            assert pool.lay(given, window, slot, PLAIN, mut bench.walk)
+            let .Some(layout) = pool.instances[0].layout() else { assert false }
+            assert layout.parts.any({ part => part.path == go && part.shading.technique == technique && part.kind is .Sprite { offsets, .. } && offsets[0] == 1.0f32 / 3.0f32 })
+        }
     }
 }
 
@@ -248,6 +286,18 @@ test "a text sprite with more frames than any picture has room for lays none of 
             assert layout.ends.len() == laid
             if frames == 40_000 { assert layout.bakes.len() == 1 && layout.bakes[0].size[0] > 32_768 }
         }
+        // Wide stride with frames <= WIDEST_PICTURE whose 32-bit stride * frames wraps back to a small positive width.
+        let wide = Bench.new()?
+        wide.interface = sample_interface("containerWindowType = { name = Made size = { width = 100 height = 50 } buttonType = { name = go quadTextureSprite = GFX_button font = made text = MADE_TEXT borderSize = { x = -536872500 y = 0 } } }")
+        wide.art.sprites[1].frames = 4
+        wide.art.sprites[1].kind = .Text { textured: true }
+        let wide_given = Given.of(wide.interface, wide.texts, wide.art)
+        let wide_window = Window.new(wide_given, b"made")?
+        let wide_instance = Instance.new(wide_given, wide_window, [800, 600], mut wide.walk)?
+        wide_instance.gui_show(wide_window, wide_window.root())
+        assert wide_instance.lay(wide_given, wide_window, PLAIN, mut wide.walk)
+        let .Some(wide_layout) = wide_instance.layout() else { assert false }
+        assert wide_layout.ends.is_empty() && wide_layout.bakes.is_empty()
     }
 }
 
@@ -431,7 +481,7 @@ test "the map shows the user's visual mods in windows and sprites, also at anoth
 /// Reads the sprites of files by themselves, as a recording with files of its own does, for whom nothing is joined.
 priv fn sprites_alone(mount: content.layers.Mount, below: bool) -> u64 needs { content.Reading } fails { content.Failure } {
     let layers = mount.layers()
-    content.gui.native.resources.Registry.load_with_objects(if below { layers.recorded_only() } else { layers.presentation() })?.files.len()
+    content.gui.native.resources.Registry.load_with_objects(if below { layers.recorded_only() } else { layers.presentation() })?.file_names.len()
 }
 test "sprites of the shown files and of the recording's own are read side by side, and of unchanged files none is made anew" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
@@ -458,5 +508,50 @@ test "sprites of the shown files and of the recording's own are read side by sid
             assert read[0] is .Ok(2) && read[1] is .Ok(1)
             assert mount.made().is_empty() == (turn > 0) && mount.keep_made().is_empty()
         }
+    }
+}
+
+test "an edit box draws the native cursor and selection at separate font and interface offsets" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let interface = sample_interface("containerWindowType = { name = entry size = { width = 200 height = 60 }
+            editBoxType = { name = name position = { x = 20 y = 5 } cursor = { x = 1 y = 2 } size = { x = 100 y = 40 } font = made is_multiline = yes }
+        }")
+        interface.registry.cursor_offset = [-5, -4]
+        interface.registry.selection_offset = [2, 1]
+        let art = Sample.new()
+        art.names[0] = std.bytes.of_str(CARET)
+        art.names[3] = std.bytes.of_str(SELECTION)
+        art.font.cursor_offset = [0, 4]
+        art.font.selection_offset = [1, 1]
+        let texts = sample_texts()?
+        let given = Given.of(interface, texts, art)
+        let window = Window.new(given, "entry")?
+        let field = at_name(window, "name")
+        let walk = Walk.new()
+        let instance = Instance.new(given, window, [800, 600], mut walk)?
+        instance.gui_show(window, window.root())
+        instance.set_text(given, window, field, "123456", mut walk)
+        instance.control(window, field, { mut own => own.caret = .Some(6) })
+        assert instance.lay(given, window, PLAIN, mut walk)
+        instance.control(window, field, { mut own => own.anchor = .Some(0) })
+        assert instance.lay(given, window, PLAIN, mut walk)
+        let .Some(layout) = instance.layout() else { assert false; return }
+        assert layout.rect(layout.parts[0]) == .Some([46.0, 7.0, 20.0, 10.0])
+        assert layout.rect(layout.parts[1]) == .Some([24.0, 9.0, 30.0, 10.0])
+        instance.set_text(given, window, field, "123\n5678", mut walk)
+        instance.control(window, field, { mut own => own.anchor = .Some(8); own.caret = .Some(4) })
+        assert instance.lay(given, window, PLAIN, mut walk)
+        let .Some(second) = instance.layout() else { assert false; return }
+        assert second.rect(second.parts[1]) == .Some([24.0, 19.0, 20.0, 10.0])
+        let .Some(edit) = window.element(field).edit_box() else { assert false; return }
+        assert edit_stops(art.font, edit, "123\n456") == [[0, 0], [5, 0], [10, 0], [15, 0], [0, 10], [5, 10], [10, 10], [15, 10]]
+        let wrapped = "1234567890 123456789"
+        assert edit_stops(art.font, edit, wrapped)[12] == [5, 10]
+        instance.set_text(given, window, field, wrapped, mut walk)
+        instance.control(window, field, { mut own => own.anchor = .Some(15); own.caret = .Some(12) })
+        assert instance.lay(given, window, PLAIN, mut walk)
+        let .Some(third) = instance.layout() else { assert false; return }
+        assert third.rect(third.parts[0]) == .Some([21.0, 17.0, 20.0, 10.0])
+        assert third.rect(third.parts[1]) == .Some([29.0, 19.0, 15.0, 10.0])
     }
 }

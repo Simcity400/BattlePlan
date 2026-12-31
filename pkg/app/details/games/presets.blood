@@ -1,0 +1,140 @@
+/// Portable designs use a separate library. It is lent to the form only while the file dialogs or list are open.
+namespace app.details.games
+
+enum LibraryChange { Nothing, Save(Vec<game.presets.Folder>), Export(Option<game.presets.Item>), Paste }
+
+fn State.follow_presets(mut s: State, folders: Vec<game.presets.Folder>) {
+    if s.seen.presets.kind is .None {
+        s.folders.clear()
+        return
+    }
+    if s.folders == folders { return }
+    s.folders = folders.clone()
+    // A dialog can refer to a row by its index. If another window changed the library, start again from the list.
+    s.seen.presets.dialog.clear()
+    if s.seen.presets.kind is .Some(kind) { s.seen.presets.loaded = s.loaded_item(folders, kind) }
+    if !s.seen.presets.browsing { s.seen.presets = game.presets.Panel {} }
+    s.clear_editor()
+    s.change()
+}
+
+priv fn State.loaded_item(s: State, folders: [game.presets.Folder], kind: game.presets.Kind) -> Option<game.presets.Item> {
+    let .Some(source) = s.loaded_preset else { return .None }
+    let .Some(design) = game.presets.locate(folders, kind, source.0) else { return .None }
+    if design == source.1 { .Some(source.0) } else { .None }
+}
+fn State.preset(mut s: State, command: game.presets.Command, folders: Vec<game.presets.Folder>) -> LibraryChange {
+    if s.seen.presets.kind is .Some(_) && s.folders != folders { return .Nothing }
+    let panel = s.seen.presets.clone()
+    let result: LibraryChange = .Nothing
+    match command {
+        .Browse(kind) => {
+            if panel.browsing { panel = game.presets.Panel {} }
+            else {
+                s.folders = folders.clone()
+                panel = game.presets.Panel { kind: .Some(kind), browsing: true, loaded: s.loaded_item(folders, kind), selected: [""] }
+                for folder in folders { if folder.kind == kind && !folder.name.is_empty() { panel.selected.push(folder.name.clone()) } }
+            }
+        }
+        .Save(kind, design) => {
+            // The native overwrite switch is tied to the template selected earlier, independent of the new name.
+            let loaded = s.loaded_item(folders, kind)
+            let .Some(dialog) = game.presets.dialog(folders, kind, .Save(design.clone()), loaded) else { return .Nothing }
+            s.folders = folders.clone()
+            panel.kind = .Some(kind)
+            panel.dialog = [dialog]
+        }
+        .Back => panel.back()
+        .Toggle(name) => {
+            if panel.selected.contains(name) { panel.selected.retain({ one => one != name }) }
+            else { panel.selected.push(name.clone()) }
+        }
+        .Ask(task) => {
+            let .Some(kind) = panel.kind else { return .Nothing }
+            let .Some(dialog) = game.presets.dialog(folders, kind, task) else { return .Nothing }
+            panel.dialog = [dialog]
+        }
+        .Expand => if !panel.dialog.is_empty() { panel.dialog[0].is_open = !panel.dialog[0].is_open }
+        .Choose(name) => if !panel.dialog.is_empty() {
+            panel.dialog[0].is_open = false
+            panel.dialog[0].text = ""
+            panel.dialog[0].choice = name.clone()
+        }
+        .Overwrite => if !panel.dialog.is_empty() && panel.dialog[0].overwrite is .Some(_) {
+            panel.dialog[0].replaces = !panel.dialog[0].replaces
+        }
+        .Confirm => {
+            let .Some(kind) = panel.kind else { return .Nothing }
+            if panel.dialog.is_empty() { return .Nothing }
+            let next = folders.clone()
+            if !panel.dialog[0].apply(kind, mut next) { return .Nothing }
+            if panel.dialog[0].task is .Save(_) | .Move(_) | .Rename(_) {
+                let name = panel.dialog[0].destination()
+                if !panel.selected.contains(name) { panel.selected.push(name) }
+            }
+            panel.dialog.clear()
+            if !panel.browsing { panel = game.presets.Panel {} }
+            result = .Save(next)
+        }
+        .Load(item, edit) => {
+            let .Some(kind) = panel.kind else { return .Nothing }
+            let .Some(origin) = game.presets.locate(folders, kind, item) else { return .Nothing }
+            s.loaded_preset = .Some((item, origin.to_owned()))
+            s.seen.sub_view = .Some(edit.clone())
+            s.seen.design_name = .Some(origin.name.clone())
+            s.seen.is_draft = true
+            panel = game.presets.Panel {}
+        }
+        .Export(item) => return .Export(item)
+        .Import => return if panel.browsing && s.pending_import is .None { .Paste } else { .Nothing }
+    }
+    s.seen.presets = panel
+    s.preview = .None
+    s.pending_import = .None
+    s.is_committing = true
+    s.change()
+    result
+}
+
+/// The game's words for a design outside the app, as the recording's build numbers them.
+priv fn preset_words(words: content.script.Vocabulary) -> game.presets.Words fails { content.Refused } {
+    let read = game.presets.Words.of({ token => match (try words.fixed(token)) { .Ok(_) => .None, .Err(refused) => .Some(refused.why.clone()) } })
+    match read { .Ok(own) => own, .Err(why) => fail content.Refused { why: "Designs can't be copied or pasted with this recording: $why" } }
+}
+/// What the clipboard gets: one design, or the folders that are ticked. Nothing where there is none.
+fn State.exported(s: State, item: Option<game.presets.Item>, folders: [game.presets.Folder], words: content.script.Vocabulary) -> Option<str> fails { content.Refused } {
+    let .Some(kind) = s.seen.presets.kind else { return .None }
+    let own = preset_words(words)?
+    let .Some(at) = item else { return game.presets.export_selected(folders, kind, s.seen.presets.selected, own) }
+    if game.presets.locate(folders, kind, at) is .None { return .None }
+    folders[at.folder].clipboard(.Some(at.index), own)
+}
+/// Resolve against the files of the requesting designer, including when two campaigns are open.
+fn State.import_from(mut s: State, text: str, own: settings.choices.Settings, stage: Stage) -> Result<Option<settings.choices.Settings>, content.Refused> {
+    stage.files.words.with { words => stage.own.lend({ lent =>
+        let known = match (try preset_words(words)) { .Ok(known) => known, .Err(refused) => return .Err(refused.clone()) }
+        match lent.key_names {
+            .Ok(products) => .Ok(s.imported(text, own, known, { kind, design => map.windows.equipment.accepts_preset(products.equipment, words, kind, design) }))
+            .Err(why) => .Err(why.clone())
+        }
+    }) }
+}
+fn State.imported(mut s: State, text: str, own: settings.choices.Settings, words: game.presets.Words, accepts: (game.presets.Kind, game.presets.Design) -> bool) -> Option<settings.choices.Settings> {
+    let folders: view Vec<game.presets.Folder> = own.windows.presets
+    let kind = s.seen.presets.kind?
+    if !s.seen.presets.browsing { return .None }
+    let next = folders.to_owned()
+    let report = game.presets.paste(mut next, kind, text, words, accepts)
+    let changed = !report.accepted.is_empty()
+    for folder in next {
+        if folder.kind == kind && !s.seen.presets.selected.contains(folder.name) && !folders.any({ old => old.kind == kind && old.name == folder.name }) {
+            s.seen.presets.selected.push(folder.name.clone())
+        }
+    }
+    s.seen.presets.report = .Some(report)
+    s.change()
+    if !changed { return .None }
+    let settings_ = own.clone()
+    settings_.windows.presets = move next
+    .Some(settings_)
+}

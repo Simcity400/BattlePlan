@@ -1,0 +1,690 @@
+/// A column over a short stretch of hours, in one piece that opens without any other: the rows that are there in it, the cell of each at its first hour, the changes behind that row by row, and what the codes of
+/// the cells stand for. An hour of the map opens one of these for each column, so what it costs follows from what is alive then and never from how long the campaign is.
+///
+/// Rows that are gone, or not born yet, are in no list. A code that comes for the first time is written as 0, so a column in which every cell is another one is a row of zeros; any other is written as one more than itself.
+/// Lists of numbers lie by the bytes of their numbers, all lowest ones first.
+///
+/// What a new code stands for is told from what its row held before (`Law`), and a long text as its difference from the last one that the row had whole: so a page takes little more than the same hours do row by row.
+namespace record.page
+
+priv const HEAD: u64 = 44
+
+/// The raw bytes of a page, before they are packed.
+struct Raw { pub first: i32, pub last: i32, pub rows: u32, pub changes: u32, pub cells: u32, pub bytes: Vec<u8> }
+
+/// A page at one hour.
+pub struct Opened {
+    pub kind: record.file.ColumnKind
+    /// The rows of the run that it has, ascending, and the code of each one's cell. Any other row, and one with code 0, is not there.
+    pub places: Vec<u32>
+    pub codes: Vec<u32>
+    pub states: Vec<record.file.State>
+    pub numbers: Vec<i64>
+    /// Of a column of bytes: the value of each code, whole or as the difference from another one.
+    values: record.held.Versions
+    /// The hours around it in which nothing changes: from the first of them on, before the second.
+    pub since: i32
+    pub until: i32
+    /// How many rows there were so far.
+    pub reach: u64 = 0
+    /// How many there were at its first hour, and all of its changes.
+    pub keys: u64 = 0
+    pub changes: u64 = 0
+}
+
+pub fn Opened.nothing() -> Opened { Opened { kind: .Number, places: [], codes: [], states: [], numbers: [], values: record.held.Versions.new(), since: 0, until: 0 } }
+
+/// By the row the code of its cell, for a table of so many rows.
+pub fn Opened.by_row(own: Opened, rows: u64) -> Vec<u32> {
+    let out = Vec.filled(rows, 0u32)
+    for at in 0..own.places.len() { out[own.places[at].to_u64()] = own.codes[at] }
+    out
+}
+
+/// The bytes of a code's value, lent from the page or put together in `room`. None for a code without a value.
+pub fn Opened.bytes(own: Opened, code: u64, mut room: Vec<u8>) -> [u8] from { own, room } {
+    if own.values.ends.is_empty() {
+        room.clear()
+        return room.view_of()
+    }
+    own.values.value(code, mut room)
+}
+
+/// How the number of a new code follows from the one that its row held before. At the page's first hour a row has none, and follows the row before it.
+@derive(Copy, Eq)
+priv enum Law {
+    /// It is so much more.
+    Step
+    /// It is as much more as the step before was, and so much.
+    Slope
+    /// It is more by the hours that have passed, and so much.
+    Clock
+}
+priv const LAWS: [Law; 3] = [Law.Step, Law.Slope, Law.Clock]
+
+priv struct Maker {
+    now: Vec<u32>
+    /// By row its place in the page at hand plus one.
+    places: Vec<u32>
+    /// By cell its code plus one, and the cells that have one.
+    codes: Vec<u32>
+    picked: Vec<u32>
+    /// Of each of these the code that its row held before, and the hour in which it came.
+    before: Vec<u32>
+    came: Vec<u32>
+}
+
+priv fn Maker.token(mut own: Maker, cell: u32, before: u32, hour: u32) -> u32 {
+    let held = own.codes[cell.to_u64()]
+    if held != 0 { return held }
+    own.picked.push(cell)
+    own.before.push(before)
+    own.came.push(hour)
+    own.codes[cell.to_u64()] = own.picked.len().to_u32()
+    0
+}
+
+/// The changes of an epoch by hour: where those of each hour begin, their rows and their cells.
+priv fn by_hour(trace: record.file.Trace) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+    let span = (trace.last.to_i64() - trace.first.to_i64()).to_u64()
+    let changes = trace.changes()
+    let begins: Vec<u32> = Vec.filled(span + 2, 0u32)
+    for change in changes { begins[(change >> 32) + 1] += 1 }
+    for hour in 0..span + 1 { begins[hour + 1] += begins[hour] }
+    let next = begins.clone()
+    let (rows, cells): (Vec<u32>, Vec<u32>) = (Vec.filled(changes.len(), 0u32), Vec.filled(changes.len(), 0u32))
+    let at: u64 = 0
+    for run in trace.runs {
+        for change in changes[at..at + run.changes.to_u64()] {
+            let place = next[change >> 32].to_u64()
+            rows[place] = run.row
+            cells[place] = change.to_u32()
+            next[change >> 32] += 1
+        }
+        at += run.changes.to_u64()
+    }
+    (begins, rows, cells)
+}
+
+/// Writes epochs as pages, one after the other, and keeps its room from one to the next.
+pub struct Pages { priv maker: Maker }
+pub fn Pages.new() -> Pages { Pages { maker: Maker { now: [], places: [], codes: [], picked: [], before: [], came: [] } } }
+
+/// Makes room for an epoch, whose rows stand as they do at first.
+priv fn Maker.begin(mut own: Maker, trace: record.file.Trace) {
+    let count = std.num.max(trace.rows(), trace.start.len())
+    own.now = Vec.filled(count, 0u32)
+    own.places = Vec.filled(count, 0u32)
+    // The codes of the last epoch were taken back one by one.
+    if own.codes.len() < trace.cells.len() { own.codes.append_move(Vec.filled(trace.cells.len() - own.codes.len(), 0u32)) }
+    for row in 0..trace.start.len() { own.now[row] = trace.start[row] }
+}
+
+/// The epoch as one page.
+pub fn Pages.whole(mut pages: Pages, trace: record.file.Trace) -> Vec<u8> {
+    let span = (trace.last.to_i64() - trace.first.to_i64()).to_u64()
+    let (begins, rows, cells) = by_hour(trace)
+    pages.maker.begin(trace)
+    for change in 0..begins[1].to_u64() { pages.maker.now[rows[change].to_u64()] = cells[change] }
+    let Raw { bytes, .. } = pages.maker.page(trace, begins, rows, cells, 0, span + 1, trace.start.len().to_u32())
+    bytes
+}
+
+/// Cuts an epoch into pages. One ends with the hour that brings it to `least` changes, or to half as many as it has rows.
+fn pages_of(trace: record.file.Trace, least: u64) -> Vec<Raw> {
+    let span = (trace.last.to_i64() - trace.first.to_i64()).to_u64()
+    let (begins, rows, cells) = by_hour(trace)
+    let Pages { maker } = Pages.new()
+    maker.begin(trace)
+    let out: Vec<Raw> = []
+    let from: u64 = 0
+    while from <= span {
+        let alive: u64 = 0
+        for cell in maker.now { alive += if cell == 0 { 0 } else { 1 } }
+        let (most, until) = (std.num.max(least, alive / 2), from + 1)
+        // The changes of its first hour stand in its first state.
+        while until <= span && (begins[until] - begins[from + 1]).to_u64() < most { until += 1 }
+        for change in begins[from].to_u64()..begins[from + 1].to_u64() { maker.now[rows[change].to_u64()] = cells[change] }
+        out.push(maker.page(trace, begins.view_of()[from..until + 1], rows, cells, from, until, trace.start.len().to_u32()))
+        from = until
+    }
+    out
+}
+
+/// The page of the hours from `from` on and before `until`; `begins` says for each of them where its changes begin.
+priv fn Maker.page(mut own: Maker, trace: record.file.Trace, begins: [u32], rows: [u32], cells: [u32], from: u64, until: u64, keys: u32) -> Raw {
+    let (first, end) = (begins[1].to_u64(), begins[begins.len() - 1].to_u64())
+    for change in first..end { own.places[rows[change].to_u64()] = 1 }
+    let (gaps, start): (Vec<u32>, Vec<u32>) = ([], [])
+    own.picked.clear()
+    own.before.clear()
+    own.came.clear()
+    let _nobody = own.token(0, 0, 0)
+    let next: u32 = 0
+    for row in 0..own.now.len() {
+        let cell = own.now[row]
+        if cell == 0 && own.places[row] == 0 { continue }
+        gaps.push(row.to_u32() - next)
+        next = row.to_u32() + 1
+        own.places[row] = gaps.len().to_u32()
+        let above = own.picked.len().to_u32() - 1
+        let token = own.token(cell, above, 0)
+        start.push(token)
+    }
+    let begun = own.picked.len()
+    // The changes of each row together, in the order of their hours: beside one another they are alike, hour by hour they are not.
+    let count = gaps.len()
+    let ends: Vec<u32> = Vec.filled(count + 1, 0u32)
+    for change in first..end { ends[own.places[rows[change].to_u64()].to_u64()] += 1 }
+    let counts: Vec<u32> = ends.view_of()[1..].to_vec()
+    for place in 0..count { ends[place + 1] += ends[place] }
+    let (told, codes): (Vec<u32>, Vec<u32>) = (Vec.filled(end - first, 0u32), [])
+    let ordered: Vec<u32> = Vec.filled(end - first, 0u32)
+    for hour in 1..begins.len() - 1 {
+        for change in begins[hour].to_u64()..begins[hour + 1].to_u64() {
+            let place = own.places[rows[change].to_u64()].to_u64() - 1
+            let at = ends[place].to_u64()
+            told[at] = from.to_u32() + hour.to_u32()
+            ordered[at] = change.to_u32()
+            ends[place] += 1
+        }
+    }
+    let (hours, change): (Vec<u32>, u64) = ([], 0)
+    for place in 0..count {
+        let (hour, step): (u32, u32) = (from.to_u32(), 1)
+        for _ in 0..counts[place] {
+            // As much later as the one before was after its own, and so much.
+            let next = told[change] - hour
+            hours.push(turned(next.wrapping_sub(step)))
+            step = next
+            hour = told[change]
+            let (row, cell) = (rows[ordered[change].to_u64()].to_u64(), cells[ordered[change].to_u64()])
+            let held = own.codes[own.now[row].to_u64()] - 1
+            let token = own.token(cell, held, hour)
+            codes.push(token)
+            own.now[row] = cell
+            change += 1
+        }
+    }
+    let out: Vec<u8> = []
+    for number in [gaps.len().to_u32(), 0u32, codes.len().to_u32(), own.picked.len().to_u32(), if trace.kind == .Bytes { 1 } else { 0 }, from.to_u32(), until.to_u32(), keys] { out.push_u32_le(number) }
+    let numbers = own.numbers(trace, begun)
+    out.push_u32_le(numbers.law)
+    out.push_u64_le(numbers.scale)
+    for list in [gaps.view_of(), start.view_of(), counts.view_of(), hours.view_of(), codes.view_of()] { put_list(mut out, list) }
+    own.put_cells(mut out, trace, numbers.told)
+    for cell in own.picked { own.codes[cell.to_u64()] = 0 }
+    own.places = Vec.filled(own.places.len(), 0u32)
+    let base = trace.first
+    Raw { first: base + from.to_i32(), last: base + until.to_i32() - 1, rows: gaps.len().to_u32(), changes: codes.len().to_u32(), cells: own.picked.len().to_u32(), bytes: move out }
+}
+
+/// The numbers of the codes as they are told: by which law, and all of them divided by what they have in common.
+priv struct Numbers { law: u32, scale: u64, told: Vec<u64> }
+
+@overflow(wrap)
+priv fn zigzag(step: u64) -> u64 { step << 1 ^ (if step >> 63 != 0 { 0xffff_ffff_ffff_ffffu64 } else { 0 }) }
+@overflow(wrap)
+priv fn unzig(told: u64) -> u64 { told >> 1 ^ (0 - (told & 1)) }
+@overflow(wrap)
+priv fn turned(step: u32) -> u32 { step << 1 ^ (if step >> 31 != 0 { 0xffff_ffffu32 } else { 0 }) }
+@overflow(wrap)
+priv fn turned_back(told: u32) -> u32 { told >> 1 ^ (0 - (told & 1)) }
+priv fn common(one: u64, other: u64) -> u64 {
+    let (a, b) = (one, other)
+    while b != 0 {
+        let rest = a % b
+        a = b
+        b = rest
+    }
+    a
+}
+
+/// `begun`: so many codes stand at the first hour.
+@overflow(wrap)
+priv fn Maker.numbers(own: Maker, trace: record.file.Trace, begun: u64) -> Numbers {
+    // A cell without a number stands for the one before it, so that the next one is not told from nothing.
+    let values: Vec<u64> = Vec.with_capacity(own.picked.len())
+    for code in 0..own.picked.len() {
+        let cell = own.picked[code].to_u64()
+        let state = trace.cells.states[cell]
+        let has_number = state == .Missing || state == .Value && trace.kind == .Number
+        let value = if has_number { trace.cells.numbers[cell].to_u64() } else if code == 0 { 0 } else { values[own.before[code].to_u64()] }
+        values.push(value)
+    }
+    let (best, least): (Numbers, u64) = (Numbers { law: 0, scale: 1, told: [] }, std.u64.MAX)
+    for at in 0..LAWS.len() {
+        let (told, steps): (Vec<u64>, Vec<u64>) = (Vec.with_capacity(values.len()), Vec.filled(values.len(), 0u64))
+        let scale: u64 = 0
+        for code in 0..values.len() {
+            let before = own.before[code].to_u64()
+            let step = if code == 0 { values[0] } else { values[code] - values[before] }
+            let foreseen: u64 = 0
+            if code >= begun {
+                steps[code] = step
+                foreseen = match LAWS[at] { .Step => 0u64, .Slope => steps[before], .Clock => (own.came[code] - own.came[before]).to_u64() }
+            }
+            let left = zigzag(step - foreseen)
+            told.push(left)
+            scale = common(scale, magnitude(left))
+        }
+        if scale == 0 { scale = 1 }
+        let weight: u64 = 0
+        for i in 0..told.len() {
+            told[i] = shrunk(told[i], scale)
+            weight += if told[i] == 0 { 0 } else { 66 - told[i].leading_zeros() }
+        }
+        if weight < least {
+            least = weight
+            best = Numbers { law: at.to_u32(), scale, told: move told }
+        }
+    }
+    best
+}
+/// How large a step is, whichever way it goes.
+@overflow(wrap)
+priv fn magnitude(told: u64) -> u64 {
+    let step = unzig(told)
+    if step >> 63 != 0 { 0 - step } else { step }
+}
+@overflow(wrap)
+priv fn shrunk(told: u64, scale: u64) -> u64 {
+    if scale == 1 { return told }
+    let part = magnitude(told) / scale
+    zigzag(if unzig(told) >> 63 != 0 { 0 - part } else { part })
+}
+
+/// What the codes stand for: the states, the numbers, and of texts how long each record is, then all of them.
+priv fn Maker.put_cells(own: Maker, mut out: Vec<u8>, trace: record.file.Trace, told: [u64]) {
+    let (states, low, high): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+    for cell in own.picked { states.push(match trace.cells.states[cell.to_u64()] { .Value => 0, .Missing => 1, .Unrecorded => 2, .Absent => 3 }) }
+    for number in told {
+        low.push((number & 0xffff_ffff).to_u32())
+        high.push((number >> 32).to_u32())
+    }
+    put_list(mut out, states)
+    put_list(mut out, low)
+    put_list(mut out, high)
+    if trace.kind != .Bytes { return }
+    let (values, room): (record.held.Versions, Vec<u8>) = (record.held.Versions.new(), [])
+    // By code the last whole text of its row, and what the differences behind that take so far.
+    let (whole, spent): (Vec<u32>, Vec<u64>) = ([], [])
+    for code in 0..own.picked.len() {
+        let cell = own.picked[code].to_u64()
+        if trace.cells.states[cell] != .Value {
+            values.push_whole([])
+            whole.push(0)
+            spent.push(0)
+            continue
+        }
+        let (text, before) = (trace.cells.bytes(cell), own.before[code].to_u64())
+        let base = if own.came[code] == 0 { 0u32 } else { whole[before] }
+        // A whole one again once the differences weigh as much: whoever reads one puts two pieces together and never more.
+        if base != 0 && spent[before] < values.whole(base.to_u64()).len() {
+            let taken = values.push_after(text, base.to_u64(), mut room)
+            if taken is .Some(bytes) {
+                whole.push(base)
+                spent.push(spent[before] + bytes)
+                continue
+            }
+        } else { values.push_whole(text) }
+        whole.push(code.to_u32())
+        spent.push(0)
+    }
+    let (lengths, from): (Vec<u32>, u32) = ([], 0)
+    for end in values.ends {
+        lengths.push(end - from)
+        from = end
+    }
+    put_list(mut out, lengths)
+    out.append_copy(values.heap)
+}
+
+/// In as few bytes as the largest of them needs. One byte says how many; 0 of them when all are 0.
+priv fn put_list(mut out: Vec<u8>, numbers: [u32]) {
+    let all: u32 = 0
+    for number in numbers { all |= number }
+    let width: u64 = if all == 0 { 0 } else if all < 0x100 { 1 } else if all < 0x1_0000 { 2 } else if all < 0x100_0000 { 3 } else { 4 }
+    out.push(width.to_u8())
+    let (from, count) = (out.len(), numbers.len())
+    out.resize_u8(from + width * count, 0)
+    for part in 0..width {
+        let plane = out.slice_mut(from + part * count, from + (part + 1) * count)
+        let shift = 8 * part.to_u32()
+        for at in 0..count { plane[at] = (numbers[at] >> shift & 0xff).to_u8() }
+    }
+}
+
+priv fn wrong() -> record.file.Refused { record.file.damaged("a page", "holds other lists than it says") }
+
+/// The next list, of `count` numbers.
+priv fn take_list(raw: [u8], mut at: u64, count: u64, mut out: Vec<u32>) fails { record.file.Refused } { take_first(raw, mut at, count, count, mut out)? }
+/// The first `wanted` numbers of the next list, which has `held`.
+priv fn take_first(raw: [u8], mut at: u64, held: u64, wanted: u64, mut out: Vec<u32>) fails { record.file.Refused } {
+    if at >= raw.len() { fail wrong() }
+    let width = raw[at].to_u64()
+    if width > 4 || held > 0xffff_ffff || wanted > held || (raw.len() - at - 1) < width * held { fail wrong() }
+    let bytes = raw[at + 1..at + 1 + width * held]
+    at += 1 + width * held
+    let count = wanted
+    out = Vec.filled(count, 0u32)
+    match width {
+        0 => ()
+        1 => for i in 0..count { out[i] = bytes[i].to_u32() }
+        2 => {
+            let (one, two) = (bytes[0..count], bytes[held..held + count])
+            for i in 0..count { out[i] = one[i].to_u32() | two[i].to_u32() << 8 }
+        }
+        3 => {
+            let (one, two, three) = (bytes[0..count], bytes[held..held + count], bytes[2 * held..2 * held + count])
+            for i in 0..count { out[i] = one[i].to_u32() | two[i].to_u32() << 8 | three[i].to_u32() << 16 }
+        }
+        _ => {
+            let (one, two, three, four) = (bytes[0..count], bytes[held..held + count], bytes[2 * held..2 * held + count], bytes[3 * held..3 * held + count])
+            for i in 0..count { out[i] = one[i].to_u32() | two[i].to_u32() << 8 | three[i].to_u32() << 16 | four[i].to_u32() << 24 }
+        }
+    }
+}
+
+/// Room that a reader keeps from one page to the next.
+pub struct Room {
+    priv lists: Vec<Vec<u32>>
+    /// By code the one that its row held before, and the hour in which it came.
+    priv before: Vec<u32>
+    priv came: Vec<u32>
+}
+pub fn Room.new() -> Room { Room { lists: [[] for _ in 0..10u64], before: [], came: [] } }
+
+priv const STATES: [record.file.State; 4] = [record.file.State.Value, record.file.State.Missing, record.file.State.Unrecorded, record.file.State.Absent]
+
+/// What a page says of itself: how many rows it has, how many changes and cells, its hours counted from the first one of its epoch, and how many rows there were at first.
+@derive(Copy)
+pub struct Head { pub rows: u64, pub changes: u64, pub cells: u64, pub is_bytes: bool, pub from: u64, pub until: u64, pub keys: u64 }
+
+/// More hours than any run has.
+priv const MOST_HOURS: u64 = 1_048_576
+
+/// Reads the head and holds its numbers against one another. A list of nothing but zeros takes one byte, however long it says it is: so nobody makes room by these numbers before they fit together.
+pub fn head_of(raw: [u8]) -> Head fails { record.file.Refused } {
+    if raw.len() < HEAD { fail wrong() }
+    let n: [u64; 8] = [0; 8]
+    for i in 0..8u64 { n[i] = std.bytes.load_u32_le(raw, 4 * i).to_u64() }
+    let head = Head { rows: n[0], changes: n[2], cells: n[3], is_bytes: n[4] == 1, from: n[5], until: n[6], keys: n[7] }
+    // A row is there at first or changes later, and a cell stands at first or comes with a change.
+    let is_right = n[1] == 0 && n[4] <= 1 && head.from < head.until && head.until - head.from <= MOST_HOURS && head.rows <= head.keys + head.changes && head.cells >= 1 && head.cells <= 1 + head.rows + head.changes && head.changes <= head.rows * (head.until - head.from)
+    if !is_right { fail wrong() }
+    head
+}
+
+/// Where a reader stands in a page: its rows, the codes that they begin with and its changes are read.
+priv struct Reading {
+    /// Behind the lists that were read.
+    at: u64
+    /// The hours of the page, counted from the first one of its epoch, and the one up to which it is read.
+    from: u32
+    until: u32
+    due: u32
+    /// How many cells it names, and how many of them are met so far.
+    cells: u64
+    fresh: u32
+    /// How many of them stand at the first hour.
+    begun: u32
+}
+
+/// Reads the rows and the codes at the first hour. The lists of the changes stay in the room: how many each place has, their hours, their codes.
+@overflow(wrap)
+priv fn begin(raw: [u8], first: i32, hour: i32, rows: u64, mut room: Room, mut out: Opened) -> Reading fails { record.file.Refused } {
+    if hour < first { fail wrong() }
+    let head = head_of(raw)?
+    let (count, changes, cells) = (head.rows, head.changes, head.cells)
+    let last = (hour.to_i64() - first.to_i64()).to_u64()
+    if count > rows || head.keys > rows || head.from > last || last >= head.until { fail wrong() }
+    let at = HEAD
+    take_list(raw, mut at, count, mut room.lists[0])?
+    take_list(raw, mut at, count, mut room.lists[1])?
+    take_list(raw, mut at, count, mut room.lists[2])?
+    let sum: u64 = 0
+    for own in room.lists[2] { sum += own.to_u64() }
+    if sum != changes { fail wrong() }
+    take_list(raw, mut at, changes, mut room.lists[3])?
+    take_list(raw, mut at, changes, mut room.lists[4])?
+    out.kind = if head.is_bytes { .Bytes } else { .Number }
+    out.reach = head.keys
+    out.keys = head.keys
+    out.changes = changes
+    // Code 0 is a row that is not there.
+    let (places, codes, next, fresh): (Vec<u32>, Vec<u32>, u32, u32) = (Vec.filled(count, 0u32), Vec.filled(count, 0u32), 0, 1)
+    room.before.clear()
+    room.came.clear()
+    room.before.push(0)
+    room.came.push(0)
+    {
+        let (gaps, start) = (std.mem.take(mut room.lists[0]), std.mem.take(mut room.lists[1]))
+        for i in 0..count {
+            let row = next + gaps[i]
+            if row < next || row.to_u64() >= rows { fail wrong() }
+            places[i] = row
+            next = row + 1
+            let token = start[i]
+            let code = if token == 0 { fresh } else { token - 1 }
+            if token == 0 {
+                room.before.push(fresh - 1)
+                room.came.push(0)
+                fresh += 1
+            }
+            if code >= fresh { fail wrong() }
+            codes[i] = code
+        }
+    }
+    out.places = move places
+    out.codes = move codes
+    Reading { at, from: head.from.to_u32(), until: head.until.to_u32(), due: last.to_u32(), cells, fresh, begun: fresh }
+}
+
+/// Reads what the codes that were met stand for.
+@overflow(wrap)
+priv fn end(raw: [u8], own: Reading, mut room: Room, mut out: Opened) fails { record.file.Refused } {
+    let (at, cells) = (own.at, own.fresh.to_u64())
+    if cells != own.cells { fail wrong() }
+    take_first(raw, mut at, own.cells, cells, mut room.lists[6])?
+    take_first(raw, mut at, own.cells, cells, mut room.lists[7])?
+    take_first(raw, mut at, own.cells, cells, mut room.lists[8])?
+    out.states = Vec.filled(cells, record.file.State.Value)
+    out.numbers = Vec.filled(cells, 0i64)
+    {
+        let (states, low, high) = (room.lists[6].view_of(), room.lists[7].view_of(), room.lists[8].view_of())
+        let (before, came, scale) = (room.before.view_of(), room.came.view_of(), std.bytes.load_u64_le(raw, 36))
+        let law = std.bytes.load_u32_le(raw, 32).to_u64()
+        if law >= LAWS.len() || before.len() != cells { fail wrong() }
+        let steps: Vec<u64> = if LAWS[law] == .Slope { Vec.filled(cells, 0u64) } else { [] }
+        for i in 0..cells {
+            if states[i] != 0 {
+                if states[i] > 3 { fail wrong() }
+                out.states[i] = STATES[states[i].to_u64()]
+            }
+            let from = before[i].to_u64()
+            let step = unzig(low[i].to_u64() | high[i].to_u64() << 32) * scale
+            if i >= own.begun.to_u64() {
+                match LAWS[law] {
+                    .Step => ()
+                    .Slope => {
+                        step += steps[from]
+                        steps[i] = step
+                    }
+                    .Clock => { step += (came[i] - came[from]).to_u64() }
+                }
+            }
+            out.numbers[i] = ((if i == 0 { 0u64 } else { out.numbers[from].to_u64() }) + step).to_i64()
+        }
+        // Cells without a number only stood for the one before them.
+        for i in 0..cells { if states[i] > 1 || states[i] == 0 && out.kind == .Bytes { out.numbers[i] = 0 } }
+    }
+    if out.states[0] != .Absent { fail wrong() }
+    if out.kind == .Bytes {
+        take_first(raw, mut at, own.cells, cells, mut room.lists[9])?
+        let sum: u64 = 0
+        out.values.ends = Vec.filled(cells, 0u32)
+        for i in 0..cells {
+            sum += room.lists[9][i].to_u64()
+            if sum > raw.len() - at { fail wrong() }
+            out.values.ends[i] = sum.to_u32()
+        }
+        // Those of later hours follow.
+        out.values.heap = raw[at..at + sum].to_vec()
+        return check_values(mut out)?
+    }
+    if at != raw.len() { fail wrong() }
+}
+
+/// Whether every text can be put together: a damaged page may name what isn't there.
+priv fn check_values(mut out: Opened) fails { record.file.Refused } {
+    let (from, differs): (u64, bool) = (0, false)
+    for code in 0..out.values.ends.len() {
+        let end = out.values.ends[code].to_u64()
+        let own = out.values.heap.view_of()[from..end]
+        from = end
+        if own.is_empty() || own[0] == 0 {
+            if own.is_empty() && out.states[code] == .Value { fail wrong() }
+            continue
+        }
+        differs = true
+        let c = record.file.Cursor.over(own)
+        let base = c.varint()? - 1
+        let length = c.varint()?
+        if base >= code || !out.values.is_whole(base) { fail wrong() }
+        let (held, passed, made) = (out.values.whole(base).len(), 0u64, 0u64)
+        while c.remaining() > 0 {
+            let (kept, skipped, added) = (c.varint()?, c.varint()?, c.varint()?)
+            if kept > held - passed || skipped > held - passed - kept || added > c.remaining() || kept > length - made || added > length - made - kept { fail wrong() }
+            passed += kept + skipped
+            made += kept + added
+            c.skip(added)?
+        }
+        if made != length { fail wrong() }
+    }
+    out.values.has_differences = differs
+}
+
+/// The page at `hour`, for a table that has had `rows` rows. `first` is the first hour of the epoch that it was cut from. The codes mean the same at every hour of a page.
+@overflow(wrap)
+pub fn open(raw: [u8], first: i32, hour: i32, rows: u64, mut room: Room) -> Opened fails { record.file.Refused } {
+    let out = Opened.nothing()
+    let own = begin(raw, first, hour, rows, mut room, mut out)?
+    let (counts, hours, tokens) = (std.mem.take(mut room.lists[2]), std.mem.take(mut room.lists[3]), std.mem.take(mut room.lists[4]))
+    let (change, since, until): (u64, u32, u32) = (0, own.from, own.until)
+    for place in 0..counts.len() {
+        let (code, now, step, is_due) = (out.codes[place], own.from, 1u32, false)
+        let held = code
+        for _ in 0..counts[place] {
+            step += turned_back(hours[change])
+            let next = now + step
+            if next <= now || next >= own.until { fail wrong() }
+            now = next
+            let token = tokens[change]
+            change += 1
+            let to = if token == 0 { own.fresh } else { token - 1 }
+            if token == 0 {
+                room.before.push(held)
+                room.came.push(now)
+                own.fresh += 1
+            }
+            if to >= own.fresh { fail wrong() }
+            held = to
+            if now > own.due {
+                until = std.num.min(until, now)
+                continue
+            }
+            since = std.num.max(since, now)
+            code = to
+            is_due = true
+        }
+        out.codes[place] = code
+        if is_due && out.places[place].to_u64() >= out.reach { out.reach = out.places[place].to_u64() + 1 }
+    }
+    out.since = first + since.to_i32()
+    out.until = first + until.to_i32()
+    end(raw, own, mut room, mut out)?
+    out
+}
+
+/// One change: hours behind the first one, and the code of the cell from then on.
+@derive(Copy)
+pub struct Moved { pub hour: u32, pub code: u32 }
+
+/// A page for whoever hears of every change in it: as it stands at the last hour, the code of each place at the first one, and the changes place by place, each place's in the order of their hours.
+pub struct Heard { pub last: Opened, pub start: Vec<u32>, pub ends: Vec<u32>, pub moves: Vec<Moved> }
+
+/// The changes of a place.
+pub fn Heard.moves_of(own: Heard, place: u64) -> [Moved] from { own } { own.moves.view_of()[if place == 0 { 0 } else { own.ends[place - 1].to_u64() }..own.ends[place].to_u64()] }
+
+/// The same page with every change up to `hour`, gone through once.
+@overflow(wrap)
+pub fn hear(raw: [u8], first: i32, hour: i32, rows: u64, mut room: Room) -> Heard fails { record.file.Refused } {
+    let out = Opened.nothing()
+    let own = begin(raw, first, hour, rows, mut room, mut out)?
+    let (counts, hours, tokens) = (std.mem.take(mut room.lists[2]), std.mem.take(mut room.lists[3]), std.mem.take(mut room.lists[4]))
+    let start = out.codes.clone()
+    let (change, since, until): (u64, u32, u32) = (0, own.from, own.until)
+    let (moves, ends): (Vec<Moved>, Vec<u32>) = (Vec.with_capacity(tokens.len()), Vec.with_capacity(counts.len()))
+    for place in 0..counts.len() {
+        let (now, step) = (own.from, 1u32)
+        let held = out.codes[place]
+        let begins = moves.len()
+        for _ in 0..counts[place] {
+            step += turned_back(hours[change])
+            let next = now + step
+            if next <= now || next >= own.until { fail wrong() }
+            now = next
+            let token = tokens[change]
+            change += 1
+            let to = if token == 0 { own.fresh } else { token - 1 }
+            if token == 0 {
+                room.before.push(held)
+                room.came.push(now)
+                own.fresh += 1
+            }
+            if to >= own.fresh { fail wrong() }
+            held = to
+            if now > own.due {
+                until = std.num.min(until, now)
+                continue
+            }
+            since = std.num.max(since, now)
+            moves.push(Moved { hour: now, code: to })
+        }
+        ends.push(moves.len().to_u32())
+        if moves.len() == begins { continue }
+        out.codes[place] = moves[moves.len() - 1].code
+        if out.places[place].to_u64() >= out.reach { out.reach = out.places[place].to_u64() + 1 }
+    }
+    out.since = first + since.to_i32()
+    out.until = first + until.to_i32()
+    end(raw, own, mut room, mut out)?
+    Heard { last: move out, start, ends, moves }
+}
+
+/// What a page's cells are.
+pub fn kind_of(raw: [u8]) -> record.file.ColumnKind fails { record.file.Refused } {
+    if raw.len() < HEAD { fail wrong() }
+    if std.bytes.load_u32_le(raw, 16) == 1 { .Bytes } else { .Number }
+}
+
+/// How many rows are there at some hour of it. Of a page that was just written.
+pub fn rows_in(section: [u8]) -> u64 { if section.len() < 1 + HEAD { 0 } else { std.bytes.load_u32_le(section, 1).to_u64() } }
+
+/// How many rows a page needs room for: as many as the last one that it names.
+@overflow(wrap)
+pub fn rows_of(raw: [u8]) -> u64 fails { record.file.Refused } {
+    let head = head_of(raw)?
+    let (count, at, gaps): (u64, u64, Vec<u32>) = (head.rows, HEAD, [])
+    take_list(raw, mut at, count, mut gaps)?
+    let rows = count
+    for gap in gaps { rows += gap.to_u64() }
+    std.num.max(rows, head.keys)
+}
+
+/// The epoch as one page.
+pub fn whole(trace: record.file.Trace) -> Vec<u8> {
+    let pages = Pages.new()
+    pages.whole(trace)
+}

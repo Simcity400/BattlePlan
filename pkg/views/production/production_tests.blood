@@ -298,7 +298,7 @@ test "a chart of what was produced asks for the lines that it draws, and for non
                 .None => { assert part is .Err(_) && !looks_for_totals(options, shown); without += 1 }
                 .Some(asked) => {
                     if looks_for_totals(options, shown) { assert asked.contains(facts.production.EVERY_TYPE) && asked.contains(facts.production.MILITARY_TYPES) && asked.contains(facts.production.DOCKYARD_TYPES) }
-                    if part is .Ok(own) { assert asked.is_empty() || asked.contains(own); drawn += 1 }
+                    if part is .Ok(own) { assert (asked.is_empty() || asked.contains(own)) && produced_lines_dataset(options, maker) == produced_series(options, shown); drawn += 1 }
                 }
             }
         } } } } } }

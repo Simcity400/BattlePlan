@@ -117,12 +117,12 @@ test "opening with a changed name file keeps the reason through every handover" 
                 own.parts.put(HeldPart { part: .Keys, piece: std.sync.Shared.new(Piece.Refused(why.clone())) })
                 let refused = own.tell(page, on, line, 4000, country, "TITLE", "[ROOT.GetName]")
                 for _ in 0..2 { assert own.tell(play, on, line, 4000, country, "RANK", "[ROOT.GetName]") == .Err("localisation RANK: $why") }
-                assert play.kept.with({ mut held => held.page.news.len() }) == 1
+                assert std.sync.Shared.with_mutex(play.kept, { mut held => held.page.news.len() }) == 1
                 own.parts.put(HeldPart { part: .Keys, piece: std.sync.Shared.new(Piece.Refused(NOT_YET.clone())) })
                 assert refused == .Err("localisation TITLE: $why") && own.tell(page, on, line, 4000, country, "TITLE", "[ROOT.GetName]") == refused
                 assert own.tell(page, on, line, 4000, country, "RANK", "[ROOT.GetName]") is .Err(early) && facts.rules.is_not_yet(early)
                 page.learn(play)
-                assert own.tell(page, on, line, 4000, country, "RANK", "[ROOT.GetName]") == .Err("localisation RANK: $why") && play.kept.with({ mut held => held.page.news.is_empty() })
+                assert own.tell(page, on, line, 4000, country, "RANK", "[ROOT.GetName]") == .Err("localisation RANK: $why") && std.sync.Shared.with_mutex(play.kept, { mut held => held.page.news.is_empty() })
                 page.stand_at(3999)
                 assert own.tell(page, on, line, 4001, country, "NAME", "[ROOT.GetName]") == waits
                 page.stand_at(4001)

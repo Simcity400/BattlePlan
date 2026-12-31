@@ -322,7 +322,7 @@ priv fn trait_hover(
     desk: map.windows.land_combat.host.Desk, ask: map.windows.land_combat.texts.TraitAsk, own: Assigned, held: record.tables.domains.land.LandCombatCommanderTrait, mut notes: map.windows.land_combat.texts.TraitNotes
 ) -> (str, Result<str, str>) fails { content.Refused } {
     if own.timed is .Err(why) { fail content.Refused { why: why.clone() } }
-    if held.kind == EXILE_TRAIT && desk.words.texts.get("HEADER") is .None { fail content.Refused { why: "native exile tooltip key HEADER is not defined in the content localisation" } }
+    if held.kind == EXILE_TRAIT && !desk.words.texts.defines("HEADER") { fail content.Refused { why: "native exile tooltip key HEADER is not defined in the content localisation" } }
     let token = std.text.from_utf8_slice(held.token) catch { std.Malformed { .. } => fail content.Refused { why: "recorded trait token ${std.text.from_utf8_lossy(held.token)} is not UTF-8" } }
     let asked = map.windows.land_combat.texts.TraitAsk { token: token.clone(), tag: ask.tag.clone(), viewing_tag: ask.viewing_tag.clone(), commands: ask.commands, advisors: ask.advisors, skill: ask.skill, roles: ask.roles.clone() }
     let text = map.windows.land_combat.texts.trait_text(desk.words, desk.commanders()?, asked, desk.definitions, mut notes)?

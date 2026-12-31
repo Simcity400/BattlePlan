@@ -74,7 +74,7 @@ priv fn Desk.leader_title(desk: Desk, leader: record.tables.domains.intelligence
         3 => {
             if leader.skill_status == 0 { fail refused("the operative has no skill definition, whose level picks its title") }
             let key = "operative_skill_${leader.skill_level}"
-            desk.say(if desk.texts().get(key) is .Some(_) { key } else { "OPERATIVE" }, [])?
+            desk.say(if desk.texts().defines(key) { key } else { "OPERATIVE" }, [])?
         }
         _ => ""
     }

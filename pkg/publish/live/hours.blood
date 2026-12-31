@@ -178,7 +178,9 @@ priv fn LiveWriter.take_hour(mut writer: LiveWriter, mut journal: record.journal
         writer.begin_file_run(run, lent)?
     }
     let file = writer.take_file()?
-    let written = try file.hour_in_steps(mut writer.store, hour, { => lent.pace.goes_on(is_first) })
+    let written = try file.hour_with_limit(mut writer.store, hour, { => lent.pace.goes_on(is_first) }, { width =>
+        if lent.pace.manner() == .CatchUp { record.session.Manner.CatchUp.workers(width) } else { std.u64.MAX }
+    })
     let is_due = file.is_due()
     writer.put_back(move file)
     if written is .Err(why) { fail .Recording(why) }

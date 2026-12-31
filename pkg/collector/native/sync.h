@@ -10,11 +10,13 @@ typedef SRWLOCK Lock;
 typedef CONDITION_VARIABLE Signal;
 #define LOCK_INIT SRWLOCK_INIT
 #define SIGNAL_INIT CONDITION_VARIABLE_INIT
-void slots_held_up(void);
+int slots_waits(void);
+void slots_waited(void);
 static inline void lock_take(Lock *lock) {
     if (TryAcquireSRWLockExclusive(lock)) return;
-    slots_held_up();
+    int is_told = slots_waits();
     AcquireSRWLockExclusive(lock);
+    if (is_told) slots_waited();
 }
 static inline void lock_give(Lock *lock) { ReleaseSRWLockExclusive(lock); }
 static inline void signal_wait(Signal *signal, Lock *lock) { SleepConditionVariableSRW(signal, lock, INFINITE, 0); }

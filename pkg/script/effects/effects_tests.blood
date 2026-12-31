@@ -3,7 +3,7 @@
 namespace script.effects
 
 /// The effects of the made-up game: the word, its class, and the readers of its value and of its keys as the real ones have them.
-priv const EFFECTS: [(str, u64, u64, u64); 16] = [
+priv const EFFECTS: [(str, u64, u64, u64); 17] = [
     ("add_to_temp_variable", exe.effects.ADD_TO_TEMP_VARIABLE, content.script.effect_keys.READ_VALUE, 0)
     ("custom_effect_tooltip", exe.effects.WRITTEN_TOOLTIP, content.script.effect_keys.READ_VALUE, 0)
     ("damage_building", exe.effects.BUILDING_DAMAGE, content.script.effect_keys.READ_SCRIPT, 0x1403345c0)
@@ -14,6 +14,7 @@ priv const EFFECTS: [(str, u64, u64, u64); 16] = [
     ("if", CONDITIONAL, content.script.effect_keys.READ_SCRIPT, 0x141436c90)
     ("random_list", WEIGHTED_CHOICES, content.script.effect_keys.READ_SCRIPT, 0x141437140)
     ("random_state", exe.effects.PICK_STATE, content.script.effect_keys.READ_SCRIPT, 0x1403C6A80)
+    ("remove_building", exe.effects.DISMANTLE_BUILDING, content.script.effect_keys.READ_SCRIPT, 0x140334B50)
     ("save_event_target_as", exe.effects.LOCAL_TARGET, content.script.effect_keys.READ_VALUE, 0)
     ("save_global_event_target_as", exe.effects.GLOBAL_TARGET, content.script.effect_keys.READ_VALUE, 0)
     ("set_temp_variable", exe.effects.SET_TEMP_VARIABLE, content.script.effect_keys.READ_VALUE, 0)
@@ -49,17 +50,22 @@ priv fn effect_words() -> content.script.Vocabulary {
 priv struct Answer { text: str, refusals: Vec<(str, u64)>, missing: Missing, unsaid: Vec<str>, writes: u64 = 0 }
 /// What the effects say about a country. `scripted`: the scripted effects by their names; `read`: whether anybody has read them.
 /// They are told twice, by themselves and inside another text, and say the same.
-priv fn answer_with(text: str, country: u32, scripted: [(str, str)], read: bool) -> Answer fails { content.Failure, content.Refused } { answer_among(text, country, scripted, read, [])? }
-/// The same where these buildings stand: the province, which of the two kinds it is, and its place in the game's list.
-priv fn answer_among(text: str, country: u32, scripted: [(str, str)], read: bool, standing: [(u32, u64, u32)]) -> Answer fails { content.Failure, content.Refused } {
+priv fn answer_with(text: str, country: u32, scripted: [(str, str)], read: bool) -> Answer fails { content.Failure, content.Refused } { answer_among(text, country, scripted, read, [], [])? }
+/// The same where these buildings stand: in states and in provinces, each as (place, which of the two kinds it is, its place in the game's list).
+priv fn answer_among(text: str, country: u32, scripted: [(str, str)], read: bool, in_states: [(u32, u64, u32)], standing: [(u32, u64, u32)]) -> Answer fails { content.Failure, content.Refused } {
     let rows = script.triggers.sample_rows()
     let buildings = content.names.buildings.Buildings.default()
     let kinds: [str; 2] = ["depot", "works"]
+    let key_names = content.script.key_names.KeyNames.default()
     for at in 0u64..2 {
         let name = kinds[at].clone()
+        let _ = key_names.counts.buildings.insert(std.bytes.of_str(name))
         rows.lexical_tokens.push(record.tables.domains.politics.LexicalTokenRow { token: 990 + at.to_u32(), literal: std.bytes.of_str(name) })
         buildings.types.insert(name.clone(), content.names.buildings.BuildingType { name: name.clone(), tags: ["any", "a_$name"], ..content.names.buildings.BuildingType.default() })
         buildings.declaration_order.push(name.clone())
+    }
+    for (state, kind, ordinal) in in_states {
+        rows.state_buildings.push(record.tables.domains.economy.BuildingRow { location: state, building_type: 990 + kind.to_u32(), ordinal, status_flags: 0, country: 0, level: 1, healthy_level: 1, partial_health: 0, active: true })
     }
     for (province, kind, ordinal) in standing {
         rows.province_buildings.push(record.tables.domains.economy.BuildingRow { location: province, building_type: 990 + kind.to_u32(), ordinal, status_flags: 0, country: 0, level: 1, healthy_level: 1, partial_health: 0, active: true })
@@ -73,9 +79,10 @@ priv fn answer_among(text: str, country: u32, scripted: [(str, str)], read: bool
     let names = script.texts.Names.nothing()
     let localisation = content.texts.localisation.Localisation.from_pairs("english", [
         ("made", "Made text"), ("other", "Other text"), ("lined", "Line\n"), ("EFFECT_CONTEXT_STATE", r#"$COUNTRY$"#), ("NO_EFFECT", "nothing")
-        ("depot_plural", "Depots"), ("works_plural", "Works"), ("EFFECT_DAMAGE_BUILDING", r#"$BUILDING$ damaged"#), ("RANDOM_EFFECT", r#"$CHANCE|%0$ chance: "#), ("RANDOM_LIST_EFFECT", "One of ${"$"}SIZE${"$"}:\n")
+        ("depot", "Depot"), ("works", "Work"), ("depot_plural", "Depots"), ("works_plural", "Works")
+        ("EFFECT_DAMAGE_BUILDING", r#"$BUILDING$ damaged"#), ("EFFECT_REMOVE_BUILDING", r#"Remove $NUMBER$ $BUILDING$ in $LOCATION$"#), ("RANDOM_EFFECT", r#"$CHANCE|%0$ chance: "#), ("RANDOM_LIST_EFFECT", "One of ${"$"}SIZE${"$"}:\n")
     ])?
-    let products = content.names.key_name_products.KeyNameProducts { names: content.script.key_names.KeyNames.default(), buildings: .Some(buildings), equipment: content.names.equipment.Database.new() }
+    let products = content.names.key_name_products.KeyNameProducts { names: key_names, buildings: .Some(buildings), equipment: content.names.equipment.Database.new() }
     let bodies: std.BTreeMap<Vec<u8>, Result<Vec<content.parser.Item>, str>> = std.BTreeMap.new()
     for (name, body) in scripted {
         let _ = products.names.scripted_effects.insert(std.bytes.of_str(name))
@@ -135,17 +142,44 @@ test "every state for which the conditions hold: named together, or each by itse
     assert answer("every_state = { limit = { always = no } custom_effect_tooltip = made }", script.triggers.GER)?.text == ""
 }
 
-priv fn struck(text: str, standing: [(u32, u64, u32)]) -> str fails { content.Failure, content.Refused } { answer_among(text, script.triggers.GER, [], true, standing)?.text }
+priv fn struck(text: str, standing: [(u32, u64, u32)]) -> str fails { content.Failure, content.Refused } { answer_among(text, script.triggers.GER, [], true, [], standing)?.text }
+test "a missing building catalogue says where definitions were expected" {
+    let told = answer_full("damage_building = { type = works state = 1 damage = 1 }", script.triggers.GER, [], [], [], [], [])?
+    assert told.refusals.len() == 1 && told.refusals[0].0.contains("common/buildings")
+}
+
 test "a building chosen by its tag is the first one of the game's list, in the province or else in the state" {
     let both: [(u32, u64, u32); 3] = [(10, 0, 1), (10, 1, 0), (11, 0, 0)]
     assert struck("damage_building = { tags = any province = 10 damage = 1 }", both)? == "Works damaged\n"
     assert struck("damage_building = { tags = a_depot province = 10 damage = 1 }", both)? == "Depots damaged\n"
     assert struck("damage_building = { tags = any province = 11 damage = 1 }", both)? == "Depots damaged\n"
     // Nothing of the kind stands there, so nothing is said and nothing is refused.
-    let none = answer_among("damage_building = { tags = a_works province = 11 damage = 1 }", script.triggers.GER, [], true, both)?
+    let none = answer_among("damage_building = { tags = a_works province = 11 damage = 1 }", script.triggers.GER, [], true, [], both)?
     assert none.text == "" && none.refusals.is_empty()
     // Without a province: the provinces of the state in their order.
     assert struck("damage_building = { tags = any state = 1 damage = 1 }", [(11, 1, 0)])? == "Works damaged\n"
+}
+
+test "remove_building chosen by its tag takes the first matching building in the province or state, without searching provinces for a state target" {
+    let in_states: [(u32, u64, u32); 2] = [(1, 0, 1), (1, 1, 0)]
+    let in_provinces: [(u32, u64, u32); 3] = [(10, 0, 1), (10, 1, 0), (11, 0, 0)]
+    let cases: [(str, str, [(u32, u64, u32)], str); 6] = [
+        ("state_any", "remove_building = { tags = any state = 1 level = 2 }", in_states, "Remove 2 Work in One\n")
+        ("state_depot", "remove_building = { tags = a_depot state = 1 level = 1 }", in_states, "Remove 1 Depot in One\n")
+        ("prov_any", "remove_building = { tags = any province = 10 level = 3 }", [], "Remove 3 Work in One\n")
+        ("prov_none", "remove_building = { tags = a_works province = 11 level = 1 }", [], "")
+        // Unlike damage_building, CRemoveBuildingEffect slot 25 returns false, so a state-only call does not fall back to the state's provinces.
+        ("state_only", "remove_building = { tags = any state = 1 level = 1 }", [], "")
+        // When both non-provincial type and tags are given, tags take precedence in state buildings and fall back to the named province.
+        ("fallback", "remove_building = { type = depot tags = a_works state = 1 province = 10 level = 2 }", [(1, 0, 0)], "Remove 2 Work in One\n")
+    ]
+    for (label, text, states, want) in cases {
+        let got = answer_among(text, script.triggers.GER, [], true, states, in_provinces)?
+        if got.text != want || !got.refusals.is_empty() {
+            let why = if got.refusals.is_empty() { "none" } else { got.refusals[0].0.clone() }
+            std.r#test.fail_msg("$label: got '${got.text}' want '$want' refusal '$why'")
+        }
+    }
 }
 
 test "a list of chances says how likely each member is, and which of them does nothing" {

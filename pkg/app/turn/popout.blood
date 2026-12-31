@@ -22,6 +22,7 @@ linear struct Popped {
     shape: window.Shape
     native: Option<wgpu.Window> = .None
     is_open: bool = false
+    icon: Option<window.Size> = .None
     is_shown: bool = false
     has_reader: bool = false
     is_reader_new: bool = false
@@ -189,9 +190,11 @@ fn App.popped_not_opened(mut a: App, why: str, mut turn: Turn) needs { Drawing }
 }
 /// The system has closed it. A word about the window before this one comes while this one is still being opened.
 fn App.popped_is_gone(a: App, mut turn: Turn) { if !a.own.popped.is_empty() && a.own.popped[0].is_open { turn.events.push(.PopOut(.Close)) } }
-fn App.popped_is_shaped(mut a: App, shape: window.Shape) {
+fn App.popped_is_shaped(mut a: App, told: window.Shape) {
     if a.own.popped.is_empty() { return }
     let before = a.own.popped[0].shape
+    let (shape, icon) = kept_shape(before, told, a.own.popped[0].icon)
+    a.own.popped[0].icon = icon
     if before.size != shape.size && !a.own.popped[0].on_card.is_empty() { a.own.popped[0].on_card[0].is_set_up = false }
     if before.focused && !shape.focused { a.ui.popped.wants_let_go = true }
     a.own.popped[0].shape = shape
@@ -287,7 +290,7 @@ priv fn App.hear_popped_round(mut a: App, events: [window.input.Event]) needs { 
     a.list_popped()
     let was_on_control = is_on_control(a.ui.popped.router)
     a.ui.popped.router.turn(a.ui.popped.layers, events, a.clock.now, mut a.ui.popped.told)
-    if shows(events, was_on_control, a.ui.popped.router) { a.clock.is_due = true }
+    if shows(events, was_on_control, a.ui.popped.router) || !a.ui.popped.told.is_empty() { a.clock.is_due = true }
     a.ui.popped.hearing = std.mem.replace(mut a.ui.popped.told, [])
     a.ui.popped.is_escape_kept = a.ui.popped.bars.holds_escape(a.ui.popped.surfaces.popups)
     a.hear_popped_owners(events)
@@ -452,7 +455,8 @@ fn bar_height(pixels: f32, shape: window.Shape) -> u32 { if shape.full_screen { 
 fn App.show_popped_menus(mut a: App, still: MapStill) needs { Drawing } {
     if !a.shows_popped() || a.ui.popped.dress.is_empty() { return }
     a.ui.popped.plate = app.bars.map_plate(a.state, .PopOut)
-    let box = loading_over(a.ui.popped.plate, a.map_loads(still))
+    let box = loading_over(a.ui.popped.plate, a.map_loads(still), a.own.maps.reload_error)
+    let refused = refused_over(a.ui.popped.plate, box is .Some(_), a.map_refusal())
     let scale = a.ui.popped.dress[0].scale
     let size = a.own.popped[0].shape.size
     let window_ = shrunk(draw.marks.Rect.from_size(0.0, 0.0, size.width.to_f32(), size.height.to_f32()), scale)
@@ -462,6 +466,7 @@ fn App.show_popped_menus(mut a: App, still: MapStill) needs { Drawing } {
         a.ui.popped.surfaces.begin(look, window_, now, dt)
         app.pages.show_plate(mut a.ui.popped.surfaces, plate_key(), a.ui.popped.bars.page_area(), a.ui.popped.plate, a.ui.popped.is_plate_open, a.state.settings().value().typography.word_wrap)
         if box is .Some(own) { a.ui.popped.surfaces.status(plate_key(), a.ui.popped.bars.page_area(), own) }
+        if refused is .Some(why) { app.pages.show_map_refused(mut a.ui.popped.surfaces, map_refused_key(), a.ui.popped.bars.page_area(), why, look.c().map_notice_inset) }
         if a.ui.popped.surfaces.is_open(app.bars.BarMenu.Speed.key()) { a.ui.popped.menus.show_on_map(mut a.ui.popped.surfaces, menus_given(a.state, a.ui.popped.bars, a.head, a.page)) }
         if a.ui.popped.surfaces.is_open(app.bars.BarMenu.MapSettings.key()) { a.ui.popped.bar_menus.show_on_map(mut a.ui.popped.surfaces, bar_menus_given(a.state, a.ui.popped.bars, a.asked, a.head), look) }
         a.ui.popped.bars.show_tips(mut a.ui.popped.surfaces, a.state, look, a.ui.popped.router)
@@ -571,6 +576,8 @@ fn App.draw_popped(mut a: App, still: MapStill) -> Drew needs { Drawing } {
         return .Hidden
     }
     if a.own.screen.is_empty() { return .NoCard }
+    // The window opens with the whole map in it (`App.awaits_map_there`).
+    if a.own.maps.is_popped && a.own.maps.comes_from is .Some(_) { return .Hidden }
     if a.put_popped_on_card() is .Err(fault) {
         if fault.lost { a.card_is_lost(fault.why) } else { a.lose_popped(fault.why) }
         return .NoCard

@@ -117,7 +117,10 @@ priv fn History.follow_parts_bytes(history: History, on: record.file.Recording) 
 pub fn History.follow(history: History, on: record.file.Recording) -> Followed needs { record.file.Reading, std.tasks.Tasks } { history.follow_if(on, { _ => true }) }
 
 priv fn History.read_early_all(history: History, on: record.file.Recording, early: [Early]) -> Vec<EarlyRead> needs { record.file.Reading, std.tasks.Tasks } {
-    std.tasks.par_map_dynamic(early, 1) { piece => history.read_early(on, piece) }
+    let tables: Vec<record.file.TableId> = [table.table for table in history.rows.tables]
+    let runs: Vec<u32> = [on.runs[at].directory.run for at in 0..on.runs.len() if history.same_run(on.container.runs[at]) is .None]
+    let packs = record.hour.Kept.of_shared_keys(on, tables, runs)
+    std.tasks.par_map_dynamic(early, 1) { piece => history.read_early(on, packs, piece) }
 }
 priv fn has_unheld_run(unheld: [Unheld], run: u32) -> bool { unheld.any({ missing => missing.run == run }) }
 priv fn has_new_run(runs: [RunNews]) -> bool { runs.any({ one => one.is_new }) }
@@ -460,10 +463,10 @@ priv fn Followed.keep_looks(mut news: Followed, history: History, run: u64, chap
     }
 }
 
-priv fn History.read_early(history: History, on: record.file.Recording, piece: Early) -> EarlyRead needs { record.file.Reading, std.tasks.Tasks } {
+priv fn History.read_early(history: History, on: record.file.Recording, packs: record.hour.Kept, piece: Early) -> EarlyRead needs { record.file.Reading, std.tasks.Tasks } {
     match piece {
         .Notes(at) => .Notes(at, notes_of(on, at))
-        .Keys { table, from, to } => .Keys(history.rows.tables[table].follow(on, on.runs.view_of()[from..to]))
+        .Keys { table, from, to } => .Keys(history.rows.tables[table].follow_with(on, packs, on.runs.view_of()[from..to]))
     }
 }
 
@@ -505,8 +508,11 @@ fn History.fill_beside(history: History, on: record.file.Recording, mut other: H
         news.chapters.push(ChapterNews { now: chapter, before: .None, stay: Vec.filled(other.lanes.len(), 0u64), is_whole })
     }
     // Tables that this history does not know have all of their rows in every chapter.
+    let tables: Vec<record.file.TableId> = [table.table for table in other.rows.tables]
+    let runs: Vec<u32> = [run.directory.run for run in on.runs]
+    let packs = record.hour.Kept.of_shared_keys(on, tables, runs)
     for table in other.rows.tables {
-        let keys = table.follow(on, on.runs)
+        let keys = table.follow_with(on, packs, on.runs)
         for held in history.chapters { keys.add_chapter(table, history.runs[held.run].run, .None) }
         news.rows.push(keys)
     }

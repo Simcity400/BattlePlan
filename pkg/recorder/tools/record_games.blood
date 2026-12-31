@@ -37,6 +37,7 @@ priv fn Quitting.watch(quitting: Quitting, pressed: u64) needs { recorder.sessio
 }
 
 fn record_games(options: Options, output: str, version: str, folders: sys.process.Folders, mut told: Vec<(str, std.json.Value)>) needs { recorder.session.Helping } fails { publish.Failed } {
+    if recorder.session.too_few_threads(recorder.session.HELPER_THREADS) is .Some(why) { fail failed(why) }
     let named = if options.user is .Some(own) { own.clone() } else { recorder.session.usual_user()? }
     if !recorder.session.is_there(named) { fail failed("Paradox user folder $named: ${sys.files.why_unreadable(named) ?? "it is not there"}; pass --user-dir") }
     let user = recorder.session.true_path(named)
@@ -82,11 +83,9 @@ priv fn launch_native(options: Options, output: str, user: str, quitting: Quitti
     say("Waiting for a campaign in native HOI4 (pid ${started.pid}). Recording is passive; Ctrl+C detaches and finalizes.")
 }
 priv fn watched(options: Options, output: str, user: str, version: str, folders: sys.process.Folders, quitting: Quitting, pressed: u64) -> Result<(), publish.Failed> needs { recorder.session.Helping } {
-    scope {
-        let watches = fork { quitting.watch(pressed) }
+    sys.called.beside({ => quitting.watch(pressed) }) { =>
         let ended = try record_until_asked(options, output, user, version, folders, quitting)
         quitting.over.store(true, .Release)
-        watches.join_ok()
         ended
     }
 }

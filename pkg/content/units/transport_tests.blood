@@ -142,11 +142,10 @@ test "distances over the sea go from harbour to harbour, and what no way leads t
     // Without a harbour the straight way counts, round the map's back, with the game's own root.
     assert far.distance(ways, geometry, 1, 9)? == 1_000_005 && far.distance(ways, geometry, 3, 2)? == 1_000_005
     assert (try far.distance(ways, geometry, 1, 77)) == .Err(content.Refused { why: "naval distance province 1/77 is undefined" })
-    let _ = ways.edges.remove(4)
-    ways.edges.insert(4, [])
+    ways.edges.change({ mut lists => lists.insert(4, []) })
     let cut = content.units.naval_path.Distances.new(geometry, ports)
     assert cut.distance(ways, geometry, 4, 7)? == 6_553_500_000
-    ways.edges.insert(4, [(7, .None)])
+    ways.edges.change({ mut lists => lists.insert(4, [(7, .None)]) })
     ways.unavailable.insert((4, 7), "no terrain")
     let unknown = content.units.naval_path.Distances.new(geometry, ports)
     assert (try unknown.distance(ways, geometry, 4, 7)) == .Err(content.Refused { why: "naval distance edge 4/7: no terrain" })
@@ -155,9 +154,8 @@ test "the game keeps a distance over the sea as whole ones in 16 bits, so a long
     let (ways, geometry) = (content.map.province_graph.ProvinceGraph.default(), content.map.province_geometry.ProvinceGeometry.default())
     for id in 1u32..6 {
         geometry.centroids.insert(id, [id.to_i32() * 10, 10])
-        ways.edges.insert(id, [(id + 1, .Some(2_000_050_000i64))])
+        ways.edges.change({ mut lists => lists.insert(id, if id == 5 { [] } else { [(id + 1, .Some(2_000_050_000i64))] }) })
     }
-    ways.edges.insert(5, [])
     let far = content.units.naval_path.Distances.new(geometry, std.BTreeMap.new<u32, u32>())
     // 60,001.5 and 80,002 whole ones.
     assert far.distance(ways, geometry, 1, 4)? == 6_000_100_000 && far.distance(ways, geometry, 1, 5)? == 1_446_600_000

@@ -1,0 +1,36 @@
+namespace map.windows.equipment
+
+test "tank role candidates come from this country's unlocked modules before checking what is fitted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-roles")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let modules = "equipment_modules = {
+            basic = { category = mount }
+            newly_researched = { category = mount allow_equipment_type = 32 }
+            elsewhere = { category = mount allow_equipment_type = 64 }
+        }"
+        let mount = content.script.sample_mount(folder.path(), [("common/units/equipment/modules/roles.txt", modules)])?
+        defer content.script.close_sample(move mount)
+        let database = content.names.equipment.read(mount.layers(), content.script.sample_names())?
+        database.complete()?
+        assert available_roles(database, .Some(.Ok(["basic"]))) == 0
+        assert available_roles(database, .Some(.Ok(["basic", "newly_researched"]))) == 32
+        assert available_roles(database, .Some(.Ok(["elsewhere"]))) == 64
+        assert available_roles(database, .Some(.Err("missing"))) == 0
+        assert available_roles(database, .None) == 96
+    }
+}
+
+test "plane role depends on all required slots and distinguishes missing data from an empty slot" {
+    let plane = content.names.equipment.Equipment.new(std.bytes.of_str("made"), 0)
+    plane.module_slots = [std.bytes.of_str("gun"), std.bytes.of_str("optional"), std.bytes.of_str("engine")]
+    let required = content.names.equipment.ModuleSlot { required: true, ..content.names.equipment.ModuleSlot.default() }
+    plane.module_slot_rules = [required.clone(), content.names.equipment.ModuleSlot.default(), required]
+    let slots: std.BTreeMap<str, Fitted> = std.BTreeMap.new()
+    slots.insert("gun", .Module { name: "fitted", category: "guns", gui_category: "" })
+    assert needs_armament(plane, .Known { slots: slots.clone(), unplaced: .None })
+    assert !needs_armament(plane, .Unknown("missing"))
+    assert !needs_armament(plane, .Known { slots: slots.clone(), unplaced: .Some("unknown token") })
+    slots.insert("engine", .Module { name: "motor", category: "engines", gui_category: "" })
+    assert !needs_armament(plane, .Known { slots, unplaced: .None })
+}

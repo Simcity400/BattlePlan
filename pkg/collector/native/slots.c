@@ -28,16 +28,23 @@ uint64_t slots_local_load(uint32_t at) { return locals[at]; }
 void slots_local_store(uint32_t at, uint64_t value) { locals[at] = value; }
 static void (*_Atomic turns_away)(void);
 void slots_turn_away(void (*how)(void)) { atomic_store(&turns_away, how); }
-static void (*_Atomic when_held_up)(void);
-void slots_when_held_up(void (*how)(void)) { atomic_store(&when_held_up, how); }
-void slots_held_up(void) {
-    void (*how)(void) = atomic_load(&when_held_up);
-    if (how) how();
+static void (*_Atomic when_it_pauses)(void), (*_Atomic when_it_waits)(void), (*_Atomic when_it_waited)(void);
+void slots_when_held_up(void (*pauses)(void), void (*waits)(void), void (*waited)(void)) {
+    atomic_store(&when_it_pauses, pauses);
+    atomic_store(&when_it_waited, waited);
+    atomic_store(&when_it_waits, waits);
 }
+int slots_waits(void) {
+    void (*how)(void) = atomic_load(&when_it_waits);
+    if (how) how();
+    return how != NULL;
+}
+void slots_waited(void) { atomic_load(&when_it_waited)(); }
 void slots_pause(uint32_t tries) {
     if (tries < 64) { YieldProcessor(); return; }
-    slots_held_up();
-    void (*how)(void) = atomic_load(&turns_away);
+    void (*how)(void) = atomic_load(&when_it_pauses);
+    if (how) how();
+    how = atomic_load(&turns_away);
     if (how) how();
     SwitchToThread();
 }

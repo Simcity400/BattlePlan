@@ -178,16 +178,16 @@ pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { co
 priv fn Reader.read(mut reader: Reader, capture: collector.core.Capture) -> collector.core.Answer needs { collector.core.Capturing } {
     reader.listen()
     // Without memory for their texts the hooks would have to stop the recording; an hour is lost instead.
-    if !collector.memory.prepare_texts() { return .Unreadable }
+    if !collector.memory.prepare_texts() { return .NoRoom }
     let clock = reader.costs.reading(.Sampling) { mut times => times.timed(.Clock) { mut _times => engine.world.GameState.read_clock() } }
-    let .Some(now) = move clock else { return reader.give_up() }
+    let .Some(now) = move clock else { return reader.give_up(.Unreadable) }
     let head = collector.spool.Head {
         campaign: now.campaign_id.clone(), hour: now.hour, load_signal: now.play_session_started_at, world: capture.played, lost_before: capture.lost_before, lost: collector.core.lost_hours(capture), is_loaded: capture.loaded != 0, late: collector.spool.lateness_of(capture.late), qpc: collector.workers.Observing.ticks().to_u64(), stretch: 0
     }
     let seen = Seen { hour: head.hour, load_signal: head.load_signal, campaign: head.campaign.clone(), world: capture.world }
     let world = head.world
     // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
-    if capture.loaded == 0 && head.hour.to_i64() != capture.hour { return reader.give_up_in(world, seen) }
+    if capture.loaded == 0 && head.hour.to_i64() != capture.hour { return reader.give_up_in(world, seen, .Unreadable) }
     let is_new = reader.begin_hour(seen)
     head.stretch = reader.number
     // In a `let` of its own: behind an `||` it might not be asked.
@@ -196,30 +196,34 @@ priv fn Reader.read(mut reader: Reader, capture: collector.core.Capture) -> coll
     let is_mended = std.mem.replace(mut reader.was_half_done, head.late == .Some(.HalfDone))
     let Some(read) = reader.read_parts(capture, move now, is_new || is_wished || is_mended) else {
         reader.forget(false)
-        return reader.give_up_in(world, seen)
+        return reader.give_up_in(world, seen, .NoRoom)
     }
     if !collector.core.reading_is_over() {
         reader.forget(false)
-        return reader.give_up_in(world, seen)
+        return reader.give_up_in(world, seen, .Unreadable)
     }
     if !reader.check_content() { return .Failed }
-    if reader.tell(move head, move read) {
-        reader.stands = .Some(move seen)
-        return .Staged
+    match reader.tell(move head, move read) {
+        .Staged => {
+            reader.stands = .Some(move seen)
+            .Staged
+        }
+        other => {
+            reader.forget(false)
+            reader.give_up_in(world, seen, other)
+        }
     }
-    reader.forget(false)
-    reader.give_up_in(world, seen)
 }
 /// The hour can't be read. What it has cost so far belongs to no hour.
-priv fn Reader.give_up(mut reader: Reader) -> collector.core.Answer {
+priv fn Reader.give_up(mut reader: Reader, why: collector.core.Answer) -> collector.core.Answer {
     reader.costs.drop()
-    .Unreadable
+    why
 }
 
 /// The same when the clock was there: the hour is lost, but whose it was is known.
-priv fn Reader.give_up_in(mut reader: Reader, world: u64, hour: Seen) -> collector.core.Answer needs { collector.slots.Native } {
+priv fn Reader.give_up_in(mut reader: Reader, world: u64, hour: Seen, why: collector.core.Answer) -> collector.core.Answer needs { collector.slots.Native } {
     collector.spool.name_world(world, hour.campaign, hour.load_signal)
-    reader.give_up()
+    reader.give_up(why)
 }
 
 /// What the writer has to say about the hours before.
@@ -299,8 +303,8 @@ priv fn Reader.check_content(mut reader: Reader) -> bool needs { collector.core.
     true
 }
 
-/// The game goes on. Every part tells what the hour has changed, and the writer takes it. False: he couldn't.
-priv fn Reader.tell(mut reader: Reader, move head: collector.spool.Head, move read: collector.capture.sampling.HourRead) -> bool needs { collector.core.Capturing } {
+/// The game goes on. Every part tells what the hour has changed, and the writer takes it.
+priv fn Reader.tell(mut reader: Reader, move head: collector.spool.Head, move read: collector.capture.sampling.HourRead) -> collector.core.Answer needs { collector.core.Capturing } {
     for hook in reader.unheard.take(read.events) { collector.core.step("event nobody hears: ${collector.core.hook_name(hook)}", .None) }
     reader.told_last = head.hour
     let hour = collector.spool.Hour.new(move head, reader.mode)
@@ -315,10 +319,15 @@ priv fn Reader.tell(mut reader: Reader, move head: collector.spool.Head, move re
         carried.told_last = told_last
     }
     collector.capture.sampling.leave_word(reader.costs, reader.looked, reader.standing.layout, { => reader.unheard.status({ hook => collector.core.hook_name(hook) }) })
-    if !collector.spool.hand_over(move hour) { return false }
-    reader.owed = owed
-    reader.parts.settled()
-    true
+    match collector.spool.hand_over(move hour) {
+        .Staged => {
+            reader.owed = owed
+            reader.parts.settled()
+            .Staged
+        }
+        .Unreadable => .Unreadable
+        .NoRoom => .NoRoom
+    }
 }
 
 /// The hour that a frame names, on the writer's thread.

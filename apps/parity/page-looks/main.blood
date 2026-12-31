@@ -1,0 +1,29 @@
+/// Pages of the app through hours far from each other, thought about as the app does it (`Page.think`), each picture held against one of a page that never saw another hour.
+///
+///     RECORDING GAME USER CACHE HOURS COUNT SEED|PAGE ..
+///
+/// HOURS: with commas, taken in turn, COUNT times. PAGE: the name of a built-in page. SEED, a number: a page of 24 widgets drawn from all views, another one for each number.
+/// PAPER in the environment: without a card and its pictures, only times. OUT: the folder for pictures that differ. WHOLE: findings of everybody, not of one country alone. CLICKS: no first visits, for a profile.
+///
+///     LOOK|page|hour|ms of the jobs by the clock|ms of the turns that draw, in how many|ms of all threads of both|ms of the lanes beside it, one after the other|ms laid out|ms on the card|widgets that differ|MB private
+///     VISIT|page|hour|whole or parts|ms of the jobs by the clock|ms until the first widgets were told, of so many times|ms of the turns that draw, in how many|ms of all threads of both|ms of the lanes beside it
+///     UNLIKE|page|hour|widget|pixels|of so many
+namespace parity_page_looks
+
+/// What the page has of a window of 1920 by 1080 beside the app's bars, in pixels.
+const WIDTH: u32 = 1680
+priv const USAGE: str = "RECORDING GAME USER CACHE HOURS COUNT SEED|PAGE .."
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 7 { fail failed(USAGE) }
+        let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fill.Processor, wgpu.Calls, wgpu.Memory, std.Unsafe } { opened(args[0], places, args[4], args[5..])? }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}

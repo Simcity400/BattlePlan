@@ -111,7 +111,7 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             out.ground.push(ground)
         }
         .Regions => {
-            let regions = facts.kept("regions", "3", { stack => try content.map.regions.read(stack) })?
+            let regions = facts.kept("regions", "4", { stack => try content.map.regions.read(stack) })?
             regions.hold_names(facts.unsure(["map/strategicregions"]))
             out.regions.push(regions)
         }
@@ -127,7 +127,8 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             if given.ahead is .Some(ahead) && out.art_rules.is_empty() { early_sight(given, ahead, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }) }
             let names = facts.kept_after("names", "2", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, .Ok(rules.clone())) })?
             // A thousand files: behind the picture of the provinces they were what everything else waited for.
-            let states = try facts.kept_after("states", "3", ["rules", "names"], { stack => try early_states(stack, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, names) })
+            let start = given.ask.start
+            let states = try facts.kept_after("states", states_version(start), ["rules", "names"], { stack => try early_states(stack, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, names, start) })
             out.early_states.push(states)
             out.names.push(names)
             out.rules.push(rules)
@@ -168,7 +169,7 @@ priv fn read_models(layers: content.layers.Layers) -> Vec<Models> needs { Loadin
 pub fn Models.read(layers: content.layers.Layers) -> Models needs { Loading } fails { content.Failure } {
     let (textures, roster) = beside(
         { => try layers.kept_joined("model-textures", "1", { stack => try content.map.mesh.descriptors.TextureIndex.read(stack) }) }
-        { => try layers.kept_joined("models", "2", { stack => try content.map.mesh.descriptors.Roster.read(stack) }) }
+        { => try layers.joined_in_place("models", "4", { stack => try content.map.mesh.descriptors.Roster.read(stack) }) }
     )
     Models { roster: (move roster)?, textures: (move textures)? }
 }
@@ -183,21 +184,27 @@ priv fn read_ground(layers: content.layers.Layers) -> (Provinces, map.base.Provi
 priv fn read_land_and_ways(layers: content.layers.Layers, facts: content.layers.Layers, mut warnings: Vec<str>) -> (Land, Result<content.map.movement.MovementGround, content.Failure>) needs { Loading } fails { content.Failure } {
     let (terrain, files, pictures) = layers.followed("land", { stack => try read_pictures(stack) })?
     for reason in terrain.skipped { warnings.push("Terrain content the game logs and reads past: $reason.") }
-    let (ways, (marks_read, (terrain_runs, river_runs))) = beside(
-        { => try facts.kept_after("movement", "3", ["land"], { stack => try content.map.movement.MovementGround.read(stack, terrain) }) }
+    let (ways, (marks_read, (heights_read, (terrain_runs, river_runs)))) = beside(
+        { => try facts.kept_in_place_after("movement", "4", ["land"], { stack => try content.map.movement.MovementGround.read(stack, terrain) }) }
         { => beside(
-            { => try facts.kept_after("terrain-marks", "1", ["land"], { _ => .Ok(LandMarks.of(terrain, pictures[0])) }) }
-            { => beside({ => map.base.RunPicture.of_parallel(pictures[0]) }, { => map.base.RunPicture.of_parallel(pictures[2]) }) }
+            { => try facts.kept_in_place_after("terrain-marks", "2", ["land"], { _ => .Ok(LandMarks.of(terrain, pictures[0])) }) }
+            { => beside(
+                { => try facts.kept_in_place_after("heights", "1", ["land"], { _ => .Ok(Heights.of(pictures[1])) }) }
+                { => beside(
+                    { => try facts.kept_in_place_after("terrain-runs", "1", ["land"], { _ => .Ok(map.base.RunPicture.of_parallel(pictures[0])) }) }
+                    { => try facts.kept_in_place_after("river-runs", "1", ["land"], { _ => .Ok(map.base.RunPicture.of_parallel(pictures[2])) }) }
+                ) }
+            ) }
         ) }
     )
-    let LandMarks { atlas, permanent_snow, spawn_city, notes } = (move marks_read)?
-    for note in move notes { warnings.push(note) }
+    let marks = (move marks_read)?
+    for note in marks.notes { warnings.push(note.clone()) }
     let atlas_of_palette: [u8; 256] = [0u8; 256]
-    for at in 0..std.num.min(atlas.len(), 256u64) { atlas_of_palette[at] = atlas[at] }
-    let (no_heights, no_trees) = (empty_picture(), empty_picture())
+    for at in 0..std.num.min(marks.atlas.len(), 256u64) { atlas_of_palette[at] = marks.atlas[at] }
+    let no_trees = empty_picture()
     let bitmaps = Bitmaps {
-        terrain: terrain_runs, heights: std.mem.replace(mut pictures[1], no_heights)
-        rivers: river_runs, trees: std.mem.replace(mut pictures[3], no_trees), atlas_of_palette, permanent_snow, spawn_city
+        terrain: (move terrain_runs)?, heights: (move heights_read)?
+        rivers: (move river_runs)?, trees: std.mem.replace(mut pictures[3], no_trees), atlas_of_palette, marks
     }
     let terrain_rules = layers.unsure(["common/terrain"])
     let province_rules = layers.unsure([std.text.ascii_lower_str(files.file("definitions")?)])
@@ -221,11 +228,20 @@ priv fn read_pictures(layers: content.layers.Layers) -> (content.script.terrain.
 
 /// What the picture of the terrain says of each pixel, which takes three walks through all of them.
 @derive(content.kept.Keep)
-priv struct LandMarks { atlas: Vec<u8>, permanent_snow: map.base.BitMask, spawn_city: map.base.BitMask, notes: Vec<str> }
-priv fn LandMarks.of(terrain: content.script.terrain.TerrainDefinitions, picture: content.image.Indexed) -> LandMarks needs { std.tasks.Tasks } {
+struct LandMarks { atlas: Vec<u8>, notes: Vec<str>, pixels: u64, held: content.kept.Held }
+fn LandMarks.of(terrain: content.script.terrain.TerrainDefinitions, picture: content.image.Indexed) -> LandMarks needs { std.tasks.Tasks } {
     let notes: Vec<str> = []
     let (atlas, permanent_snow, spawn_city) = map.base.terrain_marks(terrain, picture, mut notes)
-    LandMarks { atlas: atlas.to_vec(), permanent_snow, spawn_city, notes }
+    let file = content.kept.FlatBuilder.new()
+    let _ = file.bytes(permanent_snow.packed())
+    let _ = file.bytes(spawn_city.packed())
+    LandMarks { atlas: atlas.to_vec(), notes, pixels: permanent_snow.len(), held: content.kept.Held.of(file.finish()) }
+}
+/// 0: where snow always lies, 1: where towns may spread.
+fn LandMarks.mask(own: LandMarks, table: u64) -> map.base.Bits from { own } { map.base.Bits.over(own.held.tables().bytes(table), own.pixels) }
+impl content.kept.InPlace for LandMarks {
+    fn lift(mut x: Self) -> content.kept.Held { std.mem.replace(mut x.held, content.kept.Held.nothing()) }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.held = held }
 }
 priv fn empty_picture() -> content.image.Indexed { content.image.Indexed { width: 0, height: 0, indices: [], palette: [] } }
 
@@ -267,7 +283,7 @@ priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, handed: 
     match what {
         .Colors => out.colors.push(facts.kept_after("colours", "1", ["names"], { stack => try content.map.read_country_colors(stack, first.names[0].names) })?)
         .States => {
-            let (states, notes) = settle_states(facts, first, handed)?
+            let (states, notes) = settle_states(facts, first, handed, given.ask.start)?
             states.hold_names(facts.unsure(["history/states"]))
             out.states.push(states)
             out.state_notes = notes
@@ -275,10 +291,10 @@ priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, handed: 
         // As in the Rust app the map is drawn without it.
         .Movement => if (try settle_movement(first, handed, mut out)) is .Err(failure) { out.no_movement = .Some(failure.why.clone()) }
         .Stacks => {
-            let heights: view content.image.Indexed = first.land[0].bitmaps.heights
+            let heights: view Heights = first.land[0].bitmaps.heights
             let known: Vec<u32> = []
             first.ground[0].definitions.for_each { province, _ => known.push(province) }
-            out.stacks.push(facts.kept_after("stacks", "1", ["provinces", "land"], { stack => try map.view.StackPlaces.read(stack, first.stack_rows, known, first.geometry[0], map.base.HeightField { width: heights.width, height: heights.height, values: heights.indices }) })?)
+            out.stacks.push(facts.kept_in_place_after("stacks", "2", ["provinces", "land"], { stack => try map.view.StackPlaces.read(stack, first.stack_rows, known, first.geometry[0], map.base.HeightField { width: heights.width, height: heights.height, values: heights.values() }) })?)
         }
         .PathRules => out.path_rules.push(try strait_rules(given.layers, first))
         .Boxes => out.boxes.push(facts.kept_after("boxes", "1", ["provinces"], { _ => .Ok(map.base.province_boxes(map.base.ProvinceMap.over(first.ground[0].picture))) })?)
@@ -302,23 +318,24 @@ priv fn settle_movement(first: Found, handed: Handed, mut out: Found) fails { co
 }
 /// Those that were read beside the picture of the provinces. The game makes up a province for each colour of the picture that no line has: then they are read once more with these, and so they are where they could not be read,
 /// for then the reason is that of the whole map.
-priv fn settle_states(facts: content.layers.Layers, first: Found, handed: Handed) -> (content.map.states.States, Vec<str>) needs { Loading } fails { content.Failure } {
+priv fn settle_states(facts: content.layers.Layers, first: Found, handed: Handed, start: Option<i32>) -> (content.map.states.States, Vec<str>) needs { Loading } fails { content.Failure } {
     let taken = handed.states.with { mut held => std.mem.replace(mut held, []) }
     if move (try std.Vec.pop(mut taken)) is .Ok(.Ok(own)) {
         let EarlyStates { states, notes, provinces } = move own
         if provinces == first.ground[0].definitions.len() { return (states, notes) }
     }
     // Under a name of their own, or each opening would throw the other ones away. What is made of the states names the first ones, which rest on the same files, and the picture beside them.
-    facts.kept_after("states-by-picture", "2", ["rules", "provinces", "names"], { stack => try read_states(stack, first) })?
+    facts.kept_after("states-by-picture", states_version(start), ["rules", "provinces", "names"], { stack => try read_states(stack, first, start) })?
 }
-priv fn early_states(layers: content.layers.Layers, rules: content.defines_values.Defines, names: content.names.key_name_products.KeyNameProducts) -> EarlyStates needs { Loading } fails { content.Failure } {
+priv fn states_version(start: Option<i32>) -> str { if start is .Some(hour) { "11-$hour" } else { "4" } }
+priv fn early_states(layers: content.layers.Layers, rules: content.defines_values.Defines, names: content.names.key_name_products.KeyNameProducts, start: Option<i32>) -> EarlyStates needs { Loading } fails { content.Failure } {
     let provinces = content.map.read_defined(layers)?
-    let (states, notes) = content.map.states.read(layers, rules, provinces, names.names)?
+    let (states, notes) = content.map.states.read(layers, rules, provinces, names.names, start)?
     EarlyStates { states, notes: [note.message.clone() for note in notes], provinces: provinces.len() }
 }
 /// With what their files contradict each other in.
-priv fn read_states(layers: content.layers.Layers, first: Found) -> (content.map.states.States, Vec<str>) needs { Loading } fails { content.Failure } {
-    let (states, notes) = content.map.states.read(layers, first.drawing_rules(), first.ground[0].definitions, first.names[0].names)?
+priv fn read_states(layers: content.layers.Layers, first: Found, start: Option<i32>) -> (content.map.states.States, Vec<str>) needs { Loading } fails { content.Failure } {
+    let (states, notes) = content.map.states.read(layers, first.drawing_rules(), first.ground[0].definitions, first.names[0].names, start)?
     (states, [note.message.clone() for note in notes])
 }
 

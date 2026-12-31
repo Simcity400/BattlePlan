@@ -94,7 +94,7 @@ fn Held.follow_battle(mut h: Held, window: settings.details.Window, given: Given
         if is_off(area.x, window.rect.x) || is_off(area.y, window.rect.y) || is_off(area.w, window.rect.w) || is_off(area.h, window.rect.h) { out = .Some(area) }
     }
     h.is_resizing = out is .Some(_)
-    h.battles[0].settle(window, h.is_resizing)
+    h.battles[0].settle(window.late, h.is_resizing)
     h.battles[0].report()
     let stamp = draw.marks.Stamp.of(((h.battles[0].revision, h.battles[0].is_playing(), h.battles[0].is_game_busy()), h.battles[0].is_map_shown(), note_words(h.battles[0].game_note())))
     if h.laid_for != .Some(stamp) {
@@ -206,7 +206,8 @@ fn Held.point_at_game(mut h: Held, router: ui.route.Router, scale: f32) {
 /// A notch of a wheel glides, what a touchpad says is followed. Over the game's window it is for that.
 fn Held.wheel_battle(mut h: Held, by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods, router: ui.route.Router, look: app.bars.Look) {
     if router.is_hovered(draw.acts.DetailAct.Game.key(h.id.number)) {
-        if router.pointer() is .Some(at) { h.battles[0].point(.Some(h.inside(at, look.scale)), .None, by.y, mods) }
+        let step = h.battles[0].notches.step(by.y, unit)
+        if router.pointer() is .Some(at) && step != 0 { h.battles[0].point(.Some(h.inside(at, look.scale)), .None, step.to_f32(), mods) }
         return
     }
     let most = h.most()

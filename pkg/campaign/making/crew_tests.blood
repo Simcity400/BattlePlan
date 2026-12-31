@@ -172,7 +172,7 @@ test "charts of a page that is opened while those of another are drawn come whol
         let counts = (left.count(), shown.count())
         let (charts, out, hurry) = (std.sync.Channel.unbounded<ChartWork>(), std.sync.Channel.unbounded<Told>(), record.write.Stop.new())
         let work = std.sync.Channel.unbounded<Work>()
-        let (came, last, behind, ahead_charts): (Vec<u64>, Vec<u64>, Behind, std.sync.Channel<ChartWork>) = ([], [], Behind.new(), std.sync.Channel.unbounded<ChartWork>())
+        let (came, last, behind, ahead_charts): (Vec<u64>, Vec<u64>, Behind, std.sync.Channel<ChartWork>) = ([], [], Behind.new(), std.sync.Channel.new<ChartWork>(1))
         // The jobs of this test go by nobody who counts them.
         for _ in 0..2u64 { behind.wait() }
         // The recording alone: a campaign has a shelf that only one may close, so it isn't lent to another task.
@@ -224,11 +224,10 @@ test "charts of a page that is opened while those of another are drawn come whol
         send_chart(ahead_charts, .Lines { ticket: 4, job: move ahead })
         scope {
             let behind_them = fork { draw_all(on, ahead_charts, ahead_charts, behind.hurry, work, behind, true, Setting {}, told) }
-            // As long as somebody waits it isn't begun, whatever comes.
-            let _ = try std.tasks.sleep(std.time.millis(50))
+            // With one slot the second wake cannot enter until the worker has taken the job and the first wake.
             send_chart(ahead_charts, .Free)
-            let _ = try std.tasks.sleep(std.time.millis(50))
-            if told.try_recv() is .Ok(_) { order.push(0) }
+            send_chart(ahead_charts, .Free)
+            if !(told.recv_timeout(50_000_000) is .Err(.Timeout)) { order.push(0) }
             send_chart(shown_now, .Lines { ticket: 3, job: move wanted })
             let drawing = fork { draw_all(on, shown_now, ahead_charts, hurry, work, behind, false, Setting {}, told) }
             while order.len() < 3 {
@@ -297,5 +296,43 @@ test "a finished chart queued behind a live save cannot free the new worker" {
             for one in move names { one.close() }
             assert ended is .None && pending == 1
         }
+    }
+}
+
+test "ahead charts pause while the shown page awaits non-chart work and resume once it clears" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, codec.zstd.Library, std.tasks.PoolTasks, facts.kit.Plain(.Ok(12)), sys.heap.Native, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let own = followed(mut unpacker)?
+        defer own.close()
+        own.prepare([.EquipmentStockpile])?
+        let hour = own.lines[0].stretches[0].first + 3_000
+        let .Some(ahead) = ahead_of(own, hour) else { assert false; return }
+        let (ahead_charts, work, told) = (std.sync.Channel.new<ChartWork>(1), std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<Told>())
+        let behind = Behind.new()
+        behind.hold_page(true, ahead_charts)
+        assert behind.is_held() && !behind.charts_held() && behind.hurry.is_asked()
+        send_chart(ahead_charts, .Lines { ticket: 9, job: move ahead })
+        let on: view record.file.Recording = own.recording
+        let drew_while_held = false
+        let drew_after = false
+        scope {
+            let worker = fork { draw_all(on, ahead_charts, ahead_charts, behind.hurry, work, behind, true, Setting {}, told) }
+            // The worker must have taken both the job and a stale wake before we look for an early chart.
+            send_chart(ahead_charts, .Free)
+            send_chart(ahead_charts, .Free)
+            drew_while_held = !(told.recv_timeout(50_000_000) is .Err(.Timeout))
+            behind.hold_page(false, ahead_charts)
+            if !drew_while_held && move told.recv_timeout(5_000_000_000) is .Ok(.Drew { ticket, result }) { drew_after = ticket == 9 && result.is_ok() }
+            send_chart(ahead_charts, .Stop)
+            behind.hurry.ask()
+            std.tasks.Task.join_ok(move worker)
+        }
+        ahead_charts.close_drain { move one => one.discard() }
+        work.close_drain { move one => one.discard() }
+        told.release()
+        assert !drew_while_held && drew_after
     }
 }

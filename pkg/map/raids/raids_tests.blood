@@ -352,7 +352,7 @@ test "every thread gets a stretch of what is missing, over holes and as far apar
     let memory = RaidMemory.nothing()
     let from = RaidGap { run: 5, first: 100, last: 1_000 }
     assert [(own.first, own.last) for own in memory.stretches(from, 1_000, 3, 0)] == [(100, 195), (196, 291), (292, 387)]
-    assert [(own.first, own.last) for own in memory.stretches(from, 1_000, 3, 300)] == [(100, 195), (400, 495), (700, 795)]
+    assert [(own.first, own.last) for own in memory.stretches(from, 1_000, 3, 300)] == [(100, 399), (400, 699), (700, 999)]
     // The first hole is small, and behind it lies more that nobody knows.
     memory.runs.push(RunRaids { run: 5, first: 110, last: 200, raids: [], faults: [] })
     memory.runs.push(RunRaids { run: 5, first: 220, last: 300, raids: [], faults: [] })
@@ -455,5 +455,43 @@ test "with rules that are not the campaign's a raid is drawn all the same, and o
         assert !counts_ace(wing, OneAce { alive: 1 })
         wing.ace = 4
         assert counts_ace(wing, OneAce { alive: 1 }) && !counts_ace(wing, OneAce { alive: 0 })
+    }
+}
+priv fn row_of(id: u32, phase: i32) -> record.tables.domains.projects.RaidRow { record.tables.domains.projects.RaidRow { id, phase, ..record.rows.Row.blank(uint.U128.ZERO) } }
+test "a raid that is over keeps its look while its row is the same, and one that isn't asks again" {
+    let rows: Vec<record.tables.domains.projects.RaidRow> = [row_of(1, ENDED), row_of(2, ENDED), row_of(3, LAUNCHED), row_of(4, PREPARED), row_of(6, PREPARED), row_of(7, ENDED)]
+    let looks: Vec<RaidLook> = [look_of(1, 10, 0, ENDED), look_of(2, 20, 0, ENDED), look_of(3, 30, 0, LAUNCHED), look_of(4, 40, 0, PREPARED), RaidLook { category: .No, ..look_of(6, 60, 0, PREPARED) }, look_of(7, 70, 0, ENDED)]
+    let resting = Resting { targets_until: 100, kinds_until: 100, rows, looks: looks.clone(), are_whole: [true, true, true, true, true, false] }
+    let next: u64 = 0
+    // The second one says something else of its end now, and the fifth is new.
+    let changed = record.tables.domains.projects.RaidRow { outcome: 3, ..row_of(2, ENDED) }
+    assert resting.look(row_of(1, ENDED), mut next) == .Some(looks[0]) && resting.look(changed, mut next) is .None
+    // Where these start hangs on fleets and bases that nobody compares.
+    assert resting.look(row_of(3, LAUNCHED), mut next) is .None && resting.look(row_of(4, PREPARED), mut next) is .None
+    assert resting.look(row_of(5, ENDED), mut next) is .None && resting.look(row_of(6, PREPARED), mut next) == .Some(looks[4])
+    // Of the last one the target could not be read.
+    assert resting.look(row_of(7, ENDED), mut next) is .None && resting.look(row_of(8, ENDED), mut next) is .None
+    // What was written for an answer that is asked for again goes, and what was there before stays where it is.
+    let memory = RaidMemory.nothing()
+    let kept = memory.word("kept")
+    let (words, lists, ways) = (memory.words.len(), memory.lists.len(), memory.ways.rows.len())
+    let (_, _) = (memory.word("gone"), memory.list([4u32]))
+    let _ = memory.ways.take(RaidWay { asked: (1, 2, .Land), route: [1u32, 2], is_land: [true, true], distance: .Some(5), why: .None })
+    memory.forget(words, lists, ways)
+    assert memory.word("kept") == kept && memory.word("other") == words.to_u32() && memory.word("gone") == words.to_u32() + 1 && memory.lists.len() == lists && memory.ways.rows.is_empty() && memory.ways.take(RaidWay { asked: (1, 2, .Land), route: [], is_land: [], distance: .None, why: .None }) == 0
+}
+test "a state whose controller nobody recorded is refused, and never said to be nobody's" {
+    let rows: Vec<record.tables.domains.world.StateRow> = [record.tables.domains.world.StateRow { id, controller: id * 10, ..record.rows.Row.blank(uint.U128.ZERO) } for id in [4u32, 9]]
+    let held = record.derive.Held.of_rows<record.tables.domains.world.StateRow>(rows, .Complete, .None)?
+    let frame = record.derive.Frame.empty(5)
+    frame.put(held.clone())
+    assert controller_in(frame, 9)? == 90 && (try controller_in(frame, 5)) is .Err(gone) && gone.why == "raid target state 5 is absent"
+    // As an older recorder left it, and as a damaged place in the file would.
+    let column = record.derive.column_at(.States, "controller")
+    for state in [record.file.State.Unrecorded, .Missing] {
+        let lacking = held.clone()
+        lacking.columns[column].clear(1, state, 0)
+        frame.put(lacking)
+        assert controller_in(frame, 4)? == 40 && (try controller_in(frame, 9)) is .Err(refused) && refused.why == "raid target state 9 is absent"
     }
 }

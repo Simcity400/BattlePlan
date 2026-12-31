@@ -88,10 +88,11 @@ fn region_role(spot: map.windows.host.Region) -> window.access.Role {
     match control_of(spot) {
         .Some(.Close | .Act) => .Button
         .Some(.Scroll(part)) => match part {
-            .List => .ScrollView
+            .List => .ScrollBar
             .Step(_) => .Button
             .Track | .Thumb { .. } => .GenericContainer
         }
-        _ => .Label
+        .Some(.Note) => .Note
+        .None => .Label
     }
 }

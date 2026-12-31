@@ -306,7 +306,13 @@ priv fn App.tell_recorded(mut a: App, place: Option<u64>) {
     a.head.recorded = []
     let .Some(at) = place else { return }
     let .Some(own) = a.own.held[at].campaign.recorded_with(a.own.held[at].told) else { return }
-    a.head.recorded = [app.bars.Recorded { game_version: own.game_version.clone(), format: .Some(own.format), recorder: own.recorder.clone(), mods: own.mods.clone(), dlc: own.dlc.clone(), histories: own.histories, unheld: [group.clone() for group in a.own.held[at].unheld.groups() if group.cause is .Some(.Mod { .. } | .Dlc { .. } | .GameBuild { .. } | .Damage)] }]
+    let missing_mods: Vec<content.layers.Mod> = []
+    if !a.own.held[at].told.missing_mods.is_empty() && a.own.held[at].campaign.records() is .Some(records) {
+        for item in campaign.content.mounted_as(records.identity).mods {
+            if a.own.held[at].told.missing_mods.contains(item.id) { missing_mods.push(item.clone()) }
+        }
+    }
+    a.head.recorded = [app.bars.Recorded { game_version: own.game_version.clone(), format: .Some(own.format), recorder: own.recorder.clone(), mods: own.mods.clone(), dlc: own.dlc.clone(), histories: own.histories, missing_mods, unheld: [group.clone() for group in a.own.held[at].unheld.groups() if group.cause is .Some(.Mod { .. } | .Dlc { .. } | .GameBuild { .. } | .Damage)] }]
 }
 
 /// Everything else that only the state decides, worked out when it is another one: which rows are on lists of other widgets, which windows are offered, what the shortcuts are called, which files
@@ -323,6 +329,20 @@ fn App.follow_state(mut a: App) needs { Drawing } {
     if a.said.at == .Some(a.state.changes()) { return }
     a.said.at = .Some(a.state.changes())
     let around = around_of(a.state.pages().placements(), place is .Some(_))
+    let prefs: view settings.choices.Settings = a.state.settings().value()
+    if !prefs.windows.designs.is_empty() {
+        for role in a.state.campaigns().roles() {
+            let .Some(shown) = a.state.campaigns().shown_in(role) else { continue }
+            for at in 0..prefs.windows.designs.len() {
+                let copy: view settings.choices.CustomDesign = prefs.windows.designs[at]
+                if copy.recording != shown.recording.id.text || copy.branch != shown.branch.id { continue }
+                let kind = if copy.source.starts_with("template:") { app.details.Kind.Division } else { app.details.Kind.Designer }
+                let .Some(subject) = app.details.games.saved_subject(kind, copy) else { continue }
+                let id = widget.family.SavedId { at, key: app.details.games.design_key(copy) }
+                around.designs.push(widget.family.SavedDesign { id, role: role.number, window: kind.window(), source: copy.source.clone(), subject, name: copy.name.clone(), hour: copy.hour })
+            }
+        }
+    }
     if around != a.said.around { a.said.around = around }
     let keys = dash.page.ExpandKeys { expand: chord_text(settings.keys.expand_key(a.state.keymap(), false)), restore: chord_text(settings.keys.expand_key(a.state.keymap(), true)) }
     a.said.expand_keys = keys

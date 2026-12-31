@@ -61,34 +61,41 @@ test "a film refuses a picture whose battle history the drive never answered" {
 
 priv fn an_ask(size: [u32; 2], taken: Vec<Taken>, painters: u64) -> MemoryAsk { MemoryAsk { size, taken: taken.clone(), painters, maps: [], graphics: content.settings.map_display.MapGraphics.default(), sizes: smaller(size) } }
 
+/// Says a word to the film, and gives it back when nobody hears it any more.
+priv fn tell_film(tells: std.sync.Sink<ToReel>, move word: ToReel) {
+    match move tells.send(move word) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+}
+
 test "the two halves of a film hear each other, and each hears when the other has gone" {
     let (film_hears, film_tells, reel_hears, reel_tells) = between_halves()
-    let (is_told, is_answered) = (reel_tells.send(.Taken).is_ok(), film_tells.send(.Through { notes: ["one"] }).is_ok())
+    let is_told = reel_tells.send(.Taken).is_ok()
+    let is_answered = match move film_tells.send(.Through { notes: ["one"] }) { .Ok(_) => true, .Err(.Full { item }) | .Err(.Closed { item }) => { item.drop(); false } }
     let (at_film, at_reel) = (film_hears.try_recv(), reel_hears.try_recv())
-    let is_quiet = film_hears.try_recv() is .Err(.Empty) && reel_hears.try_recv() is .Err(.Empty)
+    let is_quiet = film_hears.try_recv() is .Err(.Empty) && match move reel_hears.try_recv() { .Err(.Empty) => true, .Ok(item) => { item.drop(); false }, .Err(_) => false }
     film_tells.release()
     film_hears.release()
-    let (has_nobody, is_left) = (reel_hears.try_recv() is .Err(.Closed), reel_tells.send(.Taken).is_err())
+    let has_nobody = match move reel_hears.try_recv() { .Err(.Closed) => true, .Ok(item) => { item.drop(); false }, .Err(_) => false }
+    let is_left = reel_tells.send(.Taken).is_err()
     reel_tells.release()
-    reel_hears.release()
+    reel_hears.close_drain { move item => item.drop() }
+    let through_ok = match move at_reel { .Ok(word) => match move word { .Through { notes } => notes == ["one"], other => { other.drop(); false } }, .Err(_) => false }
     assert is_told && is_answered && is_quiet && has_nobody && is_left
-    assert at_film is .Ok(.Taken) && at_reel is .Ok(.Through { notes }) && notes == ["one"]
+    assert at_film is .Ok(.Taken) && through_ok
 }
 test "a film that is closed without a word is a failure with a reason, unless it was given up" {
     let (film_hears, film_tells, reel_hears, reel_tells) = between_halves()
     let halt = Halt.new()
-    let _ = film_tells.send(.Through { notes: [] })
+    match move film_tells.send(.Through { notes: [] }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
     film_tells.release()
-    let (last, gone) = (try next_word(reel_hears, halt), try next_word(reel_hears, halt))
+    let last_ok = match (try next_word(reel_hears, halt)) { .Ok(word) => match move word { .Through { .. } => true, other => { other.drop(); false } }, .Err(_) => false }
+    let gone_ok = match (try next_word(reel_hears, halt)) { .Err(ended) => ended.why is .Some(own) && own.why == FILM_GONE, .Ok(item) => { item.drop(); false } }
     halt.ask()
-    let given_up = try next_word(reel_hears, halt)
+    let given_up_ok = match (try next_word(reel_hears, halt)) { .Err(none) => none.why is .None, .Ok(item) => { item.drop(); false } }
     film_hears.release()
     reel_tells.release()
-    reel_hears.release()
+    reel_hears.close_drain { move item => item.drop() }
     drop_halt(std.sync.Shared.new(move halt))
-    assert last is .Ok(.Through { .. })
-    assert gone is .Err(ended) && ended.why is .Some(own) && own.why == FILM_GONE
-    assert given_up is .Err(none) && none.why is .None
+    assert last_ok && gone_ok && given_up_ok
 }
 test "a film orders the flags and pictures of its widgets from whoever has the game's files" {
     let (shelf, flag) = (campaign.art.Shelf.new(), facts.shared.sprite("GFX_infantry_equipment", "").handle)
@@ -418,25 +425,265 @@ test "a film drains already-drawn frames before telling the reel that reading fa
         // Free another slot: second drawn frame goes to the reel, then failure is raised (and no .Through is sent).
         unused -= 1
         let ended = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, mut card, film_tells)
-        let m0 = reel_hears.try_recv()
-        let m1 = reel_hears.try_recv()
-        let m2 = reel_hears.try_recv()
+        let m0_ok = match move reel_hears.try_recv() { .Ok(word) => match move word { .Shot { shot: s0, .. } => s0.frame.index == 0, other => { other.drop(); false } }, .Err(_) => false }
+        let m1_ok = match move reel_hears.try_recv() { .Ok(word) => match move word { .Shot { shot: s1, .. } => s1.frame.index == 1, other => { other.drop(); false } }, .Err(_) => false }
+        let m2_ok = match move reel_hears.try_recv() { .Err(.Empty) => true, .Ok(item) => { item.drop(); false }, .Err(_) => false }
         readback.close()
         film_hears.release()
         film_tells.release()
-        reel_hears.release()
+        reel_hears.close_drain { move item => item.drop() }
         reel_tells.release()
         assert held is .Ok((false, false, true)) && broke_after_held
         assert one is .Ok((true, false, true)) && broke_after_one
         assert ended is .Err(why) && why.why == "reading lost"
-        assert m0 is .Ok(.Shot { shot: s0, .. }) && s0.frame.index == 0
-        assert m1 is .Ok(.Shot { shot: s1, .. }) && s1.frame.index == 1
-        assert m2 is .Err(.Empty)
+        assert m0_ok && m1_ok && m2_ok
+    }
+}
+
+test "a film delegates missing findings to the reel instead of sweeping them synchronously" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(1)), lua.Native, sys.files.Native, sys.maths.C } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r-find", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(1, record.file.RunStart { first: 1000, ..record.file.RunStart.nowhere() })?
+        writer.end_hour(run, 1000)?
+        writer.commit()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = campaign.open.Campaign.of(record.file.Recording.open_runs("r-find", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        opened.want([.EventChoices], [])
+        let known = opened.known()
+        let line = opened.lines[0].clone()
+        let (film_hears, film_tells, reel_hears, reel_tells) = between_halves()
+        let halt = Halt.new()
+        let memory = content.layers.Memory.new()
+        let places = content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "", program: "1.0", recorder_dir: "" }
+        let identity = record.identity.Identity { game_version: "1.0", exe_hash: [0; 32], exe_size: 1, vanilla_hash: [0; 32], dlc: [], mods: [], coverage_policy: 1, language: "english", recorder_version: "1.0", collector_hash: [0; 32], verification: .Unchecked }
+        let files = campaign.content.Files.of_pack(.None, identity, places, content.layers.Stop.new(), mut memory)
+        let own = campaign.content.Content.nothing(files)
+        files.close()
+        let telling = campaign.content.Telling.new()
+        let missing = opened.missing()
+        assert missing.left() > 0
+        let ask = FindingAsk { missing: move missing, own: move own, names: campaign.content.Countries.unknown("none"), telling: move telling, line, shows_hidden: false }
+        let woke = false
+        let made = try make_finding_for(known, halt, reel_tells, move ask) { news => if news is .Room { woke = true } }
+        let reply = film_hears.try_recv()
+        film_hears.release()
+        film_tells.release()
+        reel_hears.close_drain { move item => item.drop() }
+        reel_tells.release()
+        drop_halt(std.sync.Shared.new(move halt))
+        assert woke && made is .Ok(_) && reply is .Ok(.Found { .. })
     }
 }
 
 test "map stills open with installed fonts rather than built-in Inter alone" {
     provide { std.sys.Host } {
         assert stills_fonts() is .Installed(_)
+    }
+}
+
+priv fn tiny_recipe(destination: str, overwrite: dash.files.Overwrite) -> Recipe needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+    let job = a_job(.Picture)
+    job.config.size_limit = .None
+    job.config.width = 320
+    job.config.height = 180
+    job.destination = .Some(settings.paths.Path.of(destination))
+    let (own, _) = settings.app.App.new(settings.app.Start {
+        catalogue: dash.kinds.Kinds.new().built(), pages: .Missing, settings: .Read(settings.choices.Settings.new()), notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+        session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: settings.paths.PathSyntax.here()
+        grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    })
+    let tools = Tools { kinds: dash.kinds.Kinds.new(), design: draw.style.Design.built_in(), drawings: draw.icons.Drawings.new() }
+    let shown = app.base.map_settings(content.settings.map_settings.Game.constructed(), own.settings().value().map.choices)
+    let lent = AppLent { app: own, tools, system: app.pages.SystemLook { is_dark: true }, grounds: [], settings: shown, keymap: own.keymap() }
+    Recipe.frozen(job, lent, .Command, Writes { overwrite, protection: dash.files.Protection {} }, Whom { role: .None, follow: .Player })?
+}
+
+test "two concurrent exports to the same new file refuse the second at the beginning" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.files.Native, sys.process.Native, sys.maths.C64 } {
+        let folder = std.r#test.TempDir.with_prefix("two-exports")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let rec_path = "$root/rec.battleplan"
+        std.sys.Fs.write(rec_path, std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        let campaign = campaign.open.Campaign.start(campaign.open.Opening { path: rec_path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new())?
+        let known = campaign.known()
+        let line = campaign.lines[0].clone()
+        campaign.close()
+        let dest = "$root/out.png"
+        let recipe = tiny_recipe(dest, .CreateOnly)?
+        let (f1_h, f1_t, r1_h, r1_t) = between_halves()
+        let (f2_h, f2_t, r2_h, r2_t) = between_halves()
+        let (halt1, halt2) = (std.sync.Shared.new(Halt.new()), std.sync.Shared.new(Halt.new()))
+        let reel1 = Reel { recipe: recipe.clone(), known: known.clone(), line: .Some(line.clone()), said: move r1_h, tells: move r1_t, halt: halt1.share() }
+        let reel2 = Reel { recipe, known, line: .Some(line), said: move r2_h, tells: move r2_t, halt: halt2.share() }
+        let exit = record.settings.Exit.new()
+        let worker = app.film.encoder.Worker.this_program("/bin/true")
+        let (end1_ch, end2_ch) = (std.sync.Channel.unbounded<FilmEnd>(), std.sync.Channel.unbounded<FilmEnd>())
+        let (r1_ch, r2_ch) = (std.sync.Channel.unbounded<Reel>(), std.sync.Channel.unbounded<Reel>())
+        match move r1_ch.send(move reel1) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+        match move r2_ch.send(move reel2) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+        let second_first_msg: Option<ToFilm> = .None
+        let first_ok = false
+        scope {
+            let t1 = fork {
+                if move r1_ch.try_recv() is .Ok(own) {
+                    let end = own.run(worker, exit, { _ => {} })
+                    match move end1_ch.send(move end) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+                }
+            }
+            if (try f1_h.recv()) is .Ok(.Draw(_)) { first_ok = true }
+            let t2 = fork {
+                if move r2_ch.try_recv() is .Ok(own) {
+                    let end = own.run(worker, exit, { _ => {} })
+                    match move end2_ch.send(move end) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+                }
+            }
+            if (try f2_h.recv()) is .Ok(got) { second_first_msg = .Some(move got) }
+            halt2.with { h => h.ask() }
+            tell_film(f2_t, .Broke(app.agent.NotFilmed { why: "stop" }))
+            t2.join_ok()
+            halt1.with { h => h.ask() }
+            tell_film(f1_t, .Broke(app.agent.NotFilmed { why: "stop" }))
+            t1.join_ok()
+        }
+        let second_why = ""
+        if move end2_ch.try_recv() is .Ok(e) {
+            let partials = Vec.new_linear<Partial>()
+            if e.told(mut partials) is .Failed(why) { second_why = why.why.clone() }
+            Vec.drain_with(move partials) { move own => own.discard() }
+        }
+        end1_ch.close_drain { move e => e.drop() }
+        end2_ch.close_drain { move e => e.drop() }
+        r1_ch.close_drain { move r => r.drop() }
+        r2_ch.close_drain { move r => r.drop() }
+        f1_h.release()
+        f1_t.release()
+        f2_h.release()
+        f2_t.release()
+        drop_halt(move halt1)
+        drop_halt(move halt2)
+        exit.close()
+        assert first_ok
+        assert second_first_msg is .Some(.Done)
+        assert second_why.contains("already being written")
+        assert std.sys.Fs.list(root)?.len() == 1
+    }
+}
+
+priv layer FullExportDisk: std.sys.Fs needs { std.sys.Fs } {
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        if path.ends_with(".tmp") { fail std.sys.io(.Other { code: std.os.ENOSPC }, path) }
+        std.sys.Fs.write(path, bytes)?
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        fail std.sys.io(.Other { code: std.os.ENOSPC }, "")
+    }
+    ..
+}
+
+@target(os: "linux")
+test "a picture export on a full disk reports the full drive with WriteFailed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.files.Native, sys.process.Native, sys.maths.C64 } {
+        let folder = std.r#test.TempDir.with_prefix("full-pic")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let rec_path = "$root/rec.battleplan"
+        std.sys.Fs.write(rec_path, std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        let campaign = campaign.open.Campaign.start(campaign.open.Opening { path: rec_path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new())?
+        let known = campaign.known()
+        let line = campaign.lines[0].clone()
+        campaign.close()
+        let exit = record.settings.Exit.new()
+        defer record.settings.Exit.close(move exit)
+        let pic_recipe = tiny_recipe("$root/full.png", .CreateOnly)?
+        let (pf_h, pf_t, pr_h, pr_t) = between_halves()
+        let phalt = std.sync.Shared.new(Halt.new())
+        let pic_reel = Reel { recipe: pic_recipe, known, line: .Some(line), said: move pr_h, tells: move pr_t, halt: phalt.share() }
+        let pr_ch = std.sync.Channel.unbounded<Reel>()
+        let pe_ch = std.sync.Channel.unbounded<FilmEnd>()
+        match move pr_ch.send(move pic_reel) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+        scope {
+            let t = fork {
+                if move pr_ch.try_recv() is .Ok(own) {
+                    let end = provide { FullExportDisk } { own.run(app.film.encoder.Worker.this_program("/bin/true"), exit, { _ => {} }) }
+                    match move pe_ch.send(move end) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+                }
+            }
+            let _ = try pf_h.recv()
+            tell_film(pf_t, .Began { memory: an_ask([320, 180], [.Picture], 1), frames: 1 })
+            let shot = Shot { frame: FilmFrame { index: 0, seconds: 0.0, shows: .Hour { hour: 60_000_000, fraction: 0.0, begins: true } }, row: 320 * 4, bytes: Vec.filled(320 * 180 * 4, 255u8) }
+            tell_film(pf_t, .Shot { shot, window: 0 })
+            let _ = try pf_h.recv()
+            tell_film(pf_t, .Through { notes: [] })
+            t.join_ok()
+        }
+        let pic_fault: Option<app.agent.NotFilmed> = .None
+        if move pe_ch.try_recv() is .Ok(e) {
+            let partials = Vec.new_linear<Partial>()
+            if e.told(mut partials) is .Failed(why) { pic_fault = .Some(why) }
+            Vec.drain_with(move partials) { move own => own.discard() }
+        }
+        pr_ch.close_drain { move r => r.drop() }
+        pe_ch.close_drain { move e => e.drop() }
+        pf_h.release()
+        pf_t.release()
+        drop_halt(move phalt)
+        assert pic_fault is .Some(pf) && pf.fault is .WriteFailed && pf.why.starts_with("The drive is full.\n")
+    }
+}
+
+@target(os: "linux")
+test "a video export on a full disk reports the full drive and not encoder.unavailable" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.files.Native, sys.process.Native, sys.maths.C64 } {
+        let folder = std.r#test.TempDir.with_prefix("full-vid")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let rec_path = "$root/rec.battleplan"
+        std.sys.Fs.write(rec_path, std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        let campaign = campaign.open.Campaign.start(campaign.open.Opening { path: rec_path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new())?
+        let known = campaign.known()
+        let line = campaign.lines[0].clone()
+        campaign.close()
+        let exit = record.settings.Exit.new()
+        defer record.settings.Exit.close(move exit)
+        let mf_msg = "WriteSample(video): There is not enough space on the disk. (0x80070070)"
+        let py = "import sys, struct; sys.stdin.buffer.read(5); msg = b'$mf_msg'; sys.stdout.buffer.write(b'BPVENC\\x02\\n' + b'E' + struct.pack('<I', len(msg)) + msg); sys.stdout.buffer.flush()"
+        let worker = app.film.encoder.Worker { program: "/usr/bin/python3", words: ["-c", py] }
+        let vid_recipe = tiny_recipe("$root/full.mp4", .CreateOnly)?
+        vid_recipe.job.config.output = .Video
+        vid_recipe.allowed = app.film.encoder.Allowed { backends: [.MediaFoundation] }
+        let (vf_h, vf_t, vr_h, vr_t) = between_halves()
+        let vhalt = std.sync.Shared.new(Halt.new())
+        let vid_reel = Reel { recipe: vid_recipe, known, line: .Some(line), said: move vr_h, tells: move vr_t, halt: vhalt.share() }
+        let vr_ch = std.sync.Channel.unbounded<Reel>()
+        let ve_ch = std.sync.Channel.unbounded<FilmEnd>()
+        match move vr_ch.send(move vid_reel) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+        scope {
+            let t = fork {
+                if move vr_ch.try_recv() is .Ok(own) {
+                    let end = own.run(worker, exit, { _ => {} })
+                    match move ve_ch.send(move end) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+                }
+            }
+            let _ = try vf_h.recv()
+            tell_film(vf_t, .Began { memory: an_ask([320, 180], [.Video(.MediaFoundation)], 1), frames: 1 })
+            let _ = try vf_h.recv()
+            t.join_ok()
+        }
+        let vid_fault: Option<app.agent.NotFilmed> = .None
+        if move ve_ch.try_recv() is .Ok(e) {
+            let partials = Vec.new_linear<Partial>()
+            if e.told(mut partials) is .Failed(why) { vid_fault = .Some(why) }
+            Vec.drain_with(move partials) { move own => own.discard() }
+        }
+        vr_ch.close_drain { move r => r.drop() }
+        ve_ch.close_drain { move e => e.drop() }
+        vf_h.release()
+        vf_t.release()
+        drop_halt(move vhalt)
+        assert vid_fault is .Some(vf) && vf.fault is .WriteFailed && vf.why.starts_with("The drive is full.\n") && vf.why.contains("0x80070070")
     }
 }

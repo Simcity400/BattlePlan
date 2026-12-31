@@ -103,3 +103,41 @@ test "a war asked through the state owner keeps the missing table's reason and t
     let restored = gap.with_held(NOW + 2, [table_of(peace)?])
     assert asked_of(restored, facts, question, .State(2)) == "no"
 }
+test "of a promised table scripts know that it is whole, and whoever looks at one of its rows is told of and asks again with all of it" {
+    let sample = sample_rows()
+    let facts = sample_facts()
+    let provinces = [record.tables.domains.world.ProvinceRow {
+        state: row.state, owner: row.owner, controller: row.controller, ..blank<record.tables.domains.world.ProvinceRow>(0, row.id)
+    } for row in sample.provinces]
+    let states = table_of(sample.states)?
+    let others: Vec<record.derive.Held> = [table_of(provinces)?, table_of(sample.country_links)?, table_of(sample.countries)?, table_of(recorded_counts(sample.country_counter_inputs))?, table_of(sample.reserved_country_naming)?, table_of(sample.war_relations)?]
+    let all = others.clone()
+    all.push(states.clone())
+    let whole = World.of_held(NOW, all)
+    let nothing: Vec<record.derive.Held> = []
+    let begun = World.of_held(NOW, others)
+    begun.know_core()
+    let promised = begun.with_promised(NOW, nothing, .Some(states))
+    // What asks for no state is answered, and that the table is whole counts as no look at it.
+    for other in ["ENG", "FRA"] {
+        let question = "has_war_with = $other"
+        promised.begin_looks()
+        assert asked_of(promised, facts, question, .Country(GER)) == asked_of(whole, facts, question, .Country(GER)) && !promised.has_looked_at(.States) && promised.has_looked_at(.WarRelations)
+    }
+    let notes = Notes.new()
+    promised.begin_looks()
+    assert promised.core_gap(mut notes) is .None && !promised.has_looked_at(.States)
+    // An answer about a state is none, and everybody hears of it.
+    let question = "owner = { tag = GER }"
+    promised.begin_looks()
+    let _ = asked_of(promised, facts, question, .State(2))
+    assert promised.has_looked_at(.States) && promised.rows.states.is_empty()
+    let read = promised.with_promised(NOW, [states.clone()], .None)
+    assert asked_of(read, facts, question, .State(2)) == asked_of(whole, facts, question, .State(2)) && read.rows.states == whole.rows.states
+    // The next hour begins with the promise again, and one that is not kept says why.
+    let later = read.with_promised(NOW + 1, nothing, .Some(states))
+    assert later.rows.states.is_empty() && later.core_gap(mut notes) is .None
+    let lost = record.derive.Held.without(.States, .Unavailable { reason: "it is made up" })
+    let broken = later.with_promised(NOW + 2, nothing, .Some(lost))
+    assert broken.core_gap(mut notes) is .Some(gap) && gap.message.contains("it is made up")
+}

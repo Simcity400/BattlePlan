@@ -127,7 +127,7 @@ fn templates(options: views.shared.Options, on: views.shared.Ground, mut work: v
     table.spec.noun = .Some(("Template", "Templates"))
     table.spec.media = .Some(.Standard)
     let columns = TemplateColumns.put(is_designed, order, mut table)
-    warn_of(answer.population, "template", "are not listed", mut table)
+    warn_of(answer.population, "template", "templates", "listed", mut table)
     if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Division Templates" }) }
     let sheet = TemplateSheet { answer, names, rows: rows.view_of(), order: order.view_of(), columns, tag: chosen_tag(options) }
     let (unknown, obsolete, why): (Vec<u64>, Vec<u64>, Option<str>) = ([], [], .None)

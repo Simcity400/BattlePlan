@@ -279,7 +279,7 @@ priv fn spelled(equipment: content.names.equipment.Database, folded: str) -> str
 }
 /// Nothing for a text that is missing or empty.
 priv fn title_of(texts: content.texts.localisation.Localisation, key: str) -> Option<str> {
-    if texts.get(key) is .None { return .None }
+    if !texts.defines(key) { return .None }
     let raw = texts.localise(key) catch {
         content.texts.localisation.Unlocalised { cause: .Withheld(_), .. } => return .Some(content.texts.localisation.WITHHELD_TEXT.clone())
         content.texts.localisation.Unlocalised { .. } => return .None
@@ -342,7 +342,7 @@ priv fn origin_of(roster: content.map.mesh.descriptors.Roster, layers: content.l
     let inherited: Vec<content.aircraft.model.Origin> = []
     if descriptors.inherit(name) is .Some(entity) {
         if entity.sources.len() > 0 { add_origin(layers, origins, entity.sources[0].view_of(), mut direct) }
-        if entity.mesh is .Some(mesh) { if descriptors.meshes.get_view(mesh.to_owned()) is .Some(own) { add_origin(layers, origins, own.file, mut direct) } }
+        if entity.mesh is .Some(mesh) { if descriptors.meshes.get_view(mesh) is .Some(own) { add_origin(layers, origins, own.file, mut direct) } }
         if direct.len() == 0 { for at in 1..std.num.max(entity.sources.len(), 1) { add_origin(layers, origins, entity.sources[at].view_of(), mut inherited) } }
     } else if descriptors.meshes.get_view(name) is .Some(own) {
         add_origin(layers, origins, own.file, mut direct)

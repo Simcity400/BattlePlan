@@ -21,6 +21,8 @@ pub struct PackLayer {
     pub dlc_name: Option<str>
     /// Why the recording does not have the layer's files.
     pub withheld: Option<str>
+    /// Direct parents of covered files, in byte order. Absent in older packs and withheld layers.
+    pub folder_digests: Option<Vec<(Vec<u8>, [u8; 32])>>
     /// Sorted by path; the number of the file in the pack.
     priv files: Vec<(Vec<u8>, u32)>
     /// By the path in small letters, for a folder.
@@ -125,7 +127,7 @@ pub fn Pack.open(move place: PackPlace, length: u64) -> Pack needs { content.Rea
     let head = read_place(place, 0, 14)?
     if !std.bytes.starts_with(head, "H4FP") { fail content.Failure.invalid("not a fact pack") }
     let version = std.bytes.load_u16_le(head, 4)
-    if version != 1 { fail content.Failure.invalid("fact pack version $version is not one this build reads (1)") }
+    if version != 1 && version != 2 { fail content.Failure.invalid("fact pack version $version is not one this build reads (1 or 2)") }
     let (packed, raw) = (std.bytes.load_u32_le(head, 6).to_u64(), std.bytes.load_u32_le(head, 10).to_u64())
     if 14 + packed > length || raw > 1u64 << 30 { fail content.Failure.invalid("fact pack manifest lies outside its pack") }
     let input = Input { bytes: unpacked(read_place(place, 14, packed)?, raw)?, at: 0 }
@@ -135,7 +137,7 @@ pub fn Pack.open(move place: PackPlace, length: u64) -> Pack needs { content.Rea
     let vanilla_hash = input.digest()?
     let language = input.text()?
     let layers: Vec<PackLayer> = []
-    for _ in 0..input.u32()? { layers.push(pack_layer(mut input)?) }
+    for _ in 0..input.u32()? { layers.push(pack_layer(mut input, version)?) }
     let pieces: Vec<Piece> = []
     for _ in 0..input.u32()? {
         let digest = input.digest()?
@@ -180,7 +182,7 @@ pub fn Pack.close(move pack: Pack) {
     unpacking.drain_with { move one => one.into_inner() }
 }
 
-priv fn pack_layer(mut input: Input) -> PackLayer fails { content.Failure } {
+priv fn pack_layer(mut input: Input, version: u16) -> PackLayer fails { content.Failure } {
     let role: LayerRole = match input.u8()? {
         0 => .Vanilla
         1 => .Builtin
@@ -198,6 +200,7 @@ priv fn pack_layer(mut input: Input) -> PackLayer fails { content.Failure } {
     let withheld: Option<str> = .None
     let files: Vec<(Vec<u8>, u32)> = []
     let folded: Map<Vec<u8>, u64> = Map.new()
+    let folder_digests: Option<Vec<(Vec<u8>, [u8; 32])>> = .None
     if input.u8()? != 0 {
         withheld = .Some(input.text()?)
     } else {
@@ -222,8 +225,20 @@ priv fn pack_layer(mut input: Input) -> PackLayer fails { content.Failure } {
             }
             files.push((path.clone(), file))
         }
+        if version == 2 {
+            let folders: Vec<(Vec<u8>, [u8; 32])> = []
+            for _ in 0..input.u32()? {
+                let path = input.framed()?
+                if !path.is_empty() && normalize_path(path)? != path { fail content.Failure.invalid("fact pack folder path is not normalized") }
+                if !folders.is_empty() && std.slice.cmp(folders[folders.len() - 1].0, path) != .Less {
+                    fail content.Failure.invalid("fact pack folders are repeated or out of order")
+                }
+                folders.push((path, input.digest()?))
+            }
+            folder_digests = .Some(move folders)
+        }
     }
-    PackLayer { role, id, archive, hash, replace_paths, dlc_name, withheld, files, folded }
+    PackLayer { role, id, archive, hash, replace_paths, dlc_name, withheld, folder_digests, files, folded }
 }
 
 /// The file of a request, spelled as the layer has it.

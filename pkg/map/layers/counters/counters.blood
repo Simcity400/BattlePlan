@@ -222,15 +222,18 @@ priv const COUNTERS_NEED: str = "the counters need every country link and countr
 /// What Divisions holds of each. A division that lacks one of these is not shown.
 priv const DIVISION_COLUMNS: [AmountColumn; 7] = [
     amount(.Divisions, "roster_owner"), amount(.Divisions, "logical_owner"), amount(.Divisions, "expeditionary_owner"), amount(.Divisions, "template")
-    amount(.Divisions, "hit_points"), amount(.Divisions, "organisation"), amount(.Divisions, "orders_group")
+    amount(.Divisions, "orders_group"), amount(.Divisions, "hit_points"), amount(.Divisions, "organisation")
 ]
 priv const ROSTER: u64 = 0
 priv const LOGICAL: u64 = 1
 priv const SENDER: u64 = 2
 priv const TEMPLATE: u64 = 3
-priv const HIT_POINTS: u64 = 4
-priv const ORGANISATION: u64 = 5
-priv const ORDERS_GROUP: u64 = 6
+priv const ORDERS_GROUP: u64 = 4
+// Strength and organisation decide the bars only. A deployment without
+// either still has a place, a country and a template.
+priv const REQUIRED_COLUMNS: u64 = ORDERS_GROUP + 1
+priv const HIT_POINTS: u64 = 5
+priv const ORGANISATION: u64 = 6
 
 priv const MOVEMENT_COLUMNS: [AmountColumn; 9] = [
     amount(.DivisionMovement, "target"), amount(.DivisionMovement, "naval_transfer"), amount(.DivisionMovement, "combat_count"), amount(.DivisionMovement, "path_total")
@@ -810,7 +813,7 @@ priv fn Counters.list_seen(mut out: Counters, divisions: map.hour.TableAt, lists
         for at in first..end {
             let row = out.looked[at]
             while out.slots.len() <= row.to_u64() { out.slots.push(NOWHERE) }
-            out.slots[row.to_u64()] = if out.divisions.lacks(DIVISION_COLUMNS.len(), at) { LACKED } else { NOWHERE }
+            out.slots[row.to_u64()] = if out.divisions.lacks(REQUIRED_COLUMNS, at) { LACKED } else { NOWHERE }
             if out.slots[row.to_u64()] == LACKED { continue }
             let id = divisions.key(row.to_u64()).low
             let owner = relations.slot(out.divisions.raw(ROSTER, at).to_u32())
@@ -1018,9 +1021,9 @@ priv fn Counters.weigh(out: Counters, i: u64, at: u64, mut member: Member, mut s
     let most: view Lanes = out.panels.lanes
     let strongest = record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(most.known(MOST_HIT_POINTS, i), most.known(PANEL_HIT_POINTS, i))
     let steadiest = record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(most.known(MOST_ORGANISATION, i), most.known(PANEL_ORGANISATION, i))
-    if strongest is .Some(points) && steadiest is .Some(organisation) {
-        member.hp = map.reads.counters.modified_strength(out.divisions.raw(HIT_POINTS, at), points, lanes.number(STRENGTH_FACTOR, i))
-        member.org = map.reads.counters.share_left(out.divisions.raw(ORGANISATION, at), organisation)
+    if strongest is .Some(points) && steadiest is .Some(organisation) && out.divisions.known(HIT_POINTS, at) is .Some(hp) && out.divisions.known(ORGANISATION, at) is .Some(org) {
+        member.hp = map.reads.counters.modified_strength(hp, points, lanes.number(STRENGTH_FACTOR, i))
+        member.org = map.reads.counters.share_left(org, organisation)
         member.bars = true
     }
 }
@@ -1032,6 +1035,8 @@ priv fn Counters.weigh_again(mut out: Counters, divisions: map.hour.TableAt, sta
     if out.weighs_all {
         out.weak.clear()
         for ward in out.wards { for at in ward.first.to_u64()..ward.first.to_u64() + ward.count.to_u64() { out.weak.push(out.placed[at].row) } }
+        // One that lacked a cell is not among those that were placed, and may have it by now.
+        for row in 0..out.slots.len() { if out.slots[row] == LACKED { out.weak.push(row.to_u32()) } }
     }
     out.weak.sort()
     for at in 0..out.weak.len() {
@@ -1052,7 +1057,7 @@ priv fn Counters.weigh_again(mut out: Counters, divisions: map.hour.TableAt, sta
     out.panels.follow(panels, PANEL_COLUMNS, out.units)?
     for i in 0..out.looked.len() {
         let row = out.looked[i]
-        if out.divisions.lacks(DIVISION_COLUMNS.len(), i) {
+        if out.divisions.lacks(REQUIRED_COLUMNS, i) {
             out.mark(out.roster.province_at(row))
             continue
         }

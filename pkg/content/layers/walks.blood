@@ -7,8 +7,8 @@ namespace content.layers
 pub struct Walks { priv turns: sys.turns.Turns, priv held: std.sync.Mutex<HeldWalks> }
 /// `mounts`: how many are being made. `walked`: how many layers were walked through and how many taken over, for tests.
 /// `shelves`: validated warm shelves shared while concurrent mounts run; cleared as soon as no mount is in flight.
-priv struct HeldWalks { mounts: u64, found: Map<str, LookedThrough>, walked: (u64, u64), shelves: Map<str, ShelfHit>, shelf_hits: (u64, u64) }
-pub fn Walks.new() -> Walks { Walks { turns: sys.turns.Turns.new(), held: std.sync.Mutex.new(HeldWalks { mounts: 0, found: Map.new(), walked: (0, 0), shelves: Map.new(), shelf_hits: (0, 0) }) } }
+priv struct HeldWalks { mounts: u64, found: Vec<(str, LookedThrough)>, walked: (u64, u64), shelves: Vec<(str, ShelfHit)>, shelf_hits: (u64, u64) }
+pub fn Walks.new() -> Walks { Walks { turns: sys.turns.Turns.new(), held: std.sync.Mutex.new(HeldWalks { mounts: 0, found: [], walked: (0, 0), shelves: [], shelf_hits: (0, 0) }) } }
 pub fn Walks.close(move walks: Walks) {
     let Walks { turns, held } = move walks
     turns.close()
@@ -19,9 +19,9 @@ fn Walks.end(walks: Walks) {
     let (left, left_shelves) = walks.held.with { mut held =>
         held.mounts -= 1
         if held.mounts == 0 {
-            (std.mem.replace(mut held.found, Map.new()), std.mem.replace(mut held.shelves, Map.new()))
+            (std.mem.replace(mut held.found, []), std.mem.replace(mut held.shelves, []))
         } else {
-            (Map.new<str, LookedThrough>(), Map.new<str, ShelfHit>())
+            (Vec.new<(str, LookedThrough)>(), Vec.new<(str, ShelfHit)>())
         }
     }
     // Some megabytes, and nobody waits for the lock meanwhile.
@@ -29,22 +29,22 @@ fn Walks.end(walks: Walks) {
 }
 fn Walks.counts(walks: Walks) -> (u64, u64) { walks.held.with { mut held => held.walked } }
 fn Walks.shelf_counts(walks: Walks) -> (u64, u64) { walks.held.with { mut held => held.shelf_hits } }
-priv fn Walks.found(walks: Walks, name: str) -> Option<LookedThrough> {
+priv fn Walks.found(walks: Walks, name: str) -> Option<LookedThrough> needs { sys.files.Native } {
     walks.held.with { mut held =>
-        let there = held.found.get_cloned(name)
+        let there = if held.found.find_index({ one => one.0 == name }) is .Some(at) { Option<LookedThrough>.Some(held.found[at].1.twin()) } else { Option<LookedThrough>.None }
         if there is .Some(_) { held.walked.1 += 1 }
         there
     }
 }
-priv fn Walks.found_shelf(walks: Walks, name: str) -> Option<ShelfHit> {
+priv fn Walks.found_shelf(walks: Walks, name: str) -> Option<ShelfHit> needs { sys.files.Native } {
     walks.held.with { mut held =>
-        let there = held.shelves.get_cloned(name)
+        let there = if held.shelves.find_index({ one => one.0 == name }) is .Some(at) { Option<ShelfHit>.Some(held.shelves[at].1.twin()) } else { Option<ShelfHit>.None }
         if there is .Some(_) { held.shelf_hits.1 += 1 }
         there
     }
 }
 /// Shares validated warm shelf inventories across mounts that run at the same time.
-fn Walks.shelf(walks: Walks, name: str, load: () -> Option<ShelfHit>) -> Option<ShelfHit> {
+fn Walks.shelf(walks: Walks, name: str, load: () -> Option<ShelfHit>) -> Option<ShelfHit> needs { sys.files.Native } {
     let key = std.hash.blake3("shelf\n$name")
     loop {
         if walks.found_shelf(name) is .Some(there) { return .Some(there) }
@@ -55,7 +55,7 @@ fn Walks.shelf(walks: Walks, name: str, load: () -> Option<ShelfHit>) -> Option<
             walks.held.with { mut held =>
                 if own is .Some(hit) {
                     held.shelf_hits.0 += 1
-                    held.shelves.insert(name.clone(), hit.clone())
+                    held.shelves.push((name.clone(), hit.twin()))
                 }
             }
             walks.turns.done(key)
@@ -66,7 +66,7 @@ fn Walks.shelf(walks: Walks, name: str, load: () -> Option<ShelfHit>) -> Option<
     }
 }
 /// `name` says which layer it is and how it is looked through. What failed is no answer for others: the one who walked may have been stopped.
-fn Walks.look(walks: Walks, name: str, walk: () -> LookedThrough) -> LookedThrough {
+fn Walks.look(walks: Walks, name: str, walk: () -> LookedThrough) -> LookedThrough needs { sys.files.Native } {
     let key = std.hash.blake3(name)
     loop {
         if walks.found(name) is .Some(there) { return there }
@@ -77,7 +77,7 @@ fn Walks.look(walks: Walks, name: str, walk: () -> LookedThrough) -> LookedThrou
             let own = walk()
             walks.held.with { mut held =>
                 held.walked.0 += 1
-                if own.found is .Ok(_) { held.found.insert(name.clone(), own.clone()) }
+                if own.found is .Ok(_) { held.found.push((name.clone(), own.twin())) }
             }
             walks.turns.done(key)
             return own

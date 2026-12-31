@@ -53,22 +53,25 @@ priv fn end(mut writer: record.write.Writer, at: u64, table: u64, key: record.fi
 /// `goes_on`: a second run begins in the hour behind the first one, and the battle is still fought there. Of the results' sources it knows nothing yet.
 /// `skips`: that run begins so many hours later, and nobody recorded those between.
 priv fn write_made(path: str, odd: Odd, goes_on: bool = false, skips: i32 = 0) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    write_made_next(path, odd, goes_on, skips, Odd { sources: .Unavailable { reason: 0 }, ..nothing_odd() }, false)?
+}
+priv fn write_made_next(path: str, odd: Odd, goes_on: bool, skips: i32, next_odd: Odd, same_battle: bool) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
     let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
     let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
     defer writer.close()
     let first = writer.begin_run(0, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
-    write_run(mut writer, first, FIRST, if odd.ended { FOUGHT_TO + 1 } else { FOUGHT_TO }, FOUGHT_TO, odd)?
+    write_run(mut writer, first, FIRST, if odd.ended { FOUGHT_TO + 1 } else { FOUGHT_TO }, FOUGHT_TO, odd, FIRST + 1)?
     writer.finish_run(0, [])?
     if goes_on {
         let next = FOUGHT_TO + 1 + skips
         let start = record.file.RunStart { first: next, join: .Some(record.file.Parent { run: 0, hour: FOUGHT_TO + 1, evidence: 0 }), loaded: .Some(next), ..record.file.RunStart.nowhere() }
         let second = writer.begin_run(1, start)?
-        write_run(mut writer, second, next, next, next, Odd { sources: .Unavailable { reason: 0 }, ..nothing_odd() })?
+        write_run(mut writer, second, next, next, next, next_odd, if same_battle { FIRST + 1 } else { next })?
         writer.finish_run(1, [])?
     }
 }
 /// The hours of a run from `from` to `to`. The battle is fought up to `last`.
-priv fn write_run(mut writer: record.write.Writer, at: u64, from: i32, to: i32, last: i32, odd: Odd) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+priv fn write_run(mut writer: record.write.Writer, at: u64, from: i32, to: i32, last: i32, odd: Odd, began: i32) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
     let (sunk_by_attacker, sunk_by_defender) = (facts.kit.NAVAL_BATTLES.field("attacker_sunk"), facts.kit.NAVAL_BATTLES.field("defender_sunk"))
     let links = declared(mut writer, at, facts.kit.COUNTRY_LINKS, [LINK_SLOT])?
     let countries = declared(mut writer, at, facts.kit.COUNTRIES, [COUNTRY_SLOT, COUNTRY_TAG])?
@@ -80,7 +83,6 @@ priv fn write_run(mut writer: record.write.Writer, at: u64, from: i32, to: i32, 
     let lists: Option<u64> = if odd.list is .NoTable { .None } else { .Some(declared(mut writer, at, facts.kit.NAVAL_COMBAT_RESULT_DETAILS, [RESULT_SIDES])?) }
     let sources = declared_sources(mut writer, at)?
     if from > FIRST { writer.runs[at].logs[sources].stand(odd.sources) }
-    let began = std.num.max(from, FIRST + 1)
     for hour in from..=to {
         put(mut writer, at, control, keyed(0, (5 << 32) | AREA), [(CONTROL_FRIENDLY, .Number(300 * naval.setup.SCALE)), (CONTROL_ENEMY, .Number(100 * naval.setup.SCALE))])?
         for (country, slot) in [(1u64, 5i64), (2, 6)] { put(mut writer, at, links, keyed(0, country), [(LINK_SLOT, .Number(slot))])? }
@@ -227,5 +229,21 @@ test "a side without its country, a place that is not known and a last volley be
         assert nowhere.line.area == "Unknown waters" && nowhere.gaps == [NO_PLACE]
         write_made("skipped", nothing_odd(), true, 3)?
         assert list_of("skipped")?.recorded.battle_gaps == [MISSING]
+    }
+}
+
+test "a load-carried battle cut in its first post-load hour uses the prior run's last lit hour for missing ships" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        // Run 0 swaps ship 1 from GER to ENG at hour 12 (count unchanged) and stays whole through hour 13;
+        // Run 1 loads at hour 14 and immediately cuts ship 1. The missing ship must be ENG, not GER.
+        write_made_next("carried-cut", Odd { swaps: true, ..nothing_odd() }, true, 0, Odd { unread: [1], swaps: true, sources: .Unavailable { reason: 0 }, ..nothing_odd() }, true)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = campaign.open.Campaign.of(record.file.Recording.open_runs("carried-cut", .Today, mut unpacker)?, mut unpacker)?
+        defer on.close()
+        on.prepare(needed())?
+        let found = listed(on, 0, FOUGHT_TO + 1)
+        assert found.battles == [BattleKey { combat: COMBAT, first_hour: FIRST + 1 }]
+        assert found.recorded.battle_gaps == ["The recording does not hold all who fought in the last hour of the battle in Sea zone 5521 (Hour 14). Missing are 1 ship of ENG that were there before."]
     }
 }

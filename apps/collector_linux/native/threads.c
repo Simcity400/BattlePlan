@@ -48,6 +48,7 @@ void core_thread_ends(void) {
     }
     atomic_store(asks_of(t), 0);
     atomic_store(&t->inside, 0);
+    atomic_store(&t->in_callback, 0);
     core_own = NULL;
     atomic_store(&t->owned, 0);
 }
@@ -55,7 +56,8 @@ void core_thread_ends(void) {
 int core_sleeps(const Thread *t) {
     char state;
     u64 user, kernel;
-    return system_thread_now(atomic_load(&t->id), &state, &user, &kernel) && state == 'S';
+    if (!system_thread_now(atomic_load(&t->id), &state, &user, &kernel)) return -1;
+    return state == 'S';
 }
 
 void core_help_out(Thread *t) {
@@ -63,7 +65,6 @@ void core_help_out(Thread *t) {
     t->helped = t->wakes;
 }
 int core_gets_on(Thread *t, f64 most_ns) {
-    if (core_sleeps(t)) return 0;
     return !t->helped || (f64)(system_thread_ran(atomic_load(&t->id)) - t->had_run) < most_ns;
 }
 void core_helped_out(void) { for (Thread *t = atomic_load(&core_threads); t; t = t->next) t->helped = NULL; }

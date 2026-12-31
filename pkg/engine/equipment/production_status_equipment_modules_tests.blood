@@ -27,20 +27,23 @@ priv fn ModuleWorld.refresh_without(world: ModuleWorld, withheld: Option<exe.Rva
 }
 priv fn unlocks(country: u32, unlocked: [u32], newest: [u32]) -> ProductionStatusEquipmentModulesUnlocks { ProductionStatusEquipmentModulesUnlocks { country, unlocked: unlocked.to_vec(), newest: newest.to_vec() } }
 
-test "modules are read as words, and again only when a list has moved" {
+test "an unchanged list can have another module or token in it" {
     let world = ModuleWorld.new()
+    let unlocked = world.free
     world.grant(1, ProductionStatusEquipmentModules.UNLOCKED, [0, 1, 2])
     world.grant(1, NEWEST_MODULES, [2])
     let memo = ProductionStatusEquipmentModulesMemo.new()
     assert world.refresh(mut memo).ok() == .Some(true)
     assert memo.countries() == [unlocks(1, [0x4000, 0x4001, 0x4002], [0x4002]), unlocks(2, [], [])]
     assert world.refresh(mut memo).ok() == .Some(false)
+    world.made.word(unlocked, module_at(3))
+    assert world.refresh(mut memo).ok() == .Some(true) && memo.countries()[0].unlocked == [0x4003, 0x4001, 0x4002]
     world.made.half(module_at(2) + 8, 0x9999)
-    assert world.refresh(mut memo).ok() == .Some(false) && memo.countries()[0].unlocked[2] == 0x4002
+    assert world.refresh(mut memo).ok() == .Some(true) && memo.countries()[0].unlocked[2] == 0x9999 && memo.countries()[0].newest == [0x9999]
     world.grant(2, ProductionStatusEquipmentModules.UNLOCKED, [3])
     world.grant(2, NEWEST_MODULES, [3])
     assert world.refresh(mut memo).ok() == .Some(true)
-    assert memo.countries()[0].unlocked[2] == 0x4002 && memo.countries()[1] == unlocks(2, [0x4003], [0x4003])
+    assert memo.countries()[0].unlocked[2] == 0x9999 && memo.countries()[1] == unlocks(2, [0x4003], [0x4003])
     memo.forget()
     assert world.refresh(mut memo).ok() == .Some(true) && memo.countries()[0].unlocked[2] == 0x9999
 }

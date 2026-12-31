@@ -197,3 +197,44 @@ test "every dataset names the tables that it comes from, but for those that come
     assert Dataset.ProductionLines.tables().contains(facts.kit.VARIANT_DEFINITIONS.id)
     assert !Dataset.CampaignClock.tables().contains(facts.kit.VARIANT_DEFINITIONS.id)
 }
+
+test "an answer that a damaged table withholds names the damage, and says nothing of it when the file is whole" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        for is_damaged in [false, true] {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            let extents: Vec<record.file.Extent> = []
+            let .Some(field) = Dataset.ProductionLines.reads().find({ own => own.table == facts.kit.PRODUCTION_LINES.id && own.letter == 'n' }) else { assert false; return }
+            for run in mut on.runs {
+                for table in mut run.directory.tables {
+                    if table.table != .Recorded(200) { continue }
+                    table.table = .Recorded(facts.kit.PRODUCTION_LINES.id)
+                    for column in mut table.columns {
+                        if column.field == .Value(field.column) { column.field = .Value(9) } else if column.field == .Value(0) { column.field = .Value(field.column) }
+                        on.container.sections_of(column, mut extents)
+                    }
+                }
+            }
+            if is_damaged {
+                let bytes = file.clone()
+                extents.sort_by_key { extent => extent.offset }
+                extents.dedup()
+                for extent in extents { bytes[extent.offset] = bytes[extent.offset] ^ 1 }
+                let again = std.sys.Fs.open("r", .Truncate)?
+                defer std.sys.Fs.close_quiet(move again)
+                std.sys.Fs.write_all(again, bytes)?
+            }
+            let ask = Ask { dataset: .ProductionLines, which: .All, at: record.file.RunHour { run: 1, hour: 10_000 }, entry: .Some(0) }
+            let out = Answers.nothing()
+            answers(on, record.hour.Kept.nothing(), [], [Dataset.ProductionLines.begins(1, 0, false, [])], LineFacts.none(""), [ask], mut out)?
+            let .Some(missing) = out.of[0].answer.missing else { assert false; return }
+            if missing.why.contains("The recording is damaged: ") != is_damaged { std.r#test.fail_msg(missing.why) }
+            assert missing.why.starts_with("Countries are not ")
+        }
+    }
+}

@@ -234,33 +234,44 @@ UninstPage custom un.BpConfirmShow un.BpConfirmLeave
   StrCpy $BpRelaunchReplay 0
   StrCpy $BpReplayArguments ""
   StrCpy $BpRelaunchRecorder 0
+  StrCpy $BpRemoveSettings 0
   StrCpy $BpInstalled 0
   StrCpy $BpLogFile ""
   ${GetParameters} $0
-  ${GetOptions} $0 "/P" $1
-  ${IfNot} ${Errors}
-    StrCpy $BpPassiveMode 1
-  ${EndIf}
-  ${GetOptions} $0 "/R" $1
-  ${IfNot} ${Errors}
-    StrCpy $BpRelaunchReplay 1
-    ${GetOptions} $0 "/BATTLEPLANPROFILE" $1
-    ${IfNot} ${Errors}
-      GetFullPathName $1 "$EXEDIR\..\..\.."
-      StrCpy $2 $1 1 -1
-      ${If} $2 == "\"
-        StrCpy $1 "$1."
-      ${EndIf}
-      StrCpy $BpReplayArguments '--data "$1"'
-    ${EndIf}
-  ${EndIf}
-  ${GetOptions} $0 "/BATTLEPLANRECORDER" $1
-  ${IfNot} ${Errors}
-    StrCpy $BpRelaunchRecorder 1
-  ${EndIf}
   ${GetOptions} $0 "/LOG=" $1
   ${IfNot} ${Errors}
     StrCpy $BpLogFile $1
+  ${EndIf}
+  System::Call 'kernel32::GetCommandLineW() p .r1'
+  System::Call 'shell32::CommandLineToArgvW(p r1, *i .r2) p .r3'
+  ${If} $3 P<> 0
+    StrCpy $4 $3
+    ${DoWhile} $2 > 1
+      IntOp $2 $2 - 1
+      IntPtrOp $4 $4 + ${NSIS_PTR_SIZE}
+      System::Call '*$4(w .r5)'
+      StrCpy $6 $5 3
+      ${If} $6 == "_?="
+      ${OrIf} $6 == "/D="
+        ${ExitDo}
+      ${ElseIf} $5 == "/P"
+        StrCpy $BpPassiveMode 1
+      ${ElseIf} $5 == "/R"
+        StrCpy $BpRelaunchReplay 1
+      ${ElseIf} $5 == "/BATTLEPLANPROFILE"
+        GetFullPathName $7 "$EXEDIR\..\..\.."
+        StrCpy $8 $7 1 -1
+        ${If} $8 == "\"
+          StrCpy $7 "$7."
+        ${EndIf}
+        StrCpy $BpReplayArguments '--data "$7"'
+      ${ElseIf} $5 == "/BATTLEPLANRECORDER"
+        StrCpy $BpRelaunchRecorder 1
+      ${ElseIf} $5 == "/REMOVESETTINGS"
+        StrCpy $BpRemoveSettings 1
+      ${EndIf}
+    ${Loop}
+    System::Call 'kernel32::LocalFree(p r3)'
   ${EndIf}
 !macroend
 
@@ -532,7 +543,6 @@ Function un.onInit
   SetShellVarContext current
   SetAutoClose true
   SetRegView 64
-  StrCpy $BpRemoveSettings 0
   !insertmacro BP_PARSE_FLAGS
   !insertmacro BP_HOOK_UN_INIT
 FunctionEnd
@@ -560,6 +570,7 @@ Function un.BpCleanData
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\uninstall-data.ps1" -Local "$LOCALAPPDATA" -Roaming "$APPDATA" -RemoveSettings $BpRemoveSettings'
   Pop $0
   ${If} $0 != 0
+    !insertmacro BP_LOG "Some BattlePlan files couldn't be removed. Close any programs using them and run uninstall again."
     MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "Some BattlePlan files couldn't be removed. Close any programs using them and choose Retry." /SD IDCANCEL IDRETRY retry
     SetErrorLevel 1603
     Abort
@@ -667,6 +678,7 @@ Section "Uninstall"
   !insertmacro BP_HOOK_POSTUNINSTALL
   Goto bp_remove_done
   bp_remove_failed:
+    !insertmacro BP_LOG "Some files in $INSTDIR couldn't be removed. Close programs using them and run uninstall again."
     MessageBox MB_ICONSTOP|MB_OK "Some files in $INSTDIR couldn't be removed. Close programs using them and run uninstall again." /SD IDOK
     SetErrorLevel 1603
     Abort

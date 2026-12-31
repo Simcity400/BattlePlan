@@ -1,0 +1,186 @@
+/// Bringing older recordings to the format of today, one after the other. The work itself is done beside the frames (`publish.live.upgrade`); here is what the user asked for and how far it is.
+namespace settings.library
+
+/// How a recording in the folder stands to this BattlePlan.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Format {
+    UpToDate
+    /// It opens as it is, but this build does not offer to update it.
+    Older
+    /// `bytes`: how large its file is.
+    @game.json.Serde(fields: true) Upgradable(OfSize)
+    /// Made by an early BattlePlan. This one can neither open nor upgrade it.
+    TooOld
+    Newer
+    /// It can't be read, or is no recording. `Entry.unread` says why.
+    Unknown
+}
+@derive(Copy, Eq, game.json.Serde)
+pub struct OfSize { pub bytes: u64 }
+
+@derive(Eq)
+pub struct RunUpgrade { pub token: settings.machine.Token, pub path: settings.paths.Path }
+@derive(Eq)
+pub enum UpgradeEffect { Run(RunUpgrade), Stop(settings.machine.Token) }
+
+/// `ms`: how long it has run.
+@derive(Eq, game.json.Serde)
+pub struct UpgradeTold { pub token: settings.machine.Token, pub done: u64, pub of: u64, pub ms: u64 }
+/// `bytes`: how large the file was.
+@derive(Eq, game.json.Serde)
+pub struct UpgradedFile { pub bytes: u64, pub ms: u64 }
+@derive(Eq, game.json.Serde)
+pub enum UpgradeResult { @game.json.Serde(fields: true) Upgraded(UpgradedFile), Stopped, Failed(str) }
+@derive(Eq, game.json.Serde)
+pub struct UpgradeDone { pub token: settings.machine.Token, pub result: UpgradeResult }
+@derive(Eq, game.json.Serde)
+pub enum UpgradesEvent {
+    /// Each behind those that wait already.
+    Start(Vec<settings.paths.Path>)
+    Cancel(settings.paths.Path)
+    /// Somebody pressed something: what went wrong is no longer said.
+    Seen
+    /// Bytes in a second, as long as this computer has upgraded nothing.
+    @game.json.Serde(skip: true) Guess(u64)
+    @game.json.Serde(fields: true) Told(UpgradeTold)
+    @game.json.Serde(fields: true) Done(UpgradeDone)
+}
+pub fn UpgradesEvent.reply(event: UpgradesEvent) -> Option<settings.machine.Token> {
+    match event { .Told(own) => .Some(own.token), .Done(own) => .Some(own.token), _ => .None }
+}
+
+@derive(Eq)
+pub struct RunningUpgrade { pub path: settings.paths.Path, pub token: settings.machine.Token, pub done: u64 = 0, pub of: u64 = 0, pub ms: u64 = 0, pub is_stopping: bool = false }
+/// From 0 to 1, or nothing while nobody knows.
+pub fn RunningUpgrade.progress(own: RunningUpgrade) -> Option<f32> { if own.of == 0 { .None } else { .Some((own.done.to_f64() / own.of.to_f64()).clamp(0.0, 1.0).to_f32()) } }
+/// Too little is done before that to tell the speed from it.
+priv const TELLS_FROM_MS: u64 = 1_500
+priv const TELLS_FROM_PART: u64 = 50
+/// From its real progress, or nothing as long as that says too little.
+pub fn RunningUpgrade.seconds_left(own: RunningUpgrade) -> Option<u64> {
+    if own.of == 0 || own.ms < TELLS_FROM_MS || own.done < own.of / TELLS_FROM_PART || own.done == 0 { return .None }
+    .Some((own.ms.to_f64() * (own.of - std.num.min(own.done, own.of)).to_f64() / own.done.to_f64() / 1_000.0).ceil().to_u64())
+}
+
+@derive(Eq)
+/// `left`: seconds until it goes by itself.
+pub struct FailedUpgrade { pub path: settings.paths.Path, pub why: str, pub left: f64 = FAILURE_SECONDS }
+const FAILURE_SECONDS: f64 = 10.0
+@derive(Eq)
+pub struct Upgrades {
+    priv running: Option<RunningUpgrade>
+    priv waiting: Vec<settings.paths.Path>
+    priv failed: Vec<FailedUpgrade>
+    /// Those that are done and still stand in the list as they were.
+    priv finished: Vec<settings.paths.Path>
+    priv guess: u64
+    priv mint: settings.machine.Mint
+}
+pub fn Upgrades.new() -> Upgrades { Upgrades { running: .None, waiting: [], failed: [], finished: [], guess: 0, mint: settings.machine.Mint.new() } }
+pub fn Upgrades.running(upgrades: Upgrades) -> Option<view RunningUpgrade> from { upgrades } { if upgrades.running is .Some(own) { .Some(own) } else { .None } }
+pub fn Upgrades.is_running(upgrades: Upgrades, path: settings.paths.Path) -> bool { if upgrades.running is .Some(own) { own.path == path } else { false } }
+pub fn Upgrades.is_waiting(upgrades: Upgrades, path: settings.paths.Path) -> bool { upgrades.waiting.contains(path) }
+/// How many are upgraded now or wait for it.
+pub fn Upgrades.busy(upgrades: Upgrades) -> u64 { upgrades.waiting.len() + (if upgrades.running.is_some() { 1 } else { 0 }) }
+pub fn Upgrades.is_finished(upgrades: Upgrades, path: settings.paths.Path) -> bool { upgrades.finished.contains(path) }
+pub fn Upgrades.why_failed(upgrades: Upgrades, path: settings.paths.Path) -> Option<view str> from { upgrades } {
+    for own in upgrades.failed { if own.path == path { return .Some(own.why) } }
+    .None
+}
+pub fn Upgrades.awaited(upgrades: Upgrades) -> Option<settings.machine.Token> { if upgrades.running is .Some(own) { .Some(own.token) } else { .None } }
+/// Seconds for so many bytes. `known`: what the last one on this computer did in a second. Nothing while nobody can say.
+pub fn Upgrades.seconds_for(upgrades: Upgrades, bytes: u64, known: Option<u64>) -> Option<u64> {
+    let speed = known ?? upgrades.guess
+    if speed == 0 { .None } else { .Some(std.num.max((bytes + speed - 1) / speed, 1)) }
+}
+pub fn Upgrades.has_failed(upgrades: Upgrades) -> bool { !upgrades.failed.is_empty() }
+/// Seconds until the next line about a failure goes.
+pub fn Upgrades.next_forgotten(upgrades: Upgrades) -> Option<f64> {
+    let next: Option<f64> = .None
+    for own in upgrades.failed { if next is .None || own.left < (next ?? 0.0) { next = .Some(own.left) } }
+    next
+}
+/// So many seconds have passed. True: a line has gone.
+pub fn Upgrades.pass(mut upgrades: Upgrades, seconds: f64) -> bool {
+    let before = upgrades.failed.len()
+    for at in 0..before { upgrades.failed[at].left -= seconds }
+    upgrades.failed.retain { own => own.left > 0.0 }
+    upgrades.failed.len() != before
+}
+/// The list has been read again, so it says itself how each file stands.
+pub fn Upgrades.forget_finished(mut upgrades: Upgrades) { upgrades.finished.clear() }
+/// Somebody opens it instead.
+pub fn Upgrades.leave_out(mut upgrades: Upgrades, path: settings.paths.Path) { upgrades.waiting.retain { own => own != path } }
+
+priv fn Upgrades.next(mut upgrades: Upgrades) -> Vec<UpgradeEffect> {
+    if upgrades.running.is_some() || upgrades.waiting.is_empty() { return [] }
+    let path = upgrades.waiting[0].clone()
+    upgrades.waiting = upgrades.waiting.view_of()[1..].to_vec()
+    let token = upgrades.mint.next()
+    upgrades.running = .Some(RunningUpgrade { path: path.clone(), token })
+    [.Run(RunUpgrade { token, path })]
+}
+pub fn Upgrades.step(mut upgrades: Upgrades, event: UpgradesEvent) -> Vec<UpgradeEffect> fails { settings.machine.Undone } {
+    if event.reply() is .Some(token) { settings.machine.check_awaited(token, upgrades.awaited())? }
+    match event {
+        .Start(paths) => {
+            let before = upgrades.waiting.len()
+            for path in paths {
+                if upgrades.is_running(path) || upgrades.is_waiting(path) { continue }
+                upgrades.failed.retain { own => own.path != path }
+                upgrades.waiting.push(path.clone())
+            }
+            if upgrades.waiting.len() == before { fail .Unchanged }
+            upgrades.next()
+        }
+        .Cancel(path) => {
+            if upgrades.is_waiting(path) {
+                upgrades.leave_out(path)
+                return []
+            }
+            let .Some(own) = upgrades.running.clone() else { fail .NotNow }
+            if own.path != path { fail .NotNow }
+            if own.is_stopping { fail .Unchanged }
+            upgrades.running = .Some(RunningUpgrade { is_stopping: true, ..own.clone() })
+            [.Stop(own.token)]
+        }
+        .Seen => {
+            if upgrades.failed.is_empty() { fail .Unchanged }
+            upgrades.failed.clear()
+            []
+        }
+        .Guess(speed) => {
+            if upgrades.guess == speed { fail .Unchanged }
+            upgrades.guess = speed
+            []
+        }
+        .Told(told) => {
+            let .Some(own) = upgrades.running.clone() else { fail .NotNow }
+            upgrades.running = .Some(RunningUpgrade { done: told.done, of: told.of, ms: told.ms, ..own })
+            []
+        }
+        .Done(done) => {
+            let .Some(own) = upgrades.running.clone() else { fail .NotNow }
+            upgrades.running = .None
+            match done.result {
+                .Upgraded(_) => upgrades.finished.push(own.path.clone())
+                .Stopped => {}
+                .Failed(why) => upgrades.failed.push(FailedUpgrade { path: own.path.clone(), why: why.clone() })
+            }
+            upgrades.next()
+        }
+    }
+}
+/// A short run says more about opening files than about the speed.
+priv const TEACHES_FROM_MS: u64 = 2_000
+/// Bytes in a second, for the next estimate.
+pub fn UpgradedFile.speed(file: UpgradedFile) -> Option<u64> { if file.ms < TEACHES_FROM_MS || file.bytes == 0 { .None } else { .Some(std.num.max(file.bytes * 1_000 / file.ms, 1)) } }
+
+/// `~25 s`: no finer than an estimate is.
+pub fn about_words(seconds: u64) -> str {
+    if seconds < 55 { return "~${std.num.max((seconds + 4) / 5 * 5, 5)} s" }
+    let minutes = std.num.max((seconds + 30) / 60, 1)
+    if minutes < 90 { "~$minutes min" } else { "~${(minutes + 30) / 60} h" }
+}
+/// `12 s`, for a row.
+pub fn left_words(seconds: u64) -> str { if seconds < 60 { "${std.num.max(seconds, 1)} s" } else { "${(seconds + 59) / 60} min" } }

@@ -148,6 +148,26 @@ test "map question: a list of raid targets, open or clicked, has all targets of 
             arrives(mut live, ticket, asked, 1_011)
             assert live.has_list() && live.details[0].at.hour == 1_011 && !live.awaits_offers()
 
+            // The definitions arrive without moving the clock. A late answer based on the old files cannot take the new one's place.
+            let late = live.ticket(.Raid)
+            let old_window = live.ticket(.Window(0))
+            live.ask_designs_anew()
+            assert !live.has_list() && !live.wants_ticket(old_window)
+            let fresh = open_list(mut live, source)
+            assert fresh.1 == 9 && fresh.2 == 1_011
+            arrives(mut live, late, asked, 1_011)
+            assert !live.has_list()
+            arrives(mut live, fresh.0, asked, 1_011)
+            assert live.has_list() && open_list(mut live, source) == (0, 0, 0)
+
+            // A new state of the recording can replace the targets even at the same hour.
+            live.has_grown(.None)
+            live.view_[0].scripts.offers = offers(1_011, 15)
+            let changed = open_list(mut live, source)
+            assert !live.has_list() && changed.1 == 15
+            arrives(mut live, changed.0, asked, 1_011)
+            assert live.has_list()
+
             // Nothing may be struck there for an hour: the list goes with its icon and comes back with it.
             look_at(mut live, 1_012, recording)
             live.view_[0].scripts.offers = offers(1_012, 0)

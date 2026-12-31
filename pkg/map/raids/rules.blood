@@ -14,6 +14,10 @@ struct RaidHour {
     given: script.triggers.Given
     /// The tables that no script asks for, and `Raids` with all its columns.
     frame: view record.derive.Frame
+    /// Whether the frame has who controls each state, and the world its states only when a script looks at them.
+    is_lean: bool = false
+    /// The countries as models are chosen by them, from whoever keeps them over the hours in which they stand.
+    models: Option<view Vec<record.derive.names.ModelCountry>> = .None
 }
 
 /// The game's steps of a raid.
@@ -124,7 +128,17 @@ priv fn RaidHour.holder_of_province(hour: RaidHour, province: u32) -> u32 fails 
     let .Some(row) = hour.province_row(province) else { fail refused("raid target province $province is absent") }
     row.controller
 }
+/// Who controls the state by its one column. A cell without a value is nobody's word: 0 would say that the state is nobody's.
+fn controller_in(frame: record.derive.Frame, state: u32) -> u32 fails { content.Refused } {
+    let .Some(spot) = frame.spot(.States, record.file.Key { high: 0, low: state.to_u64() }) else { fail refused("raid target state $state is absent") }
+    if spot.state(CONTROLLER) != .Value { fail refused("raid target state $state is absent") }
+    spot.number(CONTROLLER).to_u32()
+}
+priv const CONTROLLER: u64 = record.derive.column_at(.States, "controller")
 priv fn RaidHour.holder_of_state(hour: RaidHour, state: u32) -> u32 fails { content.Refused } {
+    if hour.is_lean {
+        return controller_in(hour.frame, state)?
+    }
     let .Some(row) = hour.state_row(state) else { fail refused("raid target state $state is absent") }
     row.controller
 }
@@ -373,6 +387,11 @@ struct RaidWay {
     why: Option<str>
 }
 fn RaidWays.new() -> RaidWays { RaidWays { rows: [], places: Map.new() } }
+/// Lets go of those that came behind the first `count`.
+fn RaidWays.forget(mut found: RaidWays, count: u64) {
+    for at in count..found.rows.len() { let _ = found.places.remove(found.rows[at].asked) }
+    found.rows.truncate(count)
+}
 /// The place of a way that somebody else has searched.
 fn RaidWays.take(mut found: RaidWays, way: RaidWay) -> u32 {
     if found.places.get_cloned(way.asked) is .Some(known) { return known }

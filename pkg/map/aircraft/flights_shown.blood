@@ -42,12 +42,6 @@ struct LaidScene {
     planes: Vec<Plane>
 }
 
-/// What the model worker needs to measure a scene's paths. It borrows no part of the view.
-@derive(Copy)
-pub struct FlightAsk { at: u64, sortie: Sortie, models: [Option<u32>; 2], generation: u64 }
-struct MeasuredScene { ask: FlightAsk, laid: LaidScene }
-pub struct FlightRead { scenes: Vec<MeasuredScene> = [], ways: Vec<Way> = [] }
-
 /// Which round a scene is in, and since when on the clock of all scenes.
 @derive(Copy)
 struct Round { start: f32 = 0.0f32, cycle: u32 = 0, is_running: bool = false }
@@ -92,8 +86,6 @@ pub struct FlightsShown {
     pub clocks: map.models.Clocks = map.models.Clocks {}
     priv scenes: Vec<SceneShown> = []
     priv ways: Ways = Ways {}
-    priv generation: u64 = 0
-    pub pending: Vec<FlightAsk> = []
     priv launches: Vec<LaunchShown> = []
     /// `Flights.targets` of the hour that `launches` are of: their stretches mean no other list.
     priv targets: Vec<Option<map.models.Impact>> = []
@@ -128,7 +120,6 @@ priv fn sortie_mark(sortie: Sortie) -> u64 {
 /// Takes another hour. A scene that is the same as before flies on where it is (Rust: `carry_presentation`). `jumps` = true for every step of
 /// a drag, seek and single picture: then all begin at the moment that `advance` names. No way is laid out here: under 50 us.
 pub fn FlightsShown.take(mut shown: FlightsShown, flights: Flights, stock: map.units.Stock, jumps: bool) {
-    shown.pending.clear()
     // Models keep their places in a stock, so nothing depends on it here.
     let _ = stock.version
     let before = std.mem.replace(mut shown.scenes, Vec.with_capacity(flights.sorties.len()))
@@ -202,8 +193,6 @@ priv fn FlightsShown.begin_anew(mut shown: FlightsShown) {
 /// Everything begins anew: another recording, or a jump back.
 pub fn FlightsShown.restart(mut shown: FlightsShown) {
     // Another recording has other models under the same numbers.
-    shown.generation += 1
-    shown.pending.clear()
     shown.ways = Ways {}
     for own in mut shown.scenes {
         own.laid.clear()
@@ -364,38 +353,21 @@ priv fn LaidScene.bind_models(mut laid: LaidScene, library: map.models.Library, 
     }
 }
 
-pub fn measure_flights(asks: [FlightAsk], aircraft: Aircraft, heights: map.base.HeightField) -> FlightRead needs { sys.maths.C, std.tasks.Tasks } {
-    let .Ok(rules) = aircraft.rules else { return FlightRead {} }
-    paths_for(asks, aircraft.scenes, heights, rules)
+/// Lays a scene out in the picture that sees its ground first: until 30 December 2026 a job did that, and the first picture of every hour was without its planes.
+priv fn FlightsShown.lay(mut shown: FlightsShown, at: u64, models: [Option<u32>; 2], scene: Scene, stock: map.units.Stock, rules: FlightDefines, heights: map.base.HeightField) needs { sys.maths.C } {
+    let sortie = shown.scenes[at].sortie
+    let laid = shown.ways.lay_out(sortie, scene, models, rules, heights)
+    laid.bind_models(stock.library, scene, rules)
+    shown.scenes[at].bounds = laid.reach(sortie, scene, stock.library, shown.ways.held)
+    shown.scenes[at].laid.push(move laid)
 }
-fn paths_for(asks: [FlightAsk], scenes: [Scene], heights: map.base.HeightField, rules: FlightDefines) -> FlightRead needs { sys.maths.C, std.tasks.Tasks } {
-    let ways = Ways {}
-    let measured: Vec<MeasuredScene> = []
-    for ask in asks {
-        let scene: view Scene = scenes[ask.sortie.scene.to_u64()]
-        measured.push(MeasuredScene { ask, laid: lay_scene(ask.sortie, scene, ask.models, rules, mut ways) })
-    }
-    std.tasks.par_for_chunks_mut(mut ways.held, 1) { _, mut part => part[0].measure(heights) }
-    for item in mut measured { item.laid.time_flights(scenes[item.ask.sortie.scene.to_u64()], ways.held) }
-    FlightRead { scenes: measured, ways: move ways.held }
-}
-
-/// A delivery can cross a seek or another recording. Only an equal sortie with the same models may take it.
-pub fn FlightsShown.receive(mut shown: FlightsShown, move read: FlightRead, aircraft: Aircraft, stock: map.units.Stock) {
-    let .Ok(rules) = aircraft.rules else { return }
-    let FlightRead { scenes, ways } = move read
-    let places = Vec.filled(ways.len(), std.u64.MAX)
-    for answer in move scenes {
-        let MeasuredScene { ask, laid } = move answer
-        if ask.generation != shown.generation || ask.at >= shown.scenes.len() || shown.scenes[ask.at].sortie != ask.sortie { continue }
-        if !shown.scenes[ask.at].laid.is_empty() || ask.sortie.models(stock) != .Some(ask.models) { continue }
-        let scene: view Scene = aircraft.scenes[ask.sortie.scene.to_u64()]
-        laid.bind_models(stock.library, scene, rules)
-        laid.take_ways(mut shown.ways, mut ways, mut places)
-        shown.scenes[ask.at].bounds = laid.reach(ask.sortie, scene, stock.library, shown.ways.held)
-        shown.scenes[ask.at].laid.push(move laid)
-    }
-    shown.pending.clear()
+/// Measures the ways that no other scene has.
+fn Ways.lay_out(mut ways: Ways, sortie: Sortie, scene: Scene, models: [Option<u32>; 2], rules: FlightDefines, heights: map.base.HeightField) -> LaidScene needs { sys.maths.C } {
+    let first = ways.held.len()
+    let laid = lay_scene(sortie, scene, models, rules, mut ways)
+    for way in first..ways.held.len() { ways.held[way].measure(heights) }
+    laid.time_flights(scene, ways.held)
+    laid
 }
 
 /// Which models the sides of a scene have. None while one of them is still to be fetched.
@@ -413,13 +385,13 @@ fn Scene.has_falling(scene: Scene, models: [Option<u32>; 2]) -> bool {
 }
 
 /// No path work until the models are known and the camera can see the scene, or one of its planes comes down.
-priv fn SceneShown.wants(mut own: SceneShown, scene: Scene, given: FlyGiven, eyes: map.models.Eyes, is_shown: bool) -> Option<[Option<u32>; 2]> {
-    let .Some(models) = own.sortie.models(given.stock) else { return .None }
-    let library: view map.models.Library = given.stock.library
+priv fn SceneShown.wants(mut own: SceneShown, scene: Scene, stock: map.units.Stock, ways: WayRules, eyes: map.models.Eyes, is_shown: bool) -> Option<[Option<u32>; 2]> {
+    let .Some(models) = own.sortie.models(stock) else { return .None }
+    let library: view map.models.Library = stock.library
     if !own.is_measured {
         let radius: f32 = 0.0f32
         for model in models { if model is .Some(at) { radius = radius.max(library.models[at.to_u64()].radius) } }
-        own.bounds = reach_of(own.sortie, scene.reach, scene.top, scene.tail, radius, given.rules.ways)
+        own.bounds = reach_of(own.sortie, scene.reach, scene.top, scene.tail, radius, ways)
         own.has_falling = scene.has_falling(models)
         own.is_measured = true
     }
@@ -548,7 +520,7 @@ fn put_requests(requests: [map.models.Request], entry: Option<f32>, library: map
 }
 
 /// Moves the planes on to `time`, the clock of the pictures, and places those in view in `crowd`; it calls `Crowd.animate` itself. The way of a
-/// scene is requested when the camera first sees its ground and stays as long as the scene. `graphics` says which
+/// scene is laid out when the camera first sees its ground and stays as long as the scene. `graphics` says which
 /// missions a person wants to see. Limit: 0.2 ms for 100 planes in view.
 pub fn FlightsShown.advance(mut shown: FlightsShown, flights: Flights, aircraft: Aircraft, stock: map.units.Stock, camera: map.base.Camera, size: [u32; 2], copies: [f32], time: f32, graphics: content.settings.map_display.MapGraphics, heights: map.base.HeightField) needs { sys.maths.C } {
     let _ = flights
@@ -567,19 +539,18 @@ pub fn FlightsShown.advance(mut shown: FlightsShown, flights: Flights, aircraft:
     room.hidden.clear()
     room.clocks.rows.clear()
     room.clocks.requests.clear()
-    shown.pending.clear()
     if aircraft.rules is .Ok(rules) {
         let contact: Option<GroundContact> = if aircraft.ground is .Ok(own) { .Some(own) } else { .None }
+        for at in 0..shown.scenes.len() {
+            if !shown.scenes[at].laid.is_empty() { continue }
+            let scene: view Scene = aircraft.scenes[shown.scenes[at].sortie.scene.to_u64()]
+            if shown.scenes[at].wants(scene, stock, rules.ways, eyes, graphics.air_mission(shown.scenes[at].sortie.mission)) is .Some(models) { shown.lay(at, models, scene, stock, rules, heights) }
+        }
         let given = FlyGiven { rules, stock, heights, paths: shown.ways.held, contact, time, frames }
         for at in 0..shown.scenes.len() {
             let is_shown = graphics.air_mission(shown.scenes[at].sortie.mission)
             let scene: view Scene = aircraft.scenes[shown.scenes[at].sortie.scene.to_u64()]
-            if shown.scenes[at].laid.is_empty() {
-                if shown.scenes[at].wants(scene, given, eyes, is_shown) is .Some(models) {
-                    shown.pending.push(FlightAsk { at, sortie: shown.scenes[at].sortie, models, generation: shown.generation })
-                }
-                continue
-            }
+            if shown.scenes[at].laid.is_empty() { continue }
             shown.scenes[at].fly(scene, given, eyes, is_shown, shown.picture, shown.crowd, mut shown.finished, mut room)
         }
     }

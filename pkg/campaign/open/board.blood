@@ -408,7 +408,7 @@ priv fn Board.stands(board: Board, campaign: Campaign, line: u64) -> bool {
     for at in 0..all.rows.len() { if campaign.readiness_of_rows(line, all.rows[at]) != board.rows[at].ready { return false } }
     for at in 0..all.lines.len() { if campaign.readiness_beside_chart(line, all.lines[at], board.given, id, hour) != board.lines[at].ready { return false } }
     for at in 0..all.pages.len() { if campaign.readiness_beside_page(line, all.pages[at], board.given, id, hour) != board.pages[at].ready { return false } }
-    for at in 0..all.spans.len() { if campaign.readiness_of_spans(line, all.spans[at]) != board.spans[at].ready { return false } }
+    for at in 0..all.spans.len() { if campaign.readiness_beside_spans(line, all.spans[at], board.given) != board.spans[at].ready { return false } }
     for at in 0..board.widgets.len() {
         let own: view Widget = board.widgets[at]
         if own.shown.body is .Loading { .. } | .UpdatingAnalytics { .. } && own.shown.body != campaign.being_made(own.ask.questions, board.is_making(at)) { return false }
@@ -423,6 +423,12 @@ priv fn Campaign.readiness_beside_chart(campaign: Campaign, line: u64, question:
 priv fn Campaign.readiness_beside_page(campaign: Campaign, line: u64, question: facts.all.PageQuestion, given: facts.all.Answers, id: u64, hour: i32) -> Readiness {
     let ready = campaign.readiness_of_page(line, question)
     if ready is .Making && !campaign.wants.lacking.contains(question.dataset) && given.has_page(question, id, question.hour ?? hour) { .Ready } else { ready }
+}
+/// To put a history over a line together can take a second in a long campaign. Where a piece beside the frames does it, a widget that has none of this line yet waits for that; one that has goes on with it.
+priv fn Campaign.readiness_beside_spans(campaign: Campaign, line: u64, question: facts.all.SpansQuestion, given: facts.all.Answers) -> Readiness {
+    let ready = campaign.readiness_of_spans(line, question)
+    if !(ready is .Ready) || line >= campaign.lines.len() || line != campaign.first_line() || !campaign.lacks_history(question.dataset) || !campaign.wanted_in_sight().contains(question.dataset) { return ready }
+    if given.has_history(question.dataset, campaign.lines[line].id) { ready } else { .Making }
 }
 /// Whether nothing would come out otherwise than at the last turn.
 priv fn Board.rests(board: Board, now: PageHour) -> bool {
@@ -455,7 +461,7 @@ priv fn Board.plan(mut board: Board, campaign: Campaign, line: u64, hour: i32) n
     let of_rows: Vec<Readiness> = [campaign.readiness_of_rows(line, own) for own in all.rows]
     let of_lines: Vec<Readiness> = [campaign.readiness_beside_chart(line, own, board.given, line_id, hour) for own in all.lines]
     let of_pages: Vec<Readiness> = [campaign.readiness_beside_page(line, own, board.given, line_id, hour) for own in all.pages]
-    let of_spans: Vec<Readiness> = [campaign.readiness_of_spans(line, own) for own in all.spans]
+    let of_spans: Vec<Readiness> = [campaign.readiness_beside_spans(line, own, board.given) for own in all.spans]
     let row_hours: Vec<Option<i32>> = [own.hour for own in all.rows]
     let line_hours: Vec<Option<i32>> = [own.hour for own in all.lines]
     let page_hours: Vec<Option<i32>> = [own.hour for own in all.pages]
@@ -477,7 +483,7 @@ priv fn Board.plan(mut board: Board, campaign: Campaign, line: u64, hour: i32) n
     for at in 0..board.lines.len() { board.lines[at].dataset = .Some(all.lines[at].dataset); board.lines[at].told = campaign.told_with(all.lines[at].dataset) }
     for at in 0..board.pages.len() { board.pages[at].dataset = .Some(all.pages[at].dataset); board.pages[at].told = campaign.told_with(all.pages[at].dataset) }
     for at in 0..board.spans.len() { board.spans[at].dataset = .Some(all.spans[at].dataset); board.spans[at].told = campaign.told_with(all.spans[at].dataset) }
-    for at in 0..board.lines.len() { if board.lines[at].fault is .None && all.lines[at].dataset.over_time(all.lines[at].lists, .All) is .Never { board.lines[at].fault = .Some(not_over_time(all.lines[at].dataset)) } }
+    for at in 0..board.lines.len() { if board.lines[at].fault is .None && !all.lines[at].dataset.has_lines(all.lines[at].lists) { board.lines[at].fault = .Some(not_over_time(all.lines[at].dataset)) } }
     for at in 0..slots.len() {
         let own: view facts.all.Places = slots[at]
         board.widgets[at].places = facts.all.Places {

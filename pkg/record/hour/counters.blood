@@ -3,6 +3,8 @@
 namespace record.hour
 
 const CLOCK: record.file.TableId = record.file.TableId.Recorded(0)
+/// The column of the clock that holds the load mark (`play_session_started_at`).
+const LOAD_SIGNAL_COLUMN: u16 = 2
 /// The columns of the clock that hold them: from `debug_current_ref_id` to `multiplayer_random_count`.
 const FIRST_COUNTER: u16 = 5
 const COUNTERS: u16 = 13
@@ -124,4 +126,30 @@ priv fn read_counters(container: record.file.Container, run: record.file.Run, ho
         if cells.states[row] == .Value && cells.numbers[row] != std.i64.MIN { counters.held[i - 1] = .Some(cells.numbers[row].to_u32()) }
     }
     .Some(counters)
+}
+
+/// The non-zero load mark (`play_session_started_at`) of a run's clock at `hour`, or none if absent or damaged.
+pub fn load_signal_of(container: record.file.Container, run: record.file.Run, hour: i32, mut unpacker: record.file.Unpacker) -> Option<i64> needs { record.file.Reading } fails { record.file.Refused } {
+    let walker = container.walker()
+    defer walker.close()
+    match (try read_load_signal(container, run, hour, mut walker, mut unpacker)) {
+        .Ok(signal) => signal
+        .Err(why) => if why.is_damage() { .None } else { fail why.clone() }
+    }
+}
+
+priv fn read_load_signal(container: record.file.Container, run: record.file.Run, hour: i32, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> Option<i64> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(clock) = run.directory.table(CLOCK) else { return .None }
+    if hour < run.directory.first || hour > run.directory.through { return .None }
+    let (.Some(alive_col), .Some(val_col)) = (clock.column(.Alive), clock.column(.Value(LOAD_SIGNAL_COLUMN))) else { return .None }
+    let (.Some(alive_place), .Some(val_place)) = (container.epoch_at(alive_col, run.directory.first, hour, mut unpacker)?, container.epoch_at(val_col, run.directory.first, hour, mut unpacker)?) else { return .None }
+    let later: Vec<record.file.Extent> = []
+    for part in record.file.parts_due(alive_place.parts, hour)[1..] { later.push(part.section.extent) }
+    for part in record.file.parts_due(val_place.parts, hour)[1..] { later.push(part.section.extent) }
+    let sections = container.sections(later, mut unpacker)
+    let alive_cells = walker.cells(container, alive_place, sections, hour, record.file.Chunks.for_rows(clock.rows()))?
+    let .Some(row) = alive_cells.states.find_index({ state => state == .Value }) else { return .None }
+    let val_cells = walker.cells(container, val_place, sections, hour, record.file.Chunks.for_rows(clock.rows()))?
+    if row >= val_cells.len() || val_cells.kind == .Bytes || val_cells.states[row] != .Value || val_cells.numbers[row] == std.i64.MIN { return .None }
+    record.records.load_marker(val_cells.numbers[row])
 }

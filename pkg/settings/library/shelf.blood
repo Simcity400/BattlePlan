@@ -3,7 +3,7 @@ namespace settings.library
 
 /// A recording in the folder. `id` is empty until the head of the file has been read, `unread` says why it can't be.
 @derive(Eq, game.json.Serde)
-pub struct Entry { pub id: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub name: str, @game.json.Serde(default: true) pub unread: Option<str> }
+pub struct Entry { pub id: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub name: str, @game.json.Serde(default: true) pub unread: Option<str>, @game.json.Serde(default: true) pub format: Format = .UpToDate }
 
 priv const NO_SLOT: u32 = 0xffff_ffff
 

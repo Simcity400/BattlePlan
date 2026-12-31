@@ -29,6 +29,8 @@ COLLECTOR_INLINE HANDLE ours(void) {
 }
 extern uint32_t core_heap_enters(void);
 extern void core_heap_leaves(uint32_t own);
+extern void core_side_waits(void);
+extern void core_side_waited(void);
 extern void core_reading_refused(uint64_t bytes);
 static void *take_from(HANDLE from, DWORD how, void *old, size_t size) {
     uint32_t own = core_heap_enters();
@@ -109,12 +111,18 @@ void core_heap_hour(void) {
         for (Kept *next; old; old = next) { next = old->next; atomic_fetch_sub(&kept_bytes, size_on(shelf)); give(old); }
     }
 }
+static void wait_for(SRWLOCK *lock) {
+    if (TryAcquireSRWLockExclusive(lock)) return;
+    core_side_waits();
+    AcquireSRWLockExclusive(lock);
+    core_side_waited();
+}
 static void empty_shelves(void) {
     static SRWLOCK one_at_a_time = SRWLOCK_INIT;
     HANDLE to = ours();
-    AcquireSRWLockExclusive(&one_at_a_time);
+    wait_for(&one_at_a_time);
     for (uint32_t shelf = 0; shelf < SHELVES; shelf++) {
-        AcquireSRWLockExclusive(&shelves[shelf].lock);
+        wait_for(&shelves[shelf].lock);
         Kept *block = shelves[shelf].first;
         shelves[shelf].first = NULL;
         ReleaseSRWLockExclusive(&shelves[shelf].lock);
@@ -182,7 +190,7 @@ static void *reserve_in(void *at, size_t size, DWORD type, DWORD protect) {
 void *WINAPI reserve(void *at, size_t size, DWORD type, DWORD protect) __asm__("VirtualAlloc");
 void *WINAPI reserve(void *at, size_t size, DWORD type, DWORD protect) {
     Reservation *entry = NULL;
-    if (type & MEM_RESERVE && !(entry = take(0, NULL, sizeof *entry))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    if (type & MEM_RESERVE && !(entry = got(take(0, NULL, sizeof *entry), sizeof *entry))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     void *base = reserve_in(at, size, type, protect);
     if (!entry) return base;
     if (!base) { DWORD why = GetLastError(); give(entry); SetLastError(why); return NULL; }

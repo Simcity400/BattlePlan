@@ -1,0 +1,120 @@
+namespace app.turn
+
+/// A recording that has ended. `older_file` puts another format into its head: 6 to 8 read the same.
+priv fn ended_file(path: str) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: 60_000, branch: .Some(1), ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(at, record.write.table_of(.Recorded(3), .State, [(.Alive, .Number, 2)]))?
+    writer.runs[at].states[0].stand(.Complete)
+    for hour in 0..20i32 { writer.end_hour(at, 60_000 + hour)? }
+    writer.finish_run(0, [])?
+    writer.commit()?
+}
+priv fn older_file(path: str, format: u32) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError } {
+    ended_file(path)?
+    let bytes = std.sys.Fs.read(path)?
+    bytes[8] = format.to_u8()
+    std.sys.Fs.write(path, bytes)?
+}
+/// Without the lock for the folder's names, which stays there, hidden, where an upgrade needs it.
+priv fn files_in(folder: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { [entry.name.clone() for entry in std.sys.Fs.list(folder)? if entry.name != "recording-names.lock"].len() }
+priv fn standing_in(path: str) -> Option<record.file.FormatStanding> needs { record.file.Reading } { record.file.standing(path) }
+
+test "an older recording is upgraded in place with its date, and nothing is left beside it" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("upgrade")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let path = "${room.path()}/old.battleplan"
+        older_file(path, 7)?
+        let date = std.sys.Fs.stat(path)?.modified
+        assert standing_in(path) == .Some(.Older { format: 7 })
+        if !record.write.UPGRADE_RECORDINGS {
+            let before = std.sys.Fs.read(path)?
+            let (refused, ms) = upgrade_telling(path, { => false }, { _, _, _ => assert false })
+            assert refused is .Err(.Failed { why }) && why.contains("disabled") && ms == 0
+            assert std.sys.Fs.read(path)? == before && files_in(room.path())? == 1
+        }
+        let (done, _) = upgrade_now(path, { => false }, { _done, _of, _ms => })
+        assert done.is_ok() && standing_in(path) == .Some(.UpToDate) && std.sys.Fs.stat(path)?.modified == date
+        assert files_in(room.path())? == 1
+    } }
+}
+test "a recording that somebody writes, or an upgrade that is stopped, leaves the file byte for byte as it was" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("upgrade")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let path = "${room.path()}/old.battleplan"
+        older_file(path, 7)?
+        let before = std.sys.Fs.read(path)?
+        let (told, stop) = (record.write.Progress.new(), record.write.Stop.new())
+        stop.ask()
+        assert (try publish.live.upgrade(path, told, stop, { => false })) is .Err(.Stopped)
+        // A cancel that comes before the start is heard, however small the file is.
+        let (cancelled, _) = upgrade_now(path, { => true }, { _done, _of, _ms => })
+        assert cancelled is .Err(.Stopped)
+        if move (try sys.opened.write_alone(path, .Existing)) is .Ok(held) {
+            let refused = try publish.live.upgrade(path, record.write.Progress.new(), record.write.Stop.new(), { => false })
+            assert refused is .Err(.InUse)
+            std.sys.Fs.close_quiet(move held)
+        } else { assert false }
+        assert std.sys.Fs.read(path)? == before && files_in(room.path())? == 1
+    } }
+}
+/// Counts what is read and written, and asks for the end at the call `at`.
+priv layer AsksAt(stop: view record.write.Stop, calls: view std.sync.Atomic<u64>, at: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, from: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if calls.fetch_add(1, .AcqRel) == at { stop.ask() }
+        std.sys.Fs.read_at(fd, from, count, mut into)?
+    }
+    fn write_at(fd: std.os.Fd, from: u64, given: [u8]) -> u64 fails { std.sys.IoError } {
+        if calls.fetch_add(1, .AcqRel) == at { stop.ask() }
+        std.sys.Fs.write_at(fd, from, given)?
+    }
+    ..
+}
+test "whenever the end is asked for, it is either the old file byte for byte and stopped, or a whole new one and updated" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("upgrade")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let path = "${room.path()}/old.battleplan"
+        older_file(path, 7)?
+        let before = std.sys.Fs.read(path)?
+        let (stopped, updated) = (0u64, 0u64)
+        // Once it is let go to its end, and that says how many calls there are. Then the end is asked for at sixty of them.
+        let most = std.u64.MAX
+        for step in 0..=60u64 {
+            std.sys.Fs.write(path, before)?
+            let (told, stop, calls) = (record.write.Progress.new(), record.write.Stop.new(), std.sync.Atomic.new(0u64))
+            let done = provide { AsksAt(stop, calls, if step == 0 { most } else { most * (step - 1) / 60 }) } { try publish.live.upgrade(path, told, stop, { => false }) }
+            if step == 0 { most = calls.load(.Acquire) }
+            let is_same = std.sys.Fs.read(path)? == before
+            match done {
+                .Ok(_) => { updated += 1; assert !is_same && standing_in(path) == .Some(.UpToDate) }
+                .Err(why) => { stopped += 1; assert why is .Stopped && is_same }
+            }
+            assert files_in(room.path())? == 1
+        }
+        // Both sides of the last step were met, or this says nothing.
+        assert stopped > 0 && updated > 0
+    } }
+}
+test "the list says how each file stands, and one of an early format is among those that can't be read" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } { provide { std.sys.SystemFs } {
+        let room = std.r#test.TempDir.with_prefix("upgrade")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        for (name, format) in [("a", 7u32), ("b", 4u32), ("c", 200u32)] { older_file("${room.path()}/$name.battleplan", format)? }
+        let .Ok(found) = try recordings_in(room.path()) else { assert false; return }
+        assert found.len() == 3 && found[2].format is .Newer
+        if record.write.UPGRADE_RECORDINGS { assert found[0].format is .Upgradable(_) } else { assert found[0].format is .Older }
+        // This fixture writes no session. Its missing campaign is independent of the update offer.
+        assert found[0].unread == .Some(campaign.open.NotStarted.Nameless.text())
+        assert found[1].format is .TooOld && found[1].unread is .Some(why) && why.contains("older BattlePlan")
+    } }
+}
+test "a cancel says nothing, and what the user can do something about is said in a line of the sidebar" {
+    assert why_not_upgraded(.Stopped) is .None
+    let reasons: Vec<publish.live.NotUpgraded> = [.NoRoom { needed: 285_000_000, free: 1 }, .InUse, .Changed, .ReadOnly, .Unfinished]
+    let said: Vec<str> = [why_not_upgraded(reason) ?? "" for reason in reasons]
+    assert said == ["Needs 285 MB free", "In use, try again later", "File changed, try again", "File is read-only", "Its last session never ended. Record this campaign once more, then update it."]
+}

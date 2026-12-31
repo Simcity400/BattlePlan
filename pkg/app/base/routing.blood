@@ -5,7 +5,8 @@ namespace app.base
 /// The one pointer that the app knows.
 pub const POINTER: settings.app.PointerId = settings.app.PointerId { number: 0 }
 
-/// What the plus and the minus of the number block are held down as, since the Rust app kept these numbers.
+/// What the plus and the minus of the number block are from `tidy` on, for whoever hears a key and not where it lies: the router, menus, the map. No keyboard has these two, and the Rust app kept
+/// their numbers.
 priv const PAD_PLUS: window.input.Key = .F34
 priv const PAD_MINUS: window.input.Key = .F35
 priv fn pad_key(physical: Option<window.input.Key>, pad: bool) -> Option<window.input.Key> {
@@ -34,6 +35,8 @@ pub fn key_of(key: window.input.Key, physical: Option<window.input.Key>, pad: bo
         .Plus | .Equals => .Char('+')
         .Minus => .Char('-')
         .Slash => .Char('/')
+        .F34 => .NumPlus
+        .F35 => .NumMinus
         _ => named_key(key)
     }
 }
@@ -83,10 +86,16 @@ pub fn tidy(mut events: Vec<window.input.Event>) {
     }
     events.truncate(kept)
     for at in 0..kept {
+        if on_pad(events[at]) is .Some(own) { events[at] = own }
         if !is_menu_key(events[at]) { continue }
         let as_menus_know_it = as_menu_key(events[at])
         events[at] = as_menus_know_it
     }
+}
+priv fn on_pad(event: window.input.Event) -> Option<window.input.Event> {
+    let .Key { physical, pad, pressed, repeat, mods, .. } = event else { return .None }
+    let own = pad_key(physical, pad)?
+    .Some(.Key { key: own, physical, pad, pressed, repeat, mods })
 }
 priv fn is_menu_key(event: window.input.Event) -> bool { event is .Key { key, .. } && key is .Menu }
 priv fn as_menu_key(event: window.input.Event) -> window.input.Event {

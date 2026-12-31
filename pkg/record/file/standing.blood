@@ -1,0 +1,41 @@
+/// How the format of a recording stands to this BattlePlan, from the first bytes of its file alone.
+namespace record.file
+
+@derive(Copy, Eq)
+pub enum FormatStanding {
+    UpToDate
+    /// It opens as it is.
+    Older { format: u32 }
+    /// No reader of this BattlePlan opens it.
+    TooOld { format: u32 }
+    Newer { format: u32 }
+}
+
+/// Nothing for bytes that begin no recording.
+///
+///     assert standing_of([]) == .None
+pub fn standing_of(header: [u8]) -> Option<FormatStanding> {
+    if header.len() < HEADER_BYTES || !header.starts_with(MAGIC) { return .None }
+    let format = std.bytes.load_u32_le(header, 8)
+    if format == 0 { return .None }
+    if format > FORMAT { return .Some(.Newer { format }) }
+    if format == FORMAT { return .Some(.UpToDate) }
+    .Some(if format >= MIN_FORMAT || format == FIRST_FORMAT { .Older { format } } else { .TooOld { format } })
+}
+
+/// One short read. Nothing when the file can't be read, or is no recording: whoever opens it is told why.
+pub fn standing(path: str) -> Option<FormatStanding> needs { Reading } {
+    let known = try standing_or_why(path)
+    if known is .Ok(found) { found } else { .None }
+}
+/// The same for whoever takes a file away that is none: a refusal says nothing about the file.
+pub fn standing_or_why(path: str) -> Option<FormatStanding> needs { Reading } fails { Refused } {
+    let fd = std.sys.Fs.open(path, .Read) catch { error => fail .Unopened { detail: error.kind.message() } }
+    let read = try read_at(fd, 0, HEADER_BYTES)
+    std.sys.Fs.close_quiet(move fd)
+    match move read {
+        .Ok(header) => standing_of(header)
+        .Err(.CutShort) => .None
+        .Err(refused) => fail refused.clone()
+    }
+}

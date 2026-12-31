@@ -37,7 +37,7 @@ priv const CAMPAIGN_FLAG: str = "Campaign Flag"
 enum Owner { Nobody, Page(settings.pages.PageId), Entry(str), Widget(settings.pages.PlacementId), Recording(settings.paths.Path) }
 /// `PlainIcon`: the icon as it always is. `Forget`: takes a recording that is gone off the list.
 @derive(Copy, Eq)
-enum ToDo { RenamePage, PageUp, PageDown, DeletePage, ResetPages, WidgetSettings, RemoveWidget, ChangeIcon, ChangeColour, PickImage, PlainIcon, Recover(Recovery), Forget, Pin(bool), Rename, ChangeFlag, ShownFlag, Unload }
+enum ToDo { RenamePage, PageUp, PageDown, DeletePage, ResetPages, WidgetSettings, RemoveWidget, ChangeIcon, ChangeColour, PickImage, PlainIcon, Recover(Recovery), Forget, Pin(bool), Rename, Check, ChangeFlag, ShownFlag, Unload }
 struct ListHeld { key: draw.marks.Key = draw.marks.Key {}, owner: Owner = .Nobody, anchor: draw.marks.Rect = draw.marks.Rect {}, todo: Vec<ToDo> = [] }
 @derive(Copy, Eq)
 enum SpeedAct { Preset(settings.play.Speed), Custom }
@@ -166,7 +166,7 @@ fn Owner.offers(owner: Owner, state: settings.app.App) -> Option<(str, Vec<(ToDo
             if !state.pages().at_defaults() { out.push((.ResetPages, Item { label: RESET_PAGES, icon: .Some(.Refresh), is_danger: true, confirm: .Some(Confirm { title: "Reset All Pages?", action: RESET_PAGES }) })) }
             .Some((app.bars.PAGE_ACTIONS, out))
         }
-        .Entry(name) => .Some(("${entry_label(name)}: Icon", icon_offers(IconOf.Sidebar(name.clone()).style(state.settings().value()))))
+        .Entry(name) => if name == settings.look.SIMULATOR_ICON && !state.has_simulator() { .None } else { .Some(("${entry_label(name)}: Icon", icon_offers(IconOf.Sidebar(name.clone()).style(state.settings().value())))) }
         .Widget(id) => {
             let .Some(placement) = state.pages().placement(id) else { return .None }
             let out: Vec<(ToDo, Item)> = [(.WidgetSettings, Item { label: WIDGET_SETTINGS, icon: .Some(.Sliders) })]
@@ -176,7 +176,7 @@ fn Owner.offers(owner: Owner, state: settings.app.App) -> Option<(str, Vec<(ToDo
         }
         .Recording(path) => {
             let .Some(row) = RecordingRow.of(state, path) else { return .None }
-            .Some((CAMPAIGN_ACTIONS, row.offers(state.edits().is_busy())))
+            .Some((CAMPAIGN_ACTIONS, row.offers(is_held_file(state, path))))
         }
     }
 }
@@ -398,6 +398,7 @@ fn Menus.show_style(mut menus: Menus, mut s: Surfaces, state: settings.app.App) 
         return
     }
     let .Some(own) = menus.styling.clone() else { return s.close(key) }
+    if own.of is .Sidebar(name) && name == settings.look.SIMULATOR_ICON && !state.has_simulator() { return s.close(key) }
     let style = own.of.style(state.settings().value())
     let pad = s.kits[DIALOG_KIT].space(.Lg)
     let popover = Popover { label: "${own.label}: Icon", anchor: ui.popup.Anchor { rect: own.anchor }, align: .Start, width: .Some(s.kits[DIALOG_KIT].c.icon_picker_width), padding: .Some(pad) }
@@ -681,6 +682,8 @@ fn RecordingRow.of(state: settings.app.App, path: settings.paths.Path) -> Option
     if listed is .Some(at) { if entries[at].id == id { row.is_pinned = .Some(state.notes().value().is_pinned(id, path)) } }
     .Some(row)
 }
+/// Whether nothing may be done to the file now: another one is being changed, or this one is upgraded or waits for that.
+priv fn is_held_file(state: settings.app.App, path: settings.paths.Path) -> bool { state.edits().is_busy() || state.upgrades().is_running(path) || state.upgrades().is_waiting(path) }
 fn RecordingRow.offers(row: RecordingRow, is_busy: bool) -> Vec<(ToDo, Item)> {
     let out: Vec<(ToDo, Item)> = []
     let is_known = row.recording is .Some(_) && !is_busy
@@ -690,6 +693,9 @@ fn RecordingRow.offers(row: RecordingRow, is_busy: bool) -> Vec<(ToDo, Item)> {
     }
     if row.is_pinned is .Some(is_pinned) { out.push((.Pin(!is_pinned), Item { label: if is_pinned { "Unpin Campaign" } else { "Pin Campaign" }, icon: .Some(.Pin) })) }
     if !row.is_opening && is_known && row.failed != .Some(Recovery.Locate) { out.push((.Rename, Item { label: RENAME, icon: .Some(.Edit), shortcut: .Some(settings.keys.Chord.of_key(.F(2))) })) }
+    if !is_busy && !row.is_opening && row.failed != .Some(Recovery.Locate) {
+        out.push((.Check, Item { label: "Check This Recording", icon: .Some(.Check) }))
+    }
     if row.is_open {
         if row.is_shown && is_known { out.push((.ChangeFlag, Item { label: CHANGE_FLAG, icon: .Some(.Flag) })) }
         if row.is_flagged && is_known { out.push((.ShownFlag, Item { label: SHOWN_FLAG, icon: .Some(.Refresh) })) }
@@ -700,6 +706,10 @@ fn RecordingRow.offers(row: RecordingRow, is_busy: bool) -> Vec<(ToDo, Item)> {
 fn Menus.do_with_recording(mut menus: Menus, what: ToDo, path: settings.paths.Path, mut s: Surfaces, state: settings.app.App, mut wishes: Vec<app.bars.Wish>) {
     let .Some(row) = RecordingRow.of(state, path) else { return }
     if what is .Rename { return menus.rename(mut s, path, state) }
+    if what is .Check {
+        wishes.push(app.bars.app_wish(.Edits(.Do(.Check(path.clone())))))
+        return
+    }
     if row.role is .Some(role) { match what {
         .Recover(recovery) => wishes.push(recovery.wish(role))
         .Forget | .Unload => wishes.push(app.bars.app_wish(.Campaign(role, .Close)))
@@ -774,7 +784,7 @@ fn Menus.hear_flag(menus: Menus, mut s: Surfaces, mut wishes: Vec<app.bars.Wish>
 /// Begins to rename a recording of the library, for F2 on its row. The field stands in the room that `Bars.slot(.Rename)` gives.
 pub fn Menus.rename(mut menus: Menus, mut s: Surfaces, path: settings.paths.Path, app: settings.app.App) {
     let .Some(row) = RecordingRow.of(app, path) else { return }
-    if !(row.offers(app.edits().is_busy()).any { one => one.0 is .Rename }) { return }
+    if !(row.offers(is_held_file(app, path)).any { one => one.0 is .Rename }) { return }
     let .Some(recording) = row.recording else { return }
     // Another field of this kind that is still there holds the name of another recording.
     if s.find(menus.keys.rename) is .Some(i) { s.drop(i) }

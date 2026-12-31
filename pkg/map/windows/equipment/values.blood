@@ -406,17 +406,19 @@ fn Site.cost_text(site: Site, build_cost: Option<i64>) -> str {
         key = "$key${if cap.value < cost { "_MAX_EXCEEDED" } else { "_MAX" }}"
         arguments.push(("MAX", .Fixed5(cap.value)))
     }
-    if texts.get(key) is .Some(_) && told(texts, key, arguments) is .Some(text) && !text.is_empty() { return text }
+    if texts.defines(key) && told(texts, key, arguments) is .Some(text) && !text.is_empty() { return text }
     "$key ${fixed5(cost, if is_ship { 0 } else { 2 })}"
 }
-/// What one of it needs, each with its picture. What has none is written out, with a line for the report.
-fn Site.resources_text(site: Site, resources: Option<Vec<ResourceNeed>>, mut warnings: Vec<str>) -> str {
-    let .Some(needs) = resources else { return BLANK }
-    let out = ""
+/// The name that the game uses for a material.
+fn resource_name(texts: content.texts.localisation.Localisation, token: str) -> str {
+    text_or_key(texts, "PRODUCTION_MATERIALS_${content.texts.localisation.crt_case_text(token, true, false)}")
+}
+/// The strip and its hover list the same resources, horizontally and then one to a line.
+fn Site.resource_lines(site: Site, needs: [ResourceNeed], mut warnings: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
     for own in needs {
         let amount = (own.amount.to_f64() / 100_000.0).round().to_i64()
         if amount <= 0 { continue }
-        if !out.is_empty() { out.push(" ") }
         let .Some(token) = own.key else {
             out.push("$amount")
             warnings.push("Resource token ${own.token} is not spelled in LexicalTokens; showing the amount alone.")
@@ -425,7 +427,7 @@ fn Site.resources_text(site: Site, resources: Option<Vec<ResourceNeed>>, mut war
         let frame: Option<u32> = .None
         if site.given.files.resources is .Ok(all) { for kind in all.numbered() { if frame is .None && std.text.eq_ignore_ascii_case(kind.token, token) { frame = kind.icon_frame } } }
         if frame is .Some(at) { out.push("$amount\u{13}resources_strip|$at") } else {
-            out.push("$amount ${text_or_key(site.given.given.texts, token)}")
+            out.push("$amount ${resource_name(site.given.given.texts, token)}")
             warnings.push("Resource '$token' has no icon frame in resources_strip; showing text amount.")
         }
     }

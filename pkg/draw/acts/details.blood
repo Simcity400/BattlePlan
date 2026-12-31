@@ -58,7 +58,7 @@ pub enum DossierPart { Traits, Training, Service }
 ///
 /// Of a commander: `Pin` puts the career onto the page, `Gear` opens the menu with the columns.
 ///
-/// Of the game's windows: `DesignButton` is Duplicate or Reset where the installed window lacks them, `Region` a control of the game's own, by `region_of`.
+/// Of the game's windows: `Region` a control of the game's own, by `region_of`.
 @derive(Copy, Eq, Hash)
 pub enum DetailAct {
     Title
@@ -90,9 +90,6 @@ pub enum DetailAct {
     TwoColumns
     Unfold(DossierPart)
     // The windows of the game.
-    PreviousDesign
-    NextDesign
-    DesignButton
     Region(draw.marks.Key)
 }
 /// The key of its place, the same in every frame. `window`: the number of `settings.details.DetailId`. A digest of a few bytes: under 0.1 us.
@@ -132,9 +129,6 @@ priv fn DetailAct.numbers(act: DetailAct) -> (u8, u64) {
         .OneColumn => (23, 0)
         .TwoColumns => (24, 0)
         .Unfold(part) => (25, std.arena.Ordinal.index(part))
-        .PreviousDesign => (26, 0)
-        .NextDesign => (27, 0)
-        .DesignButton => (28, 0)
         .Region(key) => (29, key.bits)
     }
 }

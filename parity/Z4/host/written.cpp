@@ -109,6 +109,10 @@ static void written() {
     Recorder two(dll, folder, true);
     place(two, L"session-2");
     check(two.attach() && two.reads(), "a second recording of the same game, which stands still");
+    std::string stands = "\"last_hour\":" + std::to_string(game_world.hour) + ",";
+    Commands idle{[] {}, 1};
+    check(wait_until([&] { play_batch(&idle); two.settle_status(); return has(two.status(), stands.c_str()); }, 15000) && has(two.status(), "\"hours\":0,") && has(two.status(), ("\"campaign\":\"" + std::string(CAMPAIGNS[0]) + "\"").c_str()),
+          "while it stands still the status says that the recording has this hour, and that nothing was written again");
     play_hour();
     play_settled(two, 9);
     two.settle_status();
@@ -176,7 +180,7 @@ static uint64_t in_status(const std::string &status, const char *field) {
     size_t at = status.find(std::string("\"") + field + "\":");
     return at == std::string::npos ? ~0ull : strtoull(status.c_str() + at + strlen(field) + 3, nullptr, 10);
 }
-static uint64_t hours_written(const Recorder &r) { uint64_t hours = in_status(r.status(), "hours"); return hours == ~0ull ? 0 : hours; }
+static uint64_t updates_written(const Recorder &r) { uint64_t hours = in_status(r.status(), "updates_written"); return hours == ~0ull ? 0 : hours; }
 struct Played { uint64_t load; int32_t hour; };
 static Played this_hour(int later = 0) { return {(uint64_t)game_world.load_signal, game_world.hour + later}; }
 static void put_list(const wchar_t *name, const std::vector<Played> &hours) {
@@ -190,7 +194,7 @@ static void disk() {
     Recorder r(dll, folder);
     check(r.attach() && r.reads(), "ready");
     play_settled(r, 5);
-    check(wait_until([&] { return hours_written(r) == 5; }, 20000), "five hours are recorded");
+    check(wait_until([&] { return updates_written(r) == 5; }, 20000), "five hours are recorded");
     replace_import(r.module, "WriteFile", write_unless_full, plain_write);
     r.rehearse(AT_WRITE, WAIT, 1);
     std::vector<Played> lost{this_hour(1)};
@@ -198,16 +202,16 @@ static void disk() {
     check(wait_until([&] { return r.reached(AT_WRITE) != 0; }), "eight hours wait for the writer");
     refusals_left = 1;
     r.rehearse(AT_WRITE, NOTHING, 0);
-    bool all = wait_until([&] { return hours_written(r) == 12; }, 20000);
-    check(all && !refusals_left, "one refusal costs one hour, and the seven behind it, which were read before anybody knew, are there: %llu of 12", hours_written(r));
+    bool all = wait_until([&] { return updates_written(r) == 12; }, 20000);
+    check(all && !refusals_left, "one refusal costs one hour, and the seven behind it, which were read before anybody knew, are there: %llu of 12", updates_written(r));
     is_full = true;
     size_t tried = 0;
     for (int i = 0; i < 40; i++) { uint32_t before = times_refused; play_settled(r, 1); lost.push_back(this_hour()); tried += wait_until([&] { return times_refused > before; }, 20000); }
     check(tried == 40, "the disk is asked at each of 40 hours that it refuses: %zu", tried);
     is_full = false;
     play_settled(r, 4);
-    all = wait_until([&] { return hours_written(r) == 16; }, 20000);
-    check(all, "the first hour that it takes again is there, and all behind it: %llu of 16", hours_written(r));
+    all = wait_until([&] { return updates_written(r) == 16; }, 20000);
+    check(all, "the first hour that it takes again is there, and all behind it: %llu of 16", updates_written(r));
     is_full = true;
     for (int i = 0; i < 3; i++) { play_settled(r, 1); lost.push_back(this_hour()); }
     load_another(0, game_world.hour - 2, 3);
@@ -217,8 +221,8 @@ static void disk() {
     check(refused, "every hour until then is refused before the disk takes one again: %llu of %zu", in_status(r.status(), "dropped_frames"), lost.size() - 1);
     is_full = false;
     play_settled(r, 4);
-    all = wait_until([&] { return hours_written(r) == 20; }, 20000);
-    check(all, "a save that is loaded while the disk refuses costs no hour that it takes: %llu of 20", hours_written(r));
+    all = wait_until([&] { return updates_written(r) == 20; }, 20000);
+    check(all, "a save that is loaded while the disk refuses costs no hour that it takes: %llu of 20", updates_written(r));
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     check(has(r.status(), ("\"dropped_frames\":" + std::to_string(lost.size() - 1)).c_str()), "the last status counts %zu lost hours", lost.size() - 1);
@@ -304,14 +308,14 @@ static void one_unread(bool pressure = false) {
     note_all();
     put_list(L"lost.txt", lost);
     if (pressure) {
-        check(has(r.status(), "\"hours\":687,"), "all 682 hours behind the allocation refusal were counted");
+        check(has(r.status(), "\"updates_written\":687,"), "all 682 hours behind the allocation refusal were counted");
         Recorder next(dll, folder, true);
         place(next, L"session-2");
         check(next.attach() && next.reads(), "the same game can be recorded again");
         play_settled(next, 2);
         check(next.leave(), "the second collector leaves");
         check_left(next, nullptr);
-        check(has(next.status(), "\"hours\":2,") && has(next.status(), "\"dropped_frames\":0,"), "both following hours were recorded");
+        check(has(next.status(), "\"updates_written\":2,") && has(next.status(), "\"dropped_frames\":0,"), "both following hours were recorded");
     }
     check_game();
 }
@@ -336,7 +340,7 @@ static void cut_in_each_job() {
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     std::string status = r.status();
-    check(has(status, "\"dropped_frames\":0,") && has(status, "\"readings_cut_short\":14") && has(status, "\"worker_panic\":null") && in_status(status, "hours") == 5 + JOBS * 3, "no hour is lost and nothing trapped: %llu hours", in_status(status, "hours"));
+    check(has(status, "\"dropped_frames\":0,") && has(status, "\"readings_cut_short\":14") && has(status, "\"worker_panic\":null") && in_status(status, "updates_written") == 5 + JOBS * 3, "no hour is lost and nothing trapped: %llu hours", in_status(status, "updates_written"));
     note_all();
     put_list(L"lost.txt", {});
     put_list(L"late.txt", late);
@@ -359,7 +363,7 @@ static void trap_in_jobs(Place place, std::initializer_list<int> jobs) {
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     std::string status = r.status();
-    check(has(status, ("\"dropped_frames\":" + std::to_string(lost.size()) + ",").c_str()) && has(status, ("\"readings_broken\":" + std::to_string(lost.size())).c_str()) && in_status(status, "hours") == 5 + 4 * lost.size(), "just those %zu hours are lost, of %llu", lost.size(), in_status(status, "hours"));
+    check(has(status, ("\"dropped_frames\":" + std::to_string(lost.size()) + ",").c_str()) && has(status, ("\"readings_broken\":" + std::to_string(lost.size())).c_str()) && in_status(status, "updates_written") == 5 + 4 * lost.size(), "just those %zu hours are lost, of %llu", lost.size(), in_status(status, "updates_written"));
     note_all();
     put_list(L"lost.txt", lost);
     check_game();
@@ -385,7 +389,7 @@ static void trap_when_whole(Place at) {
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     std::string status = r.status();
-    check(in_status(status, "dropped_frames") == 2 * TIMES && in_status(status, "readings_broken") == TIMES && in_status(status, "hours") == 5 + 3 * TIMES, "just those hours are lost: %llu, and %llu are there", in_status(status, "dropped_frames"), in_status(status, "hours"));
+    check(in_status(status, "dropped_frames") == 2 * TIMES && in_status(status, "readings_broken") == TIMES && in_status(status, "updates_written") == 5 + 3 * TIMES, "just those hours are lost: %llu, and %llu are there", in_status(status, "dropped_frames"), in_status(status, "updates_written"));
     note_all();
     put_list(L"lost.txt", lost);
     check_game();
@@ -414,7 +418,7 @@ static void trap_in_each_hour(Place at) {
     play_settled(next, 3);
     check(next.leave(), "the second collector leaves");
     check_left(next, nullptr);
-    check(has(next.status(), "\"hours\":3,") && has(next.status(), "\"dropped_frames\":0,"), "and all hours behind it were recorded");
+    check(has(next.status(), "\"updates_written\":3,") && has(next.status(), "\"dropped_frames\":0,"), "and all hours behind it were recorded");
     check_game();
 }
 static void trap_in_each_errand() {
@@ -536,7 +540,7 @@ static void each_request_refused() {
         play_settled(r, AROUND);
         bool goes_on = !r.has_stopped(), left = r.leave();
         std::string status = r.status();
-        uint64_t hours = in_status(status, "hours"), gone = in_status(status, "dropped_frames");
+        uint64_t hours = in_status(status, "updates_written"), gone = in_status(status, "dropped_frames");
         bool named = has(r.file(L"progress"), (" reading_refused_bytes at " + hour + ": ").c_str());
         lost += gone == 1;
         unasked += refused_requests() != 2;
@@ -595,8 +599,8 @@ static void again() {
     check(wait_until([&] { return times_refused > before; }, 20000), "the disk refuses its first hour");
     is_full = false;
     play_settled(two, 3);
-    bool all = wait_until([&] { return hours_written(two) == 3; }, 20000);
-    check(all, "the three behind it are there: %llu of 3", hours_written(two));
+    bool all = wait_until([&] { return updates_written(two) == 3; }, 20000);
+    check(all, "the three behind it are there: %llu of 3", updates_written(two));
     two.rehearse(AT_FRAME, ALWAYS, 0);
     for (int i = 0; i < 2; i++) { play_settled(two, 1); lost.push_back(this_hour()); }
     check(two.leave(), "called off, done and gone");
@@ -667,7 +671,7 @@ static void poisoned(Place place_of_trap) {
     Recorder one(dll, folder);
     check(one.attach() && one.reads(), "ready");
     play_settled(one, 5);
-    check(wait_until([&] { return in_status(one.status(), "hours") == 5; }, 20000), "five hours are recorded");
+    check(wait_until([&] { return in_status(one.status(), "updates_written") == 5; }, 20000), "five hours are recorded");
     int32_t before = game_world.hour - 5;
     one.rehearse(place_of_trap, TRAP, 1);
     for (int i = 0; i < 400 && !one.has_stopped(); i++) { play_hour(); wait_until([&] { return !one.look().unread || one.has_stopped(); }, 30000); Sleep(20); }
@@ -684,15 +688,15 @@ static void poisoned(Place place_of_trap) {
         check(has(status, "\"worker_panic\":\"writing the recording panicked: trap:"),
               "the status names the writer's trap even when the reader reported the queue first");
     }
-    uint64_t hours = in_status(status, "hours"), lost = in_status(status, "dropped_frames"), played = (uint64_t)(game_world.hour - before);
-    check(hours >= 5 && hours + lost <= played && hours + lost + 3 >= played, "of %llu hours %llu are recorded and %llu named as lost", played, hours, lost);
+    uint64_t hours = in_status(status, "hours"), lost = in_status(status, "dropped_frames"), played = (uint64_t)(game_world.hour - before) + 1;
+    check(hours >= 6 && hours + lost <= played && hours + lost + 3 >= played, "of %llu hours %llu are recorded and %llu named as lost", played, hours, lost);
     check(open_files(one.session) + open_files(one.replay) == 0, "no file of the recording is open any more");
     check(one.file(L"history-requests\\detached") == "history leases released", "the recorder reads that every recording was let go of");
     note_all();
     std::string count = std::to_string(hours) + "\n";
     write_file(folder + L"\\count.txt", count.data(), count.size());
     bool finished = finalize(one, L"finalize-1.txt", 1);
-    check(finished && has(one.file(L"..\\finalize-1.txt"), ("hours_saved=" + std::to_string(hours + 1) + "\n").c_str()), "and has every hour that we counted");
+    check(finished && has(one.file(L"..\\finalize-1.txt"), ("hours_saved=" + std::to_string(hours) + "\n").c_str()), "and has every hour that we counted");
     if (!finished) return;
     Recorder two(dll, folder, true);
     place(two, L"session-2");
@@ -747,7 +751,7 @@ static void content(const char *expected, bool is_there, const char *state, cons
     check_left(r, nullptr);
     check_last_status(r, 0);
     note_all();
-    check(in_status(r.status(), "hours") == 10, "its hours are recorded, and the one at which the game stood: %llu", in_status(r.status(), "hours"));
+    check(in_status(r.status(), "hours") == 11, "its hours are recorded, and the one at which the game stood: %llu", in_status(r.status(), "hours"));
     std::string told = r.file(L"content.json");
     size_t at = told.find("\"verification\"");
     std::string verdict = at == std::string::npos ? told : told.substr(at);

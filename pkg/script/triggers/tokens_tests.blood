@@ -18,3 +18,40 @@ test "words that came behind the others are put behind them, and one that is ano
     assert words.follow(cut_of([(1, "alpha"), (2, "beta"), (3, "c")])) == .Some(1) && words.literal(1) == b"beta" && words.literal(2) == b"c"
     assert words.follow(cut_of([(1, "alpha"), (3, "beta")])) == .Some(1) && words == Tokens.of(words.rows()) && words.place(3) == .Some(1)
 }
+
+/// A world read in a run, with these words and two characters called by the second and the third.
+priv fn spelled(words: [(u32, str)]) -> World {
+    let rows = sample_rows()
+    rows.source = .Some(Source { run: 1, directory: record.file.Extent { offset: 7, stored: 8, raw: 9, codec: .Packed, check: 11 } })
+    rows.lexical_tokens = Tokens.default()
+    for own in words { rows.lexical_tokens.add(own.0, std.bytes.of_str(own.1)) }
+    rows.characters = People.of([])
+    for (id, token) in [(7u32, 2i32), (8, 5)] {
+        let one: CharacterRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+        one.name_token_id = token
+        rows.characters.add(one)
+    }
+    World.of(move rows)
+}
+test "a world takes the words of another one with their list, and what was made of its own goes" {
+    let (lender, taker) = (spelled([(1, "alpha"), (2, "beta"), (5, "gamma")]), World.nothing(9))
+    assert lender.called(b"gamma") == [8u32] && lender.places_called(.Tokens, b"beta") == .Some((1u64, 1u64)) && lender.lists.tokens.table.is_made() && lender.lists.characters.table.is_made()
+    taker.take_words(mut lender)
+    assert taker.rows.lexical_tokens.len() == 3 && taker.lists.tokens.table.is_made() && !taker.has_read(WORDS)
+    // Whoever asks the lender is told that it has none, and nothing that was made of them stays.
+    assert !lender.has_read(WORDS) && lender.rows.lexical_tokens.len() == 0 && !lender.lists.characters.table.is_made() && !lender.is_complete(.LexicalTokens)
+    // The next hour brings one more word: the list stays, and the new one is found in it as in a list that is made anew.
+    let same = Unchanged.nothing()
+    let rows = spelled([(1, "alpha")]).rows
+    let count = taker.rows.lexical_tokens.len()
+    rows.lexical_tokens = std.mem.take(mut taker.rows.lexical_tokens)
+    assert rows.lexical_tokens.follow(cut_of([(1, "alpha"), (2, "beta"), (5, "gamma"), (6, "beta")])) == .Some(count)
+    same.tokens = .Some(count)
+    let next = taker.follow(move rows, same)
+    next.add_tokens(count)
+    assert next.lists.tokens.table.is_made() && next.places_called(.Tokens, b"beta") == .Some((1u64, 3u64)) && next.called(b"beta") == [7u32] && next.called(b"alpha").is_empty()
+    // One that has words keeps them.
+    let own = spelled([(1, "delta")])
+    own.take_words(mut next)
+    assert own.rows.lexical_tokens.len() == 1 && own.has_read(WORDS)
+}

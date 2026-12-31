@@ -17,6 +17,8 @@ priv struct Laid {
     context: Option<(draw.marks.Rect, str)> = .None
     more: Option<widget.core.LegendEntry> = .None
     natural: widget.core.Natural = widget.core.Natural {}
+    /// How wide its list wants to be, beside a ring.
+    list_width: f32 = 0.0f32
     cut: Vec<Piece> = []
 }
 priv fn anchor_of(anchors: [(draw.marks.Key, draw.marks.Rect)], key: draw.marks.Key) -> Option<draw.marks.Rect> { for own in anchors { if own.0 == key { return .Some(own.1) } }; .None }
@@ -76,7 +78,9 @@ priv fn lay_bar(c: Scene, rect: draw.marks.Rect, mut l: Laid, cx: widget.core.Cx
                 if line.width <= own.width() - st.segment_label_pad - st.segment_label_pad {
                     let left = own.centre().x - line.width * 0.5
                     let under = widget.core.over(cx.ink(st.track_ground), ground(cx))
+                    l.picture.push(rides(p, own.centre().x, own.y0))
                     l.picture.push(words_mark(piece_key("segment label", p), left, own.y0, own.height(), line, ink_on(seen_over(s.colour, is_dim(c, p), under, cx), cx)))
+                    l.picture.push(.Rides(.None))
                 }
             } }
         }

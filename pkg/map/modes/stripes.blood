@@ -396,7 +396,7 @@ fn Stripes.missions(mut stripes: Stripes, hour: map.hour.Hour, wings: [u64]) fai
     let regions = table.numbers(map.hour.number(.AirWings, "mission_region"))?
     for wing in wings {
         let .Some(row) = table.find(record.file.Key { high: 0, low: wing }) else { continue }
-        if regions.value(row) is .Some(id) && id > 0 { stripes.air_targets.push(id.to_u32().wrapping_add(1)) }
+        if regions.value(row) is .Some(id) && id > 0 && id < std.u32.MAX.to_i64() { stripes.air_targets.push(id.to_u32().wrapping_add(1)) }
     }
     stripes.air_targets.sort()
     stripes.air_targets.dedup()

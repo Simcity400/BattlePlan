@@ -10,6 +10,14 @@ priv const A_CHANGE: u64 = 50
 /// How many tenths of a nanosecond, summed over the hours of an epoch, one stored byte of a new state is worth at least: 33
 /// microseconds. A treatment asks for more when the states would take too much of the file (`record.write.treat`).
 pub const KAPPA: u64 = 330_000
+/// The same where a recording is treated, in the columns that every hour of the map reads.
+pub const HOURLY: u64 = 16_500
+
+/// And for a row that is there.
+priv const A_ROW: u64 = 10
+
+/// What an hour of an epoch takes that has so many raw bytes, changes and rows.
+pub fn hour_cost(bytes: u64, changes: u64, rows: u64) -> u64 { bytes.saturating_mul(A_BYTE).saturating_add(changes.saturating_mul(A_CHANGE)).saturating_add(rows.saturating_mul(A_ROW)) }
 
 @derive(Copy)
 pub struct Cutter {

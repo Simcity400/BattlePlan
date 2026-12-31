@@ -21,7 +21,7 @@ struct Details {
     places: Map<u64, u64>
 }
 @derive(Copy)
-struct ResultFound { id: u64, first_side: u64 }
+struct ResultFound { id: u64, first_side: u64, kept: Option<u64> = .None }
 struct SideFound {
     row: engine.naval.NavalCombatResultSideDetailsRow
     ships: [u64; 2]

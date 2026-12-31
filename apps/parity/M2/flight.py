@@ -108,6 +108,33 @@ def fly(words, cores, name, said_too):
     return folder / "answer.bin"
 
 
+def paced_progress(paced):
+    """Distinct shown hours, transitions, and longest stand (pictures, ms) on one shown hour."""
+    if not paced:
+        return 0, 0, 0, 0
+    distinct = len({row["shown"] for row in paced})
+    changes = 0
+    stand_pics = 1
+    stand_ms = 0
+    run_pics = 1
+    run_start_ms = paced[0]["ms"]
+    prev = paced[0]
+    for row in paced[1:]:
+        if row["shown"] == prev["shown"]:
+            run_pics += 1
+            if run_pics > stand_pics:
+                stand_pics = run_pics
+            span = max(0, row["ms"] - run_start_ms)
+            if span > stand_ms:
+                stand_ms = span
+        else:
+            changes += 1
+            run_pics = 1
+            run_start_ms = row["ms"]
+        prev = row
+    return distinct, changes, stand_pics, stand_ms
+
+
 def judge(path, limit, worst, column, requested=()):
     told = answers(path)
     if "flight" not in told:
@@ -279,14 +306,18 @@ def judge(path, limit, worst, column, requested=()):
         if len(paced) < 200:
             faults.append(f"paced: only {len(paced)} pictures, so this proves nothing")
         lost = sum(row["dropped"] for row in paced)
+        distinct, changes, stand_pics, stand_ms = paced_progress(paced)
         if not ages:
             faults.append(f"paced: no picture shows an hour that was asked for, and {lost} of {len(paced)} beats went without one")
         else:
-            print(f"paced: {len(paced)} pictures, {lost} dropped; the shown hour was {ages[len(ages) // 2]:.0f} ms old in the middle, 95 of 100 under {ages[len(ages) * 95 // 100]:.0f}; "
+            print(f"paced: {len(paced)} pictures, {lost} dropped, {distinct} shown hours ({changes} changes), longest stand {stand_pics} pictures ({stand_ms} ms); "
+                  f"the shown hour was {ages[len(ages) // 2]:.0f} ms old in the middle, 95 of 100 under {ages[len(ages) * 95 // 100]:.0f}; "
                   f"behind the wait a picture took {works[len(works) // 2]:.1f} ms, 95 of 100 {works[len(works) * 95 // 100]:.1f}, the dearest {works[-1]:.1f}; "
                   f"{sum(row['waited'] > 200 for row in paced)} waited, {sum(row['asked'] == row['shown'] for row in paced)} show the very hour of the hand")
             if lost:
                 faults.append(f"paced: {lost} of {len(paced)} beats went without a picture")
+            if len({row["asked"] for row in paced}) > 1 and distinct <= 1:
+                faults.append(f"paced: shown hour stood at {paced[0]['shown']} through all {len(paced)} pictures while asked moved")
     evens = [line.split("\t") for line in told.get("even", "").split("\n") if line]
     for flight, pictures, apart, looks, moving, stacks, splits, far, most, judged, wrong, unknown, walking, unsure, worst, cases in evens:
         print(f"{flight}: figures and counters were built last for different hours in {apart} of {pictures} pictures; {looks} looks at figures and counters, {moving} under way, {stacks} for more than one unit, "
@@ -365,4 +396,5 @@ def main():
     sys.exit(0 if judge(path, limit, worst, column, said_too) else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()

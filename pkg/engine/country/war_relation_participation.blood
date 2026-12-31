@@ -160,6 +160,39 @@ pub fn WarRelationParticipation.read_delivery_histories(diplomacy: u64, strict: 
     }
     work
 }
+/// Retries only the named matrix slots of `diplomacy` instead of walking every country again.
+pub fn WarRelationParticipation.read_delivery_slots(diplomacy: u64, wanted: [u32], mut missing: Vec<u32>, visit: (u64, u32, u32, [Option<i64>; 4]) -> bool fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let matrix = relation_matrix(diplomacy, "war lend-lease relation matrix unreadable")?
+    let .Some(table) = exe.sites.at(RelationStatus.VTABLE_RVA) else { return refused("war lend-lease vtable withheld")? }
+    let statuses: Vec<u64> = []
+    let slots: Vec<u32> = []
+    for slot in wanted {
+        if slot >= matrix.count { continue }
+        let .Some(at) = matrix.element(slot, 8) else { missing.push(slot); continue }
+        let .Some(pointer) = engine.memory.read<u64>(at) else { missing.push(slot); continue }
+        if pointer == 0 { continue }
+        statuses.push(pointer)
+        slots.push(slot)
+    }
+    let first: u64 = 0
+    while first < statuses.len() {
+        let count = std.num.min(statuses.len() - first, SLOTS_AT_ONCE.to_u64())
+        let batch = statuses[first..first + count].to_vec()
+        let rows = engine.memory.gather(move batch, DELIVERY_SHAPE)
+        for i in 0..rows.len() {
+            let slot = slots[first + i]
+            if rows.read(i, STATUS_TABLE) != .Some(table) || rows.read(i, RelationStatus.DIPLOMACY_STATUS) != .Some(diplomacy) {
+                missing.push(slot)
+                continue
+            }
+            let amounts: [Option<i64>; 4] = [rows.read(i, delivery_field(0)), rows.read(i, delivery_field(1)), rows.read(i, delivery_field(2)), rows.read(i, delivery_field(3))]
+            if amounts == [.Some(0); 4] { continue }
+            let .Some(target) = rows.read(i, RelationStatus.TARGET_COUNTRY) else { missing.push(slot); continue }
+            if !visit(rows.object(i).address, target, slot, amounts)? { missing.push(slot) }
+        }
+        first += count
+    }
+}
 priv const SLOTS_AT_ONCE: u32 = 64
 /// The entries of the matrix from `first` on that are there, with their slots.
 priv fn filled_slots(matrix: engine.memory.List, first: u32, strict: bool, mut missing: Vec<u32>) -> (Vec<u64>, Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {

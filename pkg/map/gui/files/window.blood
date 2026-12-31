@@ -100,6 +100,7 @@ pub struct Window {
     fallback: Named
     fallback_name: Vec<u8>
     caret: Named
+    selection: Named
     unnamed: Named
     /// Every refusal of the reader in the window.
     refused: Vec<Refusal>
@@ -224,19 +225,21 @@ pub fn Window.new<P: Pictures>(given: Given<P>, name: [u8]) -> Window fails { Un
     Window.numbered(given, number)?
 }
 /// The same for a number of the interface's, also that of a window that a drop-down opens (`Interface.opened_by`).
-pub fn Window.numbered<P: Pictures>(given: Given<P>, number: u32) -> Window fails { Unmade } {
-    let root = given.interface.window(number)
+pub fn Window.numbered<P: Pictures>(given: Given<P>, number: u32) -> Window fails { Unmade } { Window.declared(given, number, given.interface.window(number))? }
+/// The same for whoever has the declaration of that number.
+pub fn Window.declared<P: Pictures>(given: Given<P>, number: u32, root: content.gui.native.Element) -> Window fails { Unmade } {
     if !(root.kind is .Container | .Window) { fail Unmade { why: "${root.path} is neither a containerWindowType nor a windowType" } }
-    Window.of(given, number)
+    Window.out_of(given, number, root)
 }
 pub struct Unmade { pub why: str }
 
 /// Any declaration of the files, also one that no code can show: a scrollbar's, or a text box's.
-fn Window.of<P: Pictures>(given: Given<P>, number: u32) -> Window {
-    let root = given.interface.window(number)
+fn Window.of<P: Pictures>(given: Given<P>, number: u32) -> Window { Window.out_of(given, number, given.interface.window(number)) }
+/// `root`: the declaration of that number. Each question for one unpacks the whole window, so whoever has it hands it on.
+priv fn Window.out_of<P: Pictures>(given: Given<P>, number: u32, root: content.gui.native.Element) -> Window {
     let flat = flatten(root)
     let window = Window {
-        number, elements: Vec.with_capacity(flat.len()), objects: Vec.with_capacity(flat.len()), count: flat.len().to_u32(), fallback: given.named(FALLBACK_SPRITE), fallback_name: std.bytes.of_str(FALLBACK_SPRITE), caret: given.named("cursor"), unnamed: given.named([])
+        number, elements: Vec.with_capacity(flat.len()), objects: Vec.with_capacity(flat.len()), count: flat.len().to_u32(), fallback: given.named(FALLBACK_SPRITE), fallback_name: std.bytes.of_str(FALLBACK_SPRITE), caret: given.named(CARET), selection: given.named(SELECTION), unnamed: given.named([])
         refused: reader_refusals(root), plains: [], links: Vec.filled(flat.len(), NOTHING), scrolling: [], fixed: []
         nothing: Nothing { nodes: [], windows: [], bars: [], spots: [], scrollbars: [] }
     }
@@ -397,7 +400,8 @@ priv const PART_NAMES: [(str, str); 6] = [("rightButton", "button construction")
 
 /// The parts of an old scrollbar: each is looked for in the scrollbar itself, then in the window that it names as its parent.
 priv fn Window.build_plain<P: Pictures>(mut window: Window, given: Given<P>, owner: u32, number: u32, from: u32, named: Option<u32>) {
-    let flat = flatten(given.interface.window(number))
+    let root = given.interface.window(number)
+    let flat = flatten(root)
     let element = window.borrow(given, number, flat, from)
     let .Some(held) = scrollbar_of(flat[from.to_u64()].element.fields) else { return }
     let bar = held.view()

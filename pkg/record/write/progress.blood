@@ -1,0 +1,29 @@
+/// How far long work on a recording has come. One thread works and any other may look.
+namespace record.write
+
+/// In bytes of work, the comparison counted in, so that the end is the end. 0 of 0: not known yet.
+pub struct Progress { priv done: std.sync.Atomic<u64>, priv of: std.sync.Atomic<u64> }
+pub fn Progress.new() -> Progress { Progress { done: std.sync.Atomic.new(0u64), of: std.sync.Atomic.new(0u64) } }
+/// Says how much there is to do, before the first `add`.
+pub fn Progress.begin(progress: Progress, of: u64) {
+    progress.done.store(0, .Release)
+    progress.of.store(of, .Release)
+}
+/// So much of a step is done that is `share` hundredths of the whole: `own` of `all`.
+fn Progress.step(progress: Progress, share: u64, own: u64, all: u64) {
+    if all == 0 { return }
+    progress.add((progress.of().to_f64() * share.to_f64() / 100.0 * own.to_f64() / all.to_f64()).to_u64())
+}
+/// Where a run says how far its work is: it is `own` of `all` runs together.
+struct RunPart { progress: view Progress, own: u64, all: u64 }
+
+/// Work begins again from `hundredths` of the whole: the file got too large.
+fn Progress.begin_again(progress: Progress, hundredths: u64) { progress.done.store(progress.of() / 100 * hundredths, .Release) }
+/// The hundredths that each step takes, measured on a campaign of three years: deciding where epochs end, making them, packing them, comparing.
+const DECIDING: u64 = 16
+const MAKING: u64 = 28
+const PACKING: u64 = 18
+const COMPARING: u64 = 38
+pub fn Progress.add(progress: Progress, bytes: u64) { let _ = progress.done.fetch_add(bytes, .AcqRel) }
+pub fn Progress.done(progress: Progress) -> u64 { std.num.min(progress.done.load(.Acquire), progress.of()) }
+pub fn Progress.of(progress: Progress) -> u64 { progress.of.load(.Acquire) }

@@ -22,7 +22,7 @@ pub struct LineGiven {
     pub is_heading: bool = false
     pub quiet: Vec<bool> = []
     pub depth: u64 = 0
-    pub collects: Option<bool> = .None
+    pub button: Option<RowButton> = .None
     pub acts: bool = false
     pub forms: Vec<value.format.Shared> = []
     pub least: Vec<Option<u64>> = []
@@ -151,7 +151,8 @@ priv fn band_words(names: Vec<str>, shown: u64) -> str {
     std.text.join(words, " · ")
 }
 /// The button that adds the row to a list, and where it lies.
-priv fn push_button(mut out: Vec<(u16, Piece)>, end: f32, at: LinePlace, is_on: bool) -> draw.marks.Rect {
+priv fn push_button(mut out: Vec<(u16, Piece)>, end: f32, at: LinePlace, button: RowButton) -> draw.marks.Rect {
+    let is_on = button is .Compared
     let cx = at.cx
     let st = at.cx.styles.table
     let height = at.given.height
@@ -166,7 +167,7 @@ priv fn push_button(mut out: Vec<(u16, Piece)>, end: f32, at: LinePlace, is_on: 
         ink = st.primary_ink
     }
     let size = st.glyph_size
-    out.push((ROW, .Icon { rect: draw.marks.Rect.from_size((place.x0 + draw.marks.midpoint(width, -size)).round(), draw.marks.midpoint(height, -size).round(), size, size), icon: if is_on { .Check } else { .Plus }, ink: cx.ink(ink) }))
+    out.push((ROW, .Icon { rect: draw.marks.Rect.from_size((place.x0 + draw.marks.midpoint(width, -size)).round(), draw.marks.midpoint(height, -size).round(), size, size), icon: match button { .Compared => .Check, .Compare => .Plus, .Delete => .Trash }, ink: cx.ink(ink) }))
     place
 }
 priv fn rank_words(rank: u32, is_tied: bool) -> str { if is_tied { "=$rank" } else { "$rank" } }
@@ -214,12 +215,12 @@ priv fn draw_around(at: LinePlace, row: u64) -> LineDrawing needs { draw.text.Me
         end = .Some(band.x0 + col.inner().1 + col.pad - (if is_pinned { 0.0f32 } else { at.scroll_x }))
     }
     let is_hot = given.lit.is_hot || given.lit.is_focused
-    if given.collects is .Some(is_on) && end is .Some(right) {
-        let place = if is_pinned { push_button(mut out.fixed, right, at, is_on) } else { push_button(mut out.scrolled, right, at, is_on) }
-        out.collect = .Some((place, is_on))
+    if given.button is .Some(action) && end is .Some(right) {
+        let place = if is_pinned { push_button(mut out.fixed, right, at, action) } else { push_button(mut out.scrolled, right, at, action) }
+        out.button = .Some((place, action))
         out.spots.push(Spot.of(.Collect(key.clone()), place))
     }
-    if given.acts && !(is_hot && given.collects is .Some(_) && end is .Some(_)) {
+    if given.acts && !(is_hot && given.button is .Some(_) && end is .Some(_)) {
         let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
         let x = (end ?? band.x1) - cx.space(.Xs) - cue.width
         let piece = text_piece(x, 0.0, band.y1, move cue, cx.ink(cx.styles.legend.hidden_ink))
@@ -278,7 +279,7 @@ priv fn draw_cell(at: LinePlace, row: u64, place: u64, nexts: Vec<Option<Cell>>)
     if at.rules.acting == .Some(place) {
         let cue: f32 = if given.acts { cx.drill_cue_width() } else { 0.0 }
         let room = cue
-        if !at.rules.fit.are_buttons_over || given.lit.is_hot || given.lit.is_focused { room = (if info.collect is .Some(_) { action_width(st) } else { 0.0f32 }).max(cue) }
+        if !at.rules.fit.are_buttons_over || given.lit.is_hot || given.lit.is_focused { room = (if info.has_button() { action_width(st) } else { 0.0f32 }).max(cue) }
         x1 = (x1 - room).max(x0)
     }
     let is_strong = info.is_total || (if cell is .Figure(own) { own.view().is_strong } else { false })

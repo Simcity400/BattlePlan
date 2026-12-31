@@ -359,13 +359,14 @@ priv fn step_steady(mut s: Steady, moves: Moves, step: Pace, rules: draw.marks.A
     }
     for i in 0..s.stacks.len() { if s.follow_stack(i, moves.stacks[i], step, is_other_moment, mut sheet) { moved = true } }
     // Rows and their bars.
-    let has_moved_rows = is_fresh
+    let (has_moved_rows, is_away, stride) = (is_fresh, false, row_stride(moves.row_clips))
     for i in 0..s.rows.len() {
         let (own, held) = (moves.moving[i], s.rows[i])
         let y = own.y
         if own.glide {
-            let now = if held.now == at_rest(own.y) { held.now } else { pixel_step(step.glide, held.now, own.y, dt) }
+            let now = if held.now == at_rest(own.y) { held.now } else { row_step(step.glide, held.now, own.y, stride, dt) }
             if held.now != now { moved = true }
+            if now != at_rest(own.y) { is_away = true }
             s.rows[i].now = now
             y = now.position
         }
@@ -390,7 +391,7 @@ priv fn step_steady(mut s: Steady, moves: Moves, step: Pace, rules: draw.marks.A
         s.slid[i].now = now
         sheet.put_transform(held.slot, slid_transform(own, now))
     }
-    if !s.clipped.is_empty() && has_moved_rows { s.clip_rows_now(moves, mut sheet) }
+    if !s.clipped.is_empty() && (has_moved_rows || is_away) { s.clip_rows_now(moves, mut sheet) }
     for i in 0..s.words.len() {
         let own = s.words[i]
         if own.at == NO_ENTRY { continue }
@@ -455,21 +456,39 @@ priv fn Steady.clip_rows_now(mut s: Steady, moves: Moves, mut sheet: draw.marks.
         if s.clipped[i].row == NO_ENTRY { continue }
         let row = s.clipped[i].row.to_u64()
         let (own, at, clip) = (moves.moving[row], s.rows[row].at, moves.row_clips[i])
-        s.clip_rows.push(ClippedRow { clip, belongs: own.y + own.offset, top: at.translate.y, bottom: at.translate.y + clip.height })
+        s.clip_rows.push(ClippedRow { clip, belongs: own.y + own.offset, top: at.translate.y, bottom: at.translate.y + clip.height, at })
     }
     cut_overtaken(mut s.clip_rows, mut sheet)
+    // Its cues are as clear as its words.
+    for i in 0..s.clipped.len() {
+        if s.clipped[i].row == NO_ENTRY { continue }
+        let key = moves.row_clips[i].row
+        for own in s.clip_rows { if own.clip.row == key { s.rows[s.clipped[i].row.to_u64()].at = own.at; break } }
+    }
 }
 priv fn Steady.ease(mut s: Steady, moves: Moves, step: Pace, spring: draw.style.Spring, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
     let moved = false
+    let ways: Vec<(u32, f32, f32)> = []
+    for i in 0..s.eased.len() { if moves.eased[i].passes is .Some(words) { ways.push((words.0, s.eased[i].now.to[1].position, moves.eased[i].at(step.time.fraction).0[1])) } }
+    let at_once = step.quick || are_words_reshuffled(ways)
+    let ahead: Option<Edge> = .None
     for i in 0..s.eased.len() {
         let own = moves.eased[i]
         let (to, shade) = own.at(step.time.fraction)
         let held = s.eased[i].now
         let now = ease_at(to, shade)
-        if !step.quick && held != now { now = ease_towards(held, to, shade, spring, step.time.dt) }
+        if !at_once && held != now { now = ease_towards(held, to, shade, own.is_upright, spring, step.time.dt) }
+        ahead = join_edge(own, to, ahead, mut now)
         if held != now { moved = true }
         s.eased[i].now = now
         put_eased(own, now, to, shade, s.eased[i].slot, s.eased[i].on, mut sheet)
+    }
+    for i in 0..s.eased.len() {
+        let own = moves.eased[i]
+        if own.passes is .None { continue }
+        let (belongs, seen) = (own.at(step.time.fraction).0[1], 1.0f32)
+        for j in 0..s.eased.len() { if j != i && moves.eased[j].passes is .Some(_) { seen = seen.min(beside_other(own, s.eased[i].now.to[1].position, belongs, moves.eased[j], s.eased[j].now.to[1].position, moves.eased[j].at(step.time.fraction).0[1])) } }
+        if seen < 1.0 { dim_eased(s.eased[i].slot, seen, mut sheet) }
     }
     moved
 }

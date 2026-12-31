@@ -1,5 +1,5 @@
 /// Charts over many years out of whole steps that lie in the recording. For every series whose lines follow from the recorded hours alone (`facts.sweep.Drawing.is_plain`, and all that stand in
-/// columns) a run that ended has two logs, one with steps of 16 hours and one with steps of 256. They are what drawing those hours gives (`facts.kit.Points`), so a chart is the same with and without them, and hours that
+/// columns), or from them and rules of the game's files (`Drawing.rules`; made by whoever has those files), a run that ended has two logs, one with steps of 16 hours and one with steps of 256. They are what drawing those hours gives (`facts.kit.Points`), so a chart is the same with and without them, and hours that
 /// they lack are drawn. Longer steps are made of these; a chart with shorter ones shows less than two years.
 ///
 /// A log is cut by hours and by country, `record.write.LEAF_ROWS` rows to a stretch of hours as in the leaves of findings: the first tells what is known of the hours and has the lines of nobody, each other has those of a
@@ -13,7 +13,7 @@
 namespace facts.all
 
 /// Goes up whenever a plain series would tell something else, or its steps another way (`tools/blood/same_findings.py` says when). Steps of another version are passed over.
-pub const STEPS_VERSION: u32 = 2
+pub const STEPS_VERSION: u32 = 3
 /// Steps of 2^`shift` hours in stretches of 2^`across` hours.
 @derive(Copy)
 struct StepLevel { shift: u32, across: u32, is_by_country: bool }
@@ -40,12 +40,17 @@ fn StepLevel.stretches_held(level: StepLevel, run: record.file.RunDirectory) -> 
 fn StepLevel.number(level: StepLevel, stretches: u64, stretch: u64, row: u64) -> u64 { if level.is_by_country { row * stretches + stretch } else { stretch * record.write.LEAF_ROWS + row } }
 
 /// A series that a recording holds in steps, and which of its lines a chart draws, by the lower half of their keys. None: all.
-struct SeriesTaken { series: LinesQuestion, parts: Vec<u32> }
+/// `version`: that of its logs.
+struct SeriesTaken { series: LinesQuestion, parts: Vec<u32>, version: u32 = STEPS_VERSION }
 /// The series whose steps together are the lines that a question asks for, or nothing when nobody stores some of them. `over`: how its lines are made. What several charts show, such as an army beside
 /// each of the ways to split it, lies in the recording once.
 fn LinesQuestion.stored(question: LinesQuestion, over: Way) -> Vec<SeriesTaken> {
-    let is_plain = match over { .Columns => true, .Drawn(drawing) => facts.sweep.Drawing.is_plain(drawing), _ => false }
-    if !is_plain || !question.lists.is_empty() || question.asks_lights() { return [] }
+    if !question.lists.is_empty() || question.asks_lights() { return [] }
+    let version: u32 = match over {
+        .Columns => STEPS_VERSION
+        .Drawn(drawing) => if facts.sweep.Drawing.is_plain(drawing) { STEPS_VERSION } else if facts.sweep.Drawing.rules(drawing) is .Some(own) { steps_version_of(own) } else { return [] }
+        _ => return []
+    }
     let whole = LinesQuestion { dataset: question.dataset, reach: facts.kit.Reach { across: 0 } }
     match question.dataset {
         .Army { count, parts } => {
@@ -64,22 +69,24 @@ fn LinesQuestion.stored(question: LinesQuestion, over: Way) -> Vec<SeriesTaken> 
             all
         }
         .AirForceParts { .. } => if question.parts.is_empty() { [SeriesTaken { series: whole, parts: [] }] } else if question.parts == [0u32] { [SeriesTaken { series: LinesQuestion { parts: [0], ..whole }, parts: [] }] } else { [] }
-        _ => [SeriesTaken { series: whole, parts: question.parts.clone() }]
+        _ => [SeriesTaken { series: whole, parts: question.parts.clone(), version }]
     }
 }
 /// The measures of an army that need no word of the game's files.
 priv const ARMY_SERIES: [Vec<u32>; 2] = [[1, 2, 3], [5]]
-/// Every series that a recording holds in steps, and how it is drawn. It follows from the datasets that there are.
-fn every_series() -> Vec<(LinesQuestion, Way)> {
-    let all: Vec<(LinesQuestion, Way)> = []
-    provide { facts.kit.NoContent } {
-        for dataset in every_dataset() {
-            for parts in [Vec<u32>.new(), [0], ARMY_SERIES[0].clone(), ARMY_SERIES[1].clone(), [facts.shared.PARTS_ALONE]] {
-                let question = LinesQuestion { dataset, reach: facts.kit.Reach { across: 0 }, parts: parts.clone() }
-                let over = Way.of(question.over_time())
-                let own = question.stored(over)
-                if own.len() == 1 && own[0].series == question { all.push((question, move over)) }
-            }
+/// The version of logs that rest on rules of the game's files as well: another one for other rules, so that those who go by them make their own in the place of these.
+priv fn steps_version_of(rules: u32) -> u32 { facts.sweep.digest_of(["steps $STEPS_VERSION", "rules $rules"]) }
+/// A series that a recording holds in steps, how it is drawn, and the version of its logs.
+priv struct Series { question: LinesQuestion, over: Way, version: u32 }
+/// Every series that a recording can hold in steps. It follows from the datasets that there are and from the files of whoever makes them: with none (`facts.kit.NoContent`) only those that rest on the recorded hours alone.
+priv fn every_series() -> Vec<Series> needs { facts.kit.Content } {
+    let all: Vec<Series> = []
+    for dataset in every_dataset() {
+        for parts in [Vec<u32>.new(), [0], ARMY_SERIES[0].clone(), ARMY_SERIES[1].clone(), [facts.shared.PARTS_ALONE]] {
+            let question = LinesQuestion { dataset, reach: facts.kit.Reach { across: 0 }, parts: parts.clone() }
+            let over = Way.of(question.over_time())
+            let own = question.stored(over)
+            if own.len() == 1 && own[0].series == question { all.push(Series { question, over: move over, version: own[0].version }) }
         }
     }
     all
@@ -102,7 +109,7 @@ fn step_logs(on: record.file.Recording, question: LinesQuestion, over: Way) -> O
     for level in 0..2u64 {
         for own in taken {
             let name = own.series.log_name(LEVELS[level])
-            if forms.find_index({ form => form.derived && form.version == STEPS_VERSION && form.name == name }) is .Some(at) { logs.forms[level].push(at.to_u16()) }
+            if forms.find_index({ form => form.derived && form.version == own.version && form.name == name }) is .Some(at) { logs.forms[level].push(at.to_u16()) }
         }
         if logs.forms[level].len() != taken.len() { logs.forms[level] = [] }
     }
@@ -149,11 +156,11 @@ priv struct RowLost { form: u16, run: u32, is_rest: bool, from: i64, until: i64,
 fn read_steps(on: record.file.Recording, wishes: [StepWish]) -> StepShelf needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let shelf = StepShelf { cells: [], blocks: [], lost: [], rests: [] }
     let wanted = Wanted {}
-    for wish in wishes { wish.note_rows(on, .None, mut wanted) }
+    for wish in wishes { let _ = wish.note_rows(on, .None, mut wanted) }
     let read = shelf.read(on, wanted)?
     // Nearly always every long row is there, and nothing is left to ask for.
     let more = Wanted {}
-    for wish in wishes { wish.note_rows(on, .Some(shelf), mut more) }
+    for wish in wishes { let _ = wish.note_rows(on, .Some(shelf), mut more) }
     // Of a row that was read only the blocks of the hours are there that were wanted then.
     let again = std.mem.take(mut more.rows)
     more.rows = [own for own in again if !wanted.covers(more, own.level, own.run) || !read.any({ held => held.form == own.form && held.run == own.run && held.from <= own.from && own.to <= held.to })]
@@ -347,9 +354,15 @@ priv fn step_table(on: record.file.Recording, run: u32, form: u16, level: u64) -
     let last: view record.file.LogBlock = table.log_blocks[table.log_blocks.len() - 1]
     if table.log_blocks[0].first_row == 0 && last.first_row + last.rows.to_u64() == LEVELS[level].stretches_held(own.directory) * record.write.LEAF_ROWS { .Some(table) } else { .None }
 }
-/// Notes the rows that a wish needs: long steps as far as they go, short ones for the rest. `held`: what was read already; long steps that it lacks are not noted.
-priv fn StepWish.note_rows(wish: StepWish, on: record.file.Recording, held: Option<view StepShelf>, mut wanted: Wanted) {
-    let .Some(run) = on.run(wish.run) else { return }
+/// How many of the wished hours no whole step tells, by what the recording says that it holds. Reads nothing.
+fn hours_untold(on: record.file.Recording, wishes: [StepWish]) -> i64 {
+    let (hours, wanted): (i64, Wanted) = (0, Wanted {})
+    for wish in wishes { for (from, until) in wish.note_rows(on, .None, mut wanted) { hours += until - from } }
+    hours
+}
+/// Notes the rows that a wish needs: long steps as far as they go, short ones for the rest. `held`: what was read already; long steps that it lacks are not noted. The answer is the hours that none of them tells.
+priv fn StepWish.note_rows(wish: StepWish, on: record.file.Recording, held: Option<view StepShelf>, mut wanted: Wanted) -> Vec<(i64, i64)> {
+    let .Some(run) = on.run(wish.run) else { return [(wish.first, wish.until)] }
     let first = run.directory.first.to_i64()
     let left: Vec<(i64, i64)> = [(wish.first, wish.until)]
     for at in [1u64, 0] {
@@ -377,6 +390,7 @@ priv fn StepWish.note_rows(wish: StepWish, on: record.file.Recording, held: Opti
         }
         left = still
     }
+    left
 }
 /// The last hours of the run, which the log of the next one tells. `left`: what is left to be noted.
 priv fn StepWish.note_rest(wish: StepWish, on: record.file.Recording, held: Option<view StepShelf>, mut left: Vec<(i64, i64)>, mut wanted: Wanted) {
@@ -456,19 +470,20 @@ priv fn StepShelf.cells_at(shelf: StepShelf, wish: StepWish, form: u16, hour: i6
     .Some((from, end))
 }
 
-/// The logs that a run which ended lacks, for `record.write.Writer.add_found`. Runs of a few months have none (`LEAST_HOURS`). `left_out`: what the recording says that it has no room for.
-pub fn step_tables(on: record.file.Recording, run: record.file.Run, left_out: [record.write.LeftOut], stop: record.write.Stop) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+/// The logs that a run which ended lacks, for `record.write.Writer.add_found`. Runs of a few months have none (`LEAST_HOURS`). `left_out`: what the recording says that it has no room for. Those that rest on rules of the
+/// game's files are among them where `Content` has the campaign's own.
+pub fn step_tables(on: record.file.Recording, run: record.file.Run, left_out: [record.write.LeftOut], stop: record.write.Stop) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.write.NotWritten } {
     let tables: Vec<record.write.FoundTable> = []
     let own: view record.file.RunDirectory = run.directory
-    if !own.finished || own.through.to_i64() - own.first.to_i64() + 1 < LEAST_HOURS { return tables }
+    if !is_told_in_steps(own) { return tables }
     let series = every_series()
     // By series, which of its logs are lacking.
     let lacking: Vec<(u64, [bool; 2])> = []
     for at in 0..series.len() {
         let lacks = [false, false]
         for level in 0..2u64 {
-            let name = series[at].0.log_name(LEVELS[level])
-            lacks[level] = !has_log(on, own, name, level) && !left_out.any({ note => note.run == own.run && note.version == STEPS_VERSION && note.name == name })
+            let (name, version) = (series[at].question.log_name(LEVELS[level]), series[at].version)
+            lacks[level] = !has_log(on, own, name, version, level) && !left_out.any({ note => note.run == own.run && note.version == version && note.name == name })
         }
         if lacks[0] || lacks[1] { lacking.push((at, lacks)) }
     }
@@ -479,8 +494,8 @@ pub fn step_tables(on: record.file.Recording, run: record.file.Run, left_out: [r
     for piece in 0..=pieces { for place in 0..lacking.len() { jobs.push((place, piece)) } }
     let made = std.tasks.par_map_dynamic(jobs, 1) { job =>
         if stop.is_asked() { return Result<StepsMade, record.file.Refused>.Ok(StepsMade { is_unread: true, cells: [[], []] }) }
-        let one: view (LinesQuestion, Way) = series[lacking[job.0].0]
-        if job.1 == pieces { try rest_of(on, own, begun, one.0, one.1) } else { try steps_of(on, own, begun, one.0, one.1, job.1) }
+        let one: view Series = series[lacking[job.0].0]
+        if job.1 == pieces { try rest_of(on, own, begun, one.question, one.over) } else { try steps_of(on, own, begun, one.question, one.over, job.1) }
     }
     stop.check()?
     let cells: Vec<Vec<[Vec<facts.kit.StepCell>; 2]>> = [[] for _ in lacking]
@@ -504,13 +519,17 @@ pub fn step_tables(on: record.file.Recording, run: record.file.Run, left_out: [r
         place += 1
         // Hours that the drive would not give out are asked for by the next pass.
         if is_unread[place - 1] { continue }
-        for level in 0..2u64 { if lacks[level] { tables.push(steps_table(own, series[at].0.log_name(LEVELS[level]), level, held)?) } }
+        for level in 0..2u64 { if lacks[level] { tables.push(steps_table(own, series[at].question.log_name(LEVELS[level]), series[at].version, level, held)?) } }
     }
     tables
 }
+/// Whether a log that `step_tables` made rests on nothing but the recorded hours.
+pub fn is_plain_log(log: record.write.FoundTable) -> bool { log.version == STEPS_VERSION }
+/// Whether whole steps are made of a run at all: it has ended, and is no shorter than `LEAST_HOURS`.
+pub fn is_told_in_steps(run: record.file.RunDirectory) -> bool { run.finished && run.through.to_i64() - run.first.to_i64() + 1 >= LEAST_HOURS }
 /// Whether a run has a log of this version, as long as it has to be.
-priv fn has_log(on: record.file.Recording, run: record.file.RunDirectory, name: str, level: u64) -> bool {
-    let .Some(at) = on.container.root.forms.find_index({ form => form.derived && form.version == STEPS_VERSION && form.name == name }) else { return false }
+priv fn has_log(on: record.file.Recording, run: record.file.RunDirectory, name: str, version: u32, level: u64) -> bool {
+    let .Some(at) = on.container.root.forms.find_index({ form => form.derived && form.version == version && form.name == name }) else { return false }
     step_table(on, run.run, at.to_u16(), level) is .Some(_)
 }
 /// The cells of a stretch of long steps, by `LEVELS`. `is_unread`: the hours could not be read this time.
@@ -598,7 +617,7 @@ priv fn drawn_steps(on: record.file.Recording, run: record.file.RunDirectory, qu
     (move points).into_whole_steps()
 }
 /// Where a recording has no room for everything the steps go before any finding (`record.write.Writer.add_found`): without them a chart draws its hours, without a finding a page waits for a sweep.
-priv fn steps_table(run: record.file.RunDirectory, name: str, at: u64, pieces: [[Vec<facts.kit.StepCell>; 2]]) -> record.write.FoundTable fails { record.write.NotWritten } {
+priv fn steps_table(run: record.file.RunDirectory, name: str, version: u32, at: u64, pieces: [[Vec<facts.kit.StepCell>; 2]]) -> record.write.FoundTable fails { record.write.NotWritten } {
     let level = LEVELS[at]
     let stretches = level.stretches(run)
     let count = level.stretches_held(run) * record.write.LEAF_ROWS
@@ -622,5 +641,5 @@ priv fn steps_table(run: record.file.RunDirectory, name: str, at: u64, pieces: [
         }
         cells.put_bytes(row, out.view_of()) catch { why => fail .Held(why) }
     }
-    record.write.FoundTable { run: run.run, name: name.clone(), version: STEPS_VERSION, keys: [record.file.Key { high: 0, low: 0 } for _ in 0..count], columns: [move cells], born: .Some(Vec.filled(count, run.through)), worth: 0, block: STEPS_BLOCK }
+    record.write.FoundTable { run: run.run, name: name.clone(), version, keys: [record.file.Key { high: 0, low: 0 } for _ in 0..count], columns: [move cells], born: .Some(Vec.filled(count, run.through)), worth: 0, block: STEPS_BLOCK }
 }

@@ -1,26 +1,57 @@
 /// Lays a finished recording out anew. R3's `digests` of both files must be equal.
 namespace parity_r4
 
+/// Leaves one run of a recording, or all when there is none of that place, for long ones that are looked at in parts. Each run is treated by itself.
+priv fn only_run(mut container: record.file.Container, at: u64) {
+    if at >= container.runs.len() { return }
+    let kept: Vec<record.file.RunRef> = [container.runs[at].clone()]
+    container.runs = kept
+}
+/// The bytes that stand beside the runs: with one run at a time they count each time.
+priv fn beside(container: record.file.Container) -> u64 {
+    let bytes: u64 = 0
+    for fact in container.root.facts { bytes += fact.extent.stored.to_u64() }
+    for held in container.root.named { bytes += held.extent.stored.to_u64() }
+    bytes
+}
+
 fn treat_file(path: str, into: str, options: [str], mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { record.write.NotWritten } {
     let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
-    let done = try treat_into(container, into, options)
+    let is_one = options.len() == 3 && options[1] == "run"
+    if is_one { only_run(mut container, std.num.parse_u64(options[2]) ?? std.u64.MAX) }
+    out.push_str("${container.runs.len()} runs, ${beside(container)} bytes beside them\n")
+    let done = try treat_into(container, into, if is_one { options[..1] } else { options })
     container.close()
     let treated = (move done)?
     out.push_str("${treated.before} bytes became ${treated.after}, ${treated.states} of them for states beyond the first of each column at ${treated.kappa} tenths of a nanosecond a byte\n")
     let hundredths = if treated.plain == 0 { 0u64 } else { treated.after * 10_000 / treated.plain }
     out.push_str("weighed ${treated.plain} bytes as Rust packs it, so $hundredths of 10000; ${if treated.is_laid_out { "laid out" } else { "only packed" }}, ${treated.found} bytes found, ${treated.left_out} left out\n")
+    out.push_str("ms: ends decided ${treated.took[0]}, made ${treated.took[1]}, packed ${treated.took[2]}\n")
     0
 }
 
 priv fn treat_into(container: record.file.Container, into: str, options: [str]) -> record.write.Treated needs { record.write.Writing } fails { record.write.NotWritten } {
     let _ = try std.sys.Fs.remove(into)
     let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
-    record.write.treat(container, move fd, [], [], [], shares_of(options), record.write.Stop.new())?
+    let beside = "$into.aside"
+    let opened = try std.sys.Fs.open(beside, .ReadWriteCreate)
+    let waiting = match move opened {
+        .Ok(file) => file
+        .Err(error) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .File(error)
+        }
+    }
+    let aside = record.write.Aside.on(move waiting)
+    let done = try record.write.treat_noting(container, move fd, .Some(aside), [], [], [], [], shares_of(options), record.write.Progress.new(), record.write.Stop.new())
+    aside.close()
+    let _ = try std.sys.Fs.remove(beside)
+    (move done)?
 }
 
 /// How sections are shared, to try others: raw kilobytes together and apart, `column` or `time`, raw bytes of a bundle.
 priv fn shares_of(options: [str]) -> record.write.Shares {
-    let shares = record.write.SHARES
+    let shares = record.write.Shares { beside: std.u64.MAX, ..record.write.TREATED }
     if options.len() > 1 { shares.together = (std.num.parse_u64(options[1]) ?? 0) * 1_024 }
     if options.len() > 2 { shares.apart = (std.num.parse_u64(options[2]) ?? 0) * 1_024 }
     if options.len() > 3 { shares.by_column = options[3] == "column" }
@@ -28,6 +59,10 @@ priv fn shares_of(options: [str]) -> record.write.Shares {
     if options.len() > 5 { shares.builds = if options[5] == "everything" { .Everything } else if options[5] == "rows" { .Rows } else { .Openings } }
     if options.len() > 6 { shares.unread = (std.num.parse_u64(options[6]) ?? 0) * 1_024 }
     if options.len() > 7 { shares.kappa = record.layout.KAPPA * (std.num.parse_u64(options[7]) ?? 1) }
+    if options.len() > 9 { shares.states = std.num.parse_u64(options[9]) ?? shares.states }
+    // In hundredths of the price that a byte has, for less than one.
+    if options.len() > 10 { shares.kappa = record.layout.KAPPA * (std.num.parse_u64(options[10]) ?? 100) / 100 }
+    if options.any({ word => word == "settled" }) { shares.press = .Settled }
     shares
 }
 
@@ -48,12 +83,13 @@ priv fn tighten_into(container: record.file.Container, into: str) needs { record
 }
 
 /// Whether a treated recording tells the same as the one that it was made from.
-fn say_same(path: str, treated: str, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { record.write.NotWritten } {
+fn say_same(path: str, treated: str, share: u64, of: u64, run: u64, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { record.write.NotWritten } {
     let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
     defer container.close()
+    only_run(mut container, run)
     let other = record.file.Container.open(treated, .Today) catch { why => fail .Held(why) }
     defer other.close()
-    record.write.tells_the_same(container, other, record.write.Stop.new())?
-    out.push_str("every cell of both is the same at every hour\n")
+    record.write.tells_a_share(container, other, [record.session.OURS_NAME], share, of, record.write.Progress.new(), record.write.Stop.new(), std.u64.MAX)?
+    out.push_str(if of == 1 { "every cell of both is the same at every hour\n" } else { "every cell of share $share of $of is the same at every hour\n" })
     0
 }

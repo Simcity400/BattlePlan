@@ -16,6 +16,34 @@ pub fn frame_of_rows(hour: map.hour.Hour, reads: [record.derive.Reads], keep: (r
     frame
 }
 
+/// The same with only the rows whose keys lie in one of the stretches that `keys` names for a table, both ends counted in: rising, and none reaching into another. No other row is looked at. `reads` has a table once, as a constant (`record.derive.wanted_of`). `now` is the hour for the words of a refusal: whoever takes `Hour.hour` for it says that his result holds for this hour alone.
+pub fn frame_of_keys(hour: map.hour.Hour, now: i32, reads: [record.derive.Wanted], keys: record.tables.Table -> Vec<(record.file.Key, record.file.Key)>) -> record.derive.Frame fails { map.hour.Withheld } {
+    let frame = record.derive.Frame.empty(now)
+    let room: Vec<u8> = []
+    for wanted in reads {
+        let stand = stand_of(hour.seen(wanted.table)?)
+        if !stand.has_rows() {
+            frame.put(record.derive.Held.without(wanted.table, stand))
+            continue
+        }
+        let held = hour.known(wanted.table)?
+        let there: Vec<u32> = []
+        if held.rows() is .Some(rows) {
+            for (first, last) in keys(wanted.table) {
+                let place = first_place(rows, first)
+                while place < rows.len() {
+                    let row = rows.by_key(place)
+                    if rows.key(row) > last { break }
+                    if held.holds(row) { there.push(row.to_u32()) }
+                    place += 1
+                }
+            }
+        }
+        frame.put(held_with(held, wanted, stand, there, mut room)?)
+    }
+    frame
+}
+
 /// How a table stands in the words of the map.
 priv fn stand_of(seen: map.hour.Seen) -> record.derive.Stand {
     match seen {
@@ -28,13 +56,17 @@ priv fn stand_of(seen: map.hour.Seen) -> record.derive.Stand {
 }
 
 priv fn held_of(hour: map.hour.Hour, wanted: record.derive.Wanted, keep: record.file.Key -> bool, mut rows: Vec<u32>, mut room: Vec<u8>) -> record.derive.Held fails { map.hour.Withheld } {
-    let table = wanted.table
-    let stand = stand_of(hour.seen(table)?)
-    if !stand.has_rows() { return record.derive.Held.without(table, stand) }
-    let held = hour.known(table)?
+    let stand = stand_of(hour.seen(wanted.table)?)
+    if !stand.has_rows() { return record.derive.Held.without(wanted.table, stand) }
+    let held = hour.known(wanted.table)?
     let there: Vec<u32> = []
     for row in held.there(mut rows) { if keep(held.key(row.to_u64())) { there.push(row) } }
     there.sort_by { a, b => held.key(a.to_u64()).cmp(held.key(b.to_u64())).then(a.cmp(b)) }
+    held_with(held, wanted, stand, there, mut room)?
+}
+/// The table with these of its rows, which stand by their keys.
+priv fn held_with(held: map.hour.TableAt, wanted: record.derive.Wanted, move stand: record.derive.Stand, there: [u32], mut room: Vec<u8>) -> record.derive.Held fails { map.hour.Withheld } {
+    let table = wanted.table
     let described = table.columns()
     let columns: Vec<record.file.Plane> = []
     for at in 0..described.len() {

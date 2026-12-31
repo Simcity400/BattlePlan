@@ -1128,8 +1128,8 @@ fn BattlePane.over(pane: BattlePane, at: draw.marks.Point, rect: draw.marks.Rect
     found
 }
 
-/// Draws it in its box. `phase`: of the dots. `card`: one or none, for `over`.
-fn BattlePane.draw(pane: BattlePane, mut out: draw.marks.Out, rect: draw.marks.Rect, scroll: f32, pointed: Pointed, over: Option<PaneOver>, card: [BattleCard], phase: f32, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+/// Draws it in its box. `phase`: of the dots, nothing while there are none. `card`: one or none, for `over`.
+fn BattlePane.draw(pane: BattlePane, mut out: draw.marks.Out, rect: draw.marks.Rect, scroll: f32, pointed: Pointed, over: Option<PaneOver>, card: [BattleCard], phase: Option<f32>, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let whole = out.clip(rect)
     for number in 0..pane.sections.len() {
         let section: view PaneSection = pane.sections[number]
@@ -1152,9 +1152,9 @@ fn BattlePane.draw(pane: BattlePane, mut out: draw.marks.Out, rect: draw.marks.R
             section.body.draw(mut out, under, rect, pointed, cx)
             for plot in section.plots { if plot.area.y1 + under > rect.y0 && plot.area.y0 + under < rect.y1 { plot.draw(mut out, under, cx) } }
         }
-        if !section.dots.is_empty() {
+        if phase is .Some(phase) { if !section.dots.is_empty() {
             out.part(draw.marks.Key.of(("battle pane dots", number)), draw.marks.Stamp.of(((section.revision, cx.look), under, phase))) { mut out => for area in section.dots { draw_dots(mut out, draw.marks.Key.of(("battle pane busy", number)), area.moved(0.0, under), phase, cx) } }
-        }
+        } }
     }
     out.set_clip(whole)
     if over is .Some(own) && own.hour is .Some(hour) {

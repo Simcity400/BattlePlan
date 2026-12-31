@@ -177,6 +177,9 @@ pub struct TableDirectory {
     pub columns: Vec<ColumnDirectory>
     pub log_blocks: Vec<LogBlock>
     pub amendments: Vec<AmendmentBlock>
+    /// Of a FINISHED table, one that was worked out hour by hour when the recording was packed: a digest of the rules and the game's files that it was made by. Each run has its own, for each may have been played with
+    /// other mods. Where today's rules and the run's own files give another digest the table counts for nothing and is made anew.
+    pub made_by: Option<[u8; 32]> = .None
 }
 
 /// A run this one may continue, and how sure that is: 0 by the counters, 1 the only one, 2 the same
@@ -392,6 +395,9 @@ priv fn read_log(mut c: Cursor, coding: Coding, mut table: TableDirectory) fails
     }
 }
 
+/// The extension of a declaration that holds `TableDirectory.made_by`. A version that doesn't know it passes it over.
+const MADE_BY: u8 = 1
+
 /// Reads a table's declaration into a directory that holds nothing yet.
 priv fn read_declaration(mut c: Cursor, coding: Coding) -> TableDirectory fails { Refused } {
     let space = c.u8()?
@@ -425,9 +431,18 @@ priv fn read_declaration(mut c: Cursor, coding: Coding) -> TableDirectory fails 
     let count = c.count()?
     let columns: Vec<ColumnDirectory> = Vec.with_capacity(c.room_for(count))
     for _ in 0..count { columns.push(read_column(mut c, table, coding)?) }
-    skip_extensions(mut c)?
+    let made_by: Option<[u8; 32]> = .None
+    for _ in 0..c.count()? {
+        let tag = c.u8()?
+        let body = c.blob()?
+        if tag != MADE_BY { continue }
+        if body.len() != 32 || made_by is .Some(_) { fail undeclared("says what it was made by in a way that no version writes") }
+        let digest: [u8; 32] = [0u8; 32]
+        for at in 0..32u64 { digest[at] = body[at] }
+        made_by = .Some(digest)
+    }
     let shape: Shape = if shape == 0 { .State } else { .Log }
-    TableDirectory { table, shape, spatial: order == 1, refresh, truncatable, capture, owner, keys: 0, key_blocks: [], standings: [], columns, log_blocks: [], amendments: [] }
+    TableDirectory { table, shape, spatial: order == 1, refresh, truncatable, capture, owner, keys: 0, key_blocks: [], standings: [], columns, log_blocks: [], amendments: [], made_by }
 }
 
 @cold

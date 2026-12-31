@@ -231,11 +231,11 @@ INNER = """    provide {{ collector.core.Core, collector.core.Rehearsal }} {{
 
 def with_hours_unread(core):
     """The real reader leaves an hour unread behind its clock on demand, and hands over tables that the real writer has to refuse: they are told as of the hour itself, which the recording can't hold yet."""
-    owed, handed = "    if capture.loaded == 0 && head.hour.to_i64() != capture.hour { return reader.give_up_in(world, seen) }\n", "    if !collector.spool.hand_over(move hour) { return false }\n"
+    owed, handed = "    if capture.loaded == 0 && head.hour.to_i64() != capture.hour { return reader.give_up_in(world, seen, .Unreadable) }\n", "    match collector.spool.hand_over(move hour) {\n"
     header = "    let head = collector.spool.Head {\n"
     edit(core / "capture" / "capture.blood",
          (header, "    collector.core.rehearse(.LockedRead)\n" + header),
-         (owed, owed + "    if collector.core.leaves_unread(seen.campaign, seen.load_signal) { return reader.give_up_in(world, seen) }\n"),
+         (owed, owed + "    if collector.core.leaves_unread(seen.campaign, seen.load_signal) { return reader.give_up_in(world, seen, .Unreadable) }\n"),
          (handed, "    if collector.core.spoils_some() { hour.spoil([.RelationOpinions, .RelationTuples, .ResearchTechnologies, .CountryStabilityInputs, .CountryStabilityLines]) }\n" + handed))
     for path, place in (("sampling/dealt.blood", "Part"), ("extended/jobs.blood", "Job")):
         source = core / "capture" / path

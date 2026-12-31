@@ -170,8 +170,8 @@ priv fn Evaluator.admit_character(mut e: Evaluator, given: Given, candidate: str
     given.world.look_at(.Characters)
     given.world.look_at(.LexicalTokens)
     if !(given.world.state(.Characters) is .Truncated { .. }) { given.world.whole(mut e.notes, .Characters)? }
-    let .Some(at) = at_number(given.world.rows.characters, id) else { fail e.notes.refuse("$candidate: rostered character $id is unread in Characters, so its token could shadow the numeric operand") }
-    let token = given.world.rows.characters[at].name_token_id
+    let .Some(at) = given.world.rows.characters.place_of(id) else { fail e.notes.refuse("$candidate: rostered character $id is unread in Characters, so its token could shadow the numeric operand") }
+    let token = given.world.rows.characters.name_token(at)
     if token < 0 { return }
     if !(given.world.state(.LexicalTokens) is .Truncated { .. }) { given.world.whole(mut e.notes, .LexicalTokens)? }
     let .Some(word) = given.world.rows.lexical_tokens.place(token.to_u32()) else { fail e.notes.refuse("$candidate: rostered character $id's name token $token is unread in lexical tokens") }
@@ -182,16 +182,18 @@ priv fn Evaluator.characters_called(mut e: Evaluator, given: Given, name: str) -
     given.world.look_at(.Characters)
     given.world.look_at(.LexicalTokens)
     given.world.whole(mut e.notes, .Characters)?
-    if !given.world.rows.characters.any({ row => row.name_token_id >= 0 }) { return [] }
+    let people = given.world.rows.characters
+    if !std.slice.any([at for at in 0..people.len()], { at => people.name_token(at) >= 0 }) { return [] }
     given.world.whole(mut e.notes, .LexicalTokens)?
     if given.world.spells_all() { return given.world.called(name) }
     let found: Vec<u32> = []
-    for row in given.world.rows.characters {
-        if row.name_token_id < 0 { continue }
-        let .Some(word) = given.world.rows.lexical_tokens.place(row.name_token_id.to_u32()) else {
-            fail e.notes.refuse("$name: character ${row.id}'s name token ${row.name_token_id} is not spelled in lexical tokens, so native character lookup cannot be decided")
+    for at in 0..people.len() {
+        let (id, token) = (people.id(at), people.name_token(at))
+        if token < 0 { continue }
+        let .Some(word) = given.world.rows.lexical_tokens.place(token.to_u32()) else {
+            fail e.notes.refuse("$name: character $id's name token $token is not spelled in lexical tokens, so native character lookup cannot be decided")
         }
-        if content.parser.same_word(given.world.rows.lexical_tokens.literal(word), name) { found.push(row.id) }
+        if content.parser.same_word(given.world.rows.lexical_tokens.literal(word), name) { found.push(id) }
     }
     found
 }

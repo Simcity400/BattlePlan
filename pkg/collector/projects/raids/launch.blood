@@ -127,6 +127,10 @@ priv fn RaidLaunch.look(mut launch: RaidLaunch, has_new_kinds: bool) needs { eng
             if !is_alike { launch.moved.stockpiles.push(place) }
             launch.known[place].stock = move stock
             launch.known[place].planes = planes
+        } else if launch.known[place].stock is .Ok(stored) && launch.planes.owes(stored, launch.known[place].planes) {
+            let planes = launch.planes.count(stored)
+            has_other_planes = planes.is_some()
+            launch.known[place].planes = planes
         }
         if !are_alike[0] || has_other_planes || has_other_convoys { launch.moved.countries.push(place) }
         launch.known[place].sites = if launch.selection.contains(roots.slot(place)) { .Some(roots.sites_of(place)) } else { .None }

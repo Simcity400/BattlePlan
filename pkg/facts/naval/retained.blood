@@ -13,8 +13,17 @@ struct ShipHistory {
     seen: Map<Vec<u8>, Vec<Attribution>>
     by_holder: Map<LossKey, Vec<Sinking>>
     changes: Vec<i32>
+    /// Whose loss came in which hour: the hour and the slot, by hour.
+    whose: Vec<(i32, u32)>
 }
-fn ShipHistory.new() -> ShipHistory { ShipHistory { seen: Map.new(), by_holder: Map.new(), changes: [] } }
+fn ShipHistory.new() -> ShipHistory { ShipHistory { seen: Map.new(), by_holder: Map.new(), changes: [], whose: [] } }
+/// The slots of a list by hour that stand there with this one.
+fn slots_in(whose: [(i32, u32)], hour: i32) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    let at = whose.partition_point({ one => one.0 < hour })
+    while at < whose.len() && whose[at].0 == hour { slots.push(whose[at].1); at += 1 }
+    slots
+}
 
 /// Cut at the actual hour handed on. A later sinking on the abandoned branch is still new.
 fn ShipHistory.through(history: ShipHistory, hour: i32) -> ShipHistory {
@@ -28,6 +37,7 @@ fn ShipHistory.through(history: ShipHistory, hour: i32) -> ShipHistory {
         if n > 0 { kept.by_holder.insert(key, entries.slice(0, n)) }
     }
     kept.changes = history.changes.slice(0, history.changes.view_of().partition_point({ at => at <= hour }))
+    kept.whose = history.whose.slice(0, history.whose.view_of().partition_point({ one => one.0 <= hour }))
     kept
 }
 
@@ -58,6 +68,7 @@ priv fn ShipHistory.note(mut history: ShipHistory, ship: Vec<u8>, nth: u32, plac
     if history.seen.get_view(ship) is .Some(known) && known.any({ at => at.nth == nth && at.part == part }) { return }
     history.seen.push_entry(ship.clone(), Attribution { hour: loss.seen, nth, part })
     if history.changes.is_empty() || history.changes[history.changes.len() - 1] != loss.seen { history.changes.push(loss.seen) }
+    history.whose.push((loss.seen, place.slot))
     if place.ids.is_empty() { history.add_ship(LossKey { holder: holder_of(place.slot, NO_COUNTRY), part }, loss) }
     for id in place.ids { history.add_ship(LossKey { holder: holder_of(place.slot, id), part }, loss) }
 }

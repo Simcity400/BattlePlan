@@ -52,6 +52,8 @@ pub fn TableSet.of(tables: [record.tables.Table]) -> TableSet {
 }
 fn TableSet.at(place: u64) -> TableSet { if place < 64 { TableSet { first: 1u64 << place, second: 0 } } else { TableSet { first: 0, second: 1u64 << (place - 64) } } }
 fn TableSet.holds(set: TableSet, place: u64) -> bool { (if place < 64 { set.first >> place } else { set.second >> (place - 64) }) & 1 == 1 }
+/// Whether the table is among them.
+pub fn TableSet.has(set: TableSet, table: record.tables.Table) -> bool { is_in_world(table) && set.holds(place_of(table)) }
 /// Those of both.
 pub fn TableSet.and(set: TableSet, other: TableSet) -> TableSet { TableSet { first: set.first | other.first, second: set.second | other.second } }
 /// Those that the other has not.
@@ -220,11 +222,11 @@ fn Rows.after(move before: Rows, mut marks: record.hour.LastReads, mut following
 priv struct Fresh { place: u64, cut: Cut }
 /// Makes the rows of all of them. Large tables are made side by side, for the largest decides how long somebody waits; what moves in a table comes last, because it stands in the rows of the others.
 priv fn Rows.keep_all(mut rows: Rows, move fresh: Vec<Fresh>) needs { std.tasks.Tasks } {
-    let large = [at for at in 0..fresh.len() if fresh[at].place < TABLES.len() && fresh[at].cut.rows.len() * fresh[at].cut.columns.len() >= LARGE]
+    let large = [at for at in 0..fresh.len() if fresh[at].place < TABLES.len() && TABLES[fresh[at].place] != .Characters && fresh[at].cut.rows.len() * fresh[at].cut.columns.len() >= LARGE]
     if large.len() < 2 { large.clear() }
     let made = std.tasks.par_map_dynamic(large, 1) { at =>
         let alone = Rows.empty(0)
-        alone.keep(TABLES[fresh[at].place], fresh[at].cut)
+        alone.keep_made(fresh[at].place, fresh[at].cut)
         alone
     }
     let next: u64 = 0
@@ -234,7 +236,7 @@ priv fn Rows.keep_all(mut rows: Rows, move fresh: Vec<Fresh>) needs { std.tasks.
         alone.hand_over(table, mut rows)
         rows.standings[place_of(table)] = alone.standings[place_of(table)].clone()
     }
-    for at in 0..fresh.len() { if !large.contains(at) { rows.keep_at(fresh[at].place, fresh[at].cut) } }
+    for at in 0..fresh.len() { if !large.contains(at) { rows.keep_at(fresh[at].place, mut fresh[at].cut) } }
 }
 /// So many cells take longer to make than a task to begin: some 0.2 ms.
 priv const LARGE: u64 = 4_000
@@ -247,13 +249,18 @@ fn same_members(before: [ProvinceRow], now: [ProvinceRow]) -> bool {
 }
 
 /// The rows, or why they can't be made of the cells.
-fn Rows.keep(mut rows: Rows, table: record.tables.Table, cut: Cut) { rows.keep_at(place_of(table), cut) }
-priv fn Rows.keep_at(mut rows: Rows, place: u64, cut: Cut) {
+fn Rows.keep(mut rows: Rows, table: record.tables.Table, mut cut: Cut) { rows.keep_at(place_of(table), mut cut) }
+priv fn Rows.keep_at(mut rows: Rows, place: u64, mut cut: Cut) {
+    if table_at(place) != .Characters { rows.keep_made(place, cut); return }
+    match move (try People.read(mut cut)) { .Ok(people) => { rows.characters = move people }, .Err(refused) => rows.refuse_at(place, refused) }
+}
+priv fn Rows.refuse_at(mut rows: Rows, place: u64, refused: record.Invalid) { rows.set_state_at(place, .Unavailable { reason: "${table_at(place).name()}: ${refused.why}" }) }
+priv fn Rows.keep_made(mut rows: Rows, place: u64, cut: Cut) {
     let table = table_at(place)
     // Without the rows of the table there are none that its other columns could stand in; it says already why.
     if place >= TABLES.len() && !(rows.state(table) is .Complete | .Truncated { .. }) { return }
     let taken: Result<(), record.Invalid> = if place < TABLES.len() { try rows.take(table, cut) } else { try rows.take_moving(table, cut) }
-    if taken is .Err(refused) { rows.set_state_at(place, .Unavailable { reason: "${table.name()}: ${refused.why}" }) }
+    if taken is .Err(refused) { rows.refuse_at(place, refused) }
 }
 
 /// Of a table that the recorder left rows out of, those that it read.
@@ -283,7 +290,8 @@ priv fn Rows.take_cut_short(mut rows: Rows, on: record.file.Recording, kept: rec
         listed.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) }
         let record.hour.Planes { columns: cells, held: hours, .. } = move held
         rows.held[place] = hours
-        rows.keep_at(place, Cut { keys: keys.clone(), rows: listed, columns: cells, mask: columns_mask(table, part.columns) })
+        let cut = Cut { keys: keys.clone(), rows: listed, columns: cells, mask: columns_mask(table, part.columns) }
+        rows.keep_at(place, mut cut)
     }
 }
 /// The one table whose rows don't tell when they were read, and whose readers have to know.

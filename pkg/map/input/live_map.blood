@@ -30,6 +30,7 @@ pub linear struct LiveMap {
     click: u64 = 0
     clicked: Option<HeldClick> = .None
     details: Vec<map.raids.RaidDetails> = []
+    needs_raid_list: bool = false
     card: CardHeld = CardHeld {}
     /// The province under the pointer in the last picture, of which world, and whether it lies in a region at sea.
     sea_under: Option<(u64, u32, bool)> = .None
@@ -40,6 +41,7 @@ pub linear struct LiveMap {
     stops_order: Vec<map.windows.land_combat.host.Pane> = []
     has_ring: bool = false
     pressed_keys: Vec<(map.windows.land_combat.host.FocusTarget, bool)> = []
+    reports: ReportControls = ReportControls {}
     /// Where the map lies in the window, in points, and how it was drawn last.
     area: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 0.0f32, y1: 0.0f32 }
     scale: f32 = 1.0f32
@@ -244,9 +246,12 @@ pub fn LiveMap.hear(mut own: LiveMap, what: ui.route.Inner, area: draw.marks.Rec
 /// Every event of the round as the window told it, while the map has the keyboard (`MapStands.has_steering`): the router tells of no key that goes up and of no pull at a pointer that is
 /// held, and walking, flying and panning live on them. 0.1 us each.
 pub fn LiveMap.steer(mut own: LiveMap, events: [window.input.Event], seconds: f64) { own.steering.hear(events, seconds) }
+/// It can't have the pointer that it wants for looking around.
+pub fn LiveMap.let_pointer_go(mut own: LiveMap) { own.steering.release() }
 /// Lets go of everything that is held, and of the pointer: the window lost the keyboard, a dialog opened. Nothing when nothing is held.
 pub fn LiveMap.let_go(mut own: LiveMap) {
     own.steering.forget()
+    own.limits.held = .None
     own.ear.let_go()
     own.presses.forget()
     own.second.forget()
@@ -309,8 +314,13 @@ pub fn LiveMap.has_grown(mut own: LiveMap, partial: Option<str>) {
     own.partial = partial.clone()
     own.refusals.retain({ held => held.asked is .Passes })
     own.unread = .None
-    // A reply that brings pictures can arrive after the hand changed, with the same selection, hour and seek.
-    own.under_way.retain({ held => !(held.asked is .Window(_)) })
+    own.refresh_windows()
+}
+/// The open windows and raid keep their selection, but replies made with the previous files are stale even at the same hour.
+fn LiveMap.refresh_windows(mut own: LiveMap) {
+    own.needs_raid_list = !own.details.is_empty()
+    let raid_click = own.clicked is .Some(click) && click.place.is_some()
+    own.under_way.retain({ held => !(held.asked is .Window(_) | .Raid) && !(raid_click && held.asked == .Click) })
     for window in mut own.over[0].windows { window.grown() }
     own.is_restless = true
 }
@@ -460,7 +470,7 @@ pub fn LiveMap.lacks(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { own.w
 /// None while the pointer is on nothing that has a card. Some texts.
 pub fn LiveMap.card(own: LiveMap) -> Option<MapCard> { own.shown_card() }
 /// Whether the card under the pointer is still being read or the active window is waiting to show its tooltip.
-pub fn LiveMap.awaits_card(own: LiveMap) -> bool { own.card.awaits() || own.over[0].windows[own.over[0].tip_source].tip_waits() }
+pub fn LiveMap.awaits_card(own: LiveMap) -> bool { (!own.is_refused(.Card) && own.card.awaits()) || own.over[0].windows[own.over[0].tip_source].tip_waits() }
 /// How many battles on land the hour has, and whether who is told of them was followed from hour to hour. None: the layer is not there. A look.
 pub fn LiveMap.land_battles(own: LiveMap, source: map.view.Source) -> Option<(u64, bool)> {
     let made = map.layers.counters.Made.of(own.view_[0].slot.layers, own.view_[0].slot.hour(source.held.history))
@@ -499,8 +509,6 @@ fn LiveMap.is_read_of(own: LiveMap, history: map.hour.History) -> bool { own.vie
 pub fn LiveMap.report(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> map.report.MapReport needs { sys.maths.C } { own.report_all(for_windows(given, own.windows), source, sounds) }
 /// What it takes on the card, and beside it: for the snapshot of a script. A sum.
 pub fn LiveMap.bytes(own: LiveMap) -> (u64, u64) { (own.view_[0].bytes(), 0) }
-/// What stands on the keys that move whoever walks, in the layout of the keyboard: for the card that says how. When the layout is another one.
-pub fn LiveMap.name_keys(mut own: LiveMap, caps: map.input.steer.KeyCaps) { own.caps = caps.clone() }
 /// A text that somebody wants on the clipboard: the list of limitations. Taken once.
 pub fn LiveMap.take_copy(mut own: LiveMap) -> Option<str> { std.mem.replace(mut own.copied, .None) }
 /// Shows the list of limitations open or closed (Rust: `diagnostics_open`).

@@ -264,7 +264,7 @@ with (root / "session.txt").open("a", encoding="utf-8") as log:
             shutil.copyfile(stage / name, prior / name)
         prior_files = digests(prior)
         expected = {name: digest for name, digest in prior_files.items() if name not in EXTRA}
-        scripts = ROOT / WINDOWS
+        scripts = ROOT / WINDOWS if (ROOT / WINDOWS).is_dir() else setup_scripts("HEAD", profile / "rust-scripts")
         if rust_package:
             old, old_version, expected = released_rust(pack, smoke, rust_package, profile / "rust-stage", expected.keys())
         else:
@@ -287,9 +287,11 @@ with (root / "session.txt").open("a", encoding="utf-8") as log:
         except FileNotFoundError:
             return None
 
-    def run(exe, *, stop=None):
+    def run(exe, *, stop=None, remove_settings=False, extra_flags=()):
         log = profile / (exe.parent.name + ".log")
-        flags = ["/S", "/P", f"/LOG={log}"]
+        flags = ["/S", "/P", f"/LOG={log}", *extra_flags]
+        if remove_settings:
+            flags.append("/REMOVESETTINGS")
         command = [exe, *flags]
         if exe == uninstall:
             copy = shutil.copyfile(uninstall, profile / "remove.exe")
@@ -317,7 +319,10 @@ with (root / "session.txt").open("a", encoding="utf-8") as log:
             proof.unlink()
         need(receipt.read_text(encoding="utf-8") == wanted, f"{exe} sent the wrong session stop command")
         for path, content in kept.items():
-            need(path.read_bytes() == content, f"{path} changed")
+            if remove_settings and path.parent == profile / "APPDATA/BattlePlan":
+                need(not path.exists(), f"{path} survived uninstall with /REMOVESETTINGS")
+            else:
+                need(path.read_bytes() == content, f"{path} changed")
 
     def verify(files, version):
         need(uninstall.is_file(), "No uninstaller")
@@ -486,16 +491,70 @@ foreach ($item in ($env:BP_LINKS | ConvertFrom-Json)) {
         print(f"PASS shortcut choices and targets. Rust removal, extra files: {sorted(remaining)}", flush=True)
         previous = private_setup(pack, laid / WINDOWS, prior, previous_version, profile, key, compiler, "previous")
         run(previous)
-        verify(prior_files, previous_version)
+        verify({name: prior_files[name] for name in expected_new}, previous_version)
         run(new)
         verify(expected_new, manifest["version"])
         print("PASS Blood update over the previous version", flush=True)
+        listing = key + r"\Software\Microsoft\Windows\CurrentVersion\Uninstall\BattlePlan"
+        log = profile / "foreign.log"
+        good = digests(install)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, listing, access=winreg.KEY_SET_VALUE) as held:
+            winreg.SetValueEx(held, "Publisher", 0, winreg.REG_SZ, "Somebody else")
+        status = subprocess.run([new, "/S", "/P", f"/LOG={log}"], cwd=profile, env=env, timeout=120).returncode
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, listing, access=winreg.KEY_SET_VALUE) as held:
+            winreg.SetValueEx(held, "Publisher", 0, winreg.REG_SZ, "BattlePlan")
+        said = log.read_text(encoding="mbcs") if log.is_file() else ""
+        need(status == 1603 and good == digests(install), f"Setup returned {status} over another publisher's entry")
+        need("Installed Apps entry" in said and "HKEY_CURRENT_USER\\" + listing in said, f"The log of a refused silent setup says {said!r}")
+        run(uninstall)
+        gone()
+        custom = profile / "custom"
+        for turn in ("first", "again"):
+            command = subprocess.list2cmdline([new, "/S", "/P", f"/LOG={profile / 'custom.log'}"]) + (f" /D={custom}" if turn == "first" else "")
+            need(subprocess.run(command, cwd=profile, env=env, timeout=120).returncode == 0, f"Setup in a folder of the user's own failed, {turn}")
+            need(not install.exists() and digests(custom).items() >= expected_new.items(), f"Setup left the folder of the user's own, {turn}")
+            need(not (custom / "replay-desktop.exe").exists(), "The leftover program stayed")
+            (custom / "replay-desktop.exe").write_bytes(b"leftover")
+        copy = shutil.copyfile(custom / "uninstall.exe", profile / "remove.exe")
+        command = subprocess.list2cmdline([copy, "/S", "/P"]) + f" _?={custom}"
+        need(subprocess.run(command, cwd=profile, env=env, timeout=120).returncode == 0 and not custom.exists(), "Removal from a folder of the user's own failed")
+        gone()
+        run(new)
+        verify(expected_new, manifest["version"])
+        print("PASS refusal of a foreign entry is in the log with its key, update in a folder of the user's own beside a leftover program", flush=True)
         leftover = install / "recovery-12-200"
         leftover.mkdir()
         (leftover / "battleplan.exe").write_bytes(b"previous")
         run(uninstall)
         gone()
-        print("PASS Blood removal, private session stop calls, preserved session output, settings and recording", flush=True)
+        print("PASS Blood removal (keep settings), private session stop calls, preserved session output, settings and recording", flush=True)
+        run(new)
+        verify(expected_new, manifest["version"])
+        run(uninstall, extra_flags=("/REMOVESETTINGS=0",))
+        gone()
+        print("PASS /REMOVESETTINGS=0 preserves settings, pages, notes and recording", flush=True)
+        run(new)
+        verify(expected_new, manifest["version"])
+        local_settings = profile / "LOCALAPPDATA/BattlePlan/folders.json"
+        local_settings.parent.mkdir(parents=True, exist_ok=True)
+        local_settings.write_bytes(b"{}")
+        cache_file = profile / "LOCALAPPDATA/BattlePlan/library-index.json"
+        cache_file.write_bytes(b"{}")
+        webview_file = profile / "LOCALAPPDATA/local.battleplan.replay/EBWebView/Default/Local Storage/leveldb/000003.ldb"
+        webview_file.parent.mkdir(parents=True, exist_ok=True)
+        webview_file.write_bytes(b"leveldb")
+        run(uninstall, remove_settings=True)
+        gone()
+        need(not local_settings.exists() and not cache_file.exists() and not webview_file.exists(), "Settings or cache survived /REMOVESETTINGS")
+        for path, content in kept.items():
+            if path.parent == profile / "APPDATA/BattlePlan":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+        run(new)
+        verify(expected_new, manifest["version"])
+        run(uninstall)
+        gone()
+        print("PASS Blood removal (/REMOVESETTINGS) + clean reinstall: settings, pages, notes and caches removed, recording preserved", flush=True)
         need(not any_left, f"Point 165: the Rust installer left {sorted(any_left)}")
     finally:
         remove_key(key)

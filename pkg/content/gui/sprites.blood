@@ -431,6 +431,10 @@ pub fn Refused.of(files: [(str, Sprites)]) -> Refused {
     for (path, file) in files {
         for refusal in file.refusals { out.lines.push("$path: ${refusal.text()}") }
         for facts in file.sprites {
+            if is_usable(facts) {
+                if !out.names.is_empty() && (try std.text.from_utf8_slice(facts.name)) is .Ok(known) { let _ = out.names.remove(known) }
+                continue
+            }
             let shown = try usable(facts)
             match shown {
                 .Ok(own) => { let _ = out.names.remove(own.0) }

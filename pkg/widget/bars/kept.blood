@@ -91,12 +91,12 @@ priv struct Remains { tint: Option<(widget.core.Paint, draw.marks.Rgba)> = .None
 /// Whether two rows have the same head in the same state.
 priv fn is_headed_alike(a: BarRow, b: BarRow) -> bool { is_named_alike(a, b) && a.rank == b.rank && a.pair_art == b.pair_art }
 /// The keys under which a row is drawn.
-priv struct RowKeys { row: draw.marks.Key, bars: [draw.marks.Key; 2], head: draw.marks.Key, group: draw.marks.Key, node: draw.marks.Key, up: draw.marks.Key, down: draw.marks.Key, cues: draw.marks.Key }
+priv struct RowKeys { row: draw.marks.Key, bars: [draw.marks.Key; 2], head: draw.marks.Key, group: draw.marks.Key, node: draw.marks.Key, up: draw.marks.Key, down: draw.marks.Key, cues: draw.marks.Key, number: draw.marks.Key }
 priv fn row_keys(row: str) -> RowKeys {
     let bar = draw.marks.Key.of(("bars", "bar", row.clone()))
     RowKeys {
         row: draw.marks.Key.of(("bars", "row", row.clone())), bars: [bar.child(0u64), bar.child(1u64)], head: draw.marks.Key.of(("bars", "head", row.clone())), group: draw.marks.Key.of(("bars", "group", row.clone()))
-        node: draw.marks.Key.of(("bars", "node", row.clone())), up: draw.marks.Key.of(("bars", "up", row.clone())), down: draw.marks.Key.of(("bars", "down", row.clone())), cues: draw.marks.Key.of(("bars", "cues", row.clone()))
+        node: draw.marks.Key.of(("bars", "node", row.clone())), up: draw.marks.Key.of(("bars", "up", row.clone())), down: draw.marks.Key.of(("bars", "down", row.clone())), cues: draw.marks.Key.of(("bars", "cues", row.clone())), number: draw.marks.Key.of(("bars", "number", row.clone()))
     }
 }
 /// What the bars of a row do on an axis. `is_split`: they come in several pieces, each of which goes to its own place.

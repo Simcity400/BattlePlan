@@ -359,7 +359,7 @@ fn damaged_aliases(descriptors: content.map.mesh.descriptors.DescriptorView, nam
         let .Some(entity) = descriptors.entity(base) else { continue }
         let .Some(inherited) = descriptors.inherit(base) else { continue }
         if !inherited.states.any({ state => state.name == "damaged" }) { continue }
-        let alias = entity.to_owned()
+        let alias = entity
         alias.name = name.clone()
         alias.default_state = .Some("damaged")
         aliases.insert(name.clone(), alias)
@@ -743,7 +743,7 @@ priv fn Library.node(mut library: Library, from_: From, name: str, entity: Optio
     let count = node.skeleton.len()
     if std.slice.find_index(node.skeleton, { joint => joint.parent != 255 && joint.parent.to_u64() >= count }) is .Some(at) { node.loose_joint = .Some(at.to_u32()) }
     if inherited is .Some(own) {
-        node.default = library.intern(if own.default_state is .Some(state) { state.to_owned() } else { content.map.mesh.descriptors.DEFAULT_STATE })
+        node.default = library.intern(own.default_state ?? content.map.mesh.descriptors.DEFAULT_STATE)
         node.follows_parent = own.get_state_from_parent ?? true
         node.game_data = own.game_data.clone()
     }

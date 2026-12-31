@@ -111,24 +111,27 @@ pub fn unfinished_parts(container: record.file.Container, table: record.file.Tab
 
 /// The parts of a finding that ended, in their order. Nothing when it has not, or when one of them can't be read.
 pub fn parts_in(container: record.file.Container, table: record.file.TableDirectory) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
-    let (parts, has_ended) = rows_read(container, table, 0)?
+    let (parts, has_ended) = rows_read(container, table, 0, table.log_blocks.len())?
     if has_ended { .Some(parts) } else { .None }
 }
 /// The rows of such a log, whether it has ended or not. Nothing when one of them can't be read.
 pub fn parts_so_far(container: record.file.Container, table: record.file.TableDirectory) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
     if table.shape == .Log && table.log_blocks.is_empty() { return .Some([]) }
-    .Some(rows_read(container, table, 0)?.0)
+    .Some(rows_read(container, table, 0, table.log_blocks.len())?.0)
 }
 /// The same of those that were written in hour `from` or later, with whatever lies in one block with the first of them. None of them is read twice, nor any other.
-pub fn parts_since(container: record.file.Container, table: record.file.TableDirectory, from: i32) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
+pub fn parts_since(container: record.file.Container, table: record.file.TableDirectory, from: i32) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } { parts_between(container, table, from, std.i32.MAX) }
+/// The same as far as the block that has the first part of hour `through` or a later one: what tells of the hours up to there, when each part stands at its last hour.
+pub fn parts_between(container: record.file.Container, table: record.file.TableDirectory, from: i32, through: i32) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
     let first = table.log_blocks.view_of().partition_point({ block => block.last < from })
     if table.shape == .Log && first == table.log_blocks.len() { return .Some([]) }
-    .Some(rows_read(container, table, first)?.0)
+    let last = table.log_blocks.view_of().partition_point({ block => block.last < through })
+    .Some(rows_read(container, table, first, std.num.min(last + 1, table.log_blocks.len()))?.0)
 }
-/// `first`: the first block that is read.
-priv fn rows_read(container: record.file.Container, table: record.file.TableDirectory, first: u64) -> Option<(Vec<Vec<u8>>, bool)> needs { record.file.Reading, std.tasks.Tasks } {
+/// The blocks from `first` on and in front of `end`.
+priv fn rows_read(container: record.file.Container, table: record.file.TableDirectory, first: u64, end: u64) -> Option<(Vec<Vec<u8>>, bool)> needs { record.file.Reading, std.tasks.Tasks } {
     if table.shape != .Log || table.log_blocks.is_empty() || !table.amendments.is_empty() { return .None }
-    let blocks: Vec<u64> = [at for at in first..table.log_blocks.len()]
+    let blocks: Vec<u64> = [at for at in first..end]
     let before = table.log_blocks[first].first_row
     let read = std.tasks.par_map_dynamic(blocks, 1) { at =>
         let unpacker = container.unpacker()

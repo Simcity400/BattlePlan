@@ -162,6 +162,7 @@ priv fn Held.goes_to_running(held: Held, folder: str, campaign: str, discard: bo
     is_there && held.control.set_aside(campaign, discard)
 }
 priv fn Held.finish_here(held: Held, session: str, campaign: str, discard: bool) -> Option<str> needs { Outside } fails { publish.Failed } {
+    held.pause_treating()
     let waiting = recorder.session.lock_waiting(session, campaign)?
     defer waiting.release()
     if discard {
@@ -182,6 +183,22 @@ fn Held.treat(held: Held, files: Vec<str>, treatment: recorder.session.Treatment
     held.treats_wanted.release(1)
 }
 
+/// Whether a recording, waiting save/discard, or abandoned-session recovery is active and may write recordings.
+fn Held.is_recording_busy(held: Held) -> bool {
+    held.exit.count(.Recording) + held.exit.count(.WaitingRecording) + held.exit.count(.Recovery) > 0
+}
+/// Signals the background findings/packing pass to stop immediately.
+fn Held.signal_stop_treating(held: Held) {
+    held.stops_treating.store(true, .Release)
+    held.stop_treats.release(1)
+}
+/// Stops any active findings/packing pass and waits until it has released every recording claim.
+fn Held.pause_treating(held: Held) {
+    held.signal_stop_treating()
+    held.treating_idle.acquire(1)
+    held.treating_idle.release(1)
+}
+
 /// How often it is looked whether the pass is to stop.
 priv const LOOK_FOR_STOP: i64 = 100
 /// The task that puts findings into recordings that have just been saved, and the looks of the map as well into finished ones. A game that starts, or the end of the program, stops it within some hundredths of a second.
@@ -192,44 +209,57 @@ fn Held.treat_recordings(held: Held) needs { Outside } {
         held.treats_wanted.acquire(1)
         if held.is_over.load(.Acquire) { return }
         let wanted = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
-        if held.stops_treating.load(.Acquire) {
-            held.lacks_findings(wanted.files)
-            continue
-        }
-        if !wanted.files.is_empty() { match move (try recorder.session.Treating.start(wanted.files, wanted.treatment, held.places.folders)) {
-            .Err(refused) => std.sys.Stdio.eprintln("Saved recordings get no findings, and opening them works those out: ${refused.why}")
-            .Ok(treating) => {
-                let left = held.treat_with(treating, wanted.files)
-                treating.end()
-                held.lacks_findings(left)
+        held.treating_idle.acquire(1)
+        let skipped = held.stops_treating.load(.Acquire) || held.is_recording_busy()
+        let left: Vec<str> = if skipped {
+            wanted.files
+        } else if !wanted.files.is_empty() {
+            match move (try recorder.session.Treating.start(wanted.files, wanted.treatment, held.places.folders)) {
+                .Err(refused) => {
+                    std.sys.Stdio.eprintln("Saved recordings get no findings, and opening them works those out: ${refused.why}")
+                    []
+                }
+                .Ok(treating) => {
+                    let left = held.treat_with(treating, wanted.files)
+                    treating.end()
+                    left
+                }
             }
-        } }
+        } else { [] }
+        // Before anybody goes on who waits for this to stop: what he does next may have the watch give out the rest and take the stop back.
+        let is_whole = !skipped && left.is_empty() && !held.stops_treating.load(.Acquire)
+        if !left.is_empty() { held.lacks_findings(left) }
+        if wanted.treatment == .WithLooks { held.ends_packing(is_whole) }
+        held.treating_idle.release(1)
         // One that a game has stopped is done after that game.
         sys.heap.return_freed()
-        if wanted.treatment == .WithLooks && !held.stops_treating.load(.Acquire) { held.has_packed.store(true, .Release) }
     }
 }
-/// Answers those that it did not come to, because a game has stopped it.
+/// Packing was over, or somebody saved or discarded hours, or a session was ended, and it gave way. Then it is done again once they are ready: until it was over the program doesn't leave by itself.
+fn Held.ends_packing(held: Held, is_whole: bool) { if is_whole { held.has_packed.store(true, .Release) } else { held.packs_again.store(true, .Release) } }
+/// Whether a recording still lacks something because it was told to stop in the middle of it.
+fn is_cut_short(outcome: recorder.after.Outcome) -> bool { if outcome is .Interrupted(report) { report.cause is .Stopped } else { outcome is .Stopped } }
+/// Answers those that it did not come to or didn't finish, because a game has stopped it.
 priv fn Held.treat_with(held: Held, treating: recorder.session.Treating, files: [str]) -> Vec<str> needs { Outside } {
     let left = files.to_vec()
     let is_done = std.sync.Atomic<bool>.new(false)
-    scope {
-        let watching = fork { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.stop_when_asked(treating, is_done) } }
+    if !held.stops_treating.load(.Acquire) { while held.stop_treats.try_acquire(1) {} }
+    sys.called.beside({ => provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.stop_when_asked(treating, is_done) } }) { =>
         while treating.next() is .Some(done) {
-            left.retain({ path => path != done.path })
+            if !is_cut_short(done.outcome) { left.retain({ path => path != done.path }) }
             if done.line() is .Some(line) { std.sys.Stdio.eprintln(line) }
             if done.outcome is .Unpacked(why) { held.known.with { mut known => known.course.not_packed(why); held.settle(mut known) } }
             if done.outcome is .Completed(_) { held.known.with { mut known => known.course.packed(); held.settle(mut known) } }
-            if done.outcome is .Completed(_) || done.outcome is .Unpacked(_) { held.tell(.Recordings) }
+            if done.outcome is .Completed(_) || done.outcome is .Unpacked(_) || done.outcome is .Interrupted(_) { held.tell(.Recordings) }
         }
         is_done.store(true, .Release)
-        watching.join_ok()
+        held.stop_treats.release(1)
     }
     left
 }
 priv fn Held.stop_when_asked(held: Held, treating: recorder.session.Treating, is_done: std.sync.Atomic<bool>) needs { recorder.session.System } {
     while !is_done.load(.Acquire) {
         if held.stops_treating.load(.Acquire) { return treating.stop() }
-        let _ = try std.tasks.sleep(std.time.millis(LOOK_FOR_STOP))
+        let _ = held.stop_treats.acquire_timeout(1, std.time.millis(LOOK_FOR_STOP))
     }
 }

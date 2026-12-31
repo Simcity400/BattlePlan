@@ -1,0 +1,85 @@
+/// Taking the answers of some widgets out from among those of a page and back, so that each makes its picture in a task of its own. Nothing of an answer is copied: it goes and comes back. The tables that names are read from
+/// are lent, for a task shows itself other columns than the next one.
+namespace facts.all
+
+fn empty_given(like: Given) -> Given { Given { dataset: like.dataset, which: .All, lists: [], entry: .None, hour: 0, answer: facts.kit.Answer.new(like.answer.at, []), book: facts.kit.NameBook.new(), kept: .Nothing } }
+fn empty_lines(like: GivenLines) -> GivenLines { GivenLines { dataset: like.dataset, reach: like.reach, lists: [], which: .All, line: 0, lines: facts.kit.Lines.nothing(like.lines.hour) } }
+fn empty_page(like: GivenPage) -> GivenPage { GivenPage { dataset: like.dataset, ask: facts.kit.PageAsk { limit: 0 }, line: 0, page: no_page(like.dataset, like.page.answer.at), book: facts.kit.NameBook.new(), aside: .None } }
+fn empty_spans(like: GivenSpans) -> GivenSpans { GivenSpans { dataset: like.dataset, line: 0, hour: like.hour, held: facts.kit.no_hour(like.hour), version: 0, missing: .None, spans: facts.kit.Spans { spans: [], gaps: [], reasons: [] }, own: [] } }
+
+/// What each of them reads for names and keys, and the parts of the desk that they look at. All of an hour's rows and all logs look at the tables of its hour.
+priv fn Answers.names_read(mut out: Answers, places: Places, hour: u64) -> (Vec<facts.kit.Wanted>, Vec<facts.shared.DeskPart>) {
+    let datasets: Vec<Dataset> = []
+    for place in places.rows { if out.of[place].hour == hour { datasets.push(out.of[place].dataset) } }
+    if hour == 0 {
+        for place in places.pages { datasets.push(out.pages[place].dataset) }
+        for place in places.lines { datasets.push(out.charts[place].dataset) }
+        for place in places.spans { datasets.push(out.spans[place].dataset) }
+    }
+    let (fields, parts): (Vec<facts.kit.Field>, Vec<facts.shared.DeskPart>) = ([], [])
+    for dataset in datasets {
+        let at = out.known.place(dataset)
+        for part in out.known.of[at].desk { if !parts.contains(part) { parts.push(part) } }
+        for table in out.known.of[at].names { for field in table.fields { fields.push(field) } }
+        for table in out.known.of[at].keys { for field in table.fields { fields.push(field) } }
+    }
+    (facts.kit.wanted(fields), parts)
+}
+/// Reads what names and keys at these places need, once for all who are to be named apart from each other, and lays the desks for them. Whoever is named behind this reads nothing any more.
+pub fn Answers.bring_names(mut out: Answers, on: record.file.Recording, kept: record.hour.Kept, places: Places) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    for hour in 0..out.hours.len() {
+        let (read, _) = out.names_read(places, hour)
+        if read.is_empty() { continue }
+        let at: Option<record.file.RunHour> = .None
+        // Without rows there is nobody to name, and an hour that no run answers has no tables.
+        for place in places.rows { if out.of[place].hour == hour && !out.of[place].answer.keys.is_empty() { at = .Some(out.of[place].answer.at) } }
+        let .Some(own) = at else { continue }
+        if on.run(own.run) is .None { continue }
+        out.hours[hour].bring(on, kept, read, own)?
+        let parts: Vec<facts.shared.DeskPart> = []
+        for place in places.rows { if out.of[place].hour == hour { let known = out.known.place(out.of[place].dataset); for part in out.known.of[known].desk { if !parts.contains(part) { parts.push(part) } } } }
+        out.desks[hour].lay(out.hours[hour], parts, own)
+    }
+}
+/// The answers at these places, at the same places among empty ones, which stand here in their stead until they are back (`take_back`). No two parts that are out at once may have a place in common.
+/// The tables that they look at are not among them yet: the task takes those itself (`borrow_tables`), beside all others.
+pub fn Answers.take_apart(mut out: Answers, places: Places) -> Answers {
+    let own = Answers.nothing()
+    own.borrows = [out.names_read(places, hour) for hour in 0..out.hours.len()]
+    own.is_apart = true
+    for at in 0..out.of.len() { let empty = empty_given(out.of[at]); own.of.push(if places.rows.contains(at) { std.mem.replace(mut out.of[at], move empty) } else { empty }) }
+    for at in 0..out.charts.len() { let empty = empty_lines(out.charts[at]); own.charts.push(if places.lines.contains(at) { std.mem.replace(mut out.charts[at], move empty) } else { empty }) }
+    for at in 0..out.pages.len() { let empty = empty_page(out.pages[at]); own.pages.push(if places.pages.contains(at) { std.mem.replace(mut out.pages[at], move empty) } else { empty }) }
+    for at in 0..out.spans.len() { let empty = empty_spans(out.spans[at]); own.spans.push(if places.spans.contains(at) { std.mem.replace(mut out.spans[at], move empty) } else { empty }) }
+    own
+}
+/// What names and keys of the answers that were taken apart look at, out of the tables of those that stayed.
+pub fn Answers.borrow_tables(mut own: Answers, stayed: Answers) {
+    for hour in 0..own.borrows.len() {
+        let borrow: view (Vec<facts.kit.Wanted>, Vec<facts.shared.DeskPart>) = own.borrows[hour]
+        own.hours.push(if borrow.0.is_empty() { facts.kit.Tables.none() } else { stayed.hours[hour].lent(borrow.0.view_of()) })
+        own.desks.push(if borrow.0.is_empty() { facts.shared.Desk.empty() } else { stayed.desks[hour].only(borrow.1.view_of()) })
+    }
+    own.borrows = []
+}
+/// Lets go of what was borrowed. The answers stay.
+pub fn Answers.return_tables(mut own: Answers) { own.hours = []; own.desks = [] }
+/// Whether a text that was asked for since somebody asked this last waits for the world of its hour (`facts.kit.bring_worlds`): then its rows have to be named once more behind that.
+pub fn Answers.has_lacked_worlds(mut own: Answers) -> bool { std.mem.replace(mut own.lacks_worlds, false) }
+pub fn Answers.take_back(mut out: Answers, move part: Answers, places: Places) {
+    let own = part
+    for at in places.rows { std.mem.swap(mut out.of[at], mut own.of[at]) }
+    for at in places.lines { std.mem.swap(mut out.charts[at], mut own.charts[at]) }
+    for at in places.pages { std.mem.swap(mut out.pages[at], mut own.pages[at]) }
+    for at in places.spans { std.mem.swap(mut out.spans[at], mut own.spans[at]) }
+}
+/// Whether both name an answer in common.
+pub fn Places.meets(own: Places, other: Places) -> bool {
+    own.rows.any({ at => other.rows.contains(at) }) || own.lines.any({ at => other.lines.contains(at) }) || own.pages.any({ at => other.pages.contains(at) }) || own.spans.any({ at => other.spans.contains(at) })
+}
+pub fn Places.add(mut own: Places, more: Places) {
+    for at in more.rows { if !own.rows.contains(at) { own.rows.push(at) } }
+    for at in more.lines { if !own.lines.contains(at) { own.lines.push(at) } }
+    for at in more.pages { if !own.pages.contains(at) { own.pages.push(at) } }
+    for at in more.spans { if !own.spans.contains(at) { own.spans.push(at) } }
+}

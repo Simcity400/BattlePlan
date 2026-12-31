@@ -260,6 +260,8 @@ pub struct TimelineState {
     pub shut: Vec<value.RowKey> = []
     pub is_legend_open: bool = false
     pub is_expanded: bool = false
+    pub time: widget.core.Played = widget.core.Played {}
+    pub held: widget.core.HeldColumns = widget.core.HeldColumns {}
 }
 /// What a timeline is drawn from. `next`: the same one at the next hour, towards which it moves while time plays. `stamp`: another
 /// one for another `now` or `next`, or other windows in `around`.
@@ -274,7 +276,7 @@ pub fn TimelineGiven.data(given: TimelineGiven, state: TimelineState) -> draw.ma
 /// The same without the hours that are shown.
 priv fn frame_stamp(given: TimelineGiven, state: TimelineState) -> draw.marks.Stamp {
     // Every field is named, so that a new one is not forgotten here.
-    let TimelineState { zoom: _, flipped, shut, is_legend_open, is_expanded } = state
+    let TimelineState { zoom: _, flipped, shut, is_legend_open, is_expanded, time: _, held: _ } = state
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((given.stamp.bits, is_legend_open, is_expanded, flipped.len()), mut d)
     for key in flipped { d.text(key.text) }

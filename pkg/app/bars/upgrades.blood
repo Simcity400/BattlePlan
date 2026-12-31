@@ -1,0 +1,98 @@
+/// What a row of the library says about the format of its recording: nothing for one of today, a mark and a button for an older one, and how far it is while it is upgraded.
+namespace app.bars
+
+/// `Offers`: `why_not` holds the button and is its hover then. `Runs`: `said` is `42%` and `left`, for the hover, `12 s left`.
+@derive(Eq)
+enum RowFormat { Plain, Offers { hover: str, why_not: Option<str> }, Waits, Runs { said: str, left: str, is_stopping: bool }, TooOld, Newer }
+
+const UPDATE_FORMAT: str = "Update recording format"
+/// Neither opened nor updated.
+const TOO_OLD: str = "Made by an early BattlePlan. It can\u{2019}t be opened."
+priv const UPDATE_ALL: str = "Update All"
+priv const NEEDS_NEWER: str = "Needs a newer BattlePlan"
+/// Letters that a line of the narrowest sidebar shows.
+priv const FITS_BELOW: u64 = 24
+priv const NOT_UPDATED: str = "Not updated"
+
+fn upgrade_hover(what: str, seconds: Option<u64>) -> str { if seconds is .Some(own) { "$what · ${settings.library.about_words(own)}" } else { what.clone() } }
+fn RowFormat.of(state: settings.app.App, entry: settings.library.Entry, is_open: bool) -> RowFormat {
+    let upgrades = state.upgrades()
+    if upgrades.running() is .Some(own) && own.path == entry.path {
+        let said: str = if own.is_stopping { "Cancelling" } else { value.format.format_whole_percent((own.progress() ?? 0.0).to_f64()) }
+        let seconds: Option<u64> = own.seconds_left()
+        if seconds is .None && entry.format is .Upgradable(size) && state.upgrade_seconds(size.bytes) is .Some(whole) { seconds = .Some(whole.saturating_sub(own.ms / 1_000)) }
+        return .Runs { said, left: if seconds is .Some(left) { "${settings.library.left_words(left)} left" } else { "" }, is_stopping: own.is_stopping }
+    }
+    if upgrades.is_waiting(entry.path) { return .Waits }
+    if upgrades.is_finished(entry.path) { return .Plain }
+    match entry.format {
+        .UpToDate | .Older | .Unknown => .Plain
+        .TooOld => .TooOld
+        .Newer => .Newer
+        .Upgradable(size) => .Offers { hover: upgrade_hover(UPDATE_FORMAT, state.upgrade_seconds(size.bytes)), why_not: if is_open { .Some(settings.app.CLOSE_TO_UPGRADE) } else { .None } }
+    }
+}
+fn RowFormat.is_plain(format: RowFormat) -> bool { format is .Plain }
+fn RowFormat.is_busy(format: RowFormat) -> bool { format is .Runs { .. } | .Waits }
+/// Its sign where nothing can be pressed: the button of an older one says enough.
+fn RowFormat.mark(format: RowFormat) -> Option<draw.icons.Icon> { match format { .TooOld => .Some(.History), .Newer => .Some(.Alert), _ => .None } }
+fn RowFormat.button_hover(format: RowFormat) -> str { if format is .Offers { hover, why_not } { why_not.clone() ?? hover.clone() } else { "" } }
+fn RowFormat.is_held(format: RowFormat) -> bool { format is .Offers { why_not, .. } && why_not.is_some() }
+/// What stands where the button was.
+fn RowFormat.words(format: RowFormat) -> str { match format { .Waits => "Waiting", .Runs { said, .. } => said.clone(), _ => "" } }
+
+/// Everything in the folder that one press can upgrade, and how many bytes that is.
+fn all_upgradable(state: settings.app.App) -> (Vec<settings.paths.Path>, u64) {
+    let (paths, bytes): (Vec<settings.paths.Path>, u64) = ([], 0)
+    for entry in state.library().entries() {
+        let .Upgradable(size) = entry.format else { continue }
+        if state.campaigns().holding(entry.path) is .Some(_) { continue }
+        if RowFormat.of(state, entry, false) is .Offers { .. } {
+            paths.push(entry.path.clone())
+            bytes += size.bytes
+        }
+    }
+    (paths, bytes)
+}
+fn is_upgrade_all(line: LibLine) -> bool { if line is .Action { enter, .. } { enter is .UpgradeAll } else { false } }
+/// Above the rows, where there are two or more. It stays while they are upgraded and while the pointer is among the rows (`stays`), or they would move up under it when one begins or ends.
+fn Shelf.put_upgrade_all(mut shelf: Shelf, state: settings.app.App, stays: bool) {
+    let (offered, busy) = (all_upgradable(state).0.len(), state.upgrades().busy())
+    if offered + busy < 2 && !stays { return }
+    if offered > 0 { shelf.lines.push(.Action { label: UPDATE_ALL, icon: .RefreshCw, enter: .UpgradeAll }) } else { shelf.lines.push(.Note { text: if busy == 0 { "All Updated" } else { "Updating $busy" }, reason: .None }) }
+}
+fn upgrade_all_hover(state: settings.app.App) -> str {
+    let (paths, bytes) = all_upgradable(state)
+    upgrade_hover("Update ${paths.len()} recording formats", state.upgrade_seconds(bytes))
+}
+/// Puts the lines below the recordings that were not upgraded, or that only a newer BattlePlan opens. The way to the update stands once, below the last of those.
+fn Shelf.put_formats(mut shelf: Shelf, state: settings.app.App) {
+    let entries = state.library().entries()
+    let last_newer: Option<u64> = .None
+    let has_failed = false
+    for at in 0..shelf.lines.len() {
+        let .Listed(entry) = shelf.lines[at] else { continue }
+        if entries[entry].format is .Newer { last_newer = .Some(at) }
+        if state.upgrades().why_failed(entries[entry].path) is .Some(_) { has_failed = true }
+    }
+    if last_newer is .None && !has_failed { return }
+    let lines = std.mem.replace(mut shelf.lines, [])
+    let at: u64 = 0
+    for line in move lines {
+        let listed: Option<u64> = if line is .Listed(entry) { .Some(entry) } else { .None }
+        shelf.lines.push(move line)
+        if listed is .Some(entry) { shelf.put_below(state, entries[entry], last_newer == .Some(at)) }
+        at += 1
+    }
+}
+priv fn Shelf.put_below(mut shelf: Shelf, state: settings.app.App, entry: settings.library.Entry, is_last: bool) {
+    if state.upgrades().why_failed(entry.path) is .Some(why) {
+        // The button of the row tries it again.
+        shelf.lines.push(if why.len() <= FITS_BELOW { .Note { text: why.to_owned(), reason: .None } } else { .Note { text: NOT_UPDATED, reason: .Some(why.to_owned()) } })
+    }
+    if !(entry.format is .Newer) { return }
+    shelf.lines.push(.Note { text: NEEDS_NEWER, reason: .None })
+    if !is_last { return }
+    let button = app.pages.UpdateButton.of(state.update())
+    if button.step is .Some(step) { shelf.lines.push(.Action { label: button.name.clone(), icon: .Download, enter: .Update(step) }) } else { shelf.lines.push(.Note { text: button.name.clone(), reason: if button.tip == button.name { .None } else { .Some(button.tip.clone()) } }) }
+}

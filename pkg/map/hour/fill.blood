@@ -341,9 +341,12 @@ priv fn FillPlan.begin_run(mut plan: FillPlan, history: History, on: record.file
 priv fn FillPlan.name_rows(mut plan: FillPlan, history: History, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
     let order: Vec<ChapterFrom> = [ChapterFrom.New(at) for at in 0..history.chapters.len()]
     let unknown: view Vec<WantedTable> = plan.unknown.tables
+    let tables: Vec<record.file.TableId> = [wanted.table for wanted in unknown[..]]
+    let runs: Vec<u32> = [run.directory.run for run in on.runs]
+    let packs = record.hour.Kept.of_shared_keys(on, tables, runs)
     let read = std.tasks.par_map_dynamic(unknown, 1) { wanted =>
         let rows = RowsOfTable.nothing(wanted.table)
-        let keys = rows.follow(on, on.runs)
+        let keys = rows.follow_with(on, packs, on.runs)
         for held in history.chapters { keys.add_chapter(rows, history.runs[held.run].run, .None) }
         rows.take(move keys, order)
         rows

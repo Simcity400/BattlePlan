@@ -1,0 +1,75 @@
+/// The recorder and its helper run in separate processes. Each checks its own allowance before it starts any service that waits for another.
+namespace recorder.session
+
+/// The helper reads orders and definitions, writes facts and findings and prepares the first hour. All five may wait at once.
+pub const HELPER_THREADS: u64 = 5
+
+/// Threads that come and go beside those: whatever a drive is asked, a plain thread of the system asks, for the drive may never answer (`sys.files`), and two are out at once, one for a folder and one for a file in it. The runtime has a
+/// watcher, and one more worker when another waits. With two places instead of four one start in ten or so gave no answer.
+/// The threads that the check below has started stay for some seconds, so these places have to be proved by threads that are gone at once.
+priv const PASSING: u64 = 4
+
+/// The runtime can run a task meant for a separate thread on its caller when the last thread is taken. That caller may be the only one that can end the task.
+/// Leave room for the pool's normal work (one thread per processor, including the caller) and its monitor as well as the services.
+pub fn too_few_threads(services: u64) -> Option<str> needs { Native, std.tasks.Tasks, sys.threads.Native } {
+    let processors = std.rt.cpu_count()
+    let available = std.num.min(std.rt.total_os_threads_max(processors), std.tasks.Tasks.carrier_limit() + 2)
+    if thread_shortage(services + PASSING, std.num.max(processors, LEAST_WORKERS), available) is .Some(why) { return .Some(why) }
+    if !start_threads(services, LEAST_WORKERS) { return .Some("BattlePlan Recorder could not start its threads, so close other programs and try again.") }
+    .None
+}
+fn thread_shortage(services: u64, workers: u64, available: u64) -> Option<str> {
+    let needed = services + workers
+    if available >= needed { return .None }
+    .Some("BattlePlan Recorder needs $needed threads but this system allows only $available, so raise the process limit to at least ${needed * 4} and try again.")
+}
+
+/// Whoever calls is answered by a worker, and so is what the answer asks for. With only the services standing nobody would do either. With exactly four left to it on Linux the recorder no longer answered, with five it did 8 of 8 times;
+/// these are some more, on every computer: a worker that waits is replaced by another, so it isn't the processors that count.
+priv const LEAST_WORKERS: u64 = 8
+/// A computer that is busy all over starts a thread late. Only one that can't start any waits so long for its answer.
+priv const START_WITHIN: u64 = 10_000_000_000
+
+/// Another program can have used the last places of the same Linux user. Start the service threads and some workers together while their work can still return immediately.
+/// When a service's thread cannot be started Blood runs its job on this thread instead. A worker that cannot be started is only missing. All stay available for what comes behind the check.
+priv fn start_threads(services: u64, workers: u64) -> bool needs { Native, sys.threads.Native } {
+    let caller = std.perf.thread_id()
+    let failed = std.sync.Atomic.new(false)
+    let (ready, working, leave) = (std.sync.Latch.new(services), std.sync.Latch.new(workers), std.sync.Latch.new(1))
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
+        let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..services { threads.push_linear(fork { stands(caller, failed, ready, leave) }) }
+        ready.wait()
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } { scope {
+            let others = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..workers { others.push_linear(fork { stands(caller, failed, working, leave) }) }
+            if !working.wait_timeout(std.time.nanos(START_WITHIN)) { failed.store(true, .Release) }
+            if !has_spare_places() { failed.store(true, .Release) }
+            leave.count_down()
+            for one in move others { one.join_ok() }
+        } }
+        for one in move threads { one.join_ok() }
+    } }
+    !failed.load(.Acquire)
+}
+/// Stays until all are there. On the thread that waits for them it would stay for ever.
+priv fn stands(caller: u64, failed: std.sync.Atomic<bool>, up: std.sync.Latch, leave: std.sync.Latch) {
+    let own = std.perf.thread_id() != caller
+    if !own { failed.store(true, .Release) }
+    up.count_down()
+    if own { leave.wait() }
+}
+
+/// Asked while all others are there.
+priv fn has_spare_places() -> bool needs { Native, sys.threads.Native } {
+    let started = Vec.new_linear<sys.threads.Thread>()
+    for _ in 0..PASSING { if move sys.threads.Thread.start(Native.stays_a_moment(), 0, Native.stays_a_moment()) is .Some(one) { started.push_linear(move one) } }
+    let are_there = started.len() == PASSING
+    for one in move started { one.join() }
+    are_there
+}
+@c_fn("recorder_stays_a_moment")
+fn stays_a_moment(_nothing: u64) -> u32 {
+    provide { std.sys.Clock.Live } { std.sys.Clock.sleep(std.time.millis(20)) }
+    1
+}

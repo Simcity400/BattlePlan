@@ -65,6 +65,14 @@ fn Progress.failed(mut progress: Progress, trouble: Trouble) {
     if progress.last_error.is_none() { progress.last_error = .Some(trouble.text()) }
 }
 
+/// The game still stands at the hour that the recording ends with since an earlier session. This one has written nothing yet, so nothing is counted.
+fn Progress.stands_at(mut progress: Progress, campaign: str, first_hour: Option<i32>, hour: i32) {
+    progress.campaign = .Some(campaign.clone())
+    progress.previous = .None
+    progress.first_hour = first_hour
+    progress.last_hour = .Some(hour)
+}
+
 /// An hour is in the recording.
 fn Progress.wrote(mut progress: Progress, campaign: str, first_hour: Option<i32>, now: Previous, truncated: [record.tables.Table]) {
     let is_same = progress.campaign is .Some(before) && before == campaign

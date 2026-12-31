@@ -14,6 +14,8 @@ Package {
         Dep { name: "wgpu", allow_ffi: true }
         Dep { name: "window", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
         Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "past", caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "recorder", caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "update", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }

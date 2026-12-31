@@ -149,6 +149,10 @@ pub fn Places.read(mut places: Places, at: collector.projection.At, mut times: c
         if (try places.roster.look(at.game)).is_ok() {
             places.kept_deployments.rests_on(places.roster.number())
             places.kept_flags.rests_on(places.roster.number())
+        } else {
+            // What was kept rests on countries that nobody can read now. Without it the walks refuse the tables by name.
+            places.kept_deployments.forget()
+            places.kept_flags.forget()
         }
         places.read_harbours(at.game)
     }

@@ -138,6 +138,13 @@ pub fn IndustrialOrganisationDetails.policy_cost_modifier(country: u64) -> i64 n
     engine.world.ModifierAccumulator.requested_effective_at(plus(country, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, DETAIL_OVERFLOW)?, game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST)?
 }
 
+/// The effective amount of a country term, retaining the difference between an absent entry and a zero.
+pub fn IndustrialOrganisationDetails.country_modifier(country: u64, key: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let address = plus(country, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, DETAIL_OVERFLOW)?
+    let operand = engine.world.ModifierAccumulator.requested_operand_at(address, key)?
+    if operand.present { .Some(operand.effective) } else { .None }
+}
+
 /// Reads the organisation at `pointer` into `row`.
 pub fn IndustrialOrganisationDetails.capture_selected(pointer: u64, organisation: u64, country: u32, mut row: IndustrialOrganisationDetailsRow, fresh: IndustrialOrganisationDetailsFreshness) needs { engine.memory.Game } fails { engine.memory.Refused } {
     row.organisation = organisation

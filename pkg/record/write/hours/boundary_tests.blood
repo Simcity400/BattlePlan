@@ -21,6 +21,57 @@ priv fn add_keys(mut writer: HourWriter, mut store: record.columnar.store.Store,
     writer.commit(store, KEY_CALLER)?
 }
 
+test "a journal from before the organisation modifiers starts a daily run even if no run was committed" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let widths: Vec<u64> = [shape.kinds.len() for shape in record.journal.store_shapes([])]
+        let policies = record.tables.Table.IndustrialOrganisationPolicies.id().to_u64()
+        assert widths[policies] == 5
+        widths[policies] = 2
+        let writer = HourWriter.create(std.sys.Fs.open("earlier", .ReadWriteCreate)?, record.write.LIVE_RULES, RECORDING, recorded_tables(.Full))?
+        defer writer.close()
+        writer.follow_journal(widths)
+        assert writer.recorded[policies].declared.columns.len() == 5
+        let former: Vec<(record.tables.Table, u32)> = [
+            (.DivisionEquipment, 2), (.BuildingConstruction, 3), (.ProductionLines, 8), (.ProductionLineModifiers, 8)
+            (.CountryProductionModifiers, 8), (.ProductionLineOutput, 8), (.IndustrialOrganisationPolicies, 8), (.CountryFuel, 17)
+        ]
+        for (table, slot) in former {
+            let declared = writer.recorded[table.id().to_u64()].declared
+            assert declared.refresh == .Daily { slot }
+            assert declared.columns[1].class == 0 && declared.columns[3].class == 1
+        }
+        assert writer.recorded[record.tables.Table.Clock.id().to_u64()].declared.refresh == .Hourly
+    }
+}
+
+test "a recorder that reads production hourly can finish an open daily run" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        for table in [record.tables.Table.ProductionLines, .ProductionLineModifiers] {
+            let path = table.name()
+            let id = record.file.TableId.Recorded(table.id())
+            let daily = Recorded.of(0, id, [.I32], false, .Daily { slot: 8 }, .Full)
+            {
+                let store = key_store()
+                store.begin_run(24)
+                let writer = HourWriter.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES, RECORDING, [daily.clone()])?
+                defer writer.close()
+                writer.begin_run(0, 7, record.file.RunStart { first: 24, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+                add_keys(mut writer, mut store, 24, 0, 1)?
+            }
+            let store = key_store()
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            let hourly = Recorded.of(0, id, [.I32], false, .Hourly, .Full)
+            let writer = HourWriter.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES, RECORDING, [hourly])?
+            defer writer.close()
+            assert writer.rebuild(container, mut store) { _ => () }? is .GoesOn
+            add_keys(mut writer, mut store, 25, 1, 2)?
+            assert writer.file.runs[0].states[0].rows() == 2
+            assert record.write.same_declaration(writer.recorded[0].declared, daily.declared)
+        }
+    }
+}
+
 test "rebuilding on either side of a key block keeps the keys and writes the same bytes" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         let edge = record.write.KEY_ROWS

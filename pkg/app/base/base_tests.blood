@@ -37,6 +37,11 @@ test "keys as shortcuts have them" {
     // The number block's plus is a key of its own, under the number that the Rust app gave it.
     assert key_of(.Plus, .Some(.Plus), true) == .NumPlus && key_of(.Plus, .Some(.Equals), false) == .Char('+') && key_of(.Minus, .Some(.Minus), true) == .NumMinus
     assert code_of(.Plus, .Some(.Plus), true) == window.input.Key.F34.number() && code_of(.Exclamationmark, .Some(.Num1), false) == window.input.Key.Num1.number() && code_of(.A, .None, false) == window.input.Key.A.number()
+    // Whoever hears only the key knows it as well: a new shortcut for Num + is that one, and not the plus of the letters.
+    let events: Vec<window.input.Event> = [.Key { key: .Plus, physical: .Some(.Plus), pad: true, pressed: true, repeat: false, mods: window.input.Mods {} }, .Key { key: .Minus, physical: .Some(.Minus), pad: false, pressed: true, repeat: false, mods: window.input.Mods {} }]
+    tidy(mut events)
+    let heard = [key_of(key, .None, false) for event in events if event is .Key { key, .. }]
+    assert heard == [settings.keys.Key.NumPlus, .Char('-')].to_vec()
     for button in [window.input.Button.Primary, .Secondary, .Middle, .Back, .Forward] { assert native_button(button_of(button)) == .Some(button) }
     assert native_button(.Other(9)) is .None && mods_of(window.input.Mods { ctrl: true }) == settings.keys.Mods { ctrl: true }
 }

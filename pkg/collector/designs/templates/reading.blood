@@ -8,15 +8,20 @@ struct Nation {
     country: engine.memory.Country
     manager: u64
     occupation: u64
-    /// The template of its garrisons where it chose no other, by its address.
-    garrison: Option<u64>
+    /// Default and fallback templates. The game can change either without a template command.
+    garrison: Option<(u64, u64)>
     first: u64
     count: u64
     row: record.tables.domains.land.CountryTemplateStateRow
     /// Why the row can't be told, and with it the whole table.
     refusal: Option<str>
 }
-fn garrison_of(occupation: u64) -> Option<u64> needs { engine.memory.Memory } { if occupation == 0 { .Some(0) } else { engine.memory.read<u64>(occupation.wrapping_add(engine.projects.STATUS_TEMPLATE.offset)) } }
+fn garrison_of(occupation: u64) -> Option<(u64, u64)> needs { engine.memory.Memory } {
+    if occupation == 0 { return .Some((0, 0)) }
+    let .Some(chosen) = engine.memory.read<u64>(occupation.wrapping_add(engine.projects.STATUS_TEMPLATE.offset)) else { return .None }
+    let .Some(fallback) = engine.memory.read<u64>(occupation.wrapping_add(engine.projects.STATUS_FALLBACK_TEMPLATE.offset)) else { return .None }
+    .Some((chosen, fallback))
+}
 fn is_among(keys: Vec<u64>, key: u64) -> bool { (try keys.binary_search(key)).is_ok() }
 
 priv fn pointer_at(address: u64) -> u64 needs { engine.memory.Memory } { engine.memory.read<u64>(address) ?? 0 }
@@ -25,7 +30,7 @@ priv fn occupation_status(country: engine.memory.Country) -> u64 needs { engine.
 
 /// What a country has chosen. Without the garrisons, if those can't be read, the row stays.
 fn read_nation(country: engine.memory.Country, countries: Result<engine.country.CountryReader, engine.memory.Refused>) -> Nation needs { engine.memory.Game } {
-    let row = record.tables.domains.land.CountryTemplateStateRow { country: country.id, selected_staff: 0, lock_all: 0, garrisons: .Value(.None), next_hq_order: 0, garrison_priority: .Value(.None) }
+    let row = record.tables.domains.land.CountryTemplateStateRow { country: country.id, selected_staff: 0, lock_all: 0, garrisons: .Value(.None), next_hq_order: 0, garrison_priority: .Value(.None), garrison_fallback: .NotRecorded }
     let nation = Nation { country, manager: manager_of(country), occupation: occupation_status(country), garrison: .None, first: 0, count: 0, row: move row, refusal: .None }
     nation.garrison = garrison_of(nation.occupation)
     match (try engine.research.DeploymentStatus.template_state(country)) {
@@ -40,6 +45,10 @@ fn read_nation(country: engine.memory.Country, countries: Result<engine.country.
         }
     }
     if nation.occupation == 0 { return nation }
+    match (try engine.projects.CountryOccupationStatus.template_fallback(country.pointer)) {
+        .Ok(fallback) => nation.row.garrison_fallback = .Value(fallback)
+        .Err(_) => nation.garrison = .None
+    }
     if (try read_garrisons(country, countries)) is .Ok((priority, chosen)) {
         nation.row.garrison_priority = .Value(.Some(priority))
         nation.row.garrisons = .Value(.Some(chosen.clone()))

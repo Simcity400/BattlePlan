@@ -21,7 +21,18 @@ pub struct GatherOptions {
 /// and hardly any file of a picture. `is_for_map`: he draws the installed files, and begins anew should they turn
 /// out to be others. So nothing is withheld from him while they are not compared, and he tells nothing of it in words before that (`map.world.World.vouched`). `recorder_dir`: the recorder's cache, which may know the names and the digests of files that have changed since the campaign was played.
 @derive(Eq, Default)
-pub struct ResolveOptions { pub game_dir: str, pub user_dir: str, pub cache_dir: str, pub program: str = "", pub compares_later: bool = false, pub carried_alone: bool = false, pub is_for_map: bool = false, pub recorder_dir: str = "" }
+pub struct ResolveOptions {
+    pub game_dir: str
+    pub user_dir: str
+    pub cache_dir: str
+    pub program: str = ""
+    pub compares_later: bool = false
+    pub carried_alone: bool = false
+    pub is_for_map: bool = false
+    pub recorder_dir: str = ""
+    pub mod_folders: Vec<ModFolder> = []
+    pub window_mods: Vec<content.layers.visual.Choice> = []
+}
 
 @derive(Copy, Eq, Show)
 pub enum LayerRole { Vanilla, Builtin, UserDirectory, Dlc, Mod, AboveMods, Visual }

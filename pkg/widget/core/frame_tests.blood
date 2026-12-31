@@ -134,6 +134,358 @@ test "frames of a picture that plays look nothing up and take no memory" {
         assert kept.pose.axes.len() <= 1 && kept.pose.length(draw.marks.Key { bits: 3 }.child("bar")) is .Some(_) && kept.pose.shown(at_key("scale")) is .Some(_) && kept.pose.domain(at_key("height")) is .Some(_)
     }
 }
+test "bars go on growing however many hours lie between two pictures that play, and stand at once where a hand has set the hour" {
+    provide { sys.maths.C64, draw.icons.Atlas.Empty } {
+        let kit = Kit.new()
+        let bar = draw.marks.Key { bits: 1 }.child("bar")
+        for (is_hand, is_playing) in [(false, true), (true, true), (true, false)] {
+            let kept: KeptSheet<i32> = KeptSheet.new()
+            let time = FrameTime { dt: 0.016, fraction: 0.0, interval: 0.0007, playing: true, jumps: 3 }
+            build_busy(mut kept, 700, kit)
+            let _ = kept.step(time, cx_of(kit))
+            assert kept.pose.length(bar) == .Some(0.0)
+            // 24 hours a turn at the most would be a play that nothing holds up. This one is held up for longer.
+            build_busy(mut kept, 1_406, kit)
+            let _ = kept.step(FrameTime { playing: is_playing, jumps: if is_hand { 4 } else { 3 }, ..time }, cx_of(kit))
+            let now = kept.pose.length(bar) ?? -1.0
+            assert if is_hand { now == 6.0 } else { now > 0.0 && now < 6.0 }
+        }
+    }
+}
+priv fn a_clipped_row(at: u64, belongs: f32, top: f32) -> ClippedRow {
+    let clip = RowClip { row: draw.marks.Key { bits: at }, id: draw.marks.ClipId.SHEET, viewport: draw.marks.Rect.of(0.0, 0.0, 100.0, 200.0), height: 23.0 }
+    ClippedRow { clip, belongs, top, bottom: top + 23.0, at: draw.marks.Transform.moving(0.0, top) }
+}
+test "a row that comes or goes is not seen where another still lies in its place" {
+    let at = draw.marks.Transform.IDENTITY
+    let rows: Vec<Row> = [Row { key: at_key("a"), at: 0.0, target: 0.0, offset: 10.0, transform: at }, Row { key: at_key("b"), at: 24.0, target: 80.0, offset: 10.0, transform: at }, Row { key: at_key("new"), at: 40.0, target: 40.0, offset: 10.0, transform: at }]
+    let coming: Map<draw.marks.Key, f32> = Map.new()
+    let _ = coming.insert(at_key("new"), 0.5)
+    assert pitch_of(rows) == 40.0
+    assert between_others(rows, at_key("new"), 50.0, .Some(40.0), 40.0, coming) == 0.0
+    rows[1].at = 79.0
+    assert between_others(rows, at_key("new"), 50.0, .Some(40.0), 40.0, coming) > 0.9
+    // Others that come with it are at their places and hide nobody.
+    let _ = coming.insert(at_key("b"), 0.5)
+    rows[1].at = 45.0
+    assert between_others(rows, at_key("new"), 50.0, .Some(40.0), 40.0, coming) == 1.0
+    assert between_others(rows, at_key("gone"), 58.0, .None, 40.0, Map.new()) == 0.0
+}
+test "words of a column that go through each other are never both seen, and a box that stands upright is across at once" {
+    provide { sys.maths.C64 } {
+        let still = draw.marks.Tween { from: draw.marks.Point { x: 0.0, y: 0.0 }, to: draw.marks.Point { x: 0.0, y: 0.0 } }
+        let upper = Eased.shifted(at_key("upper"), at_key("on"), still)
+        upper.passes = .Some((0, 20.0))
+        let lower = Eased.shifted(at_key("lower"), at_key("on"), still)
+        lower.passes = .Some((0, 20.0))
+        // One comes up from 23 to 0, the other goes down.
+        for step in 0..=23 {
+            let y = step.to_f32()
+            let (front, behind) = (beside_other(upper, 23.0 - y, 0.0, lower, y, 23.0), beside_other(lower, y, 23.0, upper, 23.0 - y, 0.0))
+            assert front == 1.0 && (behind == 1.0) == ((23.0 - y - y).abs() >= 20.0)
+            assert (23.0 - y - y).abs() > 15.0 || behind == 0.0
+        }
+        let far = lower
+        far.passes = .Some((1, 20.0))
+        assert beside_other(far, 5.0, 23.0, upper, 6.0, 0.0) == 1.0
+        // At rest nothing is ever dimmed, however near they stand.
+        assert beside_other(lower, 10.0, 10.0, upper, 0.0, 0.0) == 1.0
+        let spring = draw.style.Spring.settling_in(0.18, 5.8)
+        let to: [f32; 4] = [100.0f32, 50.0f32, 104.0f32, 70.0f32]
+        let now = ease_towards(ease_at([40.0f32, 10.0f32, 44.0f32, 30.0f32], 0.0), to, 0.0, true, spring, 0.016)
+        assert now.to[0].position == 100.0 && now.to[2].position == 104.0 && now.to[1].position > 10.0 && now.to[1].position < 50.0
+    }
+}
+test "a row that another passes in front of fades where it stood and comes back where it belongs, with its bar, and no words touch" {
+    let sheet = draw.marks.Sheet.new()
+    let _ = sheet.out.slot(at_key("bar"), draw.marks.Transform.IDENTITY)
+    sheet.settle(draw.marks.Fades.NONE)
+    let hidden: u64 = 0
+    for step in 0..=46 {
+        let gone = step.to_f32() * 0.5
+        // One goes up from the second place to the first, the other down.
+        let rows: Vec<ClippedRow> = [a_clipped_row(1, 23.0, gone), a_clipped_row(2, 0.0, 23.0 - gone)]
+        rows[0].clip.bars = (.Some(at_key("bar")), .None)
+        let _ = sheet.set_transform(at_key("bar"), draw.marks.Transform { translate: draw.marks.Point { x: 0.0, y: gone }, scale: draw.marks.Point { x: 7.0, y: 1.0 }, ..draw.marks.Transform.IDENTITY })
+        cut_overtaken(mut rows, mut sheet)
+        let (front, behind) = (rows[0].at, rows[1].at)
+        assert rows[0].clip.row.bits == 2 && front.opacity == 1.0 && front.translate.y == 23.0 - gone
+        // It never lies between the two places, and never where the other's words are.
+        assert behind.translate.y == 0.0 || behind.translate.y == 23.0 || behind.opacity > 0.9
+        assert behind.opacity == 0.0 || (front.translate.y - behind.translate.y).abs() >= 23.0 * CLEAR_FROM
+        if behind.opacity == 0.0 { hidden += 1 }
+        assert (behind.opacity == 1.0) == (step == 0 || step == 46)
+        let .Some(bar) = sheet.transform(at_key("bar")) else { assert false; return }
+        assert bar.opacity == behind.opacity && bar.scale.x == 7.0 && (bar.translate.y - behind.translate.y).abs() < 0.001
+    }
+    // A fifth of the way, not four fifths.
+    assert hidden > 0 && hidden <= 11
+    // The edge of the list cuts a row, and nobody has overtaken it.
+    let last: Vec<ClippedRow> = [a_clipped_row(1, 190.0, 190.0)]
+    cut_overtaken(mut last, mut sheet)
+    assert last[0].at.opacity == 1.0
+    // One that comes over the edge appears in its place, clearer with every step, and is never cut.
+    let before: f32 = -1.0
+    for step in 0..=23 {
+        let coming: Vec<ClippedRow> = [a_clipped_row(1, 177.0, 200.0 - step.to_f32())]
+        cut_overtaken(mut coming, mut sheet)
+        assert coming[0].at.translate.y == 177.0 && coming[0].at.opacity > before
+        before = coming[0].at.opacity
+    }
+    assert before == 1.0
+    // In a list that goes on below the edge the row it passes stands in that very place at first: never are both seen.
+    let (seen_out, seen_in): (u64, u64) = (0, 0)
+    for step in 0..=23 {
+        let both: Vec<ClippedRow> = [a_clipped_row(1, 177.0, 200.0 - step.to_f32()), a_clipped_row(2, 200.0, 177.0 + step.to_f32())]
+        cut_overtaken(mut both, mut sheet)
+        let (comes, goes) = (both[0].at, both[1].at)
+        assert comes.translate.y == 177.0 && (comes.opacity == 0.0 || goes.opacity == 0.0 || goes.translate.y == 200.0)
+        if goes.translate.y == 177.0 && goes.opacity > 0.0 { seen_out += 1 }
+        if comes.opacity > 0.0 { seen_in += 1 }
+    }
+    assert seen_out > 5 && seen_in > 5
+    // Rows that all make room for a new one pass nobody.
+    let shifted: Vec<ClippedRow> = [a_clipped_row(1, 23.0, 10.0), a_clipped_row(2, 46.0, 33.0)]
+    cut_overtaken(mut shifted, mut sheet)
+    assert shifted[0].at.translate.y == 10.0 && shifted[1].at.translate.y == 33.0 && shifted[1].at.opacity == 1.0
+}
+test "a list that nothing clips lets a passed row fade in the same two places, and stands at once where three pairs pass" {
+    let at = draw.marks.Transform.IDENTITY
+    let hidden: u64 = 0
+    for step in 0..=46 {
+        let gone = step.to_f32() * 0.5
+        let rows: Vec<Row> = [Row { key: at_key("up"), at: 23.0 - gone, target: 0.0, offset: 10.0, transform: at }, Row { key: at_key("down"), at: gone, target: 23.0, offset: 10.0, transform: at }, Row { key: at_key("still"), at: 46.0, target: 46.0, offset: 10.0, transform: at }]
+        let dims = passing(rows)
+        assert !dims.contains(at_key("up")) && !dims.contains(at_key("still"))
+        let .Some(down) = dims.lookup(at_key("down")) else { assert step == 0 || step == 46; continue }
+        let y = gone + down.1
+        assert down.0 == 0.0 || (23.0 - gone - y).abs() >= 23.0 * CLEAR_FROM - 0.51
+        if down.0 == 0.0 { hidden += 1 }
+    }
+    assert hidden > 0 && hidden <= 13
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        for (order, stands) in [([1.0f32, 0.0f32, 2.0f32, 3.0f32, 4.0f32], false), ([3.0f32, 0.0f32, 1.0f32, 2.0f32, 4.0f32], true)] {
+            let (pose, sheet) = (Pose.new(), draw.marks.Sheet.new())
+            let places: [f32; 5] = [0.0f32, 1.0f32, 2.0f32, 3.0f32, 4.0f32]
+            for hour in [10i32, 11] {
+                if hour == 11 { places = order }
+                let moves = Moves.new()
+                moves.hour = .Some(hour)
+                moves.number = hour.to_u64()
+                for i in 0..5u64 {
+                    let key = draw.marks.Key { bits: i + 1 }
+                    moves.moving.push(Moving { key, y: places[i] * 23.0, glide: true })
+                    moves.ranked.push(Ranked { row: key, place: places[i].to_u32(), up: key.child("up"), down: key.child("down") })
+                    let _ = moves.members.insert(key)
+                    let _ = sheet.out.slot(key, draw.marks.Transform.IDENTITY)
+                }
+                sheet.settle(draw.marks.Fades.NONE)
+                let _ = pose.step(moves, FrameTime { dt: 0.016, fraction: 0.0, interval: 0.04, playing: true }, kit.tokens, mut sheet)
+            }
+            let .Some(first) = pose.glides.lookup(draw.marks.Key { bits: 1 }) else { assert false; return }
+            assert first.position > 0.0 && (first.position == order[0] * 23.0) == stands
+        }
+    }
+}
+test "marks stand at once where the words of a column have been shuffled, and ease where two change places" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        for (order, stands) in [([1.0f32, 0.0f32, 2.0f32, 3.0f32], false), ([3.0f32, 0.0f32, 1.0f32, 2.0f32], true)] {
+            let (pose, sheet) = (Pose.new(), draw.marks.Sheet.new())
+            let places: [f32; 4] = [0.0f32, 1.0f32, 2.0f32, 3.0f32]
+            for hour in [10i32, 11] {
+                if hour == 11 { places = order }
+                let moves = Moves.new()
+                moves.hour = .Some(hour)
+                moves.number = hour.to_u64()
+                let _ = sheet.out.slot(at_key("on"), draw.marks.Transform.IDENTITY)
+                for i in 0..4u64 {
+                    let point = draw.marks.Point { x: 0.0, y: places[i] * 23.0 }
+                    let words = Eased.shifted(draw.marks.Key { bits: i + 1 }, at_key("on"), draw.marks.Tween { from: point, to: point })
+                    words.passes = .Some((0, 20.0))
+                    moves.eased.push(words)
+                    let _ = sheet.out.slot(words.key, draw.marks.Transform.IDENTITY)
+                }
+                sheet.settle(draw.marks.Fades.NONE)
+                let _ = pose.step(moves, FrameTime { dt: 0.016, fraction: 0.0, interval: 0.04, playing: true }, kit.tokens, mut sheet)
+            }
+            let .Some(first) = sheet.transform(draw.marks.Key { bits: 1 }) else { assert false; return }
+            // Its slot says how far it still is from where it was built.
+            assert first.translate.y > -order[0] * 23.0 && (first.translate.y == 0.0) == stands
+        }
+    }
+}
+test "a row glides past its neighbour, and stands at once where it has farther to go" {
+    provide { sys.maths.C64 } {
+        let spring = draw.style.Spring.settling_in(0.18, 5.8)
+        let clip = RowClip { row: at_key("row"), id: draw.marks.ClipId.SHEET, viewport: draw.marks.Rect.of(0.0, 0.0, 100.0, 200.0), height: 23.0 }
+        let stride = row_stride([clip])
+        let near = row_step(spring, at_rest(23.0), 46.0, stride, 0.016)
+        assert near.position > 23.0 && near.position < 46.0
+        assert row_step(spring, at_rest(23.0), 69.0, stride, 0.016) == at_rest(69.0)
+        // A list whose rows pass in front of nobody glides however far.
+        assert row_step(spring, at_rest(23.0), 69.0, row_stride([]), 0.016).position < 69.0
+    }
+}
+test "a list in which three pairs of rows pass each other at once is another list" {
+    // Where each is, and where it belongs.
+    assert !is_reshuffled([(0.0, 0.0), (23.0, 46.0), (46.0, 23.0), (69.0, 69.0)])
+    assert !is_reshuffled([(0.0, 23.0), (23.0, 0.0), (46.0, 69.0), (69.0, 46.0)])
+    assert is_reshuffled([(0.0, 46.0), (23.0, 23.0), (46.0, 0.0)])
+    // A row that goes and lets all below it move up passes nobody.
+    assert !is_reshuffled([(23.0, 0.0), (46.0, 23.0), (69.0, 46.0), (92.0, 69.0)])
+}
+test "in a ranking that plays two rows glide past each other, and stand at once where three pairs do so or one goes past two" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        for (order, stands) in [([1.0f32, 0.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32], false), ([1.0f32, 0.0f32, 3.0f32, 2.0f32, 5.0f32, 4.0f32], true), ([2.0f32, 0.0f32, 1.0f32, 3.0f32, 4.0f32, 5.0f32], true)] {
+            let (pose, sheet) = (Pose.new(), draw.marks.Sheet.new())
+            let places: [f32; 6] = [0.0f32, 1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32]
+            for hour in [10i32, 11] {
+                if hour == 11 { places = order }
+                let moves = Moves.new()
+                moves.hour = .Some(hour)
+                moves.number = hour.to_u64()
+                for i in 0..6u64 {
+                    let key = draw.marks.Key { bits: i + 1 }
+                    let y = places[i] * 23.0
+                    moves.moving.push(Moving { key, y, glide: true })
+                    moves.ranked.push(Ranked { row: key, place: places[i].to_u32(), up: key.child("up"), down: key.child("down") })
+                    moves.row_clips.push(RowClip { row: key, id: draw.marks.ClipId.SHEET, viewport: draw.marks.Rect.of(0.0, 0.0, 100.0, 200.0), height: 23.0 })
+                    let _ = moves.members.insert(key)
+                    let _ = sheet.out.slot(key, draw.marks.Transform.IDENTITY)
+                }
+                sheet.settle(draw.marks.Fades.NONE)
+                let _ = pose.step(moves, FrameTime { dt: 0.016, fraction: 0.0, interval: 0.04, playing: true }, kit.tokens, mut sheet)
+            }
+            let .Some(first) = pose.glides.lookup(draw.marks.Key { bits: 1 }) else { assert false; return }
+            assert first.position > 0.0 && (first.position == order[0] * 23.0) == stands
+        }
+    }
+}
+/// A turn of a ranking: which row is where, by number. `clips`: with the clips of bars.
+priv fn ranking_turn(mut pose: Pose, mut sheet: draw.marks.Sheet, hour: i32, order: [u64], clips: bool, time: FrameTime, tokens: draw.style.Tokens) -> Vec<u64> needs { sys.maths.C64 } {
+    let moves = Moves.new()
+    moves.hour = .Some(hour)
+    moves.number = hour.to_u64()
+    for place in 0..order.len() {
+        let key = draw.marks.Key { bits: order[place] }
+        moves.moving.push(Moving { key, y: place.to_f32() * 23.0, glide: true })
+        moves.ranked.push(Ranked { row: key, place: place.to_u32(), up: key.child("up"), down: key.child("down") })
+        if clips { moves.row_clips.push(RowClip { row: key, id: draw.marks.ClipId.SHEET, viewport: draw.marks.Rect.of(0.0, 0.0, 100.0, 200.0), height: 23.0 }) }
+        let _ = moves.members.insert(key)
+        for slot in [key, key.child("up"), key.child("down"), key.child("number")] { let _ = sheet.out.slot(slot, draw.marks.Transform.IDENTITY) }
+        let number = Eased.shifted(key.child("number"), key, draw.marks.Tween { from: draw.marks.Point {}, to: draw.marks.Point {} })
+        number.is_place = true
+        moves.eased.push(number)
+    }
+    sheet.settle(draw.marks.Fades.NONE)
+    let _ = pose.step(moves, time, tokens, mut sheet)
+    // The numbers stand from 1 on in every picture; where rows go to their places the numbers go along.
+    for place in 0..order.len() {
+        let key = draw.marks.Key { bits: order[place] }
+        let (number, row) = (sheet.transform(key.child("number")) ?? draw.marks.Transform {}, sheet.transform(key) ?? draw.marks.Transform {})
+        assert if time.interval < 0.001 && time.playing { number.translate.y == place.to_f32() * 23.0 && number.opacity == 1.0 } else { number.translate.y == row.translate.y && number.opacity == row.opacity }
+    }
+    // Who is seen, from the top; 0 for one that is not in a place or not all there.
+    let seen: Vec<u64> = [0 for _ in 0..order.len()]
+    for bits in order { if sheet.transform(draw.marks.Key { bits }) is .Some(at) { for place in 0..order.len() { if at.translate.y == place.to_f32() * 23.0 && at.opacity == 1.0 { seen[place] = bits } } } }
+    seen
+}
+test "at the highest speed the places of a ranking stand for a quarter of a second, no place is ever empty, and a pause or a hand brings the order of the hour at once" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let fast = FrameTime { dt: 0.06, fraction: 0.0, interval: 1.0 / 1440.0, playing: true }
+        for clips in [true, false] {
+            for ending in 0..3u64 {
+                let (pose, sheet) = (Pose.new(), draw.marks.Sheet.new())
+                assert ranking_turn(mut pose, mut sheet, 10, [1u64, 2u64, 3u64, 4u64], clips, fast, kit.tokens) == [1u64, 2u64, 3u64, 4u64]
+                // The first other order after a long rest is shown at once.
+                pose.since_places = 9.0
+                assert ranking_turn(mut pose, mut sheet, 11, [2u64, 1u64, 3u64, 4u64], clips, fast, kit.tokens) == [2u64, 1u64, 3u64, 4u64]
+                // The next ones wait; a row that is new takes the place of the one that is gone.
+                assert ranking_turn(mut pose, mut sheet, 12, [1u64, 2u64, 3u64, 4u64], clips, fast, kit.tokens) == [2u64, 1u64, 3u64, 4u64]
+                assert ranking_turn(mut pose, mut sheet, 13, [5u64, 1u64, 2u64, 3u64], clips, fast, kit.tokens) == [2u64, 1u64, 3u64, 5u64]
+                let own: [u64; 4] = [3u64, 5u64, 1u64, 2u64]
+                match ending {
+                    0 => {
+                        assert ranking_turn(mut pose, mut sheet, 14, own, clips, fast, kit.tokens) == [2u64, 1u64, 3u64, 5u64]
+                        assert ranking_turn(mut pose, mut sheet, 15, own, clips, fast, kit.tokens) == [2u64, 1u64, 3u64, 5u64]
+                        // The time is over, in a picture without another hour too.
+                        assert ranking_turn(mut pose, mut sheet, 15, own, clips, fast, kit.tokens) == own
+                    }
+                    1 => assert ranking_turn(mut pose, mut sheet, 13, [5u64, 1u64, 2u64, 3u64], clips, FrameTime { playing: false, ..fast }, kit.tokens) == [5u64, 1u64, 2u64, 3u64]
+                    _ => assert ranking_turn(mut pose, mut sheet, 14, own, clips, FrameTime { jumps: 1, ..fast }, kit.tokens) == own
+                }
+            }
+            // With less movement asked for they stand as long.
+            let (calm, sheet) = (Pose.new(), draw.marks.Sheet.new())
+            let still = FrameTime { reduced: true, ..fast }
+            let _ = ranking_turn(mut calm, mut sheet, 10, [1u64, 2u64, 3u64, 4u64], clips, still, kit.tokens)
+            assert ranking_turn(mut calm, mut sheet, 11, [2u64, 1u64, 3u64, 4u64], clips, still, kit.tokens) == [1u64, 2u64, 3u64, 4u64]
+            for _ in 0..4 { let _ = ranking_turn(mut calm, mut sheet, 11, [2u64, 1u64, 3u64, 4u64], clips, still, kit.tokens) }
+            assert ranking_turn(mut calm, mut sheet, 11, [2u64, 1u64, 3u64, 4u64], clips, still, kit.tokens) == [2u64, 1u64, 3u64, 4u64]
+            // At 168 hours a second nothing waits, and a row glides.
+            let (pose, sheet) = (Pose.new(), draw.marks.Sheet.new())
+            let slow = FrameTime { interval: 1.0 / 168.0, dt: 0.016, ..fast }
+            let _ = ranking_turn(mut pose, mut sheet, 10, [1u64, 2u64, 3u64, 4u64], clips, slow, kit.tokens)
+            for hour in 11..=12i32 {
+                let order: [u64; 4] = if hour == 11 { [2u64, 1u64, 3u64, 4u64] } else { [1u64, 2u64, 3u64, 4u64] }
+                let _ = ranking_turn(mut pose, mut sheet, hour, order, clips, slow, kit.tokens)
+                assert !pose.holds_places && pose.held.lookup(draw.marks.Key { bits: order[0] }) == .Some(0.0)
+                let .Some(top) = pose.glides.lookup(draw.marks.Key { bits: order[0] }) else { assert false; return }
+                assert top.position > 0.0
+            }
+        }
+    }
+}
+test "a bar in pieces stays whole while its pieces go to other places, also where one between them is gone" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        for (is_joined, order) in [(true, [(1u64, 0.0f32, 40.0f32), (3u64, 41.0f32, 90.0f32)]), (false, [(1u64, 0.0f32, 40.0f32), (3u64, 41.0f32, 90.0f32)])] {
+            let (pose, sheet) = (Pose.new(), draw.marks.Sheet.new())
+            let widest: f32 = 0.0
+            for turn in 0..40u64 {
+                // Three pieces, then the one in the middle is gone and the others are longer.
+                let pieces: Vec<(u64, f32, f32)> = if turn == 0 { [(1u64, 0.0f32, 20.0f32), (2u64, 21.0f32, 60.0f32), (3u64, 61.0f32, 90.0f32)] } else { order.to_vec() }
+                let moves = Moves.new()
+                moves.hour = .Some(if turn == 0 { 10 } else { 11 })
+                moves.number = if turn == 0 { 1 } else { 2 }
+                let _ = sheet.out.slot(at_key("bar"), draw.marks.Transform.IDENTITY)
+                for piece in pieces {
+                    let rect = draw.marks.Rect.of(piece.1, 0.0, piece.2, 9.0)
+                    let own = Eased.rect(draw.marks.Key { bits: piece.0 }, at_key("bar"), draw.marks.Tween { from: rect, to: rect })
+                    own.is_joined = is_joined
+                    moves.eased.push(own)
+                    let _ = sheet.out.slot(own.key, draw.marks.Transform.IDENTITY)
+                }
+                sheet.settle(draw.marks.Fades.NONE)
+                let _ = pose.step(moves, FrameTime { dt: 0.016, fraction: 0.0, interval: 0.04, playing: true }, kit.tokens, mut sheet)
+                if turn == 0 { continue }
+                // Where the pieces are, on whichever path they went.
+                let (first, last): (Ease, Ease) = if pose.steady.is_on { (pose.steady.eased[0].now, pose.steady.eased[1].now) } else { (pose.eases.lookup(draw.marks.Key { bits: 1 }) ?? ease_at([0.0f32, 0.0f32, 0.0f32, 0.0f32], 0.0), pose.eases.lookup(draw.marks.Key { bits: 3 }) ?? ease_at([99.0f32, 0.0f32, 99.0f32, 0.0f32], 0.0)) }
+                widest = widest.max(last.to[0].position - first.to[2].position)
+                if turn == 39 { assert first.to[2].position == 40.0 && last.to[0].position == 41.0 && last.to[2].position == 90.0 }
+            }
+            assert if is_joined { widest < 1.01 } else { widest > 20.0 }
+            // Its first piece is gone: the next one begins where the bar begins, at once.
+            let own = Eased.rect(at_key("next"), at_key("bar"), draw.marks.still(draw.marks.Rect.of(0.0, 0.0, 50.0, 9.0)))
+            own.is_joined = is_joined
+            let now = ease_at([12.0f32, 0.0f32, 44.0f32, 9.0f32], 0.0)
+            let _ = join_edge(own, [0.0f32, 0.0f32, 50.0f32, 9.0f32], .None, mut now)
+            assert (now.to[0].position == 0.0) == is_joined && now.to[2].position == 44.0
+        }
+    }
+}
+priv fn listing(names: [str]) -> Vec<(draw.marks.Key, ListPlace)> { [(at_key(name), ListPlace { target: 0.0, offset: 0.0 }) for name in names] }
+test "a list of which most rows are others is another list, and one with a group unfolded in it is not" {
+    let before: Map<draw.marks.Key, ListPlace> = Map.new()
+    for name in ["a", "b", "c", "d"] { let _ = before.insert(at_key(name), ListPlace { target: 0.0, offset: 0.0 }) }
+    assert is_exchanged(before, listing(["e", "f", "g", "h"])) && is_exchanged(before, listing(["e", "a", "g", "h"]))
+    assert !is_exchanged(before, listing(["d", "c", "b", "a"])) && !is_exchanged(before, listing([])) && !is_exchanged(Map.new(), listing(["a"]))
+    assert !is_exchanged(before, listing(["a", "1", "2", "3", "4", "5", "6", "b", "c", "d"])) && !is_exchanged(before, listing(["b"]))
+}
 test "what eases in a part that is kept goes along with the slot it rides on" {
     provide { sys.maths.C64, draw.icons.Atlas.Empty } {
         let kit = Kit.new()

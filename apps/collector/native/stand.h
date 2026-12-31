@@ -5,6 +5,7 @@
 void *hooks_zeroed(size_t size);
 void hooks_free(void *block);
 void hooks_goes_on(void);
+uint32_t hooks_gate_closed(void);
 DWORD core_two_ticks(void);
 
 uint32_t hooks_make_room(uint64_t threads);

@@ -1,7 +1,7 @@
 /// The divisions of a land battle from hour to hour: who fights, who waits, how they stand, and what that came to over the battle.
 ///
 /// In every pair the attacker comes first; `side` is 0 for the attacker and 1 for the defender. Organisation and strength are sums of the
-/// figures as they are recorded.
+/// figures of the committed divisions, in hundred-thousandths.
 ///
 /// The times named here are what a call may cost, not measurements.
 namespace facts.land
@@ -68,7 +68,7 @@ priv fn progress_of(members: Result<[Vec<u64>; 2], str>, divisions: facts.kit.Ta
 }
 priv fn division_figure(divisions: facts.kit.TableAt, field: facts.kit.Field, id: u64) -> Option<i64> {
     let row = divisions.find(0, id)?
-    .Some(divisions.number(field, row) ?? 0)
+    divisions.number(field, row)
 }
 priv fn sides_in(details: facts.kit.TableAt, row: u32, divisions: facts.kit.TableAt) -> Result<[SideHour; 2], str> {
     let read: Option<Result<[record.tables.domains.land.LandCombatSideDetails; 2], record.Invalid>> = nested(details, COMBAT_SIDES, row)
@@ -84,12 +84,15 @@ priv fn side_hour(held: record.tables.domains.land.LandCombatSideDetails, divisi
         tactic: tactic_word(held.tactic_token)
     }
 }
+/// TableAt has the step counts of DivisionRow. Both columns are in tenths, while SideHour uses game units.
+priv const DIVISION_TENTH: record.rows.Step = record.rows.Step { raw: 10_000, rounding: .TowardZero }
 priv fn summed(divisions: facts.kit.TableAt, ids: [u64], what: str, field: facts.kit.Field) -> Result<i64, str> {
     if !divisions.complete() { return .Err("$what not recorded: ${divisions.refusal().why}") }
     let total: i64 = 0
     for id in ids {
         let .Some(own) = division_figure(divisions, field, id) else { return .Err("$what not recorded: division $id has no row in Divisions at this hour") }
-        total = total.saturating_add(own)
+        let figure = DIVISION_TENTH.value(own) catch { record.Invalid { why } => return .Err("$what not recorded: $why") }
+        total = total.saturating_add(figure)
     }
     .Ok(total)
 }

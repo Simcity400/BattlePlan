@@ -254,7 +254,7 @@ priv fn RaidDesk.put_kind(own: RaidDesk, mut tip: map.base.Tooltip, mut pen: Rai
         }
     }
     let about = "raid_type_${raid.name}_desc"
-    if !is_compact && own.desk.texts().get(about) is .Some(_) {
+    if !is_compact && own.desk.texts().defines(about) {
         match (try own.plain(about)) {
             .Ok(text) => own.put(mut tip, false, 1, "TOOLTIP_POTENTIAL_TARGET_RAID_DESC", [("TEXT", .Text(text))])
             .Err(refusal) => tip.refuse("TOOLTIP_POTENTIAL_TARGET_RAID_DESC", refusal.why)

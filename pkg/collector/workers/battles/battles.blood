@@ -48,6 +48,7 @@ priv struct ActiveBattle {
     terrain_ptr: u64
     terrain_gen: u64
     sides: [ActiveSide; 2]
+    engaged: Option<[u8; 2]>
     tactics: engine.land.LandTacticInputsContextRow
 }
 /// One fighting division present in the current hour (when `is_kept` is true).
@@ -80,7 +81,7 @@ priv struct ActiveFighter {
 
 /// Compact stamps of what was last told, so unchanged rows skip noting in `Held`.
 @derive(Copy, Eq)
-priv struct SidesRowStamp { id: u64, indicator: u8, att_roster_gen: u64, def_roster_gen: u64 }
+priv struct SidesRowStamp { id: u64, indicator: u8, engaged: Option<[u8; 2]>, att_roster_gen: u64, def_roster_gen: u64 }
 @derive(Copy, Eq)
 priv struct FighterStamp {
     combat: u64
@@ -503,7 +504,9 @@ priv fn Battles.read_with_picture(mut battles: Battles, game_state: u64, mut sha
         }
         let s1 = active_sides.pop() catch { std.NotFound { .. } => fail engine.memory.Refused { why: "missing defender side" } }
         let s0 = active_sides.pop() catch { std.NotFound { .. } => fail engine.memory.Refused { why: "missing attacker side" } }
-        battles.active_battles.push(ActiveBattle { battle_ptr: combat.pointer, id: combat.id, base: move base, terrain_ptr, terrain_gen, sides: [move s0, move s1], tactics })
+        // A change of player can refresh both flags without touching either roster.
+        let engaged = engine.army.LandCombatant.engaged(combat.sides)
+        battles.active_battles.push(ActiveBattle { battle_ptr: combat.pointer, id: combat.id, base: move base, terrain_ptr, terrain_gen, sides: [move s0, move s1], engaged, tactics })
     }
     battles.tidy_pictures()
     battles.is_kept = true

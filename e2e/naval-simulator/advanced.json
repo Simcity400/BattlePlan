@@ -2,6 +2,7 @@
  "about": "Advanced: the numbers of a ship and of the game, searched, one of them changed, and all of them reset",
  "stack": "vanilla",
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "simulator", "--timeout", "900"],
   ["app", "click", "New Battle"],
   ["app", "click", "Advanced"],

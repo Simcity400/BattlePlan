@@ -74,6 +74,7 @@ priv const STILL_DRAWN: str = "the battle window is still being drawn"
 
 /// Takes in what the jobs have made, asks for the hour that the page plays, and lays it out.
 fn App.turn_stage(mut a: App) needs { Drawing } {
+    if !a.state.has_simulator() { return }
     let lab = app.simulator.host.Simulating.art()
     let is_here = a.state.page() is .Simulator
     // Another lab, or none any more: its files go, whoever looks.
@@ -109,7 +110,7 @@ priv fn App.leave_stage(mut a: App) needs { Drawing } {
     if !a.own.stage.kit.is_empty() && a.own.stage.kit[0].host.bytes() > KEPT_AT_MOST { a.strike_stage() }
 }
 /// Everything of it goes, and what is on its way is thrown away when it comes.
-priv fn App.strike_stage(mut a: App) needs { Drawing } { Errands.throw_away(.Stage(a.own.stage.taken_down())) }
+fn App.strike_stage(mut a: App) needs { Drawing } { Errands.throw_away(.Stage(a.own.stage.taken_down())) }
 /// What was there, and in its place nothing: only the counts go on, so that a late answer is known.
 fn StageKept.taken_down(mut own: StageKept) -> StageKept {
     let next = StageKept.new()

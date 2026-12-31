@@ -1,0 +1,157 @@
+/// Compare by tag and by building name. The two readers assign their own
+/// slots and tokens, so neither kind of number travels between them.
+namespace parity_map_start
+
+fn compare_bookmark(move mount: content.layers.Mount, gathered: content.layers.Gathered, options: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, path: str, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let original = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => {
+        let _ = mount.close()
+        fail Broken { why: why.text() }
+    } }
+    defer original.close()
+    if (try record.session.RecordedCampaign.of(original, mut unpacker)) is .Ok(saved) {
+        say("recorded ${saved.identity.game_version}, executable ${saved.identity.exe_size} bytes, ${saved.identity.mods.len()} mods")
+        say("base game matches ${saved.identity.vanilla_hash == gathered.vanilla_hash}, DLC recorded ${saved.identity.dlc.len()}, now ${gathered.dlc.len()}")
+        for dlc in saved.identity.dlc {
+            if !gathered.dlc.any({ now => now.id == dlc.id && now.hash == dlc.hash }) { say("changed DLC ${dlc.id}") }
+        }
+        for dlc in gathered.dlc {
+            if !saved.identity.dlc.any({ was => was.id == dlc.id }) { say("added DLC ${dlc.id}") }
+        }
+    }
+    let hours = simulator.lab.bookmark_hours(mount.layers()) catch { content.Failure { why, .. } => {
+        let _ = mount.close()
+        fail Broken { why }
+    } }
+    let hour = hours[0]
+    let ask = map.world.LoadAsk { start: .Some(hour), ..options.clone() }
+    let basis = map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why }
+    }
+    defer basis.close()
+    defer basis.release_effects(shaders)
+    let (made, _) = map.start.open(basis, hour, rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    defer made.close()
+    let a = facts(original, hour, "recorded")?
+    let b = facts(made, hour, "starting")?
+    let wrong = 0u64
+    for (name, was) in a.entries_cloned() {
+        let now = b.get_cloned(name) ?? "absent"
+        if was == now { continue }
+        wrong += 1
+        say("$name: $was -> $now")
+    }
+    for (name, now) in b.entries_cloned() {
+        if a.contains(name) { continue }
+        wrong += 1
+        say("$name: absent -> $now")
+    }
+    say("hour $hour, recorded ${a.len()}, from files ${b.len()}, differences $wrong")
+    if wrong != 0 { fail Broken { why: "The first hours differ" } }
+}
+
+priv fn table(on: record.file.Recording, hour: i32, kind: record.tables.Table, names: [str]) -> record.hour.TableRows needs { All } fails { Broken } {
+    let columns = kind.columns()
+    let part = record.hour.Part { table: kind, columns: [] }
+    for name in names {
+        let .Some(at) = columns.find_index({ col => col.name == name }) else { fail Broken { why: "Unknown ${kind.name()}.$name" } }
+        part.columns.push(at.to_u16())
+    }
+    let read = record.hour.rows_with(on, record.hour.Kept.nothing(), on.runs[0], [part], hour)
+    match read[0].rows {
+        .Ok(rows) => rows.clone()
+        .Err(refused) => fail Broken { why: refused.told_at(hour) }
+    }
+}
+
+priv fn texts(rows: record.hour.TableRows) -> Map<u32, str> {
+    let out = Map.new<u32, str>()
+    for row in rows.rows {
+        let at = row.to_u64()
+        out.insert(rows.keys[at].low.to_u32(), std.text.from_utf8_lossy(rows.columns[0].bytes(at)))
+    }
+    out
+}
+
+priv fn facts(on: record.file.Recording, hour: i32, source: str) -> std.BTreeMap<str, str> needs { All } fails { Broken } {
+    let out = std.BTreeMap.new<str, str>()
+    let tags = texts(table(on, hour, .Countries, ["tag"])?)
+    let words = texts(table(on, hour, .LexicalTokens, ["literal"])?)
+    let states = table(on, hour, .States, ["owner", "controller"])?
+    let alive = Set.new<u32>()
+    for row in states.rows {
+        let at = row.to_u64()
+        let owner = states.columns[0].number(at).to_u32()
+        let controller = states.columns[1].number(at).to_u32()
+        let _ = alive.insert(owner)
+        let home = tags.get_cloned(owner) ?? "$owner"
+        let held = tags.get_cloned(controller) ?? "$controller"
+        out.insert("state ${states.keys[at].low}", "$home/$held")
+    }
+    let looks = table(on, hour, .CountryAppearance, ["red", "green", "blue", "cosmetic_tag"])?
+    for row in looks.rows {
+        let at = row.to_u64()
+        let id = looks.keys[at].low.to_u32()
+        if !alive.contains(id) { continue }
+        let tag = tags.get_cloned(id) ?? "$id"
+        let rgb = [std.f32.from_bits(looks.columns[i].number(at).to_u32()) for i in 0..3]
+        let cosmetic = std.text.from_utf8_lossy(looks.columns[3].bytes(at))
+        out.insert("country $tag", "${rgb[0]} ${rgb[1]} ${rgb[2]} $cosmetic")
+    }
+    let status = texts(table(on, hour, .Autonomy, ["state"])?)
+    let subjects = table(on, hour, .Subjects, ["cancel"])?
+    for row in subjects.rows {
+        let at = row.to_u64()
+        let key = subjects.keys[at].low
+        if subjects.columns[0].number(at) != 0 || !alive.contains(key.to_u32()) { continue }
+        let tag = tags.get_cloned(key.to_u32()) ?? "?"
+        let master = tags.get_cloned((key >> 32).to_u32()) ?? "?"
+        let kind = status.get_cloned(key.to_u32()) ?? ""
+        out.insert("subject $tag", "$master $kind")
+    }
+    for kind in [record.tables.Table.StateBuildings, .ProvinceBuildings] {
+        let buildings = table(on, hour, kind, ["level"])?
+        for row in buildings.rows {
+            let at = row.to_u64()
+            let level = buildings.columns[0].number(at)
+            if level == 0 { continue }
+            let key = buildings.keys[at].low
+            let token = words.get_cloned(key.to_u32()) ?? "${key.to_u32()}"
+            out.insert("${kind.name()} ${key >> 32} $token", "$level")
+        }
+    }
+    let rails = table(on, hour, .RailEdges, ["level"])?
+    for row in rails.rows {
+        let at = row.to_u64()
+        let key = rails.keys[at].low
+        out.insert("rail ${key >> 32} ${key.to_u32()}", "${rails.columns[0].number(at)}")
+    }
+    for kind in [record.tables.Table.Divisions, .TaskForces] {
+        let deployed = table(on, hour, kind, ["roster_owner", "province"])?
+        let counts = std.BTreeMap.new<str, u64>()
+        for row in deployed.rows {
+            let at = row.to_u64()
+            let tag = tags.get_cloned(deployed.columns[0].number(at).to_u32()) ?? "?"
+            let key = "${kind.name()} $tag ${deployed.columns[1].number(at)}"
+            let count = counts.get_cloned(key) ?? 0
+            counts.insert(key, count + 1)
+        }
+        counts.for_each { key, count => out.insert(key.clone(), "$count") }
+        say("units $source ${kind.name()} ${deployed.rows.len()}")
+    }
+    for kind in [record.tables.Table.Fleets, .Ships] {
+        let deployed = table(on, hour, kind, [if kind == .Fleets { "owner" } else { "task_force" }])?
+        say("units $source ${kind.name()} ${deployed.rows.len()}")
+    }
+    // Campaigns roll weather independently. Report coverage for each start.
+    let names = ["snow", "display_snow", "display_mud"]
+    let weather = table(on, hour, .WeatherProvinces, names)?
+    for col in 0..weather.columns.len() {
+        let nonzero = 0u64
+        for row in weather.rows { if weather.columns[col].number(row.to_u64()) != 0 { nonzero += 1 } }
+        say("weather $source ${names[col]} $nonzero")
+    }
+    out
+}

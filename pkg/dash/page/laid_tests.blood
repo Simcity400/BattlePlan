@@ -48,6 +48,72 @@ priv fn look_alike(one: Page, mut two: Page, mut first: Page) -> bool {
 }
 priv fn alike(mut one: Page, mut two: Page) -> bool { let kept = one.clone(); look_alike(kept, mut two, mut one) }
 
+/// The card has what stands there, as behind `Page.send`.
+priv fn send_all(mut page: Page) { for tile in mut page.leaves[page.at].tiles { if !tile.is_hidden && !tile.is_out() { tile.on_card = tile.laid } } }
+test "a widget that takes the page or goes back stays where it stood until it is laid out for its new box, and is never cut there" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let kit = widget.family.Kit.new()
+        let (kinds, icons, around) = (dash.kinds.Kinds.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let catalogue = kinds.built()
+        let role = settings.campaigns.Role { number: 0 }
+        let on = record.file.Recording.open_newest("r", mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let opened = campaign.open.Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer opened.close()
+        let extent = game.time.Extent { first: opened.lines[0].stretches[0].first, last: opened.lines[0].through() }
+        let follow: dash.countries.Follow = .Player
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
+        let (small, full) = (draw.marks.Rect.of(20.0, 0.0, 520.0, 300.0), draw.marks.Rect.of(20.0, 0.0, 880.0, 800.0))
+        let (checked, wrong): (u64, Vec<str>) = (0, [])
+        let all: Vec<settings.pages.Placement> = []
+        for own in any_pages(catalogue) { for placement in own { all.push(placement.clone()) } }
+        for placement in all {
+            if checked >= 12 { break }
+            let own: Vec<settings.pages.Placement> = [placement.clone()]
+            opened.prepare(datasets_of(kinds, catalogue, own, role, role)) catch { why => assert why.text() == "" }
+            let boxes: Vec<draw.marks.Rect> = [small]
+            let area = draw.marks.Rect.of(0.0, 0.0, 900.0, 800.0)
+            let page = Page.new()
+            let away: Vec<LayJob> = []
+            let moment = Moment { dt: 0.01, ..Moment.resting(extent.last) }
+            let shown = Shown { kinds, place: place_named("one"), catalogue, role, placements: own, rects: boxes, area, height: 300.0, icons, around, previews: [] }
+            for _ in 0..8 { turn_with(mut page, shown, track, opened, moment, kit, true, mut away); send_all(mut page); if bring_all(mut page, kit, catalogue, false, mut away) == 0 { break } }
+            for (is_leaving, before, after) in [(false, small, full), (true, full, small)] {
+                make_dear(mut page)
+                let grown = Shown { expanded: .Some(Expanded { placement: placement.id, grow: if is_leaving { 1.0 } else { 0.0 }, others: 0.0, is_leaving, full }), kinds, place: place_named("one"), catalogue, role, placements: own, rects: boxes, area, height: 300.0, icons, around, previews: [] }
+                turn_with(mut page, grown, track, opened, moment, kit, true, mut away)
+                let is_out = !away.is_empty()
+                if is_out { checked += 1 }
+                let waits = page.leaves[page.at].tiles[0].placement()
+                if is_out && (waits.rect != before || waits.fade != 1.0) { wrong.push("${placement.view.kind} leaving $is_leaving waits at ${waits.rect.x0} ${waits.rect.width()} seen ${waits.fade}") }
+                let _ = bring_all(mut page, kit, catalogue, false, mut away)
+                turn_with(mut page, grown, track, opened, moment, kit, true, mut away)
+                send_all(mut page)
+                let _ = bring_all(mut page, kit, catalogue, false, mut away)
+                let stands = page.leaves[page.at].tiles[0].placement().rect
+                if stands.width() != after.width() || stands.height() != after.height() { wrong.push("${placement.view.kind} leaving $is_leaving stands ${stands.width()}") }
+                let whole = Shown { expanded: if is_leaving { .None } else { .Some(Expanded { placement: placement.id, grow: 1.0, others: 0.0, full }) }, kinds, place: place_named("one"), catalogue, role, placements: own, rects: boxes, area, height: 300.0, icons, around, previews: [] }
+                for _ in 0..8 { turn_with(mut page, whole, track, opened, moment, kit, true, mut away); send_all(mut page); if bring_all(mut page, kit, catalogue, false, mut away) == 0 { break } }
+            }
+            // Hiding the sidebar moves and widens ordinary widgets without expanding them.
+            let wider = draw.marks.Rect.of(0.0, 0.0, 780.0, 300.0)
+            let wide = Shown { kinds, place: place_named("one"), catalogue, role, placements: own, rects: [wider], area, height: 300.0, icons, around, previews: [] }
+            make_dear(mut page)
+            turn_with(mut page, wide, track, opened, moment, kit, true, mut away)
+            if !away.is_empty() {
+                assert page.awaits_size() && page.leaves[page.at].tiles[0].placement().rect == small
+                let _ = bring_all(mut page, kit, catalogue, false, mut away)
+                turn_with(mut page, wide, track, opened, moment, kit, true, mut away)
+                assert !page.awaits_size() && page.leaves[page.at].tiles[0].placement().rect == wider
+            }
+        }
+        assert checked > 3
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
 test "a widget that is laid out beside the turns shows what one shows that the turn has laid out, whatever the page does meanwhile" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
@@ -224,7 +290,7 @@ priv fn click_row(mut page: Page, name: str, kit: widget.family.Kit) -> str need
     let at = rect.centre()
     let _ = page.input(0, .Moved(at), 0, kit.cx())
     let _ = page.input(0, .Pressed { at, button: .Primary, mods: window.input.Mods {} }, 1, kit.cx())
-    let done = page.input(0, .Released { at, button: .Primary, mods: window.input.Mods {} }, 2, kit.cx())
+    let done = page.input(0, .Released { at, button: .Primary, mods: window.input.Mods {}, is_lost: false }, 2, kit.cx())
     for own in done.asked { if own is .Body(.OpenDetail(open)) { return open.subject.clone() } }
     ""
 }
@@ -286,4 +352,6 @@ test "cheap widgets are laid out in the turn as long as all of them together are
     assert tile.cost == 2_250_000 && tile.cost_touched == 200_000
     for _ in 0..20 { tile.note_cost(100_000, true) }
     assert tile.cost < 110_000 && tile.cost >= 100_000
+    // However cheap it is, while time plays it is laid out where it can wait for the flag of a new row.
+    assert tile.fits(0, false) && tile.fits(200_000, false) && !tile.fits(390_000, false) && !tile.fits(0, true)
 }

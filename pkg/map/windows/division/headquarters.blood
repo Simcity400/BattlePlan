@@ -3,7 +3,7 @@ namespace map.windows.division
 
 priv const NO_HQ_COMMAND_POWER: str = "Saving an army headquarters costs or refunds, for each of the country's armies deploying it, the difference between its command power cost and what that army paid, so the game's label for it is not chosen"
 const NO_EDIT_COMMAND_POWER: str = "An edited army headquarters' command power cost is the sum of its sub-units' deployment costs, which is not calculated while the template cannot be edited"
-priv const NO_DEPLOY_DEFINES: str = "The deployment time is set by NMilitary UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY, _MIN, _REFERENCE_MANPOWER and _MANPOWER_EXPONENT, which the recording's definitions do not give"
+priv const NO_DEPLOY_DEFINES: str = "The deployment time is set by NMilitary UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY, ON_WITHDRAW, _MIN, _REFERENCE_MANPOWER and _MANPOWER_EXPONENT, which the recording's definitions do not give"
 /// `UnitLeaderRow.kind` of a commander of land units, and how many of its categories lead armies and army groups.
 priv const ARMY_LEADER: i64 = 1
 priv const ARMY_CATEGORIES: u32 = 2
@@ -87,9 +87,9 @@ priv fn leaders_of(frame: record.derive.Frame, owner: u32) -> Vec<Leader> fails 
 /// The game's rules for the time until a headquarters is ready.
 @derive(Copy, Eq)
 struct DeployRules { cooldown: i32, least: i32, reference: i64, exponent: i64 }
-priv fn deploy_rules() -> Result<DeployRules, str> needs { facts.kit.Content } {
-    let cooldown = deploy_whole("UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY")?
-    let least = deploy_whole("UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY_MIN")?
+priv fn deploy_rules(action: str) -> Result<DeployRules, str> needs { facts.kit.Content } {
+    let cooldown = deploy_whole("UNIT_LEADER_MODIFIER_COOLDOWN_ON_$action")?
+    let least = deploy_whole("UNIT_LEADER_MODIFIER_COOLDOWN_ON_${action}_MIN")?
     let reference = deploy_fixed("UNIT_LEADER_MODIFIER_COOLDOWN_REFERENCE_MANPOWER")?
     let exponent = deploy_fixed("UNIT_LEADER_MODIFIER_COOLDOWN_MANPOWER_EXPONENT")?
     .Ok(DeployRules { cooldown, least, reference, exponent })
@@ -108,18 +108,54 @@ fn DeployRules.days(rules: DeployRules, manpower: i32) -> i32 {
     std.num.max(days.to_i32(), rules.least)
 }
 /// The days for a template, or why they can't be told.
-fn deploy_days(manpower: Result<i64, str>) -> Result<i32, str> needs { facts.kit.Content } {
+fn deploy_days(manpower: Result<i64, str>, action: str) -> Result<i32, str> needs { facts.kit.Content } {
     let men = match manpower { .Ok(own) => own, .Err(why) => return .Err(why.clone()) }
     if men < std.i32.MIN.to_i64() || men > std.i32.MAX.to_i64() { return .Err("The template's manpower $men is not a whole number") }
     if !has_definitions() { return .Err(NO_DEPLOY_DEFINES) }
-    let rules = deploy_rules()?
+    let rules = deploy_rules(action)?
     .Ok(rules.days(men.to_i32()))
+}
+
+priv fn days_line(texts: content.texts.localisation.Localisation, key: str, days: i32) -> str {
+    filled_text(texts, if days == 1 { "${key}_SINGULAR" } else { key.clone() }, [("DAYS", .Int32(days))])
+}
+fn timing_hover(texts: content.texts.localisation.Localisation, deploy: Result<i32, str>, withdraw: Result<i32, str>) -> map.windows.host.Hover {
+    let days = match deploy { .Ok(own) => own, .Err(why) => return unknown_hover(why) }
+    let back = match withdraw { .Ok(own) => own, .Err(why) => return unknown_hover(why) }
+    let title = if days == back {
+        days_line(texts, "HQ_DEPLOY_AND_WITHDRAW_DAYS", days)
+    } else {
+        let there = days_line(texts, "HQ_DEPLOY_DAYS", days)
+        let away = days_line(texts, "HQ_WITHDRAW_DAYS", back)
+        "$there\n$away"
+    }
+    map.windows.host.Hover { title, later: .Some(map.windows.equipment.text_or_key(texts, "LEADER_DEPLOYMENT_TIMING_INFO")) }
+}
+
+/// Both the figure and its icon have the same hover.
+fn write_deployment(mut form: map.windows.host.Form, given: DivisionGiven, stats: Stats) needs { facts.kit.Content } {
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    let cost = "hq_view/deploy_cost_container/hq_deploy_cost"
+    let time = "hq_view/deploy_time_container/hq_deploy_time"
+    let deploy = deploy_days(stats.manpower, "DEPLOY")
+    let withdraw = deploy_days(stats.manpower, "WITHDRAW")
+    let price = match stats.command_power {
+        .Ok(raw) => map.windows.host.Hover { title: filled_text(texts, "HQ_DEPLOY_CP_COST", [("COST", .Fixed5(raw))]) }
+        .Err(why) => unknown_hover(why)
+    }
+    let timing = timing_hover(texts, deploy, withdraw)
+    write_figure(mut form, given, cost, match stats.command_power { .Ok(raw) => .Ok(game.values.fixed5.format_fixed5(raw, true, 5)), .Err(why) => .Err(why.clone()) })
+    write_figure(mut form, given, time, match deploy { .Ok(days) => .Ok(days_text(texts, days)), .Err(why) => .Err(why.clone()) })
+    for suffix in ["", "_icon"] {
+        form.hover("$cost$suffix", price.clone())
+        form.hover("$time$suffix", timing.clone())
+    }
 }
 
 /// What the button says that saves the template: what it costs in experience, and for headquarters in command power, or what comes back.
 fn save_label(texts: content.texts.localisation.Localisation, experience: Result<i64, str>, command_power: Result<i64, str>) -> Result<str, str> {
     let power = command_power.clone()?
-    let points: content.texts.localisation.Argument = if experience is .Ok(own) { .Fixed5(own) } else { .Text("") }
+    let points = content.texts.localisation.Argument.Fixed5(experience.clone()?)
     if power == 0 { return .Ok(filled_text(texts, "DESIGNER_ARMY_SAVE", [("VALUE", points)])) }
     if power > 0 { return .Ok(filled_text(texts, "DESIGNER_ARMY_SAVE_HQ", [("XP", points), ("CP", .Fixed5(power))])) }
     .Ok(filled_text(texts, "DESIGNER_ARMY_SAVE_HQ_REFUND", [("XP", points), ("CP", .Fixed5(if power == std.i64.MIN { std.i64.MAX } else { - power }))]))

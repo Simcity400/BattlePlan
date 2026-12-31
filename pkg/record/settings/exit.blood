@@ -124,12 +124,19 @@ fn lock_file(lock: str) -> sys.places.Lock needs { std.sys.Fs, sys.places.Native
 }
 /// A refusal of the standard library, whose errors only tell a kind.
 fn told_by(path: str, refused: std.sys.IoError) -> Failed needs { sys.files.Native } {
+    // A denied create leaves no file to query. Opening it for reading would
+    // report that it is missing and lose the reason the write failed.
+    if refused.kind is .Denied {
+        let code: u32 = if std.os.target() is .Windows { 5 } else { 13 }
+        return Failed { kind: .System(code), why: sys.files.system_words(code) }
+    }
     let kind: FailedKind = match refused.kind {
         .NotFound => .Missing
         .Exists => .Taken
+        .Other { code } => .System(sys.files.own_code(code))
         _ => .System(0)
     }
-    Failed { kind, why: sys.files.why_unreadable(path) ?? "$refused" }
+    Failed { kind, why: sys.files.why_refused(path, refused) ?? "$refused" }
 }
 
 /// From now on nothing starts any more. True for whoever said it first.

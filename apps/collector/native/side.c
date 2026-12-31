@@ -10,7 +10,7 @@ __declspec(thread) u32 core_is_ours;
 #endif
 static _Atomic(u32) is_low, is_over, lifting, lowering, in_heap[2], at_the_heap, was_behind;
 static _Atomic(u64) low_since, gave_way, raised[SIDE_CAUSES], hours_behind, hours_starved;
-static _Atomic(u32) was_short;
+static _Atomic(u32) was_short, game_waits, is_at_the_gate;
 
 static void lift_to(HANDLE thread, int priority) { if (thread && GetThreadPriority(thread) < priority) SetThreadPriority(thread, priority); }
 static void lift(HANDLE thread) { lift_to(thread, THREAD_PRIORITY_NORMAL); }
@@ -19,13 +19,25 @@ static void lift_both(int priority) {
     if (!atomic_load(&is_over)) { lift_to(core_reader(), priority); lift_to(core_spool(), priority); }
     atomic_fetch_sub(&lifting, 1);
 }
+static int is_of_the_game(void) { return core_side == NO_SIDE && !core_is_ours; }
+static int the_game_waits(void) { return atomic_load(&game_waits) || (atomic_load(&at_the_heap) && atomic_load(&in_heap[SIDE_SPOOL - SIDE_LOW])); }
 static void rises(u32 cause) {
+    if (cause == BY_THE_GATE) {
+        atomic_store(&is_at_the_gate, 1);
+        if (atomic_load(&is_over)) lift_to(core_reader(), THREAD_PRIORITY_HIGHEST);
+    }
     if (!atomic_load(&is_low) || !atomic_exchange(&is_low, 0)) return;
     atomic_fetch_add(&raised[cause], 1);
     if (cause == BY_THE_NEXT_HOUR) atomic_store(&was_short, 1);
     lift_both(cause == BY_A_LOCK ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL);
 }
-void core_side_rises(u32 cause) { if (cause != BY_A_LOCK || (core_side == NO_SIDE && !core_is_ours)) rises(cause); }
+void core_side_rises(u32 cause) { if (cause != BY_A_LOCK || is_of_the_game()) rises(cause); }
+void core_side_waits(void) {
+    if (!is_of_the_game()) return;
+    atomic_fetch_add(&game_waits, 1);
+    rises(BY_A_LOCK);
+}
+void core_side_waited(void) { if (is_of_the_game()) atomic_fetch_sub(&game_waits, 1); }
 static u32 short_in_a_row, rests, next_rest = LEAST_REST, calm, gave_last, gave_before, was_late;
 void core_side_was_late(void) { was_late = gave_before; }
 static int is_starved(void) {
@@ -63,14 +75,20 @@ static void give_way(void) {
     atomic_store(&is_low, 1);
     atomic_fetch_add(&gave_way, 1);
     if (core_spool()) SetThreadPriority(core_spool(), behind ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_LOWEST);
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-    if (atomic_load(&is_low) && !atomic_load(&is_over)) return;
-    lift(GetCurrentThread());
-    lift(core_spool());
+    if (the_game_waits()) rises(BY_A_LOCK);
+    if (atomic_load(&is_low) && !atomic_load(&is_over)) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        if (atomic_load(&is_low) && !atomic_load(&is_over)) return;
+    }
+    int priority = the_game_waits() ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL;
+    lift_to(GetCurrentThread(), priority);
+    lift_to(core_spool(), priority);
 }
 void core_side_gives_way(void) {
     atomic_store(&lowering, 1);
-    if (atomic_load(&is_over)) stand_beside(); else give_way();
+    if (!atomic_load(&is_over)) give_way();
+    atomic_store(&is_at_the_gate, 0);
+    if (atomic_load(&is_over)) stand_beside();
     atomic_store(&lowering, 0);
 }
 void core_side_looks(void) {
@@ -86,6 +104,13 @@ void core_side_ends(void) {
         lift(core_spool());
         if (goes_on) Sleep(1);
     }
+    if (core_spool()) SetThreadPriority(core_spool(), THREAD_PRIORITY_NORMAL);
+    if (!core_reader()) return;
+    u32 reads;
+    do {
+        reads = atomic_load(&is_at_the_gate);
+        SetThreadPriority(core_reader(), reads ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL);
+    } while (atomic_load(&is_at_the_gate) != reads);
 }
 void core_waits_idle(_Atomic(u32) *at, u32 seen, DWORD patience) {
     core_idles = 1;

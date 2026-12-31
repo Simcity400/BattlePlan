@@ -9,6 +9,7 @@ pub fn stored_root(container: record.file.Container) -> Vec<u8> needs { std.sys.
 
 /// Whether an epoch's section, or a part of one, holds numbers or bytes.
 pub fn stored_kind(raw: [u8]) -> record.file.ColumnKind fails { record.file.Refused } {
+    if record.file.SectionKind.of(raw)? == .Page { return record.page.kind_of(raw[1..])? }
     let whole = record.file.SectionKind.of(raw)? == .Epoch
     let c = record.file.open_section(if whole { record.file.SectionKind.Epoch } else { record.file.SectionKind.EpochPart }, raw)?
     let .Some(kind) = record.file.ColumnKind.from_tag(c.u8()?) else { fail record.file.damaged("an epoch", "names an unknown column kind") }

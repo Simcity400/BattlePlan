@@ -79,6 +79,10 @@ pub struct GivenSpans {
     /// `spans` were let go of while nobody looked at the page. They are put together again by the next question, under the same version where they are the same.
     is_away: bool = false
 }
+/// Whether a history over this line was told here.
+pub fn Answers.has_history(answers: Answers, dataset: Dataset, line: u64) -> bool { answers.spans.any({ own => own.dataset == dataset && own.line == line && own.version > 0 && own.missing is .None }) }
+/// Whether a whole history is held here beside those of the campaign.
+pub fn Answers.holds_own_history(answers: Answers) -> bool { answers.spans.any({ own => !own.own.is_empty() }) }
 /// A history goes through the whole campaign, and each page has its own of those that it asks: 6 MB for three years of research.
 fn GivenSpans.let_go(mut given: GivenSpans) {
     given.spans = nothing()
@@ -99,6 +103,8 @@ pub fn spans(known: [LineHistory], found: [Found], entries: [Entry], line: recor
         let (dataset, at) = (questions[place].dataset, questions[place].hour ?? hour)
         if place == out.spans.len() { out.spans.push(GivenSpans { dataset, line: 0, hour: at, held: facts.kit.no_hour(at), version: 0, missing: .None, spans: nothing(), own: [] }) }
         let there = known.find_index({ own => own.dataset == dataset && own.line == line.id })
+        // The campaign has it by now: a second one would take as much memory again.
+        if there is .Some(_) { out.spans[place].own.clear() }
         // As long as the whole is not there, the part of those whom the page asks about.
         let part: Option<view PartHeld> = if there is .None { part_of_spans(found, questions[place], line.id) } else { .None }
         let of_part = part is .Some(_)

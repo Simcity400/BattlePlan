@@ -26,7 +26,7 @@ fn OrganisationWindow.write_detail(mut window: OrganisationWindow, given: Organi
     window.form.text(pictures, "industrial_org_name", name)
     window.form.frame("tabs/traits_tab", if tab == .Traits { 2 } else { 1 })
     window.form.frame("tabs/history_tab", if tab == .History { 2 } else { 1 })
-    let tree_icon: Option<str> = if given.files.tree(own.token) is .Some(tree) && tree.icon is .Some(icon) { .Some(icon.to_owned()) } else { .None }
+    let tree_icon: Option<str> = if given.files.outline(own.token) is .Some(tree) && tree.icon is .Some(icon) { .Some(icon.clone()) } else { .None }
     let emblem = ready_one(pictures, emblem_of(own, tree_icon, { sprite => is_declared(pictures, sprite) }))
     if emblem is .Ok(sprite) {
         window.form.sprite(pictures, EMBLEM, sprite)
@@ -265,7 +265,7 @@ priv fn bonus_lines(given: OrganisationGiven, own: Reading, words: Words, mut vo
     }
     if row.state_task_capacity != 0 { out.push(shown_line(.Modifier, words.modifier(mut voice, "MODIFIER_MIO_TASK_CAPACITY", "${row.state_task_capacity}"))) }
 
-    if given.files.tree(own.token) is .Some(tree) && tree.initial is .Some(first) {
+    if given.files.outline(own.token) is .Some(tree) && tree.initial is .Some(first) {
         out.push(shown_line(.Separator, words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_INITIAL_TRAIT_BONUSES")))
         let name = words.trait_name(mut voice, first, own.script_key(), own.owner_tag)
         out.push(shown_line(.Modifier, words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_INITIAL_TRAIT_ITEM", [("NAME", name)])))

@@ -30,16 +30,18 @@ pub struct TraitName {
 priv struct Inherited { place: u32, modifiers: content.script.modifiers.Modifiers }
 
 /// An organisation as the game shows it.
+@derive(content.kept.Keep)
 pub struct Tree {
-    pub available: [content.parser.Item]
-    pub visible: [content.parser.Item]
-    pub equipment_types: [Vec<u8>]
-    pub research_categories: [Vec<u8>]
-    pub background: Option<view str>
-    pub icon: Option<view str>
-    pub tree_header_texts: [TreeHeaderText]
-    pub initial: Option<view TraitName>
-    pub traits: [TraitName]
+    pub available: Vec<content.parser.Item>
+    pub visible: Vec<content.parser.Item>
+    pub equipment_types: Vec<Vec<u8>>
+    pub research_categories: Vec<Vec<u8>>
+    pub background: Option<str>
+    pub icon: Option<str>
+    pub tree_header_texts: Vec<TreeHeaderText>
+    pub initial: Option<TraitName>
+    /// None in what `Catalog.outline` answers.
+    pub traits: Vec<TraitName>
 }
 
 @derive(Eq, content.kept.Keep)
@@ -50,13 +52,46 @@ pub struct Bonus {
 
 @derive(content.kept.Keep)
 pub struct Catalog {
-    priv organisations: Vec<Organisation>
-    /// Where each of them stands, by its name.
-    priv places: std.BTreeMap<content.parser.Token, u64>
+    priv shelves: content.kept.Shelves
     pub refusals: Vec<str>
     pub warnings: Vec<str>
     /// Why the tree of an organisation may be another one than the campaign's (`doubt`), by its name.
     priv doubted: std.BTreeMap<content.parser.Token, str>
+}
+
+/// `Outline` by the organisation's name, and `TraitName` by the organisation's number, the trait's own and its name (`trait_key`): whoever wants a trait or two takes out these and no more.
+priv const OUTLINES: u64 = 0
+priv const TRAITS: u64 = 1
+/// `include`: what it takes over from; all that is said of another one may be of this one as well.
+@derive(content.kept.Keep)
+priv struct Outline { number: u32, token: str, include: Option<str>, tree: Tree }
+priv fn trait_key(organisation: u32, at: u32, name: [u8]) -> Vec<u8> {
+    let key: Vec<u8> = Vec.with_capacity(8 + name.len())
+    for number in [organisation, at] { for part in 0u32..4 { key.push((number >> ((3 - part) * 8)).to_u8()) } }
+    key.push_bytes(name)
+    key
+}
+/// Where the name begins in it.
+priv const NAME_IN_KEY: u64 = 8
+impl content.kept.InPlace for Catalog {
+    fn lift(mut x: Self) -> content.kept.Held { x.shelves.lift() }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.shelves.lay(held) }
+}
+/// The organisations while they are read.
+priv struct Gathered { organisations: Vec<Organisation>, places: std.BTreeMap<content.parser.Token, u64>, refusals: Vec<str>, warnings: Vec<str> }
+priv fn Gathered.finish(move all: Gathered) -> Catalog {
+    let Gathered { organisations, places, refusals, warnings } = move all
+    let (outlines, traits) = (content.kept.Shelf.new(), content.kept.Shelf.new())
+    places.for_each { token, at =>
+        let row: view Organisation = organisations[at]
+        for which in 0..row.traits.len() { traits.put(trait_key(at.to_u32(), which.to_u32(), std.bytes.of_str(content.parser.Token.c_str(row.traits[which].token).key())), row.traits[which]) }
+        outlines.put(std.bytes.of_str(token.key()), Outline { number: at.to_u32(), token: row.token.clone(), include: row.include.clone(), tree: Tree {
+            available: if row.available.is_empty() { row.inherited_available.clone() } else { row.available.clone() }, visible: if row.visible.is_empty() { row.inherited_visible.clone() } else { row.visible.clone() }
+            equipment_types: row.equipment_types.clone(), research_categories: row.research_categories.clone(), background: row.background.clone(), icon: row.icon.clone(), tree_header_texts: row.tree_header_texts.clone()
+            initial: if row.initial.is_empty() { .None } else { .Some(row.initial[0].clone()) }, traits: []
+        } })
+    }
+    Catalog { shelves: content.kept.Shelves.of([outlines, traits]), refusals, warnings, doubted: std.BTreeMap.new() }
 }
 
 @derive(Eq, Default, content.kept.Keep)
@@ -207,50 +242,44 @@ priv fn TraitName.taken_over(parent: TraitName) -> TraitName {
 }
 
 /// The names of all organisations.
-pub fn Catalog.tokens(catalog: Catalog) -> Vec<content.parser.Token> { catalog.places.keys_cloned() }
+pub fn Catalog.tokens(catalog: Catalog) -> Vec<content.parser.Token> { [content.parser.Token.c_str(catalog.shelves.key(OUTLINES, at)) for at in 0..catalog.shelves.len(OUTLINES)] }
 /// Refuses the trees of which another file says a part today: the organisation itself, the one that it includes, or a trait. Behind a kept piece, never in it.
 pub fn Catalog.doubt(mut catalog: Catalog, doubts: content.layers.reach.Catalogue) {
     if doubts.is_clear() { return }
-    for (token, at) in move catalog.places.entries_cloned() {
-        let row: view Organisation = catalog.organisations[at]
+    for token in catalog.tokens() {
+        let .Some(row) = catalog.shelves.get<Outline>(OUTLINES, std.bytes.of_str(token.key())) else { continue }
         let names: Vec<str> = [row.token.clone()]
         if row.include is .Some(parent) { names.push(parent.clone()) }
-        for own in row.traits { names.push(own.token.clone()) }
-        for own in row.initial { names.push(own.token.clone()) }
+        for own in catalog.traits_of(row.number) { names.push(own.token) }
+        if row.tree.initial is .Some(own) { names.push(own.token.clone()) }
         let why: Option<str> = .None
         for name in names { if why is .None && (try doubts.key(name)) is .Err(refused) { why = .Some(refused.why.clone()) } }
-        if why is .Some(told) { catalog.doubted.insert(token, told) }
+        if why is .Some(told) { catalog.doubted.insert(token.clone(), told.clone()) }
     }
 }
-pub fn Catalog.tree(catalog: Catalog, organisation: str) -> Option<Tree> from { catalog } fails { content.Refused } {
-    if catalog.doubted.get_cloned(content.parser.Token.c_str(organisation)) is .Some(why) { fail content.Refused { why } }
+priv fn Catalog.traits_of(catalog: Catalog, number: u32) -> Vec<TraitName> { [catalog.shelves.take<TraitName>(TRAITS, at) for at in catalog.shelves.first_from(TRAITS, trait_key(number, 0, b""))..catalog.shelves.first_from(TRAITS, trait_key(number + 1, 0, b""))] }
+priv fn Catalog.outlined(catalog: Catalog, organisation: str) -> Option<Outline> fails { content.Refused } {
+    let token = content.parser.Token.c_str(organisation)
+    if catalog.doubted.get_cloned(token) is .Some(why) { fail content.Refused { why } }
     if catalog.refusals.len() > 0 { fail content.Refused { why: std.text.join(catalog.refusals, "; ") } }
-    let .Some(at) = catalog.place(content.parser.Token.c_str(organisation)) else { return .None }
-    let row: view Organisation = catalog.organisations[at]
-    .Some(Tree {
-        available: if row.available.is_empty() { row.inherited_available } else { row.available },
-        visible: if row.visible.is_empty() { row.inherited_visible } else { row.visible },
-        equipment_types: row.equipment_types,
-        research_categories: row.research_categories,
-        background: if row.background is .Some(background) { .Some(background) } else { .None },
-        icon: if row.icon is .Some(icon) { .Some(icon) } else { .None },
-        tree_header_texts: row.tree_header_texts,
-        initial: row.first_trait(),
-        traits: row.traits
-    })
+    catalog.shelves.get(OUTLINES, std.bytes.of_str(token.key()))
 }
-priv fn Organisation.first_trait(row: Organisation) -> Option<view TraitName> from { row } { if row.initial.is_empty() { .None } else { .Some(row.initial[0]) } }
-priv fn Catalog.place(catalog: Catalog, token: content.parser.Token) -> Option<u64> {
-    catalog.places.get_cloned(token)
+/// The organisation without its traits, which are most of it: for whoever asks many organisations.
+pub fn Catalog.outline(catalog: Catalog, organisation: str) -> Option<Tree> fails { content.Refused } { if catalog.outlined(organisation)? is .Some(row) { .Some(row.tree) } else { .None } }
+pub fn Catalog.tree(catalog: Catalog, organisation: str) -> Option<Tree> fails { content.Refused } {
+    let .Some(row) = catalog.outlined(organisation)? else { return .None }
+    let Outline { number, tree, .. } = move row
+    tree.traits = catalog.traits_of(number)
+    .Some(tree)
 }
-priv fn Organisation.named(row: Organisation, token: content.parser.Token) -> Option<view TraitName> from { row } { if trait_place(row.traits, token) is .Some(at) { .Some(row.traits[at]) } else { .None } }
 priv fn trait_place(traits: [TraitName], token: content.parser.Token) -> Option<u64> {
     for at in 0..traits.len() { if content.parser.Token.c_str(traits[at].token) == token { return .Some(at) } }
     .None
 }
 /// Where a trait stands in the tree, after the traits that its position counts from.
-pub fn Catalog.position(catalog: Catalog, organisation: str, token: str) -> Option<[i32; 2]> fails { content.Refused } {
-    let .Some(tree) = catalog.tree(organisation)? else { return .None }
+pub fn Catalog.position(catalog: Catalog, organisation: str, token: str) -> Option<[i32; 2]> fails { content.Refused } { if catalog.tree(organisation)? is .Some(tree) { tree.position(organisation, token)? } else { .None } }
+/// The same for whoever has the tree already.
+pub fn Tree.position(tree: Tree, organisation: str, token: str) -> Option<[i32; 2]> fails { content.Refused } {
     let .Some(index) = trait_place(tree.traits, content.parser.Token.c_str(token)) else { return .None }
     let visited: Vec<u64> = []
     let offsets: Vec<[i32; 2]> = []
@@ -275,19 +304,27 @@ pub fn Catalog.position(catalog: Catalog, organisation: str, token: str) -> Opti
     }
     .Some(result)
 }
-pub fn Catalog.trait_definition(catalog: Catalog, organisation: str, token: str) -> Option<view TraitName> from { catalog } fails { content.Refused } {
-    if catalog.doubted.get_cloned(content.parser.Token.c_str(organisation)) is .Some(why) { fail content.Refused { why: "MIO trait $organisation/$token: $why" } }
+pub fn Catalog.trait_definition(catalog: Catalog, organisation: str, token: str) -> Option<TraitName> fails { content.Refused } {
+    let own = content.parser.Token.c_str(organisation)
+    if catalog.doubted.get_cloned(own) is .Some(why) { fail content.Refused { why: "MIO trait $organisation/$token: $why" } }
     if catalog.refusals.len() > 0 { fail content.Refused { why: "MIO trait $organisation/$token: ${std.text.join(catalog.refusals, "; ")}" } }
-    let .Some(at) = catalog.place(content.parser.Token.c_str(organisation)) else { return .None }
-    catalog.organisations[at].named(content.parser.Token.c_str(token))
+    let .Some(at) = catalog.shelves.find(OUTLINES, std.bytes.of_str(own.key())) else { return .None }
+    let number = catalog.shelves.number(OUTLINES, at)
+    let wanted = content.parser.Token.c_str(token).key()
+    for place in catalog.shelves.first_from(TRAITS, trait_key(number, 0, b""))..catalog.shelves.len(TRAITS) {
+        let key = catalog.shelves.key(TRAITS, place)
+        if key[..4] != trait_key(number, 0, b"")[..4] { break }
+        if key[NAME_IN_KEY..] == std.bytes.of_str(wanted) { return .Some(catalog.shelves.take(TRAITS, place)) }
+    }
+    .None
 }
 
 /// Lets each organisation take over what it includes, in the order of the files.
-priv fn Catalog.finalize(mut catalog: Catalog, words: content.script.Vocabulary) {
+priv fn Gathered.finalize(mut catalog: Gathered, words: content.script.Vocabulary) {
     for at in 0..catalog.organisations.len() {
         let include = catalog.organisations[at].include.clone()
         let .Some(include) = include else { continue }
-        let .Some(parent) = catalog.place(content.parser.Token.c_str(include)) else {
+        let .Some(parent) = catalog.places.get_cloned(content.parser.Token.c_str(include)) else {
             catalog.warnings.push("MIO ${catalog.organisations[at].token} includes missing $include")
             continue
         }
@@ -513,7 +550,7 @@ priv fn organisation_of(words: content.script.Vocabulary, item: content.parser.I
 }
 
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Catalog needs { content.Reading } fails { content.Failure } {
-    let catalog = Catalog { organisations: [], places: std.BTreeMap.new(), refusals: [], warnings: [], doubted: std.BTreeMap.new() }
+    let catalog = Gathered { organisations: [], places: std.BTreeMap.new(), refusals: [], warnings: [] }
     let seen: std.BTreeSet<content.parser.Token> = std.BTreeSet.new()
     for path in content.politics.text_files(layers, "common/military_industrial_organization/organizations/")? {
         let bytes = layers.read(path)?
@@ -535,5 +572,5 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
     }
     catalog.finalize(layers.words())
     for why in catalog.refusals { catalog.warnings.push(why.clone()) }
-    catalog
+    catalog.finish()
 }

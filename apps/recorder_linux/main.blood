@@ -11,13 +11,18 @@ pub const VERSION: str = "0.0.0"
 pub fn main() -> u8 {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.os.Libc
-        sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, sys.blocks.Native, sys.heap.Native, sys.pipes.Native, sys.maths.C
-        codec.zstd.Library, record.drives.Callbacks, lua.Native, publish.games.Native, recorder.session.Native, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, update.install.Shell, tray.program.Native
+        sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, sys.blocks.Native, sys.heap.Native, sys.pipes.Native, sys.maths.C, sys.maths.C64
+        codec.zstd.Library, record.drives.Callbacks, lua.Native, wgpu.Calls, wgpu.Memory, publish.games.Native, recorder.session.Native, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, update.install.Shell, tray.program.Native
     } {
         let words = std.os.args()
         // Before anything else: the recorder starts this program again to do what may trap. That one writes recordings, so it waits for a drive as long as
         // the drive takes: what it reads decides what stays in the file for good, and nobody draws or closes there.
-        if words.len() > 0 && words[0] == recorder.session.HELPER { return recorder.session.help(words[1..]) }
+        if words.len() > 0 && words[0] == recorder.session.HELPER {
+            return recorder.session.help(words[1..], { asked =>
+                // Why something stays out nobody needs to hear: the app works it out as ever.
+                let _ = past.tell_alone(asked.path, asked.places, past.Stops { files: asked.quit, hours: asked.stop })
+            })
+        }
         // The folder of recordings may lie on a share or a stick.
         provide { record.drives.Patient(sys.files.WAIT_NS, sys.files.NAMED_WAIT_NS) } { tray.program.run_unseen(words, VERSION) }
     }

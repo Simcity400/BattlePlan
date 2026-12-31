@@ -251,9 +251,9 @@ pub fn Camera.project_map_icon_with(camera: Camera, matrix: [[f32; 4]; 4], world
     let x = world[0]
     while (camera.center[0] - x).abs() > half && step > 0.0f32 { x += if camera.center[0] - x < 0.0f32 { -step } else { step } }
     let wrapped = [x, world[1], world[2]]
-    // ProjectWorldPointToViewport uses signed w even on the far side of the eye.
+    // ProjectWorldPointToViewport uses signed w even on the far side of the eye. Whoever walks or flies sees the horizon, which no camera of the game does: what lies behind him would stand upside down in the sky.
     let w = icon_clip(matrix, wrapped, 3)
-    if w == 0.0f32 || !w.is_finite() { return .None }
+    if w == 0.0f32 || !w.is_finite() || camera.is_free() && w <= camera.lens().near * 0.5f32 { return .None }
     let icon = project_map_icon_matrix(matrix, wrapped, extent)
     if !icon.position[0].is_finite() || !icon.position[1].is_finite() || !icon.depth.is_finite() { return .None }
     .Some(icon)

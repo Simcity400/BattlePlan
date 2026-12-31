@@ -35,7 +35,7 @@ fn App.filed(mut a: App, destination: settings.paths.Path) needs { Drawing } {
 /// A rename, a folder choice and a document write can overlap. Only the last answer clears the reason shown at sign-out.
 fn App.refresh_saving(a: App) needs { Errands } {
     let files = a.books.lane.running().any({ own => own.is_saved }) || a.books.queued.any({ own => own.errand.is_saved })
-    Errands.say_saving(files || a.state.edits().is_busy() || a.state.asked_folders().is_some())
+    Errands.say_saving(files || a.state.edits().is_saving() || a.state.asked_folders().is_some())
 }
 priv fn next_behind(mut lane: app.base.Lane, destination: settings.paths.Path, awaiting: [settings.app.Awaited]) -> Vec<app.base.Errand> { lane.done(destination, { errand => errand.is_awaited(awaiting) }) }
 priv fn next_held(mut lane: app.base.Lane, on: bool, awaiting: [settings.app.Awaited]) -> Vec<app.base.Errand> { lane.hold(on, { errand => errand.is_awaited(awaiting) }) }
@@ -153,10 +153,15 @@ fn App.usable(a: App) -> settings.choices.Folders { a.books.answering.usable(a.s
 fn App.resolving(a: App) -> content.layers.ResolveOptions {
     let own = a.usable()
     let (game_dir, user_dir): (str, str) = (if own.game is .Some(path) { path.text.clone() } else { "" }, if own.user is .Some(path) { path.text.clone() } else { "" })
-    content.layers.ResolveOptions { game_dir, user_dir, cache_dir: a.places.content_cache.clone(), program: a.version.clone(), recorder_dir: sys.files.join(a.places.lasting, "recorder") }
+    content.layers.ResolveOptions { game_dir, user_dir, cache_dir: a.places.content_cache.clone(), program: a.version.clone(), recorder_dir: sys.files.join(a.places.lasting, "recorder"), mod_folders: app.base.mod_folders(a.state.settings().value().map.choices) }
 }
 /// The same for a keeper, who compares the installed files with the recording's behind the page (`campaign.content.Files.settle`).
-fn App.resolving_later(a: App) -> content.layers.ResolveOptions { content.layers.ResolveOptions { compares_later: true, ..a.resolving() } }
+fn App.resolving_later(a: App) -> content.layers.ResolveOptions {
+    let window_mods = [content.layers.visual.Choice { id: item.id.clone(), name: item.name.clone() } for item in a.books.window_mods]
+    window_mods.sort_by({ a, b => a.id.cmp(b.id) })
+    window_mods.dedup_by({ a, b => a.id == b.id })
+    content.layers.ResolveOptions { compares_later: true, window_mods, ..a.resolving() }
+}
 /// Lets those be asked that nobody knows; `again`: also those that were silent, as when a campaign is opened.
 fn App.ask_folders(mut a: App, again: bool) needs { Drawing } {
     let folders = a.state.folders()
@@ -285,7 +290,7 @@ fn App.is_picked(mut a: App, ticket: u64, picked: window.dialog.Picked) needs { 
     a.has_picked(one.then, picked)
 }
 /// Does an event that a file was given for. If an agent gave it, he hears why it was refused.
-priv fn App.act_on_file(mut a: App, event: settings.app.AppEvent) needs { Drawing } {
+fn App.act_on_file(mut a: App, event: settings.app.AppEvent) needs { Drawing } {
     let came = a.act(event)
     if came is .Refused(why) { a.refuse_given(why) }
 }
@@ -325,6 +330,7 @@ fn App.has_picked(mut a: App, then: Then, picked: window.dialog.Picked) needs { 
     if then is .Film { token } { return a.act_on_file(.Export(.Picked(settings.export.PickedFile { token, path }))) }
     let .Some(own) = path else { return }
     match then {
+        .Mod(pick) => a.read_mod(own.text, pick, false)
         .Folder(folder) => {
             if !a.books.given.is_empty() {
                 let _ = a.act(.Notice(.Dismiss(.Fact(settings.app.FOLDER_REFUSED))))

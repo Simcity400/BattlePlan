@@ -259,6 +259,51 @@ test "tables that damage has read hour by hour do not keep somebody waiting who 
     }
 }
 
+/// A drive that gives nothing for a while.
+priv layer Silent: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(_fd: std.os.Fd, _at: u64, _count: u64, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail std.sys.io(.TimedOut, "a") }
+    ..
+}
+test "a read that fails for a moment is told as that, and damage is not" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_fights("a", 1_100)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        for is_damaged in [false, true] {
+            if is_damaged { spoil("a", .Recorded(record.derive.Tabled.table<record.tables.domains.world.CountryLinkRow>().id()))? }
+            let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+            defer on.close()
+            let fold = MarksFold.of_run(on.runs[0].directory)
+            let _ = if is_damaged { fold.follow(on, 1_100, FIRST, { => true }) } else { provide { Silent } { fold.follow(on, 1_100, FIRST, { => true }) } }
+            assert !fold.is_whole() && fold.unread().is_some() == !is_damaged
+        }
+    }
+}
+
+/// A drive that refuses one read, the one behind so many others, and is there again.
+priv layer Hiccup(left: view std.sync.Atomic<i64>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { if left.fetch_sub(1, .AcqRel) == 0 { fail std.sys.io(.TimedOut, "a") } else { std.sys.Fs.read_at(fd, at, count, mut into)? } }
+    ..
+}
+test "whichever single read fails, nothing is called damaged for it" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_fights("a", 1_100)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let missed: u64 = 0
+        for number in 0i64..40 {
+            let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+            defer on.close()
+            let left = std.sync.Atomic<i64>.new(number)
+            let fold = MarksFold.of_run(on.runs[0].directory)
+            let _ = provide { Hiccup(left) } { fold.follow(on, 1_100, FIRST, { => true }) }
+            assert fold.is_whole() || fold.unread().is_some()
+            if !fold.is_whole() { missed += 1 }
+        }
+        assert missed > 0
+    }
+}
+
 test "the finding of a run that has ended stands in the recording and is read before anything else" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_fights("a", LAST)?

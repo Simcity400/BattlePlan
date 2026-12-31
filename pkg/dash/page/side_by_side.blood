@@ -1,0 +1,121 @@
+/// The pictures of a page made side by side: each widget a task of its own, those that show an answer in common one after the other in the same. What a task makes is what the page would have made by itself, widget after widget.
+namespace dash.page
+
+/// Some widgets with all that their pictures are made of. `at`: their places on the page.
+priv struct Bench { at: Vec<u64>, tiles: Vec<Tile>, places: facts.all.Places, work: views.shared.Work, stands: Vec<Stand>, done: Result<(), record.file.Refused>, is_lacking: bool = false }
+
+/// Whether it waits for nothing but its picture: at the page's own hour, with an answer that it has not shown.
+priv fn Tile.only_lacks_picture(mut tile: Tile, board: campaign.open.Board, role: settings.campaigns.Role) -> bool {
+    if tile.role != .Some(role) || tile.is_hidden || tile.lone is .Some(_) || tile.absent is .Some(_) || !tile.is_asking || tile.view is .None || tile.exact is .Pending(_) { return false }
+    if !(tile.drawn.time is .Follow) || board.place(tile.key()) is .None { return false }
+    let shown: view campaign.open.Shown = board.shown(tile.key())
+    shown.body is .Picture && shown.next is .None && !tile.is_right_at(shown)
+}
+/// What was made has something in it that wasn't there yet. It is no more gone on with, though its answers stay the same.
+priv fn Tile.make_again(mut tile: Tile) {
+    tile.made = .None
+    tile.is_ahead = false
+    tile.header_key = .None
+    tile.is_make_due = true
+}
+/// Widgets that show an answer in common, by their places on the page, and the answers of all of them.
+struct Group { at: Vec<u64>, places: facts.all.Places }
+priv fn groups_due(mut tiles: Vec<Tile>, board: campaign.open.Board, role: settings.campaigns.Role) -> Vec<Group> {
+    let groups: Vec<Group> = []
+    for at in 0..tiles.len() {
+        if !tiles[at].only_lacks_picture(board, role) { continue }
+        let .Some(places) = board.place(tiles[at].key()) else { continue }
+        let own = Group { at: [at], places }
+        // All that it has an answer in common with become one with it.
+        let place: u64 = 0
+        while place < groups.len() {
+            if !groups[place].places.meets(own.places) { place += 1; continue }
+            own.places.add(groups[place].places)
+            own.at.append_copy(groups[place].at)
+            let _ = groups.try_remove(place)
+        }
+        groups.push(own)
+    }
+    groups
+}
+priv fn Bench.of(group: Group, mut held: Vec<Option<Tile>>, mut work: views.shared.Work) -> Bench {
+    let at = group.at.clone()
+    at.sort()
+    let tiles: Vec<Tile> = []
+    for one in at { if std.mem.replace(mut held[one], .None) is .Some(tile) { tiles.push(tile) } }
+    Bench { at, tiles, places: group.places.clone(), work: work.apart(group.places), stands: [], done: .Ok(()) }
+}
+/// It takes its own countries and tables, and gives them back itself: one thread for all tasks took as long for that as the pictures.
+priv fn Bench.run(mut bench: Bench, stand: Stand, stayed: views.shared.Work, board: campaign.open.Board, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
+    bench.stands = [stand.for_a_task()]
+    bench.work.answers.borrow_tables(stayed.answers)
+    let ahead = views.shared.Work.nothing()
+    for at in 0..bench.tiles.len() {
+        let done = try bench.tiles[at].make(board, mut bench.work, mut ahead, mut bench.stands, around, track, campaign, now)
+        if done is .Err(_) { bench.done = done; return }
+        // Its picture has a text in it that isn't told yet.
+        if bench.work.answers.has_lacked_worlds() && facts.kit.Content.awaits_worlds() { bench.tiles[at].make_again(); bench.is_lacking = true }
+    }
+    bench.stands = []
+    bench.work.answers.return_tables()
+}
+/// Everything goes back to where it was taken from.
+priv fn Bench.go_home(move bench: Bench, mut held: Vec<Option<Tile>>, mut work: views.shared.Work) -> Result<(), record.file.Refused> {
+    let Bench { at, tiles, places, work: own, done, .. } = move bench
+    work.take_back(move own, places)
+    let next: u64 = 0
+    for tile in move tiles { held[at[next]] = .Some(tile); next += 1 }
+    done
+}
+/// `left`: nothing, or room for the widgets, by their places, that are left out because a file of the game is lacking for a text of theirs: for whoever makes them again once it is there.
+/// Makes all pictures that are due at the hour of the page, and leaves everything else to whoever goes through the widgets behind it: those then have what they show. Nothing where it is one widget or none. `work` holds the answers.
+fn make_side_by_side(mut tiles: Vec<Tile>, board: campaign.open.Board, mut work: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour, mut left: Option<Vec<u64>>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    // A text can hang on the world of its hour. No task reads one, for another one may be at the same: what all of them lack is read behind them, once, and the widgets that lacked something are made again.
+    for _ in 0..2 {
+        if !make_round(mut tiles, board, mut work, mut stands, around, track, campaign, now, mut left)? { return }
+        while facts.kit.bring_worlds(campaign.recording, campaign.held_columns()) {}
+    }
+}
+/// One picture of each widget that is due. Whether one of them has a text in it that waits for a world.
+priv fn make_round(mut tiles: Vec<Tile>, board: campaign.open.Board, mut work: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour, mut left: Option<Vec<u64>>) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    let groups = groups_due(mut tiles, board, track.role)
+    if groups.len() < 2 { return false }
+    let stand = stand_at(mut stands, track, campaign, .Page, now.hour)?
+    let all = facts.all.Places {}
+    for group in groups { all.add(group.places) }
+    work.answers.bring_names(campaign.recording, campaign.held_columns(), all)?
+    let short = campaign.name_pages(mut work.answers, all.pages)?
+    if left is .Some(_) { leave_out(mut groups, short, mut left) }
+    if groups.is_empty() { return false }
+    let held: Vec<Option<Tile>> = []
+    for tile in move std.mem.replace(mut tiles, []) { held.push(.Some(tile)) }
+    let benches: Vec<Bench> = [Bench.of(group, mut held, mut work) for group in groups]
+    let (done, is_lacking): (Result<(), record.file.Refused>, bool) = (.Ok(()), false)
+    for bench in move run_all(benches, stands[stand], work, board, around, track, campaign, now) {
+        if bench.is_lacking { is_lacking = true }
+        let how = Bench.go_home(move bench, mut held, mut work)
+        if how is .Err(_) { done = how }
+    }
+    for own in move held { if own is .Some(tile) { tiles.push(tile) } }
+    done?
+    is_lacking
+}
+/// Takes those out that have been left out already or show a page among `short`.
+fn leave_out(mut groups: Vec<Group>, short: [u64], mut left: Option<Vec<u64>>) {
+    let .Some(places) = std.mem.replace(mut left, .None) else { return }
+    let out = places
+    groups.retain { group =>
+        let is_out = group.at.any({ at => out.contains(at) }) || group.places.pages.any({ page => std.slice.any(short, { own => own == page }) })
+        if is_out { for at in group.at { if !out.contains(at) { out.push(at) } } }
+        !is_out
+    }
+    left = .Some(out)
+}
+/// `stayed`: what the benches were taken out of, which nobody changes meanwhile.
+priv fn run_all(move benches: Vec<Bench>, stand: Stand, stayed: views.shared.Work, board: campaign.open.Board, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) -> Vec<Bench> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
+    let all = move benches
+    std.tasks.par_for_chunks_mut(mut all, 1) { _, mut own => own[0].run(stand, stayed, board, around, track, campaign, now) }
+    all
+}
+/// The same countries at the same hour, without the tables that they were read from.
+priv fn Stand.for_a_task(stand: Stand) -> Stand { Stand { role: stand.role, era: stand.era, line: stand.line, of: stand.of, world: stand.world.clone(), tables: facts.kit.Tables.none(), at: stand.at, is_gap: stand.is_gap, own_hours: stand.own_hours } }

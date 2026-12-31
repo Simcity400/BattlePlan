@@ -13,6 +13,19 @@ pub fn BitMask.of(count: u64) -> BitMask { BitMask { bits: Vec.filled((count + 7
 /// None if there are more or fewer bytes than the bits need.
 pub fn BitMask.from_packed(move bits: Vec<u8>, count: u64) -> Option<BitMask> { if bits.len() == (count + 7) / 8 { .Some(BitMask { bits, count }) } else { .None } }
 
+/// The bits of a mask, wherever they lie.
+@derive(Copy)
+pub struct Bits { priv bits: [u8], priv count: u64 }
+pub fn Bits.over(bits: [u8], count: u64) -> Bits from { bits } {
+    assert bits.len() == (count + 7) / 8
+    Bits { bits, count }
+}
+pub fn BitMask.view_of(mask: BitMask) -> Bits from { mask } { Bits { bits: mask.bits, count: mask.count } }
+pub fn Bits.len(own: Bits) -> u64 { own.count }
+@inline
+pub fn Bits.get(own: Bits, at: u64) -> Option<bool> { if at < own.count { .Some(own.bits[at >> 3] & 1u8 << (at & 7).to_u8() != 0) } else { .None } }
+pub fn Bits.packed(own: Bits) -> [u8] from { own } { own.bits }
+
 pub fn BitMask.len(mask: BitMask) -> u64 { mask.count }
 pub fn BitMask.is_empty(mask: BitMask) -> bool { mask.count == 0 }
 
@@ -111,7 +124,8 @@ pub fn HeightField.border_height_at_world(field: HeightField, x: f32, z: f32) ->
 priv fn held_in(value: i64, most: i64) -> u64 { std.num.max(0i64, std.num.min(value, most)).to_u64() }
 
 priv fn HeightField.wrapped(field: HeightField, column: i64, bottom: i64) -> f32 {
-    let x = game.number.rem_euclid(column, field.width.to_i64()).to_u64()
+    // Asked thousands of times a picture, and hardly ever across the map's edge.
+    let x = if column >= 0 && column < field.width.to_i64() { column.to_u64() } else { game.number.rem_euclid(column, field.width.to_i64()).to_u64() }
     let row = field.height.to_u64() - 1 - held_in(bottom, field.height.to_i64() - 1)
     field.values[row * field.width.to_u64() + x].to_f32() * HEIGHT_SCALE
 }
@@ -123,10 +137,25 @@ pub fn HeightField.surface_height(field: HeightField, x: f32, z_: f32) -> f32 {
     let (west, south) = (x.floor(), z.floor())
     let (fx, fz) = (x - west, z - south)
     let (column, bottom) = (west.to_i64(), south.to_i64())
-    // A camera may stand anywhere a float reaches; the sum with one must not leave the numbers.
-    let next = column.saturating_add(1)
-    let (a, b, c, d) = (field.wrapped(column, bottom), field.wrapped(next, bottom), field.wrapped(column, bottom + 1), field.wrapped(next, bottom + 1))
-    let height = if game.number.rem_euclid(column.wrapping_add(bottom), 2) == 0 {
+    let (a, b, c, d): (f32, f32, f32, f32) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    if column >= 0 && column < field.width.to_i64() - 1 && bottom + 1 < field.height.to_i64() {
+        // Nearly always all four lie side by side.
+        let wide = field.width.to_u64()
+        let low = (field.height.to_u64() - 1 - bottom.to_u64()) * wide + column.to_u64()
+        let (south_, north_): ([u8], [u8]) = (field.values[low..low + 2], field.values[low - wide..low - wide + 2])
+        a = south_[0].to_f32() * HEIGHT_SCALE
+        b = south_[1].to_f32() * HEIGHT_SCALE
+        c = north_[0].to_f32() * HEIGHT_SCALE
+        d = north_[1].to_f32() * HEIGHT_SCALE
+    } else {
+        // A camera may stand anywhere a float reaches; the sum with one must not leave the numbers.
+        let next = column.saturating_add(1)
+        a = field.wrapped(column, bottom)
+        b = field.wrapped(next, bottom)
+        c = field.wrapped(column, bottom + 1)
+        d = field.wrapped(next, bottom + 1)
+    }
+    let height = if column.wrapping_add(bottom) & 1 == 0 {
         if fx >= fz { a + (b - a) * fx + (d - b) * fz } else { a + (d - c) * fx + (c - a) * fz }
     } else if fx + fz <= 1.0f32 {
         a + (b - a) * fx + (c - a) * fz

@@ -200,9 +200,10 @@ pub fn spending(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
     let whys = Whys.none()
     let reworks: Map<u32, (i64, u16)> = Map.new()
     let targets: Vec<ReworkTargets> = []
+    let numbers = desk.countries(tables)
     for slot in asked_slots(desk, which) {
         let tree = PartTree.new()
-        let told = country_tree(tables, before, desk.ids_of(tables, slot), scope, refits || scope.splits_purposes(), blind, mut tree, mut whys)
+        let told = country_tree(tables, before, numbers.of(slot), scope, refits || scope.splits_purposes(), blind, mut tree, mut whys)
         if told is .Nobody { continue }
         push_tree(tables, slot, tree, told, before.lacks(), mut answer, mut whys, mut reworks, mut targets)
     }

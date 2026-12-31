@@ -53,18 +53,27 @@ fn Halt.ask(halt: Halt) {
 /// One way through the hours: the whole film, or `windows` of it, by the numbers of their pictures. `as_video`: brightness and colours are wanted, not four bytes a pixel.
 @derive(Eq)
 struct Pass { size: [u32; 2], fps: u32, windows: Vec<(u64, u64)>, as_video: bool }
+/// What the film sends to the reel when a widget needs findings the campaign has not swept yet.
+linear struct FindingAsk { missing: campaign.open.Missing, own: campaign.content.Content, names: campaign.content.Countries, telling: campaign.content.Telling, line: record.hour.Line, shows_hidden: bool }
+fn FindingAsk.drop(move ask: FindingAsk) {
+    let FindingAsk { own, telling, .. } = move ask
+    own.close()
+    telling.close()
+}
 /// What the reel says to the film.
 enum ToFilm {
     Draw(Pass)
     /// Where the followed one was at these hours.
     Grounds { hours: Vec<i32>, seen: Vec<Result<Ground, NoGround>> }
+    /// One missing finding made beside the frames.
+    Found { missing: campaign.open.Missing, made: Result<Option<campaign.open.Made>, campaign.open.NotMade> }
     /// It has used a picture, so there is room for another.
     Taken
     /// No more is wanted.
     Done
 }
 /// What the film says to the reel.
-enum ToReel {
+linear enum ToReel {
     /// A way begins: so much memory it takes in this size, and so many pictures the whole film has.
     Began { memory: MemoryAsk, frames: u64 }
     /// `window`: which of the pass's stretches it belongs to.
@@ -73,8 +82,16 @@ enum ToReel {
     Through { notes: Vec<str> }
     /// The camera follows somebody: where he was at these hours is wanted.
     Hours { hours: Vec<i32>, land: Vec<map.input.LandProvince> }
+    /// A missing finding for one of the film's widgets, swept on the reel's task instead of the window's turn.
+    Find(FindingAsk)
     /// It can't go on.
     Broke(app.agent.NotFilmed)
+}
+fn ToReel.drop(move word: ToReel) {
+    match move word {
+        .Find(ask) => ask.drop()
+        .Began { .. } | .Shot { .. } | .Through { .. } | .Hours { .. } | .Broke(_) => {}
+    }
 }
 
 /// What the film draws with, made with the first way.
@@ -112,6 +129,7 @@ pub linear struct Film {
     priv unused: u64
     priv is_ended: bool
     priv has_findings: bool
+    priv awaits_finding: bool = false
     priv missing: Option<campaign.open.Missing> = .None
     priv has_asked_hours: bool
     priv content: ContentNeed = ContentNeed {}
@@ -193,9 +211,14 @@ fn Film.end(mut film: Film, why: app.agent.NotFilmed) {
 }
 /// False: the reel has gone, and says itself why.
 priv fn Film.tell(mut film: Film, move word: ToReel) -> bool {
-    let is_heard = film.tells.send(move word).is_ok()
-    if !is_heard { film.is_ended = true }
-    is_heard
+    match move film.tells.send(move word) {
+        .Ok(_) => true
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            item.drop()
+            film.is_ended = true
+            false
+        }
+    }
 }
 priv fn card_fault(why: str) -> app.agent.NotFilmed { app.agent.NotFilmed { fault: .Card, why: why.clone() } }
 fn no_history(branch: u64) -> app.agent.NotFilmed { app.agent.NotFilmed { why: "Couldn’t read the recording’s history $branch" } }
@@ -225,10 +248,13 @@ priv fn Film.go_on(mut film: Film, tools: Tools, world: Option<MapLent>) -> Step
         film.waits = .None
         return .Waits
     }
-    // What its widgets rest on, which the campaign has nearly always.
+    // What its widgets rest on, which the campaign has nearly always. Missing ones are swept on the reel's task so the window's turn never waits on disk.
     if !film.has_findings {
-        film.has_findings = !film.make_finding(tools)?
-        return .Drew
+        if film.awaits_finding || film.ask_finding(tools)? {
+            film.waits = .None
+            return .Waits
+        }
+        film.has_findings = true
     }
     let has_sent = film.hand_over()?
     if film.courses[0].is_through || film.ask_hours(world)? { return .Drew }
@@ -244,6 +270,7 @@ priv fn Film.hear(mut film: Film, tools: Tools) -> bool needs { Painting } fails
         match move word {
             .Draw(pass) => film.start(pass, tools)?
             .Grounds { hours, seen } => film.take_grounds(hours, move seen)
+            .Found { missing, made } => film.take_finding(move missing, move made)
             .Taken => film.unused = film.unused.saturating_sub(1)
             .Done => film.is_ended = true
         }
@@ -368,12 +395,13 @@ priv fn Film.has_content(mut film: Film) {
     if film.content.was_surprised { film.apart.held.campaign.renew() } else { film.apart.held.campaign.name_anew() }
     film.content = ContentNeed { does_without: film.content.does_without }
     film.has_findings = false
+    film.awaits_finding = false
     film.missing = .None
     film.waits = .None
 }
 
-/// One finding that the widgets rest on and the campaign lacks. False: it lacks none. The window waits for it, some ms to 50: it happens only for widgets that no page has.
-priv fn Film.make_finding(mut film: Film, tools: Tools) -> bool needs { Painting } fails { app.agent.NotFilmed } {
+/// Sends one missing finding to the reel to sweep beside the frames. False: it lacks none, or has no named content to sweep with.
+priv fn Film.ask_finding(mut film: Film, tools: Tools) -> bool fails { app.agent.NotFilmed } {
     let pending = std.mem.replace(mut film.missing, .None)
     let missing = match move pending {
         .Some(own) => move own
@@ -386,21 +414,20 @@ priv fn Film.make_finding(mut film: Film, tools: Tools) -> bool needs { Painting
     if missing.left() == 0 { return false }
     let .Some(campaign.open.LineIndex { index: line }) = film.apart.held.campaign.line_of(record.hour.BranchId { number: film.recipe.job.branch }) else { fail no_history(film.recipe.job.branch) }
     if !film.apart.held.is_named(film.apart.held.campaign.lines[line].id) { return false }
-    let made = film.halt.with { halt => find(film.apart.held, line, film.recipe.shows_hidden, mut missing, halt.reading) }
+    let ask = FindingAsk {
+        missing: move missing, own: film.apart.held.own[0].share(), names: film.apart.held.names[0].clone(), telling: film.apart.held.telling[0].share(true)
+        line: film.apart.held.campaign.lines[line].clone(), shows_hidden: film.recipe.shows_hidden
+    }
+    if film.tell(.Find(move ask)) { film.awaits_finding = true }
+    true
+}
+priv fn Film.take_finding(mut film: Film, move missing: campaign.open.Missing, move made: Result<Option<campaign.open.Made>, campaign.open.NotMade>) {
+    film.awaits_finding = false
     film.missing = .Some(move missing)
     match move made {
-        .Ok(.Some(own)) => film.apart.held.campaign.take(own)
-        .Ok(.None) => false
-        .Err(why) => {
-            // The widget says it by itself, as on its page.
-            film.apart.held.campaign.could_not(why)
-            true
-        }
-    }
-}
-priv fn find(held: app.turn.Held, line: u64, shows_hidden: bool, mut missing: campaign.open.Missing, stop: record.write.Stop) -> Result<Option<campaign.open.Made>, campaign.open.NotMade> needs { Painting } {
-    provide { campaign.content.Recorded(held.own[0], held.names[0], held.telling[0], held.campaign.recording, held.campaign.lines[line], shows_hidden) } {
-        try campaign.open.make(held.campaign.recording, mut missing, stop)
+        .Ok(.Some(own)) => { let _ = film.apart.held.campaign.take(own) }
+        .Ok(.None) => { film.has_findings = true }
+        .Err(why) => film.apart.held.campaign.could_not(why)
     }
 }
 
@@ -422,13 +449,19 @@ fn finish_hand_over(mut readback: Readback, is_over: bool, mut broke: Option<app
         let taken = readback.take(mut card) catch { wgpu.CardFault { why, .. } => fail card_fault(why) }
         let .Some(shot) = move taken else { break }
         let window = window_of(windows, shot.frame.index) ?? 0
-        if tells.send(.Shot { shot, window }).is_err() { return (has_sent, false, false) }
+        match move tells.send(.Shot { shot, window }) {
+            .Ok(_) => {}
+            .Err(.Full { item }) | .Err(.Closed { item }) => { item.drop(); return (has_sent, false, false) }
+        }
         unused += 1
         has_sent = true
     }
     if is_over && readback.is_empty() {
         if std.mem.replace(mut broke, .None) is .Some(why) { fail why }
-        let is_heard = tells.send(.Through { notes: notes.to_vec() }).is_ok()
+        let is_heard = match move tells.send(.Through { notes: notes.to_vec() }) {
+            .Ok(_) => true
+            .Err(.Full { item }) | .Err(.Closed { item }) => { item.drop(); false }
+        }
         return (has_sent, true, is_heard)
     }
     (has_sent, false, true)

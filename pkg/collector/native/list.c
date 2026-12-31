@@ -705,8 +705,13 @@ static int is_ours(const ListSpan *span) { return span->address - 1 < USER_END -
          key_ * LINE < end_ && (looks_ = (end_ - key_ * LINE >= LINE ? ~0ull : (1ull << (end_ - key_ * LINE)) - 1) & ~0ull << begins_, 1); key_++, begins_ = 0)
 #define LINE_IN(bytes_, key_) ((bytes_) ? (bytes_) + ((key_) * LINE - from_) : NULL)
 static uint64_t looked_at(const uint8_t *line, uint64_t looks, uint32_t w) {
+    uint8_t some = (uint8_t)(looks >> w * 8);
     uint64_t word = 0;
-    for (uint32_t i = w * 8; i < w * 8 + 8; i++) if (looks >> i & 1) word |= (uint64_t)(line ? line[i] : 0) << i % 8 * 8;
+    uint32_t half;
+    if (!line || !some) return 0;
+    if (some == 0xff) { memcpy(&word, line + w * 8, 8); return word; }
+    if (some == 0x0f || some == 0xf0) { memcpy(&half, line + w * 8 + (some == 0xf0) * 4, 4); return (uint64_t)half << (some == 0xf0) * 32; }
+    for (uint32_t b = 0; b < 8; b++) if (some >> b & 1) word |= (uint64_t)line[w * 8 + b] << b * 8;
     return word;
 }
 static uint32_t first_other(const uint8_t *a, const uint8_t *b, uint64_t looks) {
@@ -714,7 +719,10 @@ static uint32_t first_other(const uint8_t *a, const uint8_t *b, uint64_t looks) 
     while (w < 8 && (!(uint8_t)(looks >> w * 8) || looked_at(a, looks, w) == looked_at(b, looks, w))) w++;
     return w;
 }
-static int is_like(const uint8_t *a, const uint8_t *b, uint64_t looks) { return first_other(a, b, looks) == 8; }
+static int is_like(const uint8_t *a, const uint8_t *b, uint64_t looks) {
+    if (looks == ~0ull && a && b) return !memcmp(a, b, LINE);
+    return first_other(a, b, looks) == 8;
+}
 static void doubts_line(List *l, uint32_t piece, uint64_t key, const uint8_t *found, const uint8_t *read, uint64_t looks, uint32_t why) {
     uint32_t w = first_other(found, read, looks);
     if (w < 8) doubts_place(l, piece, (key & ((1ull << SHELF) - 1)) * LINE + w * 8, looked_at(found, looks, w), looked_at(read, looks, w), why);
@@ -972,8 +980,7 @@ static void applies(List *l, Whole *whole, const Change *change) {
     for (uint32_t w = 0; w < 8; w++) {
         uint8_t some = (uint8_t)(change->looks >> w * 8), known = (uint8_t)(whole->known >> w * 8) & some;
         if (!some) continue;
-        uint64_t word = 0;
-        if (change->bytes) for (uint32_t b = 0; b < 8; b++) if (some >> b & 1) word |= (uint64_t)change->bytes[w * 8 + b] << b * 8;
+        uint64_t word = looked_at(change->bytes, change->looks, w);
         if (change->kind & FILLS) { whole->word[w] = word; continue; }
         if ((whole->word[w] ^ word) & whole_bytes(known)) {
             if (is_right) doubts_place(l, change->piece, (change->key & ((1ull << SHELF) - 1)) * LINE + w * 8, whole->word[w], word, LIST_TWO_READINGS);

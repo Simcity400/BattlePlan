@@ -74,6 +74,9 @@ struct Field {
     behind: Option<u64> = .None
     /// What its board was asked since then.
     did: campaign.open.Did = campaign.open.Did {}
+    /// Whether a widget may go without its picture for which a file of the game is lacking (`PlayJob.goes_again`), and which did, by their places.
+    may_leave_out: bool = false
+    left_out: Vec<u64> = []
     /// How often somebody was known to take a slot when the widgets asked last: charts and logs of a country go by every slot that it ever had.
     tenures: u64 = 0
     /// While the campaign plays (playing.blood). `minds`: the halves of its widgets that think, with `stands` and `given`, what they stand on. `away`: the number of the job with which all of this field but these
@@ -149,7 +152,7 @@ struct Stand {
     own_hours: record.hour.Held = record.hour.Held { from: 1, until: 0 }
 }
 /// The place of such a stand, brought to the hour. In a frame one comparison, as long as every country is called what it was.
-priv fn stand_at(mut stands: Vec<Stand>, track: Track, campaign: campaign.open.Campaign, of: StandOf, hour: i32) -> u64 needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+fn stand_at(mut stands: Vec<Stand>, track: Track, campaign: campaign.open.Campaign, of: StandOf, hour: i32) -> u64 needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let found = stands.find_index({ own => own.role == track.role && own.era == track.era && own.line == track.line && own.of == of })
     let i = found ?? stands.len()
     if found is .None { stands.push(Stand { role: track.role, era: track.era, line: track.line, of, world: views.shared.World.nobody(), tables: facts.kit.Tables.none() }) }
@@ -759,9 +762,13 @@ priv fn make(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, aro
     let leading = field.board.first_key()
     let first = if is_sliced && leading is .Some(key) { tiles.find_index({ tile => tile.role == .Some(track.role) && tile.key() == key }) ?? 0 } else { 0 }
     field.behind = .None
+    let left: Option<Vec<u64>> = if field.may_leave_out { .Some([]) } else { .None }
+    if !is_sliced { done = try make_side_by_side(mut tiles, field.board, mut field.work, mut stands, around, track, campaign, now, mut left) }
+    field.left_out = left ?? []
     for step in 0..count {
+        if done is .Err(_) { break }
         let at = (first + step) % count
-        if tiles[at].role != .Some(track.role) || tiles[at].is_hidden { continue }
+        if tiles[at].role != .Some(track.role) || tiles[at].is_hidden || field.left_out.contains(at) { continue }
         if is_sliced && !has_time_for_pictures(begun, clock) && tiles[at].waits_a_turn(field.board) {
             if field.behind is .None { field.behind = .Some(at) }
             continue
@@ -796,7 +803,7 @@ fn Tile.show_instead(mut tile: Tile, body: value.body.Body) {
     }
     tile.is_make_due = true
 }
-priv fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.shared.Work, mut ahead: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.shared.Work, mut ahead: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
     if tile.lone is .Some(_) { return }
     if tile.is_playing != now.is_playing { tile.is_playing = now.is_playing; tile.is_head_due = true }
     if tile.absent is .Some(_) { tile.say_time(.None); return }
@@ -810,7 +817,9 @@ priv fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.sh
     tile.is_absent = shown.is_absent
     if !(shown.body is .Picture) {
         // A held picture stays as it is, name, flag and hour included. A widget that began anew meanwhile has none.
-        let is_held = shown.body is .Held { .. } || !tile.before.is_empty() && shown.body is .Loading { .. } | .UpdatingAnalytics { .. } | .Waiting
+        // One that was out of sight has nothing on the board when it comes back. What it showed of this very hour stands until its answers are there again.
+        let is_of_now = tile.given.body.shows_picture() && tile.shown_hour == .Some(own_hour(tile.drawn.time, track.extent) ?? now.hour)
+        let is_held = shown.body is .Held { .. } || (is_of_now || !tile.before.is_empty()) && shown.body is .Loading { .. } | .UpdatingAnalytics { .. } | .Waiting
         if is_held {
             tile.say_body(if tile.shown_hour is .Some(since) { .Held { since } } else { .Loading { label: .Loading, label_shown: false } })
         } else { tile.show_instead(shown.body) }
@@ -861,7 +870,7 @@ priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, show
         }
     }
     tile.glides = tile.bodies.glide(alike)
-    tile.bodies.set_beside(Beside { around, history: if tile.drilling.steps.is_empty() { tile.history.clone() } else { .None } })
+    tile.bodies.set_beside(Beside { around, role: track.role.number, history: if tile.drilling.steps.is_empty() { tile.history.clone() } else { .None } })
     tile.bodies.set_stamp(draw.marks.Stamp.of((stamp.bits, if tile.is_next_same { 0u64 } else { made.stamp().bits })))
     tile.made = .Some(move made)
     tile.say_body(body)
@@ -940,7 +949,7 @@ priv fn named_choice(on: views.shared.Ground, choices: views.shared.Choices, key
     }
 }
 /// Whether the picture is that of this hour and the one after it. If only the hour went on and nothing changes in it, it is moved there.
-priv fn Tile.is_right_at(mut tile: Tile, shown: campaign.open.Shown) -> bool {
+fn Tile.is_right_at(mut tile: Tile, shown: campaign.open.Shown) -> bool {
     if tile.is_make_due || tile.version != shown.version { return false }
     if !tile.is_told { return false }
     if tile.shown_hour == .Some(shown.hour) { return tile.next_hour == shown.next || shown.next is .None }

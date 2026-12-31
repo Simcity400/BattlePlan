@@ -12,28 +12,18 @@ test "equal aircraft paths are measured once even across scenes and phases" {
             key: "training", tracks: [SceneTrack { side: 0, poses: [at_height(0.0)], own: 0, among: 1, lands: true, is_rocket: false, unbound: .Some(5.0f32) }]
             fps: 1.0, duration: 2.0, speed: 1.0, events: [], reach: 0.0, top: 0.0, tail: 1.0
         }
-        let first = FlightAsk { at: 0, sortie: a_sortie(.None), models: [.Some(0), .None], generation: 0 }
-        let next = FlightAsk { at: 1, sortie: Sortie { phase: 0.75, ..first.sortie }, ..first }
-        let room = Vec.filled(16, 0u8)
-        let batch = paths_for([first, next], [scene], flat(room), some_rules())
-        assert batch.ways.len() == 2 && batch.scenes.len() == 2
-        let ways = Ways {}
-        let places = Vec.filled(batch.ways.len(), std.u64.MAX)
-        for item in mut batch.scenes { item.laid.take_ways(mut ways, mut batch.ways, mut places) }
-        assert ways.held.len() == 2 && ways.held[0].length() > 0.0f32
-        assert batch.scenes[0].laid.planes[0].out == batch.scenes[1].laid.planes[0].out
-        assert batch.scenes[0].laid.planes[0].home == batch.scenes[1].laid.planes[0].home
-        assert batch.scenes[0].laid.planes[0].travel == ways.held[0].length() / 5.0f32
-
-        let (shown, stock) = (FlightsShown.new(), map.units.Stock.new())
-        shown.take(Flights { sorties: [first.sortie, next.sortie] }, stock, false)
-        shown.ways = move ways
-        for answer in move batch.scenes {
-            let MeasuredScene { ask, laid } = move answer
-            shown.scenes[ask.at].laid.push(move laid)
+        let first = a_sortie(.None)
+        let next = Sortie { phase: 0.75, ..first }
+        let (shown, stock, room) = (FlightsShown.new(), map.units.Stock.new(), Vec.filled(16, 0u8))
+        shown.take(Flights { sorties: [first, next] }, stock, false)
+        for (at, sortie) in [(0u64, first), (1, next)] {
+            let laid = shown.ways.lay_out(sortie, scene, [.Some(0), .None], some_rules(), flat(room))
+            assert laid.planes[0].out == 0 && laid.planes[0].home == 1 && laid.planes[0].travel == shown.ways.held[0].length() / 5.0f32
+            shown.scenes[at].laid.push(move laid)
         }
+        assert shown.ways.held.len() == 2 && shown.ways.held[0].length() > 0.0f32
         // Losing one user keeps the shared pair, even when the surviving scene changes place.
-        shown.take(Flights { sorties: [next.sortie] }, stock, true)
+        shown.take(Flights { sorties: [next] }, stock, true)
         assert shown.ways.held.len() == 2 && shown.scenes[0].laid.len() == 1
         assert shown.ways.held[shown.scenes[0].laid[0].planes[0].out].length() > 0.0f32
         shown.take(Flights {}, stock, false)

@@ -137,3 +137,48 @@ test "what a counter lost place for is let go, and what is left is still right" 
         }
     }
 }
+
+/// Without a template nobody can tell what it is. Without strength it stands there all the same, only with no bars until the strength comes.
+test "a division that gets the cell it lacked is counted, and one that gets its strength has bars, however many others change in that hour" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        for (others, lacks, there) in [(2u64, "template", 2u32), (200, "template", 2), (2, "hit_points", 3), (200, "hit_points", 3)] {
+            let hand = HandHour.new()
+            hand.three_countries()
+            hand.table(.FactionMembers, [])
+            hand.numbers(.FactionMembers, "faction", [])
+            hand.table(.SentVolunteers, [])
+            hand.numbers(.SentVolunteers, "division", [])
+            let keys: Vec<u64> = [50u64 + at for at in 0..3 + others]
+            hand.table(.Divisions, keys)
+            for (field, value) in [("roster_owner", 7i64), ("logical_owner", 7), ("expeditionary_owner", 0), ("template", 900), ("hit_points", 4), ("organisation", 4), ("orders_group", 0)] {
+                hand.all(.Divisions, field, value)
+                if field == lacks {
+                    let nothing: Option<i64> = .None
+                    let table = hand.tables.len() - 1
+                    let column = hand.tables[table].columns.len() - 1
+                    hand.tables[table].columns[column].numbers[0] = nothing
+                }
+            }
+            // How strong it is they say of 50 alone.
+            hand.table(.DivisionStatus, [50])
+            for (field, value) in [("entrenchment", 0i64), ("entrenchment_cap", 5), ("exercising", 0), ("has_order", 1), ("invalid_orders", 0), ("strength_factor", 100_000)] { hand.all(.DivisionStatus, field, value) }
+            hand.look_of(.Crate, [2])
+            hand.look_of(.Attrition, [1])
+            hand.table(.DivisionPanelStats, [50])
+            for field in ["status_maxima[0]", "status_maxima[1]"] { hand.all(.DivisionPanelStats, field, 4) }
+            for field in ["panel_stats[0]", "panel_stats[1]"] { hand.unread(.DivisionPanelStats, field, false) }
+            let provinces: Vec<i64> = [if at < 3 { 10i64 } else { 40i64 } for at in 0..3 + others]
+            hand.numbers(.Divisions, "province", provinces)
+            hand.moves_to(.Divisions, lacks, 0, 151, if lacks == "template" { 900 } else { 4 })
+            for at in 3..3 + others { hand.moves_to(.Divisions, "hit_points", at, 151, 3) }
+            assert (try hand.done()).is_ok()
+            let relations = stands_of(hand)?
+            let made = Counters.nothing()
+            read_at(mut made, hand, relations, NEAR)?
+            assert counted(made) == [(10, there)] && made.members.any({ one => one.id == 50 && one.bars }) == false
+            hand.go(151)
+            read_at(mut made, hand, relations, NEAR)?
+            assert made.weighs_all == (others > 100) && counted(made) == [(10, 3)] && made.members.any({ one => one.id == 50 && one.bars }) && is_right(made, hand, relations, NEAR)?
+        }
+    }
+}

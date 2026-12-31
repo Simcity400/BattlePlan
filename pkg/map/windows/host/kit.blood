@@ -8,20 +8,27 @@ struct Kit {
     windows: Vec<map.gui.files.Window>
     stamp: Stamp
     view_: WindowView
+    /// Of the windows that were asked for, whether they could be made ready yet or not.
+    declared: Vec<Declared>
 }
-fn Kit.new() -> Kit { Kit { walk: map.gui.files.Walk.new(), wanted: map.gui.sprites.Wanted.nothing(), windows: [], stamp: NO_STAMP, view_: WindowView {} } }
+/// A window as the files declare it, with the pictures and letters that it needs. A window is made anew each time that some of them have come, and
+/// none of this is another then. `windows` and `texts`: the marks of what it was read from.
+struct Declared { number: u32, windows: u64, texts: u64, root: content.gui.native.Element, assets: map.gui.files.Assets }
+fn Kit.new() -> Kit { Kit { declared: [], walk: map.gui.files.Walk.new(), wanted: map.gui.sprites.Wanted.nothing(), windows: [], stamp: NO_STAMP, view_: WindowView {} } }
 
-/// Which pictures and flags there are, and how large the interface is on the screen, which decides where the pointer hits.
+/// Which pictures and flags there are, how large the interface is on the screen, which decides where the pointer hits, and the marks of the windows and
+/// texts behind it all: what stands ready of other files is no longer right, whatever pictures there are.
 @derive(Copy, Eq)
-struct Stamp { art: u64, flags: u64, screen: [i32; 2] }
-const NO_STAMP: Stamp = Stamp { art: 0xffff_ffff_ffff_ffff, flags: 0, screen: [0, 0] }
+struct Stamp { art: u64, flags: u64, countries: Option<i32> = .None, screen: [i32; 2], windows: u64, texts: u64 }
+const NO_STAMP: Stamp = Stamp { art: 0xffff_ffff_ffff_ffff, flags: 0, screen: [0, 0], windows: 0, texts: 0 }
 priv fn Stamp.of(given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Stamp {
     let flags: u64 = 0
     if given.pictures.flags is .Some(own) {
         let page: u64 = if own.small.on_card.len() > 0 { own.small.on_card[0].at.to_u64() } else { 0 }
         flags = ((page + 1) << 32) | ((own.small.version + own.large.version) & 0xffff_ffff)
     }
-    Stamp { art: given.pictures.art.version, flags, screen: given.pictures.physical_viewport ?? [0, 0] }
+    let countries: Option<i32> = if given.pictures.shields is .Some(slots) { .Some(slots.hour) } else { .None }
+    Stamp { art: given.pictures.art.version, flags, countries, screen: given.pictures.physical_viewport ?? [0, 0], windows: given.interface.mark(), texts: given.texts.mark() }
 }
 
 /// Begins a window. Windows that were made with other pictures go.
@@ -36,7 +43,7 @@ fn Kit.begin(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>
 }
 
 /// Whether something was asked for that is not there.
-fn Kit.wants(kit: Kit) -> bool { !kit.wanted.sprites.is_empty() || !kit.wanted.fonts.is_empty() || !kit.wanted.textures.is_empty() }
+fn Kit.wants(kit: Kit) -> bool { !kit.wanted.is_empty() }
 
 /// Whether the files declare a sprite whose picture was not read yet. One that no file declares can't be waited for.
 priv fn is_absent(art: map.gui.sprites.Art, name: [u8]) -> bool { if art.find(name) is .Some(id) { art.places[id.at.to_u64()] == map.gui.sprites.ABSENT } else { false } }
@@ -72,12 +79,27 @@ priv fn Kit.want(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.Window
 /// The place in `windows` of one of the files' windows. None while its pictures or letters are not there, which are wanted then.
 fn Kit.window_of(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, number: u32) -> Option<u32> fails { Unshown } {
     for at in 0..kit.windows.len() { if kit.windows[at].number == number { return .Some(at.to_u32()) } }
-    let assets = map.gui.files.Assets.new()
-    assets.add_numbered(given.interface, given.texts, number)
-    if kit.want(given, assets) { return .None }
-    let made = map.gui.files.Window.numbered(given, number) catch { map.gui.files.Unmade { why } => fail Unshown.Failed(why) }
-    kit.windows.push(made)
+    let own = kit.take_declared(given, number)
+    let lacks = kit.want(given, own.assets)
+    let made: Option<Result<map.gui.files.Window, map.gui.files.Unmade>> = if lacks { .None } else { .Some(try map.gui.files.Window.declared(given, number, own.root)) }
+    kit.declared.push(own)
+    match move made {
+        .None => return .None
+        .Some(.Err(map.gui.files.Unmade { why })) => fail Unshown.Failed(why)
+        .Some(.Ok(window)) => kit.windows.push(window)
+    }
     .Some((kit.windows.len() - 1).to_u32())
+}
+
+/// Out of the list, and read where it isn't there. The caller puts it back.
+priv fn Kit.take_declared(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, number: u32) -> Declared {
+    let (windows, texts) = (given.interface.mark(), given.texts.mark())
+    kit.declared.retain { own => own.windows == windows && own.texts == texts }
+    if kit.declared.find_index({ own => own.number == number }) is .Some(at) && (try kit.declared.remove(at)) is .Ok(own) { return own }
+    let root = given.interface.window(number)
+    let assets = map.gui.files.Assets.new()
+    assets.add_declared(given.interface, given.texts, root)
+    Declared { number, windows, texts, root, assets }
 }
 
 /// An element of a window that was made ready.

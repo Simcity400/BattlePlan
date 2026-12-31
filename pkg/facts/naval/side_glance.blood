@@ -386,6 +386,16 @@ fn stands_as_read(before: [u8], now: [u8], learns: [(u64, u64)]) -> bool {
     }
     are_same(before, now, from, now.len())
 }
+/// `learns` of both sides of a result, or nothing for a cell that can't be read.
+fn result_learns(cell: [u8]) -> Option<Vec<(u64, u64)>> {
+    let at: u64 = 0
+    let read: Result<[ResultSideGlance; 2], record.Invalid> = try record.rows.Value.take(cell, mut at)
+    let .Ok(sides) = read else { return .None }
+    if at != cell.len() { return .None }
+    let learns = sides[0].learns.clone()
+    learns.append_copy(sides[1].learns)
+    .Some(learns)
+}
 /// Whether two cells of one length have the same bytes from a place up to another, eight at a time.
 priv fn are_same(one: [u8], other: [u8], from: u64, to: u64) -> bool {
     let at = from

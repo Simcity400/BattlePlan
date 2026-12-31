@@ -52,11 +52,37 @@ class SameFindings(unittest.TestCase):
         def with_other(path, old, new):
             self.assertIn(old, now[path])
             return {**now, path: now[path].replace(old, new)}
+        steps = int(re.search(rb"STEPS_VERSION: u32 = (\d+)", now[STEPS])[1])
         points, tension, land = f"{FACTS}/kit/points.blood", f"{FACTS}/world/tension.blood", f"{FACTS}/land/men_lost.blood"
-        self.assertEqual(changed_steps(with_other(points, b"fn Points.standing(points: Points) -> Vec<u64> {", b"fn Points.standing(points: Points) -> Vec<u64> { let _ = 1;"), now), [f"{points}: Points.standing is another one, and STEPS_VERSION is 2 as before"])
+        self.assertEqual(changed_steps(with_other(points, b"fn Points.standing(points: Points) -> Vec<u64> {", b"fn Points.standing(points: Points) -> Vec<u64> { let _ = 1;"), now), [f"{points}: Points.standing is another one, and STEPS_VERSION is {steps} as before"])
         self.assertEqual(len(changed_steps(now, with_other(tension, b"fn is_plain(_drawing: TensionDrawing) -> bool {", b"fn is_plain(_drawing: TensionDrawing) -> bool { let _ = 1;"))), 1)
         self.assertEqual(changed_steps(now, {**now, points: b"/// Another record.\n\n" + now[points], land: now[land] + b"fn nobody() {}\n"}), [])
-        self.assertEqual(changed_steps(now, {**with_other(points, b"points.keys.push(key)", b"points.keys.push(key + 1)"), STEPS: now[STEPS].replace(b"STEPS_VERSION: u32 = 2", b"STEPS_VERSION: u32 = 3")}), [])
+        self.assertEqual(changed_steps(now, {**with_other(points, b"points.keys.push(key)", b"points.keys.push(key + 1)"), STEPS: now[STEPS].replace(b"STEPS_VERSION: u32 = %d" % steps, b"STEPS_VERSION: u32 = %d" % (steps + 1))}), [])
+
+    def test_transitive_dependency_change_under_same_versions_is_named(self):
+        engaged = OTHERS["map-engaged"][0]
+        base = files()
+        changed_engaged = {**base, engaged: base[engaged] + b"fn rule() -> u32 { 2 }\n"}
+        self.assertEqual(differences(base, changed_engaged), [f"{engaged}: another source under the same versions"])
+        game_model = "pkg/game/model/units.blood"
+        self.assertEqual(
+            differences({**base, game_model: b"fn strength() -> u32 { 1 }\n"}, {**base, game_model: b"fn strength() -> u32 { 2 }\n"}),
+            [f"{game_model}: another source under the same versions"],
+        )
+        own = sources(".")
+        self.assertTrue(any(path.startswith("pkg/game/") for path in own), "sources() must include transitive pkg/game dependency")
+        self.assertTrue(any(path.startswith("pkg/record/derive/") for path in own), "sources() must include transitive pkg/record dependency")
+
+    def test_against_base_and_ci_wiring(self):
+        import contextlib, io, tomllib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = same_findings.main(["--against", "HEAD"])
+        self.assertEqual(code, 0, buf.getvalue())
+        pipeline = tomllib.loads((same_findings.ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        jobs = [job for job in pipeline["job"] if job["name"] == "same-findings"]
+        self.assertEqual(len(jobs), 1, "tools/ci.toml must wire same-findings")
+        self.assertIn("tools/blood/same_findings.py", jobs[0]["command"])
 
 
 if __name__ == "__main__": unittest.main()

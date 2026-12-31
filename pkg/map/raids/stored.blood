@@ -1,0 +1,225 @@
+/// What is known of the recorded raids of a session that ended, as bytes that stand in the recording. It is true for whoever looks: each raid says for whom it shows. The numbers of kinds and provinces are those of the campaign's own content, so whoever keeps these bytes
+/// keeps a digest of that beside them. Signs are not: a visual mod of whoever looks may bring others, so each is chosen anew when the bytes are read.
+namespace map.raids
+
+/// The hours of a run from its first to its last one. None: they are not all known, or not as one stretch.
+pub fn RaidMemory.bytes(memory: RaidMemory, run: u32, first: i32, last: i32) -> Option<Vec<u8>> {
+    let .Some(place) = memory.runs.find_index({ own => own.run == run && own.first == first && own.last == last }) else { return .None }
+    let own: view RunRaids = memory.runs[place]
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, memory.words.len())
+    for text in memory.words { put_bytes(mut out, std.bytes.of_str(text)) }
+    record.codec.push_varint_u64(mut out, memory.lists.len())
+    for list in memory.lists { put_numbers(mut out, list) }
+    record.codec.push_varint_u64(mut out, memory.ways.rows.len())
+    for way in memory.ways.rows {
+        put_numbers(mut out, [way.asked.0, way.asked.1])
+        out.push_byte(if way.asked.2 == .Naval { 0 } else { 1 })
+        put_numbers(mut out, way.route)
+        for is_land in way.is_land { out.push_byte(if is_land { 1 } else { 0 }) }
+        put_maybe(mut out, way.distance)
+        put_bytes(mut out, std.bytes.of_str(way.why ?? ""))
+    }
+    record.codec.push_varint_u64(mut out, own.faults.len())
+    let hour = first
+    for fault in own.faults {
+        put_hour(mut out, fault.hour, mut hour)
+        record.codec.push_varint_u64(mut out, fault.icons.to_u64())
+        record.codec.push_varint_u64(mut out, fault.arrows.to_u64())
+    }
+    record.codec.push_varint_u64(mut out, own.raids.len())
+    for raid in own.raids {
+        record.codec.push_varint_u64(mut out, raid.key)
+        record.codec.push_varint_u64(mut out, raid.looks.len())
+        hour = first
+        let before: [u32; 20] = [0; 20]
+        for (at, look) in raid.looks {
+            put_hour(mut out, at, mut hour)
+            let numbers = look.numbers()
+            put_changed(mut out, numbers, mut before)
+        }
+        record.codec.push_varint_u64(mut out, raid.moves.len())
+        hour = first
+        let went: i64 = 0
+        for (at, one) in raid.moves {
+            put_hour(mut out, at, mut hour)
+            let .Some(goes) = one else {
+                out.push_byte(0)
+                continue
+            }
+            out.push_byte(1)
+            // How far it has come goes up from hour to hour.
+            record.codec.push_zigzag(mut out, goes.travelled - went)
+            went = goes.travelled
+            record.codec.push_zigzag(mut out, goes.speed)
+            record.codec.push_zigzag(mut out, goes.distance)
+            for number in [goes.why.to_u64(), goes.names.to_u64(), goes.designer, goes.plane, goes.plane_why.to_u64(), goes.wing, goes.owner.to_u64()] { record.codec.push_varint_u64(mut out, number) }
+        }
+    }
+    .Some(out.into_vec())
+}
+
+/// The same back. Whatever doesn't fit together is refused: nothing in it may lead out of a list later.
+pub fn RaidMemory.of_bytes(raw: [u8], run: u32, first: i32, last: i32, raids: Raids) -> RaidMemory fails { record.file.Refused } {
+    let memory = RaidMemory.unsigned(raw, run, first, last)?
+    let unknown = raids.glyph(UNKNOWN_GLYPH)
+    memory.sign(raids.catalog.types.len(), raids.catalog.uncertain.len(), unknown) { kind, building => raids.glyph_of(kind, building) }?
+    memory
+}
+/// Chooses the signs, and holds the kinds against how many there are. `unknown`: the sign of a kind that nobody can tell.
+fn RaidMemory.sign(mut memory: RaidMemory, kinds: u64, uncertain: u64, unknown: u32, sign: (u32, Option<str>) -> u32) fails { record.file.Refused } {
+    for run in mut memory.runs { for raid in mut run.raids { for held in mut raid.looks {
+        let look = held.1
+        if look.kind != NOWHERE && look.kind.to_u64() >= kinds || look.uncertain != NOWHERE && look.uncertain.to_u64() >= uncertain { fail unfit() }
+        // Whoever looked for its kind found one, or one that nobody can use, or why there is none; and then he chose a sign.
+        if look.kind == NOWHERE && look.uncertain == NOWHERE && look.kind_why == 0 { continue }
+        look.glyph = if look.kind == NOWHERE { unknown } else { sign(look.kind, if look.building == 0 { .None } else { .Some(memory.words[look.building.to_u64()].clone()) }) }
+        held.1 = look
+    } } }
+}
+/// Without signs.
+fn RaidMemory.unsigned(raw: [u8], run: u32, first: i32, last: i32) -> RaidMemory fails { record.file.Refused } {
+    let c = record.file.Cursor.over(raw)
+    let memory = RaidMemory.nothing()
+    // Each text and each list stands there once, the empty ones first.
+    for at in 0..c.count()? { if memory.word(std.text.from_utf8_lossy(c.blob()?)).to_u64() != at { fail unfit() } }
+    for at in 0..c.count()? { if memory.list(numbers_in(mut c)?).to_u64() != at { fail unfit() } }
+    for _ in 0..c.count()? {
+        let ends = numbers_in(mut c)?
+        if ends.len() != 2 { fail unfit() }
+        let path: content.map.province_graph.RaidPath = if c.u8()? == 0 { .Naval } else { .Land }
+        let route = numbers_in(mut c)?
+        let is_land: Vec<bool> = []
+        for _ in 0..route.len() { is_land.push(c.flag()?) }
+        let distance = maybe_in(mut c)?
+        let why = std.text.from_utf8_lossy(c.blob()?)
+        let before = memory.ways.rows.len()
+        let _ = memory.ways.take(RaidWay { asked: (ends[0], ends[1], path), route, is_land, distance, why: if why.is_empty() { .None } else { .Some(why) } })
+        if memory.ways.rows.len() != before + 1 { fail unfit() }
+    }
+    let own = RunRaids { run, first, last, raids: [], faults: [] }
+    let hour = first
+    for _ in 0..c.count()? {
+        let at = hour_in(mut c, mut hour, last)?
+        let (icons, arrows) = (c.count32()?, c.count32()?)
+        if icons.to_u64() >= memory.words.len() || arrows.to_u64() >= memory.words.len() { fail unfit() }
+        own.faults.push(RaidFault { hour: at, icons, arrows })
+    }
+    let sizes = (memory.words.len(), memory.lists.len(), memory.ways.rows.len())
+    for _ in 0..c.count()? {
+        let raid = RaidTrack { key: c.varint()?, looks: [], moves: [] }
+        if own.raids.len() > 0 && own.raids[own.raids.len() - 1].key >= raid.key { fail unfit() }
+        hour = first
+        let before: [u32; 20] = [0; 20]
+        for _ in 0..c.count()? {
+            let at = hour_in(mut c, mut hour, last)?
+            changed_in(mut c, mut before)?
+            raid.looks.push((at, look_in(before, sizes)?))
+        }
+        hour = first
+        let went: i64 = 0
+        for _ in 0..c.count()? {
+            let at = hour_in(mut c, mut hour, last)?
+            if !c.flag()? {
+                raid.moves.push((at, .None))
+                continue
+            }
+            went = went.wrapping_add(c.zigzag()?)
+            let (speed, distance) = (c.zigzag()?, c.zigzag()?)
+            let goes = RaidMove { travelled: went, speed, distance, why: c.count32()?, names: c.count32()?, designer: c.varint()?, plane: c.varint()?, plane_why: c.count32()?, wing: c.varint()?, owner: c.count32()? }
+            for word in [goes.why, goes.names, goes.plane_why] { if word.to_u64() >= sizes.0 { fail unfit() } }
+            raid.moves.push((at, .Some(goes)))
+        }
+        own.raids.push(raid)
+    }
+    c.finish("the raids of a session")?
+    memory.runs = [own]
+    memory.version = 1
+    memory
+}
+
+/// How many numbers a look is told with.
+priv const LOOK_NUMBERS: u64 = 20
+priv fn RaidLook.numbers(look: RaidLook) -> [u32; 20] {
+    let flags = (if look.is_there { 1u32 } else { 0 }) + (if look.has_owner { 2u32 } else { 0 }) + (if look.is_detected { 4u32 } else { 0 }) + (if look.is_ready { 8u32 } else { 0 }) + (match look.category { .Yes => 0u32, .No => 16, .Unknown => 32 })
+    [
+        flags, look.owner, look.ordinal, turned(look.phase), turned(look.outcome), look.aimed, look.aimed_why, look.told_to, look.group, look.anchor, look.anchor_why, look.kind
+        look.uncertain, look.kind_why, look.building, look.building_why, look.category_why, look.start, look.way, look.arrow_why
+    ]
+}
+priv fn turned(number: i32) -> u32 { record.codec.zigzag(number.to_i64()).to_u32() }
+priv fn turned_back(number: u32) -> i32 { (number >> 1).to_i32() ^ (0 - (number & 1).to_i32()) }
+priv fn look_in(n: [u32; 20], sizes: (u64, u64, u64)) -> RaidLook fails { record.file.Refused } {
+    for word in [n[6], n[10], n[13], n[15], n[14], n[16], n[19]] { if word.to_u64() >= sizes.0 { fail unfit() } }
+    if n[7].to_u64() >= sizes.1 || n[18] != NOWHERE && n[18].to_u64() >= sizes.2 || n[0] >= 48 { fail unfit() }
+    RaidLook {
+        is_there: n[0] & 1 != 0, has_owner: n[0] & 2 != 0, is_detected: n[0] & 4 != 0, is_ready: n[0] & 8 != 0, category: if n[0] < 16 { .Yes } else if n[0] < 32 { .No } else { .Unknown }
+        owner: n[1], ordinal: n[2], phase: turned_back(n[3]), outcome: turned_back(n[4]), aimed: n[5], aimed_why: n[6], told_to: n[7], group: n[8], anchor: n[9], anchor_why: n[10], kind: n[11]
+        uncertain: n[12], kind_why: n[13], building: n[14], building_why: n[15], category_why: n[16], start: n[17], way: n[18], arrow_why: n[19]
+    }
+}
+
+/// Which of the numbers are others than before, and those.
+priv fn put_changed(mut out: std.bytes.Bytes, numbers: [u32; 20], mut before: [u32; 20]) {
+    let changed: u64 = 0
+    for at in 0..LOOK_NUMBERS { if numbers[at] != before[at] { changed += 1u64 << at } }
+    record.codec.push_varint_u64(mut out, changed)
+    for at in 0..LOOK_NUMBERS {
+        if numbers[at] == before[at] { continue }
+        // Nowhere is 0, and any place one more than itself.
+        record.codec.push_varint_u64(mut out, if numbers[at] == NOWHERE { 0u64 } else { numbers[at].to_u64() + 1 })
+        before[at] = numbers[at]
+    }
+}
+priv fn changed_in(mut c: record.file.Cursor, mut before: [u32; 20]) fails { record.file.Refused } {
+    let changed = c.varint()?
+    if changed >> LOOK_NUMBERS != 0 { fail unfit() }
+    for at in 0..LOOK_NUMBERS {
+        if changed >> at & 1 == 0 { continue }
+        let number = c.varint()?
+        if number > 0xffff_ffff { fail unfit() }
+        before[at] = if number == 0 { NOWHERE } else { (number - 1).to_u32() }
+    }
+}
+priv fn put_bytes(mut out: std.bytes.Bytes, bytes: [u8]) {
+    record.codec.push_varint_u64(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+priv fn put_numbers(mut out: std.bytes.Bytes, numbers: [u32]) {
+    record.codec.push_varint_u64(mut out, numbers.len())
+    let before: i64 = 0
+    for number in numbers {
+        record.codec.push_zigzag(mut out, number.to_i64() - before)
+        before = number.to_i64()
+    }
+}
+priv fn numbers_in(mut c: record.file.Cursor) -> Vec<u32> fails { record.file.Refused } {
+    let out: Vec<u32> = []
+    let before: i64 = 0
+    for _ in 0..c.count()? {
+        before = before.wrapping_add(c.zigzag()?)
+        if before < 0 || before > 0xffff_ffff { fail unfit() }
+        out.push(before.to_u32())
+    }
+    out
+}
+priv fn put_maybe(mut out: std.bytes.Bytes, number: Option<i64>) {
+    out.push_byte(if number is .Some(_) { 1 } else { 0 })
+    if number is .Some(own) { record.codec.push_zigzag(mut out, own) }
+}
+priv fn maybe_in(mut c: record.file.Cursor) -> Option<i64> fails { record.file.Refused } {
+    if !c.flag()? { return .None }
+    .Some(c.zigzag()?)
+}
+/// Hours never go back.
+priv fn put_hour(mut out: std.bytes.Bytes, hour: i32, mut before: i32) {
+    record.codec.push_varint_u64(mut out, (hour.to_i64() - before.to_i64()).to_u64())
+    before = hour
+}
+priv fn hour_in(mut c: record.file.Cursor, mut before: i32, last: i32) -> i32 fails { record.file.Refused } {
+    let hour = before.to_i64() + c.count32()?.to_i64()
+    if hour > last.to_i64() { fail unfit() }
+    before = hour.to_i32()
+    before
+}
+priv fn unfit() -> record.file.Refused { record.file.damaged("what is known of a session's raids", "doesn't fit together") }

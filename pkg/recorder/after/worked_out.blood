@@ -70,7 +70,8 @@ priv fn work_out_lacking(on: record.file.Recording, rules: Option<record.looks.R
             .Incomplete => worked.note(no_look_parts(on, at))
             .NeedAll => {
                 let looks = record.looks.work_out(on, at, own, stop)?
-                if looks.is_whole() { worked.looks.push((record.looks.section_of(looks.run), looks.encode(own))) } else { worked.note(no_looks(on, at)) }
+                // In short parts, so that a look at an hour reads one of them.
+                if looks.is_whole() { worked.tables.push(looks.short_parts(own) catch { why => fail .Held(why) }) } else { worked.note(no_looks(on, at)) }
             }
         }
     }
@@ -86,7 +87,8 @@ pub fn work_out_steps(on: record.file.Recording, stop: record.write.Stop) -> Wor
     unpacker.close()
     for run in on.runs {
         stop.check()?
-        worked.tables.append_move(facts.all.step_tables(on, run, worked.missing, stop)?)
+        // Those that rest on the game's files are made by the app, which has them.
+        worked.tables.append_move(provide { facts.kit.NoContent } { facts.all.step_tables(on, run, worked.missing, stop)? })
         if !worked.tables.is_empty() { return worked }
     }
     worked

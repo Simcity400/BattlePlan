@@ -105,6 +105,19 @@ pub fn RecordedCampaign.from_links(recording: record.file.Recording, links: [Vec
     held
 }
 
+/// How many packets of orders each branch has.
+pub fn packets_by_branch(controls: [record.records.Control]) -> std.BTreeMap<u64, u64> {
+    let packets: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for control in controls { if control is .PlayerCommands { packet, .. } { packets.insert(packet.head.branch, (packets.get_cloned(packet.head.branch) ?? 0) + 1) } }
+    packets
+}
+/// Lets go of the single orders and the marks of the clock, for whoever keeps the records for as long as a campaign is open: they are nearly all of it, tens of thousands in a long one, and who works out the
+/// orders of a line reads them from the file. What stays says what happened to the recording.
+pub fn RecordedCampaign.forget_commands(mut held: RecordedCampaign) {
+    let left: Vec<record.records.Control> = []
+    for control in move std.mem.take(mut held.records.controls) { if !(control is .PlayerCommands { .. } || control is .ClockWitness { .. }) { left.push(control) } }
+    held.records.controls = left
+}
 priv fn RecordedCampaign.tell_damage(mut held: RecordedCampaign, warning: str) {
     held.warnings.push(warning.clone())
     held.damaged_parts += 1

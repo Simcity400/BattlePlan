@@ -1,0 +1,224 @@
+/// The clipboard stream of the equipment designer. The game writes a folder or
+/// one item, and the item in its own form. Its binary writer omits indentation and newlines.
+namespace game.presets
+
+priv const EQUALS: u16 = 1
+priv const BEGIN: u16 = 3
+priv const END: u16 = 4
+priv const INTEGER: u16 = 0x0c
+priv const FIXED: u16 = 0x0d
+priv const STRING: u16 = 0x0f
+
+/// The words of the stream. A build of the game may number them otherwise, so nobody writes or reads one before `Words.of` has asked for each.
+priv const USED: [game.values.fixed_tokens.FixedToken; 20] = [
+    .DesignStreamVersion, .TankDesignCollection, .ShipDesignCollection, .PlaneDesignCollection, .DesignCollectionCategory, .TankDesignCategory, .ShipDesignCategory, .PlaneDesignCategory
+    .SavedDesign, .OperativeName, .DesignCompany, .DesignModel, .DesignIcon, .DesignFolder, .DesignNote, .DesignVariant, .DesignWeight, .DesignEquipment, .DesignModules, .DesignUpgrades
+]
+/// Says that the build of a recording spells every word of the stream as we mean it.
+@derive(Copy)
+pub struct Words { priv are_spelled: bool }
+/// `lacks`: why a word can't be relied on, or nothing.
+pub fn Words.of(lacks: (game.values.fixed_tokens.FixedToken) -> Option<str>) -> Result<Words, str> {
+    for word in USED { if lacks(word) is .Some(why) { return .Err(why.clone()) } }
+    .Ok(Words { are_spelled: true })
+}
+priv fn number(word: game.values.fixed_tokens.FixedToken) -> u16 { word.id().to_u16() }
+/// The words of a designer's collection and of its category.
+priv fn Kind.words(kind: Kind) -> (game.values.fixed_tokens.FixedToken, game.values.fixed_tokens.FixedToken) {
+    match kind { .Tank => (.TankDesignCollection, .TankDesignCategory), .Ship => (.ShipDesignCollection, .ShipDesignCategory), .Plane => (.PlaneDesignCollection, .PlaneDesignCategory) }
+}
+priv fn Kind.is_numbered(kind: Kind, collection: u16, category: u16) -> bool {
+    let words = kind.words()
+    number(words.0) == collection && number(words.1) == category
+}
+
+priv struct Writer { bytes: std.bytes.Bytes, fits: bool = true }
+
+priv fn Writer.key(mut out: Writer, key: game.values.fixed_tokens.FixedToken, token: u16) {
+    out.bytes.push_u16_le(number(key))
+    out.bytes.push_u16_le(EQUALS)
+    out.bytes.push_u16_le(token)
+}
+priv fn Writer.string(mut out: Writer, text: str) {
+    if text.len() > std.u16.MAX.to_u64() || std.bytes.find_byte(text, 0, text.len(), 0u8) != text.len() {
+        out.fits = false
+        return
+    }
+    out.bytes.push_u16_le(STRING)
+    out.bytes.push_u16_le(text.len().to_u16())
+    out.bytes.push_str(text)
+}
+priv fn Writer.field(mut out: Writer, key: game.values.fixed_tokens.FixedToken, text: str) {
+    out.bytes.push_u16_le(number(key))
+    out.bytes.push_u16_le(EQUALS)
+    out.string(text)
+}
+priv fn Writer.lines(mut out: Writer, key: game.values.fixed_tokens.FixedToken, text: str) {
+    if !text.is_empty() { out.field(key, text.replace("\r", "").replace("\n", "\\n")) }
+}
+priv fn Writer.item(mut out: Writer, folder: Folder, design: Design) {
+    let (collection, category) = folder.kind.words()
+    out.key(collection, BEGIN)
+    out.key(.DesignCollectionCategory, number(category))
+    out.key(.SavedDesign, BEGIN)
+    out.field(.OperativeName, design.name)
+    if !design.company.is_empty() { out.field(.DesignCompany, design.company) }
+    if !design.model.is_empty() { out.field(.DesignModel, design.model) }
+    if !design.icon.is_empty() { out.field(.DesignIcon, design.icon) }
+    out.lines(.DesignFolder, folder.name)
+    // The game copies the folder but starts the exported note empty.
+    // The reader also accepts notes from a stream written with that optional field.
+    out.key(.DesignVariant, BEGIN)
+    out.key(.DesignWeight, FIXED)
+    out.bytes.push_u64_le(design.weight.to_u64())
+    out.field(.DesignEquipment, design.equipment)
+    out.key(.DesignModules, BEGIN)
+    design.modules.for_each { slot, module =>
+        out.string(slot)
+        out.bytes.push_u16_le(EQUALS)
+        out.string(module)
+    }
+    out.bytes.push_u16_le(END)
+    out.key(.DesignUpgrades, BEGIN)
+    design.upgrades.for_each { name, value =>
+        out.string(name)
+        out.bytes.push_u16_le(EQUALS)
+        out.bytes.push_u16_le(FIXED)
+        out.bytes.push_u64_le(value.to_u64())
+    }
+    for _ in 0..4 { out.bytes.push_u16_le(END) }
+}
+priv fn Writer.start() -> Writer {
+    let out = Writer { bytes: std.bytes.Bytes.new() }
+    out.key(.DesignStreamVersion, INTEGER)
+    out.bytes.push_u32_le(0)
+    out
+}
+priv fn Writer.finish(out: Writer) -> Option<str> {
+    if !out.fits { return .None }
+    .Some(std.enc.base64_str(out.bytes.view_of(), .Standard))
+}
+pub fn export_selected(folders: [Folder], kind: Kind, selected: [str], words: Words) -> Option<str> {
+    if !words.are_spelled { return .None }
+    let out = Writer.start()
+    let has_items = false
+    for folder in folders {
+        if folder.kind != kind || !std.slice.any(selected, { name => name == folder.name }) { continue }
+        for design in folder.designs {
+            out.item(folder, design)
+            has_items = true
+        }
+    }
+    if has_items { out.finish() } else { .None }
+}
+/// Only the selected item if given. Refuse an unrepresentable name instead of wrapping its byte length.
+pub fn Folder.clipboard(folder: Folder, selected: Option<u64>, words: Words) -> Option<str> {
+    if !words.are_spelled || folder.designs.is_empty() { return .None }
+    let out = Writer.start()
+    if selected is .Some(at) {
+        let design = folder.designs.get_view(at)?
+        out.item(folder, design)
+    } else { for design in folder.designs { out.item(folder, design) } }
+    out.finish()
+}
+
+priv struct Reader { bytes: Vec<u8>, at: u64 = 0 }
+priv fn Reader.word(mut read: Reader) -> Option<u16> {
+    if read.bytes.len() - read.at < 2 { return .None }
+    let token = std.bytes.load_u16_le(read.bytes, read.at)
+    read.at += 2
+    .Some(token)
+}
+priv fn Reader.fixed(mut read: Reader) -> Option<i64> {
+    if read.word()? != FIXED || read.bytes.len() - read.at < 8 { return .None }
+    let value = std.bytes.load_u64_le(read.bytes, read.at)
+    read.at += 8
+    .Some(value.to_i64())
+}
+priv fn Reader.text(mut read: Reader) -> Option<str> {
+    let length = read.word()?.to_u64()
+    if read.bytes.len() - read.at < length { return .None }
+    let start = read.at
+    read.at += length
+    let text = (try std.text.from_utf8_slice(read.bytes[start..read.at])).ok()?
+    if std.bytes.find_byte(text, 0, text.len(), 0u8) != text.len() { return .None }
+    .Some(text)
+}
+priv fn Reader.string(mut read: Reader) -> Option<str> {
+    if read.word()? != STRING { return .None }
+    read.text()
+}
+priv fn Reader.variant(mut read: Reader, mut design: Design) -> Option<str> {
+    if read.word()? != BEGIN { return .None }
+    let equipment = ""
+    loop {
+        let key = read.word()?
+        if key == END { break }
+        if read.word()? != EQUALS { return .None }
+        match game.values.fixed_tokens.FixedToken.of_id(key.to_u32()) {
+            .Some(.DesignWeight) => { design.weight = read.fixed()? }
+            .Some(.DesignEquipment) => { equipment = read.string()? }
+            .Some(.DesignModules | .DesignUpgrades) => {
+                if read.word()? != BEGIN { return .None }
+                loop {
+                    let token = read.word()?
+                    if token == END { break }
+                    if token != STRING { return .None }
+                    let name = read.text()?
+                    if name.is_empty() || read.word()? != EQUALS { return .None }
+                    if key == number(.DesignModules) { design.modules.insert(name, read.string()?) }
+                    else { design.upgrades.insert(name, read.fixed()?) }
+                }
+            }
+            _ => return .None
+        }
+    }
+    .Some(equipment)
+}
+priv fn Reader.item(mut read: Reader) -> Option<(str, Design)> {
+    if read.word()? != BEGIN { return .None }
+    let design = Design.new("", "")
+    let folder = ""
+    loop {
+        let key = read.word()?
+        if key == END { break }
+        if read.word()? != EQUALS { return .None }
+        match game.values.fixed_tokens.FixedToken.of_id(key.to_u32()) {
+            .Some(.OperativeName) => { design.name = read.string()? }
+            .Some(.DesignCompany) => { design.company = read.string()? }
+            .Some(.DesignModel) => { design.model = read.string()? }
+            .Some(.DesignIcon) => { design.icon = read.string()? }
+            .Some(.DesignFolder) => { folder = read.string()?.replace("\\n", "\n") }
+            .Some(.DesignNote) => { design.note = read.string()?.replace("\\n", "\n") }
+            .Some(.DesignVariant) => { design.equipment = read.variant(mut design)? }
+            _ => return .None
+        }
+    }
+    if design.equipment.is_empty() { return .None }
+    .Some((folder, design))
+}
+/// Decode completely before changing a saved folder. A truncated last item invalidates the entire paste.
+pub fn from_clipboard(text: str, words: Words) -> Option<Vec<Folder>> {
+    if !words.are_spelled { return .None }
+    let bytes = (try std.enc.base64_decode_vec(game.text.trim(text), .Standard)).ok()?
+    let read = Reader { bytes }
+    if read.word()? != number(.DesignStreamVersion) || read.word()? != EQUALS || read.word()? != INTEGER || read.word()? != 0 || read.word()? != 0 { return .None }
+    let folders: Vec<Folder> = []
+    while read.at < read.bytes.len() {
+        let collection = read.word()?
+        if read.word()? != EQUALS || read.word()? != BEGIN || read.word()? != number(.DesignCollectionCategory) || read.word()? != EQUALS { return .None }
+        let category = read.word()?
+        let kinds: [Kind; 3] = [.Tank, .Ship, .Plane]
+        let index = std.slice.find_index(kinds, { one => one.is_numbered(collection, category) })?
+        let token = read.word()?
+        while token == number(.SavedDesign) {
+            if read.word()? != EQUALS { return .None }
+            let (name, design) = read.item()?
+            add(mut folders, kinds[index], name, move design)
+            token = read.word()?
+        }
+        if token != END { return .None }
+    }
+    if folders.is_empty() { return .None }
+    .Some(folders)
+}

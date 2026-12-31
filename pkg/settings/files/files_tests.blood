@@ -29,14 +29,21 @@ test "edits during a startup lock retry after unlock and keep each original" {
         let shelf = settings.simulator.Shelf.with_current(naval.setup.Setup.usual(), [settings.simulator.Saved { name: "My fleet", held: .Battle(naval.setup.Setup.usual()) }])
         let (app, _) = settings.app.App.new(settings.app.Start {
             catalogue: settings.pages.Catalogue.new(), settings: while_locked(at.settings, own)?, pages: while_locked(at.layouts, pages)?,
-            notes: while_locked(at.notes, notes)?, simulator: while_locked(at.simulator, shelf)?, updates_off: .None, content_ready: false, launch: .None,
+            notes: while_locked(at.notes, notes)?, simulator: .Missing, updates_off: .None, content_ready: false, launch: .None,
             session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: settings.paths.PathSyntax.here(),
             grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
         })
-        assert app.notices().shown().len() == 4
+        // The simulator is an experiment that starts off, and its file is not read before it is on.
+        assert app.notices().shown().len() == 3
         let change = app.settings().value().to_owned()
         change.show_hidden = true
-        let edits: Vec<settings.app.AppEvent> = [.Settings(change), .Pages(.AddPage), .Note(.Flag(id, .Some("ITA"))), .Simulator(.Save("New fleet"))]
+        change.set_lab(settings.choices.NAVAL_SIMULATOR, true)
+        let asked: Option<settings.machine.Token> = .None
+        for effect in app.step(.Settings(change))? { if effect is .ReadBattles(token) { asked = .Some(token) } }
+        let .Some(token) = asked else { assert false; return }
+        let _ = app.read_battles(token, while_locked(at.simulator, shelf)?)?
+        assert app.notices().shown().len() == 4
+        let edits: Vec<settings.app.AppEvent> = [.Pages(.AddPage), .Note(.Flag(id, .Some("ITA"))), .Simulator(.Save("New fleet"))]
         for edit in edits { assert !app.step(edit)?.is_empty() }
         let _ = app.step(.SettingsWrite(.NotWritten(app.settings().awaited() ?? settings.machine.Token { number: 0 }, "locked")))?
         let _ = app.step(.LayoutsWrite(.NotWritten(app.layouts().awaited() ?? settings.machine.Token { number: 0 }, "locked")))?
@@ -296,7 +303,8 @@ test "the last half of a document can fail at write or close and the original st
             let exit = record.settings.Exit.new()
             let saved = provide { FullDisk(late) } { try save(exit, path, settings.choices.Settings.new(), { _ => .None }, { refused => refused.why.clone() }) }
             exit.close()
-            assert saved.is_err() && load<settings.choices.Settings>(path) is .Read(held) && held == original
+            assert saved is .Err(refused) && refused.why.contains("(os error ") && !refused.why.contains("(os error 2)")
+            assert load<settings.choices.Settings>(path) is .Read(held) && held == original
             assert !staged_beside(path)
         }
     }

@@ -206,7 +206,7 @@ priv fn say_line(mut out: draw.marks.Out, laid: Laid, own: Placed, index: Option
         said.grid = .Some(.Row { index: at, level: depth, expanded: own.given.open })
     }
     let id = out.say_in(move said, table_key())
-    if own.drawing.collect is .Some(button) { let _ = out.say_below(draw.acts.Said { key: own.key.child("collect"), role: .Button, bounds: button.0, name: if button.1 { COMPARING.clone() } else { COMPARE.clone() } }, id) }
+    if own.drawing.button is .Some(button) { let _ = out.say_below(draw.acts.Said { key: own.key.child("collect"), role: .Button, bounds: button.0, name: button.1.label() }, id) }
     for cell in own.drawing.cells {
         if cell.words is .Some(words) { let _ = out.say_below(draw.acts.Said { key: own.key.child(("cell-node", cell.column + 1)), role: .Cell, bounds: cell.rect, name: words.label.clone(), value: .Some(draw.acts.SpokenValue { printed: words.printed.clone(), spoken: words.spoken.clone() }) }, id) }
     }

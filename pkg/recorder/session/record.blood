@@ -965,11 +965,16 @@ priv fn Course.end_locked(mut course: Course, around: Around, session: Session, 
         is_refusal_noted: is_refusal_noted(session.folder), is_refusal_read: found.refusal.is_some()
     }
     let finished = course.finish_by_helper(order, mut crew)?
-    let captured = course.write_down(around, session, found, times, finished, mut known)?
-    if !finished.later.is_empty() {
-        captured.is_adding = crew.add_later(course.admission, finished.hours_later)
-        captured.hours_adding = finished.hours_later
+    let written = try course.write_down(around, session, found, times, finished, mut known)
+    let is_adding = false
+    if !finished.later.is_empty() && (written.is_ok() || finished.failed.is_some()) {
+        is_adding = crew.add_later(course.admission, finished.hours_later)
         say("Hours that still waited: ${if finished.hours_later is .Some(hours) { "$hours" } else { "not counted" }}. They are added behind what was saved.")
+    }
+    let captured = written?
+    if !finished.later.is_empty() {
+        captured.is_adding = is_adding
+        captured.hours_adding = finished.hours_later
     }
     captured
 }

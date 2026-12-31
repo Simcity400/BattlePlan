@@ -52,10 +52,11 @@ int core_sleeps(const Thread *t) {
     enum { SCHEDULED = 40, WAITS = 5, DELAY = 4, OBJECT = 6, MESSAGE = 13, QUEUE = 15, RECEIVE = 16, REPLY = 17, ADDRESS = 37 };
     struct { u64 times[4], start, process, thread; i32 priority, base; u32 switches, state, reason, unused; } known = {0};
     HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, atomic_load(&t->id));
-    if (!thread) return 0;
+    if (!thread) return -1;
     LONG answer = NtQueryInformationThread(thread, SCHEDULED, &known, sizeof known, NULL);
     CloseHandle(thread);
-    if (answer < 0 || known.state != WAITS) return 0;
+    if (answer < 0) return -1;
+    if (known.state != WAITS) return 0;
     switch (known.reason) {
         case DELAY: case OBJECT: case MESSAGE: case QUEUE: case RECEIVE: case REPLY: case ADDRESS: return 1;
         default: return 0;
@@ -74,7 +75,6 @@ void core_help_out(Thread *t) {
 int core_gets_on(Thread *t, f64 most_ns) {
     u64 has_run = 0;
     f64 tick = core_tick_ns();
-    if (core_sleeps(t)) return 0;
     return !t->helped || !QueryThreadCycleTime(t->helped, &has_run) || (f64)(has_run - t->had_run) * (tick == 0 ? 1 : tick) < most_ns;
 }
 void core_helped_out(void) {
@@ -158,6 +158,7 @@ void core_thread_ends(void) {
         atomic_store(&t->passed[family].escaped, 0);
     }
     atomic_store(&t->inside, 0);
+    atomic_store(&t->in_callback, 0);
     core_own = NULL;
     atomic_store(&t->owned, 0);
 }

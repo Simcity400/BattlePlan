@@ -48,8 +48,8 @@ fn Subjects.read(mut subjects: Subjects, given: Given, mut times: collector.timi
     subjects.wars.read(given.at, given.events, given.hour(true), mut times)
     subjects.tension.read(given.at, mut times)
     subjects.names.read(given.at, mut times)
-    subjects.plans.read(given.at, given.orders, given.parts, mut times)
-    subjects.plans.transports(given.at, given.orders, given.seeds, given.census)?
+    subjects.plans.read(given.at, given.orders, [], given.parts, mut times)
+    subjects.plans.transports(given.at, given.orders, collector.divisions.Census { seeds: given.seeds.clone(), outcome: given.census.clone(), viewers: [], viewers_outcome: .Rows(0) })?
 }
 /// The game goes on. How many tables were looked at and are as they were.
 fn Subjects.tell(mut subjects: Subjects, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading } {

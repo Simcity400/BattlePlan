@@ -6,7 +6,7 @@ namespace app.details.games
 
 /// What is pressed. `Region`: a control of the game's own, by its place in `regions`. The others are the app's, beside or over the game's window.
 @derive(Copy, Eq)
-enum Hit { Close, Body, PreviousDesign, NextDesign, DesignButton, Region(u64) }
+enum Hit { Close, Body, Region(u64) }
 /// What the app has to do for a press.
 @derive(Eq)
 enum Pressed {
@@ -15,6 +15,8 @@ enum Pressed {
     Close
     /// The same window shows another division.
     Retarget(str)
+    OpenSaved(u64)
+    Preset(str)
     Save(settings.choices.CustomDesign)
     /// The window of the organisation with this number.
     Organisation(u64)
@@ -27,6 +29,11 @@ struct State {
     subject: str
     /// Nothing or one.
     versions: Vec<Versions>
+    requested: Option<u64> = .None
+    listed: Vec<settings.choices.CustomDesign> = []
+    folders: Vec<game.presets.Folder> = []
+    pending_import: Option<u64> = .None
+    loaded_preset: Option<(game.presets.Item, game.presets.Design)> = .None
     /// The hour that it is to show: that of the app's window, or that of the copy.
     hour: i32
     seen: map.windows.host.WindowView
@@ -37,12 +44,13 @@ struct State {
     changes: u64
     /// The name before somebody began to write.
     name_before: Option<str>
+    editor: Vec<ui.field.Field> = []
     pulled: Option<Pulled>
 }
 fn State.of(kind: app.details.Kind, subject: str, hour: i32, unlocked_only: bool) -> State {
     State { kind, subject: subject.clone(), versions: [], hour, seen: map.windows.host.WindowView { unlocked_only }, preview: .None, is_committing: false, changes: 0, name_before: .None, pulled: .None }
 }
-priv fn State.change(mut s: State) { s.changes += 1 }
+fn State.change(mut s: State) { s.changes += 1 }
 /// How the window is to be written: with what the pointer tries out in the place of what was chosen.
 fn State.asked_view(s: State, scale: f32) -> map.windows.host.WindowView {
     let own = s.seen.clone()
@@ -55,7 +63,7 @@ fn State.settle(mut s: State) { s.is_committing = false }
 
 /// Follows the app: another subject, the copies in the settings, the hour, and whether a designer offers only what the country has. True: something of it is another.
 /// `hour`: that of the app's window.
-fn State.follow(mut s: State, subject: str, recording: str, branch: u64, designs: [settings.choices.CustomDesign], hour: i32, unlocked_only: bool) -> bool {
+fn State.follow(mut s: State, subject: str, recording: str, branch: u64, designs: [settings.choices.CustomDesign], hour: i32, unlocked_only: bool, requested: Option<u64> = .None) -> bool {
     let before = (s.changes, s.hour)
     if s.seen.unlocked_only != unlocked_only {
         s.seen.unlocked_only = unlocked_only
@@ -65,9 +73,20 @@ fn State.follow(mut s: State, subject: str, recording: str, branch: u64, designs
     if s.subject != subject || is_elsewhere {
         s.subject = subject.clone()
         s.versions.clear()
+        s.requested = .None
         s.restore()
     }
     if s.versions.is_empty() && Versions.of(s.kind, s.subject, recording, branch, designs) is .Some(own) { s.versions.push(own) }
+    if !s.versions.is_empty() {
+        s.list_copies(recording, branch, designs)
+        if s.requested != requested {
+            s.requested = requested
+            let _ = s.versions[0].follow(designs)
+            let at: Option<u64> = if requested is .Some(key) { s.versions[0].copies.find_index({ own => design_key(own) == key }) } else { .None }
+            s.versions[0].selected = if at is .Some(i) { i + 1 } else { 0 }
+            s.restore()
+        }
+    }
     // A draft stays what it is, whatever happens to the copies.
     if !s.seen.is_draft && !s.versions.is_empty() { if s.versions[0].follow(designs) == .Some(true) { s.restore() } }
     // An event never changes, and a draft stays at the hour that it was begun at.
@@ -76,6 +95,24 @@ fn State.follow(mut s: State, subject: str, recording: str, branch: u64, designs
         s.hour = target
     }
     before != (s.changes, s.hour)
+}
+/// Keep the lightweight rows in the view. Compare the settings before copying or hashing any edits.
+priv fn State.list_copies(mut s: State, recording: str, branch: u64, designs: [settings.choices.CustomDesign]) {
+    let prefix = if s.kind is .Division { "template:" } else { "design:" }
+    let count: u64 = 0
+    let same = true
+    for own in designs {
+        if own.recording != recording || own.branch != branch || !own.source.starts_with(prefix) { continue }
+        if count >= s.listed.len() || s.listed[count] != own { same = false; break }
+        count += 1
+    }
+    if same && count == s.listed.len() { return }
+    s.listed = [own.clone() for own in designs if own.recording == recording && own.branch == branch && own.source.starts_with(prefix)]
+    s.seen.copies = [map.windows.host.SavedDesign {
+        key: design_key(own), source: own.source.clone(), name: own.name.clone()
+        symbol: if s.kind is .Division { map.windows.division.saved_symbol(own.edit) } else { .None }
+    } for own in s.listed]
+    s.change()
 }
 fn State.kept(s: State) -> Option<view settings.choices.CustomDesign> from { s } { if s.versions.is_empty() { .None } else { s.versions[0].shown() } }
 /// Which copy is shown, 0 being the recorded design, and how many there are. Nothing for windows without copies.
@@ -87,13 +124,17 @@ priv fn State.restore(mut s: State) {
         edit = .Some(own.edit.clone())
         name = own.name.clone()
     }
+    s.seen.presets = game.presets.Panel {}
+    s.folders.clear()
+    s.loaded_preset = .None
+    s.pending_import = .None
     s.seen.sub_view = edit.clone()
     s.seen.saved_edit = edit
+    s.seen.saved_name = name.clone()
     s.seen.design_name = name
-    s.seen.name_caret = .None
+    s.clear_editor()
     s.seen.is_draft = false
     s.seen.scroll.clear()
-    s.name_before = .None
     s.preview = .None
     s.is_committing = true
     s.change()
@@ -106,18 +147,18 @@ fn State.saved(mut s: State, kept: settings.choices.CustomDesign, is_here: bool)
 
 // Presses
 
-/// `at`: the point in the game's window, nothing when keys did it. `is_current`: what is shown is what was asked for last. `needs_button`: the installed window has no button for a
-/// copy, so that the app shows one. `shown_hour`: the hour whose values are shown.
-fn State.press(mut s: State, hit: Hit, at: Option<[f32; 2]>, held: map.windows.host.Modifiers, regions: [map.windows.host.Region], is_current: bool, needs_button: bool, shown_hour: i32) -> Pressed {
+/// `at`: the point in the game's window, nothing when keys did it. `is_current`: what is shown is what was asked for last. `shown_hour`: the hour whose values are shown.
+fn State.press(mut s: State, hit: Hit, at: Option<[f32; 2]>, held: map.windows.host.Modifiers, regions: [map.windows.host.Region], is_current: bool, shown_hour: i32) -> Pressed {
+    if held.secondary {
+        let .Region(place) = hit else { return .Nothing }
+        if place >= regions.len() { return .Nothing }
+        let .Some(press) = regions[place].press else { return .Nothing }
+        if !press.modified.any({ pair => pair.0 == held }) { return .Nothing }
+    }
     let is_rename = if hit is .Region(place) { place < regions.len() && is_rename(regions[place]) } else { false }
     let done = match hit {
         .Close => Pressed.Close
         .Body => .Nothing
-        .DesignButton => if needs_button { s.design(if s.seen.is_draft { map.windows.host.Act.Reset } else { map.windows.host.Act.Duplicate }, is_current, shown_hour) } else { .Nothing }
-        .PreviousDesign | .NextDesign => {
-            s.turn_design(hit is .NextDesign)
-            .Changed
-        }
         .Region(place) => if place < regions.len() { s.press_region(regions, place, at, held, is_current, shown_hour) } else { .Nothing }
     }
     // A press on anything but the name ends the writing of it.
@@ -125,16 +166,21 @@ fn State.press(mut s: State, hit: Hit, at: Option<[f32; 2]>, held: map.windows.h
     done
 }
 priv fn act_of(spot: map.windows.host.Region, held: map.windows.host.Modifiers) -> Option<map.windows.host.Act> { match spot.press { .Some(press) => .Some(press.with(held)), .None => .None } }
-priv fn State.turn_design(mut s: State, is_next: bool) {
-    if s.seen.is_draft || s.versions.is_empty() { return }
-    s.versions[0].step(is_next)
-    s.restore()
-}
 priv fn State.design(mut s: State, act: map.windows.host.Act, is_current: bool, shown_hour: i32) -> Pressed {
     if s.versions.is_empty() || s.is_committing || !is_current { return .Nothing }
     match act {
-        .Duplicate => {
+        .Duplicate | .BeginDesign { .. } => {
             if s.seen.is_draft { return .Nothing }
+            if act is .BeginDesign { name, edit } {
+                // Reset still restores the selection from Versions. A new design has no paid units.
+                if s.kind is .Division && edit == map.windows.division.empty_design() { s.seen.saved_edit = .None }
+                s.seen.design_name = .Some(name.clone())
+                s.seen.sub_view = .Some(edit.clone())
+                s.seen.name_caret = .None
+                s.name_before = .None
+                s.seen.scroll.clear()
+                s.is_committing = true
+            }
             s.seen.is_draft = true
             s.preview = .None
             s.change()
@@ -156,18 +202,22 @@ priv fn State.press_region(mut s: State, regions: [map.windows.host.Region], pla
     let .Some(act) = act_of(regions[place], held) else { return .Nothing }
     match act {
         .Close => .Close
+        .Order => .Nothing
         .OpenOrganisation(id) => .Organisation(id)
         .Rename => {
-            if !s.seen.is_draft || s.seen.name_caret is .Some(_) { return .Nothing }
-            s.name_before = s.seen.design_name.clone()
-            let name = s.seen.design_name.clone() ?? (regions[place].label.clone() ?? "")
-            s.seen.name_caret = .Some(name.char_count())
-            s.seen.design_name = .Some(name)
-            s.change()
-            .Changed
+            if s.versions.is_empty() || s.is_committing || !is_current { return .Nothing }
+            let before = s.changes
+            if !s.is_typing() { s.begin_name(regions[place].label ?? "") }
+            if at is .Some(point) && name_caret(regions[place], point) is .Some(caret) {
+                s.editor[0].press(caret, held.shift)
+                s.edited_name(.Nothing)
+            }
+            if before == s.changes { .Nothing } else { .Changed }
         }
+        .Preset(text) => if s.kind is .Designer && !s.is_committing && is_current { .Preset(text.clone()) } else { .Nothing }
+        .OpenSaved(key) => if s.is_committing || !is_current { .Nothing } else { .OpenSaved(key) }
         .OpenTemplate(id) => if s.seen.is_draft || s.is_committing { .Nothing } else { .Retarget(facts.land.TemplateShown { template: id, hour: shown_hour, stats: [] }.subject()) }
-        .Duplicate | .Save | .Reset => s.design(act, is_current, shown_hour)
+        .Duplicate | .BeginDesign { .. } | .Save | .Reset => s.design(act, is_current, shown_hour)
         .Show(text) => if s.show(text) { .Changed } else { .Nothing }
     }
 }
@@ -181,7 +231,15 @@ priv fn State.show(mut s: State, text: str) -> bool {
     true
 }
 /// Where the shown state leads back to, before Escape closes the window.
-fn State.back(mut s: State, told: map.windows.host.Told) -> bool { match told.back { .Some(act) => match act { .Show(text) => s.show(text), _ => false }, .None => false } }
+fn State.back(mut s: State, told: map.windows.host.Told) -> bool {
+    if s.seen.presets.kind is .Some(_) {
+        s.seen.presets.back()
+        s.pending_import = .None
+        s.change()
+        return true
+    }
+    match told.back { .Some(act) => match act { .Show(text) => s.show(text), _ => false }, .None => false }
+}
 
 // Lists
 
@@ -271,92 +329,104 @@ fn State.look_at(mut s: State, regions: [map.windows.host.Region], over: Option<
 
 // The name of a draft
 
-fn State.is_typing(s: State) -> bool { s.seen.name_caret is .Some(_) }
-/// Ends the writing. A name of blanks, or `is_given_up`, brings back the one from before.
-priv fn State.end_name(mut s: State, is_given_up: bool) {
-    if s.seen.name_caret is .None { return }
+/// Choose the closest letter boundary on the clicked line. A tie goes left.
+priv fn name_caret(spot: map.windows.host.Region, point: [f32; 2]) -> Option<u64> {
+    let .Some(press) = spot.press else { return .None }
+    let stops: [[i32; 2]] = press.carets
+    if stops.is_empty() { return .None }
+    let (x, y) = (point[0] - spot.rect[0], point[1] - spot.rect[1])
+    .Some(map.gui.files.nearest_stop(stops, x, y))
+}
+
+priv fn State.writing(s: State) -> Option<str> {
+    if !s.seen.presets.dialog.is_empty() { .Some(s.seen.presets.dialog[0].text.clone()) }
+    else { s.seen.design_name.clone() }
+}
+priv fn State.write_name(mut s: State, text: str) {
+    if !s.seen.presets.dialog.is_empty() { s.seen.presets.dialog[0].text = text.clone() }
+    else { s.seen.design_name = .Some(text.clone()) }
+}
+fn State.is_typing(s: State) -> bool { !s.editor.is_empty() }
+fn State.begin_name(mut s: State, label: str) {
+    s.name_before = s.writing()
+    let name = s.name_before.clone() ?? label.clone()
+    s.editor = [ui.field.Field.new(name)]
+    s.seen.name_caret = .Some(s.editor[0].caret)
+    s.write_name(name)
+    s.change()
+}
+fn State.clear_editor(mut s: State) {
+    s.editor.clear()
     s.seen.name_caret = .None
-    let is_blank = if s.seen.design_name is .Some(name) { game.text.trim(name).is_empty() } else { true }
+    s.seen.name_anchor = .None
+    s.name_before = .None
+}
+/// Ends the writing. A name of blanks, or a cancelled edit, brings back the one from before.
+priv fn State.end_name(mut s: State, is_given_up: bool) {
+    if !s.is_typing() { return }
     let before = std.mem.replace(mut s.name_before, .None)
-    if is_given_up || is_blank { s.seen.design_name = before }
+    s.clear_editor()
+    if !s.seen.presets.dialog.is_empty() {
+        if is_given_up { s.write_name(before ?? "") }
+    } else if is_given_up || game.text.trim(s.seen.design_name ?? "").is_empty() { s.seen.design_name = before }
     s.change()
 }
-/// The byte at which a letter begins, or the end of the text.
-priv fn byte_of(text: str, letter: u64) -> u64 {
-    let (at, left) = (0u64, letter)
-    while left > 0 && at < text.len() {
-        at += 1
-        // The other bytes of a letter begin with the bits 10.
-        while at < text.len() && text.byte(at) & 0xc0 == 0x80 { at += 1 }
-        left -= 1
+/// Keep the selection, composition and undo history in the active field. Only the text and selection endpoints travel to the renderer.
+priv fn State.edited_name(mut s: State, did: ui.field.Did) {
+    let changed = did is .Changed | .Cuts(_)
+    if changed {
+        let text = s.editor[0].text.clone()
+        s.write_name(text)
     }
-    at
+    let caret = s.editor[0].caret
+    let anchor: Option<u64> = if s.editor[0].anchor == caret { .None } else { .Some(s.editor[0].anchor) }
+    if changed || s.seen.name_caret != .Some(caret) || s.seen.name_anchor != anchor {
+        s.seen.name_caret = .Some(caret)
+        s.seen.name_anchor = anchor
+        s.change()
+    }
 }
-/// Takes the letters from one place up to another out of the name and puts others there.
-priv fn State.replace_letters(mut s: State, from: u64, to: u64, words: str) {
-    let name = s.seen.design_name.clone() ?? ""
-    s.seen.design_name = .Some("${name[..byte_of(name, from)]}$words${name[byte_of(name, to)..]}")
-    s.seen.name_caret = .Some(from + words.char_count())
-}
-/// Text typed or pasted into the name. False: no name is being written.
-fn State.type_text(mut s: State, text: str) -> bool {
-    let .Some(caret) = s.seen.name_caret else { return false }
+priv fn clean_text(text: str, multiline: bool) -> str {
     let words = ""
-    // Line ends and other signs that control something are left out.
-    for letter in text.chars() { if letter >= 32 && !(letter >= 127 && letter < 160) { std.text.push_char(mut words, letter) } }
-    let count = (s.seen.design_name.clone() ?? "").char_count()
-    let at = std.num.min(caret, count)
-    s.replace_letters(at, at, words)
-    s.change()
-    true
-}
-/// A key while the name is being written: it takes every one of them. False: no name is being written.
-fn State.name_key(mut s: State, key: window.input.Key, mods: window.input.Mods) -> bool {
-    let .Some(caret) = s.seen.name_caret else { return false }
-    let count = (s.seen.design_name.clone() ?? "").char_count()
-    let at = std.num.min(caret, count)
-    match key {
-        .Enter | .Escape | .Tab => {
-            s.end_name(key is .Escape)
-            return true
-        }
-        .Home => s.seen.name_caret = .Some(0)
-        .End => s.seen.name_caret = .Some(count)
-        .Left => s.seen.name_caret = .Some(at.saturating_sub(1))
-        .Right => s.seen.name_caret = .Some(std.num.min(at + 1, count))
-        .Backspace => {
-            if at == 0 { return true }
-            // With Ctrl everything before it goes.
-            s.replace_letters(if mods.ctrl { 0 } else { at - 1 }, at, "")
-        }
-        .Delete => {
-            if at >= count { return true }
-            s.replace_letters(at, at + 1, "")
-        }
-        _ => return true
+    for letter in text.chars() {
+        if multiline && letter == 10 || letter >= 32 && !(letter >= 127 && letter < 160) { std.text.push_char(mut words, letter) }
     }
-    s.change()
+    words
+}
+fn State.name_input(mut s: State, what: window.input.Event, now: f64) -> ui.field.Did {
+    if !s.is_typing() { return .Nothing }
+    let multiline = !s.seen.presets.dialog.is_empty() && s.seen.presets.dialog[0].task is .Note(_)
+    let event: window.input.Event = match what {
+        .Text(text) | .Paste(text) => .Text(clean_text(text, multiline))
+        .Composed(text) => .Composed(clean_text(text, multiline))
+        .Composing { text, active } => .Composing { text: clean_text(text, multiline), active }
+        _ => what.clone()
+    }
+    let did = s.editor[0].typed(event, now)
+    s.edited_name(did)
+    did
+}
+/// While writing, even an unbound key belongs to the field rather than the window.
+fn State.name_key(mut s: State, key: window.input.Key, mods: window.input.Mods, now: f64 = 0.0) -> bool {
+    if !s.is_typing() { return false }
+    if key is .Enter | .Escape | .Tab {
+        s.end_name(key is .Escape)
+        return true
+    }
+    // Without a selection Ctrl+Backspace removes everything before the caret in a designer.
+    let erase_prefix = key is .Backspace && mods.ctrl && s.editor[0].caret == s.editor[0].anchor
+    let action = if erase_prefix { window.input.Key.U } else { key }
+    let did = s.editor[0].key(action, mods, now)
+    s.edited_name(did)
     true
 }
 
 // The keyboard
 
 /// In which order the keyboard goes through a window. `own_close`: the app shows a button of its own to close it, because no window of the game is there.
-fn State.stops(s: State, regions: [map.windows.host.Region], own_close: bool, needs_button: bool) -> Vec<Hit> {
+fn control_stops(regions: [map.windows.host.Region], own_close: bool) -> Vec<Hit> {
     let out: Vec<Hit> = []
     if own_close { out.push(.Close) }
-    if !s.seen.is_draft && !s.versions.is_empty() && !s.versions[0].copies.is_empty() {
-        out.push(.PreviousDesign)
-        out.push(.NextDesign)
-    }
-    if needs_button { out.push(.DesignButton) }
     for at in 0..regions.len() { if can_act(regions[at]) && !(own_close && control_of(regions[at]) == .Some(.Close)) { out.push(.Region(at)) } }
     out
-}
-/// What the header of a designer says of the design. `is_edited`: it is not what was recorded or saved.
-fn State.origin(s: State, is_edited: bool) -> str {
-    if s.seen.is_draft { return "Custom · Draft" }
-    let selected = if s.versions.is_empty() { 0 } else { s.versions[0].selected }
-    if selected == 0 { return if is_edited { "Unsaved edits" } else { "Recorded" } }
-    if is_edited { "Custom $selected · Edited" } else { "Custom $selected" }
 }

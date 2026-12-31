@@ -1,0 +1,155 @@
+/// Rows that were put together for the hour before and are the same now. Putting one together costs a look into each of some thirty columns and its lists' memory, comparing its cells only the look.
+namespace map.cards.plans
+
+/// The rows of one table, by their keys, each beside the cells that it was made of.
+struct KeptTable<T> {
+    keys: Vec<record.file.Key>
+    cells: RowCells
+    rows: Vec<T>
+    /// The rows of this hour: where each stands among those before, none for one that has to be put together.
+    next_keys: Vec<record.file.Key>
+    next_cells: RowCells
+    from: Vec<Option<u64>>
+    /// The stretches that were asked for last, and at which place each began.
+    starts: Vec<(record.file.Key, u64)>
+    next_starts: Vec<(record.file.Key, u64)>
+}
+fn KeptTable.nothing<T>() -> KeptTable<T> { KeptTable { keys: [], cells: RowCells.nothing(), rows: [], next_keys: [], next_cells: RowCells.nothing(), from: [], starts: [], next_starts: [] } }
+
+/// All that some rows are put together from, column by column: of each cell what is known of it and its number. Of a value of bytes the number says where they lie in `bytes`.
+priv struct RowCells {
+    /// How many rows there are.
+    count: u64
+    states: Vec<record.file.State>
+    numbers: Vec<i64>
+    bytes: Vec<u8>
+}
+priv fn RowCells.nothing() -> RowCells { RowCells { count: 0, states: [], numbers: [], bytes: [] } }
+priv fn RowCells.clear(mut cells: RowCells) {
+    cells.count = 0
+    cells.states.clear()
+    cells.numbers.clear()
+    cells.bytes.clear()
+}
+priv fn RowCells.bytes_at(cells: RowCells, number: i64) -> [u8] from { cells } {
+    let from_ = number.to_u64() >> 32
+    cells.bytes.view_of()[from_..from_ + (number.to_u64() & 0xffff_ffff)]
+}
+/// Strikes out of `places`, which names for each row the same one in `other`, those of which this column has another cell there.
+priv fn RowCells.compare(cells: RowCells, column: u64, is_number: bool, other: RowCells, mut places: Vec<Option<u64>>) {
+    let (ours, theirs) = (column * cells.count, column * other.count)
+    for at in 0..places.len() {
+        let .Some(place) = places[at] else { continue }
+        if theirs + place >= other.states.len() {
+            places[at] = .None
+            continue
+        }
+        let state = cells.states[ours + at]
+        let (number, before) = (cells.numbers[ours + at], other.numbers[theirs + place])
+        let is_same = state == other.states[theirs + place] && (if is_number || state != .Value { number == before } else { cells.bytes_at(number) == other.bytes_at(before) })
+        if !is_same { places[at] = .None }
+    }
+}
+
+/// Looks at the rows whose keys lie in `stretches`, rising, and answers the keys of those that are others than before or new. `join` makes the list of the hour with them.
+fn KeptTable.sort_out<T>(mut kept: KeptTable<T>, hour: map.hour.Hour, wanted: record.derive.Wanted, stretches: [(record.file.Key, record.file.Key)]) -> Vec<(record.file.Key, record.file.Key)> fails { map.hour.Withheld } {
+    kept.next_keys.clear()
+    kept.next_cells.clear()
+    kept.from.clear()
+    let stale: Vec<(record.file.Key, record.file.Key)> = []
+    if !(hour.seen(wanted.table)? is .Complete | .Truncated { .. }) { return stale }
+    let table = hour.known(wanted.table)?
+    let .Some(rows) = table.rows() else { return stale }
+    let columns: Vec<(map.hour.Numbers, bool)> = []
+    let described = wanted.table.columns()
+    for at in 0..described.len() {
+        if wanted.mask >> at & 1 == 1 { columns.push((table.cells(record.file.Column { table: .Recorded(wanted.table.id()), field: .Value(at.to_u16()) })?, described[at].kind.is_number())) }
+    }
+    let (before, known): (u64, u64) = (0, 0)
+    let picked: Vec<u32> = []
+    kept.next_starts.clear()
+    for (first, last) in stretches {
+        while known < kept.starts.len() && kept.starts[known].0 < first { known += 1 }
+        let place = map.reads.first_place_near(rows, first, if known < kept.starts.len() && kept.starts[known].0 == first { kept.starts[known].1 } else { std.u64.MAX })
+        kept.next_starts.push((first, place))
+        while place < rows.len() {
+            let row = rows.by_key(place)
+            let key = rows.key(row)
+            if key > last { break }
+            place += 1
+            if !table.holds(row) { continue }
+            while before < kept.keys.len() && kept.keys[before] < key { before += 1 }
+            kept.from.push(if before < kept.keys.len() && kept.keys[before] == key { .Some(before) } else { Option<u64>.None })
+            kept.next_keys.push(key)
+            picked.push(row.to_u32())
+        }
+    }
+    let room: Vec<u8> = []
+    kept.next_cells.count = picked.len()
+    for at in 0..columns.len() {
+        columns[at].0.copy_out(picked, columns[at].1, mut kept.next_cells.states, mut kept.next_cells.numbers, mut kept.next_cells.bytes, mut room)
+        kept.next_cells.compare(at, columns[at].1, kept.cells, mut kept.from)
+    }
+    for at in 0..kept.from.len() { if kept.from[at] is .None { stale.push((kept.next_keys[at], kept.next_keys[at])) } }
+    let starts = std.mem.replace(mut kept.next_starts, [])
+    kept.next_starts = std.mem.replace(mut kept.starts, starts)
+    stale
+}
+/// The rows of the hour, given those that `sort_out` asked for. Without all of them the table counts as one that has none, as in a frame. Give the rows back with `keep` when nobody reads them any more.
+fn KeptTable.join<T>(mut kept: KeptTable<T>, move made: Vec<T>) -> Vec<T> {
+    let missing: u64 = 0
+    for from_ in kept.from { if from_ is .None { missing += 1 } }
+    if made.len() != missing {
+        kept.next_keys.clear()
+        kept.next_cells.clear()
+        kept.from.clear()
+        return []
+    }
+    // Until `keep` gives rows back there are none, whatever becomes of the hour meanwhile.
+    kept.keys.clear()
+    kept.cells.clear()
+    let (old, fresh): (Vec<Option<T>>, Vec<Option<T>>) = ([], [])
+    for row in move std.mem.replace(mut kept.rows, []) { old.push(.Some(row)) }
+    for row in move made { fresh.push(.Some(row)) }
+    let (out, next): (Vec<T>, u64) = ([], 0)
+    for at in 0..kept.from.len() {
+        let own: Option<T> = .None
+        if kept.from[at] is .Some(place) { own = std.mem.replace(mut old[place], .None) } else {
+            own = std.mem.replace(mut fresh[next], .None)
+            next += 1
+        }
+        if move own is .Some(row) { out.push(row) }
+    }
+    out
+}
+fn KeptTable.keep<T>(mut kept: KeptTable<T>, move rows: Vec<T>) {
+    kept.keys = std.mem.replace(mut kept.next_keys, [])
+    let cells = std.mem.replace(mut kept.next_cells, RowCells.nothing())
+    kept.next_cells = std.mem.replace(mut kept.cells, cells)
+    kept.next_cells.clear()
+    kept.rows = rows
+    if kept.rows.len() == kept.keys.len() { return }
+    kept.keys.clear()
+    kept.cells.clear()
+    kept.rows.clear()
+}
+
+/// The five tables of `PlanRows`.
+struct KeptPlanRows {
+    orders: KeptTable<record.tables.domains.land.ArmyOrderRow>
+    plans: KeptTable<record.tables.domains.land.ArmyOrderPlanRow>
+    groups: KeptTable<record.tables.domains.land.OrdersGroupRow>
+    roots: KeptTable<record.tables.domains.land.OrdersGroupPlanRow>
+    fronts: KeptTable<record.tables.domains.land.FrontRow>
+    pairs: map.reads.RowPairs
+}
+fn KeptPlanRows.nothing() -> KeptPlanRows { KeptPlanRows { orders: KeptTable.nothing(), plans: KeptTable.nothing(), groups: KeptTable.nothing(), roots: KeptTable.nothing(), fronts: KeptTable.nothing(), pairs: map.reads.RowPairs.nothing() } }
+/// Nobody reads the rows of the hour any more.
+fn KeptPlanRows.keep(mut kept: KeptPlanRows, move rows: PlanRows) {
+    let PlanRows { orders, plans, groups, roots, fronts, .. } = move rows
+    kept.orders.keep(move orders)
+    kept.plans.keep(move plans)
+    kept.groups.keep(move groups)
+    kept.roots.keep(move roots)
+    kept.fronts.keep(move fronts)
+}

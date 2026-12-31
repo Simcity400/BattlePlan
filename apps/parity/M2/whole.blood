@@ -59,7 +59,9 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own, moment)
-    while memory.next() is .Some(step) {
+    // What pages take is measured without the memory.
+    let needs_memory = !bench.args.any({ word => word == "hours" || word == "columns" || word == "groups" || word == "costs" || word == "without" })
+    while needs_memory && memory.next() is .Some(step) {
         let news = memory.read(on, step)
         if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
     }

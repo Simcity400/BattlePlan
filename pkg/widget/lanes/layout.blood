@@ -87,6 +87,7 @@ priv struct LevelMotion { entering: Vec<str>, arrived: Vec<str>, grow: Option<dr
 /// `rules`: how far a click may go, in the look of this layout.
 pub struct Layout {
     priv work: Work
+    held: widget.core.HeldColumns
     priv frame: draw.marks.Stamp
     priv rules: draw.style.FrameStyle
     priv whole_legend: widget.heat.Legend
@@ -148,7 +149,7 @@ priv fn wanted_name(names: [str], has_flags: bool, cx: widget.core.Cx) -> f32 ne
 }
 /// The heights of all rows together, without the gap behind the last.
 priv fn rows_extent(lanes: u64, sections: u64, row: f32, section: f32, gap: f32) -> f32 { size_of(lanes.to_f32() * (row + gap) + sections.to_f32() * section - gap) }
-priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.Legend, readings: [Reading], cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met } {
+priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.Legend, readings: [Reading], floor: widget.core.HeldColumns, cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.heat_lanes
     let f = cx.styles.frame
     let row = cx.styles.legend.row_height
@@ -164,7 +165,7 @@ priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.Legend, 
     if !is_tiny {
         value_width = now_width
         for reading in readings { value_width = value_width.max(cx.fit_joined(reading.text, .Data, most).width) }
-        value_width = value_width.min(most).ceil()
+        value_width = value_width.min(most).ceil().max(floor.others)
     }
     let head = if is_stacked || !(at is .Top) { 0.0 } else { now_width + st.pad }
     let plot_area = body
@@ -189,7 +190,7 @@ priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.Legend, 
         let room = plot_area.width() - value_width - st.pad - st.pad
         let is_all_flags = has_flags && count > 0 && !own.lanes.any({ lane => !lane.is_section && !is_flag(lane) })
         let can_open = if own.spec.drill is .Some(drill) { !drill.parts.is_empty() } else { false }
-        let wanted = wanted_name(names, has_flags, cx) + (if can_open { cx.drill_cue_width() } else { 0.0 })
+        let wanted = (wanted_name(names, has_flags, cx) + (if can_open { cx.drill_cue_width() } else { 0.0 })).max(floor.names)
         let is_named = !is_all_flags || cx.names && wanted.ceil() <= room - f.named_time_plot_least
         name_width = widget.core.label_beside(room, if is_named { wanted } else { st.flag_w + st.flag_gap + st.remove_size + st.pad }, f.time_plot_least)
     }
@@ -234,9 +235,16 @@ priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.Legend, 
 priv fn day_begun(hour: i32) -> i32 { if game.time.game_date(hour) is .Some(date) { hour - date.hour.to_i32() + 1 } else { hour } }
 
 /// The lanes in the order they are shown, without the one that is held in the hand.
-priv fn shown_order(own: Lanes, state: State) -> Vec<u64> {
+priv fn shown_order(own: Lanes, state: State, work: Work, floor: widget.core.HeldColumns) -> Vec<u64> {
     let order = [i for i in 0..own.lanes.len()]
-    let .Some(keys) = state.order else { return order }
+    let .Some(keys) = state.order else {
+        if !floor.is_on() || own.lanes.any({ lane => lane.is_section }) { return order }
+        // Those that are new stand behind the others.
+        let places: Map<u64, u64> = Map.new()
+        for at in 0..state.stood.len() { let _ = places.insert(state.stood[at], at) }
+        order.sort_by_key({ i => places.lookup(work.keys[i].place.bits) ?? std.u64.MAX })
+        return order
+    }
     let placed: Vec<u64> = []
     for key in keys { if own.position(key) is .Some(i) { placed.push(i) } }
     if placed.len() == order.len() { placed } else { order }
@@ -557,14 +565,16 @@ priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move e
     let legend = legend_of(own, work.census, work.dealt, cx)
     legend.is_open = state.is_legend_open
     let is_opened = own.is_opened()
-    let g = geometry(own, room.rect, legend, work.readings, cx)
+    let floor = state.columns.going_on(state.time, room.rect.width(), cx)
+    let g = geometry(own, room.rect, legend, work.readings, floor, cx)
     // The axis begins with the quarter in which something is said for the first time, and has whole days.
     if work.census.first is .Some(first) { if value.date.quarter_of(first) is .Some(quarter) { if quarter > own.spec.start && quarter <= own.hour { g.start = quarter } } }
     g.start = day_begun(g.start)
     g.end = day_begun(std.num.max(g.end, g.start)).saturating_add(game.time.HOURS_PER_DAY - 1)
     if is_opened { g.viewport = g.viewport.min(g.extent) }
 
-    let base = shown_order(own, state)
+    let columns = widget.core.HeldColumns.of(if g.is_stacked { 0.0 } else { g.name_x1 - g.body.x0 }, if g.values is .Some(ends) { ends.1 - ends.0 } else { 0.0 }, .None, floor, state.time, room.rect.width(), cx)
+    let base = shown_order(own, state, work, floor)
     let tops = tops_of(own, base, g)
     let starts = [tops[i].0 for i in base]
     let scroll = (widget.core.Track.of(starts, g.extent, g.viewport)).held(room.list.scroll.at())
@@ -583,7 +593,7 @@ priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move e
     old.is_known = old.is_there && old.geo == .Some(g.clone()) && old.census == .Some(work.census.clone()) && is_same_said(old.spec, own.spec)
     let l = Layout {
         work, frame, rules: cx.styles.frame.clone(), whole_legend: legend.clone(), scroll, window, tops, starts, order, legend, keys: widget.heat.LegendPlaced.new(), ticks: [], grid: [], chip: .None, now, hover: .None, hover_chip: .None, bridges, is_empty: false, visible: [], detail: .None, level
-        playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, is_opened, geo: g, list: room.list.clone()
+        playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, is_opened, geo: g, list: room.list.clone(), held: columns
     }
     lay_hour(own, state, mut l, cx)
     l.visible = std.mem.replace(mut old.visible, [])

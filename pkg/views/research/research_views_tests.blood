@@ -166,3 +166,72 @@ test "a project's runs stand together with projects that have none" {
     let own: Vec<Stretch<ProjectRead>> = reads.get_cloned(run.lane) ?? []
     assert own.len() == 1 && own[0].of.reading.progress == 40 && own[0].of.hour == .Some(200) && own[0].last == 1_000
 }
+
+priv fn technologies_model(recording: record.file.Recording, hour: i32, naming: u64, progress_units: i64, move older: Option<widget.table.Model>) -> (widget.table.Model, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let at = record.file.RunHour { run: 0, hour }
+    let spans: Vec<facts.kit.Span> = []
+    for t in 1i64..21 {
+        let start = 100 + (t.to_i32() - 1) * 10
+        spans.push(worked(0, t, start, .Some(start + 7)))
+        spans.push(ended(0, t, start, start + 8, COMPLETED, true))
+    }
+    spans.push(worked(1, 21, 350, .None))
+    let slots = facts.kit.Answer.new(at, facts.all.Dataset.ResearchSlots.decimals())
+    slots.keys.push(facts.kit.RowKey { high: 1, low: 1 })
+    for col in 0..slots.figures.len() {
+        let v: i64 = if col == facts.research.SLOT_PROGRESS { progress_units } else { 0 }
+        slots.push(col, .Known(v))
+    }
+    for _ in 0..4 { slots.ids.push(.Nothing) }
+    let folders = facts.kit.Answer.new(at, facts.all.Dataset.ResearchFolders.decimals())
+    let techs = facts.kit.Answer.new(at, facts.all.Dataset.Technologies.decimals())
+    for t in 1u64..22 {
+        techs.keys.push(facts.kit.RowKey { high: 0, low: t })
+        techs.ids.push(techs.word("tech_$t"))
+        techs.ids.push(.Number(t))
+        techs.ids.push(.Number(t))
+    }
+    let rows = facts.shared.TenureRows { spans: [facts.shared.TenureSpan { slot: 1, tag: 0, first: 0, last: 1_000 }], tags: [std.bytes.of_str("GER")] }
+    let tenures = facts.shared.Tenures.over([facts.shared.TenureStretch { first: 0, last: 1_000, rows }])
+    let kept = record.hour.Kept.nothing()
+    let none: Vec<facts.all.Found> = []
+    let world = views.shared.World.nobody()
+    let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 100, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: naming } }
+    let work = views.shared.Work.nothing()
+    work.answers = facts.all.Answers.made_of([(.ResearchSlots, slots), (.ResearchFolders, folders), (.Technologies, techs)])
+    work.answers.with_spans(.ResearchHistory, hour, facts.kit.Spans { spans, gaps: [], reasons: [] })
+    let places = facts.all.Places { rows: [0, 1, 2], spans: [0] }
+    let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    chosen.insert(views.shared.COUNTRY.clone(), .Country(.Some("GER")))
+    let options = views.shared.Options.of(ResearchView.Technologies.sheet(), chosen) catch { _ => { assert false; return (widget.table.Model.empty(), 0) } }
+    let before: Option<views.shared.Made> = .None
+    if move older is .Some(model) {
+        let empty = views.shared.made(on, mut work, places, options, .None, { mut _ => .Ok(.Blocked(value.body.Blocked.not_recorded("nothing"))) }) catch { _ => { assert false; return (model, 0) } }
+        before = .Some(empty.with_spares([model]))
+        for given in mut work.answers.of { given.answer.version += 1 }
+        for given in mut work.answers.spans { given.version += 1 }
+    }
+    let alloc_before = std.perf.heap_allocs()
+    let made = views.shared.made(on, mut work, places, options, before, { mut own => try ResearchView.Technologies.make(options, on, mut own) }) catch { _ => { assert false; return (widget.table.Model.empty(), 0) } }
+    let allocs = std.perf.heap_allocs() - alloc_before
+    match std.mem.replace(mut made.picture, .Blocked(value.body.Blocked.not_recorded(""))) {
+        .Table(held) => (std.Box.take(mut held), allocs)
+        _ => { assert false; (widget.table.Model.empty(), allocs) }
+    }
+}
+test "technologies keeps unchanged completed rows across playback hours" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let (first, _) = technologies_model(recording, 400, 1, 25_000, .None)
+        assert first.lends_rows() && first.rows.len() == 21
+        let (cold, allocs_cold) = technologies_model(recording, 401, 1, 50_000, .None)
+        let (warm, allocs_warm) = technologies_model(recording, 401, 1, 50_000, .Some(first))
+        assert warm.rows.len() == cold.rows.len() && allocs_warm < allocs_cold
+        for i in 0..cold.rows.len() { assert warm.rows[i].key == cold.rows[i].key && warm.rows[i].cells == cold.rows[i].cells }
+    }
+}

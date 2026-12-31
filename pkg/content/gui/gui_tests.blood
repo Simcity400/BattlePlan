@@ -41,7 +41,7 @@ test "how the game finds an element: by kind and name, the first of a name, larg
     // The last window of a name takes it.
     assert gui.template("made") is .Some(last) && last.children.is_empty() && gui.template("nothing") is .None && !gui.text_box_named("text")
     let guis = Guis.new([("a.gui", read(content.gui.sample_words(), WINDOWS)), ("b.gui", read(content.gui.sample_words(), "guiTypes = { containerWindowType = { name = other iconType = { name = i } } }"))])
-    assert guis.template("OTHER") is .Some(over) && over.children.len() == 1 && named(guis.template("nothing")) == "none"
+    assert guis.template("OTHER") is .Some(over) && over.children.len() == 1 && guis.template("nothing") is .None
 }
 test "orientations by name and by number" {
     assert Orientation.from_value(4) is .Some(own) && own.name() == "center" && Orientation.from_value(9) is .None && Orientation.from_value(-1) is .None
@@ -197,4 +197,28 @@ test "sprites are joined without a copy of any, however alike their names are" {
     let spent = std.perf.heap_allocs() - before
     assert spent < 100
     assert all.names().len() == 500 && all.sprite_file(b"GFX_goal_generic_1007") == .Some("b.gfx")
+}
+test "of sprites with one name the last file counts, and is the one that is taken out" {
+    let text: str = "spriteTypes = {"
+    for at in 0u64..400 { text.push(" spriteType = { name = \"GFX_idea_industrial_concern_$at\" textureFile = \"gfx/interface/ideas/idea_industrial_concern_$at.dds\" noOfFrames = 2 effectFile = \"gfx/FX/buttonstate.lua\" }") }
+    text.push(" }")
+    let nobody: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let f1 = content.gui.native.sprites.read(content.gui.sample_words(), text, nobody)
+    let f2 = content.gui.native.sprites.read(content.gui.sample_words(), text, nobody)
+    let all = content.gui.native.resources.Registry.from_files([("a.gfx", f1), ("b.gfx", f2)])
+    assert all.names().len() == 400
+    assert all.sprite_file(b"GFX_idea_industrial_concern_42") == .Some("b.gfx")
+    assert all.sprite(b"GFX_idea_industrial_concern_42") is .Some(own) && own.kind.plain() is .Some(plain) && plain.frames == 2
+}
+test "of windows with one name the last counts, whatever its letters, and they can be laid out for another size" {
+    let body: str = "guiTypes = {"
+    for at in 0u64..80 {
+        body.push(" containerWindowType = { name = \"panel_window_$at\" size = { width = 400 height = 300 } iconType = { name = \"bg_$at\" spriteType = \"GFX_panel_bg_$at\" } buttonType = { name = \"btn_$at\" quadTextureSprite = \"GFX_panel_btn_$at\" pdx_tooltip = \"TT_$at\" } }")
+    }
+    body.push(" windowType = { name = \"above\" size = { x = 30 y = 40 } background = GFX_back } windowType = { name = \"wide\" parent = above position = { x = 7 y = 8 } size = { x = max_resolution y = 9 } } }")
+    let g1 = read(content.gui.sample_words(), body)
+    let g2 = read(content.gui.sample_words(), body)
+    let guis = Guis.new([("a.gui", g1), ("b.gui", g2)])
+    assert guis.template("PANEL_WINDOW_17") is .Some(own) && own.children.len() == 2
+    assert guis.template("nothing") is .None
 }

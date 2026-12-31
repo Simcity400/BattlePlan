@@ -114,6 +114,7 @@ pub fn MembershipCache.has_orders(mut cache: MembershipCache, seeds: [DivisionSe
     MembershipSignals.prepare(seeds.len())
     if cache.knows_all(seeds) { return cache.answers.clone() }
     cache.asked.clear()
+    cache.answers.clear()
     cache.follow(seeds)
     loop {
         let quiet = stamp(MembershipSignals.quiet())

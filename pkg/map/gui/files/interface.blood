@@ -14,6 +14,16 @@ pub struct Interface {
     /// What a person should hear about the files.
     pub warnings: Vec<str>
 }
+/// For a second owner. What lies in a mapped file is not copied.
+pub fn Interface.twin(own: Interface) -> Interface needs { sys.files.Native } {
+    Interface {
+        registry: own.registry.twin(),
+        recorded: if own.recorded is .Some(below) { .Some(below.twin()) } else { .None },
+        windows: own.windows.twin(),
+        sees: own.sees,
+        warnings: own.warnings.clone()
+    }
+}
 /// The windows for one size of the interface: a few files say how they look on a small screen.
 @derive(content.kept.Keep)
 pub struct Windows {
@@ -25,6 +35,22 @@ pub struct Windows {
     text_boxes: std.BTreeSet<Vec<u8>>
     /// The windows that drop-downs open. They lie in other windows but are laid out by themselves, so each has a number behind those of the names.
     opened: Vec<Opened>
+    opened_names: Vec<Vec<u8>>
+}
+/// For a second owner. What lies in a mapped file is not copied.
+pub fn Windows.twin(own: Windows) -> Windows needs { sys.files.Native } {
+    Windows {
+        viewport: own.viewport,
+        guis: own.guis.twin(),
+        names: own.names.clone(),
+        text_boxes: own.text_boxes.clone(),
+        opened: own.opened.clone(),
+        opened_names: own.opened_names.clone()
+    }
+}
+impl content.kept.InPlace for Windows {
+    fn lift(mut x: Self) -> content.kept.Held { x.guis.lift() }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.guis.lay(move held) }
 }
 /// A drop-down by its window and its place in there, as a `Spot` counts it.
 @derive(Copy, content.kept.Keep)
@@ -37,6 +63,28 @@ pub fn gui_viewport(size: [u32; 2], ui_scale: f32) -> [i32; 2] {
 }
 
 pub fn Interface.read(given: map.world.BasisGiven) -> Interface needs { content.Reading } fails { content.Failure } { Interface.read_for_map(given.layers, given.ask.opening.viewport, { stack, own => try map.gui.sprites.check_fonts(stack, own, given.ask.language, given.decode) })? }
+
+/// Keep the mapped sprite table for a window-only edit. Read the new
+/// windows with the same cache keys as at startup and propagate errors.
+pub fn Interface.relayout(own: Interface, given: map.world.BasisGiven) -> Interface needs { content.Reading } fails { content.Failure } {
+    let layers = given.layers.presentation()
+    let windows = Windows.for_map(layers, gui_viewport(given.ask.opening.viewport, 1.0))?
+    let next = Interface { windows, registry: own.registry.twin(), recorded: .None, sees: layers.sees, warnings: refused_lines(own.registry) }
+    map.gui.sprites.check_fonts(layers, next, given.ask.language, given.decode)?
+    next.note_shortcuts()
+    next
+}
+
+pub fn Interface.map_assets(own: Interface, texts: content.texts.localisation.Localisation) -> Assets {
+    let assets = Assets.new()
+    for name in MAP_WINDOWS { let _ = assets.add_window(own, texts, name) }
+    // Counters read their own windows, which aren't among those.
+    let counters = map.gui.sprites.Wanted.nothing()
+    map.counters.land.want_sprites(own, mut counters)
+    counters.sprites.for_each { name => let _ = assets.sprites.insert(name.clone()) }
+    if map.counters.land.counter_font(own) is .Some(font) { let _ = assets.fonts.insert(std.bytes.of_str(font)) }
+    assets
+}
 /// The map's interface, for a picture of a size. Visual mods show in it. If their files give none, or one that `check` refuses, the recorded
 /// ones do, windows and sprites together, and `layers.notes` say so.
 pub fn Interface.read_for_map(layers: content.layers.Layers, size: [u32; 2], check: (content.layers.Layers, Interface) -> Result<(), content.Failure>) -> Interface needs { content.Reading } fails { content.Failure } {
@@ -99,10 +147,10 @@ priv fn read_piece(layers: content.layers.Layers, viewport: [i32; 2], what: Aske
     }
 }
 /// From an earlier opening if the files are the same.
-priv fn sprites_of(layers: content.layers.Layers) -> content.gui.native.resources.Registry needs { content.Reading } fails { content.Failure } { layers.kept_joined("sprites", "2", { stack => try content.gui.native.resources.Registry.load_with_objects(stack) })? }
+priv fn sprites_of(layers: content.layers.Layers) -> content.gui.native.resources.Registry needs { content.Reading } fails { content.Failure } { layers.joined_in_place("sprites", "4", { stack => try content.gui.native.resources.Registry.load_with_objects(stack) })? }
 /// One line about all that the files of sprites and fonts hold and the game does not define, or none.
 priv fn refused_lines(registry: content.gui.native.resources.Registry) -> Vec<str> {
-    let lines = content.gui.native.sprites.refused_lines(registry.files)
+    let lines = registry.refused_lines()
     for font in registry.fonts.fonts() { for refusal in font.facts.refusals { lines.push("font ${refusal.text()}") } }
     if lines.is_empty() { return [] }
     ["Interface files: ${lines.len()} refusals of what the game does not define: ${std.text.join(lines, "; ")}."].to_vec()
@@ -145,7 +193,7 @@ pub fn WindowSet.get(set: WindowSet, original: Interface) -> view Interface from
 
 /// From an earlier opening if the files are the same, whatever size that one had.
 pub fn Windows.read(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } {
-    let own = layers.kept_joined("windows", "3", { stack => try Windows.made(stack, viewport) })?
+    let own = layers.joined_in_place("windows", "6", { stack => try Windows.made(stack, viewport) })?
     own.for_viewport(viewport) ?? own
 }
 priv fn Windows.made(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } { Windows.of(content.gui.native.read_layers_at(layers, .Some(viewport))?, viewport) }
@@ -154,8 +202,8 @@ priv fn Windows.for_viewport(own: Windows, viewport: [i32; 2]) -> Option<Windows
     if own.guis.fits_viewport(viewport) { return .None }
     let guis = own.guis.for_viewport(viewport)
     // A window can have other elements at another size, so its drop-downs are counted anew.
-    let opened = opened_of(guis, own.names)
-    .Some(Windows { viewport, guis, names: own.names.clone(), text_boxes: own.text_boxes.clone(), opened })
+    let (opened, opened_names) = opened_of(guis)
+    .Some(Windows { viewport, guis, names: own.names.clone(), text_boxes: own.text_boxes.clone(), opened, opened_names })
 }
 /// Required by the combat interface before a visual mod can supply any of the map's icons
 /// (viewer-combat/src/assets.rs, WINDOW_TEMPLATES). The individual windows still load on demand.
@@ -192,7 +240,7 @@ priv fn Interface.note_shortcuts(mut own: Interface) {
     for name in COMBAT_TEMPLATES { if own.guis().template(name) is .Some(root) { gather_shortcuts(root, mut icons) } }
     for name in MAP_TEMPLATES { if own.guis().template(name) is .Some(root) { gather_shortcuts(root, mut icons) } }
     icons.sprites.for_each { name =>
-        if own.registry.sprite(name) is .None { own.warnings.push("Combat UI: sprite ${lossy(name)} is unavailable (1 missing_sprite).") }
+        if !own.registry.has_sprite(name) { own.warnings.push("Combat UI: sprite ${lossy(name)} is unavailable (1 missing_sprite).") }
     }
 }
 
@@ -202,34 +250,27 @@ priv fn Windows.for_map(layers: content.layers.Layers, viewport: [i32; 2]) -> Wi
     for name in [NAVY_WINDOW, NAVAL_COMBAT_WINDOW] { if !(read.guis.template(name) is .Some(own) && own.kind is .Container) { fail content.Failure.invalid("no .gui file declares $name") } }
     if layers.shows_visual_mods() {
         for name in COMBAT_TEMPLATES {
-            if read.guis.template(name) is .None { fail content.Failure.invalid("Combat UI: no .gui file declares $name (1 missing_gui_type)") }
+            if !read.guis.has_template(name) { fail content.Failure.invalid("Combat UI: no .gui file declares $name (1 missing_gui_type)") }
         }
     }
     read
 }
 pub fn Windows.of(move guis: content.gui.native.Guis, viewport: [i32; 2]) -> Windows {
-    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    let text_boxes: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for (_, gui) in guis.files {
-        for own in gui.templates() {
-            let _ = names.insert(content.parser.lower(own.name_bytes()))
-            gather_text_boxes(own, mut text_boxes)
-        }
-    }
-    let sorted: Vec<Vec<u8>> = []
-    names.for_each { name => sorted.push(name.clone()) }
-    let opened = opened_of(guis, sorted)
-    Windows { viewport, guis, names: sorted, text_boxes, opened }
+    let sorted = guis.template_names()
+    let text_boxes = guis.text_boxes()
+    let (opened, opened_names) = opened_of(guis)
+    Windows { viewport, guis, names: sorted, text_boxes, opened, opened_names }
 }
-priv fn opened_of(guis: content.gui.native.Guis, names: [Vec<u8>]) -> Vec<Opened> {
+priv fn opened_of(guis: content.gui.native.Guis) -> (Vec<Opened>, Vec<Vec<u8>>) {
     let opened: Vec<Opened> = []
-    for at in 0..names.len() {
-        if guis.template(names[at]) is .Some(own) && has_drop_down(own) {
+    let opened_names: Vec<Vec<u8>> = []
+    guis.for_each_template { at, own =>
+        if has_drop_down(own) {
             let next: u32 = 0
-            gather_opened(own, at.to_u32(), mut next, mut opened)
+            gather_opened(own, at.to_u32(), mut next, mut opened, mut opened_names)
         }
     }
-    opened
+    (opened, opened_names)
 }
 priv fn has_drop_down(element: content.gui.native.Element) -> bool {
     if element.drop_down() is .Some(_) { return true }
@@ -237,18 +278,13 @@ priv fn has_drop_down(element: content.gui.native.Element) -> bool {
     false
 }
 /// In the order in which a window numbers its elements.
-priv fn gather_opened(element: content.gui.native.Element, window: u32, mut next: u32, mut out: Vec<Opened>) {
-    if element.drop_down() is .Some(own) && own.expanded_window is .Some(_) { out.push(Opened { window, at: next }) }
-    next += 1
-    for own in element.nested() { gather_opened(own, window, mut next, mut out) }
-}
-priv fn gather_text_boxes(element: content.gui.native.Element, mut out: std.BTreeSet<Vec<u8>>) {
-    if element.kind is .TextSprite { let _ = out.insert(element.name_bytes().to_vec()) }
-    for own in element.children { gather_text_boxes(own, mut out) }
-    if element.drop_down() is .Some(own) {
-        gather_text_boxes(own.inner.view(), mut out)
-        if own.expanded_window is .Some(window) { gather_text_boxes(window.view(), mut out) }
+priv fn gather_opened(element: content.gui.native.Element, window: u32, mut next: u32, mut out: Vec<Opened>, mut names: Vec<Vec<u8>>) {
+    if element.drop_down() is .Some(own) && own.expanded_window is .Some(exp) {
+        out.push(Opened { window, at: next })
+        names.push(exp.view().name_bytes().to_vec())
     }
+    next += 1
+    for own in element.nested() { gather_opened(own, window, mut next, mut out, mut names) }
 }
 
 /// The number of a window by its name in any case. The files' last declaration of a name counts.
@@ -272,19 +308,25 @@ pub fn Interface.opened_by(interface: Interface, drop_down: Spot) -> Option<u32>
     for at in 0..opened.len() { if opened[at].window == drop_down.window && opened[at].at == drop_down.at { return .Some((interface.windows.names.len() + at).to_u32()) } }
     .None
 }
+/// Another one for other windows of the files (`Guis.mark`).
+pub fn Interface.mark(interface: Interface) -> u64 { interface.windows.guis.mark() }
 /// How many windows have a name.
 pub fn Interface.len(interface: Interface) -> u64 { interface.windows.names.len() }
-pub fn Interface.name(interface: Interface, number: u32) -> [u8] from { interface } { if number.to_u64() < interface.windows.names.len() { interface.windows.names[number.to_u64()] } else { interface.window(number).name_bytes() } }
+pub fn Interface.name(interface: Interface, number: u32) -> [u8] from { interface } {
+    let named = interface.windows.names.len()
+    if number.to_u64() < named { interface.windows.names[number.to_u64()] } else { interface.windows.opened_names[number.to_u64() - named] }
+}
 /// A window as the files declare it.
-pub fn Interface.window(interface: Interface, number: u32) -> view content.gui.native.Element from { interface } {
+pub fn Interface.window(interface: Interface, number: u32) -> content.gui.native.Element {
     let named = interface.windows.names.len()
     if number.to_u64() < named { return interface.windows.named(number) }
     let own = interface.windows.opened[number.to_u64() - named]
     let left = own.at.to_u64()
-    let .Some(window) = opened_in(interface.windows.named(own.window), mut left) else { assert false }
-    window
+    let parent = interface.windows.named(own.window)
+    let .Some(window) = opened_in(parent, mut left) else { assert false }
+    window.to_owned()
 }
-priv fn Windows.named(windows: Windows, number: u32) -> view content.gui.native.Element from { windows } {
+priv fn Windows.named(windows: Windows, number: u32) -> content.gui.native.Element {
     let .Some(own) = windows.guis.template(windows.names[number.to_u64()]) else { assert false }
     own
 }

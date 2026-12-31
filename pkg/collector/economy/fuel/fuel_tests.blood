@@ -251,8 +251,10 @@ test "a fuel worker refuses a missing first country without listing the whole sh
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews,
               engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let withheld = collector.memory.Withheld.nothing()
-        let asked = Asked.capture(GAME, mut withheld)
-        assert asked.countries.is_empty() && asked.why == .Some("country pointer unreadable or outside country table")
+        let demand = Demand.new()
+        for picture in mut demand.pictures { picture.compare_by_reading() }
+        demand.capture(GAME, mut withheld)
+        assert demand.asked.countries.is_empty() && demand.asked.why == .Some("country pointer unreadable or outside country table")
     }
 }
 
@@ -303,28 +305,60 @@ priv fn hour(mut fuel: Fuel, move image: engine.memory.Image, hour: i32, stretch
     let times = collector.timing.TableTimes.new()
     let at = collector.projection.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
     provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        fuel.each_picture({ mut picture => picture.compare_by_reading() })
         fuel.read(at, [], about(true), mut times)
         let told = fuel.tell(at, stretch, mut times)
+        fuel.each_picture({ mut picture => picture.settled() })
         fuel.settled()
         told
     }
 }
-test "the stocks are told at 17 o'clock with who asked and who got something, and the rest falls with them" {
+test "fuel capacity can change between the daily readings" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
         let fuel = Fuel.new()
-        let stretch = collector.projection.Stretch.from_hour(1, 1)
-        assert hour(mut fuel, world(0).image(), 16, stretch).countries == .NotRead
-        let read = hour(mut fuel, world(0).image(), 17, stretch)
-        assert read.countries is .Whole(rows) && rows.len() == 1 && rows[0].country == 3 && rows[0].current_raw == 500 && rows[0].country_instance == .Value(.Some(21)) && rows[0].demand is .Value(asked) && !asked.army_reason.is_empty()
-        assert read.countries is .Whole(rows) && rows[0].award_day is .Value(day) && day.reason == std.bytes.of_str("fuel applied window lacks 24 consecutive updates of this country identity")
-        assert read.consumers is .Whole(rows) && rows.len() == 3 && read.demand is .Whole(_) && read.recipients == .Whole([])
-        let broken = world(0)
-        broken.put_64(STATUS + 0xe0, 0)
-        let lost = hour(mut fuel, broken.image(), 41, stretch)
-        assert lost.countries == .Unavailable("fuel status country mismatch") && lost.demand == .Unavailable("fuel status country mismatch") && lost.recipients == .Unavailable("fuel status country mismatch")
+        let stretch = collector.projection.Stretch.from_hour(1, 17)
+        let made = world(0)
+        made.put_64(STATUS + 0x10, 28901376000)
+        assert hour(mut fuel, made.image(), 17, stretch).countries is .Whole(_)
+        made.put_64(STATUS + 0x10, 28852224000)
+        let next = hour(mut fuel, made.image(), 18, stretch)
+        assert next.countries is .Changed { rows, .. } && rows.len() == 1 && rows[0].maximum_raw == 28852224000
     }
 }
 
+test "the stocks are told with who asked and who got something, and the rest falls with them" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        let fuel = Fuel.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let read = hour(mut fuel, world(0).image(), 16, stretch)
+        assert read.countries is .Whole(rows) && rows.len() == 1 && rows[0].country == 3 && rows[0].current_raw == 500 && rows[0].country_instance == .Value(.Some(21)) && rows[0].demand is .Value(asked) && !asked.army_reason.is_empty()
+        assert read.countries is .Whole(rows) && rows[0].award_day is .Value(day) && day.reason == std.bytes.of_str(NO_SAMPLE)
+        assert read.consumers is .Whole(rows) && rows.len() == 3 && read.demand is .Whole(_) && read.recipients == .Whole([])
+        let next = hour(mut fuel, world(0).image(), 17, stretch)
+        assert next.countries is .Changed { rows, .. } && rows[0].award_day is .Value(day) && day.reason == std.bytes.of_str("fuel applied window lacks 24 consecutive updates of this country identity")
+        assert next.consumers == .Same { on: 16 } && next.demand == .Same { on: 16 } && next.recipients == .Same { on: 16 }
+        let broken = world(0)
+        broken.put_64(STATUS + 0xe0, 0)
+        let lost = hour(mut fuel, broken.image(), 18, stretch)
+        assert lost.countries == .Unavailable("fuel status country mismatch") && lost.demand == .Unavailable("fuel status country mismatch") && lost.recipients == .Unavailable("fuel status country mismatch")
+        assert hour(mut fuel, world(0).image(), 19, stretch).countries is .Whole(_)
+    }
+}
+
+test "who got fuel can't be had on a build whose air bases aren't known, and the recording says so" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        let (fuel, times) = (Fuel.new(), collector.timing.TableTimes.new())
+        let at = collector.projection.At { game: GAME, world: 1, hour: 16, look: 1, is_forced: false }
+        provide { engine.memory.Memory.Recorded(world(0).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(engine.parts.AirBase.VTABLE_RVA) }), engine.memory.Known.Nothing } {
+            fuel.each_picture({ mut picture => picture.compare_by_reading() })
+            fuel.read(at, [], about(true), mut times)
+            let _ = fuel.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)
+            assert [one.0 for one in fuel.withheld.told()] == [record.tables.Table.FuelAwardRecipients]
+            fuel.each_picture({ mut picture => picture.settled() })
+            fuel.settled()
+        }
+    }
+}
 test "a turn that began in an earlier recording ends without a word, and the next one on its thread is whole" {
     provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected(), engine.memory.Memory.Recorded(world(10).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         for is_seen_ending in [true, false] {

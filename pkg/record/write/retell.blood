@@ -5,8 +5,6 @@ namespace record.write
 pub struct Retold {
     /// Changes up to this hour only move the cells on.
     priv after: i32
-    /// Whether they move the opening cells too: then it is as if the epoch had opened at that hour.
-    priv moves_opening: bool
     /// Whether the first epoch was opened. One that follows it goes on from the same cells.
     priv is_open: bool
     /// The cells that the epoch opens with.
@@ -28,11 +26,8 @@ pub struct Retold {
 /// Keeps the changes after `hour`. An hour before the epoch keeps all of them.
 pub fn Retold.after(kind: record.file.ColumnKind, hour: i32) -> Retold {
     let nothing = record.file.Plane.with_capacity(kind, 0)
-    Retold { after: hour, moves_opening: false, is_open: false, opening: nothing.clone(), now: nothing, hours: [], rows: [], states: [], steps: [], has_edits: kind == .Bytes, ends: [], heap: std.bytes.Bytes.new(), refused: .None }
+    Retold { after: hour, is_open: false, opening: nothing.clone(), now: nothing, hours: [], rows: [], states: [], steps: [], has_edits: kind == .Bytes, ends: [], heap: std.bytes.Bytes.new(), refused: .None }
 }
-
-/// Keeps the changes after `hour`, and as the opening the cells as they are then.
-pub fn Retold.opening_at(kind: record.file.ColumnKind, hour: i32) -> Retold { Retold { moves_opening: true, ..Retold.after(kind, hour) } }
 
 /// Room is made for no more changes than this at first, whatever a file says of their number.
 priv const MOST_EXPECTED: u64 = 1_048_576
@@ -63,7 +58,7 @@ priv fn Retold.hear(mut told: Retold, row: u64, hour: i32, cell: Cell) {
         if told.has_edits {
             if told.heap.len() > std.u32.MAX.to_u64() { told.refused = .Some(record.file.damaged("an epoch", "edits exceed 4 GiB")) } else { told.ends.push(told.heap.len().to_u32()) }
         }
-    } else if told.moves_opening && (try put_cell(mut told.opening, row, cell)) is .Err(why) { told.refused = .Some(why) }
+    }
     if (try put_cell(mut told.now, row, cell)) is .Err(why) { told.refused = .Some(why) }
 }
 

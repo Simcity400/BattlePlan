@@ -1,0 +1,168 @@
+/// Edits to the player's own folders. The settings keep the list separately from copies of a recorded variant.
+namespace game.presets
+
+@derive(Copy, Eq, game.json.Serde)
+pub struct Item { pub folder: u64, pub index: u64 }
+
+@derive(Eq, game.json.Serde)
+pub enum Task {
+    Save(Design)
+    Rename(u64)
+    Move(Item)
+    Note(Item)
+    Delete(Item)
+}
+
+@derive(Eq, game.json.Serde)
+pub enum Command {
+    Browse(Kind)
+    Save(Kind, Design)
+    Back
+    Toggle(str)
+    Ask(Task)
+    Expand
+    Choose(str)
+    Overwrite
+    Confirm
+    Load(Item, str)
+    Export(Option<Item>)
+    Import
+}
+
+/// The native save and change-folder dialogs both accept a new name or a folder from the list.
+@derive(Eq)
+pub struct Dialog {
+    pub task: Task
+    pub text: str = ""
+    pub choice: str = ""
+    pub is_open: bool = false
+    pub overwrite: Option<Item> = .None
+    pub replaces: bool = false
+}
+pub fn Dialog.destination(own: Dialog) -> str {
+    if own.text.is_empty() { own.choice.clone() } else { own.text.clone() }
+}
+pub fn locate(folders: [Folder], kind: Kind, item: Item) -> Option<view Design> from { folders } {
+    if item.folder >= folders.len() || folders[item.folder].kind != kind { return .None }
+    folders[item.folder].designs.get_view(item.index)
+}
+pub fn dialog(folders: [Folder], kind: Kind, task: Task, loaded: Option<Item> = .None) -> Option<Dialog> {
+    let own = Dialog { task: task.clone() }
+    match task {
+        .Save(_) => if loaded is .Some(item) && locate(folders, kind, item) is .Some(_) {
+            own.overwrite = .Some(item)
+            own.choice = folders[item.folder].name.clone()
+        }
+        .Rename(at) => {
+            if at >= folders.len() || folders[at].kind != kind || folders[at].name.is_empty() { return .None }
+            own.text = folders[at].name.clone()
+        }
+        .Move(item) => {
+            let _ = locate(folders, kind, item)?
+            own.choice = folders[item.folder].name.clone()
+        }
+        .Note(item) => { own.text = locate(folders, kind, item)?.note.clone() }
+        .Delete(item) => { let _ = locate(folders, kind, item)? }
+    }
+    .Some(own)
+}
+
+/// The game adds the sizes of every collection before importing a design.
+pub const LIMIT: u64 = 10000
+pub fn count(folders: [Folder]) -> u64 {
+    let total: u64 = 0
+    for folder in folders { total += folder.designs.len() }
+    total
+}
+/// Moving to an existing folder joins it. Removing a folder leaves every design in the unaffiliated list.
+priv fn rename(mut folders: Vec<Folder>, at: u64, name: str) {
+    let kind = folders[at].kind
+    if name == folders[at].name { return }
+    if !name.is_empty() && !std.slice.any(folders, { f => f.kind == kind && f.name == name }) {
+        folders[at].name = name.clone()
+        return
+    }
+    let .Ok(removed) = try folders.remove(at) else { return }
+    for design in move removed.designs { add(mut folders, kind, name, move design) }
+}
+pub fn Dialog.apply(own: Dialog, kind: Kind, mut folders: Vec<Folder>) -> bool {
+    let to = own.destination()
+    match own.task {
+        .Save(design) => {
+            let next = design.clone()
+            if own.replaces && own.overwrite is .Some(item) {
+                if locate(folders, kind, item) is .None { return false }
+                // The designer edits the build. Only the note dialog edits the local note.
+                next.note = folders[item.folder].designs[item.index].note.clone()
+                if folders[item.folder].name == to {
+                    folders[item.folder].designs[item.index] = move next
+                    return true
+                }
+                let _ = try folders[item.folder].designs.remove(item.index)
+            } else if count(folders) >= LIMIT { return false }
+            add(mut folders, kind, to, move next)
+        }
+        .Rename(at) => {
+            if at >= folders.len() || folders[at].kind != kind || folders[at].name.is_empty() { return false }
+            rename(mut folders, at, to)
+        }
+        .Move(item) => {
+            if locate(folders, kind, item) is .None { return false }
+            if folders[item.folder].name == to { return true }
+            let .Ok(design) = try folders[item.folder].designs.remove(item.index) else { return false }
+            add(mut folders, kind, to, design)
+        }
+        .Note(item) => {
+            if locate(folders, kind, item) is .None { return false }
+            folders[item.folder].designs[item.index].note = own.text.clone()
+        }
+        .Delete(item) => {
+            if locate(folders, kind, item) is .None { return false }
+            let _ = try folders[item.folder].designs.remove(item.index)
+        }
+    }
+    true
+}
+
+@derive(Eq)
+pub struct Imported {
+    pub valid: bool
+    pub accepted: Vec<(str, str)> = []
+    pub incompatible: Vec<str> = []
+    pub other: Vec<str> = []
+    pub excess: u64 = 0
+}
+pub fn paste(mut folders: Vec<Folder>, kind: Kind, text: str, words: Words, accepts: (Kind, Design) -> bool) -> Imported {
+    let .Some(incoming) = from_clipboard(text, words) else { return Imported { valid: false } }
+    let result = Imported { valid: true }
+    let room = LIMIT.saturating_sub(count(folders))
+    for folder in incoming {
+        for design in folder.designs {
+            if folder.kind != kind { result.other.push(design.name.clone()) }
+            else if !accepts(kind, design) { result.incompatible.push(design.name.clone()) }
+            else if result.accepted.len() >= room { result.excess += 1 }
+            else {
+                result.accepted.push((design.name.clone(), design.equipment.clone()))
+                add(mut folders, kind, folder.name, design.clone())
+            }
+        }
+    }
+    result
+}
+
+/// What is open above a designer. The saved designs themselves stay with the hour's inputs.
+@derive(Eq)
+pub struct Panel {
+    pub kind: Option<Kind> = .None
+    pub browsing: bool = false
+    pub loaded: Option<Item> = .None
+    pub selected: Vec<str> = []
+    pub dialog: Vec<Dialog> = []
+    pub report: Option<Imported> = .None
+}
+pub fn Panel.back(mut panel: Panel) {
+    if panel.report is .Some(_) { panel.report = .None }
+    else if !panel.dialog.is_empty() && panel.dialog[0].is_open { panel.dialog[0].is_open = false }
+    else if !panel.dialog.is_empty() && panel.browsing { panel.dialog.clear() }
+    else { panel = Panel {} }
+}

@@ -31,12 +31,31 @@ pub struct Trace {
     priv numbers: Vec<i64>
     priv next: Vec<u8>
     priv refused: Option<Refused>
+    /// Whether the cells of the next epoch get their numbers behind those of the ones before, so that they can be compared.
+    pub keeps_cells: bool = false
 }
 
 pub fn Trace.new() -> Trace { Trace.over(0, 0) }
 
 /// An empty one for these hours, for whoever tells it the cells himself, as a `Watcher` is told them.
 pub fn Trace.over(first: i32, last: i32) -> Trace { Trace { kind: .Number, first, last, cells: CellBook.new(), start: [], runs: [], changes: [], count: 0, now: [], numbers: [], next: [], refused: .None } }
+
+/// One that is given its cells and its changes. The `runs` are in the order of their rows, and no row has two.
+pub fn Trace.given(kind: ColumnKind, first: i32, last: i32, move cells: CellBook, move start: Vec<u32>, move runs: Vec<RowRun>, move changes: Vec<u64>) -> Trace {
+    let rows = if runs.is_empty() { start.len() } else { std.num.max(start.len(), runs[runs.len() - 1].row.to_u64() + 1) }
+    let count = changes.len()
+    Trace { kind, cells: move cells, start: move start, runs: move runs, changes: move changes, count, now: Vec.filled(rows, 0u32), ..Trace.over(first, last) }
+}
+
+/// Reads an epoch that lies in one section, for whoever has just made it.
+pub fn Trace.read(mut trace: Trace, raw: [u8], entry: EpochEntry) fails { Refused } {
+    let part = whole_part(entry)
+    trace.begin(.Number, entry)
+    if (try trace.walk_whole(raw, entry, part, EVERY_CHUNK)) is .Ok(_) { return }
+    trace.begin(.Number, entry)
+    let _ = open_whole(raw, entry, part, entry.last, EVERY_CHUNK, mut trace)?
+    if trace.refused is .Some(refused) { fail refused.clone() }
+}
 
 /// The changes, run by run: the hours after the first one in the upper half, the number of the new cell in the lower.
 @inline
@@ -55,7 +74,7 @@ fn Trace.restart(mut trace: Trace, first: i32, last: i32) {
     trace.kind = .Number
     trace.first = first
     trace.last = last
-    trace.cells.clear()
+    if !trace.keeps_cells { trace.cells.clear() }
     trace.start.clear()
     trace.runs.clear()
     trace.count = 0
@@ -236,6 +255,20 @@ pub fn Walker.tell<W: Watcher>(mut walker: Walker, on: Container, place: EpochPl
     tell_all(on, place, wanted, walker.opened, mut walker.later, mut walker.unpacker, mut watcher)?
 }
 
+/// The cells of the epoch at one hour of it, without its trace: whoever asks for no other hour is spared all changes behind it, and those of a page before it.
+pub fn Walker.at(mut walker: Walker, on: Container, place: EpochPlace, hour: i32, wanted: Chunks) -> Plane needs { Reading } fails { Refused } {
+    check_parts(place.entry, place.parts)?
+    let is_new = walker.opened.open(on, place.parts[0].section.extent, mut walker.unpacker)?
+    if is_new { walker.shared = .None }
+    let nobody = Unwatched {}
+    let plane = open_epoch(walker.opened.raw(), place.entry, place.parts[0], hour, wanted, mut walker.events, mut nobody)?
+    for part in parts_due(place.parts, hour)[1..] {
+        let _read = walker.later.open(on, part.section.extent, mut walker.unpacker)?
+        plane.replay_part(own_bytes(walker.later.raw(), part.section)?, place.entry, part, hour, wanted, mut nobody)?
+    }
+    plane
+}
+
 /// Goes through the decoder for one hour, up to the epoch's last one.
 priv fn tell_all<W: Watcher>(on: Container, place: EpochPlace, wanted: Chunks, first: Opened, mut later: Opened, mut unpacker: Unpacker, mut watcher: W) needs { Reading } fails { Refused } {
     let events = SharedEvents.nothing()
@@ -250,7 +283,7 @@ priv fn tell_all<W: Watcher>(on: Container, place: EpochPlace, wanted: Chunks, f
 priv fn Walker.walk_quickly(mut walker: Walker, on: Container, place: EpochPlace, wanted: Chunks) needs { Reading } fails { Refused } {
     let part = place.parts[0]
     walker.trace.begin(.Number, place.entry)
-    if part.section.slot is .Some(slot) && SectionKind.of(walker.opened.raw())? == .Bundle {
+    if part.section.slot is .Some(slot) && !place.entry.is_page() && SectionKind.of(walker.opened.raw())? == .Bundle {
         if walker.shared is .None { walker.shared = .Some(SharedChanges.read(walker.opened.raw())?) }
         let .Some(shared) = std.mem.replace(mut walker.shared, .None) else { return }
         let done = try walker.trace.walk_bundled(shared, walker.opened.raw(), slot, place.entry, part, wanted)
@@ -263,7 +296,56 @@ priv fn Walker.walk_quickly(mut walker: Walker, on: Container, place: EpochPlace
     }
 }
 
+/// An epoch that lies as a page. Its codes stand for the trace's cells, so each value is looked for once and not at every change.
+priv fn Trace.walk_page(mut trace: Trace, raw: [u8], entry: EpochEntry, part: EpochPart, wanted: Chunks) fails { Refused } {
+    check_page(raw, entry, part)?
+    // As in `open_paged` the page may have more rows than are wanted.
+    let rows = std.num.max(record.page.rows_of(raw)?, entry.keys.to_u64())
+    let behind = if wanted.to == std.u64.MAX { rows } else { std.num.min(rows, wanted.to * CHUNK) }
+    if wanted.from > 0 { fail damaged(EPOCH, "is asked for from the middle on") }
+    let room = record.page.Room.new()
+    let heard = record.page.hear(raw, entry.first, entry.last, rows, mut room)?
+    let own: view record.page.Opened = heard.last
+    trace.kind = own.kind
+    let cells: Vec<u32> = Vec.filled(own.states.len(), std.u32.MAX)
+    let begun = std.num.min(own.keys, behind)
+    trace.start = Vec.filled(begun, 0u32)
+    // The cells get their numbers in the order in which they come.
+    for place in 0..own.places.len() {
+        let row = own.places[place].to_u64()
+        if row >= begun { continue }
+        let cell = trace.cell_of(own, heard.start[place].to_u64(), mut cells)?
+        trace.start[row] = cell
+    }
+    trace.open()
+    trace.make_room(heard.moves.len())
+    for place in 0..own.places.len() {
+        let moves = heard.moves_of(place)
+        let row = own.places[place]
+        if moves.is_empty() || row.to_u64() >= behind { continue }
+        trace.reach(row.to_u64())
+        let cell: u32 = 0
+        for change in moves {
+            cell = trace.cell_of(own, change.code.to_u64(), mut cells)?
+            trace.changes[trace.count] = change.hour.to_u64() << 32 | cell.to_u64()
+            trace.count += 1
+        }
+        trace.now[row.to_u64()] = cell
+        trace.runs.push(RowRun { row, changes: moves.len().to_u32() })
+    }
+}
+@inline
+priv fn Trace.cell_of(mut trace: Trace, own: record.page.Opened, code: u64, mut cells: Vec<u32>) -> u32 fails { Refused } {
+    if cells[code] != std.u32.MAX { return cells[code] }
+    let text: Vec<u8> = []
+    let state = own.states[code]
+    let cell = if state != .Value { trace.cells.empty(state, own.numbers[code]) } else if own.kind == .Bytes { trace.cells.text(own.bytes(code, mut text))? } else { trace.cells.value(own.numbers[code]) }
+    cells[code] = cell
+    cell
+}
+
 priv fn Trace.walk_whole(mut trace: Trace, raw: [u8], entry: EpochEntry, part: EpochPart, wanted: Chunks) fails { Refused } {
+    if lies_as_page(raw, entry)? { return trace.walk_page(raw[1..], entry, part, wanted)? }
     let c = open_section(.Epoch, raw)?
     let kind = read_kind(mut c, EPOCH)?
     let first = c.hour()?

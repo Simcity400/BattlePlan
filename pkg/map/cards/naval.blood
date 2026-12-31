@@ -490,7 +490,7 @@ fn Desk.management_lines(desk: Desk, members: [u64], mut out: map.base.Tooltip) 
 }
 priv fn Desk.repair_policy(desk: Desk, mode: i32) -> str fails { content.Refused } {
     let key = "NAVY_REPAIR_POLICY_$mode"
-    if desk.texts().get(key) is .None { fail refused("Naval repair policy label $key is unavailable") }
+    if !desk.texts().defines(key) { fail refused("Naval repair policy label $key is unavailable") }
     "${desk.say(key, [])?}\n"
 }
 priv fn Desk.switch_line(desk: Desk, key: str, name: str, on: bool) -> str fails { content.Refused } { desk.say(key, [(name.clone(), .Text(desk.say(if on { "ENABLED" } else { "DISABLED" }, [])?))])? }

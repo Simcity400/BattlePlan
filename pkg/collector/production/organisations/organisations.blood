@@ -1,13 +1,13 @@
 /// The military industrial organisations: `IndustrialOrganisations`, `IndustrialOrganisationHistory`, `IndustrialOrganisationDetails` and `IndustrialOrganisationPolicies`.
 /// Rust: `industrial_organisations.rs` of `collector-production-daily`.
 ///
-/// **What it costs a frame.** Due once a day, at 8; else `read` and `tell` look at the clock and return. There are 3,000 organisations in 1936 and 15,000 in 1942, and of nearly all of them nothing is another one than the day before. So each is a piece of a kept picture beside the list
-/// (`collector.raw.Picture.beside`), by its address: who it is, the designs it has built, its state and what it works on. The walk copies (copying.blood); the readers of `pkg/engine` go over the copy once the gate is open, and only over one that differs.
+/// There are 3,000 organisations in 1936 and 15,000 in 1942. The pass compares each by address every hour.
+/// The walk copies (copying.blood). The readers of `pkg/engine` go over a changed copy once the gate is open.
 ///
 /// **Who vouches for what isn't in the piece.** For the traits, queues and policies of an organisation `world_inputs.ORGANISATION_ROSTERS`, for the names and scores of a country's policies `world_inputs.ORGANISATION_POLICIES`, for its variables and flags the two watches that `read` is given. What one of
 /// them has touched is read behind the closed gate.
 ///
-/// The policies of a country are a piece as well. The countries and where their organisations lie are read every day. A slot is always in the same share, and each share has a picture, so the readers' crew shares all of it (reading.blood). An organisation is found again by its address, so that a new one doesn't make all behind it be read.
+/// The policies of a country and the owner's modifiers are separate pieces. A slot is always in the same share.
 namespace collector.production.organisations
 
 pub struct OrganisationTables {
@@ -47,16 +47,12 @@ pub fn Organisations.forget(mut organisations: Organisations) {
     organisations.policies.forget()
 }
 
-priv const DUE: record.tables.Table = .IndustrialOrganisations
-
 /// Behind the closed gate. `variables` and `flags` are K7's watches of whatever a script writes: a store of variables and one of flags, each by its address (Rust: `EmbeddedCertificates`). `Market.look`
 /// is given the first one as well. One that is blind vouches for nobody, and that part of every organisation is read.
 pub fn Organisations.read(mut organisations: Organisations, at: collector.projection.At, variables: collector.timing.Watch, flags: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
-    organisations.went = .None
-    if !DUE.should_walk(at.hour, at.is_forced) { return }
     let nobody = collector.memory.Withheld.nothing()
     // Without a list of the countries the first slot says why.
-    let count = std.num.max(nobody.reading(DUE, { => collector.production.slot_count(at.game) }), 2).to_u64()
+    let count = std.num.max(nobody.reading(.IndustrialOrganisations, { => collector.production.slot_count(at.game) }), 2).to_u64()
     let jobs: Vec<Job> = Vec.with_capacity(collector.production.SHARES)
     let shares = std.mem.take(mut organisations.shares)
     for share in move shares { jobs.push(Job { share: move share, world: at.game, count, look: at.look, is_forced: at.is_forced, variables, flags }) }
@@ -99,11 +95,11 @@ priv fn Organisations.tell_policies(mut organisations: Organisations, moment: co
     let all: Vec<(u32, u32)> = []
     for i in 0..shares.len() { for place in 0..shares[i].countries.len() { if shares[i].countries[place].id != 0 { all.push((i.to_u32(), place.to_u32())) } } }
     let outcome: engine.memory.Outcome = if why is .Some(reason) { .Unavailable(reason.clone()) } else { .Rows(all.len()) }
-    let told = organisations.policies.tell_noted(moment, outcome, all, { one, mut record => note_policies(policies_at(shares, one), mut record) }, { one => policies_row(policies_at(shares, one)) })
+    let told = organisations.policies.tell_noted(moment, outcome, all, { one, mut record => note_policies(policies_at(shares, one), mut record) }, { one => shares[one.0.to_u64()].countries[one.1.to_u64()].policies.row.clone() })
     organisations.shares = move shares
     told
 }
-priv fn policies_at(shares: [Share], one: (u32, u32)) -> view game.values.industrial_organisations.CountryPolicies from { shares } {
+priv fn policies_at(shares: [Share], one: (u32, u32)) -> view record.tables.domains.economy.IndustrialOrganisationPoliciesRow from { shares } {
     shares[one.0.to_u64()].countries[one.1.to_u64()].policies.row
 }
 
@@ -172,16 +168,21 @@ fn details_row(row: engine.production.IndustrialOrganisationDetailsRow) -> recor
 }
 
 @derive(Copy, Eq)
-struct PoliciesNote { cost_modifier_raw: Option<i64> }
-priv fn note_policies(row: game.values.industrial_organisations.CountryPolicies, mut record: collector.projection.Record) -> (uint.U128, Option<PoliciesNote>) {
+struct PoliciesNote {
+    cost_modifier_raw: record.rows.Recorded<Option<i64>>
+    size_cost_modifier_raw: record.rows.Recorded<Option<i64>>
+    funds_gain_modifier_raw: record.rows.Recorded<Option<i64>>
+    cooldown_modifier_raw: record.rows.Recorded<Option<i64>>
+}
+priv fn note_policies(row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, mut record: collector.projection.Record) -> (uint.U128, Option<PoliciesNote>) {
     record.number(row.policies.len())
     for policy in row.policies {
         record.ids([policy.token, policy.cost.to_u32(), policy.days.to_u32(), policy.country])
         record.text(policy.name)
         record.number(policy.cached_score_raw.to_u64())
     }
-    (uint.U128.from_u64(row.country.to_u64()), .Some(PoliciesNote { cost_modifier_raw: row.cost_modifier_raw }))
-}
-priv fn policies_row(row: game.values.industrial_organisations.CountryPolicies) -> record.tables.domains.economy.IndustrialOrganisationPoliciesRow {
-    record.tables.domains.economy.IndustrialOrganisationPoliciesRow { country: row.country, policies: row.policies.clone(), cost_modifier_raw: .Value(row.cost_modifier_raw) }
+    (uint.U128.from_u64(row.country.to_u64()), .Some(PoliciesNote {
+        cost_modifier_raw: row.cost_modifier_raw, size_cost_modifier_raw: row.size_cost_modifier_raw, funds_gain_modifier_raw: row.funds_gain_modifier_raw
+        cooldown_modifier_raw: row.cooldown_modifier_raw
+    }))
 }

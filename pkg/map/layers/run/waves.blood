@@ -131,7 +131,7 @@ priv fn needed_for(options: MapOptions, camera: Heights, limits: Limits) -> Vec<
     needed
 }
 /// The layers of `LayerSet.of`.
-fn layers_shown(options: MapOptions, camera: Heights, limits: Limits) -> Vec<Layer> {
+pub fn layers_shown(options: MapOptions, camera: Heights, limits: Limits) -> Vec<Layer> {
     let needed = needed_for(options, camera, limits)
     [Layer.of(at) for at in 0..LAYER_COUNT if needed[at]]
 }

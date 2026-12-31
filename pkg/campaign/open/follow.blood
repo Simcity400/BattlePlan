@@ -10,6 +10,7 @@ namespace campaign.open
 pub struct Known {
     pub path: str
     pub revision: record.file.RevisionPlace
+    pub session_facts: Option<(u32, record.file.Extent)>
     pages: record.file.PagesLink
     pub damaged_roots: u64
     /// Empty when it was opened for questions alone.
@@ -27,12 +28,13 @@ pub struct Known {
     orders: Vec<OrdersHeld>
 }
 /// In a frame: some microseconds. Ask again after `take` and `change_to`.
-pub fn Campaign.known(campaign: Campaign) -> Known {
+pub fn Campaign.known(own: Campaign) -> Known {
     Known {
-        path: campaign.recording.container.path.clone(), revision: campaign.recording.container.revision(), pages: campaign.pages.link, damaged_roots: campaign.recording.container.damaged_roots
-        campaign: campaign.campaign_id(), joins: campaign.joins.clone(), runs: seen_runs(campaign.recording), swept: campaign.swept.clone()
-        lines: [line.id for line in campaign.lines], made: [dataset for dataset in campaign.wants.every() if campaign.is_ready(dataset)]
-        columns: campaign.shelf.rows.clone(), wants: campaign.wants.clone(), renewed: campaign.renewed, has_tenures: campaign.has_tenures, orders: campaign.orders.clone()
+        path: own.recording.container.path.clone(), revision: own.recording.container.revision(), pages: own.pages.link, damaged_roots: own.recording.container.damaged_roots
+        session_facts: campaign.content.session_facts(own.recording)
+        campaign: own.campaign_id(), joins: own.joins.clone(), runs: seen_runs(own.recording), swept: own.swept.clone()
+        lines: [line.id for line in own.lines], made: [dataset for dataset in own.wants.every() if own.is_ready(dataset)]
+        columns: own.shelf.rows.clone(), wants: own.wants.clone(), renewed: own.renewed, has_tenures: own.has_tenures, orders: own.orders.clone()
     }
 }
 /// All that the pages want or wanted last, each once.
@@ -136,7 +138,7 @@ priv fn Campaign.same_orders(newer: Campaign, orders: [OrdersHeld], runs: Vec<u3
     for held in orders {
         let .Some(at) = newer.lines.find_index({ line => line.id == held.line }) else { continue }
         if !newer.lines[at].stretches.all({ stretch => runs.contains(stretch.run) }) { continue }
-        if campaign.content.packets_of(newer.recording, newer.lines[at], newer.told[0].records.records.controls) == held.packets { same.push(held) }
+        if campaign.content.packets_of(newer.recording, newer.lines[at], newer.told[0].packets) == held.packets { same.push(held) }
     }
     same
 }
@@ -224,6 +226,7 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     campaign.coming.clear()
     // The user may have gone to another page or history meanwhile.
     campaign.wants.line = old.wants.line
+    if !campaign.lines.is_empty() { let shown_line = campaign.lines[campaign.first_line()].id; campaign.histories_over.retain { own => own.line == shown_line } }
     campaign.wants.around = old.wants.around
     campaign.wants.holds_playback = old.wants.holds_playback
     campaign.wants.shown = old.wants.shown.clone()

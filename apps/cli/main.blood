@@ -5,12 +5,13 @@ namespace battleplan_cli
 struct Failed { message: str }
 
 @derive(Copy)
-priv enum Command { Inspect, Sizes }
+priv enum Command { Inspect, Sizes, Check }
 
 priv fn Command.words(command: Command) -> str {
     match command {
         .Inspect => "dev inspect"
         .Sizes => "dev sizes"
+        .Check => "dev check"
     }
 }
 
@@ -25,7 +26,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     }
 }
 
-/// The two offline readers also work in a build without the tray application.
+/// Offline readers also work in a build without the tray application.
 fn offline(command: Command, options: Vec<str>) -> u8 needs { record.file.Reading, std.sys.Stdio, std.tasks.Tasks } {
     let (out, status) = try { (run(command, options)?, 0u8) } catch { Failed { message } => (failure_line(command, message), 1u8) }
     std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
@@ -36,6 +37,14 @@ priv fn run(command: Command, options: Vec<str>) -> std.bytes.Bytes needs { reco
     let out = match command {
         .Inspect => inspect(options)?
         .Sizes => sizes(options)?
+        .Check => {
+            if options.len() != 1 { fail Failed { message: "battleplan-cli dev check <campaign.battleplan>" } }
+            let checked = record.file.check_recording(options[0], { => true }) catch { refused => fail Failed { message: refused.text() } }
+            let .Some(hours) = checked else { fail Failed { message: "Recording check stopped." } }
+            let text = std.bytes.Bytes.new()
+            text.push_str("${record.file.check_result(hours)}\n")
+            text
+        }
     }
     out.push_str("{\"command\":\"${command.words()}\",\"ok\":true,\"result\":{\"exitCode\":0},\"schemaVersion\":4,\"unstable\":true}\n")
     out

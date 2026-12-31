@@ -73,6 +73,21 @@ test "a stop is heard by a job that hasn't begun yet, by one that has, and by no
         assert before == [.Some(true), .Some(true), .None] && is_heard && after == [.None, .None, .Some(true)] && ended is .None
     }
 }
+test "switching the simulator off stops a running fight and allows a new one after opting in again" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        host.has_begun(token(1), .Fights(std.sync.Shared.new_atomic<bool>(false)))
+        let .Some(running) = move host.stop_of_fight(token(1)) else { assert false; return host.close() }
+        let gone = host.disable(token(2))
+        gone.release()
+        let stopped = running.with { own => own.load(std.sync.Ordering.Acquire) }
+        std.sync.Shared.release_atomic(move running)
+        host.has_begun(token(3), .Fights(std.sync.Shared.new_atomic<bool>(false)))
+        let ready = is_going(host, 3)
+        host.close()
+        assert stopped && ready == .Some(true)
+    }
+}
 test "a new reading stops all that runs, and so does the end of the app, after which nothing begins" {
     provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
         let host = Host.new()

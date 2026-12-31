@@ -110,45 +110,62 @@ pub struct Roster {
     pub clones: std.BTreeMap<str, str>
 }
 
+/// For a second owner. What lies in a mapped file is not copied.
+pub fn Roster.twin(own: Roster) -> Roster needs { sys.files.Native } {
+    Roster { descriptors: own.descriptors.twin(), lights: own.lights.clone(), logged: own.logged.clone(), unreadable: own.unreadable.clone(), unreadable_names: own.unreadable_names.clone(), clones: own.clones.clone() }
+}
+impl content.kept.InPlace for Roster {
+    fn lift(mut x: Self) -> content.kept.Held { x.descriptors.packed_entities.lift() }
+    fn lay(mut x: Self, move held: content.kept.Held) { x.descriptors.packed_entities.lay(move held) }
+}
+
 @derive(content.kept.Keep)
 pub struct RosterDescriptors {
     pub meshes: std.BTreeMap<str, MeshDefinition>
     pub animations: std.BTreeMap<str, AnimationDefinition>
-    /// Sorted by name.
-    priv entities: Vec<EntityDefinition>
+    /// Sorted entity names concatenated in one flat string.
+    priv entity_names: str
+    /// End byte offset of each entity name in `entity_names`.
+    priv entity_name_ends: Vec<u32>
+    /// The `EntityDefinition`s, sorted, parallel to `entity_name_ends`.
+    priv packed_entities: content.kept.Rows
     /// For each entity the entities attached to it, inherited ones too.
     priv attachments: Map<str, Vec<str>>
 }
 
+/// For a second owner. What lies in a mapped file is not copied.
+pub fn RosterDescriptors.twin(own: RosterDescriptors) -> RosterDescriptors needs { sys.files.Native } {
+    RosterDescriptors { meshes: own.meshes.clone(), animations: own.animations.clone(), entity_names: own.entity_names.clone(), entity_name_ends: own.entity_name_ends.clone(), packed_entities: own.packed_entities.twin(), attachments: own.attachments.clone() }
+}
 /// Looks entities up, first among `aliases`, if there are any.
 @derive(Copy)
 pub struct DescriptorView {
     pub meshes: view std.BTreeMap<str, MeshDefinition>
     pub animations: view std.BTreeMap<str, AnimationDefinition>
-    priv entities: [EntityDefinition]
+    priv descriptors: view RosterDescriptors
     priv aliases: Option<view std.BTreeMap<str, EntityDefinition>>
 }
 
 /// An entity with everything it has from those it was cloned from.
 pub struct InheritedEntity {
-    pub mesh: Option<view str>
-    pub unbound_mesh: Option<view str>
+    pub mesh: Option<str>
+    pub unbound_mesh: Option<str>
     pub scale: Option<f32>
     pub cull_radius: Option<f32>
-    pub default_state: Option<view str>
-    pub attachments: Vec<view Attachment>
+    pub default_state: Option<str>
+    pub attachments: Vec<Attachment>
     /// By name, and those of one name as declared.
-    pub states: Vec<view EntityState>
+    pub states: Vec<EntityState>
     pub get_state_from_parent: Option<bool>
-    pub locators: std.BTreeMap<str, view Locator>
+    pub locators: std.BTreeMap<str, Locator>
     pub game_data: Option<Result<EntityGameData, str>>
-    pub sources: Vec<view Vec<u8>>
+    pub sources: Vec<Vec<u8>>
 }
 
 pub struct ResolvedEntity {
     pub definition: view MeshDefinition
     pub scale: f32
-    pub attachments: Vec<view Attachment>
+    pub attachments: Vec<Attachment>
     pub animation: Option<view AnimationDefinition>
 }
 @derive(Copy)
@@ -186,104 +203,127 @@ pub fn MeshDefinition.material(mesh_definition: MeshDefinition, shape: str, sub:
 pub fn Attachment.handle(attachment: Attachment) -> view str from { attachment } { if attachment.name.is_empty() { attachment.joint } else { attachment.name } }
 priv fn same_slot(held: Attachment, declared: Attachment) -> bool { held.name == declared.name && (!held.name.is_empty() || held.joint == declared.joint) }
 
+fn RosterDescriptors.pack_entities(mut descriptors: RosterDescriptors, definitions: [EntityDefinition]) {
+    let name_bytes: u64 = 0
+    for own in definitions { name_bytes += own.name.len() }
+    let names = std.bytes.Bytes.with_capacity(name_bytes)
+    let ends: Vec<u32> = Vec.with_capacity(definitions.len())
+    let builder = content.kept.RowsBuilder.new(definitions.len())
+    for own in definitions {
+        names.push_str(own.name)
+        ends.push(names.len().to_u32())
+        builder.push(own)
+    }
+    descriptors.entity_names = std.bytes.Bytes.into_str_lossy(move names)
+    descriptors.entity_name_ends = ends
+    descriptors.packed_entities = builder.finish([])
+}
+priv fn RosterDescriptors.entity_name_at(descriptors: RosterDescriptors, at: u64) -> view str from { descriptors } {
+    let start = if at == 0 { 0u64 } else { descriptors.entity_name_ends[at - 1].to_u64() }
+    descriptors.entity_names[start..descriptors.entity_name_ends[at].to_u64()]
+}
+priv fn RosterDescriptors.entity_place(descriptors: RosterDescriptors, name: str) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, descriptors.entity_name_ends.len())
+    while low < high {
+        let mid = (low + high) / 2
+        match std.bytes.cmp(descriptors.entity_name_at(mid), name) {
+            .Less => { low = mid + 1 }
+            .Greater => { high = mid }
+            .Equal => return .Some(mid)
+        }
+    }
+    .None
+}
+
 pub fn RosterDescriptors.lookup(descriptors: RosterDescriptors) -> DescriptorView from { descriptors } {
-    DescriptorView { meshes: descriptors.meshes, animations: descriptors.animations, entities: descriptors.entities, aliases: .None }
+    DescriptorView { meshes: descriptors.meshes, animations: descriptors.animations, descriptors, aliases: .None }
 }
 pub fn Roster.lookup(roster: Roster) -> DescriptorView from { roster } { roster.descriptors.lookup() }
 pub fn DescriptorView.with_aliases(descriptors: DescriptorView, aliases: std.BTreeMap<str, EntityDefinition>) -> DescriptorView from { descriptors, aliases } { DescriptorView { aliases: .Some(aliases), ..descriptors } }
 
-priv fn place(entities: [EntityDefinition], name: str) -> Option<u64> {
-    let at = std.slice.partition_point(entities, { own => own.name < name })
-    if at < entities.len() && entities[at].name == name { .Some(at) } else { .None }
+pub fn DescriptorView.entity(descriptors: DescriptorView, name: str) -> Option<EntityDefinition> {
+    if descriptors.aliases is .Some(aliases) && aliases.get_view(name) is .Some(own) { return .Some(own.to_owned()) }
+    if descriptors.descriptors.entity_place(name) is .Some(at) { .Some(descriptors.descriptors.packed_entities.take<EntityDefinition>(at)) } else { .None }
 }
-pub fn DescriptorView.entity(descriptors: DescriptorView, name: str) -> Option<view EntityDefinition> from { descriptors } {
-    if descriptors.aliases is .Some(aliases) && aliases.get_view(name) is .Some(own) { return .Some(own) }
-    if place(descriptors.entities, name) is .Some(at) { .Some(descriptors.entities[at]) } else { .None }
-}
-pub fn DescriptorView.has_entity(descriptors: DescriptorView, name: str) -> bool { descriptors.aliases is .Some(aliases) && aliases.contains(name) || place(descriptors.entities, name) is .Some(_) }
-pub fn DescriptorView.entity_count(descriptors: DescriptorView) -> u64 { descriptors.entities.len() + (if descriptors.aliases is .Some(aliases) { aliases.len() } else { 0 }) }
+pub fn DescriptorView.has_entity(descriptors: DescriptorView, name: str) -> bool { descriptors.aliases is .Some(aliases) && aliases.contains(name) || descriptors.descriptors.entity_place(name) is .Some(_) }
+pub fn DescriptorView.entity_count(descriptors: DescriptorView) -> u64 { descriptors.descriptors.entity_name_ends.len() + (if descriptors.aliases is .Some(aliases) { aliases.len() } else { 0 }) }
 /// Every entity, sorted by name; aliases are left out.
-pub fn DescriptorView.entities(descriptors: DescriptorView) -> [EntityDefinition] from { descriptors } { descriptors.entities }
+pub fn DescriptorView.entities(descriptors: DescriptorView) -> Vec<EntityDefinition> {
+    let out: Vec<EntityDefinition> = Vec.with_capacity(descriptors.descriptors.entity_name_ends.len())
+    descriptors.descriptors.packed_entities.for_each<EntityDefinition> { _, def => out.push(def.clone()) }
+    out
+}
 
-/// The names of the entity and of those it is cloned from, the nearest first. One that comes again ends it.
-priv fn DescriptorView.chain(descriptors: DescriptorView, name: str) -> Vec<str> {
-    let chain: Vec<str> = []
+/// The entity and those it is cloned from, the nearest first, decoded once each. One that comes again ends it.
+priv fn DescriptorView.chain_entities(descriptors: DescriptorView, name: str) -> Vec<EntityDefinition> {
+    let chain: Vec<EntityDefinition> = []
     let seen: Vec<str> = []
     let wanted = name.clone()
     while descriptors.entity(wanted) is .Some(own) {
-        chain.push(wanted.clone())
-        let .Some(parent) = own.clone else { break }
+        let next = own.clone.clone()
+        chain.push(own)
+        let .Some(parent) = move next else { break }
         if seen.contains(parent) || chain.len() > descriptors.entity_count() { break }
         seen.push(parent.clone())
-        wanted = parent.clone()
+        wanted = parent
     }
     chain
 }
 /// What is attached to it, its own and what it has from those that it is cloned from. None for a name that no entity has.
-fn DescriptorView.attached(descriptors: DescriptorView, name: str) -> Option<Vec<view Attachment>> from { descriptors } {
-    let chain = descriptors.chain(name)
-    if chain.is_empty() { .None } else { .Some(descriptors.attached_along(chain)) }
+fn DescriptorView.attached(descriptors: DescriptorView, name: str) -> Option<Vec<Attachment>> {
+    let chain = descriptors.chain_entities(name)
+    if chain.is_empty() { .None } else { .Some(attached_along(chain)) }
 }
-priv fn DescriptorView.attached_along(descriptors: DescriptorView, chain: Vec<str>) -> Vec<view Attachment> from { descriptors } {
-    let out: Vec<view Attachment> = []
+priv fn attached_along(chain: [EntityDefinition]) -> Vec<Attachment> {
+    let out: Vec<Attachment> = []
     let link = chain.len()
     while link > 0 {
         link -= 1
-        let .Some(own) = descriptors.entity(chain[link]) else { continue }
-        for at in 0..own.attachments.len() {
-            let attachment: view Attachment = own.attachments[at]
+        for attachment in chain[link].attachments {
             let held: Option<u64> = .None
             for slot in 0..out.len() { if held is .None && same_slot(out[slot], attachment) { held = .Some(slot) } }
-            if held is .Some(slot) { out[slot] = attachment } else { out.push(attachment) }
+            if held is .Some(slot) { out[slot] = attachment.clone() } else { out.push(attachment.clone()) }
         }
     }
     out
 }
 
-pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<InheritedEntity> from { descriptors } {
-    let chain = descriptors.chain(name)
+pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<InheritedEntity> {
+    let chain = descriptors.chain_entities(name)
     if chain.is_empty() { return .None }
     let out = InheritedEntity { mesh: .None, unbound_mesh: .None, scale: .None, cull_radius: .None, default_state: .None, attachments: [], states: [], get_state_from_parent: .None, locators: std.BTreeMap.new(), game_data: .None, sources: [] }
-    let states: Vec<view EntityState> = []
+    let states: Vec<EntityState> = []
     for link in 0..chain.len() {
-        let .Some(own) = descriptors.entity(chain[link]) else { continue }
-        for at in 0..own.sources.len() {
-            let source: view Vec<u8> = own.sources[at]
-            out.sources.push(source)
-        }
-        if out.mesh is .None { out.mesh = lent(own.mesh) }
-        if out.unbound_mesh is .None { out.unbound_mesh = lent(own.unbound_mesh) }
+        let own: view EntityDefinition = chain[link]
+        for source in own.sources { out.sources.push(source.clone()) }
+        if out.mesh is .None { out.mesh = own.mesh.clone() }
+        if out.unbound_mesh is .None { out.unbound_mesh = own.unbound_mesh.clone() }
         if out.scale is .None { out.scale = own.scale }
         if own.clone is .None { out.cull_radius = own.cull_radius }
-        if out.game_data is .None { out.game_data = own_data(own.game_data) }
-        if out.default_state is .None { out.default_state = lent(own.default_state) }
+        if out.game_data is .None { out.game_data = own.game_data.clone() }
+        if out.default_state is .None { out.default_state = own.default_state.clone() }
         if out.get_state_from_parent is .None { out.get_state_from_parent = own.get_state_from_parent }
         for at in 0..own.locators.len() {
             if !out.locators.contains(own.locators[at].0) {
-                let locator: view Locator = own.locators[at].1
-                out.locators.insert(own.locators[at].0.clone(), locator)
+                out.locators.insert(own.locators[at].0.clone(), own.locators[at].1.clone())
             }
         }
         // A state the clone declares replaces all of that name it would have from its parent.
         let before = states.len()
-        for at in 0..own.states.len() {
-            let state: view EntityState = own.states[at]
-            if std.slice.find_index(states.view_of()[..before], { held => held.name == state.name }) is .None { states.push(state) }
+        for state in own.states {
+            if std.slice.find_index(states.view_of()[..before], { held => held.name == state.name }) is .None { states.push(state.clone()) }
         }
     }
     let names: std.BTreeSet<str> = std.BTreeSet.new()
     for state in states { let _ = names.insert(state.name.clone()) }
     names.for_each { name =>
-        for at in 0..states.len() {
-            let state: view EntityState = states[at]
-            if state.name == name { out.states.push(state) }
+        for state in states {
+            if state.name == name { out.states.push(state.clone()) }
         }
     }
-    out.attachments = descriptors.attached_along(chain)
+    out.attachments = attached_along(chain)
     .Some(out)
 }
-priv fn lent(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }
-priv fn own_data(data: Option<Result<EntityGameData, str>>) -> Option<Result<EntityGameData, str>> { data.clone() }
 /// The states of one name.
 pub fn InheritedEntity.states_named(entity: InheritedEntity, name: str) -> Vec<view EntityState> from { entity } {
     let out: Vec<view EntityState> = []
@@ -301,7 +341,7 @@ pub fn DescriptorView.resolve_entity(descriptors: DescriptorView, name: str) -> 
     }
     let .Some(mesh) = inherited.mesh else { return .None }
     let .Some(definition) = descriptors.meshes.get_view(mesh) else { return .None }
-    let state: str = if inherited.default_state is .Some(own) { own.to_owned() } else { DEFAULT_STATE }
+    let state: str = inherited.default_state ?? DEFAULT_STATE
     let animation: Option<view AnimationDefinition> = .None
     if std.slice.find_index(inherited.states, { own => own.name == state }) is .Some(first) {
         for (declared, file) in definition.animations {
@@ -318,9 +358,13 @@ pub fn DescriptorView.resolve(descriptors: DescriptorView, name: str) -> Option<
     .Some(ResolvedMesh { definition: entity.definition, scale: entity.scale })
 }
 
-pub fn Roster.has_entity(roster: Roster, name: str) -> bool { place(roster.descriptors.entities, name) is .Some(_) }
+pub fn Roster.has_entity(roster: Roster, name: str) -> bool { roster.descriptors.entity_place(name) is .Some(_) }
 /// Sorted.
-pub fn Roster.entity_names(roster: Roster) -> Vec<str> { [own.name.clone() for own in roster.descriptors.entities] }
+pub fn Roster.entity_names(roster: Roster) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(roster.descriptors.entity_name_ends.len())
+    for at in 0..roster.descriptors.entity_name_ends.len() { out.push(roster.descriptors.entity_name_at(at).to_owned()) }
+    out
+}
 pub fn Roster.mesh_definitions(roster: Roster) -> view std.BTreeMap<str, MeshDefinition> from { roster } { roster.descriptors.meshes }
 /// Why a name may be declared somewhere without us knowing it.
 pub fn Roster.unreadable(roster: Roster, name: str) -> Option<str> { if roster.unreadable_names.get_view(name) is .Some(path) { .Some("may be declared in $path, which does not parse") } else { .None } }

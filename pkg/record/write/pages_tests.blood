@@ -1,0 +1,234 @@
+namespace record.write
+
+/// How many epochs lie as pages. The directory names each of them, and no other.
+priv fn pages_in(container: record.file.Container) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let count: u64 = 0
+    for run in container.runs {
+        for table in container.run_directory(run, mut unpacker)?.tables {
+            for column in table.columns {
+                for place in container.every_epoch(column, mut unpacker)? {
+                    let raw = container.section(place.parts[0].section.extent, mut unpacker)?
+                    if record.file.SectionKind.of(raw)? == .Bundle {
+                        assert !place.entry.is_page()
+                        continue
+                    }
+                    let own = if place.parts[0].section.slot is .Some(slot) { record.file.slice_pack(raw, slot)? } else { raw.view_of() }
+                    assert place.entry.is_page() == (record.file.SectionKind.of(own)? == .Page) && (!place.entry.is_page() || place.entry.closed())
+                    // A directory that says the other thing of an epoch is refused.
+                    if place.parts.len() == 1 && place.parts[0].section.slot is .None { assert (try record.file.trace_of(own, place.entry.in_form(!place.entry.is_page()))) is .Err(.Damaged { .. }) }
+                    if place.entry.is_page() { count += 1 }
+                }
+            }
+        }
+    }
+    count
+}
+
+/// Which hours each epoch covers, and which epochs are pages. The fixture has one run of one table.
+priv fn boundaries(container: record.file.Container) -> Vec<(u64, i32, i32, bool)> needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let directory = container.run_directory(container.runs[0], mut unpacker)?
+    let all: Vec<(u64, i32, i32, bool)> = []
+    for at in 0..directory.tables[0].columns.len() {
+        for place in container.every_epoch(directory.tables[0].columns[at], mut unpacker)? {
+            all.push((at, place.entry.first, place.entry.last, place.entry.is_page()))
+        }
+    }
+    all
+}
+
+/// Exercise the recorder's own packing pass, including a stretch that would normally be skipped for saving too little.
+priv fn check_stretch(path: str, old: record.file.Container) needs { Writing } fails { NotWritten, record.file.Refused, std.sys.IoError } {
+    let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, old, LIVE_RULES)?
+    defer writer.close()
+    let stop = Stop.new()
+    let .Some(stretch) = writer.next_stretch(old)? else { assert false; return }
+    let .Some(behind) = writer.pack_stretch_behind(old, stretch, false, stop)? else { assert false; return }
+    {
+        let packed = record.file.Container.open(path, .Today)?
+        defer packed.close()
+        assert packed.revision().number == old.revision().number + 1
+        tells_the_same(old, packed, stop)?
+        if !UPGRADE_RECORDINGS { assert boundaries(packed)? == boundaries(old)? }
+    }
+    writer.drop_packed(behind)?
+}
+
+test "a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_moving_run("a", .States)?
+        let plain = record.file.Container.open("a", .Today)?
+        defer plain.close()
+        assert pages_in(plain)? == 0
+        check_stretch("a", plain)?
+        let most: u64 = 0
+        for kappa in [1_000u64, 5_000, 20_000, 80_000] {
+            let at = "b$kappa"
+            let _ = treat(plain, std.sys.Fs.open(at, .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, ..SHARES }, Stop.new())?
+            let paged = record.file.Container.open(at, .Today)?
+            defer paged.close()
+            let count = pages_in(paged)?
+            if most == 0 && count > 0 { check_stretch(at, paged)? }
+            most = std.num.max(most, count)
+            tells_the_same(plain, paged, Stop.new())?
+            // What was laid out keeps its sections when only something new comes in, and when it is packed as the Rust app does.
+            let _ = treat(paged, std.sys.Fs.open("c$kappa", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+            tighten(paged, std.sys.Fs.open("d$kappa", .ReadWriteCreate)?, Stop.new())?
+            for path in ["c$kappa", "d$kappa"] {
+                let again = record.file.Container.open(path, .Today)?
+                defer again.close()
+                assert pages_in(again)? == count
+                tells_the_same(plain, again, Stop.new())?
+            }
+        }
+        assert most > 0
+    }
+}
+
+/// The changes of all columns of the table between two hours, or why nobody can tell them.
+priv fn steps_between(path: str, from: i32, through: i32, rows: record.hour.Which) -> str needs { Writing } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let table: record.tables.Table = .States
+    let fields: Vec<record.file.Field> = [.Value(at.to_u16()) for at in 0..table.columns().len()]
+    let made = record.hour.steps(on, record.hour.Kept.nothing(), [record.hour.Wish { table: .Recorded(table.id()), fields: fields.clone(), rows: rows.clone() }], 1, from, through)
+    if made[0].start.standing is .Unreadable(damage) { return "unreadable: ${if damage.why is .Some(why) { why.text() } else { "" }}" }
+    let said: Vec<str> = ["${made[0].through}"]
+    let planes = made[0].start.clone()
+    for hour in from..=made[0].through {
+        let moved = record.hour.Moved.nothing()
+        if hour > from && !planes.step(made[0], hour, mut moved) { said.push("no step to $hour"); break }
+        let digest = std.bytes.Bytes.new()
+        for column in planes.columns { for row in 0..column.len() { if column.state(row) == .Value { if column.kind == .Bytes { digest.push_bytes(column.bytes(row)) } else { digest.push_u64_le(column.numbers[row].to_u64()) } } else { digest.push_bytes([7u8]) } } }
+        // The hour by itself says the same: the first, the last and some between.
+        if hour == from || hour == made[0].through || hour % 23 == 0 {
+            let alone = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: .Recorded(table.id()), fields: fields.clone(), rows: rows.clone() }], [record.file.RunHour { run: 1, hour }])
+            if !alone[0].standing.has_values() { said.push("no hour $hour") }
+            for column in alone[0].columns { for row in 0..column.len() { if column.state(row) == .Value && column.kind == .Number { digest.push_u64_le(column.numbers[row].to_u64()) } } }
+        }
+        said.push("${std.bytes.load_u64_le(std.hash.blake3(digest.view_of()), 0)}")
+    }
+    std.text.join(said, " ")
+}
+test "whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_moving_run("a", .States)?
+        let most: u64 = 0
+        for kappa in [300u64, 1_000, 5_000, 20_000] {
+            let at = "b$kappa"
+            {
+                let plain = record.file.Container.open("a", .Today)?
+                defer plain.close()
+                let _ = treat(plain, std.sys.Fs.open(at, .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, grown: 1_000, ..SHARES }, Stop.new())?
+                let paged = record.file.Container.open(at, .Today)?
+                defer paged.close()
+                most = std.num.max(most, pages_in(paged)?)
+            }
+            for (from, through) in [(1_000i32, 1_399i32), (1_000, 1_398), (1_050, 1_333), (1_390, 1_399), (1_200, 1_200)] {
+                // All rows, the first ones alone, some in the middle, the last one.
+                for rows in [record.hour.Which.All, .Rows([0, 3, 41]), .Rows([44, 60, 70]), .Rows([119])] {
+                    let said = steps_between("a", from, through, rows)?
+                    assert !said.starts_with("unreadable") && !said.contains("no ") && steps_between(at, from, through, rows)? == said
+                }
+            }
+        }
+        // Some column lies in several pages, or this says nothing.
+        let table: record.tables.Table = .States
+        assert most > table.columns().len() + 3
+    }
+}
+
+/// A finished run of a table with more rows than one chunk has: 2,600, of which every seventh moves now and then and some come late.
+priv fn write_wide_run(path: str) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let table: record.tables.Table = .States
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 0)]
+    for at in 0..table.columns().len() { fields.push((.Value(at.to_u16()), if table.column_kind(at) == .Some(.Bytes) { .Bytes } else { .Number }, 0)) }
+    let _ = writer.declare(run, table_of(.Recorded(table.id()), .State, fields))?
+    let rows: Vec<u32> = []
+    for hour in 1_000i32..1_200 {
+        for _ in 0..if hour == 1_000 { 2_500u64 } else if hour % 2 == 0 { 1 } else { 0 } { rows.push(writer.runs[run].states[0].born(record.file.Key { high: 0, low: rows.len() + 1 })?) }
+        for i in 0..rows.len() {
+            if hour != 1_000 && (i + hour.to_u64()) % 7 != 0 && i < 2_500 { continue }
+            // Few values that come again and again, or a page doesn't pay.
+            for at in 0..3u64 { if table.column_kind(at) != .Some(.Bytes) { writer.runs[run].states[0].set(rows[i], at.to_u16(), .Number((hour.to_u64() / 3 + i + at) .to_i64() % 5 * 1_000))? } }
+        }
+        writer.end_hour(run, hour)?
+    }
+    writer.finish_run(1, [])?
+}
+test "every chunk of a long table by itself is told the same by pages, of one hour and of a stretch, at the first, a middle and the last hour" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_wide_run("a")?
+        {
+            let plain = record.file.Container.open("a", .Today)?
+            defer plain.close()
+            let _ = treat(plain, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], Shares { kappa: 20_000, states: 1_000, grown: 1_000, ..SHARES }, Stop.new())?
+            let paged = record.file.Container.open("b", .Today)?
+            defer paged.close()
+            // Or this says nothing.
+            assert pages_in(paged)? > 0
+        }
+        // The first chunk, the second, the third with rows that come late, two of them, and all.
+        for rows in [record.hour.Which.Rows([0, 7, 900]), .Rows([1_100, 1_500]), .Rows([2_100, 2_499, 2_560]), .Rows([5, 2_300]), .All] {
+            for (from, through) in [(1_000i32, 1_003i32), (1_098, 1_102), (1_196, 1_199), (1_199, 1_199)] {
+                let said = steps_between("a", from, through, rows)?
+                assert !said.starts_with("unreadable") && !said.contains("no ") && steps_between("b", from, through, rows)? == said
+            }
+        }
+    }
+}
+
+/// Every epoch of a recording gone through once, told as far as the row `below`: what each row opens with and becomes, and when.
+priv fn walked(container: record.file.Container, wanted: record.file.Chunks, below: u64) -> Vec<u64> needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let walker = container.walker()
+    defer walker.close()
+    let said: Vec<u64> = []
+    for run in container.runs {
+        for table in container.run_directory(run, mut unpacker)?.tables {
+            for column in table.columns {
+                for place in container.every_epoch(column, mut unpacker)? {
+                    walker.walk(container, place, wanted)?
+                    // Refused by the quick loops it would be told all the same, by the slow ones.
+                    assert !place.entry.is_page() || walker.was_quick
+                    let trace: view record.file.Trace = walker.trace
+                    let told: Vec<(u64, u64, u64)> = [(row, 0u64, trace.start[row].to_u64()) for row in 0..std.num.min(trace.start.len(), below)]
+                    let at: u64 = 0
+                    for run in trace.runs {
+                        for change in trace.changes()[at..at + run.changes.to_u64()] { if run.row.to_u64() < below { told.push((run.row.to_u64(), change >> 32, change & 0xffff_ffff)) } }
+                        at += run.changes.to_u64()
+                    }
+                    let digest = std.bytes.Bytes.new()
+                    for (row, hour, cell) in told {
+                        digest.push_u64_le(row)
+                        digest.push_u64_le(hour)
+                        if trace.cells.states[cell] != .Value { digest.push_bytes([7u8]) } else if trace.kind == .Bytes { digest.push_bytes(trace.cells.bytes(cell)) } else { digest.push_u64_le(trace.cells.numbers[cell].to_u64()) }
+                    }
+                    said.push(std.bytes.load_u64_le(std.hash.blake3(digest.view_of()), 0))
+                }
+            }
+        }
+    }
+    said
+}
+test "whoever goes through a page and wants its first chunks alone is told of their rows what a walk through all tells" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_wide_run("a")?
+        let plain = record.file.Container.open("a", .Today)?
+        defer plain.close()
+        let _ = treat(plain, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], Shares { kappa: 20_000, states: 1_000, grown: 1_000, ..SHARES }, Stop.new())?
+        let paged = record.file.Container.open("b", .Today)?
+        defer paged.close()
+        assert pages_in(paged)? > 0
+        for below in [record.file.CHUNK, 2 * record.file.CHUNK] { assert walked(paged, record.file.Chunks.for_rows(below), below)? == walked(paged, record.file.EVERY_CHUNK, below)? }
+    }
+}

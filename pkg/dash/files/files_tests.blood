@@ -102,3 +102,41 @@ test "a film gets its name when it is finished" {
         assert std.sys.Fs.list(root)?.len() == 2
     }
 }
+
+priv fn refused_claim(move got: Result<Claim, NotClaimed>) -> Option<ClaimFault> needs { std.sys.Fs, sys.places.Native } {
+    match move got {
+        .Ok(claim) => { claim.release(); .None }
+        .Err(refused) => .Some(refused.fault)
+    }
+}
+
+test "a destination claim refuses a second concurrent export and leaves no lock file behind" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-claim")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let free = Protection {}
+        let exit = record.settings.Exit.new()
+        defer record.settings.Exit.close(move exit)
+        let dest = "$root/film.mp4"
+        let first = Claim.take(free, dest, .CreateOnly)?
+        let second = refused_claim(try Claim.take(free, dest, .CreateOnly))
+        let alias = refused_claim(try Claim.take(free, "$root/./film.mp4", .Confirmed))
+        let staged = try Stage.create(free, dest)
+        let wrote = false
+        let done: Result<Published, NotWritten> = .Err(NotWritten { why: "" })
+        if move staged is .Ok(stage) {
+            wrote = (try std.sys.Fs.write_atomic(stage.path(), b"film")).is_ok()
+            done = try stage.publish(exit, free, .CreateOnly, { => false }, { _ => .None })
+        }
+        first.release()
+        let after_create_only = refused_claim(try Claim.take(free, dest, .CreateOnly))
+        let after_confirmed = refused_claim(try Claim.take(free, dest, .Confirmed))
+        assert second == .Some(.Busy)
+        assert alias == .Some(.Busy)
+        assert wrote && done == .Ok(Published { path: dest, warning: .None })
+        assert after_create_only == .Some(.Exists)
+        assert after_confirmed is .None
+        assert std.sys.Fs.list(root)?.len() == 1
+    }
+}

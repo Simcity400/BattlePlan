@@ -46,6 +46,8 @@ pub struct Shown {
 pub fn Shown.matches(bound: Shown, now: Option<settings.campaigns.Shown>) -> bool {
     now is .Some(own) && bound.branch == own.branch.id && bound.recording == own.recording.id && bound.revision == own.recording.revision
 }
+/// Whether both are about the same history, also when the recorder has laid the file anew between them.
+pub fn Shown.is_same_history(own: Shown, other: Shown) -> bool { own.recording == other.recording && own.branch == other.branch && own.other == other.other }
 pub fn Shown.reads(bound: Shown) -> settings.pages.Reads { if bound.other is .Some(role) { .Role(role) } else { .Shown } }
 pub fn Shown.of(now: settings.campaigns.Shown) -> Shown { Shown { recording: now.recording.id.clone(), revision: now.recording.revision.clone(), branch: now.branch.id } }
 /// Whether the same is shown as before.
@@ -62,6 +64,7 @@ pub enum Clock { Fixed, Playhead }
 pub struct Opening {
     pub endpoint: str
     pub subject: str
+    @game.json.Serde(default: true, leave_out: true) pub saved_design: Option<u64> = .None
     pub title: str
     pub from: Origin
     /// What was clicked.
@@ -81,6 +84,7 @@ pub struct Window {
     @game.json.Serde(default: true) pub shown: Shown
     pub endpoint: str
     pub subject: str
+    @game.json.Serde(default: true, leave_out: true) pub saved_design: Option<u64> = .None
     pub title: str
     pub from: Origin
     pub rect: Area
@@ -110,7 +114,7 @@ pub enum DetailsEvent {
     @game.json.Serde(skip: true) Seen { id: DetailId, playing: bool }
     @game.json.Serde(skip: true) Late(DetailId)
     Raise(DetailId)
-    @game.json.Serde(skip: true) Retarget { id: DetailId, subject: str }
+    @game.json.Serde(skip: true) Retarget { id: DetailId, subject: str, hour: i32, saved_design: Option<u64> }
     @game.json.Serde(fields: true) Drag(Dragged)
     @game.json.Serde(fields: true) Resize(Resized)
     Home(DetailId)
@@ -149,7 +153,7 @@ pub fn Details.visible(details: Details) -> Vec<DetailId> { [window.id for windo
 /// A pending window answers exactly the same question as a visible one.
 pub fn Details.find(details: Details, asked: Opening) -> Option<view Window> from { details } {
     let known = details.windows.find_index({ window =>
-        window.endpoint == asked.endpoint && window.subject == asked.subject && window.shown == asked.shown &&
+        window.endpoint == asked.endpoint && window.subject == asked.subject && window.saved_design == asked.saved_design && window.shown == asked.shown &&
             window.hour == asked.hour && window.clock == asked.clock && window.parent == asked.parent
     })
     if known is .Some(at) { .Some(details.windows[at]) } else { .None }
@@ -252,7 +256,7 @@ priv fn Details.open(mut details: Details, asked: Opening) -> Vec<DetailsEffect>
     details.last += 1
     let id = DetailId { number: details.last }
     details.windows.push(Window {
-        id, shown: asked.shown.clone(), endpoint: asked.endpoint.clone(), subject: asked.subject.clone(), title: asked.title.clone(), from: asked.from, rect, home: rect, fit: asked.fit, hour: asked.hour, stamp: asked.stamp,
+        id, shown: asked.shown.clone(), endpoint: asked.endpoint.clone(), subject: asked.subject.clone(), saved_design: asked.saved_design, title: asked.title.clone(), from: asked.from, rect, home: rect, fit: asked.fit, hour: asked.hour, stamp: asked.stamp,
         parent: asked.parent, pauses: asked.pauses, clock: asked.clock, seen: false, late: false,
     })
     []
@@ -267,10 +271,12 @@ pub fn Details.step(mut details: Details, event: DetailsEvent) -> Vec<DetailsEff
             if details.windows[at].late { fail .Unchanged }
             details.windows[at].late = true
         }
-        .Retarget { id, subject } => {
+        .Retarget { id, subject, hour, saved_design } => {
             if subject.is_empty() { fail settings.machine.refused(NO_SUBJECT) }
             let at = details.at(id) ?? fail settings.machine.Undone.Stale
             details.windows[at].subject = subject.clone()
+            details.windows[at].hour = hour
+            details.windows[at].saved_design = saved_design
             return details.raise(at)
         }
         .Raise(id) => return details.raise(details.at(id) ?? fail settings.machine.Undone.Stale)
@@ -334,7 +340,7 @@ pub fn Details.step(mut details: Details, event: DetailsEvent) -> Vec<DetailsEff
 /// Another campaign is shown, or another history of it: the windows go. A newer revision of the same one keeps them.
 pub fn Details.follow(mut details: Details, shown: Option<Shown>) -> Vec<DetailsEffect> fails { settings.machine.Undone } {
     if details.shown == shown { fail .Unchanged }
-    let is_followed = details.shown is .Some(held) && shown is .Some(next) && held.recording == next.recording && held.branch == next.branch
+    let is_followed = details.shown is .Some(held) && shown is .Some(next) && held.is_same_history(next)
     details.shown = shown.clone()
     if is_followed && shown is .Some(next) {
         for window in mut details.windows { if window.shown.other is .None { window.shown = next.clone() } }
@@ -346,6 +352,19 @@ pub fn Details.follow(mut details: Details, shown: Option<Shown>) -> Vec<Details
     let ids = [window.id for window in details.windows]
     details.windows = []
     [.Closed { ids, back }]
+}
+/// Keep a compared window on its own history across saves. The caller
+/// closes windows whose campaign or branch has gone, with their children.
+pub fn Details.follow_compared(mut details: Details, campaigns: settings.campaigns.Campaigns) -> Vec<DetailId> {
+    let stale: Vec<DetailId> = []
+    for window in mut details.windows {
+        let .Some(role) = window.shown.other else { continue }
+        let now = campaigns.shown_in(role)
+        if now is .Some(shown) && window.shown.recording == shown.recording.id && window.shown.branch == shown.branch.id {
+            if window.shown.revision != shown.recording.revision { window.shown.revision = shown.recording.revision.clone() }
+        } else { stale.push(window.id) }
+    }
+    stale
 }
 /// The user plays or stops, so the clock doesn't go on by itself any more.
 pub fn Details.let_go(mut details: Details) { details.holds_clock = false }

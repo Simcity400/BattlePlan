@@ -1333,6 +1333,19 @@ pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], 
     Made { found, is_whole }
 }
 
+/// In how many stretches side by side a finding is made at the most (`find_in_parts`).
+pub fn Finding.stretches(finding: Finding, threads: u64) -> u64 {
+    match finding {
+        .TradeRates => facts.sweep.Parted.at_once<facts.economy.TradeSweep>(threads)
+        .OwnWars => facts.sweep.Parted.at_once<facts.wars.OwnWarsSweep>(threads)
+        .WarOverview => facts.sweep.Parted.at_once<facts.wars.OverviewSweep>(threads)
+        .EventChoices => facts.sweep.Parted.at_once<facts.politics.ChoiceSweep>(threads)
+        .Decisions => facts.sweep.Parted.at_once<facts.politics.DecisionSweep>(threads)
+        .EquipmentTypeNames => facts.sweep.Parted.at_once<facts.production.TypeNameSweep>(threads)
+        .NavalBattleLog => facts.sweep.Parted.at_once<facts.naval.BattleSweep>(threads)
+        _ => 1
+    }
+}
 /// A finding whose sweep can go through stretches of the run side by side, or nothing: then it goes through all of it. `asked`: only for these countries.
 fn find_in_parts(on: record.file.Recording, run: record.file.Run, finding: Finding, asked: Option<facts.sweep.CountriesAsked>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<Found> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let found = Found.nothing(run.directory.run)
@@ -1347,10 +1360,20 @@ fn find_in_parts(on: record.file.Recording, run: record.file.Run, finding: Findi
             let led = own
             found.own_wars = .Some(led.found())
         }
+        .WarOverview => {
+            let .Some(own) = move facts.sweep.sweep_in_parts<facts.wars.OverviewSweep>(on, run, asked, stop, mut unpacker)? else { return .None }
+            let led = own
+            found.war_overview = .Some(led.found())
+        }
         .EventChoices => {
             let .Some(own) = move facts.sweep.sweep_in_parts<facts.politics.ChoiceSweep>(on, run, asked, stop, mut unpacker)? else { return .None }
             let led = own
             found.choices = .Some(led.found())
+        }
+        .Decisions => {
+            let .Some(own) = move facts.sweep.sweep_in_parts<facts.politics.DecisionSweep>(on, run, asked, stop, mut unpacker)? else { return .None }
+            let led = own
+            found.decisions = .Some(led.found())
         }
         .EquipmentTypeNames => {
             let .Some(own) = move facts.sweep.sweep_in_parts<facts.production.TypeNameSweep>(on, run, asked, stop, mut unpacker)? else { return .None }
@@ -1396,11 +1419,12 @@ pub fn leaves_for(on: record.file.Recording, run: record.file.Run, wanted: [Find
 }
 /// Those that the recording lacks for a run that ended.
 pub fn lacking_leaves(on: record.file.Recording, run: record.file.Run) -> Vec<Finding> { if run.directory.finished { [finding for finding in BY_COUNTRY if !has_leaves(on, run, finding)] } else { [] } }
-/// The marks of a run's battles, or nothing when something damaged hides a part of them.
+/// The marks of a run's battles, or nothing when something damaged hides a part of them. Fails when they can't be read at the moment.
 priv fn marks_of(on: record.file.Recording, run: record.file.Run, stop: record.write.Stop) -> Option<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let fold = record.derive.engaged.MarksFold.of_run(run.directory)
     let marks = fold.follow(on, run.directory.through, run.directory.first, { => !stop.is_asked() })
     stop.check()?
+    if fold.unread() is .Some(why) { fail .Held(why) }
     if !fold.is_whole() || fold.next() <= run.directory.through { return .None }
     (try marks.found()).ok()
 }

@@ -217,13 +217,18 @@ pub struct OverviewSweep {
     /// scenes the last one.
     begun: i32
     given: OverviewGiven
+    /// Of a stretch behind another one (`overview_parts.blood`): the hour before it, the capitulations that were listed then, and of `found.falls` those of a country that was there in that hour, by their places and its
+    /// number: whether it was seen before it fell only the stretches before know.
+    behind: i32 = std.i32.MIN
+    listed: Set<(u32, i32, u32)>
+    doubtful: Vec<(u64, u32)> = []
 }
 @derive(Copy)
 priv struct OverviewGiven { relations: u64, groups: u64, sights: u64, scenes: u64, shares: u32 }
 pub fn OverviewSweep.new() -> OverviewSweep {
     OverviewSweep {
         found: WarOverview.nothing(), stands: Stands.nothing(), now: OverviewNow.nothing(), is_dark: false, groups: [], relations: Map.new(), places: Map.new(), sights: Map.new()
-        since: Map.new(), fallen: Set.new(), coming: std.i32.MAX, begun: std.i32.MAX, given: OverviewGiven { relations: 0, groups: 0, sights: 0, scenes: 0, shares: 0 }
+        since: Map.new(), fallen: Set.new(), listed: Set.new(), coming: std.i32.MAX, begun: std.i32.MAX, given: OverviewGiven { relations: 0, groups: 0, sights: 0, scenes: 0, shares: 0 }
     }
 }
 pub fn OverviewSweep.found(mut sweep: OverviewSweep) -> WarOverview {
@@ -346,6 +351,9 @@ priv fn OverviewSweep.show(mut sweep: OverviewSweep, mut past: facts.sweep.Past,
 /// The scene stays, and the app groups its wars anew. Nothing can come of that for a single group.
 priv fn OverviewSweep.note_again(mut sweep: OverviewSweep, hour: i32) {
     if sweep.groups.len() < 2 || sweep.found.scenes.is_empty() { return }
+    sweep.mark_again(hour)
+}
+fn OverviewSweep.mark_again(mut sweep: OverviewSweep, hour: i32) {
     let at = (hour.to_i64() - sweep.begun.to_i64()).to_u64()
     while sweep.found.again.len() <= at / 64 { sweep.found.again.push(0) }
     let bits = sweep.found.again[at / 64] | (1u64 << (at % 64))
@@ -382,13 +390,7 @@ fn WarOverview.may_end(found: WarOverview, scene: u64, after: [u32]) -> bool {
 priv fn OverviewSweep.sight_of(mut sweep: OverviewSweep, now: OverviewNow, group: GroupNow) -> u32 {
     let relations: Vec<u32> = []
     for pair in group.pairs { let place = sweep.place_of_relation(now.relation(pair)); relations.push(place) }
-    let own = FoundGroup { first: group.blob.first.clone(), second: group.blob.second.clone(), relations }
-    let held = sweep.places.get_cloned(own)
-    let place = held ?? sweep.found.groups.len().to_u32()
-    if held is .None {
-        sweep.places.insert(own.clone(), place)
-        sweep.found.groups.push(own)
-    }
+    let place = sweep.place_of_group(FoundGroup { first: group.blob.first.clone(), second: group.blob.second.clone(), relations })
     let sight = FoundSight { group: place, named: .None, instigator: 0, defender: 0 }
     if group.named is .Some(pair) {
         let named = sweep.place_of_relation(now.relation(pair))
@@ -397,12 +399,23 @@ priv fn OverviewSweep.sight_of(mut sweep: OverviewSweep, now: OverviewNow, group
             sight = FoundSight { group: place, named: .Some(named), instigator, defender }
         }
     }
-    if sweep.sights.get_cloned(sight) is .Some(known) { return known }
-    sweep.sights.insert(sight, sweep.found.sights.len().to_u32())
-    sweep.found.sights.push(sight)
-    sweep.found.sights.len().to_u32() - 1
+    sweep.place_of_sight(sight)
 }
-priv fn OverviewSweep.place_of_relation(mut sweep: OverviewSweep, relation: WarRelation) -> u32 {
+fn OverviewSweep.place_of_group(mut sweep: OverviewSweep, group: FoundGroup) -> u32 {
+    if sweep.places.get_cloned(group) is .Some(place) { return place }
+    let place = sweep.found.groups.len().to_u32()
+    sweep.places.insert(group.clone(), place)
+    sweep.found.groups.push(group.clone())
+    place
+}
+fn OverviewSweep.place_of_sight(mut sweep: OverviewSweep, sight: FoundSight) -> u32 {
+    if sweep.sights.get_cloned(sight) is .Some(known) { return known }
+    let place = sweep.found.sights.len().to_u32()
+    sweep.sights.insert(sight, place)
+    sweep.found.sights.push(sight)
+    place
+}
+fn OverviewSweep.place_of_relation(mut sweep: OverviewSweep, relation: WarRelation) -> u32 {
     if sweep.relations.get_cloned(relation) is .Some(place) { return place }
     let place = sweep.found.relations.len().to_u32()
     sweep.relations.insert(relation, place)
@@ -488,7 +501,11 @@ priv fn OverviewSweep.look_at_falls(mut sweep: OverviewSweep, past: facts.sweep.
     }
     for one in listed {
         let .Some((slot, tag, first)) = since.get_cloned(one.0) else { continue }
-        if one.1 < first || one.1 > past.hour || !sweep.fallen.insert((slot, one.1, tag)) { continue }
+        if one.1 > past.hour { continue }
+        if past.hour == sweep.behind { let _ = sweep.listed.insert((slot, one.1, tag)); continue }
+        let is_doubtful = one.1 < first && first == sweep.behind
+        if (one.1 < first && !is_doubtful) || sweep.listed.contains((slot, one.1, tag)) || !sweep.fallen.insert((slot, one.1, tag)) { continue }
+        if is_doubtful { sweep.doubtful.push((sweep.found.falls.len(), one.0)) }
         let shared = if sweep.stands.holder(slot) is .Some(place) { sweep.stands.holders[place].shared } else { false }
         sweep.found.falls.push(FoundFall { hour: past.hour, capitulated: one.1, slot, tag, shared })
     }

@@ -59,11 +59,11 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (dy * dy + dx * dx + dz * dz).sqrt()
 }
 
-/// Puts the points through which the way of a unit goes into `room` and answers how many steps could not be placed. With `near_only` no
+/// Puts the points through which the way of a unit goes into `room` and answers how many steps could not be placed, and which of the points is the next province if that is known. With `near_only` no
 /// more than what decides where the unit is until it reaches the next province. `place` gives where units stand in a province.
-priv fn control_points(world: RouteWorld, province: u32, path: [u32], near_only: bool, place: u32 -> Option<[f32; 3]>, mut points: Vec<[f32; 3]>) -> u64 {
+priv fn control_points(world: RouteWorld, province: u32, path: [u32], near_only: bool, place: u32 -> Option<[f32; 3]>, mut points: Vec<[f32; 3]>) -> (u64, Option<u64>) {
     points.clear()
-    let .Some(start) = place(province) else { return 0 }
+    let .Some(start) = place(province) else { return (0, .None) }
     let (skipped, from_, anchor, from_is_next): (u64, u32, [f32; 3], bool) = (0, province, start, false)
     let next_at: Option<u64> = .None
     for index in 0..path.len() {
@@ -97,7 +97,7 @@ priv fn control_points(world: RouteWorld, province: u32, path: [u32], near_only:
         anchor = goal
         from_is_next = is_first
     }
-    skipped
+    (skipped, next_at)
 }
 
 /// The points of the curve through `control`, which lies between its second point and its last but one.
@@ -211,12 +211,12 @@ priv fn WayRoom.motion_at(room: WayRoom, ends: [[f32; 3]; 2], width: f32, arc: f
 }
 
 /// How many steps of a way the files cannot place, for the report.
-pub fn UnitRoute.skipped_steps(route: UnitRoute, province: u32, world: RouteWorld, place: u32 -> Option<[f32; 3]>, mut room: WayRoom) -> u64 { control_points(world, province, route.shown_path(), true, place, mut room.controls) }
+pub fn UnitRoute.skipped_steps(route: UnitRoute, province: u32, world: RouteWorld, place: u32 -> Option<[f32; 3]>, mut room: WayRoom) -> u64 { control_points(world, province, route.shown_path(), true, place, mut room.controls).0 }
 
 /// A whole way, for an arrow: its points, the steps that could not be placed, and how long it is to the next province and to the end.
 pub struct RouteControls { pub controls: Vec<[f32; 3]>, pub skipped: u64, pub next_arc: f32, pub total_arc: f32 }
 pub fn route_controls(province: u32, path: [u32], world: RouteWorld, place: u32 -> Option<[f32; 3]>, mut room: WayRoom) -> RouteControls {
-    let skipped = control_points(world, province, path, false, place, mut room.controls)
+    let (skipped, _) = control_points(world, province, path, false, place, mut room.controls)
     spline(room.controls, SUBDIVISIONS, mut room.samples)
     let next: [f32; 3] = if path.is_empty() { [0.0; 3] } else { place(path[0]) ?? [0.0; 3] }
     let at = sample_at(world.width, room.samples, next)
@@ -239,13 +239,22 @@ pub fn RouteSample.scale_between(sample: RouteSample, from_: f32, to: f32) -> f3
 
 /// Nothing when the province has no place, or a point of the curve is no number.
 pub fn route_sample(province: u32, path: [u32], world: RouteWorld, place: u32 -> Option<[f32; 3]>, mut room: WayRoom) -> Option<RouteSample> needs { sys.maths.C } {
-    let .Some(ends) = room.curve(province, path, false, world, place) else { return .None }
-    if room.samples.is_empty() { return .Some(NO_WAY) }
+    let .Some(start) = place(province) else { return .None }
+    let ends = [start, if path.is_empty() { [0.0; 3] } else { place(path[0]) ?? [0.0; 3] }]
+    let (_, next_at) = control_points(world, province, path, false, place, mut room.controls)
+    let count = room.controls.len()
+    room.samples.clear()
+    if count < 4 { return .Some(NO_WAY) }
+    for point in room.controls { if !point[0].is_finite() || !point[2].is_finite() { return .None } }
+    // The unit is before the next province, and the curve up to there hangs on two points behind it. The rest of the way is only counted.
+    let near = if next_at is .Some(at) { std.num.min(at + 3, count) } else { count }
+    spline(room.controls.view_of()[..near], SUBDIVISIONS, mut room.samples)
+    if !on_ground(world, mut room.samples) { return .None }
     let next_arc = room.samples[sample_at(world.width, room.samples, ends[1])].arc
     // The unit itself is looked for beside the place of its province, over the seam or not.
-    let near = [ends[0], unwrapped(world.width, ends[1], ends[0])]
+    let beside = [ends[0], unwrapped(world.width, ends[1], ends[0])]
     .Some(RouteSample {
-        motion: room.motion_at([ends[0], near[1]], world.width, SETTLED_ARC), points: room.samples.len(), next_arc
+        motion: room.motion_at(beside, world.width, SETTLED_ARC), points: (count - 3) * SUBDIVISIONS.to_u64() + 1, next_arc
         scale_share: if next_arc == 0.0f32 { 1.0 } else { (SETTLED_ARC / next_arc).clamp(0.0f32, 1.0f32) }
     })
 }

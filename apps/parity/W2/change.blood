@@ -7,7 +7,7 @@ pub fn Dice.below(mut d: Dice, n: u64) -> u64 {
     (d.state >> 33) % std.num.max(n, 1)
 }
 priv fn state_like(state: widget.table.TableState) -> widget.table.TableState {
-    widget.table.TableState { sort: state.sort.clone(), open: state.open.clone(), top: state.top, cell: state.cell.clone(), choices: state.choices.clone(), resizing: state.resizing.clone(), dragging: state.dragging.clone(), anchor: state.anchor.clone(), forms: state.forms.clone(), seen: state.seen, revision: state.revision }
+    widget.table.TableState { sort: state.sort.clone(), open: state.open.clone(), top: state.top, cell: state.cell.clone(), choices: state.choices.clone(), resizing: state.resizing.clone(), dragging: state.dragging.clone(), anchor: state.anchor.clone(), seen: state.seen, revision: state.revision }
 }
 priv fn like(model: widget.table.Model) -> widget.table.Model { widget.table.Model.of(model.hour, model.spec.clone(), model.columns.clone(), model.rows.clone()) }
 priv fn like_next(next: Option<widget.table.Model>) -> Option<widget.table.Model> { if next is .Some(own) { .Some(like(own)) } else { .None } }

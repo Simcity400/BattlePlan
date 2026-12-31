@@ -1,0 +1,90 @@
+namespace record.hour
+
+priv const FIRST_WORD_HOUR: i32 = 100
+priv const LAST_WORD_HOUR: i32 = 260
+
+/// A run with 1,500 words, to which one comes every fifth hour. Each kind of cell that a file can hold is there once: a word that goes, one that becomes another, one that is missing for a while.
+priv fn write_words(path: str) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(1, record.file.RunStart { first: FIRST_WORD_HOUR, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(run, record.write.table_of(WORDS.table, .State, [(.Alive, .Number, 0), (WORDS.field, .Bytes, 0)]))?
+    let rows: Vec<u32> = []
+    for hour in FIRST_WORD_HOUR..=LAST_WORD_HOUR {
+        let more: u64 = if hour == FIRST_WORD_HOUR { 1_500 } else if hour % 5 == 0 { 1 } else { 0 }
+        for _ in 0..more {
+            let row = writer.runs[run].states[0].born(record.file.Key { high: 0, low: rows.len() * 3 + 1 })?
+            writer.runs[run].states[0].set(row, 0, .Bytes(std.bytes.of_str("word ${rows.len()} of the campaign")))?
+            rows.push(row)
+        }
+        if hour == 133 { writer.runs[run].states[0].died(rows[7])? }
+        if hour == 141 { writer.runs[run].states[0].set(rows[1_200], 0, .Bytes(b"another one"))? }
+        if hour == 150 { writer.runs[run].states[0].set(rows[9], 0, .Missing(record.file.NO_REASON.to_u32()))? }
+        if hour == 171 { writer.runs[run].states[0].set(rows[9], 0, .Bytes(b"back"))? }
+        writer.end_hour(run, hour)?
+    }
+    writer.finish_run(1, [])?
+}
+
+priv fn words_wish(rows: Which) -> Wish { Wish { table: WORDS.table, fields: [WORDS.field], rows: rows.clone() } }
+
+priv fn are_the_same(ours: Planes, plain: Planes) -> bool {
+    if ours.standing != plain.standing || ours.listed != plain.listed || ours.columns.len() != plain.columns.len() || ours.len() != plain.len() { return false }
+    for place in 0..plain.len() { if ours.shows(place) != plain.shows(place) || !ours.columns[0].same_cell(place, plain.columns[0], place) { return false } }
+    true
+}
+
+test "the words of a campaign are read once, and tell at every hour what the file tells" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_words("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let plain = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer plain.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let .Some(table) = on.runs[0].directory.table(WORDS.table) else { assert false; return }
+        let .Some(column) = table.column(WORDS.field) else { assert false; return }
+        assert on.container.words_held() == 0
+        // Any hour first, then all others.
+        for hour in [211i32, 100, 260] { let _ = read(on, Kept.nothing(), [words_wish(.All)], [record.file.RunHour { run: 1, hour }]) }
+        let held = on.container.words_held()
+        assert held == on.container.every_epoch(column, mut unpacker)?.len() && plain.container.words_held() == 0
+        for hour in FIRST_WORD_HOUR..=LAST_WORD_HOUR {
+            let at = [record.file.RunHour { run: 1, hour }]
+            for rows in [Which.All, .Rows([3u32, 7, 9, 1_200, 1_499]), .Rows([])] {
+                let (ours, theirs) = (read(on, Kept.nothing(), [words_wish(rows)], at), read(plain, Kept.nothing(), [words_wish(rows)], at))
+                assert are_the_same(ours[0], theirs[0])
+                // In the hours for which it is said to hold it does.
+                assert ours[0].held.holds(hour) && ours[0].held.from >= theirs[0].held.from && ours[0].held.until <= theirs[0].held.until
+            }
+        }
+        assert on.container.words_held() == held && plain.container.words_held() == 0
+    }
+}
+
+test "whoever hears a stretch of hours hears the words out of the memory as out of the file" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_words("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let plain = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer plain.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        for (from, through) in [(100i32, 260i32), (132, 134), (140, 175), (200, 200)] {
+            for rows in [Which.All, .Rows([7u32, 9, 1_200])] {
+                let ours = steps(on, Kept.nothing(), [words_wish(rows)], 1, from, through)
+                let theirs = steps(plain, Kept.nothing(), [words_wish(rows)], 1, from, through)
+                assert are_the_same(ours[0].start, theirs[0].start) && ours[0].columns.len() == 1 && ours[0].columns[0].steps.len() == theirs[0].columns[0].steps.len()
+                for at in 0..ours[0].columns[0].steps.len() {
+                    let (own, other) = (ours[0].columns[0].steps[at], theirs[0].columns[0].steps[at])
+                    assert own.place == other.place && own.hour == other.hour && own.state == other.state && ours[0].columns[0].bytes(own) == theirs[0].columns[0].bytes(other)
+                }
+            }
+        }
+        assert on.container.words_held() > 0
+    }
+}

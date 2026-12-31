@@ -44,8 +44,28 @@ pub fn Tables.bring(mut tables: Tables, on: record.file.Recording, kept: record.
         fail why
     }
 }
+/// Whether tables come from one hour to the other by what changed in between, and nobody has to read them anew.
+pub fn is_near(hour: i32, other: i32) -> bool { (hour.to_i64() - other.to_i64()).abs() <= NEAR }
 /// Whether they come to an hour from one near it, by what changed in between.
 pub fn Tables.goes_on_to(tables: Tables, at: record.file.RunHour) -> bool { tables.run == at.run && tables.hour != at.hour && (tables.hour.to_i64() - at.hour.to_i64()).abs() <= NEAR }
+/// Those of them that somebody reads, for him alone.
+pub fn Tables.lent(tables: Tables, wanted: [Wanted]) -> Tables {
+    let own = Tables { hour: tables.hour, run: tables.run, start: tables.start, lost: tables.lost.clone(), unread: tables.unread.clone(), damaged: tables.damaged.clone(), ..Tables.none() }
+    for one in wanted { if tables.held.find_index({ table => table.table == one.table }) is .Some(at) { own.held.push(tables.held[at].lent(one.fields)) } }
+    own
+}
+/// With these of its columns and no others.
+priv fn TableAt.lent(table: TableAt, wanted: [Field]) -> TableAt {
+    let (fields, planes): (Vec<Field>, Vec<record.file.Plane>) = ([], [])
+    for at in 0..table.fields.len() { if wanted.any({ field => field == table.fields[at] }) { fields.push(table.fields[at]); planes.push(table.planes[at].clone()) } }
+    TableAt {
+        stand: table.stand, table: table.table, keys: table.keys.clone(), by_key: table.by_key.clone(), is_in_order: table.is_in_order, is_led: table.is_led, there: table.there.clone(), moved: table.moved.clone(), slot_of: table.slot_of.clone()
+        row_at: table.row_at.clone(), free_slots: table.free_slots.clone(), alive: table.alive.clone(), fields, planes, places: [], whole: table.whole, stood: table.stood, has_rows: table.has_rows, is_in_run: table.is_in_run, marks: table.marks.clone()
+        is_current: false, came: table.came, only: table.only.clone()
+    }
+}
+/// Whether nothing of them is lost: then a table is the same for everybody who reads it, whichever of its columns he reads.
+pub fn Tables.is_whole(tables: Tables) -> bool { tables.lost.is_empty() && tables.unread is .None && tables.damaged is .None }
 /// Whether they stand at this hour.
 pub fn Tables.is_of(tables: Tables, at: record.file.RunHour) -> bool { tables.run == at.run && tables.hour == at.hour }
 /// Whether some of this run are there, so that `bring` takes them on to its other hours and reads only what is another one there.
@@ -93,7 +113,7 @@ priv fn Tables.read_due(mut tables: Tables, on: record.file.Recording, kept: rec
         if due is .Some(fields) { wished.push(Wanted { table: table.table, fields }) }
         for field in apart { if !whole { wished.push(Wanted { table: table.table, fields: [field] }) } }
     }
-    if is_near && tables.lost.is_empty() { tables.step_wished(on, kept, wanted, mut wished, at)? } else if !wished.is_empty() { tables.ahead.retain { ahead => !wished.any({ table => table.table == ahead.table }) } }
+    if (is_near || !kept.holds_nothing()) && tables.lost.is_empty() { tables.step_wished(on, kept, wanted, mut wished, at, is_near)? } else if !wished.is_empty() { tables.ahead.retain { ahead => !wished.any({ table => table.table == ahead.table }) } }
     let damaged = tables.read_wished(on, kept, wished, at)?
     if !damaged.is_empty() {
         // Which column it is: the rows alone, then each column by itself.
@@ -126,12 +146,63 @@ priv fn Tables.read_wished(mut tables: Tables, on: record.file.Recording, kept: 
     let damaged: Vec<Wanted> = []
     if wished.is_empty() { return damaged }
     let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(table.table), fields: [record.file.Field.Value(field.column) for field in table.fields], rows: .All } for table in wished]
+    let places: Vec<u64> = [tables.place(own.table) for own in wished]
+    let read = move record.hour.read(on, kept, wishes, [at])
+    // One that has no rows yet, as all have none in another run, fetches its keys and puts them in order. Those with many rows do it side by side, each in a task of its own, and all others in one more: a
+    // thread that is woken for a small table costs more than the table.
+    let jobs: Vec<Vec<u64>> = [[]]
+    for own in 0..read.len() { if !tables.held[places[own]].has_cells() && read[own].alive.len() >= ROWS_FOR_A_TASK { jobs.push([own]) } else { jobs[0].push(own) } }
+    // What could not be read before is asked column by column: then a table stands here more than once, and each goes on from the one before.
+    let is_twice = false
+    for own in 1..places.len() { for before in 0..own { if places[before] == places[own] { is_twice = true } } }
     let next: u64 = 0
-    for planes in move record.hour.read(on, kept, wishes, [at]) {
-        if !tables.take(on, kept, wished[next], move planes)? { damaged.push(wished[next].clone()) }
+    if jobs.len() < 3 || is_twice {
+        for planes in move read {
+            let put = try table_of(on, kept, wished[next], move planes, mut tables.held[places[next]])
+            if !tables.took(wished[next], move put)? { damaged.push(wished[next].clone()) }
+            next += 1
+        }
+        return damaged
+    }
+    let waiting: Vec<Option<TableMade>> = []
+    for planes in move read {
+        let table = std.mem.replace(mut tables.held[places[next]], TableAt.nothing(wished[next].table, .Unavailable))
+        waiting.push(.Some(TableMade { at: next, table, planes: .Some(move planes), put: .Ok([]) }))
+        next += 1
+    }
+    let cells = Vec.new_linear<std.sync.Mutex<Vec<TableMade>>>()
+    for job in jobs {
+        let own: Vec<TableMade> = []
+        for place in job { if std.mem.replace(mut waiting[place], .None) is .Some(one) { own.push(one) } }
+        cells.push_linear(std.sync.Mutex.new(move own))
+    }
+    let made = std.tasks.par_map([own for own in 0..cells.len()]) { own =>
+        let held = cells[own].with { mut one => std.mem.replace(mut one, []) }
+        make_tables(on, kept, wished, mut held)
+        held
+    }
+    Vec.drain_with(move cells) { move cell => { let _ = std.sync.Mutex.into_inner(move cell) } }
+    let puts: Vec<Result<Vec<Field>, record.file.Refused>> = [.Ok([]) for _ in 0..wished.len()]
+    for job in move made {
+        for one in move job {
+            let TableMade { at: place, table, put, .. } = one
+            tables.held[places[place]] = move table
+            puts[place] = move put
+        }
+    }
+    next = 0
+    for put in move puts {
+        if !tables.took(wished[next], move put)? { damaged.push(wished[next].clone()) }
         next += 1
     }
     damaged
+}
+/// From so many rows on a table without keys is worth a task of its own.
+priv const ROWS_FOR_A_TASK: u64 = 4_096
+/// A table on its way through a task: what was read for it, and what came of it.
+priv struct TableMade { at: u64, table: TableAt, planes: Option<record.hour.Planes>, put: Result<Vec<Field>, record.file.Refused> }
+priv fn make_tables(on: record.file.Recording, kept: record.hour.Kept, wished: [Wanted], mut held: Vec<TableMade>) needs { record.file.Reading, std.tasks.Tasks } {
+    for own in 0..held.len() { if std.mem.replace(mut held[own].planes, .None) is .Some(planes) { held[own].put = try table_of(on, kept, wished[held[own].at], move planes, mut held[own].table) } }
 }
 /// Which columns have to be read before a table can be asked for these at an hour: none at all, or some, and always which rows are
 /// there with them.
@@ -172,11 +243,9 @@ priv fn Tables.find_start(mut tables: Tables, on: record.file.Recording, kept: r
 /// For what is to be looked at again when it is asked the next time, also at the same hour.
 pub fn no_hour(hour: i32) -> record.hour.Held { record.hour.Held { from: hour, until: hour } }
 
-/// Puts what was read of a table in its place. False when something of it is in the file and cannot be read. Fails when the
+/// Notes what came of a table that was read (`table_of`). False when something of it is in the file and cannot be read. Fails when the
 /// recording was written anew.
-priv fn Tables.take(mut tables: Tables, on: record.file.Recording, kept: record.hour.Kept, wished: Wanted, move planes: record.hour.Planes) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let place = tables.place(wished.table)
-    let put = try table_of(on, kept, wished, move planes, mut tables.held[place])
+priv fn Tables.took(mut tables: Tables, wished: Wanted, move put: Result<Vec<Field>, record.file.Refused>) -> bool fails { record.file.Refused } {
     let strange: Vec<Field> = match move put {
         .Err(why) => {
             if why is .Superseded { .. } { fail why }
@@ -228,6 +297,7 @@ fn table_of(on: record.file.Recording, kept: record.hour.Kept, wished: Wanted, m
         table.stood = table.stood.and(record.hour.Held { from: marks.since, until: marks.until })
         table.marks = marks
     } else { table.marks = record.file.Plane.unrecorded(.Number, 0) }
+    table.note_hours(ROWS_ONLY, table.alive.since, table.alive.until, .None)
     table.take_columns(directory, wished, move columns)
 }
 /// Puts columns that were read in their places. A column that the run does not declare, because the recorder that wrote it did not
@@ -239,10 +309,12 @@ fn TableAt.take_columns(mut table: TableAt, directory: record.file.TableDirector
     for column in move columns {
         let field = wished.fields[next]
         next += 1
+        table.note_hours(field.column, column.since, column.until, .None)
         if directory.column(.Value(field.column)) is .None { table.put(field, record.file.Plane.unrecorded(field.kind(), table.keys.len())) } else if column.kind != field.kind() { strange.push(field); table.put(field, record.file.Plane.unrecorded(field.kind(), table.keys.len())) } else { table.put(field, move column) }
     }
     strange
 }
+/// `note_hours` says beside it what is another one now.
 priv fn TableAt.put(mut table: TableAt, field: Field, move plane: record.file.Plane) {
     if table.fields.find_index({ held => held == field }) is .Some(at) { table.planes[at] = move plane; return }
     table.fields.push(field)
@@ -327,17 +399,27 @@ priv fn Ahead.reaches(ahead: Ahead, table: u16, fields: [Field], hour: i32) -> b
 
 /// Takes the wished tables on by their changes, and leaves in `wished` those that have to be read: tables that stand differently now, or
 /// of which something is new or damaged.
-priv fn Tables.step_wished(mut tables: Tables, on: record.file.Recording, kept: record.hour.Kept, wanted: [Wanted], mut wished: Vec<Wanted>, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+priv fn Tables.step_wished(mut tables: Tables, on: record.file.Recording, kept: record.hour.Kept, wanted: [Wanted], mut wished: Vec<Wanted>, at: record.file.RunHour, is_near: bool) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let left: Vec<Wanted> = []
     let fresh: Vec<Wanted> = []
+    let room = record.held.StepRoom {}
     for table in wished {
         let place = tables.place(table.table)
         if !tables.held[place].has_cells() || tables.held[place].whole != .Complete || !tables.held[place].stood.holds(at.hour) { left.push(table.clone()); continue }
+        match go_on_held(on, kept, at, mut tables.held[place], table.fields, mut room) {
+            .Went => { tables.ahead.retain { ahead => ahead.table != table.table }; continue }
+            .Broken => {
+                // Some of its columns stand at this hour and some don't, so all of it is read.
+                tables.held[place].let_go_of_columns()
+                for whole in wanted { if whole.table == table.table { left.push(whole.clone()) } }
+                continue
+            }
+            .NotHeld => if !is_near { left.push(table.clone()); continue }
+        }
         if tables.ahead.find_index({ ahead => ahead.reaches(table.table, table.fields, at.hour) }) is .Some(own) {
             if step_on(mut tables.held[place], mut tables.ahead[own], at.hour) { continue }
             // Its cells are nowhere any more, so all of it is read.
-            tables.held[place].fields.clear()
-            tables.held[place].planes.clear()
+            tables.held[place].let_go_of_columns()
             for whole in wanted { if whole.table == table.table { left.push(whole.clone()) } }
             continue
         }
@@ -359,6 +441,9 @@ priv fn Tables.step_wished(mut tables: Tables, on: record.file.Recording, kept: 
             let planes = steps.start.clone()
             let ahead = Ahead { table: fresh[next].table, fields: fresh[next].fields.clone(), steps: move steps, planes }
             next += 1
+            // Its cells are those of the first hour of the stretch now, whatever stood there before.
+            tables.held[place].note_hours(ROWS_ONLY, ahead.planes.alive.since, ahead.planes.alive.until, .None)
+            for column in 0..std.num.min(ahead.fields.len(), ahead.planes.columns.len()) { tables.held[place].note_hours(ahead.fields[column].column, ahead.planes.columns[column].since, ahead.planes.columns[column].until, .None) }
             if ahead.planes.standing is .Unreadable(_) || !lay_in(mut tables.held[place], mut ahead, at.hour) {
                 let own = ahead.table
                 for table in wished { if table.table == own { left.push(table.clone()) } }
@@ -368,6 +453,41 @@ priv fn Tables.step_wished(mut tables: Tables, on: record.file.Recording, kept: 
         }
     }
     wished = left
+}
+/// `NotHeld`: one of the columns is not held at that hour, and nothing has changed. `Broken`: something could not be told, and the columns stand at different hours.
+@derive(Copy, Eq)
+priv enum HeldStep { Went, NotHeld, Broken }
+/// Takes the columns of a table that are due at an hour there out of the columns that are held in memory, whatever hour they are at now.
+priv fn go_on_held(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, mut table: TableAt, fields: [Field], mut room: record.held.StepRoom) -> HeldStep {
+    if kept.holds_nothing() { return .NotHeld }
+    let known = known_columns(on, at.run, table.table, fields)
+    let rows = kept.held_at(on, at.run, record.file.Column { table: .Recorded(table.table), field: .Alive }, at.hour) ?? return .NotHeld
+    let places: Vec<(u64, u64)> = []
+    for field in known { if kept.held_at(on, at.run, record.file.Column { table: .Recorded(table.table), field: .Value(field.column) }, at.hour) is .Some(own) { places.push(own) } else { return .NotHeld } }
+    match (try kept.take_on(rows, at.hour, mut table.alive, mut room)) {
+        .Err(_) => return .Broken
+        .Ok(is_step) => table.note_hours(ROWS_ONLY, table.alive.since, table.alive.until, if is_step { .Some(room.touched()) } else { .None })
+    }
+    for n in 0..known.len() {
+        let plane = if table.fields.find_index({ own => own == known[n] }) is .Some(i) { std.mem.replace(mut table.planes[i], no_plane(known[n].kind())) } else { no_plane(known[n].kind()) }
+        let .Ok(is_step) = (try kept.take_on(places[n], at.hour, mut plane, mut room)) else { return .Broken }
+        table.note_hours(known[n].column, plane.since, plane.until, if is_step { .Some(room.touched()) } else { .None })
+        table.put(known[n], move plane)
+    }
+    .Went
+}
+/// So that all of it is read anew.
+priv fn TableAt.let_go_of_columns(mut table: TableAt) {
+    table.fields.clear()
+    table.planes.clear()
+    table.forget_steps()
+}
+/// Right at no hour.
+priv fn no_plane(kind: record.file.ColumnKind) -> record.file.Plane {
+    let plane = record.file.Plane.with_capacity(kind, 0)
+    plane.since = 1
+    plane.until = 0
+    plane
 }
 /// The columns that the run declares: only they change.
 priv fn known_columns(on: record.file.Recording, run: u32, table: u16, fields: [Field]) -> Vec<Field> {
@@ -393,9 +513,11 @@ priv fn lay_in(mut table: TableAt, mut ahead: Ahead, hour: i32) -> bool {
     let until = ahead.steps.through.saturating_add(1)
     table.alive = std.mem.replace(mut ahead.planes.alive, record.file.Plane.with_capacity(.Number, 0))
     table.alive.until = std.num.min(table.alive.until, until)
+    table.note_hours(ROWS_ONLY, table.alive.since, table.alive.until, .Some(moved.alive.clone()))
     for column in 0..ahead.fields.len() {
         let plane = std.mem.replace(mut ahead.planes.columns[column], record.file.Plane.with_capacity(.Number, 0))
         plane.until = std.num.min(plane.until, until)
+        table.note_hours(ahead.fields[column].column, plane.since, plane.until, if column < moved.columns.len() { .Some(moved.columns[column].clone()) } else { .None })
         table.put(ahead.fields[column], move plane)
     }
     true

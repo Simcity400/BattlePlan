@@ -36,6 +36,8 @@ pub trait Sweep {
     fn about(mut _sweep: Self, _asked: CountriesAsked) -> bool { false }
     /// Tables of which it only asks how they stand (`TableAt.complete`). Nothing of them is read, so damage in them is not seen.
     fn stands(sweep: Self) -> Vec<facts.kit.Table> { let _ = sweep; [] }
+    /// A column of large cells that move for the sake of something the sweep has no use for: such a change is not told to it, so the cell in the table is the one from before.
+    fn same_but(sweep: Self) -> Option<SameBut> { let _ = sweep; .None }
     /// The first and the last hour of the run and the first of each of its years, each hour in which something moved that it reads, and the
     /// hours it asked for (`wake`). It is told of no other hour: whoever needs one has to ask for it.
     fn hour(mut sweep: Self, mut past: Past)
@@ -103,7 +105,7 @@ pub struct PastBy { pub field: facts.kit.Field, pub first: i64, pub last: i64 }
 /// One column on its way through the run, or through its first hour if `is_first`. `held`: how it stands, for each stretch of `Looks.chunks`. `closed`: the last
 /// hour of the last epoch that was heard of this year. `readers`: the sweeps of a `Passage` that look at it, by their places.
 /// `looked`: the hours in which anybody looks at a row of its table, or nothing where that may be any. `passed`: the epochs of this year that lie in none of them, which nobody unpacks.
-struct Walk { table: u64, plane: u32, field: record.file.Field, changes: Changes, held: Vec<record.file.Plane>, readable: Readable, is_first: bool = false, closed: Option<i32> = .None, readers: Vec<u32> = [], looked: Option<Vec<(i32, i32)>> = .None, passed: Vec<(i32, i32)> = [] }
+struct Walk { table: u64, plane: u32, field: record.file.Field, changes: Changes, held: Vec<record.file.Plane>, readable: Readable, is_first: bool = false, closed: Option<i32> = .None, readers: Vec<u32> = [], looked: Option<Vec<(i32, i32)>> = .None, passed: Vec<(i32, i32)> = [], same: Option<SameBut> = .None }
 fn Walk.new(table: u64, plane: u32, field: record.file.Field, kind: record.file.ColumnKind) -> Walk {
     Walk { table, plane, field, changes: Changes.none(kind), held: [], readable: Readable.nothing() }
 }
@@ -123,11 +125,16 @@ pub fn sweep<S: Sweep + std.Storable + std.Portable>(recording: record.file.Reco
 pub fn sweep_between<S: Sweep + std.Storable + std.Portable>(recording: record.file.Recording, run: record.file.Run, hours: (i32, i32), mut sweeps: Vec<S>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     sweep_holding(recording, run, hours, mut sweeps, stop, STRETCH_BYTES, mut unpacker)?
 }
-/// `most`: so many bytes, unpacked, are heard at once (`stretches_in`).
-fn sweep_holding<S: Sweep + std.Storable + std.Portable>(recording: record.file.Recording, run: record.file.Run, hours: (i32, i32), mut sweeps: Vec<S>, stop: record.write.Stop, most: u64, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+/// The same for a large share of a run, which is heard and gone through piece by piece as all of it is: nobody holds what is unpacked of all these hours at once. `shares`: how many
+/// such shares go side by side. Together they hear about as much at once as one sweep does.
+fn sweep_share<S: Sweep + std.Storable + std.Portable>(recording: record.file.Recording, run: record.file.Run, hours: (i32, i32), shares: u64, mut sweeps: Vec<S>, stop: record.write.Stop, mut unpacker: record.file.Unpacker, bail_on_damage: Option<view record.write.Stop> = .None) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    sweep_holding(recording, run, hours, mut sweeps, stop, std.num.max(STRETCH_BYTES / std.num.max(shares, 1), LEAST_BYTES), mut unpacker, std.num.max(shares, 1), bail_on_damage)?
+}
+/// `most`: so many bytes, unpacked, are heard at once (`stretches_in`). `shares`: it is one of so many that go side by side, and never hears all of its hours at once, however short they are; 0 for a pass by itself. `bail_on_damage`: when set, stops at the first damaged piece and asks the other stretches to stop too.
+fn sweep_holding<S: Sweep + std.Storable + std.Portable>(recording: record.file.Recording, run: record.file.Run, hours: (i32, i32), mut sweeps: Vec<S>, stop: record.write.Stop, most: u64, mut unpacker: record.file.Unpacker, shares: u64 = 0, bail_on_damage: Option<view record.write.Stop> = .None) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let own = std.mem.replace(mut sweeps, [])
     let lanes: Vec<Lane<S>> = []
-    let done = try lead_lanes(recording, run, hours, move own, mut lanes, stop, most, mut unpacker)
+    let done = try lead_lanes(recording, run, hours, move own, mut lanes, stop, most, shares, mut unpacker, bail_on_damage)
     lanes.sort_by { a, b => a.number.cmp(b.number) }
     for lane in move lanes {
         let Lane { sweep: led, .. } = move lane
@@ -135,7 +142,7 @@ fn sweep_holding<S: Sweep + std.Storable + std.Portable>(recording: record.file.
     }
     done?
 }
-priv fn lead_lanes<S: Sweep + std.Storable + std.Portable>(recording: record.file.Recording, run: record.file.Run, hours: (i32, i32), move sweeps: Vec<S>, mut lanes: Vec<Lane<S>>, stop: record.write.Stop, most: u64, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+priv fn lead_lanes<S: Sweep + std.Storable + std.Portable>(recording: record.file.Recording, run: record.file.Run, hours: (i32, i32), move sweeps: Vec<S>, mut lanes: Vec<Lane<S>>, stop: record.write.Stop, most: u64, shares: u64, mut unpacker: record.file.Unpacker, bail_on_damage: Option<view record.write.Stop>) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let fields: Vec<facts.kit.Field> = []
     for sweep in sweeps { for field in all_reads(sweep) { fields.push(field) } }
     let read = facts.kit.wanted(fields)
@@ -150,8 +157,15 @@ priv fn lead_lanes<S: Sweep + std.Storable + std.Portable>(recording: record.fil
     // To the end of a run everything is heard that its epochs hold.
     let heard = (first, if through == run.directory.through { std.i32.MAX } else { through })
     stop.check()?
-    let few = tables_of_few(sweeps, run, tables.view_of()[..count], hours)
+    if bail_on_damage is .Some(damaged) && damaged.is_asked() { return false }
+    // The others need the threads as well, and each that hears keeps memory of its own.
+    let threads = std.num.max(std.tasks.Tasks.width() / std.num.max(shares, 1), 1)
+    let few: Vec<bool> = if shares > 0 { Vec.filled(count, false) } else { tables_of_few(sweeps, run, tables.view_of()[..count], hours) }
     let (starting, keyed) = starting_tables(recording.container, run, tables, count, few, mut unpacker) catch { why => fail .Held(why) }
+    if bail_on_damage is .Some(damaged) {
+        if damaged.is_asked() { return false }
+        if !every_key_read(run.directory, tables, keyed) { damaged.ask(); return false }
+    }
     let named_by: Vec<Named> = []
     for sweep in sweeps { named_by.push(ranges_of(recording.container, run, hours, sweep, starting, mut unpacker) catch { why => fail .Held(why) }) }
     let looked_in = hours_looked_at([all_reads(sweep) for sweep in sweeps], named_by, tables.view_of()[..count])
@@ -162,7 +176,14 @@ priv fn lead_lanes<S: Sweep + std.Storable + std.Portable>(recording: record.fil
         for field in sweep.reads_first() { at_first.push(field) }
     }
     let walks = walks_of(run.directory, tables.view_of()[..count], keyed, over_after_first(always, at_first, starting))
-    for walk in mut walks { walk.looked = looked_in[walk.table].clone() }
+    let same_buts = [sweep.same_but() for sweep in sweeps]
+    for walk in mut walks {
+        walk.looked = looked_in[walk.table].clone()
+        // Everybody who looks at the column has to pass by the same.
+        let .Value(column) = walk.field else { continue }
+        let own = same_buts.find_index({ same => if same is .Some(but) { but.field.table == tables[walk.table].table && but.field.column == column } else { false } })
+        if own is .Some(at) && sweeps.len() == 1 { walk.same = same_buts[at] }
+    }
     let asked: Vec<(u64, Readable)> = []
     for table in 0..tables.len() { if keyed[table] && standing.any({ own => own.id == tables[table].table }) { asked.push((table, listed_hours(recording.container, run, tables[table].table, mut unpacker) catch { why => fail .Held(why) })) } }
     let logs: Vec<LogWalk> = []
@@ -190,41 +211,66 @@ priv fn lead_lanes<S: Sweep + std.Storable + std.Portable>(recording: record.fil
         // So few hours that they are heard whole before anybody looks: then it is known which rows are there in any of them.
         for year in record.file.year_of(began, first)..=years {
             stop.check()?
+            if bail_on_damage is .Some(damaged) && damaged.is_asked() { return false }
             let plan = planned_year(recording.container, run, heard, tables, year, std.num.max(year_start(began, year), first), most, mut walks, mut unpacker) catch { why => fail .Held(why) }
+            if bail_on_damage is .Some(damaged) { if !walks.all({ walk => walk.readable.is_whole() }) { damaged.ask(); return false } }
             look_past(recording.container, heard, kinds, plan, walks, mut looks, mut unpacker)
-            for stretch in 0..plan.from.len() { hear_stretch(recording.container, heard, plan, stretch, looks, mut walks, mut unpacker) catch { why => fail .Held(why) } }
+            for stretch in 0..plan.from.len() {
+                stop.check()?
+                if bail_on_damage is .Some(damaged) && damaged.is_asked() { return false }
+                hear_stretch(recording.container, heard, plan, (stretch, stretch + 1), looks, threads, mut walks, mut unpacker) catch { why => fail .Held(why) }
+                if bail_on_damage is .Some(damaged) { if !walks.all({ walk => walk.readable.is_whole() }) { damaged.ask(); return false } }
+            }
         }
         stop.check()?
+        if bail_on_damage is .Some(damaged) && damaged.is_asked() { return false }
         keep_those_there(recording.container, run, first, tables, few, mut starting, mut keyed, mut walks, mut unpacker) catch { why => fail .Held(why) }
+        if bail_on_damage is .Some(damaged) && !every_key_read(run.directory, tables, keyed) { damaged.ask(); return false }
         let blocks = read_blocks(recording.container, run, tables, through, mut logs) catch { why => fail .Held(why) }
-        lead_all(mut lanes, Shared { run, starting, keyed }, walks, logs, blocks, asked, through, stop)?
+        if bail_on_damage is .Some(damaged) && !logs.all({ log => log.readable.is_whole() }) { damaged.ask(); return false }
+        lead_all(mut lanes, Shared { run, starting, keyed }, walks, logs, blocks, asked, through, stop, bail_on_damage)?
+        if lanes.any({ lane => lane.is_bailed }) { return false }
         return is_all_told(run, tables, keyed, walks, logs, lanes)
     }
+    // Of all the rows that a run ever has few are there at once: room for every one of them would stay empty in each lane and in each share.
+    for table in mut starting { table.start_small() }
     let shared = Shared { run, starting, keyed }
+    let growth = Growth { most, raw: 0, held: 0 }
     for year in record.file.year_of(began, first)..=years {
         stop.check()?
-        let plan = planned_year(recording.container, run, heard, tables, year, std.num.max(year_start(began, year), first), most, mut walks, mut unpacker) catch { why => fail .Held(why) }
+        if bail_on_damage is .Some(damaged) && damaged.is_asked() { return false }
+        // From every hour in which an epoch begins it can go on: how many of them are heard together the last ones say.
+        let plan = planned_year(recording.container, run, heard, tables, year, std.num.max(year_start(began, year), first), 1, mut walks, mut unpacker) catch { why => fail .Held(why) }
+        if bail_on_damage is .Some(damaged) { if !walks.all({ walk => walk.readable.is_whole() }) { damaged.ask(); return false } }
         look_past(recording.container, heard, kinds, plan, walks, mut looks, mut unpacker)
         let year_end = if year == years { through } else { year_start(began, year + 1) - 1 }
-        for stretch in 0..plan.from.len() {
+        let stretch: u64 = 0
+        while stretch < plan.from.len() {
             stop.check()?
-            hear_stretch(recording.container, heard, plan, stretch, looks, mut walks, mut unpacker) catch { why => fail .Held(why) }
-            let end = if stretch + 1 < plan.from.len() { plan.from[stretch + 1] - 1 } else { year_end }
+            if bail_on_damage is .Some(damaged) && damaged.is_asked() { return false }
+            let next = growth.reach(plan, stretch)
+            hear_stretch(recording.container, heard, plan, (stretch, next), looks, threads, mut walks, mut unpacker) catch { why => fail .Held(why) }
+            if bail_on_damage is .Some(damaged) { if !walks.all({ walk => walk.readable.is_whole() }) { damaged.ask(); return false } }
+            growth.note(plan, (stretch, next), walks)
+            let end = if next < plan.from.len() { plan.from[next] - 1 } else { year_end }
             let blocks = read_blocks(recording.container, run, tables, end, mut logs) catch { why => fail .Held(why) }
-            lead_all(mut lanes, shared, walks, logs, blocks, asked, end, stop)?
+            if bail_on_damage is .Some(damaged) && !logs.all({ log => log.readable.is_whole() }) { damaged.ask(); return false }
+            lead_all(mut lanes, shared, walks, logs, blocks, asked, end, stop, bail_on_damage)?
+            if lanes.any({ lane => lane.is_bailed }) { return false }
             for walk in mut walks { walk.changes.next = walk.changes.list.view_of().partition_point({ change => change.hour <= end }) }
+            stretch = next
         }
     }
     is_all_told(run, tables, keyed, walks, logs, lanes)
 }
 /// Each of the sweeps up to an hour, side by side where they have enough to do.
-priv fn lead_all<S: Sweep + std.Storable + std.Portable>(mut lanes: Vec<Lane<S>>, shared: Shared, walks: [Walk], logs: [LogWalk], blocks: [LogBlock], asked: [(u64, Readable)], end: i32, stop: record.write.Stop) needs { std.tasks.Tasks } fails { record.write.NotWritten } {
+priv fn lead_all<S: Sweep + std.Storable + std.Portable>(mut lanes: Vec<Lane<S>>, shared: Shared, walks: [Walk], logs: [LogWalk], blocks: [LogBlock], asked: [(u64, Readable)], end: i32, stop: record.write.Stop, bail_on_damage: Option<view record.write.Stop>) needs { std.tasks.Tasks } fails { record.write.NotWritten } {
     let work: u64 = 0
     for lane in lanes { work += lane.work(walks) }
-    if lanes.len() == 1 || work < WORTH_OTHER_LANES { for lane in mut lanes { lane.go_through(shared, walks, logs, blocks, asked, end, stop) } } else {
+    if lanes.len() == 1 || work < WORTH_OTHER_LANES { for lane in mut lanes { lane.go_through(shared, walks, logs, blocks, asked, end, stop, bail_on_damage) } } else {
         // Whoever has most to do begins first, or all others wait for him in the end.
         lanes.sort_by { a, b => b.work(walks).cmp(a.work(walks)).then(a.number.cmp(b.number)) }
-        std.tasks.par_for_chunks_mut(mut lanes, 1) { _, mut own => own[0].go_through(shared, walks, logs, blocks, asked, end, stop) }
+        std.tasks.par_for_chunks_mut(mut lanes, 1) { _, mut own => own[0].go_through(shared, walks, logs, blocks, asked, end, stop, bail_on_damage) }
     }
     if lanes.any({ lane => lane.is_stopped }) { fail .Stopped }
 }
@@ -410,6 +456,10 @@ priv fn leavers_of(container: record.file.Container, run: record.file.Run, hours
         }
         // A damaged part would stop it from being whole.
         for field in reads { if field.table == table.id && field.column != facts.kit.ROWS_ONLY && values_in(container, run, hours, field, mut unpacker)? is .None { return .None } }
+    }
+    for table in own.beside {
+        if keys_in(container, run, table, mut unpacker)? is .None { return .None }
+        if rows_gone(container, run, hours, table, mut unpacker)? is .None { return .None }
     }
     let .Some(keys) = keys_in(container, run, own.of, mut unpacker)? else { return .None }
     let .Some(gone) = rows_gone(container, run, hours, own.of, mut unpacker)? else { return .None }
@@ -694,8 +744,27 @@ struct StandingFrom { hour: i32, table: u64, now: Standing }
 /// The columns of each table that a sweep looks at, and those that it looks at in every hour.
 struct Seen { tables: Vec<facts.kit.Wanted>, always: Vec<facts.kit.Field>, standing: Vec<facts.kit.Table> }
 fn Seen.by<S: Sweep>(sweep: S) -> Seen { Seen { tables: with_standing(facts.kit.wanted(all_reads(sweep)), sweep.stands()), always: sweep.reads(), standing: sweep.stands() } }
-/// The epochs of a year of the run, a list for each walk, and the hours from which on they are heard together (`hear_stretch`).
-struct YearPlan { lists: Vec<record.file.EpochList>, from: Vec<i32> }
+/// The epochs of a year of the run, a list for each walk, and the hours from which on they are heard together (`hear_stretch`). `raw`: how many bytes those of each unpack to.
+struct YearPlan { lists: Vec<record.file.EpochList>, from: Vec<i32>, raw: Vec<u64> }
+/// How much of what was unpacked last is held once it is heard. In the file a cell that changes takes what is another in it, and heard it takes all of its value: the result of a battle at sea, whose commanders learn, a
+/// hundred thousand times. So a pass can't say beforehand how much a stretch will hold, and goes by the one before.
+struct Growth { most: u64, raw: u64, held: u64 }
+/// So many bytes are held for one that is unpacked where a cell is a number, and as many are allowed for all.
+priv const HELD_FOR_ONE: u64 = 4
+/// Up to which hour of the plan it is heard next: at least from this one to the one behind it. No more than twice as many bytes as the last time, for a campaign gets fuller.
+fn Growth.reach(growth: Growth, plan: YearPlan, from: u64) -> u64 {
+    let room = std.num.min(growth.most, if growth.raw == 0 { growth.most / 8 } else { growth.raw.saturating_mul(2) })
+    if growth.held > growth.raw * HELD_FOR_ONE { room = std.num.min(room, std.num.max(growth.most.saturating_mul(HELD_FOR_ONE) / (growth.held / std.num.max(growth.raw, 1) + 1), 1)) }
+    let (to, bytes) = (from + 1, plan.raw[from])
+    while to < plan.from.len() && bytes + plan.raw[to] <= room { bytes += plan.raw[to]; to += 1 }
+    to
+}
+fn Growth.note(mut growth: Growth, plan: YearPlan, stretch: (u64, u64), walks: [Walk]) {
+    let (raw, held): (u64, u64) = (0, 0)
+    for at in stretch.0..stretch.1 { raw += plan.raw[at] }
+    for walk in walks { held += walk.changes.held_bytes() }
+    if raw > 0 { growth = Growth { most: growth.most, raw, held } }
+}
 /// `starts`: the first hour of the year that the sweeps look at. Where nobody can say which epochs start in the year, the column cannot be read from the end of the last epoch before them on.
 fn planned_year(container: record.file.Container, run: record.file.Run, hours: (i32, i32), tables: [facts.kit.Wanted], year: u32, starts: i32, most: u64, mut walks: Vec<Walk>, mut unpacker: record.file.Unpacker) -> YearPlan needs { record.file.Reading } fails { record.file.Refused } {
     let lists: Vec<record.file.EpochList> = []
@@ -720,7 +789,8 @@ fn planned_year(container: record.file.Container, run: record.file.Run, hours: (
         for entry in list.entries { for extent in extents_of(list, entry, until) { due.push((entry.first, extent)) } }
         lists.push(move list)
     }
-    YearPlan { lists: move lists, from: stretches_in(move due, starts, most) }
+    let (from, raw) = stretches_in(move due, starts, most)
+    YearPlan { lists: move lists, from, raw }
 }
 /// The epochs in which somebody looks at a row. The others are noted: nothing of them is unpacked, and so nothing of them can be found damaged.
 fn Walk.without_passed(mut walk: Walk, all: record.file.EpochList, looked: [(i32, i32)]) -> record.file.EpochList {
@@ -735,13 +805,13 @@ priv fn extents_of(list: record.file.EpochList, entry: record.file.EpochEntry, u
 }
 /// Cuts a year where the epochs that begin by then unpack to more than `most` bytes: what was heard of a stretch is held until the stretch is over, in 16 bytes for a change
 /// that takes a few in the file. Those that begin in one hour stay together, as nearly all do that begin in the first hour of a run. `due`: the sections of the year, by the hour in which their epoch begins.
-fn stretches_in(move due: Vec<(i32, record.file.Extent)>, starts: i32, most: u64) -> Vec<i32> {
+fn stretches_in(move due: Vec<(i32, record.file.Extent)>, starts: i32, most: u64) -> (Vec<i32>, Vec<u64>) {
     // Columns of a bundle share a section, which is unpacked once.
     due.sort_by { a, b => a.1.offset.cmp(b.1.offset).then(a.0.cmp(b.0)) }
     let by_hour: Vec<(i32, u64)> = []
     for at in 0..due.len() { if at == 0 || due[at].1 != due[at - 1].1 { by_hour.push((due[at].0, due[at].1.raw.to_u64())) } }
     by_hour.sort_by_key { own => own.0 }
-    let from: Vec<i32> = [starts]
+    let (from, all): (Vec<i32>, Vec<u64>) = ([starts], [])
     let (held, at): (u64, u64) = (0, 0)
     while at < by_hour.len() {
         let hour = by_hour[at].0
@@ -752,14 +822,20 @@ fn stretches_in(move due: Vec<(i32, record.file.Extent)>, starts: i32, most: u64
         }
         if held > 0 && held + bytes > most && hour > from[from.len() - 1] {
             from.push(hour)
+            all.push(held)
             held = 0
         }
         held += bytes
     }
-    from
+    all.push(held)
+    (from, all)
 }
 /// So many bytes, unpacked, are heard at once. Below it the threads that unpack and hear them have too little to do.
 pub const STRETCH_BYTES: u64 = 12_000_000
+/// The memory that passes over `raw` bytes take for what they have unpacked and heard, in `shares` side by side, besides their tables.
+pub fn room_to_hear(raw: u64, shares: u64) -> u64 { std.num.min(raw.saturating_mul(HELD_FOR_ONE * 4), std.num.max(STRETCH_BYTES, shares * LEAST_BYTES)) * (HELD_FOR_ONE + 1) }
+/// So many a share hears at once at the least: about an epoch of the largest columns.
+const LEAST_BYTES: u64 = 1_500_000
 
 /// Which rows are looked past is known for the whole year before anything else of them is heard: a row has its number from the hour on in which it begins, and an epoch of another column that began in an
 /// earlier stretch may tell of it as well.
@@ -775,10 +851,10 @@ priv fn look_past(container: record.file.Container, hours: (i32, i32), kinds: [(
     }
 }
 
-/// Unpacks every wanted section of the epochs that start in one stretch of a year, each once, and hears them. A column of which none starts there goes on with what is left of the one before.
-fn hear_stretch(container: record.file.Container, hours: (i32, i32), plan: YearPlan, stretch: u64, looks: [Looks], mut walks: Vec<Walk>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let from = if stretch == 0 { std.i32.MIN } else { plan.from[stretch] }
-    let upto = if stretch + 1 < plan.from.len() { plan.from[stretch + 1] - 1 } else { std.i32.MAX }
+/// Unpacks every wanted section of the epochs that start in one stretch of a year, from a place in the plan up to the one before another, each once, and hears them on so many threads at the most. A column of which none starts there goes on with what is left of the one before.
+fn hear_stretch(container: record.file.Container, hours: (i32, i32), plan: YearPlan, stretch: (u64, u64), looks: [Looks], most_threads: u64, mut walks: Vec<Walk>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let from = if stretch.0 == 0 { std.i32.MIN } else { plan.from[stretch.0] }
+    let upto = if stretch.1 < plan.from.len() { plan.from[stretch.1] - 1 } else { std.i32.MAX }
     let lists: Vec<record.file.EpochList> = []
     let extents: Vec<record.file.Extent> = []
     for at in 0..walks.len() {
@@ -793,19 +869,19 @@ fn hear_stretch(container: record.file.Container, hours: (i32, i32), plan: YearP
     }
     let nothing = record.file.Shelf.empty()
     // Few bytes are read and unpacked before other threads have woken.
-    let sections = if record.file.raw_bytes_of(extents.clone()) < WORTH_OTHER_THREADS { container.sections_near(move extents, mut unpacker) } else { container.sections_beside(nothing, move extents) }
+    let sections = if most_threads == 1 || record.file.raw_bytes_of(extents.clone()) < WORTH_OTHER_THREADS { container.sections_near(move extents, mut unpacker) } else { container.sections_beside(nothing, move extents) }
     // Lanes count the changes from the first of the list on.
     for at in 0..walks.len() { if lists[at].entries.is_empty() && walks[at].changes.next > 0 { walks[at].changes = walks[at].changes.left() } }
     let groups = sharing(walks, lists)
     // Waking a thread costs as much as hearing some ten thousand changes.
-    let threads = std.num.min(sections.raw_bytes() / WORTH_A_HEARER + 1, std.tasks.Tasks.width())
+    let threads = std.num.min(sections.raw_bytes() / WORTH_A_HEARER + 1, most_threads)
     let heard = std.tasks.for_n_bounded(groups.len(), threads) { at => hear_group(sections, groups[at], walks, lists, looks, hours) }
     let at: u64 = 0
     for own in move heard {
         let next: u64 = 0
         for result in move own {
             let passed = walks[groups[at][next]].passed_in(from, upto, hours)
-            walks[groups[at][next]].take_stretch(move result, plan.from[stretch], passed)?
+            walks[groups[at][next]].take_stretch(move result, plan.from[stretch.0], passed)?
             next += 1
         }
         at += 1
@@ -860,7 +936,7 @@ fn hear_group(sections: record.file.Sections, group: [u64], walks: [Walk], lists
     for at in group {
         let walk: view Walk = walks[at]
         let (count, bytes) = room_for_stretch(sections, lists[at], walk, own, hours)
-        columns.push(ColumnHearing.new(own, own.is_once && walk.plane != ALIVE, walk.held, walk.changes.left(), bytes / group.len(), count, walk.closed))
+        columns.push(ColumnHearing.new(own, own.is_once && walk.plane != ALIVE, walk.held, walk.changes.left(), bytes / group.len(), count, walk.closed, walk.same))
     }
     let refused: Vec<Option<record.file.Refused>> = [.None for _ in group]
     let epochs: u64 = 0

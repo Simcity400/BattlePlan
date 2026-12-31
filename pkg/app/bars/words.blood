@@ -67,6 +67,7 @@ pub fn section_label(section: settings.app.Section) -> str {
         .Map(_) => "Map"
         .Widgets => "Widgets"
         .KeyBindings => "Key Bindings"
+        .Labs => "Labs"
         .About => "About & Data"
     }
 }

@@ -401,19 +401,36 @@ struct FiguresLeft {
     /// Whether anybody listens to the weather.
     hears: bool
 }
-/// Moves all of them, and what glides with them.
+/// Moves the units, and what glides with them: all that counters and icons wait for, which stand over them.
 fn FiguresShown.go_on(mut own: FiguresShown, left: FiguresLeft, seen: SeenHour, given: MapGiven, source: Source, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
     if left.follows { own.follow_units(given.world, seen.slot.hour(source.held.history), mut glides) }
-    let turn = FiguresTurn { world: given.world, slot: seen.slot, now: seen.sight[0], times: left.times, shows: left.shows, selected: left.selected }
-    own.advance(turn, mut glides)
+    let turn = left.turn(seen, given)
+    own.advance_units(turn, mut glides)
+}
+/// Moves everything that nobody else waits for. `fallen` brings the weather back, in which everything has fallen already.
+fn FiguresShown.go_on_with_rest(mut own: FiguresShown, left: FiguresLeft, seen: SeenHour, given: MapGiven, fallen: () -> Vec<map.ground.WeatherShown>) needs { sys.maths.C } {
+    let turn = left.turn(seen, given)
+    own.advance(turn)
     own.place_person(left.person, turn)
     own.advance_table(turn)
-    own.rain(turn, left.hears)
+    own.weather = fallen()
+    own.rain(turn, left.hears, true)
 }
+/// Lends the weather out, for somebody who lets fall what falls in this picture.
+fn FiguresShown.lend_weather(mut own: FiguresShown, left: FiguresLeft, given: MapGiven) -> Falling {
+    let falls = !given.world.parts.weather.is_empty() && !own.weather.is_empty() && left.shows.has_particles
+    Falling { weather: std.mem.replace(mut own.weather, []), falls, clock: left.times.ambient, is_on: left.shows.graphics.weather }
+}
+/// The weather on its way through the hands of whoever comes first. `falls`: not where the picture shows no particles.
+struct Falling { weather: Vec<map.ground.WeatherShown>, falls: bool, clock: f32, is_on: bool }
+fn Falling.fall(mut own: Falling, seen: SeenHour, given: MapGiven) needs { sys.maths.C } {
+    if own.falls { own.weather[0].let_fall(given.world.parts.weather[0], seen.sight[0].camera, seen.sight[0].size, own.clock, own.is_on) }
+}
+priv fn FiguresLeft.turn(left: FiguresLeft, seen: SeenHour, given: MapGiven) -> FiguresTurn from { left, seen, given } { FiguresTurn { world: given.world, slot: seen.slot, now: seen.sight[0], times: left.times, shows: left.shows, selected: left.selected } }
 
-/// Moves everything else, in the order of the Rust app: trains, units with the buildings of each province before them, houses and planes. Missiles that came
-/// down begin to burn when the table is moved.
-fn FiguresShown.advance(mut own: FiguresShown, turn: FiguresTurn, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
+/// Puts the units that have moved (`advance_units`) on the map, and moves trains, houses and planes. Missiles that came down begin to burn when the table is moved.
+fn FiguresShown.advance(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
+    own.place_units(turn)
     // No local lends anything of `turn` here: the compiler refuses it where it is used last in a call (UseUninit).
     let graphics = turn.shows.graphics
     if !turn.world.parts.trains.is_empty() {
@@ -423,7 +440,6 @@ fn FiguresShown.advance(mut own: FiguresShown, turn: FiguresTurn, mut glides: ma
         own.trains.advance(turn.world.parts.trains[0], plan, turn.given(own.rail_fade.shows()))
         own.is_on[FigureKind.Trains.place()] = own.rail_fade.shows() && graphics.supply_trains()
     }
-    own.advance_units(turn, turn.given(true), mut glides)
     if !turn.world.parts.sprawl.is_empty() {
         let is_on = graphics.city_sprawl && turn.shows.near_towns
         let _ = own.sprawl.crowd.recover(turn.world.parts.sprawl[0].library, turn.world.basis().layers())
@@ -449,8 +465,9 @@ fn Times.for_buildings(times: Times, given: map.buildings.FiguresGiven) -> map.b
     map.buildings.FiguresGiven { gliding: .Some(times.gliding), jumps: times.jumps || times.is_reduced || times.film_starts, ..given }
 }
 
-priv fn FiguresShown.advance_units(mut own: FiguresShown, turn: FiguresTurn, given: map.buildings.FiguresGiven, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
-    let (world, now, graphics) = (turn.world, turn.now, turn.shows.graphics)
+/// Moves the units, with the buildings of each province before them.
+fn FiguresShown.advance_units(mut own: FiguresShown, turn: FiguresTurn, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
+    let (world, now, graphics, given) = (turn.world, turn.now, turn.shows.graphics, turn.given(true))
     let layers = world.basis().layers()
     let hour: Option<view map.buildings.BuildingsHour> = if turn.slot.out(.Buildings) is .Some(out) && !world.parts.buildings.is_empty() { .Some(out.buildings[0].hour) } else { .None }
     // Both take turns by province, so the buildings step out of the way of what moves the units.
@@ -473,7 +490,6 @@ priv fn FiguresShown.advance_units(mut own: FiguresShown, turn: FiguresTurn, giv
         }
     }
     own.buildings = move buildings
-    own.place_units(turn)
 }
 
 /// Whether nothing that stood on the ground in the picture before smokes or shines. The first half of a far picture knows only the lamps of the table, and the
@@ -533,7 +549,7 @@ priv fn FiguresShown.advance_planes(mut own: FiguresShown, turn: FiguresTurn) ne
     if is_on {
         let _ = own.flights.crowd.recover(own.plane_stock.library, turn.world.basis().layers())
         own.flights.advance(hour, turn.world.parts.aircraft[0], own.plane_stock, now.views[0], now.size, now.places, times.ambient, graphics, turn.world.basis().heights())
-    } else { own.flights.pending.clear() }
+    }
     own.is_on[FigureKind.Aircraft.place()] = is_on
     own.impacts.clear()
     let enabled = graphics.missile_explosions && now.camera.height - map.base.WATER_HEIGHT < now.camera.defines.map_objects_cutoff && !turn.world.parts.table.is_empty()
@@ -543,8 +559,8 @@ priv fn FiguresShown.advance_planes(mut own: FiguresShown, turn: FiguresTurn) ne
 
 // ---- Smoke, rain and lamps.
 
-/// Lets the weather go on, with what hangs on figures. `lights` holds the lamps of the picture behind it.
-fn FiguresShown.rain(mut own: FiguresShown, turn: FiguresTurn, hears: bool) needs { sys.maths.C } {
+/// Lets the weather go on, with what hangs on figures. `has_fallen`: what falls has moved already (`Falling`). `lights` holds the lamps of the picture behind it.
+fn FiguresShown.rain(mut own: FiguresShown, turn: FiguresTurn, hears: bool, has_fallen: bool) needs { sys.maths.C } {
     let (now, times, graphics) = (turn.now, turn.times, turn.shows.graphics)
     own.lights.clear()
     own.finished.clear()
@@ -565,7 +581,8 @@ fn FiguresShown.rain(mut own: FiguresShown, turn: FiguresTurn, hears: bool) need
         own.drop_smoke()
         return
     }
-    own.weather[0].advance(turn.world.parts.weather[0], now.camera, now.size, times.ambient, graphics.weather, events, mut own.lights, mut own.finished)
+    if !has_fallen { own.weather[0].let_fall(turn.world.parts.weather[0], now.camera, now.size, times.ambient, graphics.weather) }
+    own.weather[0].let_hang(turn.world.parts.weather[0], now.camera, events, mut own.lights, mut own.finished)
     own.events = events
     own.finish_smoke()
     if hears { own.weather[0].sounds_at(turn.world.parts.weather[0], turn.now.camera, turn.times.ambient, mut own.sounds) }
@@ -728,7 +745,11 @@ priv fn FiguresShown.cast(mut own: FiguresShown, world: map.world.World, now: Si
     let models = std.mem.replace(mut own.models, map.models.ModelsView {})
     let kind = FigureKind.of(at)
     if own.library(world, kind) is .Some(library) {
-        if !is_plain { crowd.look(library, map.models.Eyes.of(now.camera, now.size, now.copies, kind == .Table), mut looks) }
+        if !is_plain {
+            let eyes = map.models.Eyes.of(now.camera, now.size, now.copies, kind == .Table)
+            // A free camera sees the land on more copies of the map than figures; those of its own copies are found already.
+            if now.views[0] == now.camera { crowd.look_again(library, eyes, own.looks[at], now.places, mut looks) } else { crowd.look(library, eyes, mut looks) }
+        }
         models.add(map.models.Cast { library, art: own.art(world, kind), ways: own.ways[at] }, at.to_u32(), mut crowd, looks, .Casting, .None, frames.casting, mut constants)
     }
     own.models = move models

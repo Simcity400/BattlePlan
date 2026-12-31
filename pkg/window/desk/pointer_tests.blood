@@ -40,3 +40,55 @@ test "the window that Windows asks about is the one that is looked at" {
     // One that is not ours, or closed by now.
     assert !full_screen_among(windows, 104) && !full_screen_among([], 102)
 }
+
+test "a press and a wheel count though the pointer has left and lies where it lay" {
+    let told = std.sync.Channel.unbounded<window.Told>()
+    let ear = an_ear(told, false)
+    let heard: Vec<str> = []
+    provide { window.System } {
+        let place = (5i32, 5i32)
+        // It comes, and Windows says the same place once more; a notice passes over it; it is back at the same place and presses, Play for one; the notice again, and a press without a move.
+        for (message, wide) in [(MOUSEMOVE, 0u64), (MOUSEMOVE, 0), (0x201u32, 1), (0x202, 0), (MOUSELEAVE, 0), (MOUSEMOVE, 0), (0x201, 1), (0x202, 0), (MOUSELEAVE, 0), (0x201, 1), (0x202, 0), (MOUSELEAVE, 0), (MOUSEWHEEL, 0x780000)] {
+            let events: Vec<window.input.Event> = []
+            ear.hear_mouse(0, message, wide, place, true, mut events)
+            for event in events {
+                match event {
+                    .Moved(at) => heard.push("at ${at.x.to_i32()}")
+                    .Left => heard.push("left")
+                    .Button { at, pressed, .. } => heard.push("${if pressed { "down" } else { "up" }} ${at.x.to_i32()}")
+                    .Wheel { by, .. } => heard.push("wheel ${by.y.to_i32()}")
+                    _ => {}
+                }
+            }
+        }
+    }
+    let outside: Vec<window.input.Event> = []
+    provide { window.System } {
+        ear.hear_mouse(0, MOUSELEAVE, 0, (5, 5), false, mut outside)
+        ear.hear_mouse(0, MOUSEWHEEL, 0x780000, (50, 50), false, mut outside)
+    }
+    let is_back = ear.windows[0].reader.inside()
+    ear.close()
+    told.release()
+    assert !is_back && !outside.any({ one => one is .Moved(_) })
+    assert heard == ["at 5", "down 5", "up 5", "left", "at 5", "down 5", "up 5", "left", "at 5", "down 5", "up 5", "left", "at 5", "wheel 1"]
+}
+
+test "a release outside after Leave ends the press without bringing the pointer back" {
+    let told = std.sync.Channel.unbounded<window.Told>()
+    let ear = an_ear(told, false)
+    ear.windows[0].shape.scale = 2.0
+    let before: Vec<window.input.Event> = []
+    let outside: Vec<window.input.Event> = []
+    provide { window.System } {
+        ear.hear_mouse(0, 0x201, 1, (4, 6), true, mut before)
+        ear.hear_mouse(0, MOUSELEAVE, 0, (4, 6), false, mut before)
+        ear.hear_mouse(0, 0x202, 0, (-6, 2), false, mut outside)
+    }
+    let is_back = ear.windows[0].reader.inside()
+    ear.close()
+    told.release()
+    assert before.any({ one => one is .Button { button: .Primary, pressed: true, .. } })
+    assert outside.any({ one => one is .Button { button: .Primary, pressed: false, at, .. } && at.x == -3.0 && at.y == 1.0 })
+    assert !is_back && !outside.any({ one => one is .Moved(_) }) && !outside.is_empty() && outside[outside.len() - 1] is .Left
+}

@@ -5,6 +5,7 @@
  "recordings": {"campaign": "two-days"},
  "steps": [
   {"pages": {"fixture": "usual"}},
+  [["app", "settings", "--set", "labs.naval_simulator=on"]],
   [["app", "open", "$(campaign)", "--timeout", "100"]],
   [["app", "show", "analytics"]],
   {"check": ["nodes_of = lambda seen: sorted(compact([node.role, node.name, node.value, node.actions]) for node in seen.nodes)", "gone_from = lambda one, other: [own for own in one if own not in other][:6]"]},

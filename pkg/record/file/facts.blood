@@ -48,7 +48,8 @@ pub fn Container.fact_part(container: Container, name: str, from: u64, count: u6
 }
 
 priv fn Container.still_names(container: Container, fact: FactExtent) -> bool needs { std.sys.Fs } fails { Refused } {
-    let newest = try { Root.decode(newest_root(container.fd)?.root)? }
+    if container.files.is_empty() { return container.root.facts.any({ held => held.name == fact.name && held.extent == fact.extent }) }
+    let newest = try { Root.decode(newest_root(container.file())?.root)? }
     match move newest {
         .Ok(root) => root.facts.any({ held => held.name == fact.name && held.extent == fact.extent })
         .Err(.Unreadable { detail }) => fail container.noted(.Unreadable { detail: detail.clone() })

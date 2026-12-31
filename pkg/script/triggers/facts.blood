@@ -50,6 +50,10 @@ struct AliasBlocks { limit: Block, score: Block, scored: bool }
 
 @derive(content.kept.Keep)
 pub struct TraitDatabases { pub units: content.names.unit_leader.Traits, pub leaders: content.military.leader_traits.LeaderTraits }
+impl content.kept.InPlace for TraitDatabases {
+    fn lift(mut x: Self) -> content.kept.Held { content.kept.InPlace.lift(mut x.leaders) }
+    fn lay(mut x: Self, move held: content.kept.Held) { content.kept.InPlace.lay(mut x.leaders, move held) }
+}
 pub struct Building {
     pub buildings: content.names.buildings.Buildings
     pub bonuses: [i64; 2]
@@ -98,7 +102,7 @@ pub struct Facts {
     counts: Option<content.script.trigger_keys.CountTriggerNames>
     ideas: DearPart<content.politics.ideas.IdeaContent>
     /// Read beside the ideas.
-    characters: DearPart<content.names.characters.Characters>
+    characters: DearPart<content.names.characters.Cast>
     organisations: DearPart<content.military.mio_traits.Catalog>
     groups: Part<content.names.equipment.groups.Groups>
     projects: DearPart<content.military.special_projects.Catalog>
@@ -130,7 +134,7 @@ pub fn Facts.none() -> Facts {
 
 /// What was read is lent to whoever else needs it, so that nobody reads it twice.
 pub fn Facts.ideas(facts: Facts) -> Result<view content.politics.ideas.IdeaContent, str> from { facts } { facts.ideas.own.lent() }
-pub fn Facts.characters(facts: Facts) -> Result<view content.names.characters.Characters, str> from { facts } { facts.characters.own.lent() }
+pub fn Facts.characters(facts: Facts) -> Result<view content.names.characters.Cast, str> from { facts } { facts.characters.own.lent() }
 pub fn Facts.projects(facts: Facts) -> Result<view content.military.special_projects.Catalog, str> from { facts } { facts.projects.own.lent() }
 /// Nothing: nobody has read them yet.
 pub fn Facts.organisations(facts: Facts) -> Option<Result<view content.military.mio_traits.Catalog, str>> from { facts } { if facts.organisations.is_read { .Some(facts.organisations.own.lent()) } else { .None } }
@@ -206,7 +210,7 @@ priv enum Found {
     Neighbours(Part<std.BTreeMap<u32, Vec<u32>>>)
     Coasts(Part<Vec<bool>>)
     Scripted(Part<content.script.scripted_trigger_grammar.ScriptedTriggers>)
-    Ideas { ideas: Part<content.politics.ideas.IdeaContent>, characters: Part<content.names.characters.Characters> }
+    Ideas { ideas: Part<content.politics.ideas.IdeaContent>, characters: Part<content.names.characters.Cast> }
     Organisations(Part<content.military.mio_traits.Catalog>)
     Projects(Part<content.military.special_projects.Catalog>)
     Traits(Part<TraitDatabases>)
@@ -307,7 +311,7 @@ priv fn read_second(layers: content.layers.Layers, piece: Piece, known: Known) -
             .Err(failure) => .Ideas { ideas: Part.refused(failure.why.clone()), characters: Part.refused(failure.why.clone()) }
         }
         .Organisations => {
-            let read = try layers.kept_after("organisations", "3", ["names"], { stack => try content.military.mio_traits.read(stack, known.names) })
+            let read = try layers.kept_in_place_after("organisations", "4", ["names"], { stack => try content.military.mio_traits.read(stack, known.names) })
             match move read {
                 .Ok(own) => {
                     own.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))
@@ -327,7 +331,7 @@ priv fn read_second(layers: content.layers.Layers, piece: Piece, known: Known) -
             }
         }
         .Traits => {
-            let read = try layers.kept_after("leader-traits", "2", ["names"], { stack => try traits_of(stack, known.names) })
+            let read = try layers.kept_in_place_after("leader-traits", "3", ["names"], { stack => try traits_of(stack, known.names) })
             match move read {
                 .Ok(own) => {
                     own.leaders.doubt(layers.name_doubts().catalogue(["common/country_leader"]))
@@ -414,10 +418,10 @@ priv fn ideologies_of(layers: content.layers.Layers) -> content.names.ideologies
     let (ideologies, _) = content.names.ideologies.read(layers)?
     ideologies
 }
-priv fn ideas_of(layers: content.layers.Layers, known: Known) -> (content.politics.ideas.IdeaContent, content.names.characters.Characters) needs { content.Reading } fails { content.Failure } {
+priv fn ideas_of(layers: content.layers.Layers, known: Known) -> (content.politics.ideas.IdeaContent, content.names.characters.Cast) needs { content.Reading } fails { content.Failure } {
     let officers = known.defines.strings("NCharacter", "OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU")?
-    let (ideas, characters) = content.politics.ideas.kept(layers, known.names, known.rules, officers)?
-    let (characters, _) = content.names.characters.read(layers, known.names, characters)?
+    let (ideas, advisors) = content.politics.ideas.kept(layers, known.names, known.rules, officers)?
+    let characters = content.names.characters.Cast.held(layers, known.names, advisors)?
     (ideas, characters)
 }
 priv fn groups_of(layers: content.layers.Layers) -> content.names.equipment.groups.Groups needs { content.Reading } fails { content.Failure } {

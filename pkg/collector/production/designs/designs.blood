@@ -96,8 +96,6 @@ pub struct Designs {
     priv left_out: LeftOut
     /// Whether `all` is what the game has, but for what the hooks have told since.
     priv is_known: bool
-    /// All were read and something couldn't be. It is tried again when the tables are due, not in every hour.
-    priv has_given_up: bool
     /// The look of the last hour that was settled, and the highest number of an event up to it. The same of the hour at hand.
     priv since: u32
     priv heard: u64
@@ -120,7 +118,7 @@ pub struct Designs {
 pub fn Designs.new() -> Designs {
     Designs {
         withheld: collector.memory.Withheld.nothing(), all: [], free: [], places: Map.new(), uses: Uses.nothing(), are_uses_old: false, bonuses: Bonuses.new(), organisations: Map.new(), context: Context.new()
-        left_out: LeftOut.nothing(), is_known: false, has_given_up: false, since: 0, heard: 0, look: 0, hearing: 0, is_open: false, doubts: 0, next: 1, hour: Hour.nothing()
+        left_out: LeftOut.nothing(), is_known: false, since: 0, heard: 0, look: 0, hearing: 0, is_open: false, doubts: 0, next: 1, hour: Hour.nothing()
         definitions_told: collector.projection.Keys.new(), modules_told: collector.projection.Keys.new(), figures_told: collector.projection.Keys.new(), upgrades_told: collector.projection.Keys.new()
         observer_told: collector.projection.Rows.new(), organisations_told: collector.projection.Rows.new()
     }
@@ -128,7 +126,6 @@ pub fn Designs.new() -> Designs {
 /// Another world, or a frame that was lost: all designs are read and told whole the next time. The numbers of `VariantChanges` go on, for none is given twice, and the dictionary of bonuses stays.
 pub fn Designs.forget(mut designs: Designs) {
     designs.clear()
-    designs.has_given_up = false
     designs.is_open = false
     designs.hour = Hour.nothing()
     designs.context.forget()
@@ -151,12 +148,10 @@ priv fn Designs.clear(mut designs: Designs) {
     designs.is_known = false
 }
 
-/// The hour in which the four tables are due.
-priv const DUE: record.tables.Table = .VariantDefinitions
 priv const NOT_PREPARED: str = "variant change observer not prepared"
 
 /// Behind the closed gate. `events` are all that the core hands out, of any unit. `missing` says why the hooks of the family `design_changes` aren't there, if so
-/// (`collector.core.is_refused`): then what lives by them is unavailable in Rust's words, and the four tables are read whole once a day, at 22.
+/// (`collector.core.is_refused`): then what lives by them is unavailable in Rust's words, and only a fresh read can vouch for the four tables.
 pub fn Designs.read(mut designs: Designs, at: collector.projection.At, events: [collector.core.Event], missing: Option<str>) needs { collector.core.Reading, collector.workers.Crews } {
     if designs.is_open { designs.forget() }
     designs.is_open = true
@@ -167,7 +162,7 @@ pub fn Designs.read(mut designs: Designs, at: collector.projection.At, events: [
     designs.hour.is_read = true
     let are_hooked = missing.is_none()
     // What happens while the hooks aren't there stands in no list, so nothing of the hour before may be carried over once they are.
-    if !are_hooked { designs.is_known = false }
+    if collector.slots.Slot.DesignsUnheard.load() != 0 { designs.is_known = false }
     collector.slots.Slot.DesignsUnheard.store(if are_hooked { 0 } else { 1 })
     let withheld = collector.memory.Withheld.nothing()
     designs.hour.fog = withheld.reading(.DesignObserverContext, { => fog_now() })
@@ -178,8 +173,7 @@ pub fn Designs.read(mut designs: Designs, at: collector.projection.At, events: [
         is_played = played.is_ok()
         if !is_played { designs.is_known = false }
     }
-    let is_due = DUE.should_walk(at.hour, at.is_forced)
-    let is_whole = if at.is_forced { true } else if !are_hooked { is_due } else if is_played { is_due && !designs.context.is_known } else { is_due || !designs.has_given_up }
+    let is_whole = at.is_forced || !is_played || !designs.context.is_known
     if is_whole {
         if !is_played {
             // Whatever was played up to where it failed is told by the designs themselves now.
@@ -207,11 +201,10 @@ priv const DESIGNS_A_JOB: u64 = 128
 priv fn Designs.read_all(mut designs: Designs, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     designs.clear()
     designs.hour.is_whole = true
-    designs.has_given_up = true
     designs.context.begin()
     let withheld = collector.memory.Withheld.nothing()
     let listed: Vec<engine.equipment.RegistryRow> = []
-    let walked = withheld.reading(DUE, { => try engine.equipment.EquipmentVariant.walk_registry(at.game, mut listed) })
+    let walked = withheld.reading(.VariantDefinitions, { => try engine.equipment.EquipmentVariant.walk_registry(at.game, mut listed) })
     designs.withheld.add(withheld)
     if walked is .Err(refused) { return designs.refuse_all(refused.why) }
     let quiet = Quiet.now()
@@ -241,14 +234,13 @@ priv fn Designs.read_all(mut designs: Designs, at: collector.projection.At) need
     handles.dedup()
     if handles.len() != designs.all.len() || designs.places.len() != designs.all.len() { return designs.context.forget() }
     designs.is_known = true
-    designs.has_given_up = false
 }
 priv fn Designs.refuse_all(mut designs: Designs, why: str) {
     for table in 0..4u64 { designs.hour.refusals[table] = .Some(why.clone()) }
     designs.context.forget()
 }
 
-/// The gate is open again. An hour in which nothing changed answers `.Same` or `.NotRead` for each table and makes no row.
+/// The gate is open again. An hour in which nothing changed answers `.Same` for each table and makes no row.
 pub fn Designs.tell(mut designs: Designs, stretch: collector.projection.Stretch, at: collector.projection.At) -> DesignTables needs { collector.slots.Native } {
     let hour = std.mem.replace(mut designs.hour, Hour.nothing())
     if designs.are_uses_old && designs.is_known {
@@ -268,10 +260,10 @@ pub fn Designs.tell(mut designs: Designs, stretch: collector.projection.Stretch,
     let (of_definitions, of_modules) = (stretch.at(.VariantDefinitions, at.hour), stretch.at(.VariantModules, at.hour))
     let (of_figures, of_upgrades) = (stretch.at(.VariantStats, at.hour), stretch.at(.VariantUpgrades, at.hour))
     // A table that the recording's writer has refused is told whole in the next hour, also when nothing has happened since.
-    let definitions_went = hour.went(DEFINITIONS, hour.has_rows || !designs.definitions_told.stands(of_definitions))
-    let modules_went = hour.went(MODULES, hour.has_whole_rows || !designs.modules_told.stands(of_modules))
-    let figures_went = hour.went(FIGURES_OF, hour.has_whole_rows || !designs.figures_told.stands(of_figures))
-    let upgrades_went = hour.went(UPGRADES, hour.has_whole_rows || !designs.upgrades_told.stands(of_upgrades))
+    let definitions_went = hour.went(DEFINITIONS)
+    let modules_went = hour.went(MODULES)
+    let figures_went = hour.went(FIGURES_OF)
+    let upgrades_went = hour.went(UPGRADES)
     let definitions: Vec<record.tables.domains.economy.VariantDefinitionRow> = [designs.all[place].definition_row() for place in places_told(designs.definitions_told, of_definitions, definitions_went, designs.all, differences.definitions)]
     let modules: Vec<record.tables.domains.economy.VariantModuleRow> = []
     for place in places_told(designs.modules_told, of_modules, modules_went, designs.all, differences.modules) { designs.all[place].push_modules(mut modules) }
@@ -293,12 +285,11 @@ pub fn Designs.tell(mut designs: Designs, stretch: collector.projection.Stretch,
 }
 
 /// How a table fared this hour.
-priv enum Went { NotRead, Some, Whole, Refused(str) }
-/// `has_rows`: something happened that this table tells of, or the recording doesn't have the table. As long as nobody can say what happens to designs, the tables hold in the hour in which they were read and in no other.
-priv fn Hour.went(hour: Hour, table: u64, has_rows: bool) -> Went {
+priv enum Went { Some, Whole, Refused(str) }
+priv fn Hour.went(hour: Hour, table: u64) -> Went {
     if hour.is_whole { return if hour.refusals[table] is .Some(why) { .Refused(why.clone()) } else { .Whole } }
     if hour.lost is .Some(why) { return .Refused(why.clone()) }
-    if has_rows { .Some } else { .NotRead }
+    .Some
 }
 
 /// Which designs differ from what was told of them, by their places, and for each of `Hour.renewed` whether it differs in anything.
@@ -349,13 +340,12 @@ priv fn has_the_same_maker(a: Known, b: Known) -> bool {
 
 /// The designs whose rows one of the four tables tells this hour, by their places: all of them, or those in `changed`.
 priv fn places_told(told: collector.projection.Keys, at: collector.projection.Moment, went: Went, designs: [Known], changed: [u64]) -> Vec<u64> {
-    if went is .NotRead || went is .Refused(_) { return [] }
+    if went is .Refused(_) { return [] }
     if went is .Whole || !told.stands(at) { return [place for place in 0..designs.len() if designs[place].id != 0] }
     changed.to_vec()
 }
 /// Tells one of the four tables. `rows` are those of `places_told`: all, or what became of the designs in `changed`, and those in `gone` are no more. `width`: so many bits of a key stand behind the design's handle.
 priv fn tell_rows<R: record.rows.Row>(mut told: collector.projection.Keys, at: collector.projection.Moment, went: Went, designs: [Known], changed: [u64], gone: [u64], width: u64, move rows: Vec<R>) -> collector.projection.Told<R> {
-    if went is .NotRead { return .NotRead }
     if went is .Refused(why) {
         told.forget()
         return .Unavailable(why.clone())

@@ -11,6 +11,8 @@ pub struct Font {
     pub viewport: [Option<i32>; 2]
     pub aux_color: [f32; 4]
     pub line_height: i32
+    cursor_offset: [i32; 2]
+    selection_offset: [i32; 2]
     /// None for a page whose picture does not load, with its file's name.
     pub pages: Vec<FontPage>
     pub refusals: Vec<(RefusalKind, str)>
@@ -53,6 +55,7 @@ priv const NOWHERE: u32 = 0xffff_ffff
 pub fn Font.new(facts: content.gui.native.fonts.FontFacts, glyphs: content.gui.native.fonts.GlyphSet, move pages: Vec<FontPage>, move refusals: Vec<(RefusalKind, str)>) -> Font {
     let font = Font {
         name: facts.name.clone(), color: facts.color, border_color: facts.border_color, icons_add_height: facts.icons_add_height, text_colors: facts.text_colors.clone(), viewport: facts.viewport
+        cursor_offset: facts.cursor_offset(), selection_offset: facts.selection_offset()
         aux_color: facts.aux_color, line_height: glyphs.line_height ?? 0, pages, refusals, glyphs: [], codes: [], near: Vec.filled(NEAR, NOWHERE), kernings: []
     }
     glyphs.glyphs.for_each { letter, own =>

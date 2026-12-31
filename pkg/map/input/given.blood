@@ -57,6 +57,8 @@ pub struct FilmStep {
 pub struct MapNow {
     pub at: MapAt
     pub sample: game.time.Sample
+    /// Where the clock is, or the finger, when the picture stands at an hour before it: the next one is worked out for there.
+    pub hand: Option<f64> = .None
     pub is_scrubbing: bool = false
     pub is_play_held: bool = false
     pub seconds: f64
@@ -74,7 +76,7 @@ pub struct MapNow {
 /// `interface_scale`: how many pixels one of the game's interface has, the user's or `game_scale(..)`, and `scale_note`: why the game's is not known, for the report. `text_scale`: how large
 /// he wants the texts of windows. `is_noted`: the list of what the map leaves out is wanted (`settings.map.diagnostics`).
 /// `is_told`: somebody asks for `LiveMap.report`: what only the list needs is read as well, and nothing of it is seen. `is_reduced`: nothing glides for its own sake. `reveal`: in how many
-/// seconds the first picture fades in.
+/// seconds the first picture fades in. `caps`: what stands on the keys that move whoever walks or flies, for the card that says how.
 ///
 /// ```blood
 /// let options = app.map_options()                                      // kept until `App.changes` is another number
@@ -94,6 +96,7 @@ pub struct MapWants {
     pub is_told: bool = false
     pub is_reduced: bool = false
     pub reveal: f32 = 0.0f32
+    pub caps: Option<view map.input.steer.KeyCaps> = .None
 }
 
 /// The hour that is on the screen, by the number of its history. `is_stale`: somebody has asked for another one since.
@@ -106,7 +109,7 @@ pub struct MapShown { pub branch: u64, pub hour: i32, pub is_stale: bool }
 /// a script or a film may take it. `is_seen_whole`: the same but for parts of the still map that this camera doesn't show and that are still to be read. `is_new`: the picture differs from the one that was sent last, so its whole box is news for `draw.card.News`. `next_due`: in how many seconds it looks
 /// different although nobody does anything, 0 for the next picture; behind `draw` it is another one than behind `go`.
 ///
-/// `viewer`: the slot of the country that looks at this hour, for `map.view.PastAsk.countries`. `place`: where the user has put the camera, for what is kept; none while nobody has moved it or it walks. `drawn_from`: where the picture was drawn from.
+/// `viewer`: the slot of the country that looks at this hour, for `map.view.PastAsk.countries`. `place`: where the user has put the camera, for what is kept; none while nobody has moved it or it walks. `drawn_from`: where the map's own camera stands, also while somebody flies or walks and the picture is drawn from elsewhere. `is_view_moving`: the picture is seen from another place or to another side than the one before, whoever leads the camera.
 ///
 /// `holds_pointer`: it wants the whole pointer (`window.Ask.Hold`), for looking around. `has_steering`: keys that are held down mean something in it, so it wants `steer`. `has_keys`: the
 /// keyboard rests on one of its controls: ask it after `Inner.Tab`, and let the router go on (`Router.leave`) if not. `is_typing`: letters go into its search, with the caret at `caret`,
@@ -123,6 +126,7 @@ pub struct MapStands {
     pub viewer: Option<u32> = .None
     pub place: Option<settings.map.Place> = .None
     pub drawn_from: Option<settings.map.Place> = .None
+    pub is_view_moving: bool = false
     pub holds_pointer: bool = false
     pub has_steering: bool = false
     pub has_keys: bool = false

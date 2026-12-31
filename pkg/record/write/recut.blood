@@ -1,0 +1,350 @@
+/// Lays the epochs of a column out anew. Each of them is read twice, once to decide where the new ones end and once to make those, and nothing is told a second time.
+namespace record.write
+
+/// What one thread works with. It keeps its room from one column to the next.
+linear struct Hand {
+    walker: record.file.Walker
+    presses: Presses
+    pages: record.page.Pages
+    hours: Hours
+}
+fn Hand.on(container: record.file.Container) -> Hand needs { codec.zstd.Library } { Hand { walker: container.walker(), presses: Presses.new(), pages: record.page.Pages.new(), hours: Hours { bytes: [], texts: [], changes: [], alive: [], rows: [] } } }
+fn Hand.close(move hand: Hand) needs { codec.zstd.Library } {
+    let Hand { walker, .. } = move hand
+    walker.close()
+}
+
+/// Gives back the room of a large column.
+fn Hand.rest(mut hand: Hand) {
+    hand.walker.let_go()
+    hand.pages = record.page.Pages.new()
+    hand.hours = Hours { bytes: [], texts: [], changes: [], alive: [], rows: [] }
+}
+
+/// Reads an epoch. `goes_on` keeps the numbers of the cells before it.
+priv fn Hand.walk(mut hand: Hand, container: record.file.Container, epoch: SourceEpoch, goes_on: bool, stop: Stop) needs { record.file.Reading } fails { NotWritten } {
+    stop.check()?
+    hand.walker.trace.keeps_cells = goes_on
+    hand.walker.walk(container, record.file.EpochPlace { entry: epoch.entry, parts: epoch.parts.clone() }, record.file.EVERY_CHUNK) catch { why => fail .Held(why) }
+}
+
+/// What each hour of an epoch brings, by the hours behind its first one.
+priv struct Hours {
+    /// What the changes take in the file, unpacked, roughly.
+    bytes: Vec<u64>
+    /// The texts of the changes in full, as whoever goes through them holds them.
+    texts: Vec<u64>
+    changes: Vec<u32>
+    /// How many more rows are there than before.
+    alive: Vec<i32>
+    /// How many rows the column needs, where that is more than before.
+    rows: Vec<u32>
+}
+
+/// What a change takes, roughly.
+@inline
+priv fn told_bytes(cells: record.file.CellBook, is_text: bool, before: u64, cell: u64) -> u64 {
+    if cells.states[cell] != .Value { return 2 }
+    if is_text {
+        let (was, now) = (cells.bytes(before), cells.bytes(cell))
+        let kept = Kept.between(was, now)
+        let middle = now.len() - kept.front - kept.back
+        return 2 + varint_size(kept.front) + varint_size(kept.back) + varint_size(middle) + middle
+    }
+    2 + zigzag_size(cells.numbers[cell].wrapping_sub(if cells.states[before] == .Value { cells.numbers[before] } else { 0 }))
+}
+
+/// Counts what the hours of a trace bring, and leaves in `now` the cells behind it.
+priv fn Hours.count(mut hours: Hours, trace: record.file.Trace, mut now: Vec<u32>) {
+    let span = (trace.last.to_i64() - trace.first.to_i64()).to_u64() + 1
+    hours.bytes = Vec.filled(span, 0u64)
+    hours.texts = Vec.filled(span, 0u64)
+    hours.changes = Vec.filled(span, 0u32)
+    hours.alive = Vec.filled(span, 0i32)
+    hours.rows = Vec.filled(span, 0u32)
+    let (changes, at) = (trace.changes(), 0u64)
+    let is_text = trace.kind == .Bytes
+    for run in trace.runs {
+        let row = run.row.to_u64()
+        while now.len() <= row { now.push(0) }
+        let before = now[row].to_u64()
+        let own = changes[at..at + run.changes.to_u64()]
+        at += own.len()
+        let first = own[0] >> 32
+        hours.rows[first] = std.num.max(hours.rows[first], run.row + 1)
+        for change in own {
+            let (hour, cell) = (change >> 32, change & 0xffff_ffff)
+            hours.bytes[hour] += told_bytes(trace.cells, is_text, before, cell)
+            hours.changes[hour] += 1
+            if is_text { hours.texts[hour] += trace.cells.bytes(cell).len() }
+            hours.alive[hour] += (if cell == 0 { 0i32 } else { 1 }) - (if before == 0 { 0i32 } else { 1 })
+            before = cell
+        }
+        now[row] = before.to_u32()
+    }
+}
+
+priv fn alive_in(start: [u32]) -> i64 {
+    let count: i64 = 0
+    for cell in start { count += if cell == 0 { 0 } else { 1 } }
+    count
+}
+
+/// Whether two lists of cells say the same. Rows behind the end of one are not there.
+fn same_cells(one: [u32], other: [u32]) -> bool {
+    let both = std.num.min(one.len(), other.len())
+    if one[..both] != other[..both] { return false }
+    for cell in one[both..] { if cell != 0 { return false } }
+    for cell in other[both..] { if cell != 0 { return false } }
+    true
+}
+
+/// How long a state was when it was last written, and of how many rows. One of other hours is reckoned from it by the rows that are there then.
+@derive(Copy)
+priv struct Weighed { raw: u64, stored: u64, alive: i64, age: u64 }
+
+/// So many epochs of the file go by before a state is written again to see how long it is, unless a quarter of the rows came or went.
+priv const WEIGHED_AGAIN: u64 = 8
+
+priv fn Weighed.of(mut presses: Presses, trace: record.file.Trace) -> Weighed fails { NotWritten } {
+    let plane = plane_of_cells(trace.cells, trace.kind, trace.start) catch { why => fail .Held(why) }
+    let raw = encode_snapshot(plane, trace.start.len()) catch { why => fail .Held(why) }
+    let length = raw.len()
+    Weighed { raw: length, stored: presses.press(.Live, raw)?.bytes.len(), alive: alive_in(trace.start), age: 0 }
+}
+priv fn Weighed.is_near(weighed: Weighed, alive: i64) -> bool { weighed.age < WEIGHED_AGAIN && alive * 5 >= weighed.alive * 4 && alive * 4 <= weighed.alive * 5 }
+priv fn Weighed.stored_at(weighed: Weighed, alive: i64) -> u64 { weighed.stored * std.num.max(alive, 1).to_u64() / std.num.max(weighed.alive, 1).to_u64() }
+priv fn Weighed.raw_at(weighed: Weighed, alive: i64) -> u64 { weighed.raw * std.num.max(alive, 1).to_u64() / std.num.max(weighed.alive, 1).to_u64() }
+
+/// More cells than this are not carried from one epoch to the next, or so many bytes of text: only those that are still needed.
+priv const MOST_CELLS: u64 = 131_072
+priv const MOST_TEXT: u64 = 4_194_304
+fn is_full(cells: record.file.CellBook) -> bool { cells.len() > MOST_CELLS || cells.text_bytes() > MOST_TEXT }
+
+/// An epoch that has grown to so many raw bytes ends, or to so many of its texts in full: whoever reads or writes it holds all of that. Not where its state is a large part of it.
+priv const LONG: u64 = 4_194_304
+priv const LONG_TEXTS: u64 = 16_777_216
+
+/// Forgets every cell that `now` doesn't name.
+priv fn forget_others(mut cells: record.file.CellBook, mut now: Vec<u32>) fails { NotWritten } {
+    let used: Vec<bool> = Vec.filled(cells.len(), false)
+    for cell in now { used[cell.to_u64()] = true }
+    let numbers = cells.keep(used) catch { why => fail .Held(why) }
+    for cell in mut now { cell = numbers[cell.to_u64()] }
+}
+
+/// Decides where the epochs of a column end: `record.layout.Cutter` says it for the whole run. Where hours are missing between two epochs of the file, or one opens with other cells than the last one ended with, a new one begins in any case.
+fn Cuts.plan_column(mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], kappa: u64, mut hand: Hand, stop: Stop) needs { record.file.Reading } fails { NotWritten } {
+    let from: u64 = 0
+    while from < epochs.len() {
+        let to = from + 1
+        while to < epochs.len() && epochs[to].entry.first == epochs[to - 1].entry.last { to += 1 }
+        cuts.plan_chain(container, epochs, from, to, kappa, mut hand, stop)?
+        from = to
+    }
+}
+
+priv fn Cuts.plan_chain(mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], from: u64, to: u64, kappa: u64, mut hand: Hand, stop: Stop) needs { record.file.Reading } fails { NotWritten } {
+    let last = epochs[to - 1].entry.last
+    let now: Vec<u32> = []
+    let (rows, alive): (u32, i64) = (0, 0)
+    let weighed = Weighed { raw: 0, stored: 0, alive: 0, age: std.u64.MAX }
+    let cutter = record.layout.Cutter.after(0, kappa)
+    let cut = Cut { first: epochs[from].entry.first, through: 0, rows: 0, changes: 0, raw: 0, from, to: from + 1 }
+    for number in from..to {
+        let entry = epochs[number].entry
+        if number > from && is_full(hand.walker.trace.cells) { forget_others(mut hand.walker.trace.cells, mut now)? }
+        hand.walk(container, epochs[number], number > from, stop)?
+        rows = std.num.max(rows, entry.keys)
+        weighed.age = weighed.age.saturating_add(1)
+        let begins = number == from || !same_cells(now, hand.walker.trace.start)
+        alive = alive_in(hand.walker.trace.start)
+        if begins {
+            weighed = Weighed.of(mut hand.presses, hand.walker.trace)?
+            if number > from {
+                cut.through = entry.first
+                cuts.cuts.push(cut)
+                cuts.had += weighed.stored + ENTRY_BYTES
+                cuts.added += weighed.stored + ENTRY_BYTES
+                rows = entry.keys
+            }
+            cut = Cut { first: entry.first, through: 0, rows, changes: 0, raw: weighed.raw, from: number, to: number + 1 }
+            cutter = record.layout.Cutter.after(weighed.stored + ENTRY_BYTES, kappa)
+        } else {
+            cuts.had += weighed.stored_at(alive) + ENTRY_BYTES
+            if cut.first == entry.first { cut.from = number }
+            cut.to = number + 1
+        }
+        now.clear()
+        now.append_copy(hand.walker.trace.start)
+        hand.hours.count(hand.walker.trace, mut now)
+        let texts: u64 = 0
+        for own in hand.hours.texts { texts += own }
+        cuts.most_texts = std.num.max(cuts.most_texts, texts)
+        for at in 1..hand.hours.bytes.len() {
+            let hour = entry.first + at.to_i32()
+            let (bytes, changes) = (hand.hours.bytes[at], hand.hours.changes[at])
+            rows = std.num.max(rows, hand.hours.rows[at])
+            alive += hand.hours.alive[at].to_i64()
+            cut.raw += bytes
+            cut.texts += hand.hours.texts[at]
+            cut.changes += changes
+            let remaining = (last.to_i64() - hour.to_i64() + 1).to_u64()
+            let is_long = (cut.raw >= LONG && cut.raw / 4 >= weighed.raw_at(alive)) || (cut.texts >= LONG_TEXTS && cut.texts / 4 >= weighed.raw_at(alive))
+            if (!cutter.hour(bytes, changes.to_u64()) && !is_long) || hour == last || (!is_long && !cutter.would_pay(remaining)) { continue }
+            if !weighed.is_near(alive) && weighed.age > 0 { weighed = Weighed.of(mut hand.presses, hand.walker.trace)? }
+            let stored = weighed.stored_at(alive) + ENTRY_BYTES
+            if !is_long && !cutter.pays_for(stored, kappa, remaining) {
+                cutter.raise_limit(stored, kappa)
+                continue
+            }
+            cut.through = hour
+            cuts.cuts.push(cut)
+            cuts.added += stored
+            cutter = record.layout.Cutter.after(stored, kappa)
+            cut = Cut { first: hour, through: 0, rows, changes: 0, raw: weighed.raw_at(alive), from: number, to: number + 1 }
+        }
+    }
+    cut.through = last
+    cuts.cuts.push(cut)
+}
+
+/// A new epoch while it gets its cells and its changes, whose hours count from its own first one.
+priv struct Gathered { start: Vec<u32>, runs: Vec<record.file.RowRun>, changes: Vec<u64> }
+
+/// Forgets every cell that it doesn't name.
+priv fn Gathered.keep_cells(move own: Gathered, mut cells: record.file.CellBook) -> Gathered fails { NotWritten } {
+    let Gathered { start, runs, changes } = move own
+    let used: Vec<bool> = Vec.filled(cells.len(), false)
+    for cell in start { used[cell.to_u64()] = true }
+    for change in changes { used[change & 0xffff_ffff] = true }
+    let numbers = cells.keep(used) catch { why => fail .Held(why) }
+    for cell in mut start { cell = numbers[cell.to_u64()] }
+    for change in mut changes { change = change >> 32 << 32 | numbers[change & 0xffff_ffff].to_u64() }
+    Gathered { start, runs, changes }
+}
+
+/// Which form the epochs of a column take. A column is much the same all through a campaign, so after two that agree only one in sixteen is written both ways.
+@derive(Copy)
+struct FormRule { is_paged: bool, agreed: u64, untried: u64 }
+priv const TRUSTED: u64 = 15
+
+/// Makes the epochs of a column that `cuts` says. None for one that lies in the file as it is to be.
+fn make_column(container: record.file.Container, epochs: [SourceEpoch], kind: record.file.ColumnKind, mut cuts: [Cut], reader: record.layout.Reader, price: u64, mut hand: Hand, stop: Stop) -> Vec<Option<MadeEpoch>> needs { record.file.Reading } fails { NotWritten } {
+    let made: Vec<Option<MadeEpoch>> = Vec.with_capacity(cuts.len())
+    let rule = FormRule { is_paged: false, agreed: if reader == .Nobody { 2 } else { 0 }, untried: if reader == .Nobody { std.u64.MAX } else { 0 } }
+    let open: Option<Gathered> = .None
+    let next: u64 = 0
+    for number in 0..epochs.len() {
+        if next == cuts.len() { break }
+        if open is .None && !rule.is_paged && rule.untried > 0 && cuts[next].stays(epochs[number], number) {
+            rule.untried -= 1
+            made.push(.None)
+            next += 1
+            continue
+        }
+        let goes_on = open is .Some(_)
+        if goes_on && is_full(hand.walker.trace.cells) && std.mem.replace(mut open, .None) is .Some(own) { open = .Some(own.keep_cells(mut hand.walker.trace.cells)?) }
+        hand.walk(container, epochs[number], goes_on, stop)?
+        let until = next
+        while until < cuts.len() && cuts[until].from <= number { until += 1 }
+        let gathered = hand_out(hand.walker.trace, cuts[next..until], std.mem.replace(mut open, .None), mut hand.hours)
+        for own in move gathered {
+            // What goes on in the next epoch waits for it.
+            if cuts[next].to > number + 1 {
+                open = .Some(own)
+                break
+            }
+            stop.check()?
+            let stays = cuts[next].stays(epochs[number], number)
+            made.push(hand.make(kind, mut cuts[next], own, stays, reader, price, mut rule, stop)?)
+            next += 1
+        }
+    }
+    made
+}
+
+/// Whether the epoch lies in the file as it is to be, in a section of its own.
+priv fn Cut.stays(cut: Cut, source: SourceEpoch, number: u64) -> bool {
+    cut.from == number && cut.to == number + 1 && source.entry.first == cut.first && source.entry.last == cut.through && source.parts.len() == 1 && !source.entry.is_page() && !source.parts[0].coding.is_early() && source.parts[0].section.slot is .None
+}
+
+/// Hands every change of an epoch to the new one that it belongs to. `open` is what the first of them got from the epochs before.
+priv fn hand_out(trace: record.file.Trace, cuts: [Cut], move open: Option<Gathered>, mut hours: Hours) -> Vec<Gathered> {
+    let first = trace.first.to_i64()
+    let span = (trace.last.to_i64() - first).to_u64() + 1
+    let all: Vec<Gathered> = Vec.with_capacity(cuts.len())
+    if move open is .Some(own) { all.push(own) }
+    while all.len() < cuts.len() { all.push(Gathered { start: trace.start.clone(), runs: [], changes: [] }) }
+    // By hour the new epoch whose change it is, and where that one begins.
+    hours.rows = Vec.filled(span, 0u32)
+    for at in 1..cuts.len() {
+        let begins = (cuts[at].first.to_i64() - first).to_u64()
+        for hour in begins + 1..std.num.min(span, (cuts[at].through.to_i64() - first).to_u64() + 1) { hours.rows[hour] = at.to_u32() }
+    }
+    let (changes, at) = (trace.changes(), 0u64)
+    for run in trace.runs {
+        let row = run.row.to_u64()
+        let own = changes[at..at + run.changes.to_u64()]
+        at += own.len()
+        let place = hours.rows[own[0] >> 32].to_u64()
+        let from: u64 = 0
+        while from < own.len() {
+            let to = from + 1
+            while to < own.len() && hours.rows[own[to] >> 32].to_u64() == place { to += 1 }
+            let shift = (first - cuts[place].first.to_i64()) << 32
+            all[place].runs.push(record.file.RowRun { row: run.row, changes: (to - from).to_u32() })
+            for change in own[from..to] { all[place].changes.push((change.to_i64() + shift).to_u64()) }
+            // The row stands so where each later one begins, until it changes again.
+            let cell = (own[to - 1] & 0xffff_ffff).to_u32()
+            let until = if to < own.len() { hours.rows[own[to] >> 32].to_u64() + 1 } else { cuts.len() }
+            for later in place + 1..until {
+                while all[later].start.len() <= row { all[later].start.push(0) }
+                all[later].start[row] = cell
+            }
+            if to < own.len() { place = until - 1 }
+            from = to
+        }
+    }
+    all
+}
+
+/// Writes one new epoch, in the form that is cheaper at the price of its bytes.
+priv fn Hand.make(mut hand: Hand, kind: record.file.ColumnKind, mut cut: Cut, move own: Gathered, stays: bool, reader: record.layout.Reader, price: u64, mut rule: FormRule, stop: Stop) -> Option<MadeEpoch> fails { NotWritten } {
+    let Gathered { start, runs, changes } = move own
+    // Rows behind the last one that the column had by then are not there yet.
+    start.truncate(cut.rows.to_u64())
+    while start.len() < cut.rows.to_u64() { start.push(0) }
+    if changes.len() != cut.changes.to_u64() { fail .Misused { why: "an epoch got other changes than were counted" } }
+    let (settled, ordered) = settled_runs(move runs, move changes)
+    let trace = record.file.Trace.given(kind, cut.first, cut.through, std.mem.replace(mut hand.walker.trace.cells, record.file.CellBook.new()), start, settled, ordered)
+    let done = try hand.write(trace, mut cut, stays, reader, price, mut rule, stop)
+    let record.file.Trace { cells, .. } = move trace
+    hand.walker.trace.cells = move cells
+    (move done)?
+}
+
+priv fn Hand.write(mut hand: Hand, trace: record.file.Trace, mut cut: Cut, stays: bool, reader: record.layout.Reader, price: u64, mut rule: FormRule, stop: Stop) -> Option<MadeEpoch> fails { NotWritten } {
+    let tries = reader != .Nobody && rule.untried == 0
+    let told: Vec<u8> = if tries || !rule.is_paged { epoch_told(trace)? } else { [] }
+    let page: Vec<u8> = []
+    if tries || rule.is_paged {
+        page.push(section_tag(.Page))
+        page.append_move(hand.pages.whole(trace))
+    }
+    if tries {
+        let (rows, hours, changes) = (record.page.rows_in(page), (cut.through.to_i64() - cut.first.to_i64() + 1).to_u64(), cut.changes.to_u64())
+        let share = if trace.kind == .Number { IN_A_BUNDLE } else { 100 }
+        let as_ever = costs(hand.presses.press(.Live, told.clone())?.bytes.len() * share / 100, told.len(), changes, cut.rows.to_u64(), hours, price)
+        let as_page = costs(hand.presses.press(.Live, page.clone())?.bytes.len(), page.len(), changes, rows, hours, price)
+        let is_paged = as_page < as_ever
+        rule.agreed = if is_paged == rule.is_paged { rule.agreed + 1 } else { 1 }
+        rule.is_paged = is_paged
+        if rule.agreed >= 2 { rule.untried = TRUSTED }
+    } else { rule.untried -= 1 }
+    cut.is_paged = rule.is_paged
+    let raw = if rule.is_paged { page } else { told }
+    cut.raw = std.num.max(raw.len(), 1)
+    if stays && !rule.is_paged { return .None }
+    .Some(MadeEpoch { pressed: hand.presses.press_new(.Passing, raw, stop)? })
+}

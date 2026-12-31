@@ -255,7 +255,9 @@ fn HourSlot.go_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment,
         // Where the hand is counts always, for what lies open around it. A step ends early only for somebody whose columns it brings, and an hour that only lies packed is opened without one.
         let is_awaited = ask.is_served || source.held.awaits_columns()
         let is_missed = slot.lacks_next || slot.is_behind && asked == hand
-        source.held.tell(hand.at, if slot.is_behind && shown is .Some(own) { own.at } else { asked.at }, ask.camera, is_awaited && is_missed && !slot.is_held_back, is_awaited && slot.lacks_layers)
+        // A picture that stands until the clock's own hour is whole says where the clock is: around there the memory is filled.
+        let going: record.file.RunHour = if ask.plays is .Some(plays) && (try map.hour.Moment.of(source.line, plays.position.floor().to_i32())) is .Ok(there) { there.at } else { hand.at }
+        source.held.tell(going, if slot.is_behind && shown is .Some(own) { own.at } else { asked.at }, ask.camera, is_awaited && is_missed && !slot.is_held_back, is_awaited && slot.lacks_layers)
     }
     let .Some(now) = shown else { return .None }
     if slot.awaits_own() {

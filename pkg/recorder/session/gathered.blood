@@ -251,7 +251,7 @@ fn as_seen(identity: record.identity.Identity, loaded: record.identity.Loaded) -
 /// Reading all texts takes 1.6 seconds of a processor, in the first hours that somebody plays, and only the names of recordings ask for them. So they are
 /// kept from one recording to the next, for as long as the files are the same.
 fn kept_texts(layers: content.layers.Layers, language: str) -> content.texts.localisation.Localisation needs { content.Reading } fails { content.Failure } {
-    layers.kept("recording-texts-${content.layers.file_word(std.bytes.of_str(language))}", "1 $language", { stack => try content.texts.localisation.read(stack, language) })?
+    content.texts.localisation.kept(layers, language)?
 }
 /// The same before anybody asks for them, so that the first recording of a new version finds them as well.
 fn Taken.keep_texts(taken: Taken) needs { Helping } {

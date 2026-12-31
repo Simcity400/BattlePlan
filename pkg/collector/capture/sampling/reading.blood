@@ -61,8 +61,8 @@ priv fn Parts.read_known(mut parts: Parts, at: collector.projection.At, stretch:
     parts.read_borders_of_war(when, mut costs)
     // The very last: a grid that the game was drawing anew when it was copied is there by now. In an ordinary hour this looks at one text.
     costs.reading(.World) { mut times => times.timed(.WeatherProvinces) { mut _t => parts.world.weather.read_again(when.at) } }
-    let Left { launch, transports, new_divisions, market, feed, events } = move left
-    .Some(HourRead { at, owed, rests, clock: move clock, counters, events: move events, launch: given_by(move launch), transports: given_by(move transports), new_divisions: given_by(move new_divisions), market: move market, feed: move feed })
+    let Left { launch, transports, market, feed, events } = move left
+    .Some(HourRead { at, owed, rests, clock: move clock, counters, events: move events, launch: given_by(move launch), transports: given_by(move transports), market: move market, feed: move feed })
 }
 
 /// False: there was no memory for the jobs. The planes first, then who sees which divisions from the air.
@@ -107,33 +107,25 @@ priv fn read_all_panels(mut panels: collector.divisions.panels.Panels, at: colle
     panels.read(at, collector.divisions.panels.Variants { terrain: collector.production.designs.FIGURES, lifetimes: collector.production.designs.LIVES }, is_full)
 }
 
-/// The table of the divisions, and those who go by it: their equipment, the new ones among them, their counters. Then what is made, and of what. Answers the table of the new divisions. The designs of a map recording are those of its counters; what a
-/// country makes it has not.
-fn GoodsWork.read(mut work: GoodsWork, sight: Sight, mut took: Took) -> collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow> needs { Behind } {
-    let (when, at) = (sight.when, sight.when.of(.Equipment))
+/// Every division with its equipment and counters. A map recording needs the designs for the counters.
+fn GoodsWork.read(mut work: GoodsWork, sight: Sight, mut took: Took) needs { Behind } {
+    let (when, at) = (sight.when, sight.when.at)
     took.reading(.Army) { mut times => read_divisions(mut work.divisions, when.at, mut times) }
     took.reading(.Production) { mut times => times.timed(.DivisionEquipment) { mut _t => read_equipment(mut work.equipment, work.divisions, at) } }
     took.reading(.World) { mut times => read_icons(mut work.icons, work.divisions, when.at, mut times) }
-    let new_divisions = took.reading(.Workers) { mut times => times.timed(.NewDivisionEquipment) { mut _t => read_new_divisions(mut work.new_divisions, work.divisions, at) } }
-    took.reading(.Production) { mut times => times.timed(.VariantDefinitions) { mut _t => work.designs.read(when.of(.Designs), sight.events, sight.standing.no_design_changes.clone()) } }
+    took.reading(.Production) { mut times => times.timed(.VariantDefinitions) { mut _t => work.designs.read(when.at, sight.events, sight.standing.no_design_changes.clone()) } }
     if sight.is_full { took.reading(.Production) { mut times => times.timed(.DesignObserverContext) { mut _t => read_factories(mut work, when) } } }
-    new_divisions
 }
 priv fn read_factories(mut work: GoodsWork, when: When) needs { collector.core.Reading, collector.workers.Crews } {
-    work.industry.read(when.of(.Industry))
-    work.organisations.read(when.of(.Organisations), collector.intel.variables.STORES, collector.intel.flags.MANAGERS)
-    work.modifiers.read(when.of(.Modifiers))
+    work.industry.read(when.at)
+    work.organisations.read(when.at, collector.intel.variables.STORES, collector.intel.flags.MANAGERS)
+    work.modifiers.read(when.at)
 }
 priv fn read_equipment(mut equipment: collector.production.equipment.Equipment, divisions: collector.divisions.Divisions, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     equipment.read(at, divisions.sources(), divisions.outcome())
 }
 priv fn read_icons(mut icons: collector.world.map.Icons, divisions: collector.divisions.Divisions, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let _ = collector.divisions.CENSUS.look { census => icons.read(at, divisions.sources(), divisions.outcome(), census.seeds, mut times) }
-}
-/// In the hour in which the equipment of all divisions is read none is new.
-priv fn read_new_divisions(mut new_divisions: collector.workers.divisions.NewDivisions, divisions: collector.divisions.Divisions, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow> needs { collector.core.Reading } {
-    let table: record.tables.Table = .DivisionEquipment
-    if table.should_walk(at.hour, at.is_forced) { new_divisions.begin_day() } else { new_divisions.read(divisions.sources(), divisions.outcome()) }
 }
 
 /// The orders, the plans by them, then what a country lives on, and what its hooks have told. Answers how the divisions of an invasion or a paradrop get there, for the panels. A map recording has that too: it draws those orders by it.
@@ -149,10 +141,10 @@ fn EconomyWork.read(mut work: EconomyWork, sight: Sight, mut took: Took) -> Resu
     transports
 }
 priv fn read_all_plans(mut plans: collector.economy.plans.Plans, orders: collector.production.orders.Orders, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
-    plans.read(at, orders.walked(), orders.plan_parts(), mut times)
+    plans.read(at, orders.walked(), orders.census_parts(), orders.plan_parts(), mut times)
 }
 priv fn read_transports(mut plans: collector.economy.plans.Plans, orders: collector.production.orders.Orders, at: collector.projection.At) -> Result<Vec<engine.land.UnitRow>, engine.memory.Refused> needs { collector.core.Reading } {
-    let read = collector.divisions.CENSUS.look { census => try plans.transports(at, orders.walked(), census.seeds, census.outcome) }
+    let read = collector.divisions.CENSUS.look { census => try plans.transports(at, orders.walked(), census) }
     read ?? .Err(engine.memory.Refused { why: "division census not captured" })
 }
 
@@ -267,7 +259,7 @@ priv fn read_factions(
 fn DesignsWork.read(mut work: DesignsWork, sight: Sight, mut took: Took) -> bool needs { Behind } {
     let when = sight.when
     if !sight.rests.has(.Armies) { took.reading(.Designs) { mut times => work.groups.walk(when.at, sight.roots, sight.roots_went, mut times) } }
-    let has_subunits = took.reading(.Designs) { mut times => work.subunits.walk(when.of(.Subunits), sight.stretch, mut times) }
+    let has_subunits = took.reading(.Designs) { mut times => work.subunits.walk(when.at, sight.stretch, mut times) }
     has_subunits && took.reading(.Designs) { mut times => work.templates.walk(when.at, mut times) }
 }
 
@@ -321,7 +313,7 @@ fn LandWork.read(mut work: LandWork, sight: Sight, mut took: Took) -> bool needs
 }
 /// Whoever deals the jobs has asked whether it is due.
 fn read_inputs(mut inputs: collector.world.factories.BuildingInputs, sight: Sight, mut took: Took) needs { Behind } {
-    took.reading(.World) { mut times => inputs.read(sight.when.of(.Factories), mut times) }
+    took.reading(.World) { mut times => inputs.read(sight.when.of(.Factories), sight.known, mut times) }
 }
 priv fn read_sky(mut world: LandWork, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     world.weather.read(at, mut times)
@@ -365,8 +357,8 @@ fn RestWork.read(mut work: RestWork, sight: Sight, mut took: Took) -> RestLeft n
     left
 }
 priv fn read_ledgers(mut economy: Economy, when: When, events: [collector.core.Event], standing: Standing, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
-    economy.fuel.read(when.of(.Fuel), events, when.of_events(standing.hears_fuel), mut times)
-    economy.experience.read(when.of(.Experience), events, when.of_events(standing.hears_experience), mut times)
+    economy.fuel.read(when.at, events, when.of_events(standing.hears_fuel), mut times)
+    economy.experience.read(when.at, events, when.of_events(standing.hears_experience), mut times)
     economy.peace.read(when.at, events, when.of_events(standing.hears_peace), mut times)
     economy.wars.read(when.at, events, when.of_events(standing.hears_wars), mut times)
 }

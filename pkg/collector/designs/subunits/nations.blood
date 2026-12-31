@@ -1,4 +1,4 @@
-/// Which countries' battalions are read again. Two tables go by it: a country's own versions of battalions, in every hour, and all designs of battalions, once a day.
+/// Which countries' battalions are read again. Both the local versions and the designs follow the hour in which a country unlocks them.
 ///
 /// A country keeps its rows as long as the game's list of countries has it at the same place, nobody has touched its battalions since the last frame that was staged, and, when somebody else's were touched, its deployment and the
 /// list in it still lie where they lay. The rows themselves are not kept. When the table has to be told whole, for a lost frame or because the recording refused a row, every country is read.
@@ -48,6 +48,7 @@ fn Nations.wanted(nations: Nations, country: engine.memory.Country, is_quiet: bo
     if !nations.may_keep || at == nations.told.len() { return .Read }
     let deployment = nations.told[at].deployment
     if is_quiet { return .Keep }
+    for watch in UNLOCKS { if !watch.is_same(country.id.to_u64(), nations.since) { return .Read } }
     if LOCAL_SUBUNITS.is_same(deployment.status, nations.since) { .Confirm(deployment) } else { .Read }
 }
 /// The country that the reader is done with.
@@ -57,8 +58,15 @@ fn Nations.visited(nations: Nations, visit: engine.research.DeploymentVisit) -> 
     let deployment = if visit.deployment is .Some(seen) { seen } else { nations.told[at].deployment }
     Nation { country: visit.country, deployment, print, first_row: visit.first_row, is_read: visit.is_read }
 }
-/// Whether nobody's battalions were touched since `told`.
-fn Nations.are_quiet(nations: Nations) -> bool needs { collector.timing.Marking } { nations.may_keep && LOCAL_SUBUNITS.is_quiet(nations.since) }
+/// An unlock may change a definition in place, without creating another local version.
+const UNLOCKS: [collector.timing.Watch; 3] = [collector.observe.changes.countries.TECHNOLOGIES, collector.observe.changes.countries.FOCUSES, collector.observe.changes.countries.COUNTRY_RESETS]
+
+/// Whether nobody's battalions or unlocks were touched since `told`.
+fn Nations.are_quiet(nations: Nations) -> bool needs { collector.timing.Marking } {
+    if !nations.may_keep || !LOCAL_SUBUNITS.is_quiet(nations.since) { return false }
+    for watch in UNLOCKS { if !watch.is_quiet(nations.since) { return false } }
+    true
+}
 
 /// Tells the rows of the countries that were read, `count` in all, unless they are what they were. `print` answers one number for the rows from one place up to another, and `row` makes the row at a place.
 fn Nations.tell<R: record.rows.Row>(mut nations: Nations, mut keys: collector.projection.Keys, at: collector.projection.Moment, count: u64, print: (u64, u64) -> u64, row: u64 -> R from {}) -> collector.projection.Told<R> from {} {

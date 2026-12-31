@@ -42,17 +42,17 @@ fn HourFacts.new() -> HourFacts {
 /// Lets go of what changed since the last hour. 10 us, as each of some twenty tables is looked up once.
 fn HourFacts.begin(mut facts: HourFacts, tables: ChoiceTables) {
     let hour = tables.hour
-    facts.words.begin(hour)
+    facts.words.begin(hour, mut facts.room)
     facts.looks.begin(looks_since(hour))
     // With a column that cannot be asked for nobody knows since when the cells hold, so all looks are read again and say so again.
     facts.broken = ""
-    facts.places.begin(places_since(hour))
+    facts.places.begin(places_since(hour, facts.words))
     facts.tags.begin(tags_since(hour))
-    facts.designs.begin(designs_since(hour))
-    facts.firsts.begin(firsts_since(hour))
+    facts.designs.begin(designs_since(hour, facts.words))
+    facts.firsts.begin(firsts_since(hour, facts.words))
     // Of an hour without them no template of another hour may answer.
-    facts.shapes.begin(if tables.templates.is_some() { shapes_since(hour) } else { Since.never() })
-    let since = rosters_since(hour)
+    facts.shapes.begin(if tables.templates.is_some() { shapes_since(hour, facts.words) } else { Since.never() })
+    let since = rosters_since(hour, facts.words)
     if !since.is_known || since != facts.rosters_since {
         facts.rosters_since = since
         facts.rosters.clear()
@@ -92,7 +92,7 @@ fn HourFacts.world_place(mut facts: HourFacts, tables: ChoiceTables, rules: Mode
     let thing = if slot is .Some(own) { own.to_u64() } else { 1u64 << 32 | number.to_u64() }
     if facts.places.known(thing) is .Some(place) { return place }
     let .Some(own) = slot else { return facts.places.keep(thing, unknown_place("country reference $number has no CountryLinks row")) }
-    let read = try read_place(tables.hour, tables.viewer, rules.continents, own, mut facts.room)
+    let read = try read_place(tables.hour, tables.viewer, rules.continents, own, mut facts.words, mut facts.room)
     facts.places.keep(thing, match move read { .Ok(told) => move told, .Err(refused) => unknown_place(refused.why) })
 }
 
@@ -107,6 +107,13 @@ fn HourFacts.tag(mut facts: HourFacts, tables: ChoiceTables, number: u32, is_fir
 /// The place of a design, or `NOBODY` for one that is not there.
 fn HourFacts.design(mut facts: HourFacts, tables: ChoiceTables, rules: ModelRules, id: u64) -> u32 {
     if facts.designs.known(id) is .Some(place) { return place }
+    if facts.designs.latest(id) is .Some(place) {
+        let same = try facts.designs.values[place.to_u64()].still(tables.hour, rules, mut facts.words, mut facts.room)
+        if same is .Ok(is_same) && is_same {
+            facts.designs.again(id, place)
+            return place
+        }
+    }
     let read = try read_design(tables.hour, rules, mut facts.words, id, mut facts.room)
     match move read {
         .Ok(found) => if move found is .Some(own) { facts.designs.keep(id, own) } else { NOBODY }

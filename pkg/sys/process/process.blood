@@ -13,9 +13,11 @@ pub shareable extern service Native {
     /// Private bytes, their peak, the working set and its private part. Process 0 is this one. An older Windows does not
     /// know the private part; then it is the whole.
     fn memory(process: u64, mut out: [u64]) -> i32 = "sys_process_memory"
-    fn available_memory() -> u64 = "sys_available_memory"
+    fn available_memory(mut out: u64) -> i32 = "sys_available_memory"
+    @target(os = "linux") priv fn available_in(meminfo: std.ffi.CStr, mut out: u64) -> i32 = "sys_available_memory_in"
     @target(os = "linux") priv fn kb_field(text: std.ffi.CStr, name: std.ffi.CStr) -> u64 = "sys_process_kb_field"
     @target(os = "linux") priv fn short_in(meminfo: std.ffi.CStr, zones: std.ffi.CStr, page: u64) -> i32 = "sys_memory_short_in"
+    @target(os = "linux") priv fn fits_in(meminfo: std.ffi.CStr, bytes: u64) -> i32 = "sys_memory_fits_in"
     fn memory_fits(bytes: u64) -> i32 = "sys_memory_fits"
     fn memory_is_short() -> i32 = "sys_memory_is_short"
     fn thread_ns() -> u64 = "sys_thread_ns"
@@ -50,13 +52,15 @@ priv fn memory_of(process: u64) -> Option<Memory> needs { Native } {
 /// All zero when the system does not say.
 pub fn memory() -> Memory needs { Native } { memory_of(0) ?? Memory { private: 0, peak_private: 0, working_set: 0, private_working_set: 0 } }
 pub fn available_memory() -> Option<u64> needs { Native } {
-    let bytes = Native.available_memory()
-    if bytes > 0 { .Some(bytes) } else { .None }
+    let bytes: u64 = 0
+    if Native.available_memory(mut bytes) != 0 { .Some(bytes) } else { .None }
 }
 /// Whether the system says that the whole computer is short of memory. No line of ours: Windows' notification to all programs, and on Linux whether what it calls available has come down to the low watermarks of its zones, where the kernel begins to take pages back.
 pub fn memory_is_short() -> bool needs { Native } { Native.memory_is_short() != 0 }
 /// Whether the system would give the process so many bytes at this moment, about 10 us. An allocation that fails ends the program, so whoever is about to take much and can wait asks first.
 pub fn memory_fits(bytes: u64) -> bool needs { Native } { Native.memory_fits(bytes) != 0 }
+/// Whether work that can also be done bit by bit may take so many: half of what is free now, for the rest of the computer needs some too, and what lies in the page file is no memory.
+pub fn memory_carries(bytes: u64) -> bool needs { Native } { memory_fits(bytes) && (if available_memory() is .Some(free) { bytes <= free / 2 } else { true }) }
 /// The processor time of this thread and of the whole process, in the system's coarse steps.
 pub fn thread_ns() -> u64 needs { Native } { Native.thread_ns() }
 pub fn process_ns() -> u64 needs { Native } { Native.process_ns() }

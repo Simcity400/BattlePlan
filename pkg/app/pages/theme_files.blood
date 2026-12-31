@@ -333,11 +333,11 @@ priv fn publish(exit: record.settings.Exit, path: str, bytes: [u8], judge: str -
 }
 /// A file that must not be there yet. Of one that can't be written whole nothing stays.
 priv fn write_staged(path: str, bytes: [u8]) needs { std.sys.Fs, sys.files.Native } fails { NotDone } {
-    let file = std.sys.Fs.open(path, .CreateNew) catch { refused => fail not_done(sys.files.why_unreadable(path) ?? "$refused") }
+    let file = std.sys.Fs.open(path, .CreateNew) catch { refused => fail not_done(sys.files.why_refused(path, refused) ?? "$refused") }
     let written = try std.sys.Fs.write_all(file, bytes)
     std.sys.Fs.close_quiet(move file)
     if written is .Err(refused) {
-        let why = sys.files.why_unreadable(path) ?? "$refused"
+        let why = sys.files.why_refused(path, refused) ?? "$refused"
         let _ = try std.sys.Fs.remove(path)
         fail not_done(why)
     }
@@ -373,7 +373,7 @@ pub fn store_image(exit: record.settings.Exit, data: str, from: settings.paths.P
     // What was checked is what is stored, whatever happens to the file meanwhile.
     let name = "${std.enc.hex_str(std.hash.blake3(bytes))}.png"
     let folder = sys.files.join(data, IMAGES)
-    std.sys.Fs.make_dir_all(folder) catch { refused => fail not_done("Couldn\u{2019}t store the image: ${sys.files.why_unreadable(folder) ?? "$refused"}") }
+    std.sys.Fs.make_dir_all(folder) catch { refused => fail not_done("Couldn\u{2019}t store the image: ${sys.files.why_refused(folder, refused) ?? "$refused"}") }
     let warning = publish(exit, sys.files.join(folder, name), bytes, judge, explain) catch { NotDone { why } => fail not_done("Couldn\u{2019}t store the image: $why") }
     StoredImage { name, warning }
 }

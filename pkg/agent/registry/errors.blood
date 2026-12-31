@@ -79,6 +79,14 @@ const PATH_ERRORS: Vec<Known> = [
     known("write.failed", .Failed, "the file could not be written"),
 ]
 
+const FILE_PATH_ERRORS: Vec<Known> = [
+    known("path.exists", .Refused, "--file exists; choose a new file path instead"),
+    known("path.protected", .Refused, "--file is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"),
+    known("path.extension", .Refused, "--file has the wrong extension for this action"),
+    known("path.isRecording", .Refused, "--file is a recording; BattlePlan never writes into one"),
+    known("write.failed", .Failed, "the file could not be written"),
+]
+
 const UI_ERRORS: Vec<Known> = [
     known("ui.offScreen", .Usage, "the point is outside the frame"),
     known("map.notOpen", .Usage, "a map: target needs the map open and showing; `app show map`"),

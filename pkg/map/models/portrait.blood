@@ -1,22 +1,22 @@
 /// The picture of a model that stands still, for windows that show one.
 namespace map.models
 
-/// An entity with all that hangs on it, in the first picture of its idle animation, drawn without a card and framed to four fifths of a square of
+/// An entity with all that hangs on it in the first picture of its idle animation. Ships fill the width in profile. Other models take four fifths of a square of
 /// `side` texels. `textures` finds the files that models name: both it and the roster are read once for a stack of files.
 ///
 /// It reads meshes and pictures: 5 to 30 ms for a large one is my guess. Never in a frame.
-pub fn portrait(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, textures: content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode, name: str, side: u32) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {
+pub fn portrait(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, textures: content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode, name: str, side: u32, broadside: bool = false) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {
     if roster.lookup().bodies(name) > content.map.mesh.descriptors.MOST_BODIES { fail content.Failure.invalid("$name stands with all that is attached to it for more than ${content.map.mesh.descriptors.MOST_BODIES} entities") }
     let (parts, images): (Vec<Painted>, Images) = ([], Images { all: [], by_path: Map.new() })
     let above: Vec<str> = []
-    collect(PaintedFrom { layers, descriptors: roster.lookup(), textures, decode }, name, content.map.mesh.Transform.IDENTITY, mut above, mut images, mut parts)?
-    framed(parts, images.all, side.to_u64())?
+    collect(PaintedFrom { layers, descriptors: roster.lookup(), textures, decode, broadside }, name, content.map.mesh.Transform.IDENTITY, mut above, mut images, mut parts)?
+    framed(parts, images.all, side.to_u64(), broadside)?
 }
 /// Every picture once, however many parts show it.
 struct Images { all: Vec<content.image.Rgba>, by_path: Map<str, u64> }
 
 @derive(Copy)
-priv struct PaintedFrom { layers: content.layers.Layers, descriptors: content.map.mesh.descriptors.DescriptorView, textures: view content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode }
+priv struct PaintedFrom { layers: content.layers.Layers, descriptors: content.map.mesh.descriptors.DescriptorView, textures: view content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode, broadside: bool }
 /// A part of a model with one picture, turned to who looks at it: x to the right, y downwards, z towards him.
 struct Painted { image: u64, points: Vec<[f32; 3]>, uv: Vec<[f32; 2]>, indices: Vec<u32> }
 
@@ -53,7 +53,7 @@ priv fn collect(from_: PaintedFrom, name: str, parent: content.map.mesh.Transfor
                 let _ = images.by_path.insert(path.clone(), images.all.len())
                 images.all.push(content.image.base_pixels(read)?)
             }
-            parts.push(Painted { image: known ?? images.all.len() - 1, points: turned(sub, palette, placement), uv: sub.uv0.clone(), indices: sub.indices.clone() })
+            parts.push(Painted { image: known ?? images.all.len() - 1, points: turned(sub, palette, placement, from_.broadside), uv: sub.uv0.clone(), indices: sub.indices.clone() })
         }
     }
     above.push(name.clone())
@@ -65,7 +65,7 @@ priv fn collect(from_: PaintedFrom, name: str, parent: content.map.mesh.Transfor
     above.truncate(above.len() - 1)
 }
 /// The points of a mesh where its bones hold them, as they are looked at.
-priv fn turned(sub: content.map.mesh.SubMesh, palette: Vec<content.map.mesh.Transform>, placement: content.map.mesh.Transform) -> Vec<[f32; 3]> {
+priv fn turned(sub: content.map.mesh.SubMesh, palette: Vec<content.map.mesh.Transform>, placement: content.map.mesh.Transform, broadside: bool) -> Vec<[f32; 3]> {
     let (sine, cosine) = (SIDEWAYS[0], SIDEWAYS[1])
     let out: Vec<[f32; 3]> = Vec.with_capacity(sub.positions.len())
     for at in 0..sub.positions.len() {
@@ -82,6 +82,10 @@ priv fn turned(sub: content.map.mesh.SubMesh, palette: Vec<content.map.mesh.Tran
         if total > 0.0f32 { posed = [posed[0] / total, posed[1] / total, posed[2] / total] } else { posed = point }
         let placed = placement.transform_point(posed)
         let (x, y, z) = (placed[0], placed[1], placed[2])
+        if broadside {
+            out.push([-z, -y, -x])
+            continue
+        }
         let depth = z * cosine + x * sine
         out.push([z * sine - x * cosine, -y + depth * FROM_ABOVE, depth + y * FROM_ABOVE])
     }
@@ -90,7 +94,7 @@ priv fn turned(sub: content.map.mesh.SubMesh, palette: Vec<content.map.mesh.Tran
 priv fn influences_of(sub: content.map.mesh.SubMesh, at: u64) -> Vec<(u32, f32)> { match sub.skin { .Some(skin) => skin.influences(at), .None => [] } }
 
 /// Draws it so large that it fills the frame: once by its points, and again by what of it can be seen.
-fn framed(parts: Vec<Painted>, images: [content.image.Rgba], side: u64) -> content.image.Rgba fails { content.Failure } {
+fn framed(parts: Vec<Painted>, images: [content.image.Rgba], side: u64, broadside: bool = false) -> content.image.Rgba fails { content.Failure } {
     let (low, high): ([f32; 2], [f32; 2]) = ([std.f32.INFINITY, std.f32.INFINITY], [-std.f32.INFINITY, -std.f32.INFINITY])
     for part in parts { for point in part.points { for axis in 0u64..2 {
         low[axis] = low[axis].min(point[axis])
@@ -99,7 +103,7 @@ fn framed(parts: Vec<Painted>, images: [content.image.Rgba], side: u64) -> conte
     let span = (high[0] - low[0]).max(high[1] - low[1])
     if !span.is_finite() || span <= 0.0f32 { fail content.Failure.invalid("Model has no drawable surface") }
     let middle = [(low[0] + high[0]) * 0.5f32, (low[1] + high[1]) * 0.5f32]
-    let extent = side.to_f32() * 0.8f32
+    let extent = if broadside { side.to_f32() } else { side.to_f32() * 0.8f32 }
     let scale = extent / span
     let image = render(parts, images, side, middle, scale)?
     let (first, last): ([u64; 2], [u64; 2]) = ([side, side], [0, 0])

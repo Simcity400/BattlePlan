@@ -22,6 +22,18 @@ struct EpochPages {
     /// Those that could not be read because a drive was away: whoever asks for one reads it himself.
     unread: Vec<u32>
 }
+/// The pages of a state with what was read of the campaign's words so far (`Words`), one for each session that somebody has been in. The words have a lock, and it lies beside the pages: a recording that shares something
+/// with a lock inside could not be read by several threads.
+struct HeldPages { pages: Shared<EpochPages>, words: Shared<std.sync.Mutex<Vec<Words>>> }
+fn HeldPages.of(move pages: EpochPages) -> HeldPages { HeldPages { pages: Shared.new(move pages), words: Shared.new_mutex<Vec<Words>>([]) } }
+fn HeldPages.share(held: HeldPages) -> HeldPages { HeldPages { pages: held.pages.share(), words: held.words.share() } }
+fn HeldPages.bytes(held: HeldPages) -> u64 { held.pages.with({ pages => pages.bytes() }) + Shared.with_mutex(held.words) { mut all => all.fold(0u64, { sum, own => sum + own.bytes() }) } }
+/// Whoever has them needs them no more. With the last one they go.
+fn let_go(move held: HeldPages) {
+    let HeldPages { pages, words } = move held
+    pages.release()
+    Shared.release_mutex(move words)
+}
 /// Whether each could be read. Those that were damaged may be right the next time: a file that is being copied, a drive that lies once.
 priv fn EpochPages.is_whole(pages: EpochPages) -> bool { pages.unread.is_empty() && pages.refused.is_empty() }
 priv fn EpochPages.len(pages: EpochPages) -> u64 { pages.starts.len() - 1 }
@@ -49,7 +61,7 @@ fn Container.look_at_page<R>(container: Container, column: ColumnDirectory, year
     }
     if column.pages == 0 || container.pages.is_empty() || year >= column.years.len() { return .Unheld }
     let place = column.pages.to_u64() - 1 + year
-    container.pages[0].with { pages => pages.look(place, use) }
+    container.pages[0].pages.with { pages => pages.look(place, use) }
 }
 
 /// The first hours of a column's epochs, as far as the pages of its finished years are held.
@@ -88,7 +100,7 @@ pub fn Container.every_epoch(container: Container, column: ColumnDirectory, mut 
     places
 }
 /// The bytes of the pages that are held, however many hands share them.
-pub fn Container.bytes_of_pages(container: Container) -> u64 { if container.pages.is_empty() { 0 } else { container.pages[0].with { pages => pages.bytes() } } }
+pub fn Container.bytes_of_pages(container: Container) -> u64 { if container.pages.is_empty() { 0 } else { container.pages[0].bytes() } }
 
 /// A page, by its place among all of them.
 @derive(Copy)
@@ -175,10 +187,10 @@ pub fn Recording.hold_epochs_of(mut recording: Recording, link: PagesLink) needs
     recording.take_pages(move pages)
 }
 pub fn Recording.is_holding_epochs(recording: Recording) -> bool { !recording.container.pages.is_empty() }
-priv fn Recording.has_every_page(recording: Recording) -> bool { recording.is_holding_epochs() && recording.container.pages[0].with { pages => pages.is_whole() } }
+priv fn Recording.has_every_page(recording: Recording) -> bool { recording.is_holding_epochs() && recording.container.pages[0].pages.with { pages => pages.is_whole() } }
 /// Sees to it that the pages lie on this shelf, beside whoever uses the recording: `take_epochs` then has nothing to read.
 pub fn Recording.lay_epochs(recording: Recording, link: PagesLink) needs { Reading, std.tasks.Tasks } {
-    if recording.has_every_page() { link.lay(recording) } else { recording.container.pages_from(recording.runs, link).release() }
+    if recording.has_every_page() { link.lay(recording) } else { let_go(recording.container.pages_from(recording.runs, link)) }
 }
 /// Takes the pages that lie on this shelf, if there are any. Reads and copies nothing.
 pub fn Recording.take_epochs(mut recording: Recording, link: PagesLink) {
@@ -189,19 +201,19 @@ pub fn Recording.take_epochs(mut recording: Recording, link: PagesLink) {
         .Begun | .Nowhere => {}
     }
 }
-priv fn Recording.take_pages(mut recording: Recording, move pages: Shared<EpochPages>) {
+priv fn Recording.take_pages(mut recording: Recording, move pages: HeldPages) {
     let place: u32 = 1
     for run in mut recording.runs { for table in mut run.directory.tables { for column in mut table.columns {
         column.pages = place
         place += column.years.len().to_u32()
     } } }
-    let before = std.mem.replace(mut recording.container.pages, Vec.new_linear<Shared<EpochPages>>())
-    before.drain_with { move own => own.release() }
+    let before = std.mem.replace(mut recording.container.pages, Vec.new_linear<HeldPages>())
+    before.drain_with { move own => let_go(move own) }
     recording.container.pages.push_linear(move pages)
     // The same state of a file has the same pages.
-    assert recording.container.pages[0].with { own => own.len() } == place.to_u64() - 1
+    assert recording.container.pages[0].pages.with { own => own.len() } == place.to_u64() - 1
 }
-priv fn Container.pages_from(container: Container, runs: [Run], link: PagesLink) -> Shared<EpochPages> needs { Reading, std.tasks.Tasks } {
+priv fn Container.pages_from(container: Container, runs: [Run], link: PagesLink) -> HeldPages needs { Reading, std.tasks.Tasks } {
     loop {
         match move link.find(container.digest, true) {
             .There(own) => return move own
@@ -216,19 +228,19 @@ priv fn Container.pages_from(container: Container, runs: [Run], link: PagesLink)
                 }
             }
             .Begun => {
-                let made = Shared.new(container.read_all_pages(runs))
+                let made = HeldPages.of(container.read_all_pages(runs))
                 link.put(made.share())
                 return move made
             }
-            .Nowhere => return Shared.new(container.read_all_pages(runs))
+            .Nowhere => return HeldPages.of(container.read_all_pages(runs))
         }
     }
 }
 
 /// `now`: one, or none before somebody has read them. `making`: one while somebody does.
-priv linear struct PagesShelf { digest: (u64, u64), now: Vec<Shared<EpochPages>>, making: Vec<Shared<std.sync.Latch>>, is_closed: bool = false }
+priv linear struct PagesShelf { digest: (u64, u64), now: Vec<HeldPages>, making: Vec<Shared<std.sync.Latch>>, is_closed: bool = false }
 linear enum PagesFound {
-    There(Shared<EpochPages>)
+    There(HeldPages)
     /// Somebody else reads them.
     Awaited(Shared<std.sync.Latch>)
     /// The caller reads them and puts them there.
@@ -244,7 +256,7 @@ pub struct PagesLink { priv number: u64 }
 pub linear struct PagesOwner { pub link: PagesLink }
 /// A shelf for the state that this recording was opened at, with its pages if it has them.
 pub fn PagesOwner.of(recording: Recording) -> PagesOwner {
-    let shelf = PagesShelf { digest: recording.container.digest, now: Vec.new_linear<Shared<EpochPages>>(), making: Vec.new_linear<Shared<std.sync.Latch>>() }
+    let shelf = PagesShelf { digest: recording.container.digest, now: Vec.new_linear<HeldPages>(), making: Vec.new_linear<Shared<std.sync.Latch>>() }
     let link = match move std.hot.try_box_new_shared<Shared<std.sync.Mutex<PagesShelf>>>(Shared.new_mutex(move shelf)) {
         .Ok(number) => PagesLink { number }
         .Err(own) => {
@@ -281,7 +293,7 @@ pub fn PagesOwner.close(move owner: PagesOwner) {
 priv fn put_away(move shelf: Shared<std.sync.Mutex<PagesShelf>>) {
     Shared.release_mutex_with(move shelf) { move own =>
         let PagesShelf { now, making, .. } = move own
-        now.drain_with { move one => one.release() }
+        now.drain_with { move one => let_go(move one) }
         making.drain_with { move one => one.release() }
     }
 }
@@ -320,21 +332,21 @@ fn PagesLink.find(link: PagesLink, digest: (u64, u64), makes: bool) -> PagesFoun
 }
 priv fn PagesShelf.find(mut shelf: PagesShelf, digest: (u64, u64), makes: bool) -> PagesFound {
     if shelf.is_closed || shelf.digest != digest { return .Nowhere }
-    if !shelf.now.is_empty() && (!makes || shelf.now[0].with { pages => pages.is_whole() }) { return .There(shelf.now[0].share()) }
+    if !shelf.now.is_empty() && (!makes || shelf.now[0].pages.with { pages => pages.is_whole() }) { return .There(shelf.now[0].share()) }
     if !shelf.making.is_empty() { return .Awaited(shelf.making[0].share()) }
     if !makes { return .Nowhere }
     shelf.making.push_linear(Shared.new(std.sync.Latch.new(1)))
     .Begun
 }
-priv fn PagesLink.put(link: PagesLink, move pages: Shared<EpochPages>) {
-    let .Some(shelf) = link.shelf() else { return pages.release() }
+priv fn PagesLink.put(link: PagesLink, move pages: HeldPages) {
+    let .Some(shelf) = link.shelf() else { return let_go(move pages) }
     let before = Shared.with_mutex(shelf) { mut own =>
-        let old = std.mem.replace(mut own.now, Vec.new_linear<Shared<EpochPages>>())
+        let old = std.mem.replace(mut own.now, Vec.new_linear<HeldPages>())
         own.now.push_linear(move pages)
         own.end_waiting()
         move old
     }
-    before.drain_with { move one => one.release() }
+    before.drain_with { move one => let_go(move one) }
     put_away(move shelf)
 }
 priv fn PagesLink.lay(link: PagesLink, recording: Recording) { if recording.is_holding_epochs() { link.put(recording.container.pages[0].share()) } }

@@ -205,8 +205,8 @@ priv fn draw_model(model: Model, laid: Laid, mut out: draw.marks.Out, mut moves:
         let row = draw.marks.Key.of(("row", id))
         let y = n.to_f32() * 20.0
         if model.clips {
-            let clips = moves.clip_row(mut out, row, body, y, 20.0, .None)
-            out.set_clip(clips.1)
+            let clips = moves.clip_row(mut out, row, body, y, 20.0, (.None, .None))
+            out.set_clip(clips)
         }
         let _ = moves.carry(mut out, widget.core.Moving { key: row, x: body.x0, y: body.y0 + y, glide: true, opacity: 0.5 })
         out.rect(row.child("mark"), draw.marks.Rect.of(0.0, 0.0, 10.0 + id.to_f32(), 8.0), fill)

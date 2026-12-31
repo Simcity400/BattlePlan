@@ -137,6 +137,12 @@ struct ShipRoom {
     model_rows: Vec<u32>
     /// Whether every ship has a model of which the recorder read what counters need.
     are_told: bool
+    /// The forces that the ships named when they were seen last, and by row of Ships the row of its force, whether that is there or not, `NOWHERE` for none.
+    seen: map.hour.SeenCells
+    force_rows: Vec<u32>
+    /// Which rows of TaskForces those are: in another run or chapter they have others.
+    forces_of: Option<map.hour.RowNumbers>
+    changed: Vec<u32>
 }
 
 /// A task force in view while it is worked out.
@@ -568,7 +574,7 @@ priv fn sort_roster(mut roster: Vec<(u32, map.reads.counters.Hull)>, models: [re
 }
 priv fn ordinal_of(model: record.tables.domains.presentation.ShipModelRow) -> u32 { if model.counter is .Some(counter) { counter.roster_ordinal } else { 0 } }
 
-fn ShipRoom.nothing() -> ShipRoom { ShipRoom { of: .None, first: [0u32], rows: [], added: [], models_of: .None, model_rows: [], are_told: false } }
+fn ShipRoom.nothing() -> ShipRoom { ShipRoom { of: .None, first: [0u32], rows: [], added: [], models_of: .None, model_rows: [], are_told: false, seen: map.hour.SeenCells.nothing(), force_rows: [], forces_of: .None, changed: [] } }
 
 /// The ships of a task force, by its row.
 fn ShipRoom.of_force(ships: ShipRoom, row: u64) -> [u32] from { ships } {
@@ -584,18 +590,27 @@ fn ShipRoom.assign(mut room: ShipRoom, hour: map.hour.Hour, ships: map.hour.Tabl
     // While somebody still records, a run gets more rows, and the lists are as long as it has rows.
     if made is .Some(_) && made == room.of && room.first.len() == forces.count + 1 { return }
     room.of = made
-    by_key(ships, mut rows)
     let owners = ships.numbers(SHIP_FORCE)?
-    room.added.clear()
-    let (last, place): (u64, Option<u64>) = (0, .None)
-    for row in rows {
+    let all = forces.rows()
+    // Few ships are given to another force from one hour to another, and a force that comes or goes keeps its row.
+    room.changed.clear()
+    let is_known = room.seen.changed(ships, [SHIP_FORCE], mut room.changed)?
+    if !(is_known && room.forces_of == forces.row_numbers() && room.forces_of is .Some(_) && room.force_rows.len() == ships.count) {
+        room.forces_of = forces.row_numbers()
+        map.reads.fill(mut room.force_rows, ships.count, NOWHERE)
+        room.changed.clear()
+        for row in 0..ships.count { room.changed.push(row.to_u32()) }
+    }
+    for row in room.changed {
         let force = cell(owners, row.to_u64()).to_u64()
-        if force == 0 { continue }
-        if force != last {
-            last = force
-            place = forces.find(key_of(force))
-        }
-        if place is .Some(at) { room.added.push((at.to_u32(), row)) }
+        let place: Option<u64> = if force == 0 { .None } else if all is .Some(own) { own.find(key_of(force)) } else { .None }
+        room.force_rows[row.to_u64()] = if place is .Some(at) { at.to_u32() } else { NOWHERE }
+    }
+    by_key(ships, mut rows)
+    room.added.clear()
+    for row in rows {
+        let at = room.force_rows[row.to_u64()]
+        if at != NOWHERE && forces.holds(at.to_u64()) { room.added.push((at, row)) }
     }
     lay_out(room.added, forces.count, mut room.first, mut room.rows)
 }
@@ -637,9 +652,17 @@ priv fn ShipRoom.match_models(mut room: ShipRoom, hour: map.hour.Hour, ships: ma
         // The first byte says whether there is something.
         if !(counters.value(row.to_u64(), mut bytes) is .Some(own) && !own.is_empty() && own[0] != 0) { room.are_told = false }
     }
-    for row in ships.there(mut rows) {
-        if models.find(ships.key(row.to_u64())) is .Some(model) { room.model_rows[row.to_u64()] = model.to_u32() } else { room.are_told = false }
-    }
+    // Both go by the number of the ship, so they are gone through side by side.
+    by_key(ships, mut rows)
+    let next: u64 = 0
+    if models.rows() is .Some(all) {
+        for row in rows {
+            let key = ships.key(row.to_u64())
+            while next < all.len() && all.key(all.by_key(next)) < key { next += 1 }
+            let model: u64 = if next < all.len() { all.by_key(next) } else { 0 }
+            if next < all.len() && all.key(model) == key && models.holds(model) { room.model_rows[row.to_u64()] = model.to_u32() } else { room.are_told = false }
+        }
+    } else if !rows.is_empty() { room.are_told = false }
     true
 }
 

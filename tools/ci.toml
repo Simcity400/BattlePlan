@@ -200,7 +200,7 @@ name = "linux-native"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["apps/**/native/**", "pkg/**/native/**", "apps/**/package.blood", "pkg/**/package.blood", "apps/collector_linux/**", "pkg/engine/**", "pkg/collector/**", "pkg/record/tables/**", "pkg/exe/linux/readers.blood", "libs/glibc/**", "tools/blood/linux*.py", "tools/blood/witness.py", "tools/blood/native_paths.py", "tools/blood/join.py", "tools/blood/graph.py"]
+inputs = ["apps/**/native/**", "pkg/**/native/**", "apps/**/package.blood", "pkg/**/package.blood", "apps/collector_linux/**", "pkg/engine/**", "pkg/collector/**", "pkg/record/tables/**", "pkg/exe/linux/readers.blood", "libs/glibc/**", "tools/blood.py", "tools/blood/bgpu.py", "tools/blood/cargo_lib.py", "tools/blood/glibc.py", "tools/blood/graph.py", "tools/blood/join.py", "tools/blood/libraries.py", "tools/blood/linux*.py", "tools/blood/microsoft_copy.py", "tools/blood/native_names.py", "tools/blood/native_paths.py", "tools/blood/packages.py", "tools/blood/source.py", "tools/blood/stamp.py", "tools/blood/started.py", "tools/blood/switch_tables.py", "tools/blood/tickets.py", "tools/blood/witness.py", "tools/build_state.py", "tools/check_support.py", "tools/local/machine.py", "tools/local/scratch.py"]
 command = ["{python}", "tools/blood/linux_probe.py"]
 ci-only = true
 
@@ -246,6 +246,15 @@ toolchain = "blood"
 inputs = ["pkg/**/refused.txt", "pkg/**/derive*.blood"]
 command = ["{python}", "tools/blood.py", "refused"]
 ci-only = true
+
+[[job]]
+name = "same-findings"
+group = "linux"
+tier = "check"
+toolchain = "python"
+base = true
+inputs = ["pkg/**/*.blood", "workspace.blood", "tools/blood/same_findings.py", "tools/blood/graph.py"]
+command = ["{python}", "tools/blood/same_findings.py", "--against", "{base}"]
 
 [[job]]
 name = "ship-linux"

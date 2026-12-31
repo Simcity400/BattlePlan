@@ -113,15 +113,23 @@ test "a page's pictures go before those that somebody asked for earlier, and all
     assert std.text.join(took, " ") == "shown left 1 2 3"
 }
 
+/// The older orders set aside at the end of a round.
+priv fn carried_in(lists: LaneLists, which: Lane) -> str {
+    let carried: Vec<Ordered> = []
+    lists.exchange(which, mut carried)
+    let out: Vec<str> = [order_text(order) for order in carried]
+    std.text.join(out, ", ")
+}
+priv fn order_text(order: Ordered) -> str {
+    let told = match order.work { .FilmPictures { number, .. } => "film $number", .Pictures { data, .. } => "pictures $data", .Search { ticket, .. } => "search $ticket", .BattleWindow(ticket) => "window $ticket", .Release(_) => "release", _ => "?" }
+    if order.since == (Since {}) { told } else { "$told behind ${order.since.mount} and ${order.since.state}" }
+}
 /// Everything that lies in a list now.
 priv fn held_in(list: std.sync.Channel<LaneWork>) -> str {
     let out: Vec<str> = []
     while move list.try_recv() is .Ok(work) {
         match move work {
-            .Order(order) => {
-                let told = match order.work { .FilmPictures { number, .. } => "film $number", .Pictures { data, .. } => "pictures $data", .Search { ticket, .. } => "search $ticket", .BattleWindow(ticket) => "window $ticket", .Release(_) => "release", _ => "?" }
-                out.push(if order.since == (Since {}) { told } else { "$told behind ${order.since.mount} and ${order.since.state}" })
-            }
+            .Order(order) => out.push(order_text(order))
             .End => out.push("end")
             other => {
                 out.push("other")
@@ -270,7 +278,7 @@ test "pictures that were asked for while others were read come together, in one 
         tell(lists.pictures, .Order(at_first(an_order(7))))
         let answers = std.sync.Channel.unbounded<str>()
         { beside(given, { => do_lane(.Pictures, given) }, { => tell_answers(inbox, answers) }) }
-        let left = held_in(lists.pictures)
+        let left = carried_in(lists, .Pictures)
         shared_telling.close()
         artwork.close()
         store.close()
@@ -377,7 +385,7 @@ test "live recording: a search about a newer state waits for the files of that s
                 for one in move reached { one.stop() }
             })
         }
-        let (first, left) = (answered.try_recv().ok() ?? "nothing", held_in(lists.feeds))
+        let (first, left) = (answered.try_recv().ok() ?? "nothing", carried_in(lists, .Feeds))
         answered.release()
         shared_telling.close()
         artwork.close()
@@ -618,6 +626,81 @@ test "other files of the game: each picture that is asked for behind the change 
         pictures.retain({ number => number != 99 })
         assert is_reached
         assert pictures == [number for number in 1..=21u64]
+        }
+    }
+}
+
+test "late names cannot take a window order away on a third history or a return to the first" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives } {
+        provide { std.sys.MemFs } {
+        std.sys.Fs.write("history.battleplan", file)?
+        let ask = an_opening("history.battleplan")
+        let stops = Stops.new()
+        let own = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        defer own.close()
+        let .Some(records) = own.records() else { assert false; return }
+        let (memory, unpacker) = (content.layers.Memory.new(), own.recording.container.unpacker())
+        defer unpacker.close()
+        let lines: Vec<record.hour.Line> = []
+        for branch in [1u64, 2, 3] {
+            let line = own.lines[0].clone()
+            line.branch.id = branch
+            lines.push(line)
+        }
+        let files = campaign.content.Files.open(own.recording, records, ask.places, stops.files, mut memory, mut unpacker)
+        let (orders, lists, inbox, host) = (std.sync.Channel.unbounded<KeeperWork>(), LaneLists.new(), Inbox.new(), app.simulator.host.Host.new())
+        let (store, artwork) = (shade.Store.open(.None), shade.Artwork.open(.None))
+        let telling = campaign.content.Telling.new()
+        let work = std.sync.Channel.unbounded<campaign.making.Work>()
+        let shared = std.sync.Shared.new(Stops.new())
+        let reached = Reached.of(orders, lists, work, shared)
+        let given = LaneGiven { since: Since {}, ask, on: own.recording, files, telling, lists, orders, stops, shades: Shades { store, artwork }, host, inbox }
+        let content_ = campaign.content.Content.nothing(files)
+        let received: Vec<u64> = []
+        for last in [2u64, 0] {
+            let lane = LaneOwn { has_begun: true, line: [lines[0].clone()], book: campaign.content.NameBook.new() }
+            for (index, ticket) in [(0u64, 1u64), (1, 2), (last, 3)] {
+                let branch = lines[index].branch.id
+                reached.keep(.Line(lines[index].clone()))
+                let shown = settings.details.Shown { recording: settings.campaigns.RecordingId { text: "test" }, revision: "", branch }
+                reached.keep(.Window { job: app.details.Job { question: app.details.Question { ticket, shown, hour: 1_200 }, wants_files: true, kind: .Navy, subject: "ENG" }, shows_hidden: false })
+            }
+            for index in [1u64, last] {
+                lists.tell_names(lines[index], campaign.content.Countries.unknown("test"))
+                hear_all(given, lists.windows, mut lane, mut content_, false)
+                if lane.next(Since {}) is .Some(at) && lane.waiting[at].work is .Window { job, .. } { received.push(job.question.ticket) }
+            }
+        }
+        // A question waiting for the next files must stay ahead of the
+        // producer's queue. Anything after End still belongs to that queue.
+        tell(lists.windows, .Order(at_first(.BattleWindow(17))))
+        tell(lists.windows, .End)
+        reached.keep(.Line(lines[1].clone()))
+        do_lane(.Windows, given)
+        let left = lists.windows.len()
+        reached.keep(.Line(lines[0].clone()))
+        let shown = settings.details.Shown { recording: settings.campaigns.RecordingId { text: "test" }, revision: "", branch: 1 }
+        reached.keep(.Window { job: app.details.Job { question: app.details.Question { ticket: 4, shown, hour: 1_200 }, wants_files: true, kind: .Navy, subject: "ENG" }, shows_hidden: false })
+        tell(lists.windows, .End)
+        do_lane(.Windows, given)
+        let carried: Vec<Ordered> = []
+        lists.exchange(.Windows, mut carried)
+        let in_order = carried.len() == 2 && carried[0].work is .BattleWindow(17) && carried[1].work is .Window { job, .. } && job.question.ticket == 4
+        reached.stop()
+        orders.release()
+        work.close_drain { move left => left.discard() }
+        shared.release()
+        lists.close()
+        content_.close()
+        telling.close()
+        files.close()
+        artwork.close()
+        store.close()
+        host.close()
+        inbox.close()
+        assert received == [3u64, 3]
+        assert left == 1 && in_order
         }
     }
 }

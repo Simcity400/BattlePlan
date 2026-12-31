@@ -28,6 +28,28 @@ fn first_place(rows: map.hour.RunRows, key: record.file.Key) -> u64 {
     low
 }
 
+/// The same for whoever remembers where it was: the place counts only when the keys around it say so.
+fn first_place_near(rows: map.hour.RunRows, key: record.file.Key, remembered: u64) -> u64 {
+    if remembered <= rows.len() && (remembered == rows.len() || rows.key(rows.by_key(remembered)) >= key) && (remembered == 0 || rows.key(rows.by_key(remembered - 1)) < key) { remembered } else { first_place(rows, key) }
+}
+
+/// By row of one table the row of another that has the same key, whether either of them is there or not. It holds as long as both tables count their rows as they do, so nobody has to look for a key in most hours.
+struct RowPairs { ours: Option<map.hour.RowNumbers>, theirs: Option<map.hour.RowNumbers>, partners: Vec<u32> }
+priv const NO_PARTNER: u32 = 0xffff_ffff
+fn RowPairs.nothing() -> RowPairs { RowPairs { ours: .None, theirs: .None, partners: [] } }
+fn RowPairs.match_up(mut pairs: RowPairs, table: map.hour.TableAt, other: map.hour.TableAt) {
+    let (ours, theirs) = (table.row_numbers(), other.row_numbers())
+    if ours is .Some(_) && theirs is .Some(_) && ours == pairs.ours && theirs == pairs.theirs { return }
+    pairs.ours = ours
+    pairs.theirs = theirs
+    fill(mut pairs.partners, table.count, NO_PARTNER)
+    let (.Some(rows), .Some(others)) = (table.rows(), other.rows()) else { return }
+    for row in 0..std.num.min(rows.len(), table.count) { if others.find(rows.key(row)) is .Some(partner) { pairs.partners[row] = partner.to_u32() } }
+}
+/// The row of the other table, which may not be there at the hour.
+@inline
+fn RowPairs.of(pairs: RowPairs, row: u64) -> Option<u64> { if row < pairs.partners.len() && pairs.partners[row] != NO_PARTNER { .Some(pairs.partners[row].to_u64()) } else { .None } }
+
 /// Things by the group they belong to, each group in the order in which its things came.
 struct Buckets {
     /// Where each group begins in `items`. One more than there are groups.

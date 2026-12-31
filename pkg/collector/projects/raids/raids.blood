@@ -81,6 +81,13 @@ priv const PARENTS: u64 = 2
 priv const LACKS: u32 = 1
 /// Behind the closed gate, and behind the pass.
 priv fn Raids.look(mut raids: Raids) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raids.picture.len() == 0 {
+        raids.roster = engine.memory.List {}
+        raids.parents.clear()
+        raids.read.clear()
+        raids.kinds.clear()
+        raids.tokens.clear()
+    }
     let (is_moved, has_other_countries) = (false, false)
     if look_at_roster(mut raids.picture, raids.game)? is .Some(roster) {
         if roster != raids.roster && !raids.parents.is_empty() {
@@ -130,7 +137,7 @@ priv fn look_at_parent(mut picture: collector.raw.Picture, game: u64, roster: en
             parent = try engine.air.RaidSystem.read_parent(game, roster, ordinal)
             collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
         }
-        if parent.is_err() { log.fail_tables(LACKS) }
+        if !(parent is .Ok(own) && own.instances_refused.is_none()) { log.fail_tables(LACKS) }
     }
 }
 priv fn look_at_raid_of(mut picture: collector.raw.Picture, game: u64, address: u64, mut read: Map<u64, Result<engine.air.RaidRead, engine.memory.Refused>>) -> collector.raw.Seen needs { engine.memory.Game } {

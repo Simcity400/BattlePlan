@@ -1,0 +1,158 @@
+/// `times FILE HOURS`: so many hours drawn over all runs, each read three times: the words alone, then all columns that the map reads. `cells FILE HOURS`: a digest of the words at so many hours of each run, of all rows and of some, and of
+/// their changes over a stretch.
+namespace parity_words
+
+priv struct Broken { why: str }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("usage: times|cells FILE HOURS")
+        return 2
+    }
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library } { ended(args) }
+    status
+}
+priv fn ended(args: Vec<str>) -> u8 needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } {
+    let done = try run(args)
+    let .Err(broken) = done else { return 0 }
+    std.sys.Stdio.eprintln("refused: ${broken.why}")
+    1
+}
+
+priv fn run(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    let opened = try record.file.Recording.open_runs(args[1], .Today, mut unpacker)
+    unpacker.close()
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${args[1]}" }
+        .Ok(on) => {
+            on.hold_epochs()
+            let count = std.num.parse_u64(args[2]) ?? 1
+            if args[0] == "times" { times(on, count) } else if args[0] == "columns" { columns(on, count) } else { cells(on, count) }
+            on.close()
+        }
+    }
+}
+
+priv fn words() -> record.hour.Wish { words_of(.All) }
+priv fn words_of(move rows: record.hour.Which) -> record.hour.Wish {
+    let (table, at) = (record.tables.Table.LexicalTokens, 0u64)
+    while table.columns()[at].name != "literal" { at += 1 }
+    record.hour.Wish { table: .Recorded(table.id()), fields: [.Value(at.to_u16())], rows }
+}
+/// All columns that `record.layout` says the map reads.
+priv fn of_map(run: record.file.RunDirectory) -> Vec<record.hour.Wish> {
+    let out: Vec<record.hour.Wish> = []
+    for table in run.tables {
+        if table.shape != .State { continue }
+        let fields: Vec<record.file.Field> = [own.field for own in table.columns if own.field is .Value(_) && record.layout.reader_of(record.file.Column { table: table.table, field: own.field }) is .Map | .Both]
+        if !fields.is_empty() { out.push(record.hour.Wish { table: table.table, fields, rows: .All }) }
+    }
+    out
+}
+
+priv fn least(on: record.file.Recording, wishes: [record.hour.Wish], at: record.file.RunHour) -> u64 needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
+    // The app holds the keys of the tables.
+    let tables: Vec<record.file.TableId> = [wish.table for wish in wishes]
+    let kept = record.hour.Kept.of_keys(on, tables, [at.run])
+    let best = std.u64.MAX
+    for _ in 0..3u64 {
+        let from = std.perf.now_ns()
+        let _ = record.hour.read(on, kept, wishes, [at])
+        best = std.num.min(best, std.perf.now_ns() - from)
+    }
+    best / 1000
+}
+/// Each column that the map reads by itself in the middle of the first run, and all of them at once: the least of so many readings.
+priv fn columns(on: record.file.Recording, count: u64) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } {
+    let run: view record.file.RunDirectory = on.runs[0].directory
+    let at = record.file.RunHour { run: run.run, hour: run.first + (run.through - run.first) / 2 }
+    let all = of_map(run)
+    let told = std.bytes.Bytes.new()
+    for wish in all {
+        let name = if wish.table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "?" }
+        for field in wish.fields {
+            let best = std.u64.MAX
+            for _ in 0..count { best = std.num.min(best, least(on, [record.hour.Wish { table: wish.table, fields: [field], rows: .All }], at)) }
+            let number: u16 = if field is .Value(own) { own } else { 9_999 }
+            told.push_str("$name.$number\t$best\n")
+        }
+        let whole = std.u64.MAX
+        for _ in 0..count { whole = std.num.min(whole, least(on, [wish.clone()], at)) }
+        told.push_str("TABLE $name\t$whole\n")
+    }
+    let once = std.u64.MAX
+    for _ in 0..count { once = std.num.min(once, least(on, all, at)) }
+    told.push_str("ALL\t$once\n")
+    std.sys.Stdio.eprintln(std.text.from_utf8_lossy(told.view_of()))
+}
+priv fn told(values: Vec<u64>) -> str {
+    let all = values.clone()
+    all.sort()
+    "least ${all[0]} middle ${all[all.len() / 2]} most ${all[all.len() - 1]}"
+}
+priv fn times(on: record.file.Recording, count: u64) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } {
+    let (alone, all, first): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for i in 0..count {
+        let run: view record.file.RunDirectory = on.runs[i % on.runs.len()].directory
+        let span = (run.through - run.first + 1).to_u64()
+        let at = record.file.RunHour { run: run.run, hour: run.first + (i * 2_654_435_761 % span).to_i32() }
+        let from = std.perf.now_ns()
+        let _ = record.hour.read(on, record.hour.Kept.nothing(), [words()], [at])
+        if i < on.runs.len() { first.push((std.perf.now_ns() - from) / 1000) }
+        alone.push(least(on, [words()], at))
+        all.push(least(on, of_map(run), at))
+    }
+    std.sys.Stdio.eprintln("${std.tasks.Tasks.width()} threads, $count hours, us: the first time in a session ${told(first)}; words ${told(alone)}; all columns of the map ${told(all)}")
+}
+
+@overflow(wrap)
+priv fn mixed(sum: u64, more: u64) -> u64 { (sum ^ more) * 0x9e37_79b9_7f4a_7c15 ^ (sum >> 29) }
+priv fn of_bytes(sum: u64, bytes: [u8]) -> u64 {
+    let out = mixed(sum, bytes.len())
+    for byte in bytes { out = mixed(out, byte.to_u64()) }
+    out
+}
+priv fn of_plane(sum: u64, plane: record.file.Plane, rows: u64) -> u64 {
+    let out = sum
+    for row in 0..rows {
+        let state = plane.state(row)
+        out = mixed(out, match state { .Value => 1, .Missing => 2, .Unrecorded => 3, .Absent => 4 })
+        if state == .Value { out = of_bytes(out, plane.bytes(row)) } else { out = mixed(out, plane.number(row).to_u64()) }
+    }
+    out
+}
+priv fn refusal_of(standing: record.hour.Standing, hour: i32) -> str {
+    match standing {
+        .Unreadable(damage) => damage.told_of("the words", hour)
+        .Unavailable { reason } | .Withheld { reason } | .NotRecorded { reason, .. } => reason.clone()
+        .NotInSession => "not in this session"
+        .Complete | .Truncated { .. } => "there"
+    }
+}
+priv fn cells(on: record.file.Recording, count: u64) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    for own in on.runs {
+        let run: view record.file.RunDirectory = own.directory
+        let (sum, some, steps, compared): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for i in 0..count {
+            let hour = run.first + ((run.through - run.first).to_f64() * i.to_f64() / std.num.max(count - 1, 1).to_f64()).to_i32()
+            let planes = record.hour.read(on, record.hour.Kept.nothing(), [words()], [record.file.RunHour { run: run.run, hour }])
+            if !planes[0].standing.has_values() {
+                sum = of_bytes(sum, std.bytes.of_str(refusal_of(planes[0].standing, hour)))
+                continue
+            }
+            sum = of_plane(sum, planes[0].columns[0], planes[0].len())
+            compared += planes[0].len()
+            let picked = record.hour.read(on, record.hour.Kept.nothing(), [words_of(.Rows([5u32, 1_024, 40_000, 71_500]))], [record.file.RunHour { run: run.run, hour }])
+            some = of_plane(some, picked[0].columns[0], 4)
+        }
+        let heard = record.hour.steps(on, record.hour.Kept.nothing(), [words()], run.run, run.first, run.through)
+        if !heard[0].start.standing.has_values() || heard[0].columns.is_empty() {
+            std.sys.Stdio.eprintln("run ${run.run}: $compared cells $sum some $some; ${refusal_of(heard[0].start.standing, run.first)}")
+            continue
+        }
+        for step in heard[0].columns[0].steps { steps = of_bytes(mixed(mixed(steps, step.hour.to_u64()), step.place.to_u64()), heard[0].columns[0].bytes(step)) }
+        std.sys.Stdio.eprintln("run ${run.run}: $compared cells $sum some $some changes ${heard[0].columns[0].steps.len()} $steps")
+    }
+}

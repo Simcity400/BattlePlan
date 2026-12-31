@@ -7,18 +7,18 @@ compiler     as in blood/toolchain/pin.toml, and the patched one. The judged pro
 machines     Rust: built on Boat, run on Windows, where w3-models read the recording and the game's content. Ours: a Windows program, run on Boat
              (Wine); it reads only what the Rust side wrote, so the wrong Wine of 24 December, 21:52, to 25 December, 01:56 could take nothing from it. All runs named here are later
 
-COMPARED (the commands are in W3.toml)
+COMPARED (first run at a88ab75358; the commands are in W3.toml; post-widgets-later totals are at the bottom and in W3.toml)
 bars-made: 1913378 lines, 4000 widgets, 0 pictures differ
 bars-asked: 353298 lines, 900 widgets, 0 pictures differ
-bars: 864498 lines, 260 widgets, 0 pictures differ, 9 by rolling digits alone (allowed)
-bars-calm: 935901 lines, 260 widgets, 0 pictures differ, 1 by rolling digits alone (allowed)
+bars: 864498 lines, 260 widgets, 0 pictures differ, 9 by rolling digits alone (first run; 0 after widgets-later)
+bars-calm: 935901 lines, 260 widgets, 0 pictures differ, 1 by rolling digits alone (first run; 0 after widgets-later)
 flows: 1177209 lines, 260 widgets, 0 pictures differ
 flows-calm: 1047568 lines, 260 widgets, 0 pictures differ
 meters: 589356 lines, 260 widgets, 0 pictures differ
 meters-calm: 522702 lines, 260 widgets, 0 pictures differ
-cards: 795786 lines, 260 widgets, 0 pictures differ, 1 by rolling digits alone (allowed)
+cards: 795786 lines, 260 widgets, 0 pictures differ, 1 by rolling digits alone (first run; 0 after widgets-later)
 cards-calm: 599416 lines, 260 widgets, 0 pictures differ
-upgrades: 628547 lines, 260 widgets, 0 pictures differ, 14 by rolling digits alone (allowed)
+upgrades: 628547 lines, 260 widgets, 0 pictures differ, 14 by rolling digits alone (first run; 1 after widgets-later)
 views of the recording long8 (Germany): 60 of 60, 360 widgets, 1959401 lines, 0 pictures differ, 0 by rolling digits
 views of the recording uk8 (United Kingdom, with mods): 60 of 60, 360 widgets, 2390329 lines, 0 pictures differ, 0 by rolling digits
 Every way of running:

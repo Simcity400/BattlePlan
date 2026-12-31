@@ -219,6 +219,8 @@ fn country_set_scene() -> Scene {
         }
     }
     scene.u32(side_at(0) + 8, 0xc000)
+    scene.u8(side_at(0) + 0xda, 0)
+    scene.u8(side_at(1) + 0xda, 1)
     scene.u8(BATTLE + 0x98, 3)
     scene
 }
@@ -228,7 +230,7 @@ test "the countries of a battle keep their four sets apart" {
     let found = battles_of(scene.image())?
     provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
         let tags: Vec<u32> = [77]
-        assert LandCombatCountrySets.read(found.sources[0], 5, mut tags)? == CountrySetsRow { combat: (7u64 << 32) | 62, indicator: 3, flags: [0xc000, 0], start: 1, lens: [2, 1, 2, 0] }
+        assert LandCombatCountrySets.read(found.sources[0], 5, mut tags)? == CountrySetsRow { combat: (7u64 << 32) | 62, indicator: 3, flags: [0xc000, 0], engaged: .Some([0, 1]), start: 1, lens: [2, 1, 2, 0] }
         assert tags == [77, 1, 2, 129, 257, 258]
         assert why(try LandCombatCountrySets.read(found.sources[0], 1, mut tags)) == "land country-set count exceeds the country table"
     }

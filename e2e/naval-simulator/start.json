@@ -2,6 +2,7 @@
  "about": "The page without a recording: its first sight, an empty battle, choosing a fleet for each side by year, search and typical enemy, undo and redo, and an ally",
  "stack": "vanilla",
  "steps": [
+  ["app", "settings", "--set", "labs.naval_simulator=on"],
   ["app", "show", "simulator", "--timeout", "900"],
   {"keep": "first-sight"},
   ["app", "click", "New Battle"],

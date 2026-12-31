@@ -271,6 +271,26 @@ priv fn slot_values(grid: str, repeats: [u64]) -> Values {
     values
 }
 
+test "an unrecorded statistic clears the old figure and the sample in the game file, even with a hover" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of("containerWindowType = { name = battle size = { width = 150 height = 60 } instantTextBoxType = { name = score font = made text = 98 maxWidth = 100 maxHeight = 20 } }")?
+        let art = map.gui.sprites.WindowArt { art: bench.art, flags: .None, physical_viewport: .Some([150, 60]) }
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let walk = map.gui.files.Walk.new()
+        let window = BoundWindow.new(given, "battle", [150, 60], mut walk)?
+        let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+        let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        for step in 0u64..3 {
+            let values = Values.new()
+            if step == 0 { values.set_text("score", "12") }
+            if step == 1 { values.set_hover("score", .Some("Details"), .None) }
+            now.version = step + 1
+            let _ = window.present(now, values, [], mut walk, mut refused)
+            assert window.root.instance.nodes[1].text == .Some(if step == 0 { "12" } else { "" })
+        }
+    }
+}
+
 test "a grid with a million slots has those about the screen, also after it has gone on" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = slot_bench("{ width = 20 height = 15 }", "size = { width = 20 height = 15 }")?

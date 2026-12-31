@@ -406,33 +406,42 @@ pub fn FuelDemandRead.splittable(read: FuelDemandRead) -> bool {
 
 /// The read without its lists, and these as rows in key order.
 pub fn FuelDemandRead.split(move read: FuelDemandRead, country: u32) -> (FuelDemandRead, Vec<FuelDemandPartRow>) fails { record.Invalid } {
-    let lists: [Vec<FuelDemandPart>; 6] = [[], [], [], [], [], []]
-    for unit in read.divisions { lists[0].push(.Division(unit.clone())) }
-    for group in read.groups { lists[1].push(.Group(group.clone())) }
-    for fleet in read.fleets { lists[2].push(.Fleet(fleet.clone())) }
-    for unit in read.task_forces { lists[3].push(.TaskForce(unit.clone())) }
-    for site in read.sites { lists[4].push(.Site(site.clone())) }
-    for context in read.contexts { lists[5].push(.Context(context.clone())) }
+    let rest = move read
     let rows: Vec<FuelDemandPartRow> = []
-    for list in lists {
-        let seen: Map<u64, u32> = Map.new()
-        for i in 0..list.len() {
-            let part = list[i].clone()
-            let ident = part.ident()
-            let .Some(occurrence) = next_occurrence(mut seen, ident) else { fail record.Invalid { why: "fuel demand part identity repeats beyond its key" } }
-            if i > 0xffff_ffff { fail record.Invalid { why: "fuel demand list too long" } }
-            rows.push(FuelDemandPartRow { country, kind: part.kind(), ident, occurrence, position: i.to_u32(), part })
-        }
-    }
+    rows.reserve(rest.divisions.len() + rest.groups.len() + rest.fleets.len() + rest.task_forces.len() + rest.sites.len() + rest.contexts.len())
+    // A name has a few dozen letters and there are thousands of parts, so each is moved and none is copied.
+    let divisions: Vec<FuelDemandPart> = []
+    for unit in move std.mem.take(mut rest.divisions) { divisions.push(.Division(move unit)) }
+    push_parts(mut rows, move divisions, country)?
+    let groups: Vec<FuelDemandPart> = []
+    for group in move std.mem.take(mut rest.groups) { groups.push(.Group(move group)) }
+    push_parts(mut rows, move groups, country)?
+    let fleets: Vec<FuelDemandPart> = []
+    for fleet in move std.mem.take(mut rest.fleets) { fleets.push(.Fleet(move fleet)) }
+    push_parts(mut rows, move fleets, country)?
+    let task_forces: Vec<FuelDemandPart> = []
+    for unit in move std.mem.take(mut rest.task_forces) { task_forces.push(.TaskForce(move unit)) }
+    push_parts(mut rows, move task_forces, country)?
+    let sites: Vec<FuelDemandPart> = []
+    for site in move std.mem.take(mut rest.sites) { sites.push(.Site(move site)) }
+    push_parts(mut rows, move sites, country)?
+    let contexts: Vec<FuelDemandPart> = []
+    for context in move std.mem.take(mut rest.contexts) { contexts.push(.Context(move context)) }
+    push_parts(mut rows, move contexts, country)?
     record.tables.domains.sort_rows(mut rows)
-    let rest = read
-    rest.divisions = []
-    rest.groups = []
-    rest.fleets = []
-    rest.task_forces = []
-    rest.sites = []
-    rest.contexts = []
     (rest, rows)
+}
+/// The parts of one list, each with its place in it.
+priv fn push_parts(mut rows: Vec<FuelDemandPartRow>, move list: Vec<FuelDemandPart>, country: u32) fails { record.Invalid } {
+    if list.len() > 0x1_0000_0000 { fail record.Invalid { why: "fuel demand list too long" } }
+    let seen: Map<u64, u32> = Map.new()
+    let position: u32 = 0
+    for part in move list {
+        let ident = part.ident()
+        let .Some(occurrence) = next_occurrence(mut seen, ident) else { fail record.Invalid { why: "fuel demand part identity repeats beyond its key" } }
+        rows.push(FuelDemandPartRow { country, kind: part.kind(), ident, occurrence, position, part: move part })
+        position = position.wrapping_add(1)
+    }
 }
 
 priv fn holds_lists(read: FuelDemandRead) -> bool {

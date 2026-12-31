@@ -73,6 +73,13 @@ struct PressedTable {
 const COLUMN_BYTES: u64 = 40
 
 /// The form of a table that was found.
+/// What its cells take before they are packed.
+pub fn FoundTable.raw_bytes(found: FoundTable) -> u64 {
+    let bytes: u64 = 0
+    for column in found.columns { bytes += column.numbers.len() * 8 + column.heap.len() }
+    bytes
+}
+
 fn FoundTable.form(found: FoundTable) -> record.file.Form {
     // Kinds as the format counts them: 0 a table of totals, 1 a log.
     record.file.Form { name: found.name.clone(), kind: if found.born is .Some(_) { 1 } else { 0 }, carry: 0, seed: 0, carry_table: false, version: found.version, derived: true }
@@ -205,7 +212,7 @@ fn kept_found(container: record.file.Container, table: record.file.TableDirector
         let held = Pressed { bytes: container.stored(extent) catch { why => fail .Held(why) }, raw: extent.raw, codec: extent.codec }
         let pressed = if is_packed && extent.codec != .ZstdOn { held } else {
             let raw = container.section(extent, mut unpacker) catch { why => fail .Held(why) }
-            smaller(held, raw, mut presses, stop)?
+            smaller(held, raw, .Tight, mut presses, stop)?
         }
         kept.bytes += pressed.bytes.len()
         places.insert(extent.offset, record.file.Extent { offset: kept.sections.len(), ..nowhere() })
@@ -269,7 +276,10 @@ priv fn goes_before(table: PressedTable, other: PressedTable) -> bool {
 /// of this kind together take no more than `MOST_GROWN` hundredths of the rest. Whole steps of charts and then leaves by country that the recording has give way to a finding: without them a chart draws its hours and a page
 /// unpacks what is told of everybody, without a finding it waits for a sweep. They are returned with the others. When it fails nothing has changed, unless the file
 /// could not be written.
-pub fn Writer.add_found(mut writer: Writer, tables: [FoundTable]) -> Vec<LeftOut> needs { Writing } fails { NotWritten } {
+///
+/// `most_new`: so many bytes the new ones may take together, for a file that is not to get longer than somebody said. Then whole steps among them go, the longest first; nothing that the recording has is taken out for it, since that
+/// would make no file shorter.
+pub fn Writer.add_found(mut writer: Writer, tables: [FoundTable], most_new: Option<u64> = .None) -> Vec<LeftOut> needs { Writing } fails { NotWritten } {
     writer.file.usable()?
     check_found(tables, writer.finished)?
     let unpacker = record.file.Unpacker.open()
@@ -283,6 +293,7 @@ pub fn Writer.add_found(mut writer: Writer, tables: [FoundTable]) -> Vec<LeftOut
         // Leaves by country are many, and each is read once.
         pressed.push(press_found(table, first, through, if table.cuts.is_empty() { .Settled } else { .Final }, mut writer.presses, Stop.new())?)
     }
+    let too_long: Vec<LeftOut> = if most_new is .Some(bytes) { drop_steps(mut pressed, bytes) } else { [] }
     let (held, stays, firm) = writer.found_bytes(directories, tables)
     let others = named_bytes(writer.named)
     let most = writer.file.len().saturating_sub(held + others) / 100 * MOST_GROWN
@@ -306,6 +317,20 @@ pub fn Writer.add_found(mut writer: Writer, tables: [FoundTable]) -> Vec<LeftOut
     writer.or_shut(move done)?
     gone.append_move(hopeless)
     gone.append_move(given_up)
+    gone.append_move(too_long)
+    gone
+}
+/// Takes the longest whole steps away until the rest fits.
+priv fn drop_steps(mut pressed: Vec<PressedTable>, most: u64) -> Vec<LeftOut> {
+    let gone: Vec<LeftOut> = []
+    while bytes_of(pressed) > most {
+        let longest: Option<u64> = .None
+        for at in 0..pressed.len() { if is_steps(pressed[at].name) && (longest is .None || pressed[at].bytes > pressed[longest ?? 0].bytes) { longest = .Some(at) } }
+        let .Some(at) = longest else { break }
+        gone.push(LeftOut { run: pressed[at].run, name: pressed[at].name.clone(), version: pressed[at].version })
+        let place: u64 = 0
+        pressed.retain { _ => { place += 1; place != at + 1 } }
+    }
     gone
 }
 

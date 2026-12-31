@@ -77,6 +77,11 @@ priv fn supplied_world(flag: u8) -> collector.sorties.Made {
     made.u64(ROOT + 8, collector.sorties.PROGRAM + engine.world.CountrySupplySystemWorld.SECONDARY_VTABLE_RVA.at)
     made.longs(ROOT + engine.world.CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA.offset, ROOT + 0x400, [0, ROOT + 0x2000, ROOT + 0x4000])
     made.zeros(COMPANIONS, 3 * engine.parts.SupplyCompanion.STRIDE)
+    // Nobody uses the supply of another, and no hub is set to use trucks: nobody needs any, and has all that he needs.
+    made.global(engine.parts.SupplyCompanion.SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST_RVA, 0)
+    made.zeros(ROOT + 0x8000, 0x400)
+    made.header(ROOT + engine.world.CountrySupplySystemWorld.FOREIGN_SOURCES.offset, ROOT + 0x8000, 3)
+    for slot in 1u64..=2 { made.i64(COMPANIONS + slot * engine.parts.SupplyCompanion.STRIDE + engine.parts.SupplyCompanion.TRUCK_FULFILLMENT_RATIO.offset, 100_000) }
     made.header(ROOT + engine.world.CountrySupplySystemWorld.COUNTRY_COMPANION_DATA.offset, COMPANIONS, 3)
     let provinces: Vec<u64> = [0]
     for id in 1u64..=2 * HUBS {
@@ -181,6 +186,30 @@ test "a country's turn asks the game for no more than its hubs and trains, wheth
             supply.settled()
         }
         assert turns >= 6
+    }
+}
+
+test "a country whose hubs don't add up to its trucks yet is asked again soon, and not at every hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        let behind = supplied_world(1)
+        behind.i64(COMPANIONS + 2 * engine.parts.SupplyCompanion.STRIDE + engine.parts.SupplyCompanion.REQUIRED_TRUCKS_RAW.offset, 5)
+        // Right behind its turn, so that the next one is a day away.
+        let first: i32 = 31
+        while !record.tables.slice_active(2, first - 1, false) { first += 1 }
+        for (hours, expected) in [(1i32, [0i32, 1].to_vec()), (3, [0, 1, 2, 4])] {
+            let supply = Supply.new()
+            let asked: Vec<i32> = []
+            let trucks: Option<i64> = .None
+            for hour in first..first + 12 {
+                let at = collector.sorties.hour_of(hour)
+                provide { engine.memory.Memory.Recorded(if hour < first + hours { behind.image() } else { supplied_world(1).image() }) } { supply.read(at) }
+                if supply.selection().read_owners().any({ owner => owner == 2 }) { asked.push(hour - first) }
+                for row in collector.sorties.rows_of(supply.tell(at, collector.sorties.since(0)).trains) { if row.country == 2 && row.required_trucks_raw is .Value(told) { trucks = told } }
+                supply.settled()
+            }
+            assert asked == expected
+            assert trucks == .Some(0)
+        }
     }
 }
 

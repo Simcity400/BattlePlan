@@ -218,6 +218,55 @@ pub fn CountryStability.inputs(countries: engine.country.CountryReader, country:
         witnesses: [wars.sent_attache, at_peace, wars.has_enemies, pride_sunk]
     }
 }
+/// How many steps `hint` has.
+pub const CountryStability.HINTS: u32 = 6
+/// Fetches ahead what `inputs` reads of a country, one step at a time: what a step needs has been fetched by the one before, so the steps go over a few countries together and the waits for each overlap. A country lies in some hundred places far from each other,
+/// 72 of them the days of its interception ring. Whatever can't be read here is left for `inputs` to refuse.
+pub fn CountryStability.hint(country: engine.memory.Country, step: u32) needs { engine.memory.Memory } {
+    let own = object<engine.country.Country>(country.pointer)
+    if step == 0 {
+        for (at, length) in [
+            (engine.country.Country.STABILITY.offset, 16u64), (PENALTIES.offset, 40), (COASTAL_PROTECTION.offset, 8), (CHILDREN.offset, 16), (PRIDE_SUNK.offset, 1), (engine.country.Country.DIPLOMACY_STATUS.offset, 8), (engine.country.Country.POLITICAL_STATUS.offset, 8)
+            (AIR_STATISTICS.offset, 8), (engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 32), (engine.parts.Country.MANPOWER.offset + engine.country.CountryManpower.MOBILIZATION.offset, 8)
+        ] { engine.memory.Memory.hint(own.address.wrapping_add(at), length) }
+        return
+    }
+    let diplomacy = object<engine.parts.DiplomacyStatus>(own.read(engine.country.Country.DIPLOMACY_STATUS) ?? 0)
+    let politics = object<engine.parts.PoliticalStatus>(own.read(engine.country.Country.POLITICAL_STATUS) ?? 0)
+    let statistics = own.read(AIR_STATISTICS) ?? 0
+    if diplomacy.address == 0 || politics.address == 0 || statistics == 0 { return }
+    if step == 1 {
+        for at in [0u64, engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, engine.parts.DiplomacyStatus.COUNTRY.offset, engine.country.DiplomacyStatus.ENEMY_COUNTRY_COUNT.offset, HOSTING.offset] { engine.memory.Memory.hint(diplomacy.address.wrapping_add(at), 8) }
+        engine.memory.Memory.hint(politics.address, 8)
+        engine.memory.Memory.hint(politics.address.wrapping_add(engine.parts.PoliticalStatus.RULING_PARTY.offset), 8)
+        engine.memory.Memory.hint(statistics.wrapping_add(RING), 8)
+        return
+    }
+    let ring = engine.memory.read<u64>(statistics.wrapping_add(RING)) ?? 0
+    if step == 2 {
+        if diplomacy.list(engine.parts.DiplomacyStatus.OWNED_RELATIONS, 8) is .Some(owned) { engine.memory.Memory.hint(owned.data, std.num.min(owned.count.to_u64(), engine.memory.PAGE) * 8) }
+        if politics.read(engine.parts.PoliticalStatus.RULING_PARTY) is .Some(party) {
+            engine.memory.Memory.hint(party, 8)
+            engine.memory.Memory.hint(party.wrapping_add(engine.equipment.PoliticalParty.POPULARITY.offset), 8)
+        }
+        engine.memory.Memory.hint(ring, 41)
+        return
+    }
+    let data = engine.memory.read<u64>(ring.wrapping_add(RING_ROWS)) ?? 0
+    let size = std.num.min(engine.memory.read<u32>(ring.wrapping_add(RING_SIZE)) ?? 0, 64)
+    if step == 3 {
+        if diplomacy.list(engine.parts.DiplomacyStatus.OWNED_RELATIONS, 8) is .Some(owned) {
+            for i in 0..std.num.min(owned.count, 32) { if owned.element(i, 8) is .Some(at) { if engine.memory.read<u64>(at) is .Some(relation) { engine.memory.Memory.hint(relation, engine.country.Relation.FIRST_COUNTRY.offset + 8) } } }
+        }
+        engine.memory.Memory.hint(data, size.to_u64() * 8)
+        return
+    }
+    for slot in 0..size {
+        let row = engine.memory.read<u64>(data.wrapping_add(slot.to_u64() * 8)) ?? 0
+        if row == 0 { continue }
+        if step == 4 { engine.memory.Memory.hint(row, 8) } else if engine.memory.read<u64>(row) is .Some(values) { engine.memory.Memory.hint(values.wrapping_add(RING_COLUMN * 8), 8) }
+    }
+}
 priv fn signed_at(bytes: [u8], at: u64) -> i64 { std.bytes.load_u64_le(bytes, at).to_i64() }
 
 priv fn line_fingerprint(country: engine.memory.Country, children: engine.memory.List, totals: [Option<i64>; 8], witnesses: [Option<bool>; 3]) -> u64 {

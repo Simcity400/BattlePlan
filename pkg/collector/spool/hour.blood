@@ -186,17 +186,16 @@ pub fn Hour.limit_columns(mut hour: Hour, limits: ColumnLimits) {
     hour.given.withheld = limits.masks.clone()
 }
 
-/// How long the reading took behind the gate, and the making of each table (`TableTimes.take`). A table that was told and has no time is marked as not timed. One that nobody could
-/// read and that has none counts as not looked at, as in Rust.
+/// How long the reading took behind the gate, and the making of each table (`TableTimes.take`). A table that was told and has no time is marked as not timed. One that could not
+/// be read stays unmarked (0) so `recorder.reads` keeps its "not read" status and no spurious 8-byte timing is written.
 pub fn Hour.took(mut hour: Hour, reading_ns: u64, table_ns: [u64]) {
     hour.given.metrics.total_ns = reading_ns
     for at in 0..hour.stands.len() {
         let ns: u64 = if at < table_ns.len() { table_ns[at] } else { 0 }
         // A time of 0 says that nobody looked.
         let told: u64 = match hour.stands[at] {
-            .Untold | .Passed => 0
-            .Looked => if ns == 0 && !(hour.given.tables[at] is .Unavailable { .. }) { record.frame.NOT_TIMED } else { ns }
-            .Refused => ns
+            .Untold | .Passed | .Refused => 0
+            .Looked => if hour.given.tables[at] is .Unavailable { .. } { 0 } else if ns == 0 { record.frame.NOT_TIMED } else { ns }
             .Withheld => if ns == 0 { record.frame.NOT_TIMED } else { ns }
         }
         hour.given.metrics.table_ns[at] = told

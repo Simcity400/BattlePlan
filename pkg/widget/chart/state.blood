@@ -40,10 +40,12 @@ pub struct ChartState {
     pub is_legend_open: bool = false
     pub is_expanded: bool = false
     pub playback: Option<i32> = .None
+    pub time: widget.core.Played = widget.core.Played {}
     pub year: Option<i32> = .None
     pub root: Option<i32> = .None
     /// The lines whose labels stood beside the plot, from the top: tied ones keep their order.
     pub labels: Vec<value.RowKey> = []
+    pub names: widget.core.HeldColumns = widget.core.HeldColumns {}
 }
 /// The hour that is spoken of: the one under the pointer or the keyboard's.
 pub fn ChartState.shown_hour(state: ChartState) -> Option<i32> {
@@ -63,7 +65,7 @@ pub struct ChartGiven { pub now: TimeChart, pub next: Option<TimeChart> = .None,
 /// `WidgetGiven.data` for a chart in this state.
 pub fn ChartGiven.data(given: ChartGiven, state: ChartState) -> draw.marks.Stamp {
     // Every field is named, so that a new one is not forgotten here. What is dragged and the order of labels is not drawn.
-    let ChartState { hover, at, cursor, line, zoom, drag: _, over, is_legend_open, is_expanded, playback, year, root, labels: _ } = state
+    let ChartState { hover, at, cursor, line, zoom, drag: _, over, is_legend_open, is_expanded, playback, time: _, year, root, labels: _, names: _ } = state
     let d = draw.marks.Digest.new()
     d.u64(given.stamp.bits)
     draw.marks.Keyed.feed((hover, cursor, playback, year), mut d)

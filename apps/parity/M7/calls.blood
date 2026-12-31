@@ -98,7 +98,8 @@ impl map.lines.TrainRows for NoTrains {
 
 /// What an hour says of the lines.
 struct Hour {
-    classes: map.lines.BorderClasses
+    owners: Vec<u32>
+    zoned: Vec<u32>
     network: map.lines.RailNetwork
     strips: map.lines.RailStrips
     plan: map.lines.TrainPlan
@@ -106,10 +107,7 @@ struct Hour {
 
 /// Every province belongs to itself, and a railway runs between each two whose numbers follow one another.
 priv fn hour_of(bench: Bench, parts: Parts, step: u32) -> Hour needs { All } fails { map.hour.Withheld } {
-    let hour = Hour { classes: map.lines.BorderClasses.nothing(), network: map.lines.RailNetwork.nothing(), strips: map.lines.RailStrips.nothing(), plan: map.lines.TrainPlan.nothing() }
-    let owners = Vec.from_fn(20000) { at => at.to_u32() / (step + 1) }
-    let zoned: Vec<u32> = [1, 2]
-    parts.borders.classify(map.lines.BorderAreas { owners, states: owners, zoned }, mut hour.classes)
+    let hour = Hour { owners: Vec.from_fn(20000) { at => at.to_u32() / (step + 1) }, zoned: [1, 2], network: map.lines.RailNetwork.nothing(), strips: map.lines.RailStrips.nothing(), plan: map.lines.TrainPlan.nothing() }
     hour.network.begin()
     for one in 1u32..3000 {
         hour.network.edge(one, one + 1, 1 + step.to_i32())
@@ -147,7 +145,7 @@ priv fn pictures(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Par
         let hour = hour_of(bench, parts, step)?
         let of = map.lines.LinesOf { borders: .Some(parts.borders), rivers: .Some(parts.rivers), rails: .Some(parts.rails) }
         let outlines = map.lines.Outlines { picked: .Some(map.lines.Outline { provinces: [1, 2], color: [1.0f32, 1.0f32, 1.0f32, 1.0f32] }) }
-        let differs = lines.take(of, map.lines.LinesHour { classes: .Some(hour.classes), outlines, strips: .Some(hour.strips) })
+        let differs = lines.take(of, map.lines.LinesHour { areas: .Some(map.lines.BorderAreas { owners: hour.owners, states: hour.owners, zoned: hour.zoned }), outlines, strips: .Some(hour.strips) })
         let time = step.to_f32()
         let alpha = fade.advance(camera, time, step == 0)
         let given = map.lines.LinesGiven {
@@ -187,11 +185,9 @@ priv fn pictures(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Par
 
 priv fn told_hour(parts: Parts, hour: Hour, mut out: Vec<str>) {
     let strips = parts.borders.strips()
-    let edges: u64 = 0
-    for at in 0..strips.len() { if hour.classes.at(at).1 { edges += 1 } }
     let samples: u64 = 0
     for province in 0u32..3001 { if hour.strips.run(province) is .Some(run) { samples += run.samples } }
-    out.push("${strips.len()} strips, $edges at zones, $samples points of railways, ${hour.strips.bridges().len()} bridges, level ${hour.network.level(1, 2) ?? 0}, ${parts.rivers.ribbons} rivers")
+    out.push("${strips.len()} strips, $samples points of railways, ${hour.strips.bridges().len()} bridges, level ${hour.network.level(1, 2) ?? 0}, ${parts.rivers.ribbons} rivers")
 }
 
 /// The buildings of an hour, and as a view shows them.

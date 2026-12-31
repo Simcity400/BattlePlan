@@ -61,7 +61,7 @@ priv fn Telling.short_name(telling: Telling, mut w: Work, name: [u8], tag: str, 
     let short = "${own}_short"
     let tagged = "${tag}_$short"
     if telling.texts.localisation.defines(tagged) { return telling.localised(mut w, tagged, [], scopes, false)? }
-    if telling.texts.localisation.get(short) is .Some(_) { return telling.localised(mut w, short, [], scopes, false)? }
+    if telling.texts.localisation.defines(short) { return telling.localised(mut w, short, [], scopes, false)? }
     telling.name_for_tag(mut w, own, tag, scopes)?
 }
 
@@ -419,9 +419,9 @@ priv fn Telling.design_role(telling: Telling, mut w: Work, category: u64, archet
     }
     let key = if !ship.is_empty() {
         let own = "${ship}_$kind"
-        if telling.texts.localisation.get(own) is .Some(_) { own } else { ship }
+        if telling.texts.localisation.defines(own) { own } else { ship }
     } else { designer_role(category, kind) }
-    if telling.texts.localisation.get(key) is .None { fail refused("native equipment role key $key is not defined by the recorded content stack") }
+    if !telling.texts.localisation.defines(key) { fail refused("native equipment role key $key is not defined by the recorded content stack") }
     telling.localised(mut w, key, [], scopes, false)?
 }
 priv fn designer_role(category: u64, archetype: str) -> str {

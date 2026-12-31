@@ -89,16 +89,30 @@ priv fn span_since<T>(list: Vec<T>, start: u64) -> engine.equipment.ReferencedDi
 priv struct BonusSites { bonus: u64, payload: u64, definition: u64 }
 
 pub fn UnitBonuses.walk(game_state: u64, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let withheld = "unit bonus module address overflow"
-    let sites = BonusSites { bonus: site(BONUS_VTABLE_RVA, withheld)?, payload: site(BONUS_PAYLOAD_VTABLE_RVA, withheld)?, definition: site(engine.army.SubUnitDefinition.VTABLE_RVA, withheld)? }
+    let sites = BonusSites.read()?
     let countries = engine.country.CountryReader.new(game_state)?
     let bytes = engine.memory.room(engine.army.SubUnitDefinition.STATS.offset + exe.sites.stat_count() * 8, "unit bonus definition unreadable")?
     for slot in 1..countries.count() {
         let .Some(country) = countries.at(slot)? else { continue }
-        let status = deployment_of(country)?
-        let list = need(engine.memory.List.read(status.wrapping_add(engine.parts.DeploymentStatus.UNIT_BONUSES.offset), BONUS_STRIDE), "unit bonus list invalid")?
-        for ordinal in 0..list.count { push_bonus(list.data + ordinal.to_u64() * BONUS_STRIDE, sites, country.id, ordinal, mut bytes, mut output)? }
+        push_bonuses(country, sites, mut bytes, mut output)?
     }
+}
+
+priv fn BonusSites.read() -> BonusSites needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let withheld = "unit bonus module address overflow"
+    BonusSites { bonus: site(BONUS_VTABLE_RVA, withheld)?, payload: site(BONUS_PAYLOAD_VTABLE_RVA, withheld)?, definition: site(engine.army.SubUnitDefinition.VTABLE_RVA, withheld)? }
+}
+
+/// The bonuses whose inputs belong to this country, in the order of its deployment.
+pub fn UnitBonuses.walk_country(country: engine.memory.Country, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes = engine.memory.room(engine.army.SubUnitDefinition.STATS.offset + exe.sites.stat_count() * 8, "unit bonus definition unreadable")?
+    push_bonuses(country, BonusSites.read()?, mut bytes, mut output)?
+}
+
+priv fn push_bonuses(country: engine.memory.Country, sites: BonusSites, mut bytes: Vec<u8>, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = deployment_of(country)?
+    let list = need(engine.memory.List.read(status.wrapping_add(engine.parts.DeploymentStatus.UNIT_BONUSES.offset), BONUS_STRIDE), "unit bonus list invalid")?
+    for ordinal in 0..list.count { push_bonus(list.data + ordinal.to_u64() * BONUS_STRIDE, sites, country.id, ordinal, mut bytes, mut output)? }
 }
 
 /// `bytes` is where a kind of battalion is copied to.

@@ -15,6 +15,8 @@ priv enum Mark {
     Band { key: draw.marks.Key, rect: draw.marks.Rect, colour: draw.marks.Rgba, radius: f32 }
     Outline { key: draw.marks.Key, rect: draw.marks.Rect, colour: draw.marks.Rgba, radius: f32 }
     Own(Option<Piece>)
+    /// What follows goes along with a box that eases to a new shape, by a point of it; nothing: it stands again. Words would else be at their new place before the box is, and cut by its edge.
+    Rides(Option<(draw.marks.Key, draw.marks.Point)>)
     Area { piece: Piece, rect: draw.marks.Rect }
     Said { key: draw.marks.Key, rect: draw.marks.Rect, name: str, spoken: str, amount: str }
     Toggle { key: draw.marks.Key, rect: draw.marks.Rect, name: str, id: str, hidden: bool }
@@ -42,6 +44,7 @@ priv fn feed_mark(mark: Mark, mut d: draw.marks.Digest) {
         .Band { key, rect, colour, radius } => draw.marks.Keyed.feed((7u8, key, rect, (colour, radius)), mut d)
         .Outline { key, rect, colour, radius } => draw.marks.Keyed.feed((8u8, key, rect, (colour, radius)), mut d)
         .Own(piece) => { d.u8(9); if piece is .Some(own) { feed_piece(own, mut d) } }
+        .Rides(on) => { d.u8(14); if on is .Some(own) { draw.marks.Keyed.feed((own.0, own.1.x, own.1.y), mut d) } }
         .Area { piece, rect } => { draw.marks.Keyed.feed((10u8, rect), mut d); feed_piece(piece, mut d) }
         .Said { key, rect, name, spoken, amount } => draw.marks.Keyed.feed((11u8, key, rect, (name.clone(), spoken.clone(), amount.clone())), mut d)
         .Toggle { key, rect, name, id, hidden } => { draw.marks.Keyed.feed((12u8, key, rect, (name.clone(), id.clone())), mut d); draw.marks.Keyed.feed(hidden, mut d) }
@@ -65,6 +68,7 @@ priv fn draw_marks(marks: [Mark], within: draw.marks.Key, is_cell: bool, mut out
             .Own(piece) => { owner = if piece is .Some(own) { .Some(own.place(is_cell)) } else { .None }; continue }
             .Area { piece, rect } => { out.hit(piece.place(is_cell), rect, .Named); continue }
             .Whether { .. } => continue
+            .Rides(on) => { let _ = if on is .Some(own) { moves.ease(mut out, widget.core.Eased.shifted(own.0, within, draw.marks.still(own.1))) } else { out.select_slot(within) }; continue }
             _ => {}
         }
         let is_aside = mark is .Said { .. } | .Band { .. } | .Toggle { .. }
@@ -110,6 +114,6 @@ priv fn draw_mark(mark: Mark, within: draw.marks.Key, mut out: draw.marks.Out, m
             let pressed: Option<bool> = if is_more { .None } else { .Some(!hidden) }
             let _ = out.say_in(draw.acts.Said { key, role: .Button, bounds: rect, name: name.clone(), value: .Some(draw.acts.SpokenValue { printed: state.clone(), spoken: state }), pressed }, widget.core.region_key())
         }
-        .Own(_) | .Area { .. } | .Whether { .. } => {}
+        .Own(_) | .Rides(_) | .Area { .. } | .Whether { .. } => {}
     }
 }

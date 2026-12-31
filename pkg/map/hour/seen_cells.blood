@@ -1,0 +1,93 @@
+/// The cells of a table as a layer saw them last. A layer that reads every row of a long table finds with it the few that are others now, and goes on from what it made of the rest.
+///
+/// It compares what the cells hold and asks nobody when they changed, so it is right for any two hours, however far apart, and wherever they were read from: the memory, an epoch or a page of the file.
+namespace map.hour
+
+pub struct SeenCells {
+    /// Which rows the numbers stand for. In another run or chapter a number is another row.
+    priv rows_of: Option<RowNumbers>
+    /// Whether the table also says which of its rows were read.
+    priv says_read: bool
+    /// Which rows are there, which were read, and then the columns.
+    priv lanes: Vec<SeenLane>
+}
+/// What tells the numbers of a table's rows apart from those that they have in another part of the recording: with the same answer every row has the number that it had.
+@derive(Copy, Eq)
+pub struct RowNumbers { recording: u64, run: u32, chapter: u64, is_own: bool, count: u64 }
+/// None where nobody can say it.
+pub fn TableAt.row_numbers(table: TableAt) -> Option<RowNumbers> {
+    let .Ok(change) = try table.last_change([]) else { return .None }
+    if change is .Some(own) { .Some(RowNumbers { recording: table.hour.recording(), run: own.run, chapter: own.chapter, is_own: own.is_own, count: table.count }) } else { .None }
+}
+priv struct SeenLane {
+    /// No cell changed behind this hour up to the one that was seen.
+    since: i32
+    states: Vec<record.file.State>
+    numbers: Vec<i64>
+}
+
+pub fn SeenCells.nothing() -> SeenCells { SeenCells { rows_of: .None, says_read: false, lanes: [] } }
+/// The next look finds everything new.
+pub fn SeenCells.forget(mut seen: SeenCells) { seen.rows_of = .None }
+
+/// Adds the rows of which one of these columns has another cell than at the last look, or that came or went. A row may come several times. False when the rows are numbered otherwise than then: any row may be another one.
+///
+/// The columns are the same at every look. In either case the cells of this hour are the ones that the next look compares with.
+pub fn SeenCells.changed(mut seen: SeenCells, table: TableAt, columns: [NumberColumn], mut rows: Vec<u32>) -> bool fails { Withheld } {
+    // A column that nobody named is refused before anything is noted.
+    let places: Vec<u64> = []
+    for at in 0..columns.len() { places.push(table.place_of(columns[at].column)?) }
+    let now = table.row_numbers()
+    let knows = now is .Some(_) && now == seen.rows_of && seen.says_read == (table.read is .Some(_))
+    seen.rows_of = now
+    seen.says_read = table.read is .Some(_)
+    while seen.lanes.len() < columns.len() + 2 { seen.lanes.push(SeenLane { since: std.i32.MIN, states: [], numbers: [] }) }
+    let held: view HourColumns = table.hour.columns
+    let first = held.tables[table.place].from
+    let all_known = true
+    if !seen.lanes[0].look(table.alive, table.count, held.columns[first].since, knows, mut rows) { all_known = false }
+    if table.read is .Some(read) { if !seen.lanes[1].look(read, table.count, held.columns[first + 1].since, knows, mut rows) { all_known = false } }
+    for at in 0..places.len() { if !seen.lanes[at + 2].look(table.hour.numbers_of(places[at]), table.count, held.columns[places[at]].since, knows, mut rows) { all_known = false } }
+    all_known
+}
+
+/// So many rows are compared in one go. Nearly always all of them are as before.
+priv const TOGETHER: u64 = 64
+
+/// False for a lane that nobody has looked at before, or with other rows.
+priv fn SeenLane.look(mut lane: SeenLane, cells: Numbers, count: u64, since: i32, knows: bool, mut rows: Vec<u32>) -> bool {
+    // Behind the hour of the last change both looks saw the same state.
+    if knows && lane.states.len() == count && lane.since == since { return true }
+    lane.since = since
+    let is_new = !knows || lane.states.len() != count
+    if is_new {
+        map.reads.fill(mut lane.states, count, record.file.State.Absent)
+        map.reads.fill(mut lane.numbers, count, 0i64)
+    }
+    let first: u64 = 0
+    // The lists of a column that the file told. One that leaves rows out in front counts otherwise.
+    if cells.form is .Plane(plane) && plane.starts_at_the_first_row() {
+        let (states, numbers) = (plane.states.view_of(), plane.numbers.view_of())
+        let listed = std.num.min(states.len(), count)
+        while first < listed {
+            let end = std.num.min(first + TOGETHER, listed)
+            if states[first..end] != lane.states.view_of()[first..end] || numbers[first..end] != lane.numbers.view_of()[first..end] {
+                for row in first..end { lane.put(row, states[row], numbers[row], is_new, mut rows) }
+            }
+            first = end
+        }
+    }
+    // A row behind the last one of a list is not there yet.
+    for row in first..count {
+        let state = cells.state(row)
+        lane.put(row, state, if state.carries() { cells.raw(row) } else { 0 }, is_new, mut rows)
+    }
+    !is_new
+}
+@inline
+priv fn SeenLane.put(mut lane: SeenLane, row: u64, state: record.file.State, number: i64, is_new: bool, mut rows: Vec<u32>) {
+    if lane.states[row] == state && lane.numbers[row] == number { return }
+    lane.states[row] = state
+    lane.numbers[row] = number
+    if !is_new { rows.push(row.to_u32()) }
+}

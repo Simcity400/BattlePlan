@@ -226,6 +226,7 @@ priv fn intent_text(intent: widget.family.Intent) -> str {
         .Rows { option, keys } => "rows $option ${std.text.join(keys, ",")}"
         .Collect { into, option, key } => "collect $into $option $key"
         .Announce(text) => "say $text"
+        .DeleteDesign(id) => "delete design ${id.at} ${id.key}"
         .ChooseColumns => "columns"
     }
 }

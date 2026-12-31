@@ -75,6 +75,7 @@ test "after the first hour only what was touched is read, and only new provinces
     put_war(mut later, SECOND_WAR, 9, 50)
     let done = Done.new()
     let held = collector.projection.Keys.new()
+    let scores = collector.projection.Keys.new()
     let stretch = collector.projection.Stretch.from_hour(1, 1)
     provide { engine.memory.Memory.Recorded(first.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         done.begin()
@@ -82,6 +83,7 @@ test "after the first hour only what was touched is read, and only new provinces
         done.match_wars([owned(FIRST_WAR, 1, 1, 2, 0), owned(FIRST_WAR, 2, 1, 2, 0), owned(0x90000, 3, 1, 3, 1)])?
         assert convoys(done) == [(1u32, 2u32, 0u32, 3i64), (1, 2, 1, 0)] && done.scores()[1].first_country == 6
         assert done.tell_provinces(mut held, stretch.at(.WarCapturedProvinces, 1), false) == .Whole([taken_by(1, 2, 40)])
+        assert done.tell_scores(mut scores, stretch.at(.WarParticipation, 1), .Rows(0)) == .Whole(done.scores())
     }
     done.is_unknown = false
     provide { engine.memory.Memory.Recorded(later.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
@@ -94,22 +96,37 @@ test "after the first hour only what was touched is read, and only new provinces
         assert done.are_scores_new && convoys(done)[0].3 == 4
         // The tree in the game has another province now. Nobody asked, so nobody knows.
         assert done.tell_provinces(mut held, stretch.at(.WarCapturedProvinces, 2), false) == .Changed { on: 1, rows: [taken_by(1, 2, 60)], gone: [], kept: [] }
+        // Only the ledger that was touched, and not that of the other side.
+        assert done.tell_scores(mut scores, stretch.at(.WarParticipation, 2), .Rows(0)) == .Changed { on: 1, rows: [done.scores()[0]], gone: [], kept: [] }
         done.begin()
         done.look_again(ledger_of(FIRST_WAR, 1) | WHOLE)?
         done.take_province(ledger_of(FIRST_WAR, 0), 60)
         let renewed = done.tell_provinces(mut held, stretch.at(.WarCapturedProvinces, 3), false)
         assert renewed is .Changed { rows, gone, .. } && rows == [taken_by(1, 2, 41)] && gone.len() == 2
+        assert done.tell_scores(mut scores, stretch.at(.WarParticipation, 3), .Rows(0)) is .Changed { rows, gone, .. } && rows == done.scores() && gone.is_empty()
         done.begin()
         assert done.tell_provinces(mut held, stretch.at(.WarCapturedProvinces, 4), false) == .Same { on: 3 }
+        assert done.tell_scores(mut scores, stretch.at(.WarParticipation, 4), .Rows(0)) == .Same { on: 3 }
+        // A score of one side was touched, and the other side's ledger replaced, in one hour and in this order.
+        done.wars[0].sides[0].scores.sunk_convoys = 1
+        done.begin()
+        done.look_again(ledger_of(FIRST_WAR, 0))?
+        done.look_again(ledger_of(FIRST_WAR, 1) | WHOLE)?
+        assert done.tell_provinces(mut held, stretch.at(.WarCapturedProvinces, 5), false) is .Changed { .. } && done.tell_scores(mut scores, stretch.at(.WarParticipation, 5), .Rows(0)) is .Changed { rows, gone, .. } && rows == done.scores() && gone.is_empty()
         // The first war is over, and another one has begun between the same two.
         done.begin()
         done.match_wars([owned(SECOND_WAR, 1, 1, 2, 0)])?
         assert convoys(done)[0].3 == 9
-        assert done.tell_provinces(mut held, stretch.at(.WarCapturedProvinces, 5), false) is .Changed { rows, gone, .. } && rows == [taken_by(1, 2, 50)] && gone.len() == 1
+        assert done.tell_provinces(mut held, stretch.at(.WarCapturedProvinces, 6), false) is .Changed { rows, gone, .. } && rows == [taken_by(1, 2, 50)] && gone.len() == 1
+        assert done.tell_scores(mut scores, stretch.at(.WarParticipation, 6), .Rows(0)) is .Changed { rows, gone, .. } && rows == done.scores() && gone.is_empty()
+        // It is over as well, and no war is left.
+        done.begin()
+        done.match_wars([])?
+        assert done.tell_scores(mut scores, stretch.at(.WarParticipation, 7), .Rows(0)) is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 2
         done.begin()
         assert (try done.match_wars([owned(FIRST_WAR, 1, 1, 2, 0), owned(SECOND_WAR, 1, 1, 2, 0)])) is .Err(refused) && refused.why == "duplicate live war participation endpoints"
         done.fail("no ledger")
-        assert done.outcome() == .Unavailable("no ledger") && done.tell_provinces(mut held, stretch.at(.WarCapturedProvinces, 6), false) == .Unavailable("no ledger")
+        assert done.outcome() == .Unavailable("no ledger") && done.tell_provinces(mut held, stretch.at(.WarCapturedProvinces, 8), false) == .Unavailable("no ledger")
     }
 }
 
@@ -262,6 +279,11 @@ test "a retained delivery survives the last war and an earlier load replaces all
 test "what a country sends stands until it is nothing" {
     let done = Done.new()
     done.match_senders([owned(FIRST_WAR, 1, 1, 2, 1)], [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }, engine.country.CountrySource { country: 9, slot: 3, diplomacy: 0x23000 }])?
+    let held = collector.projection.Keys.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 1)
+    let hour: i32 = 1
+    assert done.tell_deliveries(mut held, stretch.at(.WarLendLeaseHistories, hour), .Rows(0)) == .Whole([])
+    done.is_unknown = false
     for (sent, rows, is_new) in [([3i64, 0, 0, 0], 1u64, true), ([3, 0, 0, 0], 1, false), ([3, 0, 0, -4], 1, true), ([0, 0, 0, 0], 0, true), ([0, 0, 0, 0], 0, false)] {
         done.begin()
         provide { engine.memory.Memory.Recorded(status(sent)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
@@ -271,6 +293,11 @@ test "what a country sends stands until it is nothing" {
         }
         let told = done.deliveries()
         assert told.len() == rows && done.are_deliveries_new == is_new
+        hour += 1
+        let said = done.tell_deliveries(mut held, stretch.at(.WarLendLeaseHistories, hour), .Rows(0))
+        if !is_new { assert said == .Same { on: hour - 1 } }
+        else if rows == 1 { assert said == .Changed { on: hour - 1, rows: told.clone(), gone: [], kept: [] } }
+        else { assert said is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1 }
         if rows == 1 { assert told[0].country == 7 && told[0].target == 8 && told[0].industry_sent.value == .Some(3) && told[0].fuel_received.value == .Some(sent[3]) }
     }
     // A war without one of its countries can't be right.
@@ -389,9 +416,11 @@ test "how strong the countries at war are is the same from the kept picture, wha
         let ground = powers()
         let strengths = Strengths.new()
         let seed: u64 = 7
-        let (walked, refused): (u64, u64) = (0, 0)
+        let (walked, refused, went_on): (u64, u64, u64) = (0, 0, 0)
         let count: u64 = 4
         let seen: u64 = 1
+        let last: Vec<engine.country.WarRelationOverviewCountryRow> = []
+        let stood: Option<(u64, u64)> = .None
         for hour in 0u64..300 {
             seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
             let (country, value) = ((seed >> 33) % COUNTRIES, (seed >> 40) % 7)
@@ -410,6 +439,7 @@ test "how strong the countries at war are is the same from the kept picture, wha
             if hour % 11 == 10 {
                 provide { engine.memory.Memory.Recorded(ground.image()) } { strengths.picture.compare_by_reading() }
                 strengths.picture.settled()
+                stood = .None
                 continue
             }
             provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing } {
@@ -422,16 +452,365 @@ test "how strong the countries at war are is the same from the kept picture, wha
                     let kept: Vec<engine.country.WarRelationOverviewCountryRow> = [engine.country.WarRelationOverviewCountryRow { country: i.to_u32() + 1 } for i in 0..count]
                     let plain = kept.clone()
                     strengths.picture.compare_by_reading()
-                    let went = try strengths.rate(collector.production.WORLD, countries, viewed, is_seen, mut kept[..])
+                    strengths.begin(collector.production.WORLD)
+                    // With the same countries at war and seen it goes on from the rows that it gave last.
+                    let goes_on = strengths.goes_on && stood == .Some((count, seen))
+                    let old = last.clone()
+                    let again: Option<bool> = if goes_on { strengths.again(countries, mut last[..]) } else { .None }
+                    let went: Result<(), engine.memory.Refused> = if again is .Some(are_new) {
+                        went_on += 1
+                        assert are_new || last == old
+                        kept = last.clone()
+                        .Ok(())
+                    } else { try strengths.rate(countries, viewed, is_seen, mut kept[..]) }
+                    last = kept.clone()
+                    stood = if went is .Ok(_) { .Some((count, seen)) } else { .None }
                     let plain_went = try engine.country.WarRelationOverview.rate(countries, viewed, is_seen, mut plain[..])
                     if went is .Err(_) { refused += 1 }
                     assert rows_of(went, kept) == rows_of(plain_went, plain)
                 }
             }
             walked += strengths.picture.cost().walked
-            if hour % 53 == 52 { strengths.forget() } else { strengths.picture.settled() }
+            if hour % 53 == 52 {
+                strengths.forget()
+                stood = .None
+            } else { strengths.picture.settled() }
         }
         assert refused > 3
-        assert walked < 600
+        assert walked < 600 && went_on > 60
+    }
+}
+
+/// The same six countries, each with a diplomacy and a politics of its own, and five wars that may be fought or not.
+priv const WARS: u64 = 5
+priv const ALLIES: u64 = collector.production.GROUND + 0x9_0000
+priv const FIGHTS: u64 = collector.production.GROUND + 0xa_0000
+priv fn diplomacy_at(country: u64) -> u64 { ALLIES + country * 0x800 }
+priv fn war_at(war: u64) -> u64 { FIGHTS + war * 0x1000 }
+priv fn ends_of(war: u64) -> (u64, u64) { [(1u64, 2u64), (1, 3), (4, 2), (5, 3), (4, 5)][war] }
+priv fn fighting() -> collector.production.Ground {
+    let ground = powers()
+    let kind = provide { exe.sites.Sites.Synthetic(collector.production.SITES) } { exe.sites.fixed(.WarRelation) }
+    for i in 1..=COUNTRIES {
+        let (country, politics) = (collector.production.country_at(i), ALLIES + 0x6000 + i * 0x400)
+        ground.word(country + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy_at(i))
+        ground.table(diplomacy_at(i), engine.parts.DiplomacyStatus.VTABLE_RVA)
+        ground.word(diplomacy_at(i) + engine.parts.DiplomacyStatus.COUNTRY.offset, country)
+        ground.word(country + engine.country.Country.POLITICAL_STATUS.offset, politics)
+        ground.table(politics, engine.parts.PoliticalStatus.VTABLE_RVA)
+        ground.word(politics + engine.parts.PoliticalStatus.COUNTRY.offset, country)
+    }
+    for war in 0..WARS {
+        ground.table(war_at(war), engine.country.WarRelation.VTABLE_RVA)
+        ground.half(war_at(war) + engine.country.Relation.TYPE_ID.offset, kind)
+        ground.half(war_at(war) + engine.country.Relation.FIRST_COUNTRY.offset, ends_of(war).0.to_u32())
+        ground.half(war_at(war) + engine.country.Relation.SECOND_COUNTRY.offset, ends_of(war).1.to_u32())
+        for side in 0u64..2 {
+            let (at, head) = (ledger_of(war_at(war), side), war_at(war) + 0x800 + side * 0x100)
+            ground.table(at, engine.country.WarRelationParticipation.LEDGER_VTABLE_RVA)
+            ground.half(at + 8, 5 + side.to_u32())
+            ground.word(at + 0x60, head)
+            for word in 0u64..3 { ground.word(head + word * 8, head) }
+            ground.byte(head + engine.memory.TreeNode.NIL.offset, 1)
+        }
+    }
+    ground
+}
+/// Puts these wars into the lists of both countries, and nothing else.
+priv fn put_wars(mut ground: collector.production.Ground, fought: [bool; 5]) {
+    for i in 1..=COUNTRIES {
+        let own: Vec<u64> = [war_at(war) for war in 0..WARS if fought[war] && (ends_of(war).0 == i || ends_of(war).1 == i)]
+        ground.pointers(diplomacy_at(i) + engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, diplomacy_at(i) + 0x700, own)
+    }
+}
+/// Whether a recording that takes in what the kept one tells has what the other one says as a whole.
+priv fn agrees<R: record.rows.Row + std.Eq + std.Clone>(told: collector.projection.Told<R>, whole: collector.projection.Told<R>, mut rows: Map<uint.U128, R>) -> bool {
+    let all: Map<uint.U128, R> = Map.new()
+    let went = collector.sorties.take_in(told, mut rows)
+    went == collector.sorties.take_in(whole, mut all) && (!went || collector.sorties.has_all(rows, all.values_view().to_vec()))
+}
+priv fn read_wars(mut wars: Wars, hour: i32) -> WarTables needs { collector.core.Reading, collector.core.Afterwards } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.projection.At { look: collector.timing.Marking.look(), ..collector.production.at(hour) }
+    wars.read(at, [], collector.observe.changes.HourOfEvents { world: at.world, is_unbroken: true, is_hooked: true }, mut times)
+    wars.tell(at, collector.projection.Stretch.from_hour(1, 0), mut times)
+}
+
+test "wars that are kept are those that are read anew, whatever begins, ends or changes" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watches = [
+            LEDGERS, DELIVERIES, collector.observe.changes.relations.WARS, collector.observe.changes.relations.WAR_HISTORIES, collector.observe.changes.relations.WAR_RELATIONS, collector.observe.changes.war_goals.WAR_GOALS
+            collector.observe.changes.war_goals.JUSTIFICATIONS
+        ]
+        let _ = collector.observe.changes.begin(watches)
+        defer collector.observe.changes.end(watches)
+        let ground = fighting()
+        let kept = Wars.new()
+        let fought: [bool; 5] = [true, true, false, false, false]
+        put_wars(mut ground, fought)
+        let relations: Map<uint.U128, record.tables.domains.wars.WarOwnedRelationRow> = Map.new()
+        let countries: Map<uint.U128, record.tables.domains.wars.WarOverviewCountryRow> = Map.new()
+        let claimed: Map<uint.U128, record.tables.domains.wars.WargoalTargetRow> = Map.new()
+        let scores: Map<uint.U128, record.tables.domains.wars.WarParticipationRow> = Map.new()
+        let seed: u64 = 11
+        let (went_on, others, changes): (u64, u64, u64) = (0, 0, 0)
+        for hour in 1i32..400 {
+            for _ in 0u64..2 {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                let (one, value) = ((seed >> 33) % WARS, (seed >> 40) % 7)
+                match (seed >> 50) % 12 {
+                    0 => {
+                        fought[one] = !fought[one]
+                        put_wars(mut ground, fought)
+                        collector.observe.changes.relations.WARS.touch_also(1)
+                        changes += 1
+                    }
+                    1 | 2 => {
+                        ground.word(ledger_of(war_at(one), value % 2) + 0x38, value)
+                        LEDGERS.touch_also(ledger_of(war_at(one), value % 2))
+                    }
+                    3 => {
+                        ground.list(diplomacy_at(one + 1) + engine.parts.DiplomacyStatus.OWNED_WARGOALS.offset, LISTS + 0x4000, value % 3)
+                        collector.observe.changes.war_goals.WAR_GOALS.touch_also(one + 1)
+                    }
+                    4 => ground.byte(collector.production.country_at(one + 1) + engine.country.Country.IS_DYNAMIC_MAJOR.offset, (value % 2).to_u8())
+                    5 => ground.half(collector.production.WORLD + engine.world.GameState.OBSERVED_COUNTRY.offset, if value < 5 { 0 } else { 6 })
+                    _ => {}
+                }
+            }
+            provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
+                let memory = engine.intel.CountryMemory.new()
+                memory.prepare(collector.production.WORLD)
+                provide { engine.memory.Known.Countries(memory) } {
+                    kept.each_picture() { mut picture => picture.compare_by_reading() }
+                    let told = read_wars(mut kept, hour)
+                    if kept.overview.cache.carried() { went_on += 1 }
+                    let plain = Wars.new()
+                    plain.each_picture() { mut picture => picture.begins_alone() }
+                    let whole = read_wars(mut plain, hour)
+                    assert agrees(told.relations, whole.relations, mut relations)
+                    assert agrees(told.countries, whole.countries, mut countries)
+                    assert agrees(told.claimed, whole.claimed, mut claimed)
+                    assert agrees(told.participation, whole.participation, mut scores)
+                    if told.participation is .Changed { rows, .. } { others += rows.len() }
+                }
+            }
+            if hour % 47 == 46 { kept.forget() } else {
+                kept.settled()
+                kept.each_picture() { mut picture => picture.settled() }
+            }
+        }
+        // Wars did begin and end, most hours went on without, and hardly any score was told again.
+        assert changes > 30
+        assert went_on > 200
+        assert others > 60 && others < 700
+        assert claimed.len() < 20
+    }
+}
+
+priv layer CountingMemory(inner: view engine.memory.Image, calls: view std.cell.Cell<u64>): engine.memory.Memory {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        calls.set(calls.get() + 1)
+        provide { engine.memory.Memory.Recorded(inner) } { engine.memory.Memory.word(address, width) }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        calls.set(calls.get() + 1)
+        provide { engine.memory.Memory.Recorded(inner) } { engine.memory.Memory.copy(address, mut to) }
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        calls.set(calls.get() + objects.len())
+        provide { engine.memory.Memory.Recorded(inner) } { engine.memory.Memory.rows(objects, parts, stride, mut to) }
+    }
+}
+
+test "withheld RelationStatus vtable refuses WarLendLeaseHistories by name instead of emitting unknown rows" {
+    let done = Done.new()
+    let owners = [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }]
+    done.begin()
+    done.match_senders([], owners)?
+    let sites = exe.sites.Synthetic { withheld: .Some(engine.country.RelationStatus.VTABLE_RVA) }
+    provide { engine.memory.Memory.Recorded(status([91, 2, 3, 4])), exe.sites.Sites.Synthetic(sites), engine.memory.Known.Nothing } {
+        let res = try done.refresh_deliveries(0, true, true, [])
+        assert res is .Err(refused) && refused.why == "war lend-lease vtable withheld"
+        assert done.deliveries().is_empty()
+    }
+}
+
+priv fn make_ten_image(second_readable: bool) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    let pointers: Vec<u64> = [0, 0]
+    for slot in 2u32..12 {
+        let at = STATUS + (slot.to_u64() - 2) * 0x400
+        pointers.push(at)
+        if slot == 2 && !second_readable { continue }
+        made.put_64(at, engine.country.RelationStatus.VTABLE_RVA.at)
+        made.put_64(at + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, DIPLOMACY)
+        made.put_32(at + engine.country.RelationStatus.TARGET_COUNTRY.offset, 6 + slot)
+        made.put_64(at + engine.country.WarRelationParticipation.DELIVERY_FIELDS[0], (100 + slot).to_u64())
+        for i in 1u64..4 { made.put_64(at + engine.country.WarRelationParticipation.DELIVERY_FIELDS[i], 0) }
+    }
+    made.put_list(DIPLOMACY + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x24000, pointers)
+    for slot in 2u32..12 { made.put_list(0x22000 + slot.to_u64() * 0x100 + engine.parts.DiplomacyStatus.RELATIONS.offset, 0, []) }
+    made.image()
+}
+
+test "retrying one unreadable relation slot reads only that slot instead of the whole matrix" {
+    let done = Done.new()
+    let owners: Vec<engine.country.CountrySource> = [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }]
+    for slot in 2u32..12 { owners.push(engine.country.CountrySource { country: 6 + slot, slot, diplomacy: 0x22000 + slot.to_u64() * 0x100 }) }
+    done.begin()
+    done.match_senders([], owners)?
+    let first_img = make_ten_image(false)
+    provide { engine.memory.Memory.Recorded(first_img), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        done.refresh_deliveries(0, true, true, [])?
+    }
+    assert done.deliveries().len() == 10
+    done.begin()
+    let second_img = make_ten_image(true)
+    let reads = std.cell.Cell.new(0u64)
+    provide { CountingMemory(second_img, reads), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        done.refresh_deliveries(0, false, true, [])?
+    }
+    assert done.are_deliveries_new && done.deliveries().len() == 10
+    assert done.deliveries().all({ row => row.industry_sent.value.is_some() })
+    // Reading only the 1 missing slot touches the matrix header, 1 pointer, and 1 status (well under 10 statuses).
+    assert reads.get() < 6
+}
+
+test "a first delivery whose status is transiently unreadable is retried on the next hour" {
+    let done = Done.new()
+    let owners = [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }]
+    done.begin()
+    done.match_senders([], owners)?
+    provide { engine.memory.Memory.Recorded(status([0; 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        done.refresh_deliveries(0, true, true, [])?
+    }
+    assert done.deliveries().is_empty()
+    // First delivery happens while STATUS is transiently unreadable.
+    done.begin()
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        done.look_at_delivery(STATUS)?
+    }
+    // It is unreadable for so many hours more, together with all else or alone, and no hook tells of it again.
+    for (hours, is_alone) in [(0u64, false), (1, false), (3, false), (1, true), (3, true)] {
+        let again = Done.new()
+        again.begin()
+        again.match_senders([], owners)?
+        provide { engine.memory.Memory.Recorded(status([0; 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { again.refresh_deliveries(0, true, true, [])? }
+        again.begin()
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { again.look_at_delivery(STATUS)? }
+        let named = collector.observe.changes.Made.new()
+        named.put_list(DIPLOMACY + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x24000, [0, 0, STATUS])
+        named.put_list(0x22000 + engine.parts.DiplomacyStatus.RELATIONS.offset, 0, [])
+        for _ in 0..hours {
+            again.begin()
+            provide { engine.memory.Memory.Recorded(if is_alone { named.image() } else { engine.memory.Image.new([]) }), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { again.refresh_deliveries(0, false, true, [])? }
+            // Its country's list still names it, so it is told as unknown and not as nothing.
+            if is_alone { assert again.deliveries().len() == 1 && again.deliveries()[0].target == 8 && again.deliveries()[0].industry_sent.value.is_none() }
+        }
+        again.begin()
+        provide { engine.memory.Memory.Recorded(status([91, 2, 3, 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { again.refresh_deliveries(0, false, true, [])? }
+        assert again.are_deliveries_new && again.deliveries() == [history(91)]
+    }
+    // One that no list names any more is gone, and nobody asks for it again.
+    let empty = collector.observe.changes.Made.new()
+    for diplomacy in [DIPLOMACY, 0x22000] { empty.put_list(diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset, 0, []) }
+    done.begin()
+    provide { engine.memory.Memory.Recorded(empty.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { done.refresh_deliveries(0, false, true, [])? }
+    assert done.deliveries().is_empty() && done.retry_unknown.is_empty() && done.unread_owners.is_empty() && done.partial_owners.is_empty()
+}
+
+test "a first delivery that can't be read is unknown in the very hour in which it is sent" {
+    let done = Done.new()
+    done.begin()
+    done.match_senders([], [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }, engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }])?
+    provide { engine.memory.Memory.Recorded(status([0; 4])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { done.refresh_deliveries(0, true, true, [])? }
+    assert done.deliveries().is_empty()
+    done.is_unknown = false
+    let named = collector.observe.changes.Made.new()
+    named.put_list(DIPLOMACY + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x24000, [0, 0, STATUS])
+    named.put_list(0x22000 + engine.parts.DiplomacyStatus.RELATIONS.offset, 0, [])
+    provide { collector.slots.Native, collector.timing.Marking, engine.memory.Memory.Recorded(named.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let watches = [LEDGERS, DELIVERIES, collector.observe.changes.relations.WAR_HISTORIES, collector.observe.changes.relations.WAR_RELATIONS]
+        let since = collector.observe.changes.begin(watches)
+        defer collector.observe.changes.end(watches)
+        DELIVERIES.touch_also(STATUS)
+        done.read(0, [], engine.country.DiscoveryCache.new(), true, false, since, [])
+        assert done.delivery_failure is .None && done.are_deliveries_new && done.deliveries().len() == 1
+        assert done.deliveries()[0].target == 8 && done.deliveries()[0].industry_sent.value.is_none()
+    }
+}
+
+test "a vanished country whose slot was unreadable drops its unknown row on the next roster change" {
+    for replacement in [false, true] {
+        let done = Done.new()
+        let owners = [
+            engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }
+            engine.country.CountrySource { country: 8, slot: 2, diplomacy: 0x22000 }
+        ]
+        done.begin()
+        done.match_senders([], owners)?
+        let missing_img = collector.observe.changes.Made.new()
+        missing_img.put_list(DIPLOMACY + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x24000, [0, 0, STATUS])
+        missing_img.put_list(0x22000 + engine.parts.DiplomacyStatus.RELATIONS.offset, 0, [])
+        provide { engine.memory.Memory.Recorded(missing_img.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            done.refresh_deliveries(0, true, true, [])?
+        }
+        assert done.deliveries().len() == 1 && done.deliveries()[0].target == 8 && done.deliveries()[0].industry_sent.value.is_none()
+        done.is_unknown = false
+        // Country 8 leaves the roster (either slot 2 vanishes or country 9 reuses slot 2).
+        done.begin()
+        let next_owners: Vec<engine.country.CountrySource> = [engine.country.CountrySource { country: 7, slot: 1, diplomacy: DIPLOMACY }]
+        if replacement { next_owners.push(engine.country.CountrySource { country: 9, slot: 2, diplomacy: 0x23000 }) }
+        done.match_senders([], next_owners)?
+        let after_img = collector.observe.changes.Made.new()
+        if replacement {
+            after_img.put_list(DIPLOMACY + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x24000, [0, 0, 0])
+            after_img.put_list(0x23000 + engine.parts.DiplomacyStatus.RELATIONS.offset, 0, [])
+        } else {
+            after_img.put_list(DIPLOMACY + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x24000, [0, 0])
+        }
+        provide { engine.memory.Memory.Recorded(after_img.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            done.refresh_deliveries(0, true, true, [])?
+        }
+        assert done.are_deliveries_new && done.deliveries().is_empty()
+    }
+}
+
+test "a war that names a country by a number that is gone is refused in the same hour, though every country stays" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watches = [
+            LEDGERS, DELIVERIES, collector.observe.changes.relations.WARS, collector.observe.changes.relations.WAR_HISTORIES, collector.observe.changes.relations.WAR_RELATIONS, collector.observe.changes.war_goals.WAR_GOALS
+            collector.observe.changes.war_goals.JUSTIFICATIONS
+        ]
+        let _ = collector.observe.changes.begin(watches)
+        defer collector.observe.changes.end(watches)
+        let ground = fighting()
+        put_wars(mut ground, [true, false, false, false, false])
+        // Number 7 leads to the second country as well, and the war names it so.
+        let links = collector.production.WORLD + engine.world.GameState.COUNTRY_LINKS.offset
+        let numbers: Vec<u32> = [0, 1, 2, 3, 4, 5, 6, 2]
+        for i in 0..numbers.len() { ground.half(LISTS + 0x5000 + i * 4, numbers[i]) }
+        ground.list(links, LISTS + 0x5000, numbers.len())
+        ground.half(war_at(0) + engine.country.Relation.SECOND_COUNTRY.offset, 7)
+        let kept = Wars.new()
+        let carried_before = false
+        let refused_after = false
+        for hour in 1i32..5 {
+            if hour == 4 { ground.half(LISTS + 0x5000 + 7 * 4, 0) }
+            provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
+                let memory = engine.intel.CountryMemory.new()
+                memory.prepare(collector.production.WORLD)
+                provide { engine.memory.Known.Countries(memory) } {
+                    kept.each_picture() { mut picture => picture.compare_by_reading() }
+                    let told = read_wars(mut kept, hour)
+                    if hour == 3 { carried_before = told.relations == .Same { on: 2 } && kept.overview.cache.carried() }
+                    if hour == 4 { refused_after = told.relations is .Unavailable(_) }
+                }
+            }
+            kept.settled()
+            kept.each_picture() { mut picture => picture.settled() }
+        }
+        assert carried_before && refused_after
     }
 }

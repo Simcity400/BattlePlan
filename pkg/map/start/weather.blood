@@ -1,0 +1,177 @@
+/// A map made without a recording has no campaign random stream. Use the
+/// bookmark hour as a repeatable seed so saving a texture doesn't reroll snow.
+namespace map.start
+
+priv const ONE: i64 = 100_000
+priv fn times(a: i64, b: i64) -> i64 { a.wrapping_mul(b) / ONE }
+priv fn fraction(a: i64, b: i64) -> i64 { if b == 0 { 0 } else { a.wrapping_mul(ONE) / b } }
+priv fn bounded(x: i64, low: i64, high: i64) -> i64 { std.num.min(high, std.num.max(low, x)) }
+
+priv fn terrain_factor(rules: content.weather.SurfaceRules, kind: u64, terrain: i32) -> i64 {
+    for entry in rules.terrain[kind] { if entry.terrain == terrain { return ONE.wrapping_add(entry.value) } }
+    ONE
+}
+
+priv fn roll(seed: u32) -> i64 { record.tables.domains.weather.temperature.roll(seed).to_i64() }
+
+/// An area's precipitation is drawn after all provinces have advanced.
+/// The area's expiry time is measured from the bookmark.
+priv struct Sky {
+    kind: u64 = 0
+    expires: i64 = 0
+    factors: [i64; 4] = [ONE, ONE, ONE, ONE]
+}
+@overflow(wrap)
+priv fn Sky.draw(mut sky: Sky, climate: content.map.regions.Climate, rules: content.weather.SurfaceRules, mean: i64, seed: u32) {
+    if sky.expires > 0 { return }
+    let (warm, cold) = (rules.snow_at[0], rules.snow_at[1])
+    let frost = ONE - fraction(bounded(mean, cold, warm) - cold, warm - cold)
+    let rain = if mean < warm { 0i64 } else { times(climate.rain, sky.factors[0]) }
+    let heavy = rain + if mean < warm { 0i64 } else { times(climate.heavy, sky.factors[1]) }
+    let snow = heavy + times(times(climate.snow, frost), sky.factors[2])
+    let storm = snow + times(times(climate.blizzard, frost), sky.factors[3])
+    let ticket = times(roll(seed), climate.clear + storm)
+    sky.kind = if storm == 0 { 0 } else if ticket <= rain { 1 } else if ticket <= heavy { 2 } else if ticket <= snow { 3 } else if ticket <= storm { 4 } else { 0 }
+    let length = rules.duration[sky.kind]
+    let draw = std.num.min(roll(seed), record.tables.domains.weather.temperature.roll(seed, 1).to_i64())
+    sky.expires = (length[0] * 24 + times(draw, (length[1] - length[0]) * 24)) / ONE
+}
+
+@derive(Copy, Default, content.kept.Keep)
+priv struct Ground {
+    snow: i64
+    water: i64
+    mud: bool
+    infrastructure: i64
+    terrain: i32
+}
+
+@overflow(wrap)
+priv fn dry(amount: i64, heat: i64, limits: [i64; 2], rates: [i64; 2]) -> i64 {
+    if amount == 0 { return 0 }
+    let part = fraction(bounded(heat, limits[0], limits[1]) - limits[0], limits[1] - limits[0])
+    let remaining = ONE - times(rates[1] - rates[0], part) - rates[0]
+    times(amount, remaining)
+}
+
+/// Snow before rain: melted snow adds half its amount to the water.
+@overflow(wrap)
+priv fn Ground.advance(mut ground: Ground, weather: u64, climate: content.map.regions.Climate, rules: content.weather.SurfaceRules, heat: i64, seed: u32) {
+    if weather == 3 { ground.snow += rules.snow_gain }
+    else if weather == 4 { ground.snow += rules.blizzard_gain }
+    else {
+        let left = dry(ground.snow, heat, rules.melt_at, rules.melt_rate)
+        ground.water += std.num.max(0i64, ground.snow - left) / 2
+        ground.snow = left
+    }
+    ground.snow = bounded(ground.snow, times(std.num.max(climate.minimum_snow, 0), rules.snow_max), rules.snow_max)
+    if weather == 1 { ground.water += rules.rain_gain }
+    else if weather == 2 { ground.water += rules.heavy_gain }
+    else { ground.water = dry(ground.water, heat, rules.dry_at, rules.dry_rate) }
+    ground.water = bounded(ground.water, 0, rules.water_max)
+    if heat <= rules.freeze || (!ground.mud && ground.water < rules.water_min) {
+        ground.mud = false
+        return
+    }
+    let chance = times(fraction(ground.water, rules.water_max), climate.mud)
+    chance = times(chance, ONE + ground.infrastructure)
+    chance = times(chance, if ground.mud { rules.mud_chance[0] } else { rules.mud_chance[1] })
+    ground.mud = roll(seed) < times(chance, terrain_factor(rules, 5, ground.terrain))
+}
+
+priv fn Ground.display(ground: Ground, id: u32, snow_max: i64, visual_min: i64) -> record.tables.domains.weather.WeatherProvinceRow {
+    let row: record.tables.domains.weather.WeatherProvinceRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+    row.snow = ground.snow
+    let snow = times(fraction(ground.snow, snow_max), 255)
+    if snow > 0 { row.display_snow = std.num.max(snow, visual_min).to_u8() }
+    row.raw_mud = .Value(if ground.mud { 1 } else { 0 })
+    row.display_mud = if ground.mud { 255 } else { 0 }
+    row
+}
+
+priv fn grounds(basis: map.world.Basis, states: [record.tables.domains.world.StateRow], provinces: [record.tables.domains.world.ProvinceRow], data: game.weather.temperature.Content) -> Vec<Ground> fails { content.Failure } {
+    let effect = (basis.rules.number("NBuildings", "INFRASTRUCTURE_MUD_EFFECT")? * 100000.0).to_i64()
+    let modifiers = Map.new<u32, i64>()
+    for state in states {
+        if state.infrastructure is .Value(.Some(infra)) { modifiers.insert(state.id, times(effect, fraction(infra.level.to_i64(), infra.maximum.to_i64()))) }
+    }
+    let all = Vec.filled(data.provinces.len(), Ground.default())
+    for province in provinces {
+        let at = province.id.to_u64()
+        if at >= all.len() { fail content.Failure.content("Missing weather data for province $at.") }
+        all[at].infrastructure = modifiers.get_cloned(province.state) ?? 0
+        if data.provinces[at].terrain is .Ok(.Some(kind)) { all[at].terrain = kind }
+    }
+    all
+}
+
+priv fn sky_for(area: content.map.regions.StrategicRegion, data: game.weather.temperature.Content, rules: content.weather.SurfaceRules, ground: [Ground]) -> Sky {
+    let sky = Sky {}
+    let totals = [0i64, 0i64, 0i64, 0i64]
+    let active = 0i64
+    for id in area.provinces {
+        let at = id.to_u64()
+        if at >= ground.len() || !data.provinces[at].active { continue }
+        active += 1
+        for i in 0..4 { totals[i] = totals[i].wrapping_add(terrain_factor(rules, i + 1, ground[at].terrain)) }
+    }
+    if active > 0 { for i in 0..4 { sky.factors[i] = totals[i] / active } }
+    sky
+}
+
+fn Rows.weather_at(mut rows: Rows, basis: map.world.Basis, hour: i32) needs { content.Reading } fails { content.Failure } {
+    let layers = basis.layers().recorded_only()
+    let (ground, snow_max, visual_min) = layers.kept_after("starting-weather", "2-$hour", ["ways", "regions", "states", "land", "provinces"], { stack =>
+        try surface(stack, basis, rows.states, rows.provinces, hour)
+    })?
+    for province in rows.provinces {
+        if province.id.to_u64() >= ground.len() { fail content.Failure.content("Missing weather data for province ${province.id}.") }
+        rows.weather.push(ground[province.id.to_u64()].display(province.id, snow_max, visual_min))
+    }
+}
+
+priv fn surface(layers: content.layers.Layers, basis: map.world.Basis, states: [record.tables.domains.world.StateRow], provinces: [record.tables.domains.world.ProvinceRow], hour: i32) -> (Vec<Ground>, i64, i64) needs { content.Reading } fails { content.Failure } {
+    let rules = content.weather.surface_rules(layers, basis.terrain)?
+    let paths = basis.paths()?
+    let data = content.weather.temperature.read_with(layers, paths.graph, paths.geometry)?
+    let plan = record.tables.domains.weather.temperature.Plan.new(data)
+    let ground = grounds(basis, states, provinces, data)?
+    let skies: Vec<Sky> = []
+    let ids = basis.regions.keys_cloned()
+    for id in ids {
+        let .Some(area) = basis.regions.get_view(id) else { continue }
+        skies.push(sky_for(area, data, rules, ground))
+    }
+    let scratch = record.tables.domains.weather.temperature.Scratch.new()
+    let heat: Vec<i64> = []
+    let remaining = std.num.max(0, rules.passes - 1)
+    let first = hour.wrapping_sub(remaining.wrapping_mul(24))
+    let simulation = record.tables.domains.weather.temperature.Simulation.starting(plan, first, hour.to_u32().wrapping_add(remaining.to_u32())) catch {
+        game.Refused { why } => fail content.Failure.content(why)
+    }
+    while remaining >= 0 && rules.passes > 0 {
+        let date = hour.wrapping_sub(remaining.wrapping_mul(24))
+        let seed = hour.to_u32().wrapping_add(remaining.to_u32())
+        simulation.start_pass(plan, date, seed, mut heat, mut scratch) catch { game.Refused { why } => fail content.Failure.content(why) }
+        for place in 0..ids.len() {
+            let id = ids[place]
+            let .Some(area) = basis.regions.get_view(id) else { continue }
+            let .Some(index) = game.time.weather_period.find_period(area.periods, date) else { continue }
+            let climate = area.climate[index]
+            let total = 0i64
+            let count = 0i64
+            for province in area.provinces {
+                let at = province.to_u64()
+                if at >= ground.len() || !data.provinces[at].active { continue }
+                total = total.wrapping_add(simulation.states[at].temperature)
+                count += 1
+                if basis.provinces.definitions.get_view(province) is .Some(definition) && definition.kind == .Land {
+                    ground[at].advance(skies[place].kind, climate, rules, heat[at], seed.wrapping_add(province))
+                }
+            }
+            if count > 0 { skies[place].draw(climate, rules, total / count, seed.wrapping_add(id)) }
+        }
+        remaining -= 1
+    }
+    (ground, rules.snow_max, rules.visual_min.to_i64())
+}

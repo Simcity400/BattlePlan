@@ -165,7 +165,7 @@ pub fn ProductionModifiers.capture_slots(state: u64, slots: (u32, u32), provided
         let found = countries.at(slot)?
         let .Some(country) = found else { continue }
         let status = the<engine.equipment.ProductionStatus>(engine.equipment.ProductionStatus.manager(country)?)
-        let roster = need(engine.memory.List.read(plus(status.address, engine.equipment.ProductionStatus.LINES.offset, MODIFIER_OVERFLOW)?, 8), "production modifier line roster unreadable or invalid")?
+        let roster = lines_of(status)?
         if context.is_none() {
             context = .Some(if provided is .Some(read) {
                 match read {
@@ -175,13 +175,35 @@ pub fn ProductionModifiers.capture_slots(state: u64, slots: (u32, u32), provided
             } else { ProductionModifiersContext.read()? })
         }
         let .Some(shared) = context else { return refuse(MODIFIER_LOST)? }
-        let accumulator = plus(country.pointer, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, MODIFIER_OVERFLOW)?
-        out.countries.push(ProductionModifiersCountry { country: country.id, accumulator, power_raw: take(status, STATUS_POWER, OPERAND)?, slot })
-        for key in game.values.native.production_modifiers.KEYS { out.requests.push(AttritionModifierBreakdownRequest { accumulator, key }) }
-        for ordinal in 0..roster.count {
-            let line = read_output_line(live_at(roster, ordinal, "production modifier line pointer unreadable or null")?, country.id, status.address, shared, mut out.efficiencies)?
-            out.lines.push(line)
-        }
+        let inputs = country_inputs(country, slot, status)?
+        out.countries.push(inputs)
+        for key in game.values.native.production_modifiers.KEYS { out.requests.push(AttritionModifierBreakdownRequest { accumulator: inputs.accumulator, key }) }
+        push_lines(country, status, roster, shared, mut out)?
+    }
+}
+/// The country in a slot without its lines or requests for the sources of its modifiers.
+pub fn ProductionModifiers.in_slot(countries: engine.country.CountryReader, slot: u32) -> Option<ProductionModifiersCountry> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if slot == 0 || slot >= countries.count() { return .None }
+    let .Some(country) = countries.at(slot)? else { return .None }
+    .Some(country_inputs(country, slot, the(engine.equipment.ProductionStatus.manager(country)?))?)
+}
+/// Pushes the lines of one country without the country.
+pub fn ProductionModifiers.walk_country_lines(country: engine.memory.Country, mut out: ProductionModifiersBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = the<engine.equipment.ProductionStatus>(engine.equipment.ProductionStatus.manager(country)?)
+    let roster = lines_of(status)?
+    if roster.count != 0 { push_lines(country, status, roster, ProductionModifiersContext.read()?, mut out)? }
+}
+priv fn lines_of(status: engine.memory.Object<engine.equipment.ProductionStatus>) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(plus(status.address, engine.equipment.ProductionStatus.LINES.offset, MODIFIER_OVERFLOW)?, 8), "production modifier line roster unreadable or invalid")?
+}
+priv fn country_inputs(country: engine.memory.Country, slot: u32, status: engine.memory.Object<engine.equipment.ProductionStatus>) -> ProductionModifiersCountry needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let accumulator = plus(country.pointer, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, MODIFIER_OVERFLOW)?
+    ProductionModifiersCountry { country: country.id, accumulator, power_raw: take(status, STATUS_POWER, OPERAND)?, slot }
+}
+priv fn push_lines(country: engine.memory.Country, status: engine.memory.Object<engine.equipment.ProductionStatus>, roster: engine.memory.List, context: ProductionModifiersContext, mut out: ProductionModifiersBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for ordinal in 0..roster.count {
+        let line = read_output_line(live_at(roster, ordinal, "production modifier line pointer unreadable or null")?, country.id, status.address, context, mut out.efficiencies)?
+        out.lines.push(line)
     }
 }
 

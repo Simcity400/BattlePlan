@@ -1,0 +1,49 @@
+namespace publish.session
+
+test "a recording whose upgrade was cut off between its two names is found by the recorder too, under its own name" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("nameless")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let (path, second) = (std.path.join(room.path(), "a.battleplan"), std.path.join(room.path(), "a.battleplan.upgrading.old"))
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+        let bytes = std.sys.Fs.read(path)?
+        std.sys.Fs.rename(path, second)?
+        // As long as somebody holds it nobody may say that there is none.
+        {
+            let held = sys.opened.write_alone(second, .Existing)?
+            defer std.sys.Fs.close_quiet(move held)
+            let looked = try locate(room.path(), publish.made.CAMPAIGN)
+            assert looked is .Err(why) && why.why.contains("a.battleplan.upgrading.old")
+        }
+        let found = locate(room.path(), publish.made.CAMPAIGN)?
+        assert found is .Some(own) && std.sys.Fs.read(own)? == bytes && publish.live.nameless(room.path()) is .None && std.sys.Fs.read(path)? == bytes
+        // With other letters it is a recording too.
+        let (large, its_second) = (std.path.join(room.path(), "b.BATTLEPLAN"), std.path.join(room.path(), "b.BATTLEPLAN.upgrading.old"))
+        std.sys.Fs.rename(path, its_second)?
+        assert locate(room.path(), publish.made.CAMPAIGN)? is .Some(own) && std.sys.Fs.read(own)? == bytes && std.sys.Fs.read(large)? == bytes
+        assert locate(room.path(), "0123abcd-0123-4567-89ab-000000000000")? is .None
+    } }
+}
+
+/// The second name of a recording is there when the folder is listed, and the first one is back before anybody looks again.
+priv layer BackBehindTheList(path: str, second: str): std.sys.Fs needs { std.sys.Fs } {
+    fn list(path_: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let found = std.sys.Fs.list(path_)?
+        if std.sys.Fs.exists(second)? { std.sys.Fs.rename(second, path)? }
+        found
+    }
+    ..
+}
+test "a folder that was read between the two names is read again" {
+    provide { std.sys.Host } { provide { publish.Outside } {
+        let room = std.r#test.TempDir.with_prefix("between")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let (path, second) = (std.path.join(room.path(), "a.battleplan"), std.path.join(room.path(), "a.battleplan.upgrading.old"))
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }])?
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+        std.sys.Fs.rename(path, second)?
+        let found = provide { BackBehindTheList(path.clone(), second) } { locate(room.path(), publish.made.CAMPAIGN)? }
+        assert found is .Some(_) && std.sys.Fs.exists(path)?
+    } }
+}

@@ -174,7 +174,7 @@ pub struct Words { pub localisation: view content.texts.localisation.Localisatio
 priv fn Words.stored(words: Words, text: str, what: str) -> str fails { content.Refused } { content.tables.stored_text(words.localisation.language, words.recorded, text, what)? }
 priv fn Words.text(words: Words, key: str, mut refusals: script.texts.Refusals) -> Option<str> {
     if words.localisation.withheld(key) is .Some(_) { return .Some(content.texts.localisation.WITHHELD_TEXT) }
-    if words.localisation.get(key) is .None { return .None }
+    if !words.localisation.defines(key) { return .None }
     if script.texts.shown_text(words.localisation, key, [], .Plain, mut refusals) is .Some(text) { return .Some(text) }
     if words.localisation.reaches_withheld(key) { .Some(content.texts.localisation.WITHHELD_TEXT) } else { .None }
 }

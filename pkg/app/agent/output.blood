@@ -9,10 +9,17 @@ fn small_ending(path: str) -> str {
     game.text.lower(ending).clone()
 }
 priv fn protected(why: str) -> agent.Failure { agent.Failure.refused("path.protected", why) }
-fn already_exists(path: str) -> agent.Failure { agent.Failure.refused("path.exists", "$path exists, so nothing was written.").with_hint("Add --overwrite to replace it.") }
+fn already_exists(path: str) -> agent.Failure { already_exists_at(path, true) }
+priv fn already_exists_at(path: str, can_overwrite: bool) -> agent.Failure {
+    let hint = if can_overwrite { "Add --overwrite to replace it." } else { "Choose a new file path, or remove the existing file first." }
+    agent.Failure.refused("path.exists", "$path exists, so nothing was written.").with_hint(hint)
+}
 
 /// Why nothing is written to this path, or nothing if it may be. `recording`: the one that is read for it. `data`: the folder of `--data`. Looks at the disk.
 fn refuse_output(path: str, endings: [str], recording: Option<str>, data: Option<str>, overwrites: bool) -> Option<agent.Failure> needs { Outside } {
+    refuse_path(path, endings, recording, data, overwrites, true)
+}
+priv fn refuse_path(path: str, endings: [str], recording: Option<str>, data: Option<str>, overwrites: bool, can_overwrite: bool) -> Option<agent.Failure> needs { Outside } {
     let named = settings.paths.Path.of(path)
     let whole_stem: str = if named.stem() is .Some(own) { own.to_owned() } else { "" }
     let stem = game.text.lower(whole_stem).clone()
@@ -26,7 +33,7 @@ fn refuse_output(path: str, endings: [str], recording: Option<str>, data: Option
     if recording is .Some(read) && is_same_file(path, read) { return .Some(agent.Failure.refused("path.isRecording", "$path is the recording read; BattlePlan never writes into a recording.")) }
     let guarded = in_guarded_folder(path, path, data)
     if guarded is .Some(_) { return guarded }
-    if !overwrites && (app.data.is_file(path) || app.data.is_folder(path)) { .Some(already_exists(path)) } else { .None }
+    if !overwrites && (app.data.is_file(path) || app.data.is_folder(path)) { .Some(already_exists_at(path, can_overwrite)) } else { .None }
 }
 priv fn is_same_file(one: str, other: str) -> bool needs { Outside } {
     let (a, b): (Option<str>, Option<str>) = (try sys.files.canonical(one), try sys.files.canonical(other))
@@ -79,4 +86,4 @@ priv fn cause_on_linux(code: u32) -> Option<str> {
 }
 
 /// Why a file that is given to a button can't be written, should the app want to write it: a file that is there is only asked about when it does.
-fn unwritable(path: str, data: Option<str>) -> Option<agent.Failure> needs { Outside } { refuse_output(path, ["json", "mp4", "gif", "webp", "png"], .None, data, false) }
+fn unwritable(path: str, data: Option<str>) -> Option<agent.Failure> needs { Outside } { refuse_path(path, ["json", "mp4", "gif", "webp", "png"], .None, data, false, false) }

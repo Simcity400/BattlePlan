@@ -92,7 +92,7 @@ test "the newest battles are read by a job beside everything else that a page ne
         next.go_on_from(move missing)
         assert newest_among(next.to_fly(opened.recording)) == 0
         next.take_landed(jobs[0].fly(opened.recording, never))?
-        assert next.next_here(opened.recording, never)? is .Made(made) && made.tried == [facts.all.Dataset.Naval(.BattlesLog)] && next.newest.is_empty()
+        assert next.next_here(opened.recording, never)? is .Made(made) && made.tried.len() == 1 && made.tried[0].dataset == facts.all.Dataset.Naval(.BattlesLog) && next.newest.is_empty()
     }
 }
 test "a page that wants its battles in another order than by age is not kept waiting for the newest" {
@@ -137,6 +137,79 @@ test "the newest rows are looked for once more when the page asks for other coun
         assert next.newest.is_empty()
         assert opened.take(move made) && opened.missing().newest.is_empty()
         assert opened.want_newest([of_one, of_all]) && opened.missing().newest.len() == 1 && opened.missing().newest[0].asks.len() == 2
+    }
+}
+test "a newest search made for earlier countries does not mark the log tried after the page asks for others" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let never = record.write.Stop.new()
+        let battles: facts.all.Dataset = .Naval(.BattlesLog)
+        opened.want([battles], [])
+        let line_id = opened.lines[opened.first_line()].id
+        let of_one = NewestAsk { dataset: battles, line: line_id, ask: facts.kit.PageAsk { limit: 40, filter: .Some(facts.kit.Filter.of(0, [5])) } }
+        let of_two = NewestAsk { dataset: battles, line: line_id, ask: facts.kit.PageAsk { limit: 40, filter: .Some(facts.kit.Filter.of(0, [6])) } }
+        // Case 1: piece made for country 5 arrives in Campaign.take after page switched to country 6.
+        assert opened.want_newest([of_one.clone()])
+        let missing = opened.missing()
+        assert missing.next_here(opened.recording, never)? is .Looked
+        let jobs = missing.to_fly(opened.recording)
+        missing.take_landed(jobs[0].fly(opened.recording, never))?
+        let .Made(made) = missing.next_here(opened.recording, never)? else { assert false; return }
+        assert opened.want_newest([of_two.clone()])
+        assert opened.take(move made)
+        let after = opened.missing()
+        assert after.newest.len() == 1 && after.newest[0].asks == [of_two.ask.clone()]
+        // Case 2: an in-flight search for country 6 that returns (.None, is_all) lands after page switched to country 5.
+        assert after.next_here(opened.recording, never)? is .Looked
+        let jobs2 = after.to_fly(opened.recording)
+        assert newest_among(jobs2) == 1
+        assert opened.want_newest([of_one.clone()])
+        let refreshed = opened.missing()
+        refreshed.go_on_from(move after)
+        refreshed.take_landed(Landed { number: jobs2[0].number, result: .Ok(.Newest(.None, true, false, false)) })?
+        assert refreshed.newest.len() == 1 && refreshed.newest[0].asks == [of_one.ask.clone()] && refreshed.landed.is_empty()
+    }
+}
+test "go_on_from preserves widened newest battle counts across refreshes and page turns" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let never = record.write.Stop.new()
+        let battles: facts.all.Dataset = .Naval(.BattlesLog)
+        let sought = battles.newest_sought()
+        opened.want([battles], [])
+        let line_id = opened.lines[opened.first_line()].id
+        let of_one = NewestAsk { dataset: battles, line: line_id, ask: facts.kit.PageAsk { limit: 40, filter: .Some(facts.kit.Filter.of(0, [5])) } }
+        let of_two = NewestAsk { dataset: battles, line: line_id, ask: facts.kit.PageAsk { limit: 40, filter: .Some(facts.kit.Filter.of(0, [6])) } }
+        assert opened.want_newest([of_one.clone()])
+        let missing = opened.missing()
+        assert missing.next_here(opened.recording, never)? is .Looked
+        let jobs = missing.to_fly(opened.recording)
+        assert newest_among(jobs) == 1
+        missing.take_landed(Landed { number: jobs[0].number, result: .Ok(.Newest(.None, false, false, false)) })?
+        assert missing.newest.len() == 1 && missing.newest[0].battles == sought * 4
+        let refreshed = opened.missing()
+        refreshed.go_on_from(missing.clone())
+        assert refreshed.newest.len() == 1 && refreshed.newest[0].battles == sought * 4
+        opened.want([.PeaceLog], [])
+        let away = opened.missing()
+        away.go_on_from(move refreshed)
+        opened.want([battles], [])
+        let _ = opened.want_newest([of_one.clone()])
+        let back = opened.missing()
+        back.go_on_from(move away)
+        assert back.newest.len() == 1 && back.newest[0].battles == sought * 4
+        assert opened.want_newest([of_two])
+        let other = opened.missing()
+        other.go_on_from(move back)
+        assert other.newest.len() == 1 && other.newest[0].battles == sought
     }
 }
 test "a page of one country goes further back only in a log that a job looks through, and never while the rest of the page waits" {
@@ -396,6 +469,17 @@ test "columns of the shown page don't wait behind a sweep that nobody waits for"
         while next.next_here(opened.recording, never)? is .Looked {}
         let of_page = next.to_fly(opened.recording)
         assert aims_of(of_page) == ["columns"] && next.ahead(false) == .Waits
+        // A list sent again while columns are in flight keeps holding the ahead sweep; leaving playback releases it.
+        let refreshed = opened.missing(true)
+        refreshed.epochs = false
+        refreshed.go_on_from(next.clone())
+        assert refreshed.is_awaited() && refreshed.ahead(false) == .Waits
+        let _ = opened.hold_playback(false)
+        let left_playback = opened.missing(true)
+        left_playback.epochs = false
+        left_playback.go_on_from(next.clone())
+        assert !left_playback.is_awaited() && left_playback.ahead(false) == .GoesOn
+        let _ = opened.hold_playback(true)
         for job in of_page { next.take_landed(job.fly(opened.recording, never))? }
         assert next.next_here(opened.recording, never)? is .Made(_)
         assert next.ahead(false) == .GoesOn && next.works_ahead()
@@ -637,6 +721,99 @@ test "the history of the line that is shown comes with the page, and that of ano
         assert other.left() == 1
         assert make(opened.recording, mut other, never)? is .Some(piece) && opened.take(piece) && opened.histories_over.len() == 1 && opened.histories_over[0].line == opened.lines[0].id
         assert make(opened.recording, mut other, never)? is .None && opened.missing().left() == 0
+    }
+}
+
+test "a widget waits for the history of another line instead of putting it together in its turn" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [], mut unpacker)?
+        defer opened.close()
+        // Of a run that goes on no history is told.
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let second = opened.lines[0].clone()
+        second.id += 1
+        opened.lines.push(second)
+        let history = [dataset for dataset in facts.all.every_dataset() if dataset.is_history() && !dataset.descriptor().needs_content][0]
+        opened.want([history], [])
+        let (board, hour) = (Board.nothing(), opened.lines[0].through())
+        board.ask([WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { spans: [facts.all.SpansQuestion { dataset: history }] } }])
+        let told: Vec<(bool, bool, bool)> = []
+        for line in [0u64, 1] {
+            opened.show_line(line)
+            if line == 0 { opened.prepare([history])? }
+            let _ = opened.turn(line, PageHour { hour }, mut board)
+            // The picture of the line before stays meanwhile, and says since when.
+            let waits = board.shown(1).body is .Held { .. } && opened.progress() is .Working { .. } && !board.given.has_history(history, opened.lines[line].id)
+            let missing = opened.missing()
+            loop {
+                let .Some(piece) = make(opened.recording, mut missing, record.write.Stop.new())? else { break }
+                assert opened.take(move piece)
+            }
+            let _ = opened.turn(line, PageHour { hour }, mut board)
+            told.push((waits, board.given.has_history(history, opened.lines[line].id), opened.progress() is .Settled))
+        }
+        // The first line is there already; the second one is waited for, and then told.
+        assert told[0].1 && told[0].2
+        assert told[1] == (true, true, true)
+    }
+}
+
+test "a history that a page put together itself goes when the campaign has it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [], mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let history = [dataset for dataset in facts.all.every_dataset() if dataset.is_history() && !dataset.descriptor().needs_content][0]
+        opened.show_line(0)
+        opened.prepare([history])?
+        opened.histories_over.clear()
+        let (board, hour) = (Board.nothing(), opened.lines[0].through())
+        board.ask([WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { spans: [facts.all.SpansQuestion { dataset: history }] } }])
+        // Nobody makes it beside the frames, for no page has said that it wants it.
+        let _ = opened.turn(0, PageHour { hour }, mut board)
+        let (held_twice, before) = (board.given.holds_own_history(), board.given.spans[0].spans.clone())
+        opened.want([history], [])
+        let missing = opened.missing()
+        loop {
+            let .Some(piece) = make(opened.recording, mut missing, record.write.Stop.new())? else { break }
+            assert opened.take(move piece)
+        }
+        let _ = opened.turn(0, PageHour { hour }, mut board)
+        assert held_twice && opened.histories_over.len() == 1
+        assert !board.given.holds_own_history() && board.given.spans[0].spans == before
+    }
+}
+
+test "a history piece that lands after switching branches is not cached for the abandoned line" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let second = opened.lines[0].clone()
+        second.id += 1
+        opened.lines.push(second)
+        let history = [dataset for dataset in facts.all.every_dataset() if dataset.is_history() && !dataset.descriptor().needs_content][0]
+        opened.want([history], [])
+        opened.show_line(0)
+        opened.prepare([history])?
+        opened.show_line(1)
+        let (other, never) = (opened.missing(), record.write.Stop.new())
+        let .Some(stale) = make(opened.recording, mut other, never)? else { assert false; return }
+        assert stale.histories.len() == 1 && stale.histories[0].line == opened.lines[1].id
+        opened.show_line(0)
+        assert opened.take(move stale)
+        assert opened.histories_over.is_empty()
     }
 }
 

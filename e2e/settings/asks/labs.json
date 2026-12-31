@@ -1,0 +1,37 @@
+{
+ "about": "Labs starts off even with an older settings file, remembers dismissal across runs and hides the simulator as soon as the switch is turned off",
+ "from": [],
+ "ours": true,
+ "steps": [
+  {"settings": "$(defaults.settings)"},
+  {"check": ["off = 'The Naval Battle Simulator is off. Turn it on in Settings, Labs.'", "heading = 'These are EXPERIMENTAL features.'", "feature = 'Naval Battle Simulator'"]},
+  {"play": ["settle", 2, {"app": {"Go": "Analytics"}}, {"settled": "before"},
+            {"app": {"Go": "Simulator"}}, {"settled": "refused"},
+            {"press": "Open Labs"}, {"settled": "labs"},
+            {"press": "Dismiss"}, {"settled": "dismissed"},
+            {"press": "$(feature)"}, {"settled": "enabled"},
+            {"press": "Close Settings"}, 2, {"press": "Naval Simulator"}, {"settled": "inside"},
+            {"app": {"Simulator": {"Save": "Home fleet"}}},
+            {"app": {"Go": {"Settings": "Labs"}}}, 2, {"press": "$(feature)"}, 2, {"press": "Close Settings"}, 2],
+   "so": [
+    "not on(before, 'Naval Simulator') and on(refused, off) and on(refused, 'Open Labs')",
+    "labs.app.location == {'Settings': 'Labs'} and on(labs, heading) and on(labs, 'Things here can break, change and disappear at any point') and on(labs, feature)",
+    "not on(dismissed, heading) and on(enabled, 'Naval Simulator') and inside.app.location == 'Simulator'",
+    "it.app.location == 'Map' and not on(it, 'Naval Simulator')"]},
+  {"check": ["saved = config + '/naval-simulator.json'", "read_json(saved).document.saved[0].name == 'Home fleet'"]},
+  {"play": ["settle", 2, {"press": "Settings"}, 2, {"press": "Search Settings"}, 1, {"text": "experimental"}, 2, {"key": "Enter"}, {"settled": "again"},
+            {"app": {"Simulator": {"Import": "unread"}}}, 2],
+   "so": ["again.app.location == {'Settings': 'Labs'} and not on(again, heading) and on(again, feature)", "on(it, off) and on(it, 'Open Labs')"]},
+  {"play": ["settle", 2, {"app": {"Go": {"Settings": "Labs"}}}, 2, {"press": "$(feature)"}, 2, "settle",
+            {"app": {"Go": "Simulator"}}, 2, "settle", {"app": {"Simulator": {"Save": "Second fleet"}}}, 2, "settle"],
+   "so": ["[entry.name for entry in read_json(saved).document.saved] == ['Home fleet', 'Second fleet']"]},
+  [["app", "settings", "--match", "labs.naval_simulator"], "it.settings[0]['value'] == 'off'"],
+  [["app", "show", "simulator"], "fails simulator.disabled", "error.message == off"],
+  [["app", "show", "settings:labs", "--state"], "it.state.settingsSection == 'labs'"],
+  [["app", "settings", "--set", "labs.naval_simulator=on"]],
+  [["app", "show", "simulator"], "it.location == 'simulator'"],
+  [["app", "settings", "--set", "labs.naval_simulator=off"]],
+  [["app", "state"], "it.location == 'map'"],
+  [["simulator", "--help"], "'Experimental' in out"]
+ ]
+}

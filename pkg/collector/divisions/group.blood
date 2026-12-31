@@ -20,5 +20,4 @@ pub fn forget_group(mut army: collector.capture.sampling.Army) {
     army.speeds.forget()
     army.battles.forget()
     army.battles_looked = 0
-    army.new_divisions.forget()
 }

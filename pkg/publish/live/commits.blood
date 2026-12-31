@@ -159,7 +159,7 @@ pub fn LiveWriter.work_ahead(mut writer: LiveWriter, orders: Orders, mut heard: 
 priv fn LiveWriter.is_saved(writer: LiveWriter) -> bool { if writer.file is .Some(file) { file.saved() == .Some(file.file.newest()) } else { false } }
 
 /// Commits the end of the capture, and nothing else: somebody waits. What grows with the campaign was done beside its hours. What came since the last compaction stays as it lies, thousands of
-/// short sections; the next compaction puts them together when the campaign goes on, and the pass over finished recordings when it doesn't (`Claim.write_and_pack`).
+/// short sections. The pass over finished recordings puts them together (`Claim.write_and_pack`).
 fn LiveWriter.finish(mut writer: LiveWriter, stop: Option<record.journal.JournalStop>, ends_run: bool, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
     let waiting = [branch.id for branch in writer.branches if branch.is_admitted.is_none() && !branch.held.is_empty()]
     for branch in waiting { let _ = writer.decide(branch, orders, mut heard, false, true)? }
@@ -174,13 +174,15 @@ fn LiveWriter.finish(mut writer: LiveWriter, stop: Option<record.journal.Journal
     writer.is_finished = true
     let at = writer.place()
     let (began, hours, waited) = (std.perf.now_ns(), writer.hours, writer.waited())
+    let found_before = writer.spent.findings
     if (try writer.commit(at, ends_run, orders, mut heard, lent)) is .Err(why) {
         // Nothing of the end is in the recording, so whoever tries again reads the journal's end again.
         writer.is_finished = false
         fail why
     }
     let (took, spent) = (std.perf.now_ns() - began, writer.spent)
-    std.sys.Stdio.eprintln("The end of the capture: ${millis(spent.findings)} ms for the last findings, ${millis(took.saturating_sub(spent.findings))} for the commit of $hours hours; ${millis(writer.waited().saturating_sub(waited))} of them for the disk")
+    let findings = spent.findings - found_before
+    std.sys.Stdio.eprintln("The end of the capture: ${millis(findings)} ms for the last findings, ${millis(took.saturating_sub(findings))} for the commit of $hours hours; ${millis(writer.waited().saturating_sub(waited))} of them for the disk")
     if writer.spent_before is .Some(before) && spent.store > before.store {
         std.sys.Stdio.eprintln("Before it, since the end was told: ${millis(spent.journal - before.journal)} ms for reading the journal, ${millis(spent.definitions - before.definitions)} for the game's definitions, ${millis(spent.store - before.store)} for taking hours over, ${millis(spent.derived - before.derived)} for what is worked out of them, ${millis((spent.recording - before.recording).saturating_sub(took))} for writing them")
     }

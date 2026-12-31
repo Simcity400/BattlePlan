@@ -109,7 +109,7 @@ test "cold-open fleet requests wait for sea parts and names, share one loan, and
         let (works, orders0, making0) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
         let (orders1, making1) = (std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
         provide { LendCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
-            let own = an_app("C:/nowhere")
+            let own = simulator_app("C:/nowhere", settings.pages.Catalogue.new())
             let (role0, tok0, lines0, branches0) = lend_open_slot(mut own, works, orders0, making0, "first.battleplan", "first", false)
             let (role1, _tok1, _lines1, _branches1) = lend_open_slot(mut own, works, orders1, making1, "second.battleplan", "second", true)
             let _ = own.act(.Go(.Simulator))
@@ -262,6 +262,7 @@ test "a film that was begun on one history gets its names, also when another his
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
         std.sys.Fs.write("first.battleplan", file)?
+        std.sys.Fs.write("second.battleplan", file)?
         let host = app.simulator.host.Host.new()
         let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
         provide { LendCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
@@ -373,6 +374,27 @@ test "a film that was begun on one history gets its names, also when another his
             own.finish_lending()
             assert own.own.lending.is_empty()
 
+            // The recorder saves between Start and the hand, before anything is asked for and again behind it: the film goes on with the newer save, for its hours are in it as they were.
+            let now = own.own.held[0].campaign.recording.container.revision()
+            let before_save = record.file.RevisionPlace { number: now.number - 1, ..now }
+            for has_asked in [false, true] {
+                own.own.held[0].asked_groups = .None
+                let (source, history) = (own.own.held[0].film_source(branches[1], true), own.own.held[0].of_history(.Some(lines[1])))
+                history.revision = before_save
+                own.own.lending.push_linear(Lending {
+                    role, to: .Film(FilmSource { revision: before_save, ..source }, came.sink()), opened: Vec.new_linear()
+                    ticket: if has_asked { .Some(9_999) } else { .None }, kept: if has_asked { .Some(history) } else { .None }
+                })
+                own.finish_lending()
+                let (asked, _) = lend_drain_works(works)
+                if !(asked.len() == 1 && own.own.lending.len() == 1) { std.r#test.fail_msg("asked before the save: $has_asked, hands ${asked.len()}, loans ${own.own.lending.len()}") }
+                assert own.own.lending[0].ticket == .Some(asked[0].0) && own.own.lending[0].kept is .Some(again) && again.revision == now
+                let opened_newer = try campaign.open.Hand.open(asked[0].1, record.write.Stop.new())
+                own.take_hand(asked[0].0, match move opened_newer { .Ok(hand) => .Ok(move hand), .Err(why) => .Err(why.text()) })
+                own.finish_lending()
+                assert own.own.lending.is_empty()
+            }
+
             // Other files of the game are another matter: nothing of before may go with them.
             own.own.lending.push_linear(Lending { role, to: .Film(own.own.held[0].film_source(branches[1], true), came.sink()), opened: Vec.new_linear() })
             own.own.held[0].asked_groups = .None
@@ -383,6 +405,7 @@ test "a film that was begun on one history gets its names, also when another his
             assert own.own.lending.is_empty()
 
             // With no switch a loan started before the first Content binds to that mount too.
+            let _ = lend_drain_works(works)
             own.own.lending.push_linear(Lending { role, to: .Film(own.own.held[0].film_source(branches[1], true), came.sink()), opened: Vec.new_linear() })
             own.finish_lending()
             assert own.own.lending.len() == 1 && own.own.lending[0].ticket is .None
@@ -391,6 +414,155 @@ test "a film that was begun on one history gets its names, also when another his
             own.own.held[0].asked_groups = .None
             own.finish_lending()
             assert own.own.lending.len() == 1 && own.own.lending[0].kept is .Some(current) && current.mount.is_some() && current.names[0].why == .Some("new mount")
+            let (last, _) = lend_drain_works(works)
+            assert last.len() == 1 && own.own.lending[0].ticket == .Some(last[0].0)
+            let opened_last = try campaign.open.Hand.open(last[0].1, record.write.Stop.new())
+            own.take_hand(last[0].0, match move opened_last { .Ok(hand) => .Ok(move hand), .Err(why) => .Err(why.text()) })
+            own.finish_lending()
+            assert own.own.lending.is_empty()
+
+            // The page is at work as the answer for the film's other history arrives.
+            own.own.lending.push_linear(Lending { role, to: .Film(own.own.held[0].film_source(branches[0], true), came.sink()), opened: Vec.new_linear() })
+            own.finish_lending()
+            let (away, _) = lend_drain_works(works)
+            assert away.len() == 1
+            let (ticket, known) = away[0]
+            let for_film = try campaign.open.Hand.open(known, record.write.Stop.new())
+            own.take_hand(ticket, match move for_film { .Ok(hand) => .Ok(move hand), .Err(why) => .Err(why.text()) })
+            let inbox = Inbox.new()
+            lend_reply(own, host, orders, inbox, ticket, lines[0])
+            let .Ok(page_hand) = move (try campaign.open.Hand.open(known, record.write.Stop.new())) else { assert false; return }
+            let .Ok(companion) = move (try own.own.held[0].campaign.companion(move page_hand)) else { assert false; return }
+            own.own.held[0].campaign.go_along(mut companion)
+            own.own.held[0].away = .Some(700)
+            while move inbox.next_made() is .Some(answer) {
+                match move answer {
+                    .Campaign(piece) => own.take_piece(move piece, mut queue)
+                    other => other.discard()
+                }
+            }
+            inbox.close()
+            assert !own.own.awaiting.is_empty()
+            let _ = own.act(.Campaign(role, .Close))
+            own.finish_lending()
+            assert own.own.films.retiring.len() == 1 && !own.own.awaiting.is_empty()
+            own.return_retired_play(role, 701, mut companion, mut queue)
+            assert own.own.films.retiring[0].is_away() && !own.own.awaiting.is_empty()
+            own.return_retired_play(role, 700, mut companion, mut queue)
+            companion.close()
+            assert own.own.awaiting.is_empty() && own.own.lending[0].kept is .Some(film) && film.line == .Some(lines[0])
+            own.finish_lending()
+            assert own.own.lending.is_empty() && own.own.films.retiring.is_empty()
+            came.close_drain { move one => one.close() }
+            own.close()
+        } }
+        host.close()
+        works.release()
+        orders.release()
+        making.close_drain { move left => left.discard() }
+    }
+}
+
+test "a film loan survives closing or replacing its campaign before its hand arrives" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write("first.battleplan", file)?
+        std.sys.Fs.write("second.battleplan", file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        provide { LendCaught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (role, token, lines, branches) = lend_open_slot(mut own, works, orders, making, "first.battleplan", "first", false)
+            let queue: Vec<settings.app.AppEvent> = []
+            let _ = lend_drain_works(works)
+
+            // Start a film loan before content and names arrive, then close the campaign before its hand comes back.
+            let came = std.sync.Channel.unbounded<Apart>()
+            own.own.lending.push_linear(Lending { role, to: .Film(own.own.held[0].film_source(branches[0], true), came.sink()), opened: Vec.new_linear() })
+            own.finish_lending()
+            assert own.own.lending.len() == 1 && own.own.lending[0].ticket is .None
+
+            // Capture a Content piece before closing so we can deliver it after the campaign leaves the open slot.
+            let .Some(told) = own.own.held[0].campaign.records() else { assert false; return }
+            let (records, memory) = (told.to_owned(), content.layers.Memory.new())
+            let unpacker = record.file.Unpacker.open()
+            let places = content.layers.ResolveOptions { game_dir: "C:/no/game", user_dir: "C:/no/user", cache_dir: "C:/nowhere" }
+            let files = campaign.content.Files.open(own.own.held[0].campaign.recording, records, places, content.layers.Stop.new(), mut memory, mut unpacker)
+            let content_own = campaign.content.Content.nothing(files)
+            files.close()
+            unpacker.close()
+
+            // Close the campaign while the export is waiting for its hand.
+            let _ = own.act(.Campaign(role, .Close))
+            assert own.place_of(role) is .None && own.own.films.retiring.len() == 1
+            own.finish_lending()
+            assert own.own.lending.len() == 1 && own.own.films.retiring.len() == 1
+
+            // Content, tenures, names, listed, and groups arriving for the retiring campaign still complete the film loan and request its Hand.
+            let missing = own.own.films.retiring[0].campaign.missing()
+            provide { campaign.making.NothingRead } {
+                while move (try campaign.open.make(own.own.films.retiring[0].campaign.recording, mut missing, record.write.Stop.new())) is .Ok(.Some(made)) {
+                    own.take_piece(Piece { of: role, token, what: .Made(move made) }, mut queue)
+                }
+            }
+            own.take_piece(Piece { of: role, token, what: .Content { own: move content_own, telling: Vec.new_linear(), told: campaign.open.ToldByContent {}, answer: .None } }, mut queue)
+            own.take_piece(Piece { of: role, token, what: .Names { line: lines[0], countries: campaign.content.Countries.unknown("retired") } }, mut queue)
+            let empty_spans: Vec<campaign.content.LookSpan> = []
+            own.take_piece(Piece { of: role, token, what: .Listed { line: lines[0], countries: dash.countries.Countries.of(move empty_spans, std.BTreeMap.new<u32, Vec<(i32, i32)>>()) } }, mut queue)
+            own.take_piece(Piece { of: role, token, what: .Groups { line: lines[0], groups: campaign.content.Memberships.none(.None) } }, mut queue)
+            own.finish_lending()
+            let (hands, _) = lend_drain_works(works)
+            assert hands.len() == 1 && own.own.lending.len() == 1 && own.own.lending[0].kept is .Some(kept) && kept.names[0].why == .Some("retired")
+
+            // Deliver the Hand: the loan completes cleanly and releases the retiring campaign.
+            let opened = try campaign.open.Hand.open(hands[0].1, record.write.Stop.new())
+            own.take_hand(hands[0].0, match move opened { .Ok(hand) => .Ok(move hand), .Err(why) => .Err(why.text()) })
+            own.finish_lending()
+            assert own.own.lending.is_empty() && own.own.films.retiring.is_empty()
+
+            // Also verify slot replacement: opening a new campaign in the same role retires the old one for its pending film loan.
+            let (role_a, tok_a, _lines_a, branches_a) = lend_open_slot(mut own, works, orders, making, "first.battleplan", "first-a", false)
+            assert lend_content(mut own, role_a, tok_a, true)
+            let _ = lend_drain_works(works)
+            let came_b = std.sync.Channel.unbounded<Apart>()
+            own.own.lending.push_linear(Lending { role: role_a, to: .Film(own.own.held[0].film_source(branches_a[0], false), came_b.sink()), opened: Vec.new_linear() })
+            own.finish_lending()
+            let (hands_b, _) = lend_drain_works(works)
+            assert hands_b.len() == 1 && own.own.lending.len() == 1
+            let .Ok(page_hand) = move (try campaign.open.Hand.open(hands_b[0].1, record.write.Stop.new())) else { assert false; return }
+            let .Ok(companion) = move (try own.own.held[0].campaign.companion(move page_hand)) else { assert false; return }
+            own.own.held[0].campaign.go_along(mut companion)
+            let previous = own.next_play
+            own.next_play += 1
+            own.own.held[0].away = .Some(previous)
+            let _ = own.act(.Campaign(role_a, .Open(settings.paths.Path.of("second.battleplan"))))
+            let .Some(ask_b) = lend_take_opening(works) else { assert false; return }
+            assert ask_b.role == role_a && ask_b.token != tok_a && own.own.held.is_empty() && own.own.films.retiring.len() == 1 && own.own.films.retiring[0].token == tok_a
+            let .Ok(rec_b) = move (try lend_two_histories("second.battleplan")) else { assert false; return }
+            let line_b = rec_b.lines[0].id
+            let (stops_b, lists_b) = (std.sync.Shared.new(Stops.new()), LaneLists.new())
+            own.take_piece(Piece { of: role_a, token: ask_b.token, what: .Reachable(Reached.of(orders, lists_b, making, stops_b)) }, mut queue)
+            lists_b.close()
+            stops_b.release()
+            let about_b = rec_b.about(campaign.open.ToldByContent {})
+            about_b.id = settings.campaigns.RecordingId { text: "second-b" }
+            own.take_piece(Piece { of: role_a, token: ask_b.token, what: .Started(CampaignStarted { campaign: move rec_b, about: Box.new(about_b), line: .Some(line_b), is_rewritten: false, begun: [] }) }, mut queue)
+            if !queue.is_empty() { own.drain(move queue) }
+            own.follow_campaigns()
+            assert own.own.held.len() == 1 && own.own.held[0].token == ask_b.token && own.own.films.retiring.len() == 1 && own.own.films.retiring[0].token == tok_a
+            let opened_b = try campaign.open.Hand.open(hands_b[0].1, record.write.Stop.new())
+            own.take_hand(hands_b[0].0, match move opened_b { .Ok(hand) => .Ok(move hand), .Err(why) => .Err(why.text()) })
+            own.own.held[0].away = .Some(own.next_play)
+            own.finish_lending()
+            assert own.own.lending.len() == 1 && own.own.films.retiring.len() == 1
+            let returned: Vec<settings.app.AppEvent> = []
+            own.return_retired_play(role_a, previous, mut companion, mut returned)
+            companion.close()
+            assert own.own.held[0].away == .Some(own.next_play)
+            own.finish_lending()
+            assert own.own.lending.is_empty() && own.own.films.retiring.is_empty()
+            came_b.close_drain { move one => one.close() }
+
             came.close_drain { move one => one.close() }
             own.close()
         } }

@@ -36,11 +36,27 @@ fn take_numbers(bytes: [u8], mut out: Vec<u32>) {
     for at in 0..bytes.len() / 4 { out.push(std.bytes.load_u32_le(bytes, 4 * at)) }
 }
 
+/// Fewer than one of so many.
+priv const FEW: u64 = 8
+
 /// The rows of a table that are there, in the order of their keys, which is the order that the app goes through them. `room` has the rows as
 /// they are numbered.
 fn by_key(table: map.hour.TableAt, mut rows: Vec<u32>) {
     let count = table.there(mut rows).len()
     rows.truncate(count)
+    if table.rows() is .Some(own) {
+        // Most tables have their rows in this order already, and know it.
+        if own.rising { return }
+        // The others keep the order of all rows that the run ever has. Only a few out of many are quicker sorted.
+        if FEW * count > own.len() {
+            rows.clear()
+            for place in 0..own.len() {
+                let row = own.by_key(place)
+                if row < table.count && table.holds(row) { rows.push(row.to_u32()) }
+            }
+            return
+        }
+    }
     let rising = true
     for at in 1..rows.len() { if table.key(rows[at].to_u64()) < table.key(rows[at - 1].to_u64()) { rising = false } }
     if !rising { rows.sort_by { a, b => table.key(a.to_u64()).cmp(table.key(b.to_u64())) } }

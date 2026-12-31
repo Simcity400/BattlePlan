@@ -14,11 +14,10 @@ priv fn docked_slot(options: views.shared.Options, answer: facts.kit.Answer) -> 
     }
     slot
 }
-/// "Some refit lines are not listed .. (2 refit lines).", or nothing when all are there.
+/// The whole list may have been refused before any rows could be counted.
 fn withheld_rows(population: value.missing.Population, what: str) -> Option<str> {
-    let count = population.unplaced
-    let .Some(why) = population.refused else { return if count == 0 { .None } else { .Some("$count ${what}s are not listed.") } }
-    .Some(if count == 0 { why.text().to_owned() } else if count == 1 { "${why.text()} (1 $what)." } else { "${why.text()} ($count ${what}s)." })
+    if population.unplaced == 0 && population.refused is .Some(why) { return .Some(why.text().to_owned()) }
+    views.shared.unplaced_rows(population, what, "${what}s", "listed")
 }
 /// Rows at the top, each with the rows below it. `parent_of`: the row that one stands below.
 fn docked_tree(rows: [u32], parent_of: u32 -> Option<u32>) -> Vec<(u32, Option<u32>)> {
@@ -68,7 +67,7 @@ fn refits_table(options: views.shared.Options, on: views.shared.Ground, mut work
     for column in [progress, strength, dockyards] { table.fill(column, absent_figure()) }
     for column in [progress, strength] { table.columns[column.at].has_bars = true }
     table.sort(progress, .Descending)
-    if withheld_rows(answer.population, "refit line") is .Some(why) { table.warn(why) }
+    if withheld_rows(answer.population, "Refit Line") is .Some(why) { table.warn(why) }
     let (lines, total): (u64, Option<i64>) = (0, .Some(0))
     for own in rows {
         if own.1 is .Some(_) { continue }
@@ -141,7 +140,7 @@ fn repairs_table(options: views.shared.Options, on: views.shared.Ground, mut wor
     table.columns[strength.at].has_bars = true
     for column in [waiting, order, dockyards, strength] { table.fill(column, absent_figure()) }
     table.sort(waiting, .Descending)
-    if withheld_rows(answer.population, "repair port") is .Some(why) { table.warn(why) }
+    if withheld_rows(answer.population, "Repair Port") is .Some(why) { table.warn(why) }
     if country is .Some(row) {
         if repair_summary(exact_at(answer, facts.naval.REPAIRS_WAITING, row), exact_at(answer, facts.naval.REPAIRS_DOCKYARDS, row), exact_at(answer, facts.naval.REPAIRS_LIMIT, row)) is .Some(title) {
             let _ = table.pane(widget.table.Pane { key: "queue", title: known_words(title) })

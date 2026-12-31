@@ -307,11 +307,11 @@ test "a record knows whether it says what it said before, wherever it goes apart
 }
 
 test "a table that can't be read is only missed in an hour that would have read it, and no run begins with a part" {
-    let hours: Vec<Told<UnitRow>> = [whole_missed(.DivisionEquipment, hour, false, "no world") for hour in 0i32..48]
+    let hours: Vec<Told<UnitRow>> = [whole_missed(.ResearchSlots, hour, false, "no world") for hour in 0i32..48]
     assert hours.count({ one => one == .Unavailable("no world") }) == 2 && hours.count({ one => one is .NotRead }) == 46
-    let is_read: Vec<bool> = [record.tables.Table.DivisionEquipment.should_walk(hour, false) for hour in 0i32..48]
+    let is_read: Vec<bool> = [record.tables.Table.ResearchSlots.should_walk(hour, false) for hour in 0i32..48]
     for hour in 0u64..48 { assert is_read[hour] == (hours[hour] is .Unavailable(_)) }
-    let forced: Told<UnitRow> = whole_missed(.DivisionEquipment, 1, true, "no world")
+    let forced: Told<UnitRow> = whole_missed(.ResearchSlots, 1, true, "no world")
     assert forced == .Unavailable("no world")
     let part: Told<UnitRow> = .Partial { rows: [told_row(1, 1, 100, "a")], missing: 12 }
     assert part.at_first() == .Unavailable("truncated at keyframe: 12 rows not read")
@@ -321,17 +321,17 @@ test "a table that can't be read is only missed in an hour that would have read 
 
 test "after an hour without its reader a table is told whole, and an hour that wouldn't have read it changes nothing" {
     let hour: i32 = 100
-    while record.tables.Table.DivisionEquipment.should_walk(hour, false) || record.tables.Table.DivisionEquipment.should_walk(hour + 2, false) { hour += 1 }
+    while record.tables.Table.ResearchSlots.should_walk(hour, false) || record.tables.Table.ResearchSlots.should_walk(hour + 2, false) { hour += 1 }
     let units: Vec<Unit> = [unit(1, 1, 100, "a"), unit(2, 1, 100, "b")]
     let all: Vec<UnitRow> = [row_of(one) for one in units]
     let held: Rows<UnitRow> = Rows.new()
     let keys = Keys.new()
     let _ = tell(mut held, at(hour - 1), units)
     let _ = tell_all(mut keys, at(hour - 1), all.clone())
-    let (not_read, no_keys): (Told<UnitRow>, Told<UnitRow>) = (held.missed(.DivisionEquipment, at(hour), false, "no world"), keys.missed(.DivisionEquipment, at(hour), false, "no world"))
+    let (not_read, no_keys): (Told<UnitRow>, Told<UnitRow>) = (held.missed(.ResearchSlots, at(hour), false, "no world"), keys.missed(.ResearchSlots, at(hour), false, "no world"))
     assert not_read is .NotRead && no_keys is .NotRead && keys.stands(at(hour + 1))
     assert tell(mut held, at(hour + 1), units) == .Same { on: hour - 1 }
-    let (missed, missed_keys): (Told<UnitRow>, Told<UnitRow>) = (held.missed(.DivisionEquipment, at(hour + 2), true, "no world"), keys.missed(.DivisionEquipment, at(hour + 2), true, "no world"))
+    let (missed, missed_keys): (Told<UnitRow>, Told<UnitRow>) = (held.missed(.ResearchSlots, at(hour + 2), true, "no world"), keys.missed(.ResearchSlots, at(hour + 2), true, "no world"))
     assert missed == .Unavailable("no world") && missed_keys == .Unavailable("no world")
     assert !keys.stands(at(hour + 3)) && tell(mut held, at(hour + 3), units) == .Whole(all)
 }

@@ -17,8 +17,9 @@ priv fn entry_of(path: str, unread: Option<str>) -> settings.library.Entry {
 }
 /// A folder that can't be listed, or something in it that can't be looked at.
 priv fn unlisted(path: str, refused: std.sys.IoError) -> FoundFile { FoundFile { entry: entry_of(path, .Some("$refused")), stamp: .None, is_read: true } }
-priv fn FoundFile.is_told(mut named: FoundFile, id: Result<settings.campaigns.RecordingId, campaign.open.NotStarted>) {
+priv fn FoundFile.is_told(mut named: FoundFile, id: Result<settings.campaigns.RecordingId, campaign.open.NotStarted>, standing: Option<record.file.FormatStanding>) {
     named.is_read = true
+    named.entry.format = format_of(standing, if named.stamp is .Some(stamp) { stamp.size } else { 0 })
     match id {
         .Ok(own) => named.entry.id = own.clone()
         // One of a newer BattlePlan stays in the list: whoever opens it is offered the update.
@@ -88,12 +89,12 @@ priv fn walked(folder: str, stop: record.write.Stop) -> Vec<FoundFile> needs { s
 }
 
 /// One reader's word: the head of the file at this place, or that he has no more.
-priv enum Head { Read { at: u64, id: Result<settings.campaigns.RecordingId, campaign.open.NotStarted> }, Over }
+priv enum Head { Read { at: u64, id: Result<settings.campaigns.RecordingId, campaign.open.NotStarted>, standing: Option<record.file.FormatStanding> }, Over }
 priv fn read_heads(asked: [(u64, str)], next: std.sync.Atomic<u64>, heads: std.sync.Channel<Head>, stop: record.write.Stop) needs { record.file.Reading } {
     while !stop.is_asked() {
         let one = next.fetch_add(1, std.sync.Ordering.AcqRel)
         if one >= asked.len() { break }
-        if heads.send(.Read { at: asked[one].0, id: try campaign.open.campaign_of(asked[one].1) }).is_err() { return }
+        if heads.send(.Read { at: asked[one].0, id: try campaign.open.campaign_of(asked[one].1), standing: record.file.standing(asked[one].1) }).is_err() { return }
     }
     let _ = heads.send(.Over)
 }
@@ -101,7 +102,7 @@ priv fn read_heads(asked: [(u64, str)], next: std.sync.Atomic<u64>, heads: std.s
 priv fn hear(heads: std.sync.Channel<Head>, mut readers: u64, mut found: Vec<FoundFile>) -> bool {
     while readers > 0 {
         match heads.recv_timeout(app.base.PATIENCE) {
-            .Ok(.Read { at, id }) => found[at].is_told(id)
+            .Ok(.Read { at, id, standing }) => found[at].is_told(id, standing)
             .Ok(.Over) => readers -= 1
             .Err(_) => return false
         }
@@ -127,8 +128,8 @@ priv fn read_and_answer(move job: settings.library.LibraryEffect, move found: Ve
         inbox.put(.Library(answer(move job, found, move late)))
         while !is_whole && readers > 0 {
             match (try heads.recv()) {
-                .Ok(.Read { at, id }) => {
-                    found[at].is_told(id)
+                .Ok(.Read { at, id, standing }) => {
+                    found[at].is_told(id, standing)
                     inbox.put(.Library(.Read { folder: folder.clone(), read: [settings.library.LateRead { entry: found[at].entry.clone(), stamp: found[at].stamp }] }))
                 }
                 .Ok(.Over) => readers -= 1
@@ -162,9 +163,14 @@ priv struct Scan { folder: str, back: std.sync.Sink<Result<Vec<FoundFile>, std.s
 @c_fn("app_list_folder")
 fn list_folder(key: u64) -> u32 {
     let Scan { folder, back } = std.hot.box_into_inner<Scan>(key)
-    provide { std.sys.SystemFs, sys.files.Native } {
+    provide { std.sys.SystemFs, sys.files.Native, sys.opened.Native, sys.places.Native, codec.zstd.Library } {
         let own = record.write.Stop.new()
-        let _ = back.send(try walked(folder, own))
+        let found = try walked(folder, own)
+        // What an update left that was cut off with the app or the power, in every folder with recordings.
+        let folders: Vec<str> = []
+        if found is .Ok(files) { for named in files { if game.text.parent_path(named.entry.path.text) is .Some(own_folder) && !folders.any({ known => known == own_folder }) { folders.push(own_folder.clone()) } } }
+        let _ = back.send(move found)
+        for own_folder in folders { publish.live.clear_upgrades(own_folder) }
     }
     back.release()
     0
@@ -213,11 +219,11 @@ pub fn recordings_in(folder: str) -> Vec<settings.library.Entry> needs { Listing
     let stop = record.write.Stop.new()
     let found = walked(folder, stop) catch { refused => fail not_listed(refused) }
     let paths: Vec<str> = [named.entry.path.text.clone() for named in found if !named.is_read]
-    let heads = std.tasks.par_map_dynamic(paths, 1) { path => try campaign.open.campaign_of(path) }
+    let heads = std.tasks.par_map_dynamic(paths, 1) { path => (try campaign.open.campaign_of(path), record.file.standing(path)) }
     let one: u64 = 0
     for at in 0..found.len() {
         if found[at].is_read { continue }
-        found[at].is_told(heads[one])
+        found[at].is_told(heads[one].0, heads[one].1)
         one += 1
     }
     let keyed: Vec<(str, settings.library.Entry)> = [(game.text.lower(named.entry.path.text), named.entry.clone()) for named in found]
@@ -344,9 +350,15 @@ bundle Naming = { record.file.Reading, sys.places.Native, sys.files.Native, std.
 priv struct NotEdited { why: str }
 priv fn not_edited(why: str) -> NotEdited { NotEdited { why: why.clone() } }
 /// Does one edit. `unchecked`: the folder of the recordings when it lies on another computer, and nobody has looked yet whether the app's own data lies in it.
-fn edit(job: settings.library.Job, places: app.base.Places, unchecked: Option<str>, exit: record.settings.Exit) -> settings.library.JobResult needs { Naming } {
+fn edit(job: settings.library.Job, places: app.base.Places, unchecked: Option<str>, exit: record.settings.Exit, go_on: () -> bool) -> settings.library.JobResult needs { Naming } {
     if unchecked is .Some(folder) && job is .Rename(_) && app.base.holds_own_data(places.roots, folder) is .Some(why) { return .Err(why) }
     let done = match job {
+        .Check(path) => {
+            let name = game.text.path_name(path.text)
+            let checked = record.file.check_recording(path.text, go_on) catch { refused => return .Err("$name — ${refused.text()}") }
+            let .Some(hours) = checked else { return .Err("Recording check stopped.") }
+            return .Checked(hours)
+        }
         .Rename(own) => try rename(own, places.recorder, exit)
         .Flag(own) => try set_flag(own, places.recorder, exit)
     }

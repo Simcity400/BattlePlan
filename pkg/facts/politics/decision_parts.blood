@@ -1,0 +1,124 @@
+/// The sweep behind `politics.decisions` over stretches of a run that go side by side (`facts.sweep.Parted`).
+///
+/// How a decision stands follows from all that happened to it, and it may have begun long before a stretch. So a stretch tells nothing: it notes of each hour what the tables say of the events in it, which is where the work
+/// lies, and one sweep then goes through the notes of all of them and tells every decision as if it had seen the hours itself.
+namespace facts.politics
+
+/// What a stretch noted. `behind`: the hour before it, whose events the one before it has. `is_torn`: which events are new after it only a sweep through all of the hours can say.
+/// `open`: decisions that had an event in this stretch and did not end since. `spoken`: every decision that has one among the notes. `passed_by`: those of countries that nobody asks about, where a stretch before may know better.
+struct DecisionNotes {
+    hours: Vec<HourNoted>, dark: Option<str>, behind: Option<i32>, is_torn: bool, through: i32
+    open: Set<(u64, u64)>, spoken: Set<(u64, u64)>, passed_by: Set<(u64, u64)>
+}
+/// An hour with events of decisions or readings that were not whole, or from which on the feed can be told, or can't: `dark` says why.
+priv struct HourNoted { hour: i32, dark: Option<str>, partial: Vec<i32>, edges: Vec<EdgeNoted> }
+/// `birth`: where the event may begin a row.
+priv struct EdgeNoted { own: NewEdge, birth: Option<Birth>, stood: Stood }
+priv fn DecisionNotes.nothing() -> DecisionNotes { DecisionNotes { hours: [], dark: .None, behind: .None, is_torn: false, through: 0, open: Set.new(), spoken: Set.new(), passed_by: Set.new() } }
+
+impl facts.sweep.Parted for DecisionSweep {
+    fn begin() -> DecisionSweep { DecisionSweep { noted: .Some(DecisionNotes.nothing()), ..DecisionSweep.new(0) } }
+    fn of_run(mut sweep: DecisionSweep, run: u32) { sweep.run = run }
+    fn looks_behind() -> bool { true }
+    fn takes_over(mut sweep: DecisionSweep, hour: i32) {
+        // Whether a reading is older than the run is known to the first stretch alone (`fit`).
+        sweep.first = .Some(std.i32.MIN)
+        sweep.noted = .Some(DecisionNotes { behind: .Some(hour), ..DecisionNotes.nothing() })
+    }
+    fn fit(parts: [DecisionSweep]) -> bool {
+        let spoken: Set<(u64, u64)> = Set.new()
+        let first = parts[0].first ?? std.i32.MIN
+        for part in parts {
+            let .Some(noted) = part.noted else { return false }
+            if noted.is_torn || noted.passed_by.items_view().any({ key => spoken.contains(key) }) { return false }
+            if noted.hours.any({ hour => hour.edges.any({ edge => edge.own.edge.read < first }) }) { return false }
+            for key in noted.spoken.items_view() { let _ = spoken.insert(key) }
+        }
+        true
+    }
+    fn joined(move parts: Vec<DecisionSweep>, _firsts: [i32]) -> DecisionSweep {
+        let whole = DecisionSweep { first: parts[0].first, ..DecisionSweep.new(parts[0].run) }
+        let through = 0i32
+        for part in move parts {
+            let own = part
+            let .Some(noted) = std.mem.replace(mut own.noted, .None) else { continue }
+            let DecisionNotes { hours, through: last, .. } = move noted
+            through = last
+            for hour in move hours { whole.go_through(move hour) }
+        }
+        facts.sweep.Sweep.end(mut whole, through)
+        whole
+    }
+}
+/// Tells an hour as `Sweep.hour` does, from the notes.
+priv fn DecisionSweep.go_through(mut sweep: DecisionSweep, move noted: HourNoted) {
+    let HourNoted { hour, dark, partial, edges } = move noted
+    sweep.book.tell(hour, dark)
+    if dark is .Some(_) { sweep.darken(hour) } else {
+        sweep.light(hour)
+        for read in partial { let _ = sweep.partial_reads.insert(read) }
+        for one in mut edges { one.own.edge.token = sweep.place_of_word(one.own.word) }
+        for one in edges {
+            let held = sweep.held_by(one.own.edge)
+            let place: u32 = if held is .Some(own) { own } else if one.birth is .Some(birth) { sweep.begin(hour, one.own.edge, birth) } else { assert false; 0 }
+            sweep.apply(place, one.own.edge, one.stood)
+        }
+    }
+    sweep.settle(hour)
+}
+
+/// Whether a decision goes on, as a stretch knows it: nothing for a sweep that is none. One that had no event here yet may be open since before, and that is noted.
+fn DecisionSweep.goes_on_here(mut sweep: DecisionSweep, key: (u64, u64)) -> Option<bool> {
+    let .Some(held) = std.mem.replace(mut sweep.noted, .None) else { return .None }
+    let noted = move held
+    let goes_on = noted.open.contains(key)
+    if !goes_on && !noted.spoken.contains(key) { let _ = noted.passed_by.insert(key) }
+    sweep.noted = .Some(move noted)
+    .Some(goes_on)
+}
+/// Where a stretch ends. False for a sweep that is none.
+fn DecisionSweep.note_end(mut sweep: DecisionSweep, through: i32) -> bool {
+    let .Some(held) = std.mem.replace(mut sweep.noted, .None) else { return false }
+    sweep.noted = .Some(DecisionNotes { through, ..move held })
+    true
+}
+/// Notes what the tables of an hour say. `dark`: why its events can't be told.
+fn DecisionSweep.note(mut sweep: DecisionSweep, past: facts.sweep.Past, dark: Option<str>) {
+    let is_new = dark is .None && !sweep.stands_behind(past.hour)
+    let (partial, edges): (Vec<i32>, Vec<NewEdge>) = if is_new { sweep.new_edges(past) } else { ([], []) }
+    let .Some(held) = std.mem.replace(mut sweep.noted, .None) else { return }
+    let noted = move held
+    if noted.behind == .Some(past.hour) {
+        if dark is .Some(_) { noted.is_torn = true } else { sweep.stand_over(past) }
+        sweep.noted = .Some(move noted)
+        return
+    }
+    // An event that came or went while nobody could tell it is told, or not, by what every hour before said.
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.FEED_EVENTS)
+    if dark is .Some(_) && !(moves.touched.is_empty() && moves.died.is_empty()) { noted.is_torn = true }
+    if dark == noted.dark && partial.is_empty() && edges.is_empty() { sweep.noted = .Some(move noted); return }
+    let pack: Option<Pack> = if edges.is_empty() { .None } else { pack_of(past.tables) }
+    let is_hidden = past.is_damaged(facts.kit.EVENT_FEED_HISTORY)
+    let (all, ended): (Vec<EdgeNoted>, Vec<(u64, u64)>) = ([], [])
+    for own in move edges {
+        let key = own.edge.occurrence()
+        let birth: Option<Birth> = if own.edge.opener is .Some(_) && noted.open.contains(key) { .None } else { .Some(sweep.birth_of(past.tables, own.edge, own.word is .Some(_))) }
+        let _ = noted.open.insert(key)
+        let _ = noted.spoken.insert(key)
+        if end_of(own.edge.kind) is .Some(_) { ended.push(key) } else if own.edge.kind == ACTIVATED { ended.retain { gone => gone != key } }
+        let stood = stood_after(past.tables, own.edge, pack, is_hidden)
+        all.push(EdgeNoted { own: move own, birth, stood })
+    }
+    for key in ended { let _ = noted.open.remove(key) }
+    noted.dark = dark.clone()
+    noted.hours.push(HourNoted { hour: past.hour, dark: dark.clone(), partial, edges: move all })
+    sweep.noted = .Some(move noted)
+}
+priv fn DecisionSweep.stands_behind(sweep: DecisionSweep, hour: i32) -> bool { if sweep.noted is .Some(noted) { noted.behind == .Some(hour) } else { false } }
+/// The hour before a stretch: which events its predecessor has.
+priv fn DecisionSweep.stand_over(mut sweep: DecisionSweep, past: facts.sweep.Past) {
+    let events: view facts.kit.TableAt = past.at(facts.kit.FEED_EVENTS)
+    for row in events.rows() {
+        if is_step(events.number(KIND, row) ?? -1) && events.small_number(HOUR, row) is .Some(_) && events.small_number(READ_HOUR, row) is .Some(_) { let _ = sweep.seen.insert(events.key(row)) }
+    }
+}

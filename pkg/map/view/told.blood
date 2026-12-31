@@ -1,0 +1,139 @@
+/// What the hours before tell of raids and straits in a run that ended, as the recording holds it: a section for each run beside the looks. It is worked out once, for every country, by whoever has the game's files at hand. A section counts
+/// only for the files that it was made with (`content.layers.Mount.content_digest`) and for the rules of today, and any other is as none: then it is worked out for the shown hour.
+namespace map.view
+
+/// Goes up whenever the rules of raids or straits tell something else, or the bytes are written in another way.
+const TOLD_VERSION: u64 = 2
+priv const WHAT: str = "what the hours before tell of raids and straits"
+
+/// The name of the section.
+pub fn told_section_of(run: u32) -> str { "map-told.$run" }
+
+/// The section of a run, or nothing when one of the two isn't known for all of its hours.
+pub fn told_section(run: record.file.RunDirectory, digest: [u8; 32], raids: map.raids.RaidMemory, straits: map.reads.moves.StraitVerdicts) -> Option<Vec<u8>> {
+    let .Some(of_raids) = raids.bytes(run.run, run.first, run.through) else { return .None }
+    let .Some(of_straits) = straits.bytes(run.run, run.first, run.through) else { return .None }
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, TOLD_VERSION)
+    out.push_bytes(digest)
+    record.codec.push_zigzag(mut out, run.first.to_i64())
+    record.codec.push_zigzag(mut out, run.through.to_i64())
+    for part in [of_raids, of_straits] {
+        record.codec.push_varint_u64(mut out, part.len())
+        out.push_bytes(part)
+    }
+    .Some(out.into_vec())
+}
+
+@derive(Copy, Eq)
+priv enum ToldPart { Raids, Straits }
+/// The bytes of one of the two, if the recording holds them for these files. A damaged section is none.
+priv fn told_bytes(on: record.file.Recording, run: record.file.RunDirectory, digest: [u8; 32], part: ToldPart) -> Option<Vec<u8>> needs { record.file.Reading } {
+    if !run.finished { return .None }
+    let name = told_section_of(run.run)
+    if !on.container.root.named.any({ held => held.name == name }) { return .None }
+    let unpacker = on.container.unpacker()
+    let read = try on.container.named(name, mut unpacker)
+    unpacker.close()
+    let .Ok(.Some(raw)) = read else { return .None }
+    if (try part_in(raw, run, digest, part)) is .Ok(own) { own } else { .None }
+}
+priv fn part_in(raw: [u8], run: record.file.RunDirectory, digest: [u8; 32], part: ToldPart) -> Option<Vec<u8>> fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    if c.varint()? != TOLD_VERSION { return .None }
+    let files = c.raw(32)?
+    for at in 0..32u64 { if files[at] != digest[at] { return .None } }
+    if c.zigzag()? != run.first.to_i64() || c.zigzag()? != run.through.to_i64() { return .None }
+    let (raids, straits) = (c.blob()?, c.blob()?)
+    c.finish(WHAT)?
+    .Some(if part == .Raids { raids.to_vec() } else { straits.to_vec() })
+}
+
+/// The raids of the whole run, if the recording tells them. Their signs are those of `raids`, which may have a visual mod; one that draws them by other rules has them worked out.
+fn told_raids(on: record.file.Recording, run: u32, digest: Option<[u8; 32]>, raids: map.raids.Raids) -> Option<map.raids.RaidMemory> needs { record.file.Reading } {
+    let (.Some(own), .Some(files)) = (on.run(run), digest) else { return .None }
+    if !raids.draws_by_own_rules() { return .None }
+    let .Some(bytes) = told_bytes(on, own.directory, files, .Raids) else { return .None }
+    (try map.raids.RaidMemory.of_bytes(bytes, run, own.directory.first, own.directory.through, raids)).ok()
+}
+/// The same for the rules of straits, for every country that the run had.
+fn told_straits(on: record.file.Recording, run: u32, digest: Option<[u8; 32]>) -> Option<map.reads.moves.StraitVerdicts> needs { record.file.Reading } {
+    let (.Some(own), .Some(files)) = (on.run(run), digest) else { return .None }
+    let .Some(bytes) = told_bytes(on, own.directory, files, .Straits) else { return .None }
+    (try map.reads.moves.StraitVerdicts.of_bytes(bytes, run, own.directory.first, own.directory.through)).ok()
+}
+
+/// So many hours one task works out by itself. Its first hour reads every table, so a piece is long enough that this doesn't count, and there are more pieces than threads, for no two take the same time.
+priv const HOURS_A_PIECE: i32 = 512
+
+/// Works both out for a whole run that ended, for every country that it has, on all threads: the section, or nothing when somebody asked for the end, the still map lacks what tells raids or the drive left a question open. No hour needs the one before.
+pub fn told_of_run(on: record.file.Recording, run: u32, world: map.world.World, facts: script.triggers.Facts, digest: [u8; 32], goes_on: () -> bool) -> Option<Vec<u8>> needs { record.file.Reading, std.tasks.Tasks } {
+    if_answered(on) { => work_out_run(on, run, world, facts, digest, goes_on) }
+}
+/// What was worked out while the recording answered every question, else nothing. What is written for good says so of itself: from a silent drive it would be a run without countries.
+fn if_answered<T>(on: record.file.Recording, work: () -> Option<T>) -> Option<T> {
+    let since = on.container.asked()
+    let made = work()
+    if (try on.container.answered(since)) is .Err(_) { return .None }
+    move made
+}
+priv fn work_out_run(on: record.file.Recording, run: u32, world: map.world.World, facts: script.triggers.Facts, digest: [u8; 32], goes_on: () -> bool) -> Option<Vec<u8>> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(own) = on.run(run) else { return .None }
+    let (first, last) = (own.directory.first, own.directory.through)
+    let .Ok(rules) = (try world.unit_rules()) else { return .None }
+    let .Ok(moves) = (try rules.moves()) else { return .None }
+    // What a visual mod draws by other rules is nobody else's.
+    if !((try world.raids()) is .Ok(raids) && raids.draws_by_own_rules()) { return .None }
+    let countries = countries_at(on, record.file.RunHour { run, hour: last })
+    let pieces: Vec<(i32, i32)> = []
+    let from = first
+    while from <= last {
+        let to = std.num.min(last, from.saturating_add(HOURS_A_PIECE - 1))
+        pieces.push((from, to))
+        if to == last { break }
+        from = to + 1
+    }
+    let begun = map.raids.RaidMemory.nothing()
+    let made = std.tasks.par_map_dynamic(pieces, 1) { piece => told_piece(on, run, piece.0, piece.1, world, facts, moves, countries, goes_on) }
+    let (raids, straits): (map.raids.RaidMemory, Vec<map.reads.moves.StraitVerdicts>) = (map.raids.RaidMemory.nothing(), [])
+    for one in move made {
+        let .Some((of_raids, of_straits)) = move one else { return .None }
+        raids.take_in(of_raids, begun)
+        straits.push(of_straits)
+    }
+    let .Some(all) = map.reads.moves.StraitVerdicts.joined(straits) else { return .None }
+    told_section(own.directory, digest, raids, all)
+}
+priv fn told_piece(on: record.file.Recording, run: u32, first: i32, last: i32, world: map.world.World, facts: script.triggers.Facts, moves: map.reads.moves.MoveContent, countries: [u32], goes_on: () -> bool) -> Option<(map.raids.RaidMemory, map.reads.moves.StraitVerdicts)> needs { record.file.Reading, std.tasks.Tasks } {
+    let (raids, straits) = (map.raids.RaidMemory.nothing(), map.reads.moves.StraitVerdicts.of(moves, countries))
+    if !goes_on() { return .None }
+    if (try raids.follow(map.raids.RaidGap { run, first, last }, on, record.hour.Kept.nothing(), world, facts, goes_on)) is .Err(_) { return .None }
+    straits.follow(on, record.hour.Kept.nothing(), world.basis(), facts, moves, record.file.RunHour { run, hour: first }, last, goes_on)
+    if !goes_on() || raids.lacks(record.file.RunHour { run, hour: first }, last) is .Some(_) || straits.lacks(record.file.RunHour { run, hour: first }, last) is .Some(_) { return .None }
+    .Some((raids, straits))
+}
+/// The slots of all countries of an hour, rising.
+fn countries_at(on: record.file.Recording, at: record.file.RunHour) -> Vec<u32> needs { record.file.Reading, std.tasks.Tasks } {
+    let (frame, _) = record.derive.read_frame(on, record.hour.Kept.nothing(), map.base.sight.COUNTRY_READS, at)
+    let .Ok(index) = (try map.base.sight.CountryIndex.read(frame)) else { return [] }
+    let slots: Vec<u32> = []
+    index.tags.for_each { slot, _tag => slots.push(slot) }
+    slots.sort()
+    slots
+}
+
+/// Whether a run that ended has no such section, or one of another version. Which files it was made with only somebody knows who has them at hand.
+pub fn lacks_told(on: record.file.Recording, run: record.file.RunDirectory) -> bool needs { record.file.Reading } {
+    if !run.finished || run.through < run.first { return false }
+    let name = told_section_of(run.run)
+    if !on.container.root.named.any({ held => held.name == name }) { return true }
+    let unpacker = on.container.unpacker()
+    let read = try on.container.named(name, mut unpacker)
+    unpacker.close()
+    let .Ok(.Some(raw)) = read else { return true }
+    (try version_in(raw)) != .Ok(TOLD_VERSION)
+}
+priv fn version_in(raw: [u8]) -> u64 fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    c.varint()?
+}

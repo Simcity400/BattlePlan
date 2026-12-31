@@ -44,7 +44,7 @@ test "changes are sorted by hour and keep their order within one" {
 }
 
 test "what is left of one year comes before the next year's changes" {
-    let changes = Changes { kind: .Number, list: [change(1, 0, 1), change(9, 0, 2)], heap: [], ends: [], next: 1 }
+    let changes = Changes { kind: .Number, list: [change(1, 0, 1), change(9, 0, 2)], heaps: [], ends: [], next: 1 }
     let column = ColumnHearing.new(Looks { count: 1, named: [], chunks: [record.file.EVERY_CHUNK] }, false, [], changes.left())
     column.hearing.notes.add(0, 12, .Value, 3, [])
     let heard = column.heard()?.changes
@@ -52,7 +52,7 @@ test "what is left of one year comes before the next year's changes" {
 }
 
 test "what is left of a stretch is put in order with what an epoch tells that begins before its end" {
-    let changes = Changes { kind: .Number, list: [change(1, 0, 1), change(9, 0, 2), change(14, 0, 4)], heap: [], ends: [], next: 1 }
+    let changes = Changes { kind: .Number, list: [change(1, 0, 1), change(9, 0, 2), change(14, 0, 4)], heaps: [], ends: [], next: 1 }
     let column = ColumnHearing.new(Looks { count: 1, named: [], chunks: [record.file.EVERY_CHUNK] }, false, [], changes.left(), 0, 0, .Some(11))
     for (hour, number) in [(12i32, 3i64), (14, 5)] { column.hearing.notes.add(0, hour, .Value, number, []) }
     let heard = column.heard()?
@@ -60,11 +60,40 @@ test "what is left of a stretch is put in order with what an epoch tells that be
 }
 
 priv fn part(offset: u64, raw: u32) -> record.file.Extent { record.file.Extent { offset, stored: 10, raw, codec: .Packed, check: 0 } }
+test "values in bytes lie in several heaps, each is found again, and what is taken back is gone" {
+    let notes = Notes { changes: Changes.none(.Bytes), in_order: true, told: [] }
+    // Two heaps are full with one value each, and one is longer than a heap.
+    let sizes: [u64; 6] = [10, 700_000, 700_000, 0, 3_000_000, 5]
+    for at in 0..4u64 { notes.add(at, at.to_i32(), .Value, 0, Vec.filled(sizes[at], at.to_u8() + 1)) }
+    let before = notes.so_far()
+    for at in 4..6u64 { notes.add(at, at.to_i32(), .Value, 0, Vec.filled(sizes[at], 90u8)) }
+    notes.take_back(before)
+    for at in 4..6u64 { notes.add(at, at.to_i32(), .Value, 0, Vec.filled(sizes[at], at.to_u8() + 1)) }
+    let changes: view Changes = notes.changes
+    assert changes.list.len() == 6 && changes.heaps.len() >= 3
+    for at in 0..6u64 {
+        let own = changes.bytes(changes.list[at])
+        assert own.len() == sizes[at] && own.all({ byte => byte == at.to_u8() + 1 })
+    }
+    assert changes.left().value(4).len() == 3_000_000
+}
 test "a year is cut where the epochs that begin would unpack to more than is held at once" {
     // Two columns share the section at 100. The first hour holds more than the most and stays whole.
     let due: Vec<(i32, record.file.Extent)> = [(0, part(100, 50)), (0, part(100, 50)), (0, part(200, 70)), (168, part(300, 60)), (200, part(400, 30)), (200, part(500, 20)), (900, part(600, 90))]
-    assert stretches_in(due.clone(), 0, 100) == [0, 168, 200, 900] && stretches_in(due.clone(), 0, 110) == [0, 168, 900]
-    assert stretches_in(due, 0, 1_000) == [0] && stretches_in(Vec.new<(i32, record.file.Extent)>(), 8_760, 1) == [8_760]
+    assert stretches_in(due.clone(), 0, 100) == ([0, 168, 200, 900], [120u64, 60, 50, 90]) && stretches_in(due.clone(), 0, 110) == ([0, 168, 900], [120u64, 110, 90])
+    assert stretches_in(due, 0, 1_000) == ([0], [320u64]) && stretches_in(Vec.new<(i32, record.file.Extent)>(), 8_760, 1) == ([8_760], [0u64])
+}
+test "a pass takes fewer epochs at once where what it hears of them is many times what they unpack to" {
+    let plan = YearPlan { lists: [], from: [at * 24 for at in 0..100i32], raw: Vec.filled(100, 1_000u64) }
+    // Numbers: a careful beginning, then twice as much each time up to the most.
+    let plain = Growth { most: 16_000, raw: 0, held: 0 }
+    assert plain.reach(plan, 0) == 2
+    assert Growth { raw: 2_000, held: 8_000, ..plain }.reach(plan, 2) == 6 && Growth { raw: 16_000, held: 64_000, ..plain }.reach(plan, 50) == 66
+    // A cell of three kilobytes of which a few bytes change: forty for one, so that an epoch holds as much as ten.
+    assert Growth { raw: 16_000, held: 640_000, ..plain }.reach(plan, 50) == 51
+    assert Growth { raw: 1_000, held: 9_000, ..plain }.reach(plan, 50) == 52
+    // However much one holds, it goes on, and never past the plan.
+    assert Growth { raw: 1_000, held: 1_000_000, ..plain }.reach(plan, 99) == 100
 }
 
 test "a sweep goes back over several hours, and what nobody needs is dropped" {

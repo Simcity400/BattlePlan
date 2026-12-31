@@ -181,7 +181,7 @@ priv fn read_part(basis: map.world.Basis, stack: content.layers.Layers) -> Build
 
 priv fn is_in_town(basis: map.world.Basis, x: f32, z: f32) -> bool {
     let .Some(at) = map.base.pixel(basis.provinces.width, basis.provinces.height, x, z) else { return false }
-    basis.bitmaps.spawn_city.get(at) ?? false
+    basis.bitmaps.spawn_city().get(at) ?? false
 }
 
 /// A line of the file that the game takes: its place in the file, the province or state that it counts for, and its bucket, by place in
@@ -249,7 +249,7 @@ fn Buildings.put_together(kinds: Vec<content.names.buildings.BuildingType>, type
     names.sort()
     let out = Buildings {
         library: map.models.Library.new(), art: map.models.Art {}, kinds: kinds.clone(), rules, keys: content.tables.table_access.TokenKeys.new(names), kind_places, looks: [KindLooks {} for _ in kinds], lots: [[] for _ in kinds], lot_count: 0
-        stands: [], ordinary: found.taken.len(), choices: [], drawn_order: [], drawn_rank: [], groups: [], grouped: [], watched: [], seas: [], site_flags: Map.new(), harbour_model: .None, town_kinds: town_kinds_of(kinds)
+        stands: Vec.with_capacity(found.taken.len() + found.harbours.len()), ordinary: found.taken.len(), choices: Vec.with_capacity(found.taken.len()), drawn_order: [], drawn_rank: [], groups: [], grouped: [], watched: [], seas: [], site_flags: Map.new(), harbour_model: .None, town_kinds: town_kinds_of(kinds)
     }
     // By bucket the kinds that may stand there, in the order of the files.
     let candidates: Vec<Vec<u32>> = []
@@ -293,6 +293,11 @@ fn Buildings.put_together(kinds: Vec<content.names.buildings.BuildingType>, type
     }
     out.group(found, boxes)
     out.sort_drawn()
+    // They lie as long as the map does, so none keeps the room that it grew into.
+    for kind in 0..kinds.len() { out.lots[kind] = out.lots[kind].view_of().to_vec() }
+    out.choices = out.choices.view_of().to_vec()
+    out.groups = out.groups.view_of().to_vec()
+    out.grouped = out.grouped.view_of().to_vec()
     out
 }
 

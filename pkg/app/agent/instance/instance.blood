@@ -107,11 +107,12 @@ pub struct Door { priv asked: std.sync.Channel<Asked>, priv bell: Mutex<std.sync
 /// `bell` wakes that task.
 pub fn Door.new(move bell: std.sync.Sink<bool>) -> Door { Door { asked: std.sync.Channel.unbounded<Asked>(), bell: Mutex.new<std.sync.Sink<bool>>(move bell) } }
 /// Somebody who waits for an answer.
-pub linear struct Asked { pub arrival: Arrival, pub launcher: Option<u64>, priv back: std.sync.Sink<bool> }
-/// Says whether it is opened. A launch that is refused hears `CLOSING`.
-pub fn Asked.answer(move asked: Asked, takes: bool) {
+pub linear struct Asked { pub arrival: Arrival, pub launcher: Option<u64>, priv back: std.sync.Sink<Answer> }
+enum Answer { Took, Asking, Closing }
+/// A later launch can retry both while the user decides and while the app closes.
+pub fn Asked.answer(move asked: Asked, takes: bool, asking: bool = false) {
     let Asked { back, .. } = move asked
-    let _ = back.send(takes)
+    let _ = back.send(if takes { .Took } else if asking { .Asking } else { .Closing })
     back.release()
 }
 /// How many wait. 20 ns.
@@ -138,22 +139,22 @@ pub fn Knocks.is_first(mut knocks: Knocks, launcher: Option<u64>, now: u64) -> b
     if before is .Some(then) { now.saturating_sub(then) >= SECOND } else { true }
 }
 /// Lays an arrival down and waits until the task that draws has answered, or the desk is shut.
-priv fn Door.bring(door: Door, arrival: Arrival, launcher: Option<u64>, desk: app.agent.Desk) -> bool {
-    let answers = std.sync.Channel.unbounded<bool>()
+priv fn Door.bring(door: Door, arrival: Arrival, launcher: Option<u64>, desk: app.agent.Desk) -> Answer {
+    let answers = std.sync.Channel.unbounded<Answer>()
     match move door.asked.send(Asked { arrival: arrival.clone(), launcher, back: answers.sink() }) {
         .Ok(_) => {}
         .Err(.Full { item }) | .Err(.Closed { item }) => item.answer(false)
     }
     door.bell.with { mut bell => let _ = bell.send(true) }
-    let takes = loop {
+    let answer = loop {
         match answers.recv_timeout(100_000_000) {
             .Ok(said) => { break said }
-            .Err(.Closed) => { break false }
-            .Err(.Timeout) => if desk.is_shut() { break false }
+            .Err(.Closed) => { break Answer.Closing }
+            .Err(.Timeout) => if desk.is_shut() { break Answer.Closing }
         }
     }
     answers.release()
-    takes
+    answer
 }
 
 /// The word with which a second launch turns to the window: `{"control": "arrive", "open": "C:\\a.battleplan"}`, or without a file.
@@ -167,8 +168,13 @@ priv fn arrival_json(arrival: Arrival) -> std.json.Value {
 /// The window's answer to it: `{"arrived": true}`, or why not.
 fn arrived(asked: std.json.Value, desk: app.agent.Desk, door: Option<view Door>) -> std.json.Value {
     let arrival: Arrival = if game.json.text_at(asked, "open") is .Some(path) { .Open(path) } else { .Activate }
-    let takes = if desk.turns_away() { false } else if door is .Some(own) { own.bring(arrival, game.json.u64_at(asked, "launcher"), desk) } else { false }
-    if takes { game.json.object([("arrived", game.json.of_bool(true))]) } else { game.json.object([("refused", game.json.of_text(CLOSING))]) }
+    let answer = if !desk.turns_away() && door is .Some(own) { own.bring(arrival, game.json.u64_at(asked, "launcher"), desk) } else { Answer.Closing }
+    // Older launchers use the exact refusal text to decide whether to retry.
+    match answer {
+        .Took => game.json.object([("arrived", game.json.of_bool(true))])
+        .Asking => game.json.object([("refused", game.json.of_text(CLOSING)), ("waitingForAnswer", game.json.of_bool(true))])
+        .Closing => game.json.object([("refused", game.json.of_text(CLOSING))])
+    }
 }
 /// What an agent hears from a window that closes.
 fn closing() -> agent.Reply { agent.Reply.failed(agent.Failure.unavailable("window.notOpen", CLOSING)) }
@@ -176,7 +182,7 @@ fn closing_reply() -> std.json.Value { closing().envelope("window") }
 /// The note with which a window says that it took the recording it was handed, before it is open.
 fn taken() -> std.json.Value { game.json.object([("handoff", game.json.of_text("taken"))]) }
 
-/// What the running window made of it. `Ending`: it closes, and the data folder is free soon. `Unclear`: nobody knows; don't open anything.
+/// What the running window made of it. `Ending`: retry while the app closes or asks about changes. `Unclear`: nobody knows; don't open anything.
 @derive(Eq)
 pub enum Handed { Took, Ending(str), Refused(str), Unclear(str) }
 /// Brings the window that runs what this launch was given, and lets it come to the front. Waits up to `within` nanoseconds.
@@ -198,7 +204,11 @@ fn handed_by(answer: std.json.Value) -> Handed {
     // An older BattlePlan answers what it doesn't understand as it answers agents.
     if refused is .None { refused = game.json.text_at(game.json.copy_at(answer, "error"), "message") }
     let .Some(why) = refused else { return .Unclear(NOT_ACKNOWLEDGED.clone()) }
-    if why == CLOSING { .Ending(why) } else { .Refused(why) }
+    if why != CLOSING { return .Refused(why) }
+    if game.json.bool_at(answer, "waitingForAnswer") == .Some(true) {
+        return .Ending("BattlePlan is waiting for your answer about unsaved changes. Answer in the open window, then try again.")
+    }
+    .Ending(why)
 }
 fn not_handed(unheard: app.agent.Unanswered, within: u64) -> Handed {
     match unheard.kind {

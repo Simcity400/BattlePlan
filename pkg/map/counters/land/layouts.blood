@@ -104,8 +104,8 @@ struct Layouts {
 priv fn refusal(move why: str) -> content.Refused { content.Refused { why } }
 
 /// The last declaration of a name counts, and only if it is a container.
-priv fn container_named(guis: content.gui.native.Guis, name: str) -> Option<view content.gui.native.Element> from { guis } { if guis.template(name) is .Some(own) && own.kind is .Container { .Some(own) } else { .None } }
-fn window_named(guis: content.gui.native.Guis, name: str) -> view content.gui.native.Element from { guis } fails { content.Refused } {
+priv fn container_named(guis: content.gui.native.Guis, name: str) -> Option<content.gui.native.Element> { if guis.template(name) is .Some(own) && own.kind is .Container { .Some(own) } else { .None } }
+fn window_named(guis: content.gui.native.Guis, name: str) -> content.gui.native.Element fails { content.Refused } {
     let .Some(own) = container_named(guis, name) else { fail refusal("no .gui file declares $name as a containerWindowType") }
     own
 }
@@ -356,6 +356,8 @@ struct ColumnFrame {
     holder: Option<map.gui.files.Holder>
     slots: Option<map.gui.files.GridPositioner>
     slots_fault: Option<str>
+    /// What the counters of a column stand in, copied once: columns are laid out in every picture of a drag.
+    grid: Option<content.gui.native.Grid>
     /// Of divisions, guns and ships.
     offsets: [[i32; 2]; 3]
     offset_faults: Vec<Option<str>>
@@ -370,7 +372,7 @@ priv fn not_drawn(window: str, path: str, why: str) -> str { "$window is not dra
 
 /// Once for each size of the picture. It takes memory.
 fn ColumnFrame.read<P: map.gui.files.Pictures>(given: map.gui.files.Given<P>, viewport: [i32; 2], mut walk: map.gui.files.Walk) -> ColumnFrame needs { sys.maths.C } {
-    let out = ColumnFrame { viewport, fault: .None, holder: .None, slots: .None, slots_fault: .None, offsets: [[0, 0], [0, 0], [0, 0]], offset_faults: [.None, .None, .None], navy_size: [0.0f32, 0.0f32], navy_fault: .None, notes: [] }
+    let out = ColumnFrame { viewport, fault: .None, holder: .None, slots: .None, slots_fault: .None, grid: .None, offsets: [[0, 0], [0, 0], [0, 0]], offset_faults: [.None, .None, .None], navy_size: [0.0f32, 0.0f32], navy_fault: .None, notes: [] }
     let guis = given.interface.guis()
     let names: [str; 3] = [LAND_WINDOW, GUN_WINDOW, map.gui.files.NAVY_WINDOW]
     for at in 0u64..3 {
@@ -432,6 +434,7 @@ priv fn ColumnFrame.lay_holder<P: map.gui.files.Pictures>(mut out: ColumnFrame, 
     }
     for note in layout.diagnostics { out.notes.push(map.gui.files.Diagnostic { path: note.path.clone(), kind: note.kind, detail: note.detail.clone() }) }
     if element.grid() is .Some(grid) {
+        out.grid = .Some(grid.to_owned())
         let slots = try map.gui.files.GridPositioner.new(grid, holder.content, holder.position, element.path)
         match slots {
             .Ok(own) => out.slots = .Some(own)

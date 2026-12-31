@@ -3,7 +3,7 @@
 namespace recorder.tools
 
 priv fn started_with(args: [str], folders: sys.process.Folders) -> u8 needs { recorder.session.Helping } {
-    if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..]) }
+    if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..], { _ => () }) }
     if (try record_output(args, folders)) is .Ok(.None) { return 2 }
     if (try command(args, "", "0.2", folders)) is .Err(refused) {
         std.sys.Stdio.eprintln(refused.why)

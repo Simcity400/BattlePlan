@@ -5,6 +5,7 @@
  "stack": "navy",
  "steps": [
   {"fresh": "page"},
+  {"settings": "$(changed(defaults.settings, 'labs', {'naval_simulator': True}))"},
   {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Add To Compare", "frames": 6000}}, "settle",
             {"press": "Find Best Fleet"}, 2, {"fill": ["Fleets To Try", "10000"]}, 2, {"press": "Start Search"},
             {"until": {"label": "Use Fleet 1", "frames": 6000}}, {"snapshot": "running"},

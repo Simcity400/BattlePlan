@@ -40,8 +40,10 @@ pub struct ConvoyHistory {
     priv totals: Map<LossKey, Vec<ConvoyTotal>>
     priv buckets: Map<(LossKey, i32, u64), i32>
     changes: Vec<i32>
+    /// Whose count moved in which hour: the hour and the slot, by hour.
+    whose: Vec<(i32, u32)>
 }
-pub fn ConvoyHistory.new() -> ConvoyHistory { ConvoyHistory { rows: [], totals: Map.new(), buckets: Map.new(), changes: [] } }
+pub fn ConvoyHistory.new() -> ConvoyHistory { ConvoyHistory { rows: [], totals: Map.new(), buckets: Map.new(), changes: [], whose: [] } }
 pub fn ConvoyHistory.read(mut history: ConvoyHistory, found: Option<view NavalCounts>) {
     if found is .Some(counts) { for row in counts.convoys { history.note(row) } }
 }
@@ -68,6 +70,7 @@ priv fn ConvoyHistory.note(mut history: ConvoyHistory, row: ConvoyReading) {
     history.totals.push_entry(key, total)
     history.rows.push(row)
     if history.changes.is_empty() || history.changes[history.changes.len() - 1] != row.hour { history.changes.push(row.hour) }
+    history.whose.push((row.hour, (row.holder >> 32).to_u32()))
 }
 fn ConvoyHistory.count(history: ConvoyHistory, key: LossKey, hour: i32, period: Period) -> Option<i64> {
     let .Some(totals) = history.totals.get_view(key) else { return .None }

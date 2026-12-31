@@ -189,7 +189,8 @@ test "a launch brings the window to the front while the app finishes its last sa
                 inbox.close()
             }
             let (yes, no) = (sys.json.text(game.json.object([("arrived", game.json.of_bool(true))])), sys.json.text(game.json.object([("refused", game.json.of_text(app.agent.instance.CLOSING))])))
-            assert answers == ["staying $yes", "finishing $no", "asking $no", "asking $no"]
+            let pending = sys.json.text(game.json.object([("refused", game.json.of_text(app.agent.instance.CLOSING)), ("waitingForAnswer", game.json.of_bool(true))]))
+            assert answers == ["staying $yes", "finishing $no", "asking $pending", "asking $pending"]
             for words in fronts { assert words == ["front"] }
         } }
         sent.release()

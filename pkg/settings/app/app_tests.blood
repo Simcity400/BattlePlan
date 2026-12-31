@@ -57,9 +57,14 @@ test "an offline check retries after two minutes and a successful check waits on
 }
 
 priv fn started() -> App { started_in(settings.choices.Folders.none()) }
-priv fn started_in(session: settings.choices.Folders) -> App {
+priv fn with_simulator() -> settings.choices.Settings {
+    let own = settings.choices.Settings.new()
+    own.set_lab(settings.choices.NAVAL_SIMULATOR, true)
+    own
+}
+priv fn started_in(session: settings.choices.Folders, saved: settings.machine.Restored<settings.choices.Settings> = .Missing) -> App {
     let (app, _) = App.new(Start {
-        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: session.clone(),
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: saved.clone(), notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: session.clone(),
         set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
     })
     app
@@ -326,6 +331,35 @@ test "live recording: a save is no jump, neither for whoever stands at the last 
     }
 }
 
+test "a compared campaign keeps its detail windows through a save, until the history goes" {
+    let app = beside_game()?
+    let role = settings.campaigns.Role { number: 1 }
+    let .Some(shown) = app.campaigns().shown() else { assert false; return }
+    let other = shown.recording.to_owned()
+    other.id.text = "second"
+    other.path = settings.paths.Path.of("C:/b")
+    let opening = app.step(.Load(other.path.clone()))?
+    let .Some(place) = opening.find_index({ effect => effect is .Campaign(_, .Open { .. }) }) else { assert false; return }
+    let .Campaign(_, .Open { token: first, .. }) = opening[place] else { assert false; return }
+    let _ = app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token: first, recording: other.clone() })))?
+    let .Some(second) = app.campaigns().shown_in(role) else { assert false; return }
+    let bound = settings.details.Shown.of(second)
+    bound.other = .Some(role)
+    let _ = app.step(.Details(.Open(settings.details.Opening {
+        endpoint: "battle", subject: "one", title: "Battle", from: .Map, source: .None, size: (300.0f32, 200.0f32), fit: .Centred
+        shown: bound, hour: 5, stamp: 0, parent: .None, pauses: true, clock: .Fixed
+    })))?
+    let .Some(before) = app.details().top() else { assert false; return }
+    let id = before.id
+    let effects = app.step(.Campaign(role, .Superseded { revision: "v1", hour: .None }))?
+    let .Campaign(_, .Follow { token, .. }) = effects[0] else { assert false; return }
+    other.revision = "v2"
+    let _ = app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: other })))?
+    assert app.details().window(id) is .Some(after) && after.shown.revision == "v2" && after.shown.other == .Some(role) && after.hour == 5
+    let _ = app.step(.Campaign(role, .Close))?
+    assert app.details().windows().is_empty()
+}
+
 test "live recording: a save leaves the map that is open as it is" {
     let app = beside_game()?
     let role = settings.campaigns.Role { number: 0 }
@@ -350,6 +384,106 @@ test "live recording: a resumed session replaces its parent's tip and keeps the 
     more.branches[0].joins = [settings.campaigns.Join { segment: "2", at: 110, parent: "1", evidence: .Confirmed, choices: [] }]
     app.new_save(more)?
     assert app.sample() is .Some(sample) && sample.branch == 2 && sample.hour() == 75
+}
+
+test "live recording: a drag stays under the pointer when a resumed session takes the place of its history" {
+    let app = beside_game()?
+    let _ = app.step(.Playback(.ScrubBegin(45.0)))?
+    let .Some(shown) = app.campaigns().shown() else { assert false; return }
+    let more = shown.recording.to_owned()
+    more.revision = "v2"
+    more.branches[0].id = 2
+    more.branches[0].extent.last = 121
+    more.branches[0].joins = [settings.campaigns.Join { segment: "2", at: 101, parent: "1", evidence: .Confirmed, choices: [] }]
+    app.new_save(more)?
+    assert app.sample() is .Some(sample) && sample.branch == 2 && sample.hour() == 45
+    let _ = app.step(.Playback(.ScrubMove(34.0)))?
+    let _ = app.step(.Playback(.ScrubEnd))?
+    assert app.sample() is .Some(sample) && sample.hour() == 34
+}
+
+test "live recording: a cut to or before the hour being viewed does not start following until the user seeks to the end" {
+    let app = beside_game()?
+    let _ = app.step(.Playback(.Seek(45)))?
+    let .Some(shown) = app.campaigns().shown() else { assert false; return }
+    let more = shown.recording.to_owned()
+    for (revision, last) in [("v2", 45), ("v3", 80)] {
+        more.revision = revision.clone()
+        more.branches[0].extent.last = last
+        app.new_save(more)?
+        assert app.sample() is .Some(sample) && sample.hour() == 45
+    }
+    // The hour at the start of the read still exists. While the save opens the user moves past its end.
+    let role = settings.campaigns.Role { number: 0 }
+    let effects = app.step(.Campaign(role, .Superseded { revision: "v3", hour: .None }))?
+    let .Campaign(_, .Follow { token, .. }) = effects[0] else { assert false; return }
+    let _ = app.step(.Playback(.Seek(70)))?
+    more.revision = "v4"
+    more.branches[0].extent.last = 60
+    let _ = app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: more.clone() })))?
+    assert app.sample() is .Some(sample) && sample.hour() == 60
+    more.revision = "v5"
+    more.branches[0].extent.last = 101
+    app.new_save(more)?
+    assert app.sample() is .Some(sample) && sample.hour() == 60
+    let _ = app.step(.Playback(.Seek(101)))?
+    more.revision = "v6"
+    more.branches[0].extent.last = 130
+    app.new_save(more)?
+    assert app.sample() is .Some(sample) && sample.hour() == 130
+}
+
+test "live recording: a save follows the chosen hour while the previous picture is on screen" {
+    for latest in [true, false] {
+        let app = beside_game()?
+        let .Some(shown) = app.campaigns().shown() else { assert false; return }
+        let more = shown.recording.to_owned()
+        let last = more.branches[0].extent.last
+        if latest { let _ = app.step(.Playback(.Seek(45)))? }
+        let picture = app.hand()
+        let _ = app.step(.Playback(.Seek(if latest { last } else { 45 })))?
+        app.stand_at(picture)
+        more.revision = "v2"
+        more.branches[0].extent.last = 130
+        app.new_save(more)?
+        app.stand_at(.None)
+        assert app.hand() is .Some(sample) && sample.hour() == (if latest { 130 } else { 45 })
+    }
+}
+
+test "live recording: a drag held across a cut releases at the new end without following the next save" {
+    for dwell in [false, true] {
+        let app = beside_game()?
+        let _ = app.step(.Playback(.Seek(45)))?
+        let picture = app.hand()
+        let .Some(shown) = app.campaigns().shown() else { assert false; return }
+        let more = shown.recording.to_owned()
+        let role = settings.campaigns.Role { number: 0 }
+        let effects = app.step(.Campaign(role, .Superseded { revision: "v1", hour: .None }))?
+        let .Campaign(_, .Follow { token, .. }) = effects[0] else { assert false; return }
+        let _ = app.step(.Playback(.ScrubBegin(70.0)))?
+        if dwell { let _ = app.step(.Playback(.Tick(0.2)))? }
+        more.revision = "v2"
+        more.branches[0].extent.last = 60
+        let _ = app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: more.clone() })))?
+        assert app.sample() is .Some(sample) && sample.hour() == 60
+        if dwell { let _ = app.step(.Tick(0.2))? }
+        // The last complete picture can still be at 45 when the user lets go.
+        if !dwell { app.stand_at(picture) }
+        let _ = app.step(.Playback(.ScrubEnd))?
+        app.stand_at(.None)
+        assert app.sample() is .Some(sample) && sample.hour() == 60
+        more.revision = "v3"
+        more.branches[0].extent.last = 101
+        app.new_save(more)?
+        assert app.sample() is .Some(sample) && sample.hour() == 60
+        let _ = app.step(.Playback(.ScrubBegin(101.0)))?
+        let _ = app.step(.Playback(.ScrubEnd))?
+        more.revision = "v4"
+        more.branches[0].extent.last = 130
+        app.new_save(more)?
+        assert app.sample() is .Some(sample) && sample.hour() == 130
+    }
 }
 
 test "live recording: a change of name can arrive while the keeper is updating notices" {
@@ -501,7 +635,7 @@ test "a window may go before anybody has looked exactly when closing asks nothin
 }
 test "a simulator save on close retries a startup lock and leaves on the reply" {
     let (app, _) = App.new(Start {
-        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Unreadable(.Unavailable("locked")),
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Read(with_simulator()), notes: .Missing, simulator: .Unreadable(.Unavailable("locked")),
         updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(),
         paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
     })
@@ -543,8 +677,45 @@ test "at the smallest scale the shortcut changes nothing, not even a save that f
     assert effects.len() == 1 && effects[0] is .Input(own_effect) && own_effect is .Shortcut(action) && action is .InterfaceSmaller
     assert app.settings().kind() == "failed"
 }
-test "the simulator reads the game's ships when the user comes to it" {
+test "before opting in neither a link, a shared code nor the page keys enter the simulator" {
     let app = started()
+    let why = "The Naval Battle Simulator is off. Turn it on in Settings, Labs."
+    for event in [AppEvent.Go(.Simulator), AppEvent.Simulator(.Import("x")), AppEvent.Simulator(.Run)] {
+        assert (try app.step(event)) == .Err(settings.machine.refused(why))
+        assert app.page() == .Map
+    }
+    assert turned(mut app, .PageDown)? == .Analytics
+    assert turned(mut app, .PageUp)? == .Map
+}
+test "switching off cancels a read even if the user switches back on before the reply" {
+    let app = started()
+    let first = app.step(.Settings(with_simulator()))?
+    let .ReadBattles(old) = first[first.len() - 1] else { assert false; return }
+    assert app.step(.Go(.Simulator))?.is_empty()
+    let _ = app.step(.Go(.Settings(.Labs)))?
+    let off = app.step(.Settings(settings.choices.Settings.new()))?
+    assert off.any({ effect => effect is .CloseSimulator(_) })
+    assert app.page() == .Map && app.location() == .Settings(.Labs) && app.battles().is_none()
+    let on = app.step(.Settings(with_simulator()))?
+    let .ReadBattles(fresh) = on[on.len() - 1] else { assert false; return }
+    assert (try app.read_battles(old, .Unreadable(.Unavailable("old")))) is .Err(.Stale)
+    let _ = app.step(.Go(.Simulator))?
+    assert app.read_battles(fresh, .Missing)?.any({ effect => effect is .Simulator(.Read { .. }) })
+}
+test "a save in flight keeps its setup through a toggle, then lets go of it when written while off" {
+    let app = started_in(settings.choices.Folders.none(), .Read(with_simulator()))
+    let _ = app.step(.Simulator(.Save("My battle")))?
+    let .Some(token) = app.simulator().shelf().awaited() else { assert false; return }
+    let _ = app.step(.Settings(settings.choices.Settings.new()))?
+    let again = app.step(.Settings(with_simulator()))?
+    assert !again.any({ effect => effect is .ReadBattles(_) })
+    assert app.simulator().shelf().value().saved.len() == 1
+    let _ = app.step(.Settings(settings.choices.Settings.new()))?
+    let _ = app.step(.Simulator(.Write(.Written(token))))?
+    assert app.battles().is_none()
+}
+test "the simulator reads the game's ships when the user comes to it" {
+    let app = started_in(settings.choices.Folders.none(), .Read(with_simulator()))
     let first = settings.machine.Token { number: 1 }
     assert app.step(event("{\"Go\":\"Simulator\"}"))? == [AppEffect.Simulator(.Read { token: first, recording: .None })]
     assert app.step(.Width(900))?.is_empty() && app.map_place().is_none()
@@ -558,7 +729,7 @@ priv fn turned(mut app: App, key: settings.keys.Key) -> Location fails { setting
     app.location()
 }
 test "the page keys go from the map over the simulator to the pages and round" {
-    let app = started()
+    let app = started_in(settings.choices.Folders.none(), .Read(with_simulator()))
     assert turned(mut app, .PageDown)? == .Simulator
     // The first page is shown already, so only the place changes.
     assert turned(mut app, .PageDown)? == .Analytics
@@ -570,7 +741,7 @@ test "the page keys go from the map over the simulator to the pages and round" {
     assert turned(mut app, .PageDown)? == .Map
 }
 test "a share code changes nothing before it is unpacked" {
-    let app = started()
+    let app = started_in(settings.choices.Folders.none(), .Read(with_simulator()))
     assert (try app.step(.Simulator(.Run))) is .Err(.Refused { .. })
     let changes = app.changes()
     assert app.step(.Simulator(.Import("x")))? == [AppEffect.Simulator(.Unpack("x"))]
@@ -582,7 +753,7 @@ test "a share code changes nothing before it is unpacked" {
     assert app.notices().shown().is_empty() && app.simulator().setup().sides[0].radar == 1
 }
 test "while the app closes only answers reach the simulator" {
-    let app = started()
+    let app = started_in(settings.choices.Folders.none(), .Read(with_simulator()))
     let _ = app.step(event("{\"MapChoice\":{\"Fog\":false}}"))?
     let _ = app.step(.Leave(.Close))?
     assert (try app.step(.Simulator(.Import("x")))) is .Err(.Refused { why }) && why == LEAVING_NOW
@@ -717,7 +888,7 @@ test "typing is true while the map's search field or another focused text surfac
 }
 
 test "a branch switch retires an in-flight fleet list and ignores both its fleets and its failure" {
-    let app = started()
+    let app = started_in(settings.choices.Folders.none(), .Read(with_simulator()))
     let _ = app.step(.Load(settings.paths.Path.of("C:/a")))?
     app.is_there(with_histories("same", 2))?
     let _ = app.step(.Go(.Simulator))?
@@ -770,4 +941,23 @@ test "71: App.reframe_export keeps live projection_scale while explicit Export R
     assert app.export().configuring() is .Some(dragged) && dragged.job.framed.projection_scale == .Some(607.0f32 / 1080.0f32)
     let _ = app.step(.Export(.Refix(settings.map.Place { x: 32.0f32, z: 32.0f32, height: 120.0f32 })))?
     assert app.export().configuring() is .Some(explicit) && explicit.job.framed.projection_scale is .None
+}
+
+test "whoever flies in the map's own window looks around with the pointer, whatever the main window does with its keyboard" {
+    let app = started()
+    let _ = app.step(.Load(settings.paths.Path.of("C:/a")))?
+    app.is_there(with_histories("same", 1))?
+    let .Some(token) = app.map().awaited() else { assert false; return }
+    let _ = app.step(.Map(.Page, .Created(settings.map.Answer { token })))?
+    let grab: AppEvent = .Input(.Grab(Grabbed { surface: .Map(1), on: true }))
+    let on_page = try app.step(grab)
+    let _ = app.step(.PopOut(.Open))?
+    let .Some(opening) = app.popout().awaited() else { assert false; return }
+    let _ = app.step(.PopOut(.Made(settings.map.Answer { token: opening })))?
+    let effects = app.step(grab)?
+    let app_holds = app.input().grab() == .Some(.Map(1))
+    let _ = app.step(.Input(.Focus(.Text(.Search))))?
+    let stays = app.input().grab() == .Some(.Map(1))
+    let _ = app.step(.PopOut(.Close))?
+    assert on_page is .Err(_) && !effects.is_empty() && app_holds && stays && app.input().grab() is .None
 }

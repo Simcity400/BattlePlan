@@ -181,6 +181,7 @@ fn role_name(role: window.access.Role) -> str {
         .Canvas => "Canvas"
         .Splitter => "Splitter"
         .ScrollBar => "ScrollBar"
+        .Note => "Note"
         .ScrollView => "ScrollView"
         .ColorWell => "ColorWell"
         .GenericContainer => "GenericContainer"

@@ -137,8 +137,10 @@ pub struct WindowViews {
     pub dossier_columns: DossierColumns
     pub designers_unlocked_only: bool
     @game.json.Serde(leave_out: true) pub designs: Vec<CustomDesign>
+    /// Portable equipment designs, identified by script names across all recordings.
+    @game.json.Serde(leave_out: true) pub presets: Vec<game.presets.Folder>
 }
-pub fn WindowViews.usual() -> WindowViews { WindowViews { battle: BattleView.new(), dossier_columns: .One, designers_unlocked_only: true, designs: [] } }
+pub fn WindowViews.usual() -> WindowViews { WindowViews { battle: BattleView.new(), dossier_columns: .One, designers_unlocked_only: true, designs: [], presets: [] } }
 
 @derive(Copy, Eq, game.json.Serde)
 pub enum CatalogueLook { List, Gallery }
@@ -168,12 +170,16 @@ pub struct Settings {
     pub export_backend: ExportBackend
     @game.json.Serde(default: true) pub catalogue: CatalogueView
     @game.json.Serde(default: true) pub show_hidden: bool
+    @game.json.Serde(default: true) pub labs: std.BTreeMap<str, bool>
+    @game.json.Serde(default: true, leave_out: true) pub labs_warning_accepted: bool
     @game.json.Serde(default: true) pub windows: WindowViews
     @game.json.Serde(default: true, leave_out: true) pub widgets: settings.widgets.WidgetDefaults
     /// Chords by the id of the action.
     @game.json.Serde(default: true, leave_out: true) pub keys: std.BTreeMap<str, Vec<settings.keys.Chord>>
     /// Entries that can't be read are dropped, the others stay.
     @game.json.Serde(default: true, leave_out: true) pub exports: settings.export.Exports
+    /// How many bytes of a recording the last upgrade did in a second, for the next estimate.
+    @game.json.Serde(default: true, leave_out: true) pub upgrade_speed: Option<u64> = .None
 }
 pub const DEFAULT_THEME: str = "battleplan"
 pub const SIDEBAR_WIDTH_LEAST: u16 = 200
@@ -183,7 +189,7 @@ pub fn Settings.new() -> Settings {
         appearance: Appearance.usual(), typography: settings.look.Typography.usual(), sidebar_icons: std.BTreeMap.new(), widget_icons: std.BTreeMap.new(), themes: [], backdrops: [],
         sidebar: Sidebar { shown: true, width: 232 }, folders: Folders.none(), review_folders: false, map: MapSettings.usual(), channel: .Stable, export_backend: .Auto,
         catalogue: CatalogueView { look: .List, columns: .Two }, show_hidden: false, windows: WindowViews.usual(), widgets: settings.widgets.WidgetDefaults {}, keys: std.BTreeMap.new(),
-        exports: settings.export.Exports.new(),
+        exports: settings.export.Exports.new(), labs: std.BTreeMap.new(), labs_warning_accepted: false,
     }
 }
 
@@ -271,7 +277,7 @@ impl settings.machine.Document for Settings {
         check_icons("sidebar", x.sidebar_icons)?
         check_icons("widget", x.widget_icons)?
     }
-    fn lists() -> Vec<str> { ["sidebar_icons", "widget_icons", "themes", "backdrops", "keys", "windows.designs"] }
+    fn lists() -> Vec<str> { ["sidebar_icons", "widget_icons", "themes", "backdrops", "keys", "windows.designs", "windows.presets"] }
     fn mend(mut x: Settings) { if settings.look.built_in(x.appearance.theme).is_none() && !x.themes.any({ theme => theme.id == x.appearance.theme }) { x.appearance.theme = DEFAULT_THEME } }
 }
 

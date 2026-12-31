@@ -13,6 +13,7 @@ enum Act {
     /// Another section, found by the search: its row glows.
     Find(u64)
     Flag(Flag)
+    DismissLabs
     Pick(PickOf)
     /// A default of the widgets that is on or off: the place among its values that it goes to.
     Default(settings.widgets.Key, u64)
@@ -34,7 +35,7 @@ enum Act {
 }
 /// A setting that is on or off.
 @derive(Copy, Eq)
-enum Flag { SmoothNumbers, WordWrap, Vsync, Diagnostics, Muted, ShowHidden, UnlockedOnly }
+enum Flag { SmoothNumbers, WordWrap, Vsync, Diagnostics, Muted, ShowHidden, UnlockedOnly, Lab(u64) }
 fn Flag.of(flag: Flag, s: settings.choices.Settings) -> bool {
     match flag {
         .SmoothNumbers => s.appearance.smooth_numbers
@@ -44,6 +45,7 @@ fn Flag.of(flag: Flag, s: settings.choices.Settings) -> bool {
         .Muted => s.map.muted
         .ShowHidden => s.show_hidden
         .UnlockedOnly => s.windows.designers_unlocked_only
+        .Lab(at) => s.enabled(settings.choices.LABS[at].key)
     }
 }
 priv fn Flag.flip(flag: Flag, mut s: settings.choices.Settings) {
@@ -55,6 +57,10 @@ priv fn Flag.flip(flag: Flag, mut s: settings.choices.Settings) {
         .Muted => s.map.muted = !s.map.muted
         .ShowHidden => s.show_hidden = !s.show_hidden
         .UnlockedOnly => s.windows.designers_unlocked_only = !s.windows.designers_unlocked_only
+        .Lab(at) => {
+            let enabled = !flag.of(s)
+            s.set_lab(settings.choices.LABS[at].key, enabled)
+        }
     }
 }
 /// A setting that is one of several.
@@ -208,10 +214,17 @@ fn all_entries() -> Vec<Entry> {
     let out = [entry(own.0, own.1, own.2, own.3) for own in LISTED]
     for own in QUALITY_SWITCHES { out.push(entry(own.1, GRAPHICS, own.1, "Quality")) }
     for group in LAYER_GROUPS { for layer in group.layers { out.push(entry(layer.label, LAYERS, layer.label, group.title)) } }
-    for group in LAYER_GROUPS { for layer in group.layers { for part in layer.parts { out.push(entry(part.1, LAYERS, part.1, layer.label)) } } }
+    for group in LAYER_GROUPS { for layer in group.layers { for part in layer.parts {
+        if part.0 == .NavalReports {
+            out.push(entry(part.1, LAYERS, part.1, "${layer.label} Reports Port Strikes Convoy Raids"))
+        } else {
+            out.push(entry(part.1, LAYERS, part.1, layer.label))
+        }
+    } } }
     for part in AIR_MISSIONS { out.push(entry(part.1, LAYERS, part.1, AIR_MISSIONS_TITLE)) }
     for own in SOUNDS { out.push(entry(own.1, SOUND, own.1, "Sound Audio")) }
     for action in settings.keys.actions() { out.push(entry(action.id(), .KeyBindings, action.label(), action.section().label())) }
+    for feature in settings.choices.LABS { out.push(entry("labs.${feature.key}", .Labs, feature.name, "experimental ${feature.description}")) }
     out
 }
 /// How well it fits, 0 for best: the title begins so, holds all words, does so with its keywords, or with the names of its page. Nothing if it doesn't.
@@ -266,7 +279,7 @@ priv fn place_in(title: str, lower: str, words: str) -> Option<(u64, u64)> {
 
 // The left side.
 
-priv const SECTIONS: [(settings.app.Section, draw.icons.Icon); 6] = [(.Folders, .Folder), (.Appearance, .Palette), (.Map(.Graphics), .Map), (.Widgets, .Grid), (.KeyBindings, .Keyboard), (.About, .Info)]
+priv const SECTIONS: [(settings.app.Section, draw.icons.Icon); 7] = [(.Folders, .Folder), (.Appearance, .Palette), (.Map(.Graphics), .Map), (.Widgets, .Grid), (.KeyBindings, .Keyboard), (.Labs, .Flask), (.About, .Info)]
 priv const MAP_PAGES: [settings.app.MapPage; 4] = [.Graphics, .Layers, .Sound, .VisualMods]
 priv fn is_same(a: settings.app.Section, b: settings.app.Section) -> bool { a == b || (a is .Map(_) && b is .Map(_)) }
 priv fn go_to(section: settings.app.Section) -> Act { .Do(app_wish(.Go(.Settings(section)))) }
@@ -412,7 +425,7 @@ fn SettingsDialog.stamp(own: SettingsDialog, given: Given, at: settings.app.Sect
         }
         // The pill of a default is held while its menu is open.
         .Widgets => d.text(if own.overrides.key is .Some(key) { key.id() } else { "" })
-        .Folders => {}
+        .Folders | .Labs => {}
     }
     d.stamp()
 }
@@ -462,8 +475,25 @@ fn SettingsDialog.page(mut own: SettingsDialog, mut m: app.menus.Menu, given: Gi
                 .Map(page) => own.map_page(mut m, given, page, room)
                 .Widgets => own.widgets(mut m, given, room.rows)
                 .KeyBindings => own.keys_page(mut m, given)
+                .Labs => own.labs(mut m, given)
                 .About => own.about(mut m, given)
             }
+        }
+    }
+}
+
+priv fn SettingsDialog.labs(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given) needs { draw.text.Measure } {
+    if !given.app.settings().value().labs_warning_accepted {
+        let key = own_key("labs warning")
+        m.warning(key, "Things here can break, change and disappear at any point", false, .None, .Some("These are EXPERIMENTAL features."), true)
+        own.acts.on(app.menus.dismiss_key(key), .DismissLabs)
+        m.space(m.kit.c.settings_block_gap)
+    }
+    group(mut m) { mut m =>
+        for at in 0..settings.choices.LABS.len() {
+            let feature = settings.choices.LABS[at]
+            let id = "labs.${feature.key}"
+            own.line(mut m, id, at == 0, feature.name, .Some(feature.description.clone()), { mut own, mut m => own.flag(mut m, given, id, .Lab(at), feature.name) })
         }
     }
 }
@@ -706,6 +736,7 @@ fn SettingsDialog.take(mut own: SettingsDialog, move act: Act, one: app.menus.He
         .Do(wish) => if is_pressed { wishes.push(move wish) }
         .Find(at) => if is_pressed { own.lead_to(at, mut s, now, mut wishes) }
         .Flag(flag) => if is_pressed { wishes.push(app_wish(app.bars.with_settings(state, { mut next => flag.flip(mut next) }))) }
+        .DismissLabs => if is_pressed { wishes.push(app_wish(app.bars.with_settings(state, { mut next => next.labs_warning_accepted = true }))) }
         .Pick(of) => if one is .Chose { at, .. } { if picked(of, at, given) is .Some(event) { wishes.push(app_wish(event)) } }
         .Default(key, at) => if is_pressed { if picked(.Widget(key), at, given) is .Some(event) { wishes.push(app_wish(event)) } }
         // Escape takes back what was typed. Only the place of FFmpeg counts all the same, as in the Rust app.

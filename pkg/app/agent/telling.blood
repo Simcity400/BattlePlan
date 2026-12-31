@@ -22,6 +22,7 @@ priv fn section_name(section: settings.app.Section) -> str {
         .Map(_) => "map"
         .Widgets => "widgets"
         .KeyBindings => "key-bindings"
+        .Labs => "labs"
         .About => "about"
     }
 }

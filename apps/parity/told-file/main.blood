@@ -1,0 +1,70 @@
+/// `parity_told_file COPY GAME USER CACHE [plain|BYTES]`: with BYTES the file gets no plain steps beyond that length; with `plain` first puts in the steps of charts that rest on no file, as the recorder does, so that what comes then is this alone; adds the sections and tries it once more, when nothing may be lacking. It asks as the app does at an opening, with the comparison of the files put off. Fails when anything else comes of it.
+namespace parity_told_file
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() < 4 {
+        std.sys.Stdio.eprintln("usage: COPY GAME USER CACHE [plain|BYTES]")
+        return 2
+    }
+    let is_right = true
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.heap.Native, sys.places.Native, sys.opened.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, std.Unsafe } {
+        if args.len() > 4 && args[4] == "plain" {
+            let put = try plain_steps(args[0])
+            match put {
+                .Ok(bytes) => std.sys.Stdio.eprintln("$bytes bytes with the plain steps")
+                .Err(refused) => std.sys.Stdio.eprintln(refused.why)
+            }
+        }
+        let shades = shade.Store.open(.Some("${args[3]}/shaders"))
+        let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), program: "parity", compares_later: true, ..content.layers.ResolveOptions.default() }
+        let (quit, stop) = (content.layers.Stop.new(), record.write.Stop.new())
+        let most = limit_in(args)
+        for turn in 0..2u64 {
+            let began = std.perf.now_ns()
+            let done = past.tell(args[0], places, shades, past.Stops { files: quit, hours: stop }, most)
+            let told = match done {
+                .Added { runs, logs } => {
+                    is_right = is_right && turn == 0
+                    "added for $runs runs, $logs logs of steps"
+                }
+                .Nothing => {
+                    is_right = is_right && turn == 1
+                    "nothing is lacking"
+                }
+                .Stopped(_) => {
+                    is_right = false
+                    "stopped"
+                }
+                .Refused(why) => {
+                    is_right = false
+                    "refused: $why"
+                }
+            }
+            std.sys.Stdio.eprintln("$told, ${(std.perf.now_ns() - began) / 1_000_000} ms")
+        }
+        shades.close()
+    }
+    if is_right { 0 } else { 1 }
+}
+
+priv struct NotPut { why: str }
+priv fn plain_steps(path: str) -> u64 needs { publish.Outside, record.file.Reading } fails { NotPut } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail NotPut { why: why.text() } }
+    defer on.close()
+    let bytes = on.container.length
+    for run in on.runs {
+        let tables = provide { facts.kit.NoContent } { facts.all.step_tables(on, run, [], record.write.Stop.new()) catch { why => fail NotPut { why: why.text() } } }
+        if tables.is_empty() { continue }
+        let revised = publish.live.revise(path, publish.live.Added { found: tables, keeps_date: true, ..publish.live.Added.nothing() }) catch { why => fail NotPut { why: why.text() } }
+        bytes = revised.revision.length
+    }
+    bytes
+}
+priv fn limit_in(args: [str]) -> Option<u64> {
+    if args.len() < 5 || args[4] == "plain" { return .None }
+    let bytes = std.num.parse_u64(args[4]) ?? 0
+    .Some(bytes)
+}

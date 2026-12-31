@@ -21,7 +21,7 @@ apps/parity/Z4/effects_tests.blood redundant_self_copy 4
 apps/parity/Z4/ordered_tests.blood redundant_self_copy 37
 apps/parity/Z4/seam_tests.blood redundant_self_copy 4
 apps/parity/Z4/shared_tests.blood clone_in_loop 1
-apps/parity/Z4/shared_tests.blood redundant_self_copy 52
+apps/parity/Z4/shared_tests.blood redundant_self_copy 50
 apps/parity/Z4/starts_tests.blood redundant_self_copy 5
 apps/parity/Z4/war_tests.blood redundant_self_copy 6
 apps/parity/Z4/words.blood silent_catch 1
@@ -48,7 +48,6 @@ apps/parity/sim-joined/main.blood silent_catch 2
 apps/parity/spain/stops.blood clone_in_loop 1
 pkg/agent/channel/host_tests.blood sleep_in_test 2
 pkg/app/agent/agent.blood silent_catch 1
-pkg/app/agent/seen/seen_tests.blood unused_closure_param 3
 pkg/app/bars/turns_tests.blood unused_closure_param 1
 pkg/app/data/opening.blood silent_catch 3
 pkg/app/details/battle_drawn_tests.blood conditional_assert 4
@@ -59,7 +58,7 @@ pkg/app/details/career_tests.blood conditional_assert 5
 pkg/app/details/examples_tests.blood assertless_test 1
 pkg/app/details/facts_tests.blood conditional_assert 4
 pkg/app/details/fading_tests.blood conditional_assert 1
-pkg/app/details/game_turn_tests.blood conditional_assert 3
+pkg/app/details/game_turn_tests.blood conditional_assert 2
 pkg/app/details/game_turn_tests.blood needless_clone 1
 pkg/app/details/games/made.blood redundant_self_copy 1
 pkg/app/details/games/state.blood is_and_fallthrough 1
@@ -102,7 +101,6 @@ pkg/app/turn/closing.blood is_and_fallthrough 1
 pkg/app/turn/drawing.blood unused_closure_param 2
 pkg/app/turn/films.blood silent_catch 1
 pkg/app/turn/hearing.blood is_and_fallthrough 1
-pkg/app/turn/keeper_tests.blood needless_clone 1
 pkg/app/turn/keeping.blood empty_catch_swallow 2
 pkg/app/turn/keeping_tests.blood sleep_in_test 1
 pkg/app/turn/live.blood is_and_fallthrough 1
@@ -121,7 +119,7 @@ pkg/campaign/content/looks.blood silent_catch 1
 pkg/campaign/content/orders.blood silent_catch 1
 pkg/campaign/content/reading.blood silent_catch 1
 pkg/campaign/content/telling_tests.blood conditional_assert 1
-pkg/campaign/making/crew_tests.blood sleep_in_test 3
+pkg/campaign/making/crew_tests.blood sleep_in_test 1
 pkg/campaign/navies/conditions.blood silent_catch 1
 pkg/campaign/navies/course.blood silent_catch 1
 pkg/campaign/navies/lending_tests.blood silent_catch 2
@@ -132,7 +130,6 @@ pkg/campaign/open/making.blood silent_catch 1
 pkg/campaign/open/newest_first_tests.blood conditional_assert 3
 pkg/campaign/open/one_battle_tests.blood conditional_assert 2
 pkg/campaign/open/opening.blood silent_catch 2
-pkg/campaign/open/opening_tests.blood redundant_self_copy 6
 pkg/campaign/open/remembered.blood silent_catch 1
 pkg/collector/capture/capture.blood silent_catch 2
 pkg/collector/capture/capture_tests.blood assertless_test 1
@@ -152,7 +149,6 @@ pkg/collector/sorties/patrols/patrols.blood empty_catch_swallow 1
 pkg/collector/spool/alone.blood silent_catch 2
 pkg/collector/spool/spool.blood silent_catch 1
 pkg/content/graphics/equipment_graphics.blood redundant_self_copy 2
-pkg/content/kept/packed.blood silent_catch 1
 pkg/content/layers/comparing_tests.blood needless_clone 1
 pkg/content/layers/definitions_tests.blood clone_in_loop 6
 pkg/content/layers/pieces.blood unsafe_text_push_byte 1
@@ -160,7 +156,6 @@ pkg/content/layers/stack_order_tests.blood clone_in_loop 1
 pkg/content/layers/trail.blood redundant_self_copy 1
 pkg/content/politics/changed_tests.blood clone_in_loop 2
 pkg/content/politics/politics_tests.blood clone_in_loop 4
-pkg/content/texts/scripted_localisation.blood silent_catch 1
 pkg/dash/page/inspect.blood clone_in_loop 2
 pkg/dash/page/page_tests.blood conditional_assert 1
 pkg/dash/page/playing.blood redundant_self_copy 2
@@ -257,7 +252,6 @@ pkg/map/windows/host/examples_tests.blood assertless_test 1
 pkg/map/windows/host/pointing.blood is_and_fallthrough 1
 pkg/map/windows/land_combat/host/bindings.blood clone_in_loop 1
 pkg/map/windows/land_combat/host/combat_window.blood is_and_fallthrough 1
-pkg/map/windows/land_combat/host/desk.blood redundant_self_copy 1
 pkg/map/windows/land_combat/host/host_tests.blood conditional_assert 1
 pkg/map/windows/land_combat/host/window_room.blood silent_catch 1
 pkg/map/windows/organisation/organisation.blood silent_catch 1

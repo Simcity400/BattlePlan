@@ -9,7 +9,8 @@ const FIRST_FORMAT: u32 = 1
 /// Format 1 has names for the recorded tables below this number. Nobody read the later ones then.
 const TABLES_OF_FIRST_FORMAT: u64 = 529
 const MIN_FORMAT: u32 = 6
-const FORMAT: u32 = 8
+/// What is written today. Formats 6 to 8 have no pages (`record.page`) and lack columns that 9 has, and are gone on with as 9.
+const FORMAT: u32 = 9
 pub const HEADER_BYTES: u64 = 12
 
 /// How the cells of format 1 come out. Those of later formats are the same either way.
@@ -32,7 +33,8 @@ pub enum Revision {
 
 /// Has to be closed because its file has to be. It isn't declared `linear`, nor is what holds it: the declaration alone keeps a struct from being lent to a forked task.
 pub struct Container {
-    priv fd: std.os.Fd
+    /// One open file, or none for a self-contained revision held in memory.
+    priv files: Vec<std.os.Fd>
     pub path: str
     pub format: u32
     priv cells: Cells
@@ -55,15 +57,15 @@ pub struct Container {
     /// Which questions stayed open (`Container.answered`).
     unanswered: Shared<std.sync.Mutex<Unanswered>>
     /// Where the epochs of all finished years lie, one or none (`Recording.hold_epochs`).
-    pages: Vec<Shared<EpochPages>>
+    pages: Vec<HeldPages>
 }
 
 /// Keeps the bytes from a place on in memory. A recorder that goes on moves what lies behind its last lasting section, and nothing before it: so this revision can be read for as long as it takes.
 pub fn Container.hold_tail(mut container: Container, from: u64) needs { Reading } fails { Refused } {
     let start = std.num.max(from, HEADER_BYTES)
-    if start >= container.length { return }
+    if start >= container.length || container.files.is_empty() { return }
     let bytes = std.bytes.Bytes.with_capacity(container.length - start)
-    read_onto(container.fd, start, container.length - start, mut bytes) catch { refused => fail container.told(refused) }
+    read_onto(container.file(), start, container.length - start, mut bytes) catch { refused => fail container.told(refused) }
     container.tail = Ahead { from: start, bytes: move bytes }
 }
 
@@ -84,12 +86,30 @@ priv fn open_file(path: str) -> std.os.Fd needs { Reading } fails { Refused } { 
 
 priv fn open_revision(path: str, cells: Cells) -> Container needs { Reading } fails { Refused } { newest_revision(open_file(path)?, path, cells)? }
 
+fn Container.check_state(file: Container) -> std.sys.Stat needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.stat_fd(file.file()) catch { error => fail .Unreadable { detail: error.kind.message() } }
+}
+
+/// The old footer may still be present after an append. A replacement at the same path can even
+/// have the same footer and damaged data before it. Check both the newest root and the open files.
+fn Container.check_current(file: Container, before: std.sys.Stat) needs { Reading } fails { Refused } {
+    let current = open_revision(file.path, file.cells)?
+    defer current.close()
+    let now = current.check_state()?
+    if file.newest != current.newest || before.dev != now.dev || before.inode != now.inode
+        || before.len != now.len || before.modified != now.modified || before.changed != now.changed {
+        fail .Superseded { revision: file.root.revision }
+    }
+}
+
 priv fn newest_revision(move fd: std.os.Fd, path: str, cells: Cells) -> Container needs { Reading } fails { Refused } {
     errdefer std.sys.Fs.close_quiet(move fd)
     let format = read_header(fd)?
     let Newest { footer, root: raw_root, damaged_roots } = newest_root(fd)?
     let root = Root.decode(raw_root)?
-    Container { fd: move fd, path: path.clone(), format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), root, runs: [], unanswered: Shared.new_mutex<Unanswered>(Unanswered.none()), pages: Vec.new_linear<Shared<EpochPages>>() }
+    let files: Vec<std.os.Fd> = Vec.new_linear()
+    files.push_linear(move fd)
+    Container { files: move files, path: path.clone(), format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), root, runs: [], unanswered: Shared.new_mutex<Unanswered>(Unanswered.none()), pages: Vec.new_linear<HeldPages>() }
 }
 
 /// The recording as it was when it was `length` bytes long, which is where one of its revisions ended.
@@ -100,7 +120,7 @@ pub fn Container.over_until(move fd: std.os.Fd, path: str, length: u64) -> Conta
     let container = newest_revision(move fd, path, .Today)?
     errdefer container.close()
     if container.length != length {
-        let found = find_root(container.fd, length)?
+        let found = find_root(container.file(), length)?
         if found.footer.end != length { fail inconsistent("the recording's newest revision is not the one its compaction began from") }
         container.turn_to(found)?
     }
@@ -114,7 +134,7 @@ fn Container.open_at_place(path: str, place: RevisionPlace) -> Container needs {
     errdefer container.close()
     if container.revision() != place {
         if place.length < HEADER_BYTES + FOOTER_BYTES || !container.holds(place.length, place.digest)? { fail .Superseded { revision: place.number } }
-        container.turn_to(find_root(container.fd, place.length)?)?
+        container.turn_to(find_root(container.file(), place.length)?)?
         // The recorder may have laid the file anew since, and then an older root was found.
         if container.revision() != place { fail .Superseded { revision: place.number } }
         // Whoever asks for a newer one is to be told of what lies behind.
@@ -142,6 +162,7 @@ fn Container.open_at(path: str, revision: Revision, cells: Cells, mut unpacker: 
 
 /// The recording at the wanted revision, when that or the damage behind it is not what `on` shows.
 fn Container.newer_than(on: Container, revision: Revision, mut unpacker: Unpacker) -> Option<Container> needs { Reading } fails { NotOpened } {
+    if on.files.is_empty() { return .None }
     let container = Container.open(on.path, on.cells) catch { refused => fail .File(refused) }
     if container.newest == on.newest {
         container.close()
@@ -170,7 +191,7 @@ pub fn Container.revision(container: Container) -> RevisionPlace { RevisionPlace
 
 /// Goes back to an earlier revision of the same file. What was written after it is not looked at.
 priv fn Container.go_back(mut container: Container, place: RevisionPlace) needs { Reading } fails { Refused } {
-    let found = find_root(container.fd, place.length)?
+    let found = find_root(container.file(), place.length)?
     container.turn_to(found)?
     container.damaged_roots += found.damaged_roots
     container.runs = container.all_runs()?
@@ -178,11 +199,23 @@ priv fn Container.go_back(mut container: Container, place: RevisionPlace) needs 
 }
 
 /// The open file whose revision was read. A second open of the path can lead to another file.
-pub fn Container.file(container: Container) -> view std.os.Fd { container.fd }
+pub fn Container.file(container: Container) -> view std.os.Fd { container.files[0] }
+
+/// Detach the complete revision before leaving the in-memory filesystem that
+/// produced it. No handle from that filesystem reaches an ordinary file read.
+pub fn Container.detach(mut container: Container) needs { Reading } fails { Refused } {
+    if container.files.is_empty() { return }
+    let bytes = std.bytes.Bytes.with_capacity(container.length)
+    read_onto(container.file(), 0, container.length, mut bytes)?
+    container.tail = Ahead { from: 0, bytes: move bytes }
+    container.path = ""
+    let files = std.mem.replace(mut container.files, Vec.new_linear<std.os.Fd>())
+    for fd in move files { std.sys.Fs.close_quiet(move fd) }
+}
 
 /// Whether the revision that was opened still ends where it did. The recorder may lay a recording anew while it is open here.
 pub fn Container.still_holds(container: Container) -> bool needs { std.sys.Fs } {
-    (try holds_revision(container.fd, container.length, container.digest)).ok() ?? false
+    container.files.is_empty() || ((try holds_revision(container.file(), container.length, container.digest)).ok() ?? false)
 }
 
 /// Tells what looks like damage by its name when it is only the recorder that wrote the file anew.
@@ -209,7 +242,8 @@ priv fn Container.told_of(container: Container, refused: Refused, extent: Extent
 }
 /// Whether the revision with this digest ends at `length`. A file that is shorter by now doesn't hold it; one that can't be read says nothing.
 priv fn Container.holds(container: Container, length: u64, digest: (u64, u64)) -> bool needs { std.sys.Fs } fails { Refused } {
-    let held = try holds_revision(container.fd, length, digest)
+    if container.files.is_empty() { return length == container.length && digest == container.digest }
+    let held = try holds_revision(container.file(), length, digest)
     match held {
         .Ok(own) => own
         .Err(why) => if why is .Unreadable { .. } { fail why.clone() } else { false }
@@ -244,10 +278,10 @@ pub fn Container.cannot_name(container: Container, table: TableId) -> bool { con
 fn is_newer_than_first(table: TableId) -> bool { table is .Recorded(id) && id.to_u64() >= TABLES_OF_FIRST_FORMAT && id.to_u64() < TABLE_NAMES.len() }
 
 pub fn Container.close(move container: Container) needs { std.sys.Fs } {
-    let Container { fd, unanswered, pages, .. } = move container
-    pages.drain_with { move own => own.release() }
+    let Container { files, unanswered, pages, .. } = move container
+    pages.drain_with { move own => let_go(move own) }
     Shared.release_mutex(move unanswered)
-    std.sys.Fs.close_quiet(move fd)
+    for fd in move files { std.sys.Fs.close_quiet(move fd) }
 }
 
 /// The raw bytes of the section at `extent`, checked and unpacked.
@@ -260,15 +294,20 @@ pub fn Container.section(container: Container, extent: Extent, mut unpacker: Unp
 /// The same into the start of `room`, for whoever reads one section after another. The room only grows, so the bytes of an
 /// earlier section may follow.
 pub fn Container.section_into(container: Container, extent: Extent, mut unpacker: Unpacker, mut room: Vec<u8>) needs { Reading } fails { Refused } {
-    if container.tail.holds(extent) { return unpacker.unpack_section(container.fd, container.length, extent, container.tail.stored(extent), mut room) catch { refused => fail container.told(refused) } }
-    unpacker.read(container.fd, container.length, extent, mut room) catch { refused => fail container.noted(container.told_of(refused, extent, mut unpacker)) }
+    if container.tail.holds(extent) {
+        let stored = container.tail.stored(extent)
+        if container.files.is_empty() { return unpacker.unpack_held(container.tail, extent, stored, mut room) catch { refused => fail container.noted(refused) } }
+        return unpacker.unpack_section(container.file(), container.length, extent, stored, mut room) catch { refused => fail container.told(refused) }
+    }
+    if container.files.is_empty() { fail container.noted(.CutShort) }
+    unpacker.read(container.file(), container.length, extent, mut room) catch { refused => fail container.noted(container.told_of(refused, extent, mut unpacker)) }
 }
 
 /// The first `count` raw bytes of the section at `extent`, or more. All of its stored bytes are checked.
 pub fn Container.section_start(container: Container, extent: Extent, count: u64, mut unpacker: Unpacker) -> Vec<u8> needs { Reading } fails { Refused } {
-    if extent.codec == .ZstdOn { return container.section(extent, mut unpacker)? }
+    if extent.codec == .ZstdOn || container.files.is_empty() { return container.section(extent, mut unpacker)? }
     let stored = std.bytes.Bytes.new()
-    read_stored(container.fd, container.length, extent, mut stored) catch { refused => fail container.noted(container.told_of(refused, extent, mut unpacker)) }
+    read_stored(container.file(), container.length, extent, mut stored) catch { refused => fail container.noted(container.told_of(refused, extent, mut unpacker)) }
     unpacker.unpack_start(extent.codec, stored.into_vec(), extent.raw, count)?
 }
 
@@ -276,13 +315,18 @@ pub fn Container.section_start(container: Container, extent: Extent, count: u64,
 pub fn Container.stored(container: Container, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
     if container.tail.holds(extent) { return container.tail.stored(extent).to_vec() }
     let stored = std.bytes.Bytes.new()
-    read_stored(container.fd, container.length, extent, mut stored) catch { refused => fail container.noted(container.told(refused)) }
+    if container.files.is_empty() { fail container.noted(.CutShort) }
+    read_stored(container.file(), container.length, extent, mut stored) catch { refused => fail container.noted(container.told(refused)) }
     stored.into_vec()
 }
 
 /// Bytes of the file as they are, unchecked.
 fn Container.raw_bytes(container: Container, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
-    read_at(container.fd, at, count) catch { refused => fail container.noted(container.told(refused)) }
+    if container.files.is_empty() {
+        if at > container.length || count > container.length - at { fail container.noted(.CutShort) }
+        return container.tail.bytes.view_of()[at..at + count].to_vec()
+    }
+    read_at(container.file(), at, count) catch { refused => fail container.noted(container.told(refused)) }
 }
 
 /// The section that the root calls `name`.
@@ -363,11 +407,15 @@ pub fn format_of(header: [u8]) -> u32 fails { Refused } {
     format
 }
 
+/// Of whatever format that is read today.
 priv fn starts_like_a_header(header: [u8]) -> bool {
-    let whole: Vec<u8> = Vec.with_capacity(HEADER_BYTES)
-    whole.push_bytes(MAGIC)
-    whole.push_u32_le(FORMAT)
-    whole.view_of().starts_with(header)
+    for format in MIN_FORMAT..=FORMAT {
+        let whole: Vec<u8> = Vec.with_capacity(HEADER_BYTES)
+        whole.push_bytes(MAGIC)
+        whole.push_u32_le(format)
+        if whole.view_of().starts_with(header) { return true }
+    }
+    false
 }
 
 priv fn Container.all_runs(container: Container) -> Vec<RunRef> needs { Reading } fails { Refused } {

@@ -5,12 +5,12 @@ namespace map.windows.regions
 /// through the whole window again for every name.
 struct Sheet { paths: Vec<str> = [], names: Vec<str> = [], elements: Vec<view content.gui.native.Element> = [] }
 
-/// None: the files have no such window.
-fn Sheet.of(interface: map.gui.files.Interface, window: str) -> Option<Sheet> from { interface } {
-    let .Some(number) = interface.number(window) else { return .None }
+/// A window as the files declare it, which a `Sheet` lends from. None: the files have no such window.
+fn declared(interface: map.gui.files.Interface, window: str) -> Option<content.gui.native.Element> { .Some(interface.window(interface.number(window)?)) }
+fn Sheet.of(window: content.gui.native.Element) -> Sheet from { window } {
     let sheet = Sheet {}
-    gather(interface.window(number), "", mut sheet)
-    .Some(sheet)
+    gather(window, "", mut sheet)
+    sheet
 }
 /// A parent before what lies in it, in the order of the file. The window itself has no name here.
 priv fn gather(element: content.gui.native.Element, path: str, mut out: Sheet) {
