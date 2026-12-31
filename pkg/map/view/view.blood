@@ -440,7 +440,7 @@ pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, wish: 
 pub fn View.ready_hour(view_: View, given: MapGiven, source: Source, wish: AskedHour) -> Option<i32> {
     if view_.on_screen.len() != 1 { return .None }
     let .Some(shown) = view_.shown else { return .None }
-    let at = view_.next.ready(source.line.id, view_.slot.rooms, shown.hour, wish, view_.sought.is_led(wish), { own => own.options == view_.on_screen[0] && own.slot.layers.are_made_with(source.held.history, given.world) && !view_.slot.layers.shows_more_than(own.slot.layers) && own.serves_all(view_.next.followers) })?
+    let at = view_.next.ready(source.line.id, view_.slot.rooms, shown.hour, wish, view_.sought.is_led(wish), { own => own.serves_picture(view_.slot, source.held.history, given.world, view_.on_screen[0]) && !view_.slot.layers.shows_more_than(own.slot.layers) && own.serves_all(view_.next.followers) })?
     .Some(view_.next.come[at].at.at.hour)
 }
 /// Whether no hour of this play has come yet.

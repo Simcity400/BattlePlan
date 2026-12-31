@@ -1,0 +1,26 @@
+{
+ "about": "The shield beside three divisions in Jylland has its own card outside the counter. Moving off it goes back to the province.",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "stack": "campaign",
+ "session": "territory",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(changed(changed(changed(defaults.settings, 'folders.game', native(game)), 'map.fog', False), 'map.muted', True), 'sidebar.width', 232))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  [["session", "start", "territory", "--size", "1500x1193", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--hour", "60818500", "--timeout", "600"]],
+  [["app", "show", "map", "--timeout", "600"]],
+  [["app", "click", "Header Country: Nationalist Spain (SPR)"]],
+  [["app", "type", "German Reich"]],
+  [["app", "key", "Enter"]],
+  [["app", "wait", "--seconds", "1"]],
+  [["app", "map", "--move", "2850,1560,250", "--timeout", "120"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": ["it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == 60818500"]},
+  {"sweep": [[1497.8, 217.8], [1491.1, 207.8]], "as": "cards",
+   "so": ["found('Defending', it['1497.8,217.8'].title)", "found('Jylland', it['1491.1,207.8'].title)"]},
+  [["session", "stop", "territory"]]
+ ]
+}

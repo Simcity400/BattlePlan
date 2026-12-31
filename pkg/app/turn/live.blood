@@ -136,6 +136,8 @@ linear struct Maps {
     owes_hours: bool = false
     /// Somebody waits for what he has clicked (`App.follow_click`).
     is_click_awaited: bool = false
+    /// The last step beside the turns unpacked the shown hour.
+    was_unpacking: bool = false
     /// The hand was on its way through the hours in the last turn (`map.view.Held.is_passing`).
     was_passing: bool = false
     /// Whether the timeline scrub was actively moving on the last map turn, so releasing the drag stops passing immediately.

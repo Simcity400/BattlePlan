@@ -85,6 +85,15 @@ struct CardMade { tip: map.base.Tooltip, held: record.hour.Held, elapsed_ns: u64
 /// The kinds of window that have a first one of their own.
 @derive(Copy, Eq)
 enum AheadKind { State, Sea, Air, Land, Naval }
+/// What it is written from.
+fn AheadKind.steps(kind: AheadKind) -> Vec<map.world.Step> {
+    match kind {
+        .State | .Sea => steps_of_a_state()
+        .Air => [.NavalCombat, .Regions, .Cards]
+        .Land => battle_steps(false)
+        .Naval => battle_steps(true)
+    }
+}
 const AHEAD_KINDS: [AheadKind; 5] = [AheadKind.State, AheadKind.Sea, AheadKind.Air, AheadKind.Land, AheadKind.Naval]
 /// Any one of the kind that there is at the hour. None: no battle is fought, say.
 fn AheadKind.any(kind: AheadKind, world: map.world.World, seen: JobSeen, on: record.file.Recording, kept: record.hour.Kept) -> Option<map.reads.combat.Selection> needs { record.file.Reading, std.tasks.Tasks } {
@@ -483,6 +492,8 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             let made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), files), files.scripts, ask)
             let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
             if files.takes_both && move made.lacked() is .Some(more) {
+                // The steps told below are those of the second writing alone.
+                if files.marks is .Some(own) { own.at({ => "map window, before its pictures: ${bench.took()}" }) }
                 bench.bring_pictures(given, files, move more, mut brought)
                 // Once more with them, before anybody has seen it: a round between the two costs a picture.
                 if brought.len_linear() != 0 { made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), MapFiles { coming: .Some(brought[0]), ..files }), files.scripts, ask) }

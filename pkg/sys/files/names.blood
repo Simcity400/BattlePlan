@@ -57,6 +57,20 @@ pub fn is_junction(path: str) -> bool needs { Native, std.sys.Fs } fails { std.s
     attributes & 0x410 == 0x410 && link != 0xa000_000c
 }
 
+/// Removes a file that nobody has. Windows is asked once: `std.sys.Fs.remove` waits for whoever has it, tens of milliseconds for each file.
+fn remove_unheld(path: str) needs { Native, std.sys.Fs } {
+    if !(std.os.target() is .Windows) {
+        let _ = try std.sys.Fs.remove(path)
+        return
+    }
+    let name = wide(path) catch { std.sys.IoError { .. } => return }
+    // DELETE, shared with everybody, OPEN_EXISTING, the link itself where it is one. Then FileDispositionInfo.
+    let held = Native.open(name, 0x10000, 7, 0, 3, 0x0020_0000, 0)
+    if held == NO_HANDLE { return }
+    let _ = Native.set_info(held, 4, [1], 4)
+    let _ = Native.close(held)
+}
+
 /// On Windows the final identity check and the removal use the SAME handle.
 /// FILE_FLAG_OPEN_REPARSE_POINT keeps a replacement link from redirecting us.
 /// Leave busy files for the next start, including files held without delete sharing.

@@ -206,10 +206,12 @@ fn LiveMap.add_asked_steps(own: LiveMap, mut steps: Vec<map.world.Step>) {
     // The report also says which planes of the campaign have no model, whether one is in sight or not.
     if own.limits.is_wanted { add_steps([.Audit, .Aircraft, .Figures], mut steps) }
 }
+/// What the card and the window of a state or a sea are written from. Most clicks are for these, so whoever reads the parts has them before all others that only a hand asks for: of those that are wanted equally soon he takes the longest first.
+pub fn steps_of_a_state() -> Vec<map.world.Step> { [.Regions, .Cards] }
 /// All parts that a pointer or a click can ask for wherever it goes: they are read behind what the camera shows, so that no first click waits for a file.
 pub fn steps_of_a_hand() -> Vec<map.world.Step> {
-    // The card and the window of a state or a sea first: most clicks are for these.
-    let steps: Vec<map.world.Step> = [.Cards, .Regions, .UnitRules, .GroundIcons, .Buildings]
+    let steps: Vec<map.world.Step> = steps_of_a_state()
+    add_steps([.UnitRules, .GroundIcons, .Buildings], mut steps)
     add_steps(battle_steps(true), mut steps)
     add_steps([.Raids, .Counters, .NavalCounters], mut steps)
     steps
@@ -222,7 +224,7 @@ priv fn add_selection_steps(selection: map.reads.combat.Selection, mut steps: Ve
         .Land(_) => battle_steps(false)
         .Naval(_) | .NavalResult(_) => battle_steps(true)
         .AirRegion(_) => [.NavalCombat, .Regions, .Cards]
-        .State(_) | .NavalRegion(_) => [.Regions, .Cards]
+        .State(_) | .NavalRegion(_) => steps_of_a_state()
         .Raid(_) | .RaidReport(_) => [.UnitRules, .Raids, .LandCombat, .Cards]
     }
     add_steps(wanted, mut steps)

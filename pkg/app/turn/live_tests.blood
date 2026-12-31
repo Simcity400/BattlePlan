@@ -613,6 +613,8 @@ test "the hours of the recording are read behind the first whole picture, but no
     assert may_begin_hours(.Past(0), true, false, false)
     assert !may_begin_hours(.Step(.Ahead), true, false, false) && !may_begin_hours(.Step(.Runs), true, false, false) && !may_begin_hours(.Step(.Columns), true, false, false) && !may_begin_hours(.Step(.Open), true, false, false)
     assert may_begin_hours(.Step(.Ahead), true, false, true) && may_begin_hours(.Step(.Columns), true, false, true)
+    // What a play may need later waits for the whole map and the whole page, without an end.
+    assert has_all_seen(.Some(whole), false) && !has_all_seen(.Some(whole), true) && !has_all_seen(.Some(seen), false) && !has_all_seen(.None, false)
     assert should_stop_passing(true, false) && !should_stop_passing(true, true) && !should_stop_passing(false, false) && !should_stop_passing(false, true)
     // Paused maps stay on .Stands (preserving fades and growth); only an active timeline scrub (moving or held still) sets is_scrubbing.
     let clock = game.time.Clock.new(24.0)?

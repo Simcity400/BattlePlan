@@ -95,6 +95,61 @@ test "a state is made once for all who ask for its hour, and nobody makes one wh
         assert shelf.look(on, at, false) { kept => kept.state.is_empty() }
     }
 }
+test "an hour that is unpacked at rest table by table can be left at any of them, and whoever comes then finds every value and nothing twice" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = state_opened()?
+        defer on.close()
+        let (wishes, run) = (all_of(on), on.runs[0].directory.run)
+        let left_early: u64 = 0
+        let shelf = StateShelf.new(wishes.clone())
+        defer shelf.close()
+        let (first, through) = (on.runs[0].directory.first, on.runs[0].directory.through)
+        assert wishes.len() > 2 && through > first && !shelf.has_any(on)
+        for (hour, tables) in [(first, 0u64), (through, 1), (first, 2), (through, 0)] {
+            let at = record.file.RunHour { run, hour }
+            let left = tables
+            let is_whole = shelf.unpack(on, at) { =>
+                // Whoever comes in the middle of a table waits for nothing: nobody is making anything that he would have to wait for.
+                assert !shelf.has(on, at)
+                if left == 0 { return false }
+                left -= 1
+                true
+            } == .Whole
+            assert is_whole == shelf.has(on, at) && is_whole == shelf.has_any(on)
+            if !is_whole && tables > 0 { left_early += 1 }
+            // Left in the middle: who only looks and who needs all of it are both told what the file says.
+            for makes in [false, true] {
+                let told = shelf.look(on, at, makes) { kept => read(on, kept, wishes, [at]) }
+                let plain = read(on, Kept.nothing(), wishes, [at])
+                for i in 0..wishes.len() { assert are_alike(told[i], plain[i]) }
+            }
+            assert shelf.has(on, at) && shelf.unpack(on, at) { => false } == .Whole
+        }
+        assert left_early > 0
+        // Somebody who needs the hour comes while a table is read: he makes all of it at once, and the unpacking finds that out.
+        let there = record.file.RunHour { run, hour: first }
+        shelf.look(on, record.file.RunHour { run, hour: through }, true) { _ => () }
+        let came = shelf.unpack(on, there) { =>
+            shelf.look(on, there, true) { _ => () }
+            true
+        }
+        assert came == .Busy && shelf.has(on, there)
+        shelf.look(on, record.file.RunHour { run, hour: through }, true) { _ => () }
+        // While somebody looks at the state before, nothing of it is taken away from him or thrown away.
+        let next = record.file.RunHour { run, hour: first }
+        assert shelf.has(on, record.file.RunHour { run, hour: through })
+        shelf.look(on, record.file.RunHour { run, hour: through }, true) { _ => assert shelf.unpack(on, next) { => true } == .Busy }
+        assert shelf.has(on, record.file.RunHour { run, hour: through })
+        let last = record.file.RunHour { run, hour: first }
+        assert shelf.unpack(on, last) { => true } == .Whole && shelf.has(on, last)
+        let told = shelf.look(on, last, true) { kept => read(on, kept, wishes, [last]) }
+        let plain = read(on, Kept.nothing(), wishes, [last])
+        for i in 0..wishes.len() { assert are_alike(told[i], plain[i]) }
+    }
+}
+
 test "several who ask the same hours for tables of their own read each hour once, and nobody loses one while he looks at it" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

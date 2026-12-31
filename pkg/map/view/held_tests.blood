@@ -1970,6 +1970,115 @@ test "a jump through NextHour reads unpacked far near-only columns straight from
     }
 }
 
+test "play crosses a damaged table and shows it again behind its broken epoch" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64 } {
+        let harmed = record.file.Column { table: .Recorded(200), field: .Value(0) }
+        std.sys.Fs.write("whole", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let whole = record.file.Recording.open_runs("whole", .Today, mut unpacker)?
+        defer whole.close()
+        let directory: view record.file.RunDirectory = whole.runs[0].directory
+        let .Some(table) = directory.table(harmed.table) else { assert false; return }
+        let .Some(column) = table.column(harmed.field) else { assert false; return }
+        let .Some(epoch) = whole.container.epoch_at(column, directory.first, 1_500, mut unpacker)? else { assert false; return }
+        let extent = epoch.parts[0].section.extent
+        let byte = extent.offset + extent.stored.to_u64() / 2
+        file[byte] = file[byte] ^ 0x55
+        std.sys.Fs.write("r", file)?
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, camera, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
+        let own = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
+        own.front.add(harmed)
+        let (held, first) = Held.at_first_with(on, options, camera, CUTOFFS, own, moment_in(run, run.first))
+        let slot = HourSlot.new(held.history)
+        slot.begin_with(first, held.history)
+        let _ = held_whole(mut held, on)
+        let source = Source { on, held, line }
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let lane = NextLane.new()
+        slot.shown = .Some(ShownHour { line: line.id, hour: run.first, viewer: .None })
+        for hour in [1_500i32, 1_501, epoch.entry.last + 1] {
+            let hand = moment_in(run, hour)
+            let plays = Plays { speed: 10.0, position: hour.to_f64() }
+            let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .Some(own), later: true, is_served: true, fills: true, plays: .Some(plays) }
+            lane.follow(plays)
+            slot.choose_under(held, ask, CUTOFFS, false)
+            let next = NextHour.new(slot, source, hand, ask)
+            next.make_room(source)
+            next.is_made = next.slot.go_ahead(source, hand, ask, CUTOFFS, [], false)
+            assert next.is_made
+            next.slot.layers.recording = held.history.recording
+            next.slot.layers.parts = map.layers.run.PartsSeen.of(ask.world)
+            lane.receive(move next)
+            assert slot.goal_for(mut lane, source, hand, ask, CUTOFFS) == hand
+            assert slot.pair.shown.moment() == .Some(hand)
+            let seen = try slot.pair.shown.look(held.history).table_of(harmed.table)
+            if hour <= epoch.entry.last { assert seen is .Err(why) && why.why.contains(" cannot be read: ") } else { assert seen is .Ok(_) }
+        }
+    }
+}
+
+test "a play keeps the whole picture when the memory changes between making the next hour and showing it" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64 } {
+        write_far_and_near_recording("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, near, parts) = (shown_options("default"), at_height(100.0f32), map.world.Parts.nothing())
+        let usual = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
+        let (held, first) = Held.at_first_with(on, options, at_height(1800.0f32), CUTOFFS, usual, moment_in(run, run.first))
+        while held.next() is .Some(.Ahead) { let _ = held.take(held.read_if(on, .Ahead) { _ => true }) }
+        let (shown, hand) = (moment_in(run, run.first + 3_000), moment_in(run, run.first + 3_001))
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let plays = Plays { speed: 10.0, position: hand.at.hour.to_f64() }
+        let ask = HourAsk { options, camera: near, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true, fills: true, plays: .Some(plays) }
+        let slot = HourSlot.new(held.history)
+        slot.begin_with(first, held.history)
+        slot.choose_under(held, ask, CUTOFFS, false)
+        go_to(mut slot.pair, Source { on, held, line }, shown.at.hour, .Ok(shown), slot.every)?
+        slot.shown = .Some(ShownHour { line: line.id, hour: shown.at.hour, viewer: .None })
+        let lane = NextLane.new()
+        lane.follow(plays)
+        for before_step in [true, false] {
+            let source = Source { on, held, line }
+            let next = NextHour.new(slot, source, hand, ask)
+            next.make_room(source)
+            next.is_made = next.slot.go_ahead(source, hand, ask, CUTOFFS, [], false)
+            assert next.is_made && next.slot.pair.shown.has(slot.every)
+            next.slot.layers.recording = held.history.recording
+            next.slot.layers.parts = map.layers.run.PartsSeen.of(ask.world)
+            lane.receive(move next)
+            // The runs come in. The file had the hour, but the memory has none of its columns yet.
+            if before_step {
+                // A second map was paused at the very hour it showed. It has no next hour to wait for.
+                let paused = HourSlot.new(held.history)
+                let still = HourAsk { plays: .None, fills: false, ..ask }
+                paused.choose_under(held, still, CUTOFFS, false)
+                go_to(mut paused.pair, source, shown.at.hour, .Ok(shown), paused.every)?
+                let news = held.read_if(on, .Runs) { _ => true }
+                assert held.take(news) is .Some(_) && held.awaits_columns()
+                assert paused.go_later(Source { on, held, line }, shown, shown, still, .Every)? == .Some(shown)
+                assert paused.pair.shown.has_all(held.history, paused.every)
+            }
+            let goes = slot.goal_for(mut lane, Source { on, held, line }, hand, ask, CUTOFFS)
+            assert slot.pair.shown.has(slot.every)
+            assert goes == (if before_step { shown } else { hand }) && slot.pair.shown.moment() == .Some(goes)
+            assert slot.go_later(Source { on, held, line }, goes, hand, ask, .Every)? == .Some(goes)
+            assert slot.pair.shown.has_all(held.history, slot.every)
+        }
+    }
+}
+
 test "a hand or a play that sets out before the hours of the campaign were taken in shows every hour that it asks for" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
         write_far_and_near_recording("r")?
