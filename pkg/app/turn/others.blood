@@ -709,7 +709,7 @@ fn Maps.note_other(mut maps: Maps, key: OtherKey, state: OtherState) {
     maps.others.push(OtherSeen { key: key.clone(), state: state.clone(), edition, tries: if state == .There { 0 } else { tries } })
 }
 /// The one noted last is asked once more. Each time it takes longer: a map of its own is much to read again and again for a drive that stays silent.
-priv fn Maps.ask_later(mut maps: Maps, now: f64) {
+fn Maps.ask_later(mut maps: Maps, now: f64) {
     let last = maps.others.len() - 1
     maps.others[last].again_from = .Some(now + LOOK_EVERY * std.num.max(maps.others[last].tries, 1).to_f64())
 }
