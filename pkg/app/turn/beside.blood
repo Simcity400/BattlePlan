@@ -117,7 +117,7 @@ fn App.map_beside_to_open(a: App) -> Option<settings.pages.PlacementId> {
 fn App.beside_ask(mut a: App, with_: RoundGiven, hours: StillHours, others: [OtherHours]) -> Option<LiveAsk> needs { glyph.fonts.Folders, std.sys.Fs } {
     let id = a.map_beside_to_open()?
     let key = a.key_for(id)
-    if key is .Some(own) { for other in others { if other.key == own { return a.beside_ask_of(with_, id, key, other.hours) } } }
+    if key is .Some(own) { for other in others { if other.key == own { return if other.has_first_parts() { a.beside_ask_of(with_, id, key, other.hours) } else { .None } } } }
     if key is .Some(_) { return .None }
     a.beside_ask_of(with_, id, key, hours)
 }
@@ -270,7 +270,7 @@ priv fn App.drop_maps_beside(mut a: App) needs { Drawing } {
     if a.own.maps.beside.is_empty() || a.own.screen.is_empty() { return }
     let gone = gone_from(a.own.maps, a.state)
     // A widget that was given to another campaign, and one whose campaign shows another history.
-    for at in 0..a.own.maps.beside.len() { if lies_here(a.own.maps, a.state, at) && a.key_for(a.own.maps.beside[at].id) != a.own.maps.beside[at].key || a.own.maps.beside[at].key is .Some(key) && (a.other_key(key.role) != .Some(key.clone()) || a.own.maps.is_without_room(key)) { if !gone.contains(a.own.maps.beside[at].seat) { gone.push(a.own.maps.beside[at].seat) } } }
+    for at in 0..a.own.maps.beside.len() { if lies_here(a.own.maps, a.state, at) && a.key_for(a.own.maps.beside[at].id) != a.own.maps.beside[at].key || a.own.maps.beside[at].key is .Some(key) && (a.other_key(key.role) != .Some(key.clone()) || a.own.maps.is_without_map(key)) { if !gone.contains(a.own.maps.beside[at].seat) { gone.push(a.own.maps.beside[at].seat) } } }
     if gone.is_empty() { return }
     drop_beside(mut a.own.maps, gone, mut a.own.screen[0].ring)
 }
@@ -549,7 +549,7 @@ fn Maps.has_other(maps: Maps, role: settings.campaigns.Role) -> bool {
 /// The counters' names of the picture go into the still map, those that were borrowed too.
 fn Maps.teach_beside(mut maps: Maps, mut parts: map.world.Parts, basis: map.world.Basis) {
     for at in 0..maps.beside.len() {
-        if !maps.beside[at].live.has_to_teach() { continue }
+        if !maps.beside[at].live.has_to_teach() || maps.beside[at].key is .Some(key) && maps.has_own_still(key) { continue }
         maps.open_door(at, true)
         maps.beside[at].live.teach(mut parts, basis)
         maps.close_door(at)

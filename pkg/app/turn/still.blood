@@ -105,8 +105,7 @@ priv fn Stage.finish(stage: Stage, basis: map.world.Basis, words: StillWords, lo
             .Open(there) => {
                 let whole = move there
                 for one in stage.windows { whole.live.open_window(one) }
-                let cursors: Result<view exe.cursors.CursorTable, view str> = if words.cursors.is_empty() { .Err(words.no_cursors) } else { .Ok(words.cursors[0]) }
-                let folding: Result<view exe.folding.Table, view str> = if words.folding.is_empty() { .Err(words.no_folding) } else { .Ok(words.folding[0]) }
+                let (cursors, folding) = (words.cursors_said(), words.folding_said())
                 let nothing = record.hour.Kept.nothing()
                 let files = map.input.MapFiles {
                     source: source_of(hours), kept: nothing, load: given, passes: stage.passes, rules: words.rules, scripts: .Err(SCRIPTS_COMING), events, program: words.program.get_view(0), cursors, folding, stop
@@ -730,6 +729,8 @@ priv fn table_words(tables: exe.tables.Tables) -> StillWords {
     match (try tables.folding.get_view()) { .Ok(own) => out.folding.push(own.to_owned()), .Err(withheld) => out.no_folding = content.script.refused(withheld).why }
     out
 }
+fn StillWords.cursors_said(words: StillWords) -> Result<view exe.cursors.CursorTable, view str> from { words } { if words.cursors.is_empty() { .Err(words.no_cursors) } else { .Ok(words.cursors[0]) } }
+fn StillWords.folding_said(words: StillWords) -> Result<view exe.folding.Table, view str> from { words } { if words.folding.is_empty() { .Err(words.no_folding) } else { .Ok(words.folding[0]) } }
 fn StillWords.without(why: str) -> StillWords { StillWords { rules: .Err(content.Refused { why: why.clone() }), program: [], cursors: [], no_cursors: why.clone(), folding: [], no_folding: why.clone() } }
 
 /// Reads the shown hour for the camera that the map will open with. An hour that the history lacks opens at the nearest one before it, and the map then says of the asked one that it isn't there.
