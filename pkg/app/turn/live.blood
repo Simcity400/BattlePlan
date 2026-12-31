@@ -1646,6 +1646,7 @@ fn App.send_map_jobs(mut a: App, still: MapStill) {
     if is_seen {
         let awaits_click = a.awaits_click()
         a.own.maps.live[0].set_awaits_window(awaits_click)
+        a.own.maps.live[0].set_room_ahead(a.has_room_ahead())
         while move a.own.maps.live[0].next_job(lent.given, source) is .Some(own) {
             let job = own
             a.own.maps.asks_along(lent.given, source, mut job)

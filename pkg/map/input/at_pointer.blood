@@ -80,7 +80,7 @@ fn LiveMap.look_under_pointer(mut own: LiveMap, given: map.view.MapGiven, source
 }
 /// The next of its two jobs. Asked for only while nobody waits for anything, and ended by whatever is asked for behind it (`MapJob.peeks`).
 fn LiveMap.ask_at_pointer(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
-    if own.at_pointer.press.is_empty() || !own.rests || !own.is_shown_whole || own.is_asked(.AtPointer) { return .None }
+    if own.at_pointer.press.is_empty() || !own.has_room_ahead || !own.rests || !own.is_shown_whole || own.is_asked(.AtPointer) { return .None }
     if own.awaits_window || own.awaits_click(true) || own.at_pointer.press[0].shown != question.shown { return .None }
     if !given.world.is_compared() || !given.world.parts.awaits(steps_of_a_state()).is_empty() { return .None }
     let selection: Option<map.reads.combat.Selection> = match own.at_pointer.press[0].on {

@@ -74,18 +74,7 @@ int32_t sys_available_memory(uint64_t *out) {
     *out = status.ullAvailPhys;
     return 1;
 }
-int32_t sys_memory_is_short(void) {
-    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
-    static HANDLE word;
-    BOOL begins = FALSE;
-    if (!InitOnceBeginInitialize(&once, 0, &begins, NULL)) return 0;
-    if (begins) {
-        word = CreateMemoryResourceNotification(LowMemoryResourceNotification);
-        InitOnceComplete(&once, 0, NULL);
-    }
-    BOOL is_low = FALSE;
-    return word && QueryMemoryResourceNotification(word, &is_low) && is_low;
-}
+enum { NEXT = 64 << 20 };
 static int32_t is_promised(uint64_t bytes) {
     MEMORYSTATUSEX status = {.dwLength = sizeof status};
     if (!GlobalMemoryStatusEx(&status) || bytes > status.ullAvailPageFile) return 0;
@@ -103,6 +92,20 @@ static int32_t is_promised(uint64_t bytes) {
         if (own.PrivateUsage > job.ProcessMemoryLimit || bytes > job.ProcessMemoryLimit - own.PrivateUsage) return 0;
     }
     return 1;
+}
+/* Windows says that physical memory is low. What it promises can run out long before that, and a promise that is refused ends the program. */
+int32_t sys_memory_is_short(void) {
+    if (!is_promised(NEXT)) return 1;
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    static HANDLE word;
+    BOOL begins = FALSE;
+    if (!InitOnceBeginInitialize(&once, 0, &begins, NULL)) return 0;
+    if (begins) {
+        word = CreateMemoryResourceNotification(LowMemoryResourceNotification);
+        InitOnceComplete(&once, 0, NULL);
+    }
+    BOOL is_low = FALSE;
+    return word && QueryMemoryResourceNotification(word, &is_low) && is_low;
 }
 int32_t sys_memory_fits(uint64_t bytes) {
     if (is_promised(bytes)) return 1;

@@ -16,10 +16,12 @@ fn previous_stop(path: str) -> Option<str> needs { std.sys.Fs } {
     let .Ok(stat) = try std.sys.Fs.stat(path) else { return .None }
     if !(stat.kind is .File) || (stat.len != 16 && stat.len != 17) { return .None }
     let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
-    let why = if bytes == b"BattlePlan trap\n" { "an internal error" } else if bytes == b"BattlePlan fault\n" { "a system fault" } else { return .None }
+    let why = if bytes == b"BattlePlan trap\n" { "an internal error" } else if bytes == b"BattlePlan fault\n" { "a system fault" } else if bytes == b"BattlePlan room\n" { "this computer ran out of memory" } else { return .None }
     let _ = try std.sys.Fs.remove(path)
     .Some("The last run ended after $why. Check your last changes. They may have been interrupted before they were saved.")
 }
 /// The one word that such a program is started with.
 const HAS_STOPPED: str = "--has-stopped"
+const HAD_NO_MEMORY: str = "--had-no-memory"
 const STOPPED: str = "BattlePlan stopped unexpectedly, so it closed."
+const NO_MEMORY: str = "This computer had no memory left for BattlePlan, so it closed. Close other programs, then start it again."

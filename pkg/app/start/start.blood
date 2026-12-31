@@ -83,8 +83,8 @@ pub bundle Foreign = {
 pub fn run(words: [str], made: update.Made) -> u8 needs { Program } {
     if is_encoder(words) { return app.film.encoder.serve() }
     let program = std.sys.Process.self_path() ?? "battleplan"
-    if words.len() == 1 && words[0] == HAS_STOPPED {
-        window.dialog.alert("BattlePlan", STOPPED)
+    if words.len() == 1 && (words[0] == HAS_STOPPED || words[0] == HAD_NO_MEMORY) {
+        window.dialog.alert("BattlePlan", if words[0] == HAS_STOPPED { STOPPED } else { NO_MEMORY })
         return 1
     }
     app.base.reached("main")

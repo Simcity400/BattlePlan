@@ -916,10 +916,18 @@ priv fn App.follow_hidden(mut a: App, at: u64) {
 /// What pages hold that are not shown stays, however much it is: a second look then makes nothing anew. Only while the system itself says that memory is short it is given back, first what is known of closed recordings, then what the pages rest on, then one page after the other.
 fn App.keep_to_room(mut a: App) needs { Drawing } {
     // Also with no recording open: what is known of closed ones lies there all the same.
-    if !a.is_windowed || a.clock.now - a.said.looked_at_room < 0.25 { return }
+    if a.clock.now - a.said.looked_at_room < 0.25 { return }
     a.said.looked_at_room = a.clock.now
-    a.hear_of_room(sys.process.memory_is_short())
+    // What was given back is not made again before there is room for it besides: it would go at once, and come again.
+    a.said.has_room_ahead = sys.process.memory_fits(if a.said.has_given_rooms { 2 * map.view.ROOM_BESIDE } else { map.view.ROOM_BESIDE })
+    if a.said.has_room_ahead { a.said.has_given_rooms = false }
+    let is_short = sys.process.memory_is_short()
+    if a.is_windowed { a.hear_of_room(is_short) } else { a.said.is_short = is_short }
 }
+/// Whether the state of the shown hour and the rooms of the lanes go: windows and cards read their rows by themselves then.
+fn App.gives_rooms_back(a: App) -> bool { !a.said.has_room_ahead && !a.said.has_given_rooms && !a.wants_held_steps() }
+/// Whether the map may do what nobody has asked for yet. An allocation that the system refuses ends the program, so that work leaves as much as the hours of the map leave.
+fn App.has_room_ahead(a: App) -> bool { a.said.has_room_ahead && !a.said.is_short }
 /// `is_short`: what the system says. The word has gone when it says no: from then on everything is held again.
 fn App.hear_of_room(mut a: App, is_short: bool) needs { Errands } {
     if is_short { Errands.throw_away(.Remembered) }
