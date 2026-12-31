@@ -185,16 +185,20 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         writing.take_orders(inbox)
     }
     writing.end_closing()
-    let waiting = hours_waiting(journal_hours(writing.places.session), lent.pace)
-    if waiting > 0 { say("When the end was asked for $waiting hours waited in the journal.") }
     // Nothing of the journal is lent any more and no hour is written, which is all that the recorder waits for. What the file's name needs is read behind it.
     tell(.Rested(std.mem.replace(mut writing.requests, [])))
+    lent.pace.mark("last hours")
+    let waiting = hours_waiting(journal_hours(writing.places.session), lent.pace)
+    if waiting > 0 { say("When the end was asked for $waiting hours waited in the journal.") }
     // The recorder waits for the collector now, which takes a few tenths of a second. What it has written is taken over and committed meanwhile, so that the end finds little.
     if has_texts { close_all(std.mem.replace(mut held, Vec.new_linear<Taken>())) }
+    lent.pace.mark("installation let go")
     writing.go_ahead(mut live, mut held, mut texts, identity, inbox, lent, exit)
+    lent.pace.mark("commit ahead")
     let needs_texts = !held.is_empty()
     let late = read_and_close(move held, identity, content_verdict(writing.places.session))
     if needs_texts { texts = move late }
+    lent.pace.mark("texts")
     say("Live writer: lifetime_cpu_s=${game.text.fixed(worked.to_f64() / 1e9, 3)}")
     texts
 }
@@ -528,11 +532,13 @@ priv fn run_session(order: WriteOrder, move taken: Vec<Taken>, missing: Missing,
                 match next {
                     .DiscardHeld(held) => tell(match (try discard_held(mut live, writing.places, held)) { .Ok(_) => News.Done, .Err(refused) => .Failed(refused.why.clone()) })
                     .Finish(finish) => {
+                        lent.pace.mark("order came")
                         let ended = try finish_session(finish, writing.root, writing.places, mut live, facts, naming, lent, inbox)
                         let first: Option<FinishedNews> = if ended is .Ok(news) && !news.later.is_empty() { .Some(news.clone()) } else { .None }
                         // Taken before the recorder writes down that hours are owed, so that nobody else begins with them.
                         let alone = Vec.new_linear<Alone>()
                         if first.is_some() { match move (try try_alone(path_in(order.session, ADDING_LOCK))) { .Ok(.Some(own)) => alone.push_linear(move own), .Ok(.None) | .Err(_) => () } }
+                        say(steps_line("Stop in the helper", lent.pace.steps()))
                         tell(match ended { .Ok(news) => News.Finished(news.clone()), .Err(refused) => .Failed(refused.why.clone()) })
                         if first is .Some(news) {
                             if alone.is_empty() {

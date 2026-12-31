@@ -168,17 +168,18 @@ priv fn unreadable(path: str, refused: std.sys.IoError, what: str) -> Option<str
 }
 
 /// `spool_final`: nothing writes the journal any more, the collector is done or the game has ended.
-fn terminal_outcome(session: str, id: u64, process_start_time: u64, requested_detach: bool, process_exited: bool, spool_final: bool) -> Terminal needs { System } {
+/// `last`: what the collector said of itself last, where somebody has read it since the collector was through.
+fn terminal_outcome(session: str, id: u64, process_start_time: u64, requested_detach: bool, process_exited: bool, spool_final: bool, last: Option<std.json.Value>) -> Terminal needs { System } {
     let (status_issue, error_issue): (Option<str>, Option<str>) = (.None, .None)
     let status_path = path_in(session, "status.json")
     let status: Option<std.json.Value> = .None
-    match (try std.sys.Fs.read(status_path)) {
+    if last.is_some() { status = last.clone() } else { match (try std.sys.Fs.read(status_path)) {
         .Ok(bytes) => match (try game.json.read(bytes)) {
             .Ok(value) => status = .Some(value.clone())
             .Err(unread) => status_issue = .Some("cannot parse terminal status $status_path: ${unread.text()}")
         }
         .Err(refused) => status_issue = unreadable(status_path, refused, "terminal status")
-    }
+    } }
     let witness: Result<Option<Witnessed>, str> = .Ok(.None)
     match (try publish.session.read_failure_witness(session)) {
         .Ok(found) => if found is .Some(held) {
@@ -231,8 +232,8 @@ fn before_first_hour(status: std.json.Value) -> str {
     if i64_at(status, "last_hour").is_some() { "$state; the recording already has the hour at which the game stands and goes on with the next one." } else { "$state; waiting for the first recorded game hour." }
 }
 /// The line about a collector that runs, once a minute and at the end.
-fn print_status(session: str) needs { std.sys.Fs, std.sys.Stdio } {
-    let .Some(value) = read_status(path_in(session, "status.json")) else {
+fn print_status(session: str, status: Option<std.json.Value>) needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(value) = status else {
         say("Attached; waiting for the first recorded game hour.")
         return
     }
@@ -259,8 +260,8 @@ fn print_status(session: str) needs { std.sys.Fs, std.sys.Stdio } {
 fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
 
 /// The campaign that the collector wrote down last.
-fn status_campaign(session: str) -> Option<str> needs { std.sys.Fs } {
-    let .Some(status) = read_status(path_in(session, "status.json")) else { return .None }
-    let .Some(campaign) = game.json.text_at(status, "campaign") else { return .None }
+fn status_campaign(status: Option<std.json.Value>) -> Option<str> {
+    let .Some(held) = status else { return .None }
+    let .Some(campaign) = game.json.text_at(held, "campaign") else { return .None }
     if record.witness.is_campaign_uuid(std.bytes.of_str(campaign)) { .Some(campaign) } else { .None }
 }
