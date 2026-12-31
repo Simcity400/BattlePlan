@@ -27,7 +27,7 @@ fn Folders.paths(folders: Folders) -> Vec<str> {
         .Regions => ["map/strategicregions"]
         .Terrain => ["common/terrain"]
         .States => ["history/states"]
-        .Weather => ["map/weatherpositions.txt", "map/seasons.txt", "common/weather"]
+        .Weather => ["map/weatherpositions.txt", "map/seasons.txt", "common/weather.txt"]
         .Buildings => ["common/buildings"]
         .Agency => ["common/intelligence_agency_upgrades"]
         .Defines => ["common/defines"]
