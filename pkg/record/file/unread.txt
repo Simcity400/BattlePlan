@@ -20,7 +20,8 @@ pkg/campaign/content/content.blood Files.open_beside: Files.no_pack keeps the re
 pkg/map/view/held.blood Held.read_past_telling: checks Container.answered before sharing a partial result and at the end, when HeldNews reports any unread step
 
 # An answer about one hour or one question. It says itself that it could not be read (Standing.Unreadable, TableRefused.Unread, Answer.unread), and nobody keeps it for longer than that hour.
-pkg/record/hour/read.blood plan plans_near read read_again read_jobs read_near read_needs read_plans: Standing.Unreadable of the planes, which holds for this hour alone
+pkg/record/hour/read.blood plan plan_near plans_near read read_again read_jobs read_near read_needs read_plans read_whole: Standing.Unreadable of the planes, which holds for this hour alone
+pkg/record/hour/walk.blood Walk.go: UNTOLD for a column that can't be read, which is read whole then and says why
 pkg/record/hour/rows.blood rows rows_with: TableRefused.Unread, held for no hour
 pkg/record/hour/steps.blood begun step_jobs steps steps_by: Standing.Unreadable of the first hour, or of the hour where the steps end
 pkg/record/hour/log.blood HeldLog.read HeldLog.at LogAt.amend log_at log_born log_of read_log: Standing.Unreadable of the log
@@ -37,12 +38,12 @@ pkg/script/triggers/world.blood World.after World.read: the table of the world s
 pkg/script/effects/operands.blood Operands.read: the operand says that it isn't there, for this hour alone
 pkg/campaign/content/telling.blood Content.bring: the world of one hour says that a table isn't there; the text is held for that hour
 pkg/campaign/content/windows.blood frame_at: Stand.Unavailable of the table, for the window's hour alone
-pkg/campaign/open/board.blood Campaign.turn Campaign.end_turn Campaign.turn_in_time: Turned.Rewritten, and Answer.unread for each widget, which is asked again by the next turn
+pkg/campaign/open/board.blood Campaign.turn Campaign.turn_sending Campaign.end_turn Campaign.turn_in_time: Turned.Rewritten, and Answer.unread for each widget, which is asked again by the next turn
 pkg/app/details/asked.blood Held.read_event: returns true on Turned.Rewritten and shows a failed page or name through EventShown.given_up
 pkg/record/derive/frame/some_rows.blood RowBook.place_of RowBook.read: table_keys fails with record.Invalid, which held_at carries into the frame alongside any unread planes
 pkg/record/derive/frame/some_rows.blood FollowedRows.look_ahead RowBook.bring_all epoch_end: a failed look ahead falls back to record.hour.read, whose planes carry Standing.Unreadable
 pkg/dash/page/read.blood Page.read: Turned.Rewritten, and Answer.unread for each widget, which is asked again by the next turn
-pkg/dash/page/playing.blood PlayJob.run PlayJob.run_in_parts: as Page.read, whose readers it goes by: Answer.unread for each widget, which is asked again by the next one
+pkg/dash/page/playing.blood PlayJob.run PlayJob.run_whole PlayJob.run_in_parts: as Page.read, whose readers it goes by: Answer.unread for each widget, which is asked again by the next one
 pkg/app/turn/played.blood App.follow_play App.has_hand App.has_played App.has_played_in_part App.send_play App.take_play_hand play_pages: in what PlayJob.run gives back, for each widget
 pkg/app/turn/played.blood App.has_asked_in_part: passes requests to the chart and search jobs whose replies report the failures
 pkg/views/ *: Fault.Rewritten through the names and keys of Work; all else stands in Answer.unread, and a picture is made anew with each answer
