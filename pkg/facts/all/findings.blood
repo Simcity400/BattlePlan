@@ -204,7 +204,7 @@ pub fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .So
 /// Where the findings of a run stand, or nothing when there are none.
 pub fn place_of_run(found: [Found], run: u32) -> Option<u64> { found.find_index({ held => held.run == run }) }
 /// What the moments of the feed stand in. It never changes from one to the other while a recording is open: whoever holds places of rows and
-/// texts goes on with the same.
+/// texts goes on with the same. Only a file brings the whole `feed`, and moments that are found beside it stay out (`Found.take_in`).
 fn Found.moments(found: Found) -> Option<view facts.politics.FoundFeed> from { found } { if found.feed_moments is .Some(_) { lent(found.feed_moments) } else { lent(found.feed) } }
 fn Found.feed_for(found: Found, dataset: Dataset) -> Option<view facts.politics.FoundFeed> from { found } { if dataset is .FeedMoments { found.moments() } else { lent(found.feed) } }
 /// The bytes that everything in it takes.
@@ -623,7 +623,7 @@ pub fn Found.take_in(mut found: Found, move more: Found) {
     if choices is .Some(_) { found.choices = move choices }
     if decisions is .Some(_) { found.decisions = move decisions }
     if feed is .Some(_) { found.feed = move feed }
-    if feed_moments is .Some(_) { found.feed_moments = move feed_moments }
+    if feed_moments is .Some(_) && found.feed is .None { found.feed_moments = move feed_moments }
     for own in move newest {
         found.newest.retain { held => held.dataset != own.dataset || held.line != own.line }
         found.newest.push(move own)
