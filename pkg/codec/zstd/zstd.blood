@@ -29,7 +29,7 @@ pub enum Effort {
 /// Why a frame was not made or can't be read.
 pub struct Refused { pub why: str }
 
-/// Whether there is memory for what is unpacked, for a program that has said that it would rather hear no and ask again (`sys.process.refuse_when_short`). Always, for every other.
+/// Whether there is memory for so many unpacked bytes and what is made of them: four times as much, at least 8 MB, and 64 MB besides would be promised. A yes to a part up to 2 MB holds for some 16 ms. For whoever would rather hear no than end the program (`record.file.Container.asks_again`).
 pub shareable extern service Library { fn has_room(bytes: u64) -> i32 = "sys_memory_has_room" }
 
 /// The most that goes into one block of a frame, and how much is packed between two questions whether to go on.

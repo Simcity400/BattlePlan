@@ -669,6 +669,7 @@ priv fn App.go_rounds(
         loop {
             let between = around.inbox.marks.begin()
             a.settle_still(with_, mut parts, mut hours, mut benches, mut left, mut notes, mut asked, mut others, signs)
+            hours.hand.recording.container.asks_again = !a.makes_films()
             if a.wants_load(signs.load) && !a.exits { a.settle_others(with_, hours.held, mut others, mut left, signs) }
             around.inbox.marks.end(between, { => "between rounds: what has come" })
             between = around.inbox.marks.begin()
@@ -985,9 +986,9 @@ fn App.newer_ask(a: App, hours: StillHours) -> Option<NewerAsk> {
 }
 /// A growing recording can get another save even while the viewer is paused.
 /// Only playback, a drag or an export asks for other hours.
-fn App.wants_held_steps(a: App) -> bool {
-    a.is_hour_moving() || a.own.maps.is_for_films || !a.own.films.runs.is_empty()
-}
+fn App.wants_held_steps(a: App) -> bool { a.is_hour_moving() || a.makes_films() }
+/// A film writes what it reads.
+priv fn App.makes_films(a: App) -> bool { a.own.maps.is_for_films || !a.own.films.runs.is_empty() }
 /// Up to which hour the memory is filled while time stands: what the speed that is set plays in `PLAYED_FROM_REST`. None while somebody waits for something, and until nobody has touched anything for `RESTS_LONG`. Not for a recording under way: the
 /// game needs the computer.
 fn App.fills_to(a: App, line: record.hour.Line) -> Option<i32> {

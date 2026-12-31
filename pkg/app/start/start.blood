@@ -169,7 +169,6 @@ priv fn window_size(own: agent.sessions.Size) -> window.Size { window.Size { wid
 /// The app: in a window, or without one for a script.
 priv fn run_app(args: Args, program: str, made: update.Made) needs { Program } fails { app.base.NotBegun } {
     // Until its window is there the user waits for this program and for no other one, and Windows prefers only who has a window in front already. `App.show_window` ends it.
-    sys.process.refuse_when_short()
     if !args.is_headless { sys.process.hasten(true) }
     let name = update.app_name(made)
     if !args.is_headless && update.install.refused_during_setup(name) { return }

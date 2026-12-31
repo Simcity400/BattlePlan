@@ -306,7 +306,7 @@ priv fn is_ready(own: campaign.open.Campaign, shown: [facts.all.Dataset]) -> boo
 priv linear enum Opened { Hand(campaign.open.Hand), Not(campaign.open.NotStarted) }
 priv fn Opened.close(move opened: Opened) needs { std.sys.Fs } { match move opened { .Hand(hand) => hand.close(), .Not(_) => {} } }
 priv fn open_hand(known: campaign.open.Known, stop: record.write.Stop, hands: std.sync.Channel<Opened>) needs { record.file.Reading, std.tasks.Tasks } {
-    let opened: Opened = match move (try campaign.open.Hand.open(known, stop)) { .Ok(hand) => .Hand(move hand), .Err(why) => .Not(why.clone()) }
+    let opened: Opened = match move (try campaign.open.Hand.open(known, stop)) { .Ok(hand) => .Hand((move hand).asking_again()), .Err(why) => .Not(why.clone()) }
     match move hands.send(move opened) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
 }
 
@@ -449,7 +449,7 @@ priv fn go_on_making(ask: OpeningAsk, move opened: Opened, known: campaign.open.
         }
         out.release()
         if state is .Some(now) {
-            let again: Opened = match move (try campaign.open.Hand.open(now, stops.recording)) { .Ok(own) => .Hand(move own), .Err(why) => .Not(why.clone()) }
+            let again: Opened = match move (try campaign.open.Hand.open(now, stops.recording)) { .Ok(own) => .Hand((move own).asking_again()), .Err(why) => .Not(why.clone()) }
             std.mem.replace(mut opened, move again).close()
         }
     }
@@ -631,7 +631,7 @@ fn Keeping.open(mut keeping: Keeping, ask: OpeningAsk, known: campaign.open.Know
                 // Everything that nobody could be told is asked once more.
                 if keeping.has_refused { ask.say_of_files(.OtherFiles { than_recorded: false }, inbox) }
                 keeping.has_refused = false
-                out.push_linear(move own)
+                out.push_linear((move own).asking_again())
                 return move out
             }
             .Err(why) => {

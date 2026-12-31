@@ -19,7 +19,6 @@ pub shareable extern service Native {
     @target(os = "linux") priv fn fits_in(meminfo: std.ffi.CStr, bytes: u64) -> i32 = "sys_memory_fits_in"
     fn memory_fits(bytes: u64) -> i32 = "sys_memory_fits"
     fn memory_is_short() -> i32 = "sys_memory_is_short"
-    fn refuse() = "sys_memory_refuse"
     fn thread_ns() -> u64 = "sys_thread_ns"
     fn process_ns() -> u64 = "sys_process_ns"
     fn hasten(on: i32) = "sys_process_hasten"
@@ -59,9 +58,6 @@ pub fn available_memory() -> Option<u64> needs { Native } {
 pub fn memory_is_short() -> bool needs { Native } { Native.memory_is_short() != 0 }
 /// Whether the system would give the process so many bytes at this moment, about 10 us. By what it has promised so far, and never by trying: a trial that Windows can't promise makes the page file grow. An allocation that fails ends the program, so whoever is about to take much and can wait asks first.
 pub fn memory_fits(bytes: u64) -> bool needs { Native } { Native.memory_fits(bytes) != 0 }
-/// From now on whoever unpacks a part of a recording refuses it (`record.file.Refused.NoMemory`) unless the system would promise four times as much as the part has, at least 4 MB, and 64 MB besides: what is made of it takes memory too, and a promise that is refused there ends the program.
-/// For a program that asks again later. A yes to a small part holds for some 16 ms, so nobody waits for the question. One that has to write what it has read, as the recorder, never says this.
-pub fn refuse_when_short() needs { Native } { Native.refuse() }
 /// Whether work that can also be done bit by bit may take so many: half of what is free now, for the rest of the computer needs some too, and what lies in the page file is no memory.
 pub fn memory_carries(bytes: u64) -> bool needs { Native } { memory_fits(bytes) && (if available_memory() is .Some(free) { bytes <= free / 2 } else { true }) }
 /// The processor time of this thread and of the whole process, in the system's coarse steps.

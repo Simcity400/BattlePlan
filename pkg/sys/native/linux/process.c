@@ -116,12 +116,9 @@ int32_t sys_memory_fits(uint64_t bytes) {
     return !read_all("/proc/meminfo", meminfo, sizeof meminfo) || sys_memory_fits_in(meminfo, bytes);
 }
 
-static _Atomic int32_t refuses;
-void sys_memory_refuse(void) { refuses = 1; }
 int32_t sys_memory_has_room(uint64_t bytes) {
-    enum { SMALL = 1 << 20 };
+    enum { SMALL = 2 << 20 };
     static _Atomic uint64_t had_room;
-    if (!refuses) return 1;
     if (bytes > SMALL) return sys_memory_fits(4 * bytes + (64 << 20));
     struct timespec time;
     if (clock_gettime(CLOCK_MONOTONIC_COARSE, &time)) return 1;
