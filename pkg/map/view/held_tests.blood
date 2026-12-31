@@ -452,7 +452,8 @@ test "per-wave memory checks charge actual distinct raw sections and saved looks
         let (history, _) = map.hour.History.at_first(on, wanted, moment)
         // A 16 KiB limit must refuse unpacking a >40 KiB section even though the single-row estimate is smaller.
         let max_seed: u64 = 0
-        let ahead = history.look_ahead_if(on, moment.at, 1, map.hour.HOURS_BESIDE[0]) { asked =>
+        let begun = map.hour.AheadBegun.nothing()
+        let ahead = history.look_ahead_if(on, moment.at, 1, map.hour.HOURS_BESIDE[0], mut begun) { asked =>
             max_seed = std.num.max(max_seed, asked)
             asked <= 16_384
         }
@@ -2558,7 +2559,7 @@ test "whoever waits ends the plan of a rest also when he comes between its order
         held.hurry()
         held.orders()
         held.hurry()
-        let begun = map.hour.FollowBegun.nothing()
+        let begun = map.hour.StepBegun.nothing()
         let news = held.read_on_if(on, .Runs, mut begun) { _ => true }
         assert news.was_left && held.take(news) is .Some(_) && held.next() == .Some(.Runs) && !begun.is_nothing()
         // Where there is no memory for what is left, nothing is kept.

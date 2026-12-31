@@ -60,7 +60,7 @@ struct MapSigns {
     for_still: std.sync.Channel<map.input.MapDone>
     news: std.sync.Channel<map.view.HeldNews>
     /// What a step was at when somebody ended it, for the next one. One, or none.
-    begun: std.sync.Channel<map.hour.FollowBegun>
+    begun: std.sync.Channel<map.hour.StepBegun>
     newer: std.sync.Channel<NewerHours>
     /// The hour that was read with the load, for the task that opens the live map, and what came of that.
     first: std.sync.Channel<map.view.FirstHour>
@@ -85,7 +85,7 @@ struct MapSigns {
 fn MapSigns.new(load: u64) -> MapSigns {
     MapSigns {
         load, stops: Stops.new(), is_read: Atomic.new(false), are_parts_over: Atomic.new(false), have_files_changed: Atomic.new(false), are_sounds_over: Atomic.new(false), are_kernels_over: Atomic.new(false), is_kept: Atomic.new(false), is_reading_hours: Atomic.new(false), arrivals: std.sync.Channel.unbounded<map.world.Arrival>()
-        done: std.sync.Channel.unbounded<map.input.MapDone>(), rows: std.sync.Channel.unbounded<map.input.MapDone>(), for_still: std.sync.Channel.unbounded<map.input.MapDone>(), news: std.sync.Channel.unbounded<map.view.HeldNews>(), begun: std.sync.Channel.unbounded<map.hour.FollowBegun>(), newer: std.sync.Channel.unbounded<NewerHours>(), first: std.sync.Channel.unbounded<map.view.FirstHour>(), opened: std.sync.Channel.unbounded<LiveOpened>(), sounds: std.sync.Channel.unbounded<media.sound.Files>(), ahead: map.world.Ahead.new(), kernels: std.sync.Channel.unbounded<map.modes.Kernel>()
+        done: std.sync.Channel.unbounded<map.input.MapDone>(), rows: std.sync.Channel.unbounded<map.input.MapDone>(), for_still: std.sync.Channel.unbounded<map.input.MapDone>(), news: std.sync.Channel.unbounded<map.view.HeldNews>(), begun: std.sync.Channel.unbounded<map.hour.StepBegun>(), newer: std.sync.Channel.unbounded<NewerHours>(), first: std.sync.Channel.unbounded<map.view.FirstHour>(), opened: std.sync.Channel.unbounded<LiveOpened>(), sounds: std.sync.Channel.unbounded<media.sound.Files>(), ahead: map.world.Ahead.new(), kernels: std.sync.Channel.unbounded<map.modes.Kernel>()
         more_parts: std.sync.Channel.unbounded<Vec<map.world.Step>>()
         other_asks: std.sync.Channel.unbounded<OtherAsk>(), other_read: std.sync.Channel.unbounded<OtherRead>(), other_news: std.sync.Channel.unbounded<(OtherKey, map.view.HeldNews)>(), other_newer: std.sync.Channel.unbounded<(OtherKey, NewerHours)>(), are_others_over: Atomic.new(false), other_stops: Stops.new()
         has_revision: Atomic.new(false), reload_errors: std.sync.Channel.unbounded<Option<str>>()
@@ -875,7 +875,7 @@ priv fn read_step(move due: HoursStep, given: map.view.MapGiven, source: map.vie
     match due {
         .Newer(ask) => match move signs.newer.send(read_newer(ask, source.held) { bytes => sys.process.memory_fits(bytes) }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
         .Hold(own) => {
-            let begun = if move signs.begun.try_recv() is .Ok(last) { last } else { map.hour.FollowBegun.nothing() }
+            let begun = if move signs.begun.try_recv() is .Ok(last) { last } else { map.hour.StepBegun.nothing() }
             let news = source.held.read_on(source.on, own, leaves, mut begun)
             if !begun.is_nothing() { let _ = signs.begun.send(begun) }
             let _ = signs.news.send(news)
