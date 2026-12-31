@@ -286,13 +286,16 @@ fn place_in(line: record.hour.Line, hour: i32) -> (record.file.RunHour, i32) fai
     }
 }
 
-/// Whom a text is told about, or a picture that triggers choose.
-enum Asked { About(facts.rules.Scope), FocusIcon { tag: str, is_continuous: bool } }
+/// Whom a text is told about, or what triggers choose: the picture of a focus, or under which key the title or the description of an event stands.
+enum Asked { About(facts.rules.Scope), FocusIcon { tag: str, is_continuous: bool }, EventKey { about: facts.rules.Occurrence, is_title: bool } }
+/// What there is to choose from.
+priv enum Choices { Nothing, Icons(content.script.scripted_keys.ScriptedKey), Words(content.events.Event) }
 /// An event can fire twice with the same scopes. Its popup needs the pending answer so it asks for its own title again.
-fn Asked.may_carry(asked: Asked) -> bool { !(asked is .About(.Occurrence(_))) }
+fn Asked.may_carry(asked: Asked) -> bool { !(asked is .About(.Occurrence(_)) | .EventKey { .. }) }
 fn Asked.key(asked: Asked, at: record.file.RunHour, floor: i32, key: str, text: str) -> str {
     let whom: str = match asked {
         .FocusIcon { tag, is_continuous } => "i$tag/$is_continuous"
+        .EventKey { about, is_title } => "k$is_title/${about.spelled()}"
         .About(about) => match about { .Country(slot) => "c$slot", .Tag(tag) => "t$tag", .Faction(faction) => "f$faction", .Occurrence(event) => "o${event.spelled()}" }
     }
     "${at.run}/$floor\0$whom\0$key\0$text"
@@ -330,7 +333,7 @@ fn Content.tell(own: Content, telling: Telling, on: record.file.Recording, line:
     own.tell_with(telling, .None, on, line, hour, asked, key, text)
 }
 fn Content.tell_with(own: Content, telling: Telling, countries: Option<view Countries>, on: record.file.Recording, line: record.hour.Line, hour: i32, asked: Asked, key: str, text: str) -> Result<str, str> {
-    if !(asked is .FocusIcon { .. }) && unscripted(key, text) is .Some(plain) { return plain }
+    if asked is .About(_) && unscripted(key, text) is .Some(plain) { return plain }
     // Whatever keeps it from being asked at all is told with the key, that of a picture too, as in the Rust app.
     let (at, floor) = place_in(line, hour) catch { refused => {
         // The source of a scripted name is checked before its hour. Keep the fast path for a cached answer.
@@ -381,7 +384,7 @@ fn Telling.probe_minimal(telling: Telling, language: str, limit: i32, texts: con
     let code = script.triggers.Code.new(.Caller)
     let given = script.triggers.Given { world, facts, words, battle: .None, code, texts: .Some(texts), no_texts: .None }
     let told = script.texts.Texts { given, content: minimal, names, key_names, localisation: texts, country: 0, viewer: .None, oracle, oracle_run: .Some(at.run), states }
-    let choices = content.script.scripted_keys.ScriptedKey { cases: [] }
+    let choices = Choices.Nothing
     std.sync.Shared.with_mutex(telling.kept) { mut kept =>
         kept.expander.begin_oracle()
         let done = try shown_as(told, mut kept.expander, asked, key, text, choices)
@@ -613,12 +616,10 @@ priv fn KeptTelling.answer(mut kept: KeptTelling, own: Content, oracle: Option<v
 }
 priv fn KeptTelling.answer_world(mut kept: KeptTelling, own: Content, oracle: Option<view script.texts.CountryOracle>, means: Means, world: script.triggers.World, names: script.texts.Names, asking: Waiting, has_missing_roles: bool) -> Result<Stood, script.triggers.TableSet> {
     let (asked, key, text) = (asking.asked.clone(), asking.key.clone(), asking.text.clone())
-    let choices: content.script.scripted_keys.ScriptedKey = content.script.scripted_keys.ScriptedKey { cases: [] }
-    if asked is .FocusIcon { is_continuous, .. } {
-        match (try own.focus_choices(key, is_continuous)) {
-            .Ok(icons) => choices = icons
-            .Err(refused) => return .Ok(Stood { answer: .Err(refused.why.clone()), held: if refused.why == NOT_YET { record.hour.Held.NEVER } else { record.hour.Held.EVER } })
-        }
+    let found = try own.choices_for(asked, key)
+    let .Ok(choices) = found else {
+        let .Err(refused) = found else { return .Err(script.triggers.TableSet {}) }
+        return .Ok(Stood { answer: .Err(refused.why.clone()), held: if refused.why == NOT_YET { record.hour.Held.NEVER } else { record.hour.Held.EVER } })
     }
     world.begin_looks()
     kept.expander.begin_oracle()
@@ -655,9 +656,17 @@ fn KeptTelling.note_looks(mut kept: KeptTelling, key: str, looked: script.trigge
 /// How far two hours are apart; another run is farther than any hour.
 priv fn apart(one: record.file.RunHour, other: record.file.RunHour) -> u64 { (one.hour.to_i64() - other.hour.to_i64()).unsigned_abs() + if one.run == other.run { 0 } else { 1u64 << 40 } }
 
-priv fn shown_as(texts: script.texts.Texts, mut x: script.texts.Expander, asked: Asked, key: str, text: str, choices: content.script.scripted_keys.ScriptedKey) -> str fails { content.Refused } {
+priv fn Content.choices_for(own: Content, asked: Asked, key: str) -> Choices fails { content.Refused } {
     match asked {
-        .FocusIcon { tag, .. } => texts.focus_icon(mut x, tag, choices)?
+        .About(_) => .Nothing
+        .FocusIcon { is_continuous, .. } => .Icons(own.focus_choices(key, is_continuous)?)
+        .EventKey { .. } => .Words(own.event_words(key)?)
+    }
+}
+priv fn shown_as(texts: script.texts.Texts, mut x: script.texts.Expander, asked: Asked, key: str, text: str, choices: Choices) -> str fails { content.Refused } {
+    match asked {
+        .FocusIcon { tag, .. } => if choices is .Icons(icons) { texts.focus_icon(mut x, tag, icons)? } else { fail refusal("focus $key has no scripted icon") }
+        .EventKey { about, is_title } => if choices is .Words(event) { texts.event_key(event, is_title, graph_of(about))? } else { fail refusal("event $key was not read") }
         .About(about) => match about {
             .Country(slot) => texts.plain(mut x, key, text, .Country(slot))?
             .Tag(tag) => texts.plain(mut x, key, text, .Tag(tag.clone()))?

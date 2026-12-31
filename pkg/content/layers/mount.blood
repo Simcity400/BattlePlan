@@ -31,6 +31,8 @@ pub struct Layer {
     pub dlc_name: Option<str>
     /// A DLC of nothing but looks and sound: another version of it can make no fact, name or text wrong.
     is_only_looks: bool = false
+    /// What is missing of it only didn't answer (`content.Failure.is_passing`).
+    is_unread: bool = false
     /// Where what the game knows of this layer comes from.
     pub facts: Facts
     /// The installed layer as hashed, including its portable descriptor for mods.

@@ -100,19 +100,18 @@ fn Site.columns(site: Site, stats: Stats, figures: Option<Figures>, manpower: Op
 priv fn in_unit(figures: Option<view Figures>, index: u64) -> Option<i64> { if figures is .Some(own) && index < own.values.len() { own.values[index] } else { .None } }
 priv fn Site.line_of(site: Site, own: Row, stats: Stats, figures: Option<view Figures>, manpower: Option<i32>, sea: Option<Seaworthy>) -> Line {
     let (stat, raw, gap): (Option<u64>, Option<i64>, Option<str>) = (.None, .None, .None)
+    let is_in_unit = site.hour.kind.is_modular()
     match own.r#from {
         .Lane(lane) | .BareLane(lane) => {
             let index = record.tables.domains.economy.VariantStatsRow.LANE_STATS[lane].to_u64()
             stat = .Some(index)
-            if own.r#from is .Lane(_) { raw = in_unit(figures, index) }
-            if raw is .None { raw = stats.lane(lane) }
-            if raw is .None { gap = .Some(stats.gap.clone()) }
+            raw = if is_in_unit && own.r#from is .Lane(_) { in_unit(figures, index) } else { stats.lane(lane) }
+            if stats.lane(lane) is .None { gap = .Some(stats.gap.clone()) }
         }
         .Other(name) => {
             stat = stat_at(site.words(), name)
             if stat is .Some(index) {
-                raw = in_unit(figures, index)
-                if raw is .None { raw = stats.other(index) }
+                raw = if is_in_unit { in_unit(figures, index) } else { stats.other(index) }
             }
         }
         .Strength => {
@@ -129,10 +128,9 @@ priv fn Site.line_of(site: Site, own: Row, stats: Stats, figures: Option<view Fi
         .Deck(index) => {
             stat = .Some(index)
             match (try site.ship_scale()) {
-                .Ok(scale) => {
+                .Ok(_) => {
                     raw = in_unit(figures, index)
-                    if raw is .None && stats.other(index) is .Some(value) { raw = .Some(scale.shown(index, value)) }
-                    if raw is .None { gap = .Some(site.hour.no_state() ?? NOT_RECORDED) }
+                    if stats.other(index) is .None { gap = .Some(site.hour.no_state() ?? NOT_RECORDED) }
                 }
                 .Err(why) => gap = .Some(why.why.clone())
             }

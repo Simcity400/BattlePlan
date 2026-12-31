@@ -515,7 +515,7 @@ priv fn heard_hour(mut panel: Panel, realm: Realm) -> (u64, u64, bool) needs { c
     panel.asks_heard(collector.timing.Marking.look())
     panel_hour(mut panel, realm)
 }
-test "a state's provinces are compared when a hook names one of them, and one state after the other besides" {
+test "a state's provinces are compared when a hook names one of them, and each state once a day besides" {
     provide { std.sys.Clock.Live, collector.timing.Marking } {
         let all = [marks(.States), marks(.Provinces), marks(.BuildingProvinces), marks(.ProvinceStates)]
         for watch in all { assert collector.timing.Marking.open(watch, 64) != 0 }
@@ -524,8 +524,8 @@ test "a state's provinces are compared when a hook names one of them, and one st
         let _ = heard_hour(mut panel, realm)
         let whole = panel.grounds.cost().lines
         for _ in 0..3 { let _ = heard_hour(mut panel, realm) }
-        // One of the forty is looked at, and all of them were at first.
-        assert panel.grounds.cost().compared == 1 && panel.grounds.cost().lines * 20 < panel.grounds.len() * 32 && panel.grounds.unheard().is_empty() && whole == 0
+        // A share of a day's round is looked at, and all of them were at first.
+        assert panel.grounds.cost().compared == (COUNTRY_STATES + collector.raw.SLOWLY - 1) / collector.raw.SLOWLY && panel.grounds.cost().lines * 10 < panel.grounds.len() * 32 && panel.grounds.unheard().is_empty() && whole == 0
         let provinces = provide { engine.memory.Memory.Recorded(realm.made.image()) } { [engine.memory.read<u64>(realm.made.long_at(realm.states[21] + engine.world.State.PROVINCES.offset) + i * 8) ?? 0 for i in 0..4u64] }
         // Another country takes a province of the 21st state, and the fort of another is gone.
         realm.made.put_32(provinces[2] + engine.world.Province.CONTROLLER.offset, 2)

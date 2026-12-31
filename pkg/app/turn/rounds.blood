@@ -355,7 +355,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
     still.revision_for = .None
     match move read.try_recv() {
         .Ok(came) => match move came {
-            .Not { why, is_stopped } => if !is_stopped && a.wants_load(signs.load) {
+            .Not { why, is_stopped, .. } => if !is_stopped && a.wants_load(signs.load) {
                 // The recorder went on while the file was opened. What it has now is loaded instead.
                 if ask.source is .Recorded(known, _) && a.goes_on_from(known.revision) { a.own.maps.load += 1 } else { a.map_has_failed(why) }
             }
@@ -669,6 +669,7 @@ priv fn App.go_rounds(
         loop {
             let between = around.inbox.marks.begin()
             a.settle_still(with_, mut parts, mut hours, mut benches, mut left, mut notes, mut asked, mut others, signs)
+            hours.hand.recording.container.asks_again = !a.makes_films()
             if a.wants_load(signs.load) && !a.exits { a.settle_others(with_, hours.held, mut others, mut left, signs) }
             around.inbox.marks.end(between, { => "between rounds: what has come" })
             between = around.inbox.marks.begin()
@@ -985,9 +986,9 @@ fn App.newer_ask(a: App, hours: StillHours) -> Option<NewerAsk> {
 }
 /// A growing recording can get another save even while the viewer is paused.
 /// Only playback, a drag or an export asks for other hours.
-fn App.wants_held_steps(a: App) -> bool {
-    a.is_hour_moving() || a.own.maps.is_for_films || !a.own.films.runs.is_empty()
-}
+fn App.wants_held_steps(a: App) -> bool { a.is_hour_moving() || a.makes_films() }
+/// A film writes what it reads.
+priv fn App.makes_films(a: App) -> bool { a.own.maps.is_for_films || !a.own.films.runs.is_empty() }
 /// Up to which hour the memory is filled while time stands: what the speed that is set plays in `PLAYED_FROM_REST`. None while somebody waits for something, and until nobody has touched anything for `RESTS_LONG`. Not for a recording under way: the
 /// game needs the computer.
 fn App.fills_to(a: App, line: record.hour.Line) -> Option<i32> {
@@ -1073,7 +1074,7 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     let wants_steps = a.wants_held_steps()
     if wants_steps {
         if source.held.is_holding_deferred() {
-            source.held.gives_way()
+            still.let_step_give_way()
             source.held.resume_holding()
         }
     } else if !source.held.is_holding_deferred() {
@@ -1083,7 +1084,7 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     let fills = a.fills_to(source.line)
     source.held.fill_at_rest(fills)
     // The pictures of a moving view come first, as an answer does, and so does the hour to which somebody has gone.
-    if a.own.maps.moved_at.max(a.own.maps.rests_from) >= a.clock.now || a.gives_hours_back() { source.held.gives_way() }
+    if a.own.maps.moved_at.max(a.own.maps.rests_from) >= a.clock.now || a.gives_hours_back() { still.let_step_give_way() }
     if wants_steps || fills is .Some(_) { a.own.maps.holds_for_play = true }
     if a.own.maps.is_ending || (a.own.maps.is_parked && !a.own.maps.is_for_films) || signs.is_reading() || signs.news.len() != 0 || signs.newer.len() != 0 || !a.has_picture_to_keep() || !(still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())) { return }
     if a.is_play_beginning() { return }
@@ -1150,7 +1151,7 @@ fn App.awaits_click(a: App) -> bool { a.awaits_map_click() || !a.is_hour_moving(
 priv fn App.follow_click(mut a: App, still: MapStill) {
     let is_awaited = a.awaits_click()
     if still.signs is .Some(signs) { signs.click.ask(is_awaited && !a.is_hour_moving()) }
-    if is_awaited && !a.own.maps.is_click_awaited && still.signs is .Some(signs) && signs.is_reading() && still.source is .Some(own) { own.held.leave() }
+    if is_awaited && !a.own.maps.is_click_awaited && still.signs is .Some(signs) && signs.is_reading() { still.leave_step() }
     a.own.maps.is_click_awaited = is_awaited
 }
 
@@ -1370,6 +1371,8 @@ priv fn App.has_news_for_still(a: App, still: MapStill, signs: MapSigns) -> bool
     if !a.own.maps.watches_mods && (signs.has_changed() || (still.lent is .Some(lent) && lent.given.world.basis().mount.has_changed())) && a.own.maps.may_begin_anew() { return true }
     if signs.arrivals.len() != 0 || signs.news.len() != 0 || signs.newer.len() != 0 || signs.for_still.len() != 0 { return true }
     let .Some(lent) = still.lent else { return false }
+    // A film begins or ends: the next round reads by the other rule (`Container.asks_again`).
+    if still.source is .Some(source) && source.on.container.asks_again == a.makes_films() { return true }
     if a.own.maps.has_finding && a.can_tell_finding(lent.given.world.basis().mount) { return true }
     let edition: u64 = if a.map_content() is .Some(held) { held.edition } else { 0 }
     if still.source is .Some(source) && a.place_of_map() is .Some(at) {
@@ -1412,7 +1415,7 @@ priv fn App.leaves_lent(mut a: App, still: MapStill, signs: MapSigns) -> bool {
     if sample is .Some(at) && still.source is .Some(own) { a.own.maps.follow_jump(at.generation, !at.playing && !own.held.is_passing()) }
     a.own.maps.follow_first(a.clock.now, a.is_hour_moving(), a.lacks_shown_hour())
     let is_awaited = a.awaits_page()
-    if a.own.maps.follow_page(a.clock.now, is_awaited) && signs.is_reading() && still.source is .Some(own) { own.held.leave() }
+    if a.own.maps.follow_page(a.clock.now, is_awaited) && signs.is_reading() { still.leave_step() }
     if still.lent is .Some(lent) && still.holds is .Some(holds) { a.request_more_parts(lent.given.world, signs, holds) }
     a.begin_hours_step(still)
     // Before the round ends: that may take as long as what its lanes are at.
@@ -1421,7 +1424,7 @@ priv fn App.leaves_lent(mut a: App, still: MapStill, signs: MapSigns) -> bool {
     let has_left_hour = sample is .Some(at) && !at.playing && !a.own.maps.live.is_empty() && a.own.maps.live[0].works_for_left_hour()
     if !a.own.maps.is_ending && !has_left_hour && !a.has_news_for_still(still, signs) { return false }
     if signs.is_reading() {
-        if still.source is .Some(own) { own.held.leave() }
+        still.leave_step()
         return false
     }
     let begins = !a.own.maps.is_ending

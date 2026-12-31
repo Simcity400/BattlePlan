@@ -342,6 +342,15 @@ priv fn Content.with_event<R>(own: Content, token: str, f: (HeldEvent) -> Result
     std.sync.Shared.with_mutex(own.asked) { mut asked => if !asked.events.contains(token) { asked.events.push(token.clone()) } }
     fail refusal(NOT_YET.clone())
 }
+/// All titles and descriptions of an event with their conditions.
+fn Content.event_words(own: Content, token: str) -> content.events.Event fails { content.Refused } {
+    own.check_key(.Events, token)?
+    own.check_name(.Events, token)?
+    own.with_event(token, { held => match (try usable(held)) {
+        .Ok(event) => .Ok(content.events.Event { id: event.id.clone(), source: event.source.clone(), titles: event.titles.clone(), descriptions: event.descriptions.clone(), ..content.events.Event.default() })
+        .Err(refused) => .Err(refused.clone())
+    } })?.anyway(.EachAsked)
+}
 priv fn usable(held: HeldEvent) -> view content.events.Event from { held } fails { content.Refused } {
     if lent_ok(held.event) is .Some(event) {
         if event.refused is .Some(why) { fail refusal(why.clone()) }
@@ -406,7 +415,7 @@ priv fn texts_of(token: str, event: content.events.Event) -> facts.rules.Event {
     let picture: [u8] = event.picture
     facts.rules.Event {
         title_key: key_text(try event.sole_title_key(), "Event $token title localisation key"), description_key: key_text(try event.sole_description_key(), "Event $token description localisation key")
-        picture: key_text(.Ok(if picture.len() == 0 { .None } else { .Some(picture) }), "Event $token picture key"), option_keys, hidden: event.hidden, report: event.report
+        picture: key_text(.Ok(if picture.len() == 0 { .None } else { .Some(picture) }), "Event $token picture key"), option_keys, hidden: event.hidden, report: event.report, title_keys: event.title_choices()
     }
 }
 fn Content.is_ace_event(own: Content, token: str) -> bool fails { content.Refused } {

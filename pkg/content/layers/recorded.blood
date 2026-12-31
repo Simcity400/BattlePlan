@@ -379,6 +379,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
                     if failure.cause == .Stopped { fail failure.clone() }
                     problem = .Some(failure.why.clone())
                     is_gone = failure.cause == .NotFound
+                    layer.is_unread = failure.is_passing()
                 } else if looked_at is .Some(at) && layer.inventory.stamp != .Some(from_kept[at].1) {
                     problem = .Some("its kept copy changed while it was looked at")
                 } else if install_backed && one.role == .Vanilla && layer.inventory.covers == 0 {
@@ -662,6 +663,7 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
             }
             .Err(failure) => {
                 broken = broken || of_game
+                layers[index].is_unread = layers[index].is_unread || failure.is_passing()
                 lines.push("Content verification of ${layers[index].name()} failed: ${failure.why}")
                 if layers[index].unproven is .None && !layers[index].is_only_looks { layers[index].unproven = .Some("content verification failed: ${failure.why}") }
             }
