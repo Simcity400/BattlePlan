@@ -1126,12 +1126,13 @@ priv fn App.own_map_first(mut a: App, still: MapStill) needs { Drawing } {
     a.tell_map_changes()
     if a.own.maps.wanted.is_empty() { return a.quieten() }
     a.follow_map_choices()
-    let (.Some(lent), .Some(source)) = (still.lent, still.source) else { return }
     if a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() { return }
+    // Also between two rounds, where nothing is lent: else its last picture lies over what stands in its place now.
     let .Some(own) = a.map_box() else {
         a.own.maps.box = .None
         return a.quieten()
     }
+    let (.Some(lent), .Some(source)) = (still.lent, still.source) else { return }
     // The user's own limit of pictures. A battle's pane has none, as in the Rust app, and neither has a flight without the screen's beat.
     let has_limit = !(own.at is .Battle { .. }) && !(!a.own.screen.is_empty() && a.own.screen[0].is_unpaced)
     if has_limit && a.own.maps.box == .Some(own.box) && app.base.frame_wait(limit_of(a.state), a.clock.now - a.own.maps.drawn_at) is .Some(wait) {
