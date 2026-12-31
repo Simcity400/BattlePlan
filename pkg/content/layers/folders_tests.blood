@@ -151,3 +151,19 @@ test "what is kept gives way to a newer save, and is written when the files stay
         assert kept.len() == 1 && kept[0] != left
     }
 }
+
+/// A picture of 4 by 4 whose header names this DXGI format.
+priv fn newer_picture(kind: u8) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.filled(164, 0u8)
+    for (at, value) in [(0u64, 'D'), (1, 'D'), (2, 'S'), (3, ' '), (4, 124u8), (12, 4), (16, 4), (76, 32), (80, 4), (84, 'D'), (85, 'X'), (86, '1'), (87, '0'), (128, kind), (132, 3), (140, 1)] { bytes[at] = value }
+    bytes
+}
+priv fn why_none(bytes: Vec<u8>) -> Option<content.layers.textures.NoTexture> {
+    match content.layers.textures.texture_from("a.dds", content.image.Decode { force_pow2_textures: false }, .None, { _ => .Some(bytes.clone()) }) { .Ok(_) => .None, .Err(why) => .Some(why) }
+}
+test "a picture of a kind that only this reader doesn't know is told from one that was cut off" {
+    let whole = newer_picture(83)
+    let (known, unread, short, empty) = (why_none(newer_picture(71)), why_none(whole), why_none(whole[..90].to_vec()), why_none([]))
+    assert known is .None && unread is .Some(why) && why.is_only_unread()
+    assert short is .Some(cut) && !cut.is_only_unread() && empty is .Some(none) && !none.is_only_unread()
+}

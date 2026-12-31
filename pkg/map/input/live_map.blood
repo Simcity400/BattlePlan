@@ -520,4 +520,10 @@ pub fn LiveMap.open_windows(own: LiveMap) -> Vec<map.reads.combat.Selection> {
     for slot in [MAIN_WINDOW, AIR_WINDOW] { if own.over[0].windows[slot].is_open() && own.over[0].windows[slot].selection is .Some(one) { out.push(one) } }
     out
 }
+/// The windows of the map that this one takes the place of, as they stand now: whoever closed or opened one meanwhile did it there.
+pub fn LiveMap.take_windows(mut own: LiveMap, open: Vec<map.reads.combat.Selection>) {
+    let mine = own.open_windows()
+    for one in mine { if !open.contains(one) { own.over[0].windows[window_of(one)].close() } }
+    for one in open { if !mine.contains(one) { own.open_window(one) } }
+}
 pub fn LiveMap.open_limits(mut own: LiveMap, is_open: bool) { own.limits.is_open = is_open }

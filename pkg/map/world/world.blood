@@ -97,7 +97,8 @@ priv fn check_drawn(art: content.layers.Layers, path: str, decode: content.image
     let picture = content.layers.textures.texture(art, path, decode, .None)?
     match picture {
         .Ok(_) => {}
-        .Err(none) => fail content.Failure.content("$path: ${none.why()}")
+        // What only this reader doesn't know the game may well show, and whoever draws it says so. A picture that was cut off is refused.
+        .Err(none) => if !none.is_only_unread() { fail content.Failure.content("$path: ${none.why()}") }
     }
 }
 

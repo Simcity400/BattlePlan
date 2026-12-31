@@ -2694,6 +2694,26 @@ test "the air window and a state or battle stay up together and close separately
         }
     }
 }
+test "a changed map has the windows that stand open when it takes the place of the shown one" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        picture(mut live, 1, 100)
+        live.open_window(.State(4))
+        live.open_window(.AirRegion(3))
+        // The state was closed while the map was made.
+        let air: Vec<map.reads.combat.Selection> = [.AirRegion(3)]
+        let state: Vec<map.reads.combat.Selection> = [.State(5)]
+        live.take_windows(air)
+        let closed = live.open_windows()
+        // The region was closed, and another state opened.
+        live.take_windows(state)
+        let other = live.open_windows()
+        live.take_windows(state)
+        let same = live.open_windows()
+        close_test_map(move live)
+        assert closed == air && other == state && same == state
+    }
+}
 test "two map windows receive their own rows even in reverse order and a change of country ends the air view" {
     provide { wgpu.Calls, wgpu.Memory } {
         let live = without_card()

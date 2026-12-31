@@ -352,6 +352,7 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
 }
 /// The starting map. A file that somebody saves while it is read is no fault: all of it is read once more, as often as that happens, for whoever works on a mod saves when he likes.
 priv fn read_start(request: StillAsk, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> StillFresh needs { StillReading } fails { content.Failure } {
+    let tries: u32 = 0
     loop {
         if ahead is .Some(own) { own.forget() }
         match move start_once(request, had, shaders, ahead, stop, marks) {
@@ -359,7 +360,8 @@ priv fn read_start(request: StillAsk, had: Option<StillHad>, shaders: shade.Stor
             .Failed(failure) => fail failure
             .Changed(why) => if marks is .Some(own) { own.at({ => "starting map: read once more, $why" }) }
         }
-        let_files_settle(stop)?
+        tries = tries.saturating_add(1)
+        let_files_settle(stop, tries)?
     }
 }
 priv linear enum StartRead { Fresh(StillFresh), Failed(content.Failure), Changed(str) }
@@ -370,9 +372,9 @@ priv fn start_once(request: StillAsk, had: Option<StillHad>, shaders: shade.Stor
     }
     .Fresh(move fresh)
 }
-/// Whoever saves several files is mostly not through with the first one.
-priv fn let_files_settle(stop: content.layers.Stop) needs { std.tasks.Tasks } fails { content.Failure } {
-    for _ in 0u32..5 {
+/// Whoever saves several files is mostly not through with the first one. Each time it takes longer, so that a folder that never rests doesn't keep the computer busy.
+priv fn let_files_settle(stop: content.layers.Stop, tries: u32) needs { std.tasks.Tasks } fails { content.Failure } {
+    for _ in 0u32..tries.saturating_mul(5) {
         if stop.requested() { fail content.Failure { cause: .Stopped, why: "stopped" } }
         let _ = try std.tasks.sleep(std.time.millis(10))
     }
@@ -576,7 +578,7 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
     let attempt: u32 = 0
     loop {
         if stop.requested() { fail content.Failure { cause: .Stopped, why: "stopped" } }
-        if attempt > 0 { let_files_settle(stop)? }
+        if attempt > 0 { let_files_settle(stop, attempt)? }
         attempt = attempt.saturating_add(1)
         if ahead is .Some(own) { own.forget() }
         let unpacker = on.container.unpacker()
