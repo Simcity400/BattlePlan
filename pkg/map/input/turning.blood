@@ -43,7 +43,12 @@ fn LiveMap.take_told(mut own: LiveMap, what: ui.route.Inner, area: draw.marks.Re
     }
     true
 }
-fn in_area(at: draw.marks.Point, area: draw.marks.Rect) -> [f32; 2] { [at.x - area.x0, at.y - area.y0] }
+/// The embedded map starts on egui's 1/32 point grid (viewer-chrome, Room::slot).
+/// A fractional origin can put a hit and its tooltip one pixel across a boundary.
+fn in_area(at: draw.marks.Point, area: draw.marks.Rect) -> [f32; 2] {
+    let grid = 32.0f32
+    [at.x - (area.x0 * grid).round() / grid, at.y - (area.y0 * grid).round() / grid]
+}
 
 /// A key that went down while the map has the keyboard.
 fn LiveMap.take_key(mut own: LiveMap, key: window.input.Key, mods: window.input.Mods, repeat: bool) -> bool {

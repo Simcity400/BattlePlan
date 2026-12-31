@@ -293,6 +293,18 @@ test "damage ahead refuses the damaged hours and none before them" {
         let own = Following.nothing()
         // The second wish is for a column that nothing happened to, unless it lies in the same section.
         let wishes = [stock(.All), Wish { table: .Recorded(0), fields: [.Value(0)], rows: .All }]
+        // Neither end of the first hour's range may point into the torn epoch.
+        for first in [begins - 60, begins - 10, begins - 1] {
+            let over = steps(on, Kept.nothing(), wishes, 1, first, begins - 1)
+            for i in 0..over.len() {
+                let start: view Planes = over[i].start
+                assert start.standing.has_values()
+                for end in [start.held.from, start.held.until - 1] {
+                    let alone = read(on, Kept.nothing(), wishes[i..i + 1], [record.file.RunHour { run: 1, hour: end }])
+                    assert alone[0].standing.has_values() && same_cells(start, alone[0])
+                }
+            }
+        }
         let (sound, damaged) = (0u64, 0u64)
         for hour in begins - 60..begins + 5 {
             let at = record.file.RunHour { run: 1, hour }

@@ -401,6 +401,13 @@ pub fn LiveMap.ask_designs_anew(mut own: LiveMap) {
 }
 /// Something is known of the map's files that was not: the list of what the map leaves out is made once more.
 pub fn LiveMap.tell_limits_anew(mut own: LiveMap) { own.is_restless = true }
+/// The comparison has reached the map's own mount. A job sent before it must not put the old answers back.
+pub fn LiveMap.files_compared(mut own: LiveMap) {
+    own.under_way.retain({ held => held.asked != .Scripts })
+    own.refusals.retain({ held => held.asked != .Scripts })
+    if !own.view_.is_empty() { own.view_[0].scripts_compared() }
+    own.ask_designs_anew()
+}
 /// The first of a list, taken out of it.
 fn take_first<T>(mut list: Vec<T>) -> Option<T> {
     if list.is_empty() { return .None }

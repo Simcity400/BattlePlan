@@ -276,6 +276,21 @@ test "a country that comes into a battle at sea later is found too, also behind 
     assert after.rows.is_empty() && after.log.chosen_before.is_empty()
 }
 
+test "a damaged observation cannot turn a battle into a second, unlinked result" {
+    let sweep = BattleSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let blind = battle_tables(reads, 3, 10)
+    for table in mut blind {
+        if table.table == facts.kit.NAVAL_RESULT_OBSERVATIONS.id { table.stand = .Unavailable }
+    }
+    go_through(mut sweep, [(10, battle_tables(reads, 1, 10)), (14, blind), (16, battle_tables(reads, 3, 10))], 20)
+    let found = sweep.found()
+    assert [(dark.first, dark.last) for dark in found.dark] == [(14i32, 15i32)]
+    assert [own.hour for own in found.results] == [16i32]
+    let log = battles_log(found, BattleSpan { run: 0, first: 10, last: 20 }, OpenBattles.nothing())
+    assert log.rows.len() == 1 && log.log.dark.len() == 1
+}
+
 test "hours in which the battles were not whole are dark, and a battle is still the same one behind them" {
     let sweep = BattleSweep.new(0)
     let reads = facts.sweep.Sweep.reads(sweep)

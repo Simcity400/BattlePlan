@@ -161,13 +161,13 @@ struct InstalledWords { names: [u8; 32], others: Vec<str> }
 priv fn Mount.names_for(mount: Mount, words: [u32]) -> [u8; 32] needs { content.Reading } {
     if mount.recording is .None { return mount.words.names }
     mount.find_installed_words()
-    mount.pieces.held.with { mut held => if installed_has(held.installed[0], words) { held.installed[0].names } else { mount.words.names } }
+    mount.pieces.held.with { mut held => if !held.installed.is_empty() && installed_has(held.installed[0], words) { held.installed[0].names } else { mount.words.names } }
 }
-/// Finds the words of the installed game's program for the pieces of a recording: at the first opening after an update that takes a third of a second and
-/// several threads. To be done beside the readers, because only what a reader has made, or finds kept, is compared by them. Nothing without `keep_in`.
+/// Finds the installed words used to compare kept pieces. After an update
+/// the page can be read first and the search left to Files.settle.
 pub fn Mount.find_words(mount: Mount) needs { content.Reading } { if !mount.pieces.held.with({ mut held => held.folder == "" }) { mount.find_installed_words() } }
-/// Looks for them unless somebody has, and waits for whoever does. No lock is held meanwhile, for the search has other threads work for it, and while it waits
-/// for these it may be given a reader's work: a reader that comes here on the searcher's own thread must not wait for it, and looks for them by himself.
+/// A reader can need the words on any worker. Keep the search on its own
+/// thread so it cannot pick up a reader while waiting for part of the search.
 fn Mount.find_installed_words(mount: Mount) needs { content.Reading } {
     let .Some(own) = mount.recording else { return }
     let me = std.perf.thread_id()
@@ -181,10 +181,10 @@ fn Mount.find_installed_words(mount: Mount) needs { content.Reading } {
         mount.pieces.found.wait()
         return
     }
-    let installed = if searcher is .None { installed_words(own, program) } else { provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } { installed_words(own, program) } }
+    defer { if searcher is .None { mount.pieces.found.count_down() } }
+    let installed = provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } { installed_words(own, program) }
     let found = InstalledWords { names: installed.names, others: if installed.names == mount.words.names { [] } else { mount.words.other_keywords(installed) } }
     mount.pieces.held.with { mut held => if held.installed.is_empty() { held.installed.push(InstalledWords { names: found.names, others: found.others.clone() }) } }
-    if searcher is .None { mount.pieces.found.count_down() }
 }
 priv fn installed_has(own: InstalledWords, words: [u32]) -> bool { own.names != content.script.UNKNOWN_TABLES && !own.others.any({ word => may_hold(words, word) }) }
 fn Layers.trailed(layers: Layers, trail: Trail) -> Layers from { layers, trail } { Layers { trail: .Some(trail), ..layers } }

@@ -596,6 +596,52 @@ priv fn run_cutoff(found: [facts.all.Found], places: [u64], run_index: u64, aske
     }
     asked
 }
+priv fn LandBattles.changed_battle(battles: LandBattles, state: u32) -> BattleSaid {
+    if state & BORN != 0 { battles.battles[(state & ~BORN).to_u64()].said } else { battles.said_then(state.to_u64()) }
+}
+/// A load can give a side no new names. Keep the last ones the log knew.
+priv fn LandBattles.sides_of(battles: LandBattles, said: BattleSaid, before: [str; 2]) -> [str; 2] {
+    [
+        if said.attacker.slots == 0 { before[0].clone() } else { kept_text(battles.texts, said.attacker.slots) }
+        if said.defender.slots == 0 { before[1].clone() } else { kept_text(battles.texts, said.defender.slots) }
+    ]
+}
+/// Only a change of sides or of whether the battle is on divides a stretch of fighting.
+/// A country's first recorded hour in a battle can be much later than the battle's start.
+fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogRowAt, row: facts.kit.PageRow, slot: u32, mut out: Vec<facts.kit.Encounter>) {
+    let own: view facts.all.Found = found[places[at.run]]
+    let (.Some(battles), .Some(join)) = (facts.all.lent(own.land_battles), facts.all.lent(own.battle_join)) else { return }
+    let .Some(held) = battles.held_at(join.rows[at.row.to_u64()]) else { return }
+    let said = battles.battles[held].said
+    let sides = battles.sides_of(said, ["", ""])
+    let first = row.born
+    let run = at.run
+    for change in at.changes {
+        let later: view facts.all.Found = found[places[change.run]]
+        let (.Some(more), .Some(theirs)) = (facts.all.lent(later.land_battles), facts.all.lent(later.battle_join)) else { continue }
+        let state = theirs.states[change.at.to_u64()]
+        let next = if state == GONE { BattleSaid { result: RESULT_VANISHED, ..said } } else { more.changed_battle(state) }
+        if run == change.run && said.attacker.slots == next.attacker.slots && said.defender.slots == next.defender.slots && said.result == next.result { continue }
+        let hour = theirs.log.amended[change.at.to_u64()].hour
+        if said.result == RESULT_ONGOING && first < hour { met_during(sides, slot, row.first, first, hour - 1, mut out) }
+        if state != GONE { sides = more.sides_of(next, sides) }
+        first = hour
+        said = next
+        run = change.run
+    }
+    if said.result != RESULT_VANISHED {
+        let last = if said.result == RESULT_ONGOING { std.i32.MAX } else { first }
+        met_during(sides, slot, row.first, first, last, mut out)
+    }
+}
+priv fn met_during(sides: [str; 2], slot: u32, row: u32, first: i32, last: i32, mut out: Vec<facts.kit.Encounter>) {
+    let (attackers, defenders) = (slots_in(sides[0]), slots_in(sides[1]))
+    let (attacks, defends) = (attackers.contains(slot), defenders.contains(slot))
+    if attacks == defends { return }
+    for opponent in if attacks { defenders } else { attackers } {
+        out.push(facts.kit.Encounter { row, opponent, first, last })
+    }
+}
 /// Puts a battle into an answer as it is after some changes. `places`: where the runs of the line stand among the findings.
 pub fn put_battle(found: [facts.all.Found], places: [u64], at: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
     let own: view facts.all.Found = found[places[at.run]]
@@ -603,7 +649,7 @@ pub fn put_battle(found: [facts.all.Found], places: [u64], at: facts.kit.LogRowA
     let .Some(held) = battles.held_at(join.rows[at.row.to_u64()]) else { return 0 }
     let battle = battles.battles[held]
     let (said, run) = (battle.said, own.run)
-    let slots: [str; 2] = [kept_text(battles.texts, said.attacker.slots), kept_text(battles.texts, said.defender.slots)]
+    let slots = battles.sides_of(said, ["", ""])
     let partly: [bool; 2] = [said.attacker.partly, said.defender.partly]
     let own_cutoff = run_cutoff(found, places, at.run, answer.at.hour)
     let number = join.numbers[at.row.to_u64()]
@@ -630,12 +676,12 @@ pub fn put_battle(found: [facts.all.Found], places: [u64], at: facts.kit.LogRowA
             let told = if side == 0 { said.attacker } else { said.defender }
             if said.result == RESULT_ONGOING && told.counted == COUNT_KNOWN { most[side] = std.num.max(most[side], told.divisions) }
         }
-        said = if state & BORN != 0 { more.battles[(state & ~BORN).to_u64()].said } else { more.said_then(state.to_u64()) }
+        said = more.changed_battle(state)
         run = later.run
+        slots = more.sides_of(said, slots)
         for side in 0..2u64 {
             let told = if side == 0 { said.attacker } else { said.defender }
             if told.slots == 0 && !slots[side].is_empty() { continue }
-            slots[side] = kept_text(more.texts, told.slots)
             partly[side] = told.partly
         }
     }
@@ -716,15 +762,7 @@ pub fn battle_of(answer: facts.kit.Answer, row: u64) -> Option<game.model.battle
 }
 /// The slots of a battle's attackers and of its defenders, those that are known, out of a page of `land.battles-log`. No row has to be named
 /// for it.
-pub fn battle_sides(answer: facts.kit.Answer, row: u64) -> [Vec<u32>; 2] { [slots_told(word_at(answer, row * BATTLE_IDS + 2) ?? ""), slots_told(word_at(answer, row * BATTLE_IDS + 4) ?? "")] }
-fn slots_told(text: str) -> Vec<u32> {
-    let slots: Vec<u32> = []
-    for part in std.text.split(text, ",") {
-        let slot: Option<u32> = try std.num.parse_u32(part)
-        if slot is .Some(own) { slots.push(own) }
-    }
-    slots
-}
+pub fn battle_sides(answer: facts.kit.Answer, row: u64) -> [Vec<u32>; 2] { [slots_in(word_at(answer, row * BATTLE_IDS + 2) ?? ""), slots_in(word_at(answer, row * BATTLE_IDS + 4) ?? "")] }
 /// `Untold`: it ended, and nobody knows how, or it is not known whether it goes on.
 @derive(Copy, Eq)
 pub enum BattleState { Ongoing, AttackerWon, DefenderWon, Untold }

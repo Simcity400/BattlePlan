@@ -147,9 +147,11 @@ fn App.send_search(mut a: App, at: u64, ticket: u64, move job: campaign.open.Sea
 }
 /// What the page is told of a campaign. `lanes`: whether somebody looks for its pages of logs, and whether somebody draws its charts.
 fn track_of(state: settings.app.App, kinds: dash.kinds.Kinds, held: Held, asking: Asking, shown: settings.campaigns.Shown, lanes: (bool, bool)) -> dash.page.Track from { state, kinds, held, asking, shown } {
+    let line = held.campaign.lines[asking.line].id
+    let waits_for_list = !held.listed_before.is_empty() && held.listed_before[0].line == line && held.listed_before[0].refresh
     dash.page.Track {
-        kinds, catalogue: state.pages().catalogue(), role: held.role, era: held.era, line: asking.line, branch: shown.branch.id, extent: shown.branch.extent, offset: asking.offset, name: asking.name.clone()
-        follow: held.follow, player: shown.branch.player_slot, is_choosing: state.is_choosing_header(held.role), countries: held.told_list(held.campaign.lines[asking.line].id), groups: held.known_groups
+        kinds, catalogue: state.pages().catalogue(), role: held.role, era: held.page_era, line: asking.line, branch: shown.branch.id, extent: shown.branch.extent, offset: asking.offset, name: asking.name.clone()
+        follow: held.follow, player: shown.branch.player_slot, is_choosing: waits_for_list || state.is_choosing_header(held.role), countries: held.told_list(line), groups: held.known_groups
         colours: state.notes().value().country_colours(shown.recording.id), naming: held.naming, edition: held.edition, searches_beside: lanes.0, lines_beside: lanes.1
     }
 }
@@ -228,7 +230,7 @@ priv fn App.follow_lists(mut a: App) needs { Drawing } {
     let until = record.hour.Held.EVER
     if a.page.at(placement) is .Some(tile) && !options.is_empty() {
         let track = dash.page.Track {
-            kinds: a.kinds, catalogue: a.state.pages().catalogue(), role, era: a.own.held[at].era, line, branch: shown.branch.id, extent: shown.branch.extent, offset: .Some(now.saturating_sub(sample.hour()))
+            kinds: a.kinds, catalogue: a.state.pages().catalogue(), role, era: a.own.held[at].page_era, line, branch: shown.branch.id, extent: shown.branch.extent, offset: .Some(now.saturating_sub(sample.hour()))
             follow: a.own.held[at].follow, player: shown.branch.player_slot, countries: a.own.held[at].told_list(a.own.held[at].campaign.lines[line].id), groups: a.own.held[at].known_groups, naming: key.naming, edition: key.edition
         }
         let shows_hidden = a.state.settings().value().show_hidden

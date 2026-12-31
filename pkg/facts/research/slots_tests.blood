@@ -27,11 +27,27 @@ priv fn slot_tables(hour: i32, read: i64, inputs: [(record.file.Key, Vec<facts.k
 }
 
 priv layer ScoutCars: facts.kit.Content {
-    fn technology_details(_token: str, _index: Option<u32>) -> Result<Option<facts.rules.TechnologyDetails>, str> {
-        .Ok(.Some(facts.rules.TechnologyDetails { name_key: .Ok("armored_car_equipment_1"), folder: .Ok(.None), icon: .Ok(.None) }))
+    fn technology_details(token: str, _index: Option<u32>) -> Result<Option<facts.rules.TechnologyDetails>, str> {
+        if token == "tech_b" { return .Ok(.Some(facts.rules.TechnologyDetails { name_key: .Ok("tech_a"), folder: .Ok(.None), icon: .Ok(.None) })) }
+        .Ok(.Some(facts.rules.TechnologyDetails { name_key: .Ok("armored_car_equipment_1"), names_equipment: true, folder: .Ok(.None), icon: .Ok(.None) }))
     }
-    fn holds_text(key: str) -> bool { key == "USA_armored_car_equipment_1" }
-    fn text(key: str) -> facts.kit.Looked { .Text(if key == "USA_armored_car_equipment_1" { "M3 Scout Car" } else { "Basic Armored Car" }) }
+    fn holds_text(key: str) -> bool { key == "USA_armored_car_equipment_1" || key == "USA_tech_a" }
+    fn text(key: str) -> facts.kit.Looked {
+        .Text(match key {
+            "USA_armored_car_equipment_1" => "M3 Scout Car"
+            "tech_a" => "Parent technology"
+            "USA_tech_a" => "Wrong national key"
+            _ => "Basic Armored Car"
+        })
+    }
+}
+test "a parent key is a technology and an equipment key may have the same spelling as its technology" {
+    provide { ScoutCars } {
+        let parent = technology_for(Map.new(), "tech_b", .None, .Some("USA"))
+        let same = technology_for(Map.new(), "armored_car_equipment_1", .None, .Some("USA"))
+        assert facts.intelligence.told(.Some(parent.name)) == "Parent technology"
+        assert facts.intelligence.told(.Some(same.name)) == "M3 Scout Car"
+    }
 }
 test "USA on 15 June 1942 shows its own name for the equipment in research slot 3" {
     let made: Vec<facts.kit.TableAt> = [

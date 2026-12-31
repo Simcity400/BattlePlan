@@ -67,6 +67,8 @@ pub enum Vacant { Column(u8), Zero }
 pub struct PageAsk {
     pub offset: u64 = 0, pub limit: u32, pub filter: Option<Filter> = .None, pub sift: Sift = Sift {}
     pub moments: Option<u32> = .None, pub tells_changes: bool = false, pub carried_only: bool = false, pub only: Vec<RowNamed> = [], pub is_unnamed: bool = false
+    /// For Army Casualties, keep the hours this country fought each opponent.
+    pub opponents_of: Option<u32> = .None
 }
 /// A row of a log by its birth and `PageRow.nth`, whether all of the log is known, its end, or what some countries have a part in. Whoever asks for it asks with the page's filter, under which it is called. `position`: what `PageRow.position` is
 /// to say of it.
@@ -117,10 +119,15 @@ pub fn PageRow.named(row: PageRow) -> RowNamed { RowNamed { position: row.positi
 @derive(Copy, Eq)
 pub struct LogGap { pub first: i32, pub last: i32, pub light: Light, pub loaded: bool }
 
+/// Hours together on opposite sides of one battle, in page order. An open span lasts until the hour shown.
+@derive(Copy, Eq)
+pub struct Encounter { pub row: u32, pub opponent: u32, pub first: i32, pub last: i32 }
+
 pub struct Page {
     /// The figures of the shown rows and of those below them. `held` and `version` are those of the whole page.
     pub answer: Answer
     pub rows: Vec<PageRow>
+    pub encounters: Vec<Encounter> = []
     /// How many newer rows stand before this page (`PageAsk.offset`).
     pub offset: u64 = 0
     /// How many rows there are in all that were asked for.
@@ -139,5 +146,5 @@ pub struct Page {
 }
 /// Whether two pages show the same.
 pub fn Page.shows_the_same(page: Page, other: Page) -> bool {
-    page.offset == other.offset && page.total == other.total && page.bounded == other.bounded && page.reading_earlier == other.reading_earlier && page.rows == other.rows && page.gaps == other.gaps && page.reasons == other.reasons && page.light == other.light && page.filter == other.filter && page.answer.shows_the_same(other.answer)
+    page.offset == other.offset && page.total == other.total && page.bounded == other.bounded && page.reading_earlier == other.reading_earlier && page.rows == other.rows && page.encounters == other.encounters && page.gaps == other.gaps && page.reasons == other.reasons && page.light == other.light && page.filter == other.filter && page.answer.shows_the_same(other.answer)
 }

@@ -661,6 +661,44 @@ test "a visible map is still loading before its first picture has a box" {
     }
 }
 
+test "automatic rereads keep the last header and page while answers wait for the new names" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, window.System, app.base.Drives, sys.process.Native, lua.Native, sys.files.Native, sys.heap.Native } {
+        std.sys.Fs.write(FILE, file)?
+        let host = app.simulator.host.Host.new()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        provide { Caught(works), app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = an_app("C:/nowhere")
+            let (token, _, lines) = opened(mut own, works, orders, making, false, .None)
+            assert own.with_content(token)
+            own.names(token, lines[0])
+            own.hand(token, .Listed { line: lines[0], countries: list_for("First", "AAA") })
+            let initial = own.shown_names()
+            let page_era = own.own.held[0].era
+            let waiting: Vec<settings.app.AppEvent> = []
+            for changed in [false, true] {
+                own.take_piece(Piece { of: ROLE, token, mounted: .Some(0), what: .OtherFiles { than_recorded: changed } }, mut waiting)
+                assert own.shown_names() == initial && !own.is_named(0)
+                assert own.own.held[0].told_list(lines[0]) is .None && !own.own.held[0].has_list(lines[1])
+                assert own.own.held[0].page_era == page_era && own.own.held[0].era != page_era
+            }
+            assert own.with_content(token)
+            own.names(token, lines[0])
+            assert own.shown_names() == initial
+            own.hand(token, .Listed { line: lines[0], countries: list_for("Now", "CCC") })
+            assert own.shown_names() == [("ONE", "Now"), ("CCC", "Third")]
+            own.take_piece(Piece { of: ROLE, token, mounted: .Some(0), what: .OtherFiles { than_recorded: false } }, mut waiting)
+            own.hand(token, .NoContent("unreadable game files"))
+            assert own.shown_names().is_empty() && own.why_no_countries(0).is_some()
+            own.close()
+        } }
+        host.close()
+        works.release()
+        orders.release()
+        making.close_drain { move left => left.discard() }
+    }
+}
+
 test "same hour in another history: late countries and factions never reach the heading or a command" {
     let .Some(tip) = dash.kinds.Kinds.new().built().placement(settings.pages.ViewRef { kind: "factories", view: "country" }, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
@@ -789,6 +827,7 @@ test "same hour in another history: late countries and factions never reach the 
             let waits = scripts.is_empty() && edition == 0
             for part in move scripts { part.close() }
             let between = own.shown_names()
+            assert own.own.held[0].page_era == own.own.held[0].era
             own.hand(token, .NoContent("unreadable game files"))
             let refused = own.why_no_countries(0) == .Some(dash.countries.unread("unreadable game files")) && !own.own.held[0].waits_for_names()
             let again = own.with_content(token)
@@ -820,12 +859,20 @@ test "another setting for hidden content asks anew for everything that names som
             let (naming, edition) = (own.own.held[0].naming, own.own.held[0].edition)
             own.follow_campaigns()
             let rests = own.own.held[0].naming == naming
+            while move making.try_recv() is .Ok(work) { work.discard() }
             let other = own.state.settings().value().to_owned()
             other.show_hidden = true
             let _ = own.act(.Settings(other))
             own.follow_campaigns()
             own.follow_campaigns()
             let is_anew = own.own.held[0].naming == naming + 1 && own.own.held[0].edition == edition + 1
+            let remade: Vec<bool> = []
+            while move making.try_recv() is .Ok(work) {
+                match move work {
+                    .Make { missing, .. } => remade.push(missing.shows_hidden == .Some(true))
+                    other => other.discard()
+                }
+            }
             // What was made in part is not settled before it is whole, or before nothing can come any more.
             own.hand(token, .Settled)
             let is_settled = own.own.held[0].is_settled || own.own.held[0].campaign.awaits_content()
@@ -843,6 +890,7 @@ test "another setting for hidden content asks anew for everything that names som
             own.hand(token, .Settled)
             let is_over = own.own.held[0].is_settled
             own.close()
+            assert remade == [true]
             assert rests && is_anew && is_settled && !is_early && is_over && has_names && names_wait && is_given_up
         } }
         host.close()

@@ -35,15 +35,17 @@ priv const NAME_AT: u64 = 48
 priv const DATED: u32 = 256
 
 /// Goes through a folder as the system tells it, piece by piece: the rows, how many they are, and how many of them are files without dates.
-/// `known` is the drive that it lies on, or 0. The answer is that drive.
-priv fn told_pieces(path: str, known: u64, each: ([u8], u64, u64) -> ()) -> u64 needs { Native } fails { std.sys.IoError } {
+/// The answer is the drive on which it lies.
+priv fn told_pieces(path: str, names_only: bool, each: ([u8], u64, u64) -> ()) -> u64 needs { Native } fails { std.sys.IoError } {
     // Half as much again as `sys_list_on` asks the system for: names grow by that much at most.
     // Kept on the heap so listing workers can run with a small stack.
     let rows: Vec<u8> = Vec.filled(49152, 0u8)
-    told_pieces_into(path, known, mut rows, each)?
+    told_pieces_into(path, 0, names_only, mut rows, each)?
 }
-priv fn told_pieces_into(path: str, known: u64, mut rows: Vec<u8>, each: ([u8], u64, u64) -> ()) -> u64 needs { Native } fails { std.sys.IoError } {
-    let told: [u64; 4] = [0, known, 0, 0]
+priv fn told_pieces_into(path: str, known: u64, names_only: bool, mut rows: Vec<u8>, each: ([u8], u64, u64) -> ()) -> u64 needs { Native } fails { std.sys.IoError } {
+    // A name walk may skip an entry whose state cannot be read. An inventory
+    // or a comparison needs every entry.
+    let told: [u64; 5] = [0, known, 0, 0, if names_only { 1 } else { 0 }]
     let folder = Native.open_folder(path, mut told)
     if folder == 0 { fail told_refusal(path, told[0].to_u32()) }
     let volume = told[0]
@@ -63,7 +65,7 @@ priv fn told_pieces_into(path: str, known: u64, mut rows: Vec<u8>, each: ([u8], 
 pub fn listing(path: str) -> Listing needs { Native } fails { std.sys.IoError } {
     let rows: Vec<u8> = []
     let (count, undated): (u64, u64) = (0, 0)
-    let volume = told_pieces(path, 0, { piece, own, without =>
+    let volume = told_pieces(path, false, { piece, own, without =>
         rows.push_bytes(piece)
         count += own
         undated += without
@@ -80,7 +82,7 @@ pub fn listing(path: str) -> Listing needs { Native } fails { std.sys.IoError } 
 /// The names in a folder, unsorted: in the order in which the system tells them. One that is no text is left out.
 pub fn names_as_told(path: str) -> Vec<(Kind, str)> needs { Native } fails { std.sys.IoError } {
     let names: Vec<(Kind, str)> = []
-    let _ = told_pieces(path, 0, { piece, _, _ =>
+    let _ = told_pieces(path, true, { piece, _, _ =>
         let at: u64 = 0
         while at < piece.len() {
             let name = name_in(piece, at.to_u32())
@@ -102,7 +104,7 @@ pub fn glance_into(path: str, volume: u64, mut rows: Vec<u8>) -> Option<[u8; 32]
     if rows.len() < 49152 { rows = Vec.filled(49152, 0u8) }
     let hash = std.hash.Blake3.new()
     let without: u64 = 0
-    let went = try told_pieces_into(path, volume, mut rows, { piece, _, own =>
+    let went = try told_pieces_into(path, volume, false, mut rows, { piece, _, own =>
         hash.update(piece)
         without += own
     })

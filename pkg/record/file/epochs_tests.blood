@@ -1,5 +1,17 @@
 namespace record.file
 
+test "checking a whole log refuses missing keys and a damaged end outside the hours shown" {
+    // One early key at hour zero, with no columns.
+    let raw: Vec<u8> = [10, 0, 1, 1, 0, 1, 0, 0]
+    raw.push(1)
+    let rows = LogRows.decode_born(raw, .Early, 1, 2)?
+    assert rows.born.is_empty() && rows.keys.is_empty() && rows.columns.is_empty()
+    assert (try LogRows.decode(raw, .Early)) is .Err(_)
+    for coding in [Coding.Early, Coding.Compact] {
+        assert (try LogRows.decode(raw[..6], coding)) is .Err(_)
+    }
+}
+
 priv fn section_at(offset: u64) -> SectionRef { SectionRef { extent: Extent { offset, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }
 
 priv fn push_varint(mut out: Vec<u8>, value: u64) {

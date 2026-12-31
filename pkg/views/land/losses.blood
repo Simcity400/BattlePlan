@@ -54,16 +54,18 @@ fn equipment_by_month(options: views.shared.Options, on: views.shared.Ground, mu
     views.shared.month_bars(on, options, views.shared.MonthsLook { measure, unit: "Items", format: .Decimal1, nothing, absent: NOT_HELD.clone() }, [0], 0, mut work)?
 }
 
-/// Every battle in which the country fought, whatever slot it had and whenever it came in.
+/// Every battle in which the country whose casualties we show fought, whenever it came in.
 fn every_battle(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
-    let slots: Vec<u64> = []
-    if options.country(views.shared.COUNTRY) is .Some(tag) { for slot in views.shared.slots_ever(on.tenures, tag) { slots.push(slot.to_u64()) } }
-    facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, slots)), is_unnamed: true }
+    let slot = views.shared.slot_then(options, on.tenures, on.hour) catch { _ => .None }
+    let slots: Vec<u64> = if slot is .Some(own) { [own.to_u64()] } else { [] }
+    facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, slots)), is_unnamed: true, opponents_of: slot }
 }
 
 /// A row of the table: a year, or a month of the year that was opened. `first`, `last`: its months as `game.time.month_index` counts them.
 /// `losses`: in the order of `CAUSES`. `opponents`: by slot, in how many battles it was met and at which hour last.
-struct LossPeriod { key: i32, first: i32, last: i32, losses: Vec<value.Value<value.number.Fixed>>, opponents: std.BTreeMap<u32, (u32, i32)> }
+struct LossPeriod { key: i32, first: i32, last: i32, losses: Vec<value.Value<value.number.Fixed>>, opponents: std.BTreeMap<u32, Meetings> }
+@derive(Copy, Eq)
+struct Meetings { count: u32, hour: i32, row: u32 }
 priv const TOTAL_TOO_LARGE: str = "The total is too large to display."
 fn loss_sum(parts: [value.Value<value.number.Fixed>]) -> value.Value<value.number.Fixed> {
     let sum = value.sum(parts) catch { std.Overflow {} => return no_figure(TOTAL_TOO_LARGE) }
@@ -103,40 +105,40 @@ fn loss_periods(months: [i32], parts: [views.shared.MonthPart], is_monthly: bool
     }
     periods
 }
-/// Counts each opponent of a battle in every period in which the battle went on. `hour`: the page itself may be of an earlier one.
-fn record_opponents(mut periods: Vec<LossPeriod>, page: facts.kit.Page, slot: u32, is_monthly: bool, hour: i32) {
-    let answer: view facts.kit.Answer = page.answer
-    for own in page.rows {
-        let row = own.first.to_u64()
-        let sides = facts.land.battle_sides(answer, row)
-        let (attacks, defends) = (sides[0].contains(slot), sides[1].contains(slot))
-        if attacks == defends { continue }
-        let enemy: u64 = if attacks { 1 } else { 0 }
-        let start = hour_at(answer, BATTLE_DATE, row) ?? own.born
-        let end = if facts.land.battle_state(answer, row) is .Ongoing { hour } else { own.amended ?? own.born }
-        if start > end { continue }
-        let (from, to) = (period_of(start, is_monthly), period_of(end, is_monthly))
-        for at in 0..periods.len() {
-            if periods[at].key < from || periods[at].key > to { continue }
-            let met = std.num.max(start, game.time.month_first_hour(periods[at].first))
-            for opponent in sides[enemy] {
-                let (count, last) = periods[at].opponents.get_cloned(opponent) ?? (0, met)
-                periods[at].opponents.insert(opponent, (count + 1, std.num.max(last, met)))
+/// Encounters of one battle are consecutive. Rejoining it or loading a save never adds a second battle.
+/// Use the hour shown since a page with an open battle can be kept for several hours.
+fn record_opponents(mut periods: Vec<LossPeriod>, encounters: [facts.kit.Encounter], gaps: [facts.kit.LogGap], hour: i32) {
+    for own in encounters {
+        let end = std.num.min(hour, own.last)
+        let month = game.time.month_index(own.first)
+        let from = periods.view_of().partition_point({ period => period.last < month })
+        for at in from..periods.len() {
+            let met = std.num.max(own.first, game.time.month_first_hour(periods[at].first))
+            if met > end { break }
+            let last = std.num.min(end, game.time.month_last_hour(periods[at].last))
+            for gap in gaps {
+                if gap.first > met { break }
+                if gap.last >= met { met = gap.last.saturating_add(1) }
             }
+            if met > last { continue }
+            let entry = periods[at].opponents.get_cloned(own.opponent)
+            let meeting = Meetings { count: 1, hour: met, row: own.row }
+            if entry is .Some(before) {
+                meeting.count = if before.row == own.row { before.count } else { before.count + 1 }
+                meeting.hour = std.num.max(before.hour, met)
+            }
+            periods[at].opponents.insert(own.opponent, meeting)
         }
     }
-}
-priv fn period_of(hour: i32, is_monthly: bool) -> i32 {
-    let month = game.time.month_index(hour)
-    if is_monthly { month } else { game.time.month_year(month).0 }
 }
 /// The opponents by the number of battles, called as they were in the last of them.
 priv fn opponent_flags(on: views.shared.Ground, period: LossPeriod) -> widget.table.Listed<widget.table.Who> needs { facts.kit.Content } {
     let met = period.opponents.entries_cloned()
-    met.sort_by { a, b => b.1.0.cmp(a.1.0) }
+    met.sort_by { a, b => b.1.count.cmp(a.1.count) }
     let flags: Vec<widget.table.Who> = []
-    for (slot, (count, hour)) in met {
-        let flag = flag_then(on, slot, hour)
+    for (slot, meeting) in met {
+        let flag = flag_then(on, slot, meeting.hour)
+        let count = meeting.count
         flag.note = own_text("$count recorded ${if count == 1 { "battle" } else { "battles" }}")
         flags.push(flag)
     }
@@ -206,7 +208,8 @@ fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut w
     let has_battles = (try work.page(0)) is .Ok(_)
     if has_battles {
         first = std.num.max(first, on.began)
-        record_opponents(mut periods, work.page(0)?, slot, is_monthly, on.hour())
+        let page = work.page(0)?
+        record_opponents(mut periods, page.encounters, page.gaps, on.hour())
     }
     let totals: Vec<value.Value<value.number.Fixed>> = []
     for cause in 0..CAUSES.len() {
