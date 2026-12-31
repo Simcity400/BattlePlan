@@ -418,7 +418,7 @@ fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, in
 priv fn read_own_parts(wanted: Vec<map.world.Step>, own: OtherStill, signs: MapSigns) needs { map.world.Loading, std.tasks.Tasks } {
     let raw = std.sync.Channel.unbounded<map.world.Arrival>()
     // A file that has changed meanwhile: the part says so itself.
-    provide { map.world.PartReader.Own } { let _ = try map.world.read_in_order(own.files.load, [wanted], raw, .None, false) }
+    provide { map.world.PartReader.Own } { let _ = try map.world.read_in_order(own.files.load, [wanted.clone()], raw, .None, false) }
     let hand = own.files.load.card.again()
     while move raw.try_recv() is .Ok(one) {
         let part = move one

@@ -58,7 +58,7 @@ fn Maps.close_beside(mut maps: Maps, mut ring: wgpu.Ring) needs { wgpu.Gpu, glyp
 // The door to the hour.
 
 /// `is_drawn`: it was at this hour already. Whoever opens closes, whatever came in between; both do nothing for one that has an hour of its own.
-priv fn Maps.open_door(mut maps: Maps, at: u64, is_drawn: bool) {
+fn Maps.open_door(mut maps: Maps, at: u64, is_drawn: bool) {
     if maps.beside[at].is_alone || maps.live.is_empty() { return }
     maps.beside[at].live.takes_hour(mut maps.live[0])
     for before in 0..at {
@@ -67,7 +67,7 @@ priv fn Maps.open_door(mut maps: Maps, at: u64, is_drawn: bool) {
     }
     maps.beside[at].live.begins(is_drawn)
 }
-priv fn Maps.close_door(mut maps: Maps, at: u64) {
+fn Maps.close_door(mut maps: Maps, at: u64) {
     if maps.beside[at].is_alone || maps.live.is_empty() { return }
     maps.beside[at].live.ends()
     let before = at
