@@ -111,6 +111,7 @@ test "two stacks have the same file only where neither has another one above it,
         installation(root)?
         let game = "$root/steamapps/common/Game"
         for name in ["both", "above", "later"] { put("$game/map/terrain/$name.dds", "the game's $name")? }
+        for user in ["plain", "modded"] { put("$root/$user/settings.txt", "language=\"l_english\"\n")? }
         put("$root/plain/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")?
         put("$root/modded/dlc_load.json", "{\"enabled_mods\":[\"mod/paint.mod\"],\"disabled_dlcs\":[]}")?
         put("$root/modded/mod/paint.mod", "name=\"Paint\"\npath=\"$root/paint\"\n")?
