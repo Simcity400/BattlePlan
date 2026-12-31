@@ -269,9 +269,15 @@ fn came_to(failed: Failed, was_asked: bool) -> Result<Captured, Failed> needs { 
     .Ok(Captured.nothing())
 }
 /// What is known of a recording also when it fails. `was_asked`: somebody asked for the end, by the panel or by `dev detach`.
-priv struct Known { started: bool, was_asked: bool, last_load: Option<CampaignLoad>, leaving: Option<Leaving>, status: Option<std.json.Value> }
+struct Known { started: bool, was_asked: bool, last_load: Option<CampaignLoad>, leaving: Option<Leaving>, status: Option<std.json.Value> }
 /// What the collector says of itself now. One that is being written this moment changes nothing.
-priv fn Known.read(mut known: Known, session: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+/// Reads the status where every reading so far has failed: a file that was busy for a moment may not decide which campaign is saved.
+fn Known.read_again(mut known: Known, session: str, mut last: Option<std.json.Value>) needs { std.sys.Fs } { if last.is_none() { last = known.read(session) } }
+fn Known.in_progress_at_end(mut known: Known, session: str, mut last: Option<std.json.Value>, loaded: Option<str>, stop_read: Option<bool>) -> Option<str> needs { std.sys.Fs } {
+    known.read_again(session, mut last)
+    in_progress(loaded, stop_read, status_campaign(last))
+}
+fn Known.read(mut known: Known, session: str) -> Option<std.json.Value> needs { std.sys.Fs } {
     let status = read_status(path_in(session, "status.json"))
     if status.is_some() { known.status = status.clone() }
     status
@@ -643,6 +649,8 @@ struct Course {
     /// Whether the campaign was looked up when somebody asked for the end, and which it was.
     was_read_at_stop: bool
     read_at_stop: Option<str>
+    /// What the end has gone through, each with the time since somebody asked for it.
+    steps: Vec<(str, u64)> = []
 }
 fn Course.begin(around: Around, places: publish.session.Places) -> Course needs { System } fails { publish.Failed } {
     let course = Course { places: places.clone(), begun_by: .None, asks: false, admission: Admission.resume(places)?, current: .None, names: std.BTreeMap.new(), recordings: std.BTreeMap.new(), failures: [], requested_detach: false, rerouted: false, stop: .None, was_read_at_stop: false, read_at_stop: .None }
@@ -777,7 +785,7 @@ priv fn Course.follow(mut course: Course, around: Around, session: Session, even
         }
         if now >= next_print {
             next_print = now + PRINT_EVERY
-            print_status(session.folder)
+            print_status(session.folder, read_status(path_in(session.folder, "status.json")))
         }
         if now >= next_look {
             if course.asks { course.look(around, mut crew, mut known) } else {
@@ -842,6 +850,13 @@ priv fn Course.note_stop(mut course: Course, around: Around, mut crew: Crew, mut
 
 priv fn seconds_since(began: u64) -> f64 needs { std.sys.Clock } { std.sys.Clock.now().saturating_sub(began).to_f64() / 1e9 }
 
+/// Notes that something of the end is done.
+priv fn Course.mark(mut course: Course, step: str, session: Session) needs { System } {
+    if course.stop is .Some(moment) && moment.seconds(session.configured.start.qpc_frequency) is .Some(seconds) { course.steps.push((step.clone(), (seconds * 1e9).to_u64())) }
+}
+/// For the log: every step with the milliseconds from Stop to its end.
+fn steps_line(who: str, steps: [(str, u64)]) -> str { "$who, ms to the end of each step: ${std.text.join(["${step.0} ${step.1 / MILLISECOND}" for step in steps], ", ")}" }
+
 /// How long the parts of the end took, for the report.
 priv struct Times { detach: Option<f64>, join: f64 }
 
@@ -850,15 +865,19 @@ priv fn Course.end(mut course: Course, around: Around, session: Session, events:
     if course.requested_detach && course.stop.is_none() { course.stop = .Some(StopMoment.of(around.control, session.folder)) }
     crew.promote()
     crew.rest()
+    course.mark("asked", session)
     let settled = try course.settle_down(around, session, events, mut crew)
+    course.mark("collector gone", session)
     // The hours that were lost on the way to the end count too, so it is asked once more when no other comes.
-    let _ = known.read(session.folder)
+    // Hundreds of kilobytes in a war, and the collector says nothing more: whoever asks from here on gets the first reading that worked.
+    let last = known.read(session.folder)
     let join = settled?
     let process_exited = around.process.has_exited()?
     let is_spool_final = process_exited || around.has_let_go(events)?
     let refusal = not_continued(course.places)
     if refusal is .Some(refused) && refused.new_file { course.rerouted = true }
-    print_status(session.folder)
+    known.read_again(session.folder, mut last)
+    print_status(session.folder, last)
     let stop = around.control.seal()
     let was_asked = stop.is_some() || is_there(path_in(session.folder, STOP_REQUEST))
     known.was_asked = was_asked
@@ -866,10 +885,11 @@ priv fn Course.end(mut course: Course, around: Around, session: Session, events:
     if course.requested_detach && course.stop.is_none() { course.stop = .Some(StopMoment.of(around.control, session.folder)) }
     let detach: Option<f64> = if course.stop is .Some(moment) { moment.seconds(session.configured.start.qpc_frequency) } else { .None }
     let was_read: Option<bool> = if course.was_read_at_stop { .Some(course.read_at_stop.is_some()) } else { .None }
-    let current = in_progress(course.loaded_campaign(), was_read, status_campaign(session.folder))
+    let current = known.in_progress_at_end(session.folder, mut last, course.loaded_campaign(), was_read)
     if was_read == .Some(false) && course.current.is_some() && current.is_none() { say("The campaign in progress could not be read when Stop was chosen, so Stop neither saves nor discards one.") }
     let lock = finalization_lock(course.places.recordings)?
-    let ended = try course.end_locked(around, session, FoundAtEnd { process_exited, is_spool_final, refusal, ending: ending_of(stop), was_asked, current }, Times { detach, join }, mut crew, mut known)
+    course.mark("looked round", session)
+    let ended = try course.end_locked(around, session, FoundAtEnd { process_exited, is_spool_final, refusal, ending: ending_of(stop), was_asked, current, last: if is_spool_final { last } else { Option<std.json.Value>.None } }, Times { detach, join }, mut crew, mut known)
     lock.release()
     (move ended)?
 }
@@ -891,7 +911,10 @@ fn Course.settle_down(mut course: Course, around: Around, session: Session, even
             if crew.hear(COLLECTOR_POLL) is .Some(news) { if news is .Rested(_) { joined = .Some(seconds_since(began)) } else { course.take(news) } }
             if joined.is_none() && !crew.is_alive() { joined = .Some(seconds_since(began)) }
             // The collector can't let go while the helper still has history of it, so only from here on is it the one that is waited for.
-            if joined.is_some() { wait = CollectorWait.new(std.sys.Clock.now(), DONE_STALL) }
+            if joined.is_some() {
+                wait = CollectorWait.new(std.sys.Clock.now(), DONE_STALL)
+                course.mark("last hours", session)
+            }
         } else {
             let until = std.sys.Clock.now() + COLLECTOR_POLL
             while std.sys.Clock.now() < until && !around.has_let_go(events)? { std.sys.Clock.sleep(std.time.nanos(END_POLL)) }
@@ -944,11 +967,11 @@ fn Course.discard_by_helper(mut course: Course, held: HeldOrder, mut crew: Crew)
 }
 
 /// What was found when the collector had let go.
-priv struct FoundAtEnd { process_exited: bool, is_spool_final: bool, refusal: Option<NotContinued>, ending: Option<Ending>, was_asked: bool, current: Option<str> }
+priv struct FoundAtEnd { process_exited: bool, is_spool_final: bool, refusal: Option<NotContinued>, ending: Option<Ending>, was_asked: bool, current: Option<str>, last: Option<std.json.Value> = .None }
 
 priv fn Course.end_locked(mut course: Course, around: Around, session: Session, found: FoundAtEnd, times: Times, mut crew: Crew, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
     let start = session.configured.start.clone()
-    let terminal = terminal_outcome(session.folder, start.id, start.process_start_time, course.requested_detach, found.process_exited, found.is_spool_final)
+    let terminal = terminal_outcome(session.folder, start.id, start.process_start_time, course.requested_detach, found.process_exited, found.is_spool_final, found.last)
     for why in course.failures { terminal.issues.push("a load could not be admitted, so it is not published: $why") }
     let decisions = crew.take_choices()
     for own in around.control.end_requests() { decisions.push(own.clone()) }
@@ -966,7 +989,9 @@ priv fn Course.end_locked(mut course: Course, around: Around, session: Session, 
         saves_by_itself: if course.asks { .Some(Owner.saves_by_itself()) } else { .None }, terminal, requested_detach: course.requested_detach, process_exited: found.process_exited, nothing_recorded_is_ok: course.asks
         is_refusal_noted: is_refusal_noted(session.folder), is_refusal_read: found.refusal.is_some()
     }
+    course.mark("helper told", session)
     let finished = course.finish_by_helper(order, mut crew)?
+    course.mark("helper through", session)
     let written = try course.write_down(around, session, found, times, finished, mut known)
     let is_adding = false
     if !finished.later.is_empty() && (written.is_ok() || finished.failed.is_some()) {
@@ -1029,7 +1054,7 @@ fn Course.finish_by_helper(mut course: Course, order: FinishOrder, mut crew: Cre
 }
 
 /// Writes the session's record, and tells what became of it.
-fn Course.write_down(course: Course, around: Around, session: Session, found: FoundAtEnd, times: Times, finished: FinishedNews, mut known: Known) -> Captured needs { System } fails { publish.Failed } {
+fn Course.write_down(mut course: Course, around: Around, session: Session, found: FoundAtEnd, times: Times, finished: FinishedNews, mut known: Known) -> Captured needs { System } fails { publish.Failed } {
     around.close_session(course.places, session.configured.start, finished.completed.clone(), found.process_exited, mut known)?
     // The recorder was still named in active.json throughout the helper's last save.
     let was_asked = found.was_asked || is_there(path_in(session.folder, STOP_REQUEST))
@@ -1045,7 +1070,7 @@ fn omissions_of(told: [OmissionNews]) -> Vec<publish.session.Omission> {
     [publish.session.Omission { campaign: own.campaign.clone(), load: own.load, hours: own.hours, refusal: if own.refusal is .Some(name) { publish.session.Refusal.parse(name) } else { .None } } for own in told]
 }
 /// How long the end took, into the log and into `finalization-status.json`.
-priv fn Course.report_times(course: Course, session: Session, times: Times, finished: FinishedNews) needs { System } {
+priv fn Course.report_times(mut course: Course, session: Session, times: Times, finished: FinishedNews) needs { System } {
     let is_whole = finished.failed.is_none()
     let (ready, busy): (Option<f64>, Option<f64>) = (.None, .None)
     if course.stop is .Some(moment) {
@@ -1058,5 +1083,7 @@ priv fn Course.report_times(course: Course, session: Session, times: Times, fini
     members.push(("phase_accounting", game.json.of_text("coordinator wall intervals after promotion; detach and join overlap packing; unobserved phases are null")))
     let report = game.json.object(move members)
     say("Stop to save-ready: ${sys.json.text(report)}")
+    course.mark("record", session)
+    say(steps_line("Stop", course.steps))
     if (try publish.session.write_json(path_in(session.folder, "finalization-status.json"), report)) is .Err(refused) { std.sys.Stdio.eprintln("Finalization diagnostics unavailable: ${refused.why}") }
 }
