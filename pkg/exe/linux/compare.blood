@@ -487,7 +487,8 @@ priv fn take_number(letters: [u8], mut at: u64) -> u64 {
     while at < letters.len() {
         let letter = letters[at].to_u64()
         at += 1
-        let digit = letter - (if letter > 0x5c { 0x31 } else { 0x30 })
+        // `READERS` has a q in the place of @ (tools/blood/witness.py).
+        let digit = if letter == 0x71 { 16 } else { letter - (if letter > 0x5c { 0x31 } else { 0x30 }) }
         number |= (digit & 31) << shift
         shift += 5
         if digit < 32 { break }
