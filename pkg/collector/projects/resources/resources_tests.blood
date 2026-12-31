@@ -104,6 +104,32 @@ test "a state that sends resources has its modifiers from the hook and its road 
     }
 }
 
+test "a state whose recruits can't be read is read again in every hour until they can be, whether it sends resources or not" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watches = [collector.observe.changes.raids.RAID_STATES, collector.observe.changes.raids.RESOURCE_COUNTRIES]
+        let _ = collector.observe.changes.begin(watches)
+        for is_first in [true, false] {
+            let made = engine.raids.made_states()
+            engine.raids.rule_second(mut made)
+            // With infrastructure the first one's gap would refuse the table.
+            engine.raids.build_road(mut made, .None, true)
+            engine.raids.tear_modifiers(mut made, is_first, true)
+            let states = States.new()
+            let known: Map<u32, record.tables.domains.economy.StateResourceInputRow> = Map.new()
+            let state: u32 = if is_first { 1 } else { 2 }
+            for number in [5i32, 6] {
+                let _ = hour_of(mut states, number, made, mut known)?
+                assert known.lookup(state) is .Some(row) && row.recruitment_add == .Value(.None) && !states.is_still
+            }
+            engine.raids.tear_modifiers(mut made, is_first, false)
+            let _ = hour_of(mut states, 7, made, mut known)?
+            assert known.lookup(state) is .Some(row) && row.recruitment_add == .Value(.Some(0))
+            assert collector.sorties.rows_of(hour_of(mut states, 8, made, mut known)?.inputs).is_empty() && states.torn.is_empty()
+        }
+        collector.observe.changes.end(watches)
+    }
+}
+
 priv fn origin(country: u32, state: u32, route: u64) -> engine.production.OriginRow {
     engine.production.OriginRow { state, country, list: 0, ordinal: 0, efficiency: 0, route_factor: 0, local_resources_factor: 0, bad: false, convoys: [1, 2], convoys_base: 3, route_address: route }
 }

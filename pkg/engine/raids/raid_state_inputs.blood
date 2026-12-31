@@ -6,7 +6,8 @@ namespace engine.raids
 pub struct RaidStateInputs {}
 
 /// `gate` and `origin` and `supply_route` are 0 or 1. The four numbers of `recruitment` are the modifiers for manpower,
-/// for manpower that is not of the core, and for recruits, added and multiplied.
+/// for manpower that is not of the core, and for recruits, added and multiplied. `is_short`: they couldn't be read, and
+/// somebody who controls the state has them.
 @derive(Eq)
 pub struct InputRow {
     pub state: u32
@@ -17,6 +18,7 @@ pub struct InputRow {
     pub infrastructure_modifier: i64
     pub supply_route: u8
     pub recruitment: Option<[i64; 4]>
+    pub is_short: bool = false
 }
 /// A resource of a state. A row is left out when all of it is 0.
 @derive(Copy, Eq)
@@ -389,6 +391,7 @@ priv fn StatePass.push_state(mut pass: StatePass, held: HeldState, records: engi
         infrastructure_modifier
         supply_route: if state.origin && state.supply { 1 } else { 0 }
         recruitment
+        is_short: buffers.recruitment_enabled && state.controller.to_i32() > 0 && recruitment.is_none()
     })
 }
 
