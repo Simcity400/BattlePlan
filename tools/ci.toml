@@ -279,6 +279,17 @@ command = ["{python}", "tools/blood/asks.py", "commands/help", "shell/undrawn-en
 ci-only = true
 
 [[job]]
+name = "ship-windows-collector"
+group = "blood-windows"
+tier = "check"
+toolchain = "blood"
+package = "collector_dll"
+programs = ["collector", "recorder"]
+inputs = ["apps/recorder/**", "apps/collector/**"]
+command = ["{programs}/battleplan-recorder.exe", "--version"]
+ci-only = true
+
+[[job]]
 name = "ship-windows-recorder"
 group = "blood-windows"
 tier = "main"
