@@ -4,6 +4,8 @@ namespace record.file
 @derive(Eq)
 pub enum Refused {
     DevelopmentBuild
+    /// A release of November 2026 made it. It opens once it has been written anew.
+    FromNovember
     OlderFormat { format: u32 }
     NewerFormat
     NotARecording
@@ -29,6 +31,7 @@ pub enum Refused {
 pub fn Refused.text(refused: Refused) -> str {
     match refused {
         .DevelopmentBuild => "This recording was made by a development build of BattlePlan and can't be opened"
+        .FromNovember => "This recording was made by BattlePlan in November 2026 and has to be prepared first: open it in BattlePlan once"
         .OlderFormat { .. } => "This recording was made with an older BattlePlan test build that this version can't open"
         .NewerFormat => "This recording was made with a newer BattlePlan than this one; update BattlePlan to open it"
         .NotARecording => "This file is not a BattlePlan recording"

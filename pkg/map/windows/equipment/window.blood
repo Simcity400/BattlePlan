@@ -54,7 +54,7 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
     paid.keep_changes(site.hour.design, original.niche, original.is_automatic)
     let lost: Option<str> = if given.scripts is .Err(why) { .Some(why.to_owned()) } else { .None }
     window.follow_scripts(is_scripted, lost)
-    let edit = Edit { tried: .None, tried_team: .None, pointed: .None, ..asked.clone() }
+    let edit = Edit { tried: .None, tried_team: .None, pointed: .None, tried_level: .None, ..asked.clone() }
     let is_known = window.plain.len() > 0 && window.plain[0].0 == edit && window.plain[0].1 == with_teams && window.plain[0].2 == view_.unlocked_only && window.plain[0].3.paid == paid
     if !is_known { window.plain = [(edit.clone(), with_teams, view_.unlocked_only, site.edited(window.recorded[0], edit, paid, with_teams, view_.unlocked_only, mut window.kept))] }
     let shown = window.plain[0].3.clone()
@@ -63,13 +63,26 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
         let with_it = site.edited(window.recorded[0], changed, paid, with_teams, view_.unlocked_only, mut window.kept)
         // The picker stays as it is; only what the design comes to is the tried one's.
         shown = Design {
-            compared: [Compared { stats: shown.stats, figures: shown.figures, manpower: shown.manpower }], edit: shown.edit, unchanged_team: shown.unchanged_team, steps: shown.steps, newer: shown.newer, unlocked: shown.unlocked
+            edit: shown.edit, unchanged_team: shown.unchanged_team, steps: shown.steps, newer: shown.newer, unlocked: shown.unlocked
             tried: .Some(tried.clone()), ..with_it
         }
     } else if asked.tried_team is .Some(id) && edit.menu is .Some(.Teams(_)) {
         let changed = Edit { team: .Some(id), ..edit.clone() }
         let with_it = site.edited(window.recorded[0], changed, paid, with_teams, view_.unlocked_only, mut window.kept)
-        shown = Design { compared: [Compared { stats: shown.stats, figures: shown.figures, manpower: shown.manpower }], ..with_it }
+        shown = with_it
+    } else if asked.tried_level is .Some((upgrade, level)) {
+        let changed = edit.leveled(upgrade, level, shown.recorded_levels.get_cloned(upgrade))
+        let with_it = site.edited(window.recorded[0], changed, paid, with_teams, view_.unlocked_only, mut window.kept)
+        // Values and prices are the tried level's. The number between the buttons stays.
+        shown = Design {
+            edit: shown.edit, unchanged_team: shown.unchanged_team, steps: shown.steps, newer: shown.newer, unlocked: shown.unlocked
+            levels: shown.levels, tries_level: true, ..with_it
+        }
+    }
+    // The game measures against the variant that it opened, for as long as anything differs from it. Behind a save that is the saved one.
+    if asked.tried is .Some(_) || asked.tried_team is .Some(_) || asked.tried_level is .Some(_) || edit.changes_design(paid) {
+        let opened = if paid.is_edited() { site.edited(window.recorded[0], paid, paid, with_teams, view_.unlocked_only, mut window.kept) } else { window.recorded[0].clone() }
+        shown.compared = [Compared { stats: opened.stats, figures: opened.figures, manpower: opened.manpower }]
     }
     shown.pointed = asked.pointed.clone()
     if shown.edit.copy_number != 0 && site.hour.kind.is_modular() {
@@ -229,8 +242,9 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
     if paid.team == design.unchanged_team { paid.team = .None }
     paid.copy_number = edit.copy_number
     let is_edited = if view_.saved_edit is .Some(_) { paid.design_text() != edit.design_text() } else { edit.is_changed() }
-    // A module under the pointer counts as fitted for Save, not for Reset.
+    // A module or level under the pointer counts as taken for Save, not for Reset.
     let can_reset = is_edited
+    if design.tries_level { is_edited = true }
     if design.tried is .Some(own) && own.module != design.module_in(own.slot) { is_edited = true }
     let renamed = if view_.design_name is .Some(name) { if view_.saved_name is .Some(old) { name != old } else { name != proposed } } else { false }
     // The game uses Rename only while the name is the sole change,
@@ -261,6 +275,7 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
                 save = told(texts, "EQUIPMENT_DESIGNER_SAVE_DESC", [("XPICON", .Text(Experience.of(design.categories).icon())), ("XPCOST", .Fixed5(cost))]) ?? ""
                 if view_.is_draft { later = written(texts, "EQUIPMENT_DESIGNER_SAVE_DESC_NO_CHANGE_TO_PARENT") }
                 else if design.categories != site.categories_with(paid, design.recorded, site.is_licensed()) { later = written(texts, "EQUIPMENT_DESIGNER_UPDATE_DESC_NEW_ROLE") }
+                else if view_.saved_edit is .None && site.is_in_use() { later = written(texts, "EQUIPMENT_DESIGNER_UPDATE_DESC_OBSOLETE_PARENT") }
             }
         }
         if !save.is_empty() {
@@ -327,7 +342,7 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
     for line in late { form.warn(line) }
 }
 priv fn Site.badges_of(site: Site, design: Design, mut late: Vec<str>) -> Vec<Badge> {
-    let made: Result<Vec<Badge>, content.Refused> = match site.hour.kind { .Ship => try site.seas(design, mut late), .Plane => try site.missions(design), _ => .Ok([]) }
+    let made: Result<Vec<Badge>, content.Refused> = match site.hour.kind { .Ship => try site.seas(design, mut late), .Plane => try site.missions(design, mut late), _ => .Ok([]) }
     match move made {
         .Ok(own) => own
         .Err(why) => {
@@ -568,6 +583,7 @@ fn write_steps(mut form: map.windows.host.Form, texts: content.texts.localisatio
             if form.element(path) is .None { continue }
             let leads: Option<map.windows.host.Press> = .None
             if step is .Some(own) { leads = if is_up { own.up.clone().ok() } else { own.down.clone() } }
+            if step is .Some(own) && own.tries[if is_up { 1 } else { 0 }] is .Some(tried) { form.preview(path, tried) }
             if leads is .Some(to) { form.press(path, to) } else { form.change(path) { mut own => own.enabled = .Some(false) } }
             let tank: Option<UpgradeHints> = if step is .Some(own) { own.tank.clone() } else { .None }
             form.hover(path, upgrade_hover(texts, tag, key, label, is_up, tank))
@@ -598,7 +614,7 @@ priv fn Site.write_level(site: Site, mut form: map.windows.host.Form, container:
     let hover = if step is .Some(own) && own.tank is .Some(hints) { hints.level.clone() } else { upgrade_description(texts, site.hour.tag, key, label) }
     if site.hour.kind.is_modular() { form.hover("$container/level", hover.clone()) }
     form.hover("$container/$name_at", hover)
-    if level is .Some(own) { form.text(given, "$container/level", "$own") } else {
+    if level is .Some(own) { form.text(given, "$container/level", if step is .Some(held) && held.is_changed { coloured("H", "$own") } else { "$own" }) } else {
         form.text(given, "$container/level", BLANK)
         form.warn(why)
     }

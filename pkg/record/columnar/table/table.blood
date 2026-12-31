@@ -214,6 +214,34 @@ pub fn Table.fill(mut table: Table, column: u64, value: Option<i64>) fails { rec
     table.columns[column].unrecorded = Flags.none()
 }
 
+/// A sum in the width of a column.
+pub fn wrapped(kind: record.rows.Kind, sum: i64) -> i64 {
+    match kind {
+        .U8 => sum & 0xff
+        .I8 => sum.to_i8().to_i64()
+        .U16 => sum & 0xffff
+        .I16 => sum.to_i16().to_i64()
+        .U32 | .OptionalU32 => sum & 0xffff_ffff
+        .I32 | .OptionalI32 => sum.to_i32().to_i64()
+        _ => sum
+    }
+}
+
+/// Sets many cells of a column of numbers, truths or texts' numbers, none of them missing: those of the slots at `positions` among `changed`, which rise and hold rows. With `adds` the
+/// numbers are differences to what the cells held.
+pub fn Table.put_numbers(mut table: Table, column: u64, changed: [u32], positions: [u32], adds: bool, mut numbers: Vec<i64>) {
+    let kind = table.columns[column].kind
+    if kind == .Bool { for i in 0..positions.len() { table.columns[column].bits.put(changed[positions[i].to_u64()].to_u64(), numbers[i] != 0) } } else {
+        table.columns[column].put_all(changed, positions, adds, mut numbers, table.slots)
+    }
+    if !table.columns[column].unrecorded.is_empty() { for position in positions { table.columns[column].unrecorded.clear(changed[position.to_u64()].to_u64()) } }
+}
+priv fn Column.put_all(mut column: Column, changed: [u32], positions: [u32], adds: bool, mut numbers: Vec<i64>, slots: u64) {
+    if adds { for i in 0..positions.len() { numbers[i] = wrapped(column.kind, column.numbers.get(changed[positions[i].to_u64()].to_u64()).wrapping_add(numbers[i])) } }
+    column.numbers.set_all(changed, positions, numbers, slots)
+    if !adds && is_optional(column.kind) { for position in positions { column.bits.set(changed[position.to_u64()].to_u64()) } }
+}
+
 priv fn Column.set(mut column: Column, slot: u64, value: Value, slots: u64) fails { record.Invalid } {
     match value {
         .Unrecorded => {
@@ -251,6 +279,26 @@ priv fn Column.refuses(column: Column, what: str) -> record.Invalid { record.Inv
 @inline
 pub fn Table.value(table: Table, slot: u64, column: u64) -> Value from { table } {
     if table.columns[column].unrecorded.get(slot) { .Unrecorded } else { table.columns[column].held(slot) }
+}
+
+/// The cells of some slots in a column of numbers: each one's state, and its number, or `reason` where it is missing. No states at all when every cell holds a number.
+pub fn Table.numbers_at(table: Table, column: u64, slots: [u32], reason: i64, mut states: Vec<record.file.State>, mut numbers: Vec<i64>) {
+    let own: view Column = table.columns[column]
+    states.clear()
+    if own.kind == .Bool {
+        numbers.clear()
+        numbers.reserve(slots.len())
+        for slot in slots { numbers.push(if own.bits.get(slot.to_u64()) { 1 } else { 0 }) }
+    } else { own.numbers.get_all(slots, mut numbers) }
+    let may_miss = is_optional(own.kind)
+    if !may_miss && own.unrecorded.is_empty() { return }
+    states.reserve(slots.len())
+    for i in 0..slots.len() {
+        let slot = slots[i].to_u64()
+        let state: record.file.State = if own.unrecorded.get(slot) { .Unrecorded } else if may_miss && !own.bits.get(slot) { .Missing } else { .Value }
+        if state != .Value { numbers[i] = if state == .Missing { reason } else { 0 } }
+        states.push(state)
+    }
 }
 
 /// What a cell held last, also when the recorder no longer knows it. Changes to a cell start from here.

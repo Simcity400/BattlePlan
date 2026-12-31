@@ -426,12 +426,14 @@ test "a mod that is gone takes only what is known to have been its own, and ever
             put("$game/map/strategicregions/1.txt", "strategic_region = { id = 1 }")?
             put("$game/common/units/u.txt", "sub_units = { }")?
             put("$game/common/country_tags/00.txt", "GER = \"countries/Germany.txt\"")?
+            // A country of its own keeps nothing shut.
+            put("$mod_folder/common/country_tags/mod.txt", "NEW = \"countries/New.txt\"")?
             put("$game/common/defines/00.lua", "NDefines = { NGame = { SAME = 1, OTHER = 2 } }")?
             put("$game/common/ideas/a.txt", "ideas = { country = { same = { cost = 1 } other = { cost = 1 } } }")?
             put("$mod_folder/common/ideas/a.txt", "ideas = { country = { same = { cost = 1 } other = { cost = 2 } } }")?
             put("$mod_folder/common/ideas/mod.txt", "ideas = { country = { new = { cost = 1 } } }")?
             put("$mod_folder/history/countries/GER.txt", "capital = 2")?
-            // Below the units, so that whoever lists these lists it too.
+            // Below the units: another folder with doubts of its own.
             put("$mod_folder/common/units/equipment/mod.txt", "equipments = { }")?
             put("$game/common/units/equipment/00.txt", "equipments = { }")?
             // One that the mod emptied without a file of its own there.
@@ -470,7 +472,7 @@ test "a mod that is gone takes only what is known to have been its own, and ever
             let _ = mount.close()
             let is_told = known != .Nothing
             assert draws == [is_told, is_told, is_told] && drawn_lists == [is_told, is_told]
-            assert reads == [is_told, is_told, is_told] && lists == [is_told, false, is_told, is_told, false, false]
+            assert reads == [is_told, is_told, is_told] && lists == [is_told, is_told, is_told, is_told, false, is_told]
             assert if is_told { emptied is .Ok(files) && files.is_empty() } else { emptied.is_err() }
             assert own is .Err(failure) && failure.why.contains("111") && names == [known is .Names | .OldNames, false, false] && unit == is_told
             assert (flag is .Ok(.Mounted { .. })) == is_told

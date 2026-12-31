@@ -160,12 +160,13 @@ fn Layer.had(layer: Layer, lower: [u8]) -> Had {
 }
 /// What the map is built on: of these a name alone says nothing.
 priv fn is_graph(lower: [u8]) -> bool { lower == b"map/definition.csv" || lower == b"map/default.map" || topology_file(lower) }
-/// What lies here the map reads without asking which names are in doubt. Of a mod that is gone and had files of its own there nothing of it is told, or a figure
-/// of today would stand for the campaign's. A folder leaves this list once all of its readers ask.
-priv const UNASKED: [str; 1] = ["common/units/equipment/"]
+/// The tags of countries. Nobody tells a fact by them: scripts are asked whether a word that stands in the files of today is a country, and where a mod is gone its own
+/// files with its own countries are gone too; everybody else draws by them. Which countries a campaign has the recording says. Not so their other names
+/// (`common/country_tag_aliases`): which country one means its file says.
+priv const TAGS: str = "common/country_tags/"
 /// Files that may be read from beneath although the mod had some of its own, as those of a mod that was only updated: what it said otherwise is known by name, or
 /// all names there are in doubt (`Layers.name_doubts`), and of the game's settings each one is compared with the campaign's (`Layers.compare_defines`).
-priv fn is_compared(lower: [u8]) -> bool { std.bytes.starts_with(lower, RULES) || !is_graph(lower) && indexed_script(lower) && NAMING.any({ folder => std.bytes.starts_with(lower, folder) }) && !UNASKED.any({ folder => std.bytes.starts_with(lower, folder) }) }
+priv fn is_compared(lower: [u8]) -> bool { std.bytes.starts_with(lower, RULES) || std.bytes.starts_with(lower, TAGS) || !is_graph(lower) && indexed_script(lower) && NAMING.any({ folder => std.bytes.starts_with(lower, folder) }) }
 /// Pictures, for whoever only draws: no provinces and no words that may have been the mod's own.
 priv fn is_drawn(lower: [u8]) -> bool { !is_graph(lower) && !std.bytes.starts_with(lower, "localisation/") }
 /// Whether the layer beneath a mod that is gone answers for the path: exactly, or for whoever only draws.

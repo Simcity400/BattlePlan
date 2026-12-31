@@ -2592,6 +2592,42 @@ test "whoever waits ends the plan of a rest also when he comes between its order
     }
 }
 
+test "a step of a play ends when time is stopped or somebody clicks and not before, and the next one goes on with it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let here = record.file.RunHour { run: 1, hour: 1_200 }
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: here, read_from: 1_000 })
+        while held.next() is .Some(.Ahead) { let _ = held.take(held.read_if(on, .Ahead) { _ => true }) }
+        assert held.next() == .Some(.Runs)
+        held.orders()
+        held.gives_way()
+        assert !held.is_missed.is_asked() && !held.stands_elsewhere(record.file.RunHour { hour: 1_201, ..here })
+        held.defer_holding()
+        held.gives_way()
+        assert held.stands_elsewhere(record.file.RunHour { hour: 1_201, ..here }) && !held.stands_elsewhere(here)
+        let begun = map.hour.StepBegun.nothing()
+        let news = held.read_on_if(on, .Runs, mut begun) { _ => true }
+        assert news.was_left && !begun.is_nothing() && held.take(news) is .Some(_)
+        held.resume_holding()
+        // A picture that lacks its hour ends nothing while time plays, somebody who has clicked does.
+        held.orders()
+        held.is_missed.ask()
+        assert !held.ends_here()
+        held.leave()
+        let clicked = held.read_on_if(on, .Runs, mut begun) { _ => true }
+        assert clicked.was_left && !begun.is_nothing() && held.take(clicked) is .Some(_)
+        held.orders()
+        let whole = held.read_on_if(on, .Runs, mut begun) { _ => true }
+        assert !whole.was_left && begun.is_nothing() && held.take(whole) is .Some(_) && held.next() != .Some(.Runs)
+    }
+}
+
 test "what is read for a play that nobody has begun leaves as much free as the hours hold" {
     assert is_free(400, .Some(400)) && !is_free(401, .Some(400)) && !is_free(1, .None)
 }

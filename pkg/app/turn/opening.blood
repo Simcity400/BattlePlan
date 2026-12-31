@@ -130,6 +130,10 @@ pub linear struct CampaignStarted { pub campaign: campaign.open.Campaign, pub ab
 pub linear enum PieceOf {
     /// The first of all.
     Reachable(Reached)
+    /// The file is written anew before it can be opened, and how far that is from 0 to 1.
+    Preparing { progress: f32 }
+    /// The same is done, and the old file is called so now.
+    Prepared { kept: str, left: Option<str> }
     Started(CampaignStarted)
     NotStarted { why: str, is_gone: bool }
     Made(campaign.open.Made)
@@ -188,7 +192,7 @@ fn PieceOf.discard(move what: PieceOf) needs { std.sys.Fs, wgpu.Gpu } {
         .Window { done, .. } => done.discard()
         .PanelSounds(_) => {}
         .ModChecked(_) => {}
-        .NotStarted { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
+        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
     }
 }
 
@@ -314,6 +318,9 @@ priv fn make_campaign(ask: OpeningAsk, stops: Stops, findings: campaign.open.Ses
             .Err(refused) => return ask.say_now(.NotStarted { why: refused.why.clone(), is_gone: false }, inbox)
         }
     }
+    if ask.follows is .None && record.file.standing(ask.opening.path) == .Some(.November) {
+        if prepare(ask, stops, inbox) is .Some(why) { return ask.say_now(.NotStarted { why, is_gone: false }, inbox) }
+    }
     let started = match ask.follows {
         .Some(known) => try campaign.open.Campaign.start_again(known, stops.recording)
         .None => try start_first(ask.opening, stops.recording)
@@ -333,6 +340,18 @@ priv fn make_campaign(ask: OpeningAsk, stops: Stops, findings: campaign.open.Ses
             make_started(ask, move own, stops, findings, begun, work, inbox)
         }
         .Err(why) => ask.say_now(.NotStarted { why: why.text(), is_gone: why.is_gone() }, inbox)
+    }
+}
+/// Writes a recording of November 2026 anew, or says why not: then the file is as it was.
+priv fn prepare(ask: OpeningAsk, stops: Stops, inbox: Inbox) -> Option<str> needs { Outside } {
+    ask.say_now(.Preparing { progress: 0.0 }, inbox)
+    let (done, _) = provide { publish.Outside } { upgrade_now(ask.opening.path, { => stops.recording.is_asked() }, { bytes, of, _ms => if of > 0 { ask.say_now(.Preparing { progress: (bytes.to_f64() / of.to_f64()).clamp(0.0, 1.0).to_f32() }, inbox) } }) }
+    match done {
+        .Ok(own) => {
+            if own.kept is .Some(kept) { ask.say_now(.Prepared { kept: game.text.path_name(kept), left: if own.left is .Some(first) { .Some(game.text.path_name(first)) } else { .None } }, inbox) }
+            .None
+        }
+        .Err(why) => .Some(why_not_upgraded(why) ?? "Preparing this recording was stopped. The file is as it was.")
     }
 }
 /// The recorder may lay the file anew while it is opened. Then it is opened as what it is by now.
@@ -454,7 +473,7 @@ priv fn check_parts(ask: OpeningAsk, known: campaign.open.Known, sounds: std.syn
                 if stop.is_asked() || parent.is_asked() { return false }
                 std.sys.Clock.sleep(std.time.millis(CHECK_PAUSE_MS))
             }
-            while inbox.order.gives_way() {
+            while inbox.order.gives_way() || !sys.process.memory_fits(map.view.ROOM_BESIDE) {
                 if stop.is_asked() || parent.is_asked() { return false }
                 std.sys.Clock.sleep(std.time.millis(50))
             }
@@ -715,10 +734,10 @@ fn pause(stops: Stops, rests: () -> bool) needs { std.tasks.Tasks } { for _ in 0
 /// Whether that is only because the drive of the recording did not answer. Then the same question is right later, and nobody else has to begin anew for it.
 fn is_unread(failure: content.Failure) -> bool { failure.cause is .Unread }
 priv const NO_RECORDS: str = "The recording was opened for questions alone, so names and definitions are not read from it"
-priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<Set<str>>) needs { Outside, window.changes.Callbacks } {
+priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<content.layers.ModsTold>) needs { Outside, window.changes.Callbacks } {
     let .Ok(mount) = try given.files.mount() else { return }
     for check in move mount.check_mods(folder, given.stops.files) {
-        if check.is_checked() { reported.with { mut ids => let _ = ids.insert(check.id.clone()) } }
+        reported.with { mut told => told.note(check) }
         given.ask.say_of_files(.ModChecked(check), given.inbox)
     }
 }
@@ -726,7 +745,7 @@ priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<Set<s
 /// The keeper of these files and beside him his lanes, which end with him. A task is lent nothing that has to be closed, so each lane is a callback.
 priv fn keep_beside(
     given: LaneGiven, records: record.session.RecordedCampaign, mut own: campaign.content.Content, mut line: Option<record.hour.Line>, mut keeping: Keeping, work: std.sync.Channel<campaign.making.Work>,
-    checks: ((str, bool), Mutex<Set<str>>) -> (), compare: (std.sync.Channel<bool>) -> (), texts: () -> (), pictures: () -> (), feeds: () -> (), windows: () -> (),
+    checks: ((str, bool), Mutex<content.layers.ModsTold>) -> (), compare: (std.sync.Channel<bool>) -> (), texts: () -> (), pictures: () -> (), feeds: () -> (), windows: () -> (),
 ) -> Round needs { Outside, window.changes.Callbacks } fails { content.Failure } {
     let done: Result<Round, content.Failure> = .Ok(.Over)
     let compares = !given.files.is_compared()
@@ -736,7 +755,7 @@ priv fn keep_beside(
     let orders = given.orders
     let over = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
     let (starting, pending) = (std.sync.Atomic.new(folders.len()), std.sync.Atomic.new(false))
-    let reported = Mutex.new<Set<str>>(Set.new())
+    let reported = Mutex.new<content.layers.ModsTold>(content.layers.ModsTold.nothing())
     sys.called.beside(texts) { => sys.called.beside(pictures) { => sys.called.beside(feeds) { => sys.called.beside(windows) { => sys.called.beside({ => if compares { compare(compare_go) } }) { => sys.called.beside({ => watch_layers(folders, over, starting, pending, orders) { folder => checks(folder, reported) } }) { =>
         done = try keep_round(given, records, mut own, mut line, mut keeping, work, pending, compares, .Some(compare_go))
         sys.threads.say(over)
@@ -866,6 +885,11 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
         // The scripts next, for the raids of the map's hour or for the names on the page.
         let needs_scripts = keeping.needs_scripts && !has_read_scripts && !own.lacking([facts.kit.ContentPart.Scripts]).is_empty()
         let has_ready = keeping.has_ready()
+        // Beside the parts of a map only where there is room for both. Its end is told by nobody.
+        if needs_scripts && !has_ready && inbox.is_reading_parts() && !sys.process.memory_fits(ROOM_FOR_SCRIPTS) {
+            pause(stops, { => orders.len() == 0 && inbox.is_reading_parts() })
+            continue
+        }
         if !has_ready && !(is_weighed && !files.is_compared()) && !goes_on_reading(keeping.gives_way, needs_scripts) {
             let .Some(order) = (try orders.recv()).ok() else { return .Over }
             keeping.hear(order)
@@ -952,6 +976,8 @@ priv fn tell_finding(given: LaneGiven) -> bool {
     given.ask.say_of_files(.Compared(found), given.inbox)
     true
 }
+/// What the scripts take while they are read, some 200 MB, and what the parts of a map take meanwhile.
+priv const ROOM_FOR_SCRIPTS: u64 = 400 << 20
 /// Whether a keeper whom nobody has asked for anything goes on reading. While he gives way to a map he reads only the scripts: the raids of its hour are worked out by them.
 fn goes_on_reading(gives_way: bool, needs_scripts: bool) -> bool { !gives_way || needs_scripts }
 /// Gives what is read so far to the lanes and the maker, and only then to the app: as soon as the app has it, it asks the maker for the findings that waited for it (`App.follow_lacking`), and one that is

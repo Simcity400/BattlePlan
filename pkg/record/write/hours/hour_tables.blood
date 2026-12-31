@@ -410,32 +410,25 @@ priv fn Placed.row(placed: Placed, slot: u32) -> Option<u32> {
 priv fn Own.changed_rows(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, hour: i32, step: () -> bool) fails { record.write.NotWritten } {
     let table = own.placed.store
     let kinds: Vec<record.rows.Kind> = store.tables[table].shape.kinds.clone()
-    for gone in store.tables[table].changes.deleted {
-        let held = own.placed.row(gone.slot)
-        if held is .Some(_) { own.placed.rows[gone.slot.to_u64()] = NO_ROW } else { held = own.rows.row_of(file_key(gone.key))? }
-        let .Some(row) = held else { continue }
-        if !own.rows.is_alive(row) { continue }
-        own.rows.died(row)?
-        for column in 0..kinds.len() { if kinds[column] == .Bytes { own.notes.push(TextNote { key: text_key(table, column.to_u16(), row), number: .None }) } }
+    if !store.tables[table].changes.inserted.is_empty() || !store.tables[table].changes.deleted.is_empty() {
+        // The first rows of a table have a way of their own.
+        return if own.rows.rows() > 0 { own.moved_rows(store, kinds, numbers, hour, step)? } else { own.new_rows(store, store.tables[table].changes.inserted, numbers, step)? }
     }
     // Where no row comes or goes, a slot that was written has the row it had.
-    let is_steady = store.tables[table].changes.inserted.is_empty() && store.tables[table].changes.deleted.is_empty()
     let rows: Vec<u32> = []
+    let (states, given): (Vec<record.file.State>, Vec<i64>) = ([], [])
+    let work = record.write.Changed.new()
     for column in store.tables[table].changes.columns {
         let target = own.rows.place_of(column.to_u16())
-        if is_steady && kinds[column.to_u64()].is_number() && own.rising(table, store.tables[table].changes.written(column.to_u64()), mut rows)? {
-            let slots = store.tables[table].changes.written(column.to_u64())
-            let held: view record.columnar.table.Table = store.rows(table)
-            if own.rows.take_numbers(hour, target, rows, { i => number_in(held.value(slots[i].to_u64(), column.to_u64())) })? { continue }
+        if kinds[column.to_u64()].is_number() && own.rising(table, store.tables[table].changes.written(column.to_u64()), mut rows)? {
+            store.rows(table).numbers_at(column.to_u64(), store.tables[table].changes.written(column.to_u64()), record.file.NO_REASON.to_u32().to_i64(), mut states, mut given)
+            if own.rows.take_numbers(hour, target, rows, states, given, mut work)? { continue }
         }
         for slot in store.tables[table].changes.written(column.to_u64()) {
-            // A slot that a new row took over stands among those.
-            if !store.rows(table).holds(slot.to_u64()) || contains_sorted(store.tables[table].changes.inserted, slot) { continue }
             let .Some(row) = own.placed.row(slot) else { fail .Misused { why: "table $table wrote slot $slot, which the recording never saw born" } }
             own.write_cell(store, numbers, target, slot, row, column.to_u64())?
         }
     }
-    own.new_rows(store, store.tables[table].changes.inserted, numbers, step)?
 }
 
 /// The rows of slots that were written. False when they don't rise, for a row may have got the slot of an older one.
@@ -447,6 +440,128 @@ priv fn Own.rising(own: Own, table: u64, slots: [u32], mut rows: Vec<u32>) -> bo
         rows.push(row)
     }
     true
+}
+
+/// `changed_rows` for an hour in which rows come or go. It says to the file the same in the same order.
+priv fn Own.moved_rows(mut own: Own, store: record.columnar.store.Store, kinds: [record.rows.Kind], numbers: TextNumbers, hour: i32, step: () -> bool) fails { record.write.NotWritten } {
+    let table = own.placed.store
+    let changes: view record.columnar.store.Changes = store.tables[table].changes
+    let gone: Vec<u32> = []
+    for lost in changes.deleted {
+        let held = own.placed.row(lost.slot)
+        if held is .Some(_) { own.placed.rows[lost.slot.to_u64()] = NO_ROW } else { held = own.rows.row_of(file_key(lost.key))? }
+        let .Some(row) = held else { continue }
+        if !own.rows.is_alive(row) { continue }
+        own.rows.goes(row)?
+        gone.push(row)
+        for column in 0..kinds.len() {
+            if kinds[column].is_number() { continue }
+            own.rows.set(row, column.to_u16(), .Absent)?
+            if kinds[column] == .Bytes { own.notes.push(TextNote { key: text_key(table, column.to_u16(), row), number: .None }) }
+        }
+    }
+    gone.sort_unstable()
+    // The slots that were written of rows that stay, for each column.
+    let stays: Vec<Vec<u32>> = [[] for _ in kinds]
+    for column in changes.columns {
+        let target = own.rows.place_of(column.to_u16())
+        own.rows.expects(target)
+        for slot in changes.written(column.to_u64()) {
+            // A slot that a new row took over stands among those.
+            if !store.rows(table).holds(slot.to_u64()) || contains_sorted(changes.inserted, slot) { continue }
+            if kinds[column.to_u64()].is_number() { stays[column.to_u64()].push(slot); continue }
+            let .Some(row) = own.placed.row(slot) else { fail .Misused { why: "table $table wrote slot $slot, which the recording never saw born" } }
+            own.write_cell(store, numbers, target, slot, row, column.to_u64())?
+        }
+    }
+    let born: Vec<(u32, u32)> = Vec.with_capacity(changes.inserted.len())
+    for slot in changes.inserted {
+        if !store.rows(table).holds(slot.to_u64()) { continue }
+        let row = own.rows.born_to_fill(file_key(store.rows(table).key(slot.to_u64())))?
+        own.placed.put(slot, row)
+        born.push((row, slot))
+    }
+    let slots_at = own.rows.place_of_slots()
+    if !born.is_empty() {
+        own.rows.expects(slots_at)
+        for column in 0..kinds.len() { own.rows.expects(own.rows.place_of(column.to_u16())) }
+    }
+    for column in 0..kinds.len() {
+        if kinds[column].is_number() { continue }
+        let target = own.rows.place_of(column.to_u16())
+        for (row, slot) in born { own.write_cell(store, numbers, target, slot, row, column)? }
+    }
+    born.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    let pass = Pass { rows: [], states: [], numbers: [], work: record.write.Changed.new() }
+    let new_slots: Vec<u32> = [slot for (_, slot) in born]
+    let slot_numbers: Vec<i64> = [slot.to_i64() for slot in new_slots]
+    pass.lay(gone, [], [], [], born, [], slot_numbers)
+    own.give(hour, slots_at, mut pass)?
+    let rows: Vec<u32> = []
+    let (states, given): (Vec<record.file.State>, Vec<i64>) = ([], [])
+    let (new_states, new_given): (Vec<record.file.State>, Vec<i64>) = ([], [])
+    let reason = record.file.NO_REASON.to_u32().to_i64()
+    for column in 0..kinds.len() {
+        if !kinds[column].is_number() || (gone.is_empty() && born.is_empty() && stays[column].is_empty()) { continue }
+        let target = own.rows.place_of(column.to_u16())
+        store.rows(table).numbers_at(column, new_slots, reason, mut new_states, mut new_given)
+        let is_rising = own.rising(table, stays[column], mut rows)?
+        if is_rising { store.rows(table).numbers_at(column, stays[column], reason, mut states, mut given) } else {
+            // Rows of slots that others had before: brought in order with their cells.
+            let pairs: Vec<(u32, u32)> = []
+            for slot in stays[column] {
+                let .Some(row) = own.placed.row(slot) else { fail .Misused { why: "table $table wrote slot $slot, which the recording never saw born" } }
+                pairs.push((row, slot))
+            }
+            pairs.sort_unstable_by { a, b => a.0.cmp(b.0) }
+            rows = [row for (row, _) in pairs]
+            let slots: Vec<u32> = [slot for (_, slot) in pairs]
+            store.rows(table).numbers_at(column, slots, reason, mut states, mut given)
+        }
+        pass.lay(gone, rows, states, given, born, new_states, new_given)
+        own.give(hour, target, mut pass)?
+        let _ = step()
+    }
+}
+
+/// The cells of a column that an hour brings, by rising row.
+priv struct Pass { rows: Vec<u32>, states: Vec<record.file.State>, numbers: Vec<i64>, work: record.write.Changed }
+/// Lays rows that go, that change and that come one behind the other. Each list rises. A row that goes and comes again in the hour has come. No states mean that all cells are values.
+priv fn Pass.lay(mut pass: Pass, gone: [u32], rows: [u32], states: [record.file.State], numbers: [i64], born: [(u32, u32)], new_states: [record.file.State], new_numbers: [i64]) {
+    pass.rows.clear()
+    pass.states.clear()
+    pass.numbers.clear()
+    let (lost, own, new) = (0u64, 0u64, 0u64)
+    while lost < gone.len() || own < rows.len() || new < born.len() {
+        let next = std.num.min(if lost < gone.len() { gone[lost] } else { NO_ROW }, std.num.min(if own < rows.len() { rows[own] } else { NO_ROW }, if new < born.len() { born[new].0 } else { NO_ROW }))
+        let (state, number): (record.file.State, i64) = (.Absent, 0)
+        if lost < gone.len() && gone[lost] == next { lost += 1 }
+        if own < rows.len() && rows[own] == next {
+            state = if states.is_empty() { .Value } else { states[own] }
+            number = numbers[own]
+            own += 1
+        }
+        if new < born.len() && born[new].0 == next {
+            state = if new_states.is_empty() { .Value } else { new_states[new] }
+            number = new_numbers[new]
+            new += 1
+        }
+        pass.rows.push(next)
+        pass.states.push(state)
+        pass.numbers.push(number)
+    }
+}
+priv fn Own.give(mut own: Own, hour: i32, target: u64, mut pass: Pass) fails { record.write.NotWritten } {
+    if own.rows.take_numbers(hour, target, pass.rows, pass.states, pass.numbers, mut pass.work)? { return }
+    for i in 0..pass.rows.len() {
+        let cell: record.write.Cell = match pass.states[i] {
+            .Value => .Number(pass.numbers[i])
+            .Missing => .Missing(pass.numbers[i].to_u32())
+            .Unrecorded => .Unrecorded
+            .Absent => .Absent
+        }
+        own.rows.set_at(pass.rows[i], target, cell)?
+    }
 }
 
 /// Whether a sorted list of slots holds `slot`.

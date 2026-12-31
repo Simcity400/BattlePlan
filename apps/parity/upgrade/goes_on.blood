@@ -40,7 +40,7 @@ priv fn gone_on(root: str, original: str) -> str needs { publish.Outside } fails
     }
     let last: i32 = 0
     for run in before.runs { last = std.num.max(last, run.through) }
-    let places = publish.session.Places { session: "$root/sessions/1", recordings: "$root/recordings" }
+    let places = publish.session.Places { session: "$root/sessions/goes-on", recordings: "$root/recordings" }
     let folder = places.campaign(campaign)
     std.sys.Fs.make_dir_all(folder) catch { error => fail failed(std.text.show(error)) }
     let segment = publish.made.segment_in(campaign, move session, [publish.made.Stretch { branch: NEW, first: last + 1, count: HOURS, load: 0, players: 1 }]) catch { _ => fail failed("the session can't be made") }

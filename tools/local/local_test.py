@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -221,6 +222,54 @@ class GameLockTest(unittest.TestCase):
             with machine.GameLock(path) as lock:
                 lock.keep = True
             self.assertTrue(path.exists())
+
+    @unittest.skipUnless(os.name == "nt", "the game runs on Windows")
+    def test_a_lock_is_removed_only_when_its_owner_is_gone_and_no_game_runs(self):
+        import machine
+        game, other = [(7, "hoi4.exe")], [(8, "battleplan.exe")]
+        with tempfile.TemporaryDirectory() as base:
+            path = Path(base) / "hoi4_game.lock"
+            self.assertFalse(machine.remove_left_lock(path, lambda pid: False, lambda: []), "there is none")
+            for owner, lives, running, goes in (("41-a", True, [], False), ("41-a", False, game, False), ("41-a", False, None, False),
+                                                ("somebody", False, [], False), ("41-a", False, other, True)):
+                path.mkdir(exist_ok=True)
+                (path / "owner").write_text(owner, encoding="utf-8")
+                self.assertEqual(machine.remove_left_lock(path, lambda pid: lives, lambda: running), goes, (owner, lives, running))
+                self.assertEqual(path.exists(), not goes)
+            self.assertEqual([one.name for one in Path(base).iterdir()], ["hoi4_game.lock.removing"])
+
+    @unittest.skipUnless(os.name == "nt", "the game runs on Windows")
+    def test_the_owner_is_asked_before_the_games_and_only_one_removes_at_a_time(self):
+        import machine
+        with tempfile.TemporaryDirectory() as base:
+            path = Path(base) / "hoi4_game.lock"
+            path.mkdir()
+            (path / "owner").write_text("41-a", encoding="utf-8")
+            games = []
+
+            def starts_a_game_and_ends(pid):
+                games.append((7, "hoi4.exe"))
+                return False
+            self.assertFalse(machine.remove_left_lock(path, starts_a_game_and_ends, lambda: list(games)))
+
+            def another_looks_too():
+                self.assertFalse(machine.remove_left_lock(path, lambda pid: False, lambda: []), "somebody is at it")
+                self.assertTrue(path.exists())
+                return []
+            self.assertTrue(machine.remove_left_lock(path, lambda pid: False, another_looks_too))
+            path.mkdir()
+            self.assertFalse(machine.remove_left_lock(path, lambda pid: False, lambda: []), "the next run hasn't written its name yet")
+            self.assertTrue(path.exists())
+
+    @unittest.skipUnless(os.name == "nt", "asks Windows")
+    def test_a_process_that_was_ended_is_not_alive(self):
+        import machine
+        child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        self.assertTrue(machine.is_alive(child.pid) and machine.is_alive(os.getpid()))
+        child.kill()
+        child.wait()
+        self.assertFalse(machine.is_alive(child.pid))
+        child.stdin.close()
 
 
 class DesktopBudgets(unittest.TestCase):

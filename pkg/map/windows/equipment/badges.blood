@@ -251,31 +251,41 @@ fn allowed_missions(words: content.script.Vocabulary, database: content.names.eq
     }
     allowed
 }
+/// Fails if a module of the design may be another one in the campaign.
+fn Site.modules_hold(site: Site, design: Design) fails { content.Refused } {
+    let fitted: Vec<str> = []
+    design.modules.fit().for_each { _, module => fitted.push(module.clone()) }
+    for module in fitted { site.given.files.withheld.key(module)? }
+}
 /// The missions of the recorded plane, or of what is now fitted or held into a slot.
 fn Site.active_missions(site: Site, design: Design) -> Vec<(str, u32)> fails { content.Refused } {
     let words = site.words()
     let all: Vec<(str, u32)> = match words.auxiliary.equipment_missions { .Ok(own) => own.clone(), .Err(withheld) => fail refused("$withheld") }
     let is_changed = !design.edit.fit.is_empty() || design.tried is .Some(_)
+    if is_changed { site.modules_hold(design)? }
     let enabled = if is_changed { allowed_missions(words, site.database, design.modules)? } else { site.hour.design.mission_mask }
     enabled = enabled & ~record.tables.domains.air.AIR_MISSION_TRAINING
     let active = [own.clone() for own in all if own.1 & enabled != 0]
     active.sort_by { a, b => a.1.cmp(b.1) }
     active
 }
-/// The missions that a plane can fly, with what its modules change only there.
-fn Site.missions(site: Site, design: Design) -> Vec<Badge> fails { content.Refused } {
+/// The missions that a plane can fly, with what its modules change only there. Where one of those may be another one in the campaign the missions stand without it.
+fn Site.missions(site: Site, design: Design, mut late: Vec<str>) -> Vec<Badge> fails { content.Refused } {
     let (texts, words) = (site.given.given.texts, site.words())
     let active = site.active_missions(design)?
     let modules: Vec<str> = []
     design.modules.fit().for_each { _, module => modules.push(module.clone()) }
     let table = stat_table(words)
-    let terms = mission_terms(words, site.database, modules)?
+    let sure = try site.modules_hold(design)
+    if sure is .Err(refused) { late.push("Designer adjusters: ${refused.why}") }
+    let is_told = sure is .Ok(_)
+    let terms = if is_told { mission_terms(words, site.database, modules)? } else { [] }
     let out: Vec<Badge> = []
     for (key, mask) in active {
         let lines: Vec<(u64, str)> = []
         let votes: [i64; 78] = [0; 78]
         for (missions, changes) in design.deltas {
-            if missions != mask { continue }
+            if missions != mask || !is_told { continue }
             lines = site.mission_lines(design, terms, mask, table)?
             if lines.is_empty() { break }
             for (index, change) in changes {

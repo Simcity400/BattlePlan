@@ -265,16 +265,18 @@ priv layer CountOpens(counter: str): std.sys.Fs needs { std.sys.Fs } {
 
 /// `fifth-campaign.recording`: two days of CAMPAIGN, the second behind the last save, when the game crashed; written by the writer of the release 20261217.5470 in format 5, on which no recorder of today writes.
 priv const FIFTH: str = "pkg/record/vectors/fifth-campaign.recording"
+/// The same 48 hours, written by the writer of the release 20261128.5145 in the container of November 2026, which nothing but its upgrade reads.
+priv const NOVEMBER: str = "pkg/record/vectors/november-campaign.recording"
 /// The second session of that campaign, not ended yet, and where its recording lies.
-priv fn an_older_campaign(root: str) -> (Places, str) needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused, std.sys.IoError } {
+priv fn an_older_campaign(root: str, from: str = "pkg/record/vectors/fifth-campaign.recording") -> (Places, str) needs { publish.Outside } fails { publish.Failed, record.Invalid, record.frame.Refused, std.sys.IoError } {
     let places = session_at(root, "2")
     let path = sys.files.join(places.recordings, "The United Kingdom 1936.battleplan")
     std.sys.Fs.make_dir_all(places.recordings)?
-    std.sys.Fs.write(path, std.sys.Fs.read(FIFTH)?)?
+    std.sys.Fs.write(path, std.sys.Fs.read(from)?)?
     write_second(places)?
     (places, path)
 }
-priv fn recordings_in(places: Places) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } { [entry.name.clone() for entry in std.sys.Fs.list(places.recordings)? if entry.name.contains(".battleplan")] }
+priv fn recordings_in(places: Places) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } { [entry.name.clone() for entry in std.sys.Fs.list(places.recordings)? if record.settings.is_recording(entry.name)] }
 
 test "a campaign of an older BattlePlan goes on in its own recording, with every hour that was in it, also when its last session crashed" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
@@ -293,50 +295,114 @@ test "a campaign of an older BattlePlan goes on in its own recording, with every
     }
 }
 
-/// Fails the read number `at`, as a drive does that lets somebody wait too long.
-priv layer AtRead(seen: Shared<std.sync.Atomic<u64>>, at: u64): std.sys.Fs needs { std.sys.Fs } {
+/// Fails the read number `at`, as a drive does that lets somebody wait too long, or asks for the end with it.
+priv layer AtRead(seen: Shared<std.sync.Atomic<u64>>, at: u64, stop: Shared<record.write.Stop>, stops: bool): std.sys.Fs needs { std.sys.Fs } {
     fn read_at(fd: std.os.Fd, place: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
-        if Shared.with(seen, { own => own.fetch_add(1, .AcqRel) }) == at { fail std.sys.io(.TimedOut, "") }
+        if Shared.with(seen, { own => own.fetch_add(1, .AcqRel) }) == at {
+            if stops { Shared.with(stop, { own => own.ask() }) } else { fail std.sys.io(.TimedOut, "") }
+        }
         std.sys.Fs.read_at(fd, place, count, mut into)?
     }
     ..
 }
+/// `part` of `of` of the places, so that cases side by side have them all. Ends a campaign of an older BattlePlan with a drive that is silent once, or with a stop, at `STEPS` places of the whole way, and once more without. Every time all of it is in one recording.
+priv fn never_splits(older: str, stops: bool, part: u64 = 0, of: u64 = 1) needs { publish.Outside, std.sys.Env } fails { publish.Failed, record.Invalid, record.frame.Refused, std.sys.IoError, record.file.Refused, record.file.NotOpened } {
+    let whole = std.sys.Fs.read(older)?
+    // How often it is read when nothing is in the way.
+    let folder = std.r#test.TempDir.with_prefix("reads")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let (first, _) = an_older_campaign(folder.path(), older)?
+    let (count, never) = (Shared.new(std.sync.Atomic.new(0u64)), Shared.new(record.write.Stop.new()))
+    let plain = provide { AtRead(count, std.u64.MAX, never, false) } { try finish_all(first) }
+    let reads = Shared.with(count, { own => own.load(.Acquire) })
+    count.release()
+    never.release()
+    assert plain?.errors.is_empty()
+    remove_names(first)?
+    let left = 0u64
+    for step in 0..STEPS {
+        if step % of != part { continue }
+        let root = std.r#test.TempDir.with_prefix("silent")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let (places, path) = an_older_campaign(root.path(), older)?
+        let (seen, stop) = (Shared.new(std.sync.Atomic.new(0u64)), Shared.new(record.write.Stop.new()))
+        let ended = provide { AtRead(seen, reads * step / STEPS, stop, stops) } { try with_recorder(places.session, { naming, lent =>
+            Shared.with(stop, { asked => try finalize_session(places, Live.new(), naming, publish.live.Lent { renews: .Now { stop: .Some(asked) }, ..lent }, { _ => .Recording }, { => true }) })
+        }) }
+        let is_whole = ended is .Ok(own) && own.errors.is_empty()
+        seen.release()
+        stop.release()
+        if !is_whole {
+            // The hours are in their journal, and the years where they were.
+            assert !journal_campaigns(places.session)?.is_empty()
+            // Nothing that lay there has moved, but for a recording of November that has just been written anew.
+            let is_there = std.sys.Fs.read(path)?.view_of()[record.file.HEADER_BYTES..].starts_with(whole.view_of()[record.file.HEADER_BYTES..])
+            assert is_there || older == NOVEMBER
+            if is_there { left += 1 }
+            let again = finish_all(places)?
+            assert again.errors.is_empty() && again.recordings.len() == 1
+        }
+        assert recordings_in(places)? == ["The United Kingdom 1936.battleplan"] && publish.made.count_right_hours(path)? == 52
+        assert record.file.standing(path) == .Some(.UpToDate) && journal_campaigns(places.session)?.is_empty()
+        remove_names(places)?
+    }
+    assert left > STEPS / of / 4
+}
+
+test "a drive that is silent once while a campaign of an older BattlePlan goes on never splits it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { never_splits(FIFTH, false)? }
+}
+test "a drive that is silent once while a recording of November is written anew never splits its campaign: part 1 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { never_splits(NOVEMBER, false, 0, 4)? }
+}
+test "a drive that is silent once while a recording of November is written anew never splits its campaign: part 2 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { never_splits(NOVEMBER, false, 1, 4)? }
+}
+test "a drive that is silent once while a recording of November is written anew never splits its campaign: part 3 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { never_splits(NOVEMBER, false, 2, 4)? }
+}
+test "a drive that is silent once while a recording of November is written anew never splits its campaign: part 4 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { never_splits(NOVEMBER, false, 3, 4)? }
+}
+test "a stop while a recording of November is written anew never splits its campaign: part 1 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { never_splits(NOVEMBER, true, 0, 4)? }
+}
+test "a stop while a recording of November is written anew never splits its campaign: part 2 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { never_splits(NOVEMBER, true, 1, 4)? }
+}
+test "a stop while a recording of November is written anew never splits its campaign: part 3 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { never_splits(NOVEMBER, true, 2, 4)? }
+}
+test "a stop while a recording of November is written anew never splits its campaign: part 4 of 4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { never_splits(NOVEMBER, true, 3, 4)? }
+}
 /// At so many places of the whole way.
 priv const STEPS: u64 = 24
-test "a drive that is silent once while a campaign of an older BattlePlan goes on never splits it, and what lay in its recording stays there" {
+
+test "a recording of November that was cut off between its two names has the hours that come after it, and there is no second recording" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        let whole = std.sys.Fs.read(FIFTH)?
-        // How often it is read when nothing is in the way.
-        let folder = std.r#test.TempDir.with_prefix("reads")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let (first, _) = an_older_campaign(folder.path())?
-        let count = Shared.new(std.sync.Atomic.new(0u64))
-        let plain = provide { AtRead(count, std.u64.MAX) } { try finish_all(first) }
-        let reads = Shared.with(count, { own => own.load(.Acquire) })
-        count.release()
-        assert plain?.errors.is_empty()
-        remove_names(first)?
-        let left = 0u64
-        for step in 0..STEPS {
-            let root = std.r#test.TempDir.with_prefix("silent")?
+        for is_held in [false, true] {
+            let root = std.r#test.TempDir.with_prefix("between-names")?
             defer std.r#test.TempDir.close_quiet(move root)
-            let (places, path) = an_older_campaign(root.path())?
-            let seen = Shared.new(std.sync.Atomic.new(0u64))
-            let ended = provide { AtRead(seen, reads * step / STEPS) } { try finish_all(places) }
-            let is_whole = ended is .Ok(own) && own.errors.is_empty()
-            seen.release()
-            if !is_whole {
-                left += 1
-                assert !journal_campaigns(places.session)?.is_empty()
-                let again = finish_all(places)?
-                assert again.errors.is_empty() && again.recordings.len() == 1
+            let (places, path) = an_older_campaign(root.path(), NOVEMBER)?
+            let (old, kept) = (std.sys.Fs.read(path)?, "$path.november-2026")
+            std.sys.Fs.rename(path, kept)?
+            std.sys.Fs.create_dir("$kept-unfinished")?
+            std.sys.Fs.write("$kept-unfinished/recording-goes-in", old)?
+            if is_held {
+                // Somebody is at it, so nobody can give it its name now, and the hours wait.
+                let held = sys.opened.write_alone(kept, .Existing)?
+                let ended = try finish_all(places)
+                std.sys.Fs.close_quiet(move held)
+                assert ended is .Ok(own) && own.errors.len() == 1 && !journal_campaigns(places.session)?.is_empty()
+                assert std.sys.Fs.read(kept)? == old && recordings_in(places)?.is_empty()
             }
-            assert std.sys.Fs.read(path)?.view_of()[record.file.HEADER_BYTES..].starts_with(whole.view_of()[record.file.HEADER_BYTES..])
+            assert finish_all(places)?.errors.is_empty()
             assert recordings_in(places)? == ["The United Kingdom 1936.battleplan"] && publish.made.count_right_hours(path)? == 52
-            assert record.file.standing(path) == .Some(.UpToDate) && journal_campaigns(places.session)?.is_empty()
+            // It had its first name again, so this is the second try.
+            assert std.sys.Fs.read("$kept (2)")? == old && std.sys.Fs.exists("$kept-unfinished")?
             remove_names(places)?
         }
-        assert left > STEPS / 4
     }
 }
 
@@ -368,6 +434,150 @@ test "a session that crashed under an older BattlePlan brings the hours that onl
             assert recordings_in(places)? == ["The United Kingdom 1936.battleplan"] && journal_campaigns(places.session)?.is_empty() && kept_in(folder)?.is_empty()
             remove_names(places)?
         }
+    }
+}
+
+test "a campaign of November 2026 goes on in its own recording, and every hour that was in it is there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for is_live in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("november")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (places, path) = an_older_campaign(folder.path(), NOVEMBER)?
+            assert record.file.standing(path) == .Some(.November) && locate(places.recordings, CAMPAIGN)? is .Some(_)
+            if is_live { assert read_live(places)? }
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && ended.recordings.len() == 1
+            assert record.file.standing(path) == .Some(.UpToDate) && publish.made.count_right_hours(path)? == 52 && publish.made.count_right_saved_hours(path)? == 52
+            assert recordings_in(places)? == ["The United Kingdom 1936.battleplan"]
+            remove_names(places)?
+        }
+    }
+}
+
+test "what the recorder noted of a recording of November before it was written anew keeps no hour back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        // The note is of the old file, and the program ended before the conversion or right behind it.
+        for is_converted in [false, true] {
+            let root = std.r#test.TempDir.with_prefix("november-note")?
+            defer std.r#test.TempDir.close_quiet(move root)
+            let (places, path) = an_older_campaign(root.path(), NOVEMBER)?
+            let before = record.session.Newest.to_go_on_from(path)?.revision
+            write_writing(places.campaign(CAMPAIGN), Writing { before: .Some(before), saved: .None, is_discarding: false, target: .Some(places.recordings.clone()) })?
+            if is_converted {
+                let (told, stop) = (record.write.Progress.new(), record.write.Stop.new())
+                assert (try publish.live.upgrade(path, told, stop, { => false })) is .Ok(_)
+            }
+            let ended = finish_all(places)?
+            assert ended.errors.is_empty() && ended.recordings == [path.clone()] && journal_campaigns(places.session)?.is_empty()
+            assert publish.made.count_right_hours(path)? == 52
+            remove_names(places)?
+        }
+    }
+}
+
+/// `part` of 2 of the places. Reading fails once there, or the end is asked for: the recording is as it was, and at most what is unfinished lies beside it, or it is the new one with the old one beside it.
+priv fn is_as_it_was(stops: bool, part: u64) needs { publish.Outside, std.sys.Env } fails { record.Invalid, record.frame.Refused, std.sys.IoError, record.file.Refused, record.file.NotOpened } {
+    let old = std.sys.Fs.read(NOVEMBER)?
+    let (left, clean) = (0u64, 0u64)
+    for step in 0..STEPS {
+        if step % 2 != part { continue }
+        let folder = std.r#test.TempDir.with_prefix("november-stop")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        std.sys.Fs.write(path, old)?
+        let (seen, stop) = (Shared.new(std.sync.Atomic.new(0u64)), Shared.new(record.write.Stop.new()))
+        let done = provide { AtRead(seen, step * step * 3, stop, stops) } { Shared.with(stop, { asked => try publish.live.upgrade(path, record.write.Progress.new(), asked, { => false }) }) }
+        seen.release()
+        stop.release()
+        let names: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list(folder.path())? if entry.name != "recording-names.lock"]
+        names.sort()
+        if done is .Ok(_) {
+            assert names == ["a.battleplan", "a.battleplan.november-2026"] && publish.made.count_right_hours(path)? == 48
+            assert std.sys.Fs.read("$path.november-2026")? == old
+        } else {
+            left += 1
+            if names == ["a.battleplan"] { clean += 1 }
+            assert (names == ["a.battleplan"] || names == ["a.battleplan", "a.battleplan.november-2026-unfinished"]) && std.sys.Fs.read(path)? == old
+        }
+    }
+    // Whoever stops it finds nothing beside it.
+    assert left > STEPS / 8 && (!stops || clean > left / 2)
+}
+test "a recording of November 2026 that is silent anywhere on its way is as it was: part 1 of 2" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { is_as_it_was(false, 0)? }
+}
+test "a recording of November 2026 that is silent anywhere on its way is as it was: part 2 of 2" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { is_as_it_was(false, 1)? }
+}
+test "a recording of November 2026 that is stopped anywhere on its way is as it was: part 1 of 2" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { is_as_it_was(true, 0)? }
+}
+test "a recording of November 2026 that is stopped anywhere on its way is as it was: part 2 of 2" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } { is_as_it_was(true, 1)? }
+}
+
+test "a recording of November that can't be read just now is not taken for one that says nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let (seen, stop) = (Shared.new(std.sync.Atomic.new(0u64)), Shared.new(record.write.Stop.new()))
+        let plain = provide { AtRead(seen, std.u64.MAX, stop, false) } { try record.settings.campaign_of(NOVEMBER) }
+        let reads = Shared.with(seen, { own => own.load(.Acquire) })
+        seen.release()
+        stop.release()
+        assert plain is .Ok(.Some(own)) && own == CAMPAIGN && reads > 3
+        for at in 0..reads {
+            let (count, never) = (Shared.new(std.sync.Atomic.new(0u64)), Shared.new(record.write.Stop.new()))
+            let told = provide { AtRead(count, at, never, false) } { try record.settings.campaign_of(NOVEMBER) }
+            count.release()
+            never.release()
+            assert !(told is .Ok(.None))
+        }
+    }
+}
+
+/// Counts the files with a recording's name in this folder, whenever something is brought to the disk.
+priv layer Watches(folder: str, found: Shared<std.sync.Atomic<u64>>, looks: Shared<std.sync.Atomic<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        for entry in (try std.sys.Fs.list(folder)).ok() ?? [] {
+            let _ = Shared.with(looks, { own => own.fetch_add(1, .AcqRel) })
+            if record.settings.is_recording(entry.name) { let _ = Shared.with(found, { own => own.fetch_add(1, .AcqRel) }) }
+        }
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+test "while a recording of November is written anew nobody finds the unfinished file as a recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("november-seen")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        std.sys.Fs.write(path, std.sys.Fs.read(NOVEMBER)?)?
+        let (found, looks, never) = (Shared.new(std.sync.Atomic.new(0u64)), Shared.new(std.sync.Atomic.new(0u64)), record.write.Stop.new())
+        let done = provide { Watches("$path.november-2026-unfinished", found, looks) } { try publish.live.upgrade(path, record.write.Progress.new(), never, { => false }) }
+        let (seen, times) = (Shared.with(found, { own => own.load(.Acquire) }), Shared.with(looks, { own => own.load(.Acquire) }))
+        found.release()
+        looks.release()
+        assert done is .Ok(_) && times > 3 && seen == 0
+    }
+}
+
+test "whoever waits for the end doesn't wait until a recording of November is written anew" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let root = std.r#test.TempDir.with_prefix("later")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let (places, path) = an_older_campaign(root.path(), NOVEMBER)?
+        let whole = std.sys.Fs.read(path)?
+        let done = with_recorder(places.session, { naming, lent =>
+            let live = Live.new()
+            let soon = try finalize_soon(places, mut live, naming, publish.live.Lent { renews: .Later, ..lent }, { _ => .Recording }, { => true }, { => true }, { _ => .Ok(()) })
+            let (awaits, is_same) = (live.awaits(CAMPAIGN), (std.sys.Fs.read(path) ?? []) == whole)
+            let rest = try finalize_session(places, move live, naming, lent, { _ => .Recording }, { => true })
+            .Ok((move soon, awaits, is_same, move rest))
+        })?
+        let (soon, awaits, is_same, rest) = move done
+        let first = (move soon)?
+        assert first.errors.is_empty() && first.later.contains(CAMPAIGN) && first.recordings == [path.clone()] && awaits && is_same
+        assert (move rest)?.errors.is_empty() && recordings_in(places)? == ["The United Kingdom 1936.battleplan"] && publish.made.count_right_saved_hours(path)? == 52
+        remove_names(places)?
     }
 }
 

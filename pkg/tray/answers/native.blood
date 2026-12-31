@@ -128,7 +128,7 @@ fn answer_native(request: std.json.Value) -> agent.Reply needs { Answering } {
             .Err(fault) => faulted_panel(fault)
         }
         "panel finish" => match (try tray.state.Recorder.finish_waiting(game.json.text_at(args, "session") ?? "", game.json.text_at(args, "campaign") ?? "", game.json.bool_at(args, "discard") ?? false)) {
-            .Ok(by_tag) => agent.Reply.ok(game.json.object([("byTag", of_text(by_tag))]))
+            .Ok(own) => agent.Reply.ok(game.json.object([("byTag", of_text(own.by_tag)), ("original", of_text(own.original))]))
             .Err(fault) => faulted_panel(fault)
         }
         _ => answer(request, .None)

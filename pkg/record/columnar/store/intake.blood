@@ -134,6 +134,7 @@ impl record.columnar.section.Taker for NewRows {
     }
     fn held(_to: NewRows, _slot: u32, _column: u64) -> record.columnar.table.Value fails { record.Invalid } { .Unrecorded }
     fn change(mut to: NewRows, slot: u32, column: u64, _value: record.columnar.table.Value) fails { record.Invalid } { to.note(slot, column) }
+    fn change_numbers(mut _to: NewRows, _changed: [u32], _positions: [u32], _column: u64, _adds: bool, mut _numbers: Vec<i64>) -> bool fails { record.Invalid } { false }
     fn change_again(mut to: NewRows, slot: u32, column: u64) fails { record.Invalid } { to.note(slot, column) }
     fn fill(mut to: NewRows, column: u64, value: record.columnar.table.Value, except: [u32]) fails { record.Invalid } {
         let slot = to.log.rows.next(0)

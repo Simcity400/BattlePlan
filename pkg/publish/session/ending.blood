@@ -51,7 +51,7 @@ pub fn finalize_session(places: Places, move live: Live, naming: Naming, lent: p
 
 /// The same for somebody who waits. Once `enough` says so no more hours are taken over: what is in a recording is committed, and it gets its place and name. The hours that still wait stay in the
 /// journal (`Finalized.later`), and `live` keeps their writers: `finalize_session` goes on with it. When nobody does that, the session is ended when it is next taken up. A recording that
-/// doesn't exist yet gets its first hour in any case. A campaign of which the session before still adds hours waits whole: nothing is written of it, and the recording is the one that is there.
+/// doesn't exist yet gets its first hour in any case. A campaign of which the session before still adds hours, or whose recording is to be brought up to date (`Renewing.Later`), waits whole: nothing is written of it, and the recording is the one that is there.
 ///
 /// `decide` is called for a load that the journal only names now: behind it the session's file says what became of it (`Admissions`), or its hours are left out. When it fails, the campaign fails
 /// and its journal stays. `finalize_session` has nobody to ask.
@@ -107,7 +107,7 @@ priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.l
                 if one.is_later { finalized.later.insert(campaign.clone()) }
                 let .Some(path) = one.recording else { continue }
                 if one.awaits {
-                    say("Campaign $campaign: its hours are added behind those of the session before.")
+                    say("Campaign $campaign: its hours are added later: something else comes first.")
                     if to == .Recording && !is_unsaved_recording(path) { finalized.recordings.push(path.clone()) }
                     continue
                 }

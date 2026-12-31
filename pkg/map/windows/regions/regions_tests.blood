@@ -392,6 +392,17 @@ test "the buttons of the window of an air region" {
 priv fn menu() -> map.windows.land_combat.host.AirMenu {
     map.windows.land_combat.host.AirMenu { details: false, enemy: false, missions: 0b0111, mission_groups: .Ok([0b0011, 0b0100, 0b1000]), range: 0, channels: 0, shift: false, control: false, initial_side: true }
 }
+priv fn felt_by(index: u32, key: str, mask: u32) -> record.tables.domains.politics.ModifierDefinitionRow {
+    record.tables.domains.politics.ModifierDefinitionRow { index, token: 0, name_key: std.bytes.of_str(key), postfix_key: [], argument: [], flags: 3, category_mask: mask, feature_selector: 0, precision: 0, eligibility: 0 }
+}
+test "the weather's card names it and lists only what it does to planes" {
+    let definitions = map.windows.land_combat.texts.Definitions.listed([felt_by(3, "MADE_FLIGHT", 2), felt_by(5, "MADE_MARCH", 4), felt_by(6, "MADE_AIM", 3)], [("made_flight", 3), ("made_march", 5), ("made_aim", 6)])
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("WEATHER_MODIFIERS", r#"Sky ($WEA$):"#), ("MADE_FLIGHT", "Flight"), ("MADE_MARCH", "March"), ("MADE_AIM", "Aim")])?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    let sum = map.windows.land_combat.texts.Block.of_values([(3, -20_000), (5, -30_000), (6, -10_000)])
+    assert air_weather_text(words, RegionSky { name: "Rain", sum }, definitions)? == "Sky (Rain):\n  - Flight: \u{11}R-20%\u{11}!\n  - Aim: \u{11}R-10%\u{11}!"
+    assert air_weather_text(words, RegionSky { name: "Clear", sum: map.windows.land_combat.texts.Block.default() }, definitions)? == "Sky (Clear):\n"
+}
 test "what a click on them changes" {
     let own = menu()
     click_air(mut own, .Mission(0))

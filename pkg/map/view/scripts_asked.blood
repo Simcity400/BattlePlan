@@ -159,11 +159,11 @@ fn ScriptsHeld.wants(held: ScriptsHeld, hour: i32, pace: Pace) -> Option<i32> {
 fn Pace.runs_ahead(pace: Pace) -> Option<f64> { if pace is .Runs(rate) { .Some(rate) } else { .None } }
 
 /// Whether the picture that was gone to last lacks what scripts say of its hour, so that a film can't take it yet: the offers of raids where the camera sees icons, and the world itself for a
-/// layer that has asked for it. False where nobody can say it (`MapGiven.facts`), and for songs, which nobody sees. Some comparisons.
-pub fn View.awaits_scripts(view_: View, source: Source, given: MapGiven) -> bool {
+/// layer that has asked for it. `has_room` as `asks_scripts` got it, or it waits for what nobody has asked for. False where nobody can say it (`MapGiven.facts`), and for songs, which nobody sees. Some comparisons.
+pub fn View.awaits_scripts(view_: View, source: Source, given: MapGiven, has_room: bool = true) -> bool {
     if given.facts is .None || view_.slot.layers.slot(.Scripts) is .None || view_.asked.len() != 1 { return false }
     let .Some((_, pace)) = view_.before else { return false }
-    let offers_for = view_.offers_for(given, pace)
+    let offers_for = view_.offers_with(given, pace, has_room)
     let has_asked = have_asked_world(view_.slot.layers)
     if offers_for is .None && !has_asked { return false }
     let moment = try map.hour.Moment.of(source.line, view_.asked[0].hour)
@@ -223,14 +223,23 @@ fn View.offers_for_world(view_: View, has_raids: bool, pace: Pace) -> Option<u32
     if view_.slot.shown is .Some(shown) { shown.viewer } else { .None }
 }
 
+/// The same with `has_room` of `asks_scripts`.
+priv fn View.offers_with(view_: View, given: MapGiven, pace: Pace, has_room: bool) -> Option<u32> { if has_room || view_.has_opened_raids() { view_.offers_for(given, pace) } else { .None } }
+/// Whether somebody has asked for the raids himself: by their mode, a list that stands open, or the report.
+priv fn View.has_opened_raids(view_: View) -> bool {
+    let options: view map.layers.run.MapOptions = view_.asked[0].options
+    options.report || options.needs_offers || options.mode.shows().raid_icons == .Some(.RaidMode)
+}
+
 /// Which scripts the view lacks for what it was last asked to show. A step of a drag asks only for what is seen.
-/// A film asks for what `awaits_scripts` waits for, and for nothing else.
-pub fn View.asks_scripts(mut view_: View, source: Source, given: MapGiven) -> Option<ScriptsAsked> {
+/// A film asks for what `awaits_scripts` waits for, and for nothing else. `has_room`: without it the raids that could be started wait, unless somebody has opened them.
+pub fn View.asks_scripts(mut view_: View, source: Source, given: MapGiven, has_room: bool = true) -> Option<ScriptsAsked> {
     if given.facts is .None || view_.slot.layers.slot(.Scripts) is .None || view_.asked.len() != 1 { return .None }
     let .Some((clocks, pace)) = view_.before else { return .None }
     let is_film = pace is .Film { .. }
-    if is_film && !view_.awaits_scripts(source, given) { return .None }
-    let (offers_for, is_asked) = (view_.offers_for(given, pace), have_asked_world(view_.slot.layers))
+    if is_film && !view_.awaits_scripts(source, given, has_room) { return .None }
+    let offers_for = view_.offers_with(given, pace, has_room)
+    let is_asked = have_asked_world(view_.slot.layers)
     let songs_for = view_.songs_wanted(pace)
     if songs_for.is_some() {
         let bank = try given.world.sounds()

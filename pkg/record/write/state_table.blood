@@ -155,6 +155,19 @@ pub fn StateTable.died(mut table: StateTable, row: u32) fails { NotWritten } {
     for column in 0..table.columns.len() { table.put(row, column, .Absent)? }
 }
 
+/// The same for whoever gives the value columns their absent cells and the slot's column too, all rows of the hour at once (`take_numbers`).
+fn StateTable.goes(mut table: StateTable, row: u32) fails { NotWritten } {
+    // A row that goes changes every column.
+    if !table.has_died { for column in 0..table.columns.len() { table.note(column) } }
+    table.has_died = true
+    table.set_alive(row, false)
+    table.put(row, ALIVE, .Absent)?
+    for column in 1..std.num.min(table.fields.len(), 4) { if table.fields[column] == .Read { table.put(row, column, .Absent)? } }
+}
+/// A column will be given cells in this hour. Epochs that end in the same hour are written in the order in which that was said.
+fn StateTable.expects(mut table: StateTable, column: u64) { table.note(column) }
+fn StateTable.place_of_slots(table: StateTable) -> u64 { table.column_of(.Slot) }
+
 pub fn StateTable.set(mut table: StateTable, row: u32, field: u16, cell: Cell) fails { NotWritten } {
     let column = table.column_of(.Value(field))
     table.put(row, column, cell)?
@@ -164,10 +177,10 @@ pub fn StateTable.set(mut table: StateTable, row: u32, field: u16, cell: Cell) f
 fn StateTable.place_of(table: StateTable, field: u16) -> u64 { table.column_of(.Value(field)) }
 fn StateTable.set_at(mut table: StateTable, row: u32, column: u64, cell: Cell) fails { NotWritten } { table.put(row, column, cell)? }
 
-/// Gives rows that were there before this hour their numbers in one pass (`Column.take_numbers`). `rows` rise. False when they have to be set one by one.
-fn StateTable.take_numbers(mut table: StateTable, hour: i32, column: u64, rows: [u32], cell: u64 -> (record.file.State, i64)) -> bool fails { NotWritten } {
+/// Gives rows their numbers of this hour in one pass (`Column.take_numbers`). `rows` rise. False when they have to be set one by one.
+fn StateTable.take_numbers(mut table: StateTable, hour: i32, column: u64, rows: [u32], states: [record.file.State], numbers: [i64], mut work: Changed) -> bool fails { NotWritten } {
     let has_changed = false
-    let is_taken = table.columns[column].take_numbers(hour, table.keys.len(), rows, mut has_changed, cell) catch { why => fail .Held(why) }
+    let is_taken = table.columns[column].take_numbers(hour, table.keys.len(), rows, states, numbers, mut work, mut has_changed) catch { why => fail .Held(why) }
     if has_changed { table.note(column) }
     is_taken
 }

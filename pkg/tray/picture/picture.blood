@@ -154,7 +154,7 @@ priv fn reply_of(value: std.json.Value) -> tray.panel.Reply fails { game.json.Un
         "saved" => .Saved { result: if has_failed { .Err(fault_in(own)) } else if at(own, "settings") is .Some(shown) { .Ok(.Some(settings_of(shown)?)) } else { .Ok(.None) }, save: .Patch(tray.state.SettingsPatch {}) }
         "listed" => .Listed(if has_failed { .Err(fault_in(own)) } else { .Ok(game.json.from_value<tray.state.Recordings>(own)?) })
         "opened" => .Opened { result: done(own), what: opens(game.json.copy_at(own, "what"))? }
-        "waiting" => .Waiting { result: if has_failed { .Err(fault_in(own)) } else { .Ok(game.json.text_at(own, "why")) }, session: text(own, "session"), campaign: text(own, "campaign"), discard: flag(own, "discard") }
+        "waiting" => .Waiting { result: if has_failed { .Err(fault_in(own)) } else { .Ok(tray.state.Finished { by_tag: game.json.text_at(own, "why"), original: game.json.text_at(own, "original") }) }, session: text(own, "session"), campaign: text(own, "campaign"), discard: flag(own, "discard") }
         "updated" => .Updated {
             result: if has_failed { .Err(fault_in(own)) } else if at(own, "state") is .Some(state) { .Ok(.Some(state_of(state)?)) } else { .Ok(.None) }
             action: match text(own, "action") { "download" => .Download, "install" => .Install, _ => .Check }, from: view_of(text(own, "from"))

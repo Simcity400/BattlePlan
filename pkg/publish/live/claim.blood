@@ -147,7 +147,7 @@ priv fn pack(mut file: record.write.Writer, fd: std.os.Fd, path: str, stop: reco
 
 /// A stretch lies in the file twice until it is compared.
 priv fn ask_for_room(path: str, stretch: record.write.PackStretch) needs { publish.Outside } fails { Failed } {
-    let folder = std.path.parent(path) ?? ""
+    let folder = game.text.parent_path(path) ?? ""
     let free = sys.files.free_space(if folder.is_empty() { "." } else { folder }) ?? return
     if free < stretch.bytes { fail .NoRoom { needs: stretch.bytes, free } }
 }

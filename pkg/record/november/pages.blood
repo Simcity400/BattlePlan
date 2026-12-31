@@ -1,0 +1,253 @@
+/// What a run's blocks name: where the frames lie of each table's changes, and how each hour read it.
+namespace record.november
+
+/// A frame, and the streams in it.
+struct Frame {
+    streams: Vec<u32>
+    offset: u64
+    stored: u64
+    raw: u64
+    digest: (u64, u64)
+    /// It continues the same stream of the part before.
+    is_chained: bool
+    /// It holds many short streams, with their lengths in front.
+    is_small: bool
+}
+
+/// The hours of a block from `first` on, until the next part begins.
+struct Part {
+    first: u32
+    frames: Vec<Frame>
+    /// Of a log: the number of the first row that it appends or forgets from.
+    ordinal: u64
+}
+
+struct RestoreChunk { first: u32, frame: Frame, base: Option<Frame> }
+/// A table as it stood after one hour.
+struct Restore { streams: Vec<(u32, Vec<RestoreChunk>)> }
+
+/// From this hour of the block on.
+@derive(Copy)
+struct StatusRun { from: u32, status: record.columnar.section.Status, is_read: bool, sample: u64 }
+
+struct Entry {
+    parts: Vec<Part>
+    statuses: Vec<StatusRun>
+    is_log: bool
+    /// Whether its rows were numbered anew behind the block's last hour.
+    is_packed: bool
+    /// The table after the run's first hour; only a run's first block has it.
+    first: Option<Restore>
+    /// The same after the block's last hour. Whoever reads from the beginning doesn't need it.
+    last: Option<Restore>
+}
+
+struct TextChunk { first: u32, frame: Frame }
+
+struct Head { hours: u32, texts: Vec<TextChunk> }
+
+struct Block { head: Head, entries: Vec<Entry> }
+
+pub struct Run {
+    pub branch: u64
+    /// 0 a new game, 1 a load, 2 a branch, 3 a gap, 4 a jump of the world, 5 a continuation, 6 after a crash, 7 behind hours that nobody wanted, 8 behind a failure to write.
+    pub why: u8
+    pub first_hour: i32
+    pub hours: u32
+    number: u32
+    spans: Vec<(Extent, Extent)>
+    open: Vec<Extent>
+}
+
+fn Frame.read(mut c: record.file.Cursor, mut previous: u64) -> Frame fails { record.file.Refused } {
+    let count = c.count()?
+    let streams: Vec<u32> = Vec.with_capacity(c.room_for(count))
+    for _ in 0..count { streams.push(c.count32()?) }
+    let offset = previous.wrapping_add(c.varint()?)
+    previous = offset
+    let (stored, raw) = (c.count()?, c.count()?)
+    let digest = read_digest(mut c)?
+    let flags = c.u8()?
+    // Those of the texts and of the clock name no streams.
+    if flags > 3 { fail bad("a frame is of an unknown kind") }
+    Frame { streams, offset, stored, raw, digest, is_chained: flags & 1 != 0, is_small: flags & 2 != 0 }
+}
+
+priv fn Restore.read(mut c: record.file.Cursor, mut previous: u64) -> Restore fails { record.file.Refused } {
+    let _is_whole = c.u8()?
+    let restore = Restore { streams: [] }
+    for _ in 0..c.count()? {
+        let stream = c.count32()?
+        let chunks: Vec<RestoreChunk> = []
+        let slot: u32 = 0
+        for _ in 0..c.count()? {
+            slot = slot.wrapping_add(c.count32()?)
+            let frame = Frame.read(mut c, mut previous)?
+            let base: Option<Frame> = if c.u8()? == 0 { .None } else { .Some(Frame.read(mut c, mut previous)?) }
+            chunks.push(RestoreChunk { first: slot, frame: move frame, base: move base })
+        }
+        restore.streams.push((stream, move chunks))
+    }
+    restore
+}
+
+fn read_status(mut c: record.file.Cursor) -> record.columnar.section.Status fails { record.file.Refused } {
+    match c.u8()? {
+        0 => .NotRecorded
+        1 => .Complete
+        2 => .Truncated { missing: c.count32()? }
+        3 => .Unavailable { reason: c.count32()? }
+        _ => fail bad("a table stands in an unknown way")
+    }
+}
+
+priv fn read_statuses(bytes: [u8]) -> Vec<StatusRun> fails { record.file.Refused } {
+    let c = record.file.Cursor.over(bytes)
+    let runs: Vec<StatusRun> = []
+    let from: u32 = 0
+    for _ in 0..c.count()? {
+        from = from.wrapping_add(c.count32()?)
+        let status = read_status(mut c)?
+        let is_read = c.u8()? != 0
+        runs.push(StatusRun { from, status, is_read, sample: c.varint()? })
+    }
+    c.finish("how a table was read")?
+    runs
+}
+
+priv fn Entry.read(mut c: record.file.Cursor) -> Entry fails { record.file.Refused } {
+    let entry = Entry { parts: [], statuses: [], is_log: false, is_packed: false, first: .None, last: .None }
+    let previous: u64 = 0
+    for _ in 0..c.count()? {
+        let part = Part { first: c.count32()?, frames: [], ordinal: 0 }
+        for _ in 0..c.count()? { part.frames.push(Frame.read(mut c, mut previous)?) }
+        entry.parts.push(move part)
+    }
+    entry.statuses = read_statuses(c.blob()?)?
+    let flags = c.u8()?
+    if flags > 15 { fail bad("a table's entry is of an unknown kind") }
+    entry.is_log = flags & 8 != 0
+    entry.is_packed = flags & 4 != 0
+    if entry.is_log {
+        let ordinal = c.varint()?
+        for part in mut entry.parts {
+            ordinal = ordinal.wrapping_add(c.varint()?)
+            part.ordinal = ordinal
+        }
+    }
+    if flags & 1 != 0 { entry.first = .Some(Restore.read(mut c, mut previous)?) }
+    if flags & 2 != 0 { entry.last = .Some(Restore.read(mut c, mut previous)?) }
+    // What was summed up over the block: it is worked out anew.
+    if c.u8()? != 0 { let _summary = Extent.read(mut c)? }
+    entry
+}
+
+priv fn Head.read(mut c: record.file.Cursor) -> Head fails { record.file.Refused } {
+    let hours = c.count32()?
+    if hours == 0 || hours > BLOCK_HOURS { fail bad("a block has $hours hours") }
+    let previous: u64 = 0
+    let _clock = Frame.read(mut c, mut previous)?
+    let first = c.count32()?
+    let head = Head { hours, texts: [] }
+    for _ in 0..c.count()? {
+        first = first.wrapping_add(c.count32()?)
+        head.texts.push(TextChunk { first, frame: Frame.read(mut c, mut previous)? })
+    }
+    c.skip(32)?
+    head
+}
+
+/// All runs, in their order.
+pub fn Source.runs(mut source: Source, root: Root) -> Vec<Run> needs { record.file.Reading } fails { record.file.Refused } {
+    let runs: Vec<Run> = []
+    for extent in root.runs {
+        if extent.kind != .RunDirectory || extent.run.to_u64() != runs.len() { fail bad("its runs don't follow one another") }
+        let raw = source.extent(extent)?
+        let c = record.file.Cursor.over(raw)
+        let (branch, why) = (c.varint()?, c.u8()?)
+        let first_hour = c.hour()?
+        let run = Run { branch, why, first_hour, hours: c.count32()?, number: extent.run, spans: [], open: [] }
+        if first_hour.to_i64() + run.hours.to_i64() > std.i32.MAX.to_i64() { fail bad("a run ends behind the last hour there is") }
+        c.skip(32)?
+        for _ in 0..c.count()? { run.spans.push((Extent.read(mut c)?, Extent.read(mut c)?)) }
+        run.open = read_extents(mut c)?
+        for _ in 0..c.count()? {
+            let _table = c.count32()?
+            let _sum = Extent.read(mut c)?
+        }
+        c.finish("a run")?
+        if run.spans.len() * SPAN_BLOCKS.to_u64() + run.open.len() != run.blocks() { fail bad("the blocks of run ${extent.run} don't cover its hours") }
+        runs.push(move run)
+    }
+    runs
+}
+
+pub fn Run.blocks(run: Run) -> u64 { ((run.hours.to_u64() + BLOCK_HOURS.to_u64() - 1) / BLOCK_HOURS.to_u64()) }
+
+fn Source.block(mut source: Source, run: Run, at: u64) -> Block needs { record.file.Reading } fails { record.file.Refused } {
+    let span = at / SPAN_BLOCKS.to_u64()
+    let block = if span < run.spans.len() { source.block_in_span(run, run.spans[span], at)? } else {
+        let page = run.open[at - run.spans.len() * SPAN_BLOCKS.to_u64()]
+        if page.kind != .BlockPage { fail bad("a block of run ${run.number} is none") }
+        let raw = source.extent(page)?
+        let c = record.file.Cursor.over(raw)
+        if c.count32()? != run.number || c.varint()? != at { fail bad("a block of run ${run.number} is another one") }
+        let head = Head.read(mut c)?
+        let entries: Vec<Entry> = []
+        for _ in 0..c.count()? { entries.push(Entry.read(mut c)?) }
+        c.finish("a block")?
+        Block { head: move head, entries: move entries }
+    }
+    let hours = std.num.min(run.hours - (at * BLOCK_HOURS.to_u64()).to_u32(), BLOCK_HOURS)
+    if block.head.hours != hours { fail bad("block $at of run ${run.number} has ${block.head.hours} hours and not $hours") }
+    block
+}
+
+/// Sixteen blocks are closed together: what each table has in all of them lies in one row then.
+priv fn Source.block_in_span(mut source: Source, run: Run, span: (Extent, Extent), at: u64) -> Block needs { record.file.Reading } fails { record.file.Refused } {
+    let (directory, index) = span
+    if directory.kind != .SpanDirectory || index.kind != .SpanIndex || index.stored != index.raw { fail bad("a span of run ${run.number} is none") }
+    let raw = source.extent(directory)?
+    let c = record.file.Cursor.over(raw)
+    let first = at - at % SPAN_BLOCKS.to_u64()
+    if c.count32()? != run.number || c.varint()? != first || c.count()? != SPAN_BLOCKS.to_u64() { fail bad("a span of run ${run.number} is another one") }
+    let own: Option<Head> = .None
+    for block in 0..SPAN_BLOCKS.to_u64() {
+        let head = Head.read(mut c)?
+        if first + block == at { own = .Some(move head) }
+    }
+    c.skip(32)?
+    let entries: Vec<Entry> = []
+    let offset: u64 = 0
+    for _ in 0..c.count()? {
+        offset = offset.wrapping_add(c.varint()?)
+        let length = c.count()?
+        let digest = read_digest(mut c)?
+        if offset > index.stored || length > index.stored - offset { fail bad("a row of a span lies outside of it") }
+        let row = source.stored(index.offset + offset, length, digest)?
+        let r = record.file.Cursor.over(row)
+        if r.count()? != SPAN_BLOCKS.to_u64() { fail bad("a row of a span has other blocks") }
+        for block in 0..SPAN_BLOCKS.to_u64() {
+            let entry = Entry.read(mut r)?
+            if first + block == at { entries.push(move entry) }
+        }
+    }
+    let .Some(head) = move own else { fail bad("a span lacks a block") }
+    Block { head: move head, entries: move entries }
+}
+
+/// The texts that come with a block, each with its number.
+fn Source.texts(mut source: Source, head: Head) -> Vec<(u32, Vec<u8>)> needs { record.file.Reading } fails { record.file.Refused } {
+    let texts: Vec<(u32, Vec<u8>)> = []
+    for chunk in head.texts {
+        let raw = source.unpacked(chunk.frame.offset, chunk.frame.stored, chunk.frame.raw, chunk.frame.digest, [])?
+        let c = record.file.Cursor.over(raw)
+        let number = chunk.first
+        for _ in 0..c.count()? {
+            texts.push((number, c.blob()?.to_vec()))
+            number = number.wrapping_add(1)
+        }
+        c.finish("a block's texts")?
+    }
+    texts
+}

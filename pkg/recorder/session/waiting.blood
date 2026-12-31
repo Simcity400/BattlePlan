@@ -111,18 +111,20 @@ fn unlist_waiting_sessions(root: str, recordings: str, campaign: str, current: O
 }
 
 /// Saves what waits of a campaign, if anything does.
-fn save_if_present(root: str, recordings: str, campaign: str, naming: publish.session.Naming) -> Option<publish.session.SavedAs> needs { System } fails { publish.Failed } {
-    let saved = publish.session.save_waiting(recordings, campaign, naming)?
+fn save_if_present(root: str, recordings: str, campaign: str, naming: publish.session.Naming, stop: Option<view record.write.Stop> = .None) -> Option<publish.session.SavedAs> needs { System } fails { publish.Failed } {
+    let saved = publish.session.save_waiting(recordings, campaign, naming, stop)?
     if saved.is_some() { unlist_waiting_sessions(root, recordings, campaign, .None)? }
     saved
 }
-fn save_recording(root: str, recordings: str, campaign: str, naming: publish.session.Naming) -> publish.session.SavedAs needs { System } fails { publish.Failed } {
-    let .Some(saved) = save_if_present(root, recordings, campaign, naming)? else { fail failed_at(recordings, "no recording of campaign $campaign; nothing saved") }
+fn save_recording(root: str, recordings: str, campaign: str, naming: publish.session.Naming, stop: Option<view record.write.Stop> = .None) -> publish.session.SavedAs needs { System } fails { publish.Failed } {
+    let .Some(saved) = save_if_present(root, recordings, campaign, naming, stop)? else { fail failed_at(recordings, "no recording of campaign $campaign; nothing saved") }
     saved
 }
-fn discard_recording(root: str, recordings: str, campaign: str) needs { System } fails { publish.Failed } {
-    publish.session.discard_waiting(recordings, campaign)?
+/// Gives the name of the original, where there is one (`publish.session.discard_waiting`).
+fn discard_recording(root: str, recordings: str, campaign: str, stop: Option<view record.write.Stop> = .None) -> Option<str> needs { System } fails { publish.Failed } {
+    let original = publish.session.discard_waiting(recordings, campaign, stop)?
     unlist_waiting_sessions(root, recordings, campaign, .None)?
+    original
 }
 
 /// The right to decide about one campaign that waits. Nobody else saves into that folder of recordings meanwhile.
@@ -167,15 +169,15 @@ priv fn WaitingLock.order(waiting: WaitingLock, folders: sys.process.Folders) ->
 /// Saves the hours and gives the recording its name. The helper does it: seconds, most of it for the game's texts.
 pub fn WaitingLock.save(waiting: WaitingLock, folders: sys.process.Folders) -> publish.session.SavedAs needs { System } fails { publish.Failed } {
     match ask_once(.Save(waiting.order(folders)?))? {
-        .Saved(saved) => publish.session.SavedAs { path: saved.path.clone(), by_tag: saved.by_tag.clone() }
+        .Saved(saved) => publish.session.SavedAs { path: saved.path.clone(), by_tag: saved.by_tag.clone(), original: saved.original.clone() }
         .Failed(why) => fail failed(why)
         _ => fail failed("the recorder's helper gave another answer than was asked for")
     }
 }
-/// Takes the recording back to what was saved before, or removes it when nothing was. For good.
-pub fn WaitingLock.discard(waiting: WaitingLock, folders: sys.process.Folders) needs { System } fails { publish.Failed } {
+/// Takes the recording back to what was saved before, or removes it when nothing was. For good, but for the original of one of November 2026, whose name it gives.
+pub fn WaitingLock.discard(waiting: WaitingLock, folders: sys.process.Folders) -> Option<str> needs { System } fails { publish.Failed } {
     match ask_once(.Discard(waiting.order(folders)?))? {
-        .Done => ()
+        .Discarded(original) => original.clone()
         .Failed(why) => fail failed(why)
         _ => fail failed("the recorder's helper gave another answer than was asked for")
     }

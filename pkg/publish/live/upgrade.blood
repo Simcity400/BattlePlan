@@ -1,10 +1,9 @@
 /// Brings a finished recording to the format that this BattlePlan writes.
 namespace publish.live
 
-/// `left_out`: how many findings there was no room for. Whoever opens the recording works them out. `most`: how long the file may get by what is worked out later (`past.tell`), and `revision` by which that knows the file again.
-@derive(Copy)
-pub struct Upgraded { pub before: u64, pub after: u64, pub left_out: u64, pub most: u64, pub revision: record.file.RevisionPlace }
-/// Whichever it is, the recording is as it was.
+/// `kept`: how the old file is called now, when it stayed, and `left`: the first folder that earlier tries have left beside it. `left_out`: how many findings there was no room for. Whoever opens the recording works them out. `most`: how long the file may get by what is worked out later (`past.tell`), and `revision` by which that knows the file again.
+pub struct Upgraded { pub before: u64, pub after: u64, pub left_out: u64, pub most: u64, pub revision: record.file.RevisionPlace, pub kept: Option<str> = .None, pub left: Option<str> = .None }
+/// Whichever it is, the recording is as it was, and but for `OnlyKept` under its name.
 pub enum NotUpgraded {
     Stopped
     NoRoom { needed: u64, free: u64 }
@@ -13,6 +12,12 @@ pub enum NotUpgraded {
     /// Somebody wrote into it while it was read.
     Changed
     ReadOnly
+    /// A file or folder of this name lies where one of November needs it.
+    InTheWay { path: str }
+    /// Tries that were cut off have left as many folders as there may be. The first is called so.
+    TriesLeft { path: str }
+    /// Another file took the recording's name in the last moment. The recording is as it was, and is called so now.
+    OnlyKept { path: str }
     /// Its last session never ended. Hours of it may still wait with the recorder, so only that one ends it: when the campaign is recorded again.
     Unfinished
     Refused(record.file.Refused)
@@ -41,15 +46,18 @@ priv const LISTS: u64 = 200_000
 /// with the same names. A program that knows of no claim may bring another recording under the name at any time: that one keeps its name, and this is `Changed`.
 pub fn upgrade(path: str, told: record.write.Progress, stop: record.write.Stop, is_stopped: () -> bool) -> Upgraded needs { publish.Outside } fails { NotUpgraded } {
     if stop.is_asked() || is_stopped() { fail .Stopped }
-    let (claim, old) = Claim.take(path) catch { why => fail not_claimed(why) }
+    let (claim, old) = Claim.take(path) catch { why => {
+        if why is .Recording(.Held(.FromNovember)) { return november_upgraded(path, told, stop, is_stopped)? }
+        fail not_claimed(why)
+    } }
     let before = old.length
     let done = try installed(claim, old, path, told, stop, is_stopped)
     old.close()
     claim.give_back()
     let (treated, revision) = (move done)?
-    let most = (treated.plain + treated.plain / 100 * record.write.MOST_GROWN).saturating_sub(LISTS)
-    Upgraded { before, after: treated.after, left_out: treated.left_out, most, revision }
+    Upgraded { before, after: treated.after, left_out: treated.left_out, most: most_of(treated.plain), revision }
 }
+fn most_of(plain: u64) -> u64 { (plain + plain / 100 * record.write.MOST_GROWN).saturating_sub(LISTS) }
 priv fn installed(claim: Claim, old: record.file.Container, path: str, told: record.write.Progress, stop: record.write.Stop, is_stopped: () -> bool) -> (record.write.Treated, record.file.RevisionPlace) needs { publish.Outside } fails { NotUpgraded } {
     if !old.root.open.is_empty() { fail .Unfinished }
     clear_beside(path)
@@ -84,9 +92,9 @@ priv fn put_in_place(claim: Claim, old: record.file.Container, new: record.file.
     done?
 }
 /// The lock under which the recorder looks for the file of a campaign and opens it, and the library gives another name. Whoever has it never sees a recording between its two names.
-priv fn names_of(path: str) -> sys.places.Lock needs { publish.Outside } fails { NotUpgraded } {
-    let folder = std.path.parent(path) ?? ""
-    let above = std.path.parent(folder) ?? ""
+fn names_of(path: str) -> sys.places.Lock needs { publish.Outside } fails { NotUpgraded } {
+    let folder = game.text.parent_path(path) ?? ""
+    let above = game.text.parent_path(folder) ?? ""
     if !above.is_empty() && game.text.path_name(record.settings.unsaved_folder(above)) == game.text.path_name(folder) { folder = above }
     for _ in 0..PATIENCE {
         let taken = record.settings.try_names(if folder.is_empty() { "." } else { folder }) catch { refused => fail .Failed { why: refused.why.clone() } }
@@ -139,8 +147,8 @@ fn change_names(claim: Claim, old: record.file.Container, new: std.os.Fd, beside
     claim.remove(second)
 }
 /// Tenths of a second. Who forbids it for longer is told by the step that is refused.
-priv const PATIENCE: u32 = 50
-priv fn can_be_renamed(path: str) -> bool needs { sys.places.Native } {
+const PATIENCE: u32 = 50
+fn can_be_renamed(path: str) -> bool needs { sys.places.Native } {
     let held = try sys.places.HeldFile.open(path)
     match move held {
         .Ok(own) => {
@@ -184,7 +192,7 @@ priv fn own_file(path: str) -> (std.os.Fd, std.os.Fd) needs { publish.Outside } 
 }
 /// The new file, compared and on the disk. It stays open: so it is known again whatever name it has.
 priv fn written_beside(old: record.file.Container, beside: str, told: record.write.Progress, stop: record.write.Stop) -> (record.file.Container, record.write.Treated) needs { publish.Outside } fails { NotUpgraded } {
-    let folder = std.path.parent(beside) ?? ""
+    let folder = game.text.parent_path(beside) ?? ""
     if sys.files.free_space(if folder.is_empty() { "." } else { folder }) is .Some(free) && free < old.length * ROOM / 100 { fail .NoRoom { needed: old.length * ROOM / 100, free } }
     told.begin(old.length)
     let (fd, own) = own_file(beside)?

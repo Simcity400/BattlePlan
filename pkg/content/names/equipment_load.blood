@@ -297,6 +297,7 @@ priv fn Database.link(mut database: Database, at: u64, word: str, string: Vec<u8
             "parent" => "parent $shown is no equipment defined before it, which the equipment reader reports, keeping its parent"
             _ => "family $shown is no equipment defined before it, which the equipment reader reports, keeping its family"
         })
+        if word != "family" { database.rest(at, string) }
         return
     }
     match word {
@@ -313,6 +314,7 @@ priv fn Database.link(mut database: Database, at: u64, word: str, string: Vec<u8
             if database.equipment[at].sprite.is_empty() { database.equipment[at].sprite = archetype.sprite.clone() }
         } else {
             notes.push("archetype $shown is not an archetype when it is read, which the equipment reader reports, keeping its archetype")
+            database.rest(at, string)
         }
         "parent" => {
             database.equipment[at].parent = found
@@ -320,6 +322,11 @@ priv fn Database.link(mut database: Database, at: u64, word: str, string: Vec<u8
         }
         _ => database.equipment[at].family = found
     }
+}
+priv fn Database.rest(mut database: Database, at: u64, name: Vec<u8>) {
+    let names = database.rests_on.remove(at) ?? []
+    names.push(name.clone())
+    database.rests_on.insert(at, move names)
 }
 priv fn Database.add_upgrade(mut database: Database, at: u64, text: [u8], mut notes: Vec<str>) {
     let shown = content.script.native.lossy(content.parser.c_string(text))
@@ -513,6 +520,8 @@ priv fn Database.generate(mut database: Database, path: str, definition: Duplica
         }
         copy.floor_build_cost()
         database.equipment[clone] = copy
+        database.rest(clone, definition.name)
+        database.rest(clone, source.name)
         clones.insert(original, clone)
     }
 }

@@ -435,9 +435,15 @@ fn told_by(word: u32) -> u32 { if word > FORMAT && (word == format_word(FIRST_FO
 ///     assert opens(5) && !opens(4)
 pub fn opens(format: u32) -> bool { format == FIRST_FORMAT || format >= FIFTH_FORMAT && format <= FORMAT }
 
+/// Whether the first bytes of a file are those of a recording of November 2026: `H4COLUMN` in the only layout that a release wrote. It has to be written anew before it opens (`record.november`).
+///
+///     assert is_from_november(b"H4COLUMN\x0c\x00\x00\x00") && !is_from_november(b"H4COLUMN\x0b\x00\x00\x00")
+pub fn is_from_november(header: [u8]) -> bool { header.len() >= HEADER_BYTES && header.starts_with(DEVELOPMENT_MAGICS[0]) && std.bytes.load_u32_le(header, 8) == 12 }
+
 /// The format a header declares, when this build reads it.
 pub fn format_of(header: [u8]) -> u32 fails { Refused } {
     if header.len() < HEADER_BYTES && starts_like_a_header(header) { fail .NoRevision }
+    if is_from_november(header) { fail .FromNovember }
     for magic in DEVELOPMENT_MAGICS {
         if header.starts_with(magic) { fail .DevelopmentBuild }
     }

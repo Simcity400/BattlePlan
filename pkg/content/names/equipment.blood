@@ -84,6 +84,10 @@ pub struct Database {
     pub lost: Option<str>
     /// For each module slot of the file read last: whether the equipment had it already.
     priv slot_trace: Vec<bool>
+    /// By the number of the equipment, what it is made of and does not lead to: what it was copied from, and what it names and no file has.
+    priv rests_on: std.BTreeMap<u64, Vec<Vec<u8>>>
+    /// Which of them, by their names, may say something else in the campaign.
+    priv doubted: content.layers.reach.Catalogue
 }
 @derive(Eq, content.kept.Keep)
 struct Upgrade { stats: content.names.equipment.design.StatGroup, design: content.names.equipment.design.UpgradeDesign }
@@ -106,7 +110,38 @@ pub struct NamedModule { pub name: view Vec<u8>, pub design: view content.names.
 pub const DIRECTORY: str = "common/units/equipment/"
 priv const MINIMUM_BUILD_COST: i64 = 10_000
 
-pub fn Database.new() -> Database { Database { equipment: [], rework: [], by_name: std.BTreeMap.new(), upgrades: std.BTreeMap.new(), modules: [], misreads: [], lost: .None, slot_trace: [] } }
+pub fn Database.new() -> Database { Database { equipment: [], rework: [], by_name: std.BTreeMap.new(), upgrades: std.BTreeMap.new(), modules: [], misreads: [], lost: .None, slot_trace: [], rests_on: std.BTreeMap.new(), doubted: content.layers.reach.Catalogue.default() } }
+/// What the files say is kept for all campaigns, so this goes behind it. Whoever only draws goes on as before.
+pub fn Database.withhold(mut database: Database, doubted: content.layers.reach.Catalogue) { database.doubted = doubted.clone() }
+/// Fails if the equipment, the module or the upgrade may be another one in the campaign, or one that it is built on: for whoever tells a figure by it. Also for one that no
+/// file has any more, so ask before you look it up.
+pub fn Database.holds(database: Database, name: [u8]) fails { content.Refused } { database.holds_by(database.doubted, name)? }
+/// The same for whoever has the doubts beside a database that knows of none.
+pub fn Database.holds_by(database: Database, doubted: content.layers.reach.Catalogue, name: [u8]) fails { content.Refused } {
+    if doubted.is_clear() { return }
+    let asked: Vec<Vec<u8>> = [content.parser.c_string(name).to_vec()]
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let next: u64 = 0
+    while next < asked.len() {
+        let one = asked[next].clone()
+        next += 1
+        if !seen.insert(content.parser.lower(one)) { continue }
+        doubted.key(std.text.from_utf8_lossy(one))?
+        let .Some(at) = database.get(one) else { continue }
+        let own: view Equipment = database.equipment[at]
+        asked.push(own.name.clone())
+        asked.push(database.equipment[own.parent].name.clone())
+        if own.archetype is .Some(archetype) { asked.push(database.equipment[archetype].name.clone()) }
+        if database.rests_on.get_view(at) is .Some(names) { for own_name in names.view_of() { asked.push(own_name.clone()) } }
+    }
+}
+/// Fails if one that the campaign may have had is in no file today: for whoever has a list that leaves out what no file has.
+pub fn Database.none_gone(database: Database) fails { content.Refused } {
+    for (name, why) in database.doubted.keys() { if database.get(std.bytes.of_str(name)) is .None { fail content.Refused { why: "$name is withheld: $why" } } }
+    database.doubted.miss()?
+}
+/// Fails if any of them may: for whoever goes through all of them.
+pub fn Database.all_hold(database: Database) fails { content.Refused } { database.doubted.whole()? }
 
 /// The files of upgrades, of modules and of equipment.
 pub fn files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {

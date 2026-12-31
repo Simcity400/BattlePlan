@@ -18,16 +18,21 @@ extern char **environ;
 #define HOOK __attribute__((weak))
 #endif
 
+int32_t sys_memory_fits(uint64_t bytes);
+
 enum { SILENT, TELLS, TOLD };
 static atomic_int state = SILENT;
 #ifdef _WIN32
 static wchar_t note[32768];
+enum { SPARE = 4 << 20 };
+static void *spare;
 #else
 static char shower[PATH_MAX], note[PATH_MAX];
 #endif
 void app_tells_a_stop(const char *program, const char *path) {
 #ifdef _WIN32
     (void)program;
+    if (!spare) spare = VirtualAlloc(NULL, SPARE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, note, 32768)) note[0] = 0;
 #else
     if (strlen(program) >= sizeof shower) return;
@@ -55,15 +60,32 @@ static int remember(const char *text, unsigned length) {
 #endif
 }
 
+#ifdef _WIN32
+extern void __blood_trap_arena_out_of_memory(void) __attribute__((weak));
+static int was_refused_memory(void) {
+    void *callers[16];
+    USHORT count = RtlCaptureStackBackTrace(0, 16, callers, NULL);
+    for (USHORT at = 0; at < count; at++) {
+        DWORD64 base = 0;
+        PRUNTIME_FUNCTION own = RtlLookupFunctionEntry((DWORD64)(uintptr_t)callers[at], &base, NULL);
+        if (own && base + own->BeginAddress == (DWORD64)(uintptr_t)__blood_trap_arena_out_of_memory) return 1;
+    }
+    return 0;
+}
+#else
+static int was_refused_memory(void) { return 0; }
+#endif
+static int has_no_room(void) { return was_refused_memory() || !sys_memory_fits(64 << 20); }
+#define ROOM "BattlePlan room\n"
 HOOK void blood_restore_abnormal_exit_async(void) {
     if (atomic_load(&state) == TELLS) remember("BattlePlan fault\n", sizeof("BattlePlan fault\n") - 1);
 }
 
 #define SENTENCE "BattlePlan stopped unexpectedly, so it closed."
+#define NO_ROOM "This computer had no memory left for BattlePlan, so it closed. Close other programs, then start it again."
 #ifdef _WIN32
-static DWORD WINAPI box(void *unused) {
-    (void)unused;
-    MessageBoxW(NULL, L"" SENTENCE, L"BattlePlan", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+static DWORD WINAPI box(void *is_room) {
+    MessageBoxW(NULL, is_room ? L"" NO_ROOM : L"" SENTENCE, L"BattlePlan", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return 0;
 }
 static BOOL CALLBACK hide(HWND window, LPARAM unused) {
@@ -73,18 +95,19 @@ static BOOL CALLBACK hide(HWND window, LPARAM unused) {
     if (owner == GetCurrentProcessId() && IsWindowVisible(window)) ShowWindowAsync(window, SW_HIDE);
     return TRUE;
 }
-static void show(void) {
+static void show(int is_room) {
+    if (spare) VirtualFree(spare, 0, MEM_RELEASE);
     EnumWindows(hide, 0);
-    HANDLE thread = CreateThread(NULL, 0, box, NULL, 0, NULL);
+    HANDLE thread = CreateThread(NULL, 0, box, is_room ? &spare : NULL, 0, NULL);
     if (thread) WaitForSingleObject(thread, INFINITE);
 }
 static void stand(void) { Sleep(INFINITE); }
 #else
-static void show(void) {
-    static const char said[] = SENTENCE "\n";
-    if (write(2, said, sizeof said - 1) < 0) { }
+static void show(int is_room) {
+    static const char said[] = SENTENCE "\n", no_room[] = NO_ROOM "\n";
+    if (write(2, is_room ? no_room : said, (is_room ? sizeof no_room : sizeof said) - 1) < 0) { }
     pid_t child;
-    char word[] = "--has-stopped", *words[] = {shower, word, NULL};
+    char stopped[] = "--has-stopped", full[] = "--had-no-memory", *words[] = {shower, is_room ? full : stopped, NULL};
     int ended;
     if (posix_spawn(&child, shower, NULL, NULL, words, environ) == 0) waitpid(child, &ended, 0);
 }
@@ -94,8 +117,10 @@ static void stand(void) { for (;;) pause(); }
 HOOK void blood_restore_abnormal_exit(void) {
     int before = TELLS;
     if (atomic_compare_exchange_strong(&state, &before, TOLD)) {
-        remember("BattlePlan trap\n", sizeof("BattlePlan trap\n") - 1);
-        show();
+        int is_room = has_no_room();
+        if (is_room) remember(ROOM, sizeof ROOM - 1);
+        else remember("BattlePlan trap\n", sizeof("BattlePlan trap\n") - 1);
+        show(is_room);
     }
     else if (before == TOLD) stand();
 }

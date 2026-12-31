@@ -29,6 +29,8 @@ priv fn unread_among(terms: [(u64, str)], stats: [u64]) -> Option<str> {
 /// From the game's files alone: what the kinds of convoys can have, with every module that they may carry. Read once.
 fn convoy_bound_of_files(words: content.script.Vocabulary, database: content.names.equipment.Database) -> [i64; 2] fails { content.Refused } {
     if database.lost is .Some(lost) { fail content.Refused { why: lost.clone() } }
+    // Any of them may have been a convoy, or one with a weapon.
+    database.all_hold()?
     let stats = weapon_stats(words)?
     let range: [i64; 2] = [0, 0]
     for equipment in database.equipment {

@@ -29,3 +29,11 @@ test "a trap tells its user, and leaves a note for the next start and the publis
         assert std.sys.Fs.read(doc)? == b"{}"
     }
 }
+
+test "what the last run left behind says whether memory was missing, and is said once" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("last-stop.txt", b"BattlePlan room\n")?
+        assert previous_stop("last-stop.txt") is .Some(why) && why.contains("ran out of memory")
+        assert previous_stop("last-stop.txt") is .None
+    }
+}

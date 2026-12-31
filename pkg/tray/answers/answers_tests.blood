@@ -39,9 +39,9 @@ priv layer Told(snapshot: tray.state.Snapshot, waits: u64, ends: Option<tray.sta
         let is_done = asked.with { mut asked => !asked.is_empty() }
         if is_done { [] } else { [tray.state.Waited { campaign: if i == 0 { CAMPAIGN } else { "other" }, status: .Waiting, session: "/r/sessions/1", folder: "/r" } for i in 0..waits] }
     }
-    fn finish_waiting(_session: str, campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } {
+    fn finish_waiting(_session: str, campaign: str, _discard: bool) -> tray.state.Finished fails { tray.state.Fault } {
         asked.with { mut asked => asked.push(campaign.clone()) }
-        .None
+        tray.state.Finished {}
     }
     fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
     fn launch(wish: tray.state.Launch) fails { tray.state.Fault } { fail tray.state.Fault.said("asked for ${wish.game ?? "none"}, ${wish.user ?? "none"}, ${wish.resumes}") }
@@ -112,7 +112,7 @@ priv layer Switching(first: tray.state.Snapshot, second: str, stopped: std.sync.
     fn choose(_which: tray.state.ChosenFolder, _folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Denied } }
     fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }
     fn waiting() -> Vec<tray.state.Waited> { [] }
-    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } { .None }
+    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> tray.state.Finished fails { tray.state.Fault } { tray.state.Finished {} }
     fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
     fn launch(_wish: tray.state.Launch) fails { tray.state.Fault } {}
     fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { .None }
@@ -346,7 +346,7 @@ priv layer BlockingRecorder(entered: std.sync.Atomic<u64>, target: u64, all_in: 
     fn choose(_which: tray.state.ChosenFolder, _folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Denied } }
     fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }
     fn waiting() -> Vec<tray.state.Waited> { [] }
-    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } { .None }
+    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> tray.state.Finished fails { tray.state.Fault } { tray.state.Finished {} }
     fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
     fn launch(_wish: tray.state.Launch) fails { tray.state.Fault } {}
     fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { .None }

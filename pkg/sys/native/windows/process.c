@@ -74,19 +74,7 @@ int32_t sys_available_memory(uint64_t *out) {
     *out = status.ullAvailPhys;
     return 1;
 }
-int32_t sys_memory_is_short(void) {
-    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
-    static HANDLE word;
-    BOOL begins = FALSE;
-    if (!InitOnceBeginInitialize(&once, 0, &begins, NULL)) return 0;
-    if (begins) {
-        word = CreateMemoryResourceNotification(LowMemoryResourceNotification);
-        InitOnceComplete(&once, 0, NULL);
-    }
-    BOOL is_low = FALSE;
-    return word && QueryMemoryResourceNotification(word, &is_low) && is_low;
-}
-static int32_t is_promised(uint64_t bytes) {
+int32_t sys_memory_fits(uint64_t bytes) {
     MEMORYSTATUSEX status = {.dwLength = sizeof status};
     if (!GlobalMemoryStatusEx(&status) || bytes > status.ullAvailPageFile) return 0;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION job = {0};
@@ -104,10 +92,19 @@ static int32_t is_promised(uint64_t bytes) {
     }
     return 1;
 }
-int32_t sys_memory_fits(uint64_t bytes) {
-    if (is_promised(bytes)) return 1;
-    void *room = bytes > SIZE_MAX ? NULL : VirtualAlloc(NULL, (SIZE_T)bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    return room && VirtualFree(room, 0, MEM_RELEASE);
+enum { NEXT = 64 << 20 };
+int32_t sys_memory_is_short(void) {
+    if (!sys_memory_fits(NEXT)) return 1;
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    static HANDLE word;
+    BOOL begins = FALSE;
+    if (!InitOnceBeginInitialize(&once, 0, &begins, NULL)) return 0;
+    if (begins) {
+        word = CreateMemoryResourceNotification(LowMemoryResourceNotification);
+        InitOnceComplete(&once, 0, NULL);
+    }
+    BOOL is_low = FALSE;
+    return word && QueryMemoryResourceNotification(word, &is_low) && is_low;
 }
 
 static uint64_t ns(FILETIME time) { return ((uint64_t)time.dwHighDateTime << 32 | time.dwLowDateTime) * 100; }
