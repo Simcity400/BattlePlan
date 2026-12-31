@@ -319,7 +319,9 @@ test "what additions to the game show" {
     let plain = content.names.buildings.BuildingType.default()
     let gun = content.names.buildings.BuildingType { gun_emplacement: true, ..content.names.buildings.BuildingType.default() }
     let quarters = content.names.buildings.BuildingType { naval_headquarter: true, ..content.names.buildings.BuildingType.default() }
-    assert hidden_by_features(plain, 0) == .Some(false) && hidden_by_features(gun, 0) == .Some(true) && hidden_by_features(gun, 1 << 13) == .Some(false) && hidden_by_features(quarters, 1 << 13) == .Some(true)
+    assert hidden_by_features(plain, .Some(0))? == .Some(false) && hidden_by_features(gun, .Some(0))? == .Some(true) && hidden_by_features(gun, .Some(1 << 13))? == .Some(false) && hidden_by_features(quarters, .Some(1 << 13))? == .Some(true)
+    // Without the additions only the kinds that hang on them are in doubt.
+    assert hidden_by_features(plain, .None)? == .Some(false) && (try hidden_by_features(gun, .None)) is .Err(_)
 }
 
 // The state

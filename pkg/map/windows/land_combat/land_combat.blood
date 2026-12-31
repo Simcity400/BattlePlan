@@ -159,7 +159,9 @@ pub fn division_reads() -> Vec<record.derive.Reads> {
     join(mut out, map.base.sight.BORDER_READS)
     join(mut out, record.derive.visibility.FAMILY_READS)
     join(mut out, record.derive.visibility.SHARED_READS)
-    join(mut out, record.derive.visibility.INTEL_READS)
+    // Keep the same check on a damaged reserved-country row. The panel uses
+    // shared access and war relations, never the intelligence of country pairs.
+    out.push(record.derive.Reads { table: .ReservedCountryNaming, columns: "country_intel_sample" })
     join(mut out, record.derive.visibility.ZERO_READS)
     join(mut out, [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS])
     out

@@ -1,0 +1,44 @@
+96 ConstructionProjects complete
+  + 1 kind=0 output_alone=0 country=9 building_type=2 target_state=11 to_state=- province=- route_provinces=- base_level=- target_level=- cost=1000 created_hour=90 first_read=96 census_read=96 queue_ordinal=1 earlier_unknown=1 factories=5 remaining=3 repair_levels=0 built=0 built_rises=[00] repaired=0 repaired_rises=[00] added_new=0 added_repair=0 possible=0 unaccounted_new=0 unaccounted_repair=0 end=0 end_reason=0 end_hour=- end_known_at=- construction_raw=? repair_raw=? output_since=- observed_since_creation=0 output_reason=1 first_repair_tick=- left_unbuilt=?
+  + 2 kind=0 output_alone=0 country=9 building_type=2 target_state=12 to_state=- province=- route_provinces=- base_level=- target_level=- cost=1000 created_hour=90 first_read=96 census_read=96 queue_ordinal=2 earlier_unknown=1 factories=5 remaining=2 repair_levels=0 built=0 built_rises=[00] repaired=0 repaired_rises=[00] added_new=0 added_repair=0 possible=0 unaccounted_new=0 unaccounted_repair=0 end=0 end_reason=0 end_hour=- end_known_at=- construction_raw=? repair_raw=? output_since=- observed_since_creation=0 output_reason=1 first_repair_tick=- left_unbuilt=?
+  + 3 kind=0 output_alone=0 country=9 building_type=2 target_state=13 to_state=- province=- route_provinces=- base_level=- target_level=- cost=1000 created_hour=90 first_read=96 census_read=96 queue_ordinal=3 earlier_unknown=1 factories=5 remaining=4 repair_levels=0 built=0 built_rises=[00] repaired=0 repaired_rises=[00] added_new=0 added_repair=0 possible=0 unaccounted_new=0 unaccounted_repair=0 end=0 end_reason=0 end_hour=- end_known_at=- construction_raw=100 repair_raw=0 output_since=90 observed_since_creation=1 output_reason=0 first_repair_tick=- left_unbuilt=0
+  + 4 kind=0 output_alone=0 country=9 building_type=2 target_state=14 to_state=- province=- route_provinces=- base_level=- target_level=- cost=1000 created_hour=90 first_read=96 census_read=96 queue_ordinal=4 earlier_unknown=1 factories=5 remaining=1 repair_levels=0 built=0 built_rises=[00] repaired=0 repaired_rises=[00] added_new=0 added_repair=0 possible=0 unaccounted_new=0 unaccounted_repair=0 end=0 end_reason=0 end_hour=- end_known_at=- construction_raw=? repair_raw=? output_since=- observed_since_creation=0 output_reason=1 first_repair_tick=- left_unbuilt=?
+  + 32 kind=1 output_alone=0 country=9 building_type=19649 target_state=11 to_state=12 province=- route_provinces=2 base_level=1 target_level=2 cost=500 created_hour=90 first_read=96 census_read=96 queue_ordinal=50 earlier_unknown=1 factories=3 remaining=2 repair_levels=0 built=0 built_rises=[00] repaired=0 repaired_rises=[00] added_new=0 added_repair=0 possible=0 unaccounted_new=0 unaccounted_repair=0 end=0 end_reason=0 end_hour=- end_known_at=- construction_raw=? repair_raw=? output_since=- observed_since_creation=0 output_reason=1 first_repair_tick=- left_unbuilt=?
+96 ConstructionLineEnds complete
+97 ConstructionProjects complete
+119 ConstructionProjects complete
+120 ConstructionProjects complete
+  ~ 1 possible=1
+  ~ 2 repaired=1 repaired_rises=[01 03 f0 01 01] added_repair=1
+121 ConstructionProjects complete
+  ~ 2 repaired_rises=[00]
+122 ConstructionProjects complete
+  ~ 3 built=1 added_new=1 construction_raw=300
+123 ConstructionProjects complete
+124 ConstructionProjects complete
+  ~ 2 added_repair=4
+125 ConstructionProjects complete
+126 ConstructionProjects complete
+127 ConstructionProjects complete
+  ~ 1 remaining=1
+143 ConstructionProjects complete
+144 ConstructionProjects complete
+  + 5 kind=0 output_alone=0 country=9 building_type=2 target_state=11 to_state=- province=- route_provinces=- base_level=- target_level=- cost=1000 created_hour=90 first_read=144 census_read=144 queue_ordinal=5 earlier_unknown=1 factories=5 remaining=2 repair_levels=0 built=0 built_rises=[00] repaired=0 repaired_rises=[00] added_new=0 added_repair=0 possible=0 unaccounted_new=0 unaccounted_repair=0 end=0 end_reason=0 end_hour=- end_known_at=- construction_raw=? repair_raw=? output_since=- observed_since_creation=0 output_reason=1 first_repair_tick=- left_unbuilt=?
+145 ConstructionProjects complete
+146 ConstructionProjects complete
+146 saved 453 7649af7f8b1f7b13
+147 ConstructionProjects complete
+148 ConstructionProjects complete
+  ~ 32 remaining=1 built=1
+149 ConstructionProjects complete
+150 ConstructionProjects complete
+  ~ 4 unaccounted_new=1 end=3 end_reason=4 end_known_at=150 output_reason=5
+150 ConstructionLineEnds complete
+  + 960000000000000004 kind=0 output_alone=0 country=9 building_type=2 target_state=14 to_state=- first_read=96 new_work=1 repair_work=0 before_observation=0 had_output=0 output_reason=5
+151 ConstructionProjects complete
+  - 4
+151 ConstructionLineEnds complete
+  - 960000000000000004
+168 ConstructionProjects complete
+169 ConstructionProjects complete
+170 ConstructionProjects complete

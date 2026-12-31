@@ -85,6 +85,22 @@ pub fn Frame.put(mut frame: Frame, move held: Held) {
     }
 }
 
+/// Mark a whole table as no longer selected. Keep just its keys and places for
+/// `held_after` if they came from a sort. Rows already in order need no help.
+pub fn Frame.take_order(mut frame: Frame, table: record.tables.Table) -> Option<Held> {
+    let at = frame.place(table)
+    if at == frame.held.len() || frame.held[at].table != table { return .None }
+    let old = std.mem.replace(mut frame.held[at], Held.without(table, .Unavailable { reason: NOT_SELECTED }))
+    for place in 1..std.num.max(old.places.len(), 1u64) {
+        if old.places[place] < old.places[place - 1] {
+            old.columns = []
+            old.mask = 0
+            return .Some(move old)
+        }
+    }
+    .None
+}
+
 /// Refuses a frame that was read without one of these columns, whose default would pass for a value. Every rule asks this about its
 /// own list before anything else.
 pub fn Frame.check_reads(frame: Frame, needs: [Wanted]) fails { record.Invalid } {

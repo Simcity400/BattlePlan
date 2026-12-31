@@ -113,7 +113,7 @@ fn in_order_of(places: [u32], before: [record.file.Key], keys: [record.file.Key]
     fresh.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
     let (out, next): (Vec<u32>, u64) = (Vec.with_capacity(shown.len()), 0)
     for row in kept {
-        while next < fresh.len() && keys[fresh[next].to_u64()] < keys[row.to_u64()] {
+        while next < fresh.len() && keys[fresh[next].to_u64()].cmp(keys[row.to_u64()]).then(fresh[next].cmp(row)) == .Less {
             out.push(fresh[next])
             next += 1
         }

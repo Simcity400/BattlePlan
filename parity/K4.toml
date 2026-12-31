@@ -71,7 +71,7 @@ why = "`it` and `all of it` are the same."
 [[allowed]]
 where = "what a track of a doctrine gains in a day"
 why = """The app taps the two places where the game's workers store it. Here a tap must lie inside a hooked function of its own thread, and there is none: the recording would end at midnight. The game's own function goes over the
-same statuses right after, on the thread of the hour (`CDoctrineSystem::DailyUpdate`), and that hook tells that the status's folders are new. On the recorded day: 2,984 gains and 440 statuses in one midnight. compare.py asks for that touch at each call of
+same statuses right after, on the thread of the hour (`CDoctrineSystem::DailyUpdate`), and that hook names each folder of the status, for the reader to compare what its tracks gain. On the recorded day: 2,984 gains and 440 statuses in one midnight. compare.py asks for that touch at each call of
 the hook, and on the day for such a call in every hour with a gain."""
 
 [[allowed]]

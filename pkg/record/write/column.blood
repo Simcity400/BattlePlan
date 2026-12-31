@@ -307,29 +307,71 @@ priv fn Column.apply_numbers(mut column: Column, hour: i32, staged: [Staged]) fa
             if was == own.state && before == own.number { continue }
             if !has_changed {
                 has_changed = true
-                if !column.follows { column.keep_opening(chunk)? }
-                while column.chunks.len() <= chunk { column.chunks.push(Chunk.absent()) }
-                if place == NOT_OPEN {
-                    place = column.open.len().to_u32()
-                    column.chunks[chunk].open = place
-                    column.open.push(OpenChunk.new(chunk.to_u32()))
-                }
-                column.chunks[chunk].written = []
-                column.open[place.to_u64()].moved = hour
+                place = column.moves(hour, chunk, place)?
             }
-            if !column.follows {
-                if column.is_told { column.told.add(own.row.to_u64(), hour, own.state, own.number, []) }
-                let step = if own.state == .Value && was == .Value { own.number.wrapping_sub(before) } else { own.number }
-                column.epoch.run.take(hour, own.row, own.state, step)
-                column.epoch.cost += VALUE_BYTES
-            }
-            if was == .Value { column.values -= 1 }
-            if own.state == .Value { column.values += 1 }
-            column.rows = std.num.max(column.rows, own.row.to_u64() + 1)
-            column.open[place.to_u64()].put_number(at, own.state, own.number)
+            column.put_changed(hour, own.row, place, (was, before), (own.state, own.number))
         }
         from = to
     }
+}
+
+/// A number of this chunk changes in this hour, the first of them. Answers where the chunk lies open.
+priv fn Column.moves(mut column: Column, hour: i32, chunk: u64, place: u32) -> u32 fails { record.file.Refused } {
+    if !column.follows { column.keep_opening(chunk)? }
+    while column.chunks.len() <= chunk { column.chunks.push(Chunk.absent()) }
+    let own = place
+    if own == NOT_OPEN {
+        own = column.open.len().to_u32()
+        column.chunks[chunk].open = own
+        column.open.push(OpenChunk.new(chunk.to_u32()))
+    }
+    column.chunks[chunk].written = []
+    column.open[own.to_u64()].moved = hour
+    own
+}
+/// Puts a number that differs into its place, and the change into the epoch.
+@inline
+priv fn Column.put_changed(mut column: Column, hour: i32, row: u32, place: u32, was: (record.file.State, i64), own: (record.file.State, i64)) {
+    if !column.follows {
+        if column.is_told { column.told.add(row.to_u64(), hour, own.0, own.1, []) }
+        let step = if own.0 == .Value && was.0 == .Value { own.1.wrapping_sub(was.1) } else { own.1 }
+        column.epoch.run.take(hour, row, own.0, step)
+        column.epoch.cost += VALUE_BYTES
+    }
+    if was.0 == .Value { column.values -= 1 }
+    if own.0 == .Value { column.values += 1 }
+    column.rows = std.num.max(column.rows, row.to_u64() + 1)
+    column.open[place.to_u64()].put_number(row.to_u64() % record.file.CHUNK, own.0, own.1)
+}
+
+/// Takes numbers of the hour at hand straight into their places, each looked at once: `rows` rise, and `cell` gives the state and the number or reason of each. False when the column has got cells of this
+/// hour already, or no epoch is open: then nothing is done, and they come by `set`. The table has `count` rows. Whether one of them changed anything stands in `has_changed`.
+fn Column.take_numbers(mut column: Column, hour: i32, count: u64, rows: [u32], mut has_changed: bool, cell: u64 -> (record.file.State, i64)) -> bool fails { record.file.Refused } {
+    if column.kind == .Bytes || !column.has_epoch || !column.staged.is_empty() { return false }
+    let from: u64 = 0
+    while from < rows.len() {
+        let chunk = rows[from].to_u64() / record.file.CHUNK
+        let to = from + 1
+        while to < rows.len() && rows[to].to_u64() / record.file.CHUNK == chunk { to += 1 }
+        column.unpack(chunk)?
+        let place = if chunk < column.chunks.len() { column.chunks[chunk].open } else { NOT_OPEN }
+        let is_moved = false
+        for i in from..to {
+            let (row, own) = (rows[i], cell(i))
+            let at = row.to_u64() % record.file.CHUNK
+            let was: (record.file.State, i64) = if place == NOT_OPEN { (.Absent, 0) } else { column.open[place.to_u64()].number_at(at) }
+            if was.0 == own.0 && was.1 == own.1 { continue }
+            if !is_moved {
+                is_moved = true
+                has_changed = true
+                column.rows = std.num.max(column.rows, count)
+                place = column.moves(hour, chunk, place)?
+            }
+            column.put_changed(hour, row, place, was, own)
+        }
+        from = to
+    }
+    true
 }
 
 priv fn Column.apply_bytes(mut column: Column, hour: i32, staged: [Staged], bytes: [u8]) fails { record.file.Refused } {

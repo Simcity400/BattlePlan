@@ -273,7 +273,8 @@ pub fn Texts.manpower(texts: Texts, mut x: Expander, slot: u32) -> i32 fails { c
         let .Some(controller) = texts.given.world.slot(mut x.notes, state.controller) else { fail refused("GetManpower: state ${state.id}'s controller ${state.controller} is unresolved") }
         if controller != slot { continue }
         if !texts.given.world.has_members(state.id) { fail refused("GetManpower: no province names state ${state.id} as its state, so whether it is in the controlled-state array (states without provinces are excluded) is unknown") }
-        total = total.wrapping_add(state.manpower_available)
+        let .Value(available) = state.manpower_available else { fail refused("GetManpower: the available manpower of state ${state.id} is not recorded") }
+        total = total.wrapping_add(available)
     }
     total
 }

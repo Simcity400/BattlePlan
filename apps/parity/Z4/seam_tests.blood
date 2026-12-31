@@ -103,7 +103,7 @@ test "the losses of a battle that ended balance to the man" {
         let war: record.tables.domains.world.WarRelationRow = blank(0, 1u64 << 32 | 3)?
         assert judged_apart(.WarRelations, war, record.tables.domains.world.WarRelationRow { first_casualties: casualties, ..war }, ctx)? == (war_wrong, 1 - war_wrong, 0)
         let state = record.tables.domains.world.StateRow { owner: 1, controller: 1, ..blank(0, 4)? }
-        let gained = record.tables.domains.world.StateRow { manpower_available: std.num.max(back, 1), ..state.clone() }
+        let gained = record.tables.domains.world.StateRow { manpower_available: .Value(std.num.max(back, 1)), ..state.clone() }
         assert judged_apart(.States, state.clone(), gained, ctx)? == (state_wrong, 1 - state_wrong, 0)
     }
 }
@@ -114,7 +114,7 @@ test "without a war of its own a country gets back at most what it lost" {
         let _ = ctx.changed.losses.insert(16, 13)
         let _ = ctx.changed.returned.insert(16, back)
         let state = record.tables.domains.world.StateRow { owner: 16, controller: 16, ..blank(0, 4)? }
-        assert judged_apart(.States, state.clone(), record.tables.domains.world.StateRow { manpower_available: back.to_i32(), ..state.clone() }, ctx)? == (wrong, 1 - wrong, 0)
+        assert judged_apart(.States, state.clone(), record.tables.domains.world.StateRow { manpower_available: .Value(back.to_i32()), ..state.clone() }, ctx)? == (wrong, 1 - wrong, 0)
     }
 }
 

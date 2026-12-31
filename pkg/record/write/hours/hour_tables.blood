@@ -232,7 +232,7 @@ priv fn Share.write(mut share: Share, store: record.columnar.store.Store, number
     }
 }
 priv fn Own.write_and_end(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, hour: i32, first: i32, mut presses: record.write.Presses) fails { record.write.NotWritten } {
-    own.hour(store, numbers, { => false })?
+    own.hour(store, numbers, hour, { => false })?
     own.rows.end_apart(hour, first, mut presses, mut own.ready)?
 }
 /// A log at its turn. Logs only grow by a few rows, and the file's order asks for them between the others.
@@ -315,13 +315,13 @@ priv fn HourTables.table_hour(mut hours: HourTables, mut store: record.columnar.
         .Log(place) => log_hour(mut hours.tables[at], store, mut run.logs[place.to_u64()], hour, whole)?
         .State(place) => {
             let own = hours.take_out(mut run, at, place.to_u64(), whole)
-            own.hour(store, hours.numbers, step)?
+            own.hour(store, hours.numbers, hour, step)?
             let _ = hours.put_back(mut run, own, store, hour)?
         }
     }
 }
-priv fn Own.hour(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, step: () -> bool) fails { record.write.NotWritten } {
-    if own.is_whole { own.whole_rows(store, numbers, step)? } else { own.changed_rows(store, numbers, step)? }
+priv fn Own.hour(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, hour: i32, step: () -> bool) fails { record.write.NotWritten } {
+    if own.is_whole { own.whole_rows(store, numbers, step)? } else { own.changed_rows(store, numbers, hour, step)? }
     read_rows(mut own.placed, store.tables[own.placed.store], mut own.rows, own.is_whole)?
 }
 
@@ -407,7 +407,7 @@ priv fn Placed.row(placed: Placed, slot: u32) -> Option<u32> {
 }
 
 /// Writes the rows that went, the cells that changed and then the rows that came.
-priv fn Own.changed_rows(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, step: () -> bool) fails { record.write.NotWritten } {
+priv fn Own.changed_rows(mut own: Own, store: record.columnar.store.Store, numbers: TextNumbers, hour: i32, step: () -> bool) fails { record.write.NotWritten } {
     let table = own.placed.store
     let kinds: Vec<record.rows.Kind> = store.tables[table].shape.kinds.clone()
     for gone in store.tables[table].changes.deleted {
@@ -418,8 +418,16 @@ priv fn Own.changed_rows(mut own: Own, store: record.columnar.store.Store, numbe
         own.rows.died(row)?
         for column in 0..kinds.len() { if kinds[column] == .Bytes { own.notes.push(TextNote { key: text_key(table, column.to_u16(), row), number: .None }) } }
     }
+    // Where no row comes or goes, a slot that was written has the row it had.
+    let is_steady = store.tables[table].changes.inserted.is_empty() && store.tables[table].changes.deleted.is_empty()
+    let rows: Vec<u32> = []
     for column in store.tables[table].changes.columns {
         let target = own.rows.place_of(column.to_u16())
+        if is_steady && kinds[column.to_u64()].is_number() && own.rising(table, store.tables[table].changes.written(column.to_u64()), mut rows)? {
+            let slots = store.tables[table].changes.written(column.to_u64())
+            let held: view record.columnar.table.Table = store.rows(table)
+            if own.rows.take_numbers(hour, target, rows, { i => number_in(held.value(slots[i].to_u64(), column.to_u64())) })? { continue }
+        }
         for slot in store.tables[table].changes.written(column.to_u64()) {
             // A slot that a new row took over stands among those.
             if !store.rows(table).holds(slot.to_u64()) || contains_sorted(store.tables[table].changes.inserted, slot) { continue }
@@ -428,6 +436,17 @@ priv fn Own.changed_rows(mut own: Own, store: record.columnar.store.Store, numbe
         }
     }
     own.new_rows(store, store.tables[table].changes.inserted, numbers, step)?
+}
+
+/// The rows of slots that were written. False when they don't rise, for a row may have got the slot of an older one.
+priv fn Own.rising(own: Own, table: u64, slots: [u32], mut rows: Vec<u32>) -> bool fails { record.write.NotWritten } {
+    rows.clear()
+    for slot in slots {
+        let .Some(row) = own.placed.row(slot) else { fail .Misused { why: "table $table wrote slot $slot, which the recording never saw born" } }
+        if !rows.is_empty() && row <= rows[rows.len() - 1] { return false }
+        rows.push(row)
+    }
+    true
 }
 
 /// Whether a sorted list of slots holds `slot`.

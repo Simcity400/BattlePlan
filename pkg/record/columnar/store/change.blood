@@ -87,6 +87,26 @@ pub fn Store.write(mut store: Store, table: u64, slot: u32, column: u64, value: 
     store.tables[table].rows.set(slot.to_u64(), column, value)?
 }
 
+/// Writes this number into a column of every row that holds another.
+fn Store.write_all(mut store: Store, table: u64, column: u64, number: i64) fails { record.Invalid } {
+    // New rows and whoever asks for the cells before are noted cell by cell.
+    let is_plain = !store.whole && !store.tables[table].keeps_previous && store.tables[table].changes.inserted.is_empty()
+    let has_begun = false
+    let slot = store.tables[table].rows.next(0)
+    while slot != record.columnar.table.NONE {
+        if !(store.tables[table].rows.value(slot, column) is .Number(held) && held == number) {
+            if is_plain && has_begun {
+                store.tables[table].changes.write(slot.to_u32(), column)
+                store.tables[table].rows.set(slot, column, .Number(number))?
+            } else {
+                store.write(table, slot.to_u32(), column, .Number(number))?
+                has_begun = true
+            }
+        }
+        slot = store.tables[table].rows.next(slot + 1)
+    }
+}
+
 /// Counts a cell as written though its value stays.
 pub fn Store.write_again(mut store: Store, table: u64, slot: u32, column: u64) fails { record.Invalid } {
     let whole = store.whole

@@ -94,7 +94,7 @@ test "a state that nobody touched keeps what was read of it, and manpower and ma
         made.put_8(places[1] + engine.world.State.DEMILITARIZED.offset, 1)
         let quiet = live(mut states, made, 2)
         let now = states_in(quiet.states)
-        assert quiet.states is .Changed { on: 1, .. } && now.len() == 1 && now[0].id == 1 && now[0].manpower_available == 77 && now[0].custom_name == b"Alpha" && quiet.resistance == .Same { on: 1 }
+        assert quiet.states is .Changed { on: 1, .. } && now.len() == 1 && now[0].id == 1 && now[0].manpower_available == .Value(77) && now[0].custom_name == b"Alpha" && quiet.resistance == .Same { on: 1 }
         assert quiet.flags is .Changed { .. } && states.flags()[1].demilitarized == 1
         states.settled()
         collector.observe.changes.territory.STATES.touch_also(3)

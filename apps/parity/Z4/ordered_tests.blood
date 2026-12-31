@@ -70,9 +70,9 @@ test "a wing's mission is an order of the wing's country in the air" {
 test "whoever ends a trade answers for his partner, and nobody for a third" {
     let ctx = behind("25,2:12:CRemoveConveyorLineCommand:1,56:9:CCreateTradeCommand:1", false)?
     let state: record.tables.domains.world.StateRow = record.tables.domains.world.StateRow { owner: 2, controller: 2, ..blank(0, 0x74)? }
-    assert judged_apart(.States, state.clone(), record.tables.domains.world.StateRow { manpower_available: 676, ..state.clone() }, ctx)? == (0, 1, 0)
+    assert judged_apart(.States, state.clone(), record.tables.domains.world.StateRow { manpower_available: .Value(676), ..state.clone() }, ctx)? == (0, 1, 0)
     let foreign = record.tables.domains.world.StateRow { owner: 4, controller: 4, ..state.clone() }
-    assert judged_apart(.States, foreign.clone(), record.tables.domains.world.StateRow { manpower_available: 676, ..foreign.clone() }, ctx)? == (1, 0, 0)
+    assert judged_apart(.States, foreign.clone(), record.tables.domains.world.StateRow { manpower_available: .Value(676), ..foreign.clone() }, ctx)? == (1, 0, 0)
     assert judged_shared(.ResourceExchanges, [trade()?], [trade()?], [], [], ctx)? == (0, 1, 0)
     for (country, wrong) in [(56u64, 0u64), (68, 0), (69, 1)] {
         let resource: record.tables.domains.economy.CountryResourceRow = blank(0, country << 32 | 1)?
