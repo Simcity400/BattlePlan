@@ -56,7 +56,8 @@ fn equipment_by_month(options: views.shared.Options, on: views.shared.Ground, mu
 
 /// Every battle in which the country whose casualties we show fought, whenever it came in.
 fn every_battle(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
-    let slot = views.shared.slot_then(options, on.tenures, on.hour) catch { _ => .None }
+    // Only request battles for a resolved country. The table reports the selection fault in army_casualties.
+    let slot = (try views.shared.slot_then(options, on.tenures, on.hour)).ok() ?? .None
     let slots: Vec<u64> = if slot is .Some(own) { [own.to_u64()] } else { [] }
     facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, slots)), is_unnamed: true, opponents_of: slot }
 }

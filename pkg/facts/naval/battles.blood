@@ -430,7 +430,7 @@ fn battle_gap(past: facts.sweep.Past) -> Option<str> {
     let results: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULTS)
     if !results.complete() { return .Some(results.stand.refused("Naval results are").why) }
     let seen: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_OBSERVATIONS)
-    if seen.in_run() && !seen.complete() { return .Some(seen.stand.refused("Naval result observations are").why) }
+    if seen.in_run() && !seen.complete() { return .Some(seen.stand.refused("Naval battle details are").why) }
     .None
 }
 

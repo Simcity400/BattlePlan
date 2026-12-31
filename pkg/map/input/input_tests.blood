@@ -1605,7 +1605,8 @@ test "map limitations keep a late texture warning once until its sprites are rep
             parts.sprites[0].begin_reading()
             let done = empty_arrival(ticket)
             let _ = done.sprites[0].read.uncovered.insert(b"late.dds")
-            done.arrive(mut parts, mut card, mut refused) catch { _ => refused.push("refused") }
+            let arrived: Option<()> = try done.arrive(mut parts, mut card, mut refused)
+            assert arrived.is_some()
         }
         let lines = parts.bare().told()
         parts.forget_interface(true, false)
@@ -1635,12 +1636,12 @@ test "a film names a refused sprite and the next delivery can arrive without lan
         parts.sprites[0].begin_reading()
         let card = wgpu.Card.on_paper()
         let notes: Vec<str> = []
-        empty_arrival(ticket).arrive(mut parts, mut card, mut notes) catch { _ => notes.push("refused") }
+        let arrived: Option<()> = try empty_arrival(ticket).arrive(mut parts, mut card, mut notes)
         live.has_arrived(ticket)
         let ready = !parts.sprites[0].is_waiting() && live.refused_layers().is_empty() && live.unread is .None
         card.close()
         close_test_map(move live)
-        assert waits && ready && notes.is_empty()
+        assert arrived.is_some() && waits && ready && notes.is_empty()
         assert refused == ["Flags and pictures: missing texture"]
     }
 }
