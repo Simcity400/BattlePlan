@@ -12,8 +12,16 @@ flip-another	8	11	This recording was made with a newer BattlePlan than this one;
 flip-another	12	763	843 1
 flip-another	764	842	627 2
 flip-another	843	940	843 1
-flip-another	941	1011	843 0
-flip-another	1012	1018	843 1
+flip-another	941	941	843 0
+flip-another	942	942	843 1
+flip-another	943	946	843 0
+flip-another	947	954	843 1
+flip-another	955	955	843 0
+flip-another	956	964	843 1
+flip-another	965	967	843 0
+flip-another	968	968	843 1
+flip-another	969	979	843 0
+flip-another	980	1018	843 1
 flip-first	0	7	This file is not a BattlePlan recording
 flip-first	8	11	This recording was made with a newer BattlePlan than this one; update BattlePlan to open it
 flip-first	12	219	286 0

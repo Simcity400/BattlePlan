@@ -49,6 +49,8 @@ pub struct Container {
     pub damaged_roots: u64
     /// The file's newest whole revision when it was opened, and the damaged ones behind that. It may be a later one than this.
     newest: (RevisionPlace, u64)
+    /// How long the file was then.
+    priv searched: u64
     pub root: Root
     /// Every run, by number.
     pub runs: Vec<RunRef>
@@ -105,11 +107,11 @@ fn Container.check_current(file: Container, before: std.sys.Stat) needs { Readin
 priv fn newest_revision(move fd: std.os.Fd, path: str, cells: Cells) -> Container needs { Reading } fails { Refused } {
     errdefer std.sys.Fs.close_quiet(move fd)
     let format = read_header(fd)?
-    let Newest { footer, root: raw_root, damaged_roots } = newest_root(fd)?
+    let Newest { footer, root: raw_root, damaged_roots, searched } = newest_root(fd)?
     let root = Root.decode(raw_root)?
     let files: Vec<std.os.Fd> = Vec.new_linear()
     files.push_linear(move fd)
-    Container { files: move files, path: path.clone(), format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), root, runs: [], unanswered: Shared.new_mutex<Unanswered>(Unanswered.none()), pages: Vec.new_linear<HeldPages>() }
+    Container { files: move files, path: path.clone(), format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), searched, root, runs: [], unanswered: Shared.new_mutex<Unanswered>(Unanswered.none()), pages: Vec.new_linear<HeldPages>() }
 }
 
 /// The recording as it was when it was `length` bytes long, which is where one of its revisions ended.
@@ -216,6 +218,13 @@ pub fn Container.detach(mut container: Container) needs { Reading } fails { Refu
 /// Whether the revision that was opened still ends where it did. The recorder may lay a recording anew while it is open here.
 pub fn Container.still_holds(container: Container) -> bool needs { std.sys.Fs } {
     container.files.is_empty() || ((try holds_revision(container.file(), container.length, container.digest)).ok() ?? false)
+}
+
+/// Whether `file` ends where it did when this was opened, and this is its newest revision. Whatever a sync program or a restored copy appended since holds hours that nobody has read.
+fn Container.is_newest_of(container: Container, file: std.os.Fd) -> bool needs { std.sys.Fs } fails { Refused } {
+    if size_of_file(file)? != container.searched { return false }
+    let now = find_root(file, container.searched)?
+    now.footer.end == container.length && now.footer.digest == container.digest && now.damaged_roots == 0
 }
 
 /// Tells what looks like damage by its name when it is only the recorder that wrote the file anew.
