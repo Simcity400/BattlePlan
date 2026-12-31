@@ -188,10 +188,11 @@ fn Site.level_lines(site: Site, group: content.names.equipment.design.StatGroup,
 }
 fn Speaker.push_production(own: Speaker, mut body: Vec<str>, group: content.names.equipment.design.StatGroup) {
     let cost = content.script.equipment_stats.BUILD_COST_IC_STAT
-    if (term_of(group.add, cost) ?? 0) <= 0 && term_of(group.average, cost) is .None && term_of(group.multiply, cost) is .None { return }
+    let amount = term_of(group.add, cost) ?? 0
+    if amount <= 0 && term_of(group.average, cost) is .None && term_of(group.multiply, cost) is .None { return }
     let .Some(row) = stat_row(own.words, cost) else { return }
     blank_line(mut body)
-    body.push(own.stat_line(group, cost, row.1, row.2, .Some(1)))
+    body.push(own.stat_line(group, cost, row.1, row.2, if amount == 0 { .None } else { .Some(1) }))
 }
 /// What the equipment makes of the module's values: each of its factors that meets a value of the module.
 priv fn Site.push_adjusted(site: Site, mut body: Vec<str>, group: content.names.equipment.design.StatGroup) {
