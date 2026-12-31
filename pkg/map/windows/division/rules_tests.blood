@@ -235,10 +235,13 @@ test "composition counts a battalion once, with any rocket and special shares in
 test "a template symbol follows battalion priority times count, with first place winning ties" {
     let layout = made_layout([[INFANTRY, INFANTRY, INFANTRY], [TANK]], [])
     let units = facts.land.grouped(layout)
-    assert priority_token(units, { token => if token == TANK.token { 4 } else { 1 } }) == .Some(TANK.token)
-    assert priority_token(units, { token => if token == TANK.token { 3 } else { 1 } }) == .Some(INFANTRY.token)
-    assert priority_token(units, { _ => 0 }) == .Some(INFANTRY.token)
-    assert priority_token([], { _ => 0 }) is .None
+    assert priority_token(units, .Some(INFANTRY.token), { token => if token == TANK.token { 4 } else { 1 } }) == .Some(TANK.token)
+    assert priority_token(units, .Some(INFANTRY.token), { token => if token == TANK.token { 3 } else { 1 } }) == .Some(INFANTRY.token)
+    assert priority_token(units, .Some(INFANTRY.token), { _ => 0 }) == .Some(INFANTRY.token)
+    assert priority_token([], .None, { _ => 0 }) is .None
+    let support = made_layout([[]], [ENGINEERS])
+    assert priority_token(facts.land.grouped(support), .None, { _ => 0 }) is .None
+    assert !is_empty(support) && is_empty(made_layout([[]], [])) && !is_empty(layout)
     // The figure goes by a priority of its own, which few units have. Their number doesn't matter, and of equals the first counts.
     assert figure_token(units, { token => if token == TANK.token { .Some(2) } else { .Some(1) } }) == .Some(TANK.token)
     assert figure_token(units, { _ => .Some(1) }) == .Some(units[0].token)
