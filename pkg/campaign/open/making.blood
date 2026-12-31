@@ -19,6 +19,8 @@ namespace campaign.open
 
 /// What is wanted and not there yet. It borrows nothing of the campaign, so the frames go on meanwhile.
 pub struct Missing {
+    /// The visibility at the time of the request, or the opening setting for the first list.
+    pub shows_hidden: Option<bool> = .None
     /// Which state of which campaign it is of, and which one of the file. `taken`: the last piece that the campaign had by then (`Made.number`).
     state: u64
     revision: record.file.RevisionPlace
@@ -102,7 +104,7 @@ enum Aim { Sweep(RunSweep), Held(HeldDue), Join(JoinDue), Part(PartDue), PartJoi
 struct RunSweep { place: u64, hours: u64, findings: Vec<facts.all.Finding> }
 
 /// A piece for another task.
-pub struct Job { number: u64, what: Aim, is_ahead: bool = false }
+pub struct Job { number: u64, what: Aim, is_ahead: bool = false, pub shows_hidden: Option<bool> = .None }
 /// Whether it is for pages that nobody looks at, so that it may be ended for one that is waited for (`Missing.ahead`).
 pub fn Job.is_ahead(job: Job) -> bool { job.is_ahead }
 /// Whether it may ask the game's files for a name.
@@ -805,7 +807,7 @@ priv fn Missing.give_out(mut missing: Missing, move aims: Vec<Aim>, awaited: u64
         missing.jobs += 1
         let brief = what.brief()
         missing.flying.push(Flight { number: missing.jobs, what: move brief, state: missing.state, is_ahead })
-        jobs.push(Job { number: missing.jobs, what: move what, is_ahead })
+        jobs.push(Job { number: missing.jobs, what: move what, is_ahead, shows_hidden: missing.shows_hidden })
     }
     jobs
 }

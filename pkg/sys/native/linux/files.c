@@ -104,7 +104,7 @@ uint32_t sys_list_on(uint64_t of, uint64_t volume, uint8_t *to, size_t room, uin
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
         struct stat about;
         if (fstatat(dirfd(folder), name, &about, AT_SYMLINK_NOFOLLOW)) {
-            if (errno == ENOENT) continue;
+            if (errno == ENOENT || (counted > 4 && told[4])) continue;
             return (uint32_t)errno;
         }
         size_t bytes = strlen(name);

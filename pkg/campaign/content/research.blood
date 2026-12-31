@@ -102,13 +102,20 @@ fn Content.technology(own: Content, token: str, database_index: Option<u32>) -> 
         .Err(refused) => .Err(refused.clone())
     } })?
     let .Some(found) = own.found_by(.Technologies, token, move read)? else { return .None }
-    let name_key: content.layers.Defined<Result<str, str>> = found.part({ one => match one.0.presentation { .Err(why) => .Err(why.clone()), .Ok(presentation) => told(try own.named_after(presentation)) } })
+    let name = found.part({ one => match one.0.presentation {
+        .Err(why) => Result<(str, bool), str>.Err(why.clone())
+        .Ok(presentation) => told(try own.named_after(presentation))
+    } })
+    let (name_key, names_equipment): (Result<str, str>, bool) = match own.vouched(.Technologies, token, move name) {
+        .Ok((key, equipment)) => (.Ok(key.clone()), equipment)
+        .Err(why) => (.Err(why.clone()), false)
+    }
     let sprite = "GFX_${token}_medium"
     let icon: Result<Option<str>, str> = match (try own.declares_sprite(sprite)) { .Ok(is_there) => .Ok(if is_there { .Some(sprite) } else { .None }), .Err(refused) => .Err(refused.why.clone()) }
-    .Some(facts.rules.TechnologyDetails { name_key: own.vouched(.Technologies, token, name_key), folder: own.vouched(.Technologies, token, found.part({ one => one.1.clone() })), icon })
+    .Some(facts.rules.TechnologyDetails { name_key, names_equipment, folder: own.vouched(.Technologies, token, found.part({ one => one.1.clone() })), icon })
 }
-priv fn Content.named_after(own: Content, presentation: content.military.technology.PresentationName) -> str fails { content.Refused } {
-    presentation.name({ _ => .Err(refusal(NAME_BY_TRIGGER.clone())) }, { child => try own.equipment_named(child) })?
+priv fn Content.named_after(own: Content, presentation: content.military.technology.PresentationName) -> (str, bool) fails { content.Refused } {
+    presentation.name_and_source({ _ => .Err(refusal(NAME_BY_TRIGGER.clone())) }, { child => try own.equipment_named(child) })?
 }
 /// The name of a piece of equipment that a technology unlocks.
 priv fn Content.equipment_named(own: Content, child: str) -> Option<str> fails { content.Refused } {

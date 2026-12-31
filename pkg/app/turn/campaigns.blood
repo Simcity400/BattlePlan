@@ -160,8 +160,9 @@ fn App.take_piece(mut a: App, move piece: Piece, mut queue: Vec<settings.app.App
     if a.underway_at(of, token) is .Some(at) { return a.take_early(at, move what, mut queue) }
     if a.place_of(of) is .Some(at) && a.own.held[at].token == token {
         if reading is .Some(revision) && revision != a.own.held[at].campaign.recording.container.revision() { return what.discard() }
+        let refresh = mounted == .Some(a.own.held[at].mounted) && !a.own.held[at].waits_for_mount()
         if mounted is .Some(number) { a.own.held[at].mounted = number }
-        return a.take_late(at, move what, mut queue)
+        return a.take_late(at, move what, mut queue, refresh)
     }
     if a.retiring_at(token) is .Some(at) {
         if reading is .Some(revision) && revision != a.own.films.retiring[at].campaign.recording.container.revision() { return what.discard() }
@@ -306,14 +307,22 @@ priv fn App.ask_state(mut a: App, at: u64, move begun: Vec<Begun>) {
 }
 /// Whether somebody beside the frames draws its charts: its maker, once it has one.
 fn Held.draws_beside(held: Held) -> bool { !held.reached.is_empty() }
-fn Held.draw_lines(held: Held, ticket: u64, move job: campaign.open.LinesJob) { if !held.reached.is_empty() { held.reached[0].draw(ticket, move job) } }
+fn Held.draw_lines(held: Held, ticket: u64, move job: campaign.open.LinesJob) {
+    if held.reached.is_empty() { return }
+    job.shows_hidden = .Some(held.shows_hidden)
+    held.reached[0].draw(ticket, move job)
+}
 /// Lets the maker go on with whatever is still missing.
 fn Held.make_missing(mut held: Held) {
     held.is_list_due = held.is_away()
-    if !held.reached.is_empty() && !held.is_away() { held.reached[0].make(held.campaign.known(), held.campaign.missing()) }
+    if !held.reached.is_empty() && !held.is_away() {
+        let missing = held.campaign.missing()
+        missing.shows_hidden = .Some(held.shows_hidden)
+        held.reached[0].make(held.campaign.known(), move missing)
+    }
 }
 
-priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<settings.app.AppEvent>, refresh: bool = false) needs { Drawing } {
     a.clock.is_due = true
     let role = a.own.held[at].role
     match move what {
@@ -390,11 +399,13 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
         .OtherFiles { than_recorded } => {
             // No part of a new mount may be combined with the last one's labels, even at the same hour.
             a.own.held[at].asked_parts = []
-            if !a.own.held[at].has_other_files {
-                a.own.held[at].let_files_go()
+            // A watcher can interrupt a refresh again, or the user can choose another folder before it finishes.
+            if !a.own.held[at].has_other_files || !refresh && !a.own.held[at].listed_before.is_empty() {
+                a.own.held[at].let_files_go(refresh)
                 a.own.held[at].edition += 1
                 a.eras += 1
                 a.own.held[at].era = a.eras
+                if !refresh { a.own.held[at].page_era = a.eras }
                 a.own.held[at].files_era = a.eras
                 if a.state.campaigns().shown_role() == .Some(role) { a.show_art(true) }
                 a.said.at = .None
@@ -418,6 +429,10 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             if a.state.campaigns().shown_role() == .Some(role) { a.own.maps.has_finding = true }
         }
         .NoContent(why) => {
+            if !a.own.held[at].listed_before.is_empty() && a.own.held[at].listed_before[0].refresh {
+                a.own.held[at].listed_before = []
+                a.own.held[at].edition += 1
+            }
             a.own.held[at].no_content = .Some(why.clone())
             a.films_go_without(role)
             a.own.held[at].named_in_part = []
@@ -647,8 +662,8 @@ priv fn App.has_content_again(mut a: App, at: u64) needs { Drawing } {
     a.show_art(true)
 }
 /// Everything that came of the files of before goes, and what was made of it is made once more. The pictures on the page stay until then (`Board`).
-priv fn Held.let_files_go(mut held: Held) {
-    held.forget_names()
+priv fn Held.let_files_go(mut held: Held, refresh: bool = false) {
+    if refresh { held.forget_names_told_before(true) } else { held.forget_names() }
     let (own, telling) = (std.mem.replace(mut held.own, Vec.new_linear()), std.mem.replace(mut held.telling, Vec.new_linear()))
     for one in move telling { one.close() }
     for one in move own { one.close() }
@@ -661,10 +676,11 @@ priv fn Held.forget_names(mut held: Held) {
     held.names_of = .None
     held.forget_groups()
 }
-/// The recording was saved and its files are the same: the header goes on saying which countries there are, also when it is saved again before the keeper has told them.
-priv fn Held.forget_names_told_before(mut held: Held) {
+/// The header keeps the last list over saves and automatic rereads of the same folders. Only newly told names may go into a new answer.
+priv fn Held.forget_names_told_before(mut held: Held, refresh: bool = false) {
     let (before, told) = (std.mem.replace(mut held.listed_before, []), std.mem.replace(mut held.listed, []))
     if held.listed_of is .Some(line) && told.try_remove(0) is .Some(countries) { before = [ListedBefore { line, countries }] }
+    if refresh && !before.is_empty() { before[0].refresh = true }
     held.forget_names()
     held.listed_before = move before
 }
@@ -836,6 +852,7 @@ priv fn App.follow_line(mut a: App, at: u64) needs { Drawing } {
     if !is_first {
         a.eras += 1
         a.own.held[at].era = a.eras
+        a.own.held[at].page_era = a.eras
         if a.state.campaigns().shown_role() == .Some(a.own.held[at].role) {
             a.let_simulator_go()
             a.finish_lending()
@@ -853,13 +870,16 @@ priv fn App.ask_names(mut a: App, at: u64, line: u64) {
     a.own.held[at].named_line = .Some(a.own.held[at].campaign.lines[line].id)
     a.own.held[at].ask(.Line(a.own.held[at].campaign.lines[line].clone()))
 }
-/// Hidden events, spirits and regions are left out of the answers themselves, so another setting asks for all of them anew. What was made of the recording stays.
+/// Visibility affects the answers and the regions included in weather charts, even those still being drawn.
 priv fn App.follow_hidden(mut a: App, at: u64) {
     let shows_hidden = a.state.settings().value().show_hidden
     if a.own.held[at].shows_hidden == shows_hidden { return }
     a.own.held[at].shows_hidden = shows_hidden
     a.own.held[at].edition += 1
+    a.own.held[at].campaign.renew()
     a.is_named_anew(at)
+    a.own.held[at].is_settled = false
+    a.own.held[at].make_missing()
 }
 /// What pages hold that are not shown stays, however much it is: a second look then makes nothing anew. Only while the system itself says that memory is short it is given back, first what is known of closed recordings, then what the pages rest on, then one page after the other.
 fn App.keep_to_room(mut a: App) needs { Drawing } {

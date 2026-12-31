@@ -218,7 +218,6 @@ pkg/map/input/cards.blood silent_catch 1
 pkg/map/input/carrying.blood silent_catch 8
 pkg/map/input/clicks/ground.blood silent_catch 2
 pkg/map/input/eye.blood silent_catch 1
-pkg/map/input/input_tests.blood silent_catch 1
 pkg/map/input/jobs.blood silent_catch 1
 pkg/map/input/overlay.blood silent_catch 3
 pkg/map/input/telling.blood silent_catch 7

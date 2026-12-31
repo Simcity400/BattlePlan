@@ -223,6 +223,8 @@ pub fn HeldList.memory<T>(held: HeldList<T>) -> u64 {
 impl<T: Parted + std.Eq> std.Eq for HeldList<T> { fn eq(a: HeldList<T>, b: HeldList<T>) -> bool { a.len() == b.len() && a.rows() == b.rows() } }
 impl<T: Parted + record.rows.Value> record.rows.Value for HeldList<T> {
     fn zero() -> HeldList<T> { HeldList.of<T>([]) }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: HeldList<T>) -> bool { x.len() == 0 }
     fn put(x: HeldList<T>, mut out: std.bytes.Bytes) fails { record.Invalid } { record.rows.Value.put(x.rows(), mut out)? }
     fn take(bytes: [u8], mut at: u64) -> HeldList<T> fails { record.Invalid } {
         let rows: Vec<T> = record.rows.Value.take(bytes, mut at)?

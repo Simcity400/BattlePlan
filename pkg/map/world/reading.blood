@@ -499,6 +499,7 @@ fn check_icon_rules(visual: content.defines_values.Defines) fails { content.Fail
     for set in [content.gui.flags.FlagSet.Small, .Medium, .Normal] { let _ = set.cell(visual)? }
 }
 
+/// The live map reports the chosen interface's warnings. A copy in the basis would survive an interface reload.
 priv fn Found.choose_interface(mut found: Found, given: BasisGiven) needs { Loading } fails { content.Failure } {
     let layers = given.layers
     if !found.art_rules.is_empty() && found.interface[0].stack(layers).shows_visual_mods() {
@@ -508,7 +509,6 @@ priv fn Found.choose_interface(mut found: Found, given: BasisGiven) needs { Load
             layers.note_overlay_refusal("map icons and interface (${failure.why})")
         }
     }
-    for line in found.interface[0].warnings { found.warnings.push(line.clone()) }
 }
 
 /// Only the chosen interface can supply the thresholds. Combat rules always come from the recording.

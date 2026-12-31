@@ -103,6 +103,8 @@ test "what was read before the comparison is refused until then, drawn by meanwh
             let root = folder.path().replace("\\", "/")
             put("$root/game/common/decisions/categories/choices.txt", "choices = { }")?
             put("$root/game/common/decisions/prices.txt", "choices = { fee = { cost = 25 } }")?
+            let role = "events/roles.txt"
+            put("$root/game/$role", "country_event = { id = role.1 }")?
             put("$root/game/common/defines/rules.lua", "NDefines = { Group = { rate = 2 } }")?
             let (identity, bytes) = recorded_game(root)?
             if has_changed {
@@ -127,6 +129,9 @@ test "what was read before the comparison is refused until then, drawn by meanwh
             assert own.is_held_back() && own.surprises().is_empty()
             assert shown.lacking([.Decisions, .Defines]).is_empty() && shown.awaits_parts([.Decisions, .Defines])
             assert own.drawing_rules({ rules => try rules.int32("Group", "rate") }) == .Ok(if has_changed { 26i32 } else { 2 })
+            let wanted = [std.bytes.of_str(role).to_vec()]
+            let pending = script.triggers.RoleFiles.read(files.layers()?, wanted)
+            assert script.triggers.RoleFiles.read(files.layers()?, []).has_all_of(pending)
             while !files.is_compared() { let _ = files.settle(stop)? }
             // Definitions wait for that, so nothing that only the next opening needs goes before it.
             assert !has_words(root) && files.are_not_as_drawn() == has_changed
@@ -137,6 +142,7 @@ test "what was read before the comparison is refused until then, drawn by meanwh
             }
             files.vouch()
             own.vouch(files)
+            assert !pending.has_all_of(script.triggers.RoleFiles.read(files.layers()?, wanted))
             let later = Content.nothing(files)
             let starts_open = !later.is_held_back()
             later.close()

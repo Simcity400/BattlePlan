@@ -225,6 +225,18 @@ test "a raid is read again when its own province moves, and not when another one
     assert sweep.raids.len() == 2 && sweep.raids[1].hour == 102 && sweep.raids[1].victim != sweep.raids[0].victim
 }
 
+test "an empty list of raids still reads and writes the single empty mask" {
+    assert facts.sweep.from_bytes<RaidEvents>(b"\x00", 0, 10) is .Some(events) && events.raids.len() == 0
+    assert facts.sweep.bytes_of(RaidEvents.nothing())? == b"\x00"
+    // The field after the lists still has bit 4. Blood used to set bit 0 and
+    // write a zero length as well. Only that noncanonical form needs a sweep.
+    let own = RaidEvents.nothing()
+    own.texts.push(b"x".to_vec())
+    assert facts.sweep.bytes_of(own)? == b"\x10\x01\x01x"
+    assert facts.sweep.from_bytes<RaidEvents>(b"\x10\x01\x01x", 0, 10) == .Some(own)
+    assert facts.sweep.from_bytes<RaidEvents>(b"\x11\x00\x01\x01x", 0, 10) is .None
+}
+
 test "what was found of raids, and what a row says of one, is told back as it was" {
     let bare = FoundRaid { hour: 5, key_high: std.u64.MAX, key_low: 0, gone: false, stayed: false, raider: std.u32.MAX, phase: -1, outcome: std.i32.MIN, launched: false, preparation: .None, ended: .None, victim: .None, told: false, nobody: .None, word: .None, place: .None }
     let raids = [

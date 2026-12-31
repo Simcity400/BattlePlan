@@ -273,7 +273,8 @@ pub fn refuse_all(why: campaign.open.NotMade, mut missing: campaign.open.Missing
 }
 priv fn next_here(on: record.file.Recording, mut missing: campaign.open.Missing, names: Vec<Named>, setting: Setting, stop: record.write.Stop) -> campaign.open.Here needs { record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotMade } {
     if names.is_empty() { return provide { NothingRead } { missing.here(on, stop)? } }
-    provide { campaign.content.Recorded(names[0].own, names[0].countries, names[0].telling, on, names[0].line, setting.shows_hidden) } { missing.here(on, stop)? }
+    let shows_hidden = missing.shows_hidden ?? setting.shows_hidden
+    provide { campaign.content.Recorded(names[0].own, names[0].countries, names[0].telling, on, names[0].line, shows_hidden) } { missing.here(on, stop)? }
 }
 /// What was asked in vain of the game's files since somebody looked last.
 priv fn lacked_of(names: Vec<Named>) -> Option<campaign.content.Lacked> {
@@ -300,7 +301,8 @@ priv fn fly(on: record.file.Recording, move given: (campaign.open.Job, Vec<Named
     let from = setting.now()
     let told = if setting.watch is .Some(_) { job.told() } else { "" }
     let landed = if names.is_empty() { provide { NothingRead } { job.fly_beside_owned(on, hours, stop) } } else {
-        provide { campaign.content.Recorded(names[0].own, names[0].countries, names[0].telling, on, names[0].line, setting.shows_hidden) } { job.fly_beside_owned(on, hours, stop) }
+        let shows_hidden = job.shows_hidden ?? setting.shows_hidden
+        provide { campaign.content.Recorded(names[0].own, names[0].countries, names[0].telling, on, names[0].line, shows_hidden) } { job.fly_beside_owned(on, hours, stop) }
     }
     setting.note(out, "crew", told, from)
     // Before the job itself, so that nobody says that all is made and leaves this out.
@@ -389,7 +391,8 @@ priv fn draw(on: record.file.Recording, mut job: campaign.open.LinesJob, ticket:
     scope {
         let telling = fork { tell_charts(charts, state, ticket, setting, out) }
         done = if names.is_empty() { provide { NothingRead } { try job.draw(on, hurry, charts) } } else {
-            provide { campaign.content.Recorded(names[0].own, names[0].countries, names[0].telling, on, names[0].line, setting.shows_hidden) } { try job.draw(on, hurry, charts) }
+            let shows_hidden = job.shows_hidden ?? setting.shows_hidden
+            provide { campaign.content.Recorded(names[0].own, names[0].countries, names[0].telling, on, names[0].line, shows_hidden) } { try job.draw(on, hurry, charts) }
         }
         charts.close()
         std.tasks.Task.join_ok(move telling)

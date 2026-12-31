@@ -359,8 +359,12 @@ pub fn Page.read(mut page: Page, track: Track, campaign: campaign.open.Campaign,
     page.leaves[own].tiles = tiles
     page.leaves[own].fields = fields
     page.leaves[own].around = around
-    if was_turned_to { page.leaves[own].drop_others(track, hour); page.leaves[own].judge(track, hour) }
-    for tile in mut page.leaves[own].tiles { if tile.role == .Some(track.role) { tile.date_older(hour, track.extent) } }
+    if was_turned_to { page.leaves[own].drop_others(track, hour) }
+    for tile in mut page.leaves[own].tiles {
+        if tile.role != .Some(track.role) { continue }
+        if tile.is_revealed { tile.judge(hour, track.extent) }
+        tile.date_older(hour, track.extent)
+    }
     if done is .Ok(turned) { turned } else { .Rewritten }
 }
 /// The field for this campaign. All that was kept of another recording or history goes, on every page.
@@ -499,6 +503,16 @@ priv fn Tile.present(mut tile: Tile, track: Track, hour: i32) -> record.hour.Hel
     let held = record.hour.Held.EVER
     let p: view settings.pages.Placement = tile.drawn
     let own_hour = dash.groups.shown_hour(p.time, hour, track.extent)
+    // The same history is being named again. Keep the picture with its own country and hour until the new list can answer.
+    if track.is_choosing && track.countries is .None && tile.lone is .None && track.catalogue.know(p).follows_header() {
+        tile.wants_options = false
+        tile.is_asking = false
+        tile.absent = .Some(.Loading { label: .Reading, label_shown: false })
+        if tile.shown_hour is .Some(since) && tile.given.body.shows_picture() {
+            tile.say_body(.Held { since })
+        } else { tile.say_body(.Loading { label: .Reading, label_shown: false }) }
+        return held
+    }
     let followed = track.follow.at(track.player, track.countries, own_hour)
     let known = place_among(track.groups, dash.groups.wanted(track.catalogue, p, hour, track.extent))
     if p.time is .Follow {

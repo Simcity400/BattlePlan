@@ -462,6 +462,12 @@ fn Tile.size(mut tile: Tile, rect: draw.marks.Rect, spot: draw.marks.Rect, clip:
     tile.spot = spot
     tile.clip = clip
     tile.opacity = opacity
+    if is_seen && tile.is_hidden {
+        // Until its campaign is read, neither sheet is known to be current.
+        tile.is_revealed = true
+        tile.on_card.is_past = true
+        tile.laid.is_past = true
+    }
     tile.is_hidden = !is_seen
     tile.given.width = spot.width()
     tile.given.height = spot.height()
@@ -520,7 +526,7 @@ pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mu
     let unheld: Vec<glyph.InkedGlyph> = []
     let known_glyphs = text.glyph_count()
     for tile in page.leaves[page.at].tiles {
-        if tile.is_hidden || tile.is_out() { continue }
+        if tile.is_hidden || tile.is_out() && !tile.stands_empty { continue }
         let has_table = false
         for table in tile.bodies.tables { has_table = true; store.collect_unheld(tile.sheet, table.widget.kept.sheet, known_glyphs, mut unheld) }
         if !has_table { store.collect_unheld(tile.sheet, tile.bodies.widget.kept.sheet, known_glyphs, mut unheld) }
@@ -539,7 +545,7 @@ pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mu
         }
         let .Some(id) = tile.sheet else { continue }
         store.place(id, placement)
-        if tile.is_hidden || tile.is_out() && !(tile.stands_empty && tile.on_card.is_past) { continue }
+        if tile.is_hidden || tile.is_out() && !tile.stands_empty { continue }
         let sent: Result<(), draw.card.Refused> = .Ok(())
         let has_table = false
         for table in mut tile.bodies.tables { has_table = true; sent = put(mut store, card, mut ring, mut frame, id, mut table.widget.kept.sheet, text)? }

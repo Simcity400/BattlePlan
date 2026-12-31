@@ -70,6 +70,9 @@ fn RoleFiles.nothing() -> RoleFiles { RoleFiles { files: Map.new() } }
 /// Reads these files, by the paths that were recorded. One that can't be read says why when a role in it is asked for.
 pub fn RoleFiles.read(layers: content.layers.Layers, files: [Vec<u8>]) -> RoleFiles needs { content.Reading } {
     let own = RoleFiles.nothing()
+    // A map can ask before the comparison finishes. Leave its request open
+    // so World.learn asks again, as it does for any file still on the way.
+    if !files.is_empty() && !layers.mount.is_compared() { return own }
     for file in files {
         let roles = roles_in(layers, file)
         own.files.insert(file.clone(), roles)
@@ -98,7 +101,7 @@ pub fn World.learn(mut world: World, read: RoleFiles) -> Vec<Vec<u8>> {
 }
 priv fn roles_in(layers: content.layers.Layers, file: Vec<u8>) -> Result<Vec<content.names.characters.ScientistVisibilityTemplate>, str> needs { content.Reading } {
     let name = lossy(file)
-    match (try layers.read(file)) {
+    match (try layers.script_by_line(file)) {
         .Err(failure) => .Err("$name cannot be read: ${failure.why}")
         .Ok(bytes) => {
             match (try content.names.characters.parse_leader_visibility_templates(bytes)) { .Ok(roles) => .Ok(roles.clone()), .Err(failure) => .Err("$name cannot be parsed: ${failure.why}") }

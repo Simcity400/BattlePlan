@@ -72,7 +72,9 @@ priv fn Campaign.asks_for(campaign: Campaign, line: u64, hour: i32, questions: [
     let asks: Vec<facts.all.Ask> = []
     for question in questions {
         let asked = question.hour ?? hour
-        let entry: Option<u64> = if held.stretch_at(asked) is .Some(stretch) { campaign.entry(held.id, stretch, question.dataset) } else { .None }
+        // Leaving a page can evict a run's findings but keep the entries across loads.
+        // Without all the findings, use the country's part for both the rows and their names.
+        let entry: Option<u64> = if held.stretch_at(asked) is .Some(stretch) && campaign.has_findings(question.dataset) { campaign.entry(held.id, stretch, question.dataset) } else { .None }
         let at = if held.place(asked) is .At(own) { own } else { record.file.RunHour { run: NOBODYS_RUN, hour: asked } }
         let ask = facts.all.Ask { dataset: question.dataset, which: question.which.clone(), at, entry, lists: question.lists.clone(), line: held.id }
         if question.dataset.earlier_hour(asked) is .Some(before) && held.place(before) is .At(then) { ask.earlier = .Some(facts.all.Earlier { at: then, entry: campaign.entry(held.id, held.stretch_at(before) ?? 0, question.dataset) }) }

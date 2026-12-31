@@ -343,6 +343,109 @@ test "a click on a widget that was away is meant for the picture it has brought,
         assert page.visits() == visit + 2
     }
 }
+test "while a layout is away the empty header follows the chosen country and the loading label appears" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let (kit, page) = (widget.family.Kit.new(), Page.new())
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, box) = (place_named("one"), draw.marks.Rect.of(0.0, 0.0, 420.0, 300.0))
+        let role = settings.campaigns.Role { number: 0 }
+        page.show(Shown { kinds, place, catalogue, role, placements: [a_widget(1)], rects: [box], area: box, height: 300.0, icons, around, previews: [] }, kit.cx())
+        let tile = tile_of(1)
+        tile.lone = .None
+        tile.size(box, box, .None, 1.0, true)
+        tile.country = .Some(widget.core.CountryChip { label: "First" })
+        tile.on_card.is_past = true
+        let job = tile.set_out(1, draw.marks.Fades.NONE, kit.cx())
+        page.leaves[0].tiles[0] = move tile
+        let _ = page.build(Moment.resting(200), draw.marks.Fades.NONE, kit.cx(), kit.design)
+        assert page.leaves[0].tiles[0].bodies.widget.kept.given is .Some(first) && first.frame.country is .Some(chip) && chip.label == "First"
+        page.leaves[0].tiles[0].country = .Some(widget.core.CountryChip { label: "Second" })
+        page.leaves[0].tiles[0].is_head_due = true
+        let later = Moment.resting(200)
+        later.dt = kit.cx().styles.frame.loading_label_delay_ms.to_f32() / 1_000.0
+        let _ = page.build(later, draw.marks.Fades.NONE, kit.cx(), kit.design)
+        assert page.leaves[0].tiles[0].bodies.widget.kept.given is .Some(next) && next.frame.country is .Some(chip) && chip.label == "Second"
+        assert page.leaves[0].tiles[0].bodies.widget.is_said
+        job.run(look_of(kit))
+        assert page.take_laid(move job, false, catalogue)
+    }
+}
+
+test "pausing on the hour already sent to the reader clears the previous hour's refusal" {
+    let (kinds, catalogue, role) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), settings.campaigns.Role { number: 0 })
+    let follow: dash.countries.Follow = .Player
+    let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent: game.time.Extent { first: 1, last: 300 }, follow, groups: [] }
+    let field = Field.new(role, 1, 0)
+    field.is_turned_to = false
+    field.asked_hour = .Some(200)
+    field.away = .Some(1)
+    field.said_for = record.hour.Held.EVER
+    field.seen = .Some(seen_of(track))
+    let tile = tile_of(1)
+    tile.role = .Some(role)
+    tile.lone = .None
+    tile.is_asking = true
+    tile.is_playing = true
+    tile.show_instead(.Unavailable { message: "Not recorded at 199" })
+    let leaf = Leaf { place: place_named("one"), icons: std.BTreeMap.new(), widgets: catalogue.widgets, presets: 0, role, fields: [field], tiles: [tile] }
+    leaf.mark_kept(0, 200, track, false)
+    assert leaf.tiles[0].given.body is .Loading { .. }
+}
+
+test "scrolling away and back during layout keeps exactly the sheets that still answer, at rest and in play" {
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let (kinds, catalogue, role) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), settings.campaigns.Role { number: 0 })
+        let follow: dash.countries.Follow = .Player
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent: game.time.Extent { first: 1, last: 300 }, follow, groups: [] }
+        let box = draw.marks.Rect.of(0.0, 0.0, 420.0, 300.0)
+        for playing in [false, true] {
+            let page = Page.new()
+            let field = Field.new(role, 1, 0)
+            field.is_turned_to = false
+            field.said_for = record.hour.Held.EVER
+            field.seen = .Some(seen_of(track))
+            let leaf = Leaf { place: place_named("one"), icons: std.BTreeMap.new(), widgets: catalogue.widgets, presets: 0, role, fields: [field] }
+            let jobs: Vec<LayJob> = []
+            for hour in [100i32, 99] {
+                let tile = tile_of(hour.to_u32())
+                tile.lone = .None
+                tile.role = .Some(role)
+                tile.shown_hour = .Some(hour)
+                tile.is_asking = true
+                tile.is_make_due = false
+                tile.say_body(.Picture)
+                tile.size(box, box, .None, 1.0, true)
+                tile.on_card = tile.says()
+                jobs.push(tile.set_out(hour.to_u64(), draw.marks.Fades.NONE, kit.cx()))
+                tile.size(box, box, .None, 1.0, false)
+                leaf.tiles.push(move tile)
+            }
+            page.leaves.push(move leaf)
+            let moment = Moment.resting(100)
+            moment.dt = 1.0 / 60.0
+            moment.is_playing = playing
+            let _ = page.build(moment, draw.marks.Fades.NONE, kit.cx(), kit.design)
+            for tile in mut page.leaves[0].tiles { tile.size(box, box, .None, 1.0, true) }
+            let frames = [0u32, 0]
+            for _ in 0..3 {
+                page.leaves[0].mark_kept(0, 100, track, playing)
+                let _ = page.build(moment, draw.marks.Fades.NONE, kit.cx(), kit.design)
+                for i in 0..2u64 { if page.leaves[0].tiles[i].stands_empty { frames[i] += 1 } }
+            }
+            for job in move jobs { let done = job; done.run(look_of(kit)); assert page.take_laid(move done, false, catalogue) }
+            assert frames == [0u32, 3]
+        }
+    }
+}
+
+test "a sheet losing its country cannot stand in for the new picture" {
+    let tile = tile_of(1)
+    tile.on_card = tile.says()
+    tile.begin_anew(dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
+    assert tile.on_card.is_past
+}
+
 test "cheap widgets are laid out in the turn as long as all of them together are cheap, and what a hand does on one has a cost of its own" {
     let tile = tile_of(1)
     tile.note_cost(3_000_000, true)

@@ -20,8 +20,13 @@ priv struct Named { places: Vec<u64>, first: Vec<u64>, absent: bool }
 
 /// The text key of its name: that of its only child, otherwise its own.
 pub fn PresentationName.name(own: PresentationName, evaluate: ([content.parser.Item]) -> Result<bool, content.Refused>, resolve: (str) -> Result<Option<str>, content.Refused>) -> str fails { content.Refused } {
+    own.name_and_source(evaluate, resolve)?.0
+}
+/// Whether the key names equipment decides if a country's own wording applies.
+/// A technology can share its key with a parent or with its only child.
+pub fn PresentationName.name_and_source(own: PresentationName, evaluate: ([content.parser.Item]) -> Result<bool, content.Refused>, resolve: (str) -> Result<Option<str>, content.Refused>) -> (str, bool) fails { content.Refused } {
     let children = own.children(evaluate, resolve)?
-    if children.len() == 1 { children[0].clone() } else { own.template.clone() }
+    if children.len() == 1 { (children[0].clone(), true) } else { (own.template.clone(), false) }
 }
 /// The equipment that the game shows as the technology's own, as `resolve` names it. Conditions that nobody can
 /// decide are let pass as long as every outcome shows the same; otherwise the first of them is the refusal.

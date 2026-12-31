@@ -232,4 +232,4 @@ pub fn Campaign.newest_asked(campaign: Campaign, line: u64, questions: facts.all
 /// For whoever asks without a board.
 pub fn PartAsk.of(campaign: Campaign, line: u64, dataset: facts.all.Dataset, focus: facts.all.Focus) -> PartAsk { PartAsk { dataset, line: campaign.lines[line].id, focus: focus.clone() } }
 /// Whether a part tells a dataset for some, and the whole is not there yet.
-pub fn Campaign.is_told_in_part(campaign: Campaign, asked: PartAsk) -> bool { !campaign.is_made(asked.dataset) && facts.all.has_part_for(campaign.found, asked.dataset, asked.line, asked.focus) }
+pub fn Campaign.is_told_in_part(campaign: Campaign, asked: PartAsk) -> bool { (!campaign.is_made(asked.dataset) || !campaign.has_findings(asked.dataset)) && facts.all.has_part_for(campaign.found, asked.dataset, asked.line, asked.focus) }

@@ -202,6 +202,35 @@ test "a world says which files of roles it lacks until it has them, and the next
     assert !other.learned && other.learn(RoleFiles.nothing()).is_empty()
 }
 
+test "an unreadable role file is asked once across ten seconds of new worlds" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-missing-role")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.path(), [])?
+        defer content.script.close_sample(move mount)
+        let path = std.bytes.of_str("events/missing.txt")
+        let rows = sample_rows()
+        let leader: record.tables.domains.intelligence.UnitLeaderRow = blank(5, 1)
+        leader.visible_origin = .Value(.Some(record.tables.domains.intelligence.ScientistTemplateOrigin { file: path.clone(), line: 3 }))
+        rows.unit_leaders.push(leader)
+        let roles = RoleFiles.nothing()
+        let reads = content.layers.ReadLog.new()
+        let attempts: u64 = 0
+        for _ in 0..600 {
+            let world = World.of(rows.clone())
+            let missing = world.learn(roles)
+            if !missing.is_empty() {
+                attempts += 1
+                roles.add(RoleFiles.read(mount.layers().logging(reads), missing))
+            }
+            assert world.learn(roles).is_empty()
+        }
+        let logged = reads.close()
+        assert attempts == 1 && logged.len() == 1
+        assert roles.files.get_view(path) is .Some(.Err(why)) && why.contains("events/missing.txt")
+    }
+}
+
 test "facts lend what they have read, or say why they have not" {
     let facts = Facts.none()
     assert facts.ideas() is .Err(why) && why == "idea definitions are not supplied"

@@ -75,6 +75,7 @@ struct Tile {
     opacity: f32 = 1.0f32
     spread: Spread = .Tile
     is_hidden: bool = true
+    is_revealed: bool = false
     is_excluded: bool = false
     /// Where the picture of it lies that was laid out last, and whether that was made for all of the page.
     stood: Option<(draw.card.Placement, bool)> = .None
@@ -246,6 +247,8 @@ priv fn Tile.begin(mut tile: Tile, by: Placing) {
 /// Forgets its picture, its questions and all that was scrolled, zoomed, sorted or opened in it. What is saved of that counts again.
 fn Tile.begin_anew(mut tile: Tile, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue) {
     tile.give_up_laying()
+    tile.on_card.is_past = true
+    tile.laid.is_past = true
     tile.bodies.catch_up()
     let forms: Vec<Option<widget.breakdown.Form>> = if tile.view is .Some(at) { forms_of(kinds, at) } else { [] }
     let apart = std.mem.replace(mut tile.bodies.apart, [])
@@ -344,7 +347,7 @@ priv fn Tile.dress(mut tile: Tile, by: Placing) {
     tile.history = .None
     if !tile.is_pane && !tile.is_preview { if by.kinds.over_time(p.view) is .Some(at) { tile.history = .Some((by.kinds.sheet(at).view.clone(), views.shared.COUNTRIES.clone())) } }
     // Said here once: no turn has to look at it again.
-    if tile.lone is .Some(why) { tile.say_body(why); tile.say_time(if is_time_refused(why) { .Some(time_of(tile.drawn.time)) } else { .None }) }
+    if tile.lone is .Some(why) { tile.say_why(why) }
     tile.is_head_due = true
     tile.is_ask_due = true
 }
@@ -359,6 +362,10 @@ fn Tile.name(tile: Tile, kinds: dash.kinds.Kinds) -> str {
 }
 
 priv fn is_time_refused(why: value.body.Body) -> bool { if why is .Unavailable { message } { message == settings.pages.UNSUPPORTED_TIME } else { false } }
+fn Tile.say_why(mut tile: Tile, why: value.body.Body) {
+    tile.say_body(why)
+    tile.say_time(if is_time_refused(why) { .Some(time_of(tile.drawn.time)) } else { .None })
+}
 /// What stands in its place, and whether that is another thing than before.
 fn Tile.say_body(mut tile: Tile, body: value.body.Body) {
     if !(body is .Held { .. }) { tile.use_chosen() }
@@ -392,7 +399,9 @@ fn Tile.compose(mut tile: Tile, of: HeadOf) {
     if tile.time is .Some(own) {
         let time = own
         // What turns says that something is being read; the words stay those of the time it will show.
-        if tile.given.body is .Held { since } { time = .Held { hour: since } } else if own is .Reading { spinner: true, .. } { time = .Live { playing: tile.is_playing }; busy = true }
+        if tile.given.body is .Held { since } { time = .Held { hour: since } }
+        else if own is .Reading { spinner: true, .. } { time = .Live { playing: tile.is_playing }; busy = true }
+        else if own is .Pinned { .. } && tile.given.body is .Loading { .. } { busy = true }
         let is_dated = if sibling is .Some(to) { to.hour is .Some(_) } else { false }
         if !is_dated { head.time = .Some(widget.core.TimeChip { time, is_static: tile.has_one_time, is_dated: tile.turned_at is .Some(_) }) }
     }

@@ -67,6 +67,17 @@ fn FoundLog.every(source: FoundLog, runs: [facts.kit.RunHours], ask: facts.kit.P
 }
 /// The page. The app counts a hidden row, and its place on the page stays empty; among the rows that are looked through it is not counted.
 fn FoundLog.page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {
+    let page = source.rows_on_page(runs, loads, ask, at, every)
+    if source.dataset is .LandBattlesLog && ask.opponents_of is .Some(slot) {
+        for own in page.rows {
+            let .Some(run) = runs.find_index({ hours => hours.run == own.run }) else { continue }
+            let row = facts.kit.row_at(source, runs, run, own.row, at.hour)
+            facts.land.battle_encounters(source.found, source.places, row, own, slot, mut page.encounters)
+        }
+    }
+    page
+}
+priv fn FoundLog.rows_on_page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {
     if !ask.only.is_empty() { return facts.kit.page_with(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), facts.kit.pick_named(source, runs, at.hour, ask.filter, ask.only)) }
     if every is .Some(_) { return facts.kit.page_of(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), every) }
     let picked = facts.kit.pick(source, runs, at.hour, ask.filter, ask.offset, ask.limit.to_u64())
