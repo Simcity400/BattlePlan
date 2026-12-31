@@ -69,6 +69,7 @@ fn RaidHour.raid_type(hour: RaidHour, mut e: script.triggers.Evaluator, token: u
 /// The name of the building that a token means.
 fn RaidHour.building_name(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32) -> str fails { content.Refused } {
     let spelled = hour.spelling(mut e, token, "building template")?
+    hour.raids.building_rules.key(spelled) catch { content.Refused { why } => fail refused_token("building template $why") }
     let found = hour.raids.building_names.resolve(spelled) catch { content.Refused { why } => fail refused_token("building template $why") }
     let .Some(name) = found else { fail refused_token("building template $spelled is not an authored building type") }
     name

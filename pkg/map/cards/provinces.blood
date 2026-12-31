@@ -79,7 +79,7 @@ priv fn Place.location_lines(place: Place, category: bool, mut names: CountryWor
     let flags = try desk.row<record.tables.domains.politics.StateFlagRow>(row.state.to_u64(), "state flags absent")
     put_line(mut out, "demilitarized zone", 1, try demilitarized_line(desk, flags))
     put_line(mut out, "impassable", 1, try place.impassable_line())
-    let weather = try place.weather_line(mut temperatures)
+    let weather = try place.weather_line(mut out, mut temperatures)
     put_line(mut out, "weather", 1, weather)
     put_line(mut out, "local time/night", 1, try place.time_line())
     if desk.seen().province_byte(place.id) is .Some(byte) {
@@ -129,27 +129,45 @@ priv fn Place.impassable_line(place: Place) -> str fails { content.Refused } {
     if own.impassable { place.desk.say("PROVINCE_STATE_IMPASSABLE", [])? } else { "" }
 }
 priv const WEATHER_WORDS: [str; 6] = ["weather_rain_light", "weather_rain_heavy", "weather_snow", "weather_blizzard", "weather_sandstorm", "weather_mud"]
-priv fn Place.weather_line(place: Place, mut temperatures: Temperatures) -> str fails { content.Refused } {
+/// What falls and lies there the recording says itself. The temperature is worked out by the game's files: where these are in doubt it alone is left out.
+priv fn Place.weather_line(place: Place, mut out: map.base.Tooltip, mut temperatures: Temperatures) -> str fails { content.Refused } {
     let desk = place.desk
     let own = desk.row<record.tables.domains.weather.WeatherProvinceRow>(place.id.to_u64(), "province weather absent")?
     let area = present(ways_of(desk.given.world)?.areas.get_cloned(place.id), "province strategic region absent")?
     let sky = desk.row<record.tables.domains.weather.WeatherRegionRow>(area.to_u64(), "region weather absent")?
-    let ranges = lent(desk.cards.temperature_ranges)?
-    let temperature = temperatures.at(desk.rows, desk.given.moment.at.run, place.id)?
+    let measured = try place.measured(mut temperatures)
     let mud = value_of(own.raw_mud, "WeatherProvinces.raw_mud")?
     let flags: [u8; 6] = [sky.light_rain, sky.heavy_rain, sky.snow, sky.blizzard, sky.sandstorm, mud]
     let parts = ""
     for at in 0..6u64 { if flags[at] != 0 { parts = "$parts${desk.say("PROV_TOOLTIP_WEATHER_MODIFIER", [("FRAME", .Int32(at.to_i32() + 1)), ("TEXT", .Text(desk.say(WEATHER_WORDS[at], [])?))])?} " } }
+    if measured is .Ok(own) { parts = "$parts${own.1}" }
+    if measured is .Err(refusal) && parts.is_empty() {
+        // The game may have written the heat here, so nobody can say that there is nothing.
+        out.refuse("temperature", refusal.why)
+        return ""
+    }
+    if parts.is_empty() { parts = "\u{11}Y${desk.say("weather_none", [])?} \u{11}!" }
+    let degrees = match measured {
+        .Ok(own) => desk.say("PROV_TOOLTIP_TEMPERATURE", [("TEXT", .Text(parts.clone())), ("TEMP", .Fixed5(own.0))])?
+        .Err(refusal) => {
+            out.refuse("temperature", refusal.why)
+            ""
+        }
+    }
+    "${desk.say("PROVINCE_WEATHER_HEADER", [])?} $parts$degrees"
+}
+/// The temperature, and what the game calls it, if it does.
+priv fn Place.measured(place: Place, mut temperatures: Temperatures) -> (i64, str) fails { content.Refused } {
+    let desk = place.desk
+    let ranges = lent(desk.cards.temperature_ranges)?
+    let temperature = temperatures.at(desk.rows, desk.given.moment.at.run, place.id)?
     for at in 0..ranges.ranges.len() {
         let range: view content.weather.TemperatureRange = ranges.ranges[at]
         if temperature < range.lower || temperature >= range.upper { continue }
         let name = if range.modifier is .Some(key) { desk.say(key, [])? } else { "" }
-        parts = "$parts${desk.say("PROV_TOOLTIP_TEMPERATURE_MODIFIER", [("FRAME", .Int32(at.to_i32() + 1)), ("TEXT", .Text(name))])?} "
-        break
+        return (temperature, "${desk.say("PROV_TOOLTIP_TEMPERATURE_MODIFIER", [("FRAME", .Int32(at.to_i32() + 1)), ("TEXT", .Text(name))])?} ")
     }
-    if parts.is_empty() { parts = "\u{11}Y${desk.say("weather_none", [])?} \u{11}!" }
-    let degrees = desk.say("PROV_TOOLTIP_TEMPERATURE", [("TEXT", .Text(parts.clone())), ("TEMP", .Fixed5(temperature))])?
-    "${desk.say("PROVINCE_WEATHER_HEADER", [])?} $parts$degrees"
+    (temperature, "")
 }
 priv fn Place.time_line(place: Place) -> str fails { content.Refused } {
     let clock = place.desk.rows.clock(place.id, "province weather absent")?
@@ -380,12 +398,14 @@ priv fn Place.infrastructure_line(place: Place) -> str fails { content.Refused }
     let desk = place.desk
     let .Some(types) = there_in(desk.basis().names.buildings) else { fail refused("the recorded building types are not read") }
     let .Some(kind) = types.infrastructure()? else { fail refused("no building type declares infrastructure = yes") }
+    desk.basis().building_rules.key(kind.name)?
     let level = 0i32
     if place.row.state != 0 {
         let state = desk.row<record.tables.domains.world.StateRow>(place.row.state.to_u64(), "the province's state was not captured")?
         let read = value_of(state.infrastructure, "States.infrastructure")?
         let built = present(read, "the infrastructure limit snapshot was not captured")?
         let name = token_word(desk.frame(), built.building_type)?
+        desk.basis().building_rules.key(name)?
         if !content.parser.same_word(name, kind.name) { fail refused("infrastructure snapshot names $name, expected ${kind.name}") }
         level = built.level
     }
@@ -531,7 +551,7 @@ priv fn Place.resource_parts(place: Place, mut out: map.base.Tooltip) fails { co
     let (desk, state) = (place.desk, place.row.state)
     let known = lent(desk.cards.resources)?
     let .Some(types) = there_in(desk.basis().names.buildings) else { fail refused("the recorded building types are not read") }
-    let words = told(try map.base.sight.ResourceWords.read(desk.frame(), desk.given.moment.at.run, types))?
+    let words = told(try map.base.sight.ResourceWords.read(desk.frame(), desk.given.moment.at.run, types, desk.basis().building_rules))?
     let hour = map.base.sight.ResourceHour.read(desk.frame(), desk.given.moment.at.run, known, words) catch { record.Invalid { why } => fail content.Refused { why } }
     let holder = told(try hour.holder_slot(state))?
     let is_held = false
