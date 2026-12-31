@@ -360,14 +360,18 @@ priv fn as_parts(mount: content.layers.Mount) -> Result<(), map.world.Changed> n
 }
 /// How the parts of one map were read: `shown`, and `others` where requested on demand, each with whether it failed, and `changed` from where the files are known to have changed.
 priv fn read_in_turn_of(mount: content.layers.Mount, is_let: bool) -> str needs { content.Reading, std.sys.Fs, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz, sys.process.Native } {
-    let (signs, inbox, told) = (MapSigns.new(1), Inbox.new(), std.sync.Channel.unbounded<str>())
+    let (signs, inbox, told, are_shown) = (MapSigns.new(1), Inbox.new(), std.sync.Channel.unbounded<str>(), std.sync.Latch.new(1))
     if is_let { signs.ask_more([map.world.Step.Trees]) }
     signs.more_parts.close()
     signs.read_in_turn(mount, inbox, { =>
         let read = as_parts(mount)
         let _ = told.send("shown ${read.is_err()}")
+        are_shown.count_down()
         read
     }, { _ =>
+        // They are read beside each other. Here the one waits for the other, so that the order of the words is always the same.
+        are_shown.wait()
+        while mount.has_changed() && !signs.has_changed() { let _ = try std.tasks.sleep(std.time.millis(1)) }
         if signs.has_changed() { let _ = told.send("changed") }
         let read = as_parts(mount)
         let _ = told.send("others ${read.is_err()}")
@@ -430,7 +434,7 @@ test "a file change detected by a part reader marks signs changed before parts e
     }
 }
 
-test "read_in_turn persists basis pieces after shown parts and on-demand pieces after each batch" {
+test "what is asked for while the map opens is read beside its parts and waits for none of them, and the pieces of both are kept" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz, sys.process.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-keep-parts")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -446,14 +450,18 @@ test "read_in_turn persists basis pieces after shown parts and on-demand pieces 
         defer inbox.close()
         signs.ask_more([map.world.Step.Trees])
         signs.more_parts.close()
-        let during_more: u64 = 0
-        signs.read_in_turn(mount, inbox, { => .Ok(()) }, { _ =>
-            during_more = (std.sys.Fs.list(cache) ?? []).len()
+        let is_read = std.sync.Latch.new(1)
+        signs.read_in_turn(mount, inbox, { =>
+            // The parts of the opening end only behind what was asked for meanwhile.
+            is_read.wait()
+            .Ok(())
+        }, { _ =>
             let _ = try mount.layers().kept("extra-piece", "1", { stack => match (try stack.read("common/ideas/mod.txt")) { .Ok(b) => .Ok(std.text.from_utf8_lossy(b)), .Err(e) => .Err(e) } })
+            is_read.count_down()
             .Ok(())
         })
         let after_more = (std.sys.Fs.list(cache) ?? []).len()
-        assert during_more == 1 && after_more == 2
+        assert after_more == 2
     }
 }
 

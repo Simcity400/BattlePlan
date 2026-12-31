@@ -206,6 +206,14 @@ fn LiveMap.add_asked_steps(own: LiveMap, mut steps: Vec<map.world.Step>) {
     // The report also says which planes of the campaign have no model, whether one is in sight or not.
     if own.limits.is_wanted { add_steps([.Audit, .Aircraft, .Figures], mut steps) }
 }
+/// All parts that a pointer or a click can ask for wherever it goes: they are read behind what the camera shows, so that no first click waits for a file.
+pub fn steps_of_a_hand() -> Vec<map.world.Step> {
+    // The card and the window of a state or a sea first: most clicks are for these.
+    let steps: Vec<map.world.Step> = [.Cards, .Regions, .UnitRules, .GroundIcons, .Buildings]
+    add_steps(battle_steps(true), mut steps)
+    add_steps([.Raids, .Counters, .NavalCounters], mut steps)
+    steps
+}
 fn add_steps(wanted: [map.world.Step], mut steps: Vec<map.world.Step>) { for step in wanted { if !steps.contains(step) { steps.push(step) } } }
 /// What the window and the card of a battle are written from.
 fn battle_steps(is_at_sea: bool) -> Vec<map.world.Step> { if is_at_sea { [.UnitRules, .NavalCombat, .LandCombat, .Cards] } else { [.UnitRules, .LandCombat, .Cards] } }

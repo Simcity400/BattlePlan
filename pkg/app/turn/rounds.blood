@@ -478,11 +478,12 @@ priv fn App.rounds_on(
     mut left: Vec<map.input.MapJob>, mut notes: Vec<str>, mut hours: StillHours, signs: MapSigns,
 ) needs { Drawing } {
     let (hand, format) = a.card_for_parts()
-    // What the map opens for, then what its camera shows besides. Unshown parts wait until asked for.
+    // What the map opens for, then what its camera shows besides, then what a pointer or a click may bring up. All others wait until asked for.
     let shown = map.world.needed(basis, own.ask.opening.options, hours.heights, true)
     let first = map.world.before_picture(shown)
     let beside = [step for step in shown if !first.contains(step)]
-    let order: Vec<Vec<map.world.Step>> = [parts.awaits(first), parts.awaits(beside)]
+    let by_hand = [step for step in map.input.steps_of_a_hand() if !shown.contains(step)]
+    let order: Vec<Vec<map.world.Step>> = [parts.awaits(first), parts.awaits(beside), parts.awaits(by_hand)]
     a.own.maps.requested_parts = Vec.filled(map.world.STEPS, false)
     a.own.maps.has_saved_pipelines = false
     if !a.wants_held_steps() { hours.held.defer_holding() }
@@ -530,7 +531,7 @@ priv fn App.rounds_beside(
 priv fn App.turns_until_card(mut a: App, around: Around, signs: MapSigns) needs { Drawing } {
     while !a.has_card_for_parts() && a.wants_load(signs.load) && !a.exits { let _ = a.turns(around, MapStill { signs: .Some(signs), until: .Some(.Card) }) }
 }
-/// Those of the first picture before what its camera shows besides, and neither waits for the end of the other. Parts that nothing asks for are not read at all until camera, hover, click, audio or diagnostics need them. Each part is handed on with a word that wakes the task that draws.
+/// Those of the first picture before what its camera shows besides, and these before what a pointer or a click may bring up; none waits for the end of the others. All other parts are not read until camera, audio or diagnostics need them. Each part is handed on with a word that wakes the task that draws.
 priv fn read_all_parts(given: map.world.LoadGiven, order: [Vec<map.world.Step>], raw: std.sync.Channel<map.world.Arrival>, signs: MapSigns, inbox: Inbox) needs { map.world.Loading, map.world.PartReader, std.tasks.Tasks, std.sys.Clock } {
     // A task gets what has to be closed through a channel.
     let hands = std.sync.Channel.unbounded<wgpu.Card>()
@@ -558,23 +559,21 @@ priv fn read_all_parts(given: map.world.LoadGiven, order: [Vec<map.world.Step>],
     signs.are_parts_over.store(true, std.sync.Ordering.Release)
     inbox.wake()
 }
-/// Reads what the camera shows, then any additional parts requested on demand (`MapSigns.ask_more`), with what each says of the files.
+/// Reads what the map opens with, and beside it whatever is asked for meanwhile and afterwards (`MapSigns.ask_more`), with what each says of the files.
 fn MapSigns.read_in_turn(signs: MapSigns, mount: content.layers.Mount, inbox: Inbox, shown: () -> Result<(), map.world.Changed>, more: ([map.world.Step]) -> Result<(), map.world.Changed>) needs { content.Reading, sys.process.Native } {
-    signs.parts_have_ended(shown(), mount)
-    keep_marked(mount, inbox, "behind the shown parts")
-    if signs.has_changed() { inbox.wake() }
-    while move (try signs.more_parts.recv()) is .Ok(batch) {
-        let steps = batch
-        while move signs.more_parts.try_recv() is .Ok(extra) {
-            for step in extra { if !steps.contains(step) { steps.push(step) } }
-        }
-        if steps.is_empty() { continue }
-        signs.parts_have_ended(more(steps), mount)
-        keep_marked(mount, inbox, "behind parts on demand")
-        if signs.has_changed() { inbox.wake() }
-    }
+    sys.called.beside({ => signs.read_more(mount, inbox, more) }) { => signs.read_batch(mount, inbox, "behind the shown parts", shown) }
     // A file under this mount is another one now, so `keep_made` would look at all of them only to write nothing, and the changed map would wait for that. What is unsaved goes with the map (`Beside.clear`).
     if !signs.has_revision.load(.Acquire) { keep_marked(mount, inbox, "at the end") }
+}
+priv fn MapSigns.read_batch(signs: MapSigns, mount: content.layers.Mount, inbox: Inbox, when: str, read: () -> Result<(), map.world.Changed>) needs { content.Reading, sys.process.Native } {
+    signs.parts_have_ended(read(), mount)
+    keep_marked(mount, inbox, when)
+    if signs.has_changed() { inbox.wake() }
+}
+/// Whoever asks while others are being read waits for none of them: his parts are read beside theirs. No part is asked for twice, so there are never more of these than parts.
+priv fn MapSigns.read_more(signs: MapSigns, mount: content.layers.Mount, inbox: Inbox, more: ([map.world.Step]) -> Result<(), map.world.Changed>) needs { content.Reading, sys.process.Native } {
+    let .Ok(steps) = move (try signs.more_parts.recv()) else { return }
+    sys.called.beside({ => signs.read_more(mount, inbox, more) }) { => signs.read_batch(mount, inbox, "behind parts on demand", { => more(steps) }) }
 }
 priv fn keep_marked(mount: content.layers.Mount, inbox: Inbox, when: str) needs { content.Reading, sys.process.Native } {
     let from = inbox.marks.begin()
