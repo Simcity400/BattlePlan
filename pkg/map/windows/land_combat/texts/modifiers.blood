@@ -6,7 +6,7 @@ pub struct Definitions {
     /// By number, rising.
     rows: Vec<record.tables.domains.politics.ModifierDefinitionRow>
     /// By name in small letters. None where the recording spells one name in two ways.
-    names: std.BTreeMap<Vec<u8>, Option<u32>>
+    names: Map<Vec<u8>, Option<u32>>
     /// Which additions to the game are switched on, as bits. None where the recording does not say.
     features: Option<u32>
     /// Why the definitions or their names are unavailable.
@@ -31,7 +31,7 @@ priv const SHOW_ZERO: u32 = 256
 /// texts_tests.blood has it whole.
 pub fn Definitions.listed(move rows: Vec<record.tables.domains.politics.ModifierDefinitionRow>, names: [(str, u32)]) -> Definitions {
     rows.sort_by_key { row => row.index }
-    let by_name: std.BTreeMap<Vec<u8>, Option<u32>> = std.BTreeMap.new()
+    let by_name: Map<Vec<u8>, Option<u32>> = Map.new()
     for (name, index) in names { by_name.insert(content.parser.lower(name), .Some(index)) }
     Definitions { rows, names: by_name, features: .Some(std.u32.MAX), gap: .None }
 }
@@ -39,8 +39,8 @@ pub fn Definitions.listed(move rows: Vec<record.tables.domains.politics.Modifier
 /// needs the complete dictionary as well, including any conflicting spellings.
 pub fn Definitions.read(frame: record.derive.Frame) -> Definitions {
     definitions_of(frame) catch {
-        content.Refused { why } => Definitions { rows: [], names: std.BTreeMap.new(), features: .None, gap: .Some(why) }
-        record.Invalid { why } => Definitions { rows: [], names: std.BTreeMap.new(), features: .None, gap: .Some(why) }
+        content.Refused { why } => Definitions { rows: [], names: Map.new(), features: .None, gap: .Some(why) }
+        record.Invalid { why } => Definitions { rows: [], names: Map.new(), features: .None, gap: .Some(why) }
     }
 }
 priv fn definitions_of(frame: record.derive.Frame) -> Definitions fails { content.Refused, record.Invalid } {
@@ -48,18 +48,18 @@ priv fn definitions_of(frame: record.derive.Frame) -> Definitions fails { conten
     let rows: Vec<record.tables.domains.politics.ModifierDefinitionRow> = frame.complete()?
     let features = recorded_features(frame)?
     let names = definition_names(frame, rows) catch {
-        content.Refused { why } => return Definitions { rows, names: std.BTreeMap.new(), features, gap: .Some(why) }
-        record.Invalid { why } => return Definitions { rows, names: std.BTreeMap.new(), features, gap: .Some(why) }
+        content.Refused { why } => return Definitions { rows, names: Map.new(), features, gap: .Some(why) }
+        record.Invalid { why } => return Definitions { rows, names: Map.new(), features, gap: .Some(why) }
     }
     Definitions { rows, names, features, gap: .None }
 }
-priv fn definition_names(frame: record.derive.Frame, rows: [record.tables.domains.politics.ModifierDefinitionRow]) -> std.BTreeMap<Vec<u8>, Option<u32>> fails { content.Refused, record.Invalid } {
+priv fn definition_names(frame: record.derive.Frame, rows: [record.tables.domains.politics.ModifierDefinitionRow]) -> Map<Vec<u8>, Option<u32>> fails { content.Refused, record.Invalid } {
     if !frame.is_complete(.LexicalTokens) { fail content.Refused { why: "the recorded lexical dictionary is incomplete" } }
     let literals = frame.loose_column(.LexicalTokens, "literal")?
     // Of several definitions with one name the last counts.
     let last: Map<u32, u32> = Map.new()
     for row in rows { if row.token != 0 { last.insert(row.token, std.num.max(last.get_cloned(row.token) ?? 0, row.index)) } }
-    let names: std.BTreeMap<Vec<u8>, Option<u32>> = std.BTreeMap.new()
+    let names: Map<Vec<u8>, Option<u32>> = Map.new()
     for row in rows {
         if row.token == 0 || last.get_cloned(row.token) != .Some(row.index) { continue }
         let .Some(place) = literals.find(row.token.to_u64()) else { fail content.Refused { why: "modifier definition ${row.index}'s token ${row.token} is not in the recorded lexical dictionary" } }
