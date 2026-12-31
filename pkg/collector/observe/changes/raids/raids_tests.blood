@@ -2,6 +2,23 @@ namespace collector.observe.changes.raids
 
 priv const ORIGIN: u64 = 0x10000
 
+test "how much room a country has at a base is told to the raids' air sites, and not to the bases, which look for themselves" {
+    let made = collector.observe.changes.Made.new()
+    made.put_32(0x60000, 7)
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let bases = collector.observe.changes.air_bases.AIR_BASES
+        let look = collector.observe.changes.begin([AIR_SITES, bases])
+        // The base, the room, and where the country's number lies.
+        for (country, touched) in [(0x60000u64, 7u64), (0x70000, collector.observe.changes.EVERY)] {
+            let call = collector.observe.changes.call_of(.SetCountryPoolCapacity, [ORIGIN, 50_000, country])
+            call.takes_words()
+            assert set_country_pool_capacity_before(mut call)
+            let since = look
+            assert collector.observe.changes.taken(bases, mut since).is_empty() && collector.observe.changes.taken(AIR_SITES, mut look) == [touched]
+        }
+        collector.observe.changes.end([AIR_SITES, bases])
+    }
+}
 test "an origin leads to its state, one without a state to none, and one that can't be read to all" {
     let made = collector.observe.changes.Made.new()
     made.put_64(ORIGIN + engine.parts.ResourceOrigin.STATE.offset, 0x30000)
