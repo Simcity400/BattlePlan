@@ -102,8 +102,8 @@ fn gun_joins(own: map.layers.counters.GunMember, first: map.layers.counters.GunM
 }
 
 /// Whether two countries' units may share a counter.
-fn owners_join(made: map.layers.counters.Made, first: u32, other: u32, by_country: bool) -> bool {
+fn owners_join(countries: Option<view map.layers.counters.Countries>, first: u32, other: u32, by_country: bool) -> bool {
     if first == other { return true }
     if by_country { return false }
-    if made.countries is .Some(countries) { countries.is_same_group(first, other) } else { false }
+    if countries is .Some(known) { known.is_same_group(first, other) } else { false }
 }
