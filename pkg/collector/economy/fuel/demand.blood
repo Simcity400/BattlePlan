@@ -2,7 +2,7 @@
 ///
 /// **Each country is a piece of its own,** the fleets are one, and so is the chain of command. In an ordinary hour the pass names those that differ, and only these are read. `told.blood` says whose rows that may change.
 ///
-/// **What is kept as in Rust:** the wings over a region share the sums of its weather.
+/// **What is kept as in Rust:** the wings over a region share the sums of its light. The sun moves in every hour, and with it all of these: so the regions are pieces of their own (`regions.blood`), and no country is read again for them.
 namespace collector.economy.fuel
 
 /// The countries at these places of the game's list, from the first up to the one before the second.
@@ -43,20 +43,26 @@ struct Demand {
     index: Index
     others: Others
     told: ToldDemand
+    regions: Regions
 }
 /// Whose demand may be another one than when it was told last. It stays until that is told.
 struct Others { is_all: bool, countries: Set<u32> }
 fn Others.everybody() -> Others { Others { is_all: true, countries: Set.new() } }
 
-fn Demand.new() -> Demand { Demand { picture: collector.raw.Picture.new("FuelDemandParts"), count: 0, asked: Asked.nothing(), index: Index.nothing(), others: Others.everybody(), told: ToldDemand.new() } }
+fn Demand.new() -> Demand { Demand { picture: collector.raw.Picture.new("FuelDemandParts"), count: 0, asked: Asked.nothing(), index: Index.nothing(), others: Others.everybody(), told: ToldDemand.new(), regions: Regions.new() } }
 fn Demand.forget(mut demand: Demand) {
     demand.count = 0
     demand.asked = Asked.nothing()
     demand.index = Index.nothing()
     demand.others = Others.everybody()
     demand.picture.forget()
+    demand.regions.forget()
 }
 fn Demand.capture(mut demand: Demand, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading, collector.workers.Crews } {
+    demand.capture_countries(game, mut withheld)
+    demand.regions.look(game, demand.asked, mut demand.others, mut withheld)
+}
+priv fn Demand.capture_countries(mut demand: Demand, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading, collector.workers.Crews } {
     let countries = try engine.country.CountryReader.new(game)
     let .Ok(reader) = countries else {
         demand.forget()
@@ -164,6 +170,7 @@ fn Demand.takes(mut demand: Demand, key: u64, move captured: Captured) {
     match move captured {
         .Country(.Ok(own)) => {
             for one in own.countries { let _ = demand.others.countries.insert(one.country) }
+            demand.regions.is_other = true
             let place = key - 1
             if place < demand.asked.countries.len() { demand.asked.countries[place] = move own } else { demand.asked.countries.push(move own) }
         }
@@ -373,7 +380,8 @@ priv fn push_sites(found: engine.fuel.FuelDemandCountries, own: engine.fuel.Fuel
         let wings: Vec<record.tables.domains.economy.FuelDemandWing> = []
         for wing in found.wings[site.wings.start..site.wings.start + site.wings.length] {
             let context: Option<u32> = .None
-            if wing.context is .Some(place) {
+            let (inputs, over) = found.inputs_of(wing)
+            if over is .Some(place) {
                 context = numbers.lookup(place)
                 if context.is_none() {
                     context = .Some(read.contexts.len().to_u32())
@@ -381,17 +389,17 @@ priv fn push_sites(found: engine.fuel.FuelDemandCountries, own: engine.fuel.Fuel
                     read.contexts.push(record.tables.domains.economy.FuelDemandContext { area: found.contexts[place].area, sums: found.contexts[place].sums })
                 }
             }
-            wings.push(wing_of(wing, context, found.names))
+            wings.push(wing_of(wing, move inputs, context, found.names))
         }
         read.sites.push(record.tables.domains.economy.FuelDemandSite {
             list: site.list, ordinal: site.ordinal, base: site.base, container_owner: site.container_owner, capacity_raw: site.capacity, demilitarized: site.demilitarized, wings, reason: words(site.reason)
         })
     }
 }
-priv fn wing_of(one: engine.fuel.FuelDemandWing, context: Option<u32>, names: [u8]) -> record.tables.domains.economy.FuelDemandWing {
+priv fn wing_of(one: engine.fuel.FuelDemandWing, move given: Result<game.values.fuel_demand.AirInputs, engine.memory.Refused>, context: Option<u32>, names: [u8]) -> record.tables.domains.economy.FuelDemandWing {
     let (name, name_reason) = name_of(one.name, names)
     let (owner, owner_reason) = known(one.owner)
-    let (inputs, reason) = known(one.inputs)
+    let (inputs, reason) = known(given)
     record.tables.domains.economy.FuelDemandWing {
         reference: one.reference, owner: if owner is .Some((country, _)) { .Some(country) } else { .None }, country_override: if owner is .Some((_, overridden)) { .Some(overridden) } else { .None }, owner_reason
         pool_ordinal: one.pool_ordinal, wing_ordinal: one.wing_ordinal, name, name_reason, inputs, context, reason

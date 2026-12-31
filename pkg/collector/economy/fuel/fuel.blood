@@ -47,6 +47,7 @@ pub fn Fuel.new() -> Fuel {
 pub fn Fuel.each_picture(mut fuel: Fuel, visit: (mut collector.raw.Picture) -> ()) {
     visit(mut fuel.stocks.picture)
     visit(mut fuel.demand.picture)
+    visit(mut fuel.demand.regions.picture)
 }
 
 /// The awards are added to the days of their countries in `tell`, even when every input stands. `stocks.blood` has the stocks, `told.blood` whose demand is told.

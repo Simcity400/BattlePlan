@@ -54,12 +54,13 @@ pub struct FuelDemandWing {
     pub pool_ordinal: u32
     pub wing_ordinal: u32
     pub name: Result<engine.memory.Span, engine.memory.Refused>
+    /// Without what its region gives, while that is only named (`FuelDemandCountries.inputs_of`).
     pub inputs: Result<game.values.fuel_demand.AirInputs, engine.memory.Refused>
     /// Which of the contexts its region has.
     pub context: Option<u64>
 }
 
-/// What all wings over a strategic region share: how the weather of its provinces adds up at each hour of the day.
+/// What all wings over a strategic region share: how the light over its provinces adds up at each hour of the day. As it is only named, everything behind `pointer` says nothing.
 @derive(Eq)
 pub struct FuelDemandContext {
     pub area: u32
@@ -158,12 +159,15 @@ priv fn owners_of(unit: u64) -> Option<[u32; 3]> needs { engine.memory.Game } {
     .Some([u32_in(bytes, 0), u32_in(bytes, 4), u32_in(bytes, 8)])
 }
 
-/// Reads the countries at the places `slots` of the game's list. Places without a country are left out.
+/// Reads the countries at the places `slots` of the game's list, with the light over their regions. Places without a country are left out.
 pub fn FuelDemandCountries.capture(state: u64, slots: [u32]) -> FuelDemandCountries needs { engine.memory.Game } fails { engine.memory.Refused } {
-    capture_slots(state, slots.len(), { i => slots[i] })?
+    let out = capture_slots(state, slots.len(), { i => slots[i] })?
+    out.read_light(state)
+    out
 }
 
-/// A worker's share of the roster. Read each slot before proceeding to the next one.
+/// A worker's share of the roster. Read each slot before proceeding to the next one. The regions are only named: many countries fly over the same ones, and their light is another one in every
+/// hour (`FuelDemandRegion`).
 pub fn FuelDemandCountries.capture_range(state: u64, first: u32, end: u32) -> FuelDemandCountries needs { engine.memory.Game } fails { engine.memory.Refused } {
     capture_slots(state, end.saturating_sub(first).to_u64(), { i => first + i.to_u32() })?
 }

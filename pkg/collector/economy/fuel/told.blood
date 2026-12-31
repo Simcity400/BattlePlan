@@ -17,11 +17,13 @@ fn Demand.lay(mut demand: Demand, stocks: [engine.fuel.CountryFuelStatusRow], is
     let is_whole = is_anew || demand.others.is_all || demand.asked.why.is_some() || had.len() != order.len()
     for i in 0..order.len() { if !is_whole && had[i].country != order[i].0 { is_whole = true } }
     let laid = LaidDemand { rows: [], covers: [], is_whole }
+    let contexts: Map<u64, engine.fuel.FuelDemandContext> = Map.new()
     if is_whole { had.clear() }
     for i in 0..order.len() {
         let (country, place) = order[i]
         let instance = stocks[place].country_instance
         if !is_whole && !demand.others.countries.contains(country) && had[i].instance == instance { continue }
+        demand.lights(country, mut contexts)
         let rest = take_parts(demand.asked.read_of(demand.index, country, instance), country, mut laid.rows)
         let told = ToldCountry { country, instance, rest: move rest }
         if is_whole { had.push(move told) } else {

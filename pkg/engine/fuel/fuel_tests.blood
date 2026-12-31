@@ -417,7 +417,9 @@ priv fn asked_by(made: engine.naval.Made, is_postern: bool) -> Asked fails { eng
         let out = FuelDemandCountries {}
         let context: Option<u64> = .None
         let inputs = try read_inputs(engine.naval.MADE_GAME, countries, engine.memory.Object { address: RAIDER }, mut registry, mut out, mut context)
-        Asked { inputs: move inputs, contexts: out.contexts.clone(), context }
+        out.wings.push(FuelDemandWing { reference: 0, owner: .Ok((0, 0)), pool_ordinal: 0, wing_ordinal: 0, name: .Ok(engine.memory.Span { start: 0, length: 0 }), inputs: move inputs, context })
+        out.read_light(engine.naval.MADE_GAME)
+        Asked { inputs: out.wings[0].inputs.clone(), contexts: out.contexts.clone(), context: out.wings[0].context }
     }
 }
 priv fn factor(raw: i64) -> game.values.fuel_demand.RequestedOperand { game.values.fuel_demand.RequestedOperand { raw: .Some(raw), present: true, effective: raw } }

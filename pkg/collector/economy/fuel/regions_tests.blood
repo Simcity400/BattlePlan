@@ -1,0 +1,92 @@
+namespace collector.economy.fuel
+
+priv const SKY: u64 = 0x50000
+priv const GRID: u64 = 0x60000
+/// Two regions, with provinces 1 and 2, and 3.
+priv const COAST: u64 = 0x51000
+priv const PLAIN: u64 = 0x52000
+priv const PROVINCES: u64 = 0x53000
+priv fn cell(province: u64, hour: u64, axis: u64) -> u64 { GRID + province * 0x330 + hour * 24 + axis * 8 }
+priv fn turn_sun(mut made: collector.observe.changes.Made, to: u64) { for axis in 0u64..3 { made.put_64(SKY + engine.world.WeatherManager.DAYLIGHT_DIRECTION.offset + axis * 8, 20_000 * (axis + 1) + to) } }
+priv fn sky() -> collector.observe.changes.Made {
+    let made = world(0)
+    made.put_64(GAME + engine.world.GameState.WEATHER_MANAGER.offset, SKY)
+    made.put_64(SKY, engine.world.WeatherManager.VTABLE_RVA.at)
+    made.put_64(SKY + engine.world.WeatherManager.PROVINCE_CLOCKS.offset, GRID)
+    turn_sun(mut made, 0)
+    for (place, value) in [(engine.parts.AirFuelDefines.CONTEXT_SUBTRACT_RVA, 1_000u64), (engine.parts.AirFuelDefines.CONTEXT_SCALE_RVA, 50_000), (engine.parts.AirFuelDefines.CONTEXT_THRESHOLD_RVA, 65_000)] { made.put_64(place.at, value) }
+    made.put_list(COAST + engine.world.StrategicRegion.PROVINCES.offset, 0x54000, [PROVINCES + 0x100, PROVINCES + 0x200])
+    made.put_list(PLAIN + engine.world.StrategicRegion.PROVINCES.offset, 0x54100, [PROVINCES + 0x300])
+    for number in 1u64..4 {
+        made.put_64(PROVINCES + number * 0x100, engine.world.Province.VTABLE_RVA.at)
+        made.put_32(PROVINCES + number * 0x100 + engine.world.Province.ID.offset, number.to_u32())
+        for hour in 0u64..24 { for axis in 0u64..3 { made.put_64(cell(number, hour, axis), number * 9_000 + hour * 700 + axis * 300) } }
+    }
+    made
+}
+/// A country with a wing over each of these regions.
+priv fn flying(slot: u32, country: u32, areas: [u64]) -> engine.fuel.FuelDemandCountries needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = engine.fuel.FuelDemandCountries.capture(GAME, [])?
+    own.countries = [engine.fuel.FuelDemandCountry { slot, country, instance: .None, divisions: engine.memory.Span { start: 0, length: 0 }, army_reason: .None, sites: engine.memory.Span { start: 0, length: 1 }, air_reason: .None }]
+    own.sites = [engine.fuel.FuelDemandSite { list: 0, ordinal: 0, base: 90, wings: engine.memory.Span { start: 0, length: areas.len() } }]
+    for i in 0..areas.len() {
+        own.contexts.push(engine.fuel.FuelDemandContext { area: (areas[i] >> 12).to_u32(), pointer: areas[i] })
+        own.wings.push(engine.fuel.FuelDemandWing { reference: 80 + i, owner: .Ok((country, 0)), pool_ordinal: 0, wing_ordinal: i.to_u32(), name: .Ok(engine.memory.Span { start: 0, length: 0 }), inputs: .Ok(game.values.fuel_demand.AirInputs.default()), context: .Some(i) })
+    }
+    own
+}
+/// An hour: who asks otherwise than before, and how many regions were read again. Everybody's light is what somebody would find who reads it all now.
+priv fn sunlit_hour(mut demand: Demand, move image: engine.memory.Image) -> (Vec<u32>, u64) needs { std.test.Asserts } fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        demand.regions.picture.compare_by_reading()
+        let withheld = collector.memory.Withheld.nothing()
+        demand.regions.look(GAME, demand.asked, mut demand.others, mut withheld)
+        let walked = demand.regions.picture.cost().walked
+        let others = demand.others.countries.items_view().to_vec()
+        others.sort()
+        let contexts: Map<u64, engine.fuel.FuelDemandContext> = Map.new()
+        for country in others { demand.lights(country, mut contexts) }
+        let light = try engine.fuel.FuelDemandLight.read(GAME)
+        for part in demand.asked.countries { for held in part.contexts { assert held == engine.fuel.FuelDemandRegion.read(GAME, held.pointer).context(held.area, held.pointer, light) } }
+        demand.others = Others { is_all: false, countries: Set.new() }
+        demand.regions.picture.settled()
+        (others, walked)
+    }
+}
+
+test "when the sun moves only the light is another one, and a region is read once for all who fly over it" {
+    let demand = Demand.new()
+    let made = sky()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        demand.asked.countries = [flying(1, 9, [COAST])?, flying(2, 3, [PLAIN, COAST])?, flying(3, 12, [])?, flying(4, 5, [PLAIN])?]
+        demand.index = demand.asked.index()
+    }
+    assert sunlit_hour(mut demand, made.image())? == ([3u32, 5, 9], 2u64)
+    assert sunlit_hour(mut demand, made.image())? == ([], 0u64)
+    for to in 1u64..4 {
+        turn_sun(mut made, to * 5_000)
+        assert sunlit_hour(mut demand, made.image())? == ([3u32, 5, 9], 0u64)
+    }
+    // One hour of province 3 is another one.
+    made.put_64(cell(3, 7, 1), 91_000)
+    assert sunlit_hour(mut demand, made.image())? == ([3u32, 5], 1u64)
+    let lit = demand.asked.countries[3].contexts[0]
+    assert lit.counts == [1; 24] && lit.thresholds == [65_000; 24] && lit.sums[7] != lit.sums[6]
+    let (inputs, over) = demand.asked.countries[3].inputs_of(demand.asked.countries[3].wings[0])
+    assert over == .Some(0) && inputs?.context_counts == [1; 24]
+    // Province 1 is none: whoever flies there has no light, and the others keep theirs.
+    made.put_64(PROVINCES + 0x100, 1)
+    assert sunlit_hour(mut demand, made.image())? == ([3u32, 9], 1u64)
+    let (refused, nowhere) = demand.asked.countries[0].inputs_of(demand.asked.countries[0].wings[0])
+    assert nowhere.is_none() && refused is .Err(why) && why.why == "fuel demand graph vtable mismatch"
+    made.put_64(PROVINCES + 0x100, engine.world.Province.VTABLE_RVA.at)
+    assert sunlit_hour(mut demand, made.image())? == ([3u32, 9], 1u64)
+    // Nobody flies over the plain any more.
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        demand.takes(2, .Country(.Ok(flying(2, 3, [COAST])?)))
+        demand.takes(4, .Country(.Ok(flying(4, 5, [])?)))
+    }
+    demand.index = demand.asked.index()
+    let _ = sunlit_hour(mut demand, made.image())?
+    assert demand.regions.picture.len() == 1 && demand.regions.wanted == [COAST]
+}

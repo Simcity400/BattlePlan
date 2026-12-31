@@ -143,12 +143,7 @@ priv fn read_inputs(state: u64, countries: engine.country.CountryReader, wing: e
     if area != 0 {
         check_class(area, engine.world.StrategicRegion.VTABLE_RVA, NO_TABLE)?
         row.area = .Some(asked(object<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.ID)?)
-        if row.period != ANY_TIME {
-            let place = context_of(state, area, mut out)?
-            context = .Some(place)
-            row.context_counts = out.contexts[place].counts
-            row.context_thresholds = out.contexts[place].thresholds
-        }
+        if row.period != ANY_TIME { context = .Some(context_of(area, mut out)?) }
     }
     row
 }
@@ -286,21 +281,50 @@ priv fn read_ace(ace: engine.memory.Object<engine.parts.Ace>, countries: engine.
     row.ace_country_modifier = country_fuel_modifier(owner.address, ACE_FACTOR)?
 }
 
-/// The place of a region's context. It is read when the first wing asks for it.
-priv fn context_of(state: u64, area: u64, mut out: FuelDemandCountries) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let known = out.context_of.lookup(area)
-    if known.is_none() {
-        let number: u32 = asked(object<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.ID)?
-        let row = FuelDemandContext { area: number, pointer: area }
-        let read = try read_context(state, object(area), mut row)
-        row.reason = reason_of(read)
-        let _ = out.context_of.insert(area, out.contexts.len())
-        out.contexts.push(move row)
-    }
-    let place = known ?? (out.contexts.len() - 1)
-    if out.contexts[place].reason is .Some(why) { return refused(why)? }
+/// The place of a region's context, which is only named here.
+priv fn context_of(area: u64, mut out: FuelDemandCountries) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if out.context_of.lookup(area) is .Some(known) { return known }
+    let number: u32 = asked(object<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.ID)?
+    let place = out.contexts.len()
+    let _ = out.context_of.insert(area, place)
+    out.contexts.push(FuelDemandContext { area: number, pointer: area })
     place
 }
+/// What a wing's use of fuel is worked out from, with what its region gives, and which context that is. A region that couldn't be read leaves the wing without both.
+pub fn FuelDemandCountries.inputs_of(own: FuelDemandCountries, wing: FuelDemandWing) -> (Result<game.values.fuel_demand.AirInputs, engine.memory.Refused>, Option<u64>) {
+    let .Some(place) = wing.context else { return (wing.inputs.clone(), .None) }
+    let context: view FuelDemandContext = own.contexts[place]
+    if context.reason is .Some(why) { return (.Err(engine.memory.Refused { why: why.clone() }), .None) }
+    let .Ok(inputs) = wing.inputs.clone() else { return (wing.inputs.clone(), wing.context) }
+    inputs.context_counts = context.counts
+    inputs.context_thresholds = context.thresholds
+    (.Ok(inputs), .Some(place))
+}
+fn FuelDemandCountries.read_light(mut own: FuelDemandCountries, state: u64) needs { engine.memory.Game } {
+    if own.contexts.is_empty() { return }
+    let light = try FuelDemandLight.read(state)
+    for i in 0..own.contexts.len() { own.contexts[i] = FuelDemandRegion.read(state, own.contexts[i].pointer).context(own.contexts[i].area, own.contexts[i].pointer, light) }
+    for i in 0..own.wings.len() {
+        let (inputs, context) = own.inputs_of(own.wings[i])
+        own.wings[i].inputs = move inputs
+        own.wings[i].context = context
+    }
+}
+
+/// A strategic region with the hours of its provinces: all that the light over it is worked out from but for the sun. None of that moves from hour to hour, and it is long.
+@derive(Eq)
+pub struct FuelDemandRegion {
+    priv count: i32 = 0
+    /// Of each province that was read its 24 hours, 24 bytes each.
+    priv hours: Vec<u8> = []
+    priv threshold: i64 = 0
+    /// Whether it came as far as to need the sun.
+    priv asks_light: bool = false
+    priv reason: Option<str> = .None
+}
+/// Where the sun stands, and how the game makes light of it.
+@derive(Copy, Eq)
+pub struct FuelDemandLight { priv direction: [i64; 3], priv subtract: i64, priv scale: i64 }
 
 priv const DAYLIGHT: engine.memory.Field<engine.world.WeatherManager, engine.memory.Place> = engine.memory.Field { offset: engine.world.WeatherManager.DAYLIGHT_DIRECTION.offset }
 priv const WEATHER_GRID: engine.memory.Field<engine.world.WeatherManager, u64> = engine.memory.Field { offset: engine.world.WeatherManager.PROVINCE_CLOCKS.offset }
@@ -309,20 +333,30 @@ priv const GRID_ROW: i64 = 0x22 * 0x18
 priv const GRID_HOURS_BYTES: u64 = 24 * 24
 priv const ONE: i64 = 100_000
 
-priv fn read_context(state: u64, area: engine.memory.Object<engine.world.StrategicRegion>, mut row: FuelDemandContext) needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn FuelDemandLight.read(state: u64) -> FuelDemandLight needs { engine.memory.Game } fails { engine.memory.Refused } {
     let manager = object<engine.world.WeatherManager>(asked(object<engine.world.GameState>(state), engine.world.GameState.WEATHER_MANAGER)?)
-    let count: i32 = asked(area, engine.world.StrategicRegion.PROVINCES_COUNT)?
-    row.counts = [count; 24]
-    if count > 0 {
+    let first: i64 = asked(manager, DAYLIGHT)?
+    let second: i64 = asked(manager, engine.memory.Field<engine.world.WeatherManager, i64> { offset: DAYLIGHT.offset + 8 })?
+    let third: i64 = asked(manager, engine.memory.Field<engine.world.WeatherManager, i64> { offset: DAYLIGHT.offset + 16 })?
+    let subtract: i64 = asked_global(engine.parts.AirFuelDefines.CONTEXT_SUBTRACT_RVA)?
+    FuelDemandLight { direction: [first, second, third], subtract, scale: asked_global(engine.parts.AirFuelDefines.CONTEXT_SCALE_RVA)? }
+}
+/// The region at `area`.
+pub fn FuelDemandRegion.read(state: u64, area: u64) -> FuelDemandRegion needs { engine.memory.Game } {
+    let own = FuelDemandRegion {}
+    let read = try own.fill(state, object(area))
+    own.reason = reason_of(read)
+    own
+}
+priv fn FuelDemandRegion.fill(mut own: FuelDemandRegion, state: u64, area: engine.memory.Object<engine.world.StrategicRegion>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = object<engine.world.WeatherManager>(asked(object<engine.world.GameState>(state), engine.world.GameState.WEATHER_MANAGER)?)
+    own.count = asked(area, engine.world.StrategicRegion.PROVINCES_COUNT)?
+    if own.count > 0 {
         check_class(manager.address, engine.world.WeatherManager.VTABLE_RVA, NO_TABLE)?
         let provinces = asked_list(area, engine.world.StrategicRegion.PROVINCES, 8)?
-        if provinces.count != count.to_u32() { return refused("fuel demand context province count changed within read")? }
+        if provinces.count != own.count.to_u32() { return refused("fuel demand context province count changed within read")? }
         let grid: u64 = asked(manager, WEATHER_GRID)?
-        let first: i64 = asked(manager, DAYLIGHT)?
-        let second: i64 = asked(manager, engine.memory.Field<engine.world.WeatherManager, i64> { offset: DAYLIGHT.offset + 8 })?
-        let third: i64 = asked(manager, engine.memory.Field<engine.world.WeatherManager, i64> { offset: DAYLIGHT.offset + 16 })?
-        let subtract: i64 = asked_global(engine.parts.AirFuelDefines.CONTEXT_SUBTRACT_RVA)?
-        let light = Light { direction: [first, second, third], subtract, scale: asked_global(engine.parts.AirFuelDefines.CONTEXT_SCALE_RVA)? }
+        own.asks_light = true
         engine.raids.whole_pointers(provinces, "fuel demand array element unreadable") { _, pointer =>
             if pointer == 0 { return refused("fuel demand element pointer null")? }
             check_class(pointer, engine.world.Province.VTABLE_RVA, NO_TABLE)?
@@ -330,18 +364,30 @@ priv fn read_context(state: u64, area: engine.memory.Object<engine.world.Strateg
             let at = indexed(grid, number.to_i32().to_i64() * GRID_ROW, "fuel demand weather address overflow")?
             let hours: [u8; 576] = [0; 576]
             if !engine.memory.read_bytes(at, mut hours) { return refused(NO_OPERAND)? }
-            for hour in 0u64..24 { row.sums[hour] = row.sums[hour].wrapping_add(light.strength(hours[hour * 24..(hour + 1) * 24])) }
+            own.hours.push_bytes(hours)
         }?
     }
-    row.thresholds = [asked_global(engine.parts.AirFuelDefines.CONTEXT_THRESHOLD_RVA)?; 24]
+    own.threshold = asked_global(engine.parts.AirFuelDefines.CONTEXT_THRESHOLD_RVA)?
+}
+/// What the region gives its wings under this sun. **Cost:** 24 sums over its provinces, so once for all who fly there.
+pub fn FuelDemandRegion.context(own: FuelDemandRegion, area: u32, pointer: u64, light: Result<FuelDemandLight, engine.memory.Refused>) -> FuelDemandContext {
+    let context = FuelDemandContext { area, pointer, counts: [own.count; 24], reason: own.reason.clone() }
+    if own.asks_light {
+        match light {
+            .Ok(sun) => for province in 0..own.hours.len() / GRID_HOURS_BYTES {
+                let from = province * GRID_HOURS_BYTES
+                for hour in 0u64..24 { context.sums[hour] = context.sums[hour].wrapping_add(sun.strength(own.hours[from + hour * 24..from + (hour + 1) * 24])) }
+            }
+            .Err(refusal) => context.reason = .Some(refusal.why.clone())
+        }
+    }
+    if context.reason.is_none() { context.thresholds = [own.threshold; 24] }
+    context
 }
 
-/// How the game turns the direction of the sun over a province into light.
-@derive(Copy)
-priv struct Light { direction: [i64; 3], subtract: i64, scale: i64 }
-/// From 0 for night to `ONE`. The game's own products wrap.
+/// How the game turns the direction of the sun over a province into light: from 0 for night to `ONE`. The game's own products wrap.
 @overflow(wrap)
-priv fn Light.strength(light: Light, cell: [u8]) -> i64 {
+priv fn FuelDemandLight.strength(light: FuelDemandLight, cell: [u8]) -> i64 {
     let facing = light.direction[0] * i64_in(cell, 0) / ONE + light.direction[2] * i64_in(cell, 16) / ONE + light.direction[1] * i64_in(cell, 8) / ONE
     std.num.clamp((facing - light.subtract) * light.scale / ONE, 0, ONE)
 }

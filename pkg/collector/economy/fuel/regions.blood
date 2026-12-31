@@ -1,0 +1,78 @@
+/// The regions over which wings fly by day or by night, each once however many countries fly there: 24 hours of every province in it, and one sun for all.
+///
+/// While the game waits a region is compared like every piece, and the sun is read. What they come to for the wings is added up behind the gate (`Demand.lights`), for those whose demand is told.
+namespace collector.economy.fuel
+
+struct Regions {
+    picture: collector.raw.Picture
+    /// By their addresses, those that somebody names.
+    priv known: Map<u64, engine.fuel.FuelDemandRegion>
+    priv light: Result<engine.fuel.FuelDemandLight, engine.memory.Refused>
+    /// The countries may name others than those in `wanted`, which rise.
+    is_other: bool
+    priv wanted: Vec<u64>
+}
+priv const NO_SUN: str = "no wing has asked for the sun"
+fn Regions.new() -> Regions { Regions { picture: collector.raw.Picture.new("FuelDemandParts"), known: Map.new(), light: .Err(engine.memory.Refused { why: NO_SUN }), is_other: true, wanted: [] } }
+fn Regions.forget(mut regions: Regions) {
+    regions.picture.forget()
+    regions.known.clear()
+    regions.light = .Err(engine.memory.Refused { why: NO_SUN })
+    regions.is_other = true
+    regions.wanted.clear()
+}
+
+/// Behind the countries of the hour. **Cost:** a look at each region that is as it was, and five numbers for the sun.
+fn Regions.look(mut regions: Regions, game: u64, asked: Asked, mut others: Others, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    if regions.is_other {
+        regions.is_other = false
+        regions.wanted.clear()
+        for part in asked.countries { for context in part.contexts { regions.wanted.push(context.pointer) } }
+        regions.wanted.sort()
+        regions.wanted.dedup()
+        for area in regions.known.keys() { if regions.wanted.partition_point({ one => one < area }) == regions.wanted.partition_point({ one => one <= area }) { let _ = regions.known.remove(area) } }
+    }
+    if regions.wanted.is_empty() { return }
+    let light = withheld.reading(.CountryFuel, { => try engine.fuel.FuelDemandLight.read(game) })
+    // Under another sun everybody's light is another.
+    let is_everywhere = light != regions.light
+    regions.light = move light
+    let changed: Set<u64> = Set.new()
+    for i in 0..regions.wanted.len() {
+        let area = regions.wanted[i]
+        let read: Option<engine.fuel.FuelDemandRegion> = .None
+        let _ = regions.picture.piece(area) { mut log =>
+            let (found, reads) = provide { engine.memory.Memory.Noting() } {
+                let found = withheld.reading(.CountryFuel, { => engine.fuel.FuelDemandRegion.read(game, area) })
+                (move found, collector.raw.Noted.taken())
+            }
+            log.add(reads)
+            read = .Some(move found)
+        }
+        let .Some(now) = move read else { continue }
+        if regions.known.get_view(area) is .Some(before) && before == now { continue }
+        let _ = changed.insert(area)
+        let _ = regions.known.put(area, now)
+    }
+    if !is_everywhere && changed.is_empty() { return }
+    for part in asked.countries { if part.contexts.any({ context => is_everywhere || changed.contains(context.pointer) }) { for own in part.countries { let _ = others.countries.insert(own.country) } } }
+}
+
+priv fn Regions.over(regions: Regions, area: u32, pointer: u64) -> Option<engine.fuel.FuelDemandContext> { if regions.known.get_view(pointer) is .Some(own) { .Some(own.context(area, pointer, regions.light)) } else { .None } }
+
+/// Gives a country the light of this hour over the regions that it names. `contexts`: what was added up for others in this hour.
+fn Demand.lights(mut demand: Demand, country: u32, mut contexts: Map<u64, engine.fuel.FuelDemandContext>) {
+    let places = of(demand.index.countries, country)
+    if places.is_empty() { return }
+    let (_, (part, _)) = places[0]
+    for i in 0..demand.asked.countries[part].contexts.len() {
+        let (area, pointer) = (demand.asked.countries[part].contexts[i].area, demand.asked.countries[part].contexts[i].pointer)
+        let lit = contexts.get_cloned(pointer)
+        if lit.is_none() {
+            let .Some(made) = demand.regions.over(area, pointer) else { continue }
+            let _ = contexts.insert(pointer, made.clone())
+            lit = .Some(move made)
+        }
+        if move lit is .Some(context) { demand.asked.countries[part].contexts[i] = move context }
+    }
+}
