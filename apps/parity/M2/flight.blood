@@ -166,9 +166,11 @@ priv fn farthest_block(a: Vec<u8>, b: Vec<u8>, size: [u32; 2]) -> (u64, u64) {
     } }
     (most, more)
 }
-/// With `turns` each height above the fog is gone through four times, by turns with land looked up by its place and as ever: the camera stands until the light of the day does, and then is pulled along. With `plays` time goes on meanwhile, with `only HEIGHT` it is that height alone.
+/// With `turns` each height above the fog is gone through four times, by turns with land looked up by its place and as ever: the camera stands until the light of the day does, and then is pulled along. With `stills` fog and water stand, as with reduced motion. With `plays` time goes on meanwhile, with `only HEIGHT` it is that height alone.
 priv fn legs_by_turns(place: [f32; 2], plays: bool, only: Option<f64>) -> Vec<Leg> {
     let (legs, word): (Vec<Leg>, str) = ([], if plays { "plays" } else { "stands" })
+    // Behind an opening the card colours the rest of the map, 2 ms a picture on a weak one, for some 700 pictures: over before the first turn, or one side would pay for it.
+    legs.push(Leg { name: "to come to rest", doing: .Goes(place, if only is .Some(own) { own.to_f32() } else { 700.0f32 }), pictures: 900 })
     for (height, name) in BILLED {
         if only is .Some(own) && own != height.to_f64() || only is .None && height < 500.0f32 { continue }
         legs.push(Leg { name: "to $name", doing: .Goes(place, height), pictures: 60 })
@@ -176,6 +178,7 @@ priv fn legs_by_turns(place: [f32; 2], plays: bool, only: Option<f64>) -> Vec<Le
             let way = if turn % 2 == 0 { "by place" } else { "as ever" }
             legs.push(Leg { name: "$word $name $way", doing: .Rests, pictures: 110 })
             legs.push(Leg { name: "${if plays { "plays, pulled" } else { "pans" }} $name $way", doing: .Drags([if turn < 2 { -9.37f32 } else { 9.37f32 }, 3.41f32]), pictures: 44 })
+            legs.push(Leg { name: "${if plays { "plays, stops" } else { "stops" }} $name $way", doing: .Rests, pictures: 40 })
         }
     }
     legs
@@ -801,7 +804,7 @@ fn picture(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, mut
     let (hour, fraction) = course.hour(of)
     let is_paced = !log.paced.is_empty() && course.is_held && course.drags
     if is_paced { wait_for_hour(given, source, hour, mut view_, beside, mut log)? }
-    let turn = map.view.ViewTurn { hour, fraction, seek: course.leapt, pace: if course.drags { .Jumps } else if course.plays { .Runs(course.speed) } else { .Stands }, clocks: map.view.Clocks { ambient: course.clock, gliding: course.clock }, camera: course.camera, target: course.motion.target(), options: course.options, marked: course.marked(of.marked), interface: true }
+    let turn = map.view.ViewTurn { hour, fraction, seek: course.leapt, pace: if course.drags { .Jumps } else if course.plays { .Runs(course.speed) } else { .Stands }, clocks: map.view.Clocks { ambient: if bench.says("stills") { 1.0f32 } else { course.clock }, gliding: course.clock }, camera: course.camera, target: course.motion.target(), options: course.options, marked: course.marked(of.marked), interface: true }
     let is_measured = bench.says("parts")
     log.laps.begin(is_measured)
     view_.laps.begin(is_measured)

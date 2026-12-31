@@ -11,3 +11,13 @@ test "what follows on the light runs over kept land as it stands in the shader, 
         assert apart(other) is .None && together(other) is .None
     }
 }
+
+test "a camera that moves near the ground sees kept land where it lies open, and everything else as the shader has it" {
+    let text = "$MAIN\n{\nfloat3 diffuse = 1.0f;\n$SHADE\nfloat3 vOut = diffuse * fShadowTerm;\n$MIXES\nvOut = ApplyFOW( vOut );\n$TELLS\nreturn float4( vOut, 0.0f );\n}\n"
+    let both = together_by_place(text, "float2 bpTexel = 0.0f;\n") ?? ""
+    let near = std.text.split(both, "if ( bpMost < bpSides.x )")
+    assert near.len() == 2 && both.ends_with(text[MAIN.len() + 3..])
+    // The way that looks up has the shader's own end, and leaves with it.
+    assert std.text.contains(both, "* ( 1.0f - fShadowTerm );\n\nvOut = ApplyFOW( vOut );\n\nreturn float4( vOut, 0.0f );\n}\n\nfloat3 diffuse")
+    assert together_by_place(std.text.replace(text, MIXES, ""), "") is .None
+}
