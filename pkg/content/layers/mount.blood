@@ -158,14 +158,15 @@ pub fn Mount.content_digest(mount: Mount) -> Option<[u8; 32]> {
     }
     .Some(std.crypto.sha256(all))
 }
-/// By what the files of a recording are known from others: two mounts with the same one give everybody the same, for as long as nobody has met a changed file.
+/// By what the files of a recording are known from others: two mounts with the same one give everybody the same, for as long as nobody has met a changed file. `seen`: what lay on the disk when it was mounted. The recording alone doesn't
+/// say it: a mod may be another one today, or be put right between two openings.
 @derive(Eq)
-pub struct FilesKey { priv identity: Identity, priv packs: Vec<[u8; 32]>, priv game_dir: str, priv user_dir: str, priv shown: Vec<content.layers.visual.Choice> }
+pub struct FilesKey { priv identity: Identity, priv packs: Vec<[u8; 32]>, priv game_dir: str, priv user_dir: str, priv shown: Vec<content.layers.visual.Choice>, priv seen: [u8; 32] }
 /// None: this is no recording's content, or some of it has changed since.
-pub fn Mount.files_key(mount: Mount) -> Option<FilesKey> {
+pub fn Mount.files_key(mount: Mount) -> Option<FilesKey> needs { std.sys.Fs } {
     let .Some(own) = mount.recording else { return .None }
     if mount.has_changed() { return .None }
-    .Some(FilesKey { identity: own.identity.clone(), packs: [pack.fingerprint for pack in mount.packs], game_dir: own.options.game_dir.clone(), user_dir: own.options.user_dir.clone(), shown: own.options.window_mods.clone() })
+    .Some(FilesKey { identity: own.identity.clone(), packs: [pack.fingerprint for pack in mount.packs], game_dir: own.options.game_dir.clone(), user_dir: own.options.user_dir.clone(), shown: own.options.window_mods.clone(), seen: mount.looked_at()? })
 }
 /// What has to match for two mounts to give the same files. The flag keeps reporting changes discovered after the drawings were made.
 pub linear struct FileSource {

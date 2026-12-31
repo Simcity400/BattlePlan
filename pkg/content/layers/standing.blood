@@ -194,6 +194,38 @@ priv fn still(path: str, witness: Witness, doubted: Set<str>) -> bool needs { co
     now == witness
 }
 
+/// A digest of all that the mount's layers were on the disk: where they lie, which files they have, and the size, the number and the dates of each. Whoever finds it the same has the same files before him, compared or not, and so the
+/// comparison says the same of them. None where the stamp of a file is not to be believed.
+fn Mount.looked_at(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    if mount.standing.held.with({ held => !held.doubted.is_empty() || !held.seen.doubted.is_empty() }) { return .None }
+    let all = std.bytes.Bytes.new()
+    for layer in mount.layers {
+        let path = layer.path()
+        for word in [layer.id, path, layer.withheld ?? "", layer.art_unmounted ?? ""] { push_word(mut all, word) }
+        if layer.inventory.stamp is .Some(archive) { push_words(mut all, archive) }
+        for folder in layer.inventory.folders {
+            push_word(mut all, folder.path)
+            all.push_bytes(folder.names)
+            all.push_bytes(folder.stamps)
+        }
+        // The folder tells nothing sure of a file that has several names, or that a link leads to.
+        let asked = layer.inventory.several.clone()
+        for at in 0..layer.inventory.count() { if layer.inventory.member(at).link { asked.push(at) } }
+        for at in asked {
+            let .Ok(name) = (try text_of(layer.inventory.path(at))) else { return .None }
+            let .Ok(stamp) = (try stamp_of(joined(path, name))) else { return .None }
+            push_words(mut all, stamp)
+        }
+    }
+    for why in [mount.names_withheld ?? "", mount.names_of_today ?? ""] { push_word(mut all, why) }
+    .Some(std.hash.blake3(all))
+}
+priv fn push_word(mut all: std.bytes.Bytes, word: str) {
+    all.push_u64_le(word.len())
+    all.push_bytes(std.bytes.of_str(word))
+}
+priv fn push_words(mut all: std.bytes.Bytes, stamp: FileStamp) { for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { all.push_u64_le(word) } }
+
 priv fn names_in(entries: sys.files.Listing) -> [u8; 32] {
     let all = std.bytes.Bytes.with_capacity(entries.len() * 40)
     for at in 0..entries.len() {

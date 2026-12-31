@@ -77,6 +77,44 @@ test "what one campaign has read of the game's files the next one with the same 
         assert is_third && of_third == 2 && of_other < 2
     }
 }
+/// What the texts call it.
+priv fn word_in(own: Content, key: str) -> str { own.parts.look(.Texts) { piece => match piece { .Texts(held) => held.view().get(key) ?? "none", _ => "not read" } } }
+/// Opens a campaign with the files as they are now, reads its texts and gives the word. `meanwhile`: what is done while it is open.
+priv fn word_of(root: str, identity: record.identity.Identity, bytes: Vec<u8>, shelf: Shelf, compares_later: bool, meanwhile: () -> str) -> (str, str) needs { Reading } fails { content.Failure } {
+    let files = opened(root, identity, bytes, shelf, compares_later)?
+    let own = Content.nothing(files)
+    let read = try own.read(files, [.Texts], content.layers.Stop.new())
+    let word = if read is .Ok(_) { word_in(own, "ONE") } else { "refused" }
+    let other = meanwhile()
+    own.close()
+    files.close()
+    (word, other)
+}
+test "a mod or a game that is put right between two openings gives the second campaign its own words" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-shelf")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let texts = "$root/game/localisation/english/one_l_english.yml"
+        put("$root/game/hoi4.exe", "exe")?
+        put("$root/game/common/defines/00_defines.lua", "NDefines = { NGame = { START_DATE = \"1936.1.1.12\" } }\n")?
+        put(texts, "\u{feff}l_english:\n ONE: \"One\"\n")?
+        put("$root/game/dlc/readme.txt", "")?
+        put("$root/user/settings.txt", "language=\"l_english\"\n")?
+        put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        let (identity, bytes) = recorded(root)?
+        for compares_later in [false, true] {
+            let shelf = Shelf.new()
+            let other = try put(texts, "\u{feff}l_english:\n ONE: \"Two\"\n")
+            let told = try word_of(root, identity, bytes, shelf, compares_later, { =>
+                if (try put(texts, "\u{feff}l_english:\n ONE: \"One\"\n")) is .Err(_) { return "not written" }
+                match (try word_of(root, identity, bytes, shelf, compares_later, { => "" })) { .Ok(own) => own.0, .Err(why) => why.why.clone() }
+            })
+            shelf.close()
+            assert other.is_ok() && told is .Ok(words) && words.0 != "One" && words.1 == "One"
+        }
+    }
+}
 priv fn is_nothing(move held: Option<HeldPart>) -> bool {
     match move held {
         .Some(own) => { own.close(); false }

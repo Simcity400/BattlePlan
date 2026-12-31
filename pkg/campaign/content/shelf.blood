@@ -36,7 +36,7 @@ priv fn SetPart.close(move one: SetPart) {
 }
 
 /// From now on what is read of these files is shared with all others that are the same. Files of which nothing may be told share nothing.
-pub fn Files.share_with(mut files: Files, shelf: Shelf) {
+pub fn Files.share_with(mut files: Files, shelf: Shelf) needs { Reading } {
     if files.refused is .Some(_) || files.mounts.is_empty() || !files.set.is_empty() { return }
     let .Some(of) = files.mounts[0].files_key() else { return }
     files.set.push_linear(shelf.sets.with { mut sets => join(mut sets, of) })
