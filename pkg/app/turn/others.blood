@@ -259,6 +259,9 @@ priv fn App.newer_other(a: App, own: OtherHours, lets_go: bool) -> Option<NewerA
 /// Reads it, on the task that reads the steps of the shown campaign too.
 fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, inbox: Inbox) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
     let HoursDue { whose, step } = move due
+    let what = match step { .Newer(_) => "hours of another campaign: a newer save", .Hold(_) => "hours of another campaign: a step", .Past(_) => "hours of another campaign: what the hours before tell" }
+    let from = inbox.marks.begin()
+    defer inbox.marks.end(from, { => what.clone() })
     for own in others {
         if whose != .Some(own.key.role) { continue }
         match move step {

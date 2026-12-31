@@ -554,6 +554,22 @@ fn LiveMap.why_not_whole(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
     waiting
 }
 
+/// The first answer that a map waits for which isn't whole, for whoever has waited in vain.
+pub fn LiveMap.awaited(own: LiveMap) -> str {
+    if own.under_way.is_empty() { return "nothing that it has asked for" }
+    match own.under_way[0].asked {
+        .Click | .Raid => "what was clicked"
+        .Card | .Pointer => "what the pointer is over"
+        .Window(_) => "its open window"
+        .Names => "names"
+        .NextHour => "its hour"
+        .Scripts => "what the campaign's scripts say"
+        .Models => "models"
+        .Passes => "shaders"
+        .Shape => "its new size"
+        .Sprites | .Cursors => "pictures"
+    }
+}
 /// The report for agents.
 fn LiveMap.report_all(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> map.report.MapReport needs { sys.maths.C } {
     let view_: view map.view.View = own.view_[0]
