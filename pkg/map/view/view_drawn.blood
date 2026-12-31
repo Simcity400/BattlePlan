@@ -356,6 +356,7 @@ priv fn View.find_land(mut view_: View, sight: Sight, now: PictureNow, parts: ma
     let stands = view_.passes.ground[0].land_stands(view_.constants, seen)
     let is_moving = view_.land_rest.camera != .Some((sight.camera, sight.size))
     key.land = view_.land_rest.step(sight.camera, sight.size, stands)
+    if key.land != .Drawn { view_.passes.ground[0].needs_no_rest() }
     key.colour_pieces = view_.passes.ground[0].colour_pieces()
     if !is_moving { key.lies_over = view_.passes.ground[0].lies_over().to_bits() }
     if key.land == .Drawn {
