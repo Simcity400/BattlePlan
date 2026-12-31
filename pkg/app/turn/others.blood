@@ -159,8 +159,9 @@ fn App.lacks_room_beside(a: App) -> bool needs { sys.process.Native } {
     for own in a.own.maps.others { if own.state is .Asked | .There { count += 1 } }
     count > 0 && !sys.process.memory_fits(if a.is_playing() || a.own.maps.has_played_beside { map.view.ROOM_BESIDE } else { A_PLAY + A_PLAY_BESIDE * count })
 }
-/// What the hours leave free while there are others. More than that at which the others go: the filling alone would bring the memory to that border otherwise, and the first hours made in play over it, so that their maps went in the middle of a play.
-const ROOM_WITH_OTHERS: u64 = map.view.ROOM_BESIDE + (100 << 20)
+/// What the hours leave free while there are others: more than that at which the others go, or the filling alone would bring the memory to that border and their maps would go in the middle of a play. Behind the filling a play still takes 70 to 90 MB within half a minute, up to 70
+/// of them at once.
+const ROOM_WITH_OTHERS: u64 = map.view.ROOM_BESIDE + (200 << 20)
 priv fn App.has_room_for_one_more(a: App) -> bool needs { sys.process.Native } {
     let count = 1u64
     for own in a.own.maps.others { if own.state is .Asked | .There { count += 1 } }
