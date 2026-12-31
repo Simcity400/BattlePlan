@@ -24,7 +24,9 @@ pub fn read_indexed_image(layers: content.layers.Layers, path: str) -> content.i
     content.image.decode_indexed_bmp(bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
 }
 /// The slopes of the land. The game takes them as one plain picture and nothing else.
-pub fn read_world_normal(layers: content.layers.Layers, decode: content.image.Decode) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {
+pub fn read_world_normal(layers: content.layers.Layers, decode: content.image.Decode) -> content.image.Rgba needs { content.Reading } fails { content.Failure } { read_world_normal_told(layers, decode)?.0 }
+/// With the file that it was made of.
+pub fn read_world_normal_told(layers: content.layers.Layers, decode: content.image.Decode) -> (content.image.Rgba, content.layers.State) needs { content.Reading } fails { content.Failure } {
     match move content.layers.textures.texture(layers, "map/world_normal.bmp", decode, .None)? {
         .Err(refused) => fail content.Failure.content("map/world_normal.bmp ${refused.why()}")
         .Ok(texture) => {
@@ -33,8 +35,9 @@ pub fn read_world_normal(layers: content.layers.Layers, decode: content.image.De
                 fail content.Failure.content("${texture.path} is a ${format_name(texture.image.format)} texture of ${texture.image.faces} faces and $levels levels, which the map's HeightNormal upload does not take")
             }
             let (width, height) = (texture.image.width, texture.image.height)
+            let from = layers.made_of(texture.path)
             let content.layers.textures.Texture { image, .. } = move texture
-            content.image.Rgba { width, height, pixels: image.into_base() }
+            (content.image.Rgba { width, height, pixels: image.into_base() }, from)
         }
     }
 }
