@@ -79,8 +79,8 @@ priv fn Stage.finish(stage: Stage, basis: map.world.Basis, words: StillWords, lo
     for one in move arrived {
         // One that the card did not take is asked for again behind the exchange.
         parts.arrive(mut card, move one) catch {
-            content.Failure { .. } => {}
-            wgpu.CardFault { .. } => {}
+            content.Failure { why, .. } => stage.inbox.marks.at({ => "a part comes behind the exchange: $why" })
+            wgpu.CardFault { why, .. } => stage.inbox.marks.at({ => "a part comes behind the exchange: $why" })
         }
     }
     let live = Vec.new_linear<LiveThere>()
