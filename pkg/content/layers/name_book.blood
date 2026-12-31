@@ -12,6 +12,26 @@ priv const NAMES_HEAD: u64 = 64
 /// Half of a file's digest: enough to tell a file from every other one.
 fn half_of(digest: [u8; 32]) -> (u64, u64) { (std.bytes.load_u64_le(digest, 0), std.bytes.load_u64_le(digest, 8)) }
 
+/// A location recorded by line has no key to compare. Even a comment at the
+/// head of the file can move another definition onto that line.
+pub fn Layers.script_by_line(layers: Layers, request: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(request)?
+    if (try layers.mount.as_recorded()).is_ok() { return bytes }
+    let .Some(path) = sanitize(request) else { fail content.Failure.invalid("invalid script path") }
+    let reason = "the line in ${display(path)} cannot be verified against the recording"
+    if !layers.mount.is_compared() || layers.definition_gap() is .Some(_) { fail content.Failure.invalid(reason) }
+    let sources = layers.name_sources(.Scripts)
+    for file in sources.files {
+        if !content.parser.same_word(path, file.path) { continue }
+        if sources.missing is .Some(other) && other.0 >= file.layer { break }
+        let layer: view Layer = layers.layer(file.layer)
+        if (layer.differs() || file.withheld is .Some(_)) && layer.prior is .None { break }
+        if file.digest == half_of(std.crypto.sha256(bytes)) { return bytes }
+        break
+    }
+    fail content.Failure.invalid(reason)
+}
+
 /// The files of a layer as it was then. An index of form 4 was read whole; of a newer one `book` is its file.
 struct NameBook { book: str = "", files: Vec<BookedFile> = [] }
 struct BookedFile { path: Vec<u8>, digest: (u64, u64), sum: u64 = 0, names: BookedNames }

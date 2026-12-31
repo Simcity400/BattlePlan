@@ -28,6 +28,8 @@ test "after an update only names whose definitions are still the campaign's are 
         lay_file("$game/localisation/english/game_l_english.yml", words("GER: \"Germany\"\n helm: \"Generic helmet\""))?
         lay_file("$game/common/characters/game.txt", "characters = { of_game = { name = OF_GAME } twice = { name = \"First Of Two\" } }")?
         lay_file("$game/common/units/a.txt", "sub_units = { infantry = { sprite = a } }")?
+        lay_file("$game/common/ideas/a.txt", "ideas = { people = { minister = { } named = { name = known_name } } }")?
+        lay_file("$first/common/idea_tags/a.txt", "idea_categories = { services = { slot = people type = national_spirit } }")?
         lay_file("$user/settings.txt", "language=\"l_english\"\n")?
         lay_file("$user/dlc_load.json", "{\"enabled_mods\":[\"mod/111.mod\",\"mod/222.mod\"],\"disabled_dlcs\":[]}")?
         for (id, place) in [("111", first.clone()), ("222", second.clone())] {
@@ -55,6 +57,7 @@ test "after an update only names whose definitions are still the campaign's are 
         let stop = content.layers.Stop.new()
         for step in ["recorded", "updated", "again", "unseen", "removed", "removed unseen", "without the game", "empty installation"] {
             if step == "updated" {
+                lay_file("$first/common/idea_tags/a.txt", "idea_categories = { services = { slot = people type = law } }")?
                 lay_file("$first/localisation/english/replace/a_l_english.yml", words("GER_gun: \"New rifle\""))?
                 lay_file("$first/common/characters/of_mod.txt", "characters = { made_one = { name = \"Wrong Adviser\" } }")?
                 lay_file("$first/common/characters/new.txt", "characters = { made_three = { name = \"New Adviser\" } }")?
@@ -76,6 +79,17 @@ test "after an update only names whose definitions are still the campaign's are 
             let own = Content.nothing(files)
             defer own.close()
             own.read(files, [.Texts], stop)?
+            if step is "recorded" | "updated" | "again" {
+                let layers = files.layers()?
+                let (ideas, advisors) = content.politics.ideas.kept(layers, content.script.sample_names(), .Ok([]), [])?
+                let politics = Politics { ideas: ideas.to_static_lookup(), advisors, names: .Ok(content.politics.names.read(layers)?) }
+                own.parts.put(HeldPart { part: .Ideas, piece: std.sync.Shared.new(Piece.Ideas(Box.new(politics))) })
+                let query = facts.rules.IdeaQuery { token: "minister", tag: "GER", slot: 1, original_or_own_tag: "GER", cosmetic_tag: "", name_tag: "", civil_war: .Some(false) }
+                let name = try own.idea_name(query)
+                assert own.idea_name(facts.rules.IdeaQuery { token: "named", ..query })? == .Some(.Key("known_name"))
+                if step == "recorded" { assert name == .Ok(.Some(.Key("minister"))) }
+                else { assert name is .Err(refused) && refused.why.contains("idea_tags") }
+            }
             if step is "updated" | "again" {
                 let counts = own.withheld_counts()
                 assert counts.contains("definitions") && counts.contains("2 texts")

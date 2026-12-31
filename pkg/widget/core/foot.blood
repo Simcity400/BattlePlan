@@ -255,6 +255,7 @@ pub fn left_out(frame: Frame, layout: FrameLayout) -> Option<Vec<Phrase>> {
         match chip.time {
             .Campaign => if frame.exported is .Some(_) { out.push(.Words(WHOLE_CAMPAIGN.clone())) }
             .Pinned { hour } => if hour is .Some(at) { out.push(.Words("$PINNED ${value.date.format_day(at)}")) }
+            .Held { .. } => if chip.is_dated { out.push(.Words(chip.time.label())) }
             .Range { span } => if span is .Some(own) { out.push(.Words("${value.date.format_day(own.first)} – ${value.date.format_day(own.last)}")) }
             _ => {}
         }

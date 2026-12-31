@@ -138,7 +138,12 @@ pub struct AdvisorRole { pub character: str, pub slot: str }
 @derive(Eq)
 pub struct ResearchFolder { pub key: str, pub available: Option<bool> }
 @derive(Eq)
-pub struct TechnologyDetails { pub name_key: Result<str, str>, pub folder: Result<Option<str>, str>, pub icon: Result<Option<str>, str> }
+pub struct TechnologyDetails {
+    pub name_key: Result<str, str>
+    pub names_equipment: bool = false
+    pub folder: Result<Option<str>, str>
+    pub icon: Result<Option<str>, str>
+}
 /// A doctrine's folder, or one that can be chosen in it.
 @derive(Eq)
 pub struct DoctrineChoice { pub name_key: Result<Option<str>, str>, pub icon: Result<Option<str>, str> }

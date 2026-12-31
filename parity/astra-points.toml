@@ -1,0 +1,6 @@
+[[allowed]]
+where = "Army Casualties, Opponents Faced, when a country's participation differs from the full length of a battle"
+ours = "One battle per opponent in each month or year with recorded fighting on opposite sides, including allies that joined and left between two looks"
+rust = "The sides at the hour shown count for the whole battle. A country that left disappears and a late arrival can count in earlier months."
+why = "5cab099c3a crates/native-land/src/army_casualties.rs:97-119 takes members from the current row alone. In facts/land/battles_tests slot 8 fights slot 6 at hours 1005 through 1007 and leaves before 1010. The battle log still finds that battle for slot 8. The lead agreed on 31 December at 19:19 that Opponents Faced must follow the recorded overlap."
+approved = true

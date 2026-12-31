@@ -649,11 +649,10 @@ pub fn MapDone.arrive(move done: MapDone, mut parts: map.world.Parts, mut card: 
     models.drain_with { move own => own.discard() }
     passes.drain_with { move own => own.release() }
     targets.drain_with { move own => own.release() }
-    let limitations: Vec<str> = []
-    arrive_all(move sprites, move portraits, mut parts, mut card, mut limitations)?
+    arrive_all(move sprites, move portraits, mut parts, mut card)?
     for own in not_done { if own.lost { fail wgpu.CardFault { why: own.why.clone(), lost: true } } }
 }
-fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: Vec<map.gui.sprites.ShelfDelivery>, mut parts: map.world.Parts, mut card: wgpu.Card, mut notes: Vec<str>) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: Vec<map.gui.sprites.ShelfDelivery>, mut parts: map.world.Parts, mut card: wgpu.Card) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
     if parts.sprites.is_empty() {
         sprites.drain_with { move own => discard_sprites(move own) }
         for own in portraits { own.discard() }
@@ -668,7 +667,7 @@ fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: 
             wgpu.CardFault { why, lost } => { fault = .Some(wgpu.CardFault { why, lost }); is_laid = false }
         }
         if is_laid {
-            parts.sprites[0].arrive(move one, mut notes)
+            parts.sprites[0].arrive(move one, mut parts.notes[map.world.Step.Sprites.index()])
             continue
         }
         // Whoever shows one of them looks for it in vain, and then it is read again.

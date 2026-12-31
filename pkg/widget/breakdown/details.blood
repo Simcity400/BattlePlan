@@ -34,8 +34,8 @@ priv fn draw_details(c: Scene, details: [u64], rect: draw.marks.Rect, mut marks:
         top = bottom
         if own.height() <= 0.0 { continue }
         match c.own.spec.details[details[n]].1 {
-            .Table(table) => if is_table_shown(c) { let _ = lay_table(c, table, own, false, mut marks, cx) }
-            .Pair(pair) => lay_pair(c, pair, own, mut marks, cx)
+            .Table(table) => if is_table_shown(c) { let _ = lay_table(c, details[n], table, own, false, mut marks, cx) }
+            .Pair(pair) => lay_pair(c, details[n], pair, own, mut marks, cx)
         }
     }
 }
@@ -106,7 +106,7 @@ priv fn table_columns(table: DetailTable, texts: [Vec<(str, bool)>], rect: draw.
 }
 priv fn detail_piece(row: DetailRow) -> Piece { .Part(value.RowKey.of("~detail:${row.key.text}")) }
 /// `scrolls`: it has the body for itself, and its rows are a list.
-priv fn lay_table(c: Scene, table: DetailTable, rect: draw.marks.Rect, scrolls: bool, mut marks: Vec<Mark>, cx: widget.core.Cx) -> Option<(ListArea, Vec<Entry>)> needs { draw.text.Measure, value.missing.Met } {
+priv fn lay_table(c: Scene, detail: u64, table: DetailTable, rect: draw.marks.Rect, scrolls: bool, mut marks: Vec<Mark>, cx: widget.core.Cx) -> Option<(ListArea, Vec<Entry>)> needs { draw.text.Measure, value.missing.Met } {
     if table.columns.is_empty() || rect.height() <= 0.0 { return .None }
     let st = cx.styles.breakdown
     let format = c.own.spec.format
@@ -126,14 +126,15 @@ priv fn lay_table(c: Scene, table: DetailTable, rect: draw.marks.Rect, scrolls: 
         for cell in row.cells { if cell is .Amount(figure) { if amount_of(figure) is .Some(a) { most = most.max(a) } } }
         texts.push(words)
     }
+    let group = draw.marks.Key.of(("breakdown", "detail", detail, table.title.clone()))
     let columns = table_columns(table, texts, rect, cx)
     for i in 0..columns.len() {
         let head = widget.family.clip_label(if i == 0 { table.title } else { table.columns[i].head }, st.detail_head_font, columns[i].width, cx)
-        marks.push(words_mark(draw.marks.Key.of(("breakdown", "detail", "head")).child(i), columns[i].x, top, head_height, head, ink_of(cx).tertiary))
+        marks.push(words_mark(group.child(("head", i)), columns[i].x, top, head_height, head, ink_of(cx).tertiary))
     }
     let y = top + head_height
-    let key_of = draw.marks.Key.of(("breakdown", "detail", table.title.clone(), "row"))
-    marks.push(.Line { key: draw.marks.Key.of(("breakdown", "detail", table.title.clone(), "rule")), from: draw.marks.Point { x: rect.x0, y }, to: draw.marks.Point { x: rect.x1, y }, colour: cx.ink(st.rule) })
+    let key_of = group.child("row")
+    marks.push(.Line { key: group.child("rule"), from: draw.marks.Point { x: rect.x0, y }, to: draw.marks.Point { x: rect.x1, y }, colour: cx.ink(st.rule) })
     let entries: Vec<Entry> = []
     let list = ListArea { rect: rect.with_y(y.min(rect.y1), rect.y1), extent: texts.len().to_f32() * row_height, scroll: 0.0, window: 0.0, rows: [], cut: [] }
     if scrolls {
@@ -192,8 +193,8 @@ priv fn lay_table(c: Scene, table: DetailTable, rect: draw.marks.Rect, scrolls: 
     if scrolls { .Some((list, entries)) } else { .None }
 }
 
-priv fn pair_key(kind: str) -> draw.marks.Key { draw.marks.Key.of(("breakdown", "pair", kind.clone())) }
-priv fn lay_pair(c: Scene, pair: DetailPair, rect: draw.marks.Rect, mut marks: Vec<Mark>, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+priv fn lay_pair(c: Scene, detail: u64, pair: DetailPair, rect: draw.marks.Rect, mut marks: Vec<Mark>, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let group = draw.marks.Key.of(("breakdown", "pair", detail))
     let st = cx.styles.breakdown
     let ink = ink_of(cx)
     let format = c.own.spec.format
@@ -226,24 +227,24 @@ priv fn lay_pair(c: Scene, pair: DetailPair, rect: draw.marks.Rect, mut marks: V
         let label = widget.family.clip_label(plain_name(c.own, p), st.open_name_font, (rect.width() - w).max(0.0), cx)
         let left = rect.centre().x - draw.marks.midpoint(w, label.width)
         let y = top - gap - flag_height
-        if flag is .Some(art) { marks.push(.Picture { key: pair_key("opponent"), rect: draw.marks.Rect.from_size(left, y, flag_width, flag_height), art: art.clone() }) }
-        marks.push(words_mark(pair_key("name"), left + w, y, flag_height, label, ink.primary))
+        if flag is .Some(art) { marks.push(.Picture { key: group.child("opponent"), rect: draw.marks.Rect.from_size(left, y, flag_width, flag_height), art: art.clone() }) }
+        marks.push(words_mark(group.child("name"), left + w, y, flag_height, label, ink.primary))
     }
     for i in 0..3u64 {
         let x = rect.x0 + width * i.to_f32()
         let head = widget.family.clip_label(labels[i], st.detail_head_font, width, cx)
         let figure = widget.family.clip_label(texts[i], role, width, cx)
         let (head_x, figure_x) = (x + draw.marks.midpoint(width, -head.width), x + draw.marks.midpoint(width, -figure.width))
-        marks.push(words_mark(pair_key("label").child(i), head_x, top, line, head, ink.secondary))
-        marks.push(words_mark(pair_key("value").child(i), figure_x, top + line, step, figure, inks[i]))
-        marks.push(.Said { key: pair_key("metric").child(i), rect: draw.marks.Rect.from_size(x, top, width, step + line), name: labels[i].clone(), spoken: texts[i].clone(), amount: texts[i].clone() })
+        marks.push(words_mark(group.child("label").child(i), head_x, top, line, head, ink.secondary))
+        marks.push(words_mark(group.child("value").child(i), figure_x, top + line, step, figure, inks[i]))
+        marks.push(.Said { key: group.child("metric").child(i), rect: draw.marks.Rect.from_size(x, top, width, step + line), name: labels[i].clone(), spoken: texts[i].clone(), amount: texts[i].clone() })
     }
     if taken is .Some(t) && dealt is .Some(d) && bar_height > 0.0 { if t + d > 0.0 {
         let y = top + line + step + gap
         let split = rect.x0 + rect.width() * (t / (t + d)).to_f32()
         let bar = rect.with_y(y, y + bar_height)
-        marks.push(.Fill { key: pair_key("left"), rect: bar.with_x(rect.x0, split), colour: cx.ink(st.left_mark), radius: st.swatch_radius, corners: .RoundLeft })
-        marks.push(.Fill { key: pair_key("right"), rect: bar.with_x(split, rect.x1), colour: cx.ink(st.right_mark), radius: st.swatch_radius, corners: .RoundRight })
+        marks.push(.Fill { key: group.child("left"), rect: bar.with_x(rect.x0, split), colour: cx.ink(st.left_mark), radius: st.swatch_radius, corners: .RoundLeft })
+        marks.push(.Fill { key: group.child("right"), rect: bar.with_x(split, rect.x1), colour: cx.ink(st.right_mark), radius: st.swatch_radius, corners: .RoundRight })
     } }
 }
 

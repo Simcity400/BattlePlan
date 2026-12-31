@@ -86,6 +86,24 @@ test "opening with a changed name file keeps the reason through every handover" 
                     name: country.key(first_at, first_floor, "NAME", "[ROOT.GetName]"), is_shown: true, tables: script.triggers.TableSet {}
                 }
                 let stood = Stood { held: record.hour.Held.at(4000), answer: .Ok("Bavaria") }
+                // The worker needs a commander's script to finish this text. An empty
+                // last reply would discard the only request for the name.
+                let worker = Telling.new()
+                defer worker.close()
+                let due = TextsDue { mount: 0, revision, order: 1, texts: [first.clone()] }
+                let _ = own.surprises()
+                std.sync.Shared.with_mutex(own.asked) { mut lacked => lacked.scripts.push(b"events/test.txt".to_vec()) }
+                let finals: Vec<u64> = []
+                let left = own.tell_due(worker, on, record.hour.Kept.nothing(), due, { => true }) { move told =>
+                    if told.is_last { finals.push(told.texts.len()) }
+                }
+                assert finals.is_empty() && left is .Some(again) && again.texts.len() == 1 && again.texts[0].name == first.name
+                let _ = own.surprises()
+                worker.keep_told(revision, first.name, stood.held, stood.answer)
+                let rest = own.tell_due(worker, on, record.hour.Kept.nothing(), left ?? due, { => true }) { move told =>
+                    if told.is_last { finals.push(told.texts.len()) }
+                }
+                assert rest is .None && finals == [1u64]
                 assert page.take(TextsTold { mount: 0, revision, order: 1, is_last: true, texts: [(first.clone(), stood.clone())] }) == .Some(true)
                 assert own.tell(page, on, other, 4000, country, "NAME", "[ROOT.GetName]") == waits
                 assert own.tell(page, on, line, 4000, country, "NAME", "[ROOT.GetName]") == .Ok("Bavaria")

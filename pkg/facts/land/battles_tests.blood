@@ -202,6 +202,26 @@ test "a country that comes into a battle later is found too, apart from those th
     }
 }
 
+test "Army Casualties remembers the hours a late ally fought even after it left" {
+    let battles = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1005, helped: true }, BattleScene { hour: 1008 }], 1010)
+    let found: Vec<facts.all.Found> = [run_with(0, battles)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        let runs = [facts.kit.RunHours { run: 0, first: 1000, from: 1000, last: 1010 }]
+        let places: Vec<u64> = [0]
+        let log = facts.all.FoundLog { dataset: .LandBattlesLog, found: found.view_of(), places: places.view_of() }
+        let ask = facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(BATTLES_COUNTRY, [8])), is_unnamed: true, opponents_of: .Some(8) }
+        let before = log.page(runs, [], ask, record.file.RunHour { run: 0, hour: 1004 }, .None)
+        assert before.rows.is_empty() && before.encounters.is_empty()
+        let during = log.page(runs, [], ask, record.file.RunHour { run: 0, hour: 1006 }, .None)
+        assert during.encounters == [facts.kit.Encounter { row: 0, opponent: 6, first: 1005, last: std.i32.MAX }]
+        let page = log.page(runs, [], ask, record.file.RunHour { run: 0, hour: 1010 }, .None)
+        assert page.rows.len() == 1
+        assert battle_sides(page.answer, 0)[0] == [5u32]
+        assert page.encounters == [facts.kit.Encounter { row: 0, opponent: 6, first: 1005, last: 1007 }]
+    }
+}
+
 test "a battle that is on when a game is saved is the same row in the run that loads it" {
     let before = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1005, lost: 20 }], 1010)
     let after = battles_in(1, [BattleScene { hour: 1010, lost: 20 }, BattleScene { hour: 1012, is_on: false, won: 2 }], 1020)
@@ -287,7 +307,7 @@ test "findings of battles are the same when they come out of their bytes" {
     assert again == .Some(courses)
 }
 
-test "the slots of a side are read out of its text" { assert slots_told("12,40") == [12u32, 40] && slots_told("").is_empty() && slots_told("7") == [7u32] }
+test "the slots of a side are read out of its text" { assert slots_in("12,40") == [12u32, 40] && slots_in("").is_empty() && slots_in("7") == [7u32] }
 
 priv fn battle_tables_unnamed(scene: BattleScene) -> Vec<facts.kit.TableAt> {
     let tables = battle_tables(scene)

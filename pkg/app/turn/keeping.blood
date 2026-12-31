@@ -230,10 +230,8 @@ priv fn read_surprises(given: LaneGiven, mut lane: LaneOwn, mut own: campaign.co
         let _ = given.orders.send(.Lacked(lacked))
         return true
     }
-    if (try own.read_lacked(given.files, lacked, given.stops.files)) is .Err(why) {
-        let _ = given.orders.send(.Lacked(lacked))
-        fail why.clone()
-    }
+    // On failure the text or search order itself will ask again after reopening.
+    own.read_lacked(given.files, lacked, given.stops.files)?
     given.tell(.Parts { own: own.share(), answer: .Some(lacked) })
     true
 }
@@ -329,9 +327,10 @@ priv fn do_order(
                 fail unread()
             }
             kept.hold(on, script.triggers.columns_of(tables), due.hours_near())
-            let _ = read_surprises(given, mut lane, mut own)?
+            // Keep the unfinished order even when its files fail to read.
             // Behind whatever has come meanwhile: a newer order has all of it.
             if left is .Some(own_due) { lane.waiting.insert(0, Ordered { since, work: .Texts(own_due) }) catch { _ => {} } }
+            let _ = read_surprises(given, mut lane, mut own)?
         }
         .Search { ticket, job, searcher, shows_hidden } => {
             let known = try lane.know(given, mut own, job.line)

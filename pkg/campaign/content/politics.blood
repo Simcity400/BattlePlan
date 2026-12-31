@@ -53,7 +53,7 @@ pub fn Content.idea_name(own: Content, query: facts.rules.IdeaQuery) -> Option<f
             .Ok(.None) => .Ok(.None)
             .Ok(.Some(_)) => match politics.names {
                 .Err(why) => .Err(refusal(why.clone()))
-                .Ok(names) => try own.with_any_texts({ texts => match (try content.politics.idea_names.idea_name_static(politics.ideas, names, texts, query.token, country)) {
+                .Ok(names) => try own.with_any_texts({ texts => match (try content.politics.idea_names.idea_name_checked(politics.ideas, names, texts, query.token, country, { => try own.check_all(.IdeaTags) })) {
                     .Ok(.Key(key)) => .Ok(.Some(facts.rules.IdeaName.Key(key.clone())))
                     .Ok(.Generated(name)) => .Ok(.Some(facts.rules.IdeaName.Generated(name.clone())))
                     .Err(refused) => .Err(refused.clone())

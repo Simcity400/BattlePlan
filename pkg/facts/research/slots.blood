@@ -473,7 +473,7 @@ priv fn technology_for(order: Map<str, u64>, token: str, index: Option<u32>, tag
     match facts.kit.Content.technology_details(token, index) {
         .Ok(.Some(details)) => {
             let name: value.Value<value.Text> = match details.name_key {
-                .Ok(key) => if key == token { facts.kit.text_of(key) } else { facts.shared.localised(tag, key) }
+                .Ok(key) => if details.names_equipment { facts.shared.localised(tag, key) } else { facts.kit.text_of(key) }
                 .Err(why) => facts.shared.partial_text(token, why)
             }
             let art: Option<value.Art> = if details.icon is .Ok(.Some(sprite)) { .Some(facts.shared.sprite(sprite, short_words(token, name))) } else { .None }

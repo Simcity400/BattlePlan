@@ -1,6 +1,19 @@
 /// What the live map decides without a card and without a recording.
 namespace map.input
 
+test "the map origin at 150% keeps the commander and tactics cards on their pixels" {
+    let scale = 1.5f32
+    let area = draw.marks.Rect.of(313.0 / scale, 170.0 / scale, 1500.0, 1193.0)
+    // Either side of the two pointer coordinates in land-combat/civil-war, at 90% interface zoom.
+    for offset in [-0.01f32, 0.0f32, 0.01f32] {
+        let at = draw.marks.Point { x: (780.0 + offset) * 0.9, y: (620.0 + offset) * 0.9 }
+        let local = in_area(at, area)
+        assert (local[0] * scale).trunc() == 740.0 && (local[1] * scale).trunc() == 666.0
+    }
+    let whole = draw.marks.Rect.of(20.0, 64.0, 1500.0, 950.0)
+    assert in_area(draw.marks.Point { x: 42.25, y: 108.75 }, whole) == [22.25f32, 44.75f32]
+}
+
 test "the map leaves the numbers alone and keeps actionable diagnostics on request" {
     let limits = ListOfLimits {}
     assert limits.notices(false) is .None
@@ -954,7 +967,11 @@ test "a report of an hour whose raids nobody has worked out says that it lacks t
         live.choices.options.graphics.raid_icons = true
         live.refusals = [JobRefused { asked: .Scripts, ..refused_passes(FINE) }]
         assert !live.lacks_raids()
-        live.refusals.clear()
+        live.files_compared()
+        assert live.lacks_raids()
+        let early = live.ticket(.Scripts)
+        live.files_compared()
+        assert !live.is_asked(.Scripts) && live.take_ticket(early, .None, .None, false) is .None
         live.view_[0].slot.layers.waves[map.layers.run.Layer.Scripts.wave()][0].out.scripts[0].raid_icons.waits = false
         assert !live.lacks_raids() && live.what_lacks().is_empty()
         // The same of what a layer was built without.
@@ -1577,6 +1594,30 @@ test "a film waits for the snow and reports a failure once the part has answered
     }
 }
 
+test "map limitations keep a late texture warning once until its sprites are replaced" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let parts = map.world.Parts.nothing()
+        let .Ok(sprites) = try map.gui.sprites.Sprites.bare() else { assert false; return }
+        parts.sprites.push(sprites)
+        let card = wgpu.Card.on_paper()
+        let refused: Vec<str> = []
+        for ticket in [1u64, 2u64] {
+            parts.sprites[0].begin_reading()
+            let done = empty_arrival(ticket)
+            let _ = done.sprites[0].read.uncovered.insert(b"late.dds")
+            let arrived: Option<()> = try done.arrive(mut parts, mut card, mut refused)
+            assert arrived.is_some()
+        }
+        let lines = parts.bare().told()
+        parts.forget_interface(true, false)
+        card.close()
+        assert refused.is_empty()
+        assert lines.len() == map.world.ALWAYS_TOLD.len() + 1
+        assert lines[0] == "Map window art: late.dds is outside the content coverage policy and is not hash-verified."
+        assert parts.bare().told().len() == map.world.ALWAYS_TOLD.len()
+    }
+}
+
 test "a film names a refused sprite and the next delivery can arrive without land counters" {
     provide { wgpu.Calls, wgpu.Memory } {
         let live = without_card()
@@ -1595,12 +1636,12 @@ test "a film names a refused sprite and the next delivery can arrive without lan
         parts.sprites[0].begin_reading()
         let card = wgpu.Card.on_paper()
         let notes: Vec<str> = []
-        empty_arrival(ticket).arrive(mut parts, mut card, mut notes) catch { _ => notes.push("refused") }
+        let arrived: Option<()> = try empty_arrival(ticket).arrive(mut parts, mut card, mut notes)
         live.has_arrived(ticket)
         let ready = !parts.sprites[0].is_waiting() && live.refused_layers().is_empty() && live.unread is .None
         card.close()
         close_test_map(move live)
-        assert waits && ready && notes.is_empty()
+        assert arrived.is_some() && waits && ready && notes.is_empty()
         assert refused == ["Flags and pictures: missing texture"]
     }
 }

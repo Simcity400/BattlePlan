@@ -228,7 +228,14 @@ pub fn Content.tell_due_with(own: Content, telling: Telling, countries: Option<v
             return .Some(TextsDue { mount: due.mount, revision, order: due.order, texts: left })
         }
     }
-    tells(TextsTold { mount: due.mount, revision, order: due.order, is_last: true, texts: telling.told_among(revision, mut left), tables: telling.tables() })
+    let texts = telling.told_among(revision, mut left)
+    // The keeper reads these files before resuming the order. A last reply
+    // would let the page forget the only request for a still missing text.
+    let needs_files = !left.is_empty() && own.has_surprises()
+    if !needs_files || !texts.is_empty() {
+        tells(TextsTold { mount: due.mount, revision, order: due.order, is_last: !needs_files, texts, tables: telling.tables() })
+    }
+    if needs_files { return .Some(TextsDue { mount: due.mount, revision, order: due.order, texts: left }) }
     .None
 }
 /// Those of some texts that are told by now. They are taken out.

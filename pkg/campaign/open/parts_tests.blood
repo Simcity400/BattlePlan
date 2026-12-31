@@ -152,6 +152,19 @@ test "a widget about one country is told by its part alone, over a load, as the 
         assert own.is_made(dataset) && !own.is_told_in_part(asked[0])
         own.answers(line, LAST_HOUR, facts.all.Questions { rows: [question.clone()] }, mut left) catch { why => { assert why.text() == ""; return } }
         assert same_rows(left.of[0].answer, right.of[0].answer) && right.of[0].answer.keys.len() == 6
+
+        // Leaving the page can release a run's full finding while keeping both its entry and the country's part.
+        // A new widget must read the part until all runs are back, including at an hour it just answered.
+        let .Some(after_load) = facts.all.place_of_run(own.found, 1) else { assert false; return }
+        let evicted = own.found[after_load].give([.MenLost])
+        assert own.is_made(dataset) && own.is_told_in_part(asked[0]) && own.readiness_of_rows(line, question) is .Ready
+        let returning = facts.all.Answers.nothing()
+        own.answers(line, LAST_HOUR, facts.all.Questions { rows: [question.clone()] }, mut returning) catch { why => { assert why.text() == ""; return } }
+        assert same_rows(returning.of[0].answer, right.of[0].answer)
+        own.found[after_load].take_in(move evicted)
+        assert !own.is_told_in_part(asked[0])
+        own.answers(line, LAST_HOUR, facts.all.Questions { rows: [question.clone()] }, mut returning) catch { why => { assert why.text() == ""; return } }
+        assert same_rows(returning.of[0].answer, right.of[0].answer)
     }
 }
 test "two widgets of one country that want two datasets of one finding are told together, whichever came first" {

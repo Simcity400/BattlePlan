@@ -647,6 +647,27 @@ test "a song asked for before the sound bank leaves cannot return chances from t
     }
 }
 
+test "after comparison a resting map asks for the same hour's world, raid offers and song chances again" {
+    let held = ScriptsHeld.new()
+    let at = record.file.RunHour { run: 1, hour: 50 }
+    let now = map.hour.Moment { at, read_from: 1 }
+    let songs = SongsFor { recording: 4, line: 1, map: 0, country: 7, moment: now }
+    held.at = .Some(at)
+    held.version = 3
+    held.now.push(script.triggers.World.of_held(50, []))
+    held.offers.at = .Some(at)
+    held.offers.country = 7
+    held.offers.version = 5
+    held.songs_of = .Some(songs)
+    assert !held.lacks_world(at) && !held.lacks_offers(at, .Some(7))
+    held.compared()
+    assert held.wants(50, .Stands) == .Some(50)
+    assert held.lacks_world(at) && held.lacks_offers(at, .Some(7)) && held.songs_of is .None
+    assert held.version > 3 && held.offers.version > 5
+    let .Some(asked) = held.ask(.Some(now), true, .Some(7), .Some(songs), 0.0f32) else { assert false; return }
+    assert asked.at == at && asked.tables.is_some() && asked.offers_for == .Some(7) && asked.songs_for == .Some(songs)
+}
+
 test "a view that is left gives up the worlds of its scripts, and asks for the hour's again" {
     let held = ScriptsHeld.new()
     let at = record.file.RunHour { run: 1, hour: 50 }

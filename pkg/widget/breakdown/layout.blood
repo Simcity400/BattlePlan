@@ -164,7 +164,7 @@ priv fn place_detail(c: Scene, detail: u64, given: draw.marks.Rect, mut l: Laid,
     let is_one = !c.level.parts.is_empty()
     if c.own.spec.details[detail].1 is .Pair(pair) {
         if is_one { return false }
-        lay_pair(c, pair, rect, mut l.picture, cx)
+        lay_pair(c, detail, pair, rect, mut l.picture, cx)
     }
     if c.own.spec.details[detail].1 is .Table(table) {
         let height = st.detail_row_height + st.detail_gap
@@ -173,7 +173,7 @@ priv fn place_detail(c: Scene, detail: u64, given: draw.marks.Rect, mut l: Laid,
             l.picture.push(words_mark(draw.marks.Key.of("sole design"), rect.x0, rect.y0, height, title, ink_of(cx).primary))
             rect.y0 += height
         }
-        if lay_table(c, table, rect, true, mut l.picture, cx) is .Some(own) { l.list = .Some(own.0); l.entries = own.1 }
+        if lay_table(c, detail, table, rect, true, mut l.picture, cx) is .Some(own) { l.list = .Some(own.0); l.entries = own.1 }
     }
     true
 }

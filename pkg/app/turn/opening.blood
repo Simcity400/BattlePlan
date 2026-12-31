@@ -1036,7 +1036,7 @@ priv fn name_line(given: LaneGiven, mut own: campaign.content.Content, mut book:
 ///     provide { campaign.content.Recorded(held.own, held.names[0], held.telling[0], held.campaign.recording, line, shows_hidden) } { held.campaign.turn(..) }
 ///
 /// `listed`: the countries for the header and the pickers, one or none. `.._of`: of which history each is (`record.hour.Line.id`). `edition`: another number whenever something of the names is
-/// another; `era`: whenever it is another recording or another history (`dash.page.Track`).
+/// another; `era`: whenever the recording, the history or the game's files change.
 pub linear struct Held {
     pub role: settings.campaigns.Role
     pub campaign: campaign.open.Campaign
@@ -1046,9 +1046,11 @@ pub linear struct Held {
     pub telling: Vec<campaign.content.Telling>
     pub reached: Vec<Reached>
     pub listed: Vec<dash.countries.Countries>
-    /// Those of the state before the last save, until the keeper has told those of this one: the header and the pickers go by them meanwhile. One or none.
+    /// The header and pickers keep the last list while a save or a refresh is being read. One or none.
     listed_before: Vec<ListedBefore> = []
     pub era: u64
+    /// A reread of the same folders renews the answers on the board but keeps the pictures (`dash.page.Track`).
+    page_era: u64
     /// The number assigned on opening or on a change of files. It survives a change of history, even before the first content arrives.
     files_era: u64
     /// The most recent folder change the keeper has taken up. Several changes can reach it together.
@@ -1119,8 +1121,8 @@ pub linear struct Held {
 }
 /// Until the keeper takes up a new folder, the last picture can still be showing the previous one's countries.
 fn Held.waits_for_mount(held: Held) -> bool { !held.reached.is_empty() && held.reached[0].mounts.load(.Acquire) != held.mounted }
-struct ListedBefore { line: u64, countries: dash.countries.Countries }
-/// The countries of a history, by its id, for the header and the pickers. After a save those that were told before it, and for the hours that it has brought those of the last hour before.
+struct ListedBefore { line: u64, countries: dash.countries.Countries, refresh: bool = false }
+/// The header and pickers keep the countries of this history over a save or a refresh. New hours use the last known hour until their answers arrive.
 fn Held.list_at(held: Held, line: u64, hour: i32) -> Option<dash.countries.Listed> {
     if held.has_told_list(line) { return .Some(held.listed[0].listed(hour)) }
     if !held.has_list(line) { return .None }
@@ -1149,7 +1151,7 @@ fn Held.has_list(held: Held, line: u64) -> bool { held.has_told_list(line) || !h
 fn Held.of(role: settings.campaigns.Role, token: settings.machine.Token, move own: campaign.open.Campaign, move reached: Vec<Reached>, era: u64) -> Held {
     let was_live = own.is_live()
     Held {
-        was_live, files_era: era,
+        was_live, files_era: era, page_era: era,
         role, campaign: move own, own: Vec.new_linear(), names: [], groups: [], telling: Vec.new_linear(), travellers: Vec.new_linear(), traveller_telling: Vec.new_linear(), reached: move reached, listed: [], era, edition: 0, token, line: .None, names_of: .None, named_line: .None, listed_of: .None, groups_of: .None, asked_groups: .None
         known_groups: [], presets_of: .None, naming: 0, has_other_files: false, shows_hidden: false, unheld: game.values.unheld.Unheld.new(), follow: .Player, told: campaign.open.ToldByContent {}, no_content: .None, wants_at: .None, is_settled: false, is_looked_at: false, looked_at: -1000.0, is_superseded: false,
     }

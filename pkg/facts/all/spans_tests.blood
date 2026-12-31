@@ -33,6 +33,7 @@ test "a history that is cut off at an hour is the one that the line knew then" {
         let rows: Vec<facts.kit.SpanRows> = [made_rows(mut state, run.0, run.1) for run in runs]
         let every: Vec<facts.kit.SpanStretch> = [facts.kit.SpanStretch { first: runs[at].0, last: runs[at].1, rows: rows[at].clone() } for at in 0..3u64]
         let whole = facts.kit.Spans.over(every)
+        assert whole.reasons.contains(UNREAD)
         let history = LineHistory.over(.ResearchHistory, 1, whole)
         let (turns, before) = (history.turns.clone(), history.at(99))
         let (moved, at) = (history.at(99), 99i32)

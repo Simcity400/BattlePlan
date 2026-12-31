@@ -69,6 +69,13 @@ fn FoundLog.every(source: FoundLog, runs: [facts.kit.RunHours], ask: facts.kit.P
 fn FoundLog.page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {
     let page = source.rows_on_page(runs, loads, ask, at, every)
     if source.dataset is .LandBattlesLog { facts.land.date_battles(source.found, mut page) }
+    if source.dataset is .LandBattlesLog && ask.opponents_of is .Some(slot) {
+        for own in page.rows {
+            let .Some(run) = runs.find_index({ hours => hours.run == own.run }) else { continue }
+            let row = facts.kit.row_at(source, runs, run, own.row, at.hour)
+            facts.land.battle_encounters(source.found, source.places, row, own, slot, mut page.encounters)
+        }
+    }
     page
 }
 priv fn FoundLog.rows_on_page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {

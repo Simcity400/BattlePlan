@@ -121,6 +121,11 @@ test "a header gives up controls before its title" {
             let narrow = FrameLayout.of(frame, 110.0, 300.0, true, kit.cx())
             assert narrow.folded.contains(.Measure) && narrow.folded.contains(.Country) && narrow.controls.len() == 1
             assert left_out(frame, narrow) == .Some([.Words("Everybody"), .Words("Tonnes In Stock")])
+            let earlier = ShownTime.Held { hour: game.time.HOUR_EPOCH + 1936 * 365 * 24 + 9 }
+            let dated = Frame { title: "Fuel", time: .Some(TimeChip { time: earlier, is_dated: true }) }
+            let folded = FrameLayout.of(dated, 110.0, 300.0, true, kit.cx())
+            assert left_out(dated, folded) == .Some([.Words(earlier.label())])
+            assert left_out(dated, FrameLayout.of(dated, 900.0, 300.0, true, kit.cx())) is .None
             let middle = FrameLayout.in_column(frame, 900.0, 300.0, true, .Some(Column { width: 500.0 }), kit.cx())
             assert middle.width == 900.0 && middle.body.width() < 500.0
         }
