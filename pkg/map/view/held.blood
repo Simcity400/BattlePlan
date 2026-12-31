@@ -580,6 +580,8 @@ pub fn Held.let_go(mut held: Held, on: record.file.Recording) -> HeldBefore {
     own.is_deferred.store(held.is_deferred.load(.Acquire), .Release)
     held.give_way(own)
 }
+/// So much stays free beside the hours: while they are read each map makes its next ones, and whoever finds no memory for that is ended by Windows. That is what a play takes in its first second, less the hours themselves.
+pub const ROOM_BESIDE: u64 = 200 << 20
 /// Reads a step, on a task beside the pictures. Nothing of `held` changes meanwhile. `Runs` of a save reads the last chapter and what follows it, not
 /// the campaign. `on` has to hold its epochs.
 ///
@@ -589,11 +591,12 @@ pub fn Held.orders(held: Held) {
     held.is_of_rest.store(held.is_holding_deferred(), .Release)
     if held.is_holding_deferred() { held.is_missed.store(false, .Release) }
 }
-pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+/// `leaves`: what stays free beside them.
+pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep, leaves: u64 = ROOM_BESIDE) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
     defer held.is_of_rest.store(false, .Release)
     // What nobody has asked for yet takes only what is free: at least as much stays free as the hours hold then.
     let holds = if held.is_of_rest.load(.Acquire) { held.bytes() } else { 0 }
-    let news = held.read_if(on, step) { bytes => sys.process.memory_fits(bytes) && (holds == 0 || is_free(holds + bytes, sys.process.available_memory())) }
+    let news = held.read_if(on, step) { bytes => sys.process.memory_fits(bytes.saturating_add(leaves)) && (holds == 0 || is_free(holds + bytes, sys.process.available_memory())) }
     if news.is_put_off { let _ = try std.tasks.sleep(std.time.Duration { ns: PUT_OFF_NS }) }
     if news.unread is .Some(_) { let _ = try std.tasks.sleep(std.time.Duration { ns: SILENT_NS }) }
     news

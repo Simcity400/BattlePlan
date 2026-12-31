@@ -38,6 +38,9 @@ linear struct Maps {
     own_at: Option<settings.pages.WidgetSpot> = .None
     /// Other campaigns of which a map lies on the page (others.blood), whose turn it was last to have a step of its hours read, and whether the last step was one of theirs.
     others: Vec<OtherSeen> = []
+    /// They have to give back all that they hold, for want of room (`App.lacks_room_beside`), and whether time has played since they are there.
+    lacks_room: bool = false
+    has_played_beside: bool = false
     other_turn: u64 = 0
     was_other_step: bool = false
     battles: Vec<BattleShown>

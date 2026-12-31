@@ -19,11 +19,12 @@ namespace app.turn
 /// Which history of which campaign.
 @derive(Eq)
 struct OtherKey { role: settings.campaigns.Role, recording: settings.campaigns.RecordingId, branch: u64 }
-/// What became of it, for the turns: it is read, it is there, or why there is no map of it.
+/// What became of it, for the turns: it is read, it is there, or why there is no map of it. `NoRoom`: it gave back all that it held, and is asked again (`Maps.lacks_room`).
 @derive(Eq)
-enum OtherState { Asked, There, Refused(str) }
+enum OtherState { Asked, There, Refused(str), NoRoom }
 /// `again_from`: when it is asked once more, in seconds of the clock, for one whose file didn't answer. Its words stand until then.
-struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .None }
+/// `is_out`: the answer to its asking is still to come, whatever became of it meanwhile. Until then it isn't asked again, and isn't forgotten either: two answers for one campaign would be two of it in memory.
+struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .None, is_out: bool = false }
 /// Its hours and all that goes with them. `edition`: of the content in `contents`. `asked`: what the hours were asked for last.
 linear struct OtherHours {
     key: OtherKey
@@ -145,6 +146,34 @@ fn App.say_other_maps(a: App, mut said: CutSaid) {
         said.widget = .Some(move widget)
     }
 }
+priv const NO_ROOM_BESIDE: str = "There isn\u{2019}t enough memory for another campaign\u{2019}s map beside this one. It comes back when there is."
+/// What a play takes within its first second, right behind the start of the program, where it is the most: 324 to 382 MB with one campaign and 431 to 710 with two (22 and 8 years, two maps, 16 threads). The hours are filled while every map makes its next ones. Whoever stands without so
+/// much room when somebody presses Play would be ended by Windows.
+priv const A_PLAY: u64 = 390 << 20
+priv const A_PLAY_BESIDE: u64 = 330 << 20
+/// What another campaign itself holds, at most, with its map: without it one that has just given way would come back at once.
+priv const ITSELF: u64 = 264 << 20
+/// Also while the clock is held, for the play waits for something then and has taken its memory (`App.is_playing`).
+fn App.is_play_pressed(a: App) -> bool { a.state.sample() is .Some(sample) && sample.playing }
+/// Whether what is there of others must go, for want of room for the next play and for what has to be left in it: what is there when somebody presses Play stays through it. While time plays, and behind that, most of it is taken already: then as much has to be left as the hours of one campaign leave free (`map.view.ROOM_BESIDE`).
+fn App.lacks_room_beside(a: App) -> bool needs { sys.process.Native } {
+    let count = 0u64
+    for own in a.own.maps.others { if own.state is .Asked | .There { count += 1 } }
+    count > 0 && !sys.process.memory_fits(if a.own.maps.has_played_beside { map.view.ROOM_BESIDE } else { map.view.ROOM_BESIDE + A_PLAY + A_PLAY_BESIDE * count })
+}
+/// What the hours leave free while there are others: more than that at which the others go, or the filling alone would bring the memory to that border and their maps would go in the middle of a play. Behind the filling a play still takes 70 to 90 MB within half a minute, up to 70
+/// of them at once.
+const ROOM_WITH_OTHERS: u64 = map.view.ROOM_BESIDE + (200 << 20)
+priv fn App.has_room_for_one_more(a: App) -> bool needs { sys.process.Native } {
+    let count = 1u64
+    for own in a.own.maps.others { if own.state is .Asked | .There { count += 1 } }
+    sys.process.memory_fits(ITSELF + map.view.ROOM_BESIDE + A_PLAY + A_PLAY_BESIDE * count)
+}
+priv fn Maps.has_map_of(maps: Maps, key: OtherKey) -> bool {
+    for at in 0..maps.beside.len() { if maps.beside[at].key == .Some(key.clone()) { return true } }
+    false
+}
+fn Maps.is_without_room(maps: Maps, key: OtherKey) -> bool { maps.other_state(key) is .Some(.NoRoom) }
 priv const NOT_OPEN: str = "This map\u{2019}s campaign isn\u{2019}t open."
 priv fn App.other_says(a: App, role: settings.campaigns.Role) -> Option<value.body.Body> {
     if a.state.campaigns().shown_in(role) is .None {
@@ -154,10 +183,11 @@ priv fn App.other_says(a: App, role: settings.campaigns.Role) -> Option<value.bo
     let (.Some(sample), .Some(shown), .Some(key)) = (a.state.map_sample(), a.state.campaigns().shown_in(role), a.other_key(role)) else { return .None }
     if a.other_sample(role, sample) is .None { return .Some(.OutsideRecording { covers: .Some(value.body.Span { first: shown.branch.extent.first, last: shown.branch.extent.last }) }) }
     if a.own.maps.other_state(key) is .Some(.Refused(why)) { return .Some(.Unavailable { message: why.clone() }) }
+    if a.own.maps.is_without_room(key) { return .Some(.Unavailable { message: NO_ROOM_BESIDE.clone() }) }
     .Some(a.map_state_body())
 }
 /// Whether the hours of one in sight are still to come.
-fn App.awaits_others(a: App) -> bool { a.wanted_others().any({ key => !(a.own.maps.other_state(key) is .Some(.There) | .Some(.Refused(_))) }) }
+fn App.awaits_others(a: App) -> bool { a.wanted_others().any({ key => !(a.own.maps.other_state(key) is .Some(.There) | .Some(.Refused(_)) | .Some(.NoRoom)) }) }
 /// Whether a map on the page has the hours of that campaign. From then on it wants its scripts too: what they say of straits and raids is part of its first picture.
 fn App.has_hours_beside(a: App, role: settings.campaigns.Role) -> bool { a.wanted_others().any({ key => key.role == role && a.own.maps.other_state(key) is .Some(.There) }) }
 /// Whether such scripts are still to come. Until then its maps lack what hangs on them and don't know it. Scripts that can't be read are there as well, and say why.
@@ -185,8 +215,9 @@ fn App.has_news_of_others(a: App, still: MapStill, signs: MapSigns) -> bool {
     for key in wanted { if a.own.maps.other_state(key) is .None || a.own.maps.is_other_due(key, a.clock.now) { return true } }
     if still.source is .Some(shown) && shown.held.is_put_off() && all is .Some(those) { for own in those[..] { if !own.own.has_let_go { return true } } }
     let .Some(there) = all else { return false }
+    if a.own.maps.lacks_room { return true }
     for own in there[..] {
-        if !wanted.contains(own.key) { return true }
+        if !wanted.contains(own.key) || a.own.maps.is_without_room(own.key) && !a.own.maps.has_map_of(own.key) { return true }
         if a.place_of(own.key.role) is .Some(at) {
             if !a.own.held[at].own.is_empty() && a.own.held[at].edition != own.own.edition { return true }
             if a.clock.now >= own.own.newer_from && own.source.held.may_read_newer() && a.has_newer_other(own.own) { return true }
@@ -273,7 +304,7 @@ fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, in
         if whose != .Some(own.key.role) { continue }
         match move step {
             .Newer(ask) => match move signs.other_newer.send((own.key.to_owned(), read_newer(ask, own.source.held) { bytes => sys.process.memory_fits(bytes) })) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => close_newer(move item) }
-            .Hold(hold) => { let _ = signs.other_news.send((own.key.to_owned(), own.source.held.read_if(own.source.on, hold) { bytes => !sys.process.memory_is_short() && sys.process.memory_carries(bytes) })) }
+            .Hold(hold) => { let _ = signs.other_news.send((own.key.to_owned(), own.source.held.read_if(own.source.on, hold) { bytes => !sys.process.memory_is_short() && sys.process.memory_carries(bytes.saturating_add(ROOM_WITH_OTHERS)) })) }
             // Nobody clicks into the map of a widget as into the one that fills the window: `App.unpacks_at` asks for the shown campaign alone.
             .Unpack(_) => {}
             .Past(past) => {
@@ -299,6 +330,16 @@ fn close_newer(move one: (OtherKey, NewerHours)) needs { std.sys.Fs } {
 /// Takes in what has come for them, lets go of those that nobody wants, and asks for those that are missing.
 fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut others: Vec<OtherHours>, signs: MapSigns) needs { Drawing } {
     let wanted = a.wanted_others()
+    if a.own.maps.lacks_room {
+        a.own.maps.lacks_room = false
+        // Their maps go in the next turn, and what these stand on behind that.
+        for own in mut a.own.maps.others { if own.state is .Asked | .There {
+            own.state = .NoRoom
+            own.again_from = .Some(a.clock.now + LOOK_EVERY)
+        } }
+        a.clock.is_due = true
+    }
+    if others.is_empty() && !a.is_play_pressed() { a.own.maps.has_played_beside = false }
     for at in 0..others.len() {
         if !shown.is_put_off() { others[at].has_let_go = false } else if !others[at].has_let_go {
             others[at].has_let_go = true
@@ -318,7 +359,10 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
                     if revision is .Some(_) { a.own.maps.others[a.own.maps.others.len() - 1].again_from = .Some(a.clock.now + LOOK_EVERY) }
                 }
             }
-            .There { key, hours: read_ } => if wanted.contains(key) {
+            .There { key, hours: read_ } => if a.own.maps.is_without_room(key) {
+                for own in mut a.own.maps.others { if own.key == key { own.is_out = false } }
+                read_.close()
+            } else if wanted.contains(key) {
                 let hours = move read_
                 // Its maps make their first hour themselves.
                 hours.first = []
@@ -333,13 +377,14 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
     }
     let before = std.mem.replace(mut others, Vec.new_linear())
     for one in move before {
-        if wanted.contains(one.key) { others.push_linear(move one) } else {
+        let is_without = a.own.maps.is_without_room(one.key)
+        if wanted.contains(one.key) && !(is_without && !a.own.maps.has_map_of(one.key)) { others.push_linear(move one) } else {
             let gone = one.key.clone()
-            a.own.maps.others.retain({ own => own.key != gone })
+            if !is_without { a.own.maps.others.retain({ own => own.key != gone }) }
             one.close()
         }
     }
-    a.own.maps.others.retain({ own => wanted.contains(own.key) || own.state == .Asked })
+    a.own.maps.others.retain({ own => wanted.contains(own.key) || own.is_out })
     while signs.other_news.try_recv() is .Ok((key, news)) {
         let place: Option<u64> = .None
         for at in 0..others.len() { if others[at].key == key { place = .Some(at) } }
@@ -363,15 +408,29 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
         let is_again = a.own.maps.is_other_due(key, a.clock.now)
         if a.own.maps.other_state(key) is .Some(_) && !is_again { continue }
         let .Some(ask) = a.other_ask(key) else { continue }
-        if is_again { for own in mut a.own.maps.others { if own.key == key { own.again_from = .None } } } else { a.own.maps.note_other(key, .Asked) }
+        if !a.has_room_for_one_more() {
+            a.own.maps.note_other(key, .NoRoom)
+            a.own.maps.others[a.own.maps.others.len() - 1].again_from = .Some(a.clock.now + LOOK_EVERY)
+            a.clock.is_due = true
+            continue
+        }
+        begin_asking(mut a.own.maps.others, key)
         let _ = signs.other_asks.send(OtherAsk { key: key.clone(), ask, base: with_.base.key.clone() })
     }
 }
-fn Maps.is_other_due(maps: Maps, key: OtherKey, now: f64) -> bool { maps.others.any({ own => own.key == key && own.again_from is .Some(from) && now >= from }) }
+/// It is out from here on. One whose file didn't answer keeps its words meanwhile.
+fn begin_asking(mut others: Vec<OtherSeen>, key: OtherKey) {
+    let state: OtherState = .Asked
+    for own in others { if own.key == key && own.state is .Refused(_) { state = own.state.clone() } }
+    others.retain({ own => own.key != key })
+    others.push(OtherSeen { key: key.clone(), state, is_out: true })
+}
+fn Maps.is_other_due(maps: Maps, key: OtherKey, now: f64) -> bool { maps.others.any({ own => own.key == key && own.is_due(now) }) }
+fn OtherSeen.is_due(own: OtherSeen, now: f64) -> bool { !own.is_out && own.again_from is .Some(from) && now >= from }
 /// How long until one of them is asked again.
 fn Maps.other_wait(maps: Maps, now: f64) -> Option<f64> {
     let out: Option<f64> = .None
-    for own in maps.others { if own.again_from is .Some(from) { out = sooner(out, .Some((from - now).max(0.0))) } }
+    for own in maps.others { if !own.is_out && own.again_from is .Some(from) { out = sooner(out, .Some((from - now).max(0.0))) } }
     out
 }
 fn let_go_hours(mut hours: StillHours) -> map.view.HeldBefore { hours.held.let_go(hours.hand.recording) }

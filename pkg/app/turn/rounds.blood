@@ -841,7 +841,7 @@ priv fn read_steps(steps: std.sync.Channel<HoursDue>, opening: Option<LiveAsk>, 
         let .Ok(due) = move (try steps.recv()) else { return }
         if due.whose is .Some(_) { read_other_step(move due, others, signs, inbox) } else {
             let HoursDue { step, .. } = move due
-            read_step(move step, given, source, signs, found, inbox)
+            read_step(move step, given, source, if others.is_empty() { map.view.ROOM_BESIDE } else { ROOM_WITH_OTHERS }, signs, found, inbox)
         }
     }
 }
@@ -852,13 +852,13 @@ priv fn pass_found(from_: std.sync.Channel<map.view.HeldPast>, to: std.sync.Chan
         inbox.wake()
     }
 }
-priv fn read_step(move due: HoursStep, given: map.view.MapGiven, source: map.view.Source, signs: MapSigns, found: std.sync.Channel<map.view.HeldPast>, inbox: Inbox) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+priv fn read_step(move due: HoursStep, given: map.view.MapGiven, source: map.view.Source, leaves: u64, signs: MapSigns, found: std.sync.Channel<map.view.HeldPast>, inbox: Inbox) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
     let what = match due { .Newer(_) => "hours of the map: a newer save", .Hold(_) => "hours of the map: a step", .Unpack(_) => "hours of the map: the shown one is unpacked", .Past(_) => "hours of the map: what the hours before tell" }
     let from = inbox.marks.begin()
     defer inbox.marks.end(from, { => what.clone() })
     match due {
         .Newer(ask) => match move signs.newer.send(read_newer(ask, source.held) { bytes => sys.process.memory_fits(bytes) }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
-        .Hold(own) => { let _ = signs.news.send(source.held.read(source.on, own)) }
+        .Hold(own) => { let _ = signs.news.send(source.held.read(source.on, own, leaves)) }
         .Unpack(at) => if given.state is .Some(shelf) {
             let end = std.perf.now_ns() + PIECE_OF_UNPACKING
             let came = shelf.unpack(source.on, at) { => !signs.unpacking.is_asked() && std.perf.now_ns() < end }
