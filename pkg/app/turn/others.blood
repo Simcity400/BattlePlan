@@ -145,7 +145,7 @@ fn App.say_other_maps(a: App, mut said: CutSaid) {
         said.widget = .Some(move widget)
     }
 }
-priv const NO_ROOM: str = "There isn\u{2019}t enough memory for another campaign\u{2019}s map beside this one. It comes back when there is."
+priv const NO_ROOM_BESIDE: str = "There isn\u{2019}t enough memory for another campaign\u{2019}s map beside this one. It comes back when there is."
 /// What the start of a play takes within its first second, measured with a campaign of 22 years on 16 threads, and what each other campaign takes on top: the hours are filled while every map makes its next ones. Whoever stands without so
 /// much room when somebody presses Play would be ended by Windows.
 priv const A_PLAY: u64 = 340 << 20
@@ -177,7 +177,7 @@ priv fn App.other_says(a: App, role: settings.campaigns.Role) -> Option<value.bo
     let (.Some(sample), .Some(shown), .Some(key)) = (a.state.map_sample(), a.state.campaigns().shown_in(role), a.other_key(role)) else { return .None }
     if a.other_sample(role, sample) is .None { return .Some(.OutsideRecording { covers: .Some(value.body.Span { first: shown.branch.extent.first, last: shown.branch.extent.last }) }) }
     if a.own.maps.other_state(key) is .Some(.Refused(why)) { return .Some(.Unavailable { message: why.clone() }) }
-    if a.own.maps.is_without_room(key) { return .Some(.Unavailable { message: NO_ROOM.clone() }) }
+    if a.own.maps.is_without_room(key) { return .Some(.Unavailable { message: NO_ROOM_BESIDE.clone() }) }
     .Some(a.map_state_body())
 }
 /// Whether the hours of one in sight are still to come.
