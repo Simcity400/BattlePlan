@@ -85,6 +85,15 @@ struct CardMade { tip: map.base.Tooltip, held: record.hour.Held, elapsed_ns: u64
 /// The kinds of window that have a first one of their own.
 @derive(Copy, Eq)
 enum AheadKind { State, Sea, Air, Land, Naval }
+/// What it is written from.
+fn AheadKind.steps(kind: AheadKind) -> Vec<map.world.Step> {
+    match kind {
+        .State | .Sea => steps_of_a_state()
+        .Air => [.NavalCombat, .Regions, .Cards]
+        .Land => battle_steps(false)
+        .Naval => battle_steps(true)
+    }
+}
 const AHEAD_KINDS: [AheadKind; 5] = [AheadKind.State, AheadKind.Sea, AheadKind.Air, AheadKind.Land, AheadKind.Naval]
 /// Any one of the kind that there is at the hour. None: no battle is fought, say.
 fn AheadKind.any(kind: AheadKind, world: map.world.World, seen: JobSeen, on: record.file.Recording, kept: record.hour.Kept) -> Option<map.reads.combat.Selection> needs { record.file.Reading, std.tasks.Tasks } {
