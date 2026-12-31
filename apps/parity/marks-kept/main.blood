@@ -1,0 +1,75 @@
+/// `parity_marks_kept RECORDING HOURS OUT [jumps]`: the marks of battles over up to HOURS hours of every run, without a map and without a card. OUT gets each change of each mark, a line each, to be held against what another build of
+/// this program writes. Then the same hours as the app asks for them: in pieces of 96 that each begin at the oldest battle, and single ones as behind a jump, every other one where a mark changes. How many hours differ, and what it took. `jumps`: ten times as many of these and no pieces, to look where their time goes.
+namespace parity_marks_kept
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("usage: RECORDING HOURS OUT")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, std.Unsafe } {
+        let unpacker = record.file.Unpacker.open()
+        let opened = try record.file.Recording.open_runs(args[0], .Today, mut unpacker)
+        unpacker.close()
+        match move opened {
+            .Err(_) => {
+                std.sys.Stdio.eprintln("cannot open ${args[0]}")
+                1
+            }
+            .Ok(on) => {
+                on.hold_epochs()
+                let text = judged(on, content.parser.scan_i64(std.bytes.of_str(args[1])).stored() ?? 0, args.len() > 3)
+                on.close()
+                if (try std.sys.Fs.write(args[2], std.bytes.of_str(text))) is .Err(_) { 1 } else { 0 }
+            }
+        }
+    }
+}
+priv fn ms(nanoseconds: u64) -> str { "${nanoseconds / 1_000_000}.${nanoseconds / 100_000 % 10}" }
+priv const PIECE: i32 = 96
+priv const JUMPS: u64 = 60
+
+priv fn judged(on: record.file.Recording, count: i64, only_jumps: bool) -> str needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    let out = ""
+    for own in on.runs {
+        let run: view record.file.RunDirectory = own.directory
+        if run.through < run.first { continue }
+        let (first, last) = (run.first, std.num.min(run.through.to_i64(), run.first.to_i64() + count - 1).to_i32())
+        let since = std.perf.now_ns()
+        let fold = record.derive.engaged.MarksFold.of_run(run)
+        let all = fold.follow(on, last, first, { => true })
+        let took = std.perf.now_ns() - since
+        let changes = all.changes()
+        let hours: Vec<i32> = []
+        for one in changes {
+            out.push("${run.run} ${one.0} ${one.1.high} ${one.1.low} ${one.2 ?? -9}\n")
+            if hours.is_empty() || hours[hours.len() - 1] != one.0 { hours.push(one.0) }
+        }
+        let settled = record.derive.engaged.settled_in(on, run, last)
+        let (wrong, from, begun) = (0u64, first, std.perf.now_ns())
+        while from <= last && !only_jumps {
+            let until = std.num.min(last, from + PIECE - 1)
+            let piece = record.derive.engaged.MarksFold.back_from(on, run, from, settled)
+            let told = piece.follow(on, until, from, { => true })
+            for hour in from..=until { if !all.says_the_same(told, hour) { wrong += 1 } }
+            from += PIECE
+        }
+        let pieces_took = std.perf.now_ns() - begun
+        let (jumps, jumped_wrong, most, sum) = (0u64, 0u64, 0u64, 0u64)
+        let all_jumps = if only_jumps { JUMPS * 10 } else { JUMPS }
+        for i in 0..all_jumps {
+            let hour = if i % 2 == 0 || hours.is_empty() { first + ((i.to_i64() * 7_919) % (last.to_i64() - first.to_i64() + 1)).to_i32() } else { hours[i * 7_919 % hours.len()] }
+            begun = std.perf.now_ns()
+            let begun_there = record.derive.engaged.MarksFold.back_from(on, run, hour, settled)
+            let told = begun_there.follow(on, hour, hour, { => true })
+            let one = std.perf.now_ns() - begun
+            jumps += 1
+            sum += one
+            most = std.num.max(most, one)
+            if !all.says_the_same(told, hour) { jumped_wrong += 1 }
+        }
+        std.sys.Stdio.eprintln("run ${run.run}: hours $first to $last, ${changes.len()} changes at ${hours.len()} hours; walk ${ms(took)} ms; in pieces of $PIECE ${ms(pieces_took)} ms, $wrong hours differ; $jumps jumps ${ms(sum / all_jumps)} ms each, the longest ${ms(most)}, $jumped_wrong differ")
+    }
+    out
+}

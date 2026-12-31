@@ -90,6 +90,11 @@ pub struct EngagedFold {
     borrowed: bool
     /// The hour in which that ended (`settled_in`).
     settled: Option<i32> = .None
+    /// Whether all tables of battles were whole in the last hour, and it was followed: then the next one may go by battle (`advance_some`).
+    is_whole: bool = false
+    /// What the pictures of the battles hang on beside the marks, and which marks the recorder read of those at sea.
+    land_inputs: std.BTreeMap<u64, IconInput> = std.BTreeMap.new()
+    sea_inputs: std.BTreeMap<u64, SeaBattle> = std.BTreeMap.new()
 }
 /// `joined`: the run goes on from another, so what battles had before it began is not known here.
 pub fn EngagedFold.new(joined: bool) -> EngagedFold {
@@ -114,11 +119,53 @@ fn EngagedFold.advance_with(mut fold: EngagedFold, hour: i32, frame: Option<view
     fold.inherits = started && !(settled && whole)
     if started && !fold.inherits { fold.settled = .Some(hour) }
 }
+/// Whether the next hour can be told by the battles in which something changed: nothing else is another than in the last one.
+fn EngagedFold.goes_by_battle(fold: EngagedFold, hour: i32) -> bool { fold.is_whole && !fold.inherits && !fold.borrowed && !fold.countries.is_empty() && fold.last == .Some((hour - 1, true)) && !fold.countries[0].zero.reverse_stale_at(hour) }
+/// Whether then all other battles keep their marks, for the looks of the hour were seen and none was at every side.
+fn EngagedFold.others_stand(fold: EngagedFold, witness: Option<Witness>) -> bool {
+    let looker = fold.same_looker()
+    fold.track.land.stands(looker.sample(.Land, true, witness), fold.countries[0]) && fold.track.naval.stands(looker.sample(.Naval, true, witness), fold.countries[0])
+}
+/// The person who recorded, in an hour in which nothing is said of him that is new.
+priv fn EngagedFold.same_looker(fold: EngagedFold) -> Looker { Looker.of_client(fold.client, fold.client, .Some(fold.countries[0]), fold.countries[0], .Next) }
+/// Goes on by an hour that `goes_by_battle`. `land`, `naval`: every battle of which a row is another one or is new or gone, and every one that has a refresh; `crews`: those at sea of which
+/// a member or a ship is another one, or that are new. Refused, with nothing changed, when a row can't be read.
+fn EngagedFold.advance_some(mut fold: EngagedFold, hour: i32, frame: record.derive.Frame, land: [u64], naval: [u64], crews: [u64], witness: Option<Witness>) fails { record.Invalid } {
+    let land_hour = land_sides_of(frame, land)?
+    let found: Vec<SeaBattle> = []
+    let naval_hour = sea_battles_of(frame, naval, { battle =>
+        if crews.any({ own => own == battle }) { return .None }
+        if fold.sea_inputs.get_cloned(battle) is .Some(own) && fold.track.naval.convoys(battle) is .Some(added) { .Some((own, added)) } else { .None }
+    }, mut found)?
+    let inputs: Vec<(u64, IconInput)> = []
+    for battle in land { if land_hour.sides.contains(SideKey { combat: battle, side: 0 }) { inputs.push((battle, land_input(frame, battle, .Unknown)?)) } }
+    let others_stand = fold.others_stand(witness)
+    let looker = fold.same_looker()
+    let countries: view Snapshot = fold.countries[0]
+    fold.track.land.advance_some(looker.sample(.Land, true, witness), land, move land_hour, countries)
+    fold.track.naval.advance_some(looker.sample(.Naval, true, witness), naval, move naval_hour, countries)
+    fold.last = .Some((hour, true))
+    for battle in land { let _ = fold.land_inputs.remove(battle) }
+    for own in inputs { fold.land_inputs.insert(own.0, own.1) }
+    for battle in naval { let _ = fold.sea_inputs.remove(battle) }
+    for own in found { fold.sea_inputs.insert(own.combat, own) }
+    fold.put_pictures(land, naval)
+    if !others_stand { fold.put_pictures(fold.battles(.Land), fold.battles(.Naval)) }
+}
+/// The pictures of these battles, with the marks that they have by now.
+priv fn EngagedFold.put_pictures(mut fold: EngagedFold, land: [u64], naval: [u64]) {
+    let (there, at_sea): (Vec<CombatIcon>, Vec<CombatIcon>) = ([], [])
+    for battle in land { if fold.land_inputs.get_cloned(battle) is .Some(own) { there.push(CombatIcon { combat: battle, input: IconInput { seen: engaged_seen(fold.track.land.combat(battle)), ..own } }) } }
+    for battle in naval { if fold.sea_inputs.get_cloned(battle) is .Some(own) { at_sea.push(CombatIcon { combat: battle, input: IconInput { alive: own.alive, seen: engaged_seen(settle(fold.track.naval.combat(battle), own.recorded)), frame: own.variant } }) } }
+    fold.land_icons.advance_some(land, there)
+    fold.naval_icons.advance_some(naval, at_sea)
+}
 /// Whether the last hour could be read.
 fn EngagedFold.is_followed(fold: EngagedFold) -> bool { if fold.last is .Some(last) { last.1 } else { false } }
 /// Nothing is known of an hour.
 priv fn EngagedFold.forget(mut fold: EngagedFold, hour: i32) -> bool {
     fold.track = Track.new()
+    fold.is_whole = false
     fold.last = .Some((hour, false))
     fold.countries = []
     fold.client = .None
@@ -144,9 +191,16 @@ priv fn EngagedFold.follow(mut fold: EngagedFold, hour: i32, frame: record.deriv
     fold.player = .None
     if client is .Some(seen) && seen.raw != 0 { fold.player = seen.slot }
     fold.countries = if own.is_empty() { move earlier } else { move own }
+    fold.is_whole = [record.tables.Table.LandCombats, .LandCombatSides, .NavalCombats, .NavalCombatDetails, .NavalCombatParticipants, .NavalCombatShips, .TaskForces].all({ table => frame.is_complete(table) })
     let marks = try recorded_marks(frame)
     let land_hour = try icon_hour(.Land, frame, { combat => fold.track.land.combat(combat) })
     let naval_hour = try icon_hour(.Naval, frame, { combat => naval_mark(fold.track.naval, marks, combat) })
+    fold.land_inputs = std.BTreeMap.new()
+    fold.sea_inputs = std.BTreeMap.new()
+    if land_hour is .Ok(own) && naval_hour is .Ok(at_sea) && marks is .Ok(recorded) {
+        for one in own.combats { fold.land_inputs.insert(one.combat, one.input) }
+        for one in at_sea.combats { fold.sea_inputs.insert(one.combat, SeaBattle { combat: one.combat, recorded: recorded.get_cloned(one.combat), alive: one.input.alive, variant: one.input.frame }) }
+    } else { fold.is_whole = false }
     let land_whole = advance_icons(mut fold.land_icons, land_hour, continuity)
     let naval_whole = advance_icons(mut fold.naval_icons, naval_hour, continuity)
     land_whole && naval_whole
@@ -166,6 +220,11 @@ priv fn advance_icons(mut icons: IconFold, hour: Result<IconHour, record.Invalid
 
 pub fn EngagedFold.sides(fold: EngagedFold, kind: CombatKind) -> Vec<ChangedSide> { fold.track.history(kind).sides() }
 pub fn EngagedFold.icons(fold: EngagedFold, kind: CombatKind) -> Vec<ChangedIcon> { if kind == .Land { fold.land_icons.live() } else { fold.naval_icons.live() } }
+/// Adds those of the battles that the game looked at which stand here.
+fn EngagedFold.add_looked_at(fold: EngagedFold, kind: CombatKind, looks: std.BTreeMap<SideKey, SideWitness>, mut battles: Vec<u64>) { looks.for_each { key, _ => if fold.track.history(kind).told(key.combat, 0).is_some() { battles.push(key.combat) } } }
+/// The battles that stand.
+fn EngagedFold.battles(fold: EngagedFold, kind: CombatKind) -> Vec<u64> { [own.key.combat for own in fold.track.history(kind).sides() if own.key.side == 0] }
+fn EngagedFold.picture_of(fold: EngagedFold, kind: CombatKind, combat: u64) -> Option<KeptIcon> { if kind == .Land { fold.land_icons.kept(combat) } else { fold.naval_icons.kept(combat) } }
 /// The slot of the country that the person who recorded played.
 pub fn EngagedFold.player(fold: EngagedFold) -> Option<u32> { fold.player }
 /// Whether the answers of this hour may rest on what happened before the run began.

@@ -36,17 +36,27 @@ pub fn land_sides(frame: record.derive.Frame) -> HourSides fails { record.Invali
     frame.check_reads(NEEDS)?
     let combats: record.derive.Available<record.tables.domains.land.LandCombatRow> = frame.available()?
     let hour = HourSides { sides: std.BTreeMap.new(), complete: combats.complete, removal: .BothSidesUnlessRoundRetreat }
-    for combat in combats.rows {
-        let row: Option<record.tables.domains.land.LandCombatSideRow> = frame.find_available(combat.id)?
-        let (attackers, defenders): (Option<TagLists>, Option<TagLists>) = (.None, .None)
-        let engaged: [Option<bool>; 2] = [.None, .None]
-        if row is .Some(lists) {
-            attackers = .Some(TagLists { primary: lists.attacker_primary.clone(), secondary: lists.attacker_secondary.clone() })
-            defenders = .Some(TagLists { primary: lists.defender_primary.clone(), secondary: lists.defender_secondary.clone() })
-            if lists.engaged is .Value(.Some(flags)) { engaged = [.Some(flags[0] != 0), .Some(flags[1] != 0)] }
-        }
-        hour.sides.insert(SideKey { combat: combat.id, side: 0 }, Side { units: .Some(sorted_units(combat.attackers)), added: .NoTrigger, lists: attackers.clone(), unit_lists: attackers.clone(), engaged: engaged[0] })
-        hour.sides.insert(SideKey { combat: combat.id, side: 1 }, Side { units: .Some(sorted_units(combat.defenders)), added: .NoTrigger, lists: defenders.clone(), unit_lists: defenders.clone(), engaged: engaged[1] })
+    for combat in combats.rows { put_land_sides(frame, combat, mut hour)? }
+    hour
+}
+priv fn put_land_sides(frame: record.derive.Frame, combat: record.tables.domains.land.LandCombatRow, mut hour: HourSides) fails { record.Invalid } {
+    let row: Option<record.tables.domains.land.LandCombatSideRow> = frame.find_available(combat.id)?
+    let (attackers, defenders): (Option<TagLists>, Option<TagLists>) = (.None, .None)
+    let engaged: [Option<bool>; 2] = [.None, .None]
+    if row is .Some(lists) {
+        attackers = .Some(TagLists { primary: lists.attacker_primary.clone(), secondary: lists.attacker_secondary.clone() })
+        defenders = .Some(TagLists { primary: lists.defender_primary.clone(), secondary: lists.defender_secondary.clone() })
+        if lists.engaged is .Value(.Some(flags)) { engaged = [.Some(flags[0] != 0), .Some(flags[1] != 0)] }
+    }
+    hour.sides.insert(SideKey { combat: combat.id, side: 0 }, Side { units: .Some(sorted_units(combat.attackers)), added: .NoTrigger, lists: attackers.clone(), unit_lists: attackers.clone(), engaged: engaged[0] })
+    hour.sides.insert(SideKey { combat: combat.id, side: 1 }, Side { units: .Some(sorted_units(combat.defenders)), added: .NoTrigger, lists: defenders.clone(), unit_lists: defenders.clone(), engaged: engaged[1] })
+}
+/// The same of these battles alone, as far as they are there. The table is whole.
+fn land_sides_of(frame: record.derive.Frame, battles: [u64]) -> HourSides fails { record.Invalid } {
+    let hour = HourSides { sides: std.BTreeMap.new(), complete: true, removal: .BothSidesUnlessRoundRetreat }
+    for battle in battles {
+        let row: Option<record.tables.domains.land.LandCombatRow> = frame.find_available(battle)?
+        if row is .Some(combat) { put_land_sides(frame, combat, mut hour)? }
     }
     hour
 }
@@ -57,29 +67,71 @@ pub fn naval_sides(frame: record.derive.Frame) -> HourSides fails { record.Inval
     if combats.rows.is_empty() { return hour }
     let participants: record.derive.Available<record.tables.domains.naval.NavalCombatParticipantRow> = frame.available()?
     let convoys: std.BTreeMap<SideKey, Vec<u64>> = std.BTreeMap.new()
-    if participants.complete {
-        for member in participants.rows {
-            if member.ship != 0 { continue }
-            let key = SideKey { combat: member.combat, side: member.side }
-            let slots = convoys.remove(key) ?? []
-            slots.push(member.battle_slot.to_u64())
-            convoys.insert(key, move slots)
-        }
-    }
+    if participants.complete { add_convoys(participants.rows, mut convoys) }
     for combat in combats.rows {
         let row: Option<record.tables.domains.land.NavalCombatDetailsRow> = frame.find_available(combat.id)?
-        for number in 0..2u8 {
-            let key = SideKey { combat: combat.id, side: number }
-            let added: Added = if participants.complete { .Observed(sorted_units(convoys.get_cloned(key) ?? [])) } else { .Unavailable }
-            let side = Side { units: .None, added: move added, lists: .None, unit_lists: .None }
-            if row is .Some(detail) {
-                let held = detail.sides[number.to_u64()].clone()
-                side.units = .Some(sorted_units(held.units))
-                side.lists = .Some(TagLists { primary: held.summary.countries.clone(), secondary: held.summary.secondary_countries.clone() })
-                side.unit_lists = force_lists(frame, held.units)?
-            }
-            hour.sides.insert(key, move side)
+        put_naval_sides(frame, combat.id, row, convoys_of(combat.id, if participants.complete { .Some(convoys) } else { .None }), mut hour)?
+    }
+    hour
+}
+priv fn add_convoys(members: [record.tables.domains.naval.NavalCombatParticipantRow], mut convoys: std.BTreeMap<SideKey, Vec<u64>>) {
+    for member in members {
+        if member.ship != 0 { continue }
+        let key = SideKey { combat: member.combat, side: member.side }
+        let slots = convoys.remove(key) ?? []
+        slots.push(member.battle_slot.to_u64())
+        convoys.insert(key, move slots)
+    }
+}
+/// Which convoys joined each side. `convoys`: none when not all who take part are known.
+priv fn convoys_of(combat: u64, convoys: Option<view std.BTreeMap<SideKey, Vec<u64>>>) -> [Added; 2] {
+    let .Some(known) = convoys else { return [.Unavailable, .Unavailable] }
+    [.Observed(sorted_units(known.get_cloned(SideKey { combat, side: 0 }) ?? [])), .Observed(sorted_units(known.get_cloned(SideKey { combat, side: 1 }) ?? []))]
+}
+priv fn put_naval_sides(frame: record.derive.Frame, combat: u64, row: Option<record.tables.domains.land.NavalCombatDetailsRow>, added: [Added; 2], mut hour: HourSides) fails { record.Invalid } {
+    for number in 0..2u8 {
+        let key = SideKey { combat, side: number }
+        let side = Side { units: .None, added: added[number.to_u64()].clone(), lists: .None, unit_lists: .None }
+        if row is .Some(detail) {
+            let held = detail.sides[number.to_u64()].clone()
+            side.units = .Some(sorted_units(held.units))
+            side.lists = .Some(TagLists { primary: held.summary.countries.clone(), secondary: held.summary.secondary_countries.clone() })
+            side.unit_lists = force_lists(frame, held.units)?
         }
+        hour.sides.insert(key, move side)
+    }
+}
+/// The keys of the rows that `NavalCombatParticipants` and `NavalCombatShips` have for a battle: its number stands above that of the side and of the place.
+fn members_of(battle: u64) -> (record.file.Key, record.file.Key) { (record.file.Key { high: battle >> 31, low: battle << 33 }, record.file.Key { high: battle >> 31, low: battle << 33 | 0x1_ffff_ffff }) }
+/// What an hour says of one battle at sea beside its sides: the marks that the recorder read, and what its picture hangs on. All of its tables are whole.
+@derive(Copy)
+struct SeaBattle { combat: u64, recorded: Option<[u8; 2]>, alive: Option<bool>, variant: Option<u32> }
+/// The same as `naval_sides`, `recorded_marks` and `icon_hour` of these battles alone, as far as they are there. The details of each are read once. `known`: what the hour before said of a battle whose ships and other members are
+/// the same, and which convoys each of its sides had: the details of a battle change every hour, those who fight in it seldom.
+fn sea_battles_of(frame: record.derive.Frame, battles: [u64], known: (u64) -> Option<(SeaBattle, [Added; 2])>, mut found: Vec<SeaBattle>) -> HourSides fails { record.Invalid } {
+    let hour = HourSides { sides: std.BTreeMap.new(), complete: true, removal: .BothSides }
+    for battle in battles {
+        if frame.spot(.NavalCombats, record.file.Key { high: 0, low: battle }) is .None { continue }
+        let row: Option<record.tables.domains.land.NavalCombatDetailsRow> = frame.find_available(battle)?
+        let own = SeaBattle { combat: battle, recorded: .None, alive: .None, variant: .None }
+        if known(battle) is .Some((before, added)) {
+            put_naval_sides(frame, battle, row, added, mut hour)?
+            own.variant = before.variant
+        } else {
+            let (first, last) = members_of(battle)
+            let members: Vec<record.tables.domains.naval.NavalCombatParticipantRow> = frame.between(first, last)?
+            let convoys: std.BTreeMap<SideKey, Vec<u64>> = std.BTreeMap.new()
+            add_convoys(members, mut convoys)
+            put_naval_sides(frame, battle, row, convoys_of(battle, .Some(convoys)), mut hour)?
+            let ships: Vec<record.tables.domains.land.NavalCombatShipRow> = frame.between(first, last)?
+            let on_board = [CensusMember.of(ship) for ship in ships]
+            own.variant = variant_of(censuses(on_board), battle)
+        }
+        if row is .Some(detail) {
+            own.recorded = .Some([detail.sides[0].engaged, detail.sides[1].engaged])
+            own.alive = .Some(is_admitted(detail.sides[0].summary.countries, detail.sides[1].summary.countries))
+        }
+        found.push(own)
     }
     hour
 }

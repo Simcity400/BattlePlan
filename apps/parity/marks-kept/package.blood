@@ -1,0 +1,11 @@
+/// The marks of battles over many hours, as one walk, in pieces and behind jumps, written out to be held against another build's.
+Package {
+    name: "parity_marks_kept"
+    entry: "parity_marks_kept.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }
+    ]
+}

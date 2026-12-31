@@ -117,6 +117,30 @@ pub fn MarksWriter.note(mut writer: MarksWriter, hour: i32, marks: MarksAtHour) 
     writer.last = .Some(hour)
 }
 
+/// The same for whoever knows that nothing is another than in the hour before but in these battles.
+fn MarksWriter.note_some(mut writer: MarksWriter, hour: i32, fold: EngagedFold, land: [u64], naval: [u64]) {
+    for kind in [CombatKind.Land, .Naval] {
+        let (battles, base, picture): ([u64], u64, u64) = if kind == .Land { (land, 0, 4) } else { (naval, 2, 5) }
+        for battle in battles {
+            for side in 0..2u8 { writer.note_one(base + side.to_u64(), battle, hour, if fold.track.history(kind).told(battle, side) is .Some(mark) { .Some(mark.code().to_i32()) } else { .None }) }
+            writer.note_one(picture, battle, hour, if fold.picture_of(kind, battle) is .Some(kept) { .Some(kept.number().to_i32()) } else { .None })
+        }
+    }
+    writer.last = .Some(hour)
+}
+priv fn MarksWriter.note_one(mut writer: MarksWriter, track: u64, battle: u64, hour: i32, number: Option<i32>) {
+    let at = writer.shown[track].view_of().partition_point({ own => own.0 < battle })
+    let is_there = at < writer.shown[track].len() && writer.shown[track][at].0 == battle
+    if number is .Some(own) {
+        if is_there && writer.shown[track][at].1 == own { return }
+        if is_there { writer.shown[track][at].1 = own } else { let _ = try writer.shown[track].insert(at, (battle, own)) }
+        writer.changes[track].push((battle, hour, own))
+    } else if is_there {
+        let _ = try writer.shown[track].remove(at)
+        writer.changes[track].push((battle, hour, GONE))
+    }
+}
+
 /// Nothing of the hour is another than of the one before.
 pub fn MarksWriter.note_steady(mut writer: MarksWriter, hour: i32) { writer.last = .Some(hour) }
 

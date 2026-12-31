@@ -157,6 +157,10 @@ struct Walk {
     aside: Option<record.hour.Planes> = .None
     /// The steps from the first hour with values on, where the stretch begins with one that has none: from there nobody can step.
     later: Option<record.hour.Steps> = .None
+    /// Which rows are other ones than in the hour before. None: nobody can tell, for the table was read anew.
+    moved: Option<record.hour.Moved> = .None
+    /// Whether the frame still has the table of an earlier hour.
+    is_behind: bool = false
 }
 
 /// Which table a rule asks only when there is a battle of its kind.
@@ -186,6 +190,8 @@ priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<
     let frame = record.derive.Frame.empty(first)
     let is_new = true
     let reads: u32 = 0
+    // Whether there is a battle on land, and one at sea.
+    let stands = [false, false]
     for hour in first..until + 1 {
         if left.load(.Acquire) { return }
         if reads >= READS_AT_ONCE {
@@ -194,16 +200,20 @@ priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<
         }
         frame.hour = hour
         let (changed, countries_changed) = (is_new, is_new)
+        // The battles of which a row is another one, or that everything may be another one.
+        let (land, naval, crews, is_open): (Vec<u64>, Vec<u64>, Vec<u64>, bool) = ([], [], [], is_new || own.loaded == .Some(hour))
         for at in 0..walks.len() {
             let table = walks[at].wanted.table
-            if needs_battle(table) is .Some(kind) && !has_battle(frame, kind) {
+            if needs_battle(table) is .Some(kind) && !stands[if kind == .Land { 0 } else { 1 }] {
                 if !walks[at].is_left || is_new { frame.put(record.derive.Held.without(table, .Complete)) }
                 walks[at].is_left = true
+                walks[at].is_behind = false
                 continue
             }
             if !walks[at].is_left && walks[at].planes.held.holds(hour) { continue }
             changed = true
             if is_of_countries(table) { countries_changed = true }
+            let was_left = walks[at].is_left
             if walks[at].go_to(on, kept, steps[at], hour) { reads += 1 }
             if walks[at].refused is .Some(_) {
                 if own.unread.is_none() { own.unread = keys[at].unread.clone() }
@@ -213,7 +223,17 @@ priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<
                 own.has_lost = true
                 if damage.why is .Some(why) && !why.is_damage() && own.unread.is_none() { own.unread = .Some(why.clone()) }
             }
-            frame.put(record.derive.held_at(walks[at].wanted, keys[at].keys, walks[at].refused, walks[at].planes))
+            if table == .LandCombats || table == .NavalCombats { stands[if table == .LandCombats { 0 } else { 1 }] = walks[at].has_rows(keys[at].keys) }
+            if table == .CombatEngagementRefreshes {
+                frame.put(record.derive.held_at(walks[at].wanted, keys[at].keys, walks[at].refused, walks[at].planes))
+                continue
+            }
+            // Only whoever needs a table of battles has it laid out (`lay`).
+            walks[at].is_behind = true
+            let known = naval.len()
+            if was_left || !is_of_battles(table) || !walks[at].touch(keys[at].keys, mut land, mut naval) { is_open = true }
+            if table is .NavalCombats | .NavalCombatParticipants | .NavalCombatShips { for place in known..naval.len() { crews.push(naval[place]) } }
+            if table == .TaskForces { naval.append_copy(own.fold.battles(.Naval)) }
         }
         own.next = hour + 1
         let is_told = hour >= told_from
@@ -223,6 +243,28 @@ priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<
             if is_told { if writer.last.is_none() { writer.note(hour, MarksAtHour.of(own.fold)) } else { writer.note_steady(hour) } }
             continue
         }
+        if !is_open {
+            let read = try Witness.read(frame)
+            if read is .Ok(seen) && own.fold.goes_by_battle(hour) {
+                if seen is .Some(witness) {
+                    // A look at a battle that nobody follows here says nothing.
+                    own.fold.add_looked_at(.Land, witness.land, mut land)
+                    own.fold.add_looked_at(.Naval, witness.naval, mut naval)
+                }
+                land.sort()
+                land.dedup()
+                naval.sort()
+                naval.dedup()
+                let others_stand = own.fold.others_stand(seen)
+                lay(mut walks, keys, !land.is_empty(), !naval.is_empty(), !crews.is_empty(), mut frame)
+                if (try own.fold.advance_some(hour, frame, land, naval, crews, seen)) is .Ok(_) {
+                    own.steady = if changed { 0 } else { own.steady + 1 }
+                    if is_told { if writer.last.is_none() || !others_stand { writer.note(hour, MarksAtHour.of(own.fold)) } else { writer.note_some(hour, own.fold, land, naval) } }
+                    continue
+                }
+            }
+        }
+        lay(mut walks, keys, true, true, true, mut frame)
         // The frame has all columns that the fold names, so it cannot be refused.
         let _ = try own.fold.advance_with(hour, .Some(frame), own.loaded == .Some(hour), false, !countries_changed)
         own.steady = if changed || !own.fold.is_followed() { 0 } else { own.steady + 1 }
@@ -231,7 +273,52 @@ priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<
     }
 }
 
-priv fn has_battle(frame: record.derive.Frame, kind: CombatKind) -> bool { if frame.table(if kind == .Land { .LandCombats } else { .NavalCombats }) is .Some(held) { held.len() > 0 } else { false } }
+/// Puts the tables into the frame that it has of an earlier hour. Whoever tells an hour by some battles needs those of their kind alone.
+priv fn lay(mut walks: Vec<Walk>, keys: Vec<TableKeys>, needs_land: bool, needs_naval: bool, needs_crews: bool, mut frame: record.derive.Frame) {
+    for at in 0..walks.len() {
+        let table = walks[at].wanted.table
+        let is_needed = if table is .LandCombats | .LandCombatSides { needs_land } else if table is .NavalCombatParticipants | .NavalCombatShips { needs_crews } else { needs_naval }
+        if !walks[at].is_behind || !is_needed { continue }
+        walks[at].is_behind = false
+        frame.put(record.derive.held_at(walks[at].wanted, keys[at].keys, walks[at].refused, walks[at].planes))
+    }
+}
+/// Whether each row of the table belongs to a battle, or to a task force that may be in one.
+priv fn is_of_battles(table: record.tables.Table) -> bool { table is .LandCombats | .LandCombatSides | .NavalCombats | .NavalCombatDetails | .NavalCombatParticipants | .NavalCombatShips | .TaskForces }
+/// Nobody's mark hangs on this column, which is another one nearly every hour.
+priv const SIDE_FLAGS: u64 = record.derive.column_at(.LandCombatSides, "flags")
+
+/// Whether the hour has rows of the table, as the frame would have them.
+priv fn Walk.has_rows(walk: Walk, keys: [record.file.Key]) -> bool {
+    if walk.refused.is_some() || !walk.planes.standing.has_values() { return false }
+    for place in 0..walk.planes.len() { if walk.planes.shows(place) && walk.planes.row(place).to_u64() < keys.len() { return true } }
+    false
+}
+/// Adds the battles of the rows that moved. False when nobody can tell which did.
+priv fn Walk.touch(walk: Walk, keys: [record.file.Key], mut land: Vec<u64>, mut naval: Vec<u64>) -> bool {
+    let .Some(moved) = walk.moved else { return false }
+    if walk.refused.is_some() { return false }
+    let table = walk.wanted.table
+    // Of these the caller takes all battles at sea.
+    if table == .TaskForces { return true }
+    walk.add_battles(keys, moved.alive, mut land, mut naval)
+    walk.add_battles(keys, moved.read, mut land, mut naval)
+    for at in 0..moved.columns.len() { if table != .LandCombatSides || at >= walk.wish.fields.len() || walk.wish.fields[at] != record.file.Field.Value(SIDE_FLAGS.to_u16()) { walk.add_battles(keys, moved.columns[at], mut land, mut naval) } }
+    true
+}
+priv fn Walk.add_battles(walk: Walk, keys: [record.file.Key], places: [u32], mut land: Vec<u64>, mut naval: Vec<u64>) {
+    for place in places {
+        let row = walk.planes.row(place.to_u64()).to_u64()
+        if row >= keys.len() { continue }
+        let key = keys[row]
+        match walk.wanted.table {
+            .LandCombats | .LandCombatSides => land.push(key.low)
+            .NavalCombats | .NavalCombatDetails => naval.push(key.low)
+            // As in `members_of`.
+            _ => naval.push(key.high << 31 | key.low >> 33)
+        }
+    }
+}
 
 /// Whether a row of one of these tables belongs to one of the battles. None: the table is not one of battles, or every row of it counts, such as those of the refreshes, of which a single wrong one refuses the hour.
 priv fn AskedBattles.has_row(asked: AskedBattles, table: record.tables.Table, key: record.file.Key) -> Option<bool> {
@@ -267,6 +354,7 @@ priv fn wishes_between(on: record.file.Recording, kept: record.hour.Kept, run: u
 /// Takes a table to another hour: by its steps, or read anew where they do not lead there. Whether it had to be read.
 fn Walk.go_to(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept, steps: record.hour.Steps, hour: i32) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     walk.is_left = false
+    walk.moved = .None
     if walk.planes.at.hour == hour || walk.steps_to(steps, hour) { return false }
     if std.mem.replace(mut walk.later, .None) is .Some(own) {
         let is_there = walk.steps_to(own, hour)
@@ -291,7 +379,11 @@ fn Walk.go_to(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept,
 /// By these steps alone, from where the table is or from where it was before a gap.
 priv fn Walk.steps_to(mut walk: Walk, steps: record.hour.Steps, hour: i32) -> bool {
     let moved = record.hour.Moved.nothing()
-    if walk.planes.step(steps, hour, mut moved) { return true }
+    if walk.planes.step(steps, hour, mut moved) {
+        // The hours since the one that the planes were at left all as it was.
+        walk.moved = .Some(moved)
+        return true
+    }
     if std.mem.replace(mut walk.aside, .None) is .Some(before) {
         let own = before
         if own.step(steps, hour, mut moved) {

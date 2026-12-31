@@ -213,6 +213,123 @@ test "a run that is followed piece by piece tells the same as one that is read h
         }
     }
 }
+/// A run in which every table of battles is whole and the game's looks were seen: battles on land and at sea come and go beside each other, units join and leave on either side, convoys sail in one, a task force changes hands,
+/// the game looks at a side though nothing changed, some hours nobody saw whether it did, and all the while other battles stand as they are.
+priv fn write_fronts(path: str) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(4, record.file.RunStart { first: FIRST, loaded: .Some(FIRST), ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(run, rows_table<record.tables.domains.world.CountryLinkRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.presentation.LocalPlayerRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.land.LandCombatRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.land.LandCombatSideRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.naval.NavalCombatRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.land.NavalCombatDetailsRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.naval.NavalCombatParticipantRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.land.NavalCombatShipRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.naval.TaskForceRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.land.CombatEngagementRefreshRow>())?
+    let seen: Vec<record.file.Key> = []
+    for hour in FIRST..LAST + 1 {
+        if hour == FIRST {
+            for id in [1u32, 3, 4] { put_row(mut writer.runs[run].states[0], record.tables.domains.world.CountryLinkRow { id, canonical_slot: id })? }
+            put_row(mut writer.runs[run].states[1], record.tables.domains.presentation.LocalPlayerRow { country: 1, observer_country: 0 })?
+        }
+        for battle in 1u64..9 {
+            let begins = FIRST + battle.to_i32() * 3 - 3
+            let since = hour - begins
+            // Every other one changes: a unit comes, and one of the other side goes.
+            if since == 0 || (battle % 2 == 0 && (since == 7 || since == 12)) {
+                let combat: record.tables.domains.land.LandCombatRow = record.rows.blank_row(uint.U128.from_u64(battle))?
+                combat.attackers = if since < 7 { [10] } else { [10, 11] }
+                combat.defenders = if since < 12 { [20, 21] } else { [20] }
+                put_row(mut writer.runs[run].states[2], combat)?
+                let sides: record.tables.domains.land.LandCombatSideRow = record.rows.blank_row(uint.U128.from_u64(battle))?
+                sides.attacker_primary = [if battle % 3 == 0 && since < 7 { 4 } else { 1 }]
+                sides.defender_primary = [if battle % 4 == 0 && since >= 12 { 1 } else { 3 }]
+                sides.indicator = if since == 7 { 1 } else { 0 }
+                put_row(mut writer.runs[run].states[3], sides)?
+            }
+            if since == 30 { for table in [2u64, 3] { if writer.runs[run].states[table].row_of(record.file.Key { high: 0, low: battle })? is .Some(at) { writer.runs[run].states[table].died(at)? } } }
+        }
+        if hour == FIRST || hour == 1_040 { for (id, owner) in [(70u64, 1u32), (71, if hour == FIRST { 3 } else { 4 }), (72, 4)] { put_row(mut writer.runs[run].states[8], record.tables.domains.naval.TaskForceRow { logical_owner: owner, ..record.rows.blank_row(uint.U128.from_u64(id))? })? } }
+        for battle in [100u64, 101] {
+            let since = hour - (FIRST + 5) - (battle - 100).to_i32() * 6
+            if since == 0 || since == 9 || since == 15 {
+                put_row(mut writer.runs[run].states[4], record.rows.blank_row<record.tables.domains.naval.NavalCombatRow>(uint.U128.from_u64(battle))?)?
+                let details: record.tables.domains.land.NavalCombatDetailsRow = record.rows.blank_row(uint.U128.from_u64(battle))?
+                details.sides[0].units = if since < 9 { [70, 72] } else { [70] }
+                details.sides[1].units = [71]
+                details.sides[0].summary.countries = [if battle == 100 { 1 } else { 4 }]
+                details.sides[1].summary.countries = [3]
+                details.sides[1].engaged = if since == 15 { 1 } else { 0 }
+                put_row(mut writer.runs[run].states[5], details)?
+                let key = uint.U128.from_u64(battle << 33 | since.to_u64())
+                put_row(mut writer.runs[run].states[6], record.rows.blank_row<record.tables.domains.naval.NavalCombatParticipantRow>(key)?)?
+                let ship: record.tables.domains.land.NavalCombatShipRow = record.rows.blank_row(key)?
+                ship.live_ship = 1
+                ship.live_convoy = if since == 9 { 1 } else { 0 }
+                put_row(mut writer.runs[run].states[7], ship)?
+            }
+            if since == 35 { for table in [4u64, 5] { if writer.runs[run].states[table].row_of(record.file.Key { high: 0, low: battle })? is .Some(at) { writer.runs[run].states[table].died(at)? } } }
+        }
+        // The looks of the hour before are gone.
+        for key in seen { if writer.runs[run].states[9].row_of(key)? is .Some(at) { writer.runs[run].states[9].died(at)? } }
+        seen.clear()
+        // In every eighth hour nobody saw the looks: then each battle that stands may have been looked at.
+        writer.runs[run].states[9].stand(if hour % 8 == 6 { .NotRecorded { reason: 1 } } else { .Complete })
+        if hour % 5 == 2 && hour % 8 != 6 {
+            let naval = hour % 10 == 7
+            let row = record.tables.domains.land.CombatEngagementRefreshRow {
+                kind: if naval { record.tables.domains.land.CombatEngagementRefreshRow.NAVAL_SIDE } else { record.tables.domains.land.CombatEngagementRefreshRow.LAND_SIDE }
+                target: if naval { 100 } else { (hour % 8).to_u64() + 1 }, side: (hour % 2).to_u8(), viewer: if hour % 3 == 0 { 1 } else { 3 }, triggers: if hour % 4 < 2 { 1 } else { 2 }
+            }
+            let held = record.derive.Held.of_rows([row], .Complete, .None)?
+            seen.push(held.keys[0])
+            put_row(mut writer.runs[run].states[9], row)?
+        }
+        writer.end_hour(run, hour)?
+        if hour % 24 == 0 { writer.commit()? }
+    }
+    writer.finish_run(4, [])?
+}
+
+test "hours that are told by the battles that changed say what an hour says that is read whole" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_fronts("a")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer on.close()
+        let slow = EngagedFold.new(false)
+        let kept = record.hour.Kept.nothing()
+        let hours: Vec<Vec<MarkRow>> = []
+        let changes: u64 = 0
+        for hour in FIRST..LAST + 1 {
+            let (frame, _) = record.derive.read_frame(on, kept, READS, record.file.RunHour { run: 4, hour })
+            slow.advance(hour, .Some(frame), hour == FIRST, false)?
+            hours.push(MarksAtHour.of(slow).rows())
+            if hour > FIRST && hours[hours.len() - 1] != hours[hours.len() - 2] { changes += 1 }
+        }
+        assert changes > 25
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let nothing_seen: Option<Witness> = .Some(Witness { land: std.BTreeMap.new(), naval: std.BTreeMap.new(), controller_targets: [], local_viewers: [], cache_written_viewers: [] })
+        for at in FIRST..LAST + 1 {
+            let fold = MarksFold.of_run(run)
+            let first = fold.follow(on, at, FIRST, { => true })
+            // This is the way that the hours went, but for the first one.
+            assert fold.fold.goes_by_battle(at + 1) && fold.fold.others_stand(nothing_seen) && !fold.fold.others_stand(.None)
+            let second = fold.follow(on, LAST, FIRST, { => true })
+            let near = MarksFold.back_from(on, run, at, settled_in(on, run, at))
+            let behind = near.follow(on, LAST, at, { => true })
+            for hour in FIRST..LAST + 1 {
+                let expected = hours[(hour - FIRST).to_u64()]
+                assert rows_at(if hour <= at { first } else { second }, hour) == expected
+                if hour >= at { assert rows_at(behind, hour) == expected }
+            }
+        }
+    }
+}
 priv fn made_player(rows: [MarkRow], slot: i64) -> bool { rows.any({ row => row.key == PLAYER_KEY && row.number == slot }) }
 
 /// One wrong byte in the section with which the lives of a table's rows begin.
