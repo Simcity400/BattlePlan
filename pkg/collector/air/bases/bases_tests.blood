@@ -86,6 +86,25 @@ test "a base is read when it is new or was touched, and in every hour the fuel o
         collector.observe.changes.end([watch])
     }
 }
+test "a base whose number stood in the lists twice for an hour is whole again when it stands there once" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.air_bases.AIR_BASES
+        let _ = collector.observe.changes.begin([watch])
+        let bases = Bases.new()
+        assert hour(mut bases, 5, field_of([FIRST, SECOND], [10, 20]), 3, .None).told.bases is .Whole(_)
+        // It lies half a base further on, and its number is that of the first.
+        watch.touch_also(collector.observe.changes.air_bases.MEMBERSHIP)
+        let twice = hour(mut bases, 6, field_of([FIRST, SECOND, FIRST + 8], [10, 20]), 3, .None)
+        assert twice.told.bases is .Unavailable(_) && twice.told.registrations is .Unavailable(_)
+        watch.touch_also(collector.observe.changes.air_bases.MEMBERSHIP)
+        let healed = hour(mut bases, 7, field_of([FIRST, SECOND], [10, 20]), 3, .None)
+        assert healed.told.bases is .Whole(rows) && rows.len() == 2
+        assert healed.told.registrations is .Whole(rows) && rows.len() == 2
+        let next = hour(mut bases, 8, field_of([FIRST, SECOND], [10, 20]), 3, .None)
+        assert next.told.bases == .Same { on: 7 } && next.told.registrations == .Same { on: 7 }
+        collector.observe.changes.end([watch])
+    }
+}
 test "a base that can't be read costs its table the hour, and is read again in the next" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let watch = collector.observe.changes.air_bases.AIR_BASES

@@ -163,11 +163,16 @@ test "trains keep the order of countries, also those without any" {
     assert trains.vehicle_failures == [0u32, 0, 0] && trains.required_trucks_withheld.is_none()
 }
 
-test "a wrong reference and access that cannot be read refuse the trains" {
+test "a wrong allocation or unreadable access loses just its country's inventory" {
     let made = train_world()
-    made.put_u64(0xf000, (7u64 << 32) | 69)
-    assert trains_of(made.image()).why == "allocated train reference is not a variant"
-    assert trains_of(train_world().image_without(0xf101)).why == "supply controller access unreadable"
+    made.put_u64(0xf018, (7u64 << 32) | 69)
+    let bad = trains_of(made.image())
+    assert bad.why == "" && bad.trains.missing.len() == 1 && bad.trains.missing[0].country == 1
+    assert bad.trains.missing[0].why == "allocated train reference is not a variant"
+    assert bad.trains.rows.len() == 1 && bad.trains.rows[0].country == 7 && bad.trains.entries.is_empty()
+    let short = trains_of(train_world().image_without(0xf101))
+    assert short.why == "" && short.trains.missing.len() == 1 && short.trains.missing[0].why == "supply controller access unreadable"
+    assert short.trains.rows.len() == 1 && short.trains.rows[0].country == 7 && short.trains.entries.is_empty()
 }
 
 test "a number of trucks or trains that cannot be read hides only itself" {
@@ -201,7 +206,7 @@ test "a train's variant is found by its handle, also where the build moved its d
                 if is_known {
                     assert read.is_ok()
                     assert trains.entries == [CountrySupplySystemTrainEntryRow { variant: handle, count: std.i32.MIN }, CountrySupplySystemTrainEntryRow { variant: handle, count: std.i32.MAX }]
-                } else { assert why_of(read) == "allocated train variant identity mismatch" }
+                } else { assert read.is_ok() && trains.missing.len() == 1 && trains.missing[0].why == "allocated train variant identity mismatch" }
             }
         }
     }

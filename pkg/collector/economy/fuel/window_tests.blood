@@ -47,8 +47,9 @@ test "a day that goes on by an hour is the day added up from its beginning" {
     let window = Window.new()
     let updates: Vec<Update> = []
     let days: u64 = 0
+    let before: Vec<u32> = []
     for hour in 0i32..700 {
-        // Now and then a country begins anew.
+        // Now and then a country begins anew, and what is handed on is still of the time before.
         if next(mut seed, 150) == 0 {
             window.clear()
             updates.clear()
@@ -58,8 +59,8 @@ test "a day that goes on by an hour is the day added up from its beginning" {
             let _ = try updates.remove(0)
         }
         let update = made(mut seed)
-        let before: Vec<u32> = if updates.is_empty() { [] } else { updates[updates.len() - 1].places.clone() }
         window.puts(mut update, before, place_in_day(hour))
+        before = update.places.clone()
         updates.push(move update)
         if updates.len() < 24 { continue }
         let day = window.day(hour)?

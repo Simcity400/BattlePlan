@@ -19,8 +19,8 @@ pub struct Equipment {
     priv shares: Vec<Share>
     priv outcome: Option<engine.memory.Outcome>
     priv numbers: collector.projection.Numbers
-    /// Whether the hour's list of divisions and the one before it have each number once.
-    priv are_single: bool
+    /// The divisions that nobody has any more. `.None`: the tables are told whole.
+    priv gone: Option<Vec<u64>>
     priv divisions: collector.projection.Rows<record.tables.domains.economy.DivisionEquipmentRow>
     priv groups: collector.projection.Rows<record.tables.domains.economy.ArmyUpgradeGroupRow>
     priv requests: collector.projection.Rows<record.tables.domains.economy.ArmyUpgradeRequestRow>
@@ -29,7 +29,7 @@ pub struct Equipment {
 }
 pub fn Equipment.new() -> Equipment {
     Equipment {
-        withheld: collector.memory.Withheld.nothing(), shares: all_shares(), outcome: .None, numbers: collector.projection.Numbers.new(), are_single: false, divisions: collector.projection.Rows.new(), groups: collector.projection.Rows.new(), requests: collector.projection.Rows.new()
+        withheld: collector.memory.Withheld.nothing(), shares: all_shares(), outcome: .None, numbers: collector.projection.Numbers.new(), gone: .None, divisions: collector.projection.Rows.new(), groups: collector.projection.Rows.new(), requests: collector.projection.Rows.new()
         deliveries: collector.projection.Rows.new(), produced: collector.projection.Rows.new()
     }
 }
@@ -37,6 +37,7 @@ pub fn Equipment.each_picture(mut equipment: Equipment, visit: (mut collector.ra
 pub fn Equipment.forget(mut equipment: Equipment) {
     equipment.outcome = .None
     equipment.numbers.forget()
+    equipment.gone = .None
     for share in mut equipment.shares {
         share.picture.forget()
         share.slots.clear()
@@ -113,8 +114,9 @@ fn equipment_door(job: u64) -> u32 {
     }
 }
 
-priv struct Slot { source: engine.equipment.DivisionSource, found: Found }
-/// `fresh`: the places of the divisions that were read anew in this hour, rising, and `has_others` says that the list of the divisions isn't that of the hour before.
+/// `key`: its piece in the picture, which is its number. `is_known`: `found` was read of this very source.
+priv struct Slot { key: u64, source: engine.equipment.DivisionSource, is_known: bool, found: Found }
+/// In the order of the list. `fresh`: the places of the divisions that were read anew in this hour, rising. `has_others`: the list of the divisions isn't that of the hour before.
 priv struct Share { picture: collector.raw.Picture, slots: Vec<Slot>, fresh: Vec<u64>, has_others: bool }
 priv struct Job { share: Share, sources: Vec<engine.equipment.DivisionSource> }
 priv fn all_shares() -> Vec<Share> {
@@ -125,15 +127,15 @@ priv fn read_share(move job: Job) -> Share needs { engine.memory.Game } {
     let Job { share, sources } = move job
     share.fresh.clear()
     share.has_others = share.slots.len() != sources.len() || !same_sources(share.slots, sources)
-    if !share.has_others && share.picture.is_quiet() {
+    if share.has_others { share.takes(sources) } else if share.picture.is_quiet() {
         share.picture.goes_on()
         return share
     }
-    if share.slots.len() > sources.len() { share.slots.truncate(sources.len()) }
-    for i in 0..sources.len() {
-        if i >= share.slots.len() || share.slots[i].source != sources[i] { share.picture.walk_again(i) }
+    for i in 0..share.slots.len() {
+        let key = share.slots[i].key
+        if !share.slots[i].is_known { share.picture.walk_again(key) }
         let fresh: Option<Found> = .None
-        let seen = share.picture.piece(i) { mut log =>
+        let seen = share.picture.piece(key) { mut log =>
             provide { engine.memory.Memory.Noting() } {
                 let found = found_of(sources[i..i + 1])
                 log.add(collector.raw.Noted.taken())
@@ -142,13 +144,29 @@ priv fn read_share(move job: Job) -> Share needs { engine.memory.Game } {
             }
         }
         if seen == .Same { continue }
-        let found = move fresh ?? Found.none(.Some("division equipment comparison did not supply a reading"))
+        share.slots[i].found = move fresh ?? Found.none(.Some("division equipment comparison did not supply a reading"))
+        share.slots[i].is_known = true
         share.fresh.push(i)
-        let slot = Slot { source: sources[i], found: move found }
-        if i == share.slots.len() { share.slots.push(move slot) } else { share.slots[i] = move slot }
     }
     share
 }
+/// These are its divisions now. Whoever was here before, with the same template and country at the same address, keeps what is known of him, wherever he stands: a division that comes or goes costs its own reading, and nobody's behind it.
+priv fn Share.takes(mut share: Share, sources: [engine.equipment.DivisionSource]) {
+    let before = std.mem.take(mut share.slots)
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..before.len() { places.insert(before[i].key, i) }
+    let taken: Map<u64, u64> = Map.new()
+    share.slots.reserve(sources.len())
+    for i in 0..sources.len() {
+        // No two divisions have one number. If the game ever lists one twice, the second goes by its place.
+        let key = if taken.lookup(sources[i].division).is_none() { sources[i].division } else { TWICE | i }
+        taken.insert(key, i)
+        let slot = Slot { key, source: sources[i], is_known: false, found: Found.none(.None) }
+        if places.remove(key) is .Some(place) { if before[place].source == sources[i] { slot = std.mem.replace(mut before[place], Slot { key, source: sources[i], is_known: false, found: Found.none(.None) }) } }
+        share.slots.push(move slot)
+    }
+}
+priv const TWICE: u64 = 1 << 63
 priv fn same_sources(slots: [Slot], sources: [engine.equipment.DivisionSource]) -> bool {
     for i in 0..sources.len() { if slots[i].source != sources[i] { return false } }
     true
@@ -174,7 +192,7 @@ pub fn Equipment.read(mut equipment: Equipment, at: collector.projection.At, sou
     if move done is .Some(parts) {
         equipment.shares = move parts
         let is_other = equipment.shares.any({ share => share.has_others })
-        equipment.are_single = equipment.numbers.next(if is_other { .Some([source.division for source in sources]) } else { .None }).is_some()
+        equipment.gone = equipment.numbers.next(if is_other { .Some([source.division for source in sources]) } else { .None })
         equipment.outcome = .Some(.Rows(count))
     } else {
         equipment.shares = all_shares()
@@ -191,8 +209,7 @@ priv fn why_not(census: engine.memory.Outcome, sources: u64) -> Option<str> {
 
 /// The gate is open again.
 ///
-/// Each of the five tables goes by itself. As long as the list of the divisions is that of the hour before, has each number once (`Numbers`) and the table stands, only the divisions that were read anew can have other rows: theirs are made and compared, and nobody else's. In any other hour it is told out of the
-/// rows of all.
+/// Each of the five tables goes by itself. As long as it stands and each division has a number of its own (`Numbers`), only those that were read anew or are gone can have other rows: theirs are made and compared, and nobody else's. In any other hour it is told out of the rows of all.
 pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.projection.At) -> EquipmentTables {
     let .Some(read) = std.mem.replace(mut equipment.outcome, .None) else { return EquipmentTables { divisions: .NotRead, groups: .NotRead, requests: .NotRead, deliveries: .NotRead, produced: .NotRead } }
     if read is .Unavailable(why) { return equipment.missed(stretch, at, why) }
@@ -200,7 +217,8 @@ pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.St
     let went = Found.none(.None)
     for share in equipment.shares { for slot in share.slots { went.goes_with(slot.found) } }
     equipment.withheld.add(went.withheld)
-    let is_known = equipment.are_single && !equipment.shares.any({ share => share.has_others })
+    let gone = std.mem.take(mut equipment.gone)
+    let is_known = gone.is_some()
     let ways = [
         way(if went.refusal is .Some(why) { .Some(why.clone()) } else { .None }, is_known && equipment.divisions.stands(moments[0])), way(refusal_of(went.upgrades.groups), is_known && equipment.groups.stands(moments[1]))
         way(refusal_of(went.upgrades.requests), is_known && equipment.requests.stands(moments[2])), way(refusal_of(went.upgrades.deliveries), is_known && equipment.deliveries.stands(moments[3]))
@@ -214,6 +232,8 @@ pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.St
     if ways.any({ one => one is .Whole }) { for share in equipment.shares { for slot in share.slots { all.add_rows(slot.found) } } }
     let (fresh, all) = (rows_of(move fresh), rows_of(move all))
     let divisions: Vec<u64> = [one.0 for one in order]
+    for division in gone ?? [] { divisions.push(division) }
+    divisions.sort()
     let (alone, places, deep) = (covers(divisions, 0), covers(divisions, 32), covers(divisions, 64))
     EquipmentTables {
         divisions: told_by(mut equipment.divisions, moments[0], ways[0], places, move fresh.divisions, move all.divisions)

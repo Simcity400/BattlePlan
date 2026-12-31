@@ -76,17 +76,17 @@ pub fn Fuel.tell(mut fuel: Fuel, at: collector.projection.At, stretch: collector
     let moment = stretch.at(.FuelDemandParts, at.hour)
     let LaidDemand { rows: parts, covers, is_whole } = fuel.demand.lay(fuel.stocks.rows.rows, !is_known || !fuel.held.demand.stands(moment))
     let parts_end = if is_known { engine.memory.Outcome.Rows(parts.len()) } else { end.clone() }
-    let demand = if is_whole { fuel.held.demand.tell(moment, parts_end, move parts) } else if covers.is_empty() && fuel.held.demand.goes_on(moment) is .Some(told) { told } else { fuel.held.demand.tell_part(moment, covers, move parts) }
+    let told_demand = if is_whole { fuel.held.demand.tell(moment, parts_end, move parts) } else if covers.is_empty() && fuel.held.demand.goes_on(moment) is .Some(told) { told } else { fuel.held.demand.tell_part(moment, covers, move parts) }
     let countries: Vec<record.tables.domains.economy.CountryFuelRow> = []
     let recipients: Vec<record.tables.domains.economy.FuelAwardRecipientRow> = []
-    for one in fuel.stocks.rows.rows { countries.push(row_of(one, fuel.demand.rest_of(one.country), take_recipients(fuel.days.day_of(one.country, at.hour), one.country, at.hour, mut recipients))) }
+    for one in fuel.stocks.rows.rows { countries.push(row_of(one, fuel.demand, fuel.days, at.hour, mut recipients)) }
     let recipients_end = if is_known { engine.memory.Outcome.Rows(recipients.len()) } else { end.clone() }
     FuelTables {
         countries: fuel.held.countries.tell(stretch.at(.CountryFuel, at.hour), fuel.stocks.rows.end, move countries)
         consumers: collector.economy.tell_found(mut fuel.held.consumers, stretch.at(.CountryFuelConsumers, at.hour), fuel.stocks.consumers) { one =>
             record.tables.domains.economy.CountryFuelConsumerRow { country: one.country, index: one.index, priority: one.priority, requested_raw: one.requested_raw, received_raw: one.received_raw }
         }
-        demand
+        demand: told_demand
         recipients: fuel.held.recipients.tell(stretch.at(.FuelAwardRecipients, at.hour), recipients_end, move recipients)
     }
 }
@@ -107,7 +107,10 @@ priv fn take_recipients(move day: record.tables.domains.economy.FuelAwardDay, co
         }
     }
 }
-priv fn row_of(one: engine.fuel.CountryFuelStatusRow, move demand: record.tables.domains.economy.FuelDemandRead, move award_day: record.tables.domains.economy.FuelAwardDay) -> record.tables.domains.economy.CountryFuelRow {
+/// It fetches what the country asks for and what it got itself, so that tools/blood/witness.py finds what these columns rest on.
+priv fn row_of(one: engine.fuel.CountryFuelStatusRow, who: Demand, days: Days, hour: i32, mut recipients: Vec<record.tables.domains.economy.FuelAwardRecipientRow>) -> record.tables.domains.economy.CountryFuelRow {
+    let demand = who.rest_of(one.country)
+    let award_day = take_recipients(days.day_of(one.country, hour), one.country, hour, mut recipients)
     let none = record.rows.Retired { value: 0i64 }
     let no_count = record.rows.Retired { value: 0i32 }
     record.tables.domains.economy.CountryFuelRow {

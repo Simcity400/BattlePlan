@@ -128,8 +128,9 @@ priv fn detail_list(object: u64, offset: u64, stride: u64, invalid: str) -> engi
 /// One member of a battle without its weapon context, plus the live ship and side pointers if the ship is afloat.
 pub struct MemberBase { pub row: NavalMemberDetailsRow, pub live_ship_ptr: u64, pub live_ship_side: u64 }
 
-/// Reads a member and its live ship's scalar fields without reading its weapon context.
-pub fn NavalCombatDetails.read_member_base(pointer: u64, group: u64, combat: u64, side: u8, mut buffers: DetailBuffers) -> MemberBase needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// A kept member gets its tick outside the picture on every visit. The full walk reads
+/// everything here in its usual order so the first refusal still gives the reason.
+pub fn NavalCombatDetails.read_member_base(pointer: u64, group: u64, combat: u64, side: u8, with_tick: bool, mut buffers: DetailBuffers) -> MemberBase needs { engine.memory.Game } fails { engine.memory.Refused } {
     engine.memory.Memory.hint(pointer, MEMBER_LENGTH)
     let object = the<engine.army.FexMember>(pointer)
     let member = member_row(pointer, group, combat, side)?
@@ -139,7 +140,7 @@ pub fn NavalCombatDetails.read_member_base(pointer: u64, group: u64, combat: u64
         detail_list(pointer, MEMBER_AIR_HITS[1], 8, "naval detail nested array invalid")?
     ]
     let hits = detail_list(pointer, MEMBER_NAVAL_HITS, 8, "naval detail nested array invalid")?
-    let row = NavalMemberDetailsRow {
+    let row: NavalMemberDetailsRow = NavalMemberDetailsRow {
         native_group: group
         member
         convoy: naval(object, engine.army.FexMember.CONVOY_HANDLE)?
@@ -154,12 +155,12 @@ pub fn NavalCombatDetails.read_member_base(pointer: u64, group: u64, combat: u64
         sprite: text_or(pointer.wrapping_add(MEMBER_SPRITE), DETAIL_TEXT)?
         sunk_by: text_or(object.address_of(engine.army.FexMember.ATTRIBUTION_NAME), DETAIL_TEXT)?
         variant: naval(object, MEMBER_VARIANT)?
-        arrival_hours: naval(object, engine.army.FexMember.ARRIVAL_HOURS)?.to_i32()
+        arrival_hours: if with_tick { naval(object, engine.army.FexMember.ARRIVAL_HOURS)?.to_i32() } else { 0 }
         received_criticals: naval(object, engine.army.FexMember.RECEIVED_CRITICALS)?.to_i32()
         evacuation_state: naval(object, engine.army.FexMember.EVACUATION_STATE)?.to_i32()
         detection_state: naval(object, engine.army.FexMember.DETECTION_STATE)?.to_i32()
-        escape_progress: naval(object, engine.army.FexMember.ESCAPE_PROGRESS)?
-        last_target: engine.equipment.LastTargetInfo.read(pointer.wrapping_add(MEMBER_LAST_TARGET))?
+        escape_progress: if with_tick { naval(object, engine.army.FexMember.ESCAPE_PROGRESS)? } else { 0 }
+        last_target: if with_tick { engine.equipment.LastTargetInfo.read(pointer.wrapping_add(MEMBER_LAST_TARGET))? } else { engine.equipment.LastTargetInfoRow {} }
         received_damage: [0, 0, 0, 0, 0, 0]
     }
     let received: [u8; 48] = [0; 48]
@@ -182,14 +183,14 @@ pub fn NavalCombatDetails.read_member_base(pointer: u64, group: u64, combat: u64
         row.live_ship = 1
         if row.member.state == ESCAPING { row.escape_speed_base = naval(vessel, Ship.ESCAPE_SPEED_BASE)? }
         row.strength = naval(vessel, Ship.STRENGTH.now())?
-        row.organisation = naval(vessel, Ship.ORGANISATION.now())?
+        if with_tick { row.organisation = naval(vessel, Ship.ORGANISATION.now())? }
         row.base_organisation = naval(vessel, Ship.BASE_ORGANISATION)?
         row.maximum_hit_points = naval(vessel, Ship.MAXIMUM_STRENGTH)?
         row.formation_flags = naval(vessel, Ship.FORMATION_FLAGS.now())?
         live_ship_ptr = ship
         live_ship_side = naval(the<engine.parts.FexGroup>(group), engine.parts.FexGroup.SIDE)?
     } else if resolver.resolve(row.convoy)? is .Some(convoy) {
-        let values = ConvoyShip.read(convoy, row.convoy, member.state == ESCAPING)?
+        let values: ConvoyShipRow = ConvoyShip.read(convoy, row.convoy, member.state == ESCAPING)?
         row.live_convoy = 1
         row.escape_speed_base = values.speed
         row.strength = values.strength
@@ -200,6 +201,22 @@ pub fn NavalCombatDetails.read_member_base(pointer: u64, group: u64, combat: u64
     MemberBase { row: move row, live_ship_ptr, live_ship_side }
 }
 
+/// The picture proves the member, ship and group identities. A convoy keeps its own
+/// organisation in the picture. The optional target checks its identity on every read.
+pub fn NavalMemberDetailsRow.read_tick(mut row: NavalMemberDetailsRow, pointer: u64, ship: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let member = the<engine.army.FexMember>(pointer)
+    let arrival = naval(member, engine.army.FexMember.ARRIVAL_HOURS)?.to_i32()
+    let escape = naval(member, engine.army.FexMember.ESCAPE_PROGRESS)?
+    let target = engine.equipment.LastTargetInfo.read(pointer.wrapping_add(MEMBER_LAST_TARGET))?
+    let organisation = if ship == 0 { row.organisation } else { naval(the<Ship>(ship), Ship.ORGANISATION.now())? }
+    let changed = row.arrival_hours != arrival || row.escape_progress != escape || row.last_target != target || row.organisation != organisation
+    row.arrival_hours = arrival
+    row.escape_progress = escape
+    row.last_target = target
+    row.organisation = organisation
+    changed
+}
+
 /// Reads the weapon modifier context of one live ship in a battle, with a fresh memo so a piece log sees every read.
 pub fn NavalCombatDetails.read_weapon_context(state: u64, ship: u64, side: u64, mut weapons: InfluenceBuffers) -> ContextRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let memo = new_memo()
@@ -208,7 +225,7 @@ pub fn NavalCombatDetails.read_weapon_context(state: u64, ship: u64, side: u64, 
 
 /// `slot` is the member's row in its list, `side` 0 for the attacker and 1 for the defender.
 priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u64, mut buffers: DetailBuffers) -> NavalMemberDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let base = NavalCombatDetails.read_member_base(pointer, group, combat, side, mut buffers)?
+    let base = NavalCombatDetails.read_member_base(pointer, group, combat, side, true, mut buffers)?
     if base.live_ship_ptr != 0 { base.row.weapon_context = weapon_context(state, base.live_ship_ptr, base.live_ship_side, mut buffers.weapons, mut buffers.memo)? }
     base.row
 }

@@ -138,7 +138,7 @@ pkg/collector/designs/losses/losses.blood silent_catch 1
 pkg/collector/designs/watches_tests.blood assertless_test 4
 pkg/collector/divisions/panels/sources.blood is_and_fallthrough 1
 pkg/collector/divisions/speeds/terms.blood redundant_self_copy 1
-pkg/collector/divisions/speeds/ways.blood redundant_self_copy 2
+pkg/collector/divisions/speeds/ways.blood redundant_self_copy 1
 pkg/collector/governance/governance_tests.blood conditional_assert 1
 pkg/collector/naval/naval_tests.blood assertless_test 1
 pkg/collector/observe/events/feed/seeing.blood unused_local 1

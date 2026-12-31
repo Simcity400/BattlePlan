@@ -366,11 +366,11 @@ test "the resource hover keeps only contributing trees from the base state, keye
             engine.raids.ResourceDescriptor { token: 321, keys: [0x10, 0x11, 0x14] }
             engine.raids.ResourceDescriptor { token: 322, keys: [0x12, 0x13, 0x17] }
         ]
-        let .Some(read) = resource_sources(0x8000 + State.BASE_MODIFIERS.offset, descriptors) else { assert false; return }
+        let .Some(read) = resource_sources(0x8000 + State.BASE_MODIFIERS.offset, descriptors, keys_of(descriptors), DefinitionMemo.try_with_capacity(16)) else { assert false; return }
         assert read.global_factor.is_empty() && read.resources.len() == 1
         assert read.resources[0].token == 321 && read.resources[0].keys == [0x10, 0x11, 0x14]
         assert read.resources[0].addition[0].value == 300_000 && read.resources[0].factor[0].value == 50_000 && read.resources[0].cost[0].value == -20_000
-        assert resource_sources(0, descriptors).is_none()
+        assert resource_sources(0, descriptors, keys_of(descriptors), DefinitionMemo.try_with_capacity(16)).is_none()
     }
 }
 
