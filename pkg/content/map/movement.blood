@@ -405,10 +405,11 @@ priv fn province_terrain(provinces: Provinces, lists: [Vec<u32>], kinds: content
 }
 /// Which provinces are land or a lake on the coast, by number. For whoever asks nothing of the ways between them: those take the pictures of the terrain and the rivers and all pixels once more.
 pub fn coasts(layers: content.layers.Layers) -> Vec<bool> needs { content.Reading } fails { content.Failure } {
-    layers.kept("coasts", "1", { stack =>
-        let (provinces, walked) = read_provinces(stack, content.map.terrain.read_default_map(stack)?)?
-        .Ok([flags & COASTAL != 0 for flags in flags_of(provinces, walked.touching)])
-    })?
+    layers.kept("coasts", "1", { stack => try read_coasts(stack) })?
+}
+priv fn read_coasts(layers: content.layers.Layers) -> Vec<bool> needs { content.Reading } fails { content.Failure } {
+    let (provinces, walked) = read_provinces(layers, content.map.terrain.read_default_map(layers)?)?
+    [flags & COASTAL != 0 for flags in flags_of(provinces, walked.touching)]
 }
 
 priv fn native_distance(points: [[i32; 2]], width: u64, bitmap: content.map.bitmap.NativeBitmap, costs: [i64]) -> i64 fails { content.Refused } {
