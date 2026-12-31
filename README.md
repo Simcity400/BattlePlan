@@ -19,7 +19,7 @@ BattlePlan is in early alpha, so expect bugs.
 
 ## Install
 
-You need your own copy of Hearts of Iron IV.
+You need your own copy of Hearts of Iron IV and a graphics card that supports Vulkan. Most from the last ten years do.
 
 1. Download the Windows setup file from the [releases page](https://github.com/Simcity400/BattlePlan/releases) and run it.
 2. Windows may say **Windows protected your PC**, because the installer isn't signed yet. If you downloaded it from the releases page, choose **More info**, then **Run anyway**.
@@ -31,7 +31,7 @@ BattlePlan downloads updates by itself and tells you when one is ready.
 
 ## Record a campaign
 
-1. Choose **Record Campaign** in BattlePlan.
+1. Choose **Record Campaign** in BattlePlan. If a replay is open, use the recorder button in the sidebar instead.
 2. Load your campaign in the game and play. Recording starts by itself.
 3. When you leave the game, the replay is saved. Choose **Watch** to open it.
 
@@ -59,7 +59,7 @@ Mod support is still experimental, so some mods won't work. Keep the mod version
 
 - **The map or pictures are missing:** go to **Settings → Folders** and choose **Detect Folders**.
 - **A replay is missing:** choose **Locate File** and pick the `.battleplan` file.
-- **The game crashed while recording:** open the recorder and choose **Recover**.
+- **Your computer or the recorder stopped while recording:** open the recorder and choose **Recover**. If only the game crashed, the replay is saved as usual.
 - **Something else:** read the [Discord FAQ](https://discord.com/channels/1552506583634813000/1554013082043289721) or [report a problem](https://github.com/Simcity400/BattlePlan/issues/new). Say what you did, what happened, and which game version and mods you use.
 
 ## For developers

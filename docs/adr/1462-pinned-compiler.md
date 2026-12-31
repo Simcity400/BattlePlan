@@ -16,7 +16,7 @@ For offline setup, include the archives named by the [library manifests](../../l
 
 ## Building on your computer
 
-Use Ubuntu 24.04 x86-64, or Ubuntu 24.04 under WSL 2 on Windows. With the compiler archive in `DIR`:
+Use Ubuntu 24.04 x86-64, or Ubuntu 24.04 under WSL 2 on Windows. Download the pinned compiler archive from [the releases](https://github.com/Simcity400/BattlePlan/releases) into `DIR`:
 
 ```bash
 bash tools/linux-setup.sh
