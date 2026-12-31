@@ -33,22 +33,28 @@ fn TacticWords.nothing() -> TacticWords { TacticWords { numbers: Map.new(), aske
 fn TacticBook.words_in(book: TacticBook, frame: record.derive.Frame) -> TacticWords {
     let out = TacticWords.nothing()
     let operands: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    // Discard unrelated words before copying and folding their spelling.
+    let initials: [bool; 256] = [false; 256]
     let longest: u64 = 0
     for own in book.tactics {
         out.numbers.insert(content.parser.lower(own.token), [])
+        if !own.token.is_empty() { initials[content.parser.small(own.token[0]).to_u64()] = true }
         longest = std.num.max(longest, own.token.len())
         match own.rules {
             .Ok(rules) => add_operands(rules.trigger, mut operands)
             .Err(_) => ()
         }
     }
-    operands.for_each { word => longest = std.num.max(longest, word.len()) }
+    operands.for_each { word =>
+        if !word.is_empty() { initials[word[0].to_u64()] = true }
+        longest = std.num.max(longest, word.len())
+    }
     let .Some(held) = frame.table(.LexicalTokens) else { return out }
     let read = try held.loose_column(frame.hour, "literal")
     let .Ok(literals) = read else { return out }
     for at in 0..literals.len() {
         let word = literals.bytes(at)
-        if word.is_empty() || word.len() > longest { continue }
+        if word.is_empty() || word.len() > longest || !initials[content.parser.small(word[0]).to_u64()] { continue }
         let key = content.parser.lower(word)
         if operands.contains(key) { out.asked.push(word.to_vec()) }
         if out.numbers.get_view(key) is .None { continue }
