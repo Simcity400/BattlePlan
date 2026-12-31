@@ -35,6 +35,12 @@ pub struct Log {
     priv torn: bool
     /// A read under `Memory.Noting` found no memory, and its reader may have gone on without it.
     lacks: bool
+    /// Where a read has failed, and how long it was.
+    failed: Vec<(u64, u64)>
+    /// See `lead_askers`.
+    leads_askers: bool
+    /// Of what an ordinary reader has read: which of the reads lead nowhere.
+    priv numbers: Vec<(u64, u64)>
     /// The spans of the hour before, whether the first read has copied them again and how many of them it could. `spoilt`: up to where a read that
     /// failed since has gone over them. One that succeeded writes its own bytes and not one more. Whether this hour has read the same so far.
     priv before: Vec<engine.memory.Copied>
@@ -62,18 +68,22 @@ const NOTHING_THERE: u8 = 2
 const NOTED: u8 = 3
 /// In `looks`: the game writes it once, and nobody compares it (`read_lasting`).
 const LASTING: u8 = 4
+/// In `looks`: an ordinary reader has read it, as a number that leads nowhere (`engine.memory.numbers`).
+const NUMBER: u8 = 5
 priv const TORN: str = "raw read longer than any game span: torn or foreign header"
 
-pub fn Log.new() -> Log { Log { spans: [], reads: 0, bytes: [], used: 0, faults: 0, torn: false, lacks: false, before: [], has_run: false, ahead: 0, spoilt: 0, is_as_before: false, index: Index.none(), indexed: .Nothing, is_walk: false, looks: [], seen: [] } }
+pub fn Log.new() -> Log { Log { spans: [], reads: 0, bytes: [], used: 0, faults: 0, torn: false, lacks: false, failed: [], leads_askers: false, numbers: [], before: [], has_run: false, ahead: 0, spoilt: 0, is_as_before: false, index: Index.none(), indexed: .Nothing, is_walk: false, looks: [], seen: [] } }
 
 fn Log.of_notes(move notes: Notes) -> Log {
-    let Notes { spans, bytes, lacks, torn } = move notes
+    let Notes { spans, bytes, failed, numbers, begun: _, torn } = move notes
     let log = Log.new()
     log.reads = spans.len()
     log.used = bytes.len()
     log.spans = move spans
     log.bytes = move bytes
-    log.lacks = lacks
+    log.lacks = !failed.is_empty()
+    log.failed = move failed
+    log.numbers = move numbers
     log.torn = torn
     log
 }
@@ -98,6 +108,9 @@ pub fn Log.start(mut log: Log) {
     log.faults = 0
     log.torn = false
     log.lacks = false
+    log.failed.clear()
+    log.leads_askers = false
+    log.numbers.clear()
     log.looks.clear()
 }
 /// Begins the walk over one piece, which went this way the last time.
@@ -163,6 +176,8 @@ priv fn Log.only_reads(log: Log) { assert !log.is_walk }
 
 /// Whether one of these tables lacks something that couldn't be read.
 pub fn Log.has_failed(log: Log, tables: u32) -> bool { log.faults & tables != 0 }
+/// In a walk of `Picture.follow`: whoever leads to this piece finds his own way by what is read here, though it doesn't stand in his piece (`engine.memory.apart`). So when it has to be walked again he is walked again as well.
+pub fn Log.lead_askers(mut log: Log) { log.leads_askers = true }
 /// Notes that what these tables need can't be had, for a reason the walk has found itself.
 pub fn Log.fail_tables(mut log: Log, tables: u32) { log.faults |= tables }
 /// Whether anything at all couldn't be read, for a table or beside them.
@@ -182,6 +197,7 @@ priv fn Log.take_anew(mut log: Log, address: u64, length: u64, tables: u32) -> O
     if !log.can_hold(length, tables) { return .None }
     if !log.fill(address, at, length) {
         log.faults |= tables
+        log.failed.push((address, length))
         return .None
     }
     log.note(address, at, length)
@@ -202,6 +218,7 @@ pub fn Log.read<T: engine.memory.Raw>(mut log: Log, address: u64, tables: u32) -
             log.looks_at_it()
             return .Some(engine.memory.Raw.from_word(word))
         }
+        log.failed.push((address, width))
     }
     log.faults |= tables
     .None
@@ -355,6 +372,7 @@ pub fn Log.add(mut log: Log, other: Log) {
     log.faults |= other.faults
     log.torn = log.torn || other.torn
     log.lacks = log.lacks || other.lacks
+    log.failed.append_copy(other.failed)
     if !log.can_hold(other.used, other.faults) { return }
     let from = log.used
     log.make_room(from + other.used)
@@ -362,6 +380,7 @@ pub fn Log.add(mut log: Log, other: Log) {
     sys.bytes.copy(mut log.bytes[from..from + other.used], other.bytes())
     log.note_all(other.spans(), from)
     log.looks_since(first, NOTED)
+    if log.is_walk { for (from, end) in other.numbers { for i in first + from..first + end { log.looks[i] = NUMBER } } }
 }
 /// The same for what an ordinary reader has read (`Noted.taken`), joined at once and not when the picture is settled: every place once, what lies side by side in one read, in the order of the addresses. One that lacks something is added as it is, for it is walked again in the next hour anyway.
 pub fn Log.add_joined(mut log: Log, other: Log) {
