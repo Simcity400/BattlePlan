@@ -81,7 +81,9 @@ priv fn App.apply(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { setti
     }
     if app.location is .Settings(_) && !(from_ is .Settings(_)) { app.back = from_ }
     if role != app.campaigns.shown_role() {
+        // Another file, also when it is of the same campaign: its clock is not the one before gone on with.
         before.at = .None
+        before.shown = .None
         if app.details.windows().len() > 0 { add(mut effects, try app.follow_with_details(.None)) }
     }
     app.settle(before, mut effects)
@@ -427,6 +429,7 @@ priv fn App.open(mut app: App, path: settings.paths.Path) -> Vec<AppEffect> fail
 /// Only a refusal counts; that nothing changed doesn't.
 priv fn check_refused(loaded: Result<Vec<settings.campaigns.CampaignEffect>, settings.machine.Undone>) fails { settings.machine.Undone } { if loaded is .Err(undone) { if undone is .Refused { .. } { fail undone.clone() } } }
 priv fn App.begin_launch(mut app: App, launch: Launch) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    app.may_open(launch.recording)?
     let (role, loaded) = app.campaigns.load(launch.recording)
     let shown = try app.campaigns.show(role)
     app.launch = .None
@@ -491,7 +494,7 @@ priv fn App.campaigned(mut app: App, role: settings.campaigns.Role, event: setti
     }
     if is_followed && event is .NotOpened(failure) && failure.gone { take(mut effects, app.relocate()) }
     if event is .ChooseBranch(branch) {
-        if app.campaigns.slot(role) is .Some(slot) && slot.selection() is .Some(chosen) { add(mut effects, try app.edit_notes([.Branch(chosen.recording, .Some(branch))])) }
+        if app.campaigns.slot(role) is .Some(slot) && slot.open_now() is .Some(open) { add(mut effects, try app.edit_notes([.Branch(open.recording.id.clone(), open.recording.origin.clone(), branch)])) }
         return effects
     }
     if is_followed || !(event is .Opened(_)) { return effects }
@@ -507,7 +510,7 @@ priv fn App.restore(mut app: App, role: settings.campaigns.Role) -> Vec<AppEffec
     let .Some(slot) = app.campaigns.slot(role) else { return [] }
     let .Some(open) = slot.open_now() else { return [] }
     let .Some(notes) = app.notes.value().of(open.recording.id) else { return [] }
-    let (branch, place) = (notes.branch, notes.place.clone())
+    let (branch, place) = (notes.branch_in(open.recording.origin, !app.library.shelf().is_in_parts(open.recording.id)), notes.place.clone())
     let (joins, skipped) = notes.joins_for(open.recording)
     if skipped { let _ = app.notices.raise(settings.machine.Notice.fact("history choices ${open.recording.origin}", "Some saved history choices don\u{2019}t match ${open.recording.name}. BattlePlan used the recorded history for those joins.")) }
     let is_joined = joins == open.joins
@@ -549,10 +552,10 @@ priv fn App.launched(mut app: App, role: settings.campaigns.Role) -> Vec<AppEffe
     []
 }
 /// Which history an opening is going to show, told before its recording is there, so that nobody reads the names of another one first. `launched`: the one that the app was started with. `kept`: those
-/// that the user looked at last, by campaign. `before`: the one that was shown when the file is opened once more.
+/// that the user looked at last, by campaign and origin of the file; an old note says no file and counts for a campaign of one. `before`: the one that was shown when the file is opened once more.
 pub struct FirstHistory {
     pub launched: Option<u64> = .None
-    pub kept: Vec<(settings.campaigns.RecordingId, u64)> = []
+    pub kept: Vec<(settings.campaigns.RecordingId, Option<str>, u64)> = []
     pub before: Option<u64> = .None
     pub hour: Option<i32> = .None
     pub hours: Vec<(settings.campaigns.RecordingId, i32)> = []
@@ -569,7 +572,10 @@ pub fn App.first_history(app: App, role: settings.campaigns.Role) -> FirstHistor
         if !held.launch.joins.is_empty() { return first }
     }
     app.notes.value().campaigns.for_each { recording, notes =>
-        if !prefer_main && notes.branch is .Some(own) { first.kept.push((recording.clone(), own)) }
+        if !prefer_main {
+            notes.branches.for_each { origin, own => first.kept.push((recording.clone(), .Some(origin.clone()), own)) }
+            if notes.branch is .Some(own) && !app.library.shelf().is_in_parts(recording) { first.kept.push((recording.clone(), .None, own)) }
+        }
         if notes.place is .Some(place) { first.hours.push((recording.clone(), place.hour)) }
     }
     first
@@ -581,8 +587,9 @@ pub fn FirstHistory.hour_of(first: FirstHistory, recording: settings.campaigns.R
     through
 }
 /// The history of this recording, or nothing: then it is the main one. `holds`: whether the recording has one of that number.
-pub fn FirstHistory.of(first: FirstHistory, recording: settings.campaigns.RecordingId, holds: (u64) -> bool) -> Option<u64> {
-    let kept: Option<u64> = if first.kept.find_index({ own => own.0 == recording }) is .Some(at) { .Some(first.kept[at].1) } else { .None }
+pub fn FirstHistory.of(first: FirstHistory, recording: settings.campaigns.RecordingId, origin: str, holds: (u64) -> bool) -> Option<u64> {
+    let kept: Option<u64> = .None
+    for own in first.kept { if own.0 == recording && (if own.1 is .Some(of) { of == origin } else { kept.is_none() }) { kept = .Some(own.2) } }
     for wish in [first.launched, kept, first.before] { if wish is .Some(own) && holds(own) { return wish } }
     .None
 }
@@ -594,7 +601,7 @@ priv fn App.choose_join(mut app: App, chosen: JoinChosen) -> Vec<AppEffect> fail
     effects
 }
 priv fn App.note(mut app: App, edit: settings.campaigns.NoteEdit) -> Vec<AppEffect> fails { settings.machine.Undone } {
-    if edit is .Branch(_, _) | .Place(_, _) | .Last(_) { fail .NotNow }
+    if edit is .Branch(_, _, _) | .Place(_, _) | .Last(_) { fail .NotNow }
     if edit is .Join(recording, segment, parent) {
         for role in app.campaigns.roles() {
             if app.campaigns.shown_in(role) is .Some(shown) && shown.recording.id == recording { return app.route(.ChooseJoin(JoinChosen { role, segment: segment.clone(), parent: parent.clone() }))? }

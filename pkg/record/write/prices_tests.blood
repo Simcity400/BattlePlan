@@ -77,22 +77,39 @@ test "one other cell in one hour is found in a recording that is laid out in pag
     }
 }
 
-test "a recording that gets too large at a low price is laid out again at a higher one, and one that no price brings within the limit keeps its sections" {
+/// Lays one moving run out at each of these prices. Every one tells the same as before, and is hardly larger. How many were laid out again at a higher price, and how many were given up.
+fn laid_out_at(prices: [u64]) -> (u64, u64) needs { Writing } fails { NotWritten, record.Invalid, std.sys.IoError, record.file.Refused } {
+    write_moving_run("a", .States)?
+    let plain = record.file.Container.open("a", .Today)?
+    defer plain.close()
+    let (raised, given_up) = (0u64, 0u64)
+    for kappa in prices {
+        let into = "b$kappa"
+        let kept = treat(plain, std.sys.Fs.open(into, .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, ..SHARES }, Stop.new())?
+        if !kept.is_laid_out { given_up += 1 } else if kept.kappa > kappa { raised += 1 }
+        assert kept.after <= kept.plain + kept.plain / 100 * MOST_GROWN
+        let written = record.file.Container.open(into, .Today)?
+        defer written.close()
+        tells_the_same(plain, written, Stop.new())?
+    }
+    (raised, given_up)
+}
+
+test "a recording that gets too large at a low price is laid out again at a higher one" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
-        write_moving_run("a", .States)?
-        let plain = record.file.Container.open("a", .Today)?
-        defer plain.close()
-        let (raised, given_up) = (0u64, 0u64)
-        for kappa in [10u64, 300, 2_000, 10_000, 40_000] {
-            let into = "b$kappa"
-            let kept = treat(plain, std.sys.Fs.open(into, .ReadWriteCreate)?, [], [], [], Shares { kappa, states: 1_000, ..SHARES }, Stop.new())?
-            if !kept.is_laid_out { given_up += 1 } else if kept.kappa > kappa { raised += 1 }
-            assert kept.after <= kept.plain + kept.plain / 100 * MOST_GROWN
-            let written = record.file.Container.open(into, .Today)?
-            defer written.close()
-            tells_the_same(plain, written, Stop.new())?
-        }
-        assert raised > 0 && given_up > 0
+        assert laid_out_at([10_000, 40_000])? == (2, 0)
+    }
+}
+
+test "a recording that no price brings within the limit keeps its sections" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        assert laid_out_at([300, 2_000])? == (0, 2)
+    }
+}
+
+test "a recording that no price brings within the limit keeps its sections, also from the lowest price on" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        assert laid_out_at([10])? == (0, 1)
     }
 }
 

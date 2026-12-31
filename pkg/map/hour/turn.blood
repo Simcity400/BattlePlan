@@ -65,6 +65,9 @@ pub fn Pair.take_over(mut pair: Pair, move own: record.hour.Lately) {
 pub fn Pair.hand_on(mut pair: Pair) -> Option<record.hour.Lately> { if pair.spare.lately is .Some(_) { std.mem.replace(mut pair.spare.lately, .None) } else { std.mem.replace(mut pair.shown.lately, .None) } }
 /// How many columns it has open epochs of.
 fn HourColumns.lately_open(out: HourColumns) -> u64 { if out.lately is .Some(own) { own.walk.open() } else { 0 } }
+/// The same for whoever reads the hours of a stretch into one place, one behind the other. `ends` gives it back.
+pub fn HourColumns.goes_on(mut out: HourColumns) { out.lately = .Some(record.hour.Lately.of_play()) }
+pub fn HourColumns.ends(mut out: HourColumns) { out.lately = .None }
 pub fn Pair.let_go(mut pair: Pair) {
     pair.shown.lately = .None
     pair.spare.lately = .None

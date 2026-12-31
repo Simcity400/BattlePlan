@@ -1,0 +1,154 @@
+/// What the last updates of one country's fuel come to, up to a day of them: its sums, and who got how much. An hour costs its own awards and those that are a day old, and not the day.
+namespace collector.economy.fuel
+
+/// Whoever got some: what all came to, and a bit for each hour of the day in which he did. Two of the same kind and reference are two when owner, host or name differ.
+priv struct Got {
+    kind: u32
+    owner: u32
+    reference: u64
+    host: u64
+    is_named: bool
+    text: Vec<u8>
+    amount: game.number.Wide
+    /// 0: nobody, and the place is free.
+    hours: u32
+    /// The next one of the same kind and reference.
+    next: Option<u32>
+    /// Which award of the last update that he was in was his.
+    met: u32
+}
+struct Window {
+    priv sums: [game.number.Wide; 14]
+    priv got: Vec<Got>
+    priv free: Vec<u32>
+    /// The first of each kind and reference.
+    priv first: Map<(u32, u64), u32>
+    /// All of them by kind, reference, owner, host and name. Who has none stands before those that have one, by the reason.
+    priv order: Vec<u32>
+}
+fn Window.new() -> Window { Window { sums: [game.number.Wide.ZERO; 14], got: [], free: [], first: Map.new(), order: [] } }
+fn Window.clear(mut window: Window) {
+    window.sums = [game.number.Wide.ZERO; 14]
+    window.got.clear()
+    window.free.clear()
+    window.first.clear()
+    window.order.clear()
+}
+priv fn numbers_of(turn: Turn) -> [i64; 14] {
+    [
+        turn.gains[0], turn.gains[1], turn.gains[2], turn.gains[3], turn.own_gain, engine.fuel.FuelAwards.quantity(turn.own_gain), turn.transfers[0], turn.transfers[1], turn.transfers[2], turn.transfers[3]
+        turn.consumed, turn.received[0], turn.received[1], turn.received[2]
+    ]
+}
+
+/// Adds the update of an hour and notes in it where each of its awards went. `before` are these notes of the update of the hour before: the game goes through the same ones in the same order, so each is looked for behind the one before him.
+fn Window.puts(mut window: Window, mut update: Update, before: [u32], hour: u64) {
+    let numbers = numbers_of(update.turn)
+    for i in 0u64..14 { window.sums[i] = window.sums[i].wrapping_add(game.number.Wide.from_i64(numbers[i])) }
+    update.places.clear()
+    let guess: u64 = 0
+    for i in 0..update.awards.len() {
+        let award = update.awards[i]
+        let text = award.text.of(update.texts)
+        let place = if guess < before.len() && window.is_same(before[guess], award, text) { before[guess] } else { window.look_up(award, text) ?? window.adds(award, text) }
+        let at = place.to_u64()
+        guess = (if window.got[at].hours == 0 { i.to_u32() } else { window.got[at].met }).to_u64() + 1
+        window.got[at].amount = window.got[at].amount.wrapping_add(game.number.Wide.from_i64(award.amount))
+        window.got[at].hours |= 1u32 << hour.to_u32()
+        update.places.push(place)
+    }
+    for i in 0..update.places.len() { window.got[update.places[i].to_u64()].met = i.to_u32() }
+}
+/// Takes an update out again that was put in at this hour of the day.
+fn Window.takes_out(mut window: Window, update: Update, hour: u64) {
+    let numbers = numbers_of(update.turn)
+    for i in 0u64..14 { window.sums[i] = window.sums[i].wrapping_sub(game.number.Wide.from_i64(numbers[i])) }
+    for i in 0..update.awards.len() {
+        let at = update.places[i].to_u64()
+        window.got[at].amount = window.got[at].amount.wrapping_sub(game.number.Wide.from_i64(update.awards[i].amount))
+    }
+    // Only now, for one may have got some more than once.
+    for place in update.places {
+        let at = place.to_u64()
+        if window.got[at].hours == 0 { continue }
+        window.got[at].hours &= ~(1u32 << hour.to_u32())
+        if window.got[at].hours == 0 { window.drop(place) }
+    }
+}
+priv fn Window.is_same(window: Window, place: u32, award: Award, text: [u8]) -> bool {
+    // A note of a day before may name a place that the window hasn't got any more.
+    if place.to_u64() >= window.got.len() { return false }
+    let one: view Got = window.got[place.to_u64()]
+    one.hours != 0 && one.reference == award.reference && one.kind == award.kind && one.owner == award.owner && one.host == award.host && one.is_named == award.is_named && one.text.view_of() == text
+}
+priv fn Window.look_up(window: Window, award: Award, text: [u8]) -> Option<u32> {
+    let next = window.first.lookup((award.kind, award.reference))
+    while next is .Some(place) {
+        if window.is_same(place, award, text) { return .Some(place) }
+        next = window.got[place.to_u64()].next
+    }
+    .None
+}
+priv fn Window.adds(mut window: Window, award: Award, text: [u8]) -> u32 {
+    let key = (award.kind, award.reference)
+    let one = Got { kind: award.kind, owner: award.owner, reference: award.reference, host: award.host, is_named: award.is_named, text: text.to_vec(), amount: game.number.Wide.ZERO, hours: 0, next: window.first.lookup(key), met: 0 }
+    let place = window.got.len().to_u32()
+    if window.free.is_empty() { window.got.push(move one) } else {
+        place = window.free[window.free.len() - 1]
+        window.free.truncate(window.free.len() - 1)
+        window.got[place.to_u64()] = move one
+    }
+    let _ = window.first.insert(key, place)
+    let at = std.slice.partition_point(window.order) { other => window.compares(other, place) == .Less }
+    // It lies at the end at most, where alone an insert fails.
+    let _ = try window.order.insert(at, place)
+    place
+}
+priv fn Window.drop(mut window: Window, place: u32) {
+    let at = std.slice.partition_point(window.order) { other => window.compares(other, place) == .Less }
+    let _ = try window.order.remove(at)
+    let key = (window.got[place.to_u64()].kind, window.got[place.to_u64()].reference)
+    let after = window.got[place.to_u64()].next
+    if window.first.lookup(key) == .Some(place) {
+        if after is .Some(next) { let _ = window.first.insert(key, next) } else { let _ = window.first.remove(key) }
+    } else {
+        let next = window.first.lookup(key)
+        while next is .Some(one) {
+            next = window.got[one.to_u64()].next
+            if next == .Some(place) {
+                window.got[one.to_u64()].next = after
+                break
+            }
+        }
+    }
+    window.got[place.to_u64()].text = []
+    window.free.push(place)
+}
+priv fn Window.compares(window: Window, one: u32, other: u32) -> Ordering {
+    let (a, b): (view Got, view Got) = (window.got[one.to_u64()], window.got[other.to_u64()])
+    let by_number = a.kind.cmp(b.kind).then(a.reference.cmp(b.reference)).then(a.owner.cmp(b.owner)).then(a.host.cmp(b.host)).then((if a.is_named { 1u8 } else { 0 }).cmp(if b.is_named { 1u8 } else { 0 }))
+    if by_number != .Equal { return by_number }
+    std.slice.cmp(a.text, b.text)
+}
+
+/// The day that ends with this hour, of which all updates are in.
+fn Window.day(window: Window, hour: i32) -> record.tables.domains.economy.FuelAwardDay fails { std.Overflow } {
+    let sums = window.sums
+    // The place of the day's first hour.
+    let begin = place_in_day(hour + 1).to_u32()
+    let recipients: Vec<record.tables.domains.economy.FuelAwardDayRecipient> = Vec.with_capacity(window.order.len())
+    for place in window.order {
+        let one: view Got = window.got[place.to_u64()]
+        let hours = (one.hours >> begin | one.hours << (HOURS.to_u32() - begin)) & 0xff_ffff
+        recipients.push(record.tables.domains.economy.FuelAwardDayRecipient {
+            kind: one.kind, reference: one.reference, owner: one.owner, host: one.host, name: if one.is_named { .Some(one.text.clone()) } else { .None }, name_reason: if one.is_named { [] } else { one.text.clone() }
+            first_hour: hour - (HOURS - 1) + hours.trailing_zeros().to_i32(), last_hour: hour - (HOURS - 1) + 31 - hours.leading_zeros().to_i32(), amount_raw: one.amount.to_i64()?
+        })
+    }
+    record.tables.domains.economy.FuelAwardDay {
+        country_instance: 0, continuity_start_hour: .None, last_hour: .Host
+        gains_raw: [sums[0].to_i64()?, sums[1].to_i64()?, sums[2].to_i64()?, sums[3].to_i64()?], own_gain_raw: sums[4].to_i64()?, own_gain_quantity_raw: sums[5].to_i64()?
+        transfers_raw: [sums[6].to_i64()?, sums[7].to_i64()?, sums[8].to_i64()?, sums[9].to_i64()?], consumed_raw: sums[10].to_i64()?, received_raw: [sums[11].to_i64()?, sums[12].to_i64()?, sums[13].to_i64()?]
+        recipients, reason: []
+    }
+}

@@ -40,9 +40,8 @@ pub struct ControlsGiven {
     /// Why the raid icons of this hour are out of view or absent.
     pub raids: Option<map.raids.RaidQuiet>
     pub towns: SearchTowns
-    /// The open panes, and the ground that the open window of M19 covers, or none. While the player has not touched it, the small map slides away from under that window.
+    /// The open panes in stacking order.
     pub stack: view map.windows.land_combat.host.Stack
-    pub window: Option<view map.windows.land_combat.host.Footprint>
     /// How large the player wants the texts: the bar grows from its corner by that much.
     pub text: map.windows.land_combat.host.TextScale
 }
@@ -138,8 +137,8 @@ pub struct ControlsView {
     hovers: Vec<map.windows.land_combat.host.HoverArea>
     /// Whether a click beside the lists has closed one in this picture.
     is_dismissed: bool
-    /// The slot that the second button went down on.
-    second_on: Option<u64>
+    /// The mode button or menu row that the second button went down on.
+    second_on: Option<Control>
     /// What the controls without a mode are called when they are read to somebody.
     names: Vec<(Control, str)>
     /// What was not painted because its pictures lack something.
@@ -358,20 +357,22 @@ priv fn paint_boards(boards: [Board], kind: BoardKind, view_: u32, zoom: Option<
 pub fn ControlsView.placed(own: ControlsView) -> [Placed] from { own } { own.placed }
 /// The topmost control at a point, by its place in `placed`. An open window of M19 may lie above it: `stack.above(.Window, control.pane())`. Some 100 comparisons.
 pub fn ControlsView.at(own: ControlsView, art: map.gui.sprites.Art, point: [f32; 2]) -> Option<u64> { topmost(own.placed, art, point) }
-/// The second button went down or up. `at` is none where something else lies above the controls. Down and up on the same slot of the bar make a click, which stands in `clicks` with its sound in `sounds` until the
+/// The second button went down or up. `at` is none where something else lies above the controls. Down and up on the same slot or menu entry make a click, which stands in `clicks` with its sound in `sounds` until the
 /// next `present`: call it after that of the picture. `shown` is that of `WindowPicture.given`.
 pub fn ControlsView.second_button(mut own: ControlsView, shown: map.gui.files.Given<map.gui.sprites.WindowArt>, at: Option<[f32; 2]>, is_down: bool, order: u64) {
-    let (slot, is_grey): (Option<u64>, bool) = (.None, false)
-    if at is .Some(point) && topmost(own.placed, shown.pictures.art, point) is .Some(place) && own.placed[place].control is .Slot(number) {
-        slot = .Some(number)
-        is_grey = own.placed[place].is_disabled
+    let held = std.mem.replace(mut own.second_on, .None)
+    let .Some(point) = at else { return }
+    let .Some(place) = own.at(shown.pictures.art, point) else { return }
+    let control = own.placed[place].control.clone()
+    if !own.has_secondary(own.placed[place]) { return }
+    if is_down {
+        own.second_on = .Some(control)
+        return
     }
-    let before = own.second_on
-    own.second_on = if is_down { slot } else { .None }
-    if is_down || is_grey || before != slot { return }
-    let .Some(clicked) = slot else { return }
-    own.clicks.push(ControlClick { control: .Slot(clicked), is_secondary: true, order })
-    if own.bar.slot_sound(shown, clicked) is .Some(heard) { own.sounds.push(map.windows.land_combat.host.Played { path: heard.0.clone(), sound: heard.1.clone(), order, is_click: true }) }
+    let .Some(before) = held else { return }
+    if before != control { return }
+    if control is .Slot(clicked) && own.bar.slot_sound(shown, clicked) is .Some(heard) { own.sounds.push(map.windows.land_combat.host.Played { path: heard.0.clone(), sound: heard.1.clone(), order, is_click: true }) }
+    own.clicks.push(ControlClick { control, is_secondary: true, order })
 }
 
 pub fn ControlsView.clicks(own: ControlsView) -> [ControlClick] from { own } { own.clicks }
@@ -432,9 +433,13 @@ fn OpenList.press(mut open: OpenList, slots: [map.modes.MapMode], changeable: [u
                 if is_secondary { open = .Closed }
                 return .Mode(mode)
             }
-            open = .Closed
             if !may_change(changeable, slot) || slot >= slots.len() { return .Nothing }
-            .Slots([if at == slot { mode.token() } else { slots[at].token() } for at in changeable[0]..std.num.min(changeable[1], slots.len())])
+            if !is_secondary { open = .Closed }
+            let configured = [slots[at].token() for at in changeable[0]..std.num.min(changeable[1], slots.len())]
+            // A mode already on the bar exchanges places with the old mode.
+            if configured.find_index({ other => other == token }) is .Some(from_) { configured[from_] = slots[slot].token() }
+            configured[slot - changeable[0]] = mode.token()
+            .Slots(configured)
         }
         .Toggle(toggle) => .Toggle(toggle)
         .FindView | .Minimap(_) | .Find(_) | .Window => .Nothing
@@ -487,6 +492,14 @@ fn group_of(control: Control) -> Option<(map.windows.land_combat.host.FocusGroup
         .Minimap(_) => .Some((.Minimap, 0))
     }
 }
+/// Changing a slot is independent of whether this recording can show its current mode.
+priv fn ControlsView.has_secondary(own: ControlsView, placed: Placed) -> bool {
+    match placed.control {
+        .Slot(slot) => !own.bar.labels.is_empty() && may_change(own.bar.labels[0].changeable, slot)
+        .Entry(_) => !(own.held(placed.control) is .Some(.Unavailable(_)))
+        _ => false
+    }
+}
 /// Every control that the keyboard reaches, for `focus_order`, each with its name, its group and what it opens. It makes texts: ask when `present` answered true or the stack is another one, not in each picture.
 pub fn ControlsView.stops(own: ControlsView, art: map.gui.sprites.Art, mut out: Vec<map.windows.land_combat.host.PlacedStop>) {
     for at in 0..own.placed.len() {
@@ -495,10 +508,10 @@ pub fn ControlsView.stops(own: ControlsView, art: map.gui.sprites.Art, mut out: 
         let middle: [f32; 2] = [placed.rect[0] + placed.rect[2] / 2.0f32, placed.rect[1] + placed.rect[3] / 2.0f32]
         let is_covered = false
         for above in at + 1..own.placed.len() { if !is_covered && own.placed[above].contains(art, middle) { is_covered = true } }
-        let is_slot = placed.control is .Slot(_)
+        let has_secondary = own.has_secondary(placed)
         out.push(map.windows.land_combat.host.PlacedStop {
             key: placed.control.key(), rect: placed.rect, group: group.0, rank: group.1, pane: placed.control.pane(), name: own.name_of(placed.control), is_disabled: placed.is_disabled, is_covered
-            opens: if placed.control is .All { .Some(.Modes) } else if placed.control is .FindView { .Some(.Find) } else { .None }, opens_secondary: if is_slot { .Some(.Modes) } else { .None }, has_secondary: is_slot
+            opens: if placed.control is .All { .Some(.Modes) } else if placed.control is .FindView { .Some(.Find) } else { .None }, opens_secondary: if has_secondary && placed.control is .Slot(_) { .Some(.Modes) } else { .None }, has_secondary
         })
     }
 }
@@ -579,6 +592,7 @@ pub fn ControlsView.held(own: ControlsView, control: Control) -> Option<map.wind
         _ => .None
     }
     let .Some(mode) = button else { return grey }
+    if control is .Entry(_) && own.bar.open is .Assign(slot) && slot < own.bar.labels[0].slots.len() { return .Some(.Selected(own.bar.labels[0].slots[slot].mode == mode.mode)) }
     if mode.unavailable is .Some(why) { return .Some(.Unavailable(why.clone())) }
     if is_grey { grey } else { .Some(.Selected(mode.mode == own.bar.kept[0].mode)) }
 }

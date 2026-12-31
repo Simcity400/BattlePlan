@@ -821,15 +821,19 @@ test "which history an opening will show is known before its recording is there"
         let launch = Launch.of(settings.paths.Path.of("C:/a"))
         if launched != 0 { launch.branch = .Some(launched) }
         let _ = app.step(.Launch(launch))?
-        let told = app.first_history(role).of(own, { branch => branch == 5 || branch == 2 || branch == 3 }) ?? 5
+        let told = app.first_history(role).of(own, "o", { branch => branch == 5 || branch == 2 || branch == 3 }) ?? 5
         app.is_there(with_histories("r", 2))?
         let .Some(now) = app.campaigns().shown() else { assert false; return }
         assert now.branch.id == told
         shown.push(told)
     }
     assert shown == [5, 2, 5, 3, 2, 5, 3, 5]
-    let again = FirstHistory { before: .Some(2), kept: [(settings.campaigns.RecordingId { text: "r" }, 9)] }
-    assert again.of(own, { branch => branch == 2 }) == .Some(2) && again.of(own, { _ => false }) is .None
+    let again = FirstHistory { before: .Some(2), kept: [(settings.campaigns.RecordingId { text: "r" }, .Some("o"), 9)] }
+    assert again.of(own, "o", { branch => branch == 2 }) == .Some(2) && again.of(own, "o", { _ => false }) is .None
+    // An old note says of no file that it is its own, and one of a file nothing of another.
+    let notes: Vec<(settings.campaigns.RecordingId, Option<str>, u64)> = [(own.clone(), .None, 3), (own.clone(), .Some("o"), 9)]
+    let told = FirstHistory { kept: notes }
+    assert told.of(own, "o", { _ => true }) == .Some(9) && told.of(own, "", { _ => true }) == .Some(3) && FirstHistory { kept: [(own.clone(), .Some(""), 9)] }.of(own, "p", { _ => true }) is .None
 }
 
 test "a launch asking for the main branch overrides a saved older branch for an hour" {
@@ -843,12 +847,65 @@ test "a launch asking for the main branch overrides a saved older branch for an 
         let _ = app.step(.Campaign(role, .Close))?
         let launch = Launch { hour: .Some(target), main_branch: true, ..Launch.of(settings.paths.Path.of("C:/a")) }
         let _ = app.step(.Launch(launch))?
-        assert app.first_history(role).of(own, { branch => branch == 5 || branch == 2 }) is .None
+        assert app.first_history(role).of(own, "o", { branch => branch == 5 || branch == 2 }) is .None
         app.is_there(with_histories("r", 2))?
         let .Some(now) = app.campaigns().shown() else { assert false; return }
         assert now.branch.id == 5
         assert app.sample() is .Some(sample) && sample.hour() == target
         assert app.notices().shown().is_empty()
+    }
+}
+
+/// One of the files of the campaign r, each with a main history 5 and an older one 2.
+priv fn file_of(origin: str, path: str, first: i32, last: i32) -> settings.campaigns.Recording {
+    let main = settings.campaigns.Branch { id: 5, player_slot: .None, extent: game.time.Extent { first, last }, gaps: [], fork: .None, joins: [], main: true, doubts: [] }
+    let older = settings.campaigns.Branch { id: 2, main: false, ..main.clone() }
+    settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "r" }, origin: origin.clone(), revision: "v1 $origin", path: settings.paths.Path.of(path), name: path.clone(), branches: [main, older], notices: [], map_levels: .Unread }
+}
+/// Opens it, and what is asked first of its history.
+priv fn App.opens(mut app: App, event: AppEvent, recording: settings.campaigns.Recording) -> Option<u64> fails { settings.machine.Undone } {
+    let effects = app.step(event)?
+    let first: Option<u64> = .None
+    for effect in effects {
+        let .Campaign(role, .Open { token, .. }) = effect else { continue }
+        first = app.first_history(role).of(recording.id, recording.origin, { branch => recording.branch(record.hour.BranchId { number: branch }).is_some() })
+        let _ = app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: recording.clone() })))?
+    }
+    first
+}
+priv fn App.shown_branch(app: App) -> u64 { if app.campaigns().shown() is .Some(shown) { shown.branch.id } else { 0 } }
+test "a history that was chosen in one file of a campaign says nothing of another file" {
+    let (one, two) = (file_of("o", "C:/a", 0, 99), file_of("p", "C:/b", 60, 160))
+    let app = started()
+    assert app.opens(.Open(one.path.clone()), one)? is .None
+    let role = app.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }
+    let _ = app.step(.Campaign(role, .ChooseBranch(2)))?
+    assert app.opens(.Open(two.path.clone()), two)? is .None && app.shown_branch() == 5
+    // Each file goes on where it was left.
+    let _ = app.step(.Campaign(role, .Close))?
+    assert app.opens(.Open(one.path.clone()), one)? == .Some(2) && app.shown_branch() == 2
+}
+test "an old note of a chosen history counts for a campaign of one file" {
+    let one = file_of("o", "C:/a", 0, 99)
+    let notes = settings.campaigns.CampaignNotes.new()
+    let old = settings.campaigns.Notes.new()
+    old.branch = .Some(2)
+    assert old.branch_in("o", true) == .Some(2) && old.branch_in("o", false) is .None
+    notes.campaigns.insert(one.id.clone(), old.clone())
+    assert notes.edit(.Branch(one.id.clone(), "p", 3))
+    assert notes.of(one.id) is .Some(own) && own.branch is .None && own.branch_in("p", false) == .Some(3) && own.branch_in("o", true) is .None
+}
+test "another file of the same campaign opens at the hour that was asked for" {
+    let (one, two) = (file_of("o", "C:/a", 0, 99), file_of("p", "C:/b", 60, 160))
+    let app = started()
+    let _ = app.opens(.Open(one.path.clone()), one)?
+    let _ = app.opens(.Open(two.path.clone()), two)?
+    let _ = app.step(.Open(one.path.clone()))?
+    let _ = app.step(.Playback(.Seek(75)))?
+    for (file, hour) in [(two.clone(), 60i32), (one, 99), (two, 160)] {
+        let _ = app.step(.Launch(Launch { hour: .Some(hour), main_branch: true, ..Launch.of(file.path) }))?
+        assert app.campaigns().shown() is .Some(shown) && shown.recording.path == file.path
+        assert app.sample() is .Some(sample) && sample.hour() == hour
     }
 }
 

@@ -428,15 +428,20 @@ fn BattleWindows.draw(mut windows: BattleWindows, ask: NavyAsk, mut navy: NavyKi
     if battles is .Some(all) && !windows.shown.is_empty() {
         windows.tell_lost(mut canvas.notes)
         windows.flotillas.clear()
-        for at in 0..windows.view_.drawn.len() {
-            let own = windows.view_.drawn[at]
+        let shown: [ShownBattle] = windows.shown.view_of()
+        windows.view_.far_to_near({ owner => if shown_among(shown, owner) is .Some(at) { ask.now.depth(shown[at].place) } else { 0.0f32 } })
+        for next in 0..windows.view_.drawn.len() {
+            let own = windows.view_.ranked_at(next)
             windows.draw_battle(own, all, ask, mut navy, tick, mut batch, mut canvas)
         }
     }
-    if ask.results() is .Some(all) { for at in 0..windows.results.drawn.len() {
-        let own = windows.results.drawn[at]
-        windows.draw_result(own, all, ask, mut batch, mut canvas)
-    } }
+    if ask.results() is .Some(all) {
+        windows.results.far_to_near({ province => if all.icon_in(province) is .Some(at) { ask.now.depth(all.icons[at].place) } else { 0.0f32 } })
+        for next in 0..windows.results.drawn.len() {
+            let own = windows.results.ranked_at(next)
+            windows.draw_result(own, all, ask, mut batch, mut canvas)
+        }
+    }
     batch.at_anchor(.None)
 }
 

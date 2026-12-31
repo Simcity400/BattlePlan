@@ -140,8 +140,10 @@ pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layer
     if is_strategic && map.counters.land.is_near(now.camera, defines.naval_mission_cutoff) { windows.find_seen(now, still) }
     for own in windows.seen { windows.owners.push(map.gui.sprites.Owner { id: own.area, screen: own.screen, dirty: true, version: .Some(area_stamp(missions, own.area)) }) }
     windows.show(now, made, missions, mut canvas)
-    for at in 0..windows.view_.drawn.len() {
-        let own = windows.view_.drawn[at]
+    let seen: view Vec<SeenArea> = windows.seen
+    windows.view_.far_to_near({ area => if seen.find_index({ own => own.area == area }) is .Some(at) { now.depth(seen[at].place) } else { 0.0f32 } })
+    for next in 0..windows.view_.drawn.len() {
+        let own = windows.view_.ranked_at(next)
         windows.draw(own, now, missions, defines, tick, mut batch, mut canvas)
     }
     batch.at_anchor(.None)

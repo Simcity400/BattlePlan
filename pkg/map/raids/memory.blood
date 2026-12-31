@@ -254,6 +254,20 @@ pub fn RaidMemory.compared(memory: RaidMemory, other: RaidMemory) -> (u64, Optio
     let first = memory.first_difference(other)
     (count, if first is .Some(_) { first } else { other.first_difference(memory) })
 }
+/// The hours of a run at which something else is said of one of its raids, rising: where a comparison finds most.
+pub fn RaidMemory.turns(memory: RaidMemory, run: u32) -> Vec<i32> {
+    let hours: Vec<i32> = []
+    for own in memory.runs {
+        if own.run != run { continue }
+        for raid in own.raids {
+            for look in raid.looks { hours.push(look.0) }
+            for step in raid.moves { hours.push(step.0) }
+        }
+    }
+    hours.sort()
+    hours.dedup()
+    hours
+}
 /// The same of one hour that both know.
 pub fn RaidMemory.compared_at(memory: RaidMemory, other: RaidMemory, at: record.file.RunHour) -> Option<str> {
     let (.Some(own), .Some(theirs)) = (memory.run_at(at), other.run_at(at)) else { return .Some("one of them does not know it") }
@@ -321,9 +335,9 @@ priv struct Asking {
     facts: view script.triggers.Facts
     code: view script.triggers.Code
 }
-priv fn Asking.hour(asking: Asking, world: script.triggers.World, frame: record.derive.Frame, models: Option<view Vec<record.derive.names.ModelCountry>>) -> RaidHour from { asking, world, frame, models } {
+priv fn Asking.hour(asking: Asking, world: script.triggers.World, frame: record.derive.Frame, models: Option<view Vec<record.derive.names.ModelCountry>>, seen: view std.sync.Mutex<Vec<Looked>>) -> RaidHour from { asking, world, frame, models, seen } {
     let given = script.triggers.Given { world, facts: asking.facts, words: asking.basis.mount.words, battle: .None, code: asking.code, texts: .Some(asking.basis.texts) }
-    RaidHour { raids: asking.raids, buildings: asking.buildings, equipment: asking.basis.names.equipment, ways: asking.ways, given, frame, is_lean: true, models }
+    RaidHour { raids: asking.raids, buildings: asking.buildings, equipment: asking.basis.names.equipment, ways: asking.ways, given, frame, is_lean: true, models, seen: .Some(seen) }
 }
 
 /// A table that is looked at.
@@ -334,6 +348,12 @@ struct Source {
     held: record.hour.Held
     /// Whether the hour that is worked out looks at it. The others may grow old.
     is_used: bool
+    /// Whether it did so in the hour before, and whether somebody beside the scripts reads it.
+    was_used: bool = false
+    is_read: bool = false
+    /// The hour at which its values were read, and whether they do for this one: none of the cells that were looked at has changed since.
+    read_at: i32 = std.i32.MIN
+    does: bool = false
 }
 struct Sources { list: Vec<Source>, following: record.hour.Following = record.hour.Following.nothing() }
 
@@ -341,27 +361,30 @@ priv fn Sources.new() -> Sources { Sources { list: [Source { wanted: whole(.Raid
 fn whole(table: record.tables.Table) -> record.derive.Wanted { record.derive.Wanted { table, mask: record.derive.mask_of(record.derive.Reads { table, columns: "*" }) } }
 
 /// Begins an hour: whether there are raids at all says one table.
-fn Sources.begin(mut sources: Sources) { for own in mut sources.list { own.is_used = own.wanted.table == .Raids } }
+fn Sources.begin(mut sources: Sources) { for own in mut sources.list { own.was_used = own.is_used; own.is_used = own.wanted.table == .Raids; own.is_read = false; own.does = false } }
 
 fn Sources.want(mut sources: Sources, wanted: record.derive.Wanted, for_scripts: bool) {
     let at = sources.list.find_index({ own => own.wanted.table == wanted.table }) ?? sources.list.len()
     if at == sources.list.len() {
-        sources.list.push(Source { wanted, for_scripts, held: record.hour.Held.NEVER, is_used: true })
+        sources.list.push(Source { wanted, for_scripts, held: record.hour.Held.NEVER, is_used: true, is_read: !for_scripts })
         return
     }
     sources.list[at].is_used = true
+    sources.list[at].is_read = sources.list[at].is_read || !for_scripts
     if sources.list[at].wanted.mask | wanted.mask == sources.list[at].wanted.mask && (sources.list[at].for_scripts || !for_scripts) { return }
     sources.list[at].wanted.mask = sources.list[at].wanted.mask | wanted.mask
     sources.list[at].for_scripts = sources.list[at].for_scripts || for_scripts
+    // What was read earlier lacks these columns, whatever changed since.
     sources.list[at].held = record.hour.Held.NEVER
+    sources.list[at].does = false
 }
 fn Sources.reads(mut sources: Sources, table: record.tables.Table, columns: str) { sources.want(record.derive.Wanted { table, mask: record.derive.mask_of(record.derive.Reads { table, columns: columns.clone() }) }, false) }
 
 /// The tables that these raids are worked out from. What scripts read besides is found out when one misses it (`miss`).
 priv fn Sources.want_for(mut sources: Sources, rows: [record.tables.domains.projects.RaidRow]) {
     // All of the states only behind `widen`.
-    for own in mut sources.list { if own.for_scripts && own.wanted.table != .States { own.is_used = true } }
-    for table in [record.tables.Table.CountryLinks, .Countries, .Provinces, .LexicalTokens] { sources.want(script.triggers.reads_of(table), true) }
+    for own in mut sources.list { if own.for_scripts && own.wanted.table != .States && own.was_used { own.is_used = true } }
+    for table in [record.tables.Table.CountryLinks, .Countries, .Provinces, .LexicalTokens] { if !sources.list.any({ own => own.wanted.table == table && own.for_scripts }) { sources.want(script.triggers.reads_of(table), true) } }
     // Other cells of a state are others nearly every hour, and a raid asks only for this one. In an hour in which a script looks at a state it gets all of them (`widen`).
     sources.reads(.States, "controller")
     for table in [record.tables.Table.RaidTargets, .RaidCountries] { sources.want(whole(table), false) }
@@ -402,12 +425,13 @@ priv fn Sources.widen(mut sources: Sources) -> bool {
     true
 }
 /// Until when an answer holds for which these tables were looked at in the world, and `others` beside it.
-priv fn Sources.stands_until(sources: Sources, looks: script.triggers.TableSet, others: [record.tables.Table]) -> i32 {
+priv fn Sources.stands_until(sources: Sources, looks: script.triggers.TableSet, others: [record.tables.Table], watched: Watched, looked: [u64], now: i32) -> i32 {
     let until = std.i32.MAX
     for own in sources.list {
-        // Of the states there may be two: the one column, and all of them for the scripts.
-        let is_asked = if own.for_scripts { looks.has(own.wanted.table) } else { std.slice.any(others, { one => one == own.wanted.table }) }
-        if is_asked { until = std.num.min(until, own.held.until) }
+        // Of the states there may be two: the one column, and all of them for the scripts. If there is only one, both are read from it.
+        let is_read = std.slice.any(others, { one => one == own.wanted.table }) && (!own.for_scripts || !sources.list.any({ one => one.wanted.table == own.wanted.table && !one.for_scripts }))
+        let is_asked = is_read || own.for_scripts && looks.has(own.wanted.table)
+        if is_asked { until = std.num.min(until, watched.until(looked, own.wanted.table, now) ?? own.held.until) }
     }
     until
 }
@@ -434,7 +458,7 @@ fn Sources.held_of(sources: Sources, tables: [record.tables.Table]) -> record.ho
 
 /// Reads what the hour looks at and nobody has in hand into the frame. The tables that scripts ask for too are the answer.
 fn Sources.bring(mut sources: Sources, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, mut frame: record.derive.Frame) -> Vec<record.derive.Held> needs { record.file.Reading, std.tasks.Tasks } {
-    let stale = [place for place in 0..sources.list.len() if sources.list[place].is_used && !sources.list[place].held.holds(at.hour)]
+    let stale = [place for place in 0..sources.list.len() if sources.list[place].is_used && !sources.list[place].does && !sources.list[place].held.holds(at.hour)]
     frame.hour = at.hour
     let fresh: Vec<record.derive.Held> = []
     if stale.is_empty() { return fresh }
@@ -446,6 +470,7 @@ fn Sources.bring(mut sources: Sources, on: record.file.Recording, kept: record.h
         let place = stale[next]
         next += 1
         sources.list[place].held = keyed.planes.held
+        sources.list[place].read_at = at.hour
         let own = record.derive.held_after(on, sources.list[place].wanted, move keyed, frame.table(sources.list[place].wanted.table))
         if sources.list[place].for_scripts { fresh.push(move own) } else { frame.put(move own) }
     }
@@ -458,11 +483,57 @@ priv fn Sources.refresh(mut sources: Sources, on: record.file.Recording, kept: r
     for own in move fresh { frame.put(move own) }
     now
 }
-/// The first hour behind `now` at which one of the tables that the hour looked at is another one.
-priv fn Sources.next(sources: Sources, now: i32) -> i32 {
+/// Lets go on with what was read earlier of the tables in which none of these cells has changed since.
+priv fn Sources.go_on_with(mut sources: Sources, watched: Watched, looked: [u64], now: i32) {
+    for own in mut sources.list { own.does = own.read_at > std.i32.MIN && own.held != record.hour.Held.NEVER && watched.stands(looked, own.wanted.table, own.read_at, now) }
+}
+/// Whether those values were right for all cells that the hour did look at. The tables of which that isn't so are read.
+priv fn Sources.was_right(mut sources: Sources, looks: script.triggers.TableSet, watched: Watched, looked: [u64], now: i32) -> bool {
+    let is_right = true
+    for own in mut sources.list {
+        // What a script looks at only now may be old. What it no longer looks at needn't be read again, and what stands from before says itself for how long (`Resting`).
+        if own.for_scripts && own.wanted.table != .States {
+            let is_looked_at = own.is_read || looks.has(own.wanted.table)
+            if is_looked_at && !own.is_used {
+                own.does = own.read_at > std.i32.MIN && watched.stands(looked, own.wanted.table, own.read_at, now)
+                if !own.does && !own.held.holds(now) { is_right = false }
+            }
+            own.is_used = is_looked_at
+        }
+        if !own.is_used || !own.does || own.held.holds(now) || watched.stands(looked, own.wanted.table, own.read_at, now) { continue }
+        own.does = false
+        is_right = false
+    }
+    is_right
+}
+/// The first hour behind `now` at which one of the tables that the hour looked at is another one. Of a table that is among `looked` only those cells count.
+priv fn Sources.next(sources: Sources, now: i32, watched: Watched, looked: [u64]) -> i32 {
     let next = std.i32.MAX
-    for own in sources.list { if own.is_used { next = std.num.min(next, own.held.until) } }
+    for own in sources.list {
+        if !own.is_used { continue }
+        next = std.num.min(next, watched.until(looked, own.wanted.table, now) ?? own.held.until)
+    }
     std.num.max(next, now.saturating_add(1))
+}
+/// Of these tables every look at a row is noted (`RaidHour.note`), so a row that nobody looked at doesn't count.
+priv const NOTED: Vec<record.tables.Table> = [.States, .Ships, .TaskForces, .Divisions, .AirWings, .AirBases]
+priv const NO_ROW: record.file.Key = record.file.Key { high: std.u64.MAX, low: std.u64.MAX }
+/// Which cells the raids of an hour were worked out from: those that were noted, `seen`, and those that their scripts lean on. A table that isn't among them counts whole.
+priv fn looks_of(rows: [record.tables.domains.projects.RaidRow], seen: Vec<Looked>, steady: Steady) -> Vec<Looked> {
+    let all: Vec<Looked> = [in_raids(), Looked { table: .Provinces, mask: columns_of(.Provinces, "state"), key: .None }]
+    for read in script.triggers.STEADY_COLUMNS { if read.table is .WarRelations | .Countries | .CountryCounterInputs | .ReservedCountryNaming { all.push(Looked { table: read.table, mask: record.derive.mask_of(read), key: .None }) } }
+    // A unit under way gets its model by some more.
+    if rows.any({ row => row.phase == LAUNCHED }) {
+        for read in record.derive.names.MODEL_READS {
+            let one = Looked { table: read.table, mask: record.derive.mask_of(read), key: .None }
+            if (NOTED.contains(one.table) || all.any({ own => own.table == one.table })) && !all.contains(one) { all.push(one) }
+        }
+    }
+    for table in NOTED { all.push(Looked { table, mask: 0, key: .Some(NO_ROW) }) }
+    for state in steady.states { all.push(Looked { table: .States, mask: STATE_CELLS, key: .Some(numbered(state.to_u64())) }) }
+    for province in steady.provinces { all.push(Looked { table: .Provinces, mask: PROVINCE_CELLS, key: .Some(numbered(province.to_u64())) }) }
+    for one in seen { if !all.contains(one) { all.push(one) } }
+    all
 }
 
 /// What an hour says of its raids, in the order of their rows.
@@ -490,23 +561,33 @@ priv fn RaidMemory.follow_run(mut memory: RaidMemory, run: u64, on: record.file.
     world.know_core()
     let frame = record.derive.Frame.empty(first)
     // Whether the answers of a kind of raid hang on tables alone: those of its category, and those about its start.
-    let steady: Map<(u32, bool), bool> = Map.new()
+    let steady = Steady { known: Map.new(), provinces: [], states: [] }
+    let watched = Watched.of(memory.runs[run].run, first, last)
+    let seen = std.sync.Mutex.new<Vec<Looked>>([])
+    defer { let _ = std.sync.Mutex.into_inner(move seen) }
+    // What the hour before looked at.
+    let known: Vec<u64> = watched.know(on, kept, [in_raids()])
     let models = Models { until: first, all: [] }
     let resting = Resting { targets_until: first, kinds_until: first, rows: [], looks: [], are_whole: [] }
     let now = first
     while now <= last {
         let at = record.file.RunHour { run: memory.runs[run].run, hour: now }
         sources.begin()
+        sources.go_on_with(watched, known, now)
         world = sources.refresh(on, kept, at, move world, mut frame)
         if left.load(.Acquire) { return now - 1 }
         let read: Result<Vec<record.tables.domains.projects.RaidRow>, record.Invalid> = try frame.complete()
         let is_hourly = false
+        let next = now.saturating_add(1)
         match read {
             .Err(invalid) => {
                 let (icons, arrows) = (memory.word("raid icons are withheld: ${invalid.why}"), memory.word(invalid.why))
                 memory.note(run, now, [], HourTold { looks: [], moves: [], are_whole: [], targets: script.triggers.TableSet {}, kinds: script.triggers.TableSet {}, looked: script.triggers.TableSet {}, icons, arrows, missed: [], is_hourly: false })
+                known = watched.know(on, kept, [in_raids()])
+                next = sources.next(now, watched, [])
             }
             .Ok(rows) => {
+                let looked: Vec<u64> = watched.know(on, kept, [in_raids()])
                 let told = HourTold { looks: [], moves: [], are_whole: [], targets: script.triggers.TableSet {}, kinds: script.triggers.TableSet {}, looked: script.triggers.TableSet {}, icons: 0, arrows: 0, missed: [], is_hourly: false }
                 if !rows.is_empty() {
                     sources.want_for(rows)
@@ -517,27 +598,45 @@ priv fn RaidMemory.follow_run(mut memory: RaidMemory, run: u64, on: record.file.
                         // Every raid under way asks for them.
                         if now >= models.until && rows.any({ row => row.phase == LAUNCHED }) {
                             let read = try record.derive.names.model_countries(frame)
-                            if move read is .Ok(all) { models = Models { until: sources.held_of(MODEL_TABLES).until, all } }
+                            if move read is .Ok(all) {
+                                let cells = [Looked { table: read.table, mask: record.derive.mask_of(read), key: .None } for read in record.derive.names.MODEL_READS]
+                                let places = watched.know(on, kept, cells)
+                                let until = std.i32.MAX
+                                for at in 0..cells.len() { until = std.num.min(until, watched.next(places[at], now) ?? sources.held_of([cells[at].table]).until) }
+                                models = Models { until, all }
+                            }
                         }
                         let (words, lists, ways) = (memory.words.len(), memory.lists.len(), memory.ways.rows.len())
-                        told = memory.work_out(asking.hour(world, frame, if now < models.until { .Some(models.all) } else { .None }), rows, now, resting, mut steady)
+                        seen.with { mut list => list.clear() }
+                        told = memory.work_out(asking.hour(world, frame, if now < models.until { .Some(models.all) } else { .None }, seen), rows, now, resting, mut steady)
                         is_open = sources.miss(told.missed)
                         if told.looked.has(.States) && sources.widen() { is_open = true }
+                        if !is_open {
+                            let cells = seen.with { mut list => looks_of(rows, list, steady) }
+                            looked = watched.know(on, kept, cells)
+                            // Whoever has to be asked each hour hangs on more than these cells.
+                            if told.is_hourly { looked = [] }
+                            is_open = !sources.was_right(told.looked, watched, looked, now)
+                            // The models were made of the same tables.
+                            if is_open { models.until = now }
+                        }
                         if is_open { memory.forget(words, lists, ways) }
                     }
                     // What was taken over hangs on what the hours before looked at.
                     let is_kept = !told.is_hourly && told.icons == 0 && told.arrows == 0
-                    let (targets, kinds) = (sources.stands_until(told.targets, [.RaidTargets, .RaidCountries, .States]), sources.stands_until(told.kinds, [.RaidTargets]))
+                    let (targets, kinds) = (sources.stands_until(told.targets, [.RaidTargets, .RaidCountries, .States], watched, looked, now), sources.stands_until(told.kinds, [.RaidTargets], watched, looked, now))
                     if now < resting.targets_until { targets = std.num.min(targets, resting.targets_until) }
                     if now < resting.kinds_until { kinds = std.num.min(kinds, resting.kinds_until) }
                     resting = Resting { targets_until: if is_kept { targets } else { now }, kinds_until: if is_kept { kinds } else { now }, rows: rows.clone(), looks: told.looks.clone(), are_whole: told.are_whole.clone() }
                 }
                 is_hourly = told.is_hourly
+                known = looked.clone()
                 memory.note(run, now, rows, told)
+                next = std.num.max(std.num.min(sources.next(now, watched, looked), if rows.is_empty() { std.i32.MAX } else { std.num.min(resting.targets_until, resting.kinds_until) }), now.saturating_add(1))
             }
         }
         if now >= last { return last }
-        now = if is_hourly { now + 1 } else { sources.next(now) }
+        now = if is_hourly { now + 1 } else { next }
         if now <= last && !goes_on() { return now - 1 }
     }
     last
@@ -581,7 +680,7 @@ fn Resting.look(own: Resting, row: record.tables.domains.projects.RaidRow, mut n
 }
 
 /// Works out all raids of an hour. `before`: what the hour before said, as far as that stands at `now`.
-priv fn RaidMemory.work_out(mut memory: RaidMemory, hour: RaidHour, rows: [record.tables.domains.projects.RaidRow], now: i32, before: Resting, mut steady: Map<(u32, bool), bool>) -> HourTold {
+priv fn RaidMemory.work_out(mut memory: RaidMemory, hour: RaidHour, rows: [record.tables.domains.projects.RaidRow], now: i32, before: Resting, mut steady: Steady) -> HourTold {
     let out = HourTold { looks: [], moves: [], are_whole: [], targets: script.triggers.TableSet {}, kinds: script.triggers.TableSet {}, looked: script.triggers.TableSet {}, icons: 0, arrows: 0, missed: [], is_hourly: false }
     let e = script.triggers.Evaluator.new()
     e.notes.begin_capture()
@@ -649,16 +748,23 @@ priv fn RaidMemory.work_out(mut memory: RaidMemory, hour: RaidHour, rows: [recor
     out
 }
 
+/// Which kinds of raids hang on tables alone, by kind and whether it is about its start, and the provinces and states that their scripts name.
+struct Steady { known: Map<(u32, bool), bool>, provinces: Vec<u32>, states: Vec<u32> }
+priv fn Steady.take(mut own: Steady, leaning: script.triggers.Leaning) -> bool {
+    for province in leaning.provinces { if !own.provinces.contains(province) { own.provinces.push(province) } }
+    for state in leaning.states { if !own.states.contains(state) { own.states.push(state) } }
+    leaning.is_steady
+}
 /// Whether the answers about a kind of raid change only where a table does.
-priv fn is_steady(hour: RaidHour, kind: u32, of_start: bool, mut known: Map<(u32, bool), bool>) -> bool {
-    if known.get_cloned((kind, of_start)) is .Some(told) { return told }
+priv fn is_steady(hour: RaidHour, kind: u32, of_start: bool, mut steadies: Steady) -> bool {
+    if steadies.known.get_cloned((kind, of_start)) is .Some(told) { return told }
     let own: view content.raids.RaidType = hour.raids.catalog.types[kind.to_u64()]
     let steady = true
-    if hour.category_of(own) is .Some(category) { for items in [category.visible.view_of(), category.available.view_of()] { steady = steady && script.triggers.Leaning.of(hour.given, items).is_steady } }
+    if hour.category_of(own) is .Some(category) { for items in [category.visible.view_of(), category.available.view_of()] { steady = steadies.take(script.triggers.Leaning.of(hour.given, items)) && steady } }
     if of_start {
-        for items in [own.visible.view_of(), own.show_target.view_of(), own.available.view_of(), own.launchable.view_of(), own.launchable_from.view_of()] { steady = steady && script.triggers.Leaning.of(hour.given, items).is_steady }
+        for items in [own.visible.view_of(), own.show_target.view_of(), own.available.view_of(), own.launchable.view_of(), own.launchable_from.view_of()] { steady = steadies.take(script.triggers.Leaning.of(hour.given, items)) && steady }
     }
-    known.insert((kind, of_start), steady)
+    steadies.known.insert((kind, of_start), steady)
     steady
 }
 
@@ -774,6 +880,7 @@ priv fn RaidHour.unit_of(hour: RaidHour, mut e: script.triggers.Evaluator, raid:
     let owner = hour.number_of(raid.parent_slot)?
     let moving = RaidMove { travelled, speed, distance, owner, designer: hour.first_design(raid.parent_slot, kind.unit_model.equipment)?, ..RaidMove {} }
     if raid.air_wing != 0 {
+        hour.note(.AirWings, WING_CELLS, numbered(raid.air_wing))
         hour.frame.check_complete(.AirWings) catch { record.Invalid { why } => fail refused(why) }
         if hour.frame.spot(.AirWings, record.file.Key { high: 0, low: raid.air_wing }) is .Some(_) { moving.wing = raid.air_wing }
     }

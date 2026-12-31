@@ -169,6 +169,14 @@ pub fn bind_authored(mut out: Bindings, words: map.windows.land_combat.texts.Wor
     }
 }
 
+/// The map's buttons live outside a selection. Read their file once, when the board opens.
+pub fn control_hovers(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, mut refused: std.BTreeMap<str, u64>) -> Values {
+    let out = Values.new()
+    let gui = Authoring { words: map.windows.land_combat.texts.Wording.bare(given.texts), guis: given.interface.guis() }
+    gui.window(name, mut out, mut refused)
+    out
+}
+
 /// What the hovers of the files are looked up in.
 @derive(Copy)
 priv struct Authoring { words: map.windows.land_combat.texts.Wording, guis: view content.gui.native.Guis }
@@ -217,7 +225,7 @@ priv fn Authoring.rows(gui: Authoring, key: str, mut values: Values, mut refused
     }
 }
 /// The path as the window's code spells it, whatever the case of its letters in the file.
-priv fn Values.spelled(values: Values, path: str) -> str {
+pub fn Values.spelled(values: Values, path: str) -> str {
     if values.get(path) is .Some(_) { return path.clone() }
     for at in values.order { if content.parser.same_word(values.names[at.to_u64()], path) { return values.names[at.to_u64()].clone() } }
     path.clone()
@@ -234,17 +242,24 @@ priv fn Authoring.hover(gui: Authoring, hash: u64, key: [u8], path: str, field: 
         map.windows.land_combat.texts.tally(mut refused, "authored_tooltip_undecodable_key: $path's $field key ${listed_bytes(key)} is not UTF-8")
         return .None
     }
+    // An absent authored tooltip leaves just the shortcut. A normal localisation
+    // call here would print the untranslated key as a heading.
+    if !gui.words.texts.defines(name) { return .None }
     counted_hover(try gui.words.say(name, []), mut refused)
 }
 /// The keys that press a button, as the hover shows them. Empty if the file names none.
 priv fn Authoring.shortcut(gui: Authoring, shortcut: [u8], path: str) -> str fails { content.Refused } {
     let keys = std.text.from_utf8_slice(shortcut) catch { std.Malformed {} => fail content.Refused { why: "Combat button $path's shortcut is not UTF-8" } }
+    shortcut_text(gui.words, keys)?
+}
+/// A rebound button keeps the same localised label as one whose keys come from the file.
+pub fn shortcut_text(words: map.windows.land_combat.texts.Wording, keys: str) -> str fails { content.Refused } {
     let glyphs = map.windows.land_combat.texts.keycaps(keys)
-    if glyphs.is_empty() { return "" }
-    gui.words.say("SHORTCUT", [("KEY", .Text(glyphs))])?
+    if glyphs.is_empty() || !words.texts.defines("SHORTCUT") { return "" }
+    words.say("SHORTCUT", [("KEY", .Text(glyphs))])?
 }
 /// A hover's text without the blanks around it. A refused one is counted.
-fn counted_hover(told: Result<str, content.Refused>, mut refused: std.BTreeMap<str, u64>) -> Option<str> {
+pub fn counted_hover(told: Result<str, content.Refused>, mut refused: std.BTreeMap<str, u64>) -> Option<str> {
     match told {
         .Ok(text) => map.windows.land_combat.texts.trimmed(text)
         .Err(own) => {

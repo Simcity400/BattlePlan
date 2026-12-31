@@ -319,6 +319,29 @@ test "Enter opens the one recording that a search finds" {
         }
     }
 }
+test "a search shows an earlier file of the open campaign, also when the open one is not what it finds" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let newest = settings.paths.Path.of("C:/r/shown.battleplan")
+            let part = settings.library.Part { first: START, last: START + 100, opens: (START, START + 100), of: .Some(newest.clone()), changed: [], among: 2, hours: [(START, START + 100)] }
+            let effects = state.step(.Library(.Refresh))?
+            let entries: Vec<settings.library.Entry> = [settings.library.Entry { part: .Some(part.clone()), ..entry("alpha") }, entry("bravo"), settings.library.Entry { path: newest.clone(), part: .Some(part), ..entry("shown") }]
+            for effect in effects { if effect is .Library(work) { if work is .List(job) { let _ = try state.listed(job.listed(entries.clone(), [])) } } }
+            let look = kit.quiet()
+            let (g, none) = (Stage.new(), Nothing {})
+            g.turn(mut state, look, false, .Left)
+            g.bars.find_campaign(given_in(state, g.s, false, none), mut g.wishes)
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            // Below the open one that stands for it, and by itself where that one is not found.
+            assert line_texts(g.bars)[0..3] == ["open", "row", "row"]
+            g.turn(mut state, look, false, .Text("alph"))
+            g.turn(mut state, look, false, .Left)
+            assert line_texts(g.bars) == ["row"]
+        }
+    }
+}
 test "a reader hears the letters of the search and its placeholder, and marks some of them" {
     provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
         let kit = Kit.new()
@@ -991,6 +1014,7 @@ test "an older recording has a mark and a button, runs in its row and can be can
             assert line_texts(g.bars)[0] == "Update All" && row_named(g.bars, "bravo").format is .Offers { .. }
             // Nobody opens the file that is about to be replaced; every other campaign opens.
             assert (try state.step(.Open(entry("alpha").path))) is .Err(.Refused { .. })
+            assert (try state.step(.Launch(settings.app.Launch.of(entry("alpha").path)))) is .Err(.Refused { .. })
             g.click(mut state, look, false, .CancelUpgrade(row.line))
             assert state.upgrades().running() is .Some(own) && own.is_stopping
             do_to(mut state, .Upgrades(.Done(settings.library.UpgradeDone { token, result: .Failed("In use, try again later") })))

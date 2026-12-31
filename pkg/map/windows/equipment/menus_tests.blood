@@ -33,7 +33,7 @@ priv const MENUS: str = "
 		}
 	}
 	containerWindowType = { name = equipment_designer_niche_icon_entry size = { width = 20 height = 15 }
-		buttonType = { name = icon quadTextureSprite = GFX_button }
+		buttonType = { name = icon quadTextureSprite = GFX_button pdx_tooltip = ROLE }
 		iconType = { name = selection spriteType = GFX_plain }
 	}"
 
@@ -158,12 +158,20 @@ test "the icons of a role are the frames of its button, and only a known one can
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = map.windows.host.Bench.of(MENUS)?
         let art = map.windows.host.art_of(bench.art)
-        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let texts = content.texts.localisation.Localisation.from_pairs("english", [("ROLE", "role")])?
+        let given = map.gui.files.Given.of(bench.interface, texts, art)
         let form = map.windows.host.Form.new()
         form.begin(given, "Icons", map.windows.host.WindowView {})
         let niches = Niches { sprite: "GFX_button", frames: 3, selected: .Some(2) }
         niches.show(mut form, given) { frame => Edit { niche: .Some(frame), ..Edit.default() }.text() }
         assert form.finish(given)? == .New && leads(form) == ["{\"niche\":1}", "{\"niche\":2}", "{\"niche\":3}"]
+        // A division without a design for the second role still shows its disabled button.
+        form.begin(given, "Icons", map.windows.host.WindowView {})
+        niches.show_available(mut form, given, { frame => frame != 2 }) { frame => "$frame" }
+        assert form.finish(given)? == .New && leads(form) == ["1", "3"]
+        let .Some(icons) = form.composition() else { assert false }
+        assert std.slice.any(icons.regions, { place => place.rect[0] == 20.0 && place.is_disabled && place.press is .None })
+        assert std.slice.any(icons.regions, { place => place.rect[0] == 40.0 && place.press is .Some(press) && press.act == .Show("3") })
         let unknown = Niches { selected: .None, ..niches.clone() }
         let absent = Niches.of(form, given, "nowhere", .Some(1))
         assert niches.can_open() && !unknown.can_open() && !absent.can_open()

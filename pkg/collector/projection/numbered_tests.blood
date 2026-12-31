@@ -1,0 +1,14 @@
+namespace collector.projection
+
+test "a number is gone when nobody has it any more, and a list that has one twice is told whole, as is the hour behind it" {
+    let numbers = Numbers.new()
+    assert numbers.next(.None) == .None && numbers.next(.Some([5, 3, 9])) == .None
+    assert numbers.next(.None) == .Some([]) && numbers.next(.Some([9, 3, 7])) == .Some([5]) && numbers.next(.Some([])) == .Some([3, 7, 9])
+    assert numbers.next(.Some([3, 7])) == .Some([])
+    // 7 comes twice, stays so for an hour, and one of the two goes.
+    assert numbers.next(.Some([7, 3, 7])) == .None && numbers.next(.None) == .None
+    assert numbers.next(.Some([3, 7])) == .None
+    assert numbers.next(.None) == .Some([]) && numbers.next(.Some([3])) == .Some([7])
+    numbers.forget()
+    assert numbers.next(.Some([3])) == .None
+}

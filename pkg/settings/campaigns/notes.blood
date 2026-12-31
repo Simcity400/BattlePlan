@@ -28,11 +28,19 @@ pub struct Notes {
     /// Which play goes on from which, by the campaign's first file and the play.
     pub joins: std.BTreeMap<str, str>
     pub aircraft: Option<str>
+    /// The history that was shown last in each file of the campaign, by its first session (`Recording.origin`): their numbers begin anew in every file.
+    @game.json.Serde(default: true, leave_out: true) pub branches: std.BTreeMap<str, u64>
+    /// The same as it was written until 31 December 2026, for the campaign alone.
     @game.json.Serde(default: true) pub branch: Option<u64>
     @game.json.Serde(default: true) pub place: Option<Place>
 }
 pub fn Notes.new() -> Notes {
-    Notes { name: .None, flag: .None, pins: std.BTreeSet.new(), factions: std.BTreeMap.new(), country_colours: std.BTreeMap.new(), joins: std.BTreeMap.new(), aircraft: .None, branch: .None, place: .None }
+    Notes { name: .None, flag: .None, pins: std.BTreeSet.new(), factions: std.BTreeMap.new(), country_colours: std.BTreeMap.new(), joins: std.BTreeMap.new(), aircraft: .None, branches: std.BTreeMap.new(), branch: .None, place: .None }
+}
+/// The history that was shown last in the file of this origin. `is_alone`: whether the campaign has no other file; only then an old note says of which one it is.
+pub fn Notes.branch_in(notes: Notes, origin: str, is_alone: bool) -> Option<u64> {
+    if notes.branches.get_cloned(origin) is .Some(own) { return .Some(own) }
+    if is_alone { notes.branch } else { .None }
 }
 /// The kept choices that fit a recording, and whether some of them don't.
 pub fn Notes.joins_for(notes: Notes, recording: Recording) -> (std.BTreeMap<str, str>, bool) {
@@ -91,7 +99,7 @@ pub enum NoteEdit {
     CountryColour(RecordingId, str, Option<[u8; 3]>)
     Join(RecordingId, str, Option<str>)
     Aircraft(RecordingId, Option<str>)
-    @game.json.Serde(skip: true) Branch(RecordingId, Option<u64>)
+    @game.json.Serde(skip: true) Branch(RecordingId, str, u64)
     @game.json.Serde(skip: true) Place(RecordingId, Option<Place>)
     @game.json.Serde(skip: true) Last(Option<Last>)
     Shared(str, Option<Rgb>)
@@ -149,7 +157,10 @@ priv fn Notes.edit(mut notes: Notes, edit: NoteEdit) -> bool {
         .Faction(_, identity, faction) => put(mut notes.factions, identity, if faction.colour.is_none() && faction.name.is_none() { .None } else { .Some(faction.clone()) })
         .Join(_, segment, parent) => put(mut notes.joins, segment, parent.clone())
         .Aircraft(_, aircraft) => set(mut notes.aircraft, aircraft.clone())
-        .Branch(_, branch) => set(mut notes.branch, branch)
+        .Branch(_, origin, branch) => {
+            let was_kept = set(mut notes.branch, .None)
+            put(mut notes.branches, origin, .Some(branch)) || was_kept
+        }
         .Place(_, place) => set(mut notes.place, place.clone())
         _ => false
     }
@@ -163,7 +174,7 @@ priv fn NoteEdit.campaign(edit: NoteEdit) -> Option<RecordingId> {
         .CountryColour(id, _, _) => .Some(id.clone())
         .Join(id, _, _) => .Some(id.clone())
         .Aircraft(id, _) => .Some(id.clone())
-        .Branch(id, _) => .Some(id.clone())
+        .Branch(id, _, _) => .Some(id.clone())
         .Place(id, _) => .Some(id.clone())
         _ => .None
     }

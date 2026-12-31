@@ -111,7 +111,7 @@ priv fn reserved(frame: record.derive.Frame, unread: str, absent: str) -> record
     map.cards.present(map.cards.told(try frame.single<record.tables.domains.presentation.ReservedCountryNamingRow>())?, absent)?
 }
 /// All countries, in the game's order.
-priv fn all_countries(frame: record.derive.Frame) -> Vec<u32> fails { content.Refused } {
+pub fn all_countries(frame: record.derive.Frame) -> Vec<u32> fails { content.Refused } {
     let row = reserved(frame, "reserved country naming native lists are unavailable this hour", "reserved country naming has no singleton row for native country lists")?
     match row.country_array {
         .Value(.Some(list)) => list.clone()

@@ -111,7 +111,12 @@ test "wrong numbers of a table, its end mark and its buckets are refused" {
     let bucket = REGISTRY_ENTRIES + registry_place(handle) * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset
     let sound = Made.new()
     sound.table(53)
-    for (at, value) in [(REGISTRY_TABLE + ReferenceRegistry.COUNT.offset, 9u32), (REGISTRY_TABLE + ReferenceRegistry.MASK.offset, 6), (REGISTRY_TABLE + ReferenceRegistry.MASK.offset, std.u32.MAX)] {
+    // How many objects there are is asked only by whoever counts them: for a look-up it may be anything.
+    let counted = Made { rooms: sound.rooms.clone() }
+    counted.half(REGISTRY_TABLE + ReferenceRegistry.COUNT.offset, 9)
+    assert resolved(counted, handle).is_ok()
+    provide { engine.memory.Memory.Recorded(counted.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert is_refused(try ReferenceRegistry.entry_count(53), "reference header invalid") }
+    for (at, value) in [(REGISTRY_TABLE + ReferenceRegistry.MASK.offset, 6u32), (REGISTRY_TABLE + ReferenceRegistry.MASK.offset, std.u32.MAX)] {
         let made = Made { rooms: sound.rooms.clone() }
         made.half(at, value)
         assert resolved(made, handle).is_err()

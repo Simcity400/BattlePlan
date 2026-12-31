@@ -807,7 +807,7 @@ test "what a click does has a text, and comes back from it" {
 
 test "a tooltip's parts stand below one another, and one that says nothing is none" {
     assert (Hover { title: "a", body: .Some("b"), detail: .Some("c"), later: .Some("d") }).line() == .Some("a\nb\nc") && (Hover { body: .Some("b") }).line() == .Some("b") && (Hover { title: " ", later: .Some("d") }).line() is .None
-    assert without_last_lines("ab\n\n") == "ab" && without_last_lines("\n") == "" && is_called("top.ok", "ok") && is_called("a/ok", "ok") && is_called("ok", "ok") && !is_called("book", "ok")
+    assert map.base.without_last_lines("ab\n\n") == "ab" && map.base.without_last_lines("\n") == "" && is_called("top.ok", "ok") && is_called("a/ok", "ok") && is_called("ok", "ok") && !is_called("book", "ok")
 }
 
 test "scales are hundredths within what the interface allows" {

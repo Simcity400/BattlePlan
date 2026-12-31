@@ -16,6 +16,8 @@
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False"]},
   [["app", "map", "--move", "2900,1500,600", "--timeout", "120"]],
+  [["app", "click", "Toggle minimap"]],
+  [["app", "wait", "--seconds", "1"]],
   [["app", "state", "--fields", "map"], "start_cam = [it.map.camera[k] for k in ('x', 'z', 'height')]"],
   [["app", "ui", "--all", "--limit", "0"],
     "off_node = one(it.nodes, name='Send Offensive Ping', role='button')",

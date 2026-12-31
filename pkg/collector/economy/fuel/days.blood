@@ -1,10 +1,9 @@
 /// The last 24 updates of every country's fuel, and the day they add up to (Rust: `Windows` of `tables.rs`).
 ///
-/// **What is kept as in Rust:** the room of an update is used again 24 hours later. **What is better:** Rust sorts all awards of a day, up to 24 for whoever gets some, to find those that belong together; here each looks first at the place
-/// behind the one before it, where it stood in the hour before, and only those that were found are sorted.
+/// **What is kept as in Rust:** the room of an update is used again 24 hours later. **What is better:** Rust adds the day up out of its 24 updates each time. Here the sums go on (window.blood): an update that is a day old is taken out of them and the new one put in.
 namespace collector.economy.fuel
 
-priv const HOURS: i32 = 24
+const HOURS: i32 = 24
 priv const UNHOOKED: str = "fuel award handover unavailable"
 priv const NO_SAMPLE: str = "fuel award branch or writer boundary has no prior sample"
 priv const NOT_WHOLE: str = "fuel applied window lacks 24 consecutive updates of this country identity"
@@ -23,13 +22,15 @@ priv struct Day {
     turned: Option<i32>
 }
 priv fn Day.new(country: u32) -> Day { Day { country, life: .None, since: .None, last: 0, turned: .None } }
-priv fn place_in_day(hour: i32) -> u64 { game.number.rem_euclid_i32(hour, HOURS).to_u64() }
+fn place_in_day(hour: i32) -> u64 { game.number.rem_euclid_i32(hour, HOURS).to_u64() }
 
 struct Days {
     priv hour: Option<i32>
     priv all: Vec<Day>
     /// By the hour modulo 24, and there by the place of the country: an hour writes one of these lists from its beginning to its end, and only the end of a day looks at all of them.
     priv updates: Vec<Vec<Update>>
+    /// What the updates that follow one another come to, those of a day at most, by the place of the country.
+    priv windows: Vec<Window>
     priv places: Map<u32, u64>
     /// Whose fuel lies at an address.
     priv owners: Map<u64, u32>
@@ -38,7 +39,7 @@ struct Days {
     priv spare: Update
     priv scratch: Vec<u8>
 }
-fn Days.new() -> Days { Days { hour: .None, all: [], updates: [[] for _ in 0..HOURS], places: Map.new(), owners: Map.new(), why: .None, spare: Update.nothing(), scratch: [] } }
+fn Days.new() -> Days { Days { hour: .None, all: [], updates: [[] for _ in 0..HOURS], windows: [], places: Map.new(), owners: Map.new(), why: .None, spare: Update.nothing(), scratch: [] } }
 /// Everything begins anew. The room stays.
 fn Days.clear(mut days: Days) {
     days.hour = .None
@@ -54,6 +55,7 @@ priv fn Days.place(mut days: Days, country: u32) -> u64 {
     let place = days.all.len()
     days.all.push(Day.new(country))
     for hour in 0u64..24 { days.updates[hour].push(Update.nothing()) }
+    days.windows.push(Window.new())
     let _ = days.places.insert(country, place)
     place
 }
@@ -123,7 +125,13 @@ priv fn Days.turn_ended(mut days: Days, kept: u64, hour: i32, counts: bool, tabl
     let follows = days.all[place].since.is_some() && days.all[place].last.wrapping_add(1) == hour
     if !follows { days.all[place].since = .Some(hour) }
     days.all[place].last = hour
-    std.mem.swap(mut days.spare, mut days.updates[place_in_day(hour)][place])
+    let (now, before) = (place_in_day(hour), place_in_day(hour - 1))
+    if !follows { days.windows[place].clear() }
+    // That of the same hour yesterday, if it is one of those that follow one another.
+    else if hour.to_i64() - (days.all[place].since ?? hour).to_i64() >= HOURS.to_i64() { days.windows[place].takes_out(days.updates[now][place], now) }
+    // Of a country that begins anew nobody is known, and then these name nobody.
+    days.windows[place].puts(mut days.spare, days.updates[before][place].places, now)
+    std.mem.swap(mut days.spare, mut days.updates[now][place])
 }
 
 /// The day of a country that ends with this hour, or why it has none.
@@ -136,7 +144,7 @@ fn Days.day_of(days: Days, country: u32, hour: i32) -> record.tables.domains.eco
     }
     let day = days.all[place]
     if day.since is .Some(since) && day.last == hour && hour.to_i64() - since.to_i64() >= HOURS.to_i64() - 1 {
-        match (try days.sum(place, hour)) {
+        match (try days.windows[place].day(hour)) {
             .Ok(whole) => {
                 told = whole
                 why = ""
@@ -148,87 +156,4 @@ fn Days.day_of(days: Days, country: u32, hour: i32) -> record.tables.domains.eco
     told.continuity_start_hour = day.since
     told.reason = std.bytes.of_str(why)
     told
-}
-/// All 24 updates are there, one for each hour up to this one.
-priv fn Days.sum(days: Days, country: u64, hour: i32) -> record.tables.domains.economy.FuelAwardDay fails { std.Overflow } {
-    let sums: [game.number.Wide; 14] = [game.number.Wide.ZERO; 14]
-    for of_hour in days.updates {
-        let turn = of_hour[country].turn
-        let numbers: [i64; 14] = [
-            turn.gains[0], turn.gains[1], turn.gains[2], turn.gains[3], turn.own_gain, engine.fuel.FuelAwards.quantity(turn.own_gain), turn.transfers[0], turn.transfers[1], turn.transfers[2], turn.transfers[3]
-            turn.consumed, turn.received[0], turn.received[1], turn.received[2]
-        ]
-        for i in 0u64..14 { sums[i] = sums[i].wrapping_add(game.number.Wide.from_i64(numbers[i])) }
-    }
-    let recipients: Vec<record.tables.domains.economy.FuelAwardDayRecipient> = []
-    for one in days.receivers(country, hour) {
-        let update = days.updates[one.update][country]
-        let award = update.awards[one.award]
-        let text = award.text.of(update.texts).to_vec()
-        recipients.push(record.tables.domains.economy.FuelAwardDayRecipient {
-            kind: award.kind, reference: award.reference, owner: award.owner, host: award.host, name: if award.is_named { .Some(text.clone()) } else { .None }, name_reason: if award.is_named { [] } else { text }
-            first_hour: one.first, last_hour: one.last, amount_raw: one.amount.to_i64()?
-        })
-    }
-    record.tables.domains.economy.FuelAwardDay {
-        country_instance: 0, continuity_start_hour: .None, last_hour: .Host
-        gains_raw: [sums[0].to_i64()?, sums[1].to_i64()?, sums[2].to_i64()?, sums[3].to_i64()?], own_gain_raw: sums[4].to_i64()?, own_gain_quantity_raw: sums[5].to_i64()?
-        transfers_raw: [sums[6].to_i64()?, sums[7].to_i64()?, sums[8].to_i64()?, sums[9].to_i64()?], consumed_raw: sums[10].to_i64()?, received_raw: [sums[11].to_i64()?, sums[12].to_i64()?, sums[13].to_i64()?]
-        recipients, reason: []
-    }
-}
-
-/// Whoever got some in a day: where his first award stands, what all came to, and in which hours he got the first and the last. `next` is another one of the same kind and reference, who has another owner or name.
-priv struct Receiver { update: u64, award: u64, amount: game.number.Wide, first: i32, last: i32, next: Option<u64> }
-
-/// Everybody of the day, sorted by who they are.
-priv fn Days.receivers(days: Days, country: u64, hour: i32) -> Vec<Receiver> {
-    let found: Vec<Receiver> = []
-    let known: Map<(u32, u64), u64> = Map.new()
-    for back in 0i32..HOURS {
-        let now = hour - (HOURS - 1) + back
-        let update = place_in_day(now)
-        // They are kept in the order in which they were met, and the game goes through them in the same order every hour.
-        let guess: u64 = 0
-        for i in 0..days.updates[update][country].awards.len() {
-            let award = days.updates[update][country].awards[i]
-            let place = days.look_up(country, found, known, guess, update, i)
-            if place is .Some(at) {
-                found[at].amount = found[at].amount.wrapping_add(game.number.Wide.from_i64(award.amount))
-                found[at].last = now
-                guess = at + 1
-                continue
-            }
-            let key = (award.kind, award.reference)
-            let next = known.lookup(key)
-            let _ = known.insert(key, found.len())
-            found.push(Receiver { update, award: i, amount: game.number.Wide.from_i64(award.amount), first: now, last: now, next })
-            guess = found.len()
-        }
-    }
-    found.sort_by { a, b => days.order(country, a, b) }
-    found
-}
-priv fn Days.look_up(days: Days, country: u64, found: [Receiver], known: Map<(u32, u64), u64>, guess: u64, update: u64, award: u64) -> Option<u64> {
-    if guess < found.len() && days.is_same(country, found[guess], update, award) { return .Some(guess) }
-    let one = days.updates[update][country].awards[award]
-    let next = known.lookup((one.kind, one.reference))
-    while next is .Some(at) {
-        if days.is_same(country, found[at], update, award) { return .Some(at) }
-        next = found[at].next
-    }
-    .None
-}
-priv fn Days.is_same(days: Days, country: u64, one: Receiver, update: u64, award: u64) -> bool {
-    let a = days.updates[one.update][country].awards[one.award]
-    let b = days.updates[update][country].awards[award]
-    a.reference == b.reference && a.kind == b.kind && a.owner == b.owner && a.host == b.host && a.is_named == b.is_named && a.text.of(days.updates[one.update][country].texts) == b.text.of(days.updates[update][country].texts)
-}
-/// By kind, reference, owner, host and name. Who has none stands before those that have one, by the reason.
-priv fn Days.order(days: Days, country: u64, one: Receiver, other: Receiver) -> Ordering {
-    let a = days.updates[one.update][country].awards[one.award]
-    let b = days.updates[other.update][country].awards[other.award]
-    let by_number = a.kind.cmp(b.kind).then(a.reference.cmp(b.reference)).then(a.owner.cmp(b.owner)).then(a.host.cmp(b.host)).then((if a.is_named { 1u8 } else { 0 }).cmp(if b.is_named { 1u8 } else { 0 }))
-    if by_number != .Equal { return by_number }
-    std.slice.cmp(a.text.of(days.updates[one.update][country].texts), b.text.of(days.updates[other.update][country].texts))
 }

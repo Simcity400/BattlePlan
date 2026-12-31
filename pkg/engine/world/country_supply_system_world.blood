@@ -55,13 +55,6 @@ pub fn CountrySupplySystemWorldReader.country(reader: CountrySupplySystemWorldRe
 pub fn CountrySupplySystemWorldReader.resolve_country(reader: CountrySupplySystemWorldReader, raw: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } { reader.countries.resolve(raw)? }
 /// The slot of a country's number, 0 for nobody, `.None` for a number that no country has.
 pub fn CountrySupplySystemWorldReader.canonical_slot(reader: CountrySupplySystemWorldReader, raw: u32) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } { if raw == 0 { .Some(0) } else { reader.countries.link(raw)? } }
-/// Whether two numbers mean the same country. Two that no country has do.
-pub fn CountrySupplySystemWorldReader.same_country(reader: CountrySupplySystemWorldReader, left: u32, right: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if left == right { return true }
-    if left == 0 || right == 0 { return false }
-    let slot = reader.canonical_slot(left)?
-    slot == reader.canonical_slot(right)?
-}
 
 /// The supply of the country in a slot, `.None` when no country has the slot as its own.
 pub fn CountrySupplySystemWorldReader.at(reader: CountrySupplySystemWorldReader, slot: u32) -> Option<CountrySystem> needs { engine.memory.Game } fails { engine.memory.Refused } {

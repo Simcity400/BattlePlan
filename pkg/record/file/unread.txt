@@ -162,6 +162,7 @@ pkg/map/view/beside.blood NextHour.work_beside: part of NextHour.work, whose who
 pkg/map/cards/rosters.blood AirRosters.near: MapJob.run asks the file behind the job and lets go of everything the bench keeps
 pkg/map/cards/rosters.blood AirRosters.read RosterList.read RosterStretch.append RosterStretch.read hours_of_change: in the bench of a click MapJob.run lets go of it
 pkg/map/raids/memory.blood RaidMemory.follow RaidMemory.follow_run RaidMemory.follow_unless Sources.bring Sources.refresh: Held.read_past asks the file behind it
+pkg/map/raids/watched.blood Watched.know Watched.read: no hours for cells that can't be read, so the whole table counts for the raids that hang on them, and Held.read_past asks the file behind it
 pkg/map/reads/battle_marks.blood BattleMarks.follow BattleMarks.follow_unless BattleMarks.show_first: Held.read_past asks the file behind it
 pkg/map/reads/moves/straits.blood Source.take StraitVerdicts.ask_hour StraitVerdicts.follow StraitVerdicts.follow_some find_changes refresh: Held.read_past asks the file behind it
 pkg/record/derive/engaged/following.blood MarksFold.back_from MarksFold.follow MarksFold.follow_unless MarksFold.pass Walk.go_to Walk.read_at Way.read keys_of settled_in settled_unless wishes_between: Held.read_past asks the file behind it

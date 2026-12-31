@@ -135,7 +135,13 @@ test "what nobody has filled is empty" {
     assert flag_in_text("GER") == "\u{1f}GER"
 }
 
-test "a control that is out of reach says so" {
-    let stop = Stop { target: .Control("slot:3"), rect: [0.0, 0.0, 10.0, 10.0], group: .Modes, pane: .None, name: "Supply", held: .Some(.Unavailable("")), shortcut: .None, opens: .None, opens_secondary: .None, has_secondary: true }
+test "the keyboard can replace an unavailable mode but cannot open it" {
+    let stop = Stop { target: .Control("slot:4"), rect: [0.0, 0.0, 10.0, 10.0], group: .Modes, pane: .None, name: "Supply", held: .Some(.Unavailable("Reason")), shortcut: .None, opens: .None, opens_secondary: .Some(.Modes), has_secondary: true }
     assert stop.is_unavailable()
+    let focus = Focus.new()
+    focus.set(.Some(stop.target.clone()))
+    assert focus.key([stop.clone()], .Activate).act is .None
+    assert focus.key([stop.clone()], .Secondary).act == .Some(.Press { target: stop.target.clone(), secondary: true })
+    stop.has_secondary = false
+    assert focus.key([stop], .Secondary).act is .None
 }

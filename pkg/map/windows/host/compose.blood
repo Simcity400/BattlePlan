@@ -359,18 +359,12 @@ priv fn authored_hover(given: map.gui.files.Given<map.gui.sprites.WindowArt>, el
     tip.tell(given.texts, { name => icon_frames(given, name) }, mut told)
     let missing: Vec<str> = []
     told.refused.for_each { why, _ => missing.push(why.clone()) }
-    let (title, body) = (without_last_lines(told.title), without_last_lines(told.body))
+    let (title, body) = (map.base.without_last_lines(told.title), map.base.without_last_lines(told.body))
     let has_body = says(body)
     if !says(title) && !has_body && missing.is_empty() { return .None }
     .Some(Hover { title, later: if has_body { .Some(body) } else { .None }, missing })
 }
 fn says(text: str) -> bool { !map.gui.sprites.strip_markup(text).is_empty() }
-fn without_last_lines(text: str) -> str {
-    let bytes: [u8] = text
-    let end = bytes.len()
-    while end > 0 && bytes[end - 1] == '\n' { end -= 1 }
-    text[..end].clone()
-}
 /// How many frames an icon in a text has, and which one is asked of it.
 priv fn icon_frames(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<(u32, i64)> {
     let (names, frame) = content.texts.localisation.icon_lookup(name)

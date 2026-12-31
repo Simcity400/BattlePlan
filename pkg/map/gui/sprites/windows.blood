@@ -134,11 +134,13 @@ pub struct PoolView<K> {
     root_size: [i32; 2]
     was_inside: Vec<bool>
     drawn_at: Vec<u32>
+    /// How far away each of `drawn` is, its place in `asked` and in `drawn`: the farthest first (`far_to_near`).
+    ranked: Vec<(f32, u32, u32)>
     last_plan: Option<PlanKey>
     last_plan_name: str
     kept_notes: Vec<(str, u64)>
 }
-pub fn PoolView.new<K: std.Storable>() -> PoolView<K> { PoolView { windows: [], pools: [], firsts: [], count: 0, failed: .None, viewport: [0, 0], last: .None, asked: [], places: Map.new(), pass: map.gui.files.Pass.new(), visible: [], written: [], touched: [], shown: [], stamps: .None, is_kept: false, kept_outside: false, drawn: [], drawn_version: 0, is_running: false, lines: [], layouts: [], version: first_version(), number: .None, can_keep: false, drawn_len: 0, root_size: [0, 0], was_inside: [], drawn_at: [], last_plan: .None, last_plan_name: "", kept_notes: [] } }
+pub fn PoolView.new<K: std.Storable>() -> PoolView<K> { PoolView { windows: [], pools: [], firsts: [], count: 0, failed: .None, viewport: [0, 0], last: .None, asked: [], places: Map.new(), pass: map.gui.files.Pass.new(), visible: [], written: [], touched: [], shown: [], stamps: .None, is_kept: false, kept_outside: false, drawn: [], drawn_version: 0, is_running: false, lines: [], layouts: [], version: first_version(), number: .None, can_keep: false, drawn_len: 0, root_size: [0, 0], was_inside: [], drawn_at: [], ranked: [], last_plan: .None, last_plan_name: "", kept_notes: [] } }
 
 /// Forgets all windows: for another recording, or when the interface was read for another size of the picture.
 pub fn PoolView.clear<K: std.Storable>(mut view_: PoolView<K>) {
@@ -149,6 +151,15 @@ pub fn PoolView.clear<K: std.Storable>(mut view_: PoolView<K>) {
     view_.number = number
     view_.drawn_version = drawn_version
 }
+
+/// Puts the windows of this picture into the order in which the game draws its map icons: the nearest to the camera last, on top. Of two that are equally far the one that was asked for later. The order of `drawn` itself hangs on
+/// which icons came and went before, for the last one takes the place of one that goes.
+pub fn PoolView.far_to_near<K: std.Copy + std.Storable + Eq + Hash>(mut view_: PoolView<K>, depth_of: (K) -> f32) {
+    view_.ranked.clear()
+    for at in 0..view_.drawn.len() { view_.ranked.push((depth_of(view_.drawn[at].owner), view_.drawn_at[at], at.to_u32())) }
+    view_.ranked.sort_by { a, b => game.number.total_cmp_f32(b.0, a.0).then(a.1.cmp(b.1)) }
+}
+pub fn PoolView.ranked_at<K: std.Copy + std.Storable + Eq + Hash>(view_: PoolView<K>, next: u64) -> Drawn<K> { view_.drawn[view_.ranked[next].2.to_u64()] }
 
 /// Paints one of the windows in `drawn`, with the layer and the anchors that the batch is at, or takes it over from the last picture. A view
 /// always paints into the same batch.

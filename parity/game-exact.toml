@@ -35,7 +35,7 @@ part = "campaign windows and mode text"
 approved = true
 agreed = "the lead, 2026-12-29, 02:00"
 reason = """
-The GUI files supply positions, size, the open minimap and mode text. 14183ae40 raises Find. 141615dd0 and 1412c8b40 show a list and a state without raising them. The Rust viewer fits and raises windows, moves them away from clicks and adds hints even at the reference size."""
+The GUI files supply positions, size and mode text. Fresh game captures at 1280 by 720 and 1920 by 1080 show only the minimap handle until the player unfolds it. 14183ae40 raises Find. 141615dd0 and 1412c8b40 show a list and a state without raising them. The Rust viewer fits and raises windows, moves them away from clicks and adds hints even at the reference size."""
 
 [[allowed]]
 part = "overprinted names and signed projection"

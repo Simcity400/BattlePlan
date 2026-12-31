@@ -198,14 +198,15 @@ fn Shelf.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Shelf
         shelf.put_detail(FailureDetail { tone: .Warning, title: title.clone(), reason: .None, detail: std.text.join(reasons, "\n") })
     }
     if !found.searching { shelf.put_upgrade_all(state, still.has_upgrade_all) }
-    if still.is_held { shelf.put_still(still, open_paths(campaigns), state.library().shelf()) } else { shelf.put_recordings(state, found.library, campaigns) }
+    if still.is_held { shelf.put_still(still, open_paths(campaigns), state.library().shelf()) } else { shelf.put_recordings(state, found.library, found.open, campaigns) }
     shelf.put_formats(state)
     shelf
 }
 /// The recordings of the folder. One that is a part of a campaign lies below the file that stands for all its parts, where that is shown.
-priv fn Shelf.put_recordings(mut shelf: Shelf, state: settings.app.App, places: [u64], campaigns: settings.campaigns.Campaigns) {
+priv fn Shelf.put_recordings(mut shelf: Shelf, state: settings.app.App, places: [u64], roles: [settings.campaigns.Role], campaigns: settings.campaigns.Campaigns) {
     let listed: view settings.library.Shelf = state.library().shelf()
-    let open = open_paths(campaigns)
+    // An open one that the search leaves out is not shown.
+    let open: Vec<settings.paths.Path> = [path_in(campaigns, role) for role in roles]
     for at in places {
         if listed.is_within(at) && listed.entries()[at].part is .Some(part) && part.of is .Some(newest) && (open.contains(newest) || listed.place(newest) is .Some(place) && places.any({ one => one == place })) { continue }
         shelf.lines.push(.Listed(at))

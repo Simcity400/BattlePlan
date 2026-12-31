@@ -1,6 +1,32 @@
 /// The cards of smaller marks over the map: theatres of factions, naval bases, accidents of ships, and the modifiers of occupied states.
 namespace map.cards
 
+const ALLIED_ORDER: record.derive.Reads = record.derive.Reads { table: .ReservedCountryNaming, columns: "country_array" }
+
+/// The switch lists countries in game order, including subjects, using the shared-vision rule.
+/// Volunteers alone can show a plan on the map but do not add a country to this list.
+fn Desk.allied_card(desk: Desk) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    match move (try desk.allied_list()) {
+        .Ok(text) => out.body = text
+        .Err(why) => out.refuse("allied battle plans", why.why)
+    }
+    out
+}
+priv fn Desk.allied_list(desk: Desk) -> str fails { content.Refused } {
+    let countries = map.cards.plans.all_countries(desk.frame())?
+    let lines = ""
+    for at in 1..std.num.max(countries.len(), 1) {
+        if countries[at] == 0 { continue }
+        let slot = desk.linked_slot(countries[at])?
+        if slot == desk.ours() || !desk.shares(slot)? { continue }
+        let (tag, name) = desk.flagged(slot)?
+        if lines.is_empty() { lines = desk.say("TOGGLE_ALLIED_BATTLEPLANS_LIST", [])? }
+        lines.push(desk.say("TOGGLE_ALLIED_BATTLEPLANS_LIST_ENTRY", [("FLAG", .Text("$FLAG$tag")), ("NAME", .Text(name))])?)
+    }
+    if lines.is_empty() { desk.say("TOGGLE_ALLIED_BATTLEPLANS_NO_ALLIES", [])? } else { lines }
+}
+
 const THEATRE_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .FactionTheatres, columns: "*" }, record.derive.Reads { table: .UnitLeaders, columns: "*" }]
 const ACCIDENT_READS: [record.derive.Reads; 3] = [record.derive.Reads { table: .CountryLinks, columns: "*" }, record.derive.Reads { table: .NavalAccidentReports, columns: "*" }, record.derive.Reads { table: .AirCountryRelations, columns: "*" }]
 const HARBOUR_READS: [record.derive.Reads; 8] = [

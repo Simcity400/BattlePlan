@@ -287,7 +287,7 @@ fn OpeningAsk.say_of_files(ask: OpeningAsk, move what: PieceOf, inbox: Inbox, mo
 }
 /// The place of the history that will be shown first.
 fn OpeningAsk.line_in(ask: OpeningAsk, own: campaign.open.Campaign) -> Option<u64> {
-    if ask.first.of(settings.campaigns.RecordingId { text: own.campaign_id() }, { branch => own.line_of(record.hour.BranchId { number: branch }).is_some() }) is .Some(branch) { return .Some(own.line_of(record.hour.BranchId { number: branch })?.index) }
+    if ask.first.of(settings.campaigns.RecordingId { text: own.campaign_id() }, own.origin(), { branch => own.line_of(record.hour.BranchId { number: branch }).is_some() }) is .Some(branch) { return .Some(own.line_of(record.hour.BranchId { number: branch })?.index) }
     .Some(own.main_line()?.index)
 }
 
