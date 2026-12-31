@@ -48,7 +48,7 @@ struct MapSigns {
     /// Pieces made during an early-exited load have been written beside the turns.
     is_kept: Atomic<bool>
     is_reading_hours: Atomic<bool>
-    /// Asked while somebody waits for what he has clicked and no time plays (`App.follow_click`).
+    /// Asked while somebody waits for what he has clicked and no time plays (`App.follow_click`), or for the hour to which he has gone.
     click: map.base.GiveWay = map.base.GiveWay.new()
     /// Asked while somebody needs the computer for something else than the hour that lies on the screen (`App.may_unpack`).
     unpacking: map.base.GiveWay = map.base.GiveWay.new()
@@ -1087,7 +1087,7 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     if a.own.maps.moved_at.max(a.own.maps.rests_from) >= a.clock.now || a.gives_hours_back() { still.let_step_give_way() }
     if wants_steps || fills is .Some(_) { a.own.maps.holds_for_play = true }
     if a.own.maps.is_ending || (a.own.maps.is_parked && !a.own.maps.is_for_films) || signs.is_reading() || signs.news.len() != 0 || signs.newer.len() != 0 || !a.has_picture_to_keep() || !(still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())) { return }
-    if a.is_play_beginning() { return }
+    if a.is_play_beginning() || a.has_ground_alone() { return }
     let looks = a.hours_looked_at(source.line)
     let asks: Vec<map.view.PastAsk> = [own.ask(lent.given, source.line) for own in looks]
     // THE ORDER OF ALL THAT IS DONE AT REST, one step at a time: the state of the hour on the screen, by turns with what else that hour lacks; then the hours that the next seconds of a play need; and last a file is written with what looking has worked out.
@@ -1147,10 +1147,15 @@ priv fn App.begin_other_step(mut a: App, still: MapStill, signs: MapSigns, steps
 fn App.awaits_map_click(a: App, picture: bool = false) -> bool { !a.own.maps.live.is_empty() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && a.own.maps.live[0].awaits_click(picture) }
 /// Whether somebody waits for something that he has clicked: on the map, or for the window of a battle.
 fn App.awaits_click(a: App) -> bool { a.awaits_map_click() || !a.is_hour_moving() && !a.own.windows.is_playing() && !a.own.windows.waiting_for(false).is_empty() }
+/// Under a hand that pulls the memory stays as it is and nobody fills it: behind each step every hour is read once more, and the ground would have to come from the file for the thread that draws. Both go on once the hand rests and all of its
+/// hour is there.
+priv fn App.has_ground_alone(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.live[0].has_ground_alone() }
+/// Whether the hour to which somebody has gone is being worked out.
+priv fn App.awaits_sought(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.live[0].awaits_sought() }
 /// What somebody clicks ends the work for other hours. Nothing of it is lost: a step gives what it has.
 priv fn App.follow_click(mut a: App, still: MapStill) {
     let is_awaited = a.awaits_click()
-    if still.signs is .Some(signs) { signs.click.ask(is_awaited && !a.is_hour_moving()) }
+    if still.signs is .Some(signs) { signs.click.ask(is_awaited && !a.is_hour_moving() || a.awaits_sought()) }
     if is_awaited && !a.own.maps.is_click_awaited && still.signs is .Some(signs) && signs.is_reading() { still.leave_step() }
     a.own.maps.is_click_awaited = is_awaited
 }
@@ -1193,7 +1198,7 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
     }
     // A required part can have ended this load. Its hours and portrait tickets leave with MapSigns.
     if !a.has_card_for_parts() || !a.wants_load(signs.load) { return }
-    while signs.news.try_recv() is .Ok(news) {
+    while !a.has_ground_alone() && signs.news.try_recv() is .Ok(news) {
         // The save must also wait for an unfinished plan. Tell why if even that plan cannot go on.
         if !hours.held.can_follow() { a.own.maps.needs_memory = news.is_put_off }
         if hours.held.take(news) is .Some(gone) { Errands.throw_away(.Hours(gone)) }
@@ -1369,7 +1374,7 @@ priv fn App.has_news_for_still(a: App, still: MapStill, signs: MapSigns) -> bool
     if !a.wants_load(signs.load) || !a.has_card_for_parts() { return true }
     if signs.has_revision.load(.Acquire) || signs.wants_revision.load(.Acquire) || signs.picture_asks.len() != 0 || signs.reload_errors.len() != 0 { return true }
     if !a.own.maps.watches_mods && (signs.has_changed() || (still.lent is .Some(lent) && lent.given.world.basis().mount.has_changed())) && a.own.maps.may_begin_anew() { return true }
-    if signs.arrivals.len() != 0 || signs.news.len() != 0 || signs.newer.len() != 0 || signs.for_still.len() != 0 { return true }
+    if signs.arrivals.len() != 0 || signs.news.len() != 0 && !a.has_ground_alone() || signs.newer.len() != 0 || signs.for_still.len() != 0 { return true }
     let .Some(lent) = still.lent else { return false }
     // A film begins or ends: the next round reads by the other rule (`Container.asks_again`).
     if still.source is .Some(source) && source.on.container.asks_again == a.makes_films() { return true }

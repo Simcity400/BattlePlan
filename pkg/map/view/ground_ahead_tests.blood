@@ -114,3 +114,17 @@ test "what is seen from a height that the hand comes to is worked out before it 
     way.climb(60.0f32)
     assert way.goes_to(.None) is .None
 }
+
+test "the figures of an hour are asked for again when a hand comes back to it, and only once while it stays there" {
+    let parts = map.world.Parts.nothing()
+    let (options, slot, lane) = (options_of("default"), HourSlot.new(map.hour.History.nothing()), NextLane.new())
+    slot.layers.waves[0].push(map.layers.run.LayerSlot { waits: true, ..map.layers.run.LayerSlot.of(.Counters, map.layers.run.LayerOut.nothing(), 0) })
+    let seen = ground(2_000.0f32, 700.0f32, 2_500.0f32, 1_000.0f32)
+    let ask = HourAsk { options, camera: map.layers.run.Heights { height: 300.0f32, target: .None }, ground: seen, world: parts.bare(), is_aided: true }
+    let here = NearFor { at: map.hour.Moment { at: record.file.RunHour { run: 3, hour: 9 }, read_from: 0 }, line: 1, ground: seen, choices: 0, waiting: 1, world: 1, recording: 1 }
+    let first = lane.wants_near(slot, here, ask, 0)
+    lane.near_for = .Some(here)
+    let twice = lane.wants_near(slot, here, ask, 0)
+    lane.shows_ground()
+    assert first && !twice && lane.wants_near(slot, here, ask, 0)
+}

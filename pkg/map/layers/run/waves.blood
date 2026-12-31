@@ -365,6 +365,16 @@ fn Layers.look_at_ground(layers: Layers) -> bool {
     for wave in layers.waves { for slot in wave { if slot.holds.ground is .Some(_) && !slot.refused { return true } } }
     false
 }
+/// Those that lack columns are still to come. Until then they show nothing and nobody can click on them: what they have is of an hour before.
+fn Layers.wait_for_lacking(mut layers: Layers) {
+    for wave in 0..WAVES {
+        for slot in mut layers.waves[wave] {
+            if !slot.lacks || slot.refused { continue }
+            slot.waits = true
+            slot.let_go()
+        }
+    }
+}
 /// Whether some layer is still to be built.
 pub fn Layers.waits(layers: Layers) -> bool {
     for wave in layers.waves { for slot in wave { if slot.waits && layers.counts(slot) { return true } } }
@@ -452,6 +462,8 @@ fn Layers.add_chosen(layers: Layers, part: Part, mut into: map.hour.Chosen) {
 /// The columns of all layers but those.
 fn Layers.add_chosen_without(layers: Layers, those: [Layer], mut into: map.hour.Chosen) { for wave in layers.waves { for slot in wave { if !std.slice.any(those, { own => own == slot.layer }) { into.add(slot.chosen) } } } }
 
+/// The columns of those layers alone.
+fn Layers.add_chosen_of(layers: Layers, those: [Layer], mut into: map.hour.Chosen) { for wave in layers.waves { for slot in wave { if std.slice.any(those, { own => own == slot.layer }) { into.add(slot.chosen) } } } }
 /// Adds the columns of what no hour is shown without: who looks, and the colours of the ground.
 fn Layers.add_ground(layers: Layers, mut into: map.hour.Chosen) { for wave in layers.waves { for slot in wave { if !slot.waits && slot.layer.is_ground() { into.add(slot.chosen) } } } }
 

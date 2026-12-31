@@ -264,6 +264,8 @@ pub fn LiveMap.has_hours_lane(own: LiveMap) -> bool { own.is_served_ahead() && o
 pub fn LiveMap.is_at_an_hour(own: LiveMap) -> bool { own.hours_under_way() != 0 }
 /// Whether somebody is at the first hour of a play.
 pub fn LiveMap.is_at_first_hour(own: LiveMap) -> bool { own.has_hours_lane() && own.view_[0].awaits_first() && own.hours_under_way() != 0 }
+/// Whether the map shows the ground alone under a hand that pulls the time line, and the rest of that hour is still to come.
+pub fn LiveMap.has_ground_alone(own: LiveMap) -> bool { own.view_[0].has_ground_alone() && !own.is_refused(.NextHour) }
 /// Whether an hour to which somebody has gone is being worked out.
 pub fn LiveMap.awaits_sought(own: LiveMap) -> bool { own.view_[0].awaits_sought() && own.hours_under_way() != 0 }
 /// `map.view.View.pays_to_wait`, `sought_room`, `goes_on` and `hands_over`: whether the picture waits for that hour and how long it may, and what pictures take behind the wait.
@@ -461,7 +463,7 @@ fn LiveMap.ask_for_view(mut own: LiveMap, given: map.view.MapGiven, source: map.
         }
     }
     // The raids that could be started come behind the first whole picture: a round can't end while they are worked out, some 0.3 s, and what that picture still lacks would wait for it.
-    if !hold_heavy && (own.is_shown_whole || own.at is .Film(_)) && !own.is_asked(.Scripts) {
+    if !hold_heavy && (own.is_shown_whole || own.at is .Film(_)) && !own.view_[0].has_ground_alone() && !own.is_asked(.Scripts) {
         let asked = own.view_[0].asks_scripts(source, given, own.may_work_out_raids())
         if move asked is .Some(scripts) {
             let ticket = own.ticket(.Scripts)

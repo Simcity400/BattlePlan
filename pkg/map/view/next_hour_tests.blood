@@ -368,6 +368,27 @@ test "whichever way somebody goes to another hour it is a jump, worked out besid
     assert std.text.join(wrong, "; ") == ""
 }
 
+priv fn pulled_to(position: f64) -> Plays { Plays { speed: 0.0, position, is_sought: true } }
+test "under a hand that pulls the figures of an hour come once it has stood there for a tenth of a second, and never while time plays" {
+    let lane = NextLane.new()
+    let ms: u64 = 1_000_000
+    // Going on within the same hour is no move, for the map would show the same.
+    assert lane.hand_moves(true, pulled_to(100.0), 10 * ms) && lane.hand_moves(true, pulled_to(100.6), 60 * ms) && !lane.hand_moves(true, pulled_to(100.9), 110 * ms)
+    assert lane.hand_moves(true, pulled_to(101.0), 111 * ms) && lane.hand_moves(true, pulled_to(100.0), 205 * ms) && !lane.hand_moves(true, pulled_to(100.0), 305 * ms)
+    // Where all of the hour is there nothing has to wait.
+    assert !lane.hand_moves(false, pulled_to(140.0), 306 * ms)
+    // Whoever lets go gets them at once, and a hand that comes back begins anew.
+    assert !lane.hand_moves(true, Plays { speed: 1_440.0, position: 140.0 }, 307 * ms) && lane.hand_moves(true, pulled_to(140.0), 900 * ms)
+}
+test "each session that a hand pulls into is opened once, and not beside another hour of the shown one" {
+    let (lane, history) = (NextLane.new(), map.hour.History.nothing())
+    let other = map.hour.Moment { at: record.file.RunHour { run: 4, hour: 2_000 }, read_from: 0 }
+    assert lane.wants_open(history, at_hour(1_000)) && !lane.wants_open(history, at_hour(1_400))
+    lane.is_near_away = true
+    assert !lane.wants_open(history, other)
+    lane.is_near_away = false
+    assert lane.wants_open(history, other)
+}
 test "an hour to which somebody has gone waits for none that a play has begun, and stays the only one" {
     let lane = NextLane.new()
     assert lane.wants(at_hour(1_000), Plays { speed: 168.0, position: 1_003.0 }, 0, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(1_003))
