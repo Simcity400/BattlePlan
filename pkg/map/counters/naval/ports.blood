@@ -329,8 +329,13 @@ priv fn PortWindows.tell_forces(ports: PortWindows, now: Picture, made: map.laye
 
 /// Paints the bases, and on each of them the counters in its grid.
 fn PortWindows.draw(mut ports: PortWindows, ask: NavyAsk, mut navy: NavyKit, mut wings: WingKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
-    for at in 0..ports.view_.drawn.len() {
-        let own = ports.view_.drawn[at]
+    let offers = ports.offers.view_of()
+    ports.view_.far_to_near({ province =>
+        let place = std.slice.partition_point(offers, { offer => offer.province < province })
+        if place < offers.len() && offers[place].province == province { ask.now.depth(offers[place].place) } else { 0.0f32 }
+    })
+    for next in 0..ports.view_.drawn.len() {
+        let own = ports.view_.ranked_at(next)
         ports.draw_base(own, ask, mut navy, mut wings, tick, mut batch, mut canvas)
     }
     batch.at_anchor(.None)

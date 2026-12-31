@@ -64,10 +64,10 @@ priv fn wanted_from(pack: Pack) -> Vec<Wanted> {
     out
 }
 /// Without a pack nothing may be read but artwork: the layers come from the identity and the installation.
-priv fn wanted_without(identity: Identity, game_dir: str, why: str, mut seen: Seen, mut shelf: Shelf, stop: Option<view Stop>) -> Vec<Wanted> needs { content.Reading } {
+priv fn wanted_without(identity: Identity, game_dir: str, why: str, mut seen: Seen, mut shelf: Shelf, stop: Option<view Stop>) -> Vec<Wanted> needs { content.Reading } fails { content.Failure } {
     let names: Vec<(LayerRole, str)> = [(.Vanilla, "vanilla")]
     if game_dir != "" {
-        for descriptor in sorted_descriptors(joined(game_dir, "integrated_dlc"), mut seen, mut shelf, stop) ?? [] {
+        for descriptor in readable_descriptors(joined(game_dir, "integrated_dlc"), mut seen, mut shelf, stop)?.0 {
             let parent = folder_of(descriptor)
             if (try normalize_text(cut(parent, game_dir.len() + 1, parent.len()))) is .Ok(prefix) { names.push((.Builtin, prefix.clone())) }
         }
@@ -118,7 +118,8 @@ priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, m
             // One that isn't there may come back.
             let _ = try seen.root(path)
             if is_folder(path) {
-                let own: Vec<str> = if wanted.role == .Builtin { sorted_descriptors(path, mut seen, mut shelf, stop) ?? [] } else { [] }
+                // Without its descriptor it still has its files; who was asked to stop hears it once all are looked for.
+                let own: Vec<str> = if wanted.role == .Builtin && (try readable_descriptors(path, mut seen, mut shelf, stop)) is .Ok(found) { found.0.clone() } else { [] }
                 return (.Folder(path), if own.len() > 0 { .Some(own[0].clone()) } else { .None })
             }
             if !is_file(path) { fail content.Refused { why: NOT_INSTALLED.clone() } }
@@ -246,14 +247,14 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     for text in [game_dir.clone(), user_dir.clone(), if install_backed { "installed" } else { "carried" }] { push_framed(mut stack, text) }
     push_ids(mut stack, identity)
     let shelf = open_shelf(options.cache_dir, true, .Some(stack), memory.doubted, stop, walks)
-    if wanted.len() == 0 { wanted = wanted_without(identity, game_dir, fallback, mut seen, mut shelf, stop) }
+    if wanted.len() == 0 { wanted = wanted_without(identity, game_dir, fallback, mut seen, mut shelf, stop)? }
     let lines: Vec<str> = []
     if !install_backed && game_dir != "" && GameExecutable.find(game_dir) is .Some(.Native(path)) {
         seen.file(path)
         let digest: Option<[u8; 32]> = if (try answer_of(path, false)) is .Ok(answer) { .Some(answer.digest) } else { .None }
         let _ = native_matches(digest, identity, mut lines)
     }
-    let descriptors: Vec<str> = if game_dir == "" { [] } else { sorted_descriptors(joined(game_dir, "dlc"), mut seen, mut shelf, stop) ?? [] }
+    let (descriptors, unread_dlc): (Vec<str>, Vec<(str, str)>) = if game_dir == "" { ([], []) } else { readable_descriptors(joined(game_dir, "dlc"), mut seen, mut shelf, stop)? }
     let has_mods = false
     let claimed: Vec<str> = []
     for one in wanted { has_mods = has_mods || one.role == .Mod }
@@ -271,7 +272,11 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let dlc_read = std.tasks.par_map_dynamic(dlc_want, 1) { at =>
         let own: Vec<str> = []
         for path in descriptors { if last_name(folder_of(path)) == wanted[at].id { own.push(path.clone()) } }
-        if own.len() == 0 { return Result<Described, content.Refused>.Err(content.Refused { why: NOT_INSTALLED.clone() }) }
+        if own.len() == 0 {
+            // A folder that can't be searched may well be it.
+            for (path, why) in unread_dlc { if last_name(path) == wanted[at].id || same_folder(path, joined(game_dir, "dlc")) { return Result<Described, content.Refused>.Err(content.Refused { why: why.clone() }) } }
+            return Result<Described, content.Refused>.Err(content.Refused { why: NOT_INSTALLED.clone() })
+        }
         if own.len() > 1 { return Result<Described, content.Refused>.Err(content.Refused { why: "several installed descriptors have its id" }) }
         match (try described(wanted[at].id.clone(), own[0], game_dir, false, .None)) {
             .Ok(found) => Result<Described, content.Refused>.Ok(found)

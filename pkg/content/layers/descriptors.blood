@@ -223,6 +223,37 @@ priv fn find_descriptors(folder: str, mut ahead: Ahead, mut seen: Seen, mut out:
         if kind == .File && name.ends_with(".dlc") && name != ".dlc" { out.found.push(joined(folder, name)) }
     }
 }
+/// The same for a game that a recording is shown with: a folder in it that can't be searched costs its own DLC and no other. Those are in the second list, by
+/// their paths, with the reason; `folder` itself, if nothing of it can be listed.
+priv fn readable_descriptors(folder: str, mut seen: Seen, mut shelf: Shelf, stop: Option<view Stop>) -> (Vec<str>, Vec<(str, str)>) needs { content.Reading } fails { content.Failure } {
+    match (try sorted_descriptors(folder, mut seen, mut shelf, stop)) {
+        .Ok(found) => return (found, [])
+        .Err(failure) => if failure.cause == .Stopped { fail failure.clone() }
+    }
+    let listed = try sys.files.listing(folder)
+    let .Ok(listing) = listed else {
+        let .Err(error) = listed else { return ([], []) }
+        return ([], if error.kind is .NotFound { [] } else { [(folder.clone(), system(error.kind).why)] })
+    }
+    let search = Search { below: folder.clone(), found: [], folders: [] }
+    let unread: Vec<(str, str)> = []
+    for at in 0..listing.len() {
+        let path = joined(folder, std.text.from_utf8_lossy(listing.name(at)))
+        if listing.kind(at) == .Link {
+            unread.push((path, "its folder is a link"))
+            continue
+        }
+        if listing.kind(at) != .Folder { continue }
+        let ahead = list_ahead([path.clone()], stop)
+        if (try find_descriptors(path, mut ahead, mut seen, mut search, stop)) is .Err(failure) {
+            if failure.cause == .Stopped { fail failure.clone() }
+            unread.push((path, failure.why.clone()))
+        }
+    }
+    search.found.retain { found => !unread.any({ one => lies_below(found, one.0) }) }
+    search.found.sort()
+    (search.found, unread)
+}
 priv fn sorted_descriptors(folder: str, mut seen: Seen, mut shelf: Shelf, stop: Option<view Stop>) -> Vec<str> needs { content.Reading } fails { content.Failure } {
     going_on(stop)?
     // A link further down is refused.

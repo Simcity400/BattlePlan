@@ -90,6 +90,8 @@ fn Picture.table(now: Picture) -> map.modes.PriorityTable { now.options.mode.sho
 
 /// Where an icon over a place stands. None behind the camera.
 fn Picture.project(now: Picture, at: [f32; 3]) -> Option<map.base.MapIconProjection> { now.camera.project_map_icon_with(now.matrix, at, now.extent()) }
+/// How far a place is from the camera, as the game sorts its map icons. One behind it counts as the farthest.
+fn Picture.depth(now: Picture, at: [f32; 3]) -> f32 { if now.project(at) is .Some(own) { own.depth } else { std.f32.MAX } }
 /// Whether the camera sees some of a province. The windows of those that it does not see are given back, those of all others stay.
 pub fn Picture.admits(now: Picture, province: u32) -> bool { if now.world.basis().box_of(province) is .Some(sides) { now.admission.admits(sides) } else { false } }
 

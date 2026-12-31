@@ -354,6 +354,64 @@ test "another version of a DLC that holds only looks withholds nothing, and one 
     }
 }
 
+test "a DLC folder that can't be read costs its neighbours nothing and is not called missing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-one-dlc-unread")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game"
+        put("$game/dlc/dlc005_five/dlc005.dlc", "name=\"Five\"\npath=\"dlc/dlc005_five\"\n")?
+        put("$game/dlc/dlc005_five/gfx/flags/FIV.tga", "five")?
+        let (identity, bytes) = recorded_in(root)?
+        // Somebody has moved it to another drive and left a link.
+        std.sys.Fs.rename("$game/dlc/dlc001_one", "$root/elsewhere")?
+        let linked = try std.sys.Fs.symlink("$root/elsewhere", "$game/dlc/dlc001_one")
+        // Windows does not let everybody make one.
+        if linked is .Err(_) && std.os.target() is .Windows { return }
+        linked?
+        let mount = mounted_again(root, identity, bytes)?
+        let (five, fact) = (try mount.layers().read_art_file("gfx/flags/FIV.tga"), try mount.layers().read("common/ideas/a.txt"))
+        let missing = mount.missing_dlc.clone()
+        let _ = mount.close()
+        assert five is .Ok(.Mounted { bytes: flag, .. }) && flag.view_of() == b"five" && fact is .Ok(_)
+        assert missing.len() == 1 && missing[0].id == "dlc001_one" && missing[0].why is .Some(why) && why.contains("link")
+    }
+}
+
+test "a DLC folder that refuses to be listed is told so, and so are all if the folder of the DLC refuses" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-dlc-refuses")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        installation(root)?
+        let game = "$root/steamapps/common/Game"
+        put("$game/dlc/dlc005_five/dlc005.dlc", "name=\"Five\"\npath=\"dlc/dlc005_five\"\n")?
+        put("$game/dlc/dlc005_five/gfx/flags/FIV.tga", "five")?
+        let (identity, bytes) = recorded_in(root)?
+        for (closed, refused) in [("$game/dlc/dlc001_one/files/gfx", 1u64), ("$game/dlc", 2u64)] {
+            let held = std.os.open(closed, std.os.O_RDONLY, 0)?
+            defer std.os.close_quiet(move held)
+            let fd = held.borrow().raw_fd()
+            std.os.fchmod(fd, 0o000)?
+            // A privileged test process lists it all the same.
+            let is_closed = (try std.sys.Fs.list(closed)) is .Err(_)
+            let made = try mounted_again(root, identity, bytes)
+            let opened = try std.os.fchmod(fd, 0o700)
+            let mount = made?
+            let (missing, fact) = (mount.missing_dlc.clone(), try mount.layers().read("common/ideas/a.txt"))
+            let five = try mount.layers().read_art_file("gfx/flags/FIV.tga")
+            let _ = mount.close()
+            opened?
+            if !is_closed { continue }
+            // Neither is called not installed.
+            assert missing.len() == refused && missing.all({ one => one.why is .Some(_) }) && fact is .Ok(_)
+            assert (five is .Ok(.Mounted { .. })) == (refused == 1)
+        }
+    }
+}
+
 /// A path from the top of a drive.
 fn at(path: str) -> str { if std.os.target() is .Windows { "C:\\${path.replace("/", "\\")}" } else { "/$path" } }
 /// Who watches these folders; `*` behind one stands for all below it.

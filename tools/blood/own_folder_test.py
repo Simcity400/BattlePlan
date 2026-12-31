@@ -86,6 +86,8 @@ class OwnFolder(unittest.TestCase):
         (out / "in").mkdir()
         (out / "in" / "file").write_text("1")
         (out / "file").write_text("1")
+        for one in (out / "file", out / "in" / "file"):
+            one.chmod(0o444)
         self.assertEqual([one.name for one in emptied(out, "one.py").iterdir()], [MARK])
 
     def test_refuses_what_it_did_not_make(self):

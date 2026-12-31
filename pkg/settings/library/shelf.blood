@@ -105,6 +105,8 @@ pub fn Shelf.other_parts(shelf: Shelf, at: u64) -> Vec<u64> {
     found
 }
 priv fn Shelf.first_hour(shelf: Shelf, at: u64) -> i32 { if shelf.entries[at].part is .Some(part) { part.first } else { std.i32.MIN } }
+/// Whether the campaign has several files in the list.
+pub fn Shelf.is_in_parts(shelf: Shelf, id: settings.campaigns.RecordingId) -> bool { shelf.entries.any({ entry => entry.id == id && entry.part is .Some(part) && part.of is .Some(_) }) }
 /// Whether another file of the list stands for this one.
 pub fn Shelf.is_within(shelf: Shelf, at: u64) -> bool {
     if shelf.entries[at].part is .Some(part) && part.of is .Some(newest) { newest != shelf.entries[at].path && shelf.place(newest).is_some() } else { false }

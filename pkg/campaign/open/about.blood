@@ -32,7 +32,7 @@ fn hex(bytes: [u8]) -> str {
     text
 }
 /// Where the campaign's first file came from: its choices of joins are kept by it, also when it is copied or goes on.
-priv fn Campaign.origin(campaign: Campaign) -> str {
+pub fn Campaign.origin(campaign: Campaign) -> str {
     if !campaign.told.is_empty() && !campaign.told[0].records.records.cursors.is_empty() {
         let cursor: view record.records.JournalCursor = campaign.told[0].records.records.cursors[0]
         let bytes: Vec<u8> = []

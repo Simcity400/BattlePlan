@@ -913,3 +913,22 @@ test "a line of sight that is clear or hidden for certain has the clearance that
     // Each answer comes often enough to say something, and the exact way is needed for few.
     assert counts[0] > 1_000 && counts[1] > 1_000 && counts[2] > 100 && counts[2] < 4_000
 }
+
+/// Three icons of an hour, asked for in the order 10, 20, 30, that lie among the drawn ones in `order`: the owners as they are drawn.
+priv fn drawn_by(order: [u32], depth_of: (u32) -> f32) -> Vec<u32> {
+    let view_: PoolView<u32> = PoolView.new()
+    for at in order {
+        view_.drawn.push(Drawn { owner: at * 10 + 10, slot: map.gui.files.SlotId { at }, origin: [0, 0], version: 1 })
+        view_.drawn_at.push(at)
+    }
+    view_.far_to_near(depth_of)
+    [view_.ranked_at(next).owner for next in 0..order.len()]
+}
+test "icons that were reached over other hours are drawn in the same order, the nearest on top" {
+    // Who came to the hour another way has them in other places: the last one takes the place of one that goes.
+    for order in [[0u32, 1, 2], [2, 0, 1], [1, 2, 0]] {
+        assert drawn_by(order, { owner => match owner { 10 => 0.2f32, 20 => 0.9f32, _ => 0.5f32 } }) == [20u32, 30, 10]
+        // Equally far: the one that was asked for later lies above.
+        assert drawn_by(order, { _ => 0.5f32 }) == [10u32, 20, 30]
+    }
+}

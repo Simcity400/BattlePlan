@@ -19,6 +19,12 @@ def is_link(path):
     return stat.S_ISLNK(found.st_mode) or getattr(found, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
 
 
+def writable(remove, path, _):
+    """Windows deletes no file that is read-only, as a script leaves one that broke off."""
+    os.chmod(path, stat.S_IWRITE)
+    remove(path)
+
+
 def emptied(folder, script):
     """`folder` as the command line has it, for `script` (its `__file__`). Ends the script when the folder isn't its own. Not the folder that a
     link leads to (`resolve`): then nobody sees the link. The mark is written before anything goes, so that a
@@ -39,7 +45,8 @@ def emptied(folder, script):
         if is_link(one):
             one.rmdir() if one.is_dir() and os.name == "nt" else one.unlink()
         elif one.is_dir():
-            shutil.rmtree(one)
+            shutil.rmtree(one, onerror=writable)
         else:
+            one.chmod(stat.S_IWRITE)
             one.unlink()
     return given
