@@ -117,7 +117,9 @@ test "two stacks have the same file only where neither has another one above it,
         put("$root/modded/mod/paint.mod", "name=\"Paint\"\npath=\"$root/paint\"\n")?
         put("$root/paint/map/terrain/above.dds", "the mod's own")?
         let (plain, _) = gather(GatherOptions { game_dir: game.clone(), user_dir: "$root/plain", cache_dir: "", dlc_order: .None })?
+        errdefer { let _ = plain.close() }
         let (modded, _) = gather(GatherOptions { game_dir: game.clone(), user_dir: "$root/modded", cache_dir: "", dlc_order: .None })?
+        errdefer { let _ = modded.close() }
         put("$game/map/terrain/later.dds", "written behind both of them")?
         let same = [plain.layers().has_same_file(modded.layers(), "map/terrain/$name.dds") for name in ["both", "above", "later", "nobody"]]
         let back = [modded.layers().has_same_file(plain.layers(), "map/terrain/$name.dds") for name in ["both", "above", "later", "nobody"]]
