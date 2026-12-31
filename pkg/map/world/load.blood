@@ -31,9 +31,14 @@ pub struct LoadGiven {
     pub marks: Option<view sys.marks.Marks> = .None
     /// Where one `read_in_order` leaves the relief that it has read, for the next one of the same load: one, or none. Another name for what its part gives back.
     pub relief: Option<view std.sync.Mutex<Vec<Relief>>> = .None
+    /// The ground of another map, for one that stands beside it and never longer.
+    pub ground: Option<view GroundBeside> = .None
     /// What the card refused, in the words that the part is refused with: for whoever has to tell that from a file that can't be read.
     pub refused_by_card: Option<view std.sync.Channel<str>> = .None
 }
+
+/// `basis`: what `relief` was made of.
+pub struct GroundBeside { pub relief: Relief, pub basis: view Basis }
 
 /// Around a stretch of a part's own reading, for whoever measures the app: `let from = given.begin_mark()`, then `given.end_mark(from, "what it was")`.
 pub fn LoadGiven.begin_mark(given: LoadGiven) -> Option<sys.marks.From> needs { sys.process.Native } { if given.marks is .Some(marks) && marks.is_on() { .Some(marks.begin()) } else { .None } }

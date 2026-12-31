@@ -9,6 +9,8 @@ pub struct Relief {
     own_heights: Vec<map.base.CardPicture>
     /// Whether the picture for reflections has six sides. A flat one, as some mods bring, is sampled as nothing.
     pub reflection_is_cube: bool
+    /// By `Paint` whether it is another map's, which gives it back (`LoadGiven.ground`).
+    lent: Vec<bool> = []
 }
 
 /// A picture of the ground. The first ones are files of the game, in the order in which the Rust app reads them.
@@ -43,6 +45,7 @@ pub enum Paint {
 
 /// How many of them are files, and with the slopes, which are made of one as well.
 const PAINTS: u64 = 17
+priv const SLOPES: str = "map/world_normal.bmp"
 const PAINT_FILES: u64 = PAINTS + 1
 pub const PAINTS_IN_ALL: u64 = 21
 
@@ -160,34 +163,58 @@ priv fn padded_heights(given: LoadGiven) -> Option<map.base.LevelTexels> needs {
 @derive(Copy)
 struct PaintAsk { layers: content.layers.Layers, decode: content.image.Decode, quality: u8, card: view wgpu.Card, extra_usage: u64 }
 /// Each thread puts what it has read on the card itself, so that no more of these files lie in memory than threads read them. The slopes, which come last, are the longest piece of all.
-fn read_paints(ask: PaintAsk) -> Vec<Painted> needs { content.Reading, wgpu.Gpu } {
-    let paints = [std.arena.Ordinal.of<Paint>(PAINT_FILES - 1 - at) for at in 0..PAINT_FILES]
+fn read_paints(ask: PaintAsk, lent: [Option<Painted>]) -> Vec<Painted> needs { content.Reading, wgpu.Gpu } {
+    let paints = [std.arena.Ordinal.of<Paint>(PAINT_FILES - 1 - at) for at in 0..PAINT_FILES if lent[PAINT_FILES - 1 - at] is .None]
     let out = std.tasks.par_map_dynamic(paints, 1) { paint => placed_or_why(ask.card, ask.extra_usage, paint, try read_paint(ask.layers, ask.decode, ask.quality, paint)) }
     out.reverse()
+    let (all, next): (Vec<Painted>, u64) = ([], 0)
+    for own in lent {
+        if own is .Some(there) { all.push(there.clone()) } else {
+            all.push(out[next].clone())
+            next += 1
+        }
+    }
+    all
+}
+/// What another map has of just the files that this one would read, by `Paint`: an answer of the system for each, and no byte of them. One that the game can't read is a single empty texel and is read here too, for this map has to say so itself.
+priv fn LoadGiven.lent_paints(given: LoadGiven) -> Vec<Option<Painted>> needs { content.Reading } {
+    let out: Vec<Option<Painted>> = Vec.filled(PAINT_FILES, .None)
+    let .Some(there) = given.ground else { return out }
+    if given.extra_usage != 0 || there.relief.is_unread() || there.basis.texture_quality != given.basis.texture_quality || there.basis.decode != given.basis.decode { return out }
+    let (here, other) = (given.basis.layers(), there.basis.layers())
+    for at in 0..PAINT_FILES {
+        let paint: Paint = std.arena.Ordinal.of(at)
+        let picture = there.relief.pictures[at]
+        if picture.size.width > 1 && here.has_same_file(other, if paint == .Slopes { SLOPES } else { paint.path(given.basis.texture_quality) }) { out[at] = .Some(.Shown { picture, is_flat: paint == .Reflection && !there.relief.reflection_is_cube }) }
+    }
     out
 }
 /// Those that were read beside the basis, waited for where some are still on their way to the card, or now.
-priv fn LoadGiven.painted(given: LoadGiven) -> Vec<Painted> needs { content.Reading, wgpu.Gpu } {
+priv fn LoadGiven.painted(given: LoadGiven, lent: [Option<Painted>]) -> Vec<Painted> needs { content.Reading, wgpu.Gpu } {
     if given.extra_usage == 0 && given.beside is .Some(early) && move early.painted() is .Some(there) {
         let Paints { own, .. } = move there
         return own
     }
-    read_paints(PaintAsk { layers: given.basis.layers(), decode: given.basis.decode, quality: given.basis.texture_quality, card: given.card, extra_usage: given.extra_usage })
+    read_paints(PaintAsk { layers: given.basis.layers(), decode: given.basis.decode, quality: given.basis.texture_quality, card: given.card, extra_usage: given.extra_usage }, lent)
 }
 
 pub fn Relief.load(given: LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Relief needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view Basis = given.basis
     if basis.texture_quality > 2 { fail content.Failure.invalid("Invalid texture quality") }
     let layers = basis.layers()
-    let painted = given.painted()
+    let lent = given.lent_paints()
+    let painted = given.painted(lent)
     let relief = Relief { pictures: [], own_heights: [], reflection_is_cube: true }
     errdefer relief.release()
     let refused: Option<content.Failure> = .None
     let fault: Option<wgpu.CardFault> = .None
     // All that is there goes into the list first, so that a failure gives it back.
-    for own in painted {
-        match own {
-            .Shown { picture, .. } => relief.pictures.push(picture)
+    for at in 0..painted.len() {
+        match painted[at] {
+            .Shown { picture, .. } => {
+                relief.pictures.push(picture)
+                relief.lent.push(lent[at] is .Some(_))
+            }
             .Unread(failure) => if refused is .None { refused = .Some(failure.clone()) }
             .Unsent(why) => if fault is .None { fault = .Some(why.clone()) }
         }
@@ -199,16 +226,33 @@ pub fn Relief.load(given: LoadGiven, mut uploads: map.base.Uploads, mut notes: V
         layers.note_shader_warning("1 2D reflection texture (map/terrain/reflection.dds): cube samples reproduce the native hardware GPU's zero result; native D3D11 software-driver results are device-dependent.")
     }
     let size: [u32; 2] = [basis.bitmaps.heights.width, basis.bitmaps.heights.height]
+    let same = given.same_land()
     match move padded_heights(given)? {
         .Some(level) => {
+            relief.lent.push(false)
             relief.pictures.push(uploads.texels(given.card, Paint.Heights.label(), level.size, .R8Unorm, 0, level.texels)?)
             relief.own_heights.push(uploads.texels(given.card, "unknown snow/mud hatch heights", size, .R8Unorm, 0, basis.bitmaps.heights.values())?)
         }
-        .None => relief.pictures.push(uploads.texels(given.card, Paint.Heights.label(), size, .R8Unorm, 0, basis.bitmaps.heights.values())?)
+        .None => {
+            let there: Option<map.base.CardPicture> = if same.0 && given.ground is .Some(ground) && ground.relief.own_heights.is_empty() { .Some(ground.relief.picture(.Heights)) } else { .None }
+            relief.lent.push(there is .Some(_))
+            relief.pictures.push(there ?? uploads.texels(given.card, Paint.Heights.label(), size, .R8Unorm, 0, basis.bitmaps.heights.values())?)
+        }
     }
-    relief.pictures.push(kinds_of(given, mut uploads)?)
+    let kinds: Option<map.base.CardPicture> = if same.1 && given.ground is .Some(ground) { .Some(ground.relief.picture(.Kinds)) } else { .None }
+    relief.lent.push(kinds is .Some(_))
+    relief.pictures.push(kinds ?? kinds_of(given, mut uploads)?)
+    relief.lent.push(false)
     relief.pictures.push(uploads.texels(given.card, Paint.Nothing.label(), [1, 1], .Rgba8Unorm, 0, [0, 0, 0, 0])?)
     relief
+}
+
+/// Whether the heights of the other map are these, and its kinds of terrain with the pictures that they show: compared number by number, some milliseconds each.
+priv fn LoadGiven.same_land(given: LoadGiven) -> (bool, bool) {
+    let .Some(there) = given.ground else { return (false, false) }
+    if given.extra_usage != 0 || there.relief.is_unread() { return (false, false) }
+    let (here, other): (view Bitmaps, view Bitmaps) = (given.basis.bitmaps, there.basis.bitmaps)
+    (here.heights.width == other.heights.width && here.heights.height == other.heights.height && here.heights.values() == other.heights.values(), here.atlas_of_palette == other.atlas_of_palette && here.terrain == other.terrain)
 }
 
 /// What a thread made of one paint.
@@ -223,7 +267,7 @@ enum Painted {
 enum PaintFile { Picture(map.base.MapPicture), Slopes(map.base.SlopeLevels) }
 fn read_paint(layers: content.layers.Layers, decode: content.image.Decode, quality: u8, paint: Paint) -> PaintFile needs { content.Reading } fails { content.Failure } {
     if paint != .Slopes { return .Picture(map.base.read_map_picture(layers, paint.path(quality), decode, paint.source().2)?) }
-    let read = layers.artwork("map/world_normal.bmp") { stack => try content.map.terrain_images.read_world_normal(stack, decode) }
+    let read = layers.artwork(SLOPES) { stack => try content.map.terrain_images.read_world_normal(stack, decode) }
     match move read {
         .Ok(slopes) => .Slopes(map.base.SlopeLevels.of(move slopes))
         .Err(failure) => fail failure
@@ -296,6 +340,6 @@ priv fn placed(card: wgpu.Card, paint: Paint, move file: PaintFile, mut uploads:
 pub fn Relief.programs(given: LoadGiven) -> Vec<ProgramAsk> fails { content.Failure } { [] }
 
 pub fn Relief.release(relief: Relief) needs { wgpu.Gpu } {
-    for picture in relief.pictures { picture.release() }
+    for at in 0..relief.pictures.len() { if !(at < relief.lent.len() && relief.lent[at]) { relief.pictures[at].release() } }
     for picture in relief.own_heights { picture.release() }
 }

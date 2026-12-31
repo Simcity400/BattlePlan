@@ -98,7 +98,7 @@ struct OtherStill { key: view OtherKey, lent: app.film.MapLent, source: map.view
 fn read_others(asks: std.sync.Channel<OtherAsk>, with_: RoundGiven, signs: MapSigns, inbox: Inbox) needs { StillReading, sys.process.Native } {
     while move (try asks.recv()) is .Ok(due) {
         let from = inbox.marks.begin()
-        let read = read_other(due, with_, signs.other_stops, inbox)
+        let read = read_other(due, with_, signs, signs.other_stops, inbox)
         inbox.marks.end(from, { => "hours of another campaign" })
         match move signs.other_read.send(move read) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close(with_.shades.store) }
         inbox.wake()
@@ -106,7 +106,7 @@ fn read_others(asks: std.sync.Channel<OtherAsk>, with_: RoundGiven, signs: MapSi
     signs.are_others_over.store(true, .Release)
     inbox.wake()
 }
-priv fn read_other(due: OtherAsk, with_: RoundGiven, stops: Stops, inbox: Inbox) -> OtherRead needs { StillReading } {
+priv fn read_other(due: OtherAsk, with_: RoundGiven, signs: MapSigns, stops: Stops, inbox: Inbox) -> OtherRead needs { StillReading } {
     let .Recorded(known, identity) = due.ask.source else { return .Not { key: due.key.clone(), why: "", revision: .None } }
     let hand = match move (try campaign.open.Hand.open(known, stops.recording)) {
         .Err(why) => return .Not { key: due.key.clone(), why: why.text(), revision: .Some(known.revision) }
@@ -122,7 +122,7 @@ priv fn read_other(due: OtherAsk, with_: RoundGiven, stops: Stops, inbox: Inbox)
     }
     if !due.base.serves(still_key(due.ask, files, .Some(identity))) {
         hand.close()
-        return read_with_own(due, with_, stops, inbox)
+        return read_with_own(due, with_, signs, stops, inbox)
     }
     let since = hand.recording.container.asked()
     let hours = first_hours(due.ask, move hand, with_.basis, [])
@@ -134,7 +134,7 @@ priv fn read_other(due: OtherAsk, with_: RoundGiven, stops: Stops, inbox: Inbox)
     .There { key: due.key.clone(), hours: move hours, still: Vec.new_linear() }
 }
 /// With a still map of its own that can be drawn: its first picture must not wait for a reader who serves only maps that have one, nor for the end of a play. What its keeper finds when he compares the files it is told later (`App.tell_own_still`).
-priv fn read_with_own(due: OtherAsk, with_: RoundGiven, stops: Stops, inbox: Inbox) -> OtherRead needs { StillReading } {
+priv fn read_with_own(due: OtherAsk, with_: RoundGiven, signs: MapSigns, stops: Stops, inbox: Inbox) -> OtherRead needs { StillReading } {
     if !sys.process.memory_fits(due.room) { return .NoRoom { key: due.key.clone() } }
     let shaders: view shade.Store = with_.shades.store
     let ask = due.ask.clone()
@@ -150,7 +150,10 @@ priv fn read_with_own(due: OtherAsk, with_: RoundGiven, stops: Stops, inbox: Inb
             for own in move whole { own.discard() }
             let still = Vec.new_linear<OwnStill>()
             for one in move base { still.push_linear(OwnStill.new(move one)) }
-            if first_parts(mut still[0], hours.heights, with_.load, stops, inbox) is .Some(why) {
+            // It leaves before the shown map's parts do, so what it takes from that one's ground stays there as long as it needs it.
+            let ground = [map.world.GroundBeside { relief: own.clone(), basis: with_.basis } for own in signs.ground.with({ mut held => held.clone() })]
+            let given = map.world.LoadGiven { ground: ground.get_view(0), ..with_.load }
+            if first_parts(mut still[0], hours.heights, given, stops, inbox) is .Some(why) {
                 for one in move still { one.close(shaders) }
                 hours.close()
                 return .Not { key: due.key.clone(), why, revision: .None }
@@ -186,7 +189,7 @@ priv fn first_parts(mut own: OwnStill, heights: map.layers.run.Heights, load: ma
 priv fn read_part(given: map.world.LoadGiven, step: map.world.Step, to: std.sync.Channel<map.world.Arrival>) needs { map.world.Loading, std.tasks.Tasks } {
     provide { map.world.PartReader.Own } { let _ = try map.world.read_in_order(given, [[step]], to, .None, false) }
 }
-fn StillBase.load(base: StillBase, shown: map.world.LoadGiven) -> map.world.LoadGiven from { base, shown } { map.world.LoadGiven { basis: base.basis, card: shown.card, shaders: shown.shaders, ask: base.ask, marks: shown.marks } }
+fn StillBase.load(base: StillBase, shown: map.world.LoadGiven) -> map.world.LoadGiven from { base, shown } { map.world.LoadGiven { basis: base.basis, card: shown.card, shaders: shown.shaders, ask: base.ask, marks: shown.marks, ground: shown.ground } }
 
 // In the turns.
 
