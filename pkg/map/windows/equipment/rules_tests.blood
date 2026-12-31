@@ -12,10 +12,15 @@ test "a design goes into the first unit of the list that needs nothing else and 
         unit_row(1, 5, 4, [need(100, 50)], []), unit_row(2, 1, 4, [need(100, 50), need(200, 1)], []), unit_row(3, 2, 8, [need(100, 50)], []), unit_row(4, 3, 4, [need(100, 50), need(200, 0)], move guns), unit_row(5, 4, 4, [need(100, 50)], [])
     ]
     // The second needs a truck too, the third is of another category, the fourth wants one 7 or two 8.
-    assert unit_for(rows, 100, 4, { _ => 0 }) == .Some(.Some(4)) && unit_for(rows, 100, 4, { token => if token == 8 { 2 } else { 0 } }) == .Some(.Some(3)) && unit_for(rows, 100, 4, { token => if token == 8 { 1 } else { 0 } }) == .Some(.Some(4))
-    assert unit_for(rows, 300, 4, { _ => 0 }) == .Some(.None)
+    assert unit_for(rows, 100, 4, { _ => (0, 0) }) == .Some(.Some(4)) && unit_for(rows, 100, 4, { token => if token == 8 { (2, 2) } else { (0, 0) } }) == .Some(.Some(3)) && unit_for(rows, 100, 4, { token => if token == 8 { (1, 1) } else { (0, 0) } }) == .Some(.Some(4))
+    assert unit_for(rows, 300, 4, { _ => (0, 0) }) == .Some(.None)
+    // A module of which nobody knows what it is may be a 7, and then it is the fourth. As a second 8 it isn't enough. It decides nothing where no unit asks for what it may be, or only one further down.
+    assert unit_for(rows, 100, 4, { token => if token == 7 { (0, 1) } else { (0, 0) } }) is .None && unit_for(rows, 100, 4, { token => if token == 8 { (0, 1) } else { (0, 0) } }) == .Some(.Some(4))
+    assert unit_for(rows, 100, 4, { token => if token == 7 { (1, 2) } else { (0, 1) } }) == .Some(.Some(3))
+    rows[4].listing = .Value(record.tables.domains.economy.SubunitListing { ordinal: 2, unlocked: true, module_needs: [] })
+    assert unit_for(rows, 100, 4, { token => if token == 7 { (0, 1) } else { (0, 0) } }) == .Some(.Some(4))
     rows[4].listing = .NotRecorded
-    assert unit_for(rows, 100, 4, { _ => 0 }) is .None
+    assert unit_for(rows, 100, 4, { _ => (0, 0) }) is .None
 }
 test "a unit's own factor and amount go into the values of its equipment" {
     let stats: Vec<i64> = [0i64 for _ in 0..79]
