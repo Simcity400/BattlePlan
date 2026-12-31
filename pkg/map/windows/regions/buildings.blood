@@ -405,7 +405,7 @@ priv fn Yard.building_row(yard: Yard, mut out: map.windows.land_combat.host.Bind
     values.set_frame("damage_bar", frame_of(damage_share(level, healthy)))
     yard.damage_hover(mut out, mut values, level, healthy)
     let most: Option<i32> = if room is .Ok(own) { .Some(own.0) } else { .None }
-    yard.tell_building(mut out, mut values, ["building_picture", "level_bg"], kind, if kind.provincial() { .Province } else { .State }, level.to_i32(), most)
+    yard.tell_building(mut out, mut values, ["building_picture", "level_bg"], kind, if kind.provincial() { .Province } else { .State }, level.to_i32(), healthy.to_i32(), most)
     values
 }
 priv fn levels_of(row: Option<record.tables.domains.economy.BuildingRow>) -> (i16, i16) { if row is .Some(own) { (own.level, own.healthy_level) } else { (0i16, 0i16) } }
@@ -467,7 +467,7 @@ priv fn Yard.railway_row(yard: Yard, mut out: map.windows.land_combat.host.Bindi
         .Err(refusal) => out.withhold_in(mut values, ["damage_bar"], "state view railway damage bar: ${refusal.why}")
     }
     let kind = try yard.kind(RAILWAY)
-    if capacity is .Ok(own) && kind is .Ok(rail) { yard.tell_building(mut out, mut values, ["building_picture", "level_bg"], rail, .Province, own.0, .Some(own.1)) } else { untold(mut out, mut values, ["building_picture", "level_bg"]) }
+    if capacity is .Ok(own) && kind is .Ok(rail) { yard.tell_building(mut out, mut values, ["building_picture", "level_bg"], rail, .Province, own.0, own.0, .Some(own.1)) } else { untold(mut out, mut values, ["building_picture", "level_bg"]) }
     values
 }
 
@@ -633,7 +633,7 @@ priv fn Yard.level_row(yard: Yard, mut out: map.windows.land_combat.host.Binding
         values.hide("damage_bar")
         let overlay = if index.to_i32() <= row.level.to_i32() + converting.to_i32() { 2 } else { 1 }
         values.set_frame("building_status_overlay", frame_of(overlay))
-        yard.tell_building(mut out, mut values, ["building_picture"], kind, .Slot { index }, row.level.to_i32(), .None)
+        yard.tell_building(mut out, mut values, ["building_picture"], kind, .Slot { index }, row.level.to_i32(), row.healthy_level.to_i32(), .None)
         values.hide("remove")
         return values
     }
@@ -648,7 +648,7 @@ priv fn Yard.level_row(yard: Yard, mut out: map.windows.land_combat.host.Binding
         }
         .Err(refusal) => told_in(mut out, mut values, "damage_bar", .Err(refusal.clone()), "state view shared slot damage hover")
     }
-    yard.tell_building(mut out, mut values, ["building_picture"], kind, .Slot { index }, row.level.to_i32(), .None)
+    yard.tell_building(mut out, mut values, ["building_picture"], kind, .Slot { index }, row.level.to_i32(), row.healthy_level.to_i32(), .None)
     values.hide("remove")
     values
 }

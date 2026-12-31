@@ -605,4 +605,8 @@ test "a building's hover tells its limit and its construction below the title, a
     let own = BuildingText { title: "Radar 0", limit: "Needs Sets", building: "Under way: 1", about: "Sees far.", allied: "\nAlso for allies.", ..BuildingText.default() }
     assert own.told() == Told { main: "Radar 0\nNeeds Sets\nUnder way: 1", later: "Sees far.\n\nAlso for allies." }
     assert BuildingText { title: "2 Works", convert: "Click to convert", about: "Makes goods.", ..BuildingText.default() }.told() == Told { main: "2 Works", later: "Click to convert\nMakes goods." }
+    assert BuildingText { title: "Roads 3", about: "Carry goods.", changes: "Room: +4.50", allied: "\nAlso for allies.", ..BuildingText.default() }.told().later == "Carry goods.\n\nRoom: +4.50\n\nAlso for allies."
+}
+test "of several lines of one building the first in the queue with levels left is told" {
+    assert first_line([(7, 2), (3, 0), (5, 1), (6, 4)]) == 1 && first_line([(3, 0)]) == 0 && first_line([]) == 0
 }

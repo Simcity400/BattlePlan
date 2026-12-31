@@ -7,7 +7,7 @@ enum Seat { State, Province, Slot { index: i16 } }
 
 /// The words of the hover, each line without its line end. `later` is told below them.
 @derive(Eq, Default)
-struct BuildingText { title: str, limit: str, building: str, convert: str, about: str, allied: str }
+struct BuildingText { title: str, limit: str, building: str, convert: str, about: str, changes: str, allied: str }
 fn BuildingText.told(own: BuildingText) -> Told {
     let main = own.title.clone()
     if !own.limit.is_empty() { main = "$main\n${own.limit}" }
@@ -15,6 +15,7 @@ fn BuildingText.told(own: BuildingText) -> Told {
     let later = own.convert.clone()
     if !later.is_empty() { later.push("\n") }
     later.push(own.about)
+    if !own.changes.is_empty() { later = "${map.base.with_newlines(later, 2)}${own.changes}" }
     // The game's text of allies begins with a line end of its own.
     if !own.allied.is_empty() { later = if later.is_empty() { own.allied.clone() } else { "$later\n${own.allied}" } }
     Told { main, later }
@@ -39,8 +40,8 @@ fn ask_technologies(desk: map.windows.land_combat.host.Desk, mut speech: map.win
 }
 
 /// Puts the hover on these parts of a row. What it lacks is said outside the window.
-fn Yard.tell_building(yard: Yard, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, paths: [str], kind: content.names.buildings.BuildingType, seat: Seat, level: i32, most: Option<i32>) {
-    let read = try yard.building_text(mut out, kind, seat, level, most)
+fn Yard.tell_building(yard: Yard, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, paths: [str], kind: content.names.buildings.BuildingType, seat: Seat, level: i32, healthy: i32, most: Option<i32>) {
+    let read = try yard.building_text(mut out, kind, seat, level, healthy, most)
     match read {
         .Ok(text) => {
             let told = text.told()
@@ -52,7 +53,7 @@ fn Yard.tell_building(yard: Yard, mut out: map.windows.land_combat.host.Bindings
         }
     }
 }
-fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, seat: Seat, level: i32, most: Option<i32>) -> BuildingText fails { content.Refused } {
+fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, seat: Seat, level: i32, healthy: i32, most: Option<i32>) -> BuildingText fails { content.Refused } {
     let facts = yard.facts
     let texts = facts.desk.words.texts
     let text = BuildingText.default()
@@ -88,9 +89,21 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
         if texts.defines(about) { text.about = facts.say(about, [])? }
     }
     if kind.anti_air { out.refuse("state view building tooltip: how well ${kind.name} protects the state is not told") }
-    if kind.show_modifier { out.refuse("state view building tooltip: what ${kind.name} changes in the country is not told") }
+    if kind.show_modifier {
+        let changes = try facts.changes_of(kind, healthy)
+        match changes { .Ok(lines) => { text.changes = lines.clone() }, .Err(refusal) => out.refuse("state view building tooltip: what ${kind.name} changes in the country: ${refusal.why}") }
+        out.refuse("state view building tooltip: by how much the country changes what ${kind.name} gives is not recorded")
+    }
     if kind.allied_build { text.allied = facts.say("CAN_BE_BUILT_IN_ALLIED_TERRITORY", [])? }
     text
+}
+/// What the levels that still stand change in the country.
+priv fn Facts.changes_of(facts: Facts, kind: content.names.buildings.BuildingType, healthy: i32) -> str fails { content.Refused } {
+    let authored = content.script.modifiers.Modifiers.default()
+    authored.read_all(kind.country_modifiers)
+    let (block, _) = map.windows.land_combat.texts.Block.build(facts.desk.definitions, authored)?
+    let how = map.windows.land_combat.texts.Describing { scale: healthy.to_i64() * 100_000 }
+    "${game.text.trim_end(block.describe(facts.desk.definitions, facts.desk.words, how)?)}"
 }
 /// The technology that the next level waits for, where technologies are what limits the building (141203620).
 fn Yard.limit_text(yard: Yard, kind: content.names.buildings.BuildingType) -> str fails { content.Refused } {
@@ -118,12 +131,19 @@ priv fn knows_technology(given: script.triggers.Given, country: u32, name: str) 
     let e = script.triggers.Evaluator.new()
     e.evaluate(given, document.items, script.triggers.Scopes.of(.Country(country))).decided() catch { failure => fail map.cards.refused(failure.message) }
 }
-/// How many levels of it the observed country has under construction in the state.
+/// How many levels of it the observed country has under construction in the state: those of the first line in its queue that still has some (140edcd60).
 fn Yard.queued(yard: Yard, kind: content.names.buildings.BuildingType) -> i32 fails { content.Refused } {
     let (facts, frame) = (yard.facts, yard.facts.frame())
+    let lines: Vec<(u32, i32)> = []
     for row in map.cards.told(try frame.complete<record.tables.domains.economy.BuildingConstructionRow>())? {
         if row.target_state != facts.state.id || !facts.is_slot(row.country, facts.ours()) { continue }
-        if std.text.eq_ignore_ascii_case(map.cards.token_word(frame, row.building_type)?, kind.name) { return row.amount }
+        if std.text.eq_ignore_ascii_case(map.cards.token_word(frame, row.building_type)?, kind.name) { lines.push((row.queue_ordinal, row.amount)) }
     }
-    0
+    first_line(lines)
+}
+/// `lines`: the place in the queue and the levels.
+fn first_line(lines: [(u32, i32)]) -> i32 {
+    let first: Option<(u32, i32)> = .None
+    for (place, amount) in lines { if amount != 0 && (first is .None || (first is .Some(held) && place < held.0)) { first = .Some((place, amount)) } }
+    if first is .Some(own) { own.1 } else { 0 }
 }
