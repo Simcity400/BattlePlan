@@ -141,8 +141,14 @@ priv fn folders(state: u64) -> str needs { engine.memory.Game } fails { engine.m
     let root = engine.land.CountryTacticUnlocks.capture(state, mut rows, mut unlocks)?
     let text: str = ""
     for slot in 0..root.status_count.to_u64() {
-        let list = engine.land.DoctrineState.array(root.status_data + slot * engine.land.CountryTacticUnlocks.DOCTRINE_STRIDE, engine.land.DoctrineState.FOLDERS, engine.land.DoctrineState.FOLDER_STRIDE)?
-        for i in 0..list.count { text.push(" ${collector.observe.changes.doctrines.part(.Gains, list.element(i, engine.land.DoctrineState.FOLDER_STRIDE) ?? 0)}") }
+        text.push(folders_of(root.status_data + slot * engine.land.CountryTacticUnlocks.DOCTRINE_STRIDE) ?? { fail engine.memory.Refused { why: "doctrine array invalid" } })
     }
     text
+}
+/// The same of one status. `.None` when it can't be read.
+fn folders_of(status: u64) -> Option<str> needs { engine.memory.Memory } {
+    let text: str = ""
+    let list = engine.memory.List.read(status.wrapping_add(engine.land.DoctrineState.FOLDERS.offset), engine.land.DoctrineState.FOLDER_STRIDE)?
+    for i in 0..list.count { text.push(" ${collector.observe.changes.doctrines.part(.Gains, list.element(i, engine.land.DoctrineState.FOLDER_STRIDE) ?? 0)}") }
+    .Some(text)
 }

@@ -139,26 +139,63 @@ test "an hour reads what was touched and nothing else, and everything when someb
         assert gained.tracks == .Changed { on: 3, rows: [track(0, 31, 0), track(1, 32, 7)], gone: [], kept: [] }
         assert gained.leaders == .Changed { on: 3, rows: [], gone: [uint.U128.from_halves(1u64 << 32, 0)], kept: [] }
         doctrines.settled()
+        // Midnight: the sources come to what they were. Neither track is read: that the first has another bank would have been told by its own hook.
+        taught.made.put_64(taught.tracks + engine.land.DoctrineState.BANK.offset, 77)
+        touch(.Gains, taught.folder)
+        let same = hour(mut doctrines, taught, 5, [])
+        assert same.tracks == .Same { on: 4 } && same.leaders == .Same { on: 4 } && same.folders == .Same { on: 4 }
+        doctrines.settled()
+        taught.made.put_64(taught.tracks + engine.land.DoctrineState.BANK.offset, 31)
+        // The ordinary day: it gains what it gained, and has so much more. The hook of what it has names the track, whatever it gains.
+        taught.made.put_64(second + engine.land.DoctrineState.MASTERY.offset, 108)
+        touch(.Gains, taught.folder)
+        touch(.Progress, second)
+        assert hour(mut doctrines, taught, 6, []).tracks == .Changed { on: 5, rows: [record.tables.domains.wars.DoctrineTrackRow { mastery: 108, ..track(1, 32, 7) }], gone: [], kept: [] }
+        doctrines.settled()
+        taught.made.put_64(second + engine.land.DoctrineState.MASTERY.offset, 101)
+        touch(.Progress, second)
+        let _ = hour(mut doctrines, taught, 7, [])
+        doctrines.settled()
+        // Only what takes effect is another one, and then only that a leader is there, whose own number goes up the day after.
+        taught.made.put_64(second + 0x48, 4)
+        touch(.Gains, taught.folder)
+        assert hour(mut doctrines, taught, 8, []).tracks == .Changed { on: 7, rows: [record.tables.domains.wars.DoctrineTrackRow { effective_daily_mastery: 4, ..track(1, 32, 7) }], gone: [], kept: [] }
+        doctrines.settled()
+        taught.made.put_64(second + 0x48, 0)
+        let leader = taught.made.alloc(engine.land.DoctrineState.LEADER_STRIDE)
+        taught.made.put_table(leader, engine.land.DoctrineState.LEADER_VTABLE)
+        taught.made.put_64(leader + 8, 0xabcd)
+        for (number, mastery) in [(9i32, 9u64), (10, 10)] {
+            taught.made.put_64(leader + 0x10, mastery)
+            taught.made.put_list(taught.tracks + engine.land.DoctrineState.LEADERS.offset, leader, 1)
+            touch(.Gains, taught.folder)
+            assert hour(mut doctrines, taught, number, []).leaders is .Changed { rows, .. } && rows.len() == 1 && rows[0].leader == 0xabcd && rows[0].mastery == mastery.to_i64()
+            doctrines.settled()
+        }
+        taught.made.put_list(taught.tracks + engine.land.DoctrineState.LEADERS.offset, 0, 0)
+        touch(.Gains, taught.folder)
+        assert hour(mut doctrines, taught, 11, []).leaders is .Changed { gone, .. } && gone.len() == 1
+        doctrines.settled()
         // One track fewer.
         taught.made.put_list(taught.folder + TRACKS_AT, taught.tracks, 1)
         touch(.Folder, taught.folder)
         touch(.Bank, taught.tracks)
-        let shorter = hour(mut doctrines, taught, 5, [])
-        assert shorter.tracks == .Changed { on: 4, rows: [track(0, 31, 0)], gone: [uint.U128.from_halves(1, 1)], kept: [] } && shorter.folders is .Changed { .. }
+        let shorter = hour(mut doctrines, taught, 12, [])
+        assert shorter.tracks == .Changed { on: 11, rows: [track(0, 31, 0)], gone: [uint.U128.from_halves(1, 1)], kept: [] } && shorter.folders is .Changed { .. }
         doctrines.settled()
         touch(.Costs, 0x77_0000)
-        let whole = hour(mut doctrines, taught, 6, [])
+        let whole = hour(mut doctrines, taught, 13, [])
         assert whole.tracks == .Whole([track(0, 31, 0)]) && whole.equipment == .Whole([])
         // Its frame is lost: everything is read again.
-        assert hour(mut doctrines, taught, 7, []).tracks is .Whole(_)
+        assert hour(mut doctrines, taught, 14, []).tracks is .Whole(_)
         doctrines.settled()
         // What can't be read costs the seven tables this hour, and the next one reads everything.
         touch(.Status, taught.status)
         let torn = Taught { made: taught.made.without(taught.tracks + engine.land.DoctrineState.MASTERY.offset, 8), ..taught }
-        let lost = hour(mut doctrines, torn, 8, [])
-        assert lost.tracks == .Unavailable("doctrine field unreadable") && lost.countries == .Unavailable("doctrine field unreadable") && lost.tactics == .Same { on: 7 }
+        let lost = hour(mut doctrines, torn, 15, [])
+        assert lost.tracks == .Unavailable("doctrine field unreadable") && lost.countries == .Unavailable("doctrine field unreadable") && lost.tactics == .Same { on: 14 }
         doctrines.settled()
-        assert hour(mut doctrines, taught, 9, []).tracks is .Whole(_)
+        assert hour(mut doctrines, taught, 16, []).tracks is .Whole(_)
         collector.timing.Marking.close(marks())
     }
 }

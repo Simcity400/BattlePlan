@@ -40,7 +40,6 @@ ENGAGEMENTS = {"147d030", "147f390", "16b4740", "11dcfb0", "c0e940", "c0c660"}
 
 GAINS = {"104c825", "104c82c"}
 GAIN = "what a track gains, for the daily hook of its status to tell"
-FOLDERS = 10 << 56
 
 
 def is_nonsense(key):
@@ -179,7 +178,7 @@ def judge(theirs, ours, ahead):
     may tell more of them than the other, the numbers differ by `ahead` for good."""
     whose = [line.split()[1] for line in ours if line.startswith("whose ")]
     shares = {line.split()[1] for line in ours if line.startswith("whose ") and line.endswith(" shares")}
-    folders = {str(int(line.split()[1]) | FOLDERS) for line in ours if line.startswith("grants ")}
+    folders = {folder for line in ours if line.startswith("grants ") for folder in line.split()[2:]}
     for line in ours:
         if line.startswith("unnamed "):
             yield f"{line.split()[1]} is touched by a family that its MARKS line doesn't name", f"unnamed-{line.split()[1]}", "stale without that family", None
@@ -193,7 +192,7 @@ def judge(theirs, ours, ahead):
         if a != b:
             yield f"{name}: Rust {' '.join(a) or 'nothing'}, ours {' '.join(b) or 'nothing'}", name, "every" if b == ["every"] else "more" if covers(a, b) else "missing", allowed(name, a, b, one, calls, whose, folders)
     if two.get("Doctrines") != ["every"] and not folders <= set(two.get("Doctrines", [])):
-        yield "the daily hook of a doctrine status doesn't tell that its folders are new", "Doctrines daily", "missing", None
+        yield "the daily hook of a doctrine status doesn't tell that what its folders gain is new", "Doctrines daily", "missing", None
     if two.get("Popularities") != ["every"] and not shares <= set(two.get("Popularities", [])):
         yield f"the daily update of politics doesn't tell that the shares of {' '.join(sorted(shares))} are new", "Popularities shares", "missing", None
     a, b = ([line for line in lines if not line.startswith("touched ")] for lines in (theirs, ours))
