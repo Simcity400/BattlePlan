@@ -263,8 +263,8 @@ linear struct StillFresh {
     whole: Vec<Finished> = Vec.new_linear()
 }
 /// What came of a load. The list lies in a struct of its own: one that stands in a case itself is copied whole when it is taken out by another task than the one that made it, over 130 MB here.
-/// `TakenOver`: the map that is there has the change in it, and stays.
-linear enum StillRead { Not { why: str, is_stopped: bool }, Of(StillFresh), TakenOver }
+/// `TakenOver`: the map that is there has the change in it, and stays. `is_passing`: what it is for may answer a little later.
+linear enum StillRead { Not { why: str, is_stopped: bool, is_passing: bool }, Of(StillFresh), TakenOver }
 fn StillRead.discard(move read: StillRead, shaders: shade.Store) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     match move read {
         .Not { .. } | .TakenOver => {}
@@ -290,11 +290,11 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
         return match move read {
             .Ok(.Some(fresh)) => .Of(move fresh)
             .Ok(.None) => .TakenOver
-            .Err(failure) => .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested() }
+            .Err(failure) => .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested(), is_passing: failure.is_passing() }
         }
     }
     let hand = match move (try campaign.open.Hand.open(known, stops.recording)) {
-        .Err(why) => return .Not { why: why.text(), is_stopped: why is .Stopped }
+        .Err(why) => return .Not { why: why.text(), is_stopped: why is .Stopped, is_passing: !(why is .Stopped) }
         .Ok(own) => move own
     }
     // The hour is read beside the basis as soon as the game's rules say which tables it needs: behind the basis nobody waits for it any more.
@@ -306,7 +306,7 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
     match move read {
         .Err(failure) => {
             hand.close()
-            .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested() }
+            .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested(), is_passing: failure.is_passing() }
         }
         .Ok(edition) => {
             let Edition { base: fresh, interface } = move edition
@@ -321,7 +321,7 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
                 hand.close()
                 for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
-                return .Not { why: "", is_stopped: true }
+                return .Not { why: "", is_stopped: true, is_passing: false }
             }
             let arrived = std.sync.Channel.unbounded<map.world.Arrival>()
             let fault: Option<str> = if had is .Some(own) && own.stage is .Some(stage) && !fresh.is_empty() { stage.read(own.base.basis, basis, fresh[0].ask, ask, shaders, stops.files, arrived) } else { .None }
@@ -331,7 +331,7 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
                 hand.close()
                 for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
-                return .Not { why, is_stopped: stops.files.requested() }
+                return .Not { why, is_stopped: stops.files.requested(), is_passing: false }
             }
             let hours = first_hours(ask, move hand, basis, early)
             let whole = Vec.new_linear<Finished>()
@@ -345,7 +345,7 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
                 for own in move whole { own.discard() }
                 for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
-                return .Not { why: why.text(), is_stopped: false }
+                return .Not { why: why.text(), is_stopped: false, is_passing: true }
             }
             .Of(StillFresh { base: move fresh, interface: move interface, hours: move hours, whole: move whole })
         }
@@ -651,13 +651,15 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
             return Edition { interface: move edits }
         }
         memory.learn(mount)
+        let is_passing = mount.may_answer_later()
         match move read_basis(move mount, load, shaders, ahead, stop) {
             .Basis(basis) => {
                 let out = Vec.new_linear<StillBase>()
                 out.push_linear(StillBase { key, basis: move basis, ask: load, words })
                 return Edition { base: move out }
             }
-            .Failed(failure) => fail failure
+            // What a layer withholds is wrong in itself, unless the layer is only not to be read just now.
+            .Failed(failure) => fail if is_passing && !(failure.cause is .Stopped) { content.Failure { cause: .System, why: failure.why.clone() } } else { failure }
             .Changed(why) => if attempt >= TRIES { fail content.Failure.invalid(why) }
         }
     }

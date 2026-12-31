@@ -184,12 +184,13 @@ priv fn LoadGiven.lent_paints(given: LoadGiven) -> Vec<Option<Painted>> needs { 
     let out: Vec<Option<Painted>> = Vec.filled(PAINT_FILES, .None)
     let .Some(there) = given.ground else { return out }
     if given.extra_usage != 0 || there.relief.is_unread() || there.basis.texture_quality != given.basis.texture_quality || there.basis.decode != given.basis.decode { return out }
-    let here = given.basis.layers().presentation()
+    let (here, theirs) = (given.basis.layers().presentation(), there.basis.layers().presentation())
     for at in 0..PAINT_FILES {
         let paint: Paint = std.arena.Ordinal.of(at)
         let made = there.relief.made_of[at]
-        let first = content.layers.textures.made_of(here, if paint == .Slopes { SLOPES } else { paint.path(given.basis.texture_quality) })
-        if made.is_same(first) { out[at] = .Some(.Shown { picture: there.relief.pictures[at], is_flat: paint == .Reflection && !there.relief.reflection_is_cube, from: made }) }
+        let name: str = if paint == .Slopes { SLOPES.clone() } else { paint.path(given.basis.texture_quality) }
+        // A picture that was saved since has been put into the map that is there, and what it says of its file is of before.
+        if made.is_same(content.layers.textures.made_of(here, name)) && made.is_same(content.layers.textures.made_of(theirs, name)) { out[at] = .Some(.Shown { picture: there.relief.pictures[at], is_flat: paint == .Reflection && !there.relief.reflection_is_cube, from: made }) }
     }
     out
 }

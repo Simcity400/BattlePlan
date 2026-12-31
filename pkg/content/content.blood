@@ -38,6 +38,8 @@ pub struct Refused { pub why: str }
 pub fn Failure.content(move why: str) -> Failure { Failure { cause: .Content, why } }
 pub fn Failure.invalid(move why: str) -> Failure { Failure { cause: .Invalid, why } }
 pub fn Failure.not_found(move why: str) -> Failure { Failure { cause: .NotFound, why } }
+/// Whether the same question may be answered a little later: a drive was silent, or somebody held the file.
+pub fn Failure.is_passing(failure: Failure) -> bool { failure.cause is .System | .Denied | .Unread }
 
 /// `{:?}` of a text.
 pub fn push_quoted(mut out: str, text: str) { game.text.push_quoted(mut out, text) }
