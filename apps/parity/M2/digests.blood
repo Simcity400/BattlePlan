@@ -84,8 +84,8 @@ priv fn Digest.rails(mut own: Digest, rails: map.layers.infrastructure.Rails) {
     // How far the list reaches says nothing.
     for at in 0..network.kinds.len() { if network.kinds[at] != 0 { own.number(at << 8 | network.kinds[at].to_u64()) } }
     for run in rails.strips.runs {
-        for value in [run.province.to_u64(), run.segments, run.unanchored, run.samples, run.stamp, run.vertices.len()] { own.number(value) }
-        for vertex in run.vertices { own.floats(vertex) }
+        for value in [run.province.to_u64(), run.segments, run.unanchored, run.points.len(), run.stamp, run.count()] { own.number(value) }
+        run.each_vertex { vertex => own.floats(vertex) }
     }
     for bridge in rails.strips.bridges {
         own.floats(bridge.position)
