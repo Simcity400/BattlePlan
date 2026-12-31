@@ -260,8 +260,19 @@ pub fn LiveMap.awaits_sought(own: LiveMap) -> bool { own.view_[0].awaits_sought(
 /// `map.view.View.pays_to_wait`, `sought_room`, `goes_on` and `hands_over`: whether the picture waits for that hour and how long it may, and what pictures take behind the wait.
 pub fn LiveMap.pays_to_wait(own: LiveMap, begun: u64, now: MapNow, is_begun: bool) -> bool { own.awaits_sought() && own.view_[0].pays_to_wait(begun, now.sample.hour(), is_begun) }
 pub fn LiveMap.sought_room(own: LiveMap, begun: u64, beat: u64, pays: bool) -> u64 { if own.awaits_sought() { own.view_[0].sought_room(begun, beat, pays) } else { 0 } }
+/// Whether the rows of a window that somebody has clicked were asked for in this turn, and whether somebody is still at them: the picture waits for them so many nanoseconds more. Behind the wait, also where there was none: `ends_rows_wait`.
+pub fn LiveMap.is_rows_due(own: LiveMap) -> bool { own.rows_for is .Some(_) }
+pub fn LiveMap.awaits_rows(own: LiveMap) -> bool { if own.rows_for is .Some(slot) { std.slice.any(own.under_way, { held => held.asked == .Window(slot) }) } else { false } }
+pub fn LiveMap.rows_room(own: LiveMap, begun: u64) -> u64 { own.rows_wait.room(std.perf.now_ns(), begun, 0, true) }
+pub fn LiveMap.ends_rows_wait(mut own: LiveMap) {
+    own.rows_for = .None
+    own.rows_wait.goes_on(std.perf.now_ns())
+}
 pub fn LiveMap.ends_wait(mut own: LiveMap) { own.view_[0].goes_on() }
-pub fn LiveMap.hands_over(mut own: LiveMap, sent: map.view.HandOver) { own.view_[0].hands_over(sent) }
+pub fn LiveMap.hands_over(mut own: LiveMap, sent: map.view.HandOver) {
+    own.view_[0].hands_over(sent)
+    own.rows_wait.hands_over(sent)
+}
 /// Answers a click at once where the memory has the hour that it was made at. The list of a raid waits for more than rows, and a click that a task is already at for that one.
 ///
 /// Behind each `go`, before `next_job`: then the window that it opens is asked for in the turn that heard the click. A look without a click, else 0.3 ms.
@@ -331,6 +342,7 @@ fn LiveMap.ask_for_window(mut own: LiveMap, given: map.view.MapGiven, source: ma
         let .Some(with_tactics) = own.over[0].windows[slot].wants(screen, given.world, given.facts is .Some(_), !own.lacks_pictures(given)) else { continue }
         if move ask is .Some(wanted) && own.seen(source) is .Some(seen) {
             wanted.tactics = with_tactics
+            if own.rests && own.over[0].windows[slot].is_awaited() { own.rows_for = .Some(slot) }
             return .Some(own.input_job(.Window(slot), question, .Window { ask: move wanted, seek: screen.seek, seen }))
         }
     }

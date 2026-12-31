@@ -73,6 +73,9 @@ pub linear struct LiveMap {
     rests: bool = false
     /// Whether a battle or map window is waiting to appear, so heavy background map models and scripts yield to its sprites.
     awaits_window: bool = false
+    /// The window for which this turn has asked rows because somebody has clicked, and how long its picture may wait for them.
+    rows_for: Option<u64> = .None
+    rows_wait: map.view.SoughtWait = map.view.SoughtWait {}
     /// Jobs that are under way, by their tickets.
     under_way: Vec<UnderWay> = []
     at_pointer: AtPointer = AtPointer {}
@@ -354,6 +357,13 @@ pub fn LiveMap.go(mut own: LiveMap, given: map.view.MapGiven, source: map.view.S
     let result = try own.turn(for_windows(given, windows), source, now, wants, mut card, mut ring)
     own.windows = move windows
     result?
+}
+/// Behind `go`, in the same turn: the window that was clicked has got its rows since, and stands in this very picture. What was heard is done already, and the ground stays as `go` has left it.
+pub fn LiveMap.go_with_rows(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow) needs { MapTurning } {
+    let windows = std.mem.replace(mut own.windows, map.gui.files.WindowSet {})
+    let _ = own.carry_out(for_windows(given, windows), source, now, map.gui.sprites.extent_of(now.size, own.ui_scale))
+    own.windows = move windows
+    own.is_new = true
 }
 fn for_windows(given: map.view.MapGiven, windows: map.gui.files.WindowSet) -> map.view.MapGiven from { given, windows } {
     map.view.MapGiven { world: given.world.with_windows(windows), ..given }
