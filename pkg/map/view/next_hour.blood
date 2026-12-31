@@ -62,6 +62,8 @@ pub struct NextHour {
     made_ns: u64 = 0
     /// Whether the memory had all of the hour that will come there.
     is_made: bool = false
+    /// Whether it was left for somebody who waits for a click. Then it says nothing of the hour, and is asked for once more behind that.
+    is_given_up: bool = false
     /// With which state of the memory it was asked for (`held_now`).
     asked_with: Option<HeldNow> = .None
     /// Whether somebody has gone there. What a play foresaw is no answer to that: it lies ahead of the play and not where the hand is.
@@ -250,6 +252,8 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
         next.made_ns = std.perf.now_ns()
         return
     }
+    next.is_given_up = false
+    if next.gives_up(source) { return }
     let campaign = asked_around(next.nothing, given, next.code)
     let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world, own: .Some(next.own), campaign, raid_offers: .Some(next.offers), is_served: !source.held.is_holding_deferred(), jumps: next.jumps, fills: next.fills }
     // Once the memory has the run nobody needs it any more.
@@ -260,9 +264,11 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     if next.slot.pair.tells(source.held.history, next.known) is .Some(known) { next.known = .Some(known) }
     next.is_read = next.slot.was_read
     next.has_threads = std.tasks.Tasks.width() > 4
+    if next.is_made && next.gives_up(source) { return }
     if next.is_made {
         next.slot.build_ahead(source, ask, next.is_awaited())
         next.slot.prepared = read(0, next.slot, std.perf.now_ns().saturating_sub(started))
+        if next.gives_up(source) { return }
         next.work_beside(source, given, campaign, read)
         next.is_read = next.is_read || next.is_read_beside
     }
@@ -277,6 +283,14 @@ fn NextHour.make_room(mut next: NextHour, source: Source) {
     next.slot.pair = map.hour.Pair.of(source.held.history, next.slot.room)
     if move store is .Some(own) { next.slot.pair.take_over(move own) }
     next.is_bare = false
+}
+/// Between two parts of the work. True: somebody waits for a click, so there is no hour.
+priv fn NextHour.gives_up(mut next: NextHour, source: Source) -> bool {
+    if next.is_awaited() || !map.base.gives_way(source.way) { return false }
+    next.is_given_up = true
+    next.is_made = false
+    next.made_ns = std.perf.now_ns()
+    true
 }
 priv fn NextHour.work_texts(mut next: NextHour, source: Source, given: MapGiven) needs { SlotWork } {
     let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world }
@@ -576,13 +590,14 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         return
     }
     if next.known is .Some(_) { lane.known = std.mem.replace(mut next.known, .None) }
+    if next.is_given_up { lane.gives_back(next) }
     if next.is_near {
         lane.is_near_away = false
         if next.is_made { lane.near.push(move next) } else { lane.idle.push(move next) }
         return
     }
     if next.fills {
-        lane.has_come = true
+        lane.has_come = lane.has_come || !next.is_given_up
         if next.slot.pair.hand_on() is .Some(own) { lane.stores.push(own) }
     }
     let took = next.made_ns.saturating_sub(next.asked_ns).to_f64() / 1.0e9
@@ -598,13 +613,24 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
             lane.took = if took < lane.took { (lane.took + took) / 2.0 } else { took.min(lane.took + lane.beat / 4.0) }
         }
     }
-    lane.empty_with = if next.is_made || !next.fills { .None } else { next.asked_with }
-    lane.lacks = !next.is_made || next.is_read
+    lane.empty_with = if next.is_made || !next.fills || next.is_given_up { .None } else { next.asked_with }
+    if !next.is_given_up { lane.lacks = !next.is_made || next.is_read }
     if next.is_sought {
         lane.sought = 0
         if next.is_made { lane.wait.comes(next.made_ns.saturating_sub(next.asked_ns)) }
     }
     if next.is_made { lane.come.push(move next) } else { lane.idle.push(move next) }
+}
+
+/// What was left for a click counts as never asked for: a start of a play, more of the shown hour, and an hour that was thought to be on its way. Behind the click each is asked for again.
+priv fn NextLane.gives_back(mut lane: NextLane, next: NextHour) {
+    if next.is_near {
+        lane.near_for = .None
+        return
+    }
+    // They are asked for one at a time, so this was the last.
+    if next.is_start { lane.starts = lane.starts.saturating_sub(1) }
+    if lane.asked == .Some(next.at) { lane.asked = if lane.come.is_empty() { .None } else { .Some(lane.come[lane.come.len() - 1].at) } }
 }
 
 /// Read the time from the built layer. A prepared hour can still be waiting for raid data.
