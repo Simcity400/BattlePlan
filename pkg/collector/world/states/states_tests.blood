@@ -347,7 +347,7 @@ priv fn realm() -> Realm {
     made.put_32(kind + 0x2c4, game.values.fixed_tokens.FixedToken.NullDefinition.id())
     for i in 0..2u64 {
         made.put_32(kind + KEYS_AT[i * 2], 10)
-        made.put_numbers(kind + KEYS_AT[i * 2 + 1], [11, 11])
+        made.put_numbers(kind + KEYS_AT[i * 2 + 1], if i == 0 { [11u32, 11] } else { [13, 12] })
     }
     made.put_addresses(database + engine.parts.BuildingDatabase.TEMPLATES.offset, [0, kind])
     let values: u64 = 0
@@ -434,10 +434,10 @@ priv fn panel_hour(mut panel: Panel, realm: Realm) -> (u64, u64, bool) needs { s
         (asked.get(), panel.picture.cost().walked, changed)
     }
 }
-/// The provinces' groups of a state: which, how far now and how far at the most.
+/// The provinces' groups of a state: which, how far now and how far at the most, -1 where nobody can say.
 priv fn forts_of(panel: Panel, place: u64) -> Vec<(u64, i32, i32)> {
     let .Some(groups) = panel.rows[place].provincial() else { return [] }
-    [(group.provinces.len(), group.values.entries[0].current, group.values.entries[0].maximum) for group in groups]
+    [if group.values.entries.is_empty() { (group.provinces.len(), -1i32, -1i32) } else { (group.provinces.len(), group.values.entries[0].current, group.values.entries[0].maximum) } for group in groups]
 }
 
 test "two unaligned category addresses cannot share a piece and valid limits return when the pointers recover" {
@@ -507,6 +507,81 @@ test "a country's modifiers are read once for all of its states, and only those 
         assert walked == COUNTRY_STATES / 2 + 1
         assert forts_of(panel, 2) == [(4u64, 7i32, 6i32)] && forts_of(panel, 1) == [(1u64, 6i32, 6i32), (3, 4, 4)]
         assert panel_hour(mut panel, realm) == (0u64, 0u64, false)
+    }
+}
+
+/// The state's own modifiers, which hold for every country: levels by terrain, and one that has nothing to do with buildings. Answers where they lie.
+priv fn put_own(mut realm: Realm, state: u64, levels: i64, other: i64) -> u64 {
+    let entries = realm.made.alloc(0x40)
+    for (at, key, value) in [(0u64, 13u32, levels * 100_000), (1, 30, other)] {
+        realm.made.put_32(entries + at * 16, key)
+        realm.made.put_64(entries + at * 16 + 8, value.to_u64())
+    }
+    realm.made.put_list(realm.states[state] + engine.world.State.BASE_MODIFIERS.offset, entries, 2)
+    entries
+}
+/// Whether each state says what a reader finds who sees it for the first time.
+priv fn says_as_anew(panel: Panel, realm: Realm) -> bool needs { std.sys.Clock } {
+    let anew = Panel.new()
+    let _ = panel_hour(mut anew, realm)
+    for place in 0..COUNTRY_STATES { if forts_of(panel, place) != forts_of(anew, place) { return false } }
+    panel.locals.len() == anew.locals.len()
+}
+priv fn hands_over(mut realm: Realm, state: u64, country: u32) {
+    let provinces = realm.made.long_at(realm.states[state] + engine.world.State.PROVINCES.offset)
+    for i in 0..4u64 { realm.made.put_32(realm.made.long_at(provinces + i * 8) + engine.world.Province.CONTROLLER.offset, country) }
+}
+
+test "a state isn't worked out again when its own modifiers lie elsewhere, and says another number of theirs in that hour" {
+    provide { std.sys.Clock.Live } {
+        let realm = realm()
+        for state in 1..COUNTRY_STATES + 1 { let _ = put_own(mut realm, state, 1, 5) }
+        let panel = Panel.new()
+        let _ = panel_hour(mut panel, realm)
+        assert forts_of(panel, 0) == [(4u64, 5i32, 5i32)] && panel.locals.len() == COUNTRY_STATES
+        assert panel_hour(mut panel, realm) == (0u64, 0u64, false)
+        // Midnight: the lists of all states lie elsewhere, and what they say is the same but for what no building asks for.
+        for state in 1..COUNTRY_STATES + 1 { let _ = put_own(mut realm, state, 1, 6) }
+        let (asked, walked, changed) = panel_hour(mut panel, realm)
+        assert walked == 0 && !changed && asked < COUNTRY_STATES * 200
+        // And another midnight, in which one of them says something else.
+        let lists: Vec<u64> = [put_own(mut realm, state, if state == 3 { 2 } else { 1 }, 6) for state in 1..COUNTRY_STATES + 1]
+        let (_, walked, changed) = panel_hour(mut panel, realm)
+        assert walked == 1 && changed && forts_of(panel, 2) == [(4u64, 6i32, 6i32)] && says_as_anew(panel, realm)
+        // At the same place.
+        realm.made.put_64(lists[4] + 8, 300_000)
+        let (_, walked, _) = panel_hour(mut panel, realm)
+        assert walked == 1 && forts_of(panel, 4) == [(4u64, 7i32, 7i32)]
+        // A list that isn't one costs that state its limits, until it is one again.
+        realm.made.put_32(lists[6] + 16, 3)
+        let _ = panel_hour(mut panel, realm)
+        assert forts_of(panel, 6) == [(4u64, -1i32, -1i32)] && says_as_anew(panel, realm)
+        realm.made.put_32(lists[6] + 16, 30)
+        let _ = panel_hour(mut panel, realm)
+        assert forts_of(panel, 6) == forts_of(panel, 8) && says_as_anew(panel, realm)
+    }
+}
+
+test "a state's own modifiers for a country that it no longer asks for go in the next hour, also when it asks for them again just then" {
+    provide { std.sys.Clock.Live } {
+        let realm = realm()
+        for state in 1..COUNTRY_STATES + 1 { let _ = put_own(mut realm, state, 1, 5) }
+        let panel = Panel.new()
+        for _ in 0..2 { let _ = panel_hour(mut panel, realm) }
+        // Another country takes the first state, and the piece for the one before stays for this hour.
+        hands_over(mut realm, 1, 2)
+        let _ = panel_hour(mut panel, realm)
+        assert panel.locals.len() == COUNTRY_STATES + 1
+        let _ = panel_hour(mut panel, realm)
+        assert panel.locals.len() == COUNTRY_STATES && says_as_anew(panel, realm)
+        // Back again in the very hour in which its old piece goes.
+        hands_over(mut realm, 1, 1)
+        let _ = panel_hour(mut panel, realm)
+        hands_over(mut realm, 1, 2)
+        let _ = panel_hour(mut panel, realm)
+        assert forts_of(panel, 0) == [(4u64, 5i32, 5i32)]
+        for _ in 0..2 { let _ = panel_hour(mut panel, realm) }
+        assert says_as_anew(panel, realm) && panel_hour(mut panel, realm) == (0u64, 0u64, false)
     }
 }
 

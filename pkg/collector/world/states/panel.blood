@@ -5,12 +5,18 @@
 /// **The provinces have pieces of their own** (`engine.world.PanelProvinces`), and these rest on what the hooks tell: a state's are compared only when its number or that of one of its provinces was heard, and one after the other besides (`Picture.vouched`). There are eight lines of 64 bytes to each of 10,000 provinces, and the game changes a handful a day.
 ///
 /// **What states have in common has pieces of its own** (`engine.world.BuildingShares`): the rules, each terrain and category, and each country. A state is read again when it differs itself, or when a country that it rests on comes to other values. A country whose other modifiers move costs its own piece and no state.
+///
+/// **A state's own modifiers have pieces too,** one for each country that it asks them for. At midnight the game puts the lists of some 340 states elsewhere, and in one or two of them a number is another one. So the list is looked at where it lies now, and the state is read again
+/// only when what it says is another thing.
 namespace collector.world.states
 
 struct Panel {
     picture: collector.raw.Picture
     shared: collector.raw.Picture
     grounds: collector.raw.Picture
+    locals: collector.raw.Picture
+    /// A state has stopped asking for some of its own modifiers: their piece goes in the next hour.
+    priv has_spare: bool
     rows: Vec<PanelRow>
     /// By the rows. And by the number of a province, the place of its state.
     priv provinces: Vec<engine.world.PanelProvinces>
@@ -29,17 +35,19 @@ struct PanelRow {
     priv control: Option<engine.world.Control>
     priv read: engine.world.StatePanel
 }
-priv fn PanelRow.new() -> PanelRow { PanelRow { revision: 0, control: .None, read: engine.world.StatePanel { limits: .None, provinces: .None, queues: .None, nations: [] } } }
+priv fn PanelRow.new() -> PanelRow { PanelRow { revision: 0, control: .None, read: engine.world.StatePanel { limits: .None, provinces: .None, queues: .None, nations: [], locals: [] } } }
 
 priv const SHARED: str = "States"
 priv const MISSING_SHARE: u32 = 1
-fn Panel.new() -> Panel { Panel { picture: collector.raw.Picture.new("States"), shared: collector.raw.Picture.new(SHARED), grounds: collector.raw.Picture.vouched("States"), rows: [], provinces: [], homes: Map.new(), heard_at: 0, shares: engine.world.BuildingShares.new(), sources: [], plans: .None, game: 0, revision: 0 } }
-fn Panel.each_picture(mut panel: Panel, visit: (mut collector.raw.Picture) -> ()) { visit(mut panel.shared); visit(mut panel.grounds); visit(mut panel.picture) }
+fn Panel.new() -> Panel { Panel { picture: collector.raw.Picture.new("States"), shared: collector.raw.Picture.new(SHARED), grounds: collector.raw.Picture.vouched("States"), locals: collector.raw.Picture.new("States"), has_spare: false, rows: [], provinces: [], homes: Map.new(), heard_at: 0, shares: engine.world.BuildingShares.new(), sources: [], plans: .None, game: 0, revision: 0 } }
+fn Panel.each_picture(mut panel: Panel, visit: (mut collector.raw.Picture) -> ()) { visit(mut panel.shared); visit(mut panel.grounds); visit(mut panel.locals); visit(mut panel.picture) }
 /// Another world, or a lost frame. The pictures stay in their hour.
 fn Panel.forget(mut panel: Panel) {
     panel.picture.forget()
     panel.shared.forget()
     panel.grounds.forget()
+    panel.locals.forget()
+    panel.has_spare = false
     panel.shares = engine.world.BuildingShares.new()
     panel.rows.clear()
     panel.provinces.clear()
@@ -102,50 +110,95 @@ fn Panel.read(mut panel: Panel, game: u64, plans: Option<engine.world.StateBuild
         panel.game = game
     }
     let rows = std.mem.take(mut panel.rows)
-    let (shares, shared) = (std.mem.replace(mut panel.shares, engine.world.BuildingShares.new()), std.mem.replace(mut panel.shared, collector.raw.Picture.new(SHARED)))
+    let common = Common { shares: std.mem.replace(mut panel.shares, engine.world.BuildingShares.new()), shared: std.mem.replace(mut panel.shared, collector.raw.Picture.new(SHARED)), locals: std.mem.replace(mut panel.locals, collector.raw.Picture.new(SHARED)), has_spare: false }
     let revision = panel.revision + 1
     let changed = false
     if panel.plans is .Some(rules) {
-        let others = renew_shares(mut shared, mut shares, rules, game)
+        let others = common.renew(rules, game)
         if others.any({ share => !(share is .Nation(_)) }) { panel.picture.forget() } else if !others.is_empty() {
             for place in 0..rows.len() { if rows[place].read.nations.any({ raw => others.contains(.Nation(raw)) }) { panel.picture.walk_again(place) } }
         }
+        let asked: Option<Set<u64>> = .None
+        if panel.has_spare {
+            let used: Set<u64> = Set.new()
+            for place in 0..rows.len() { for raw in rows[place].read.locals { used.insert(engine.world.BuildingShare.Local((sources[place].pointer, raw)).key()) } }
+            asked = .Some(move used)
+        }
+        panel.has_spare = false
+        let moved = common.renew_locals(rules, game, asked)
+        if !moved.is_empty() { for place in 0..rows.len() { if moved.contains(sources[place].pointer) { panel.picture.walk_again(place) } } }
     }
     panel.read_provinces()
     let provinces = std.mem.take(mut panel.provinces)
     let others = panel.picture.again { place, mut log =>
-        if read_panel(mut log, game, plans, sources[place].pointer, provinces[place], mut shares, mut shared, mut rows[place], revision) { changed = true }
+        if read_panel(mut log, game, plans, sources[place].pointer, provinces[place], mut common, mut rows[place], revision) { changed = true }
     }
     if others.is_none() {
         for place in 0..sources.len() {
             let _ = panel.picture.piece(place) { mut log =>
-                if read_panel(mut log, game, plans, sources[place].pointer, provinces[place], mut shares, mut shared, mut rows[place], revision) { changed = true }
+                if read_panel(mut log, game, plans, sources[place].pointer, provinces[place], mut common, mut rows[place], revision) { changed = true }
             }
         }
     }
     panel.provinces = move provinces
     panel.rows = move rows
+    let Common { shares, shared, locals, has_spare } = move common
     panel.shares = move shares
     panel.shared = move shared
+    panel.locals = move locals
+    panel.has_spare = has_spare
     if changed { panel.revision = revision }
     changed
 }
 
-/// Brings what the hour before knew of them up to date, and answers which came to something else.
-priv fn renew_shares(mut shared: collector.raw.Picture, mut shares: engine.world.BuildingShares, plans: engine.world.StateBuildingPlans, game: u64) -> Vec<engine.world.BuildingShare> needs { engine.memory.Game } {
+/// What the states rest on besides themselves, with the pieces that it is kept in, while they are read.
+priv struct Common { shares: engine.world.BuildingShares, shared: collector.raw.Picture, locals: collector.raw.Picture, has_spare: bool }
+/// Brings what the hour before knew of what they have in common up to date, and answers which came to something else.
+priv fn Common.renew(mut common: Common, plans: engine.world.StateBuildingPlans, game: u64) -> Vec<engine.world.BuildingShare> needs { engine.memory.Game } {
     let others: Vec<engine.world.BuildingShare> = []
-    let found = shared.again { key, mut log => if note_share(mut log, mut shares, plans, game, engine.world.BuildingShare.of_key(key)) { others.push(engine.world.BuildingShare.of_key(key)) } }
-    if found.is_none() { for share in shares.known() { if ask_share(mut shared, mut shares, plans, game, share) { others.push(share) } } }
+    let shares = std.mem.replace(mut common.shares, engine.world.BuildingShares.new())
+    let found = common.shared.again { key, mut log => if note_share(mut log, mut shares, plans, game, engine.world.BuildingShare.of_key(key)) { others.push(engine.world.BuildingShare.of_key(key)) } }
+    common.shares = move shares
+    if found.is_none() { for share in common.shares.known() { if common.asks(plans, game, share) { others.push(share) } } }
     // Behind other rules none of the others counts.
     if others.contains(.Rules) {
-        shared.forget()
-        shares = engine.world.BuildingShares.new()
+        common.shared.forget()
+        common.locals.forget()
+        common.shares = engine.world.BuildingShares.new()
     }
     others
 }
-priv fn ask_share(mut shared: collector.raw.Picture, mut shares: engine.world.BuildingShares, plans: engine.world.StateBuildingPlans, game: u64, share: engine.world.BuildingShare) -> bool needs { engine.memory.Game } {
+/// The same for the states' own modifiers. Answers the states, by their addresses, of which one is another number. `used`: the keys of those that a state still asks for, when some are left over.
+priv fn Common.renew_locals(mut common: Common, plans: engine.world.StateBuildingPlans, game: u64, used: Option<Set<u64>>) -> Set<u64> needs { engine.memory.Game } {
+    let moved: Set<u64> = Set.new()
+    if used is .Some(keys) {
+        // Nobody asks for these any more, so their piece goes. Should a state want one again in this very hour, it is read.
+        for key in common.shares.known_locals() { if !keys.contains(key) { common.locals.walk_again(key) } }
+        common.shares.keeps_locals(keys)
+    } else {
+        let found: Vec<u64> = []
+        let shares = std.mem.replace(mut common.shares, engine.world.BuildingShares.new())
+        let went = common.locals.again { key, mut log => if note_share(mut log, mut shares, plans, game, engine.world.BuildingShare.of_key(key)) { found.push(key) } }
+        common.shares = move shares
+        if went.is_some() {
+            for key in found { if engine.world.BuildingShare.of_key(key) is .Local((state, _)) { moved.insert(state) } }
+            return moved
+        }
+    }
+    for key in common.shares.known_locals() {
+        let share = engine.world.BuildingShare.of_key(key)
+        if common.asks(plans, game, share) && share is .Local((state, _)) { moved.insert(state) }
+    }
+    moved
+}
+/// One of them, once in an hour. Answers whether it is another one now.
+priv fn Common.asks(mut common: Common, plans: engine.world.StateBuildingPlans, game: u64, share: engine.world.BuildingShare) -> bool needs { engine.memory.Game } {
     let changed = false
-    let _ = shared.piece(share.key()) { mut log => changed = note_share(mut log, mut shares, plans, game, share) }
+    let shares = std.mem.replace(mut common.shares, engine.world.BuildingShares.new())
+    if share is .Local(_) { let _ = common.locals.piece(share.key()) { mut log => changed = note_share(mut log, mut shares, plans, game, share) } } else {
+        let _ = common.shared.piece(share.key()) { mut log => changed = note_share(mut log, mut shares, plans, game, share) }
+    }
+    common.shares = move shares
     changed
 }
 priv fn note_share(mut log: collector.raw.Log, mut shares: engine.world.BuildingShares, plans: engine.world.StateBuildingPlans, game: u64, share: engine.world.BuildingShare) -> bool needs { engine.memory.Game } {
@@ -156,7 +209,7 @@ priv fn note_share(mut log: collector.raw.Log, mut shares: engine.world.Building
     }
 }
 
-priv fn read_panel(mut log: collector.raw.Log, game: u64, plans: Option<engine.world.StateBuildingPlans>, state: u64, provinces: engine.world.PanelProvinces, mut shares: engine.world.BuildingShares, mut shared: collector.raw.Picture, mut row: PanelRow, revision: u64) -> bool needs { engine.memory.Game } {
+priv fn read_panel(mut log: collector.raw.Log, game: u64, plans: Option<engine.world.StateBuildingPlans>, state: u64, provinces: engine.world.PanelProvinces, mut common: Common, mut row: PanelRow, revision: u64) -> bool needs { engine.memory.Game } {
     let next = PanelRow.new()
     next.revision = revision
     loop {
@@ -164,19 +217,20 @@ priv fn read_panel(mut log: collector.raw.Log, game: u64, plans: Option<engine.w
         let is_whole = provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
             next.control = engine.world.State.control(state)
             let has_all = true
-            if plans is .Some(rules) { if shares.panel(rules, game, state, provinces) is .Some(read) { next.read = read } else { has_all = false } }
+            if plans is .Some(rules) { if common.shares.panel(rules, game, state, provinces) is .Some(read) { next.read = read } else { has_all = false } }
             let notes = collector.raw.Noted.taken()
             if has_all { log.add_joined(notes) }
             has_all
         }
         if is_whole { break }
         if plans is .Some(rules) {
-            let missing = shares.lacking()
-            if !missing.is_empty() && missing.all({ share => ask_share(mut shared, mut shares, rules, game, share) }) { continue }
+            let missing = common.shares.lacking()
+            if !missing.is_empty() && missing.all({ share => common.asks(rules, game, share) }) { continue }
         }
         log.fail_tables(MISSING_SHARE)
         break
     }
+    if row.read.locals != next.read.locals { common.has_spare = true }
     if row.revision != 0 && row.control == next.control && row.read == next.read { return false }
     row = move next
     true

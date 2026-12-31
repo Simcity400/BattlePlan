@@ -9,6 +9,8 @@
 /// **What states have in common is read once and not by each of them.** A country's list of modifiers has hundreds of entries, and each province asks it for two keys of each kind of building: read for every state anew that was 1.7 ms a state while the game waited, and
 /// one modifier of a country that moved had all of its states read again. So a state is read without them, says what it lacks, and rests on their values alone.
 ///
+/// **A state's own modifiers stand apart as well,** for each country that it asks them for. The game makes the lists of hundreds of states anew each midnight, with the same numbers at another place, and a state that led to its list itself was worked out again for each of them.
+///
 /// **What a province is stands apart** (`PanelProvinces.read`): its number, terrain, controller and which buildings it has. The game changes none of that without one of its own functions that we hear, and there are 10,000 of them, so whoever keeps it needn't look at it in every hour. What a building has under
 /// construction and how much more it may have nobody tells, and `panel` reads that.
 ///
@@ -45,25 +47,30 @@ pub struct StatePanel {
     pub limits: Option<StateBuildingLimits>
     pub provinces: Option<Vec<ProvinceLimits>>
     pub queues: Option<SlotQueues>
-    /// The countries, by number, on whose values it rests.
+    /// The countries, by number, on whose values it rests, and those for whom it has asked its own modifiers.
     pub nations: Vec<u32>
+    pub locals: Vec<u32>
 }
 
-/// Something that states have in common: the rules of building, a terrain and a category of states by their address, a country by its number.
+/// Something that a state rests on beside itself. In common with others: the rules of building, a terrain and a category of states by their address, a country by its number. And its own modifiers for one country, by the state's address.
 @derive(Copy, Eq)
 pub enum BuildingShare {
     Rules
     Terrain(u64)
     Category(u64)
     Nation(u32)
+    Local((u64, u32))
 }
-/// As the key of a piece: an address is even by 8.
+/// The highest number of a country that a key has room for. The game's list of countries is far shorter.
+priv const LAST_COUNTRY: u32 = 0xffff
+/// As the key of a piece: an address is even by 8, and below 2^47.
 pub fn BuildingShare.key(share: BuildingShare) -> u64 {
     match share {
         .Rules => 0
         .Terrain(address) => address & ~7u64 | 1
         .Category(address) => address & ~7u64 | 2
         .Nation(raw) => raw.to_u64() << 3 | 3
+        .Local((state, raw)) => (state >> 3) << 19 | raw.to_u64() << 3 | 4
     }
 }
 pub fn BuildingShare.of_key(key: u64) -> BuildingShare {
@@ -71,7 +78,8 @@ pub fn BuildingShare.of_key(key: u64) -> BuildingShare {
         0 => .Rules
         1 => .Terrain(key & ~7u64)
         2 => .Category(key & ~7u64)
-        _ => .Nation((key >> 3).to_u32())
+        3 => .Nation((key >> 3).to_u32())
+        _ => .Local(((key >> 19) << 3, (key >> 3 & LAST_COUNTRY.to_u64()).to_u32()))
     }
 }
 
@@ -92,8 +100,9 @@ priv struct PanelRules {
     /// By the provincial plans.
     national: Vec<LevelKeys>
     local: Vec<LevelKeys>
-    /// The national keys that anybody asks for, rising.
+    /// The national keys that anybody asks for, rising, and those of a state's own.
     national_keys: Vec<u32>
+    local_keys: Vec<u32>
     /// Of every key that is asked for, rising, what makes the game's value of it. `.None` inside: it can't be read.
     flags: Vec<(u32, Option<Option<u32>>)>
 }
@@ -104,6 +113,9 @@ priv struct PanelTerrain { is_sound: bool, index: Option<i32>, limits: Vec<Optio
 priv struct PanelCategory { limits: Vec<Option<i32>> }
 @derive(Eq)
 priv struct PanelNation { is_sound: bool, technologies: Vec<Option<i32>>, values: Vec<Option<i64>> }
+/// By `PanelRules.local_keys`. `.None`: the list can't be read.
+@derive(Eq)
+priv struct PanelLocal { key: u64, values: Option<Vec<Option<i64>>> }
 
 pub struct BuildingShares {
     priv rules: Option<PanelRules>
@@ -114,12 +126,14 @@ pub struct BuildingShares {
     priv categories: Vec<PanelCategory>
     priv nation_places: Map<u32, u32>
     priv nations: Vec<PanelNation>
+    priv local_places: Map<u64, u32>
+    priv locals: Vec<PanelLocal>
     priv lacking: Vec<BuildingShare>
 }
 pub fn BuildingShares.new() -> BuildingShares {
-    BuildingShares { rules: .None, kinds: Map.new(), terrain_places: Map.new(), terrains: [], category_places: Map.new(), categories: [], nation_places: Map.new(), nations: [], lacking: [] }
+    BuildingShares { rules: .None, kinds: Map.new(), terrain_places: Map.new(), terrains: [], category_places: Map.new(), categories: [], nation_places: Map.new(), nations: [], local_places: Map.new(), locals: [], lacking: [] }
 }
-/// All that was read, the rules first.
+/// All that states have in common and that was read, the rules first.
 pub fn BuildingShares.known(shares: BuildingShares) -> Vec<BuildingShare> {
     let all: Vec<BuildingShare> = []
     if shares.rules.is_some() { all.push(.Rules) }
@@ -127,6 +141,14 @@ pub fn BuildingShares.known(shares: BuildingShares) -> Vec<BuildingShare> {
     for address in shares.category_places.keys_view().to_vec() { all.push(.Category(address)) }
     for raw in shares.nation_places.keys_view().to_vec() { all.push(.Nation(raw)) }
     all
+}
+/// The keys of the states' own modifiers that were read.
+pub fn BuildingShares.known_locals(shares: BuildingShares) -> Vec<u64> { [one.key for one in shares.locals] }
+/// Forgets the states' own modifiers but for these.
+pub fn BuildingShares.keeps_locals(mut shares: BuildingShares, used: Set<u64>) {
+    shares.locals.retain({ one => used.contains(one.key) })
+    shares.local_places.clear()
+    for i in 0..shares.locals.len() { shares.local_places.insert(shares.locals[i].key, i.to_u32()) }
 }
 /// What the last `panel` could not go on without.
 pub fn BuildingShares.lacking(mut shares: BuildingShares) -> Vec<BuildingShare> { std.mem.take(mut shares.lacking) }
@@ -177,6 +199,17 @@ pub fn BuildingShares.read(mut shares: BuildingShares, plans: StateBuildingPlans
             shares.nations.push(move now)
             true
         }
+        .Local((state, raw)) => {
+            let now = PanelLocal { key: share.key(), values: shares.read_local(game, state, raw) }
+            if shares.local_places.lookup(now.key) is .Some(place) {
+                if shares.locals[place.to_u64()] == now { return false }
+                shares.locals[place.to_u64()] = move now
+                return true
+            }
+            shares.local_places.insert(now.key, shares.locals.len().to_u32())
+            shares.locals.push(move now)
+            true
+        }
     }
 }
 priv fn StateBuildingPlans.each(plans: StateBuildingPlans) -> Vec<InfrastructurePlan> {
@@ -224,7 +257,7 @@ priv fn LevelKeys.push_to(keys: LevelKeys, mut to: Vec<u32>) {
     if keys.by_terrain is .Some(listed) { for key in listed { if key != 0 { to.push(key) } } }
 }
 priv fn read_rules(plans: StateBuildingPlans, game: u64) -> PanelRules needs { engine.memory.Game } {
-    let rules = PanelRules { fort: (try largest_fort(game)).ok(), largest_shared: global_i32(MAXIMUM_SHARED_SLOTS), pair: .None, kinds: [], ordinals: [], national: [], local: [], national_keys: [], flags: [] }
+    let rules = PanelRules { fort: (try largest_fort(game)).ok(), largest_shared: global_i32(MAXIMUM_SHARED_SLOTS), pair: .None, kinds: [], ordinals: [], national: [], local: [], national_keys: [], local_keys: [], flags: [] }
     if engine.memory.read<u64>(plans.database.wrapping_add(CONVERSION_FROM)) is .Some(one) && engine.memory.read<u64>(plans.database.wrapping_add(CONVERSION_TO)) is .Some(other) { rules.pair = .Some([one, other]) }
     if (try kinds_of(plans, mut rules)).is_err() {
         rules.kinds.clear()
@@ -248,6 +281,9 @@ priv fn read_rules(plans: StateBuildingPlans, game: u64) -> PanelRules needs { e
     }
     rules.national_keys.sort()
     rules.national_keys.dedup()
+    keys.sort()
+    keys.dedup()
+    rules.local_keys = keys.clone()
     for key in rules.national_keys { keys.push(key) }
     keys.sort()
     keys.dedup()
@@ -418,9 +454,9 @@ priv struct PanelState {
     members: Vec<PanelMember>
     /// By the members.
     places: Vec<PanelPlace>
-    /// Its own modifiers for a country, once somebody has asked. `.None`: they can't be read.
-    locals: Vec<(u32, Option<Vec<(u32, i64)>>)>
     nations: Vec<u32>
+    /// For whom somebody has asked its own modifiers.
+    locals: Vec<u32>
 }
 
 /// Reads a state. `.None` when it lacks something that states have in common: whoever asks reads that and asks again.
@@ -438,7 +474,7 @@ pub fn BuildingShares.panel(mut shares: BuildingShares, plans: StateBuildingPlan
         category: engine.memory.read<u64>(state.wrapping_add(State.CATEGORY.offset))
         has_country: (country ?? 0) > 0
         place: shares.place_at(lists_at(engine.memory.List.read(status.wrapping_add(ProvinceBuildings.BUILDING_INDICES.offset), 4), engine.memory.List.read(status.wrapping_add(ProvinceBuildings.BUILDINGS.offset), 8)))
-        members: [], places: [], locals: [], nations: []
+        members: [], places: [], nations: [], locals: []
     }
     let has_members = true
     if !plans.provinces.is_empty() || plans.has_group() {
@@ -458,7 +494,7 @@ pub fn BuildingShares.panel(mut shares: BuildingShares, plans: StateBuildingPlan
     if plans.provinces.is_empty() { in_provinces = .Some([]) } else if has_members { in_provinces = shares.of_provinces(mut own, plans) }
     let queues = shares.queues(own)
     if !shares.lacking.is_empty() { return .None }
-    .Some(StatePanel { limits: move limits, provinces: move in_provinces, queues: move queues, nations: std.mem.take(mut own.nations) })
+    .Some(StatePanel { limits: move limits, provinces: move in_provinces, queues: move queues, nations: std.mem.take(mut own.nations), locals: std.mem.take(mut own.locals) })
 }
 /// Whether any kind counts what the whole state has of its group.
 priv fn StateBuildingPlans.has_group(plans: StateBuildingPlans) -> bool needs { exe.sites.Sites } {
@@ -567,22 +603,34 @@ priv fn BuildingShares.national(mut shares: BuildingShares, mut own: PanelState,
     if at == rules.national_keys.len() || rules.national_keys[at] != key || at >= shares.nations[place].values.len() { return .None }
     shares.nations[place].values[at]
 }
-priv fn BuildingShares.local(shares: BuildingShares, mut own: PanelState, raw: u32, key: u32) -> Option<i64> needs { engine.memory.Game } {
-    if key == 0 { return .None }
-    let place = own.locals.len()
-    for i in 0..own.locals.len() { if own.locals[i].0 == raw { place = i } }
-    if place == own.locals.len() { own.locals.push((raw, (try local_entries(own.game, own.state, raw)).ok())) }
-    let .Some(entries) = own.locals[place].1 else { return .None }
-    let at = lower_bound(entries.len()) { i => entries[i].0 < key }
-    if at == entries.len() || entries[at].0 != key { return .Some(0) }
+/// One of the state's own. The state rests on all of them for this country from here on.
+priv fn BuildingShares.local(mut shares: BuildingShares, mut own: PanelState, raw: u32, key: u32) -> Option<i64> {
+    if key == 0 || raw > LAST_COUNTRY { return .None }
+    let share: BuildingShare = .Local((own.state, raw))
+    let .Some(place) = shares.local_places.lookup(share.key()) else {
+        shares.lacks(share)
+        return .None
+    }
+    if !own.locals.contains(raw) { own.locals.push(raw) }
     let .Some(rules) = shares.rules else { return .None }
-    rules.applied(key, entries[at].1)
+    let at = lower_bound(rules.local_keys.len()) { i => rules.local_keys[i] < key }
+    if at == rules.local_keys.len() || rules.local_keys[at] != key { return .None }
+    let .Some(values) = shares.locals[place.to_u64()].values else { return .None }
+    values[at]
 }
-priv fn local_entries(game: u64, state: u64, raw: u32) -> Vec<(u32, i64)> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let entries: Vec<(u32, i64)> = []
-    ModifierAccumulator.entries_at(State.country_modifier_accumulator(game, state, raw)?) { key, value => entries.push((key, value)) }?
-    entries
+/// What isn't in the list is 0.
+priv fn BuildingShares.read_local(shares: BuildingShares, game: u64, state: u64, raw: u32) -> Option<Vec<Option<i64>>> needs { engine.memory.Game } {
+    let .Some(rules) = shares.rules else { return .None }
+    let values: Vec<Option<i64>> = Vec.filled(rules.local_keys.len(), .Some(0i64))
+    let next: u64 = 0
+    // Both rise.
+    let read = try local_entries(game, state, raw) { key, value =>
+        while next < rules.local_keys.len() && rules.local_keys[next] < key { next += 1 }
+        if next < rules.local_keys.len() && rules.local_keys[next] == key { values[next] = rules.applied(key, value) }
+    }
+    if read.is_ok() { .Some(move values) } else { .None }
 }
+priv fn local_entries(game: u64, state: u64, raw: u32, visit: (u32, i64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { ModifierAccumulator.entries_at(State.country_modifier_accumulator(game, state, raw)?, visit)? }
 /// The game floors each fixed-point modifier before adding it, including negative fractions. Both terrain key arrays use the terrain database index.
 priv fn whole_levels(first: i64, second: i64) -> i32 { game.number.div_euclid(first, 100_000).to_i32().wrapping_add(game.number.div_euclid(second, 100_000).to_i32()) }
 /// The key for everywhere and the one of this terrain.
