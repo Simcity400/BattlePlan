@@ -114,6 +114,8 @@ linear struct Maps {
     needs_draw: bool = false
     /// Whether the map has gone to this turn's hour, and is still to be heard.
     has_gone: bool = false
+    /// Whether the rows of a window that was clicked in this turn stand in its picture. For whoever measures.
+    has_its_rows: bool = false
     /// When an agent asked for the map's report last.
     told_at: f64 = -1000.0
     drawn_at: f64 = -1000.0
@@ -861,10 +863,12 @@ fn App.map_time(a: App, own: MapBox, on: record.file.Recording, line: record.hou
 fn App.take_map_answers(mut a: App, still: MapStill) needs { Drawing } {
     let (.Some(signs), .Some(lent)) = (still.signs, still.lent) else { return }
     while move signs.opened.try_recv() is .Ok(opened) { a.take_live(signs.load, move opened, lent.given.world) }
-    while move signs.done.try_recv() is .Ok(done) {
-        let given = still.given_for(a.own.maps.key_of_job(done.ticket))
-        if given is .Some(own) { a.take_from_lane(own.0, move done) } else { a.take_from_lane(lent.given, move done) }
-    }
+    while move signs.done.try_recv() is .Ok(done) { a.take_for_its_map(still, lent.given, move done) }
+}
+/// `given`: of the map that most answers are for.
+priv fn App.take_for_its_map(mut a: App, still: MapStill, given: map.view.MapGiven, move done: map.input.MapDone) needs { Drawing } {
+    let its = still.given_for(a.own.maps.key_of_job(done.ticket))
+    if its is .Some(own) { a.take_from_lane(own.0, move done) } else { a.take_from_lane(given, move done) }
 }
 priv fn App.take_from_lane(mut a: App, given: map.view.MapGiven, move done: map.input.MapDone) needs { Drawing } {
     a.clock.is_due = true
@@ -1101,6 +1105,7 @@ priv fn App.own_map_first(mut a: App, still: MapStill) needs { Drawing } {
     }
     a.own.maps.needs_draw = false
     a.own.maps.has_gone = false
+    a.own.maps.has_its_rows = false
     a.own.maps.next = .None
     a.follow_map_ring()
     if a.own.maps.wanted.is_empty() || a.own.screen.is_empty() { return a.quieten() }
@@ -1448,12 +1453,35 @@ fn battle_answer(turned: map.input.BattleTurned, warnings: [str]) -> app.details
 
 /// The second half of the picture, with counters, windows and cards over the ground, and what the app writes over all of it.
 fn App.map_second(mut a: App, still: MapStill) needs { Drawing } {
+    a.wait_for_rows(still)
     a.lay_out_map(still)
     a.maps_beside_second(still)
     // Behind the drawing, for that moves the figures, and what they sound like is heard with the picture that shows it.
     if a.own.maps.has_gone && still.lent is .Some(lent) { a.let_map_sound(lent.given) }
     a.own.maps.has_gone = false
     a.write_over_map()
+}
+/// Whoever clicks sees the window in the picture that answers the click. Its rows were asked for in `own_map_first`; behind all else that this turn has to do the picture waits for them, no longer than a sixtieth of a second from its
+/// begin on. This thread sleeps meanwhile. What takes longer comes with a later picture, and none of those waits.
+priv fn App.wait_for_rows(mut a: App, still: MapStill) needs { Drawing } {
+    if !a.own.maps.needs_draw || a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }
+    let is_due = a.own.maps.live[0].is_rows_due()
+    if is_due { a.take_rows(still) }
+    if !a.own.maps.live.is_empty() { a.own.maps.live[0].ends_rows_wait() }
+}
+priv fn App.take_rows(mut a: App, still: MapStill) needs { Drawing } {
+    let (.Some(signs), .Some(lent), .Some(source), .Some(own)) = (still.signs, still.lent, still.source, a.map_box()) else { return }
+    while a.own.maps.live[0].awaits_rows() {
+        let left = a.own.maps.live[0].rows_room(a.clock.begun)
+        if left == 0 { return }
+        let answer = signs.done.recv_timeout(left)
+        let .Ok(done) = move answer else { return }
+        a.take_for_its_map(still, lent.given, move done)
+        if a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }
+    }
+    let (now, _) = a.map_time(own, source.on, source.line)
+    a.own.maps.live[0].go_with_rows(lent.given, source, now)
+    a.own.maps.has_its_rows = true
 }
 priv fn App.lay_out_map(mut a: App, still: MapStill) needs { Drawing } {
     if !a.own.maps.needs_draw || a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }
