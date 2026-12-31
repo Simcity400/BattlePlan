@@ -561,7 +561,7 @@ priv fn BattleWindows.fill_ships(mut windows: BattleWindows, slot: u64, side: u6
         windows.members.clear()
         let counter = all.counters[counters.from.to_u64() + at]
         for member in counter.from..counter.to { windows.members.push(member) }
-        let number = windows.flotillas.add_in_port(all.ships, windows.members, ask.made, ask.now.world)
+        let number = windows.flotillas.add_in_port(all.ships, windows.members, ask.made.relations, ask.now.world.basis().names.equipment)
         if windows.slots[slot].ships[side].len() == at {
             let tile = navy.tile(true)
             if !windows.slots[slot].ships_gap.is_empty() { tile.doubt(windows.slots[slot].ships_gap) }

@@ -287,7 +287,7 @@ priv fn MissionWindows.group(mut windows: MissionWindows, all: map.layers.counte
                 .Ok(span) => for force in span.from..span.to {
                     windows.members.clear()
                     windows.members.push(force)
-                    windows.items.push(windows.flotillas.add_in_port(all.areas.ships, windows.members, ask.made, ask.now.world))
+                    windows.items.push(windows.flotillas.add_in_port(all.areas.ships, windows.members, ask.made.relations, ask.now.world.basis().names.equipment))
                 }
                 .Err(_) => {}
             }
@@ -307,7 +307,7 @@ priv fn MissionWindows.group_ours(mut windows: MissionWindows, status: AreaStatu
     for end in windows.ends {
         windows.members.clear()
         for place in start..end.to_u64() { windows.members.push(windows.order[place]) }
-        windows.items.push(windows.flotillas.add_in_port(areas.ships, windows.members, ask.made, ask.now.world))
+        windows.items.push(windows.flotillas.add_in_port(areas.ships, windows.members, ask.made.relations, ask.now.world.basis().names.equipment))
         start = end.to_u64()
     }
     ""
