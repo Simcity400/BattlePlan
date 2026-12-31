@@ -202,6 +202,11 @@ fn Instance.place(instance: Instance, window: Window, spot: Spot) -> u64 {
     assert instance.number == window.number && spot.window == window.number
     spot.at.to_u64()
 }
+/// A visible text box's complete text, before fitting it to the box.
+pub fn Instance.full_text(instance: Instance, window: Window, spot: Spot) -> Option<view str> from { instance, window } {
+    if instance.nodes[instance.place(window, spot)].text_view() is .Some(words) { return .Some(words) }
+    window.element(spot).text_view()
+}
 /// Something changed that the next layout shows.
 priv fn Instance.wrote(mut instance: Instance) {
     instance.written = true
@@ -215,6 +220,11 @@ priv fn Instance.wrote_same(mut instance: Instance) { if instance.laid.runs_on {
 pub fn Instance.viewport(instance: Instance) -> [i32; 2] { instance.viewport }
 /// Whether the window itself is shown.
 pub fn Instance.drawn(instance: Instance) -> bool { instance.nodes[0].shown.visible }
+/// A child that is itself visible still disappears when a parent is hidden.
+pub fn Instance.shows(instance: Instance, window: Window, spot: Spot) -> bool {
+    let at = instance.place(window, spot)
+    instance.nodes[at].shown.visible && instance.reaches(window, at)
+}
 pub fn Instance.opacity(instance: Instance) -> f32 { if instance.nodes[0].window == NOTHING { 1.0 } else { instance.windows[instance.nodes[0].window.to_u64()].opacity } }
 pub fn Instance.position(instance: Instance) -> [i32; 2] { if instance.nodes[0].window == NOTHING { [0, 0] } else { instance.windows[instance.nodes[0].window.to_u64()].position } }
 /// Where the window comes to rest.

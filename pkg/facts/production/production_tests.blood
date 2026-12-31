@@ -150,7 +150,7 @@ test "a country that was known lacks its repairs only from the hour on in which 
     let found = RepairsFound.nothing()
     // Nobody holds a slot for it: a country of a civil war that is over.
     assert entry.repairer_at(found, 4, 50).gap is .None
-    found.absent = [FoundRepairer { country: 4, hour: 20 }]
+    found.absent = [AbsentRate { country: 4, first: 20, last: 50 }]
     assert entry.repairer_at(found, 4, 19).gap is .None && entry.repairer_at(found, 4, 20).gap == .Some(SPENDING_NOT_RECORDED)
     // One that the run saw before that lacks nothing, and neither does one that nobody knew.
     found.seen = [FoundRepairer { country: 4, hour: 10 }]

@@ -391,6 +391,18 @@ fn App.ask_mods(mut a: App) needs { Drawing } {
 }
 /// Each campaign worker receives only work for the history it holds.
 priv fn App.send_window_jobs(mut a: App) needs { wgpu.Gpu } {
+    if !a.own.line.is_empty() && a.own.line[0].has_panels() {
+        let mix = a.panel_mix(1.0)
+        a.own.line[0].panel_volumes(mix)
+    }
+    for sound in move a.own.windows.take_sounds() {
+        if a.own.line.is_empty() || a.state.settings().value().map.muted { continue }
+        let of = if sound.shown.other.is_some() { sound.shown.other } else { a.state.campaigns().shown_role() }
+        let .Some(role) = of else { continue }
+        if sound.shown.matches(a.state.campaigns().shown_in(role)) {
+            a.ask_keeper(role, .PanelSounds { hour: sound.hour, taps: move sound.taps })
+        }
+    }
     let shows_hidden = a.state.settings().value().show_hidden
     a.own.windows.lend_card(a.own.is_card_lent)
     a.own.windows.know_files(a.own.maps.installation, a.own.maps.lends_files)

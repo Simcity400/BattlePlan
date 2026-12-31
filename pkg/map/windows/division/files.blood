@@ -4,12 +4,14 @@ namespace map.windows.division
 /// The lists that divisions take their names from. A file that can't be read costs its lists. The rest stands in
 /// `map.windows.equipment.DesignFiles`.
 pub struct DivisionFiles {
+    abilities: Result<content.units.abilities.AbilitySprites, str>
     groups: Vec<NameGroup>
+    examples: content.texts.division_names.Database
     /// Files that can't be read as lists, and lists of another file than the campaign's, each with how many lists stand before it.
     broken: Vec<(u64, str)>
     /// Why the lists end before the last file.
     groups_gap: Option<str>
-    /// What the list of a division is called (`map.windows.equipment.names_in`).
+    /// What the menu calls each group in the recording's stack.
     called: Map<str, str>
 }
 /// A list of names, as its file has it: which countries may take it, and what must be true for them.
@@ -20,12 +22,17 @@ struct NameGroup {
     is_for_some: bool
     tags: Vec<str>
     rule: Vec<content.parser.Item>
+    linked: Vec<str> = []
 }
 priv const NAMES: str = "common/units/names_divisions"
 
 /// Once a campaign, beside the pictures: some dozen small files, milliseconds (my guess). Never in a frame.
-pub fn DivisionFiles.read(layers: content.layers.Layers) -> DivisionFiles needs { content.Reading } {
-    let files = DivisionFiles { groups: [], broken: [], groups_gap: .None, called: map.windows.equipment.names_in(layers, NAMES) }
+pub fn DivisionFiles.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> DivisionFiles needs { content.Reading } {
+    let abilities: Result<content.units.abilities.AbilitySprites, str> = match (try content.units.abilities.read(layers, names)) {
+        .Ok(own) => .Ok(own)
+        .Err(failure) => .Err(failure.why.clone())
+    }
+    let files = DivisionFiles { abilities, groups: [], broken: [], groups_gap: .None, called: Map.new(), examples: content.texts.division_names.Database.new() }
     if (try files.add_groups(layers)) is .Err(failure) { files.groups_gap = .Some(failure.why.clone()) }
     files
 }
@@ -36,7 +43,20 @@ priv fn DivisionFiles.add_groups(mut files: DivisionFiles, layers: content.layer
         let parsed = try content.parser.parse(bytes)
         match parsed {
             // A list that another file gives today is not offered, and the menu says why.
-            .Ok(document) => for item in document.items { if group_of_item(item) is .Some(group) { if (try doubts.key(group.key)) is .Err(refused) { files.broken.push((files.groups.len(), "Name group ${group.key}: ${refused.why}")) } else { files.groups.push(group) } } }
+            .Ok(document) => for item in document.items {
+                let .Some(group) = group_of_item(item) else { continue }
+                let key = std.text.ascii_lower_str(group.key)
+                if (try doubts.key(group.key)) is .Err(refused) {
+                    files.broken.push((files.groups.len(), "Name group ${group.key}: ${refused.why}"))
+                    files.called.insert(key, content.texts.localisation.WITHHELD_TEXT.clone())
+                    continue
+                }
+                if group.name is .Some(name) && !files.called.contains(key) { files.called.insert(key, name.clone()) }
+                if item.value.items() is .Some(fields) {
+                    for note in files.examples.add_list(group.key, fields) { files.broken.push((files.groups.len(), note.text.clone())) }
+                }
+                files.groups.push(group)
+            }
             .Err(failure) => files.broken.push((files.groups.len(), "Name group file ${std.text.from_utf8_lossy(path)}: ${failure.why}"))
         }
     }
@@ -51,7 +71,16 @@ fn group_of_item(item: content.parser.Item) -> Option<NameGroup> {
         for tag in tags { if tag.value.read_string() is .Some(word) { group.tags.push(std.text.from_utf8_lossy(word)) } }
     }
     if field_of(fields, "can_use") is .Some(value) && value.items() is .Some(rule) { group.rule = rule.to_vec() }
-    if field_of(fields, "name") is .Some(value) && value.read_string() is .Some(word) { group.name = (try std.text.from_utf8_slice(word)).ok() }
+    if field_of(fields, "link_numbering_with") is .Some(value) && value.items() is .Some(groups) {
+        for other in groups { if other.value.read_string() is .Some(name) { group.linked.push(std.text.ascii_lower_str(std.text.from_utf8_lossy(name))) } }
+    }
+    for field in fields {
+        if !field.keyword_is("name") { continue }
+        if field.value.read_string() is .Some(word) && (try std.text.from_utf8_slice(word)) is .Ok(name) && !name.is_empty() {
+            group.name = .Some(name)
+            break
+        }
+    }
     .Some(group)
 }
 /// The first field of a name.

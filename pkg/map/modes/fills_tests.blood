@@ -138,3 +138,22 @@ priv fn spirv_entries(words: [u8]) -> u64 {
 test "precompiled map fill shaders are intact SPIR-V modules with their entry points" {
     assert spirv_entries(FILL_SPV) == 7 && spirv_entries(STRIPES_SPV) == 1 && spirv_entries(BANDS_SPV) == 1
 }
+
+test "the ground of cells that are filled anew holds each of them with a cell around it, across the edge of the map too" {
+    // 130 cells by 5.
+    let grid = Grid { width: 2080, height: 80, columns: 130, rows: 5, pixels: [], boxes: [] }
+    for cells in [[(3u32, 1u32)].to_vec(), [(63, 0), (64, 0), (65, 0)].to_vec(), [(0, 2)].to_vec(), [(129, 4), (5, 4), (7, 4)].to_vec(), []] {
+        let (marks, ground) = (CellMarks.of(grid), map.ground.Changes {})
+        for (column, row) in cells { marks.around(CellBox { left: column, top: row, right: column, bottom: row }, 0) }
+        marks.put_ground(grid, mut ground)
+        assert ground.is_empty() == cells.is_empty()
+        for (column, row) in cells {
+            // What lies up to a cell beside it, on the other side of the map where that is beside it.
+            for beside in [-15.0f32, 0.5f32, 31.0f32] { for up in [-15.0f32, 0.5f32, 31.0f32] {
+                let x = (column.to_f32() * 16.0f32 + beside + 2080.0f32) % 2080.0f32
+                assert ground.holds(x, 80.0f32 - row.to_f32() * 16.0f32 - 16.0f32 + up)
+            } }
+        }
+        if cells.len() == 3 && cells[0].0 == 63 { assert !ground.holds(900.0f32, 70.0f32) && !ground.holds(1040.0f32, 40.0f32) }
+    }
+}

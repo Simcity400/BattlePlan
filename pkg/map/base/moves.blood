@@ -25,10 +25,16 @@ pub struct Moves {
 pub const NEVER_MOVES: Moves = Moves { with_fog: .Still, without_fog: .Still, pixel: .Still }
 
 priv const FOG_OPACITY: u32 = 240
-priv const FOG_FADE: u32 = 300
+/// How strongly the fog of war shows at the height of the camera.
+pub const FOG_FADE: u32 = 300
 
 /// Where the frame constants hold the time.
-priv const TIMES: [u32; 2] = [236, 244]
+pub const TIMES: [u32; 2] = [236, 244]
+/// Where they hold the hour of the day with the way to the sun, and how strongly day and night show.
+pub const DAY: [u32; 4] = [256, 260, 264, 268]
+pub const DAY_STRENGTH: u32 = 252
+/// And how far the snow has faded over.
+pub const SNOW_FADE: u32 = 248
 
 /// Whether a stage may leave a pixel out or move it in depth.
 priv fn changes_coverage(words: [u8]) -> bool {
@@ -80,6 +86,30 @@ priv fn follows(compiled: shade.Compiled, stage: shade.Stage, times: Vec<shade.W
     // With nothing taken for zero, the time that a stage reads counts as shown.
     if zeros.is_empty() && channel is .None { return true }
     compiled.half(stage).follows(times, zeros, channel)
+}
+
+/// Whether nothing moves with the clock while `styles`, as in `moves_of`, pulses nowhere, and with `is_faded` while the fog of war is faded out too. How strong the fog is besides counts as anything: only the fade is known to be nothing there.
+pub fn rests(compiled: shade.Compiled, styles: Option<u32>, is_faded: bool) -> bool {
+    for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        let slot = if stage == .Vertex { vertex_slot(0) } else { pixel_slot(0) }
+        let times = [shade.Word { binding: slot, offset: at } for at in TIMES if reads_byte(compiled, stage, slot, at)]
+        if times.is_empty() { continue }
+        let zeros: Vec<shade.Word> = if is_faded && reads_byte(compiled, stage, slot, FOG_FADE) { [shade.Word { binding: slot, offset: FOG_FADE }] } else { [] }
+        let channel: Option<shade.Word> = .None
+        if styles is .Some(register) { if std.slice.any(compiled.half(stage).facts.textures, { texture => texture.binding == pixel_slot(register) }) { channel = .Some(shade.Word { binding: pixel_slot(register), offset: 2 }) } }
+        if follows(compiled, stage, times, zeros, channel) { return false }
+    }
+    true
+}
+
+/// Whether the hour of the day and the sun show in no colour while day and night are switched off.
+pub fn ignores_day(compiled: shade.Compiled) -> bool {
+    for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        let slot = if stage == .Vertex { vertex_slot(0) } else { pixel_slot(0) }
+        let times = [shade.Word { binding: slot, offset: at } for at in DAY if reads_byte(compiled, stage, slot, at)]
+        if !times.is_empty() && follows(compiled, stage, times, [shade.Word { binding: slot, offset: DAY_STRENGTH }], .None) { return false }
+    }
+    true
 }
 
 /// Whether a stage reads this byte of a block.

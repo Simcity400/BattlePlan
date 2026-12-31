@@ -1,0 +1,35 @@
+/// The order in which the game offers groups of names, for divisions and for ships.
+namespace map.windows.host
+
+/// The database has 511 chains. A new name goes to the head of the chain for its case-folded key.
+@derive(Copy)
+pub struct NameGroupChoice { at: u64, bucket: u32, permanent: bool, available: bool }
+
+/// `at`: its place in the files. `rule`: what a country has to fulfil, which `available` answers.
+pub fn NameGroupChoice.of(key: str, rule: [content.parser.Item], at: u64, available: bool) -> NameGroupChoice {
+    let bucket = content.parser.folded_hash(std.bytes.of_str(key)) % 511
+    // A single successful always condition also makes a group permanent.
+    NameGroupChoice { at, bucket, permanent: rule.is_empty() || available && rule.len() == 1 && rule[0].keyword_is("always"), available }
+}
+
+/// The game visits chains in order. It takes permanent groups from the back and tests the others from the front. Both replace a removed
+/// entry with the last one still in the list.
+pub fn available_name_groups(mut groups: Vec<NameGroupChoice>) -> Vec<u64> {
+    groups.sort_by { a, b => a.bucket.cmp(b.bucket).then(b.at.cmp(a.at)) }
+    let shown: Vec<u64> = []
+    let at = groups.len()
+    while at > 0 {
+        at -= 1
+        if groups[at].permanent {
+            shown.push(groups[at].at)
+            let _ = try groups.swap_remove(at)
+        }
+    }
+    while at < groups.len() {
+        if groups[at].available {
+            shown.push(groups[at].at)
+            let _ = try groups.swap_remove(at)
+        } else { at += 1 }
+    }
+    shown
+}

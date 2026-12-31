@@ -201,6 +201,11 @@ test "what a view draws into" {
     // Samples, depth, scene, ground, sea bed with depth, shadow twice with depth, light, glow three times, two reductions and two of one texel.
     assert four.bytes() == pixels * (4 * 8 + 4 * 5 + 8 + 4 + 9 + 13) + light + 856 * 480 * 24 + 428 * 240 * 4 + 4
     assert plain.bytes() == 856 * 480 * (5 + 8) + pixels * (4 + 9 + 13) + light + 428 * 240 * 24 + 214 * 120 * 4 + 4
+    // Land that stands is copied to where the scene is drawn, so both have one size, format and number of samples.
+    for shape in [four, plain] {
+        assert Canvas.KeptLand.size(shape) == Canvas.Scene.size(shape) && Canvas.KeptLand.format() == Canvas.Samples.format() && Canvas.KeptLand.samples(shape) == shape.quality.samples
+        assert Canvas.KeptDepth.size(shape) == Canvas.Depth.size(shape) && Canvas.KeptDepth.format() == Canvas.Depth.format() && Canvas.KeptDepth.samples(shape) == Canvas.Depth.samples(shape)
+    }
     four.check(8192)?
     assert (try four.check(1000)) is .Err(refused) && refused.why == "render dimensions 1712x960 must be nonzero and no larger than the GPU limit 1000"
     let (dot, dot_of_four) = (ViewShape { size: [1, 1], ..plain }, ViewShape { size: [1, 1], ..four })
@@ -286,4 +291,17 @@ test "arriving raid offers change the scripts stamp even without a new trigger w
     assert after_offers != initial
     held.version += 1
     assert scripts_stamp(held) != after_offers
+}
+
+test "day and night are gone a little over a second after they are switched off, also while the year goes on with every picture" {
+    let glide = LightGlide {}
+    let _ = glide.go(0, DayNight.at(0), 0.0, 1.0)
+    let ends: Option<u64> = .None
+    for picture in 1u64..200 {
+        let hour = (picture * 24).to_i32()
+        let light = glide.go(hour, DayNight.at(hour).with_cycle(false), picture.to_f64() / 60.0, 1.0 / 1440.0)
+        if ends is .Some(_) { assert light.strength == 0.0f32 } else if light.strength == 0.0f32 { ends = .Some(picture) }
+        if picture == 60 { assert light.strength > 0.0f32 }
+    }
+    assert ends is .Some(own) && own > 60 && own < 90
 }

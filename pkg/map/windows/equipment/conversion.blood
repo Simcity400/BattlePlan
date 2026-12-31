@@ -46,12 +46,15 @@ priv fn Site.is_valid(site: Site, row: record.tables.domains.economy.VariantDefi
     site.database.validate_more(equipment, assignments, mut kept_.allowances)?.problems.is_empty()
 }
 /// The design that a line of designs began with. None: a parent is not recorded, or they go in a circle.
-priv fn Site.root_of(site: Site, id: u64, mut kept_: Kept) -> Option<u64> {
+fn Site.root_of(site: Site, id: u64, mut kept_: Kept, within_license: bool = false) -> Option<u64> {
     let seen: Vec<u64> = []
     let at = id
     while !seen.contains(at) {
-        seen.push(at)
         let row = kept_.variant(site, at)?
+        // GetNextBaseVariantNumber stops just before
+        // crossing from a licensed design to the original country.
+        if within_license && !has_origin(row.origin_link) && !seen.is_empty() { return .Some(seen[seen.len() - 1]) }
+        seen.push(at)
         match row.design {
             .NotRecorded => return .None
             .Value(state) => if state.parent is .Some(parent) { at = parent } else { return .Some(at) }
@@ -100,9 +103,16 @@ priv fn Site.is_listed(site: Site, equipment: content.names.equipment.Equipment,
     std.slice.any(equipment.can_convert_from, { name => content.parser.same_word(name, key) })
 }
 
-/// None: there is nothing to make it out of. The second is the name of the source.
+struct Conversion {
+    cost: i64
+    source: str
+    original: bool
+    resources: Result<Vec<(str, i64)>, str>
+}
+
+/// None: there is nothing to make it out of.
 @overflow(wrap)
-fn Site.conversion(site: Site, design: Design, target: Ingredients, mut kept_: Kept) -> Option<(i64, str)> fails { content.Refused } {
+fn Site.conversion(site: Site, design: Design, target: Ingredients, mut kept_: Kept) -> Option<Conversion> fails { content.Refused } {
     let database = site.database
     let found = site.conversion_source(design, mut kept_)?
     let .Some(source) = found else { return .None }
@@ -126,6 +136,7 @@ fn Site.conversion(site: Site, design: Design, target: Ingredients, mut kept_: K
         base = std.num.max(site.fixed("NProduction", "BASE_LAND_EQUIPMENT_CONVERSION_IC_COST_FACTOR")? - (bonus + speed), 0)
     }
     let converted = scaled(database.equipment[design.at].stats[IC], base)
+    let materials: Vec<(Vec<u8>, Result<i64, str>)> = []
     let (added, removed): (i64, i64) = (0, 0)
     for (slot, _) in design.slots {
         let (before, after) = (module_of(original.slots, slot), module_of(target.slots, slot))
@@ -139,9 +150,11 @@ fn Site.conversion(site: Site, design: Design, target: Ingredients, mut kept_: K
                 if next.conversion_from(was, previous) is .Some(own) {
                     let cost = certain(own.cost_ic)?
                     converted += cost
+                    for item in own.resources { materials.push(item.clone()) }
                     continue
                 }
             }
+            for item in previous.dismantle_resources { materials.push(item.clone()) }
             if previous.dismantle_cost_ic is .Some(cost) {
                 let own = certain(cost)?
                 removed += own
@@ -150,6 +163,7 @@ fn Site.conversion(site: Site, design: Design, target: Ingredients, mut kept_: K
         if after is .Some(to) {
             let price = site.module_price(to)?
             added += price
+            if database.module_design(to) is .Some(next) { for item in next.build_resources { materials.push(item.clone()) } }
         }
     }
     for (name, level) in target.upgrades {
@@ -161,12 +175,210 @@ fn Site.conversion(site: Site, design: Design, target: Ingredients, mut kept_: K
     }
     let factor = SCALE + new + refit
     let value = std.num.max(scaled(converted, factor), 0) + std.num.max(scaled(added, factor), 0) + std.num.max(scaled(removed, SCALE + refit), 0) + scaled(retained, std.num.max(new - old, 0))
-    let name = std.text.from_utf8_lossy(content.parser.c_string(source.display_name))
-    if name.is_empty() { name = site.word(source.equipment_token) ?? fail refused("The conversion source has no name") }
-    .Some((value, name))
+    let key = site.source_word(source.equipment_token)?
+    let name = site.speaker().design_name(key, readable(source.display_name) ?? "", readable(source.variant_name) ?? "", source.append_variant_name != 0)
+    let resources = kept(try site.refit_resources(design, materials, original.upgrades, target.upgrades))
+    .Some(Conversion { cost: value, source: name, original: source.id == site.hour.design.id, resources })
+}
+
+/// The game adds the positive net change in each upgrade resource to the
+/// costs of building, dismantling or directly converting the changed modules.
+priv fn Site.refit_resources(site: Site, design: Design, materials: [(Vec<u8>, Result<i64, str>)], before: [(str, u8)], after: [(str, u8)]) -> Vec<(str, i64)> fails { content.Refused } {
+    let pool: Vec<(str, i64)> = []
+    pour(mut pool, materials)?
+    let change: Vec<(str, i64)> = []
+    for (name, level) in before {
+        let at = std.slice.find_index(after, { entry => entry.0 == name })
+        let next: u8 = if at is .Some(place) { after[place].1 } else { 0 }
+        site.upgrade_difference(mut change, name, level, next)?
+    }
+    for (name, level) in after {
+        if !std.slice.any(before, { entry => entry.0 == name }) { site.upgrade_difference(mut change, name, 0, level)? }
+    }
+    for (key, amount) in change { if amount > 0 { add_resource(mut pool, key, amount) } }
+    let factor = site.fixed("NProduction", if site.hour.kind == .Ship { "MIN_NAVAL_EQUIPMENT_CONVERSION_RESOURCE_COST_FACTOR" } else { "MIN_LAND_EQUIPMENT_CONVERSION_RESOURCE_COST_FACTOR" })?
+    let most = site.whole("NProduction", "MAX_EQUIPMENT_RESOURCES_NEED")?
+    let .Some(needs) = design.resources else { fail refused("The target design's resource cost is missing") }
+    refit_minimum(move pool, needs, factor, std.num.max(most, 0).to_u64())?
+}
+
+priv fn Site.upgrade_difference(site: Site, mut change: Vec<(str, i64)>, name: str, before: u8, after: u8) fails { content.Refused } {
+    if before == after { return }
+    let .Some(upgrade) = site.database.upgrade_design(name) else { fail refused("Unknown upgrade $name") }
+    if resource_threshold(upgrade, before) is .Some(which) {
+        for (key, amount) in upgrade.resource_thresholds[which].1 {
+            add_resource(mut change, std.text.from_utf8_lossy(key), (0i64).wrapping_sub(certain(amount)?))
+        }
+    }
+    if resource_threshold(upgrade, after) is .Some(which) { pour(mut change, upgrade.resource_thresholds[which].1)? }
+}
+
+/// Apply the floor before dropping the smallest costs and truncating to
+/// whole units. Target resources come first, in their order on the design.
+fn refit_minimum(move pool: Vec<(str, i64)>, needs: [ResourceNeed], factor: i64, most: u64) -> Vec<(str, i64)> fails { content.Refused } {
+    for need in needs {
+        let .Some(key) = need.key else { fail refused("Unknown resource token") }
+        let minimum = scaled(need.amount, factor)
+        if pool.find_index({ own => own.0 == key }) is .Some(at) { pool[at].1 = std.num.max(pool[at].1, minimum) }
+        else if minimum > 0 { pool.push((key.clone(), minimum)) }
+    }
+    let costs = settled_resources(pool, most)
+    let ordered: Vec<(str, i64)> = []
+    for need in needs {
+        if need.key is .Some(key) && costs.find_index({ own => own.0 == key }) is .Some(at) {
+            ordered.push(costs[at].clone())
+            let _ = try costs.remove(at)
+        }
+    }
+    for own in costs { ordered.push(own.clone()) }
+    ordered
 }
 priv fn module_of(slots: [(str, str)], slot: str) -> Option<str> {
     for own in slots { if own.0 == slot { return .Some(own.1.clone()) } }
     .None
 }
 priv fn Site.module_price(site: Site, name: str) -> i64 fails { content.Refused } { if site.database.module_stats(name) is .Some(stats) { cost_in(stats.add) } else { fail refused("Unknown module $name") } }
+
+/// A design may still name a former link to its country.
+fn Site.production_row(site: Site) -> record.tables.domains.economy.CountryProductionModifiersRow fails { content.Refused } {
+    let links = match site.hour.links { .Ok(own) => own.clone(), .Err(why) => fail refused(why) }
+    let found: Option<record.tables.domains.economy.CountryProductionModifiersRow> = .None
+    for link in links {
+        let read = witnessed<record.tables.domains.economy.CountryProductionModifiersRow>(site.frame(), link.to_u64())?
+        if read.is_none() { continue }
+        if found.is_some() { fail refused("Several production modifier rows for this country") }
+        found = move read
+    }
+    found ?? fail refused("This country's production modifiers are missing")
+}
+
+/// The game uses an explicit limit on naval factories even
+/// when the hull's classification would give it a different one.
+fn dockyard_limit_key(categories: u64) -> str {
+    if categories & 1 != 0 { return "CONVOY_MAX_NAV_FACTORIES_PER_LINE" }
+    if categories & (1 << 9) != 0 { return "FLOATING_HARBOR_MAX_NAV_FACTORIES_PER_LINE" }
+    if categories & (1 << 6) != 0 { return "CAPITAL_SHIP_MAX_NAV_FACTORIES_PER_LINE" }
+    "DEFAULT_MAX_NAV_FACTORIES_PER_LINE"
+}
+priv fn Site.dockyards(site: Site, design: Design) -> i32 fails { content.Refused } {
+    let hull: view content.names.equipment.Equipment = site.database.equipment[design.at]
+    if hull.max_dockyard_factories is .Some(limit) { return limit }
+    if hull.archetype is .Some(at) && at < site.database.equipment.len() && site.database.equipment[at].max_dockyard_factories is .Some(limit) { return limit }
+    site.whole("NProduction", dockyard_limit_key(design.categories))?
+}
+
+/// The game floors daily output at one before the fixed-point division.
+/// The ship tooltip rounds the resulting number of days up.
+@overflow(wrap)
+fn refit_days(cost: i64, output: i64, yards: i32, bonus: i64) -> i64 {
+    let speed = scaled(yards.to_i64() * output, std.num.max(SCALE + bonus, 0))
+    let duration = std.num.max(cost * SCALE / std.num.max(speed, SCALE), 0)
+    duration / SCALE + if duration % SCALE > 0 { 1 } else { 0 }
+}
+priv fn Site.refit_time(site: Site, design: Design, cost: i64, row: record.tables.domains.economy.CountryProductionModifiersRow) -> str fails { content.Refused } {
+    if site.is_licensed() { fail refused("The licence's production speed is missing") }
+    let output = row.factory_output(true) ?? fail refused("Dockyard output is missing")
+    let speed = row.modifier(game.values.modifier_keys.REFIT_SPEED) ?? fail refused("Refit speed is missing")
+    let days = refit_days(cost, output, site.dockyards(design)?, speed)
+    told(site.given.given.texts, "PRODUCTION_SHIP_REFIT_QUICKEST_TIME", [("DAYS", .Text("$days"))]) ?? fail refused("The refit time text is missing")
+}
+
+/// What a factory makes a day at the highest efficiency that a line can reach. `cap` in percent.
+@overflow(wrap)
+fn peak_output(output: i64, cap: i64) -> i64 { std.num.max(output * (std.num.max(cap, 0) / 100) / SCALE, SCALE) }
+/// Show the rate for the longest of the four spans that gives at least one, or a year if none does.
+@overflow(wrap)
+fn unit_rate(rate: i64) -> (str, i64) {
+    if rate >= SCALE { return ("PRODUCTION_UNITS_PER_DAY", rate) }
+    if rate * 7 >= SCALE { return ("PRODUCTION_UNITS_PER_WEEK", rate * 7) }
+    let month = rate * 365 / 12
+    if month >= SCALE { return ("PRODUCTION_UNITS_PER_MONTH", month) }
+    ("PRODUCTION_UNITS_PER_YEAR", rate * 365)
+}
+/// The game hands the days that one unit takes to the text that names units per day, so the game's figure is the days.
+priv fn Site.conversion_rate(site: Site, cost: i64, row: record.tables.domains.economy.CountryProductionModifiersRow) -> str fails { content.Refused } {
+    if site.is_licensed() { fail refused("The licence's production speed is missing") }
+    let output = row.factory_output(false) ?? fail refused("Factory output is missing")
+    let most = row.modifier(game.values.modifier_keys.PRODUCTION_FACTORY_MAX_EFFICIENCY_FACTOR) ?? fail refused("The highest production efficiency is missing")
+    let (key, rate) = unit_rate(scaled_by(cost, peak_output(output, row.base_cap.to_i64() * SCALE + most * 100)))
+    let texts = site.given.given.texts
+    let units = told(texts, key, [("UNITS", .Fixed5(rate))]) ?? fail refused("The text $key is missing")
+    told(texts, "PRODUCTION_TANK_REFIT_QUICKEST_TIME", [("NUM_UNITS_PER_TIME_PERIOD", .Text(units))]) ?? fail refused("The conversion speed text is missing")
+}
+@overflow(wrap)
+priv fn scaled_by(cost: i64, output: i64) -> i64 { cost * SCALE / output }
+
+priv fn production_leaf(scripts: script.texts.Texts, definition: record.tables.domains.politics.ModifierDefinitionRow, node: game.values.modifier_breakdown.Node) -> str fails { content.Refused } {
+    let text = scripts.stored(node.name, "production modifier source")?
+    if !text.is_empty() { text.push(": ") }
+    text.push(script.texts.value_text(definition, node.value, 2, false, false, { key, _required => scripts.localised(key)? })?)
+    text
+}
+
+priv fn Site.production_sources(site: Site, row: record.tables.domains.economy.CountryProductionModifiersRow, key: u32, heading: str) -> str fails { content.Refused } {
+    let .Some(at) = row.trees.find_index({ tree => tree.key == key }) else { fail refused("Missing sources for $heading") }
+    let lines = site.production_lines(row.trees[at], heading)?
+    if lines.is_empty() { return "" }
+    "${text_or_key(site.given.given.texts, heading)}\n$lines"
+}
+
+fn Site.production_lines(site: Site, tree: record.tables.domains.economy.ProductionModifierTree, heading: str) -> str fails { content.Refused } {
+    let key = tree.key
+    if !tree.failure.is_empty() { fail refused(std.text.from_utf8_lossy(tree.failure)) }
+    if tree.nodes.is_empty() || tree.nodes[0].value == 0 { return "" }
+    let .Ok(scripts) = site.given.scripts else { fail refused("The texts for $heading are missing") }
+    let .Ok(rows) = site.given.lists.definitions else { fail refused("The modifier definitions for $heading are missing") }
+    let .Some(index) = rows.find_index({ own => own.index == key }) else { fail refused("Unknown modifier $key") }
+    let lines = script.texts.breakdown(tree.nodes, -1, "", "", { node => production_leaf(scripts, rows[index], node)? }) catch {
+        record.Invalid { why } => fail refused(why.clone())
+        _ => ?
+    }
+    without_line_ends(lines)
+}
+
+fn Site.refit_hover(site: Site, design: Design, cost: Conversion) -> map.windows.host.Hover {
+    let texts = site.given.given.texts
+    let ship = site.hour.kind == .Ship
+    let key = if cost.original { "DESIGNER_REFIT_COST_FROM_ORIGINAL" } else { "DESIGNER_REFIT_COST_FROM_PARENT" }
+    if !ship { key.push("_LAND") }
+    let title = told(texts, key, [("PARENT_NAME", .Text(cost.source.clone()))]) ?? key
+    let value = stat_text(texts, "STAT_COMMON_BUILD_COST_IC_VALUE", .Some(cost.cost)) ?? fixed5(cost.cost, 2)
+    let later = "${text_or_key(texts, "STAT_COMMON_BUILD_COST_IC")}$value"
+    let missing: Vec<str> = []
+    match cost.resources {
+        .Err(why) => missing.push(why.clone())
+        .Ok(needs) => if !needs.is_empty() {
+            later.push("\n${text_or_key(texts, "PRODUCTION_RESOURCES_PER_FACTORY")}")
+            for (name, amount) in needs {
+                let quantity = module_text(texts, "PRODUCTION_MATERIAL_VAL", [("VALUE", .Fixed5(amount))]) ?? fixed5(amount, 0)
+                later.push("\n   ${resource_name(texts, name)}: $quantity")
+            }
+        }
+    }
+    let body: Option<str> = .None
+    match (try site.production_row()) {
+        .Err(why) => missing.push(why.why.clone())
+        .Ok(row) => {
+            match (try site.production_sources(row, game.values.modifier_keys.EQUIPMENT_CONVERSION_SPEED, "EQUIPMENT_CONVERSION_SPEED_MODIFIERS")) {
+                .Ok(lines) => if !lines.is_empty() { body = .Some("\n$lines") }
+                .Err(why) => missing.push(why.why.clone())
+            }
+            if ship {
+                match (try site.refit_time(design, cost.cost, row)) {
+                    .Ok(time) => later.push("\n\n$time")
+                    .Err(why) => missing.push(why.why.clone())
+                }
+                match (try site.production_sources(row, game.values.modifier_keys.REFIT_SPEED, "REFITTING_SPEED_MODIFIERS")) {
+                    .Ok(lines) => if !lines.is_empty() { later.push("\n$lines") }
+                    .Err(why) => missing.push(why.why.clone())
+                }
+            } else {
+                match (try site.conversion_rate(cost.cost, row)) {
+                    .Ok(rate) => later.push("\n\n$rate")
+                    .Err(why) => missing.push(why.why.clone())
+                }
+            }
+        }
+    }
+    map.windows.host.Hover { title, body, later: .Some(later), missing }
+}

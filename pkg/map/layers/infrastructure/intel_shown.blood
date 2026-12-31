@@ -7,7 +7,7 @@ namespace map.layers.infrastructure
 pub struct IntelShown {
     /// One texel a cell, the fog in its fourth channel. `picture.view_` is `map.ground.ViewPictures.fog`, and stays the same.
     pub picture: map.base.CardPicture
-    /// The settings of the program, the hour's bytes, and how many groups of it have to run.
+    /// The settings of the program, the hour's bytes, how many groups of it have to run, and which.
     buffers: Vec<wgpu.Buffer>
     group: wgpu.BindGroup
     written: wgpu.TextureView
@@ -23,6 +23,11 @@ struct ShownFog {
     is_due: bool = true
     /// Whether the commands of the last picture ran anything.
     runs: bool = false
+    /// The bytes that the card's picture was worked out from. None while it has no fog, and when nobody knows what it shows.
+    laid: Option<Vec<u32>> = .None
+    /// Room for the groups that differ.
+    marks: Vec<bool> = []
+    groups: Vec<u32> = []
 }
 
 /// Makes the picture without any fog.
@@ -38,14 +43,15 @@ pub fn IntelShown.open(cells: IntelCells, card: wgpu.Card) -> IntelShown needs {
     errdefer release_buffers(buffers)
     let group = card.new_group(cells.program.group, [
         wgpu.Entry { binding: 0, bound: .Buffer(buffers[0].whole()) }, wgpu.Entry { binding: 1, bound: .Buffer(cells.buffers[0].whole()) }, wgpu.Entry { binding: 2, bound: .Buffer(cells.buffers[1].whole()) }
-        wgpu.Entry { binding: 3, bound: .Buffer(buffers[1].whole()) }, wgpu.Entry { binding: 4, bound: .View(written) }
+        wgpu.Entry { binding: 3, bound: .Buffer(buffers[1].whole()) }, wgpu.Entry { binding: 4, bound: .View(written) }, wgpu.Entry { binding: 5, bound: .Buffer(buffers[3].whole()) }
     ])?
     IntelShown { picture: map.base.CardPicture { texture, view_: seen, size, mips: 1, format: .Rgba8Unorm }, buffers, group, written }
 }
 
 priv fn fog_buffers(cells: IntelCells, card: wgpu.Card) -> Vec<wgpu.Buffer> needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let out: Vec<wgpu.Buffer> = []
-    for own in [("fog settings", 32u64, wgpu.BufferUsage.UNIFORM), ("fog provinces", words_for(cells.provinces.to_u64()) * 4, wgpu.BufferUsage.STORAGE), ("fog groups", 16u64, wgpu.BufferUsage.INDIRECT)] {
+    let groups = groups_of(cells.grid)
+    for own in [("fog settings", 32u64, wgpu.BufferUsage.UNIFORM), ("fog provinces", words_for(cells.provinces.to_u64()) * 4, wgpu.BufferUsage.STORAGE), ("fog groups", 16u64, wgpu.BufferUsage.INDIRECT), ("fog groups listed", std.num.max(groups[0].to_u64() * groups[1].to_u64(), 1) * 4, wgpu.BufferUsage.STORAGE)] {
         match (try card.new_buffer(wgpu.BufferAsk { label: own.0.clone(), size: own.1, usage: own.2 | wgpu.BufferUsage.COPY_DST })) {
             .Ok(buffer) => out.push(buffer)
             .Err(fault) => {
@@ -81,14 +87,24 @@ fn ShownFog.take(mut fog: ShownFog, bytes: Vec<u32>, is_drawn: bool) -> bool {
     true
 }
 
+/// Lists the groups that the card has to work out for what is shown now, and takes them for done. Answers how many.
+fn ShownFog.list(mut fog: ShownFog, land: CellLand, grid: [u32; 2]) -> u32 {
+    let old: Option<[u32]> = if fog.is_drawn && fog.laid is .Some(laid) && laid.len() == fog.bytes.len() { .Some(laid) } else { .None }
+    land.list_groups(grid, old, fog.bytes, mut fog.marks, mut fog.groups)
+    fog.laid = if fog.is_drawn { .Some(fog.bytes.clone()) } else { .None }
+    fog.groups.len().to_u32()
+}
+
 /// Puts what changed among the writes.
 ///
-/// A frame: nothing when the picture stays, else 13 KB.
+/// A frame: nothing when the picture stays, else 13 KB, and the card works out the groups of cells with a province that is seen otherwise.
 pub fn IntelShown.prepare(mut shown: IntelShown, cells: IntelCells, mut writes: map.base.Writes) {
     if shown.fog.is_due {
-        writes.put(shown.buffers[0], 0, [cells.grid[0], cells.grid[1], cells.provinces, if cells.land.is_wide { 0u32 } else { 1u32 }, if shown.fog.is_drawn { 1u32 } else { 0u32 }, 0, 0, 0])
+        let count = shown.fog.list(cells.land, cells.grid)
+        writes.put(shown.buffers[0], 0, [cells.grid[0], cells.grid[1], cells.provinces, if cells.land.is_wide { 0u32 } else { 1u32 }, if shown.fog.is_drawn { 1u32 } else { 0u32 }, count, 0, 0])
         if shown.fog.is_drawn { writes.put(shown.buffers[1], 0, shown.fog.bytes) }
-        writes.put(shown.buffers[2], 0, [(cells.grid[0] + 7) / 8, (cells.grid[1] + 7) / 8, 1, 0])
+        if count != 0 { writes.put(shown.buffers[3], 0, shown.fog.groups) }
+        writes.put(shown.buffers[2], 0, [std.num.min(count, GROUPS_A_ROW), (count + GROUPS_A_ROW - 1) / GROUPS_A_ROW, 1, 0])
         shown.fog.is_due = false
         shown.fog.runs = true
     } else if shown.fog.runs {
@@ -108,4 +124,7 @@ pub fn IntelShown.run(shown: IntelShown, cells: IntelCells, mut encoder: wgpu.En
 }
 
 /// What was prepared last never reached the card: the next picture brings everything.
-pub fn IntelShown.lost(mut shown: IntelShown) { shown.fog.is_due = true }
+pub fn IntelShown.lost(mut shown: IntelShown) {
+    shown.fog.is_due = true
+    shown.fog.laid = .None
+}

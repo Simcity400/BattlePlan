@@ -39,6 +39,7 @@ pub struct ChoiceLog {
 pub fn ChoiceLog.drop_ends(mut log: ChoiceLog) { log.start = Waiting.nothing(); log.end = .None }
 priv fn Waiting.memory(waiting: Waiting) -> u64 {
     facts.sweep.list_bytes(waiting.all) + words_bytes(waiting.words) + waiting.open.capacity() * std.mem.size_of<((u64, u32), u32)>() + waiting.seen.len() * std.mem.size_of<(u64, u64)>()
+        + waiting.answered.len() * std.mem.size_of<(u32, u32)>() + waiting.by_instance.len() * std.mem.size_of<(u32, Vec<u32>)>() + waiting.open.len() * std.mem.size_of<u32>()
 }
 /// The bytes that it takes.
 pub fn ChoiceLog.memory(log: ChoiceLog) -> u64 {
@@ -52,9 +53,9 @@ priv fn words_bytes(words: Vec<str>) -> u64 {
 }
 
 /// An event that something may still happen to. `run`, `row`: where its row stands. `unread`: why nobody can say what became of it. `open`: under what it stands in `Waiting.open`, if it does. Most
-/// events stay there to the end of the run, so nobody goes through all of them for an hour.
+/// events stay there to the end of the run, so nobody goes through all of them for an hour. `by_window`: only its window was seen, and the recording numbers windows in a list of their own.
 @derive(Copy)
-struct Waits { run: u32, row: u32, state: WaitState, unread: Option<u32>, said: ChoiceSaid, word: Option<u32>, is_new: bool, touched: bool, open: Option<(u64, u32)> = .None }
+struct Waits { run: u32, row: u32, receiver: FoundSide, state: WaitState, unread: Option<u32>, said: ChoiceSaid, word: Option<u32>, is_new: bool, touched: bool, open: Option<(u64, u32)> = .None, by_window: bool = false }
 @derive(Copy, Eq)
 enum WaitState { Untold, Active, Done, TimedOut, Gone }
 /// A step of an event in the hour that is gone through.
@@ -68,6 +69,8 @@ pub struct Waiting {
     open: Map<(u64, u32), u32>
     /// By the game's instance number: places in `all` currently in `open`.
     by_instance: Map<u32, Vec<u32>>
+    /// The newest of each number that was answered: its window can reach the recording later than the answer.
+    answered: Map<u32, u32>
     /// Places in `all` of those that wait, and of those that the hour changed.
     active: Vec<u32>
     touched: Vec<u32>
@@ -83,10 +86,10 @@ pub struct Waiting {
     /// Where each of the words stands.
     places: Map<str, u32>
 }
-pub fn Waiting.nothing() -> Waiting { Waiting { all: [], open: Map.new(), by_instance: Map.new(), active: [], touched: [], children: [], seen: Set.new(), next: 0, first: .None, dark: .None, joined: .None, words: [], offers: [], places: Map.new() } }
+pub fn Waiting.nothing() -> Waiting { Waiting { all: [], open: Map.new(), by_instance: Map.new(), answered: Map.new(), active: [], touched: [], children: [], seen: Set.new(), next: 0, first: .None, dark: .None, joined: .None, words: [], offers: [], places: Map.new() } }
 fn Waiting.twin(waiting: Waiting) -> Waiting {
     Waiting {
-        all: waiting.all.clone(), open: waiting.open.clone(), by_instance: waiting.by_instance.clone(), active: waiting.active.clone(), touched: waiting.touched.clone(), children: [], seen: waiting.seen.clone(), next: waiting.next
+        all: waiting.all.clone(), open: waiting.open.clone(), by_instance: waiting.by_instance.clone(), answered: waiting.answered.clone(), active: waiting.active.clone(), touched: waiting.touched.clone(), children: [], seen: waiting.seen.clone(), next: waiting.next
         first: waiting.first, dark: waiting.dark, joined: waiting.joined, words: waiting.words.clone(), offers: waiting.offers.clone(), places: waiting.places.clone()
     }
 }
@@ -191,7 +194,15 @@ priv fn Waiting.overdue(mut waiting: Waiting, hour: i32) {
 }
 
 /// The rows of a run on their way.
-priv struct Making { run: u32, book: facts.sweep.LogBook, rows: Vec<ChoiceRow>, changes: Vec<ChoiceChange>, children: Vec<ChoiceChild> }
+priv struct Making {
+    run: u32
+    book: facts.sweep.LogBook
+    rows: Vec<ChoiceRow>
+    changes: Vec<ChoiceChange>
+    children: Vec<ChoiceChild>
+    /// Windows whose event fires in the same reading, but stands behind them: the feed doesn't tell those of one hour in order.
+    early: Vec<u64>
+}
 
 /// The hours of a run that a line is told of, and what it took over. `ends`: the recording of the run came to its end in the last one.
 @derive(Copy)
@@ -236,6 +247,7 @@ pub fn Waiting.breaks_off(mut waiting: Waiting, hour: i32) {
     for own in mut waiting.all { own.open = .None }
     waiting.open = Map.new()
     waiting.by_instance = Map.new()
+    waiting.answered = Map.new()
     waiting.joined = .None
     waiting.first = .None
     waiting.dark = .None
@@ -245,7 +257,7 @@ pub fn Waiting.breaks_off(mut waiting: Waiting, hour: i32) {
 
 priv fn replay(found: ChoiceEvents, span: ChoiceSpan, move start: Waiting) -> (ChoiceLog, Waiting) needs { facts.kit.Content } {
     let waiting = move start
-    let making = Making { run: span.run, book: facts.sweep.LogBook.new(), rows: [], changes: [], children: [] }
+    let making = Making { run: span.run, book: facts.sweep.LogBook.new(), rows: [], changes: [], children: [], early: [] }
     let text_words: Vec<Option<u32>> = [Option<u32>.None for _ in 0..found.texts.len()]
     let (event, dark, unplaced): (u64, u64, u64) = (0, 0, 0)
     if waiting.first is .None { waiting.first = .Some(span.first) }
@@ -265,6 +277,8 @@ priv fn replay(found: ChoiceEvents, span: ChoiceSpan, move start: Waiting) -> (C
             waiting.light(hour)
             if why is .None {
                 while event < found.events.len() && found.events[event].at <= hour { event = waiting.take(found, mut making, event, mut text_words) }
+                for at in std.mem.replace(mut making.early, []) { waiting.show(found, mut making, at, mut text_words) }
+                making.early = []
                 waiting.overdue(hour)
             }
         }
@@ -292,7 +306,7 @@ priv fn Waiting.take(mut waiting: Waiting, found: ChoiceEvents, mut making: Maki
     match event.what {
         .ListBegins => return waiting.take_up(found, at)
         .Listed | .ListEnds => {}
-        .Waits => if event.instance is .Some(instance) && waiting.open.get_cloned((event.generation, instance)) is .Some(place) {
+        .Waits => if event.instance is .Some(instance) && waiting.find(event.generation, instance, .None) is .Some(place) {
             waiting.all[place.to_u64()].said.until = event.number
             if waiting.all[place.to_u64()].state == .Untold {
                 waiting.all[place.to_u64()].state = .Active
@@ -300,7 +314,7 @@ priv fn Waiting.take(mut waiting: Waiting, found: ChoiceEvents, mut making: Maki
             }
             waiting.touch(place)
         }
-        .Expired => if event.instance is .Some(instance) && waiting.open.get_cloned((event.generation, instance)) is .Some(place) && (waiting.all[place.to_u64()].state == .Untold || waiting.all[place.to_u64()].state == .Active) {
+        .Expired => if event.instance is .Some(instance) && waiting.find(event.generation, instance, .None) is .Some(place) && (waiting.all[place.to_u64()].state == .Untold || waiting.all[place.to_u64()].state == .Active) {
             waiting.all[place.to_u64()].state = .TimedOut
             waiting.all[place.to_u64()].unread = .None
             waiting.all[place.to_u64()].said.choice = .Expired { hour: event.hour }
@@ -310,18 +324,29 @@ priv fn Waiting.take(mut waiting: Waiting, found: ChoiceEvents, mut making: Maki
         .Partial => waiting.lose("Feed events were not recorded in full from ${value.date.format_date_time(event.at)}", false)
         _ => {
             if event.read < (waiting.first ?? event.at) || !waiting.seen.insert((event.generation, event.sequence)) { return at + 1 }
-            if event.what == .Shown { waiting.show(found, event, mut text_words) } else { waiting.happen(found, mut making, at, mut text_words) }
+            if event.what == .Shown { waiting.show(found, mut making, at, mut text_words) } else { waiting.happen(found, mut making, at, mut text_words) }
         }
     }
     at + 1
 }
-priv fn Waiting.show(mut waiting: Waiting, found: ChoiceEvents, event: ChoiceEvent, mut text_words: Vec<Option<u32>>) {
+/// The game showed a window. It belongs to the event that waits under its number, or that was just answered. One that nobody saw fire (it was open when the recording began, or a console called
+/// it) begins with its window.
+priv fn Waiting.show(mut waiting: Waiting, found: ChoiceEvents, mut making: Making, at: u64, mut text_words: Vec<Option<u32>>) needs { facts.kit.Content } {
+    let event: view ChoiceEvent = found.events[at]
     let .Some(instance) = event.instance else { return }
-    let .Some(candidates) = waiting.by_instance.get_view(instance) else { return }
     // The newest that waits under this number, whichever list of the game it stands in.
     let newest: Option<u32> = .None
-    for place in candidates[..] { if place >= (newest ?? 0) { newest = .Some(place) } }
-    let .Some(place) = newest else { return }
+    if waiting.by_instance.get_view(instance) is .Some(candidates) { for place in candidates[..] { if place >= (newest ?? 0) { newest = .Some(place) } } }
+    if newest is .None && waiting.answered.get_cloned(instance) is .Some(place) && waiting.all[place.to_u64()].said.choice is .Chosen { hour, .. } && event.hour <= hour { newest = .Some(place) }
+    let place: u32 = newest ?? {
+        if fires_later(found, at, instance) { making.early.push(at); return }
+        let word: Option<u32> = if event.word(found) is .Some(token) { .Some(waiting.say(token)) } else { .None }
+        let own = waiting.birth(mut making, at, event, word)
+        waiting.all[own.to_u64()].by_window = true
+        own
+    }
+    if waiting.all[place.to_u64()].said.window is .NotShown { return }
+    if event.receiver.state == NAMED && event.receiver != waiting.all[place.to_u64()].receiver { return }
     if waiting.all[place.to_u64()].word is .Some(word) {
         let token = std.text.from_utf8_lossy(found.texts[(event.number ?? 0).to_u64()])
         if waiting.words[word.to_u64()] != token { return }
@@ -333,21 +358,11 @@ priv fn Waiting.show(mut waiting: Waiting, found: ChoiceEvents, event: ChoiceEve
 /// An event fired, or something was chosen for it.
 priv fn Waiting.happen(mut waiting: Waiting, found: ChoiceEvents, mut making: Making, at: u64, mut text_words: Vec<Option<u32>>) needs { facts.kit.Content } {
     let event: view ChoiceEvent = found.events[at]
-    let held: Option<u32> = if event.instance is .Some(instance) { waiting.open.get_cloned((event.generation, instance)) } else { .None }
     let word: Option<u32> = if event.text is .Some(text) { .Some(waiting.say_found(found, text, mut text_words)) } else { .None }
-    let is_again = event.what != .Option && (held is .Some(_) || event.window == WAITS_ALREADY)
-    let place: u32 = if held is .Some(own) { own } else {
-        let row = making.book.born(event.at, waiting.next)
-        waiting.next += 1
-        if event.receiver.state == NAMED { making.book.choose(row, COUNTRY_COLUMN, event.receiver.slot.to_u64(), event.at) }
-        let said = ChoiceSaid { choice: .Untold, until: .None, window: if event.window >= 2 && event.window <= 7 { .NotShown } else { .Unseen } }
-        let offers = waiting.offers_choices(word)
-        making.rows.push(ChoiceRow { event: at.to_u32(), opened_before: event.what == .Option, offers, said, children: (0, 0) })
-        waiting.all.push(Waits { run: making.run, row, state: .Untold, unread: .None, said, word, is_new: true, touched: false })
-        let own = waiting.all.len().to_u32() - 1
-        if event.instance is .Some(instance) { waiting.open_as((event.generation, instance), own) }
-        own
-    }
+    let is_known = event.instance is .Some(own) && waiting.open.contains((event.generation, own))
+    let held: Option<u32> = if event.instance is .Some(instance) { waiting.find(event.generation, instance, word) } else { .None }
+    let is_again = event.what != .Option && (is_known || event.window == WAITS_ALREADY)
+    let place: u32 = held ?? waiting.birth(mut making, at, event, word)
     waiting.touch(place)
     waiting.all[place.to_u64()].unread = .None
     if waiting.all[place.to_u64()].word is .None { waiting.all[place.to_u64()].word = word }
@@ -357,8 +372,42 @@ priv fn Waiting.happen(mut waiting: Waiting, found: ChoiceEvents, mut making: Ma
         child = ChoiceChild { step: .Chosen, option: event.number, word: named, ..child }
         waiting.all[place.to_u64()].said.choice = .Chosen { hour: event.hour, option: event.number, word: named }
         waiting.all[place.to_u64()].state = .Done
+        if event.instance is .Some(instance) { waiting.answered.insert(instance, place) }
     }
     waiting.children.push(NewChild { of: place.to_u64(), child })
+}
+/// What waits under a number. A row that began with its window is taken over into the list of whoever asks first, if the word is the same or nobody says one.
+priv fn Waiting.find(mut waiting: Waiting, generation: u64, instance: u32, word: Option<u32>) -> Option<u32> {
+    if waiting.open.get_cloned((generation, instance)) is .Some(place) { return .Some(place) }
+    let places = waiting.by_instance.get_cloned(instance)?
+    let place = places[places.find_index({ place => waiting.all[place.to_u64()].by_window })?]
+    if word is .Some(own) && waiting.all[place.to_u64()].word is .Some(other) && own != other { return .None }
+    waiting.close(place)
+    waiting.open_as((generation, instance), place)
+    waiting.all[place.to_u64()].by_window = false
+    .Some(place)
+}
+/// Whether the event of a window fires in the same reading, but stands behind it.
+priv fn fires_later(found: ChoiceEvents, at: u64, instance: u32) -> bool {
+    let next = at + 1
+    while next < found.events.len() && found.events[next].at == found.events[at].at {
+        if found.events[next].what is .CountryEvent | .NewsEvent && found.events[next].instance == .Some(instance) { return true }
+        next += 1
+    }
+    false
+}
+/// A new row, by the first that was seen of an event. `opened_before`: it had fired already.
+priv fn Waiting.birth(mut waiting: Waiting, mut making: Making, at: u64, event: ChoiceEvent, word: Option<u32>) -> u32 needs { facts.kit.Content } {
+    let row = making.book.born(event.at, waiting.next)
+    waiting.next += 1
+    if event.receiver.state == NAMED { making.book.choose(row, COUNTRY_COLUMN, event.receiver.slot.to_u64(), event.at) }
+    let said = ChoiceSaid { choice: .Untold, until: .None, window: if event.window >= 2 && event.window <= 7 { .NotShown } else { .Unseen } }
+    let offers = waiting.offers_choices(word)
+    making.rows.push(ChoiceRow { event: at.to_u32(), opened_before: event.what is .Option | .Shown, offers, said, children: (0, 0) })
+    waiting.all.push(Waits { run: making.run, row, receiver: event.receiver, state: .Untold, unread: .None, said, word, is_new: true, touched: false })
+    let own = waiting.all.len().to_u32() - 1
+    if event.instance is .Some(instance) { waiting.open_as((event.generation, instance), own) }
+    own
 }
 priv fn Waiting.offers_choices(mut waiting: Waiting, word: Option<u32>) -> bool needs { facts.kit.Content } {
     let .Some(place) = word else { return true }
@@ -501,8 +550,7 @@ priv fn ChoiceNow.word_of(mut now: ChoiceNow, log: ChoiceLog, word: Option<u32>)
 
 /// The word of the event that a row tells of, if the recording names it. `found`: of the run that saw it begin, as the log.
 fn ChoiceLog.event_of(log: ChoiceLog, found: ChoiceEvents, row: u32) -> Option<str> {
-    let .Some(text) = found.events[log.rows[row.to_u64()].event.to_u64()].text else { return .None }
-    .Some(std.text.from_utf8_lossy(found.texts[text.to_u64()]))
+    found.events[log.rows[row.to_u64()].event.to_u64()].word(found)
 }
 /// Puts the row and its steps into an answer, and returns how many rows these are. `found`, `log`: of the run that saw it begin.
 pub fn ChoiceNow.put(now: ChoiceNow, found: ChoiceEvents, log: ChoiceLog, run: u32, mut answer: facts.kit.Answer) -> u32 {
@@ -524,9 +572,9 @@ pub fn ChoiceNow.put(now: ChoiceNow, found: ChoiceEvents, log: ChoiceLog, run: u
     let is_own = event.sender.state == NAMED && event.sender == event.receiver
     answer.push(4, if event.sender.state == NOBODY_NAMED || is_own { does_not_apply(NO_SENDER, false) } else { side_figure(event.sender, NO_SENDER) })
     answer.push(5, if now.said.until is .Some(due) { .Known(due) } else { untold(row.offers) })
-    let word: facts.kit.NameId = if event.text is .Some(text) { answer.word(std.text.from_utf8_lossy(found.texts[text.to_u64()])) } else { .Nothing }
+    let word: facts.kit.NameId = if event.word(found) is .Some(token) { answer.word(token) } else { .Nothing }
     answer.ids.push(word)
-    answer.ids.push(.Number(if event.what == .NewsEvent { 101 } else { 100 }))
+    answer.ids.push(.Number(if now.is_news(event) { 101 } else { 100 }))
     let state: facts.kit.NameId = match now.said.choice {
         .Untold => .Said(answer.say(if row.offers { .NotRecorded } else { .NotApplicable }, value.Reason.of(if row.offers { UNSEEN } else { NO_OPTIONS })))
         .Awaiting => .Said(answer.say(.NotApplicable, (try value.Reason.label(AWAITING)).ok() ?? value.Reason.of(AWAITING)))
@@ -540,7 +588,7 @@ pub fn ChoiceNow.put(now: ChoiceNow, found: ChoiceEvents, log: ChoiceLog, run: u
     let window: facts.kit.NameId = match now.said.window {
         .Unseen => .Nothing
         .NotShown => .Number(1)
-        .Said(text) => answer.word(now.words[text.to_u64()])
+        .Said(text) => now.presented(found, event, now.words[text.to_u64()], mut answer)
     }
     answer.ids.push(window)
     answer.ids.push(if row.opened_before { .Number(1) } else { .Nothing })
@@ -548,6 +596,31 @@ pub fn ChoiceNow.put(now: ChoiceNow, found: ChoiceEvents, log: ChoiceLog, run: u
     let about: facts.kit.NameId = if event.scopes is .Some(scopes) { .Number((run.to_u64() << 32) | scopes.to_u64()) } else { .Nothing }
     for at in 0..now.steps.len() { now.push_step(mut answer, now.steps[at], facts.kit.RowKey { high: key.high, low: at + 1 }, about, event.hour) }
     now.steps.len().to_u32() + 1
+}
+/// Whether it stands in the newspaper. Of an event that nobody saw fire only its window tells.
+priv fn ChoiceNow.is_news(now: ChoiceNow, event: ChoiceEvent) -> bool {
+    if event.what is .CountryEvent | .NewsEvent { return event.what == .NewsEvent }
+    now.said.window is .Said(text) && EventShown.of(now.words[text.to_u64()]) is .Some(shown) && shown.is_news
+}
+/// The presentation and the choice can be from later runs. The scopes belong to the run that saw the event fire.
+priv fn ChoiceNow.presented(now: ChoiceNow, found: ChoiceEvents, event: ChoiceEvent, subject: str, mut answer: facts.kit.Answer) -> facts.kit.NameId {
+    let .Some(shown) = EventShown.of(subject) else { return .Nothing }
+    if shown.is_news != now.is_news(event) { return .Nothing }
+    if shown.offer is .Some(offer) {
+        let scopes = if event.scopes is .Some(at) { found.scopes.at(at.to_u64()) } else { FoundScopes { list: [] } }
+        if now.said.choice is .Chosen { option: .Some(number), .. } {
+            for at in 0..offer.ordinals.len() { shown.options[at].is_chosen = offer.ordinals[at].to_i64() == number }
+        }
+        shown.offer = .Some(offer.at_firing(event.hour, scopes, found.texts))
+    }
+    answer.word(shown.subject())
+}
+/// The exact buttons the player saw, if a window was recorded alongside this row.
+pub fn choice_window(answer: facts.kit.Answer, row: u64) -> Option<EventShown> {
+    let at = row * CHOICE_IDS + 6
+    if at >= answer.ids.len() { return .None }
+    let .Word(place) = answer.ids[at] else { return .None }
+    EventShown.of(answer.words[place.to_u64()])
 }
 /// The option's number and the word of its event, two ids.
 priv fn ChoiceNow.push_option(now: ChoiceNow, mut answer: facts.kit.Answer, chosen: Option<(Option<i64>, Option<u32>)>) {

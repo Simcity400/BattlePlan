@@ -59,8 +59,8 @@ priv fn cost_of_files(bench: Bench, round: u64, lent: campaign.content.Lent, lay
     let _ = map.windows.equipment.DesignFiles.read(layers, .Ok(defines))
     told("$round files, designs", from)
     from = begun()
-    let _ = map.windows.division.DivisionFiles.read(layers)
-    told("$round files, names of divisions", from)
+    let _ = map.windows.division.DivisionFiles.read(layers, products.names)
+    told("$round files, division names and commander abilities", from)
     from = begun()
     let _ = try campaign.art.map_size_in(layers)
     told("$round host, the map's size", from)
@@ -202,7 +202,10 @@ fn cost_of_pictures(bench: Bench, asked: map.gui.sprites.Wanted, models: [map.wi
         host.close()
         for one in models {
             from = begun()
-            let _ = map.windows.equipment.draw_portraits([one.clone()], layers.presentation(), files.models.all[0], bench.decode)
+            let light = own.lend({ lent => map.windows.equipment.portrait_light(layers, lent.defines) })
+            if light is .Err(why) { fail Broken { why: why.clone() } }
+            let drawn = map.windows.equipment.draw_portraits([one.clone()], layers.presentation(), files.models.all[0], bench.decode, light)
+            if drawn[0].picture is .Err(why) { fail Broken { why: why.clone() } }
             told("$round a model, ${one.side} texels", from)
         }
     }

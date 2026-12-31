@@ -10,17 +10,15 @@ priv fn popup(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gu
         fill(mut row)
     }
 }
-priv fn folder_label(texts: content.texts.localisation.Localisation, name: str) -> str {
-    if name.is_empty() { text_or_key(texts, "NO_FOLDER") } else { name.clone() }
-}
+/// The folders that the player has. The game names no other choice here, and shows what is typed as the chosen one as well.
 priv fn Site.choose_folder(site: Site, mut row: map.windows.host.Form, kind: game.presets.Kind, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
     let given = site.given.given
-    let names: Vec<str> = [""]
+    let names: Vec<str> = []
     for folder in site.given.folders {
         if folder.kind == kind && !folder.name.is_empty() { names.push(folder.name.clone()) }
     }
     names.sort()
-    let choices: Vec<Choice> = [Choice { name: folder_label(given.texts, name), does: .Press(preset_act(.Choose(name.clone()))) } for name in names]
+    let choices: Vec<Choice> = [Choice { name: name.clone(), does: .Press(preset_act(.Choose(name.clone()))) } for name in names]
     show_drop_down(mut row, given, "folder_dropdown", "folder_grid", "design_folder_list_item", choices, mut portraits) { _, mut _entry => () }
 }
 fn Site.preset_dialog(site: Site, mut form: map.windows.host.Form, view_: map.windows.host.WindowView, kind: game.presets.Kind, dialog: game.presets.Dialog, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
@@ -47,7 +45,7 @@ fn Site.preset_dialog(site: Site, mut form: map.windows.host.Form, view_: map.wi
             }
         }
         if dialog.task is .Move(_) | .Save(_) {
-            row.text(given, "folder_dropdown/text", folder_label(texts, dialog.choice))
+            row.text(given, "folder_dropdown/text", dialog.destination())
             preset_button(mut row, texts, "folder_dropdown/expand_button", .Expand, "")
             preset_button(mut row, texts, "folder_dropdown/text", .Expand, "")
         }

@@ -278,8 +278,8 @@ fn power_spending_descriptor(currency: facts.politics.Currency) -> Descriptor {
 }
 fn event_choices_descriptor() -> Descriptor {
     Descriptor {
-        name: "politics.event-choices", version: 19, choices: "", shape: .Log, title: "Event choices", needs_content: true
-        key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event"
+        name: "politics.event-choices", version: 20, choices: "", shape: .Log, title: "Event choices", needs_content: true
+        key: "One occurrence for every pending event the recording saw fire for a country, born at its firing, or with its window if it had fired unseen; the option chosen is its child row, linked by the game's instance of the pending event"
         columns: [
             politics_figure("date", "Date", "The game hour the event fired; on a child row, the hour the option was chosen")
             politics_text("event", "Event", "The event's localised title from the recording's own event definitions, or partial naming why; on a child row, what happened")

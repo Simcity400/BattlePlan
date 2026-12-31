@@ -1,0 +1,165 @@
+/// Lists of a stage's own that it reads at a place worked out for each pixel. A graphics card has no such thing among its registers: it asks for one place after another, or lays the list into slow memory,
+/// for every pixel. Where the place is that of a round of a loop the rounds are written out here, and where it is one of two it becomes a choice, with the same numbers in the same order.
+namespace shade
+
+/// Loops of fewer rounds stay as well as those of more. The blur of the shadows has two: written out they are no faster, and the AMD driver rounds their sums otherwise.
+priv const LEAST_ROUNDS: u64 = 4
+priv const MOST_ROUNDS: u64 = 8
+
+/// Whether `word` stands here, behind blanks. Then it is behind it.
+priv fn takes(bytes: [u8], mut at: u64, word: str) -> bool {
+    let from = behind_space(bytes, at)
+    if from + word.len() > bytes.len() || bytes[from..from + word.len()] != std.bytes.of_str(word) { return false }
+    at = from + word.len()
+    true
+}
+priv fn takes_name(bytes: [u8], mut at: u64) -> str {
+    let from = behind_space(bytes, at)
+    let end = from
+    while is_word(byte_at(bytes, end)) { end += 1 }
+    at = end
+    std.text.from_utf8_lossy(bytes[from..end])
+}
+priv fn takes_number(bytes: [u8], mut at: u64) -> Option<u64> {
+    let word = takes_name(bytes, mut at)
+    if word.is_empty() || word.len() > 6 || !std.slice.all(std.bytes.of_str(word), { c => c >= '0' && c <= '9' }) { return .None }
+    .Some((try std.num.parse_u32(word)).ok()?.to_u64())
+}
+
+/// Where `name` stands next as a whole word, from `from` on. A part of something, as in `a.name`, is another name.
+fn next_word(text: str, name: str, from: u64) -> Option<u64> {
+    let (bytes, behind) = (std.bytes.of_str(text), from)
+    while (try text.find_from(name, behind)) is .Ok(at) {
+        behind = at + name.len()
+        if at > 0 && (is_word(bytes[at - 1]) || bytes[at - 1] == '.') || is_word(byte_at(bytes, behind)) { continue }
+        return .Some(at)
+    }
+    .None
+}
+
+/// A loop whose rounds are known: the numbers of the first and of the one behind the last, what a round does, and where the text goes on.
+priv struct KnownLoop { first: u64, end: u64, body: str, name: str, behind: u64 }
+
+/// The loop whose `for` ends at `from`, if it can be written out: nothing leaves it in the middle, and all that a round does with its number is to look into lists, so nothing changes it or hides it.
+priv fn rounds_of(bytes: [u8], from: u64) -> Option<KnownLoop> {
+    let at = from
+    if !takes(bytes, mut at, "(") || takes_name(bytes, mut at) != "int" { return .None }
+    let name = takes_name(bytes, mut at)
+    if name.is_empty() || !takes(bytes, mut at, "=") { return .None }
+    let first = takes_number(bytes, mut at)?
+    if !takes(bytes, mut at, ";") || takes_name(bytes, mut at) != name || !takes(bytes, mut at, "<") { return .None }
+    let end = takes_number(bytes, mut at)?
+    if !takes(bytes, mut at, ";") { return .None }
+    let before = takes(bytes, mut at, "++")
+    if takes_name(bytes, mut at) != name || !before && !takes(bytes, mut at, "++") || !takes(bytes, mut at, ")") { return .None }
+    let open = behind_space(bytes, at)
+    if byte_at(bytes, open) != '{' || end <= first || end - first < LEAST_ROUNDS || end - first > MOST_ROUNDS { return .None }
+    let close = closing(bytes, open, '{', '}')?
+    let body = std.text.from_utf8_lossy(bytes[open..close])
+    for word in ["break", "continue", "return", "discard", "clip", "#", "static"] { if std.text.contains(body, word) { return .None } }
+    let (own, place) = (std.bytes.of_str(body), 0u64)
+    while next_word(body, name, place) is .Some(found) {
+        place = found + name.len()
+        if byte_at(own, found - 1) != '[' || byte_at(own, place) != ']' { return .None }
+    }
+    .Some(KnownLoop { first, end, body, name, behind: close })
+}
+
+/// All rounds one behind the other, in one block: whatever stands before the loop, a condition too, holds for all of them.
+priv fn KnownLoop.written_out(own: KnownLoop) -> str {
+    let out = "{"
+    for round in own.first..own.end {
+        let (copied, from) = (0u64, 0u64)
+        while next_word(own.body, own.name, from) is .Some(at) {
+            from = at + own.name.len()
+            out = "$out${own.body[copied..at]}$round"
+            copied = from
+        }
+        out = "$out${own.body[copied..]}"
+    }
+    "$out}"
+}
+
+/// The text without places that could be known.
+fn without_computed_places(text: str) -> str { chosen_by_sign(rounds_written_out(text)) }
+
+priv fn rounds_written_out(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let (out, copied, from): (str, u64, u64) = ("", 0, 0)
+    while next_word(text, "for", from) is .Some(at) {
+        from = at + 3
+        let before = at
+        while before > 0 && (is_blank(bytes[before - 1]) || ends_line(bytes[before - 1])) { before -= 1 }
+        // The file says itself what is to become of it.
+        if before > 0 && bytes[before - 1] == ']' { continue }
+        let .Some(own) = rounds_of(bytes, from) else { continue }
+        // The language of the files lets a loop's number live on behind it.
+        if next_word(text[own.behind..block_end(bytes, own.behind)], own.name, 0) is .Some(_) { continue }
+        out = "$out${text[copied..at]}${own.written_out()}"
+        copied = own.behind
+        from = own.behind
+    }
+    if copied == 0 { text.clone() } else { "$out${text[copied..]}" }
+}
+/// Where the block ends in which `from` lies.
+priv fn block_end(bytes: [u8], from: u64) -> u64 {
+    let depth: u64 = 0
+    for at in from..bytes.len() {
+        if bytes[at] == '{' { depth += 1 } else if bytes[at] == '}' {
+            if depth == 0 { return at }
+            depth -= 1
+        }
+    }
+    bytes.len()
+}
+
+/// The number that says for each axis on which side of nothing a direction lies: 0 or 1, by this name.
+priv const SIDE: str = "isNegative"
+/// The list of the day's light from around, under the name that the function has for it. The night's stays a list: with both of them chosen the AMD driver rounds one texel of a picture otherwise.
+priv const CHOSEN: str = "DayAmbientColors_"
+
+/// Whether a comparison with nothing is all that `SIDE` is set to at `at`, just behind its name. The files spell it in two ways, one for each system.
+priv fn is_comparison(bytes: [u8], at: u64) -> bool {
+    let place = at
+    if !takes(bytes, mut place, "=") { return false }
+    let calls = takes(bytes, mut place, "int3")
+    if !takes(bytes, mut place, "(") || calls && (takes_name(bytes, mut place) != "lessThan" || !takes(bytes, mut place, "(")) || takes_name(bytes, mut place).is_empty() { return false }
+    if calls { if !takes(bytes, mut place, ",") || takes_name(bytes, mut place) != "vec3" || !takes(bytes, mut place, "(") { return false } } else if !takes(bytes, mut place, "<") { return false }
+    if !takes(bytes, mut place, "0.0") { return false }
+    for _ in 0..(if calls { 3 } else { 1 }) { if !takes(bytes, mut place, ")") { return false } }
+    takes(bytes, mut place, ";")
+}
+/// The axis and the number behind it of `[SIDE.y+2]`, where `at` stands behind the name, and where the text goes on.
+priv fn side_asked(bytes: [u8], at: u64) -> Option<(str, u64, u64)> {
+    let place = at
+    if !takes(bytes, mut place, ".") { return .None }
+    let axis = takes_name(bytes, mut place)
+    if axis.len() != 1 || !"xyz".contains(axis) { return .None }
+    let first: u64 = if takes(bytes, mut place, "+") { takes_number(bytes, mut place)? } else { 0 }
+    if takes(bytes, mut place, "]") { .Some((axis, first, place)) } else { .None }
+}
+
+/// `list[SIDE.y+2]` is the third or the fourth of the list: said so, nobody has to look into it. A text that does anything else with that number than to compare for it and to look into lists by it stays as it is.
+priv fn chosen_by_sign(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let (out, copied, from, is_set): (str, u64, u64, bool) = ("", 0, 0, false)
+    while next_word(text, SIDE, from) is .Some(at) {
+        from = at + SIDE.len()
+        if at == 0 || bytes[at - 1] != '[' {
+            let start = at
+            while start > 0 && is_blank(bytes[start - 1]) { start -= 1 }
+            if start < 4 || text[start - 4..start] != "int3" || !is_comparison(bytes, from) { return text.clone() }
+            is_set = true
+            continue
+        }
+        let .Some((axis, first, behind)) = side_asked(bytes, from) else { return text.clone() }
+        let list = at - 1
+        while list > 0 && is_word(bytes[list - 1]) { list -= 1 }
+        if text[list..at - 1] != CHOSEN { continue }
+        if !is_set { return text.clone() }
+        out = "$out${text[copied..list]}($SIDE.$axis ? $CHOSEN[${first + 1}] : $CHOSEN[$first])"
+        copied = behind
+        from = behind
+    }
+    if copied == 0 { text.clone() } else { "$out${text[copied..]}" }
+}

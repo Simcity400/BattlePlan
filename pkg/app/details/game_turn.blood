@@ -18,7 +18,10 @@ fn Held.follow_game(mut h: Held, window: settings.details.Window, given: Given, 
         if !is_told { h.subject = window.subject.clone() } else if given.app.details().top() is .Some(top) && top.id == h.id { wishes.push(wish_of(.Retarget { id: h.id, subject: h.subject.clone(), hour: window.hour, saved_design: .None })) }
     }
     let _ = h.games[0].state.follow(h.subject, h.shown.recording.text, h.shown.branch, own.windows.designs, h.hour, own.windows.designers_unlocked_only, window.saved_design)
-    if h.kind is .Designer { h.games[0].state.follow_presets(own.windows.presets) }
+    if h.kind is .Designer {
+        h.games[0].state.follow_presets(own.windows.presets)
+        h.games[0].follow_desktop(window.rect, given.app.details().viewport())
+    }
     h.games[0].follows = window.clock is .Playhead
     h.games[0].find_needs()
 }
@@ -57,6 +60,11 @@ priv fn Held.release_game(mut held: Held) -> Option<draw.acts.DetailAct> {
 }
 /// What the router tells of the pointer and the keys while the window has them. `has_arrived`: the keyboard came to it in this turn.
 fn DetailWindows.game_told(mut windows: DetailWindows, held: u64, what: ui.route.Inner, has_arrived: bool, given: Given, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>, now: f64 = 0.0) {
+    // Return belongs to the visible popup. A button with focus gets its own click from the router.
+    if what is .Key { key: .Enter, mods, repeat: false } && mods == (window.input.Mods {}) && windows.open[held].popup_return() is .Some(place) {
+        windows.press_game(held, .Region(place), .None, mods, given, mut wishes)
+        return
+    }
     match what {
         .Pressed { at, button, mods } => {
             windows.step_forward(held, given, mut wishes)
@@ -65,6 +73,7 @@ fn DetailWindows.game_told(mut windows: DetailWindows, held: u64, what: ui.route
             if windows.open[held].games[0].is_held { return }
             windows.open[held].games[0].hold(hit, button)
             if !(button is .Primary) { return }
+            windows.sound_button(held, hit, .Down, false)
             if windows.open[held].games[0].is_thumb(hit) { windows.press_game(held, hit, .Some(inside), mods, given, mut wishes) } else if windows.open[held].games[0].can_drag(hit) { windows.open[held].drag_at = .Some(at) }
         }
         .Released { at, button, mods, is_lost } => {
@@ -103,6 +112,11 @@ fn DetailWindows.game_told(mut windows: DetailWindows, held: u64, what: ui.route
         .Focused(_) => {}
     }
 }
+priv fn Held.popup_return(h: Held) -> Option<u64> {
+    let game: view app.details.games.GameHeld = h.games[0]
+    if game.refused is .None || game.picture() is .None { return .None }
+    game.refusals[0].return_button()
+}
 /// Typed text, composition and clipboard actions all use the selection of the focused field.
 fn DetailWindows.type_in_game(mut windows: DetailWindows, held: u64, event: window.input.Event, now: f64, mut wishes: Vec<app.bars.Wish>) {
     if windows.open[held].games.is_empty() { return }
@@ -134,8 +148,15 @@ fn DetailWindows.follow_game_focus(mut windows: DetailWindows, from: Option<draw
     }
 }
 
+priv fn DetailWindows.sound_button(mut windows: DetailWindows, held: u64, hit: app.details.games.Hit, action: map.gui.files.PointerSound, keyboard: bool) {
+    let .Region(place) = hit else { return }
+    let .Some(i) = windows.stage_of(windows.open[held].shown) else { return }
+    if !windows.stages[i].is_ready() { return }
+    windows.open[held].games[0].sound_button(windows.stages[i].ready[0], place, action, keyboard)
+}
 /// Does what a press on something of the window means. `at`: nothing when keys, a script or a reader did it.
 fn DetailWindows.press_game(mut windows: DetailWindows, held: u64, hit: app.details.games.Hit, at: Option<draw.marks.Point>, mods: window.input.Mods, given: Given, mut wishes: Vec<app.bars.Wish>, secondary: bool = false) {
+    windows.sound_button(held, hit, .Click, at is .None)
     let id = windows.open[held].id
     let act = windows.open[held].games[0].act_of(hit)
     let is_stop = windows.open[held].games[0].stops().contains(hit)
@@ -293,8 +314,7 @@ fn Held.build_game(mut h: Held, window: settings.details.Window, given: Given, l
     if !h.is_seen { return }
     let pointed = h.pointed(look.scale, router)
     let ring: Option<draw.marks.Key> = if pointed.ring is .Some(act) { .Some(act.key(0)) } else { .None }
-    let refused: str = if h.games[0].tip_refused() is .Some(own) { "${own.0} ${own.1}" } else { "" }
-    let now = draw.marks.Stamp.of(((h.games[0].revision, look.cx.look), ring, refused, (h.rect.width(), h.rect.height())))
+    let now = draw.marks.Stamp.of(((h.games[0].revision, look.cx.look), ring, (h.rect.width(), h.rect.height())))
     if h.drawn_for == .Some(now) { return }
     h.drawn_for = .Some(now)
     h.games[0].draw_over(mut h.sheet.out, h.rect.width(), h.rect.height(), pointed, look.cx)

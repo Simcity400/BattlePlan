@@ -1,0 +1,95 @@
+/// Linear filtering at the mip levels supplied by the model's diffuse map.
+namespace map.models
+
+struct ModelTexture { levels: Vec<content.image.Rgba> }
+
+fn ModelTexture.read(texture: content.image.Texture) -> ModelTexture fails { content.Failure } {
+    if texture.faces != 1 { fail content.Failure.invalid("A model material needs a two-dimensional texture") }
+    ModelTexture.face(texture, 0)?
+}
+
+fn ModelTexture.face(texture: content.image.Texture, face: u64) -> ModelTexture fails { content.Failure } {
+    let levels: Vec<content.image.Rgba> = [content.image.face_pixels(texture, face, 0)?]
+    for at in 1u64..texture.mips[face].len() { levels.push(content.image.face_pixels(texture, face, at)?) }
+    ModelTexture { levels }
+}
+
+/// Whether there is nothing in it, neither colour nor cover. The frames that hold a truck with its crew or a gun with its team have such a picture, on one triangle that may hang far below the ground.
+fn ModelTexture.is_clear(texture: ModelTexture) -> bool {
+    for own in texture.levels[0].pixels { if own != 0 { return false } }
+    true
+}
+
+/// Screen derivatives of u/w, v/w and 1/w. The texture footprint changes
+/// across a face seen in perspective, even on the same triangle.
+@derive(Copy)
+struct Gradient { dx: [f32; 3], dy: [f32; 3] }
+
+fn Gradient.of(surface: Surface, weights: [f32; 3], area: f32) -> Gradient {
+    let (a, b, c) = (surface.points[0], surface.points[1], surface.points[2])
+    let values: [[f32; 3]; 3] = [[0.0, 0.0, 0.0]; 3]
+    for i in 0u64..3 { values[i] = [surface.uv[i][0] * weights[i], surface.uv[i][1] * weights[i], weights[i]] }
+    let gradient = Gradient { dx: [0.0, 0.0, 0.0], dy: [0.0, 0.0, 0.0] }
+    for i in 0u64..3 {
+        let ab = values[1][i] - values[0][i]
+        let ac = values[2][i] - values[0][i]
+        gradient.dx[i] = (ab * (c[1] - a[1]) - ac * (b[1] - a[1])) / area
+        gradient.dy[i] = (ac * (b[0] - a[0]) - ab * (c[0] - a[0])) / area
+    }
+    gradient
+}
+
+priv fn footprint(tangent: [f32; 3], uv: [f32; 2], size: [f32; 2]) -> f32 {
+    let u = (tangent[0] - uv[0] * tangent[2]) * size[0]
+    let v = (tangent[1] - uv[1] * tangent[2]) * size[1]
+    u * u + v * v
+}
+
+fn ModelTexture.sample(image: ModelTexture, uv: [f32; 2], slope: Gradient, inverse: f32, srgb: [f32] = []) -> [f32; 4] needs { sys.maths.C } {
+    let size = [image.levels[0].width.to_f32() / inverse, image.levels[0].height.to_f32() / inverse]
+    let squared = footprint(slope.dx, uv, size).max(footprint(slope.dy, uv, size))
+    image.sample_at(uv, 0.5f32 * sys.maths.C.log2(squared.max(1.0f32)), false, srgb)
+}
+
+fn ModelTexture.sample_at(image: ModelTexture, uv: [f32; 2], requested: f32, clamp: bool, srgb: [f32] = []) -> [f32; 4] {
+    let last = image.levels.len() - 1
+    let level = requested.clamp(0.0f32, last.to_f32())
+    let first = level.to_u64()
+    let result = linear_sample(image.levels[first], uv, clamp, srgb)
+    let share = level - first.to_f32()
+    if share > 0.0f32 && first < last {
+        let second = linear_sample(image.levels[first + 1], uv, clamp, srgb)
+        for channel in 0u64..4 { result[channel] += (second[channel] - result[channel]) * share }
+    }
+    result
+}
+
+priv fn neighbours(value: f32, count: u32, clamp: bool) -> (u64, u64, f32) {
+    if clamp {
+        let half = 0.5f32 / count.to_f32()
+        if value <= half { return (0, 0, 0.0f32) }
+        if value >= 1.0f32 - half { return (count.to_u64() - 1, count.to_u64() - 1, 0.0f32) }
+    }
+    let scaled = value.rem_euclid(1.0f32) * count.to_f32() - 0.5f32
+    let first = if scaled < 0.0f32 { count.to_u64() - 1 } else { scaled.to_u64() }
+    (first, (first + 1) % count.to_u64(), scaled - scaled.floor())
+}
+
+/// The hardware decodes sRGB on each texel, before either interpolation.
+/// Components of the normal and properties maps are already linear.
+priv fn sample_value(value: u8, channel: u64, srgb: [f32]) -> f32 {
+    if channel < 3 && !srgb.is_empty() { srgb[value.to_u64()] } else { value.to_f32() }
+}
+
+priv fn linear_sample(image: content.image.Rgba, uv: [f32; 2], clamp: bool, srgb: [f32]) -> [f32; 4] {
+    let (left, right, across) = neighbours(uv[0], image.width, clamp)
+    let (top, bottom, down) = neighbours(uv[1], image.height, clamp)
+    let (a, b) = (top * image.width.to_u64(), bottom * image.width.to_u64())
+    let colour: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for channel in 0u64..4 {
+        let upper = sample_value(image.pixels[(a + left) * 4 + channel], channel, srgb) * (1.0f32 - across) + sample_value(image.pixels[(a + right) * 4 + channel], channel, srgb) * across
+        let lower = sample_value(image.pixels[(b + left) * 4 + channel], channel, srgb) * (1.0f32 - across) + sample_value(image.pixels[(b + right) * 4 + channel], channel, srgb) * across
+        colour[channel] = upper * (1.0f32 - down) + lower * down
+    }
+    colour
+}

@@ -1,0 +1,14 @@
+namespace app.details
+
+pub struct PanelSound {
+    pub shown: settings.details.Shown
+    pub hour: i32
+    pub taps: Vec<media.sound.Tap>
+}
+fn Held.send_sounds(mut h: Held, mut pending: Vec<PanelSound>) {
+    if h.games[0].sounds.pending.is_empty() { return }
+    let taps = std.mem.replace(mut h.games[0].sounds.pending, [])
+    pending.push(PanelSound { shown: h.shown.clone(), hour: h.games[0].shown_hour(), taps: move taps })
+}
+pub fn DetailWindows.take_sounds(mut windows: DetailWindows) -> Vec<PanelSound> { std.mem.replace(mut windows.sounds, []) }
+pub fn DetailWindows.note_sound(mut windows: DetailWindows, why: str) { windows.unsaid.push(why.clone()) }

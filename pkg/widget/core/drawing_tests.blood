@@ -416,6 +416,27 @@ test "a picture that comes is noticed by those who wait for it" {
         assert kept == [true, false, true, true, false, true, true, false, true, false]
     }
 }
+test "leaving a loading widget clears the last row and cancels its press" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        let w = Widget.new()
+        build_lines(mut w, given, kit, 40)
+        let rows = Lines.of(40, (w.whole ?? draw.marks.Rect {}).height())
+        let at = draw.marks.Point { x: 200.0, y: 100.0 }
+        let over = on(rows.key(2))
+        let _ = w.move_to(given, at)
+        let _ = w.obey(.Move { at, over }, rows, f)
+        let _ = w.obey(.Press { at, over, button: .Primary }, rows, f)
+        assert w.list.pointed(rows) == .Some(rows.key(2))
+        let loading = WidgetGiven { body: .Loading { label: .Loading, label_shown: false }, data: .None, ..given.clone() }
+        assert w.leave(loading) is .Nothing
+        build_lines(mut w, given, kit, 40)
+        assert w.list.pointed(rows) is .None
+        assert w.obey(.Release { at, over, button: .Primary }, rows, f) is .None
+    }
+}
 test "a list in a body is dragged, wheeled and walked, and glides by itself" {
     provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
         let kit = Kit.new()

@@ -74,9 +74,18 @@ fn chosen(choices: settings.choices.MapChoices) -> content.settings.map_display.
     for item in choices.switches.entries_cloned() { set_switch(mut own.graphics, item.0, item.1) }
     if choices.samples is .Some(samples) { own.graphics.samples = .Some(samples.to_u32()) }
     if choices.texture is .Some(texture) { own.graphics.texture_quality = .Some(texture_quality(texture)) }
-    for item in choices.volumes.entries_cloned() { set_volume(mut own.audio, item.0, item.1.to_f32()) }
+    own.audio = chosen_audio(choices)
     if choices.visual_mods is .Some(mods) { own.visual_mods = .Some([content.layers.visual.Choice { id: one.id.clone(), name: one.name.clone() } for one in mods]) }
     own
+}
+/// A page can play the sounds of a game window without opening a map.
+pub fn map_audio(own_game: content.settings.map_settings.Game, choices: settings.choices.MapChoices) -> content.settings.map_display.MapAudio {
+    chosen_audio(choices).resolve(own_game.audio)
+}
+priv fn chosen_audio(choices: settings.choices.MapChoices) -> content.settings.map_display.MapAudioOverrides {
+    let audio = content.settings.map_display.MapAudioOverrides.default()
+    choices.volumes.for_each { sound, volume => set_volume(mut audio, sound, volume.to_f32()) }
+    audio
 }
 /// The game's number for it.
 pub fn texture_quality(texture: settings.choices.Texture) -> u8 {

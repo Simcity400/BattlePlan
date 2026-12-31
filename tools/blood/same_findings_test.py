@@ -59,6 +59,24 @@ class SameFindings(unittest.TestCase):
         self.assertEqual(changed_steps(now, {**now, points: b"/// Another record.\n\n" + now[points], land: now[land] + b"fn nobody() {}\n"}), [])
         self.assertEqual(changed_steps(now, {**with_other(points, b"points.keys.push(key)", b"points.keys.push(key + 1)"), STEPS: now[STEPS].replace(b"STEPS_VERSION: u32 = %d" % steps, b"STEPS_VERSION: u32 = %d" % (steps + 1))}), [])
 
+    def test_the_verified_retry_only_accepts_the_exact_forward_change(self):
+        from unittest.mock import patch
+
+        def example(retry, other):
+            base = files(steps=4)
+            base[STEPS] += f"fn retry() -> u32 {{ {retry} }}\nfn other() -> u32 {{ {other} }}\n".encode()
+            return base
+
+        before, after = example(1, 0), example(2, 0)
+        pair = tuple(same_findings.steps_digest(drawn_by(side)) for side in (before, after))
+        self.assertTrue(changed_steps(before, after))
+        with patch.object(same_findings, "VERIFIED_RETRY", pair):
+            self.assertEqual(changed_steps(before, after), [])
+            self.assertTrue(changed_steps(after, before))
+            self.assertTrue(changed_steps(example(1, 3), after))
+            self.assertTrue(changed_steps(before, example(2, 3)))
+            self.assertTrue(changed_steps(example(1, 3), example(2, 3)))
+
     def test_transitive_dependency_change_under_same_versions_is_named(self):
         engaged = OTHERS["map-engaged"][0]
         base = files()

@@ -25,6 +25,8 @@ pub trait Host<S> {
     fn enter_scope(_host: Self, mut _s: S, _parsed: content.script.scopes.Scope, _entered: Scopes) { }
     fn leave_scope(_host: Self, mut _s: S) { }
     fn project_name(_host: Self, mut _s: S, _name: str, _country: u32) -> str fails { content.Refused } { fail content.Refused { why: "trigger is_special_project_completed description is not reproduced" } }
+    /// The name of a national focus as the country reads it.
+    fn focus_name(_host: Self, mut _s: S, _name: str, _country: u32) -> str fails { content.Refused } { fail content.Refused { why: "trigger has_completed_focus description is not reproduced" } }
     /// The name of a phase of battle, by its number.
     fn phase(_host: Self, mut _s: S, _id: u64) -> Option<Vec<u8>> { .None }
     fn tactic_name(_host: Self, mut _s: S, _stored: [u8]) -> Vec<u8> fails { content.Refused } { fail content.Refused { why: "trigger has_tactic description is not reproduced" } }
@@ -500,6 +502,11 @@ priv fn Evaluator.own_words<H: Host<S>, S>(mut e: Evaluator, given: Given, host:
             let label = host.project_name(mut s, own, country)?
             spoken_with(words, if inverted { "TRIGGER_IS_NOT_SPECIAL_PROJECT_COMPLETED" } else { "TRIGGER_IS_SPECIAL_PROJECT_COMPLETED" }, [("PROJECT", .Text(label))])?
         }
+        "has_completed_focus" => {
+            let .Country(country) = scopes.this else { fail content.Refused { why: "focus tooltip THIS is not a country" } }
+            let label = host.focus_name(mut s, lossy(operand), country)?
+            e.filled(given, host, mut s, words, if inverted { "TRIGGER_HAS_NOT_COMPLETED_FOCUS" } else { "TRIGGER_HAS_COMPLETED_FOCUS" }, [("FOCUS", .Text(label))], scopes)?
+        }
         "phase" => {
             let id = content.parser.decimal_i32(operand)
             let key = std.bytes.of_str("PHASE_DEFAULT")
@@ -508,7 +515,7 @@ priv fn Evaluator.own_words<H: Host<S>, S>(mut e: Evaluator, given: Given, host:
             spoken_with(words, if inverted { "IS_NOT_IN_PHASE" } else { "IS_IN_PHASE" }, [("PHASE", .Text(phase))])?
         }
         "skill_advantage" | "hardness" | "has_artillery_ratio" => e.compared_words(given, words, name, place, scopes, inverted)?
-        "skill" => e.skill_words(given, words, place, scopes, inverted)?
+        "skill" | "has_mio_size" => e.level_words(given, words, name, place, scopes, inverted)?
         "has_trait" => {
             let label = e.trait_label(given, host, mut s, words, operand)?
             e.filled(given, host, mut s, words, if inverted { "TRIGGER_HAS_NOT_TRAIT" } else { "TRIGGER_HAS_TRAIT" }, [("NAME", .Text(label))], scopes)?
@@ -590,17 +597,22 @@ priv fn Evaluator.compared_words(mut e: Evaluator, given: Given, words: content.
     }
     spoken_with(words, key, [argument])?
 }
-priv fn Evaluator.skill_words(mut e: Evaluator, given: Given, words: content.texts.localisation.Localisation, place: Place, scopes: Scopes, inverted: bool) -> str fails { content.Refused } {
+priv fn Evaluator.level_words(mut e: Evaluator, given: Given, words: content.texts.localisation.Localisation, name: str, place: Place, scopes: Scopes, inverted: bool) -> str fails { content.Refused } {
     let operand = content.parser.c_string(given.bytes(place))
-    let value = e.required(given, operand, given.quoted(place), false, scopes) catch { why => fail refusing(why) }
+    let value = if name == "has_mio_size" && given.selected(place) is .Some(_) { 0i64 }
+        else { e.required(given, operand, given.quoted(place), false, scopes) catch { why => fail refusing(why) } }
     let comparison = match given.operator(place) {
         .Greater => if inverted { "TRIGGER_AT_MOST" } else { "TRIGGER_MORE_THAN" }
         .Less => if inverted { "TRIGGER_AT_LEAST" } else { "TRIGGER_LESS_THAN" }
         .Equals => ""
     }
     let compared = spoken(words, comparison)?
-    let kind = spoken(words, "TRIGGER_COMPARE_LEVEL")?
-    spoken_with(words, "TRIGGER_TYPE_COMPARISON_VALUE", [("COMPARISON", .Text(compared)), ("TYPE", .Text(kind)), ("VALUE", .Text("${(value / ONE).to_i32()}"))])?
+    let kind = spoken(words, if name == "has_mio_size" { "TRIGGER_MIO_CURRENT_SIZE" } else { "TRIGGER_COMPARE_LEVEL" })?
+    // The game supplies highlighted digits even when the language's
+    // comparison template doesn't specify their colour.
+    let number = (value / ONE).to_i32()
+    let text = if name == "has_mio_size" { "\u{11}H$number\u{11}!" } else { "$number" }
+    spoken_with(words, "TRIGGER_TYPE_COMPARISON_VALUE", [("COMPARISON", .Text(compared)), ("TYPE", .Text(kind)), ("VALUE", .Text(text))])?
 }
 priv fn Evaluator.trait_label<H: Host<S>, S>(mut e: Evaluator, given: Given, host: H, mut s: S, words: content.texts.localisation.Localisation, operand: [u8]) -> str fails { content.Refused } {
     if (try given.facts.traits.part(given.world).of(mut e.notes)) is .Err(why) { fail refusing(why) }

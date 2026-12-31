@@ -1,0 +1,103 @@
+/// The queue and policy list open over either tab. The tab underneath still
+/// belongs to the same hour, including its list and tree positions.
+namespace map.windows.organisation
+
+const QUEUE_WINDOW: str = "industrial_organisation_queue_to_unlock_window"
+const QUEUE_ITEM: str = "queue_to_unlock_item"
+priv const QUEUE_LIST: str = "queue_list_window/queue_list"
+
+/// The game opens both sheets against the same screen as the detail
+/// window. Their file offsets need not centre them within that window.
+priv fn screen_frame(given: OrganisationGiven, name: str) -> map.gui.files.Frame fails { map.windows.host.Unshown } {
+    let .Some(number) = given.given.interface.number(name) else { fail map.windows.host.no_window(name) }
+    let root = given.given.interface.window(number)
+    let .Some(container) = root.container() else { fail map.windows.host.Unshown.Refused("The window '$name' is missing its container.") }
+    map.gui.files.container_frame(container, .Some(map.windows.host.VIEWPORT), root.path) catch { why => fail map.windows.host.Unshown.Refused(why.why.clone()) }
+}
+
+fn OrganisationWindow.write_sheet(mut window: OrganisationWindow, given: OrganisationGiven, tab: Tab, own: Reading, queue: Queue, words: Words, mut voice: Voice) needs { sys.maths.C, sys.maths.C64 } {
+    let (title, panel, item) = if tab.queue() { ("queue", QUEUE_WINDOW, QUEUE_ITEM) } else { ("policy", POLICY_WINDOW, POLICY_ITEM) }
+    let main = screen_frame(given, DETAIL_WINDOW) catch { why => return window.form.fail_with(why) }
+    let sheet = screen_frame(given, panel) catch { why => return window.form.fail_with(why) }
+    let .Some(entry) = window.row_size(given, item) else { return }
+    let .Some(around) = window.holder_of("") else { return }
+    let place: [i32; 2] = [0, 0]
+    for axis in 0u64..2 { place[axis] = sheet.at[axis].wrapping_sub(main.at[axis]).wrapping_sub(around.logical[axis]) }
+    let ask = map.windows.host.RowAsk { name: title, of: .Window(panel), place: .At(place), is_over: true, room: .Some(sheet.size) }
+    window.form.row(given.given, "", ask) { mut menu =>
+        menu.press("close_button", map.windows.host.Press { act: .Show(tab.page().text()) })
+        if tab.queue() {
+            write_queue(mut menu, given, own, queue, entry, words, mut voice)
+        } else {
+            write_policies(mut menu, given, own, entry, words, mut voice)
+        }
+    }
+}
+
+priv fn write_queue(mut menu: map.windows.host.Form, given: OrganisationGiven, own: Reading, queue: Queue, entry: [i32; 2], words: Words, mut voice: Voice) needs { sys.maths.C, sys.maths.C64 } {
+    let pictures = given.given
+    for path in ["save_to_file_button", "delete_queue_button", "name_dropdown/expand_button", "name_dropdown/name_editbox"] {
+        menu.press("session_persistence/$path", map.windows.host.Press { act: .Order })
+    }
+    let .Some(details) = own.known() else { return menu.say(QUEUE_LIST, "Trait queue", .Err(no_details(own.why_unknown()))) }
+    if details.queued.is_empty() {
+        menu.change("session_persistence/save_to_file_button") { mut control => control.enabled = .Some(false) }
+        return
+    }
+    menu.lay(pictures)
+    let .Some(holder) = menu.holder("queue_list_window") else { return menu.fail_with(.Refused("The organisation queue has no list window.")) }
+    let .Some(element) = menu.element(QUEUE_LIST) else { return menu.fail_with(.Refused("The organisation queue lacks '$QUEUE_LIST'.")) }
+    let .Some(grid) = element.grid() else { return menu.fail_with(.Refused("The organisation queue '$QUEUE_LIST' is not a grid.")) }
+    let height = if grid.slot_size.size[1].value > 0 { grid.slot_size.size[1].value } else { entry[1] }
+    let area = [holder.origin[0], holder.origin[1], holder.content[0].to_f32(), holder.content[1].to_f32()]
+    let page = std.num.max(1, holder.content[1] / height).to_u64()
+    let start = menu.steps(QUEUE_LIST, area, details.queued.len().saturating_sub(page), page)
+    let count = std.num.min(page, details.queued.len() - start)
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "item:${start + slot}", of: .Window(QUEUE_ITEM), place: .At([0, slot.to_i32() * height]) } for slot in 0..count]
+    let remove = words.get(mut voice, "INDUSTRIAL_ORG_QUEUE_WINDOW_REMOVE_TOOLTIP")
+    menu.rows(pictures, QUEUE_LIST, asks) { slot, mut row =>
+        let at = start + slot
+        let mark: view QueueMark = queue.marks[at]
+        mark.write(pictures, mut row, "queue_number_window")
+        write_item(mut row, given, own, details.queued[at], mark, words, mut voice)
+        row.press("remove_from_queue_button", map.windows.host.Press { act: .Order })
+        row.hover("remove_from_queue_button", map.windows.host.Hover { title: remove.clone() })
+    }
+}
+
+priv fn write_item(mut row: map.windows.host.Form, given: OrganisationGiven, own: Reading, entry: Spelled, mark: QueueMark, words: Words, mut voice: Voice) {
+    row.press("", map.windows.host.Press { act: .Order })
+    let .Text(token) = entry else {
+        row.hide("icon")
+        row.text(given.given, "name", "")
+        row.say("name", "Queued trait", .Err(entry.missing("queued trait") ?? ""))
+        return
+    }
+    let .Some(tree) = given.files.tree(own.token) else {
+        row.hide("icon")
+        row.text(given.given, "name", words.get(mut voice, token))
+        row.say("name", "Queued trait", .Err(given.files.no_tree(own.token)))
+        return
+    }
+    let .Some(at) = trait_index(tree, token) else {
+        row.hide("icon")
+        row.text(given.given, "name", words.get(mut voice, token))
+        row.say("name", "Queued trait", .Err("The queued trait '$token' is absent from the organisation's scripts."))
+        return
+    }
+    let one: view content.military.mio_traits.TraitName = tree.traits[at]
+    let name = words.trait_name(mut voice, one, own.script_key(), own.owner_tag)
+    row.text(given.given, "name", name)
+    let icon = ready_one(given.given, trait_icon_name(one, own.script_key(), own.owner_tag, { sprite => is_declared(given.given, sprite) }))
+    match icon {
+        .Ok(sprite) => row.sprite(given.given, "icon", sprite)
+        .Err(lost) => row.placeholder("icon", .None, name, lost.0, lost.1)
+    }
+    let parts: Vec<str> = [words.fill(mut voice, "INDUSTRIAL_ORG_TRAIT_TOOLTIP_NAME", [("NAME", .Text(name))])]
+    if mark is .Done { parts[0].push("\n${words.get(mut voice, "INDUSTRIAL_ORG_QUEUE_WINDOW_ITEM")}") }
+    let missing: Vec<str> = []
+    if !(mark is .Done) { words.trait_requirements(mut voice, own, tree, one, mut parts, mut missing) }
+    let _ = words.trait_effects(mut voice, tree, one, mut parts, mut missing)
+    parts.push(words.get(mut voice, "INDUSTRIAL_ORG_QUEUE_WINDOW_ITEM_DRAGDROP"))
+    row.hover("", map.windows.host.Hover { title: std.text.join(parts, "\n\n"), missing })
+}

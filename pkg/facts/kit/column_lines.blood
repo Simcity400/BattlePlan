@@ -116,7 +116,8 @@ priv fn draw_run(on: record.file.Recording, kept: record.hour.Kept, run: u32, fi
             else { let reason = out.why(why.why); out.light(.Blind(reason)) }
             continue
         }
-        if !draw_stretch(on, kept, run, from, end, lines, mut out)? { draw_apart(on, kept, held, from, end, lines, mut out)? }
+        let drawn = draw_stretch(on, kept, run, from, end, lines, mut out) catch { why => { out.read_failed(why, false)?; false } }
+        if !drawn { draw_apart(on, kept, held, from, end, lines, mut out)? }
     }
 }
 /// The same where something in the hours cannot be read: those that can are drawn, and the others say so.
@@ -138,9 +139,12 @@ priv fn draw_apart(on: record.file.Recording, kept: record.hour.Kept, run: recor
         out.hour = from
         let dark = darkness(lines, if own.stand_at(from) == .Complete { source } else { .Unavailable }, if holders.stand_at(from) == .Complete { countries } else { .Unavailable })
         if dark is .None {
-            if draw_stretch(on, kept, run.directory.run, from, end, lines, mut out)? { continue }
-            // It was there a moment ago.
-            out.lost = true
+            let drawn = try draw_stretch(on, kept, run.directory.run, from, end, lines, mut out)
+            match drawn {
+                .Ok(true) => { continue }
+                .Ok(false) => out.lost = true
+                .Err(why) => out.read_failed(why, true)?
+            }
             dark = darkness(lines, .Unavailable, .Complete)
         }
         if dark is .Some(why) { let reason = out.why(why.why); out.light(.Blind(reason)) }
@@ -157,13 +161,12 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
     let steps = record.hour.steps(on, kept, wishes, run, first, last)
     for read in steps {
         if read.start.standing is .Unreadable(damage) {
-            if damage.why is .Some(why) && why is .Superseded { .. } { fail why.clone() }
+            if damage.why is .Some(why) { fail why.clone() }
             return false
         }
     }
-    let .Some(own_keys) = keys_in(on, kept, run, table)? else { return false }
-    let holders_read: Option<Vec<record.file.Key>> = if lines.key == .Object { keys_in(on, kept, run, TAG_HOLDERS.id)? } else { .Some([]) }
-    let .Some(holder_keys) = move holders_read else { return false }
+    let own_keys = keys_in(on, kept, run, table)?
+    let holder_keys: Vec<record.file.Key> = if lines.key == .Object { keys_in(on, kept, run, TAG_HOLDERS.id)? } else { [] }
     out.light(.Lit)
     let parts: Vec<PartCells> = [PartCells.of(part, fields, steps[0], mut out) for part in lines.parts]
     let rows = Presence.of(steps[0])
@@ -221,15 +224,11 @@ priv fn end_gone(shown: [u64], now: [u64], hour: i32, mut out: Points) {
         if place == now.len() || now[place] != line { out.put_at(line, hour, .Absent) }
     }
 }
-/// The keys of a table, or nothing when they cannot be read. Fails when the recording was written anew.
-priv fn keys_in(on: record.file.Recording, kept: record.hour.Kept, run: u32, table: u16) -> Option<Vec<record.file.Key>> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let .Some(held) = on.run(run) else { return .Some([]) }
-    let .Some(directory) = held.directory.table(.Recorded(table)) else { return .Some([]) }
-    let keys = try on.keys_of(kept, directory)
-    match move keys {
-        .Ok(read) => .Some(move read)
-        .Err(why) => if why is .Superseded { .. } { fail why } else { .None }
-    }
+/// A missing table has no keys. Pass a failed read on to the caller that decides whether to retry.
+priv fn keys_in(on: record.file.Recording, kept: record.hour.Kept, run: u32, table: u16) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(held) = on.run(run) else { return [] }
+    let .Some(directory) = held.directory.table(.Recorded(table)) else { return [] }
+    on.keys_of(kept, directory)?
 }
 
 /// Which rows are there.

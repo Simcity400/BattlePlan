@@ -1,6 +1,55 @@
 /// An edit as the text that the app keeps, and what a click makes of it.
 namespace map.windows.equipment
 
+test "toggling back or picking the original appearance cancels a change, including an older saved choice" {
+    let row: record.tables.domains.economy.VariantDefinitionRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.append_variant_name = 1
+    let edit = Edit {
+        is_automatic: .Some(false), shows_version: .Some(true), model: .Some(""), niche: .Some(2)
+        picture: .Some(.Automatic), ..Edit.default()
+    }
+    edit.keep_changes(row, .Some(2), .Some(false))
+    assert !edit.is_changed()
+    row.icon_active = 1
+    row.icon = std.bytes.of_str("graphic")
+    row.icon_kind = 1
+    edit.picture = .Some(.Artwork(.Sprite("graphic")))
+    edit.shows_version = .Some(false)
+    edit.is_automatic = .Some(true)
+    edit.keep_changes(row, .Some(2), .Some(false))
+    assert edit.picture is .Some(_) && edit.shows_version == .Some(false) && edit.is_automatic == .Some(true)
+    edit.picture = .Some(.Artwork(.File("graphic")))
+    edit.keep_changes(row, .Some(2), .Some(true))
+    assert edit.picture is .None && edit.is_automatic is .None && edit.is_changed()
+}
+
+test "Save compares the current fit with the paid one even when returning to the recording" {
+    let original = Edit.default()
+    let paid = original.fitting("gun", .Some("new"), .Some("old"))
+    let renamed = Edit { shows_version: .Some(false), ..paid.clone() }
+    assert !renamed.changes_design(paid)
+    assert renamed.fitting("gun", .Some("old"), .Some("old")).changes_design(paid)
+    assert original.changes_design(original.leveled("range", 2, .Some(1)))
+    assert original.changes_design(original.choosing_role(8, 4))
+    let changed = Edit { team: .Some(0), ..original.clone() }
+    assert original.changes_design(changed)
+}
+
+test "a new variant uses a family name, a numbered name or its country's format" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("TST_EQUIPMENT_VERSION_2_SHIP", "Sea")
+        ("TST_EQUIPMENT_VERSION_2", "Two")
+        ("TST_EQUIPMENT_VERSION", r"V$VERSION|0$")
+        ("EQUIPMENT_VERSION_0_TANK", "")
+        ("EQUIPMENT_VERSION", r"General $VERSION|0$")
+    ])?
+    assert version_text(texts, "TST", .Ship, 3) == .Some("Sea")
+    assert version_text(texts, "TST", .Plane, 3) == .Some("Two")
+    assert version_text(texts, "TST", .Tank, 4) == .Some("V3")
+    assert version_text(texts, "ZZZ", .Tank, 1) == .Some("")
+    assert version_text(texts, "ZZZ", .Ship, 3) == .Some("General 2")
+}
+
 /// Something of everything, and the bytes that serde writes for it in the Rust app.
 priv fn whole_edit() -> Edit {
     let edit = Edit {
@@ -50,6 +99,21 @@ test "an edit is written as the Rust app writes it, and read back as it was" {
         assert text == "{\"picture\":$words}" && Edit.read(.Some(text))?.picture == .Some(picture.clone())
     }
 }
+test "the slot under the pointer survives a redraw and stays out of the saved design" {
+    let edit = Edit { team: .Some(7), pointed: .Some("fixed_\"slot"), ..Edit.default() }
+    assert Edit.read(.Some(edit.text()))? == edit && edit.design_text() == "{\"team\":7}"
+}
+test "team sorting and previews survive a redraw and stay out of the saved design" {
+    for order in [TeamOrder.NameDescending, TeamOrder.SizeAscending] {
+        for id in [0u64, 12] {
+            let edit = Edit { team: .Some(7), menu: .Some(.Teams(order)), tried_team: .Some(id), ..Edit.default() }
+            assert Edit.read(.Some(edit.text()))? == edit
+            assert edit.design_text() == "{\"team\":7}"
+            edit.keep_origin_team()
+            assert edit == Edit.default()
+        }
+    }
+}
 test "a damaged edit is refused with its text, and never taken for another one" {
     for words in ["{", "{\"l\":{\"armor\":256}}", "{\"r\":-1}", "{\"p\":{\"c\":\"guns\"}}", "{\"menu\":\"Other\"}", "{\"menu\":\"Teams\"}", "{\"picture\":{\"Artwork\":{}}}", "{\"niche\":2147483648}", "{\"o\":1}", "{} {}"] {
         let read = try Edit.read(.Some(words.clone()))
@@ -81,6 +145,20 @@ test "a saved copy sets the price baseline even when the edit returns to the rec
     assert copy.module("front", original) is .None && back.module("front", original) == original
     assert copy.level("speed", .Some(1)) == .Some(4) && back.level("speed", .Some(1)) == .Some(1)
     assert copy.level("armor", .None) is .None
+}
+
+test "a licence keeps the recorded company through reassignment, removal and reopening the roster" {
+    let expected = Edit { team: .None, menu: .None, ..whole_edit() }
+    let choices: [u64; 2] = [0, 91]
+    for choice in choices {
+        let edit = Edit { team: .Some(choice), ..whole_edit() }
+        edit.keep_origin_team()
+        assert edit == expected
+    }
+    let plain = expected.with_menu(.Some(.Models))
+    plain.keep_origin_team()
+    assert plain.menu == .Some(.Models)
+    assert has_origin(1) && !has_origin(0) && !has_origin(std.u32.MAX)
 }
 
 test "the companies are worked out only while they are listed or changed" {

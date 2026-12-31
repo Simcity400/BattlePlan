@@ -5,8 +5,8 @@
 ///
 ///     let shown = shown_of(subject)?
 ///     hour.bring(on, kept, layers, roles, view_, at)?                              // beside the pictures
-///     let given = DivisionGiven { given: host.given(interface, texts, art), files, designs, content, hour, facts }
-///     match window.show(given, mut source, mut portraits, shown, view_) { country, modifier => raised_by(country, modifier) }? {
+///     let given = DivisionGiven { given: host.given(interface, texts, art), files, designs, content, hour, scripts }
+///     match window.show(given, mut source, mut portraits, shown, view_, mut voice)? {
 ///         .Same => ()
 ///         .New => panel.show(window.form)?
 ///         // All beside the pictures, then `show` once more; `hour.bring` too where `hour.now.world.lacks_rows()`.
@@ -22,13 +22,12 @@ const WINDOW: str = "countrydivisiondesignerview"
 priv const NO_TEMPLATE: str = "That row names no division template."
 priv const NO_PRIORITY_COUNT: str = "How many priority buttons the window holds is set by NCountry REINFORCEMENT_DIVISION_PRIORITY_COUNT, which the recording's definitions do not give"
 /// What the app never shows of the window.
-priv const HIDDEN: [str; 6] = ["select_model", "colonial_force_flag", "colonial_force_flag_frame", "division_names/expanded_window", "non_hq_view/equipment_warning", "save_and_deploy_button"]
+priv const HIDDEN: [str; 2] = ["division_names/expanded_window", "save_and_deploy_button"]
 /// What a headquarters does not have, and what a division does not.
-priv const NOT_AT_HQ: [str; 7] = ["non_hq_view", "subunits", "division_title", "division_composition_label", "combat_width_view", "hq_view/equipment_warning", "division_names"]
+priv const NOT_AT_HQ: [str; 7] = ["non_hq_view", "subunits", "division_title", "division_composition_label", "combat_width_view", "division_names", "template_emblem_slot/division_template_icon"]
 priv const ONLY_AT_HQ: [str; 5] = ["hq_view", "subunits_hq", "hq_overlay_images", "hq_title", "template_emblem_slot/hq_badge"]
 priv const RESOURCE_LINE: str = "production_resources"
 priv const PRODUCTION_LINE: str = "production_value"
-priv const MODEL_BUTTON: str = "toggle_model_selector_button"
 
 /// The template that a row of a table names, with the figures that the row showed. Some microseconds, once when it is opened.
 pub fn shown_of(subject: str) -> facts.land.TemplateShown fails { map.windows.host.Unshown } { facts.land.TemplateShown.of(subject) ?? fail map.windows.host.Unshown.Refused(NO_TEMPLATE) }
@@ -43,8 +42,8 @@ pub struct DivisionGiven {
     /// Of this the window takes `words`, `equipment`, `sheets` and `roster`. Without `sheets` nothing can be changed, and the window says why.
     pub content: map.windows.equipment.DesignContent
     pub hour: view DivisionHour
-    /// What decides which lists of names a country may use.
-    pub facts: view script.triggers.Facts
+    /// The scripts behind name groups, doctrine unlocks and commander bonuses.
+    pub scripts: script.texts.Texts
 }
 
 /// Make it once and keep it as long as the window is open.
@@ -54,7 +53,7 @@ pub struct DivisionWindow {
     kept: Vec<Kept>
 }
 /// With the game's calculation, which has ranked the country's designs.
-priv struct Kept { around: Around, designer: facts.land.Designer, is_scripted: bool }
+priv struct Kept { around: Around, designer: facts.land.Designer, forces: Vec<Result<ForceRules, str>>, models: ModelList = ModelList {}, is_scripted: bool }
 pub fn DivisionWindow.new() -> DivisionWindow { DivisionWindow { form: map.windows.host.Form.new(), kept: [] } }
 
 /// What the window writes, worked out of the hour, the files and the user's changes.
@@ -71,48 +70,54 @@ priv struct Worked {
     roles: Option<Roles>
 }
 /// What all units of the template have in common. None: not known.
-@derive(Copy, Eq)
-struct Roles { can_drop: Option<bool>, is_special: bool, has_armour: Option<bool> }
+struct Roles {
+    can_drop: Option<bool>
+    cannot_drop: Vec<(str, i32)>
+    special: Result<i32, str>
+    totals: Option<Result<ForceTotals, str>>
+    composition: Composition = Composition {}
+}
 
 /// Writes the window: the template, its slots with what a click on each does, its figures and costs, and whatever is open over it. `source` and `portraits`
 /// are those of the designers of equipment.
 ///
-/// `raised_by` tells what would raise a modifier of a country, a line each: `script.effects.Telling.modifier_sources`. It goes through all doctrines, so the
+/// `raising` tells what would raise a modifier of a country, a line each: `script.effects.Telling.modifier_sources`. It goes through all doctrines, so the
 /// window asks only when a row of battalions is closed that they would open, and keeps the answer as long as the hour holds.
 ///
 /// Fails when the hour does not have the template. Whatever else is missing costs only its place and is told there.
 ///
-/// Only when the hour leaves `DivisionHour.held`, when the text of `sub_view`, the name, a list or the scale is another, or when pictures have come: a
-/// pointer that moves changes nothing in it. Budget: 1 ms the first time in an hour, which ranks the country's designs; 0.2 ms for a click or a letter of
-/// the name; 0.5 ms with the choice of units open, because each of them that can be seen is worked out as if it were taken (5 us each, by F4's reckoning).
-pub fn DivisionWindow.show<S: map.windows.equipment.DesignSource>(mut window: DivisionWindow, given: DivisionGiven, mut source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, raised_by: (u32, str) -> Result<Vec<str>, str>) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64, facts.kit.Content } fails { map.windows.host.Unshown } {
+/// Rebuild on a change of view, including entering or leaving a square or a choice.
+/// The calculation ranks designs once per hour and computes only the pointed unit's contribution.
+pub fn DivisionWindow.show<S: map.windows.equipment.DesignSource>(mut window: DivisionWindow, given: DivisionGiven, mut source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, mut voice: script.effects.Describer) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64, facts.kit.Content } fails { map.windows.host.Unshown } {
     let edit = Edit.read(view_.sub_view)?
     let is_copy = view_.is_draft || view_.saved_edit is .Some(_) || edit.blank
     if window.kept.is_empty() || !window.kept[0].around.is_of(given.hour, shown.template, edit.blank, is_copy) {
         window.kept.clear()
         let designer = facts.land.Designer.at(given.hour.tables)
         let around = Around.read(given, designer, shown.template, edit.blank, is_copy)?
-        window.kept.push(Kept { around, designer, is_scripted: false })
+        window.kept.push(Kept { around, designer, forces: [], is_scripted: false })
     }
     let taken = window.kept.pop() catch { std.NotFound {} => fail map.windows.host.Unshown.Refused(NO_TEMPLATE) }
-    let Kept { around, designer, is_scripted: was_scripted } = move taken
-    // While the lists of names are open the hour has the tables of all scripts, and more can be told of what would open a closed row. An answer from before would hide that, and one from then would stay.
+    let Kept { around, designer, forces, models, is_scripted: was_scripted } = move taken
+    // A conditional doctrine may have an answer only in the scripted hour.
     let is_scripted = asks_scripts(view_)
     if is_scripted != was_scripted { around.raised.clear() }
+    if edit.pointed is .Some(.Square(_)) | .Some(.Choice(_)) | .Some(.Save) || view_.unlocked_only && edit.open is .Some(_) { around.learn_supply(given.hour.now.tables.frame) }
     if view_.unlocked_only && edit.open is .Some(_) {
-        around.learn_supply(given.hour.now.tables.frame)
         if around.unlocks.is_empty() && around.units.needs_unlocks() {
             around.unlocks.push(Unlocks.read(given, around.template.owner))
         }
     }
-    if edit.menu is .Some(.Equipment(_)) | .Some(.Models { .. }) { around.learn_designs(given.hour.now.tables.frame) }
+    if edit.pointed == .Some(.Save) || edit.menu is .Some(.Equipment(_)) | .Some(.Models { .. }) || edit.menu == .Some(.Niches) && view_.unlocked_only {
+        around.learn_designs(given.hour.now.tables.frame)
+    }
     if given.content.roster is .Ok(_) && (edit.model is .Some(_) || around.template.model is .Some(_)) { around.learn_looks(given.hour.now.tables.frame) }
-    let raised = write_window(mut window.form, given, source, mut portraits, shown, view_, edit, around, mut designer, raised_by)
+    let raised = write_window(mut window.form, given, source, mut portraits, shown, view_, edit, around, mut designer, mut models, mut forces, mut voice)
     // Scripts looked at a table whose rows nobody has made: what they said counts for nothing.
     let lacks = given.hour.now.world.lacks_rows()
     if lacks { around.unlocks.clear() }
     if !lacks && around.raised.is_empty() && raised is .Some(sources) { around.raised.push(sources) }
-    window.kept.push(Kept { around, designer, is_scripted })
+    window.kept.push(Kept { around, designer, forces, models, is_scripted })
     if lacks { window.form.wait() }
     window.form.finish(given.given)?
 }
@@ -127,91 +132,139 @@ priv fn no_layout() -> record.tables.base.TemplateLayout {
 priv fn recorded_layout(around: Around) -> Option<view record.tables.base.TemplateLayout> from { around } { match around.template.layout { .Ok(own) => .Some(own), .Err(_) => .None } }
 /// Writes everything, and before that works out what the user may change, if the hour and the files tell. Answers what would open a closed row of
 /// battalions, if that was asked for.
-priv fn write_window<S: map.windows.equipment.DesignSource>(mut form: map.windows.host.Form, given: DivisionGiven, source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, edit: Edit, around: Around, mut designer: facts.land.Designer, raised_by: (u32, str) -> Result<Vec<str>, str>) -> Option<Result<Vec<str>, str>> needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
+priv fn write_window<S: map.windows.equipment.DesignSource>(mut form: map.windows.host.Form, given: DivisionGiven, source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, edit: Edit, around: Around, mut designer: facts.land.Designer, mut models: ModelList, mut forces: Vec<Result<ForceRules, str>>, mut voice: script.effects.Describer) -> Option<Result<Vec<str>, str>> needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
     if has_definitions() && around.gap is .None && recorded_layout(around) is .Some(recorded) {
         let listed: Result<Vec<Listed>, str> = if edit.open is .Some(_) { offered(given, around, designer, view_.unlocked_only) } else { .Ok([]) }
         let editing = Editing.of(given, around, recorded, move listed, edit, view_)
-        return write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .Some(editing), raised_by)
+        return write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, mut models, mut forces, .Some(editing), mut voice)
     }
-    write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .None, raised_by)
+    write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, mut models, mut forces, .None, mut voice)
 }
 /// `editing`: none for a template that can't be changed.
-priv fn write_with<S: map.windows.equipment.DesignSource>(mut form: map.windows.host.Form, given: DivisionGiven, source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, edit: Edit, around: Around, mut designer: facts.land.Designer, editing: Option<view Editing>, raised_by: (u32, str) -> Result<Vec<str>, str>) -> Option<Result<Vec<str>, str>> needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
+priv fn write_with<S: map.windows.equipment.DesignSource>(mut form: map.windows.host.Form, given: DivisionGiven, source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, edit: Edit, around: Around, mut designer: facts.land.Designer, mut models: ModelList, mut forces: Vec<Result<ForceRules, str>>, editing: Option<view Editing>, mut voice: script.effects.Describer) -> Option<Result<Vec<str>, str>> needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
     let texts: view content.texts.localisation.Localisation = given.given.texts
     let is_hq = around.template.is_hq()
     let holder = if is_hq { "hq_view" } else { "non_hq_view" }
     let has_layout = around.template.layout is .Ok(_)
     let recorded: record.tables.base.TemplateLayout = if around.template.layout is .Ok(own) { own.clone() } else { no_layout() }
     let layout = if editing is .Some(own) { own.layout(edit) } else { edit.plain_layout(recorded) }
-    let seen: Option<view record.tables.base.TemplateLayout> = if has_layout { .Some(layout) } else { .None }
+    let picker = open_picker(edit, editing, layout)
+    let pointed_at = trial_of(edit, editing, layout, picker)
+    let trial: Option<view Trial> = if pointed_at is .Some(one) { .Some(one) } else { .None }
+    let visible: view record.tables.base.TemplateLayout = if trial is .Some(own) && own.is_choice { own.layout } else { layout }
+    let proposed: view Edit = if trial is .Some(own) && own.is_choice { own.edit } else { edit }
+    let seen: Option<view record.tables.base.TemplateLayout> = if has_layout { .Some(visible) } else { .None }
     let refused = refusal_of(given, around, has_definitions())
-    let worked = work_out(given, around, shown, edit, editing, mut designer, recorded, seen, refused)
-    let gear = Gear.of(given, around, edit, editing, designer, seen)
+    let worked = work_out(given, around, shown, proposed, editing, mut designer, mut forces, recorded, seen, refused)
+    let change = if trial is .Some(pointed) && editing is .Some(own) {
+        contribution(own, mut designer, layout, pointed, worked.figures)
+    } else { Contribution {} }
+    let needs_ = needs_of(around, given, designer, seen)
+    let gear = Gear.of(given, around, edit, editing, mut designer, needs_, visible)
     let is_picking = edit.open is .Some(_) && refused is .None && editing is .Some(_)
     let name: Result<str, str> = if view_.design_name is .Some(own) { .Ok(own.clone()) } else { around.template.name.clone() }
     let title = shown_name(name, texts)
 
     form.begin(given.given, WINDOW, view_)
     form.closes("close_button")
+    if around.designs_gap is .Some(why) { form.warn(why.clone()) }
+    if around.template.country_locked is .None { form.warn("The country's division template lock was not recorded for this hour.") }
     if view_.unlocked_only && around.units.needs_unlocks() {
         form.warn(OLD_UNLOCKS)
         if !around.unlocks.is_empty() { for gap in around.unlocks[0].gaps { form.warn(gap) } }
     }
-    let has_armour = if worked.roles is .Some(own) { own.has_armour == .Some(true) } else { false }
-    let menus = Menus.of(form, given, around, edit, designer, seen, source, has_armour, view_.copies)
-    let is_edited = changed(view_, title, texts, around.template, edit, editing, layout)
+    models.prepare(given, around, edit, seen, mut designer, source)
+    let menus = Menus.of(form, given, around, edit, designer, seen, models, needs_, view_, editing)
+    // Hovering a choice also previews Reset. Save stays unavailable until a choice is made.
+    let revision = revision_of(view_, title, texts, around.template, proposed, editing, visible)
+    let is_edited = revision.action != .Unchanged
     let saving = Saving.of(given, around, view_, layout, is_edited, title)
-    saving.prices(worked.save, around.funds, worked.command_power, around.command_power)
-    let buttons = map.windows.host.DesignButtons {
-        is_draft: view_.is_draft, is_edited, is_choosing: is_picking || edit.menu is .Some(_)
-        can_save: saving.allowed() && has_layout && !around.template.is_locked()
+    saving.experience(worked.save, around.funds)
+    if !around.is_copy && recorded != layout && worked.roles is .Some(roles) {
+        let cap: Option<i32> = if around.template.settings is .Ok(own) { own.division_cap } else { .None }
+        match roles.special {
+            .Err(why) => saving.gaps.push(why.clone())
+            .Ok(count) => if count > 0 {
+                if roles.totals is .Some(.Ok(totals)) && totals.refused(count, cap) is .Some(reason) { saving.reasons.push(reason.clone()) }
+                if roles.totals is .Some(.Err(why)) { saving.gaps.push(why.clone()) }
+            }
+        }
     }
-    write_parts(mut form, is_hq, is_picking || gear.state == .Open || edit.menu == .Some(.Symbols), is_picking)
-    write_head(mut form, given, around, edit, worked, title, holder, buttons.is_choosing, saving)
-    buttons.write(mut form)
-    if !buttons.is_draft && !buttons.is_choosing {
-        if around.template.is_locked() {
-            form.change("duplicate_button") { mut own => own.enabled = .Some(false) }
-        } else {
-            let copy = filled_text(texts, "DESIGNER_DUPLICATE_OF_NAME", [("TEMPLATE_NAME", .Text(title.clone()))])
+    if is_edited && !around.is_copy && worked.stats.raws[5] == .Some(0) {
+        match garrisons_of(given.hour.now.tables.frame, around.template) {
+            .Ok(used) => if used.states > 0 { saving.reasons.push("DESIGNER_GARRISON_ZERO_SUPPRESSION") }
+            .Err(why) => saving.gaps.push(why.clone())
+        }
+    }
+    saving.deployment(worked.command_power, around.command_power)
+    if edit.pointed == .Some(.Save) && editing is .Some(own) {
+        saving.impact = save_impact(own, mut designer, layout, worked.stats, edit, view_, gear, saving.allowed())
+    }
+    // A battalion under the pointer is a preview. Choices in other menus
+    // take effect at the click and can be saved while the menu is open.
+    let has_menu = is_picking || edit.menu is .Some(_)
+    let buttons = map.windows.host.DesignButtons {
+        is_draft: view_.is_draft, is_edited, is_choosing: is_picking
+        can_save: saving.allowed() && has_layout
+    }
+    let covered = is_picking || gear.state == .Open || edit.menu == .Some(.Symbols)
+    write_parts(mut form, is_hq, covered, is_picking)
+    colonial_flag(mut form, given, around.template)
+    write_head(mut form, given, around, edit, worked, title, holder, has_menu, saving, revision.action)
+    let symbol = edit.icon ?? around.template.symbol
+    if has_layout && symbol < 0 && models.unit.is_empty() {
+        form.hide("$holder/div_templ_symbol_button")
+    } else {
+        let unit: view str = if has_layout { models.unit } else { around.template.unit }
+        form.sprite(given.given, "$holder/div_templ_symbol_button", symbol_of(symbol, unit, form, given.given))
+    }
+    buttons.write(mut form, .Some(revision.can_reset))
+    if is_edited && !buttons.is_choosing { form.preview("save_button", preview_of(edit.text(), .Save)) }
+    if !buttons.is_draft {
+        form.change("duplicate_button") { mut own => own.enabled = .Some(around.template.can_modify()) }
+        if around.template.can_modify() {
+            let unique = renamed(view_, title, texts, around.template) && !game.text.trim(title).is_empty() && (try name_taken(given.hour.now.tables.frame, texts, around.template, title, true, view_.copies)) is .Ok(false)
+            let copy = if unique { title.clone() } else { filled_text(texts, "DESIGNER_DUPLICATE_OF_NAME", [("TEMPLATE_NAME", .Text(title.clone()))]) }
             form.press("duplicate_button", map.windows.host.Press { act: .BeginDesign { name: copy, edit: edit.closed().text() } })
         }
     }
     if !is_hq { write_division(mut form, given, around.template, edit, menus, worked.roles) }
-    gear.write(mut form, texts, holder)
-    menus.write(mut form, given, edit, around.template, view_.is_draft)
+    gear.write(mut form, given, holder)
+    menus.write(mut form, given, edit, around.template)
+    write_model(mut form, given, around, edit, seen, models, mut portraits)
     // The field shows where the next letter goes.
     form.change("$holder/divisions/name") { mut own => own.caret = view_.name_caret; own.anchor = view_.name_anchor }
     form.lay(given.given)
 
-    write_model(mut form, given, around, edit, seen, mut portraits)
+    // The HQ workspace takes the measured height of its lines. Resize it
+    // before laying out any other rows or scrolling their containers.
+    if is_hq && has_layout && !covered { write_bonuses(mut form, given, around.template.owner, visible, mut voice) }
     if given.content.sheets is .Err(why) { form.warn(no_sheets(why)) }
     let asked: Option<Result<Vec<str>, str>> = .None
     if refused is .None && editing is .Some(own) && has_closed_row(own, layout) {
-        asked = if around.raised.is_empty() { .Some(match row_modifier(given.hour.now.tables.frame) { .Ok(modifier) => raised_by(around.template.locals_of, modifier), .Err(why) => .Err(why) }) } else { .Some(around.raised[0].clone()) }
+        asked = if around.raised.is_empty() { .Some(match row_modifier(given.hour.now.tables.frame) { .Ok(modifier) => raising(given.scripts, mut voice, around.template.locals_of, modifier), .Err(why) => .Err(why) }) } else { .Some(around.raised[0].clone()) }
     }
     let part = if is_hq { "subunits_hq" } else { "subunits" }
     let gap: Option<str> = if has_layout { names_gap(given.hour.now.tables.frame) } else if around.template.layout is .Err(why) { .Some(why.clone()) } else { .None }
-    let current: str = if view_.sub_view is .Some(own) { own.clone() } else { edit.text() }
+    let current = edit.text()
     if gap is .Some(why) { form.say(part, "Composition", .Err(why.clone())) } else {
         let sources: Result<Vec<str>, str> = if asked is .Some(own) { own.clone() } else { .Ok([]) }
-        write_squares(mut form, Squares { given, edit, editing: if refused is .None && editing is .Some(own) { .Some(own) } else { .None }, layout, tag: around.tag, current, sources }, is_hq)
+        write_squares(mut form, Squares { given, edit, editing: if refused is .None && editing is .Some(own) { .Some(own) } else { .None }, layout, tag: around.tag, current, sources, change }, is_hq)
     }
     if refused is .Some(why) && edit.open is .None { form.say(part, "Editing", .Err(why.clone())) }
-    write_panels(mut form, given, worked.stats, needs_of(around, given, designer, seen), around.tag)
+    write_panels(mut form, given, worked.stats, needs_, around.tag)
     write_adjusters(mut form, given, adjusters_of(given, around, seen), around.tag)
     if worked.resources is .Err(why) { form.warn("$RESOURCE_LINE is not drawn: $why") }
     if worked.production is .Err(why) { form.warn("$PRODUCTION_LINE is not drawn: $why") }
     if around.funds is .Err(why) { form.warn("experience is not drawn: $why") }
-    buttons.name_field(mut form, given.given, "$holder/divisions/name", title)
-    gear.show(mut form, given, around, edit, source, around.tag, holder)
+    if around.template.can_modify() && !has_menu { buttons.name_field(mut form, given.given, "$holder/divisions/name", title) }
+    gear.show(mut form, given, around, edit, source, mut designer, holder)
     let back = edit.closed().text()
-    let leads_back = menus.show(mut form, given, mut portraits, edit, holder, view_.is_draft)
-    let escape: Option<map.windows.host.Act> = if leads_back is .Some(text) { .Some(.Show(text.clone())) } else if buttons.is_choosing { .Some(.Show(back.clone())) } else { .None }
+    let leads_back = menus.show(mut form, given, mut portraits, edit, holder, around.template.can_modify())
+    let escape: Option<map.windows.host.Act> = if leads_back is .Some(text) { .Some(.Show(text.clone())) } else if has_menu { .Some(.Show(back.clone())) } else { .None }
     form.tell(map.windows.host.Told { title: .Some(title), back: escape })
     if is_picking && editing is .Some(own) {
-        let now = Standing { figures: worked.figures.clone(), totals: own.totals(layout), cost: own.cost(layout) }
-        write_choice(mut form, edit, own, mut designer, layout, now, around.tag, back)
+        write_choice(mut form, edit, own, layout, picker, change, current, back)
     }
     asked
 }
@@ -223,14 +276,14 @@ priv fn refusal_of(given: DivisionGiven, around: Around, is_open: bool) -> Optio
     if around.gap is .Some(why) { return .Some(why.clone()) }
     if given.content.sheets is .Err(why) { .Some("$NO_RULES: ${no_sheets(why)}") } else { .None }
 }
-priv fn work_out(given: DivisionGiven, around: Around, shown: facts.land.TemplateShown, edit: Edit, editing: Option<view Editing>, mut designer: facts.land.Designer, recorded: record.tables.base.TemplateLayout, layout: Option<view record.tables.base.TemplateLayout>, refused: Option<str>) -> Worked needs { facts.kit.Content } {
+priv fn work_out(given: DivisionGiven, around: Around, shown: facts.land.TemplateShown, edit: Edit, editing: Option<view Editing>, mut designer: facts.land.Designer, mut forces: Vec<Result<ForceRules, str>>, recorded: record.tables.base.TemplateLayout, layout: Option<view record.tables.base.TemplateLayout>, refused: Option<str>) -> Worked needs { facts.kit.Content } {
     let template: view Template = around.template
     let is_changed = edit.blank || !edit.changes.is_empty()
     let hour: view DivisionHour = given.hour
     let why: str = if refused is .Some(own) { own.clone() } else { NOT_READ }
     let worked = Worked {
         stats: Stats.recorded(shown, hour.now.tables.frame.hour, template, .None), figures: .None, production: .Err(why.clone()), save: if is_changed { .Err(why.clone()) } else { .Ok(0) }, command_power: .Ok(0), resources: resources_of(given, around, layout)
-        priorities: priority_count(), roles: if layout is .Some(own) { roles_of(given, own) } else { .None }
+        priorities: priority_count(), roles: if layout is .Some(own) { roles_of(given, around, own, mut forces) } else { .None }
     }
     let power: Result<i64, str> = if is_changed { .Err(NO_EDIT_COMMAND_POWER) } else { worked.stats.command_power.clone() }
     if is_changed && editing is .None { worked.stats.command_power = .Err(NO_EDIT_COMMAND_POWER) }
@@ -252,7 +305,7 @@ priv fn work_out(given: DivisionGiven, around: Around, shown: facts.land.Templat
         }
         if is_changed || edit.excluded is .Some(_) {
             let original = facts.land.TemplateUnits { subunits: template.subunits.clone(), locals_of: template.locals_of, owner: template.owner, excluded: template.excluded.clone() }
-            let before: Result<facts.land.DesignerFigures, str> = if is_grouped { figures_of(mut designer, hour, original) } else { .Err(NOT_GROUPED) }
+            let before: Result<facts.land.DesignerFigures, str> = if is_grouped && !around.blank { figures_of(mut designer, hour, original) } else { .Err(NOT_GROUPED) }
             let totals = own.totals(now)
             worked.stats = Stats.changed(given, template, figures, if before is .Ok(old) { .Some(old) } else { .None }, totals)
             if is_changed { power = if totals[COMMAND_POWER] is .Some(cost) { .Ok(cost) } else { .Err(CONTENT_GAPS[COMMAND_POWER]) } }
@@ -260,68 +313,136 @@ priv fn work_out(given: DivisionGiven, around: Around, shown: facts.land.Templat
         if is_changed && now != own.original() { worked.save = own.cost(now) } else { worked.save = .Ok(0) }
     }
     if template.is_hq() { worked.command_power = command_power_change(around.payers, power) }
+    if layout is .Some(now) && !now.regiments.cells.any({ cell => cell.occupied }) {
+        let base: view Template = if around.empty_base is .Some(own) { own } else { template }
+        let units = facts.land.TemplateUnits { subunits: base.subunits.clone(), locals_of: base.locals_of, owner: base.owner, excluded: base.excluded.clone() }
+        let original = figures_of(mut designer, hour, units)
+        // Only the headline figures survive. HQ deployment time and command
+        // power still come from the current (empty) composition.
+        let headlines = Stats.recorded(shown, hour.now.tables.frame.hour, base, if original is .Ok(held) { .Some(held) } else { .None })
+        worked.stats.texts = headlines.texts
+        worked.stats.raws = headlines.raws
+        worked.stats.width = headlines.width
+        worked.stats.empty = true
+    }
     worked
 }
 priv fn priority_count() -> Result<i32, str> needs { facts.kit.Content } {
     if !has_definitions() { return .Err(NO_DEFINITIONS) }
     match facts.kit.Content.define("NCountry", "REINFORCEMENT_DIVISION_PRIORITY_COUNT") { .Ok(own) => .Ok(own), .Err(why) => .Err("$NO_PRIORITY_COUNT: $why") }
 }
-/// None for an empty template, and where the files or the recording don't tell of a unit.
-priv fn roles_of(given: DivisionGiven, layout: record.tables.base.TemplateLayout) -> Option<Roles> needs { facts.kit.Content } {
+/// The game's list groups identical battalions once, in first occurrence order.
+priv fn roles_of(given: DivisionGiven, around: Around, layout: record.tables.base.TemplateLayout, mut forces: Vec<Result<ForceRules, str>>) -> Option<Roles> needs { facts.kit.Content } {
     let .Ok(sheets) = given.content.sheets else { return .None }
-    let .Ok(named) = named_units(given.hour.now.tables.frame, layout) else { return .None }
-    let roles = Roles { can_drop: .Some(true), is_special: false, has_armour: .None }
-    let categories: u64 = 0
-    for (_, key) in named.all() {
+    let frame: view record.derive.Frame = given.hour.now.tables.frame
+    let rows = facts.land.grouped(layout)
+    if rows.is_empty() || names_gap(frame) is .Some(_) { return .None }
+    let roles = Roles { can_drop: .Some(true), cannot_drop: [], special: .Ok(0), totals: .None }
+    let mix = SpecialUnits {}
+    for row in rows {
+        let key = map.windows.host.word_of(frame, row.token)?
         let unit = sheets.subunit(key)?
-        categories = categories | unit.category
-        if says_yes(unit.sheet, "special_forces", false) { roles.is_special = true }
-        // One that can't be dropped decides, and one that nobody knows leaves it open.
-        if unit.can_be_parachuted is .Ok(can) { if !can { roles.can_drop = .Some(false) } } else if roles.can_drop == .Some(true) { roles.can_drop = .None }
+        let known = around.units.find(Unit { token: row.token, local: row.local })
+        mix.add(unit, row.count)
+        if !around.template.is_hq() && given.content.words.auxiliary.category_names is .Ok(kinds) {
+            roles.composition.add(unit, row.count, kinds, row.local != 0, known, { token => map.windows.host.word_of(frame, token) })
+        }
+        if unit.can_be_parachuted == .Ok(false) {
+            roles.can_drop = .Some(false)
+            roles.cannot_drop.push((key.clone(), row.count))
+        } else if unit.can_be_parachuted is .Err(_) && roles.can_drop == .Some(true) { roles.can_drop = .None }
     }
-    if named.battalions.is_empty() && named.companies.is_empty() { return .None }
-    if facts.kit.Content.unit_category_mask("armor") is .Ok(.Some(mask)) { roles.has_armour = .Some(categories & mask != 0) }
+    if !mix.empty() {
+        if forces.is_empty() { forces.push(ForceRules.read(given, around.template, sheets)) }
+        match forces[0] {
+            .Err(why) => roles.special = .Err(why.clone())
+            .Ok(rules) => {
+                roles.special = .Ok(mix.count(rules.terms))
+                roles.totals = .Some(rules.totals.clone())
+            }
+        }
+    }
     .Some(roles)
+}
+
+fn drop_hover(texts: content.texts.localisation.Localisation, tag: str, can: bool, blocked: [(str, i32)]) -> map.windows.host.Hover {
+    let key = if can { "CAN_PARADROP_TEMPLATE" } else { "CAN_NOT_PARADROP_TEMPLATE" }
+    let lines: Vec<str> = []
+    for (name, count) in blocked {
+        lines.push(filled_text(texts, "CAN_NOT_PARADROP_BATALION", [("AMOUNT", .Int32(count)), ("BATALION", .Text(country_name(texts, tag, name)))]))
+    }
+    map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, key), later: body_of(lines) }
+}
+priv fn write_roles(mut form: map.windows.host.Form, texts: content.texts.localisation.Localisation, tag: str, holder: str, roles: Option<Roles>) {
+    let drop = "$holder/can_paradrop_icon"
+    let special = "$holder/special_forces_icon"
+    let .Some(own) = roles else { form.hide(drop); form.hide(special); return }
+    if own.can_drop is .Some(can) {
+        form.frame(drop, if can { 2 } else { 1 })
+        form.hover(drop, drop_hover(texts, tag, can, own.cannot_drop))
+    } else { form.hide(drop) }
+    match own.special {
+        .Err(why) => { form.hide(special); form.warn(why) }
+        .Ok(count) => {
+            form.frame(special, if count > 0 { 2 } else { 1 })
+            let hover = map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, "NO_SPECIAL_FORCES") }
+            if count > 0 {
+                hover.title = filled_text(texts, "SPECIAL_FORCES_IN_TEMPLATE", [("NUM", .Int32(count))])
+                if own.totals is .Some(.Ok(totals)) { hover.later = .Some(totals.description(texts, count)) }
+                if own.totals is .Some(.Err(why)) { hover.missing.push(why.clone()) }
+            }
+            form.hover(special, hover)
+        }
+    }
+}
+
+priv fn colonial_flag(mut form: map.windows.host.Form, given: DivisionGiven, template: Template) {
+    match colonial_slot(given.hour.now.tables.frame, template.owner, template.locals_of, template.foreign_country) {
+        .Ok(.Some(slot)) => return form.shield(given.given, "colonial_force_flag", slot)
+        .Ok(.None) => ()
+        .Err(why) => form.warn(why)
+    }
+    form.hide("colonial_force_flag")
+    form.hide("colonial_force_flag_frame")
 }
 
 /// Hides what a division or a headquarters does not have, and what lies under an open menu.
 priv fn write_parts(mut form: map.windows.host.Form, is_hq: bool, is_covered: bool, is_picking: bool) {
     for name in HIDDEN { form.hide(name) }
-    if is_covered { form.hide(if is_hq { "hq_view" } else { "non_hq_view" }) }
+    // What a headquarters costs and how long it takes stands below what opens, and stays.
+    if is_covered { if is_hq { form.hide_but("hq_view", ["deploy_cost_container", "deploy_time_container"]) } else { form.hide("non_hq_view") } }
     if !is_picking { form.hide(PICKER) }
     if is_hq { for name in NOT_AT_HQ { form.hide(name) } } else { for name in ONLY_AT_HQ { form.hide(name) } }
     form.hide(if is_hq { "hq_view/divisions/expanded_window" } else { "non_hq_view/divisions/expanded_window" })
 }
 /// What divisions and headquarters have alike: costs, name, symbol, roles, priority and figures.
-priv fn write_head(mut form: map.windows.host.Form, given: DivisionGiven, around: Around, edit: Edit, worked: Worked, title: str, holder: str, is_choosing: bool, saving: Saving) needs { facts.kit.Content } {
+priv fn write_head(mut form: map.windows.host.Form, given: DivisionGiven, around: Around, edit: Edit, worked: Worked, title: str, holder: str, is_choosing: bool, saving: Saving, action: Action) needs { facts.kit.Content } {
     let texts: view content.texts.localisation.Localisation = given.given.texts
     let template: view Template = around.template
-    let caption = save_label(texts, worked.save, worked.command_power).ok() ?? map.windows.equipment.text_or_key(texts, "SAVE")
+    let price = save_label(texts, worked.save, worked.command_power).ok() ?? map.windows.equipment.text_or_key(texts, "SAVE")
+    let caption = match action {
+        .Rename => map.windows.equipment.text_or_key(texts, "DIVISION_DESIGNER_RENAME")
+        .Update => map.windows.equipment.text_or_key(texts, "DIVISION_DESIGNER_UPDATE")
+        _ => price.clone()
+    }
     form.text(given.given, "save_button", caption)
     form.label("save_button", caption)
     let power: Option<(i64, i64)> = .None
     if !around.is_copy && template.is_hq() && template.settings is .Ok(settings) && worked.stats.command_power is .Ok(now) {
         power = .Some((settings.command_power_cost, now))
     }
-    form.hover("save_button", saving.hover(texts, caption, power))
-    form.hover("duplicate_button", map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, if template.is_locked() { "DESIGNER_LOCKED" } else { "DESIGNER_DUPLICATE_DESC" }) })
+    form.hover("save_button", saving.hover(texts, price, power))
+    form.hover("duplicate_button", map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, if !template.can_modify() { "DESIGNER_LOCKED" } else { "DESIGNER_DUPLICATE_DESC" }) })
     form.hover("reset_button", map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, "DESIGNER_RESET_DESC") })
     if around.funds is .Ok(points) { form.text(given.given, "experience", filled_text(texts, "DESIGNER_ARMY_EXPERIENCE", [("VALUE", .Int32(whole_points(points)))])) } else { form.hide("experience") }
-    let (can_drop, is_special): (Option<bool>, Option<bool>) = if worked.roles is .Some(own) { (own.can_drop, .Some(own.is_special)) } else { (.None, .None) }
-    for (name, has) in [("can_paradrop_icon", can_drop), ("special_forces_icon", is_special)] { if has is .Some(yes) { form.frame("$holder/$name", if yes { 2 } else { 1 }) } else { form.hide("$holder/$name") } }
-    if can_drop is .Some(yes) {
-        let key = if yes { "CAN_PARADROP_TEMPLATE" } else { "CAN_NOT_PARADROP_TEMPLATE" }
-        form.hover("$holder/can_paradrop_icon", map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, key) })
-    }
-    if is_special == .Some(false) { form.hover("$holder/special_forces_icon", map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, "NO_SPECIAL_FORCES") }) }
-    let symbol_key = if template.is_locked() { "DESIGNER_DUPLICATE_TO_MODIFY" } else { "DIV_TEMPL_SYMBOL_TOOLTIP" }
+    write_roles(mut form, texts, around.tag, holder, worked.roles)
+    let symbol_key = if !template.can_modify() { "DESIGNER_DUPLICATE_TO_MODIFY" } else { "DIV_TEMPL_SYMBOL_TOOLTIP" }
     form.hover("$holder/div_templ_symbol_button", map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, symbol_key) })
     let priority: Option<i32> = if edit.priority is .Some(_) { edit.priority } else { template.priority() }
     write_priorities(mut form, given, edit, holder, priority, worked.priorities, is_choosing)
     let line: str = if worked.resources is .Ok(own) { own.clone() } else { "" }
     if line.is_empty() { form.hide(RESOURCE_LINE) } else { form.text(given.given, RESOURCE_LINE, line) }
     form.text(given.given, "$holder/divisions/name", title)
-    form.sprite(given.given, "$holder/div_templ_symbol_button", symbol_of(edit.icon ?? template.symbol, template.unit, form, given.given))
     worked.stats.write_headlines(mut form, given, template.is_hq())
     if template.is_hq() { write_deployment(mut form, given, worked.stats) }
     let cost: Option<str> = if worked.production is .Ok(own) { production_text(texts, own) } else { .None }
@@ -366,45 +487,74 @@ priv fn write_priorities(mut form: map.windows.host.Form, given: DivisionGiven, 
 /// What only divisions have: the list of their names, and the icon of their role.
 priv fn write_division(mut form: map.windows.host.Form, given: DivisionGiven, template: Template, edit: Edit, menus: Menus, roles: Option<Roles>) {
     let texts: view content.texts.localisation.Localisation = given.given.texts
+    if roles is .Some(own) && given.content.words.auxiliary.category_names is .Ok(_) {
+        let hover = own.composition.hover(texts)
+        form.hover("non_hq_view/composition_icon", hover.clone())
+        form.hover("division_composition_label", hover)
+    }
     let list: Option<str> = if edit.names is .Some(_) { edit.names.clone() } else { template.names() }
     let called = map.windows.equipment.text_or_key(texts, "MODIFIER_NONE")
     if list is .Some(key) && !key.is_empty() { called = map.windows.equipment.text_or_key(texts, given.files.called.get_cloned(std.text.ascii_lower_str(key)) ?? key) }
     form.text(given.given, "division_names/name", called)
-    if !menus.can_open_niches() { form.change("non_hq_view/niche_button") { mut own => own.enabled = .Some(false) } }
+    if menus.can_open_niches() {
+        form.hide("non_hq_view/niche_icon_disabled")
+    } else {
+        form.change("non_hq_view/niche_button") { mut own => own.enabled = .Some(false) }
+        form.frame("non_hq_view/niche_icon_bg", 2)
+    }
     let niche: Option<i32> = if edit.niche is .Some(_) { edit.niche } else { template.niche() }
     form.frame("non_hq_view/niche_button", std.num.max(niche ?? 0, 1))
-    let armour: Option<bool> = if roles is .Some(own) { own.has_armour } else { .None }
-    if armour != .Some(false) { form.hide("non_hq_view/niche_icon_disabled") }
 }
 
-/// The model of the division over the button that opens the choice of models, or in the place that the open menu has for it. Behind `lay`.
-priv fn write_model(mut form: map.windows.host.Form, given: DivisionGiven, around: Around, edit: Edit, layout: Option<view record.tables.base.TemplateLayout>, mut portraits: map.windows.equipment.Portraits) {
-    let model: Option<str> = if edit.model is .Some(_) { edit.model.clone() } else { around.template.model.clone() }
-    let .Some(chosen) = model else { return }
-    let place = model_place(form, edit)
-    if place is .None { return }
-    let unit = shown_unit(given, around.template, edit, layout)
+/// The game binds the two entity sprites to these icons.
+/// Their own places in the layout keep the border and controls above them.
+priv fn write_model(mut form: map.windows.host.Form, given: DivisionGiven, around: Around, edit: Edit, layout: Option<view record.tables.base.TemplateLayout>, models: ModelList, mut portraits: map.windows.equipment.Portraits) {
+    let open = edit.menu is .Some(.Models { .. })
+    let preview = "select_model"
+    let full = "$MODELS/3d_view"
+    if form.element(preview) is .None && (!open || form.element(full) is .None) { return }
+    // Create Empty keeps the preceding portrait until a battalion is chosen.
+    let vacant = layout is .Some(_) && models.units.is_empty()
+    let source: view Template = if vacant && around.empty_base is .Some(base) { base } else { around.template }
+    let model: Option<str> = if edit.model is .Some(_) { edit.model.clone() } else { source.model.clone() }
+    let .Some(chosen) = model else {
+        form.hide(preview)
+        if open { form.hide(full) }
+        return
+    }
+    let automatic: str = if layout is .None || vacant { figure_unit(given, source.subunits, source.unit) } else { models.figure.clone() }
+    let unit = shown_unit(given, automatic, chosen_category(edit, source), layout)
     let sprite: Option<str> = if given.content.sheets is .Ok(sheets) && sheets.subunit(unit) is .Some(own) { .Some(own.sprite.clone()) } else { .None }
-    let ask = map.windows.equipment.ModelAsk { model: chosen.clone(), unit: unit.clone(), sprite, owner: around.template.owner, tag: around.tag.clone() }
+    if models.gap is .Some(why) { form.warn("Division models: $why") }
+    let requested = if layout is .None || vacant { chosen.clone() } else { models.shown(chosen) }
+    let ask = map.windows.equipment.ModelAsk { model: requested, unit: unit.clone(), sprite, owner: around.template.owner, tag: around.tag.clone() }
     let named: Result<str, str> = match given.content.roster {
         .Err(why) => .Err(why.to_owned())
         .Ok(roster) => match (try ask.name(around.looks.get_view(0), roster)) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
     }
-    match named {
-        .Err(why) => form.warn("Division model: $why")
-        .Ok(name) => match portraits.of(name, map.windows.equipment.LARGE) {
-            .None => form.wait()
-            .Some(.Ok(still)) => form.picture(place, still)
-            .Some(.Err(why)) => form.warn("Division model: $why")
-        }
+    let .Ok(name) = named else {
+        if named is .Err(why) { form.warn("Division model: $why") }
+        form.hide(preview)
+        if open { form.hide(full) }
+        return
+    }
+    model_sprite(mut form, mut portraits, preview, name, .DivisionPreview)
+    if open { model_sprite(mut form, mut portraits, full, name, .Division) }
+}
+priv fn model_sprite(mut form: map.windows.host.Form, mut portraits: map.windows.equipment.Portraits, path: str, name: str, camera: map.models.PortraitView) {
+    if form.element(path) is .None { return }
+    match portraits.of(name, map.windows.equipment.LARGE, camera) {
+        .None => form.wait()
+        .Some(.Ok(still)) => form.still(path, still)
+        .Some(.Err(why)) => { form.hide(path); form.warn("Division model: $why") }
     }
 }
 /// The unit whose model stands for the division: of the chosen category the one whose model counts most, else the one after which it is drawn.
-priv fn shown_unit(given: DivisionGiven, template: Template, edit: Edit, layout: Option<view record.tables.base.TemplateLayout>) -> str {
-    let best = template.unit.clone()
+priv fn shown_unit(given: DivisionGiven, automatic: str, chosen: Option<u64>, layout: Option<view record.tables.base.TemplateLayout>) -> str {
+    let best = automatic.clone()
     let rank: Option<i32> = .None
     let is_found = false
-    let .Some(category) = chosen_category(edit, template) else { return best }
+    let .Some(category) = chosen else { return best }
     let .Some(own) = layout else { return best }
     let .Ok(sheets) = given.content.sheets else { return best }
     let placed = units_in(own.regiments)
@@ -423,15 +573,4 @@ priv fn shown_unit(given: DivisionGiven, template: Template, edit: Edit, layout:
         is_found = true
     }
     best
-}
-/// A square in the middle of the button, or of the open menu above its list of categories. None if the window lacks the button.
-priv fn model_place(form: map.windows.host.Form, edit: Edit) -> Option<[f32; 4]> {
-    let button = form.element(MODEL_BUTTON)?.button()?
-    let rect: [f32; 4] = [button.position[0].to_f32(), button.position[1].to_f32(), button.size[0].to_f32(), button.size[1].to_f32()]
-    if edit.menu is .Some(.Models { .. }) && form.rect("$MODELS/border_container") is .Some(own) {
-        rect = own
-        if form.element("$MODELS/equipment_categories") is .Some(list) && list.drop_down() is .Some(drop) { rect[3] = rect[3].min(drop.position.y.value.to_f32()) }
-    }
-    let side = rect[2].min(rect[3])
-    .Some([rect[0] + (rect[2] - side) / 2.0f32, rect[1] + (rect[3] - side) / 2.0f32, side, side])
 }

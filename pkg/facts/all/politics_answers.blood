@@ -205,7 +205,7 @@ fn spending_names(desk: facts.shared.Desk, found: [Found], answer: facts.kit.Ans
     names
 }
 fn choice_names(found: [Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
-    let names = facts.kit.Names.of(6, 1)
+    let names = facts.kit.Names.of(facts.politics.CHOICE_TEXTS, 1)
     for row in rows { facts.politics.put_choice_names(answer, row.to_u64(), if facts.politics.choice_run(answer, row.to_u64()) is .Some(run) { choices_of(found, run) } else { .None }, mut names) }
     names
 }
@@ -222,7 +222,7 @@ fn feed_names(dataset: Dataset, desk: facts.shared.Desk, found: [Found], answer:
     feed_names_with(dataset, nothing, found, answer, rows)
 }
 priv fn feed_names_with(dataset: Dataset, words: facts.shared.Words, found: [Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
-    let names = facts.kit.Names.of(3, 1)
+    let names = facts.kit.Names.of(facts.politics.FEED_TEXTS, 1)
     for row in rows {
         let (_, run) = facts.politics.feed_word(answer, row.to_u64())
         facts.politics.put_feed_names(answer, row.to_u64(), feed_of(dataset, found, run), words, mut names)

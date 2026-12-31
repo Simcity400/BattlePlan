@@ -22,7 +22,7 @@ priv fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
 
 /// The game prints the stat group in index order. The module's production
 /// cost follows manpower and mission groups in a paragraph of its own.
-priv fn Site.stat_lines(site: Site, group: content.names.equipment.design.StatGroup, mut missing: Vec<str>) -> Vec<str> {
+fn Site.stat_lines(site: Site, group: content.names.equipment.design.StatGroup, mut missing: Vec<str>) -> Vec<str> {
     let own = site.speaker()
     let touched: std.BTreeSet<u64> = std.BTreeSet.new()
     for term in group.add { let _ = touched.insert(term.index) }
@@ -127,7 +127,7 @@ fn Site.module_tip(site: Site, module: str, experience: Option<(i64, Experience)
     let is_told = false
     if context is .Some(around) && fitting is .Some(fitted) && design is .Some(known) {
         is_told = true
-        own.push_roles(mut game_text, database, known, fitted, around)
+        own.push_roles(mut game_text, database, module, known, fitted, around)
         ensure_line_ends(mut game_text, 2)
         own.push_validation(mut game_text, database, module, known, fitted, around)
         ensure_line_ends(mut game_text, 2)
@@ -160,6 +160,7 @@ fn Site.module_tip(site: Site, module: str, experience: Option<(i64, Experience)
         let lines = site.stat_lines(group, mut missing)
         if !lines.is_empty() { blank_line(mut body) }
         for line in lines { body.push(line.clone()) }
+        site.push_adjusted(mut body, group)
     }
     if design is .Some(known) { site.push_extras(mut body, known, mut missing) }
     if stats is .Some(group) { own.push_production(mut body, group) }
@@ -169,8 +170,21 @@ fn Site.module_tip(site: Site, module: str, experience: Option<(i64, Experience)
         if module_text(own.texts, "PRODUCTION_RESOURCES_PER_FACTORY", []) is .Some(header) { body.push(header) }
         for (name, amount) in resources { body.push("   $name: $amount") }
     }
-    if experience is .Some(paid) && paid.0 != 0 && module_text(own.texts, paid.1.cost_key(), [("COST", .Fixed5(paid.0))]) is .Some(line) { body.push(line) }
+    if experience is .Some(paid) && paid.0 != 0 && module_text(own.texts, paid.1.cost_key(), [("COST", .Fixed5(paid.0))]) is .Some(line) {
+        blank_line(mut body)
+        body.push(line)
+    }
     Tip { title, body, missing }
+}
+/// What a level changes. Its production cost follows the others at once, and also goes down.
+fn Site.level_lines(site: Site, group: content.names.equipment.design.StatGroup, mut missing: Vec<str>) -> Vec<str> {
+    let lines = site.stat_lines(group, mut missing)
+    let (own, cost) = (site.speaker(), content.script.equipment_stats.BUILD_COST_IC_STAT)
+    if stat_row(own.words, cost) is .Some(row) {
+        let line = own.stat_line(group, cost, row.1, row.2, .Some(1))
+        if !line.is_empty() { lines.push(line) }
+    }
+    lines
 }
 fn Speaker.push_production(own: Speaker, mut body: Vec<str>, group: content.names.equipment.design.StatGroup) {
     let cost = content.script.equipment_stats.BUILD_COST_IC_STAT
@@ -178,6 +192,26 @@ fn Speaker.push_production(own: Speaker, mut body: Vec<str>, group: content.name
     let .Some(row) = stat_row(own.words, cost) else { return }
     blank_line(mut body)
     body.push(own.stat_line(group, cost, row.1, row.2, .Some(1)))
+}
+/// What the equipment makes of the module's values: each of its factors that meets a value of the module.
+priv fn Site.push_adjusted(site: Site, mut body: Vec<str>, group: content.names.equipment.design.StatGroup) {
+    let own = site.speaker()
+    let equipment: view content.names.equipment.Equipment = site.database.equipment[site.hour.at]
+    let lines: Vec<str> = []
+    for factor in equipment.module_add_stats_multiplier {
+        if term_of(group.add, factor.index) is .None && term_of(group.average, factor.index) is .None { continue }
+        if stat_row(own.words, factor.index) is .Some(row) { lines.push("   ${game.text.trim_end(module_text(own.texts, row.1, []) ?? row.1)} ${own.modifier(row.1, factor.value, row.2)}") }
+    }
+    for factor in equipment.module_multiply_stats_multiplier {
+        if term_of(group.multiply, factor.index) is .None { continue }
+        let ending = module_text(own.texts, "MODULE_STATS_MULTIPLIER_MODIFIER_SUFFIX", []) ?? ""
+        if stat_row(own.words, factor.index) is .Some(row) { lines.push("   ${game.text.trim_end(module_text(own.texts, row.1, []) ?? row.1)} ${own.modifier(row.1, factor.value, row.2)}$ending") }
+    }
+    if lines.is_empty() { return }
+    blank_line(mut body)
+    let key = match site.hour.kind { .Ship | .Sea => "MODULE_STATS_HULL_BONUS", .Plane | .Air => "MODULE_STATS_AIRFRAME_BONUS", _ => "MODULE_STATS_CHASSIS_BONUS" }
+    body.push(module_text(own.texts, key, []) ?? key)
+    for line in lines { body.push(line.clone()) }
 }
 /// The first line of a text, and the rest without its last line ends.
 fn first_line(text: str) -> (str, str) {
@@ -208,11 +242,15 @@ priv fn Speaker.push_line(own: Speaker, mut out: str, key: str, arguments: [(str
     out.push(said(own.texts, key, arguments))
 }
 priv fn Speaker.role(own: Speaker, mask: u64, archetype: str) -> str { said(own.texts, role_key(own.texts, own.words, mask, archetype), []) }
-/// Which roles and missions a module allows and forbids, also because of the modules that are fitted already.
-priv fn Speaker.push_roles(own: Speaker, mut out: str, database: content.names.equipment.Database, design: content.names.equipment.design.ModuleDesign, fitting: Fitting, context: TipContext) {
+/// Which roles and missions a module allows and forbids, also because of the other modules. In its own slot it stands already, for the game tries out
+/// what is under the pointer.
+priv fn Speaker.push_roles(own: Speaker, mut out: str, database: content.names.equipment.Database, module: str, design: content.names.equipment.design.ModuleDesign, fitting: Fitting, context: TipContext) {
     let base = context.category & ~context.weapons
     let fitted: Vec<str> = []
-    for (_, held) in fitting.slots { if held is .Some(name) && database.module_design(name) is .Some(_) { fitted.push(name.clone()) } }
+    for (slot, held) in fitting.slots {
+        let there: Option<str> = if content.parser.same_word(slot, context.slot) { .Some(module.clone()) } else { held.clone() }
+        if there is .Some(name) && database.module_design(name) is .Some(_) { fitted.push(name.clone()) }
+    }
     let armor = bits_of(own.words, "armor")
     if armor != 0 && context.category & armor != 0 {
         for bit in single_bits(design.allow_types) {
@@ -259,9 +297,8 @@ priv fn Speaker.push_validation(own: Speaker, mut out: str, database: content.na
     }
     if !placed.is_empty() {
         out.push(placed)
-        return
     }
-    if fitting.now is .Some(before) && before.is_empty() && with_it is .Some(problems) { own.push_problems(mut out, problems) }
+    // What is wrong with the whole design the game tells only if nothing was before, and what is under the pointer stands in it already.
 }
 priv fn Speaker.push_problem(own: Speaker, mut out: str, problem: content.names.equipment.validity.ModuleProblem) {
     match problem {

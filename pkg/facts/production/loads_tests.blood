@@ -77,7 +77,20 @@ test "a country known before a load lacks repairs only once it holds a slot agai
     }
     facts.sweep.Sweep.end(mut sweep, 200)
     let found = sweep.found()
-    assert facts.sweep.Lasting.is_sound(found, 151, 200) && found.seen == [FoundRepairer { country: 1, hour: 151 }] && found.absent == [FoundRepairer { country: 4, hour: 170 }]
+    assert facts.sweep.Lasting.is_sound(found, 151, 200) && found.seen == [FoundRepairer { country: 1, hour: 151 }] && found.absent == [AbsentRate { country: 4, first: 170, last: 200 }]
     let entry = RepairEntry { from: 151, before: [], known: [RepairerBefore { country: 4, gap: .None, split: false }] }
     assert entry.repairer_at(found, 4, 169).gap is .None && entry.repairer_at(found, 4, 170).gap == .Some(SPENDING_NOT_RECORDED)
+    // The load hour belongs to the previous run. A slot held in that hour alone cannot make the new run short.
+    let again = RepairSweep.new()
+    let after = facts.sweep.Past.starting([held.clone(), rates.clone()])
+    for hour in [150i32, 151, 170] {
+        after.becomes(hour, 150, [if hour == 151 { facts.kit.without(held.clone(), 1) } else { held.clone() }, rates.clone()])
+        facts.sweep.Sweep.hour(mut again, mut after)
+    }
+    facts.sweep.Sweep.end(mut again, 200)
+    let reloaded = again.found()
+    assert facts.sweep.Lasting.is_sound(reloaded, 150, 200)
+    assert reloaded.held_around([4], 169).until == 170
+    assert entry.repairer_at(reloaded, 4, 169).gap is .None
+    assert entry.repairer_at(reloaded, 4, 170).gap == .Some(SPENDING_NOT_RECORDED)
 }

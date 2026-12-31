@@ -214,6 +214,7 @@ pkg/app/turn/still.blood pack_of: content.Refused with the words, and the load i
 pkg/app/turn/rounds.blood read_step: hands on what Held.read, Held.read_past and read_newer say
 pkg/app/turn/asking.blood offered_by offers_of: the words in place of the list, held for no hour
 pkg/app/turn/asking.blood read_named: hands on what Page.read says
+pkg/app/turn/keeping.blood LaneOwn.panel_sounds: reads the game's sound files, and App.take_late passes the error or the batch's notes to DetailWindows.note_sound
 pkg/app/turn/heading.blood presets_of: asks the content and no hour of the recording
 pkg/app/turn/library.blood read_heads: a result for each file, with its refusal
 pkg/app/turn/work.blood holder_of: NotRepointed with the words, and the next look asks again

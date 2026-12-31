@@ -39,7 +39,12 @@ struct FeedCounts { line: u64, named: u64, kinds: Vec<(str, u64)> }
 /// What a board has sent. `logs`: those whose findings the searcher has, in which state of the campaign; `named`: those whose names it has. `stood`:
 /// the hour of the page when somebody asked last. `going`: where the names of the last log go on, one or none. `sent_at`: how the page stood when the search that is away was sent, while the campaign
 /// played. `takes`: how many seconds the last one of these was away. `has_part`: the page of the search that is away is shown with a part of its names.
-struct Searching { is_beside: bool = false, is_away: bool = false, has_part: bool = false, wants_counts: bool = false, sent_at: Option<PageHour> = .None, takes: f64 = 0.0, state: u64 = 0, logs: Vec<facts.all.Dataset> = [], named: Vec<NamedLog> = [], stood: Option<i32> = .None, going: Vec<facts.all.SearchDue> = [], counts: Option<FeedCounts> = .None }
+struct Searching {
+    is_beside: bool = false, is_away: bool = false, has_part: bool = false, wants_counts: bool = false, sent_at: Option<PageHour> = .None, takes: f64 = 0.0, state: u64 = 0
+    logs: Vec<facts.all.Dataset> = [], named: Vec<NamedLog> = [], stood: Option<i32> = .None, going: Vec<facts.all.SearchDue> = [], counts: Option<FeedCounts> = .None
+    next_due: u64 = 0
+    next_ahead: u64 = 0
+}
 /// A log of a line, and for which hour its rows were named.
 @derive(Copy, Eq)
 struct NamedLog { line: u64, dataset: facts.all.Dataset, hour: i32 }
@@ -84,9 +89,9 @@ pub fn Board.search_job(mut board: Board, campaign: Campaign, may_go_ahead: bool
     .Some(SearchJob { state: campaign.state, called: campaign.called, named: campaign.named, line: line.to_owned(), loads: campaign.histories.loads(line), due, only_counts, missing: move missing })
 }
 /// What is waited for in this hour, then in the next one, then on-demand Event Feed Settings counts, and then the names of a log that are not there or are those of another hour.
-priv fn Board.next_search(board: Board, campaign: Campaign, is_still: bool, may_go_ahead: bool) -> Option<(facts.all.SearchDue, bool)> {
-    if !board.given.searches.due.is_empty() { return .Some((board.given.searches.due[0].clone(), false)) }
-    if board.ahead_for is .Some(_) && !board.ahead.searches.due.is_empty() { return .Some((board.ahead.searches.due[0].clone(), false)) }
+priv fn Board.next_search(mut board: Board, campaign: Campaign, is_still: bool, may_go_ahead: bool) -> Option<(facts.all.SearchDue, bool)> {
+    if !board.given.searches.due.is_empty() { return .Some((next_log(board.given.searches.due, mut board.searching.next_due), false)) }
+    if board.ahead_for is .Some(_) && !board.ahead.searches.due.is_empty() { return .Some((next_log(board.ahead.searches.due, mut board.searching.next_ahead), false)) }
     if board.searching.wants_counts && !board.has_feed_counts(campaign) {
         return .Some((facts.all.SearchDue.ahead(.FeedMoments, board.now.hour, board.line, 0), true))
     }
@@ -97,6 +102,12 @@ priv fn Board.next_search(board: Board, campaign: Campaign, is_still: bool, may_
         if dataset.has_words() && !board.has_named(at, is_still) { return .Some((facts.all.SearchDue.ahead(dataset, board.asked.pages[at].hour ?? board.now.hour, board.line, 0), false)) }
     }
     .None
+}
+/// Typing or playing can make the first log due again while another still waits.
+priv fn next_log(due: [facts.all.SearchDue], mut next: u64) -> facts.all.SearchDue {
+    let at = next % due.len()
+    next = at + 1
+    due[at].clone()
 }
 /// Whether the names of the log of a page that is asked are there. A hand that drags passes many hours, so only one where it rests counts; a page at an
 /// hour of its own needs them once.

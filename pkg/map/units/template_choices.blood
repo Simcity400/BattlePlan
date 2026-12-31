@@ -267,7 +267,10 @@ priv fn Labels.of_source(labels: Labels, unit: str, source: NameSource) -> Resul
 }
 
 /// Words that come again get a number behind them. Behind words that nobody knows nobody knows the numbers.
-fn number_repeats(mut labels: Vec<Result<Vec<u8>, str>>) {
+pub fn number_repeats(mut labels: Vec<Result<Vec<u8>, str>>) {
+    number_repeats_with(mut labels, { count => "$count" })
+}
+pub fn number_repeats_with(mut labels: Vec<Result<Vec<u8>, str>>, numeral: (u32) -> str) {
     let seen: Map<Vec<u8>, u32> = Map.new()
     let unknown: Option<str> = .None
     for at in 0..labels.len() {
@@ -282,7 +285,7 @@ fn number_repeats(mut labels: Vec<Result<Vec<u8>, str>>) {
                 seen.insert(text.clone(), count)
                 if count > 1 {
                     text.push(' ')
-                    for byte in std.bytes.of_str("$count") { text.push(byte) }
+                    text.push_str(numeral(count))
                     labels[at] = .Ok(text)
                 }
             }
@@ -292,7 +295,7 @@ fn number_repeats(mut labels: Vec<Result<Vec<u8>, str>>) {
 
 /// Which row of the list the game takes: the one that is called as the default is. Its table of rows has 256 places, so the row that fills one
 /// of these tables is taken too. None for an empty list, the place of the first when no row is meant.
-fn second_row(default: [u8], labels: [Result<Vec<u8>, str>]) -> Option<u64> fails { content.Refused } {
+pub fn second_row(default: [u8], labels: [Result<Vec<u8>, str>]) -> Option<u64> fails { content.Refused } {
     if labels.is_empty() { return .None }
     let distinct: Set<Vec<u8>> = Set.new()
     let _ = distinct.insert(default.to_vec())
@@ -345,6 +348,15 @@ priv fn Choices.make_list(choices: Choices, tables: ChoiceTables, figures: Figur
     .Some((if rows[at].is_graphical { Level.Graphics } else { Level.Conventional }, rows[at].entity.clone()))
 }
 
+/// Scores used both for the models of a stack on the map and the rows in the
+/// division designer. A model selected on a design gets the second score.
+pub fn model_scores(count: i32, priority: Option<i32>, equipment_priority: i32) -> (i32, i32) {
+    let hundreds = count.wrapping_mul(100)
+    let normal = priority ?? hundreds.wrapping_add(10).wrapping_add(equipment_priority).wrapping_mul(10)
+    let explicit = priority ?? hundreds.wrapping_add(110).wrapping_mul(10)
+    (normal, explicit)
+}
+
 /// Adds the models of one design for one kind of unit to the lists, and those that the kind of unit has without a design. `full` says of which lists those are in
 /// already: names that nobody could add a second time are there, whatever design they are looked for with.
 priv fn Choices.add_design(choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, labels: Labels, listing: Listing, group: ShapeGroup, listed: Listed, pair: KeptPair, mut full: [bool; 3], mut seen: Set<str>, mut by_design: [Vec<ListedModel>; 3], mut by_unit: [Vec<ListedModel>; 3]) fails { content.Refused } {
@@ -353,9 +365,7 @@ priv fn Choices.add_design(choices: Choices, tables: ChoiceTables, figures: Figu
     let design: view Design = choices.facts.designs.values[place.to_u64()]
     if pair.models is .Err(why) { fail content.Refused { why: why.clone() } }
     let .Ok(models) = pair.models else { return }
-    let hundreds = group.count.wrapping_mul(100)
-    let normal = unit.model_priority ?? hundreds.wrapping_add(10).wrapping_add(rules.arms[listed.arm.to_u64()].priority).wrapping_mul(10)
-    let explicit = unit.model_priority ?? hundreds.wrapping_add(110).wrapping_mul(10)
+    let (normal, explicit) = model_scores(group.count, unit.model_priority, rules.arms[listed.arm.to_u64()].priority)
     let bits = listing.chosen.to_u32()
     while bits != 0 {
         let outer = bits & (0u32).wrapping_sub(bits)

@@ -109,7 +109,7 @@ priv fn part_of_run(on: record.file.Recording, number: u32, findings: [Finding],
 
 /// A part that is told by now, with what the line brings into each of its runs for the datasets that rest on it. `of_run`: by dataset and run the place in `entries`. `histories`: those of the datasets that are told as
 /// one, over the line.
-pub struct PartHeld { findings: Vec<Finding>, line: u64, focus: Focus, found: Vec<Found>, entries: Vec<Entry>, of_run: Vec<(Dataset, u32, u64)>, histories: Vec<LineHistory> }
+pub struct PartHeld { number: u64 = 0, findings: Vec<Finding>, line: u64, focus: Focus, found: Vec<Found>, entries: Vec<Entry>, of_run: Vec<(Dataset, u32, u64)>, histories: Vec<LineHistory> }
 /// `found`: one for each run of the line, its logs put together (`Dataset.join_log`).
 pub fn PartHeld.new(findings: [Finding], line: u64, move focus: Focus, move found: Vec<Found>, move entries: Vec<Entry>, move of_run: Vec<(Dataset, u32, u64)>, move histories: Vec<LineHistory>) -> PartHeld { PartHeld { findings: findings.to_vec(), line, focus, found, entries, of_run, histories } }
 fn PartHeld.tells(part: PartHeld, dataset: Dataset, line: u64, focus: Focus) -> bool { part.line == line && part.of_run.any({ own => own.0 == dataset }) && part.focus.covers(focus) }

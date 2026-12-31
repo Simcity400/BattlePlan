@@ -8,6 +8,10 @@ namespace map.layers.infrastructure
 pub const INTEL_CELL: u32 = 6
 
 const CELL_PIXELS: u32 = 36
+/// The card works the cells out in groups of so many side by side and in so many rows.
+const FOG_GROUP: u32 = 8
+/// So many groups run side by side at the most, so a larger list runs in rows of as many.
+const GROUPS_A_ROW: u32 = 65535
 
 /// What it holds of the game's files, and on the card.
 pub struct IntelCells {
@@ -30,7 +34,11 @@ struct CellLand {
     is_wide: bool
     /// How many entries there are.
     count: u32
+    /// By land province the first and last column and row of the groups that hold some of it. One without any land has none.
+    boxes: Vec<GroupBox> = []
 }
+@derive(Copy, Eq)
+struct GroupBox { left: u32 = std.u32.MAX, bottom: u32 = std.u32.MAX, right: u32 = 0, top: u32 = 0 }
 
 pub fn IntelCells.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> IntelCells needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view map.world.Basis = given.basis
@@ -38,7 +46,7 @@ pub fn IntelCells.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads
     let land = CellLand.of(basis.provinces, provinces > 65536)?
     let program = map.base.Program.open(given.card, "intel fog compute", FOG, "main", [
         map.base.compute_slot(0, .Uniform { size: 32, moves: false }), map.base.compute_slot(1, .Storage { size: 4, moves: false }), map.base.compute_slot(2, .Storage { size: 4, moves: false })
-        map.base.compute_slot(3, .Storage { size: 4, moves: false }), map.base.compute_slot(4, map.base.STORED_TEXELS)
+        map.base.compute_slot(3, .Storage { size: 4, moves: false }), map.base.compute_slot(4, map.base.STORED_TEXELS), map.base.compute_slot(5, .Storage { size: 4, moves: false })
     ])?
     let cells = IntelCells { grid: grid_of(basis.provinces), provinces, land, buffers: [], program }
     errdefer cells.release()
@@ -94,7 +102,42 @@ fn CellLand.of(provinces: content.map.MapData, is_wide: bool) -> CellLand fails 
     }
     // A buffer without anything in it is none.
     if out.entries.is_empty() { out.entries.push(0) }
+    out.box_provinces(grid)
     out
+}
+/// Finds for each province the groups that its land lies in.
+fn CellLand.box_provinces(mut land: CellLand, grid: [u32; 2]) {
+    for row in 0..grid[1] {
+        for column in 0..grid[0] {
+            let cell = (row * grid[0] + column).to_u64()
+            for at in land.offsets[cell].to_u64()..land.offsets[cell + 1].to_u64() {
+                let province = (if land.is_wide { land.entries[at * 2] } else { land.entries[at] & 0xffff }).to_u64()
+                while land.boxes.len() <= province { land.boxes.push(GroupBox {}) }
+                let (own, x, y) = (land.boxes[province], column / FOG_GROUP, row / FOG_GROUP)
+                land.boxes[province] = GroupBox { left: std.num.min(own.left, x), bottom: std.num.min(own.bottom, y), right: std.num.max(own.right, x), top: std.num.max(own.top, y) }
+            }
+        }
+    }
+}
+fn groups_of(grid: [u32; 2]) -> [u32; 2] { [(grid[0] + FOG_GROUP - 1) / FOG_GROUP, (grid[1] + FOG_GROUP - 1) / FOG_GROUP] }
+/// Lists the groups whose fog can be another one when `now` takes the place of `before`, each once: its column, and its row above that. `before`: none for all of them.
+fn CellLand.list_groups(land: CellLand, grid: [u32; 2], before: Option<[u32]>, now: [u32], mut marks: Vec<bool>, mut out: Vec<u32>) {
+    let groups = groups_of(grid)
+    marks.clear()
+    for _ in 0..groups[0].to_u64() * groups[1].to_u64() { marks.push(before is .None) }
+    if before is .Some(old) {
+        for at in 0..std.num.min(old.len(), now.len()) {
+            let other = old[at] ^ now[at]
+            for byte in 0..4u64 {
+                let province = at * 4 + byte
+                if other >> (byte.to_u32() * 8) & 255 == 0 || province >= land.boxes.len() || land.boxes[province].left == std.u32.MAX { continue }
+                let own = land.boxes[province]
+                for row in own.bottom..own.top + 1 { for column in own.left..own.right + 1 { marks[(row * groups[0] + column).to_u64()] = true } }
+            }
+        }
+    }
+    out.clear()
+    for at in 0..marks.len() { if marks[at] { out.push(at.to_u32() % groups[0] | at.to_u32() / groups[0] << 16) } }
 }
 
 @inline
@@ -165,7 +208,7 @@ struct FogParams {
     provinces: u32,
     packed_entries: u32,
     fog_drawn: u32,
-    pad0: u32,
+    listed_groups: u32,
     pad1: u32,
     pad2: u32,
 }
@@ -175,6 +218,7 @@ struct FogParams {
 @group(0) @binding(2) var<storage, read> entries: array<u32>;
 @group(0) @binding(3) var<storage, read> seen: array<u32>;
 @group(0) @binding(4) var out_tex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(5) var<storage, read> listed: array<u32>;
 
 fn seen_byte(prov: u32) -> u32 {
     if prov >= p.provinces {
@@ -184,7 +228,12 @@ fn seen_byte(prov: u32) -> u32 {
 }
 
 @compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+    let place = wid.y * 65535u + wid.x;
+    if place >= p.listed_groups {
+        return;
+    }
+    let gid = vec2<u32>(listed[place] & 65535u, listed[place] >> 16u) * 8u + lid.xy;
     if gid.x >= p.grid_width || gid.y >= p.grid_height {
         return;
     }

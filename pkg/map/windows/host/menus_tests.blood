@@ -29,6 +29,67 @@ priv fn region_named(form: Form, name: str) -> Option<Region> {
     .None
 }
 
+test "a drop-down button catches clicks wherever it covers the first option" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of(CHOICE)?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art_of(bench.art))
+        let form = Form.new()
+        for y in [8i32, 0i32] {
+            form.begin(given, "Choice", WindowView {})
+            form.press("roles/open", Press { act: .Show("close") })
+            form.row(given, "roles", RowAsk { name: "roles", of: .DropDown("roles"), place: .At([0, y]), is_over: true }) { mut menu =>
+                menu.row(given, "entries", RowAsk { name: "a", of: .Window("Line") }) { mut row => row.press("one", Press { act: .Show("choose") }) }
+            }
+            let _ = form.finish(given)?
+            let .Some(open) = region_named(form, "open") else { assert false }
+            let own = whole_of(form)
+            let .Some(hit) = own.region_at(bench.art, [open.rect[0] + 15.0, open.rect[1] + 9.0], false) else { assert false }
+            assert own.regions[hit].press == .Some(Press { act: .Show("close") })
+        }
+    }
+}
+
+test "an open menu takes the pointer from a scrollbar of the window below it" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("extendedScrollbarType = { name = bar size = { width = 20 height = 10 }
+                slider = { name = slider quadTextureSprite = GFX_plain }
+                track = { name = track quadTextureSprite = GFX_plain }
+            }
+            containerWindowType = { name = item size = { width = 40 height = 50 } }
+            containerWindowType = { name = Line size = { width = 20 height = 15 } buttonType = { name = one quadTextureSprite = GFX_button } }
+            containerWindowType = { name = Panel size = { width = 90 height = 100 } verticalScrollbar = bar
+                background = { name = bg quadTextureSprite = GFX_plain }
+                gridboxType = { name = names size = { width = 40 height = 100 } slotsize = { width = 40 height = 50 } max_slots_horizontal = 1 }
+                dropDownBoxType = { name = roles position = { x = 0 y = 0 } clipping = no
+                    expandedWindow = { name = list size = { width = 20 height = 15 } clipping = no
+                        gridboxType = { name = entries size = { width = 20 height = 15 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 1 }
+                    }
+                }
+            }")?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        let bar: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for is_open in [false, true] {
+            form.begin(given, "Panel", WindowView {})
+            let .Some(_) = form.grid_page(given, "names", "item", 4) else { assert false }
+            if is_open {
+                form.row(given, "roles", RowAsk { name: "roles", of: .DropDown("roles"), place: .At([bar[0].to_i32(), bar[1].to_i32()]), is_over: true }) { mut menu =>
+                    menu.row(given, "entries", RowAsk { name: "a", of: .Window("Line") }) { mut row => row.press("one", Press { act: .Show("choose") }) }
+                }
+            }
+            let _ = form.finish(given)?
+            let own = whole_of(form)
+            if !is_open {
+                let .Some(place) = own.regions.view_of().find_index({ one => one.scroll is .Some(scroll) && scroll.part != .List }) else { assert false }
+                bar = own.regions[place].rect
+            }
+            let .Some(hit) = own.region_at(bench.art, [bar[0] + 2.0, bar[1] + 2.0], false) else { assert false }
+            assert own.regions[hit].press is .Some(_) == is_open && own.regions[hit].scroll is .None == is_open
+        }
+    }
+}
+
 test "what a drop-down opens is a window by itself: its rows are named as if they lay in the window around it, and nothing below it can be hit" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = Bench.of(CHOICE)?

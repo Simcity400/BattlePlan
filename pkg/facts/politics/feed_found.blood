@@ -118,17 +118,33 @@ priv const PROJECT_FINISHED: u8 = 206
 priv const STRUCK: u8 = 207
 
 /// A row on its way into the log. `order`: which source it comes from, and its key there.
-priv struct NewFeed { order: (i32, u8, u64, u64), row: FeedRow, steps: Vec<FeedStep>, involved: Vec<u32>, pending: Option<(u64, u32)>, ended: Option<game.model.war_transitions.WarEnd> }
+priv struct NewFeed {
+    order: (i32, u8, u64, u64)
+    row: FeedRow
+    steps: Vec<FeedStep>
+    involved: Vec<u32>
+    pending: Option<(u64, u32)>
+    awaiting: Option<WindowKey> = .None
+    ended: Option<game.model.war_transitions.WarEnd>
+}
 /// An event that somebody may still choose an answer to, and a peace that the game may still tell of itself.
 @derive(Copy)
-priv struct Firing { row: u32, event: FeedWord, told: FeedRow }
+priv struct Firing { row: u32, told: FeedRow }
+/// Presentations are derived rows, with a different generation from the scripted events.
+@derive(Copy, Eq, std.Hash)
+priv struct WindowKey { instance: u32, actor: Option<u32>, token: u32, is_news: bool }
 @derive(Copy)
 priv struct Inferred { row: u32, end: game.model.war_transitions.WarEnd, is_superseded: bool }
 /// Who was at war at the last look, and what the links said then.
 priv struct WarsThen { links: Map<u32, u32>, slots: Map<u32, u32>, countries: Map<u32, Vec<u32>>, active: Vec<(u32, u32)>, held: Set<u32> }
 priv struct FactionsThen { members: Vec<game.model.factions.Member>, names: Map<u64, u32>, sides: Map<u32, FeedSide> }
 /// What a window of an event said.
-priv struct WindowSaid { instance: u32, token: Option<str>, text: Option<str> }
+struct WindowSaid {
+    instance: u32
+    actor: Option<u32>
+    token: Option<str>
+    shown: EventShown
+}
 
 pub struct FeedSweep {
     run: u32
@@ -148,6 +164,8 @@ pub struct FeedSweep {
     struck: Set<record.file.Key>
     partial_reads: Set<i32>
     pending: Map<(u64, u32), Firing>
+    /// The drawing of a window can finish after the hour of the event, even after its answer.
+    awaiting: Map<WindowKey, (u64, Firing)>
     war_starts: Set<(u32, u32, i32)>
     capitulated: Set<(u32, i32)>
     subjects: Set<(u32, u32, i32)>
@@ -181,7 +199,7 @@ priv struct TakenUp { from: i32, told_from: Option<i32>, is_unsure: bool }
 pub fn FeedSweep.new(run: u32) -> FeedSweep {
     FeedSweep {
         run, found: FoundFeed.nothing(), texts: FeedTexts.new(), scopes: ScopeBook.new(), book: facts.sweep.LogBook.new(), holders: facts.sweep.Holders.nothing(), tags: facts.kit.Holding.nothing(), open_spans: Map.new(), looks: Map.new()
-        factions: Map.new(), seen: Set.new(), struck: Set.new(), partial_reads: Set.new(), pending: Map.new(), war_starts: Set.new(), capitulated: Set.new(), subjects: Set.new(), completions: Set.new(), native_ends: []
+        factions: Map.new(), seen: Set.new(), struck: Set.new(), partial_reads: Set.new(), pending: Map.new(), awaiting: Map.new(), war_starts: Set.new(), capitulated: Set.new(), subjects: Set.new(), completions: Set.new(), native_ends: []
         inferred: [], wars: .None, deadline: std.i32.MAX, then: .None, project_stands: [], history_stands: [], stamps: Map.new(), were_slices: false, were_wars: false, were_capitulations: false, were_subjects: false, first: .None, gone_rows: 0, gone_steps: 0
     }
 }
@@ -315,7 +333,8 @@ priv fn FeedSweep.emit(mut sweep: FeedSweep, hour: i32, new: NewFeed) {
     let own = sweep.with_steps(new.row, new.steps)
     sweep.found.rows.push(own)
     for slot in new.involved { sweep.book.choose(row, FEED_COUNTRY, slot.to_u64(), hour) }
-    if new.pending is .Some(key) { sweep.pending.insert(key, Firing { row, event: new.row.event, told: own }) }
+    if new.pending is .Some(key) { sweep.pending.insert(key, Firing { row, told: own }) }
+    if new.awaiting is .Some(key) { sweep.awaiting.insert(key, (new.order.2, Firing { row, told: own })) }
     if new.ended is .Some(end) { sweep.inferred.push(Inferred { row, end, is_superseded: false }) }
 }
 
@@ -419,8 +438,17 @@ priv fn FeedSweep.take_feed(mut sweep: FeedSweep, past: facts.sweep.Past, first:
         if read >= first { fresh.push((row, kind, read)) }
     }
     if fresh.is_empty() { return }
-    let windows: Vec<WindowSaid> = []
-    for (row, kind, _) in fresh { if kind == PRESENTED && window_in(table, row) is .Some(.Some(shown)) { windows.push(said_in(shown)) } }
+    let windows: Map<WindowKey, EventShown> = Map.new()
+    for (row, kind, _) in fresh {
+        if kind == PRESENTED && window_in(table, row) is .Some(.Some(shown)) {
+            let actor = sweep.side(table.number(ACTOR_SLOT, row), table.number(ACTOR_ID, row), "The recording names no receiving country")
+            let said = said_in(shown, actor.slot(), past.hour)
+            if said.token is .Some(word) {
+                let key = WindowKey { instance: said.instance, actor: said.actor, token: sweep.texts.say(word), is_news: said.shown.is_news }
+                if !windows.contains(key) { windows.insert(key, said.shown.clone()) }
+            }
+        }
+    }
     let is_scripted = !sweep.is_of_moments && fresh.any({ one => one.1 >= 11 && one.1 <= 16 })
     let pack: Option<Pack> = if is_scripted { pack_of(past.tables) } else { .None }
     // What fired in this hour, by the place in `born`: by its number, and what was answered at once by who, when and what it was.
@@ -432,7 +460,7 @@ priv fn FeedSweep.take_feed(mut sweep: FeedSweep, past: facts.sweep.Past, first:
         if sweep.is_of_moments && kind > EVENT_OPTION && kind <= 16 { continue }
         if kind == WINDOWS_UNRECORDED { dark.push("Event windows were not recorded from this hour on"); continue }
         let order = (date, 0u8, key.high, key.low)
-        let new: NewFeed = if kind <= 7 { sweep.native(table, row, kind.to_u8(), date) } else if kind == CEASED_TO_EXIST || kind == GUARANTEE_GRANTED { sweep.derived(table, row, kind.to_u8(), read, past.hour, first) } else if kind <= 16 { sweep.scripted(past.tables, row, kind.to_u8(), date, read, pack, windows) } else if kind == PRESENTED { sweep.window(table, row, date) } else { continue }
+        let new: NewFeed = if kind <= 7 { sweep.native(table, row, kind.to_u8(), date) } else if kind == CEASED_TO_EXIST || kind == GUARANTEE_GRANTED { sweep.derived(table, row, kind.to_u8(), read, past.hour, first) } else if kind <= 16 { sweep.scripted(past.tables, row, kind.to_u8(), date, read, pack, mut windows) } else if kind == PRESENTED { sweep.window(table, row, date) } else { continue }
         new.order = if kind == GUARANTEE_GRANTED || kind == CEASED_TO_EXIST { (new.row.date, 0, key.high, key.low) } else { order }
         if kind == 4 {
             let end = native_end(table, row, date, read)
@@ -460,10 +488,11 @@ priv fn FeedSweep.take_feed(mut sweep: FeedSweep, past: facts.sweep.Past, first:
                     new.steps = [step]
                     new.row.event = FeedWord { a: if born[place].row.event.a != NOT_THERE { born[place].row.event.a } else { new.row.event.a }, ..born[place].row.event }
                 } else if instance is .Some(own) && sweep.pending.remove(own) is .Some(firing) {
-                    let step = answered(firing.event, new.row.event.a, ordinal, new.row.date)
+                    let event = firing.told.event
+                    let step = answered(event, new.row.event.a, ordinal, new.row.date)
                     amended.push((firing.row, firing.told, [step], []))
                     new.steps = [step]
-                    new.row.event = FeedWord { a: if firing.event.a != NOT_THERE { firing.event.a } else { new.row.event.a }, ..firing.event }
+                    new.row.event = FeedWord { a: if event.a != NOT_THERE { event.a } else { new.row.event.a }, ..event }
                 }
             } else if instance is .Some(own) {
                 just.insert(own, born.len())
@@ -476,6 +505,16 @@ priv fn FeedSweep.take_feed(mut sweep: FeedSweep, past: facts.sweep.Past, first:
         }
         if sweep.is_of_moments && kind == EVENT_OPTION { continue }
         born.push(move new)
+    }
+    for key in windows.keys_view() {
+        let .Some((generation, firing)) = sweep.awaiting.remove(key) else { continue }
+        let .Some(window) = windows.get_view(key) else { continue }
+        firing.told.event.c = sweep.presented(window, firing.told.date, firing.told.event.b)
+        // Preserve this amendment through a later answer, or combine the two if they arrived together.
+        let pending = (generation, key.instance)
+        if sweep.pending.get_cloned(pending) is .Some(own) && own.row == firing.row { sweep.pending.insert(pending, firing) }
+        if amended.find_index({ change => change.0 == firing.row }) is .Some(at) { amended[at].1 = firing.told }
+        else { amended.push((firing.row, firing.told, [], [])) }
     }
 }
 /// The option that was chosen for an event, as a step of it. `token`: the event's word as the option names it.
@@ -565,7 +604,14 @@ priv fn FeedSweep.derived(mut sweep: FeedSweep, table: facts.kit.TableAt, row: u
 }
 priv fn FeedSweep.tag_of(sweep: FeedSweep, side: FeedSide, hour: i32) -> Option<u32> { if side.slot() is .Some(slot) { tag_at(sweep.found.spans, slot, hour) } else { .None } }
 
-priv fn FeedSweep.scripted(mut sweep: FeedSweep, tables: facts.kit.Tables, row: u32, kind: u8, date: i32, read: i32, pack: Option<Pack>, windows: [WindowSaid]) -> NewFeed {
+priv fn FeedSweep.presented(mut sweep: FeedSweep, window: EventShown, date: i32, scopes: u32) -> u32 {
+    let shown = window.clone()
+    if window.offer is .Some(offer) {
+        shown.offer = .Some(if scopes == NOT_THERE { EventOffer { hour: date, ..offer.clone() } } else { offer.at_firing(date, sweep.scopes.list[scopes.to_u64()], sweep.texts.list) })
+    }
+    sweep.texts.say(shown.subject())
+}
+priv fn FeedSweep.scripted(mut sweep: FeedSweep, tables: facts.kit.Tables, row: u32, kind: u8, date: i32, read: i32, pack: Option<Pack>, mut windows: Map<WindowKey, EventShown>) -> NewFeed {
     let table: view facts.kit.TableAt = tables.at(facts.kit.FEED_EVENTS)
     let word = word_of(table.bytes(TOKEN, row) ?? [])
     let token: u32 = if word.is_empty() { NOT_THERE } else { sweep.texts.say(word) }
@@ -574,19 +620,32 @@ priv fn FeedSweep.scripted(mut sweep: FeedSweep, tables: facts.kit.Tables, row: 
     let steps: Vec<FeedStep> = []
     if kind < 11 {
         let scopes: u32 = found_scopes(mut sweep.texts, mut sweep.scopes, sweep.holders, table.bytes(SCOPES, row) ?? []) ?? NOT_THERE
-        let event = FeedWord { code: EVENT_TITLE, a: token, b: scopes, c: 0 }
+        let event = FeedWord { code: EVENT_TITLE, a: token, b: scopes, c: NOT_THERE }
         if kind.to_i64() == EVENT_OPTION {
             steps.push(answered(event, token, table.number(OPTION, row), date))
             return new_feed((date, 0, 0, 0), new_row(date, kind, event, (target, NO_SIDE)), steps, slots_among([target]))
         }
+        let receiver = if target == NO_SIDE { actor } else { target }
+        let instance = instance_in(table, row)
+        let verdict = table.number(WINDOW, row) ?? 0
+        let unseen = verdict >= 2 && verdict <= 7
+        // Even an absent window belongs to this firing. Another firing of the very same event can have different options.
+        if instance is .Some(_) || unseen { event.c = 0 }
+        let awaiting: Option<WindowKey> = .None
         if token != NOT_THERE {
-            let verdict = table.number(WINDOW, row) ?? 0
-            let shown: u32 = if verdict >= 2 && verdict <= 7 { 1 } else { 0 }
-            if instance_in(table, row) is .Some(instance) && windows.find_index({ own => own.instance == instance }) is .Some(at) && windows[at].text is .Some(text) && windows[at].token == .Some(word) { shown = sweep.texts.say(text) + 2 }
+            let shown: u32 = if unseen { 1 } else { 0 }
+            if !unseen && instance is .Some(number) {
+                let key = WindowKey { instance: number, actor: receiver.slot(), token, is_news: kind.to_i64() == NEWS_EVENT }
+                if windows.remove(key) is .Some(window) {
+                    if window.description is .Ok(text) { shown = sweep.texts.say(text) + 2 }
+                    event.c = sweep.presented(window, date, scopes)
+                } else { awaiting = .Some(key) }
+            }
             steps.push(said_step(date, DESCRIBED, FeedWord { code: DESCRIPTION_TEXT, a: token, b: scopes, c: shown }))
         }
-        let receiver = if target == NO_SIDE { actor } else { target }
-        return new_feed((date, 0, 0, 0), new_row(date, kind, event, (receiver, NO_SIDE)), steps, slots_among([receiver]))
+        let new = new_feed((date, 0, 0, 0), new_row(date, kind, event, (receiver, NO_SIDE)), steps, slots_among([receiver]))
+        new.awaiting = awaiting
+        return new
     }
     let country = table.number(COUNTRY_TARGET, row) ?? 0
     let aimed: Option<FeedSide> = if country != 0 { .Some(sweep.side(.None, .Some(country), "The recording names no target country")) } else { .None }
@@ -644,7 +703,7 @@ priv fn FeedSweep.cost_amount(mut sweep: FeedSweep, cost: game.model.decisions.C
 }
 
 /// The window of a row: the outer nothing for one that cannot be read, the inner for one that has none.
-priv fn window_in(table: facts.kit.TableAt, row: u32) -> Option<Option<record.tables.base.EventPresentation>> {
+fn window_in(table: facts.kit.TableAt, row: u32) -> Option<Option<record.tables.base.EventPresentation>> {
     let bytes = table.bytes(PRESENTATION, row) ?? []
     if bytes.is_empty() { return .Some(.None) }
     let at: u64 = 0
@@ -656,9 +715,34 @@ priv fn recorded_word(told: record.rows.Recorded<Vec<u8>>) -> Option<str> {
     let word = word_of(bytes)
     if word.is_empty() { .None } else { .Some(word) }
 }
-priv fn said_in(shown: record.tables.base.EventPresentation) -> WindowSaid {
+fn said_in(shown: record.tables.base.EventPresentation, actor: Option<u32>, hour: i32) -> WindowSaid {
     let text: Option<str> = if recorded_word(shown.description) is .Some(own) { let trimmed = "${game.text.trim(own)}"; if trimmed.is_empty() { .None } else { .Some(trimmed) } } else { .None }
-    WindowSaid { instance: shown.instance, token: recorded_word(shown.token), text }
+    let ordinals: Vec<u32> = []
+    let options: Vec<EventOption> = []
+    if shown.options is .Value(all) {
+        for option in all {
+            let .Some(place) = option.ordinal else { continue }
+            ordinals.push(place)
+            options.push(EventOption { text: option_label(option), is_chosen: false })
+        }
+    }
+    let token = recorded_word(shown.token)
+    let offer: Option<EventOffer> = .None
+    if actor is .Some(viewer) && token is .Some(key) {
+        offer = .Some(EventOffer { token: key.clone(), hour, viewer, kind: shown.kind, scopes: facts.rules.Occurrence { scopes: [] }, ordinals })
+    }
+    let picture = if shown.picture is .Value(.Some(bytes)) { word_of(bytes) } else { "" }
+    let window = EventShown {
+        is_news: shown.kind == .News, is_offered: !options.is_empty(), options, offer, seen: [], note: .None
+        title: if recorded_word(shown.title) is .Some(title) { .Ok(title) } else { .Err("The event title was not recorded") }
+        description: if text is .Some(own) { .Ok(own.clone()) } else { .Err("The event description was not recorded") }
+        picture: if picture.is_empty() { .Err("The event picture was not recorded") } else { .Ok(picture) }
+    }
+    WindowSaid { instance: shown.instance, actor, token, shown: window }
+}
+priv fn option_label(option: record.tables.base.OfferedOption) -> Result<str, str> {
+    let label = if option.label is .Some(bytes) { word_of(bytes) } else { "" }
+    if label.is_empty() { .Err("The option's label was not recorded") } else { .Ok(label) }
 }
 priv fn FeedSweep.window(mut sweep: FeedSweep, table: facts.kit.TableAt, row: u32, date: i32) -> NewFeed {
     let actor = sweep.side(table.number(ACTOR_SLOT, row), table.number(ACTOR_ID, row), "The recording names no receiving country")
@@ -673,8 +757,8 @@ priv fn FeedSweep.window(mut sweep: FeedSweep, table: facts.kit.TableAt, row: u3
             let token: u32 = if recorded_word(shown.token) is .Some(word) { sweep.texts.say(word) } else { NOT_THERE }
             if shown.options is .Value(options) {
                 for option in options {
-                    let label: str = if option.label is .Some(bytes) { word_of(bytes) } else { "" }
-                    steps.push(said_step(date, if option.ordinal is .Some(_) { OFFERED } else { FALLBACK }, if label.is_empty() { sweep.texts.unknown("The option's label was not recorded") } else { sweep.texts.known(label) }))
+                    let label = match option_label(option) { .Ok(text) => sweep.texts.known(text), .Err(why) => sweep.texts.unknown(why) }
+                    steps.push(said_step(date, if option.ordinal is .Some(_) { OFFERED } else { FALLBACK }, label))
                 }
                 if token != NOT_THERE { for ordinal in 0..shown.option_count { if !options.any({ option => option.ordinal == Option<u32>.Some(ordinal) }) { steps.push(said_step(date, NOT_OFFERED, FeedWord { code: OPTION_NOT_OFFERED, a: token, b: ordinal, c: shown.option_count })) } } }
             } else { steps.push(said_step(date, OFFERED, sweep.texts.unknown("The offered options were not recorded"))) }

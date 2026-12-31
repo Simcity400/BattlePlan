@@ -494,6 +494,42 @@ priv fn look_below_into(book: HashBook, root: str, inventory: Inventory, at: u64
 /// How the book calls a record of an archive.
 priv fn record_key(archive: str, path: [u8]) -> str { "archive-record-digest-2\0$archive\0${display(path)}" }
 
+/// Apply the answers from the folder readers and return the directory entries that caught up while being read.
+fn Inventory.take_hashes(mut inventory: Inventory, move batches: Vec<Vec<(u64, Result<Answer, content.Failure>)>>, mut book: HashBook) -> Vec<(u64, FileStamp, FileStamp)> fails { content.Failure } {
+    let synced: Vec<(u64, FileStamp, FileStamp)> = []
+    // Readers finish out of order. Report the first failure in the inventory's path order.
+    let first: Option<(u64, content.Failure)> = .None
+    for batch in move batches {
+        for (index, res) in move batch {
+            match move res {
+                .Ok(answer) => {
+                    let own = inventory.member(index)
+                    let listed = own.stamp
+                    let is_synced = std.os.target() is .Windows && answer.read && !own.link && listed is .Some(old) && old != answer.stamp && (!answer.one_name || same_content_stamp(old, answer.stamp))
+                    if !answer.one_name {
+                        inventory.several.push(index)
+                        // Another name may have brought it to a state that this folder has not heard of.
+                        if !own.link { own.stamp = .Some(answer.stamp) }
+                    }
+                    if is_synced {
+                        own.stamp = .Some(answer.stamp)
+                        if answer.stamp.length != own.size {
+                            inventory.covered_bytes = inventory.covered_bytes - own.size + answer.stamp.length
+                            own.size = answer.stamp.length
+                        }
+                        if listed is .Some(old) { synced.push((index, old, answer.stamp)) }
+                    }
+                    own.digest = book_settle(mut book, move answer, own.size)
+                    inventory.set(index, own)
+                }
+                .Err(failure) => if first is .None || (first is .Some(earlier) && index < earlier.0) { first = .Some((index, move failure)) }
+            }
+        }
+    }
+    if move first is .Some((_, why)) { fail why }
+    synced
+}
+
 /// Keeps the digest of every covered file. What the book doesn't know is read. Returns the indices of walked folders whose directory entries caught up to covered files hashed during this call on Windows.
 priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: HashBook, doubted: Set<str>, stop: Option<view Stop>) -> Vec<u64> needs { content.Reading } fails { content.Failure } {
     if inventory.digested is .Some(_) {
@@ -526,34 +562,7 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
                 }
                 mine
             }
-            let synced: Vec<(u64, FileStamp, FileStamp)> = []
-            for batch in move batches {
-                for (index, res) in move batch {
-                    match move res {
-                        .Ok(answer) => {
-                            let own = inventory.member(index)
-                            let listed = own.stamp
-                            let is_synced = std.os.target() is .Windows && answer.read && !own.link && listed is .Some(old) && old != answer.stamp && (!answer.one_name || same_content_stamp(old, answer.stamp))
-                            if !answer.one_name {
-                                inventory.several.push(index)
-                                // Another name may have brought it to a state that this folder has not heard of.
-                                if !own.link { own.stamp = .Some(answer.stamp) }
-                            }
-                            if is_synced {
-                                own.stamp = .Some(answer.stamp)
-                                if answer.stamp.length != own.size {
-                                    inventory.covered_bytes = inventory.covered_bytes - own.size + answer.stamp.length
-                                    own.size = answer.stamp.length
-                                }
-                                if listed is .Some(old) { synced.push((index, old, answer.stamp)) }
-                            }
-                            own.digest = book_settle(mut book, move answer, own.size)
-                            inventory.set(index, own)
-                        }
-                        .Err(failure) => fail failure
-                    }
-                }
-            }
+            let synced = inventory.take_hashes(move batches, mut book)?
             if !synced.is_empty() {
                 inventory.dated = inventory.named(false)
                 refreshed = refresh_synced_folders(root, mut inventory, synced, doubted)

@@ -5,7 +5,10 @@
 namespace facts.politics
 
 /// What something was about when it happened, for texts that the game works out from the state of the world.
-struct Fired { hour: i32, about: facts.rules.Occurrence }
+struct Fired { hour: i32, about: facts.rules.Occurrence, character: Option<u32> = .None }
+priv fn firing(hour: i32, scopes: FoundScopes, texts: [Vec<u8>]) -> Fired {
+    Fired { hour, about: occurrence_of(scopes, texts), character: scopes.character() }
+}
 fn text_fired(key: str, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
     let .Some(own) = fired else { return facts.kit.text_of(key) }
     let (text, _) = facts.shared.text_of_occurrence(key, own.hour, { => .Some(own.about.clone()) })
@@ -19,7 +22,7 @@ priv const NO_SCOPES_KEPT: str = "this row does not keep the scopes its event fi
 priv fn scope_alone(holds: facts.rules.Holds, at: u32, from: u32) -> facts.rules.OccurrenceScope { facts.rules.OccurrenceScope { holds: holds.clone(), root: at, from, prev: at, names: .None } }
 priv fn holds_country(slot: Option<u32>, why: str) -> facts.rules.Holds { if slot is .Some(own) { .Country(own) } else { .Unproven(why.clone()) } }
 /// The scopes with which an event was fired, as a finding keeps them.
-priv fn occurrence_of(scopes: FoundScopes, texts: [Vec<u8>]) -> facts.rules.Occurrence {
+fn occurrence_of(scopes: FoundScopes, texts: [Vec<u8>]) -> facts.rules.Occurrence {
     let own: Vec<facts.rules.OccurrenceScope> = []
     for scope in scopes.list {
         let holds: facts.rules.Holds = match scope.holds {
@@ -72,64 +75,100 @@ priv const NOT_WRITTEN: str = "The game writes this description only when it sho
 priv const OPTION_UNKNOWN: str = "The chosen option was not recorded"
 priv const NAMELESS_OPTION: str = "This event option has no name in the recording's game content"
 
+/// The log can identify an event by its key or an abbreviated translation.
+/// The game window needs the original words, or the reason they are missing.
+struct Caption { row: value.Value<value.Text>, gap: Option<value.Value<value.Text>> = .None }
+priv fn caption_gap(label: str, why: str) -> Caption {
+    Caption { row: text_in_part(label, why), gap: .Some(facts.rules.untold(why)) }
+}
+priv fn caption(key: str, fired: Option<Fired>) -> Caption needs { facts.kit.Content } {
+    if game.values.localisation.literal_name(key) { return Caption { row: facts.shared.plain_text(key) } }
+    if facts.kit.Content.withheld(key) is .Some(why) { return caption_gap(key, why) }
+    if fired is .Some(own) && facts.kit.Content.scripted(key) is .Some(raw) {
+        match facts.kit.Content.expand_for(.Occurrence(own.about.clone()), own.hour, key, raw) {
+            .Ok(text) => if !game.text.trim(text).is_empty() { return Caption { row: facts.shared.plain_text(game.text.trim(text)) } }
+            .Err(why) => {
+                if facts.kit.Content.elided(key) is .Some(short) && !game.text.trim(short).is_empty() { return caption_gap(short, why) }
+                return Caption { row: facts.rules.untold(why) }
+            }
+        }
+    }
+    match facts.kit.Content.text(key) {
+        .Failed(why) => caption_gap(facts.kit.Content.elided(key) ?? key, why)
+        .Text(text) => Caption { row: facts.shared.plain_text(if game.text.trim(text).is_empty() { key } else { text }) }
+        .Absent => Caption { row: facts.shared.plain_text(key) }
+    }
+}
+
 /// What an event is called. Where nobody can say it, as with one of several titles that a condition chooses, its key stands there: a row without a name could not be told from any other.
-fn event_title(token: str, fired: Option<Fired>) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
+fn event_title(token: str, fired: Option<Fired>) -> (Caption, Option<value.Art>, Option<game.EventReport>) needs { facts.kit.Content } {
     match facts.kit.Content.event(token) {
         .Ok(.Some(event)) => {
             let title = match event.title_key {
-                .Ok(.Some(key)) => text_fired(key, fired)
-                .Ok(.None) => text_fired(token, fired)
-                .Err(why) => text_in_part(token, why)
+                .Ok(.Some(key)) => caption(key, fired)
+                .Ok(.None) => caption(token, fired)
+                .Err(why) => caption_gap(token, why)
             }
-            let short = words_or(title, "Event")
+            let short = words_or(title.row, "Event")
             let art: Option<value.Art> = match event.picture {
                 .Ok(.Some(sprite)) => .Some(facts.shared.sprite(sprite, short))
                 .Ok(.None) => .None
                 .Err(why) => .Some(facts.shared.picture_missing(facts.shared.EVENT_UNKNOWN, short, why))
             }
-            (title, art)
+            (title, art, event.report)
         }
-        .Ok(.None) => (text_in_part(token, NOT_AN_EVENT), .None)
-        .Err(why) => (text_in_part(token, why), .None)
+        .Ok(.None) => (caption_gap(token, NOT_AN_EVENT), .None, .None)
+        .Err(why) => (caption_gap(token, why), .None, .None)
     }
+}
+/// For a row without a presentation, keep the script and occurrence beside
+/// its names. The recipient and the answer belong to the particular row
+/// and are filled in when it opens, since several rows can share names.
+priv fn event_script(token: str, hour: i32, fired: Option<Fired>, report: Option<game.EventReport>) -> Option<value.Value<value.Text>> {
+    if report is .None && fired is .None { return .None }
+    let kind: record.tables.base.WindowKind = match report { .Some(.Leader) => .Leader, .Some(.Operative) => .Operative, .None => .Normal }
+    let scopes = if fired is .Some(own) { own.about.clone() } else { facts.rules.Occurrence { scopes: [] } }
+    let character: Option<u32> = if report is .Some(_) && fired is .Some(own) { own.character } else { .None }
+    let context = EventOffer { token: token.clone(), hour, kind, scopes, character, viewer: 0, ordinals: [] }
+    .Some(text_said(context.spelled(), NO_TOKEN))
 }
 /// What the window of an event said, if it was seen: nothing nobody saw one, false none was shown.
 enum ShownWindow { Unseen, NotShown, Said(str) }
 /// The description of an event, or what its window said instead.
-fn event_description(token: str, fired: Option<Fired>, window: ShownWindow) -> value.Value<value.Text> needs { facts.kit.Content } {
-    if window is .Said(text) { if (try value.Text.of("${game.text.trim(text)}")) is .Ok(own) { return .Known(own) } }
+fn event_description(token: str, fired: Option<Fired>, window: ShownWindow) -> Caption needs { facts.kit.Content } {
+    if window is .Said(text) { if (try value.Text.of("${game.text.trim(text)}")) is .Ok(own) { return Caption { row: .Known(own) } } }
     match facts.kit.Content.event(token) {
         .Ok(.Some(event)) => match event.description_key {
-            .Ok(.Some(key)) => text_fired(key, fired)
-            .Ok(.None) => value.not_applicable(value.Reason.of(NO_EVENT_DESCRIPTION))
-            .Err(why) => if window is .NotShown { value.not_applicable(value.Reason.of(NOT_WRITTEN)) } else { text_missing(why) }
+            .Ok(.Some(key)) => caption(key, fired)
+            .Ok(.None) => Caption { row: value.not_applicable(value.Reason.of(NO_EVENT_DESCRIPTION)) }
+            .Err(why) => Caption { row: if window is .NotShown { value.not_applicable(value.Reason.of(NOT_WRITTEN)) } else { text_missing(why) } }
         }
-        .Ok(.None) => text_missing(NOT_AN_EVENT)
-        .Err(why) => text_missing(why)
+        .Ok(.None) => Caption { row: text_missing(NOT_AN_EVENT) }
+        .Err(why) => Caption { row: text_missing(why) }
     }
 }
 /// The option that was chosen, by its number from 0 on.
-fn event_option(token: Option<str>, option: Option<u64>, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
-    let .Some(number) = option else { return text_missing(OPTION_UNKNOWN) }
+fn event_option(token: Option<str>, option: Option<u64>, fired: Option<Fired>) -> Caption needs { facts.kit.Content } {
+    let .Some(number) = option else { return Caption { row: text_missing(OPTION_UNKNOWN) } }
     let words = "Option ${number + 1}"
-    let .Some(own) = token else { return text_in_part(words, NO_TOKEN) }
+    let .Some(own) = token else { return caption_gap(words, NO_TOKEN) }
     match facts.kit.Content.event(own) {
-        .Ok(.Some(event)) => if number < event.option_keys.len() { option_text(event.option_keys[number], words, fired) } else { text_in_part(words, "This event option is not in the recording's game content") }
-        .Ok(.None) => text_in_part(words, NOT_AN_EVENT)
-        .Err(why) => text_in_part(words, why)
+        .Ok(.Some(event)) => if number < event.option_keys.len() { option_text(event.option_keys[number], words, fired) } else { caption_gap(words, "This event option is not in the recording's game content") }
+        .Ok(.None) => caption_gap(words, NOT_AN_EVENT)
+        .Err(why) => caption_gap(words, why)
     }
 }
-priv fn option_text(key: Result<Option<str>, str>, words: str, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
+priv fn option_text(key: Result<Option<str>, str>, words: str, fired: Option<Fired>) -> Caption needs { facts.kit.Content } {
     match key {
-        .Ok(.Some(own)) => text_fired(own, fired)
-        .Ok(.None) => text_in_part(words, NAMELESS_OPTION)
-        .Err(why) => text_in_part(words, why)
+        .Ok(.Some(own)) => caption(own, fired)
+        .Ok(.None) => caption_gap(words, NAMELESS_OPTION)
+        .Err(why) => caption_gap(words, why)
     }
 }
 /// An option that a window of `count` options did not offer.
 priv fn event_option_of(token: str, option: u64, count: u64, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
     match facts.kit.Content.event(token) {
-        .Ok(.Some(event)) => if event.option_keys.len() == count && option < count { option_text(event.option_keys[option], "Option ${option + 1}", fired) } else { text_missing("The recording's content gives this event ${event.option_keys.len()} options where its window was built with $count") }
+        .Ok(.Some(event)) => if event.option_keys.len() == count && option < count { option_text(event.option_keys[option], "Option ${option + 1}", fired).row } else { text_missing("The recording's content gives this event ${event.option_keys.len()} options where its window was built with $count") }
         .Ok(.None) => text_missing(NOT_AN_EVENT)
         .Err(why) => text_missing(why)
     }
@@ -182,17 +221,29 @@ pub const CHOICE_OPTION: u64 = 2
 pub const CHOICE_DESCRIPTION: u64 = 3
 pub const CHOICE_LETTER: u64 = 4
 pub const CHOICE_WORD: u64 = 5
+pub const CHOICE_SCRIPT: u64 = 6
+pub const CHOICE_TITLE_GAP: u64 = 7
+pub const CHOICE_OPTION_GAP: u64 = 8
+pub const CHOICE_DESCRIPTION_GAP: u64 = 9
+pub const CHOICE_TEXTS: u64 = 10
 priv fn no_part() -> Option<value.Value<value.Text>> { .Some(value.not_applicable<value.Text>(value.Reason.of(NOT_AN_OCCURRENCE))) }
 /// Names an event or one of its steps. `found`: of the run that `choice_run` gives.
 pub fn put_choice_names(answer: facts.kit.Answer, row: u64, found: Option<view ChoiceEvents>, mut names: facts.kit.Names) needs { facts.kit.Content } {
-    let fired: Option<Fired> = if number_id(answer, row * CHOICE_IDS + 5) is .Some(place) && found is .Some(own) { .Some(Fired { hour: id_number(answer, row * CHOICE_IDS + 8).to_i32(), about: occurrence_of(own.scopes.at(place.to_u32().to_u64()), own.texts) }) } else { .None }
+    let hour = id_number(answer, row * CHOICE_IDS + 8).to_i32()
+    let fired: Option<Fired> = if number_id(answer, row * CHOICE_IDS + 5) is .Some(place) && found is .Some(own) { .Some(firing(hour, own.scopes.at(place.to_u32().to_u64()), own.texts)) } else { .None }
     let (option, letter): (Option<value.Value<value.Text>>, Option<value.Value<value.Text>>) = if chosen_option(answer, row) is .Some((number, word)) {
-        (.Some(event_option(word, number, fired)), .Some(if number is .Some(own) { text_said(option_letter(own), NO_TOKEN) } else { text_missing(OPTION_UNKNOWN) }))
-    } else { (choice_state(answer, row), choice_state(answer, row)) }
+        let label = event_option(word, number, fired)
+        names.texts[CHOICE_OPTION_GAP].push(label.gap)
+        (.Some(label.row), .Some(if number is .Some(own) { text_said(option_letter(own), NO_TOKEN) } else { text_missing(OPTION_UNKNOWN) }))
+    } else {
+        names.texts[CHOICE_OPTION_GAP].push(.None)
+        (choice_state(answer, row), choice_state(answer, row))
+    }
     if !is_choice(answer, row) {
         names.texts[CHOICE_EVENT].push(.Some(text_said(choice_words(answer, row), NO_TOKEN)))
         names.texts[CHOICE_OPTION].push(option)
         for text in [CHOICE_KIND, CHOICE_DESCRIPTION, CHOICE_LETTER, CHOICE_WORD] { names.texts[text].push(no_part()) }
+        for column in [CHOICE_SCRIPT, CHOICE_TITLE_GAP, CHOICE_DESCRIPTION_GAP] { names.texts[column].push(.None) }
         names.arts[0].push(.None)
         return
     }
@@ -201,26 +252,25 @@ pub fn put_choice_names(answer: facts.kit.Answer, row: u64, found: Option<view C
     names.texts[CHOICE_LETTER].push(letter)
     let .Some(token) = choice_token(answer, row) else {
         for text in [CHOICE_EVENT, CHOICE_DESCRIPTION, CHOICE_WORD] { names.texts[text].push(.Some(text_missing(NO_TOKEN))) }
+        for column in [CHOICE_SCRIPT, CHOICE_TITLE_GAP, CHOICE_DESCRIPTION_GAP] { names.texts[column].push(.None) }
         names.arts[0].push(.None)
         return
     }
-    let (title, art) = event_title(token, fired)
+    let (title, art, report) = event_title(token, fired)
+    let described = answer.ids[row * CHOICE_IDS + 6] is .Word(_) || number_id(answer, row * CHOICE_IDS + 7) is .Some(_)
+    names.texts[CHOICE_SCRIPT].push(if described { .None } else { event_script(token, hour, fired, report) })
     let window: ShownWindow = match answer.ids[row * CHOICE_IDS + 6] {
-        .Word(place) => .Said(answer.words[place.to_u64()].clone())
+        .Word(_) => if choice_window(answer, row) is .Some(shown) && shown.description is .Ok(text) { .Said(text.clone()) } else { .Unseen }
         .Number(_) => .NotShown
         _ => .Unseen
     }
-    names.texts[CHOICE_EVENT].push(.Some(if number_id(answer, row * CHOICE_IDS + 7) is .Some(_) { opened_before(title) } else { title }))
-    names.texts[CHOICE_DESCRIPTION].push(.Some(event_description(token, fired, window)))
+    let description = event_description(token, fired, window)
+    names.texts[CHOICE_EVENT].push(.Some(title.row))
+    names.texts[CHOICE_TITLE_GAP].push(title.gap)
+    names.texts[CHOICE_DESCRIPTION].push(.Some(description.row))
+    names.texts[CHOICE_DESCRIPTION_GAP].push(description.gap)
     names.texts[CHOICE_WORD].push(.Some(text_said(token, NO_TOKEN)))
     names.arts[0].push(art)
-}
-/// The title of an event that fired before the recording saw it.
-priv fn opened_before(title: value.Value<value.Text>) -> value.Value<value.Text> {
-    match title {
-        .Known(text) => .Known(text.clone())
-        _ => title.clone()
-    }
 }
 /// The run whose finding says whom the event of a row is about.
 pub fn choice_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if number_id(answer, row * CHOICE_IDS + 5) is .Some(place) { .Some((place >> 32).to_u32()) } else { .None } }
@@ -269,6 +319,9 @@ pub fn put_decision_names(answer: facts.kit.Answer, row: u64, found: Option<view
 pub const FEED_KIND: u64 = 0
 pub const FEED_CATEGORY: u64 = 1
 pub const FEED_EVENT: u64 = 2
+pub const FEED_SCRIPT: u64 = 3
+pub const FEED_GAP: u64 = 4
+pub const FEED_TEXTS: u64 = 5
 priv const ACE_UNTOLD: str = "Whether this country event is an air ace event is not known"
 /// Names an event or one of its details. `found`: of the run that `feed_word` gives. `words`: those of the game, for the names of factions.
 pub fn put_feed_names(answer: facts.kit.Answer, row: u64, found: Option<view FoundFeed>, words: facts.shared.Words, mut names: facts.kit.Names) needs { facts.kit.Content } {
@@ -285,6 +338,28 @@ pub fn put_feed_names(answer: facts.kit.Answer, row: u64, found: Option<view Fou
     }
     names.texts[FEED_KIND].push(.Some(kind_text))
     names.texts[FEED_CATEGORY].push(.Some(if category is .Some(own) { text_said(own, NO_TOKEN) } else { value.not_applicable(value.Reason.of(NOT_AN_EFFECT)) }))
+    if word.code == EVENT_TITLE && found is .Some(own) && own.maybe(word.a) is .Some(token) {
+        let fired = own.fired(word.b, hour)
+        let (title, art, report) = event_title(token, fired)
+        names.texts[FEED_EVENT].push(.Some(title.row))
+        names.texts[FEED_GAP].push(title.gap)
+        names.texts[FEED_SCRIPT].push(if answer.ids[row * FEED_IDS + 4] is .Word(_) { .None } else { event_script(token, hour, fired, report) })
+        names.arts[0].push(art)
+        return
+    }
+    names.texts[FEED_SCRIPT].push(.None)
+    if found is .Some(own) && (word.code == OPTION_TEXT || word.code == DESCRIPTION_TEXT) {
+        let label = if word.code == OPTION_TEXT {
+            event_option(own.maybe(word.a), if word.b == NOT_THERE { .None } else { .Some(word.b.to_u64()) }, own.fired(word.c, hour))
+        } else {
+            event_description(own.text(word.a), own.fired(word.b, hour), if word.c == 0 { .Unseen } else if word.c == 1 { .NotShown } else { .Said(own.text(word.c - 2)) })
+        }
+        names.texts[FEED_EVENT].push(.Some(label.row))
+        names.texts[FEED_GAP].push(label.gap)
+        names.arts[0].push(.None)
+        return
+    }
+    names.texts[FEED_GAP].push(.None)
     if feed_text(answer, row) is .Some(said) {
         names.texts[FEED_EVENT].push(.Some(said))
         names.arts[0].push(.None)
@@ -294,12 +369,11 @@ pub fn put_feed_names(answer: facts.kit.Answer, row: u64, found: Option<view Fou
     names.texts[FEED_EVENT].push(.Some(text))
     names.arts[0].push(art)
 }
-priv fn FoundFeed.fired(found: FoundFeed, scopes: u32, hour: i32) -> Option<Fired> { if scopes == NOT_THERE { .None } else { .Some(Fired { hour, about: occurrence_of(found.scopes.at(scopes.to_u64()), found.texts) }) } }
+priv fn FoundFeed.fired(found: FoundFeed, scopes: u32, hour: i32) -> Option<Fired> { if scopes == NOT_THERE { .None } else { .Some(firing(hour, found.scopes.at(scopes.to_u64()), found.texts)) } }
 priv fn FoundFeed.maybe(found: FoundFeed, place: u32) -> Option<str> { if place == NOT_THERE { .None } else { .Some(found.text(place)) } }
 /// The text that a word of the finding stands for, and its picture.
 priv fn FoundFeed.names_word(found: FoundFeed, word: FeedWord, hour: i32, words: facts.shared.Words) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
     match word.code {
-        11 => if found.maybe(word.a) is .Some(token) { event_title(token, found.fired(word.b, hour)) } else { (text_missing(NO_TOKEN), .None) }
         12 => {
             let .Some(token) = found.maybe(word.a) else { return (text_missing(NO_TOKEN), .None) }
             let aimed = found.aims[word.c.to_u64()]
@@ -310,7 +384,7 @@ priv fn FoundFeed.names_word(found: FoundFeed, word: FeedWord, hour: i32, words:
             (name, .Some(art))
         }
         13 => {
-            let title: value.Value<value.Text> = if found.maybe(word.a) is .Some(said) { text_said(said, NO_TOKEN) } else if found.maybe(word.b) is .Some(token) { event_title(token, unscoped(hour)).0 } else { text_missing("The window's title was not recorded") }
+            let title: value.Value<value.Text> = if found.maybe(word.a) is .Some(said) { text_said(said, NO_TOKEN) } else if found.maybe(word.b) is .Some(token) { event_title(token, unscoped(hour)).0.row } else { text_missing("The window's title was not recorded") }
             let picture = found.maybe(word.c) ?? ""
             let art: Option<value.Art> = if !picture.is_empty() && facts.kit.Content.declares_sprite(picture) is .Ok(true) { .Some(facts.shared.sprite(picture, words_or(title, picture))) } else { .None }
             (title, art)
@@ -320,8 +394,6 @@ priv fn FoundFeed.names_word(found: FoundFeed, word: FeedWord, hour: i32, words:
         16 => (project_text(found.text(word.a), found.maybe(word.b)), .None)
         17 => (facts.shared.state_template_name(word.a), .None)
         18 => (decision_category(found.text(word.a), fired_by(if word.b == NOT_THERE { .None } else { .Some(word.b) }, hour)), .None)
-        19 => (event_option(found.maybe(word.a), if word.b == NOT_THERE { .None } else { .Some(word.b.to_u64()) }, found.fired(word.c, hour)), .None)
-        20 => (event_description(found.text(word.a), found.fired(word.b, hour), if word.c == 0 { .Unseen } else if word.c == 1 { .NotShown } else { .Said(found.text(word.c - 2)) }), .None)
         21 => (event_option_of(found.text(word.a), word.b.to_u64(), word.c.to_u64(), unscoped(hour)), .None)
         22 => (facts.shared.province_name(facts.shared.PlaceQuery { province: word.a, tag: found.maybe(word.c), state: if word.b == NOT_THERE { .None } else { .Some(word.b) } }), .None)
         _ => (text_missing(NO_TOKEN), .None)

@@ -119,9 +119,17 @@ pub fn EditLayout.put_places(e: EditLayout, mut layer: ui.route.Layer) {
         let r = card.rect
         // The arrows move the widget, so they do not take the keyboard elsewhere.
         layer.places.push(ui.route.Place { key: part_key(card.id, .Card), rect: r, clip, sense: ui.route.Sense { clicks: true, stops: true, keeps: ui.route.Keeps { across: true, down: true } } })
-        layer.places.push(ui.route.Place { key: part_key(card.id, .Grip), rect: draw.marks.Rect { y1: r.y0 + look_at.0.min(r.height()), ..r }, clip, sense: ui.route.Sense.BOTH })
-        for own in card.controls { layer.places.push(ui.route.Place { key: part_key(card.id, .Control(own.popover)), rect: own.rect, clip, sense: ui.route.Sense.CLICK }) }
-        layer.places.push(ui.route.Place { key: part_key(card.id, .Corner), rect: draw.marks.Rect.of(r.x1 - look_at.1, r.y1 - look_at.1, r.x1, r.y1), clip, sense: ui.route.Sense { drags: true, stops: true } })
+        // The card can scroll into view on focus. Its individual controls are stops only while visible.
+        let held = e.held is .Some(hold) && hold.id == card.id
+        if !held && !r.intersects(e.area) { continue }
+        let grip = draw.marks.Rect { y1: r.y0 + look_at.0.min(r.height()), ..r }
+        // Keep a drag captured when scrolling carries its handle beyond the clip.
+        if held || grip.intersects(e.area) { layer.places.push(ui.route.Place { key: part_key(card.id, .Grip), rect: grip, clip, sense: ui.route.Sense { stops: grip.intersects(e.area), ..ui.route.Sense.BOTH } }) }
+        for own in card.controls {
+            if own.rect.intersects(e.area) { layer.places.push(ui.route.Place { key: part_key(card.id, .Control(own.popover)), rect: own.rect, clip, sense: ui.route.Sense.CLICK }) }
+        }
+        let corner = draw.marks.Rect.of(r.x1 - look_at.1, r.y1 - look_at.1, r.x1, r.y1)
+        if held || corner.intersects(e.area) { layer.places.push(ui.route.Place { key: part_key(card.id, .Corner), rect: corner, clip, sense: ui.route.Sense { drags: true, stops: corner.intersects(e.area) } }) }
     }
 }
 /// The widget and what of it a key belongs to.
@@ -177,6 +185,7 @@ pub fn EditLayout.hear(mut e: EditLayout, told: [ui.route.Told], given: EditGive
     let c = look.c()
     for one in told {
         match one {
+            .Focused { to: .Some(key), .. } => if e.hit_of(key) is .Some(hit) && hit.1 is .Card { wishes.push(.Reveal(hit.0)) }
             .Clicked { key, .. } => if e.hit_of(key) is .Some(hit) {
                 match hit.1 {
                     .Card | .Grip => wishes.push(.Focus(.Some(part_key(hit.0, .Card))))

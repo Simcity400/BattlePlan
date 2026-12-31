@@ -68,7 +68,7 @@ test "nothing is told for good of a run whose drive was silent meanwhile" {
 /// Where the rules stand that raids and straits are told by.
 priv const RULES: [str; 6] = ["pkg/map/raids/memory.blood", "pkg/map/raids/raids.blood", "pkg/map/raids/rules.blood", "pkg/map/reads/moves/straits.blood", "pkg/content/map/adjacency_rules.blood", "pkg/content/raids/raids.blood"]
 /// A digest of those files without their comments and empty lines, as they were for `TOLD_VERSION`.
-priv const RULES_WERE: str = "cf1fa284d90b4fc210ca4691a0895a2bcff0922288fe64251776d860fc76e895"
+priv const RULES_WERE: str = "822db56698b4cc9059425cf73f0dd0df268eb26fdfdc54ee7bd57571a5281982"
 
 test "whoever changes how raids or straits are told looks at the version of what recordings hold of them" {
     let all: Vec<u8> = []

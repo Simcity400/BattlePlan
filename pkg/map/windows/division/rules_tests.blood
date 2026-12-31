@@ -1,6 +1,266 @@
 /// The rules of the division designer on small templates that were made up: what a change does to the grids, what it costs, and what a choice offers.
 namespace map.windows.division
 
+test "a square and a picker preview never enter a click or the saved edit" {
+    let slot = at_line(1, 2)
+    let empty = Edit.read(.Some(preview_of("{}", .Square(slot))))?
+    assert empty.pointed == .Some(.Square(slot)) && !empty.is_edited() && empty.text() == "{}"
+    let edit = (Edit { names: .Some("A"), excluded: .Some([8]) }).filling(slot)
+    let shown = Edit.read(.Some(preview_of(edit.text(), .Choice(3))))?
+    assert shown.pointed == .Some(.Choice(3)) && shown.text() == edit.text()
+    let doctrine = preview_of("{}", .Doctrines)
+    assert asks_scripts(map.windows.host.WindowView { sub_view: .Some(doctrine.clone()), unlocked_only: false })
+    assert Edit.read(.Some(doctrine))?.text() == "{}"
+    assert shown.picked(slot, .Some(INFANTRY)) == edit.picked(slot, .Some(INFANTRY))
+    assert (try Edit.read(.Some("{\"preview\":[1,1,256]}"))) is .Err(_)
+}
+
+test "the commander hover subtracts only lost abilities and sums the difference by modifier" {
+    let before = Bonuses { abilities: ["a", "b"], modifiers: [("first", 200), ("removed", -10)] }
+    let after = Bonuses { abilities: ["b", "c"], modifiers: [("first", 100), ("last", -5)] }
+    let (terms, abilities) = after.changes(before)
+    assert terms.modifiers == [("first", -100i64), ("last", -5i64), ("removed", 10i64)]
+    assert abilities == [("c", true), ("a", false)]
+}
+
+test "equipment changes use the signed difference, including equipment gone from the template" {
+    let before = [
+        facts.land.EquipmentNeed { archetype: 1, amount_raw: 50_000 }
+        facts.land.EquipmentNeed { archetype: 2, amount_raw: 170_000 }
+        facts.land.EquipmentNeed { archetype: 3, amount_raw: 40_000 }
+    ]
+    let after = [
+        facts.land.EquipmentNeed { archetype: 1, amount_raw: 170_000 }
+        facts.land.EquipmentNeed { archetype: 3, amount_raw: 139_999 }
+        facts.land.EquipmentNeed { archetype: 4, amount_raw: 100_000 }
+    ]
+    assert equipment_deltas(before, after) == [(1u32, 2i32), (4u32, 1i32), (2u32, -1i32)]
+}
+
+test "the hover gives only changes after the action keys, then fixed adjusters before terrain" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("DESIGNER_MANPOWER", "People: "), ("DESIGNER_TRAINING_TIME", "Days: ")
+        ("STAT_VALUE_DIFF_NEUTRAL", " $$VALUE$$"), ("STAT_VALUE_DIFF_NEGATIVE", " $$VALUE$$")
+        ("STAT_ADJUSTER_MOVEMENT", "Travel"), ("STAT_ADJUSTER_MOVEMENT_DIFF", " changed")
+        ("STAT_ADJUSTER_ATTACK", "Strike"), ("STAT_ADJUSTER_ATTACK_DIFF", " changed")
+        ("plain", "Flat"), ("river", "Water")
+    ])?
+    let change = Contribution {}
+    change.totals(texts, [.Some(20), .Some(4), .None], [.Some(15), .Some(4), .None])
+    let all = [Adjusted { name: key.clone(), total: [0, 0, 0], base: .None, companies: [] } for key in ["plain", "night", "fort", "river", "amphibious", "snow"]]
+    let old = Adjusters { all: .Ok(all.clone()), unread: .None, inexact: .None }
+    all[0].total[0] = 20_000
+    all[3].total[1] = -10_000
+    change.terrain(texts, old, Adjusters { all: .Ok(all), unread: .None, inexact: .None })
+    let hover = change.describe(map.windows.host.Hover { title: "Unit", body: .Some("Click") })
+    assert hover.line() == .Some("Unit\nClick\n\nPeople:  -5")
+    assert hover.later == .Some("${header(texts, "Water")}\n   Strike changed\n${header(texts, "Flat")}\n   Travel changed")
+}
+
+test "an HQ grants each ability once and adds the deployed terms once per battalion" {
+    let sheet = script.texts.sub_units.Sheet.default()
+    sheet.words = [("required_dlc", "Pack"), ("enable_ability", "first"), ("enable_ability", "second")]
+    sheet.deployed = [
+        content.script.modifiers.Modifier { name: "mine", key: "mine", text: "0.1", value: 10_000 }
+        content.script.modifiers.Modifier { name: "another", key: "another", text: "-1", value: -100_000 }
+    ]
+    let bonuses = Bonuses {}
+    bonuses.add(sheet, 2)
+    sheet.deployed[0].value = -20_000
+    bonuses.add(sheet, 1)
+    assert bonuses.abilities == ["first", "second"]
+    assert bonuses.modifiers == [("mine", 0i64), ("another", -300_000i64)]
+}
+
+test "HQ hides disabled bonuses and a breakdown empty after clamping, including a listed zero" {
+    let row = record.tables.domains.politics.ModifierDefinitionRow {
+        index: 2, token: 3, name_key: [], postfix_key: [], argument: [], flags: game.values.modifiers.CLAMP_MAXIMUM | 256
+        category_mask: 1, feature_selector: 4, precision: 2, eligibility: 0
+    }
+    assert (try commander_value(row, .Some(4), 50_000)) is .Ok(.None)
+    row.eligibility = 1
+    assert (try commander_value(row, .None, 50_000)) is .Err(_)
+    assert (try commander_value(row, .Some(2), 50_000)) is .Ok(.None)
+    assert (try commander_value(row, .Some(4), -50_000)) is .Ok(.None)
+    assert (try commander_value(row, .Some(4), 0)) is .Ok(.None)
+    assert (try commander_value(row, .Some(4), 150_000)) is .Ok(.Some(100_000))
+    row.feature_selector = 0
+    assert (try commander_value(row, .None, 50_000)) is .Ok(.Some(50_000))
+}
+
+test "the designer follows the garrison choice for this state before the country and final fallback" {
+    let choices = [
+        record.tables.domains.land.GarrisonTemplateSelection { occupied: .Some(2), state: .Some(3), template: .Some(10) }
+        record.tables.domains.land.GarrisonTemplateSelection { occupied: .Some(2), state: .None, template: .Some(11) }
+        record.tables.domains.land.GarrisonTemplateSelection { occupied: .None, state: .None, template: .Some(12) }
+        record.tables.domains.land.GarrisonTemplateSelection { occupied: .Some(4), state: .None, template: .None }
+    ]
+    assert garrison_for(choices, .NotRecorded, 2, 3) == .Ok(.Some(10))
+    assert garrison_for(choices, .NotRecorded, 2, 4) == .Ok(.Some(11))
+    assert garrison_for(choices, .NotRecorded, 4, 3) == .Ok(.Some(12))
+    assert garrison_for([], .Value(.Some(13)), 2, 3) == .Ok(.Some(13))
+    assert garrison_for([], .Value(.None), 2, 3) == .Ok(.None)
+    assert garrison_for([], .NotRecorded, 2, 3) is .Err(_)
+}
+
+test "special forces contribution counts once per template after weighting and respects unit precedence" {
+    let terms: [i64; 7] = [0, 0, -90_000, -50_000, -75_000, -110_000, 0]
+    let unit = script.texts.sub_units.SubUnit {
+        key: "mixed", sprite: "", category: 0, model_priority: .None, can_be_parachuted: .Ok(true)
+        sheet: script.texts.sub_units.Sheet.default(), requirements: []
+    }
+    let mix = SpecialUnits {}
+    mix.add(unit, 10)
+    assert mix.empty()
+    unit.sheet.words = [("special_forces", "yes"), ("rangers", "yes"), ("marines", "yes"), ("mountaineers", "yes")]
+    mix.add(unit, 2)
+    assert mix.mountain == 2 && mix.count(terms) == 1
+    unit.sheet.words = [("special_forces", "yes"), ("marines", "yes")]
+    mix.add(unit, 1)
+    assert mix.marine == 1 && mix.count(terms) == 1
+    unit.sheet.words = [("special_forces", "yes"), ("rangers", "yes")]
+    mix.add(unit, 1)
+    assert mix.airborne == 1 && mix.count(terms) == 2
+    unit.can_be_parachuted = .Ok(false)
+    mix.add(unit, 30)
+    assert mix.ranger == 30 && mix.count(terms) == 2
+    assert (SpecialUnits { ranger: 3 }).count(terms) == 0
+}
+test "the force limit rounds the share and the minimum separately before adding the whole flat bonus" {
+    let terms: [i64; 7] = [5_000, -150_000, 0, 0, 0, 0, 199_999]
+    assert special_limit(105, 5_000, 10, terms) == 12
+    assert special_limit(2, 5_000, 10, terms) == 9
+}
+test "the save check replaces every existing use while the icon quotes fresh divisions" {
+    let own = ForceTotals { limit: 11, fielded: 7, training: 2, uses: 3, previous: 2 }
+    assert own.available(3, false) == 0 && own.available(3, true) == 2
+    assert own.refused(3, .None) == .Some("DESIGNER_NOT_ENOUGH_SPECIAL_FORCES")
+    assert own.refused(3, .Some(5)) == .Some("DESIGNER_NOT_ENOUGH_SPECIAL_FORCES")
+    assert own.refused(3, .Some(4)) == .Some("DESIGNER_NOT_ENOUGH_DIVISION_CAP")
+    assert own.refused(2, .Some(4)) is .None
+    own.limit = 12
+    assert own.refused(3, .None) is .None
+    own.limit = 8
+    assert own.available(3, false) == -1
+    own.uses = 0
+    assert own.refused(3, .None) is .None
+}
+test "the delayed paradrop explanation names each blocked group in the country's words" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("CAN_NOT_PARADROP_TEMPLATE", "Cannot"), ("CAN_PARADROP_TEMPLATE", "Can")
+        ("CAN_NOT_PARADROP_BATALION", "$$AMOUNT$$ $$BATALION$$"), ("a", "Plain"), ("XYZ_a", "Local"), ("b", "Other")
+    ])?
+    let hover = drop_hover(texts, "XYZ", false, [("a", 3), ("b", 2)])
+    assert hover.title == "Cannot" && hover.later == .Some("3 Local\n2 Other")
+    assert drop_hover(texts, "XYZ", true, []).later is .None
+}
+
+test "a colonial flag requires a different country, using the positive override before the template's country" {
+    let frame = record.derive.Frame.empty(1)
+    assert colonial_slot(frame, 2, 2, -1) == .Ok(.None)
+    frame.put(record.derive.Held.of_rows([
+        record.tables.domains.world.CountryLinkRow { id: 2, canonical_slot: 22 }
+        record.tables.domains.world.CountryLinkRow { id: 3, canonical_slot: 33 }
+        record.tables.domains.world.CountryLinkRow { id: 4, canonical_slot: 22 }
+    ], .Complete, .None)?)
+    assert colonial_slot(frame, 2, 3, 4) == .Ok(.None)
+    assert colonial_slot(frame, 2, 4, 3) == .Ok(.Some(33))
+    assert colonial_slot(frame, 2, 3, 0) == .Ok(.Some(33))
+    assert colonial_slot(frame, 2, 3, 5) is .Err(_)
+}
+
+test "the country lock and the template cap each prevent changes to the grid" {
+    let frame = record.derive.Frame.empty(1)
+    assert country_lock(frame, 2) is .None
+    frame.put(record.derive.Held.of_rows([
+        record.tables.domains.land.CountryTemplateStateRow {
+            country: 2, selected_staff: 0, lock_all: 1, garrisons: .Value(.Some([])), next_hq_order: 0
+            garrison_priority: .Value(.None), garrison_fallback: .Value(.Some(1))
+        }
+    ], .Complete, .None)?)
+    let template = equipment_template()
+    let .Ok(recorded) = template.settings else { assert false; return }
+    let settings = recorded.clone()
+    assert !template.can_modify() && !template.is_locked()
+    settings.division_cap = .None
+    template.settings = .Ok(settings)
+    assert template.can_modify()
+    template.country_locked = country_lock(frame, template.locals_of)
+    assert !template.can_modify() && template.is_locked()
+    frame.put(record.derive.Held.of_rows([
+        record.tables.domains.politics.StateGarrisonRow {
+            controller: 2, state: 3, occupied: 4, required_manpower: 0, strength_ratio: 0, garrison_required: 1
+            serialized_flag: 0, equipment: .NotRecorded
+        }
+    ], .Complete, .None)?)
+    assert garrisons_of(frame, template) == .Ok(GarrisonUse { states: 1, amount: 1 })
+    template.id = 5
+    assert garrisons_of(frame, template) == .Ok(GarrisonUse {})
+}
+
+test "composition counts a battalion once, with any rocket and special shares in addition" {
+    let categories: Vec<(str, u64)> = [("infantry", 1), ("artillery", 2), ("motorized", 4), ("rocket", 8)]
+    let unit = script.texts.sub_units.SubUnit {
+        key: "mixed", sprite: "", category: 1, model_priority: .None, can_be_parachuted: .Ok(true)
+        sheet: script.texts.sub_units.Sheet.default(), requirements: []
+    }
+    let mix = Composition {}
+    mix.add(unit, 2, categories, false, .None, { _ => .None })
+    unit.sheet.group = .Some("support")
+    mix.add(unit, 3, categories, false, .None, { _ => .None })
+    unit.sheet.group = .None
+    unit.sheet.words = [("cavalry", "yes")]
+    mix.add(unit, 1, categories, false, .None, { _ => .None })
+    let recorded = known_unit(INFANTRY, 3, 14, .None)
+    unit.sheet.words = [("special_forces", "yes")]
+    mix.add(unit, 3, categories, true, .Some(recorded), { _ => .Some("support") })
+    mix.add(unit, 1, categories, true, .Some(recorded), { _ => .Some("mobile") })
+    assert mix.battalions == 4 && mix.counts == [1, 0, 1, 0, 0, 2, 1, 1]
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("DESIGNER_COMPOSITION_HEADER", "Main\n"), ("DESIGNER_COMPOSITION_VALUE", "$$TYPE$$ $$VALUE|%1$$\n")
+        ("DESIGNER_COMPOSITION_SPECIAL_HEADER", "\nExtra\n"), ("DESIGNER_COMPOSITION_DELAYED", "How")
+        ("cavalry", "A"), ("EQUIPMENT_ARTILLERY", "B"), ("EQUIPMENT_INFANTRY", "C")
+        ("EQUIPMENT_ROCKET", "D"), ("category_special_forces", "E")
+    ])?
+    let hover = mix.hover(texts)
+    assert hover.title == "Main\nA 25.0%\nB 25.0%\nC 50.0%\n\nExtra\nD 25.0%\nE 25.0%" && hover.later == .Some("How")
+    assert (Composition {}).hover(texts).title == "Main"
+    mix.add(unit, 1, categories, true, .Some(recorded), { _ => .None })
+    assert mix.hover(texts).title.is_empty() && !mix.hover(texts).missing.is_empty()
+    mix = Composition {}
+    mix.add(unit, 1, categories, true, .None, { _ => .None })
+    assert mix.hover(texts).title.is_empty() && !mix.hover(texts).missing.is_empty()
+}
+
+test "a template symbol follows battalion priority times count, with first place winning ties" {
+    let layout = made_layout([[INFANTRY, INFANTRY, INFANTRY], [TANK]], [])
+    let units = facts.land.grouped(layout)
+    assert priority_token(units, { token => if token == TANK.token { 4 } else { 1 } }) == .Some(TANK.token)
+    assert priority_token(units, { token => if token == TANK.token { 3 } else { 1 } }) == .Some(INFANTRY.token)
+    assert priority_token(units, { _ => 0 }) == .Some(INFANTRY.token)
+    assert priority_token([], { _ => 0 }) is .None
+    // The figure goes by a priority of its own, which few units have. Their number doesn't matter, and of equals the first counts.
+    assert figure_token(units, { token => if token == TANK.token { .Some(2) } else { .Some(1) } }) == .Some(TANK.token)
+    assert figure_token(units, { _ => .Some(1) }) == .Some(units[0].token)
+    assert figure_token(units, { token => if token == TANK.token { .Some(0) } else { .None } }) == .Some(TANK.token)
+    assert figure_token(units, { _ => .None }) is .None
+}
+test "model categories go by the leading unit, then a rank from the files, then the score, and the last of equals comes first" {
+    let all: Vec<Category> = []
+    for (mask, part, score) in [(8u64, 2u32, 700i32), (1, 0, 100), (2, 2, 900), (4, 2, 700), (16, 1, 5), (8, 2, 800), (2, 2, 300), (1, 2, 9000)] { enter(mut all, Category { mask, part, score }) }
+    assert [own.mask for own in all] == [1, 16, 2, 8, 4]
+}
+
+test "saving from the model selector keeps the choice and drops the open menu and preview" {
+    let held = Edit { model: .Some("chosen"), model_category: .Some(3) }
+    for menu in [Menu.Models { expanded: true }, .Equipment([42]), .Symbols, .Names, .Templates, .Niches] {
+        let edit = held.with_menu(menu)
+        assert design_text(.Some(preview_of(edit.text(), .Save))) == .Some(held.text())
+    }
+    assert design_text(.Some(held.filling(at_line(0, 0)).text())) == .Some(held.text())
+    assert design_text(.None) == .Some("{}")
+}
+
 test "restoring the name, symbol, list, model and battalion is no edit" {
     let texts = content.texts.localisation.Localisation.from_pairs("english", [])?
     let layout = made_layout([[INFANTRY], [], []], [])
@@ -11,21 +271,24 @@ test "restoring the name, symbol, list, model and battalion is no edit" {
     let view_ = map.windows.host.WindowView { design_name: .Some("First") }
     let edit = Edit { icon: .Some(3), names: .Some(""), model: .Some("model"), model_category: .Some(0), excluded: .Some([7]) }
     let restored = edit.picked(at_line(0, 0), .Some(TANK)).picked(at_line(0, 0), .Some(INFANTRY))
-    assert !changed(view_, "First", texts, template, restored, .None, layout)
-    assert !changed(view_, "First  ", texts, template, restored, .None, layout)
+    assert revision_of(view_, "First", texts, template, restored, .None, layout) == Revision { can_reset: true }
+    assert revision_of(view_, "First  ", texts, template, restored, .None, layout).action == .Unchanged
+    assert revision_of(view_, "Second", texts, template, Edit {}, .None, layout) == Revision { action: .Rename }
+    assert revision_of(view_, "First", texts, template, Edit { icon: .Some(-1) }, .None, layout) == Revision { action: .Update }
+    assert revision_of(view_, "First", texts, template, Edit { model: .Some("new") }, .None, layout) == Revision { action: .Save, can_reset: true }
     let row = record.tables.base.DivisionTemplateRow { template: 1, owner: 2, name: b"First".to_vec(), unit_type: 0, name_key: .NotRecorded }
     let copy = map.windows.host.SavedDesign { key: 7, source: "template:1", name: .Some("Local") }
     assert used_name([row.clone()], texts, template, "First  ", true, [])
     assert !used_name([row.clone()], texts, template, "First", false, [])
     assert used_name([row.clone()], texts, template, " Local ", true, [copy])
     assert !used_name([record.tables.base.DivisionTemplateRow { owner: 3, ..row.clone() }], texts, template, "First", true, [])
-    assert changed(view_, "Second", texts, template, restored, .None, layout)
+    assert revision_of(view_, "Second", texts, template, restored, .None, layout).action == .Rename
     let own = Edit { icon: .Some(7), ..restored.clone() }
-    assert changed(view_, "First", texts, template, own, .None, layout)
+    assert revision_of(view_, "First", texts, template, own, .None, layout).action == .Update
     let saved = map.windows.host.WindowView { saved_edit: .Some(own.text()), saved_name: .Some("Third") }
-    assert !changed(saved, "Third", texts, template, own.with_menu(.Names), .None, layout)
-    assert changed(saved, "Third ", texts, template, edit, .None, layout) && !renamed(saved, "Third ", texts, template)
-    assert changed(saved, "Third", texts, template, edit, .None, layout)
+    assert revision_of(saved, "Third", texts, template, own.with_menu(.Names), .None, layout) == Revision {}
+    assert revision_of(saved, "Third ", texts, template, edit, .None, layout).action == .Update && !renamed(saved, "Third ", texts, template)
+    assert revision_of(saved, "Third", texts, template, edit, .None, layout).action == .Update
 }
 
 test "saving checks the effective layout and name before the country's funds" {
@@ -38,9 +301,48 @@ test "saving checks the effective layout and name before the country's funds" {
     assert can_pay(199_999, 100_000) && !can_pay(199_999, 100_001)
 }
 
+test "Save counts a fractional garrison separately from whole divisions and training lines" {
+    let required = replacement_amount(150_000, 200_000, 300_000)
+    assert required == 100_000
+    let counts = Deployment { divisions: 9, garrisons: GarrisonUse { states: 2, amount: 150_000 }, required }
+    assert counts.men(1_000, 1_200) == 1_500
+    assert counts.pieces(2_000_000, 1_000_000) == -110
+    let field = Deployment { divisions: 9, garrisons: GarrisonUse {}, required: 0 }
+    assert field.men(3_300, 3_600) == 2_700
+    assert field.pieces(0, 2_400_000) == 216
+    assert field.pieces(10_000_000, 0) == -900
+}
+
+test "Save reports shortages at a strict boundary, savings without stock, and policies separately" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("DIVISION_MODIFICATION_HEADER", "$$AMOUNT$$ units")
+        ("DIVISION_MODIFICATION_NEED_FILLED", "found $$AMOUNT$$")
+        ("DIVISION_MODIFICATION_NEED_NOT_FILLED", "need $$AMOUNT$$, have $$STOCK_AMOUNT$$")
+        ("DIVISION_MODIFICATION_LESS_EQUIPMENT_NEEDED", "less $$AMOUNT$$")
+        ("NEW_EQUIPMENT_NOW_ALLOWED", "new\n")
+    ])?
+    let counts = Deployment { divisions: 5, garrisons: GarrisonUse {}, required: 0 }
+    assert counts.caption(texts) == "5 units"
+    assert counts.requirement(texts, "A", 7, 7) == "found 7"
+    assert counts.requirement(texts, "A", 7, 6) == "need 7, have 6"
+    assert counts.requirement(texts, "A", -8, 0) == "less 8"
+    let change = Impact { lines: [counts.caption(texts), counts.requirement(texts, "A", 7, 6)] }
+    change.space_requirements()
+    assert body_of(change.lines) == .Some("5 units\n\n\n\nneed 7, have 6")
+    let saving = Saving {}
+    saving.impact.policy(texts, "FOREIGN", .None, .Some(false))
+    saving.impact.policy(texts, "NEW", .Some(false), .Some(true))
+    saving.impact.gaps.push("unread")
+    let hover = saving.hover(texts, "Now", .None)
+    assert saving.allowed() && hover.line() == .Some("Now") && hover.later == .Some("new") && hover.missing == ["unread"]
+    let preview = Edit.read(.Some(preview_of("{}", .Save)))?
+    assert preview.pointed == .Some(.Save) && !preview.is_edited() && preview.text() == "{}"
+}
+
 test "the save hover gives each rejection in order before the change in deployment cost" {
     let saving = Saving { reasons: ["DESIGNER_EMPTY_REGIMENT"] }
-    saving.prices(.Ok(500_001), .Ok(599_999), .Ok(6), .Some(5))
+    saving.experience(.Ok(500_001), .Ok(599_999))
+    saving.deployment(.Ok(6), .Some(5))
     assert !saving.allowed() && saving.reasons == ["DESIGNER_EMPTY_REGIMENT", "DESIGNER_EXPENSIVE", "DESIGNER_HQ_CP_INSUFFICIENT"]
     let texts = content.texts.localisation.Localisation.from_pairs("english", [
         ("DESIGNER_EMPTY_REGIMENT", "A"), ("DESIGNER_EXPENSIVE", "B"), ("DESIGNER_HQ_CP_INSUFFICIENT", "C"),
@@ -52,9 +354,10 @@ test "the save hover gives each rejection in order before the change in deployme
 test "a missing price and a refund have different effects on the save button" {
     let texts = content.texts.localisation.Localisation.from_pairs("english", [])?
     let free = Saving {}
-    free.prices(.Ok(0), .Err("missing"), .Ok(-100_000), .None)
+    free.experience(.Ok(0), .Err("missing"))
+    free.deployment(.Ok(-100_000), .None)
     assert free.allowed() && free.hover(texts, "Save", .Some((0, 0))).line() == .Some("Save")
-    free.prices(.Err("price"), .Ok(0), .Ok(0), .None)
+    free.experience(.Err("price"), .Ok(0))
     assert !free.allowed() && free.hover(texts, "Save", .None).line() is .None
 }
 
@@ -72,6 +375,26 @@ test "an empty design starts with the same grid limits and no units or companies
     assert edit.text() == "{\"blank\":true}"
     let one = edit.picked(at_line(0, 0), .Some(TANK))
     assert one.plain_layout(original) == made_layout([[TANK], [], []], [])
+}
+
+test "the panel explains totals directly and puts an equipment change beside its name" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("DESIGNER_MANPOWER", "People: "), ("DESIGNER_MANPOWER_DESC", "Who serves.")
+        ("DESIGNER_TRAINING_TIME_DESC", "Days to train."), ("DESIGNER_COMBATWIDTH_DESC", "Space taken.")
+        ("STAT_COMMON_MAXIMUM_SPEED", "Speed: "), ("STAT_COMMON_MAXIMUM_SPEED_DESC", "On land.")
+        ("gear", "Tools"), ("DESIGNER_EQUIPMENT_CHANGE", "$$EQ$$ for $$UNITS$$ needs $$TOT$$")
+    ])?
+    let stats = Stats.recorded(facts.land.TemplateShown { template: 1, hour: 0, stats: [] }, 0, equipment_template(), .None)
+    assert stats.row(texts, .Manpower).hover.line() == .Some("Who serves.")
+    assert stats.row(texts, .Training).hover.line() == .Some("Days to train.")
+    assert stats.row(texts, .Width).hover.line() == .Some("Space taken.")
+    assert stats.row(texts, .Stat(0)).hover.line() == .Some("${coloured("Y", "Speed")}\nOn land.")
+    stats.changes[MANPOWER] = .Some((30, 20))
+    let people = stats.row(texts, .Manpower).hover
+    assert people.title == "Who serves." && people.body is .Some(words) && words.starts_with("People: ")
+    let need = Need { archetype: 7, key: "gear", now: 9, was: 5, units: .Ok(3), stock: .Ok(20) }
+    let tooltip = need.row(texts, "").hover
+    assert tooltip.title.starts_with("Tools 4") && tooltip.body == .Some("Tools for 3 needs 12")
 }
 
 test "division grid labels keep punctuation and call the equipment average Av. Reliability" {
@@ -163,6 +486,16 @@ test "a unit that is taken out lets those below it move up, and nothing happens 
     }
     assert is_whole(recorded)
 }
+test "removing the last battalion moves the next regiment and its own support left" {
+    let layout = made_layout([[INFANTRY, INFANTRY], [TANK], [MOTORISED]], [ENGINEERS])
+    layout.regimental_support = made_grid(2, [[ENGINEERS], [SIGNALS], []])
+    let edit = (Edit {}).without_column(layout, 0)
+    let next = edit.plain_layout(layout)
+    assert units_of_column(next, 0) == [TANK] && units_of_column(next, 1) == [MOTORISED]
+    assert units_of_column(next, 2).is_empty() && units_in(next.support) == [ENGINEERS]
+    assert cell_at(next.regimental_support, 0, 0) == .Some(SIGNALS) && units_in(next.regimental_support) == [SIGNALS]
+    assert edit.picked(at_line(0, 0), .None).plain_layout(layout) == made_layout([[MOTORISED], [], []], [ENGINEERS])
+}
 test "a grid that ends with its last unit has all of its squares, and a unit can be set behind that one" {
     let full = made_layout([[INFANTRY, MOTORISED], [INFANTRY], []], [ENGINEERS])
     let short = full.clone()
@@ -172,6 +505,15 @@ test "a grid that ends with its last unit has all of its squares, and a unit can
     assert units_of_column(edit.plain_layout(with_empty_squares(short)), 2) == [TANK]
 }
 priv fn made_group(unit: Unit) -> Option<u32> { if unit.token < 20 { .Some(1) } else { .Some(2) } }
+test "changing the first battalion previews a regiment but the tooltip measures one battalion" {
+    let current = made_layout([[INFANTRY, INFANTRY, INFANTRY]], [])
+    let trial = Trial { edit: Edit {}, layout: made_layout([[TANK, TANK, TANK]], []), unit: .Some(TANK), slot: at_line(0, 0), is_choice: true }
+    let .Some(one) = trial.single_battalion(current) else { assert false; return }
+    assert units_in(one.regiments) == [TANK, INFANTRY, INFANTRY]
+    assert units_in(trial.layout.regiments) == [TANK, TANK, TANK]
+    assert units_in(current.regiments) == [INFANTRY, INFANTRY, INFANTRY]
+    assert trial.single_battalion(trial.layout) is .None
+}
 test "battalions of another group become the first of their column, and at headquarters all of them" {
     let grid = made_grid(4, [[TANK, INFANTRY, TANK], [INFANTRY, MOTORISED]])
     even_out(mut grid, false, { own => made_group(own) })
@@ -295,9 +637,44 @@ test "the choice offers groups first, and below the first row only the group of 
     assert picker_of(at_line(0, 1), .None, layout, list, know.rules, false, know).entries == [Entry.Unit(0), .Unit(1)]
     let own = picker_of(at_line(0, 0), .None, layout, list, know.rules, false, know)
     assert own.current == .Some(INFANTRY) && own.entries[0] == .Remove
+    assert own.is_current(INFANTRY) && own.is_current(Unit { local: 1, ..INFANTRY }) && !own.is_current(MOTORISED)
     // At headquarters only units that say so.
     assert picker_of(at_line(1, 0), .Some(1), layout, list, know.rules, true, know).entries.is_empty()
 }
+test "the first battalion that can start a group sets its position, while the group shows all members" {
+    let know = MadeKnowledge { list: made_list(), rules: plain_rules() }
+    let layout = made_layout([[], [], []], [])
+    let pick = at_line(0, 0)
+    let units = KnownUnits { shared: 0, all: [
+        known_unit(INFANTRY, 1, 1u64 << 38, .Some((0, true))),
+        known_unit(TANK, 2, 4, .Some((1, true))),
+        known_unit(MOTORISED, 1, 8, .Some((2, true)))
+    ] }
+    let list = listing(units, 7, 2, .Recorded, { token => .Ok("w$token") })?
+    for unit in mut units.all { unit.listing = .None }
+    let older = listing(units, 7, 2, .Research, { token => .Ok("w$token") })?
+    assert older == list
+    assert picker_of(pick, .None, layout, list, know.rules, false, know).entries == [Entry.Group(1), .Group(2)]
+    assert picker_of(pick, .Some(1), layout, list, know.rules, false, know).entries == [Entry.Unit(0), .Unit(2)]
+    list[2].fielding = .Lacking
+    assert picker_of(pick, .None, layout, list, know.rules, false, know).entries == [Entry.Unit(1)]
+    let all = listing(units, 7, 2, .All, { token => .Ok("w$token") })?
+    assert picker_of(pick, .None, layout, all, know.rules, false, know).entries == [Entry.Group(0), .Group(1)]
+}
+
+test "the limited picker explains an unrecorded supply once and offers the units known to be available" {
+    let know = MadeKnowledge { list: made_list(), rules: plain_rules() }
+    let layout = made_layout([[], [], []], [])
+    know.list[0].fielding = .Unknown("stock")
+    know.list[1].fielding = .Unknown("stock")
+    let pick = picker_of(at_line(0, 0), .None, layout, know.list, know.rules, false, know)
+    assert pick.entries == [Entry.Unit(2)] && pick.gaps == ["stock"]
+    know.list[3].fielding = .Unknown("agreements")
+    let support = Slot { kind: SUPPORT, column: 0, row: 0 }
+    let companies = picker_of(support, .None, layout, know.list, know.rules, false, know)
+    assert companies.entries == [Entry.Unit(4)] && companies.gaps == ["agreements"]
+}
+
 test "only companies legal in this square take part in grouping" {
     let know = MadeKnowledge { list: made_list(), rules: plain_rules() }
     know.list[4].group = 4
@@ -319,7 +696,7 @@ test "a company is not offered twice, nor beside one that it can't stand beside"
     let free = Slot { kind: SUPPORT, column: 0, row: 1 }
     assert picker_of(free, .None, layout, list, know.rules, false, know).entries == [Entry.Unit(4)]
     know.rules[4].support_types = ["ENGINEER"]
-    assert picker_of(free, .None, layout, list, know.rules, false, know).entries.is_empty() && exclusive(list, know.rules, 3) == [4u64]
+    assert picker_of(free, .None, layout, list, know.rules, false, know).entries.is_empty() && clashes(list[3].key, know.rules[3], list[4].key, know.rules[4])
     // In the place of the other one it can stand.
     assert picker_of(Slot { row: 0, ..free }, .None, layout, list, know.rules, false, know).entries == [Entry.Remove, .Unit(4)]
     // Beside battalions of some groups only.
@@ -331,12 +708,12 @@ test "a company is not offered twice, nor beside one that it can't stand beside"
 priv fn known_unit(unit: Unit, group: u32, types: u64, listing: Option<(u32, bool)>) -> KnownUnit { KnownUnit { unit, group, types, wants: [], listing, cost_modifier: .NotRecorded, adjusters: .NotRecorded } }
 test "the list has the country's own units in their order and then the others, or only those it may use" {
     let units = KnownUnits { all: [known_unit(INFANTRY, 1, 0, .None), known_unit(MOTORISED, 0, 0, .None), known_unit(ENGINEERS, 3, 4, .Some((0, true))), known_unit(Unit { token: 10, local: 1 }, 1, 0, .Some((5, false))), known_unit(TANK, 2, 0, .Some((1, true)))], shared: 3 }
-    let .Ok(all) = listing(units, 7, 4, false, { token => .Ok("w$token") }) else { assert false }
+    let .Ok(all) = listing(units, 7, 4, .All, { token => .Ok("w$token") }) else { assert false }
     assert [own.unit for own in all] == [TANK, Unit { token: 10, local: 1 }, ENGINEERS] && all[2].is_support && all[2].group_key == "w3"
-    let .Ok(open) = listing(units, 7, 4, true, { token => .Ok("w$token") }) else { assert false }
+    let .Ok(open) = listing(units, 7, 4, .Recorded, { token => .Ok("w$token") }) else { assert false }
     assert [own.unit for own in open] == [TANK]
     let none = KnownUnits { all: [], shared: 0 }
-    assert listing(none, 7, 4, true, { token => .Ok("w$token") }) == .Err(NO_LIST) && listing(none, 7, 4, false, { token => .Ok("w$token") }) == .Err(NO_SUBUNITS)
+    assert listing(none, 7, 4, .Recorded, { token => .Ok("w$token") }) == .Err(NO_LIST) && listing(none, 7, 4, .All, { token => .Ok("w$token") }) == .Err(NO_SUBUNITS)
     assert units.find(ENGINEERS) is .Some(_) && units.find(Unit { token: 10, local: 1 }) is .Some(_) && units.find(Unit { token: 30, local: 1 }) is .None
 }
 test "a battalion and company unlocked in one country at 23 appear only there until the limit is turned off" {
@@ -351,7 +728,7 @@ test "a battalion and company unlocked in one country at 23 appear only there un
             known_unit(Unit { local: 1, ..ENGINEERS }, 3, 4, .Some((1, has)))
         ] }
         for limited in [true, false] {
-            let .Ok(list) = listing(units, country, 4, limited, { token => .Ok("w$token") }) else { assert false; return }
+            let .Ok(list) = listing(units, country, 4, if limited { .Recorded } else { .All }, { token => .Ok("w$token") }) else { assert false; return }
             let know = MadeKnowledge { list: made_list(), rules: plain_rules() }
             let line = picker_of(at_line(0, 0), .Some(2), layout, list, know.rules, false, know)
             let companies = picker_of(support, .None, layout, list, know.rules, false, know)
@@ -369,11 +746,11 @@ test "the unrestricted list uses the country's own designs even before unlocks w
         known_unit(TANK, 2, 0, .None)
     ] }
     assert units.needs_unlocks()
-    let .Ok(all) = listing(units, 7, 4, false, { token => .Ok("w$token") }) else { assert false; return }
+    let .Ok(all) = listing(units, 7, 4, .All, { token => .Ok("w$token") }) else { assert false; return }
     assert [own.unit for own in all] == [local, TANK, ENGINEERS]
     units.all[2].listing = .Some((1, false))
     assert !units.needs_unlocks()
-    assert listing(units, 7, 4, true, { token => .Ok("w$token") }) == .Ok([])
+    assert listing(units, 7, 4, .Recorded, { token => .Ok("w$token") }) == .Ok([])
 }
 test "legacy unlocks ask only when limited and a technology grant respects its whole limit" {
     let evaluator = script.triggers.Evaluator.new()
@@ -403,22 +780,39 @@ test "the equipment count follows the installed order and punctuation" {
     let texts = content.texts.localisation.Localisation.from_pairs("english", [("ALLOWED_EQUIPMENT_STRING_FORMAT", "$$TOTAL$$ ($$ALLOWED$$)")])?
     assert allowed_count(texts, 2, 3) == "3 (2)"
 }
-test "whether a unit can be equipped is told by designs, stock and shipments, and doubt never hides one" {
-    let supply = Supply { available: Set.new(), states: Map.new(), knows_states: true, stock: [], stock_gap: .None, incoming: Set.new(), has_unmapped: false, incoming_gap: .None }
+test "the first recorded stock settles ordinary equipment but cannot answer for carriers or supply trucks" {
+    let ordinary = facts.rules.EquipmentLogistics { category: 8, supply_truck: false }
+    assert available_from_stock(ordinary, 6, 120_000) == .Some(120_000)
+    assert available_from_stock(ordinary, 6, -1) == .Some(0)
+    assert available_from_stock(facts.rules.EquipmentLogistics { category: 8, supply_truck: true }, 6, 120_000) is .None
+    assert available_from_stock(facts.rules.EquipmentLogistics { category: 2, supply_truck: false }, 6, 120_000) is .None
+}
+
+test "positive supply through any of designs, stock and shipments settles an uncertain balance" {
+    let supply = Supply { available: Set.new(), states: Map.new(), knows_states: true, stock: Map.new(), stock_gap: .None, incoming: Set.new(), has_unmapped: false, incoming_gap: .None }
     let _ = supply.available.insert(1u32)
     let _ = supply.incoming.insert(2u32)
     supply.states.insert(3u32, 1u8)
     supply.states.insert(4u32, 2u8)
+    assert supply.available_pieces(5) == .Ok(0)
+    assert supply.available_pieces(3) is .Err(_)
+    assert supply.available_pieces(4) is .Err(_)
     assert supply.fielding([1, 2, 3]) == .Fielded && supply.fielding([4, 5]) == .Lacking && supply.fielding([1, 4]) is .Unknown(_)
-    let row = record.tables.domains.economy.LogisticsEquipmentRow { country: 1, archetype: 7, token: 4, balance_raw: 0, stock_raw: 0, available_raw: .Value(.Some(1)) }
-    supply.stock = [row]
+    supply.stock.insert(4, 1)
+    assert supply.available_pieces(4) == .Ok(0)
+    supply.stock.insert(4, 210_000)
+    assert supply.available_pieces(4) == .Ok(2)
     assert supply.fielding([4]) == .Fielded
-    supply.stock[0].available_raw = .Value(.Some(0))
+    supply.stock.insert(4, 0)
     assert supply.fielding([4]) == .Lacking
-    supply.stock[0].available_raw = .Value(.None)
+    supply.stock = Map.new()
     assert supply.fielding([4]) is .Unknown(why) && !why.contains("convoy")
     supply.states.insert(4, record.tables.domains.economy.EquipmentAvailabilityRow.AVAILABLE)
     assert supply.fielding([4]) == .Fielded
+    supply.designs_gap = .Some(no_design(87))
+    assert supply.fielding([5]) == .Unknown(no_design(87))
+    assert supply.fielding([1, 2, 3, 4]) == .Fielded
+    supply.designs_gap = .None
     supply.has_unmapped = true
     assert supply.fielding([5]) is .Unknown(_)
 }
@@ -434,10 +828,21 @@ test "an HQ shows separate deployment and withdrawal days only when they differ"
     assert timing_hover(texts, .Ok(4), .Err("gap")) == unknown_hover("gap")
 }
 
-test "the equipment switch appends the disabled explanation after a blank line" {
-    let texts = content.texts.localisation.Localisation.from_pairs("english", [("ASK", "A"), ("NO", "B")])?
+test "the equipment switch appends the disabled explanation after a blank line without a trailing empty line" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("ASK", "A"), ("NO", "B\n")])?
     assert permission_hover(texts, "ASK", "NO", true).line() == .Some("A")
     assert permission_hover(texts, "ASK", "NO", false).line() == .Some("A\n\nB")
+}
+
+test "the equipment icon shows each design's nonzero stats in the recorded vocabulary's order" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("FIRST", "X: "), ("FIRST_VALUE", "$$VALUE|1$$")
+        ("SECOND", "Y: "), ("SECOND_VALUE", "$$VALUE|2$$")
+    ])?
+    let metadata: Vec<(str, str, bool)> = [("one", "FIRST", true), ("skip", "NO", true), ("two", "SECOND", false)]
+    let hover = equipment_hover(texts, "ABC", metadata, [124_000, 0, -64_000])
+    assert hover.line() == .Some("ABC\n\nX: 1.2\nY: -0.64")
+    assert equipment_hover(texts, "ABC", metadata, [0, 0, 0]).line() == .Some("ABC")
 }
 
 test "the hardness hover splits incoming attacks and delays the description" {
@@ -464,6 +869,48 @@ test "amounts are written with one decimal that is cut" {
     assert one_decimal(1_250_000) == "12.5" && one_decimal(1_259_999) == "12.5" && one_decimal(1_200_000) == "12" && one_decimal(-150_000) == "-1.5" && one_decimal(-50_000) == "0.5"
     assert whole_up(100_001) == 2 && whole_up(100_000) == 1 && whole_up(-1) == 0 && whole_up(std.i64.MAX) == std.i32.MAX
 }
+test "the division name tracker reverses permanent buckets, preserves ties and then admits conditional groups" {
+    let read = content.parser.parse("LIST_1 = { } list_0 = { can_use = { always = yes } } list_19 = { } list_2 = { can_use = { has_war = yes } } list_3 = { can_use = { always = no } }")?
+    let choices: Vec<map.windows.host.NameGroupChoice> = []
+    for at in 0..read.items.len() {
+        let .Some(group) = group_of_item(read.items[at]) else { assert false }
+        choices.push(map.windows.host.NameGroupChoice.of(group.key, group.rule, at, at != 4))
+    }
+    assert choices[0].bucket == 41 && choices[2].bucket == 41 && choices[1].bucket == 85
+    assert map.windows.host.available_name_groups(mut choices) == [1u64, 0u64, 2u64, 3u64]
+}
+
+test "the first opening of the name lists reads the original country even before any script asks" {
+    let reads = DivisionHour.nothing().now.wanted(SCRIPTED_READS, .AllTables)
+    for need in record.derive.gathered(record.derive.names.READS) {
+        assert reads.any({ own => own.table == need.table && (own.mask & need.mask) == need.mask })
+    }
+}
+
+test "name lists show shared numbers, the historical order, separate limits and the fallback example" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("DIVISION_NAMES_GROUP_LIST_HEADER", "Examples")
+        ("DIVISION_NAMES_GROUP_LIST_ENTRY", "\n  $$NAME$$")
+        ("DIVISION_NAMES_GROUP_LIST_ENTRY_ETC", "\n  ...")
+        ("DIVISION_NAMES_GROUP_LIST_ENTRY_FALLBACK", "\nFallback: $$NAME$$")
+    ])?
+    let read = content.parser.parse("A = { link_numbering_with = { B } ordered = { 8 = { \"%s Corps\" } 2 = { \"Second\" } } unique = { \"Other\" \"Last\" } fallback_name = \"%d Unit\" }")?
+    let .Some(group) = group_of_item(read.items[0]) else { assert false }
+    let .Some(fields) = read.items[0].value.items() else { assert false }
+    let names = content.texts.division_names.Database.new()
+    assert names.add_list(group.key, fields).is_empty()
+    let used = NameClaims {}
+    used.take(b"A", 8, true, true)
+    assert group_hover(texts, names, group, .Ok(1), .Ok(used.clone())).missing.len() == 1
+    used.take(b"b", 8, true)
+    used.take(b"A", 0, false)
+    let hover = group_hover(texts, names, group, .Ok(1), .Ok(used))
+    assert hover.missing.is_empty()
+    assert hover.title == "Examples\n  \u{11}gVIII Corps\u{11}!\n  \u{11}gOther\u{11}!\nFallback: 123 Unit"
+    assert group_hover(texts, names, group, .Ok(0), .Ok(NameClaims {})).title == "Examples\nFallback: 123 Unit"
+    assert group_hover(texts, names, group, .Err("no limit"), .Ok(NameClaims {})).missing == ["no limit"]
+}
+
 test "a symbol has its number in its name, and a list of names tells whom it is for" {
     assert symbol_number(b"GFX_div_templ_12_large") == .Some(12) && symbol_number(b"GFX_div_templ_12_small") is .None && symbol_number(b"GFX_div_templ__large") is .None && symbol_number(b"GFX_div_templ_70000_large") is .None && symbol_number(b"GFX_div_templ_large") is .None
     let read = content.parser.parse("GER_1 = { name = \"One\" for_countries = { GER } can_use = { always = yes } } loose = 1 ALL = { name = \"All\" for_countries = { } }") catch { _ => assert false }
@@ -471,12 +918,162 @@ test "a symbol has its number in its name, and a list of names tells whom it is 
     for item in read.items { if group_of_item(item) is .Some(own) { groups.push(own) } }
     assert groups.len() == 2 && groups[0].name == .Some("One") && groups[0].is_for("ger") && !groups[0].is_for("ENG") && groups[0].rule.len() == 1 && groups[1].is_for("ENG")
 }
+priv fn equipment_template() -> Template {
+    let settings = record.tables.base.TemplateSettings {
+        roster_ordinal: 0, names_group: .None, priority: 0, is_army_hq: 0, locked: 0, obsolete: 0, obsolete_change_date: 0
+        force_allow_recruiting: 0, allow_new_equipment: 1, allow_foreign_equipment: 1, parent: 0, creator_country: 2
+        origin_type: 0, fake_intel: 0, division_cap: .Some(4), equipment_niche: 0, role: .None, ai_role: .None
+        ai_role_fallback: 0, total_manpower: 0, command_power_cost: 0, training_time: 0, forbidden_equipment: .None
+    }
+    Template {
+        id: 1, owner: 2, locals_of: 2, name: .Ok("First"), model: .None, model_category: .None
+        symbol: 3, unit: "troops", layout: .Ok(made_layout([[INFANTRY]], [])), subunits: [], settings: .Ok(settings), width: .Ok(0), excluded: []
+    }
+}
+
+test "Create Empty enables Reset for a new army headquarters" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [])?
+    let blank = Edit { blank: true }
+    let view_ = map.windows.host.WindowView { is_draft: true }
+    let template = equipment_template()
+    let layout = made_layout([[]], [])
+    assert revision_of(view_, "New", texts, template, blank, .None, layout) == Revision { action: .Save }
+    let .Ok(settings) = template.settings else { assert false; return }
+    template.settings = .Ok(record.tables.base.TemplateSettings { is_army_hq: 1, ..settings.clone() })
+    assert revision_of(view_, "New", texts, template, blank, .None, layout) == Revision { action: .Save, can_reset: true }
+}
+
+test "the chosen design's sprite comes first, followed by the fallback of the best design and the country's numbered model" {
+    let first = map.units.ModelLevel.of(7, 4, 1, 12)
+    let chosen = map.units.ModelLevel.of(9, 4, 2, 13)
+    let unit = map.units.ModelUnit { tag: "OWN", cosmetic: "OTHER", culture: "", key: "unit", sprite: "foot", selected_sprite: "gun", selected: .Some(chosen) }
+    let offered: Vec<content.graphics.equipment_graphics.Candidate> = []
+    let found = unit.add_numbered([first], .Some(first), 0, { key => key == "OWN_foot_1_entity" || key == "gun_2_entity" || key == "unit_entity" }, mut offered)?
+    assert found.len() == 3
+    // Rank 30 for the best design's fallback, 29 for the country's numbered sprite.
+    assert [own.entity.clone() for own in offered] == ["gun_2_entity", "unit_entity", "OWN_foot_1_entity"]
+}
+
+test "division model rows put the selected category first, then the country's own designs, and insert before ties" {
+    let models = ModelList {}
+    for (bin, is_own, score, key) in [(1u32, true, 9i32, "a"), (0, false, 3, "b"), (0, false, 2, "c"), (0, false, 3, "d"), (0, true, 1, "e"), (0, false, 9, "f")] {
+        models.insert(ModelEntry { entity: key.clone(), label: key.clone(), bin, is_own, score })
+    }
+    assert [row.entity.clone() for row in models.rows] == ["e", "f", "d", "b", "c", "a"]
+    models.automatic = .Some("d")
+    assert models.shown("") == "d" && models.shown("b") == "b" && models.shown("gone") == "d"
+}
+
+test "the chosen model lights its own entry with or without a separate default button" {
+    for separate in [true, false] {
+        let menus = Menus { entries: [], sprites: [], categories: [], category_label: "", warnings: [], niches: [] }
+        let edit = Edit { menu: .Some(.Models { expanded: true }) }
+        if !separate { menus.add_model(edit, "b", "", "Use default") }
+        menus.add_model(edit, "b", "a", "First")
+        menus.add_model(edit, "b", "b", "Second")
+        let .Some(at) = menus.selected else { assert false }
+        assert at == if separate { 1u64 } else { 2u64 }
+        assert menus.entries[at].model == .Some("b") && menus.entries[at].camera == .DivisionList
+        let .Press(.Show(next)) = menus.entries[at].does else { assert false }
+        let chosen = Edit.read(.Some(next.clone()))?
+        assert chosen.model == .Some("b") && chosen.menu == .Some(.Models { expanded: false })
+    }
+}
+
+test "the names drop-down retains the assigned group and follows an edit to None" {
+    let template = equipment_template()
+    let .Ok(settings) = template.settings else { assert false; return }
+    template.settings = .Ok(record.tables.base.TemplateSettings { names_group: .Some([65]), ..settings.clone() })
+    let menus = Menus { entries: [], sprites: [], categories: [], category_label: "", warnings: [], niches: [] }
+    menus.add_name("None", "", Edit {}, template)
+    menus.add_name("First", "a", Edit {}, template)
+    assert menus.selected == .Some(1) && menus.entries[1].name == "First"
+    menus.entries.clear()
+    let clear = Edit { names: .Some("") }
+    menus.add_name("None", "", clear, template)
+    menus.add_name("First", "a", clear, template)
+    assert menus.selected == .Some(0)
+}
+
+test "old templates of the same kind are selectable when every battalion has a local version" {
+    let template = equipment_template()
+    let .Ok(settings) = template.settings else { assert false; return }
+    let old = record.tables.base.TemplateSettings { obsolete: 1, ..settings.clone() }
+    assert template_in_list(old, false) && !template_in_list(old, true)
+    assert !template_in_list(record.tables.base.TemplateSettings { locked: 1, ..old.clone() }, false)
+    template.locals_of = 7
+    template.subunits = [record.tables.base.TemplateSubunit { token: INFANTRY.token, local: 0, count: 1 }]
+    assert !template.has_local_units({ key => key == (7u64 << 32 | INFANTRY.token.to_u64()) })
+    assert template.has_local_units({ key => key == (2u64 << 32 | INFANTRY.token.to_u64()) })
+}
+
+test "division roles use the original frame of each available design, including the unassigned role" {
+    let template = equipment_template()
+    assert template.niche() == .Some(1)
+    let .Ok(settings) = template.settings else { assert false; return }
+    template.settings = .Ok(record.tables.base.TemplateSettings { equipment_niche: 4, ..settings.clone() })
+    assert template.niche() == .Some(5)
+    assert (Edit { niche: .Some(5) }).settings(template) == (Edit {}).settings(template)
+    let menus = Menus { entries: [], sprites: [], categories: [], category_label: "", warnings: [], niches: [] }
+    assert menus.offers_role(3)
+    menus.allowed_roles = .Some([1, 5])
+    assert menus.offers_role(1) && !menus.offers_role(3) && menus.offers_role(5)
+}
+
+test "a design exclusion does not fill an unreadable list of type permissions" {
+    let template = equipment_template()
+    let edit = Edit.read(.Some(toggled(Edit {}, [], [], [7], false)))?
+    assert edit.excluded == .Some([7]) && edit.settings(template).forbidden is .None
+    let known = Edit { forbidden: .Some([8, 2]), ..edit }
+    assert known.settings(template).forbidden == .Some([2, 8])
+}
+
+test "Equipment changes its face for each kind of restriction and leaves missing type permissions undecided" {
+    let closed: Option<str> = .Some("GFX_button_123x34_alt")
+    assert equipment_button(true, true, [], .Some([])) == .Some("GFX_button_123x34")
+    assert equipment_button(false, true, [], .None) == closed
+    assert equipment_button(true, false, [], .Some([])) == closed
+    assert equipment_button(true, true, [3], .None) == closed
+    assert equipment_button(true, true, [], .Some([2])) == closed
+    assert equipment_button(true, true, [], .None) is .None
+}
+
+test "equipment type permissions survive edits to one design and preserve the foreign equipment rule" {
+    let variants: Vec<(u64, bool)> = [(7, false), (8, true)]
+    let before = Edit { menu: .Some(.Equipment([4])) }
+    let disable = type_switch(before, [5], 4, [9, 7], [9, 7], variants, false)
+    let blocked = Edit.read(.Some(disable))?
+    assert blocked.forbidden == .Some([5, 4]) && blocked.excluded == .Some([9, 7, 8])
+    let individual = Edit.read(.Some(toggled(blocked, [9, 7, 8], [9, 7], [7], true)))?
+    assert individual.forbidden == .Some([5, 4]) && individual.excluded == .Some([9, 8])
+    let local_only = type_switch(blocked, [5, 4], 4, [9, 7, 8], [9, 7], variants, false)
+    let allowed = Edit.read(.Some(local_only))?
+    assert allowed.forbidden == .Some([5]) && allowed.excluded == .Some([9, 8])
+    let both = type_switch(blocked, [5, 4], 4, [9, 7, 8], [9, 7], variants, true)
+    assert Edit.read(.Some(both))?.excluded == .Some([9])
+    assert (try Edit.read(.Some("{\"forbidden\":[4294967296]}"))) is .Err(_)
+}
+
+test "the warning on equipment names each missing archetype in the order shown" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("EQUIPMENT_ARCHETYPE_DESELECTED", "Missing\n")
+        ("EQUIPMENT_TYPE_ALL_FORBIDDEN", "- $$EQUIPMENT_TYPE$$\n")
+        ("kit", "Tools"), ("guns", "Guns")
+    ])?
+    assert missing_equipment(texts, ["kit", "guns"]) == "Missing\n- Tools\n- Guns"
+}
+
 test "designs that are forbidden like the recorded ones are no change" {
     let edit = Edit { menu: .Some(.Equipment([])) }
     assert toggled(edit, [1, 2], [1], [2], true) == edit.text() && toggled(edit, [1], [1], [2, 1], false) == "{\"menu\":{\"Equipment\":[]},\"excluded\":[2,1]}"
 }
-test "division terrain adjuster hover headings are coloured gold like the game" {
-    let texts = content.texts.localisation.Localisation.from_pairs("english", [("forest", "Forest")])?
-    let (main, _) = adjuster_hovers(texts, "GER", Adjusted { name: "forest", total: [10_000, 0, 0], base: .None, companies: [] })
-    assert main.title == "\u{11}HForest\u{11}!"
+test "terrain shows the gold name first and separates each nonzero breakdown after the delay" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("forest", "Forest")
+        ("STAT_ADJUSTER_MOVEMENT", "Move"), ("STAT_ADJUSTER_MOVEMENT_VALUE", " fast")
+        ("STAT_ADJUSTER_DEFENCE", "Defend"), ("STAT_ADJUSTER_DEFENCE_VALUE", " well")
+    ])?
+    let (main, _) = adjuster_hovers(texts, "GER", Adjusted { name: "forest", total: [10_000, 0, 5_000], base: .None, companies: [] })
+    assert main.line() == .Some("\u{11}HForest\u{11}!")
+    assert main.later == .Some("Move fast\n\nDefend well")
 }

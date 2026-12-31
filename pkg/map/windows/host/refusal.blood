@@ -5,6 +5,14 @@ priv const POPUP: str = "default_info_popup_window"
 
 pub struct RefusalWindow { pub form: Form }
 pub fn RefusalWindow.new() -> RefusalWindow { RefusalWindow { form: Form.new() } }
+/// The file can remove the shortcut or the button itself.
+pub fn RefusalWindow.return_button(window: RefusalWindow) -> Option<u64> {
+    let element = window.form.element("ok_button")?
+    if !element.button()?.shortcuts.contains(b"RETURN") { return .None }
+    let shown = window.form.composition()?
+    let place = shown.region_of(element.path)?
+    if shown.regions[place].is_disabled { .None } else { .Some(place) }
+}
 /// `title` is that of the window that should have been here.
 ///
 ///     refusal.show(given, "Event", why.why(), view_)?

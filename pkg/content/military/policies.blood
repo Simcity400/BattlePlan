@@ -7,6 +7,8 @@ pub struct Policy {
     pub icon: Vec<u8>
     pub visible: Vec<content.parser.Item>
     pub available: Vec<content.parser.Item>
+    pub on_add: Vec<content.parser.Item> = []
+    pub on_remove: Vec<content.parser.Item> = []
     /// By groups of equipment, in the order of the game's table.
     pub groups: Vec<(Vec<u8>, Vec<content.military.mio_traits.Bonus>)>
     pub organisation_modifiers: content.script.modifiers.Modifiers
@@ -114,6 +116,8 @@ priv fn policy_of(words: content.script.Vocabulary, token: Vec<u8>, value: conte
             "icon" => { policy.icon = field.value.read_string() ?? [] }
             "visible" => content.politics.append(mut policy.visible, field.value)
             "available" => content.politics.append(mut policy.available, field.value)
+            "on_add" => content.politics.append(mut policy.on_add, field.value)
+            "on_remove" => content.politics.append(mut policy.on_remove, field.value)
             "organization_modifier" => policy.organisation_modifiers.read_all(content.politics.entries(field.value))
             "equipment_bonus" | "production_bonus" => {
                 for group in content.politics.entries(field.value) {

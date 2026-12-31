@@ -55,9 +55,13 @@ priv fn DetailWindows.fill_each(mut windows: DetailWindows, other: Option<settin
         if !held.is_game() || held.shown.other != other { continue }
         let .Some(window) = turn.given.app.details().window(held.id) else { continue }
         held.write_game(desk, window, turn, mut pens, mut wishes)
-        if held.games[0].composition() is .None { continue }
-        let at = panels_of(held.id, desk, turn, mut panels)?
-        held.show_game(desk, turn, mut panels[at], mut ring, mut frame)?
+        if held.games[0].composition() is .Some(_) {
+            let at = panels_of(held.id, desk, turn, mut panels)?
+            held.show_game(desk, turn, mut panels[at], mut ring, mut frame)?
+            if window.seen { held.games[0].sound_picture(desk.drawings.interface, turn.now) }
+        }
+        held.send_sounds(mut windows.sounds)
+        for own in std.mem.replace(mut held.games[0].unsaid, []) { skip(own.0, own.1, own.2) }
     }
 }
 /// Its panels, made when it has its first window.
@@ -93,7 +97,6 @@ priv fn Held.write_game(mut h: Held, desk: app.details.games.Desk, window: setti
         let _ = h.games[0].renew(desk, mut pens, turn.changes)
         let _ = h.point_at(desk, turn)
     }
-    for own in std.mem.replace(mut h.games[0].unsaid, []) { skip(own.0, own.1, own.2) }
 }
 /// The place of the region that has the ring of the keyboard.
 priv fn Held.game_ring(h: Held, router: ui.route.Router) -> Option<u64> {
@@ -115,7 +118,8 @@ fn pointer_over(g: app.details.games.GameHeld, rect: draw.marks.Rect, focused: O
     let screen = room_pixels(room, scale)
     let corner = [rect.x0 + g.spread.corner.x - screen.x0, rect.y0 + g.spread.corner.y - screen.y0]
     let at: Option<[f32; 2]> = if g.at is .Some(place) { .Some(g.inside(place)) } else { .None }
-    map.windows.host.PointerNow { at, is_down: g.is_held, focused, origin: [corner[0] / own, corner[1] / own], screen: [screen.width() / own, screen.height() / own], now }
+    let capture: map.windows.host.Capture = if g.pressed is .Some(act) && g.hit_of(act) is .Some(.Region(index)) { .Region(index) } else { .Outside }
+    map.windows.host.PointerNow { at, is_down: g.is_held, capture, focused, origin: [corner[0] / own, corner[1] / own], screen: [screen.width() / own, screen.height() / own], now }
 }
 /// Gives the card what is new of the window and of its tooltip.
 priv fn Held.show_game(mut h: Held, desk: app.details.games.Desk, turn: FillGiven, mut panels: app.details.games.GamePanels, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {

@@ -1,0 +1,220 @@
+/// The equipment list counts each contributing trait and policy group once per
+/// column. Its tooltip adds the stats instead, keeping their equipment limits.
+namespace map.windows.organisation
+
+const EQUIPMENT_WINDOW: str = "industrial_organisation_equipment_type_window"
+const DESIGN_COUNT: str = "design_team_bonuses_window/design_team_bonuses_count"
+const PRODUCTION_COUNT: str = "manufacturer_bonuses_window/manufacturer_bonuses_count"
+
+struct Award {
+    limits: Vec<Vec<u8>>
+    policy: bool
+    bonuses: Vec<content.military.mio_traits.Bonus>
+}
+priv fn award(trait_: content.military.mio_traits.TraitName) -> Award {
+    Award { limits: trait_.equipment_types.clone(), policy: false, bonuses: trait_.bonuses.clone() }
+}
+fn attached_policy(files: Organisations, details: Details) -> Option<view content.military.industrial_organisations.policies.Policy> from { files } fails { content.Refused } {
+    let .Some(spelled) = details.policy else { return .None }
+    let .Some(token) = spelled.text() else { fail refused(spelled.missing("attached policy") ?? "") }
+    let .Some(all) = files.policies() else { fail refused("the attached policy '$token' is not readable because the organisation scripts could not be read (${files.no_policies()})") }
+    .Some(all.policy(token) catch { lost => fail refused("the attached policy '$token' is not readable from the recorded mod stack (${lost.why})") })
+}
+fn awards_of(files: Organisations, own: Reading, details: Details, words: Words) -> Vec<Award> fails { content.Refused } {
+    let .Some(tree) = files.tree(own.token) else { fail refused(files.no_tree(own.token)) }
+    let policy = attached_policy(files, details)?
+    let usable: Result<bool, str> = if details.unlocked.is_empty() { .Ok(true) } else { words.can_use_at(tree, own.row.organisation) }
+    awards(details, tree, policy, usable)?
+}
+fn awards(details: Details, tree: content.military.mio_traits.Tree, policy: Option<view content.military.industrial_organisations.policies.Policy>, usable: Result<bool, str>) -> Vec<Award> fails { content.Refused } {
+    let out: Vec<Award> = []
+    if usable is .Err(why) { fail refused(why.clone()) }
+    if usable is .Ok(true) {
+        for entry in details.unlocked {
+            let .Some(name) = entry.text() else { fail refused(entry.missing("unlocked trait") ?? "") }
+            // The game searches only the ordinary traits. A stale spelling has
+            // no contribution; the initial trait is considered exactly once below.
+            let .Some(index) = trait_index(tree, name) else { continue }
+            let one: view content.military.mio_traits.TraitName = tree.traits[index]
+            if !one.bonuses.is_empty() { out.push(award(one)) }
+        }
+    }
+    if policy is .Some(attached) {
+        for (group, bonuses) in attached.groups {
+            let limits: Vec<Vec<u8>> = if content.parser.same_word(group, "same_as_mio") { [] } else { [group.clone()] }
+            out.push(Award { limits, policy: true, bonuses: bonuses.clone() })
+        }
+    }
+    if tree.initial is .Some(first) && !first.bonuses.is_empty() { out.push(award(first)) }
+    out
+}
+
+/// A single source may apply to several subgroups of one equipment row.
+struct Totals {
+    counts: [i32; 2] = [0, 0]
+    /// The designer counts design traits and at most one matching policy.
+    design_count: i32 = 0
+    by_type: Vec<(Vec<u8>, Vec<content.military.mio_traits.Bonus>)> = []
+}
+fn totals_for(awards_: [Award], all: [Vec<u8>], groups: content.names.equipment.groups.Groups, equipment: Vec<u8>) -> Totals fails { content.Refused } {
+    let members = groups.expand([equipment.clone()])?
+    let totals = Totals {}
+    let has_policy = false
+    for source in awards_ {
+        let limits: [Vec<u8>] = if source.limits.is_empty() { all } else { source.limits }
+        let matched = source.limits.is_empty()
+        let seen: Vec<Vec<u8>> = []
+        for limit in limits {
+            if std.slice.any(seen, { held => content.parser.same_word(held, limit) }) { continue }
+            seen.push(limit.clone())
+            let contents = groups.expand([limit.clone()])?
+            if !std.slice.any(contents, { item => std.slice.any(members, { own => content.parser.same_word(item, own) }) }) { continue }
+            matched = true
+            let at = std.slice.find_index(totals.by_type, { entry => content.parser.same_word(entry.0, limit) }) ?? totals.by_type.len()
+            if at == totals.by_type.len() { totals.by_type.push((limit.clone(), [])) }
+            content.military.mio_traits.combine(mut totals.by_type[at].1, source.bonuses)
+        }
+        if !matched { continue }
+        if source.policy { has_policy = true }
+        for column in 0u64..2 {
+            if !std.slice.any(source.bonuses, { bonus => content.military.mio_traits.is_production_stat(bonus.name) == (column == 1) }) { continue }
+            totals.counts[column] += 1
+            if column == 0 && !source.policy { totals.design_count += 1 }
+        }
+    }
+    if has_policy { totals.design_count += 1 }
+    totals.by_type.sort_by { a, b => std.slice.cmp(a.0, b.0) }
+    totals
+}
+
+fn Words.groups(words: Words) -> view content.names.equipment.groups.Groups from { words } fails { content.Refused } {
+    let .Ok(texts) = words.texts else { fail refused("scripted text and equipment groups are unavailable") }
+    match texts.given.facts.equipment_groups() { .Ok(groups) => groups, .Err(why) => fail refused(why.clone()) }
+}
+
+fn equipment_sprite(groups: content.names.equipment.groups.Groups, equipment: Vec<u8>) -> str fails { content.Refused } {
+    if groups.group(equipment)? is .Some(group) {
+        if !group.icon.is_empty() { return std.text.from_utf8_lossy(group.icon) }
+        return "GFX_${std.text.from_utf8_lossy(group.name)}"
+    }
+    "GFX_military_industrial_organization_${std.text.from_utf8_lossy(equipment)}"
+}
+
+/// The group name is used when the whole group applies. A partial match
+/// lists only the common equipment, in the order of the limiting group.
+priv fn matching(groups: content.names.equipment.groups.Groups, limit: Vec<u8>, members: [Vec<u8>]) -> Vec<Vec<u8>> fails { content.Refused } {
+    let contents = groups.expand([limit.clone()])?
+    let part: Vec<Vec<u8>> = [item.clone() for item in contents if std.slice.any(members, { own => content.parser.same_word(item, own) })]
+    if contents.len() == part.len() { [limit.clone()] } else { part }
+}
+fn Words.equipment_hover(words: Words, mut voice: Voice, title: str, totals: Totals, groups: content.names.equipment.groups.Groups, name: Vec<u8>, target: Option<DesignerEquipment>) -> map.windows.host.Hover fails { content.Refused } {
+    let members = groups.expand([name.clone()])?
+    let parts: Vec<str> = ["\u{11}Y$title\u{11}!"]
+    let missing: Vec<str> = []
+    let mismatch = false
+    if target is .Some(design) && !design.admits(members) {
+        mismatch = true
+        parts.push(words.fill(mut voice, "INDUSTRIAL_ORG_EQUIPMENT_HEADER_NOT_MATCHING_CONTEXT", [("TYPE", .Text(design.name.to_owned()))]))
+    }
+    for column in 0u64..2 {
+        let lines: Vec<str> = []
+        for (limit, bonuses) in totals.by_type {
+            let entries = [one.clone() for one in bonuses if one.value != 0 && content.military.mio_traits.is_production_stat(one.name) == (column == 1)]
+            if entries.is_empty() { continue }
+            if lines.is_empty() {
+                lines.push(words.get(mut voice, if column == 0 { "INDUSTRIAL_ORG_EQUIPMENT_HEADER_DESIGN_TEAM_BONUSES" } else { "INDUSTRIAL_ORG_EQUIPMENT_HEADER_MANUFACTURER_BONUSES" }))
+            }
+            let key = if lines.len() == 1 { "INDUSTRIAL_ORG_EQUIPMENT_HEADER_LIMIT_TYPE" } else { "INDUSTRIAL_ORG_EQUIPMENT_HEADER_LIMIT_TYPE_ALSO" }
+            let names = words.equipment(mut voice, matching(groups, limit, members)?)
+            let section = words.fill(mut voice, key, [("TYPE", .Text(names))])
+            for line in shown_lines(words.bonuses(mut voice, entries), mut missing) { section.push("\n  $line") }
+            if !mismatch && target is .Some(design) {
+                let subset = groups.expand([limit.clone()])?
+                if !design.admits(subset) { section = "\u{11}R$section\u{11}!" }
+            }
+            lines.push(section)
+        }
+        if !lines.is_empty() { parts.push(std.text.join(lines, "\n")) }
+    }
+    parts.push("${words.get(mut voice, "INDUSTRIAL_ORG_EQUIPMENT_HEADER_AFFECTED_EQUIPMENT")}\n$title")
+    map.windows.host.Hover { title: std.text.join(parts, "\n\n"), missing }
+}
+
+struct EquipmentCard { sprite: str, counts: Option<[i32; 2]> }
+fn Words.equipment_line(words: Words, mut voice: Voice, own: Reading, tree: content.military.mio_traits.Tree, name: Vec<u8>) -> Line fails { content.Refused } {
+    let groups = words.groups()?
+    let title = words.equipment(mut voice, [name.clone()])
+    let sprite = equipment_sprite(groups, name)?
+    let card = EquipmentCard { sprite, counts: .None }
+    let tip = match own.awards {
+        .Err(why) => unknown(why)
+        .Ok(sources) => {
+            let totals = totals_for(sources, tree.equipment_types, groups, name)?
+            card.counts = .Some(totals.counts)
+            words.equipment_hover(mut voice, title, totals, groups, name, .None)?
+        }
+    }
+    Line { kind: .Equipment, text: title, equipment: .Some(card), hover: .Some(tip) }
+}
+
+/// The equipment being designed determines which pictures light up in the team list.
+@derive(Copy)
+pub struct DesignerEquipment {
+    pub database: view content.names.equipment.Database
+    pub words: view content.script.Vocabulary
+    pub at: u64
+    pub name: view str
+}
+priv fn DesignerEquipment.admits(design: DesignerEquipment, members: [Vec<u8>]) -> bool {
+    design.database.group_admits(design.words, members, design.at)
+}
+
+pub struct TeamIcon { pub sprite: str, pub count: i32, pub active: bool, pub hover: map.windows.host.Hover }
+
+/// Whether a company can be taken, with its conditions. None: it has none that the game puts into words.
+/// `lacking` keeps the script tables that the words asked for in vain.
+pub fn team_availability(given: OrganisationGiven, id: u64, tree: content.military.mio_traits.Tree, mut lacking: script.effects.Describer) -> Option<str> fails { content.Refused } {
+    if tree.available.is_empty() { return .None }
+    let own = Reading.of(given.frame, id, given.hour) catch { lost => fail refused(lost.why()) }
+    let .Ok(texts) = given.texts else { fail refused("Missing design team texts") }
+    let .Some(lent) = texts.effects else { fail refused("Missing design team effects") }
+    let effects = script.effects.Telling.of(texts, lent, "design team conditions", 0)
+    let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+    let name = called(given.texts, own, mut voice)
+    let words = Words.of(given, own, .Told(effects), move name)
+    let (lines, missing): (Vec<str>, Vec<str>) = ([], [])
+    words.requirements(mut voice, tree.available, mut lines, mut missing)
+    lacking.miss_with(mut voice.x)
+    if !missing.is_empty() { fail refused(missing[0].clone()) }
+    if lines.is_empty() { return .None }
+    let ready = words.available(tree.available) catch { why => fail refused(why) }
+    let heading = words.get(mut voice, if ready { "INDUSTRIAL_ORG_TRAIT_TOOLTIP_ORGANIZATION_AVAILABLE" } else { "INDUSTRIAL_ORG_TRAIT_TOOLTIP_ORGANIZATION_NOT_AVAILABLE" })
+    .Some("$heading\n${std.text.join(lines, "\n")}")
+}
+
+/// Only organisations eligible for the current design reach this list.
+/// The game skips empty groups and keeps the template's order for the rest.
+pub fn team_icons(given: OrganisationGiven, id: u64, tree: content.military.mio_traits.Tree, design: DesignerEquipment) -> Vec<TeamIcon> fails { content.Refused } {
+    let own = Reading.of(given.frame, id, given.hour) catch { lost => fail refused(lost.why()) }
+    let .Some(details) = own.known() else { fail refused(no_details(own.why_unknown())) }
+    let sources = awards(details, tree, attached_policy(given.files, details)?, .Ok(true))?
+    let .Ok(texts) = given.texts else { fail refused("Missing design team texts") }
+    let .Some(lent) = texts.effects else { fail refused("Missing design team effects") }
+    let effects = script.effects.Telling.of(texts, lent, "design team equipment", 0)
+    let voice = Voice { x: script.texts.Expander.new(), effects: script.effects.Describer.new(), failures: [] }
+    let name = called(given.texts, own, mut voice)
+    let words = Words.of(given, own, .Told(effects), move name)
+    let groups = words.groups()?
+    let icons: Vec<TeamIcon> = []
+    for kind in tree.equipment_types {
+        let members = groups.expand([kind.clone()])?
+        if members.is_empty() { continue }
+        let totals = totals_for(sources, tree.equipment_types, groups, kind)?
+        let title = words.equipment(mut voice, [kind.clone()])
+        let hover = words.equipment_hover(mut voice, title, totals, groups, kind, .Some(design))?
+        for failure in voice.failures { hover.missing.push(failure.clone()) }
+        voice.failures.clear()
+        icons.push(TeamIcon { sprite: equipment_sprite(groups, kind)?, count: totals.design_count, active: design.admits(members), hover })
+    }
+    icons
+}

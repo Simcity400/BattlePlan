@@ -36,6 +36,13 @@ pub struct Describer {
 }
 pub fn Describer.new() -> Describer { Describer { missing: Missing.default(), definitions: .None } }
 /// Hands out what is missing and begins a new list.
+/// What texts lacked that no effect told: whoever shows them asks for it with the rest.
+pub fn Describer.miss_with(mut d: Describer, mut x: script.texts.Expander) {
+    let own = std.mem.replace(mut x.missing, Missing.default())
+    for source in own.sources { if !d.missing.sources.contains(source) { d.missing.sources.push(source) } }
+    for event in own.events { if !d.missing.events.contains(event) { d.missing.events.push(event.clone()) } }
+    for table in own.tables { if !d.missing.tables.contains(table) { d.missing.tables.push(table) } }
+}
 pub fn Describer.take_missing(mut d: Describer) -> Missing { std.mem.replace(mut d.missing, Missing.default()) }
 
 /// What descriptions need beside the texts. It holds only views, so it is copied freely.

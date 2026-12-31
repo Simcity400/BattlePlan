@@ -54,6 +54,8 @@ struct GameHeld {
     /// Pixels of the screen for one of the interface. `is_whole`: it was there once at the size that it is shown at.
     scale: f32 = 1.0
     is_whole: bool = false
+    /// The popup and the window that it replaces have distinct opening animations.
+    showing_refusal: bool = false
     /// Starts with the first complete picture. Rewriting the form as its hour or hovered slot changes keeps its clock.
     opening: Option<map.gui.files.Fade> = .None
     clock: Option<f32> = .None
@@ -64,6 +66,7 @@ struct GameHeld {
 
     // The pointer, in pixels from the corner of the app's window, and what a button went down on, by its name: the window can be written anew before the button comes up.
     pointing: map.windows.host.Pointing
+    sounds: WindowSounds = WindowSounds {}
     at: Option<draw.marks.Point> = .None
     pressed: Option<draw.acts.DetailAct> = .None
     is_held: bool = false
@@ -150,7 +153,10 @@ fn GameHeld.is_ready(g: GameHeld) -> bool { g.is_whole || g.is_unnamed || g.fail
 /// Whether the app shows a button of its own to close it: no window of the game is there that has one.
 fn GameHeld.own_close(g: GameHeld) -> bool { g.picture() is .None }
 /// Whether the shown window is the one that was asked for last.
-fn GameHeld.is_current(g: GameHeld) -> bool { g.current == .Some((g.state.changes, g.state.hour)) }
+fn GameHeld.is_current(g: GameHeld) -> bool {
+    let hour = if g.needs is .Some(asked) && asked.what is .Event(_) { asked.hour } else { g.state.hour }
+    g.current == .Some((g.state.changes, hour))
+}
 /// The hour whose values it shows.
 fn GameHeld.shown_hour(g: GameHeld) -> i32 {
     if g.composition() is .Some(own) && own.told.read_hour is .Some(hour) { return hour }
@@ -171,7 +177,7 @@ fn GameHeld.find_needs(mut g: GameHeld) {
     let now = (g.state.changes, g.state.hour)
     if g.needs_for == .Some(now) { return }
     g.needs_for = .Some(now)
-    let found = try hour_asked(g.state.kind, g.state.hour, g.state.asked_view(1.0))
+    let found = try hour_asked(g.state.kind, g.state.hour, g.state.asked_view(1.0), g.state.subject)
     // A view that is none of this window's is refused when it is written, whatever tables there are.
     g.needs = match found { .Ok(own) => own, .Err(_) => .None }
     g.turn_to_hour()
@@ -185,7 +191,7 @@ fn GameHeld.has_hour(g: GameHeld) -> bool {
     if g.hours.is_empty() { return false }
     let read: view GameHour = g.hours[0]
     if read.of.what != own.what { return false }
-    let accepts_other = g.follows && !read.is_borrowed
+    let accepts_other = g.follows && !read.is_borrowed && !(own.what is .Event(_))
     if read.lost is .Some(_) { return read.of.hour == own.hour || accepts_other }
     if read.tables != g.tables.len() || read.lacks_rows() { return false }
     read.of.hour == own.hour || accepts_other
@@ -320,6 +326,20 @@ fn GameHeld.fit(mut g: GameHeld, place: settings.details.Area, details: settings
     }
     g.scale = scale * density
     rect
+}
+/// Remember the screen position of the designer before opening an overlay. The
+/// overlay can change both the bounds and the scale of the combined window.
+/// A drag alone need not redraw the form. Opening the menu always does.
+fn GameHeld.follow_desktop(mut g: GameHeld, place: settings.details.Area, room: Option<settings.details.Area>) {
+    if g.anchor is .Some(anchor) && anchor.menu { return }
+    let .Some(area) = room else { return }
+    let .Some(own) = g.composition() else { return }
+    let scale = scale_in(own.size, place, 1.0)
+    if scale <= 0.0 { return }
+    g.state.seen.screen_origin = .Some([
+        own.origin[0].wrapping_add(((area.x - place.x) / scale).round().to_i32()),
+        own.origin[1].wrapping_add(((area.y - place.y) / scale).round().to_i32())
+    ])
 }
 /// Where the game's window lies in the app's, whose size in pixels is `rect`.
 fn GameHeld.spread_in(g: GameHeld, rect: draw.marks.Rect) -> Spread {

@@ -108,6 +108,13 @@ only in blending, depth or targets (`prepared`). Ours writes the words anew for 
 where Rust's second pass costs none and its first one 6498."""
 
 [[allowed]]
+part = "written out"
+approved = false
+reason = """
+A loop of four to eight known rounds is written out before a text is compiled (the five places of a shadow), and the light of the day from around is chosen on one of two sides. The numbers that
+come out are the same to the last bit. `raw` and what follows from it differ in the stages that have one of the two."""
+
+[[allowed]]
 part = "clock"
 approved = true
 agreed = "the lead, 2026-12-24, 17:11 and 18:25"

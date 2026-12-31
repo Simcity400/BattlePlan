@@ -1,0 +1,248 @@
+/// A filled square reports what the unit contributes. A picker previews the change
+/// to the whole template while every click still acts on the unmodified layout.
+namespace map.windows.division
+
+struct Trial {
+    edit: Edit
+    layout: record.tables.base.TemplateLayout
+    unit: Option<Unit>
+    slot: Slot
+    is_choice: bool
+    adds_at_hq: bool = false
+}
+
+fn trial_of(edit: Edit, editing: Option<view Editing>, layout: record.tables.base.TemplateLayout, picker: Option<Picker>) -> Option<Trial> {
+    let .Some(own) = editing else { return .None }
+    let .Some(point) = edit.pointed else { return .None }
+    match point {
+        .Save | .Doctrines => .None
+        .Square(slot) => {
+            if edit.open is .Some(_) || edit.menu is .Some(_) { return .None }
+            let grid = grid_of(layout, slot.kind)?
+            let unit = cell_at(grid, slot.column.to_u32(), slot.row.to_u32())
+            let adds_at_hq = unit is .None
+            if adds_at_hq {
+                if !own.limits.is_hq || slot.kind != LINE || slot.row == 0 || own.state(layout, slot) != .Addable { return .None }
+                unit = .Some(copied_into(layout, slot)?)
+            }
+            let next = edit.picked(slot, if adds_at_hq { unit } else { .None })
+            .Some(Trial { layout: own.layout(next), edit: next, unit, slot, is_choice: false, adds_at_hq })
+        }
+        .Choice(at) => {
+            let .Some(open) = picker else { return .None }
+            let .Ok(listed) = own.listed else { return .None }
+            if at >= open.entries.len() { return .None }
+            let unit: Option<Unit> = match open.entries[at] {
+                .Group(_) => return .None
+                .Remove => .None
+                .Unit(index) => {
+                    let placed = listed[index].unit
+                    if open.is_current(placed) { return .None }
+                    .Some(placed)
+                }
+            }
+            let next = proposed_change(edit, own, open.slot, unit, layout.regiments.rows)
+            .Some(Trial { layout: own.layout(next), edit: next, unit, slot: open.slot, is_choice: true })
+        }
+    }
+}
+
+struct Contribution {
+    lines: Vec<str> = []
+    later: Vec<str> = []
+    missing: Vec<str> = []
+    categories: Vec<u32> = []
+}
+fn Contribution.describe(change: Contribution, hover: map.windows.host.Hover) -> map.windows.host.Hover {
+    let said = hover.clone()
+    if body_of(change.lines) is .Some(lines) {
+        said.body = .Some(if hover.body is .Some(actions) { "$actions\n\n$lines" } else { lines })
+    }
+    said.later = body_of(change.later)
+    for why in change.missing { said.missing.push(why.clone()) }
+    said
+}
+
+/// The totals on the panel preview the whole regiment. The tooltip compares
+/// just the battalion under the pointer, before the others change group.
+fn Trial.single_battalion(trial: Trial, current: record.tables.base.TemplateLayout) -> Option<record.tables.base.TemplateLayout> {
+    if !trial.is_choice || trial.slot.kind != LINE || trial.slot.row != 0 || trial.unit is .None { return .None }
+    let one = current.clone()
+    let _ = change_layout(mut one, trial.slot, trial.unit)
+    if one == trial.layout { .None } else { .Some(move one) }
+}
+
+/// For both removals and additions, subtract the figures of the smaller
+/// layout from the larger on a square. A picker always shows proposed minus current.
+fn contribution(editing: Editing, mut designer: facts.land.Designer, layout: record.tables.base.TemplateLayout, trial: Trial, drawn: Option<facts.land.DesignerFigures>) -> Contribution needs { facts.kit.Content } {
+    let change = Contribution {}
+    let given = editing.given
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    let other: view record.tables.base.TemplateLayout = if trial.is_choice { layout } else { trial.layout }
+    let before: view record.tables.base.TemplateLayout = if trial.is_choice || trial.adds_at_hq { layout } else { trial.layout }
+    let single = trial.single_battalion(layout)
+    let compare_one = single is .Some(_)
+    let after: view record.tables.base.TemplateLayout = if single is .Some(one) { one } else if trial.is_choice || trial.adds_at_hq { trial.layout } else { layout }
+    if trial.adds_at_hq { change.lines.push("") }
+    else if trial.unit is .Some(placed) && editing.key_of(placed.token) is .Some(key) && given.content.sheets is .Ok(sheets) && sheets.subunit(key) is .Some(unit) && unit.sheet.deployment_cost != 0 {
+        change.lines.push(filled_text(texts, "DESIGNER_SUBUNIT_DEPLOYMENT_COST", [("COST", .Fixed5(unit.sheet.deployment_cost))]))
+    }
+    if drawn is .Some(visible) {
+        match figures_of(mut designer, given.hour, editing.units(other)) {
+            .Err(why) => change.missing.push(why.clone())
+            .Ok(held) => {
+                if compare_one {
+                    match figures_of(mut designer, given.hour, editing.units(after)) {
+                        .Err(why) => change.missing.push(why.clone())
+                        .Ok(one) => change.figures(given, held, one)
+                    }
+                }
+                else if trial.adds_at_hq { change.figures(given, visible, held) }
+                else { change.figures(given, held, visible) }
+            }
+        }
+    } else { change.missing.push(NOT_GROUPED) }
+    change.totals(texts, editing.totals(before), editing.totals(after))
+    let country = editing.around.template.locals_of
+    let was = needed(given.hour, designer, country, facts.land.grouped(before))
+    let now = needed(given.hour, designer, country, facts.land.grouped(after))
+    match (was, now) {
+        (.Ok(old), .Ok(new)) => change.equipment(editing, old, new)
+        (.Err(why), _) => change.missing.push(why.clone())
+        (_, .Err(why)) => change.missing.push(why.clone())
+    }
+    if trial.unit is .Some(unit) {
+        change.battalions(editing, unit)
+        if trial.slot.kind != LINE { change.incompatible(editing, designer, unit) }
+    }
+    if editing.limits.is_hq { change.commander(given, before, after) }
+    change.terrain(texts, adjusters_of(given, editing.around, .Some(before)), adjusters_of(given, editing.around, .Some(after)))
+    change
+}
+
+priv fn Contribution.figures(mut change: Contribution, given: DivisionGiven, before: facts.land.DesignerFigures, after: facts.land.DesignerFigures) {
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    match (try content.script.equipment_stats.stat_metadata(given.content.words)) {
+        .Err(why) => change.missing.push(why.why.clone())
+        .Ok(stats) => for (at, by) in after.changed(before) {
+            if at >= stats.len() { change.missing.push("The recorded mod stack lacks equipment stat $at."); continue }
+            let key = stats[at].1
+            change.amount(texts, key, "${key}_DIFF", .Fixed5(by))
+        }
+    }
+    let width = after.width.wrapping_sub(before.width)
+    if width / 100_000 != 0 { change.amount(texts, "DESIGNER_COMBATWIDTH", "STAT_ARMY_COMBAT_WIDTH_DIFF", .Fixed5(width)) }
+}
+fn Contribution.totals(mut change: Contribution, texts: content.texts.localisation.Localisation, before: [Option<i64>; 3], after: [Option<i64>; 3]) {
+    for (at, label, format) in [(MANPOWER, "DESIGNER_MANPOWER", "STAT_VALUE_DIFF_NEUTRAL"), (TRAINING, "DESIGNER_TRAINING_TIME", "STAT_VALUE_DIFF_NEGATIVE")] {
+        let (.Some(was), .Some(now)) = (before[at], after[at]) else { change.missing.push(CONTENT_GAPS[at].clone()); continue }
+        let by = now.to_i32().wrapping_sub(was.to_i32())
+        if by != 0 { change.amount(texts, label, format, .Int32(by)) }
+    }
+}
+priv fn Contribution.amount(mut change: Contribution, texts: content.texts.localisation.Localisation, label: str, format: str, by: content.texts.localisation.Argument) {
+    let name = map.windows.equipment.text_or_key(texts, label)
+    let value = filled_text(texts, format, [("VALUE", by.clone())])
+    change.lines.push("$name$value")
+}
+
+/// Include any archetype that disappears from the new template.
+fn requirements_pair(before: [facts.land.EquipmentNeed], after: [facts.land.EquipmentNeed]) -> Vec<(u32, i64, i64)> {
+    let kinds: Vec<u32> = [need.archetype for need in after]
+    for old in before { if !kinds.contains(old.archetype) { kinds.push(old.archetype) } }
+    let pairs: Vec<(u32, i64, i64)> = []
+    for kind in kinds {
+        let was = if std.slice.find_index(before, { own => own.archetype == kind }) is .Some(at) { before[at].amount_raw } else { 0i64 }
+        let now = if std.slice.find_index(after, { own => own.archetype == kind }) is .Some(at) { after[at].amount_raw } else { 0i64 }
+        pairs.push((kind, was, now))
+    }
+    pairs
+}
+
+/// Equipment differences are rounded up after subtraction, and a change smaller
+/// than one piece in either direction is omitted.
+fn equipment_deltas(before: [facts.land.EquipmentNeed], after: [facts.land.EquipmentNeed]) -> Vec<(u32, i32)> {
+    let changes: Vec<(u32, i32)> = []
+    for (kind, was, now) in requirements_pair(before, after) {
+        let by = now.wrapping_sub(was)
+        if by / 100_000 != 0 { changes.push((kind, whole_up(by))) }
+    }
+    changes
+}
+priv fn Contribution.equipment(mut change: Contribution, editing: Editing, before: [facts.land.EquipmentNeed], after: [facts.land.EquipmentNeed]) {
+    let given = editing.given
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    let lines: Vec<(u64, str, i32)> = []
+    for (kind, by) in equipment_deltas(before, after) {
+        let .Some(key) = editing.key_of(kind) else { change.missing.push("The recording lacks equipment type $kind."); continue }
+        let place = editing.around.supplies.order.get_cloned(kind) ?? std.u32.MAX
+        lines.push((place.to_u64(), key, by))
+    }
+    if lines.any({ row => row.0 == std.u32.MAX.to_u64() }) && given.content.equipment is .Ok(database) {
+        for row in mut lines { row.0 = database.get(row.1) ?? std.u64.MAX }
+    }
+    lines.sort_by { a, b => a.0.cmp(b.0) }
+    for (_, key, by) in lines {
+        let name = short_name(texts, editing.around.tag, key)
+        let value = filled_text(texts, "STAT_VALUE_DIFF_NEUTRAL", [("VALUE", .Int32(by))])
+        change.lines.push(filled_text(texts, "DEPLOYMENT_EQUIPMENT_CHANGE", [("NAME", .Text(name)), ("VALUE", .Text(value))]))
+    }
+}
+
+priv fn Contribution.battalions(mut change: Contribution, editing: Editing, unit: Unit) {
+    let .Some(recorded) = editing.around.units.find(unit) else { return }
+    if recorded.grants.is_empty() { return }
+    let given = editing.given
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    let .Ok(stats) = try content.script.equipment_stats.stat_metadata(given.content.words) else { return }
+    change.lines.push(map.windows.equipment.text_or_key(texts, "SUBUNIT_PER_BATTALION_MODIFIER_TITLE"))
+    for grant in recorded.grants {
+        change.categories.push(grant.category_token)
+        let .Some(key) = editing.key_of(grant.category_token) else {
+            change.missing.push("The recording lacks battalion category ${grant.category_token}.")
+            continue
+        }
+        let name = country_name(texts, editing.around.tag, key)
+        change.lines.push(filled_text(texts, "SUBUNIT_BONUS_CATEGORY_ADD", [("CATEGORY", .Text(name))]))
+        for term in grant.stats {
+            let at = term.selector.to_u64()
+            if at >= stats.len() { change.missing.push("The recorded mod stack lacks battalion stat $at."); continue }
+            let label = map.windows.equipment.text_or_key(texts, stats[at].1)
+            let prefix = if stats[at].2 { "SUBUNIT_CATEGORY" } else { "SUBUNIT_CATEGORY_NEG" }
+            let kind = if grant.add == 0 || grant.display_as_percentage != 0 { "MULT" } else { "ADD" }
+            let line = filled_text(texts, "${prefix}_${kind}_STAT", [("NAME", .Text(label)), ("VALUE", .Fixed5(term.value_raw))])
+            change.lines.push("    ${game.text.trim(line)}")
+        }
+    }
+    change.later.push(game.text.trim(map.windows.equipment.text_or_key(texts, "SUBUNIT_PER_BATTALION_MODIFIER_DESC")).to_owned())
+}
+
+priv fn Contribution.incompatible(mut change: Contribution, editing: Editing, designer: facts.land.Designer, unit: Unit) {
+    let around: view Around = editing.around
+    let .Some(key) = editing.key_of(unit.token) else { return }
+    let .Some(rules) = editing.rules_of(key) else { return }
+    let .Ok(support) = designer.support_category() else { return }
+    let names: Vec<(u32, str)> = []
+    for at in around.units.shared..around.units.all.len() {
+        let other: view KnownUnit = around.units.all[at]
+        if other.unit.token == unit.token || (other.types & support) == 0 { continue }
+        let .Some((order, _)) = other.listing else { continue }
+        let .Some(other_key) = editing.key_of(other.unit.token) else { continue }
+        let .Some(other_rules) = editing.rules_of(other_key) else { continue }
+        if !clashes(key, rules, other_key, other_rules) { continue }
+        if !around.supply.is_empty() {
+            match around.supply[0].fielding(other.wants) {
+                .Lacking => continue
+                .Unknown(why) => { change.missing.push(why.clone()); continue }
+                .Fielded => ()
+            }
+        }
+        names.push((order, other_key))
+    }
+    if names.is_empty() { return }
+    names.sort_by { a, b => a.0.cmp(b.0) }
+    let texts: view content.texts.localisation.Localisation = editing.given.given.texts
+    if !change.later.is_empty() { change.later.push("") }
+    change.later.push(map.windows.equipment.text_or_key(texts, "SUPPORT_COMPANY_FORBID_HEADER"))
+    for (_, name) in names { change.later.push(short_name(texts, around.tag, name)) }
+}

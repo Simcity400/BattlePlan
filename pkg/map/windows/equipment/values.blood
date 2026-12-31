@@ -154,9 +154,11 @@ const BLANK: str = ""
 fn Site.mark_changes(site: Site, mut lines: Vec<Line>, before: [Line]) {
     let table = stat_table(site.words())
     for at in 0..std.num.min(lines.len(), before.len()) {
-        let (.Some(stat), .Some(now), .Some(then)) = (lines[at].stat, lines[at].raw, before[at].raw) else { continue }
-        let is_good = if stat < table.len() { table[stat].2 } else { true }
-        if lines[at].value is .Some(text) { lines[at].value = .Some("$text${change_mark(is_good, now.wrapping_sub(then))}") }
+        let (.Some(now), .Some(then)) = (lines[at].raw, before[at].raw) else { continue }
+        // Of the values without a stat only the crew is marked: fewer men are better.
+        let is_men = lines[at].label == "MANPOWER"
+        let is_good = if lines[at].stat is .Some(stat) { if stat < table.len() { table[stat].2 } else { true } } else if is_men { false } else { continue }
+        if lines[at].value is .Some(text) { lines[at].value = .Some("$text${change_mark(is_good, now.wrapping_sub(then).wrapping_mul(if is_men { game.number.SCALE } else { 1 }))}") }
     }
 }
 
@@ -344,16 +346,16 @@ fn Site.breakdown(site: Site, design: Design, index: u64, with_unit: bool, scale
                 if told_ is .None { warn_once(mut warnings, "Localisation key '$key' is missing from the recorded localisation.") }
                 out.push("$name: ${told_ ?? fixed5(shown, 2)}\n")
             }
-            out
+            without_line_ends(out)
         }
     }
 }
 
 /// The first lines of a value's hover: title, what it is, and whether the list of parts follows without an empty line.
+/// The game has another text for the speed of planes, but its designer doesn't ask for it (run25, A-42-plane-stats-0-0-name).
 fn Site.stat_header(site: Site, design: Design, stat: Option<u64>, label: str, shown_label: str, mut warnings: Vec<str>) -> (str, str, bool) {
     let texts = site.given.given.texts
     if stat is .Some(index) {
-        if index == (stat_at(site.words(), "maximum_speed") ?? std.u64.MAX) && design.categories & game.values.native.equipment_type.PLANE_MASK != 0 { return (written(texts, "${label}_AIR_DESC") ?? "", "", true) }
         if index == (stat_at(site.words(), "armor_value") ?? std.u64.MAX) && design.categories & game.values.native.equipment_type.TRAIN_MASK != 0 { return (written(texts, "${label}_TRAIN_DESC") ?? "", "", true) }
         if index == content.script.equipment_stats.BUILD_COST_IC_STAT {
             let name = if design.categories & game.values.native.equipment_type.SHIP_MASK != 0 { "BASE_FACTORY_SPEED_NAV" } else { "BASE_FACTORY_SPEED_MIL" }
@@ -362,7 +364,9 @@ fn Site.stat_header(site: Site, design: Design, stat: Option<u64>, label: str, s
             return (told(texts, "${label}_DESC", [("SPEED", .Fixed5(speed))]) ?? "", "", true)
         }
     }
-    (coloured("Y", without_first_colon(shown_label)), written(texts, "${label}_DESC") ?? "", false)
+    let title = without_first_colon(shown_label)
+    if label == "MANPOWER" { return (title, "", true) }
+    (coloured("Y", title), written(texts, "${label}_DESC") ?? "", false)
 }
 priv fn without_first_colon(text: str) -> str {
     let bytes: [u8] = text
@@ -370,8 +374,45 @@ priv fn without_first_colon(text: str) -> str {
     if at >= bytes.len() { text.clone() } else { "${text[..at]}${text[at + 1..]}" }
 }
 
+/// Use the recorded tree when present. In recordings with only the cap,
+/// an idea can explain it only if the active ideas account for the exact total.
+@overflow(wrap)
+priv fn Site.cap_sources<S: DesignSource>(site: Site, cap: CostCap, source: S) -> str fails { content.Refused } {
+    let .Some(definition) = site.definition_of(cap.modifier) else { fail refused("Missing definition for ${cap.modifier}") }
+    if (try site.production_row()) is .Ok(row) {
+        for tree in row.trees {
+            if tree.key == definition.index && !tree.nodes.is_empty() && tree.nodes[0].value == cap.value {
+                return site.production_lines(tree, cap.modifier)?
+            }
+        }
+    }
+    let .Ok(scripts) = site.given.scripts else { fail refused("Missing scripts for ${cap.modifier}") }
+    let ideas = match scripts.given.facts.ideas() { .Ok(own) => own, .Err(why) => fail refused(why) }
+    let .Ok(links) = site.hour.links else { fail refused("Missing country links for ${cap.modifier}") }
+    let lines: Vec<str> = []
+    let total: i64 = 0
+    for link in links {
+        let rows: Vec<record.tables.domains.politics.ActiveIdeaRow> = rows_of_country(site.frame(), link)?
+        for row in rows {
+            let token = std.text.from_utf8_slice(content.parser.c_string(row.token)) catch { _ => fail refused("An active idea has an unreadable token") }
+            let found = ideas.idea(token) catch { gap => fail refused(gap.text()) }
+            let .Some(idea) = found else { continue }
+            for term in idea.modifiers.listed() {
+                if term.value == 0 || !content.parser.same_word(term.name, cap.modifier) { continue }
+                let name = site.source_text(.Idea(.Ok(site.idea_text(source, token)?)), .None)?
+                let prefix = game_text(site.given.given.texts, "MODIFIER_POLITICS_PREFIX")?
+                let value = script.texts.value_text(definition, term.value, 2, false, false, { key, _required => scripts.localised(key)? })?
+                lines.push("$prefix$name: $value")
+                total += term.value
+            }
+        }
+    }
+    if total != cap.value { fail refused("The active ideas do not account for the recorded value of ${cap.modifier}.") }
+    std.text.join(lines, "\n")
+}
+
 /// The hover of the production cost, with the game's line for a design over its cap.
-fn Site.cost_hover(site: Site, design: Design, scale: Option<Result<ShipScale, str>>) -> map.windows.host.Hover {
+fn Site.cost_hover<S: DesignSource>(site: Site, design: Design, scale: Option<Result<ShipScale, str>>, source: S) -> map.windows.host.Hover {
     let texts = site.given.given.texts
     let missing: Vec<str> = []
     let title = text_or_key(texts, "EQUIPMENT_DESIGNER_PRODUCTION_COST_DESC")
@@ -385,8 +426,13 @@ fn Site.cost_hover(site: Site, design: Design, scale: Option<Result<ShipScale, s
             if most > 0 {
                 ensure_line_ends(mut text, 2)
                 text.push(told(texts, "COST_RESTRICTED_DESIGN", [("MAX", .Int32(most.to_i32()))]) ?? "COST_RESTRICTED_DESIGN")
-                ensure_line_ends(mut text, 2)
-                missing.push("The production cost's hover leaves out the game's breakdown of ${own.modifier} by its sources: the recording holds the country's value but not its sources.")
+                match (try site.cap_sources(own, source)) {
+                    .Ok(lines) => if !lines.is_empty() {
+                        ensure_line_ends(mut text, 2)
+                        text.push(lines)
+                    }
+                    .Err(why) => missing.push("The production cost lacks the sources of ${own.modifier}: ${why.why}")
+                }
             }
         }
     } }
@@ -413,12 +459,43 @@ fn Site.cost_text(site: Site, build_cost: Option<i64>) -> str {
 fn resource_name(texts: content.texts.localisation.Localisation, token: str) -> str {
     text_or_key(texts, "PRODUCTION_MATERIALS_${content.texts.localisation.crt_case_text(token, true, false)}")
 }
-/// The strip and its hover list the same resources, horizontally and then one to a line.
-fn Site.resource_lines(site: Site, needs: [ResourceNeed], mut warnings: Vec<str>) -> Vec<str> {
+/// What the strip and its hover count. The design's own resources hold the cost of its levels already, and the game adds it once more here:
+/// a Sherman with 3 steel shows 4 (run25, A-42-tank-open).
+fn Site.shown_needs(site: Site, design: Design, own: [ResourceNeed], mut warnings: Vec<str>) -> Vec<ResourceNeed> {
+    let beyond: Vec<(str, i64)> = []
+    if design.levels is .Known { entries, .. } {
+        for (key, level) in entries {
+            let .Some(reached) = level else { continue }
+            let .Some(upgrade) = site.database.upgrade_design(key) else { continue }
+            if (try upgrade_resources(mut beyond, upgrade, reached)) is .Err(lost) { warnings.push("The resources of upgrade $key are not counted: ${lost.why}") }
+        }
+    }
+    let order: Vec<str> = if site.given.files.resources is .Ok(all) { [kind.token.clone() for kind in all.numbered()] } else { [] }
+    needs_in_order(own, beyond, order)
+}
+/// The game keeps them in the order of its resource files. One that stands in none of them comes last.
+fn needs_in_order(own: [ResourceNeed], beyond: [(str, i64)], order: [str]) -> Vec<ResourceNeed> {
+    let left = [need.clone() for need in own]
+    for (key, amount) in beyond {
+        if left.find_index({ need => need.key is .Some(held) && std.text.eq_ignore_ascii_case(held, key) }) is .Some(at) { left[at].amount = left[at].amount.wrapping_add(amount) }
+        else { left.push(ResourceNeed { key: .Some(key.clone()), token: 0, amount }) }
+    }
+    let out: Vec<ResourceNeed> = []
+    for token in order {
+        if left.find_index({ need => need.key is .Some(held) && std.text.eq_ignore_ascii_case(held, token) }) is .Some(at) {
+            out.push(left[at].clone())
+            let _ = try left.remove(at)
+        }
+    }
+    for need in left { out.push(need.clone()) }
+    out
+}
+/// The strip and its hover list the same resources, horizontally and then one to a line. The strip has no room for the amounts of three.
+fn Site.resource_lines(site: Site, needs: [ResourceNeed], amount_of: (i64) -> str, mut warnings: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for own in needs {
-        let amount = (own.amount.to_f64() / 100_000.0).round().to_i64()
-        if amount <= 0 { continue }
+        if own.amount <= 0 { continue }
+        let amount = amount_of(own.amount)
         let .Some(token) = own.key else {
             out.push("$amount")
             warnings.push("Resource token ${own.token} is not spelled in LexicalTokens; showing the amount alone.")

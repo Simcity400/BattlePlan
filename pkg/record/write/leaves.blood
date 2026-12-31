@@ -52,7 +52,11 @@ pub fn table_of_leaves(rows: [LeafRow], run: u32, through: i32, name: str, versi
 pub fn leaves_of_rows(container: record.file.Container, table: record.file.TableDirectory, slots: [u32]) -> Option<Vec<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
     let blocks = table.log_blocks.view_of()
     if table.shape != .Log || blocks.is_empty() || !table.amendments.is_empty() { return .None }
-    let count = blocks[blocks.len() - 1].first_row + blocks[blocks.len() - 1].rows.to_u64()
+    let count = 0u64
+    for block in blocks {
+        if block.first_row != count || block.rows == 0 || block.rows.to_u64() > std.u64.MAX - count { return .None }
+        count += block.rows.to_u64()
+    }
     if count % LEAF_ROWS != 0 { return .None }
     let own: Vec<u64> = [LEAF_OF_ALL]
     for slot in slots { own.push(leaf_row(slot)) }

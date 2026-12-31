@@ -12,6 +12,8 @@ pub trait Lasting {
     /// Whether every place, number and hour in it names something that is there, for a run from hour `first` to hour `through`. What an
     /// answer indexes with or stops the program for is looked at here and nowhere else.
     fn is_sound(found: Self, first: i32, through: i32) -> bool
+    /// A part or a country leaf may end a span from an earlier part. A complete finding must have resolved all such ends.
+    fn is_joined(_found: Self) -> bool { true }
     /// The bytes that it takes in memory: `list_bytes` of each of its lists, and what their items lead to.
     fn memory(found: Self) -> u64
     /// The finding out of the parts that `Sweep.shed` gave out while the run was recorded and the last one, which its end told (`record.write.parts_in`). Nothing when they don't belong
@@ -72,7 +74,7 @@ priv fn one_of<T: record.rows.Value>(bytes: [u8]) -> Option<T> from {} {
 }
 priv fn sound<T: Lasting>(move read: Option<T>, first: i32, through: i32) -> Option<T> {
     let .Some(own) = move read else { return .None }
-    if !own.is_sound(first, through) { return .None }
+    if !own.is_joined() || !own.is_sound(first, through) { return .None }
     let found = move own
     Lasting.rest(mut found)
     .Some(move found)

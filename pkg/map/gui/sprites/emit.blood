@@ -63,12 +63,12 @@ pub fn draw_image(picture: map.gui.files.PictureId, rect: [f32; 4], art: Art, mu
 }
 
 /// Letters of one page go into one draw, if the shader treats every draw alike.
-pub fn emit(layout: map.gui.files.Layout, part: map.gui.files.Part, origin: [i32; 2], art: Art, mut batch: Batch) needs { sys.maths.C } fails { Lacking } {
+pub fn emit(layout: map.gui.files.Layout, part: map.gui.files.Part, origin: [i32; 2], art: Art, mut batch: Batch, placed: Option<(f32, [f32; 2])> = .None) needs { sys.maths.C } fails { Lacking } {
     batch.part()
     let effect = part.shading.effect ?? SHADERLESS
     if effect == SHADERLESS { fail Lacking { path: part.path, kind: .CustomEffect, detail: "effect has no compiled technique asset" } }
     let shading = part.shading
-    let (scale, moved) = layout.moved(part)
+    let (scale, moved) = placed ?? layout.moved(part)
     let offset = [moved[0] + origin[0].to_f32(), moved[1] + origin[1].to_f32()]
     let parent = Matrix.moving(offset[0], -offset[1], 0.0).times(Matrix.scaling(scale, scale, 1.0))
     let scissor: Option<[i32; 4]> = if part.clip is .Some(clip) { .Some([clip[0] + origin[0], clip[1] + origin[1], clip[2] + origin[0], clip[3] + origin[1]]) } else { .None }

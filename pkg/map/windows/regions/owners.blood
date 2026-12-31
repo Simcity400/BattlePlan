@@ -102,7 +102,7 @@ priv fn Facts.controller_text(facts: Facts, mut names: map.cards.CountryWords, w
     let slot = facts.slot(controller)?
     let tag = names.tag(facts.frame(), facts.desk.words.texts, slot, "country $slot has no naming operands")?
     let country = names.name(facts.frame(), facts.desk.words.texts, slot)?
-    let title = facts.say("STATE_CONTROLLER", [("TAG", .Text(tag)), ("COUNTRY", .Text(country))])?
+    let title = facts.flagged("STATE_CONTROLLER", facts.state.controller, tag, country)?
     let text = map.base.with_newlines(facts.with_burden(mut names, controller, title)?, 2)
     text = "$text${facts.say("OCCUPATION_BREAKDOWN", [])?}"
     for entry in weights.entries {
@@ -188,7 +188,7 @@ priv fn Facts.owner_text(facts: Facts, mut names: map.cards.CountryWords) -> str
     let slot = facts.slot(state.owner)?
     let tag = names.tag(frame, texts, slot, "country $slot has no naming operands")?
     let name = names.name(frame, texts, slot)?
-    let text = "${facts.say("STATE_OWNER", [("TAG", .Text(tag)), ("COUNTRY", .Text(name))])?}\n"
+    let text = "${facts.flagged("STATE_OWNER", state.owner, tag, name)?}\n"
     if slot != facts.slot(state.controller)? {
         // Another holds it: only whether it is a core of its owner is told.
         let cores = facts.cores_row()?.cores
@@ -197,6 +197,14 @@ priv fn Facts.owner_text(facts: Facts, mut names: map.cards.CountryWords) -> str
     } else { text = facts.with_burden(mut names, state.owner, text)? }
     map.base.with_newlines(text, 2)
 }
+/// Whose something is. The game's text has the flag behind an `@`, and it is drawn as the country looks now.
+priv fn Facts.flagged(facts: Facts, key: str, country: u32, tag: str, name: str) -> str fails { content.Refused } {
+    let text = map.base.localised(facts.desk.words.texts, key, [("TAG", .Text(tag.clone())), ("COUNTRY", .Text(name.clone()))])?
+    let flag = facts.desk.flags.key(country)?
+    facts.desk.words.checked(with_flag(text, tag, flag))?
+}
+/// A text with a country's flag, which it names by the tag, as it is drawn here: by the key of the flag.
+fn with_flag(text: str, tag: str, key: str) -> str { std.text.join([part.clone() for part in text.split("\u{12}$tag")], map.windows.land_combat.host.flag_in_text(key)) }
 /// Whether the state is a core of a country, whichever of its numbers it goes by.
 fn Facts.holds_core(facts: Facts, cores: [u32], country: u32) -> bool fails { content.Refused } {
     for core in cores { if core == country || (core != 0 && country != 0 && facts.slot(core)? == facts.slot(country)?) { return true } }

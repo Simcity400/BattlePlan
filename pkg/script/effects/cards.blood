@@ -165,6 +165,29 @@ priv fn Sought.among(own: Sought, tactics: [Vec<u8>], modifiers: content.script.
         }
     }
 }
+priv fn Sought.at_milestone(own: Sought, definition: content.military.doctrines.sources.DefinitionSources, at: u64) -> bool fails { content.Refused } {
+    match own {
+        .Tactic(_) => if at < definition.milestones.len() { return own.among(definition.milestones[at], content.script.modifiers.Modifiers.default())? }
+        .Modifier(_) => if at < definition.milestone_benefits.len() { return own.among([], definition.milestone_benefits[at].1.modifiers)? }
+    }
+    fail refused("milestone $at is absent for a resolved track")
+}
+/// A condition can require tables outside this window's hour. Ask only where
+/// the doctrine could give this benefit, keeping any unresolved candidates.
+priv fn Sought.possible(own: Sought, sources: content.military.doctrines.sources.TacticSources, definition: content.military.doctrines.sources.DefinitionSources, grand: bool) -> bool {
+    if (try own.among(definition.tactics, definition.benefits.modifiers)) is .Ok(true) | .Err(_) { return true }
+    if grand {
+        if track_gap(sources, definition) is .Some(_) { return true }
+        for at in 0..definition.tracks.len() {
+            if (try own.at_milestone(definition, at)) is .Ok(true) | .Err(_) { return true }
+        }
+    } else {
+        for reward in definition.rewards {
+            if (try own.among(reward.tactics, reward.benefits.modifiers)) is .Ok(true) | .Err(_) { return true }
+        }
+    }
+    false
+}
 /// Every tactic that a doctrine unlocks; nothing if the doctrines can't be read.
 priv fn Telling.doctrine_tactics(telling: Telling) -> Vec<Vec<u8>> {
     let names: Vec<Vec<u8>> = []
@@ -208,6 +231,7 @@ priv fn Telling.doctrine_sources(telling: Telling, mut w: Work, country: u32, so
         for token in order {
             let label = if token is .Name(name) { lossy(name) } else { "token 0" }
             let .Some(definition) = definitions.get_view(token) else { continue }
+            if !definition.available.is_empty() && !sought.possible(sources, definition, grand) { continue }
             if (try telling.proven(mut w, kind, std.bytes.of_str(label))) is .Err(_) { continue }
             match (try telling.is_available(mut w, country, definition)) {
                 .Ok(true) => ()
@@ -264,15 +288,8 @@ priv fn Telling.grand_sources(telling: Telling, mut w: Work, mut out: Sources, l
         out.add(label, .Err(refused(why.clone())))
         return
     }
-    let none = content.script.modifiers.Modifiers.default()
     for at in 0..definition.tracks.len() {
-        let has = if sought is .Tactic(_) { at < definition.milestones.len() } else { at < definition.milestone_benefits.len() }
-        if !has {
-            out.add(label, .Err(refused("milestone $at is absent for a resolved track")))
-            continue
-        }
-        let raises = if sought is .Tactic(_) { try sought.among(definition.milestones[at], none) } else { try sought.among([], definition.milestone_benefits[at].1.modifiers) }
-        match raises {
+        match (try sought.at_milestone(definition, at)) {
             .Ok(true) => {
                 let line = try telling.tracked_source(mut w, "DOCTRINE_EFFECT_SOURCE_MILESTONE", "GRAND_DOCTRINE", name, sources, definition.tracks[at], .None)
                 out.add(label, line)

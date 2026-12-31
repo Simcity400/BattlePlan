@@ -78,14 +78,17 @@ fn Sight.lay_out<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, object
     if asked { walk.out.read_flags = true }
     if done is .Err(refused_text) { fail refusal(path, .DivideByZero, refused_text.why.clone()) }
 }
-/// Cuts a text to its box, where the box asks for it. Afterwards the letters lie in `walk.prepared.text`.
+/// Cuts a text to its box, where the box asks for it. Keep whether it was
+/// cut with the prepared letters, before measuring those letters afresh.
 fn Sight.prepare<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, object: u32, font: Font, text: str, box_: TextObject) fails { Refusal } {
     letters_of(text, mut walk.letters)
     if !box_.fixed_size && box_.multiline {
+        walk.prepared.truncated = false
         std.mem.swap(mut walk.letters, mut walk.prepared.text)
         return
     }
     sight.lay_out(mut walk, path, object, font, false, Limits { width: box_.size[0], height: box_.size[1], border: box_.border, newlines: false, preserve_indent: false, ellipsis: box_.truncate, multiline: box_.multiline, special: box_.special, icons_add_height: font.icons_add_height })?
+    walk.prepared.truncated = walk.laid.truncated
     std.mem.swap(mut walk.laid.text, mut walk.prepared.text)
 }
 /// How large a text is in its box, at least as wide as the box.

@@ -1534,8 +1534,13 @@ test "live recording: the header and the pickers keep their countries over each 
             let of_later = if own.own.held[0].list_at(lines[0], later) is .Some(listed) { listed.countries.len() } else { 0 }
             // Nobody takes them for those of the newer state, nor of another history.
             let is_old = own.own.held[0].listed_of is .None && !own.own.held[0].has_list(lines[1])
+            // If the new list cannot be read, the last save must give way to the reason.
+            own.hand(token, .NoContent("drive away"))
+            let refused = own.shown_names().is_empty() && own.head.failed == .Some(dash.countries.unread("drive away")) && !own.head.is_pending
+            let recovered = own.with_content(token)
             own.hand(token, .Listed { line: lines[0], countries: list_through("Later", "BBB", later) })
             let told = own.shown_names()
+            let ready = own.head.failed.is_none() && !own.head.is_pending
             // What is told of other files says nothing of these.
             let sent_out = own.looked(token) ?? token
             let _ = own.brings(sent_out)
@@ -1545,6 +1550,7 @@ test "live recording: the header and the pickers keep their countries over each 
             assert first == [("ONE", "First"), ("AAA", "Third")] && kept == [(true, true, true), (true, true, true)]
             assert is_own
             assert later > end && of_later == 2 && is_old
+            assert refused && recovered && ready
             assert told == [("ONE", "Later"), ("BBB", "Third")] && gone.is_empty()
         } }
         host.close()

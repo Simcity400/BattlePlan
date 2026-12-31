@@ -84,6 +84,48 @@ test "an offset name background keeps the full width of the drop-down" {
     }
 }
 
+test "only a name cut by its text box needs the full name on hover" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        bench.interface = sample_interface("containerWindowType = { name = Item size = { width = 100 height = 30 }
+            instantTextBoxType = { name = name font = made text = MADE_TEXT fixedSize = yes maxWidth = 30 maxHeight = 10 }
+            instantTextBoxType = { name = wrap font = made text = MADE_TEXT fixedSize = no maxWidth = 30 maxHeight = 10 }
+        }")
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let window = Window.new(given, b"item")?
+        let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
+        let name = at_name(window, "name")
+        instance.gui_show(window, window.root())
+        for words in ["aaa bbb", "aaa", "", "aaaa bbbb"] {
+            instance.set_text(given, window, name, words, mut bench.walk)
+            instance.tick(given, window, Tick { time: 0.0, dt: 0.0 }, mut bench.walk)
+            assert instance.lay(given, window, PLAIN, mut bench.walk)
+            let .Some(layout) = instance.layout() else { assert false }
+            let cut = [place.path for place in layout.regions if place.truncated]
+            if words.contains(" ") { assert cut == [name] } else { assert cut.is_empty() }
+            assert instance.full_text(window, name) is .Some(whole) && whole == words
+        }
+    }
+}
+
+test "a cornered icon can be stretched across the gap between two entries" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        bench.interface = sample_interface("containerWindowType = { name = Item size = { width = 100 height = 30 } iconType = { name = line spriteType = GFX_tile position = { x = 5 y = 6 } } }")
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let window = Window.new(given, b"item")?
+        let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
+        let line = at_name(window, "line")
+        instance.gui_show(window, window.root())
+        instance.control(window, line) { mut own => own.tile_size = .Some([87, 12]) }
+        instance.tick(given, window, Tick { time: 0.0, dt: 0.0 }, mut bench.walk)
+        assert instance.lay(given, window, PLAIN, mut bench.walk)
+        assert instance.drawable_extent(given, window, line, mut bench.walk)? == .Some([87, 12])
+        let .Some(layout) = instance.layout() else { assert false }
+        assert layout.rect(layout.parts[0]) == .Some([5.0, 6.0, 87.0, 12.0])
+    }
+}
+
 test "a layout holds until something is written, and laying out again takes no new memory" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = Bench.new()?
@@ -536,13 +578,14 @@ test "an edit box draws the native cursor and selection at separate font and int
         instance.control(window, field, { mut own => own.anchor = .Some(0) })
         assert instance.lay(given, window, PLAIN, mut walk)
         let .Some(layout) = instance.layout() else { assert false; return }
-        assert layout.rect(layout.parts[0]) == .Some([46.0, 7.0, 20.0, 10.0])
-        assert layout.rect(layout.parts[1]) == .Some([24.0, 9.0, 30.0, 10.0])
+        assert layout.parts.len() > 2
+        assert layout.rect(layout.parts[layout.parts.len() - 2]) == .Some([46.0, 7.0, 20.0, 10.0])
+        assert layout.rect(layout.parts[layout.parts.len() - 1]) == .Some([24.0, 9.0, 30.0, 10.0])
         instance.set_text(given, window, field, "123\n5678", mut walk)
         instance.control(window, field, { mut own => own.anchor = .Some(8); own.caret = .Some(4) })
         assert instance.lay(given, window, PLAIN, mut walk)
         let .Some(second) = instance.layout() else { assert false; return }
-        assert second.rect(second.parts[1]) == .Some([24.0, 19.0, 20.0, 10.0])
+        assert second.rect(second.parts[second.parts.len() - 1]) == .Some([24.0, 19.0, 20.0, 10.0])
         let .Some(edit) = window.element(field).edit_box() else { assert false; return }
         assert edit_stops(art.font, edit, "123\n456") == [[0, 0], [5, 0], [10, 0], [15, 0], [0, 10], [5, 10], [10, 10], [15, 10]]
         let wrapped = "1234567890 123456789"
@@ -551,7 +594,13 @@ test "an edit box draws the native cursor and selection at separate font and int
         instance.control(window, field, { mut own => own.anchor = .Some(15); own.caret = .Some(12) })
         assert instance.lay(given, window, PLAIN, mut walk)
         let .Some(third) = instance.layout() else { assert false; return }
-        assert third.rect(third.parts[0]) == .Some([21.0, 17.0, 20.0, 10.0])
-        assert third.rect(third.parts[1]) == .Some([29.0, 19.0, 15.0, 10.0])
+        assert third.rect(third.parts[third.parts.len() - 2]) == .Some([21.0, 17.0, 20.0, 10.0])
+        assert third.rect(third.parts[third.parts.len() - 1]) == .Some([29.0, 19.0, 15.0, 10.0])
     }
+}
+
+test "the pointer finds an upright bar where it stands" {
+    let flat = Geometry { rect: [7.0, 37.0, 38.0, 5.0], rotation: 1.5708, pivot: [7.0, 41.0], local: [0.0, 0.0, 0.0, 0.0] }
+    assert turned(flat.rect, flat) == [3.0f32, 3.0, 5.0, 38.0]
+    assert turned(flat.rect, Geometry { rotation: 0.0, ..flat }) == flat.rect && turned(flat.rect, Geometry { rotation: -1.5708f32, ..flat }) == [6.0f32, 41.0, 5.0, 38.0]
 }

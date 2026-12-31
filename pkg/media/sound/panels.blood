@@ -1,0 +1,143 @@
+/// A campaign can show a game panel without ever opening a map. Its reader
+/// supplies the effects used by those panels. The player mixes them on the
+/// same device as the live map, even when that map is of another campaign.
+namespace media.sound
+
+pub struct PanelSource {
+    book: Option<Box<Book>>
+    choices: Map<str, Vec<u64>>
+    paths: Vec<str>
+    dev_master: f32
+    sent: Set<u64>
+    filter: Filter
+}
+pub fn PanelSource.read(layers: content.layers.Layers, rules: content.defines_values.Defines, user: str) -> PanelSource needs { content.Reading, sys.maths.C, sys.maths.C64 } fails { content.Failure } {
+    let .Ok(keywords) = layers.words().keywords else { fail content.Failure.invalid("The game's settings keys are unavailable") }
+    let dev_master = content.settings.map_settings.game_dev_master(content.settings.read_keys(keywords, user)?)
+    PanelSource.of(layers, rules, dev_master)?
+}
+fn PanelSource.of(layers: content.layers.Layers, rules: content.defines_values.Defines, dev_master: f32) -> PanelSource needs { content.Reading, sys.maths.C, sys.maths.C64 } fails { content.Failure } {
+    let defines = content.sound.Defines.load(rules)?
+    let catalog = content.sound.Catalog.read(layers)?
+    let choices: Map<str, Vec<u64>> = Map.new()
+    for effect in catalog.effects {
+        if catalog.effect(effect.name) is .Some(at) {
+            choices.insert(effect.name.clone(), [choice.sound for choice in catalog.effects[at].choices])
+        }
+    }
+    let paths = [sound.path.clone() for sound in catalog.sounds]
+    let empty = content.sound.combat_sounds.Layers { sounds: [], slots: [], notes: content.sound.Notes.new() }
+    let (_, book) = halves_of(move catalog, .Some(move defines), .None, empty, [], [], .None, 0)
+    PanelSource { book: .Some(Box.new(move book)), choices, paths, dev_master, sent: Set.new(), filter: Filter.new() }
+}
+
+/// The book travels once. Only choices for controls that have actually
+/// sounded are decoded, once per sound across all the recording's panels.
+pub struct PanelBatch {
+    book: Option<Box<Book>> = .None
+    samples: Vec<(u64, Option<Vec<i16>>)> = []
+    taps: Vec<Tap>
+    hour: i32
+    pub dev_master: f32
+    pub notes: Vec<str> = []
+}
+pub fn PanelSource.prepare(mut source: PanelSource, layers: content.layers.Layers, hour: i32, move taps: Vec<Tap>) -> PanelBatch needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } {
+    let batch = PanelBatch { hour, taps: move taps, dev_master: source.dev_master, book: std.mem.replace(mut source.book, .None) }
+    for tap in batch.taps {
+        let .Some(choices) = source.choices.get_view(tap.effect) else {
+            batch.notes.push("The game has no sound effect named ${tap.effect}.")
+            continue
+        }
+        for sound in choices[..] {
+            if !source.sent.insert(sound) { continue }
+            let result = try read_file(layers, source.filter, .Sound(sound), source.paths[sound])
+            let words: Option<Vec<i16>> = match move result {
+                .Ok(.Sound(samples)) => .Some(move samples)
+                .Ok(.Track(_)) => .None
+                .Err(why) => {
+                    batch.notes.push(why.why.clone())
+                    .None
+                }
+            }
+            batch.samples.push((sound, move words))
+        }
+    }
+    batch
+}
+
+/// One set of voices per open recording. Each has its own names, gain,
+/// variants and repetition history. Nothing here reads a file.
+struct PanelTrack {
+    role: u16
+    engine: Engine
+    names: Map<str, u32>
+    tapped: u64 = 0
+    passed: u64
+    active: bool = false
+}
+fn Strand.panel(mut strand: Strand, role: u16, mix: Mix, move batch: PanelBatch) needs { std.sys.Clock, sys.maths.C } {
+    let now = std.sys.Clock.now()
+    strand.adjust_panels(mix)
+    let PanelBatch { book, samples, taps, hour, .. } = move batch
+    if move book is .Some(own) {
+        strand.panels.retain({ old => old.role != role })
+        let track = PanelTrack { role, engine: Engine.new(strand.log is .Some(_)), names: Map.new(), passed: now }
+        track.engine.set_book(.Some(own.take()))
+        strand.panels.push(move track)
+    }
+    let .Some(at) = strand.panels.find_index({ one => one.role == role }) else { return }
+    strand.panels[at].start(now, hour, mix, move samples, taps)
+}
+fn Strand.adjust_panels(mut strand: Strand, mix: Mix) {
+    for track in mut strand.panels {
+        if mix.muted {
+            // The file reader sends each sample only once. Release voices
+            // on mute, keeping the samples for the next press.
+            track.engine.silence()
+            track.active = false
+        } else {
+            let dev_master = track.engine.run.mix.dev_master
+            track.engine.set_mix(Mix { dev_master, ..mix })
+        }
+    }
+}
+priv fn PanelTrack.start(mut track: PanelTrack, now: u64, hour: i32, mix: Mix, move samples: Vec<(u64, Option<Vec<i16>>)>, taps: [Tap]) needs { sys.maths.C } {
+    for (sound, words) in move samples { track.engine.provide(sound, move words) }
+    if mix.muted { return }
+    let heard: Vec<(u32, Maker)> = []
+    for tap in taps {
+        let effect = if track.names.get_cloned(tap.effect) is .Some(known) { known } else {
+            let next = track.names.len().to_u32()
+            track.names.insert(tap.effect.clone(), next)
+            track.engine.name(tap.effect)
+            next
+        }
+        let maker = if tap.control is .Some(key) { Maker.Control(key) } else {
+            track.tapped += 1
+            Maker.Tap(track.tapped)
+        }
+        heard.push((effect, maker))
+    }
+    let emitters: Vec<Emitter> = []
+    add_taps(heard, [0.0, 0.0, 0.0], mut emitters)
+    let since = track.elapsed(now)
+    track.engine.picture(Moment { listener: Listener.nowhere(), mix, jumped: false, since, elapsed: since, hour: .Some(hour) }, emitters)
+    track.active = track.engine.sounds() || track.engine.needs_time()
+}
+priv fn PanelTrack.elapsed(mut track: PanelTrack, now: u64) -> f32 {
+    let dt = now.saturating_sub(track.passed)
+    track.passed = now
+    (dt.to_f64() / 1000000000.0).to_f32()
+}
+fn PanelTrack.plays(track: PanelTrack) -> bool { track.active }
+fn PanelTrack.add(mut track: PanelTrack, now: u64, mut sums: [i64]) needs { sys.maths.C } {
+    if !track.active {
+        track.engine.rest(1)
+        return
+    }
+    let dt = track.elapsed(now)
+    if track.engine.needs_time() { track.engine.pass(dt) }
+    track.engine.sum_block(BLOCK)
+    for i in 0..sums.len() { sums[i] += track.engine.run.sums[i].to_i64() }
+    track.active = track.engine.sounds() || track.engine.needs_time()
+}

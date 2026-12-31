@@ -5,7 +5,8 @@ namespace map.windows.equipment
 struct Badge { name: str, sprite: str, lines: Vec<str>, signs: [i64; 3], pictures: Vec<str> = [] }
 
 /// How well a ship can be hit, and what it is worth for ruling the sea.
-struct Seaworthy { profile: Result<i64, str>, dominance: Result<i64, str> }
+struct Seaworthy { profile: Result<i64, str>, dominance: Result<Dominance, str> }
+struct Dominance { base: i64, speed: i64, range_: i64, guns: i64, carrier: i64 }
 fn Site.seaworthy(site: Site, design: Design) -> Seaworthy { Seaworthy { profile: kept(try site.hit_profile(design)), dominance: kept(try site.dominance(design)) } }
 priv fn Site.ship_value(site: Site, design: Design, name: str) -> i64 fails { content.Refused } {
     let index = stat_at(site.words(), name) ?? std.u64.MAX
@@ -41,7 +42,7 @@ priv fn Site.hit_profile(site: Site, design: Design) -> i64 fails { content.Refu
 @overflow(wrap)
 priv fn from_neutral(value: i64, neutral: i64) -> i64 { if neutral == 0 { 0 } else { (value - neutral) * SCALE / (2 * neutral) } }
 @overflow(wrap)
-priv fn Site.dominance(site: Site, design: Design) -> i64 fails { content.Refused } {
+priv fn Site.dominance(site: Site, design: Design) -> Dominance fails { content.Refused } {
     let equipment: view content.names.equipment.Equipment = site.database.equipment[design.at]
     let held = equipment.naval_dominance_factor.clone()
     if held is .None && equipment.archetype is .Some(at) { held = site.database.equipment[at].naval_dominance_factor.clone() }
@@ -58,7 +59,53 @@ priv fn Site.dominance(site: Site, design: Design) -> i64 fails { content.Refuse
     let hangar = if design.categories & submarine != 0 { SUBMARINE_CARRIER_SIZE } else { CARRIER_SIZE }
     let .Some(size) = stat_row(site.words(), hangar) else { fail refused("No carrier size stat") }
     let carrier = scaled(site.ship_value(design, size.0)?, site.fixed("NNavy", "DOMINANCE_PER_SHIP_PER_CARRIER_SIZE")?)
-    scaled(base, SCALE + speed + range_ + guns + carrier)
+    Dominance { base, speed, range_, guns, carrier }
+}
+@overflow(wrap)
+fn Dominance.total(own: Dominance) -> i64 {
+    scaled(own.base, SCALE + own.speed + own.range_ + own.guns + own.carrier)
+}
+fn Dominance.hover(own: Dominance, texts: content.texts.localisation.Localisation, name: str) -> map.windows.host.Hover {
+    let text = text_or_key(texts, "EQUIPMENT_DESIGNER_NAVAL_DOMINANCE_BREAKDOWN")
+    ensure_line_ends(mut text, 2)
+    text.push(said(texts, "HULL_NAME", [("NAME", .Text(name.clone())), ("VALUE", .Fixed5(own.base))]))
+    for (key, value) in [("SPEED", own.speed), ("RANGE", own.range_), ("HG", own.guns), ("CARRIER_SIZE", own.carrier)] {
+        if value == 0 { continue }
+        ensure_line_ends(mut text, 1)
+        text.push(said(texts, "DOMINANCE_${key}_FACTOR", [("VALUE", .Fixed5(value))]))
+    }
+    let (title, body) = first_line(text)
+    map.windows.host.Hover { title, body: non_empty(.Some(body)) }
+}
+
+/// The designer shows the unmodified chance, before the minimum for an actual shot.
+@overflow(wrap)
+fn hit_chance(profile: i64, gun: i64, base: i64, minimum: i64) -> i64 {
+    let ratio = if gun == 0 { 0 } else { profile * SCALE / gun }
+    let square = scaled(ratio, ratio)
+    scaled(base, if square < minimum { minimum } else { std.num.min(square, SCALE) })
+}
+/// The game uses positive submarine visibility to choose depth charges.
+fn Site.hit_chances(site: Site, design: Design, profile: i64) -> str fails { content.Refused } {
+    let texts = site.given.given.texts
+    let base = site.fixed("NNavy", "COMBAT_BASE_HIT_CHANCE")?
+    let minimum = site.fixed("NNavy", "MIN_HIT_PROFILE_MULT")?
+    let sub = site.ship_value(design, "sub_visibility")?
+    if sub > 0 {
+        let depth = site.fixed("NNavy", "DEPTH_CHARGES_HIT_PROFILE")?
+        let charge = scaled(base, site.fixed("NNavy", "DEPTH_CHARGES_HIT_CHANCE_MULT")?)
+        return said(texts, "HIT_PROFILE_CHANCE_DC", [("VALUE", .Fixed5(hit_chance(profile, depth, charge, minimum)))])
+    }
+    let defines = site.defines()?
+    let guns = defines.fixed5_array("NNavy", "GUN_HIT_PROFILES") catch { failure => fail refused(failure.why) }
+    if guns.len() < 3 { fail refused("NNavy GUN_HIT_PROFILES lacks the three attack profiles") }
+    let lines: Vec<str> = []
+    let weapons: [(str, u64); 3] = [("LA", 2), ("HA", 0), ("TORP", 1)]
+    for (key, at) in weapons {
+        let chance = hit_chance(profile, guns[at], base, minimum)
+        lines.push(said(texts, "HIT_PROFILE_CHANCE_$key", [("VALUE", .Fixed5(chance))]))
+    }
+    std.text.join(lines, "\n")
 }
 
 fn sea_modifier_line(name: str, text: str, tone: game.values.modifiers.Tone, size: i64) -> (str, i64) {
@@ -109,24 +156,31 @@ fn Site.seas(site: Site, design: Design, mut warnings: Vec<str>) -> Vec<Badge> f
                 for own in category.classes[at].1.listed() { terms.push(own.to_owned()) }
             }
             let lines: Vec<str> = []
+            let adjusters: Vec<str> = []
             for (stat, value) in [("MOVEMENT", effects.movement), ("ATTACK", effects.attack), ("DEFENCE", effects.defence)] {
-                if value == 0 { continue }
                 let shown = stat_text(texts, "STAT_ADJUSTER_${stat}_DIFF", .Some(value)) ?? game.values.fixed5.fixed5_percent(value, 1, true)
-                lines.push("${text_or_key(texts, "STAT_ADJUSTER_$stat")}$shown")
+                let line = "${text_or_key(texts, "STAT_ADJUSTER_$stat")}$shown"
+                if value != 0 { lines.push(line.clone()) }
+                adjusters.push(line)
             }
             let other: i64 = 0
-            let has_other = false
-            for term in terms { match (try site.sea_modifier(term)) {
-                .Ok(own) => {
-                    lines.push(own.0)
-                    other += own.1
-                    if term.value != 0 { has_other = true }
+            let modifiers: Vec<str> = []
+            terms.sort_by_key { term => if site.definition_of(term.name) is .Some(row) { row.index } else { std.u32.MAX } }
+            for term in terms {
+                if term.value == 0 { continue }
+                match (try site.sea_modifier(term)) {
+                    .Ok(own) => {
+                        modifiers.push(own.0.clone())
+                        lines.push(own.0)
+                        other += own.1
+                    }
+                    .Err(why) => warnings.push(why.why.clone())
                 }
-                .Err(why) => warnings.push(why.why.clone())
-            } }
-            if other == 0 && has_other { other = 1 }
+            }
+            let pictures: Vec<str> = [adjusters[0].clone(), "${adjusters[1]}\n${adjusters[2]}", std.text.join(modifiers, "\n")]
+            if other == 0 && !modifiers.is_empty() { other = 1 }
             let combat = effects.attack + effects.defence
-            out.push(Badge { name: adjuster_title(text_or_key(texts, name)), sprite: "GFX_adjuster_${name}_bg", lines, signs: [effects.movement, if combat == 0 { effects.attack } else { combat }, other] })
+            out.push(Badge { name: adjuster_title(text_or_key(texts, name)), sprite: "GFX_adjuster_${name}_bg", lines, pictures, signs: [effects.movement, if combat == 0 { effects.attack } else { combat }, other] })
         }
     }
     out
@@ -186,20 +240,23 @@ priv fn Site.mission_lines(site: Site, design: Design, terms: [content.names.equ
     lines
 }
 
-/// The missions of the recorded plane, or of what is now fitted.
+/// The missions that these modules allow together.
+fn allowed_missions(words: content.script.Vocabulary, database: content.names.equipment.Database, modules: Modules) -> u32 fails { content.Refused } {
+    let fitted: Vec<str> = []
+    modules.fit().for_each { _, module => fitted.push(module.clone()) }
+    let allowed: u32 = 0
+    for module in fitted {
+        let .Some(own) = database.module_design(module) else { fail refused("Unknown aircraft module $module") }
+        for mission in own.allow_missions { allowed = allowed | content.names.equipment.mission_mask(words, mission)? }
+    }
+    allowed
+}
+/// The missions of the recorded plane, or of what is now fitted or held into a slot.
 fn Site.active_missions(site: Site, design: Design) -> Vec<(str, u32)> fails { content.Refused } {
     let words = site.words()
     let all: Vec<(str, u32)> = match words.auxiliary.equipment_missions { .Ok(own) => own.clone(), .Err(withheld) => fail refused("$withheld") }
-    let enabled = site.hour.design.mission_mask
-    if !design.edit.fit.is_empty() {
-        enabled = 0
-        let modules: Vec<str> = []
-        design.modules.fit().for_each { _, module => modules.push(module.clone()) }
-        for module in modules {
-            let .Some(own) = site.database.module_design(module) else { fail refused("Unknown aircraft module $module") }
-            for mission in own.allow_missions { enabled = enabled | content.names.equipment.mission_mask(words, mission)? }
-        }
-    }
+    let is_changed = !design.edit.fit.is_empty() || design.tried is .Some(_)
+    let enabled = if is_changed { allowed_missions(words, site.database, design.modules)? } else { site.hour.design.mission_mask }
     enabled = enabled & ~record.tables.domains.air.AIR_MISSION_TRAINING
     let active = [own.clone() for own in all if own.1 & enabled != 0]
     active.sort_by { a, b => a.1.cmp(b.1) }

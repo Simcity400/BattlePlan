@@ -1,0 +1,102 @@
+/// The far plane behind each designer model. The camera used for the
+/// background has the lens of the model camera, with both angles zero.
+namespace map.models
+
+pub struct PortraitScene {
+    camera: EntityView
+    world: view PortraitEnvironment
+    pixels: Vec<[f32; 4]>
+}
+
+pub struct PortraitEnvironment {
+    light: PortraitLight
+    srgb: Vec<f32>
+    reflection: Vec<ModelTexture>
+    backdrop: content.image.Texture
+}
+
+priv fn read_cube(layers: content.layers.Layers, decode: content.image.Decode, path: str) -> content.image.Texture needs { content.Reading } fails { content.Failure } {
+    let cube = match move content.layers.textures.texture(layers, std.bytes.of_str(path), decode, .None)? {
+        .Ok(found) => found.image
+        .Err(refused) => fail no_picture(path, refused)
+    }
+    if cube.faces != 6 || cube.width != cube.height { fail content.Failure.invalid("Expected a reflection cube at $path") }
+    cube
+}
+
+/// The game binds the first reflection cube as mesh texture 7.
+/// It uses the second for the sky behind the model.
+pub fn PortraitEnvironment.read(layers: content.layers.Layers, decode: content.image.Decode, light: PortraitLight) -> PortraitEnvironment needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let cube = read_cube(layers, decode, "map/terrain/reflection.dds")?
+    let reflection: Vec<ModelTexture> = []
+    for face in 0u64..6 { reflection.push(ModelTexture.face(cube, face)?) }
+    PortraitEnvironment {
+        light, reflection
+        srgb: [linear_light(value.to_f32()) for value in 0u64..256]
+        backdrop: read_cube(layers, decode, "map/terrain/reflection_land_unit.dds")?
+    }
+}
+
+/// The game copies the camera and rebuilds its eye with
+/// sin(0) and cos(0). The model alone turns on a drag.
+pub fn PortraitScene.read(view_: PortraitView, layers: content.layers.Layers, world: PortraitEnvironment) -> PortraitScene from { world } needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let .Some(name) = view_.view_name() else { fail content.Failure.invalid("A model backdrop needs a designer camera") }
+    let camera = EntityView.read(layers, name)?
+    let cube: view content.image.Texture = world.backdrop
+    let (width, height) = (camera.size[0], camera.size[1])
+    // Ordinary lenses see only the negative X face. Wider lenses in a
+    // stack can also reach the four faces beside it.
+    let wide = (std.num.max(width, height) - 1).to_f32() > camera.focal * 2.0f32
+    let faces: Vec<ModelTexture> = []
+    if wide {
+        for face in 0u64..6 { faces.push(ModelTexture.face(cube, face)?) }
+    } else {
+        faces.push(ModelTexture.face(cube, 1)?)
+    }
+    let footprint = cube.width.to_f32() / (camera.focal * 2.0f32)
+    let central_level = sys.maths.C.log2(footprint)
+    let pixels: Vec<[f32; 4]> = Vec.with_capacity(width * height)
+    for y in 0..height {
+        let down = (y.to_f32() + 0.5f32 - height.to_f32() * 0.5f32) / camera.focal
+        for x in 0..width {
+            let across = (x.to_f32() + 0.5f32 - width.to_f32() * 0.5f32) / camera.focal
+            let (face, uv, level) = sky_sample(across, down, central_level)
+            let colour = faces[if wide { face } else { 0u64 }].sample_at(uv, level, true, world.srgb)
+            colour[3] = 1.0f32
+            pixels.push(colour)
+        }
+    }
+    PortraitScene { camera, world, pixels }
+}
+
+/// Project a ray (-1, -down, across) onto the face it meets first.
+/// On a side face the projected texel footprint shrinks with the divisor.
+fn sky_sample(across: f32, down: f32, level: f32) -> (u64, [f32; 2], f32) needs { sys.maths.C } {
+    let largest = across.abs().max(down.abs())
+    if largest <= 1.0f32 { return (1, [(across + 1.0f32) * 0.5f32, (down + 1.0f32) * 0.5f32], level) }
+    let (face, uv) = cube_direction([-1.0f32, -down, across])
+    let other = across.abs().min(down.abs())
+    let footprint = ((1.0f32 + other * other).sqrt() / largest).max(1.0f32) / largest
+    (face, uv, level + sys.maths.C.log2(footprint))
+}
+
+/// Cubemap axes in DDS order. Project onto the plane of the largest component.
+fn cube_direction(direction: [f32; 3]) -> (u64, [f32; 2]) {
+    let (x, y, z) = (direction[0], direction[1], direction[2])
+    let largest = x.abs().max(y.abs()).max(z.abs())
+    if largest == 0.0f32 { return (0, [0.5f32, 0.5f32]) }
+    let (face, u, v): (u64, f32, f32) = if x.abs() == largest {
+        if x > 0.0f32 { (0, -z, -y) } else { (1, z, -y) }
+    } else if y.abs() == largest {
+        if y > 0.0f32 { (2, x, z) } else { (3, x, -z) }
+    } else {
+        if z > 0.0f32 { (4, x, -y) } else { (5, -x, -y) }
+    }
+    (face, [0.5f32 + 0.5f32 * u / largest, 0.5f32 + 0.5f32 * v / largest])
+}
+
+fn PortraitEnvironment.reflected(world: PortraitEnvironment, normal: [f32; 3], eye: [f32; 3], gloss: f32) -> [f32; 4] {
+    let scale = 2.0f32 * map.base.dot(normal, eye)
+    let (face, uv) = cube_direction([scale * normal[0] - eye[0], scale * normal[1] - eye[1], scale * normal[2] - eye[2]])
+    world.reflection[face].sample_at(uv, (1.0f32 - gloss) * 8.0f32, true, world.srgb)
+}

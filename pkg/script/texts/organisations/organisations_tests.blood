@@ -10,6 +10,9 @@ priv fn words_with_policy_cost() -> content.script.Vocabulary {
     let names = match base.keywords { .Ok(own) => own.names.clone(), .Err(_) => [] }
     let modifiers: Vec<str> = Vec.filled(exe.build.FIXED_MODIFIER_GAP.to_u64(), "")
     modifiers[game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST.to_u64()] = "military_industrial_organization_policy_cost"
+    modifiers[game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COOLDOWN.to_u64()] = "military_industrial_organization_policy_cooldown"
+    modifiers[game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_SIZE_UP_REQUIREMENT.to_u64()] = "military_industrial_organization_size_up_requirement"
+    modifiers[game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_FUNDS_GAIN.to_u64()] = "military_industrial_organization_funds_gain"
     content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(move names, move modifiers, true, [])), base.registries.clone(), .Ok(base.auxiliary.clone()), base.variables.clone())
 }
 
@@ -27,7 +30,7 @@ test "a policy's price refuses modifier definitions only when a trait or policy 
         let folder = std.r#test.TempDir.with_prefix("battleplan-org-rules")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
-        let orgs = "made_org = { trait = { token = first_trait } }\ncost_org = { trait = { token = first_trait organization_modifier = { military_industrial_organization_policy_cost = -0.25 } } }\n"
+        let orgs = "made_org = { trait = { token = first_trait } }\ncost_org = { trait = { token = first_trait organization_modifier = { military_industrial_organization_policy_cost = -0.25 military_industrial_organization_policy_cooldown = 0.20 military_industrial_organization_size_up_requirement = -0.1 military_industrial_organization_funds_gain = 0.15 } } }\n"
         put("$root/game/common/military_industrial_organization/organizations/a.txt", orgs)?
         put("$root/game/dlc/readme.txt", "")?
         put("$root/user/settings.txt", "language=\"l_english\"\n")?
@@ -72,15 +75,64 @@ test "a policy's price refuses modifier definitions only when a trait or policy 
         let org: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.from_u64(114))
         org.literal = std.bytes.of_str("cost_org")
         complete.lexical_tokens.push(org)
-        let name: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.from_u64(115))
-        name.literal = std.bytes.of_str("military_industrial_organization_policy_cost")
-        complete.lexical_tokens.push(name)
-        let key = game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST
-        let definition: record.tables.domains.politics.ModifierDefinitionRow = record.rows.Row.blank(uint.U128.from_u64(key.to_u64()))
-        definition.token = 115
-        complete.modifier_definitions.push(definition)
+        let token = 115u32
+        for (key, suffix) in [
+            (game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_SIZE_UP_REQUIREMENT, "size_up_requirement")
+            (game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_FUNDS_GAIN, "funds_gain")
+            (game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST, "policy_cost")
+            (game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COOLDOWN, "policy_cooldown")
+        ] {
+            let name: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.from_u64(token.to_u64()))
+            name.literal = std.bytes.of_str("military_industrial_organization_$suffix")
+            complete.lexical_tokens.push(name)
+            let definition: record.tables.domains.politics.ModifierDefinitionRow = record.rows.Row.blank(uint.U128.from_u64(key.to_u64()))
+            definition.token = token
+            complete.modifier_definitions.push(definition)
+            token += 1
+        }
         let whole = script.triggers.World.of(move complete)
         let costs = policy_cost(ModifierRules.of(whole)?, offers, script.triggers.Given { world: whole, ..given }, roster, priced, details)?
         assert costs == PolicyCost { local: -25_000, country: -15_000 } && costs.quote(100) == 60
+        let whole_rules = ModifierRules.of(whole)?
+        let current = script.triggers.Given { world: whole, ..given }
+        roster.cooldown_modifier_raw = .NotRecorded
+        assert (try policy_cost(whole_rules, offers, current, roster, priced, details, .Cooldown)) is .Err(.Unknown(_))
+        roster.cooldown_modifier_raw = .Value(.Some(-5_000))
+        let duration = policy_cost(whole_rules, offers, current, roster, priced, details, .Cooldown)?
+        assert duration == PolicyCost { local: 20_000, country: -5_000 } && duration.quote(30) == 35
+        roster.size_cost_modifier_raw = .Value(.Some(-15_000))
+        roster.funds_gain_modifier_raw = .Value(.Some(-5_000))
+        let both = funds_modifiers(whole_rules, offers, script.triggers.Given { world: whole, ..given }, roster, priced, details)
+        assert both.size_cost.total() == .Ok(-25_000) && both.gain.total() == .Ok(10_000)
+        assert both.size_cost.local == .Ok(-10_000) && both.size_cost.country == .Ok(-15_000)
+        roster.size_cost_modifier_raw = .Value(.None)
+        roster.funds_gain_modifier_raw = .Value(.None)
+        let absent = funds_modifiers(whole_rules, offers, current, roster, priced, details)
+        assert absent.size_cost.total() == .Ok(-10_000) && absent.gain.total() == .Ok(15_000)
+        roster.funds_gain_modifier_raw = .NotRecorded
+        let torn = funds_modifiers(whole_rules, offers, current, roster, priced, details)
+        assert torn.size_cost.total() == .Ok(-10_000) && torn.gain.total() is .Err(_)
+        roster.cooldown_modifier_raw = .Value(.None)
+        roster.cost_modifier_raw = .Value(.None)
+        assert policy_cost(whole_rules, offers, current, roster, priced, details, .Cooldown)?.quote(30) == 36
+        roster.size_cost_modifier_raw = .NotRecorded
+        roster.funds_gain_modifier_raw = .Value(.Some(0))
+        let one = funds_modifiers(whole_rules, offers, script.triggers.Given { world: whole, ..given }, roster, priced, details)
+        assert one.size_cost.total() is .Err(_) && one.gain.total() == .Ok(15_000)
+        assert one.size_cost.local == .Ok(-10_000) && one.size_cost.country is .Err(_)
     }
+}
+
+test "only the legacy price column used absence for a failed read" {
+    let roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow = record.rows.Row.blank(uint.U128.from_u64(11))
+    roster.cost_modifier_raw = .NotRecorded
+    roster.cooldown_modifier_raw = .NotRecorded
+    assert (try PolicyTerm.Price.country(roster, 8)) is .Err(.Unknown(_))
+    assert (try PolicyTerm.Cooldown.country(roster, 8)) is .Err(.Unknown(_))
+    roster.cost_modifier_raw = .Value(.None)
+    roster.cooldown_modifier_raw = .Value(.None)
+    assert (try PolicyTerm.Price.country(roster, 8)) is .Err(.Unknown(_))
+    assert PolicyTerm.Cooldown.country(roster, 8)? == 0
+    roster.cost_modifier_raw = .Value(.Some(0))
+    assert PolicyTerm.Price.country(roster, 8)? == 0
 }

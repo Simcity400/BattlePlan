@@ -31,7 +31,7 @@ struct Bench { interface: map.gui.files.Interface, texts: content.texts.localisa
 fn bench_interface(windows: str) -> map.gui.files.Interface {
     let numbered: Vec<(u32, str)> = []
     let number: u32 = 100
-    for word in "${map.gui.files.WORDS} smoothlistboxtype pdx_tooltip pdx_tooltip_delayed show_animation_type hide_animation_type show_sound hide_sound".split(" ") {
+    for word in "${map.gui.files.WORDS} smoothlistboxtype pdx_tooltip pdx_tooltip_delayed show_animation_type hide_animation_type show_sound hide_sound extendedscrollbartype verticalscrollbar scroll_wheel_factor enabled slider track increasebutton decreasebutton".split(" ") {
         numbered.push((number, word.clone()))
         number += 1
     }
@@ -135,7 +135,7 @@ test "a window is as large as what is drawn of it, stays the same while the same
             assert own.size == [75, 20] && own.origin == [5, 6] && own.regions.len() == 3
             assert own.regions[0].rect == [0.0, 0.0, 20.0, 10.0] && own.regions[1].rect == [25.0, 0.0, 20.0, 10.0] && own.regions[2].rect == [55.0, 10.0, 20.0, 10.0]
             assert own.regions[0].press is .None && own.regions[1].press == .Some(Press { act: .Show("next") }) && own.regions[1].label == .Some("Next") && own.regions[2].press == .Some(Press { act: .Close })
-            assert own.withheld == [("A picture", "Not recorded: its name")] && own.lights == [own.regions[1].path.clone()]
+            assert own.withheld == [("A picture", "Not recorded: its name")] && own.lights == [own.regions[1].path.clone(), own.regions[2].path.clone()]
             assert form.batch.now.quads.len() == 3 && form.lit.len() == 1 && form.lit[0].at.len() == 1 && form.lit[0].over.now.quads.len() == 1 && form.lit[0].down.now.quads.len() == 1
         }
         assert write_popup(mut form, given, false)? == .Same && whole_of(form).version == version
@@ -278,6 +278,49 @@ test "button hovers keep file delays and the keycap below a panel's own words" {
     }
 }
 
+test "a clickable row keeps its background plain and lights its button" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("containerWindowType = { name = Entry size = { width = 60 height = 18 }
+            background = { name = surface spriteType = GFX_plain }
+            buttonType = { name = background quadTextureSprite = GFX_button position = { x = 30 y = 2 } }
+        }")?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Entry", WindowView {})
+        form.press_all(given, Press { act: .Show("design") })
+        form.hover_all(given, Hover { title: "Choose" })
+        assert form.finish(given)? == .New
+        let own: view Composition = whole_of(form)
+        let .Some(surface) = own.region_at(bench.art, [2.0, 2.0], false) else { assert false }
+        let .Some(button) = own.region_at(bench.art, [32.0, 4.0], false) else { assert false }
+        assert own.regions[surface].press == .Some(Press { act: .Show("design") })
+        assert own.regions[surface].hover == .Some(Hover { title: "Choose" })
+        assert own.regions[surface].light is .None
+        assert own.regions[button].light == .Some(0) && own.lights == [own.regions[button].path.clone()]
+    }
+}
+
+test "an obsolete row dims all its background layers and can be reused for a current item" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("containerWindowType = { name = Entry size = { width = 60 height = 18 }
+            background = { name = surface spriteType = GFX_plain }
+            background = { name = border spriteType = GFX_plain }
+            buttonType = { name = next quadTextureSprite = GFX_button position = { x = 30 y = 2 } }
+        }")?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art_of(bench.art))
+        let form = Form.new()
+        for obsolete in [true, false] {
+            form.begin(given, "Entry", WindowView {})
+            if obsolete { form.disable_backgrounds() }
+            assert form.finish(given)? == .New
+            let parts = form.instance[0].laid.layout.parts
+            assert parts.len() == 3
+            for part in parts { assert (part.shading.technique == .Disable) == (obsolete && part.background is .Some(_)) }
+        }
+    }
+}
+
 test "an element without words of its code has those of the files" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = Bench.new()?
@@ -300,6 +343,187 @@ fn write_board(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Window
     form.finish(given)?
 }
 
+test "the expanded list goes over its neighbours and under its own header" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("containerWindowType = { name = Panel size = { width = 100 height = 60 }
+            dropDownBoxType = { name = choice size = { width = 20 height = 10 }
+                containerWindowType = { name = header size = { width = 20 height = 10 }
+                    background = { name = frame quadTextureSprite = GFX_plain } }
+                expandedWindow = { name = options size = { width = 20 height = 20 }
+                    background = { name = panel quadTextureSprite = GFX_plain } }
+            }
+            iconType = { name = neighbour spriteType = GFX_plain }
+        }")?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art_of(bench.art))
+        let form = Form.new()
+        for opened in [false, true, false] {
+            form.begin(given, "Panel", WindowView {})
+            if opened {
+                form.row(given, "choice", RowAsk { name: "choice", of: .DropDown("choice"), place: .At([0, 8]), is_over: true }) { mut _menu => () }
+            }
+            assert form.finish(given)? == .New
+            let layout: view map.gui.files.Layout = form.instance[0].laid.layout
+            let order = map.gui.files.PaintOrder.new()
+            let parts: Vec<u64> = []
+            while layout.next_painted(mut order) is .Some(at) { parts.push(at) }
+            if opened { assert parts == [0u64, 2u64, 1u64] } else { assert parts == [0u64, 1u64] }
+            let .Some(neighbour) = form.look_up("neighbour") else { assert false }
+            assert layout.parts[if opened { 0 } else { 1 }].path == neighbour
+        }
+    }
+}
+
+test "raising a drop-down header keeps each option's light on its own button" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("containerWindowType = { name = OptionRow size = { width = 20 height = 10 }
+                buttonType = { name = choose quadTextureSprite = GFX_button } }
+            containerWindowType = { name = Panel size = { width = 100 height = 60 }
+                dropDownBoxType = { name = choice size = { width = 20 height = 10 }
+                    containerWindowType = { name = header size = { width = 20 height = 10 }
+                        background = { name = frame quadTextureSprite = GFX_plain } }
+                    expandedWindow = { name = options size = { width = 20 height = 20 }
+                        gridboxType = { name = grid size = { width = 20 height = 20 } slotsize = { width = 20 height = 10 } max_slots_horizontal = 1 } }
+                }
+            }")?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art_of(bench.art))
+        let form = Form.new()
+        form.begin(given, "Panel", WindowView {})
+        form.row(given, "choice", RowAsk { name: "choice", of: .DropDown("choice"), place: .At([0, 8]), is_over: true }) { mut menu =>
+            let asks = [RowAsk { name: name.clone(), of: .Window("OptionRow") } for name in ["a", "b"]]
+            menu.rows(given, "grid", asks) { at, mut row => row.press("choose", Press { act: .OpenTemplate(at) }) }
+        }
+        assert form.finish(given)? == .New
+        assert form.whole.buttons.len() == 2
+        for at in 0..2u64 {
+            let lit = form.button_light(given, form.whole.buttons[at], [0, 0])?
+            assert lit.at == [at] && lit.over.now.quads.len() == 1 && lit.down.now.quads.len() == 1
+        }
+    }
+}
+
+test "a bottom-up menu keeps the visible rows at either end of a negative scroll range" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("extendedScrollbarType = { name = bar size = { width = 20 height = 10 }
+                slider = { name = slider quadTextureSprite = GFX_plain }
+                track = { name = track quadTextureSprite = GFX_plain }
+            }
+            containerWindowType = { name = item size = { width = 40 height = 50 } }
+            containerWindowType = { name = Panel size = { width = 90 height = 100 } verticalScrollbar = bar
+                background = { name = bg quadTextureSprite = GFX_plain }
+                gridboxType = { name = names size = { width = 40 height = 100 } format = LOWER_LEFT
+                    slotsize = { width = 40 height = 50 } max_slots_horizontal = 1 }
+            }")?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art_of(bench.art))
+        let form = Form.new()
+        let view_ = WindowView {}
+        for first in [0u64, 2u64, 0u64] {
+            form.begin(given, "Panel", view_)
+            let .Some(page) = form.grid_page(given, "names", "item", 4) else { assert false }
+            assert page.first == first && page.end == first + 2
+            let .Some(grid) = form.element("names") else { assert false }
+            view_.scroll = [(grid.path.clone(), if first == 0 { 0.0f32 } else { 100.0f32 })]
+            let _ = form.finish(given)?
+        }
+    }
+}
+
+test "an equipment tree without a scrollbar can wheel to its last measured rows" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("containerWindowType = { name = Panel size = { width = 90 height = 120 }
+            background = { name = bg quadTextureSprite = GFX_plain }
+            gridboxType = { name = tree position = { x = 6 y = 10 } size = { width = 40 height = 100 }
+                slotsize = { width = 1 height = 1 } max_slots_horizontal = 1 }
+        }")?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art_of(bench.art))
+        let form = Form.new()
+        let rows: Vec<([i32; 2], [i32; 2])> = [([0, 0], [40, 50]), ([3, 50], [37, 50]), ([0, 100], [40, 40]), ([3, 140], [37, 60])]
+        let view_ = WindowView {}
+        for top in [0u64, 2u64] {
+            form.begin(given, "Panel", view_)
+            form.lay(given)
+            let shown = form.resolved_grid(given, "tree", rows)
+            assert form.finish(given)? == .New
+            assert shown == [(top, [6i32, 10]), (top + 1, [9i32, if top == 0 { 60 } else { 50 }])]
+            let .Some(grid) = form.element("tree") else { assert false }
+            assert whole_of(form).regions.any({ r => r.scroll is .Some(s) && s.list == grid.path && s.range == 2.0 && s.at == top.to_f32() })
+            view_.scroll = [(grid.path.clone(), 2.0)]
+        }
+    }
+}
+
+test "the equipment tree scrolls by its measured rows and loses the bar when collapsed" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of("extendedScrollbarType = { name = bar size = { width = 20 height = 10 }
+                slider = { name = slider quadTextureSprite = GFX_plain }
+                track = { name = track quadTextureSprite = GFX_plain }
+                decreaseButton = { name = up quadTextureSprite = GFX_plain }
+                increaseButton = { name = down position = { x = -20 y = -10 } quadTextureSprite = GFX_plain }
+            }
+            containerWindowType = { name = Panel size = { width = 90 height = 50 } verticalScrollbar = bar scroll_wheel_factor = 17
+                background = { name = bg quadTextureSprite = GFX_plain }
+                gridboxType = { name = tree position = { x = 6 y = 0 } size = { width = 40 height = 50 }
+                    slotsize = { width = 1 height = 1 } max_slots_horizontal = 1 }
+            }")?
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art_of(bench.art))
+        let form = Form.new()
+        let rows: Vec<([i32; 2], [i32; 2])> = [([0, 0], [40, 13]), ([5, 13], [35, 30]), ([7, 43], [33, 32])]
+        for open in [true, false] {
+            form.begin(given, "Panel", WindowView {})
+            form.lay(given)
+            let .Some(grid) = form.element("tree") else { assert false }
+            let key = grid.path.clone()
+            form.kit.view_.scroll = [(key, 100.0)]
+            if !open { rows.truncate(2) }
+            let shown = form.resolved_grid(given, "tree", rows)
+            assert form.finish(given)? == .New
+            let own: view Composition = whole_of(form)
+            if open {
+                assert shown == [(1u64, [11i32, 13]), (2u64, [13i32, 43])]
+                assert own.regions.any({ r => r.scroll is .Some(s) && s.part is .List && s.at == 25.0 && s.range == 25.0 && s.wheel == .Some(17.0) })
+                assert own.regions.any({ r => r.scroll is .Some(s) && s.part is .Thumb { .. } })
+                assert own.regions.any({ r => r.scroll is .Some(s) && s.part is .Track })
+            } else {
+                assert shown == [(0u64, [6i32, 0]), (1u64, [11i32, 13])] && own.regions.is_empty()
+            }
+        }
+    }
+}
+
+test "designer grids clip both ends, keeping absolute slots through a partial last line" {
+    assert visible_rows(8, 1, 50, 0, 50, 311) == (0u64, 7u64)
+    assert visible_rows(8, 1, 50, -89, 50, 311) == (1u64, 8u64)
+    assert visible_rows(17, 2, 69, -69, 62, 138) == (2u64, 6u64)
+    assert visible_rows(17, 2, 69, -62, 62, 138) == (2u64, 6u64)
+    let page = GridPage { columns: 2, cell: [256, 69], first: 12, end: 17 }
+    assert page.slot(12) == .Slot([0, 6]) && page.slot(16) == .Slot([0, 8])
+}
+
+test "only a shown window and its own enabled row button supply sounds" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let source = MADE.replace("name = Board size", "name = Board show_sound = arrives hide_sound = leaves size")
+            .replace("name = Row size", "name = Row show_sound = added size")
+            .replace("name = one quadTextureSprite = GFX_alpha", "name = one clicksound = select oversound = touch quadTextureSprite = GFX_alpha")
+        let bench = Bench.of(source)?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Board", WindowView {})
+        form.rows(given, "grid", [RowAsk { name: "left", of: .Window("Row") }, RowAsk { name: "right", of: .Window("Row"), is_disabled: true }]) { _, mut row =>
+            row.press("one", Press { act: .Order })
+        }
+        assert form.finish(given)? == .New
+        let voices = form.window_voices()
+        assert voices.len() == 3 && voices[0].opens == "arrives" && voices[0].closes == "leaves"
+        assert voices[1].path.starts_with("left/") && voices[1].opens == "added" && voices[2].path.starts_with("right/")
+        let shown = whole_of(form)
+        let .Some(button) = form.button_voice(bench.interface, shown.regions[0].path) else { assert false; return }
+        assert button.sounds.over == .Some(b"touch") && button.sounds.click == .Some(b"select") && button.checked is .None
+        assert form.button_voice(bench.interface, shown.regions[1].path) is .None
+        assert write_board(mut form, given, [])? == .New
+        assert form.window_voices().len() == 1 && form.button_voice(bench.interface, "left/Row.one") is .None
+    }
+}
+
 test "rows stand in the slots of their grid, are known by their names, and are hit where their pictures are not transparent" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = Bench.new()?
@@ -310,9 +534,25 @@ test "rows stand in the slots of their grid, are known by their names, and are h
         {
             let own: view Composition = whole_of(form)
             assert own.regions.len() == 3 && own.regions[0].path.starts_with("a/") && own.regions[1].path.starts_with("b/") && own.regions[2].path.starts_with("c/")
+            assert own.lights == [r.path.clone() for r in own.regions]
             let (a, b, c) = (own.regions[0].rect, own.regions[1].rect, own.regions[2].rect)
             assert b[0] - a[0] == 20.0f32 && b[1] == a[1] && c[0] == a[0] && c[1] - a[1] == 15.0f32 && a[2] == 4.0f32 && a[3] == 2.0f32
             assert own.region_at(bench.art, [a[0] + 0.5, a[1] + 0.5], false) == .Some(0) && own.region_at(bench.art, [a[0] + 2.5, a[1] + 0.5], false) is .None
+            let lit = form.button_light(given, form.whole.buttons[1], [0, 0])?
+            assert lit.path == own.regions[1].path && lit.at.len() == 1
+            let .Some(plain) = form.batch.now.quads[lit.at[0]].exact else { assert false }
+            for pressed in [false, true] {
+                let batch = map.gui.sprites.Batch.new()
+                batch.clear()
+                batch.append(form.batch)
+                light_up(mut batch, lit, Light { which: 1, is_down: pressed, seconds: 0.5 })
+                let .Some(on) = batch.now.quads[lit.at[0]].exact else { assert false }
+                assert on.corners == plain.corners && on.scissor == plain.scissor
+                assert batch.now.draws[on.draw.to_u64()].technique == if pressed { .Down } else { .Over }
+                for at in 0..batch.now.quads.len() {
+                    if at != lit.at[0] { assert batch.now.quads[at] == form.batch.now.quads[at] }
+                }
+            }
         }
         assert write_board(mut form, given, ["a", "b", "c"])? == .Same
         // Others go, and one that stays is no other window, wherever it stands now.
@@ -338,7 +578,7 @@ test "a picture that is missing in a row is written there by the app, and is no 
         assert own.placeholders.len() == 1 && own.placeholders[0].path.starts_with("a/") && own.placeholders[0].label == "Armour" && own.placeholders[0].rect[2] == 4.0f32
         assert own.texts.len() == 2 && own.texts[0] == Said { path: own.placeholders[0].path.clone(), label: "Armour", value: .Err("GFX_armour: not installed") } && own.texts[1].path == "a/why"
         assert own.warnings == ["Armour: GFX_armour: not installed"] && own.withheld == [("Speed", "Not recorded: speed")]
-        assert own.regions.len() == 1 && own.regions[0].is_disabled && own.regions[0].hover == .Some(Hover { title: "Armour" })
+        assert own.regions.is_empty()
     }
 }
 
@@ -498,6 +738,11 @@ priv fn pointed_at(host: Host, interface: map.gui.files.Interface, texts: conten
     if pointing.step(host, given, shown, PointerNow { now: SECOND + 1, ..on_picture }) { fail Unshown.Failed("it comes twice") }
     // It stays for a moment after the pointer left.
     if pointing.step(host, given, shown, PointerNow { now: SECOND + 2, ..away }) || pointing.tip_refusal() is .None { fail Unshown.Failed("it goes at once") }
+    // Stand in for a laid out tooltip. The pointer moves over empty space while the last tip is still visible.
+    pointing.refusal = .None
+    pointing.tips.push(Tip { text: pointing.tip_text.clone(), size: [50, 20], wrap: 50.0, layout: map.gui.files.Layout.new() })
+    let moved = PointerNow { now: SECOND + SECOND / 10, at: .Some([80.0, 40.0]), ..away }
+    if !pointing.step(host, given, shown, moved) || pointing.tip_at() != [101.0f32, 64.0f32] { fail Unshown.Failed("the tip stayed at the old point") }
     if !pointing.step(host, given, shown, PointerNow { now: 2 * SECOND, ..away }) || pointing.tip_refusal() is .Some(_) { fail Unshown.Failed("it stays") }
     let on_button = PointerNow { at: .Some([26.0, 1.0]), now: 3 * SECOND, ..away }
     if !pointing.step(host, given, shown, on_button) || pointing.light(3 * SECOND) != .Some(Light { which: 0, is_down: false, seconds: 0.0 }) || pointing.next_change(3 * SECOND) != .Some(0) { fail Unshown.Failed("no light") }
@@ -505,6 +750,22 @@ priv fn pointed_at(host: Host, interface: map.gui.files.Interface, texts: conten
     if !pointing.step(host, given, shown, PointerNow { now: 5 * SECOND, is_down: true, ..on_button }) || pointing.light(5 * SECOND) != .Some(Light { which: 0, is_down: true, seconds: 0.0 }) { fail Unshown.Failed("the button is not down") }
     // The keyboard's region tells what it is without a delay.
     if !pointing.step(host, given, shown, PointerNow { focused: .Some(0), now: 6 * SECOND, ..away }) || pointing.light(6 * SECOND) is .Some(_) || pointing.tip_refusal() is .None { fail Unshown.Failed("the keyboard says nothing") }
+}
+
+test "dragging across a button keeps the original press until release" {
+    let shown = composition_of([
+        Region { path: "one", rect: [0.0, 0.0, 20.0, 10.0], light: .Some(0) }
+        Region { path: "two", rect: [0.0, 10.0, 20.0, 10.0], light: .Some(1) }
+    ])
+    let pointing = Pointing.new()
+    pointing.over = .Some(1)
+    let across = PointerNow { now: 0, at: .Some([1.0, 11.0]), is_down: true, capture: .Region(0), origin: [0.0, 0.0], screen: [800.0, 600.0] }
+    assert pointing.take_light(shown, across)
+    assert pointing.light(0) == .Some(Light { which: 0, is_down: true, seconds: 0.0 })
+    assert pointing.take_light(shown, PointerNow { capture: .Outside, ..across })
+    assert pointing.light(0) is .None
+    assert pointing.take_light(shown, PointerNow { is_down: false, ..across })
+    assert pointing.light(0) == .Some(Light { which: 1, is_down: false, seconds: 0.0 })
 }
 
 test "a light takes the place of the sprites that it lights up, with its clock running" {

@@ -53,6 +53,42 @@ test "text that may mean more than it seems to stays as it is" {
     assert lean("float Unused() { return 1; }\n}\n").contains("Unused")
 }
 
+test "loops of a few known rounds are written out, and no others" {
+    let five = "float a; for (int n=1; n<6; ++n) { a += b[n]; } a = 1;"
+    assert without_computed_places(five) == "float a; {{ a += b[1]; }{ a += b[2]; }{ a += b[3]; }{ a += b[4]; }{ a += b[5]; }} a = 1;"
+    // A condition before the loop holds for every round of it.
+    assert without_computed_places("if (ready) for (int n = 0; n < 4; n++) { a += b[n]; }") == "if (ready) {{ a += b[0]; }{ a += b[1]; }{ a += b[2]; }{ a += b[3]; }}"
+    // Names that only look like that of the round stay.
+    assert without_computed_places("for (int n = 0; n < 4; n++) { an += b[n] * c.n; }").contains("{ an += b[3] * c.n; }")
+    // A loop that is left early, that nobody knows the end of, that is short or long, that steps otherwise, that does something else with its number, whose number lives on, or of which the file has said itself what is to be done.
+    for text in [
+        "for (int n=1; n<3; n++) { a += b[n]; }", "for (int n = 0; n < 4; ++n) { if (a) break; }", "for (int y = 0; y < Size.y; ++y) { a += b[y]; }", "for (int n = 0; n < 64; ++n) { a += b[n]; }", "for (int n = 0; n < 4; n += 2) { a += b[n]; }"
+        "[loop] for (int n = 0; n < 4; ++n) { a += b[n]; }", "for (int n = 0; n < 4; ++n) { a += b[n]; n += 1; }", "for (int n = 0; n < 4; ++n) { a += b[n]; n *= 2; }", "for (int n = 0; n < 4; ++n) { a += n; }", "for (int n = 0; n < 4; ++n) { step(n); }"
+        "for (int n = 0; n < 4; ++n) a += b[n];", "for (int n = 0; n < 4; ++n) { a += b[n]; } a += n;", "float before( int n ) { return n; }"
+    ] { assert without_computed_places(text) == text }
+}
+
+test "the light of the day is chosen on one of two sides, and that of the night looked up" {
+    let signs = "int3 isNegative = (Way < 0.0);\n"
+    assert without_computed_places("${signs}a = DayAmbientColors_[isNegative.x] + NightAmbientColors_[isNegative.y+2] * DayAmbientColors_[isNegative.z+4];") == "${signs}a = (isNegative.x ? DayAmbientColors_[1] : DayAmbientColors_[0]) + NightAmbientColors_[isNegative.y+2] * (isNegative.z ? DayAmbientColors_[5] : DayAmbientColors_[4]);"
+    let other = "#ifdef OTHER\nint3 isNegative = int3(lessThan(Way, vec3(0.0)));\n#else\n$signs#endif\n"
+    assert without_computed_places("${other}a = DayAmbientColors_[isNegative.y+2];") == "${other}a = (isNegative.y ? DayAmbientColors_[3] : DayAmbientColors_[2]);"
+    // Another file may count otherwise, and may change what it has counted.
+    for change in ["isNegative = 3;", "isNegative.y = 2;", "isNegative.y=2;", "isNegative.z += 1;", "isNegative.xy = other;", "isNegative[1] = 2;", "++isNegative.y;", "change(isNegative);"] {
+        let text = "$signs$change a = DayAmbientColors_[isNegative.x];"
+        assert without_computed_places(text) == text
+    }
+    for text in ["int3 isNegative = Other( Way ); a = DayAmbientColors_[isNegative.x];", "a = DayAmbientColors_[isNegative.x];", "${signs}a = DayAmbientColors_[isNegative.x * 2];", "int3 isNegative = (Way < 0.5); a = DayAmbientColors_[isNegative.x];"] { assert without_computed_places(text) == text }
+}
+
+test "snow and mud are laid only where some lies, and only over a stage that lays both, one behind the other" {
+    let (before, snow, mud, behind) = ("float a = 1;\n", "a.rgb = ApplySnow( a, normal );", "a.rgb = GetMudColor( a, normal );", "\nreturn a;")
+    let .Some(made) = weather_where_it_lies("$before$snow\n\t$mud$behind") else { fail content.Failure.invalid("not changed") }
+    assert made.starts_with("$before") && made.ends_with(behind) && std.text.count(made, snow) == 1 && std.text.count(made, mud) == 1
+    assert made.contains("if( bpNear.x > 0.0f ) { $snow } else { normal = normalize( normal.xyz ); vSnowAlpha = 0.0f; }") && made.contains("if( bpNear.y > 0.0f ) { $mud } else { normal = normalize( normal.xyz ); }")
+    for text in ["$before$snow$behind", "$before$mud\n$snow$behind", "$before$snow b = 2; $mud$behind", "$before$snow $snow $mud$behind", "$before$snow\n#ifdef B\n$mud$behind"] { assert weather_where_it_lies(text) is .None }
+}
+
 test "maps give their shaders the game's defines" {
     assert std.text.join(map_defines([5632, 2048], false), "|") == "MAP_SIZE_X 5632.000|MAP_SIZE_Y 2048.000|GRADIENT_BORDERS|MAP_POW2_X 1.000|MAP_POW2_Y 1.000|FOW_POW2_X 1.000|FOW_POW2_Y 1.000"
     assert std.text.join(map_defines([5632, 2048], true), "|") == "MAP_SIZE_X 5632.000|MAP_SIZE_Y 2048.000|GRADIENT_BORDERS|FOW_POW2_X 0.917|FOW_POW2_Y 0.667|MAP_POW2_X 0.688|MAP_POW2_Y 1.000"

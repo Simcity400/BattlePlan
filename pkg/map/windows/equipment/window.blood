@@ -28,8 +28,6 @@ pub fn EquipmentWindow.new() -> EquipmentWindow { EquipmentWindow { form: map.wi
 pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given: EquipmentGiven, mut source: S, mut portraits: Portraits, design: u64, view_: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
     let asked = Edit.read(view_.sub_view)?
     let paid = Edit.read(view_.saved_edit)?
-    let with_teams = needs_teams(asked, paid) || view_.presets.browsing
-    let is_scripted = asked.uses_scripts(with_teams)
     if window.hour.is_empty() || window.number != design || window.hour_at != given.hour {
         window.hour = [Hour.read(given, design)?]
         window.number = design
@@ -41,13 +39,22 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
         window.plain = []
     }
     let site = Site { given, hour: window.hour[0], database: given.database()? }
+    if site.is_licensed() {
+        asked.keep_origin_team()
+        paid.keep_origin_team()
+    }
+    let with_teams = needs_teams(asked, paid) || view_.presets.browsing
+    let is_scripted = asked.uses_scripts(with_teams)
     if window.recorded.is_empty() {
         site.name_ideas(source, mut window.kept)
         window.recorded = [site.recorded(mut window.kept)]
     }
+    let original: view Design = window.recorded[0]
+    asked.keep_changes(site.hour.design, original.niche, original.is_automatic)
+    paid.keep_changes(site.hour.design, original.niche, original.is_automatic)
     let lost: Option<str> = if given.scripts is .Err(why) { .Some(why.to_owned()) } else { .None }
     window.follow_scripts(is_scripted, lost)
-    let edit = Edit { tried: .None, ..asked.clone() }
+    let edit = Edit { tried: .None, tried_team: .None, pointed: .None, ..asked.clone() }
     let is_known = window.plain.len() > 0 && window.plain[0].0 == edit && window.plain[0].1 == with_teams && window.plain[0].2 == view_.unlocked_only && window.plain[0].3.paid == paid
     if !is_known { window.plain = [(edit.clone(), with_teams, view_.unlocked_only, site.edited(window.recorded[0], edit, paid, with_teams, view_.unlocked_only, mut window.kept))] }
     let shown = window.plain[0].3.clone()
@@ -56,8 +63,21 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
         let with_it = site.edited(window.recorded[0], changed, paid, with_teams, view_.unlocked_only, mut window.kept)
         // The picker stays as it is; only what the design comes to is the tried one's.
         shown = Design {
-            compared: [Compared { stats: shown.stats, figures: shown.figures, manpower: shown.manpower }], edit: shown.edit, unchanged_team: shown.unchanged_team, steps: shown.steps, unlocked: shown.unlocked
+            compared: [Compared { stats: shown.stats, figures: shown.figures, manpower: shown.manpower }], edit: shown.edit, unchanged_team: shown.unchanged_team, steps: shown.steps, newer: shown.newer, unlocked: shown.unlocked
             tried: .Some(tried.clone()), ..with_it
+        }
+    } else if asked.tried_team is .Some(id) && edit.menu is .Some(.Teams(_)) {
+        let changed = Edit { team: .Some(id), ..edit.clone() }
+        let with_it = site.edited(window.recorded[0], changed, paid, with_teams, view_.unlocked_only, mut window.kept)
+        shown = Design { compared: [Compared { stats: shown.stats, figures: shown.figures, manpower: shown.manpower }], ..with_it }
+    }
+    shown.pointed = asked.pointed.clone()
+    if shown.edit.copy_number != 0 && site.hour.kind.is_modular() {
+        if site.copy_version(shown.edit.copy_number, mut window.kept) is .Some(version) {
+            shown.suffix = version.clone()
+        } else {
+            shown.suffix = ""
+            shown.warnings.push("The duplicate's version needs the base design and its country at this hour.")
         }
     }
     if edit.comparison is .Some(settings) && site.hour.kind.is_modular() {
@@ -100,6 +120,17 @@ fn EquipmentWindow.follow_scripts(mut window: EquipmentWindow, is_scripted: bool
     window.is_scripted = is_scripted
 }
 
+/// What the companies' conditions lacked: read it and show once more. What was said without it isn't kept.
+pub fn EquipmentWindow.take_missing(mut window: EquipmentWindow) -> script.effects.Missing {
+    let missing = window.kept.lacking.take_missing()
+    if !missing.is_empty() {
+        window.kept.teams = []
+        window.kept.grown = []
+        window.plain = []
+    }
+    missing
+}
+
 /// Names the ideas that give the design a bonus.
 priv fn Site.name_ideas<S: DesignSource>(site: Site, source: S, mut kept_: Kept) {
     let .Some(state) = site.hour.state() else { return }
@@ -115,7 +146,7 @@ priv fn Site.name_ideas<S: DesignSource>(site: Site, source: S, mut kept_: Kept)
         }
     }
 }
-priv fn Site.idea_text<S: DesignSource>(site: Site, source: S, token: str) -> IdeaText fails { content.Refused } {
+fn Site.idea_text<S: DesignSource>(site: Site, source: S, token: str) -> IdeaText fails { content.Refused } {
     let frame = site.given.frame
     let whose = "the idea $token, named for the design's country"
     let links = record.derive.Links.read(frame) catch { record.Invalid { why } => fail refused("$whose, whose links are missing at this hour ($why)") }
@@ -182,8 +213,6 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
         if design.name.is_empty() || design.upgrade_save is .Some(.Ok(.Variant)) { proposed = base.clone() }
         changed_name = if view_.design_name is .Some(own) { own != base } else { proposed != base }
     }
-    let (label, lack) = site.save_label(design, changed_name)
-    if lack is .Some(why) { late.push("save_button: $why") }
     if design.levels is .Unknown { why, .. } && (!kind.is_modular() || !upgrade_places(form, kind).is_empty()) { late.push("Upgrade levels are unknown because VariantUpgrades is unavailable at this hour ($why).") }
     let scenery = Scenery { icon: .None, label: .None, emblem: .None, gallery: Gallery.nothing(), badges, roles: site.roles(design), role_icons }
     if source.refusal() is .Some(why) { late.push(why.clone()) } else {
@@ -196,17 +225,27 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
 
     let edit: view Edit = design.edit
     let is_choosing = view_.presets.kind is .Some(_) || edit.pick is .Some(_) || edit.is_role_list_open || edit.menu is .Some(_) || design.tried is .Some(_)
-    let is_edited = edit.is_changed()
-    if view_.saved_edit is .Some(_) {
-        let own = design.paid.clone()
-        if own.team == design.unchanged_team { own.team = .None }
-        is_edited = own.design_text() != edit.design_text()
-    }
+    let paid = design.paid.clone()
+    if paid.team == design.unchanged_team { paid.team = .None }
+    paid.copy_number = edit.copy_number
+    let is_edited = if view_.saved_edit is .Some(_) { paid.design_text() != edit.design_text() } else { edit.is_changed() }
+    // A module under the pointer counts as fitted for Save, not for Reset.
+    let can_reset = is_edited
+    if design.tried is .Some(own) && own.module != design.module_in(own.slot) { is_edited = true }
     let renamed = if view_.design_name is .Some(name) { if view_.saved_name is .Some(old) { name != old } else { name != proposed } } else { false }
+    // The game uses Rename only while the name is the sole change,
+    // including when the user is naming a duplicate.
+    let rename_only = renamed && !is_edited
+    let (label, lack) = site.save_label(design, if kind.is_modular() { rename_only } else { changed_name })
+    if lack is .Some(why) { late.push("save_button: $why") }
     let empty = if view_.design_name is .Some(name) { game.text.trim(name).is_empty() } else { game.text.trim(proposed).is_empty() }
     let enough = affordable(design.save, held_points)
     let meets_rules = !kind.is_modular() || design.meets_requirements && design.refusal is .None
-    let buttons = map.windows.host.DesignButtons { is_draft: view_.is_draft, is_edited: is_edited || renamed, is_choosing, can_save: meets_rules && !empty && enough == .Some(true) && lack is .None }
+    // Opening a slot or the galleries leaves the designer controls active.
+    let buttons = map.windows.host.DesignButtons {
+        is_draft: view_.is_draft, is_edited: is_edited || renamed, is_choosing: view_.presets.kind is .Some(_)
+        can_save: meets_rules && !empty && enough == .Some(true) && lack is .None
+    }
     if kind.is_modular() {
         let duplicate = if view_.is_draft { "EQUIPMENT_DESIGNER_DUPLICATE_DESC_NEW_DESIGN" } else { "EQUIPMENT_DESIGNER_DUPLICATE_DESC" }
         form.hover("duplicate_button", map.windows.host.Hover { title: text_or_key(texts, duplicate) })
@@ -214,19 +253,26 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
         form.hover("reset_button", map.windows.host.Hover { title: text_or_key(texts, "EQUIPMENT_DESIGNER_RESET_DESC"), later: no_change })
         let shortage: Option<i64> = if enough == .Some(false) && held_points is .Ok(points) { .Some(points) } else { .None }
         let save = save_barriers(texts, empty, buttons.is_edited || buttons.is_draft, shortage, design.invalid)
+        let later: Option<str> = .None
         if save.is_empty() && buttons.can_save && design.save is .Ok(cost) {
-            save = told(texts, "EQUIPMENT_DESIGNER_SAVE_DESC", [("XPICON", .Text(Experience.of(design.categories).icon())), ("XPCOST", .Fixed5(cost))]) ?? ""
+            if !view_.is_draft && !edit.changes_design(paid) {
+                save = text_or_key(texts, "EQUIPMENT_DESIGNER_UPDATE_COSMETIC_DESC")
+            } else {
+                save = told(texts, "EQUIPMENT_DESIGNER_SAVE_DESC", [("XPICON", .Text(Experience.of(design.categories).icon())), ("XPCOST", .Fixed5(cost))]) ?? ""
+                if view_.is_draft { later = written(texts, "EQUIPMENT_DESIGNER_SAVE_DESC_NO_CHANGE_TO_PARENT") }
+                else if design.categories != site.categories_with(paid, design.recorded, site.is_licensed()) { later = written(texts, "EQUIPMENT_DESIGNER_UPDATE_DESC_NEW_ROLE") }
+            }
         }
         if !save.is_empty() {
             let (title, body) = first_line(save)
-            form.hover("save_button", map.windows.host.Hover { title, body: non_empty(.Some(body)) })
+            form.hover("save_button", map.windows.host.Hover { title, body: non_empty(.Some(body)), later })
         }
     }
     let name_field = if kind.is_modular() { "equipments/name" } else { "variant_name" }
 
     form.hide_all(["select_model_button"])
     site.write_renewal(mut form, design)
-    if kind.is_modular() { write_automatic(mut form, texts, design.newer, design.is_automatic) }
+    if kind.is_modular() { write_automatic(mut form, texts, design.newer, recorded.is_automatic, edit) }
     // Disabled buttons have no action label. Read the resolved caption instead of the GUI's placeholders.
     let caption = label ?? text_or_key(texts, "SAVE")
     form.text(given, "save_button", caption)
@@ -236,14 +282,15 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
         .Ok(points) => if told(texts, Experience.of(design.categories).held_key(), [("VALUE", .Int32(std.num.min(points / SCALE, std.i32.MAX.to_i64()).to_i32()))]) is .Some(text) { form.text(given, "experience", text) }
     }
     if kind.is_modular() {
-        site.write_modular(mut form, design, scenery, scale)
+        site.write_modular(mut form, design, scenery, scale, source)
+        site.write_model(mut form, design, scenery.gallery, mut portraits)
         site.write_preset_head(mut form, design, view_, view_.design_name.clone() ?? proposed)
         write_comparison_head(mut form, given, edit, reference)
     } else {
         form.hide("toggle_comparison_button")
         site.write_older(mut form, design, scenery, proposed)
     }
-    buttons.write(mut form)
+    buttons.write(mut form, .Some(can_reset || view_.is_draft))
     if view_.design_name is .Some(name) {
         let caret: Option<u64> = if view_.presets.dialog.is_empty() { view_.name_caret } else { .None }
         form.text(given, name_field, name)
@@ -260,10 +307,9 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
     let told_ = map.windows.host.Told { title: .Some(title), back }
     buttons.name_field(mut form, given, name_field, view_.design_name.clone() ?? proposed)
     show_badges(mut form, given, kind, scenery.badges, mut portraits)
-    if site.write_teams(mut form, design) { return form.tell(told_) }
+    if site.write_teams(mut form, original, view_.screen_origin) { return form.tell(told_) }
     if kind.is_modular() {
         site.write_gallery(mut form, design, scenery.gallery, mut portraits)
-        site.write_model(mut form, design, scenery.gallery, mut portraits)
         if view_.presets.kind is .Some(_) {
             site.write_presets(mut form, design, view_, mut portraits, mut source, recorded, mut kept_)
             told_.back = .Some(preset_act(.Back))
@@ -319,6 +365,28 @@ fn Speaker.design_name(speaker: Speaker, key: str, name: str, suffix: str, shows
     title
 }
 fn Site.display_name(site: Site, design: Design) -> str { site.speaker().design_name(design.key, design.name, "", false) }
+/// The game numbers a new design from the maximum on the base variant.
+/// Use the creator's tag, even when the equipment has a foreign origin.
+priv fn Site.copy_version(site: Site, number: u64, mut kept_: Kept) -> Option<str> {
+    let root = site.root_of(site.hour.design.id, mut kept_, site.is_licensed())?
+    let base = kept_.variant(site, root)?
+    let .Value(state) = base.design else { return .None }
+    let tag = tag_at(site.given.frame, site.given.lists.countries, site.hour.slot?)
+    if tag.is_empty() { return .None }
+    let version = state.max_version.wrapping_add((number & 255).to_u8())
+    version_text(site.given.given.texts, tag, site.hour.kind, version)
+}
+/// The game reserves the first number for a bare chassis or hull. A
+/// family-specific entry can be empty, in which case the suffix is empty.
+fn version_text(texts: content.texts.localisation.Localisation, tag: str, kind: Kind, version: u8) -> Option<str> {
+    let family = match kind { .Ship => "SHIP", .Tank => "TANK", .Plane => "PLANE", _ => return .None }
+    let at = if version == 0 { 0 } else { version.to_i32() - 1 }
+    let own = tagged(tag, "EQUIPMENT_VERSION")
+    for key in ["${own}_${at}_$family", "${own}_$at", own.clone(), "EQUIPMENT_VERSION_${at}_$family", "EQUIPMENT_VERSION"] {
+        if texts.defines(key) { return told(texts, key, [("VERSION", .Int32(at))]) }
+    }
+    .None
+}
 priv fn Site.shown_suffix(site: Site, design: Design) -> str { if design.suffix.is_empty() { "" } else { text_of(site.given.given.texts, design.suffix) } }
 fn Site.full_title(site: Site, design: Design) -> str { site.speaker().design_name(design.key, design.name, design.suffix, design.shows_version) }
 
@@ -360,6 +428,7 @@ priv fn Site.save_label(site: Site, design: Design, changed_name: bool) -> (Opti
     let lack: Option<str> = if design.save is .Err(why) { .Some(why.clone()) } else { .None }
     match design.upgrade_save {
         .None => {
+            if changed_name { return (.Some(text_or_key(texts, "DIVISION_DESIGNER_RENAME")), lack) }
             let shown: Option<str> = if texts.defines("EQUIPMENT_DESIGNER_SAVE") { told(texts, "EQUIPMENT_DESIGNER_SAVE", [("XPICON", .Text(kind.icon())), ("XPCOST", price)]) } else { .None }
             (.Some(shown ?? "EQUIPMENT_DESIGNER_SAVE"), lack)
         }
@@ -396,7 +465,7 @@ priv fn upgrade_places(form: map.windows.host.Form, kind: Kind) -> Vec<u64> {
 
 /// The running game can generate a design and refresh it after research. In a
 /// replay these buttons still take the press and show the game's explanations.
-fn write_automatic(mut form: map.windows.host.Form, texts: content.texts.localisation.Localisation, newer: Option<Result<bool, str>>, automatic: Option<bool>) {
+fn write_automatic(mut form: map.windows.host.Form, texts: content.texts.localisation.Localisation, newer: Option<Result<bool, str>>, recorded: Option<bool>, edit: Edit) {
     let (title, body) = first_line(text_or_key(texts, "EQUIPMENT_DESIGNER_AUTO_BUTTON_DESC"))
     let actions: Vec<str> = []
     for key in ["EQUIPMENT_DESIGNER_AUTO_BUTTON_ACTION_TO_ADJUST", "EQUIPMENT_DESIGNER_AUTO_BUTTON_ACTION_TO_REPLACE"] {
@@ -420,9 +489,13 @@ fn write_automatic(mut form: map.windows.host.Form, texts: content.texts.localis
     })
 
     let checkbox = "auto_upgraded_checkbox_button"
-    let .Some(is_on) = automatic else { return form.hide(checkbox) }
+    let .Some(initial) = recorded else { return form.hide(checkbox) }
+    let is_on = edit.is_automatic ?? initial
     form.frame(checkbox, if is_on { 2 } else { 1 })
-    form.press(checkbox, map.windows.host.Press { act: .Order })
+    // The game compares the checkbox with the original variant. It is
+    // part of this design, separate from the two orders above.
+    let changed = Edit { is_automatic: .Some(!is_on), ..edit.clone() }
+    form.press(checkbox, map.windows.host.Press { act: .Show(changed.text()) })
     let (label, explanation) = first_line(text_or_key(texts, "EQUIPMENT_DESIGNER_AUTO_UPGRADED_CHECKBOX_BUTTON_DESC"))
     form.hover(checkbox, map.windows.host.Hover { title: label, body: non_empty(.Some(explanation)) })
 }
@@ -438,23 +511,32 @@ priv fn Site.write_renewal(site: Site, mut form: map.windows.host.Form, design: 
         .Ok(.None) => .Some(text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_NO_UPGRADE_ALREADY_ASSIGNED_MIO"))
         .Err(_) => .None
     }
-    if !(design.renewable is .Ok(.Some(_))) { form.change(path) { mut own => own.enabled = .Some(false) } }
+    if site.is_licensed() || !(design.renewable is .Ok(.Some(_))) { form.change(path) { mut own => own.enabled = .Some(false) } }
     form.hover(path, map.windows.host.Hover { title: text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_HEADER"), body, later: written(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_DELAYED"), missing: if design.renewable is .Err(why) { [why.clone()] } else { [] } })
 }
 fn renewal_path(kind: Kind) -> str { if kind.is_modular() { "upgrade_assigned_industrial_org" } else { "change_design_team/upgrade_assigned_industrial_org" } }
 
-/// The game's tooltip for an upgrade `+` or `-` button.
-fn upgrade_hover(texts: content.texts.localisation.Localisation, tag: str, key: str, label: str, is_up: bool, why: Option<str>) -> map.windows.host.Hover {
+/// The older windows show a description on the name, level and both buttons.
+priv fn upgrade_description(texts: content.texts.localisation.Localisation, tag: str, key: str, label: str) -> map.windows.host.Hover {
     let title = told(texts, "HEADER", [("KEY", .Text(label.clone()))]) ?? coloured("H", label)
     let later: Option<str> = if own_text(texts, tag, "${key}_desc") is .Some(own) { .Some(own) } else { written(texts, "${key}_desc") }
-    if why is .Some(lack) { return map.windows.host.Hover { title, body: .Some(lack.clone()), later } }
+    map.windows.host.Hover { title, later }
+}
+fn upgrade_clicks(texts: content.texts.localisation.Localisation, is_up: bool) -> Vec<str> {
     let prefix = if is_up { "VALUE_CLICK_ADD" } else { "VALUE_CLICK_SUB" }
     let lines: Vec<str> = []
     for (at, amount) in [(1i32, 1i32), (2, 5), (3, 10)] {
         if module_text(texts, "${prefix}_$at", [("NUM", .Int32(amount))]) is .Some(line) { lines.push(line) }
     }
-    let body: Option<str> = if lines.is_empty() { .None } else { .Some("\n${std.text.join(lines, "\n")}") }
-    map.windows.host.Hover { title, body, later }
+    lines
+}
+/// Classic buttons give the click directions even at a limit.
+fn upgrade_hover(texts: content.texts.localisation.Localisation, tag: str, key: str, label: str, is_up: bool, tank: Option<UpgradeHints>) -> map.windows.host.Hover {
+    if tank is .Some(hints) { return if is_up { hints.up.clone() } else { hints.down.clone() } }
+    let hover = upgrade_description(texts, tag, key, label)
+    let lines = upgrade_clicks(texts, is_up)
+    if !lines.is_empty() { hover.body = .Some("\n${std.text.join(lines, "\n")}") }
+    hover
 }
 /// The buttons beside a level. Without `step` neither leads anywhere.
 fn write_steps(mut form: map.windows.host.Form, texts: content.texts.localisation.Localisation, tag: str, container: str, key: str, label: str, step: Option<Step>) {
@@ -462,10 +544,11 @@ fn write_steps(mut form: map.windows.host.Form, texts: content.texts.localisatio
         for (name, is_up) in [(down.clone(), false), (up.clone(), true)] {
             let path = "$container/$name"
             if form.element(path) is .None { continue }
-            let (leads, why): (Option<map.windows.host.Press>, Option<str>) = (.None, .None)
-            if step is .Some(own) { if is_up { match own.up { .Ok(to) => { leads = .Some(to.clone()) }, .Err(lack) => { why = .Some(lack.clone()) } } } else { leads = own.down.clone() } }
+            let leads: Option<map.windows.host.Press> = .None
+            if step is .Some(own) { leads = if is_up { own.up.clone().ok() } else { own.down.clone() } }
             if leads is .Some(to) { form.press(path, to) } else { form.change(path) { mut own => own.enabled = .Some(false) } }
-            form.hover(path, upgrade_hover(texts, tag, key, label, is_up, why))
+            let tank: Option<UpgradeHints> = if step is .Some(own) { own.tank.clone() } else { .None }
+            form.hover(path, upgrade_hover(texts, tag, key, label, is_up, tank))
         }
     }
 }
@@ -490,23 +573,64 @@ priv fn Site.write_level(site: Site, mut form: map.windows.host.Form, container:
     let label = own_text(texts, site.hour.tag, key) ?? text_or_key(texts, key)
     write_steps(mut form, texts, site.hour.tag, container, key, label, step)
     form.text(given, "$container/$name_at", label)
+    let hover = if step is .Some(own) && own.tank is .Some(hints) { hints.level.clone() } else { upgrade_description(texts, site.hour.tag, key, label) }
+    form.hover("$container/$name_at", hover.clone())
+    form.hover("$container/level", hover)
     if level is .Some(own) { form.text(given, "$container/level", "$own") } else {
         form.text(given, "$container/level", BLANK)
-        form.hover("$container/level", map.windows.host.Hover { title: label, missing: [why] })
+        form.warn(why)
     }
 }
 
-/// The hover of the company, or none if the design has none.
-priv fn Site.company_hover(site: Site, company: Company, is_drawn: bool) -> Option<map.windows.host.Hover> {
+/// The game separates the instructions from the company's current offer.
+fn Speaker.team_tip(speaker: Speaker, key: str, name: str, stats: [(u64, i64)], progress: Option<Result<(i32, i64), str>>, availability: Result<Option<str>, str>, instructions: str) -> map.windows.host.Hover {
+    let texts = speaker.texts
+    let title = said(texts, "INDUSTRIAL_ORGANIZATION_TOOLTIP_NAME", [("NAME", .Text(name.clone()))])
+    let lines: Vec<str> = []
+    let missing: Vec<str> = []
+    if progress is .Some(own) { match own {
+        .Ok((size, part)) => lines.push(said(texts, "INDUSTRIAL_ORGANIZATION_TOOLTIP_SIZE", [("SIZE", .Int32(size)), ("PERCENT", .Fixed5(part))]))
+        .Err(why) => missing.push(why.clone())
+    } }
+    match availability {
+        .Ok(.Some(text)) => {
+            if !lines.is_empty() { lines.push("") }
+            lines.push(text.clone())
+        }
+        .Ok(.None) => ()
+        .Err(why) => missing.push(why.clone())
+    }
+    if !stats.is_empty() {
+        if !lines.is_empty() { lines.push("") }
+        lines.push(said(texts, "INDUSTRIAL_ORGANIZATION_TOOLTIP_EQUIPMENT_WILL_GET", [("EQUIPMENT", .Text(speaker.equipment_name(key)))]))
+        for (index, value) in stats {
+            let .Some((_, label, positive)) = stat_row(speaker.words, index) else {
+                missing.push("Unknown equipment stat $index")
+                continue
+            }
+            let own = "${label}_MOD_DIFF"
+            let diff = if texts.get(own) is .Some(_) { own } else if positive { "STAT_MODIFIER_DIFF" } else { "STAT_MODIFIER_DIFF_NEG" }
+            lines.push("${text_or_key(texts, label)}${said(texts, diff, [("VALUE", .Fixed5(value))])}")
+        }
+    }
+    lines.push("")
+    lines.push(instructions.clone())
+    map.windows.host.Hover { title, body: .Some(std.text.join(lines, "\n")), missing }
+}
+
+priv fn Site.company_hover(site: Site, design: Design) -> map.windows.host.Hover {
     let texts = site.given.given.texts
-    let what = text_or_key(texts, "INDUSTRIAL_ORG_LIST_WINDOW_TITLE")
-    match company {
-        .None => .None
-        .Known(look) => .Some(map.windows.host.Hover { title: text_or_key(texts, look.name), body: .Some(if is_drawn { what } else { "$what (emblem art missing in loaded interface registry)" }), detail: traits_line(look.traits) })
-        .Unknown { id, traits, why } => .Some(map.windows.host.Hover { title: "$BLANK (MIO #$id)", detail: traits_line(traits), missing: [why.clone()] })
+    let actions = if site.is_licensed() { text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_IS_LICENSED") }
+        else if design.company is .Known(_) { "${text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_CLICK_TO_CHANGE")}\n${text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_RIGHT_CLICK_TO_UNASSIGN")}" }
+        else if design.no_eligible_team { text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_NO_RELEVANT_ORGANISATION") }
+        else { text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_CLICK_TO_ASSIGN") }
+    match design.company {
+        .None => map.windows.host.Hover { title: text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_HEADER"), body: .Some("\n$actions") }
+        .Known(look) => site.speaker().team_tip(design.key, text_or_key(texts, look.name), design.offer, design.progress, design.availability, actions)
+        .Unknown { why } => map.windows.host.Hover { title: "", missing: [why.clone()] }
     }
 }
-priv fn traits_line(traits: Option<i32>) -> Option<str> { if traits is .Some(count) { .Some("$count applied MIO traits") } else { .None } }
+fn Site.is_licensed(site: Site) -> bool { has_origin(site.hour.design.origin_link) }
 
 /// The window of an older designer, but for what lies in it.
 priv fn Site.write_older(site: Site, mut form: map.windows.host.Form, design: Design, scenery: Scenery, name: str) {
@@ -515,11 +639,11 @@ priv fn Site.write_older(site: Site, mut form: map.windows.host.Form, design: De
     form.text(given, "variant_name", name)
     let roster = "change_design_team/open_roster"
     if design.company is .None {
-        if design.teams is .None { form.hide("change_design_team") }
+        if design.teams is .None { form.hide("change_design_team") } else { form.hover(roster, site.company_hover(design)) }
         return
     }
     if design.company is .Unknown { .. } { form.sprite(given, roster, "GFX_idea_unknown") } else if scenery.emblem is .Some(sprite) { form.sprite(given, roster, sprite) }
-    if site.company_hover(design.company, scenery.emblem is .Some(_)) is .Some(hover) { form.hover(roster, hover) }
+    form.hover(roster, site.company_hover(design))
 }
 /// The older designers' own view with its levels, and the list of what they change.
 priv fn Site.write_raised(site: Site, mut form: map.windows.host.Form, design: Design, scenery: Scenery, scale: Option<Result<ShipScale, str>>) needs { sys.maths.C, sys.maths.C64 } {
@@ -549,36 +673,40 @@ priv fn level_called(levels: Levels, name: str) -> Option<u64> {
 }
 
 /// The window of a designer with modules, but for what lies in it.
-priv fn Site.write_modular(site: Site, mut form: map.windows.host.Form, design: Design, scenery: Scenery, scale: Option<Result<ShipScale, str>>) {
+priv fn Site.write_modular<S: DesignSource>(site: Site, mut form: map.windows.host.Form, design: Design, scenery: Scenery, scale: Option<Result<ShipScale, str>>, source: S) {
     let (given, texts, kind) = (site.given.given, site.given.given.texts, site.hour.kind)
     site.write_picker_head(mut form, design)
-    form.hide("select_model")
     form.text(given, "designer_title", text_or_key(texts, kind.title_key()))
     let missing: Vec<str> = []
-    let resources: Vec<str> = []
-    if design.resources is .Some(needs) { resources = site.resource_lines(needs, mut missing) }
-    else { missing.push(site.hour.no_state() ?? NOT_RECORDED) }
-    form.text(given, "production_resources", std.text.join(resources, " "))
+    let (strip, resources): (Vec<str>, Vec<str>) = ([], [])
+    if design.resources is .Some(own) {
+        let needs = site.shown_needs(design, own, mut missing)
+        resources = site.resource_lines(needs, { amount => fixed5(amount, 0) }, mut missing)
+        let told: Vec<str> = []
+        let is_short = resources.len() < 3
+        strip = site.resource_lines(needs, { amount => if is_short { game.values.fixed5.format_fixed5(amount, true, 5) } else { "" } }, mut told)
+    } else { missing.push(site.hour.no_state() ?? NOT_RECORDED) }
+    form.text(given, "production_resources", std.text.join(strip, " "))
     form.hover("production_resources", map.windows.host.Hover {
         title: text_or_key(texts, "EQUIPMENT_DESIGNER_PRODUCTION_RESOURCE_DESC")
-        body: non_empty(.Some(std.text.join(resources, "\n"))), missing
+        // An inline icon consumes its terminator. Keep the following line break.
+        body: non_empty(.Some(std.text.join(resources, " \n"))), missing
     })
     form.text(given, "production_value", site.cost_text(design.build_cost))
-    if design.build_cost is .Some(_) { form.hover("production_value", site.cost_hover(design, scale)) } else {
+    if design.build_cost is .Some(_) { form.hover("production_value", site.cost_hover(design, scale, source)) } else {
         form.hover("production_value", map.windows.host.Hover { title: game.text.trim(without_last_colons(text_or_key(texts, "STAT_COMMON_BUILD_COST_IC"))).to_owned(), missing: [design.stats.gap.clone()] })
     }
     if design.conversion is .Some(cost) {
         let is_ship = kind == .Ship
-        let label = told(texts, if is_ship { "DIVISION_REFIT_COST_NAVAL" } else { "DIVISION_REFIT_COST_LAND" }, [("VALUE", .Fixed5(cost.0))]) ?? fixed5(cost.0, if is_ship { 0 } else { 2 })
+        let label = told(texts, if is_ship { "DIVISION_REFIT_COST_NAVAL" } else { "DIVISION_REFIT_COST_LAND" }, [("VALUE", .Fixed5(cost.cost))]) ?? fixed5(cost.cost, if is_ship { 0 } else { 2 })
         form.text(given, "refit_cost", label)
-        form.hover("refit_cost", map.windows.host.Hover { title: label, body: .Some("From ${text_or_key(texts, cost.1)}") })
+        form.hover("refit_cost", site.refit_hover(design, cost))
     } else { form.hide("refit_cost") }
     form.text(given, "equipments/name", site.display_name(design))
     form.hide("equipments/name_reset")
-    form.text(given, "position_version", site.shown_suffix(design))
+    if design.shows_version { form.text(given, "position_version", site.shown_suffix(design)) }
+    else { form.hide("position_version") }
     form.frame("dynamic_version_checkbox_button", if design.shows_version { 2 } else { 1 })
-    let has_suffix = !design.suffix.is_empty()
-    form.change("dynamic_version_checkbox_button") { mut own => own.enabled = .Some(has_suffix) }
     form.icon(given, "icon_selection_container/btn_equipment_icon", scenery.icon)
     if design.niche is .Some(frame) { form.frame("niche_button", frame) } else { form.hide("niche_button") }
     site.write_company(mut form, design, scenery)
@@ -588,11 +716,18 @@ priv fn Site.write_modular(site: Site, mut form: map.windows.host.Form, design: 
         _ => site.write_plane(mut form, design)
     }
     for at in upgrade_places(form, kind) { site.write_level(mut form, "equipment_modules/equipment_upgrade_$at", "name", design, .Some(at)) }
-    let menu = design.edit.menu
-    for (which, panel) in [(Menu.Models, MODELS), (Menu.Pictures, PICTURES), (Menu.Niches, NICHES)] { if menu != .Some(which) { form.hide(panel) } }
-    if menu == .Some(.Models) || menu == .Some(.Pictures) { for name in ["toggle_model_selector_button", "border_container", "select3d_button", "equipment_select_model/3d_view"] { form.hide(name) } }
-    if menu == .Some(.Models) { form.frame("$MODELS/best_match_window/best_match_button", if (design.edit.model ?? scenery.gallery.explicit).is_empty() { 2 } else { 1 }) }
+    gallery_panels(mut form, kind, design.edit.menu)
+    if design.edit.menu == .Some(.Models) { form.frame("$MODELS/best_match_window/best_match_button", if (design.edit.model ?? scenery.gallery.explicit).is_empty() { 2 } else { 1 }) }
 }
+fn gallery_panels(mut form: map.windows.host.Form, kind: Kind, menu: Option<Menu>) {
+    for (which, panel) in [(Menu.Models, MODELS), (Menu.Pictures, PICTURES), (Menu.Niches, NICHES)] { if menu != .Some(which) { form.hide(panel) } }
+    if !(menu is .Some(.Models) | .Some(.Pictures)) { return }
+    // The gallery itself also has a border_container for the large portrait.
+    if kind != .Ship {
+        for name in ["toggle_model_selector_button", "border_container", "select3d_button"] { form.hide(name) }
+    }
+}
+
 fn without_last_colons(text: str) -> str {
     let bytes: [u8] = text
     let end = bytes.len()
@@ -603,51 +738,55 @@ fn without_last_colons(text: str) -> str {
 priv fn Site.write_company(site: Site, mut form: map.windows.host.Form, design: Design, scenery: Scenery) {
     let given = site.given.given
     let (button, picture) = ("design_team_button", "design_company_icon")
-    if site.company_hover(design.company, true) is .Some(hover) {
+    if !(design.company is .None) {
         let is_unknown = design.company is .Unknown { .. }
         let has_button = form.element(button) is .Some(_)
         let place = if has_button { button } else { picture }
         if is_unknown { form.sprite(given, place, "GFX_idea_unknown") } else if scenery.emblem is .Some(sprite) { form.sprite(given, place, sprite) }
         if is_unknown && has_button { form.change(button) { mut own => own.enabled = .Some(false) } }
-        form.hover(place, hover)
+        form.hover(place, site.company_hover(design))
         if has_button { form.hide(picture) }
         return
     }
     form.hide(picture)
-    if design.teams is .None { form.hide(button) }
+    if design.teams is .None { form.hide(button) } else { form.hover(button, site.company_hover(design)) }
 }
 priv fn no_theme(texts: content.texts.localisation.Localisation) -> str { written(texts, "NONE") ?? text_or_key(texts, "MODULE_NONE_FIXED") }
+/// The game writes the present choice of a list in yellow.
+priv fn chosen_name(name: str, is_chosen: bool) -> str { if is_chosen { coloured("H", name) } else { name.clone() } }
 priv fn Site.ship_groups(site: Site, mut form: map.windows.host.Form, design: Design, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
     let given = site.given.given
     let closed = design.edit.with_menu(.None)
     form.press("equipment_names/expand_button", map.windows.host.Press { act: .Show(closed.text()) })
     let choices: Vec<Choice> = []
     let none = Edit { ship_group: if design.names_group is .None { .None } else { .Some("") }, ..closed.clone() }
-    choices.push(Choice { name: no_theme(given.texts), does: .Press(.Show(none.text())) })
+    let selected = design.edit.ship_group.clone() ?? (design.names_group.clone() ?? "")
+    choices.push(Choice { name: chosen_name(no_theme(given.texts), selected.is_empty()), does: .Press(.Show(none.text())) })
+    let groups: Vec<map.windows.host.NameGroupChoice> = []
     let e = script.triggers.Evaluator.new()
     let missing: Option<str> = .None
-    for group in site.given.files.ship_groups {
+    for at in 0..site.given.files.ship_groups.len() {
+        let group: view ShipGroup = site.given.files.ship_groups[at]
         if !group.matches(site.hour.tag, site.hour.archetype, design.key) { continue }
-        if !group.condition.is_empty() {
-            let .Some(country) = site.hour.slot else {
-                missing = .Some("The country of this design is missing.")
-                continue
-            }
-            let .Ok(scripts) = site.given.scripts else {
-                missing = .Some("The rules for ship names are unavailable at this hour.")
-                continue
-            }
-            let scope = script.triggers.Scopes.of(.Country(country))
-            match (try e.evaluate(scripts.given, group.condition, scope).decided()) {
-                .Ok(holds) => if !holds { continue }
-                .Err(why) => {
-                    form.warn("Ship names ${group.key}: ${why.message}")
-                    continue
+        // One that is closed stays among them: the game puts the last of all into the place of each that it takes out.
+        let is_open = group.condition.is_empty()
+        if !is_open {
+            if site.hour.slot is .None { missing = .Some("The country of this design is missing.") }
+            else if site.given.scripts is .Err(_) { missing = .Some("The rules for ship names are unavailable at this hour.") }
+            if site.hour.slot is .Some(country) && site.given.scripts is .Ok(scripts) {
+                let scope = script.triggers.Scopes.of(.Country(country))
+                match (try e.evaluate(scripts.given, group.condition, scope).decided()) {
+                    .Ok(holds) => { is_open = holds }
+                    .Err(why) => form.warn("Ship names ${group.key}: ${why.message}")
                 }
             }
         }
+        groups.push(map.windows.host.NameGroupChoice.of(group.key, group.condition, at, is_open))
+    }
+    for at in map.windows.host.available_name_groups(mut groups) {
+        let group: view ShipGroup = site.given.files.ship_groups[at]
         let chosen = Edit { ship_group: group.choice(design.names_group), ..closed.clone() }
-        choices.push(Choice { name: text_or_key(given.texts, group.title), does: .Press(.Show(chosen.text())) })
+        choices.push(Choice { name: chosen_name(text_or_key(given.texts, group.title), content.parser.same_word(selected, group.key)), does: .Press(.Show(chosen.text())) })
     }
     if missing is .Some(why) { form.warn(why) }
     show_drop_down(mut form, given, "equipment_names", "names_grid", "equipment_designer_name_group_entry", choices, mut portraits) { at, mut row =>
@@ -685,14 +824,22 @@ priv fn Site.write_ship(site: Site, mut form: map.windows.host.Form, design: Des
     form.frame("ship_category_icon", if capital { 2 } else if screen { 1 } else { 3 })
     form.hover("ship_category_icon", map.windows.host.Hover { title, later: body })
     let .Some(sea) = design.naval else { return }
+    let (title, body) = first_line(text_or_key(texts, "NAVAL_DOMINANCE_EXPLANATION"))
+    form.hover("info/ship_designer_naval_dominance_name", map.windows.host.Hover { title, body: non_empty(.Some(body)) })
     let field = "info/ship_designer_naval_dominance_value"
-    match sea.dominance {
-        .Ok(value) => form.text(given, field, told(texts, "SHIP_DESIGNER_NAVAL_DOMINANCE_VALUE", [("VALUE", .Fixed5(value))]) ?? fixed5(value, 0))
+    let hover = match sea.dominance {
+        .Ok(own) => {
+            let value = own.total()
+            form.text(given, field, told(texts, "SHIP_DESIGNER_NAVAL_DOMINANCE_VALUE", [("VALUE", .Fixed5(value))]) ?? fixed5(value, 0))
+            own.hover(texts, site.speaker().equipment_name(design.key))
+        }
         .Err(why) => {
             form.text(given, field, BLANK)
-            form.hover(field, map.windows.host.Hover { title: text_or_key(texts, "SHIP_DESIGNER_NAVAL_DOMINANCE_NAME"), missing: [why.clone()] })
+            map.windows.host.Hover { title: text_or_key(texts, "SHIP_DESIGNER_NAVAL_DOMINANCE_NAME"), missing: [why.clone()] }
         }
     }
+    form.hover("info/ship_designer_naval_dominance_icon", hover.clone())
+    form.hover(field, hover)
 }
 priv fn Site.write_tank(site: Site, mut form: map.windows.host.Form, design: Design) {
     let (given, texts) = (site.given.given, site.given.given.texts)
@@ -765,22 +912,21 @@ priv fn Site.write_drawing(site: Site, mut form: map.windows.host.Form, design: 
             if !slot.is_container { continue }
             let parts: Vec<str> = [part.name.clone() for part in children_in(drawing, "module_slots/${slot.name}") if part.is_container]
             let fitted: Option<Fitted> = if design.modules is .Known { slots, .. } { slots.get_cloned(slot.name) } else { .None }
-            let shown = parts_of_drawing(parts, slot.name, fitted)
-            for part in parts { if !shown.contains(part) { drawing.hide("module_slots/${slot.name}/$part") } }
+            let shown: [Option<str>; 2] = [part_of_drawing(parts, slot.name, fitted, ""), if design.pointed == .Some(slot.name.clone()) { part_of_drawing(parts, slot.name, fitted, LIT) } else { .None }]
+            for part in parts { if shown[0] != .Some(part.clone()) && shown[1] != .Some(part.clone()) { drawing.hide("module_slots/${slot.name}/$part") } }
         }
     }
 }
-/// The parts that are drawn for a module: those called after it, its category or its group; if there are none, the one called after the slot.
-fn parts_of_drawing(parts: [str], slot: str, fitted: Option<Fitted>) -> Vec<str> {
-    let out: Vec<str> = []
-    if fitted is .Some(.Module { name, category, gui_category }) {
-        for part in parts {
-            if part.ends_with("@highlight") { continue }
-            if !gui_category.is_empty() && std.text.eq_ignore_ascii_case(part, gui_category) || !category.is_empty() && std.text.eq_ignore_ascii_case(part, category) || std.text.eq_ignore_ascii_case(part, name) { out.push(part.clone()) }
-        }
-        if out.is_empty() { for part in parts { if !part.ends_with("@highlight") && std.text.eq_ignore_ascii_case(part, slot) { out.push(part.clone()) } } }
+/// What the name of a part that lights up under the pointer ends with.
+priv const LIT: str = "@highlight"
+/// The part that is drawn for a module: the first that is called after it, its group, its category or the slot. An empty slot has none.
+fn part_of_drawing(parts: [str], slot: str, fitted: Option<Fitted>, ending: str) -> Option<str> {
+    let .Some(.Module { name, category, gui_category }) = fitted else { return .None }
+    for word in [name.clone(), gui_category.clone(), category.clone(), slot.clone()] {
+        if word.is_empty() { continue }
+        if std.slice.find_index(parts, { part => std.text.eq_ignore_ascii_case(part, "$word$ending") }) is .Some(at) { return .Some(parts[at].clone()) }
     }
-    out
+    .None
 }
 
 /// The slots at the places that the window has for them. Those that the equipment lacks are locked.
@@ -831,6 +977,7 @@ priv fn Site.write_slots(site: Site, mut form: map.windows.host.Form, design: De
             entry.sprite(given, "btn_module_slot", sprite)
             entry.hover("btn_module_slot", hover.clone())
             if leads is .Some(view_) { entry.press("btn_module_slot", map.windows.host.Press { act: .Show(view_.clone()) }) }
+            if slot is .Some(at) { entry.preview("btn_module_slot", Edit { pointed: .Some(design.slots[at].0.clone()), ..design.edit.clone() }.text()) }
         }
     }
 }
@@ -844,7 +991,7 @@ priv fn Site.slot_look(site: Site, design: Design, at: u64) -> (str, map.windows
         .Known { slots, unplaced } => match slots.get_cloned(slot) {
             .Some(.Module { name, .. }) => return (module_sprite(given, site.database, name), site.slot_hover(slot, .Some(name)), .Some(design.edit.opening(slot).text()))
             .Some(.Unknown(reason)) => { why = reason }
-            .None => if unplaced is .Some(reason) { why = reason.clone() } else { return (empty_sprite(given, slot, gfx), site.slot_hover(slot, .None), .Some(design.edit.opening(slot).text())) }
+            .None => if unplaced is .Some(reason) { why = reason.clone() } else { return (empty_sprite(given, slot), site.slot_hover(slot, .None), .Some(design.edit.opening(slot).text())) }
         }
     }
     ("GFX_EMI_unknown", map.windows.host.Hover { title: text_or_key(given.texts, slot), missing: [why] }, .None)
@@ -896,6 +1043,12 @@ fn Site.write_grid(site: Site, mut form: map.windows.host.Form, design: Design, 
             missing.push("Missing localisation key '${line.label}'.")
         }
         let parts = if line.stat is .Some(index) { site.breakdown(design, index, true, scale, mut warnings) } else { "" }
+        if line.label == "STAT_NAVY_HIT_PROFILE" && line.raw is .Some(profile) {
+            match (try site.hit_chances(design, profile)) {
+                .Ok(chances) => { parts = chances }
+                .Err(why) => missing.push(why.why.clone())
+            }
+        }
         if line.change is .Some(change) {
             ensure_line_ends(mut parts, 2)
             parts.push(change)
@@ -914,7 +1067,12 @@ fn Site.write_grid(site: Site, mut form: map.windows.host.Form, design: Design, 
     form.rows(given, path, asks) { at, mut own =>
         own.text(given, "label", labels[at])
         own.text(given, "count", lines[at].value ?? BLANK)
-        for target in ["", "label", "count"] { own.hover(target, hovers[at].clone()) }
+        own.hover("label", hovers[at].clone())
+        // The game explains the name alone (run13, run25). The older windows' entries are explained all over.
+        if template != STAT_ENTRY {
+            own.hover("", hovers[at].clone())
+            own.hover("count", hovers[at].clone())
+        }
     }
 }
 /// A side of a grid's slot in pixels.
@@ -929,17 +1087,16 @@ priv const TEAM_LIST: str = "industrial_organisation_list_window"
 priv const TEAM_ENTRY: str = "industrial_organisation_list_item"
 priv const NO_TEAM_ENTRY: str = "industrial_organisation_empty_list_item"
 /// The list of companies over the window, or the buttons that lead to it. True while the list is open: then nothing else lies in the window.
-priv fn Site.write_teams(site: Site, mut form: map.windows.host.Form, design: Design) -> bool needs { sys.maths.C, sys.maths.C64 } {
+priv fn Site.write_teams(site: Site, mut form: map.windows.host.Form, design: Design, screen_origin: Option<[i32; 2]>) -> bool needs { sys.maths.C, sys.maths.C64 } {
     let (given, texts) = (site.given.given, site.given.given.texts)
     let edit = design.edit.clone()
-    let teams: Vec<Team> = if design.teams is .Some(all) { all.clone() } else { return false }
+    let teams: [Team] = if design.teams is .Some(all) { all.view_of() } else { return false }
     let order: Option<TeamOrder> = if edit.menu is .Some(.Teams(own)) { .Some(own) } else { .None }
     if order is .None {
         if edit.menu is .None && edit.pick is .None && !edit.is_role_list_open {
             let button = if site.hour.kind.is_modular() { "design_team_button" } else { "change_design_team/open_roster" }
-            if design.no_eligible_team {
+            if design.no_eligible_team || site.is_licensed() || design.company is .Unknown { .. } {
                 form.change(button) { mut own => own.enabled = .Some(false) }
-                form.hover(button, map.windows.host.Hover { title: text_or_key(texts, "INDUSTRIAL_ORG_LIST_WINDOW_TITLE"), body: .Some(text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_NO_RELEVANT_ORGANISATION")) })
                 return false
             }
             let press = map.windows.host.Press { act: .Show(edit.with_menu(.Some(.Teams(.Recorded))).text()) }
@@ -956,70 +1113,126 @@ priv fn Site.write_teams(site: Site, mut form: map.windows.host.Form, design: De
         form.fail_with(.Refused("Missing MIO window $name"))
         return true
     } }
-    let (own_size, entry_size) = (size_in_files(given, TEAM_LIST), size_in_files(given, TEAM_ENTRY))
+    let size = size_in_files(given, TEAM_LIST)
     let .Some(around) = form.holder("") else {
         form.fail_with(.Failed("No equipment designer surface"))
         return true
     }
-    let size = [own_size[0], std.num.min(own_size[1], around.content[1])]
-    if order == .Some(.BySize) { teams.sort_by { a, b => b.size.cmp(a.size) } }
-    if order == .Some(.ByName) { teams.sort_by_key { team => text_or_key(texts, team.look.name) } }
-    // In the middle of a room as large as the window that begins in the layout's corner, as in the Rust app.
-    let place = [(around.content[0].wrapping_sub(size[0]) / 2).wrapping_sub(around.logical[0]), (around.content[1].wrapping_sub(size[1]) / 2).wrapping_sub(around.logical[1])]
+    let indices: Vec<u64> = [at for at in 0..teams.len()]
+    if order is .Some(.BySize) | .Some(.SizeAscending) {
+        indices.sort_by { a, b => teams[b].size.cmp(teams[a].size) }
+    } else if order is .Some(.ByName) | .Some(.NameDescending) {
+        indices.sort_by_key { at => text_or_key(texts, teams[at].look.name) }
+    }
+    if order is .Some(.SizeAscending) | .Some(.NameDescending) { indices.reverse() }
+    let .Some(number) = given.interface.number(TEAM_LIST) else { return true }
+    let list = given.interface.window(number)
+    let location = list.find_instance("position_equipment_designer")
+    if location is .None { location = list.find_instance("position_default") }
+    let .Some(marker) = location else {
+        form.fail_with(.Refused("The organisation list has no position for the equipment designer"))
+        return true
+    }
+    let .Some(offset) = marker.position_type() else { return true }
+    let place = team_position(offset.position, screen_origin ?? [0, 0], around.logical)
     // Nothing of the window can be hit while the list is open, also beside the list.
     form.cover("")
     form.row(given, "", map.windows.host.RowAsk { name: "teams", of: .Window(TEAM_LIST), place: .At(place), is_over: true, room: .Some(size) }) { mut menu =>
         menu.resize(given, "", size)
+        // This list shows only its shortcut, even though the template supplies CLOSE.
+        menu.hover("close_button", map.windows.host.Hover { title: "" })
         menu.press("close_button", map.windows.host.Press { act: .Show(edit.with_menu(.None).text()) })
-        menu.press("sorting_options/sort_name", map.windows.host.Press { act: .Show(edit.with_menu(.Some(.Teams(.ByName))).text()) })
-        menu.press("sorting_options/sort_size", map.windows.host.Press { act: .Show(edit.with_menu(.Some(.Teams(.BySize))).text()) })
-        let corner: Option<[i32; 2]> = .None
-        if menu.element("organisations") is .Some(outer) && outer.container() is .Some(top) && menu.element("organisations/organisation_list") is .Some(inner) && inner.list_box() is .Some(list) { corner = .Some([top.position.x.value.wrapping_add(list.position[0]), top.position.y.value.wrapping_add(list.position[1])]) }
-        for name in ["filter_options", "sorting_options/sort_cost", "sorting_options/sort_capacity", "organisations/organisation_list"] { menu.hide(name) }
-        if corner is .Some(first) { write_team_rows(mut menu, given, edit, teams, first, entry_size, size) }
+        let name = if order == .Some(.ByName) { TeamOrder.NameDescending } else { TeamOrder.ByName }
+        let by_size = if order == .Some(.BySize) { TeamOrder.SizeAscending } else { TeamOrder.BySize }
+        menu.press("sorting_options/sort_name", map.windows.host.Press { act: .Show(edit.with_menu(.Some(.Teams(name))).text()) })
+        menu.press("sorting_options/sort_size", map.windows.host.Press { act: .Show(edit.with_menu(.Some(.Teams(by_size))).text()) })
+        match order {
+            .Some(.ByName) => menu.frame("sorting_options/sort_name", 2)
+            .Some(.NameDescending) => menu.frame("sorting_options/sort_name", 3)
+            .Some(.BySize) => menu.frame("sorting_options/sort_size", 3)
+            .Some(.SizeAscending) => menu.frame("sorting_options/sort_size", 2)
+            _ => ()
+        }
+        for name in ["filter_options", "sorting_options/sort_cost", "sorting_options/sort_capacity"] { menu.hide(name) }
+        site.write_team_rows(mut menu, design, teams, indices)
     }
     true
+}
+/// The list has a position on the game screen, independent of the parent
+/// designer's painted bounds and of where the user dragged it.
+@overflow(wrap)
+fn team_position(offset: [i32; 2], screen: [i32; 2], parent: [i32; 2]) -> [i32; 2] {
+    [offset[0] + screen[0] - parent[0], offset[1] + screen[1] - parent[1]]
 }
 priv fn size_in_files(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> [i32; 2] {
     let .Some(number) = given.interface.number(name) else { return [0, 0] }
     if given.interface.window(number).container() is .Some(own) { [own.size.size[0].value, own.size.size[1].value] } else { [0, 0] }
 }
-/// First the entry for none, then the companies, a page at a time.
-priv fn write_team_rows(mut menu: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, edit: Edit, teams: [Team], corner: [i32; 2], entry: [i32; 2], room: [i32; 2]) needs { sys.maths.C, sys.maths.C64 } {
+/// The empty entry stays first when the list is sorted. The two templates can have different heights.
+priv fn Site.write_team_rows(site: Site, mut menu: map.windows.host.Form, design: Design, teams: [Team], indices: [u64]) needs { sys.maths.C, sys.maths.C64 } {
+    let given = site.given.given
     let texts = given.texts
-    menu.lay(given)
-    let page = std.num.max(room[1].wrapping_sub(corner[1]) / std.num.max(entry[1], 1), 1).to_u64()
-    let area = [corner[0].to_f32(), corner[1].to_f32(), entry[0].to_f32(), entry[1].to_f32() * page.to_f32()]
-    let called = if menu.element("organisations/organisation_list") is .Some(own) { own.path.clone() } else { "" }
-    let start = menu.steps(called, area, (teams.len() + 1).saturating_sub(page), page)
-    let shown = std.num.min(teams.len() + 1 - std.num.min(start, teams.len() + 1), page)
+    let selected: u64 = if design.company is .Known(look) { look.id } else { 0 }
+    let path = "organisations/organisation_list"
+    let entry = size_in_files(given, TEAM_ENTRY)
+    let sizes: Vec<[i32; 2]> = [size_in_files(given, NO_TEAM_ENTRY)]
+    for _ in indices { sizes.push(entry) }
+    let seen = menu.list(given, path, .Each(sizes))
     let asks: Vec<map.windows.host.RowAsk> = []
-    for slot in 0..shown {
-        let which = start + slot
-        asks.push(map.windows.host.RowAsk { name: if which == 0 { "0" } else { "${teams[which - 1].id}" }, of: .Window(if which == 0 { NO_TEAM_ENTRY } else { TEAM_ENTRY }), place: .At([corner[0], corner[1].wrapping_add(slot.to_i32().wrapping_mul(entry[1]))]), room: .Some(room) })
+    for (which, place) in seen {
+        let name = if which == 0 { "0" } else { "${teams[indices[which - 1]].id}" }
+        let template = if which == 0 { NO_TEAM_ENTRY } else { TEAM_ENTRY }
+        asks.push(map.windows.host.RowAsk { name, of: .Window(template), place: .At(place) })
     }
-    menu.rows(given, "", asks) { slot, mut own =>
-        let which = start + slot
+    menu.rows(given, path, asks) { slot, mut own =>
+        let which = seen[slot].0
         let (id, name): (u64, str) = (0, "")
         if which == 0 {
             name = text_or_key(texts, "INDUSTRIAL_ORG_EMPTY_GENERIC").replace("\u{a7}", "\u{11}")
             own.text(given, "empty_text", name)
         } else {
-            let team: view Team = teams[which - 1]
+            let team: view Team = teams[indices[which - 1]]
             id = team.id
             name = text_or_key(texts, team.look.name)
-            for path in ["assign_cost", "ai_value", "equipment_icons_window", "details_button_glow", "task_capacity_container", "size_icon_window/has_policy_icon"] { own.hide(path) }
+            for path in ["assign_cost", "ai_value", "details_button_glow", "task_capacity_container"] { own.hide(path) }
+            if !team.has_policy { own.hide("size_icon_window/has_policy_icon") }
+            own.frame("background_button", if selected == id { 2 } else { 1 })
             own.text(given, "name", name)
             own.text(given, "size_icon_window/size", "${team.size}")
             let first = ""
             for key in team.initial { if texts.get(key) is .Some(text) { first = text; break } }
-            own.text(given, "initial_trait", coloured("Y", first))
+            own.text(given, "initial_trait", said(texts, "INDUSTRIAL_ORG_LIST_INITIAL_TRAIT_NAME", [("NAME", .Text(first))]))
             let sprite: str = if team.look.sprite is .Some(held) && has_sprite(given, held) { held.clone() } else { "GFX_idea_unknown" }
             own.sprite(given, "icon", sprite)
+            let instructions = if selected == id { "INDUSTRIAL_ORG_LIST_WINDOW_UNASSIGN_DESIGN_TEAM_TOOLTIP" } else { "INDUSTRIAL_ORG_LIST_WINDOW_ASSIGN_TO_VARIANT_TOOLTIP" }
+            let progress = progress_of(team.size, team.share)
+            own.hover("background_button", site.speaker().team_tip(design.key, name, team.stats, .Some(progress), team.availability, text_or_key(texts, instructions)))
+            own.hover("details_button", map.windows.host.Hover { title: text_or_key(texts, "INDUSTRIAL_ORG_OPEN_DETAILS_WINDOW_TOOLTIP") })
+            own.press("details_button", map.windows.host.Press { act: .OpenOrganisation(id) })
+            if selected == id { id = 0 }
         }
         own.label("background_button", name)
-        own.press("background_button", map.windows.host.Press { act: .Show(Edit { team: .Some(id), menu: .None, ..edit.clone() }.text()) })
-        own.press("details_button", map.windows.host.Press { act: .OpenOrganisation(id) })
+        own.preview("background_button", Edit { tried_team: .Some(id), ..design.edit.clone() }.text())
+        own.press("background_button", map.windows.host.Press { act: .Show(Edit { team: .Some(id), menu: .None, ..design.edit.clone() }.text()) })
+        if which != 0 { team_icons(mut own, given, teams[indices[which - 1]]) }
+    }
+}
+
+priv fn team_icons(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, team: Team) needs { sys.maths.C, sys.maths.C64 } {
+    let icons = match team.icons {
+        .Ok(held) => held
+        .Err(why) => return row.warn("Design team ${team.id} equipment: $why")
+    }
+    let asks: Vec<map.windows.host.RowAsk> = []
+    for at in 0..icons.len() {
+        asks.push(map.windows.host.RowAsk { name: "equipment:$at", of: .Window("industrial_organisation_equipment_icon_item") })
+    }
+    row.rows(given, "equipment_icons_window/equipment_icons", asks) { at, mut own =>
+        let icon = icons[at]
+        own.sprite(given, "icon", icon.sprite)
+        own.change("icon") { mut state => state.enabled = .Some(icon.active) }
+        own.text(given, "trait_level", "${icon.count}")
+        own.hover("icon", icon.hover.clone())
     }
 }
 
@@ -1036,7 +1249,7 @@ priv fn Site.gallery<S: DesignSource>(site: Site, form: map.windows.host.Form, s
     let owner = site.hour.design.creator_link
     if site.given.content.roster is .Ok(roster) {
         out.explicit = std.text.from_utf8_lossy(site.hour.design.explicit_entity)
-        match source.models(owner, design.key) { .Ok(names) => { out.models = names.clone() }, .Err(why) => late.push("Equipment models: $why") }
+        match source.models(owner, owner, design.key, .None) { .Ok(names) => { out.models = names.clone() }, .Err(why) => late.push("Equipment models: $why") }
         if !out.explicit.is_empty() && roster.has_entity(out.explicit) && !out.models.contains(out.explicit) { out.models.push(out.explicit.clone()) }
     }
     if design.edit.menu == .Some(.Pictures) {
@@ -1065,7 +1278,7 @@ priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: 
             for name in ["select3d_button", "toggle_model_selector_button"] { form.press(name, map.windows.host.Press { act: .Show(models.clone()) }) }
             for name in ["icon_selection_container", "icon_selection_container/btn_equipment_icon", "icon_selection_container/background"] { form.press(name, map.windows.host.Press { act: .Show(pictures.clone()) }) }
             if gallery.niches.can_open() { form.press("niche_button", map.windows.host.Press { act: .Show(edit.with_menu(.Some(.Niches)).text()) }) }
-            if !design.suffix.is_empty() { form.press("dynamic_version_checkbox_button", map.windows.host.Press { act: .Show(Edit { shows_version: .Some(!design.shows_version), ..edit.clone() }.text()) }) }
+            form.press("dynamic_version_checkbox_button", map.windows.host.Press { act: .Show(Edit { shows_version: .Some(!design.shows_version), ..edit.clone() }.text()) })
         }
         .Some(.Niches) => {
             form.press("niche_button", map.windows.host.Press { act: .Show(edit.with_menu(.None).text()) })
@@ -1075,8 +1288,20 @@ priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: 
             form.cover(MODELS)
             form.press("$MODELS/back_button", map.windows.host.Press { act: .Show(edit.with_menu(.None).text()) })
             form.press("$MODELS/best_match_window/best_match_button", map.windows.host.Press { act: .Show(Edit { model: .Some(""), ..edit.clone() }.text()) })
-            let choices: Vec<Choice> = [Choice { name: "${site.model_title(design, gallery.models[at])} ${at + 1}", does: .Press(.Show(Edit { model: .Some(gallery.models[at].clone()), ..edit.clone() }.text())), model: .Some(gallery.models[at].clone()), broadside: site.hour.kind == .Ship } for at in 0..gallery.models.len()]
-            show_choices(mut form, given, "$MODELS/grid_container/buttons_grid", "equipment_designer_3d_model_entry", choices, mut portraits) { _, mut _entry => () }
+            let explicit = edit.model ?? gallery.explicit
+            let choices: Vec<Choice> = []
+            let counts: Map<str, u32> = Map.new()
+            for model in gallery.models {
+                let name = numbered_model(mut counts, site.model_title(design, model))
+                let picked = Edit { model: .Some(model.clone()), ..edit.clone() }
+                choices.push(Choice {
+                    name, does: .Press(.Show(picked.text())), model: .Some(model.clone())
+                    camera: site.hour.kind.model_views().list
+                })
+            }
+            show_choices(mut form, given, "$MODELS/grid_container/buttons_grid", "equipment_designer_3d_model_entry", choices, mut portraits) { at, mut entry =>
+                entry.frame("button", if gallery.models[at] == explicit { 2 } else { 1 })
+            }
         }
         .Some(.Pictures) => {
             form.cover(PICTURES)
@@ -1116,6 +1341,13 @@ priv fn centre_icon(mut entry: map.windows.host.Form, given: map.gui.files.Given
         entry.change("icon") { mut control => control.offset = .Some(shift) }
     }
 }
+/// A repeated name is followed by its Roman ordinal, starting with the second.
+fn numbered_model(mut counts: Map<str, u32>, name: str) -> str {
+    let number = (counts.get_cloned(name) ?? 0u32).saturating_add(1)
+    counts.insert(name.clone(), number)
+    if number == 1 { name.clone() } else { "$name ${content.texts.division_names.roman(number)}" }
+}
+
 /// A model is called after the equipment that its name begins with, else like the design.
 priv fn Site.model_title(site: Site, design: Design, model: str) -> str {
     let name = if model.ends_with("_entity") { model[..model.len() - "_entity".len()].clone() } else { model.clone() }
@@ -1128,33 +1360,43 @@ priv fn Site.model_title(site: Site, design: Design, model: str) -> str {
     let base = site.speaker().equipment_name(name[..end].clone())
     if base.contains("_") { site.display_name(design) } else { base }
 }
-/// The design's model in a square of its place.
-priv fn Site.write_model(site: Site, mut form: map.windows.host.Form, design: Design, gallery: Gallery, mut portraits: Portraits) {
-    let area: Option<[f32; 4]> = .None
-    match design.edit.menu {
-        .Some(.Pictures) => return
-        .Some(.Models) => { area = form.rect("$MODELS/border_container") }
-        _ => if form.element("border_container") is .Some(_) { area = form.rect("border_container") } else if form.element("toggle_model_selector_button") is .Some(element) && element.button() is .Some(own) {
-            area = .Some([own.position[0].to_f32(), own.position[1].to_f32(), own.size[0].to_f32(), own.size[1].to_f32()])
-        }
+@derive(Copy)
+priv struct ModelViews { preview: map.models.PortraitView, full: map.models.PortraitView, list: map.models.PortraitView }
+priv fn Kind.model_views(kind: Kind) -> ModelViews {
+    match kind {
+        .Ship => ModelViews { preview: .ShipPreview, full: .Ship, list: .ShipList }
+        .Plane => ModelViews { preview: .PlanePreview, full: .Plane, list: .PlaneList }
+        .Tank => ModelViews { preview: .TankPreview, full: .Tank, list: .TankList }
+        _ => ModelViews { preview: .Equipment, full: .Equipment, list: .Equipment }
     }
-    // Even while the window's own sprites are absent, request the 3D portrait so it renders in the same pass.
-    if area is .None && form.window() is .Some(_) { return }
+}
+
+/// The ship keeps its preview at the left when either gallery opens. The
+/// other designers use that space for the gallery itself.
+priv fn Site.write_model(site: Site, mut form: map.windows.host.Form, design: Design, gallery: Gallery, mut portraits: Portraits) {
+    let opened = design.edit.menu == .Some(.Models)
+    let preview = site.hour.kind == .Ship || !(design.edit.menu is .Some(.Pictures) | .Some(.Models))
+    if !preview { form.hide("select_model") }
+    if !preview && !opened { return }
     let sprite = readable(site.database.equipment[site.hour.at].sprite)
     let ask = ModelAsk { model: gallery.current(design.edit), unit: design.key.clone(), sprite, owner: site.hour.design.creator_link, tag: site.hour.tag.clone() }
-    match site.given.content.roster {
-        .Err(why) => if area is .Some(_) { form.warn("Equipment model: ${why.to_owned()}") }
+    let views = site.hour.kind.model_views()
+    let model: Result<str, str> = match site.given.content.roster {
+        .Err(why) => .Err(why.to_owned())
         .Ok(roster) => match (try ask.name(.Some(site.hour.looks), roster)) {
-            .Err(why) => if area is .Some(_) { form.warn("Equipment model: ${why.why}") }
-            .Ok(name) => match portraits.of(name, LARGE, site.hour.kind == .Ship) {
-                .None => form.wait()
-                .Some(.Ok(still)) => if area is .Some(rect) {
-                    let side = rect[2].min(rect[3])
-                    let square = [rect[0] + (rect[2] - side) / 2.0f32, rect[1] + (rect[3] - side) / 2.0f32, side, side]
-                    form.picture_above(.Some(square), still)
-                }
-                .Some(.Err(why)) => if area is .Some(_) { form.warn("Equipment model: $why") }
-            }
+            .Err(why) => .Err(why.why.clone())
+            .Ok(name) => .Ok(name.clone())
+        }
+    }
+    match model {
+        .Err(why) => {
+            form.hide("select_model")
+            if opened { form.hide("$MODELS/3d_view") }
+            form.warn("Equipment model: $why")
+        }
+        .Ok(name) => {
+            if preview { model_sprite(mut form, mut portraits, name, LARGE, views.preview, "select_model") }
+            if opened { model_sprite(mut form, mut portraits, name, LARGE, views.full, "$MODELS/3d_view") }
         }
     }
 }

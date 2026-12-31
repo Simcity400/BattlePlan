@@ -111,7 +111,7 @@ pub struct LightTiles {
     pub places: map.base.CardPicture
     pub data: map.base.CardPicture
     pub cells: LightCells
-    /// Goes up when the pictures change: for `GroundView.sea_bed_stands`.
+    /// Goes up when the pictures change: for `GroundView.sea_bed_stands` and `land_stands`.
     pub version: u64 = 0
     /// What stands on the card.
     places_held: Vec<u32> = []

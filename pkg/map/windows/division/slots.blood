@@ -8,7 +8,7 @@ priv const LOCKED_SLOT: str = "GFX_locked_icon"
 priv const BLOCKED_SLOT: str = "GFX_blocked_icon"
 pub const NO_DOCTRINE_SOURCES: str = "What would open this battalion row is listed from the recorded mod stack's doctrines that raise the country's division brigade height modifier"
 /// A square can be hit wherever it shows something.
-priv const SQUARE_PARTS: [str; 3] = ["unit_icon", "invisible_icon", "Background"]
+priv const SQUARE_PARTS: [str; 5] = ["unit_icon", "unit_icon_hq_remove", "invisible_icon", "name", "Background"]
 
 /// What a square says beside the unit in it.
 @derive(Eq)
@@ -38,7 +38,7 @@ fn plan_of(squares: Squares, slot: Slot) -> SlotPlan from {} {
     }
     let state = own.state(squares.layout, slot)
     let plan = if own.limits.can_edit && squares.edit.open is .None { acting_plan(squares, slot, state) } else { SlotPlan { state, press: .None, hint: .Keys([]) } }
-    if (state == .Filled || state == .Locked || state == .Blocked) && !own.limits.can_edit { plan.hint = .Duplicate } else if state == .Blocked {
+    if (state == .Filled || state == .Locked || state == .Blocked) && own.around.template.is_locked() { plan.hint = .Duplicate } else if state == .Blocked {
         let battalions: Option<u32> = .None
         if slot.kind == REGIMENTAL && own.limits.regimental is .Some(needed_) && slot.row.to_u64() < needed_.len() { battalions = .Some(needed_[slot.row.to_u64()]) }
         plan.hint = .Blocked { kind: slot.kind, battalions }
@@ -50,7 +50,6 @@ priv fn acting_plan(squares: Squares, slot: Slot, state: State) -> SlotPlan from
     let (edit, layout): (view Edit, view record.tables.base.TemplateLayout) = (squares.edit, squares.layout)
     let is_line = slot.kind == LINE
     let opens = shows(edit.opened(slot, .None))
-    let stays: map.windows.host.Act = .Show(squares.current.to_owned())
     if editing.limits.is_hq && is_line && slot.row > 0 {
         // At headquarters a click adds or takes out at once: all battalions are the same.
         if state == .Filled { return SlotPlan { state, press: .Some(map.windows.host.Press { act: shows(edit.picked(slot, .None)) }), hint: .Keys(["DESIGNER_HQ_REMOVE"]) } }
@@ -82,7 +81,8 @@ priv fn acting_plan(squares: Squares, slot: Slot, state: State) -> SlotPlan from
         if slot.row > 0 { modified.push((CTRL, filled.clone())) }
         modified.push((CTRL_SHIFT, filled))
     } else {
-        // There is nothing to copy.
+        // An attempted copy still allows Reset, even when there is no source.
+        let stays = shows(edit.picked(slot, .None))
         modified.push((SHIFT, stays.clone()))
         modified.push((CTRL_SHIFT, stays))
     }
@@ -156,7 +156,7 @@ fn unit_sprite(form: map.windows.host.Form, given: DivisionGiven, key: str) -> O
 
 /// What the squares are drawn from.
 @derive(Copy)
-struct Squares { given: DivisionGiven, edit: view Edit, editing: Option<view Editing>, layout: view record.tables.base.TemplateLayout, tag: view str, current: view str, sources: view Result<Vec<str>, str> }
+struct Squares { given: DivisionGiven, edit: view Edit, editing: Option<view Editing>, layout: view record.tables.base.TemplateLayout, tag: view str, current: view str, sources: view Result<Vec<str>, str>, change: view Contribution }
 
 /// All squares, in the form that a division or an army headquarters has.
 fn write_squares(mut form: map.windows.host.Form, squares: Squares, is_hq: bool) needs { sys.maths.C, sys.maths.C64 } {
@@ -211,9 +211,28 @@ priv fn write_grid(mut form: map.windows.host.Form, squares: Squares, path: str,
 priv fn write_square(mut row: map.windows.host.Form, squares: Squares, own: Drawn, in_a_row: bool) {
     let given = squares.given
     let texts: view content.texts.localisation.Localisation = given.given.texts
+    let pointed = squares.edit.pointed == .Some(.Square(own.slot))
+    let switches = pointed && own.plan.press is .Some(_) && own.unit is .Some(_)
+    let removes = switches && in_a_row && own.slot.kind == LINE && own.slot.row > 0
     if own.slot.kind == LINE {
-        row.hide("unit_icon_hq_remove")
+        if removes { row.unhide("unit_icon_hq_remove") } else { row.hide("unit_icon_hq_remove") }
         if in_a_row { row.sprite(given.given, "Background", "GFX_div_unit_item_bg_wide_noline") }
+    }
+    if squares.editing is .Some(editing) && squares.edit.menu is .None && squares.edit.open is .None {
+        // A mod can gate a doctrine on a table the ordinary window does not
+        // read. Keep asking for it while its answer is under the pointer.
+        let point: Option<Pointing> = if own.unit is .Some(_) || own.plan.hint is .AddLike(_) {
+            .Some(.Square(own.slot))
+        } else if own.slot.kind == LINE && own.plan.hint is .Blocked { .. } && (squares.sources is .Err(_) || squares.edit.pointed == .Some(.Doctrines)) {
+            .Some(.Doctrines)
+        } else { .None }
+        if point is .Some(which) {
+            let preview = preview_of(squares.current, which)
+            for part in SQUARE_PARTS { if row.element(part) is .Some(_) { row.preview(part, preview) } }
+        }
+        if !squares.change.categories.is_empty() && grid_of(squares.layout, own.slot.kind) is .Some(grid) && cell_at(grid, own.slot.column.to_u32(), own.slot.row.to_u32()) is .Some(unit) {
+            if editing.around.units.find(unit) is .Some(known) && known.categories.any({ key => squares.change.categories.contains(key) }) { row.unhide("glowup") }
+        }
     }
     let change = hint_text(texts, squares.tag, own.plan.hint)
     // Also behind a unit: that a company stands there doesn't tell whether its row is open.
@@ -229,13 +248,14 @@ priv fn write_square(mut row: map.windows.host.Form, squares: Squares, own: Draw
         }
         let name = short_name(texts, squares.tag, key)
         let hover = map.windows.host.Hover { title: header(texts, name), body: change }
-        if given.content.sheets is .Ok(sheets) && sheets.subunit(key) is .Some(subunit) && subunit.sheet.deployment_cost != 0 {
-            let cost = filled_text(texts, "DESIGNER_SUBUNIT_DEPLOYMENT_COST", [("COST", .Fixed5(subunit.sheet.deployment_cost))])
-            hover.body = .Some(if hover.body is .Some(actions) { "$actions\n\n$cost" } else { cost })
-        }
-        if unit_sprite(row, given, key) is .Some(picture) {
+        if pointed { hover = squares.change.describe(hover) }
+        if removes {
             row.hide("name")
-            row.sprite(given.given, "unit_icon", picture)
+            row.hide("unit_icon")
+            row.hover("unit_icon_hq_remove", hover.clone())
+        } else if unit_sprite(row, given, key) is .Some(picture) {
+            row.hide("name")
+            row.sprite(given.given, "unit_icon", if switches { "GFX_replace_regiment_slot" } else { picture })
             row.frame("unit_icon", 1)
             row.hover("unit_icon", hover.clone())
         } else {
@@ -250,7 +270,10 @@ priv fn write_square(mut row: map.windows.host.Form, squares: Squares, own: Draw
     write_free(mut row, given, own.slot.kind, own.plan.state)
     let hover = shut_hover(texts, own.plan.hint, squares.sources)
     if hover is .None && change is .Some(words) { hover = .Some(map.windows.host.Hover { title: words }) }
-    if hover is .Some(said) { for part in SQUARE_PARTS { if row.element(part) is .Some(_) { row.hover(part, said.clone()) } } }
+    if hover is .Some(said) {
+        let shown = if pointed { squares.change.describe(said) } else { said.clone() }
+        for part in SQUARE_PARTS { if row.element(part) is .Some(_) { row.hover(part, shown.clone()) } }
+    }
 }
 /// The sign in a square without a unit, as far as the game has it.
 priv fn write_free(mut row: map.windows.host.Form, given: DivisionGiven, kind: u8, state: State) {
@@ -273,4 +296,6 @@ priv fn write_free(mut row: map.windows.host.Form, given: DivisionGiven, kind: u
     }
     row.hide("invisible_icon")
     row.sprite(given.given, "unit_icon", sprite)
+    // The padlock is a button. It lights and presses without opening the picker.
+    if state == .Locked { row.press("unit_icon", map.windows.host.Press { act: .Order }) }
 }

@@ -3,12 +3,36 @@
 namespace app.details.games
 
 priv fn an_organisation() -> GameHeld { GameHeld.of(.Organisation, "${map.windows.organisation.SUBJECT}3", 50, false) }
+
+test "recomposing the same window is quiet and only the submenu that changed opens or shuts" {
+    let voices = WindowSounds {}
+    let root = map.windows.host.WindowVoice { path: "main", opens: "arrive", closes: "leave" }
+    let list = map.windows.host.WindowVoice { path: "list", opens: "list_on", closes: "list_off" }
+    voices.follow([root.clone()])
+    voices.follow([root.clone()])
+    voices.follow([root.clone(), list])
+    voices.follow([root.clone()])
+    voices.follow([])
+    assert [tap.effect.clone() for tap in voices.pending] == ["arrive", "list_on", "list_off", "leave"]
+}
 /// Of a question for an hour: which one, and how many tables beside those of the window.
 priv fn hour_of(ask: Option<GameAsk>) -> Option<(i32, u64)> { match ask { .Some(.Hour { of, tables, .. }) => .Some((of.hour, tables.len())), _ => .None } }
 
 priv fn first_reason(g: GameHeld) -> str {
     let first: view GameHour = g.hours[0]
     if first.lost is .Some(why) { why.clone() } else { "" }
+}
+
+test "a lost game tooltip clears its pane and reports outside the window once per failure" {
+    let g = an_organisation()
+    g.tip = .Some(draw.marks.Rect.of(1.0, 2.0, 3.0, 4.0))
+    g.report_tip(.Some("frame"))
+    g.report_tip(.Some("frame"))
+    assert g.tip is .None && g.unsaid.len() == 1 && g.unsaid[0] == ("Game tooltip", "frame", .Some(50))
+    g.report_tip(.Some("font"))
+    g.report_tip(.None)
+    g.report_tip(.Some("font"))
+    assert g.unsaid.len() == 3
 }
 
 test "a window keeps an hour for each tab, and its own goes back to be brought to the next hour" {
@@ -37,6 +61,99 @@ test "a window keeps an hour for each tab, and its own goes back to be brought t
     let asked = g.next_hour()
     assert asked is .Some(.Hour { of, before, .. }) && of.hour == 51 && before is .Some(held) && held.view().of == traits
     assert g.hours.len() == 1 && first_reason(g) == "history"
+}
+
+test "an offered event reads the hour it fired and never borrows the hour of another event" {
+    let context = facts.rules.Occurrence { scopes: [facts.rules.OccurrenceScope { holds: .Country(5), root: 0, from: 0, prev: 0, names: .None }] }
+    let offer = facts.politics.EventOffer { token: "custom.4", hour: 42, viewer: 5, kind: .Normal, scopes: context, ordinals: [1] }
+    let event = facts.politics.EventShown {
+        is_news: false, is_offered: true, title: .Ok("Title"), description: .Ok("Description"), picture: .Ok("GFX_plain")
+        options: [facts.politics.EventOption { text: .Ok("Option"), is_chosen: false }], seen: [], note: .None, offer: .Some(offer.clone())
+    }
+    let g = GameHeld.of(.Event, event.subject(), 100, false)
+    g.follows = true
+    g.find_needs()
+    assert g.needs == .Some(HourAsked { hour: 42, what: .Event(.Normal) })
+    g.take_first(GameHour.nothing(HourAsked { hour: 100, what: .Event(.Normal) }, "later"))
+    assert !g.has_hour() && hour_of(g.next_hour()) == .Some((42i32, 0u64))
+    g.take_hour(GameHour.nothing(HourAsked { hour: 42, what: .Event(.Normal) }, "missing"))
+    assert g.has_hour() && g.at_target()
+    let report = facts.politics.EventShown { options: [], offer: .Some(facts.politics.EventOffer { kind: .Leader, ordinals: [], ..offer }), ..event.clone() }
+    assert hour_asked(.Event, 100, map.windows.host.WindowView {}, report.subject())? == .Some(HourAsked { hour: 42, what: .Event(.Leader) })
+    assert shown_event(report).kind == .Leader
+    g.current = .Some((g.state.changes, 42))
+    assert g.is_current() && g.shown_hour() == 42
+}
+
+test "an event tooltip describes the offered script position only and reports missing effects outside" {
+    let registry = exe.registries.RegistryTables.empty()
+    registry.effects.push((900, "custom_effect_tooltip"))
+    registry.effect_classes.push((900, content.script.effect_keys.READ_VALUE, 0))
+    registry.effect_identities.push((900, "custom_effect_tooltip", exe.effects.WRITTEN_TOOLTIP))
+    let base = script.triggers.sample_words()
+    let vocabulary = content.script.Vocabulary.new(base.keywords.clone(), .Ok(registry), .Err(exe.Withheld { part: "the rest", reason: "made up" }), base.variables.clone())
+    let world = script.triggers.World.of(script.triggers.sample_rows())
+    let trigger_facts = script.triggers.sample_facts()
+    let code = script.triggers.Code.new(.Caller)
+    let given = script.triggers.Given { world, facts: trigger_facts, words: vocabulary, battle: .None, code }
+    let names = script.texts.Names.nothing()
+    let products = content.names.key_name_products.KeyNameProducts { names: content.script.key_names.KeyNames.default(), buildings: .None, equipment: content.names.equipment.Database.new() }
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [("first", "Hidden"), ("second", "Shown")])?
+    let scripts = script.texts.Content.minimal("english", 10)
+    let texts = script.texts.Texts { given, content: scripts, names, key_names: products.names, localisation, country: 1, viewer: .Some(1) }
+    let sources = script.effects.Content.nothing()
+    let operands = script.effects.Operands.nothing()
+    let telling = script.effects.Telling.of(texts, script.effects.Lent { content: sources, operands, products }, "made", 1)
+    let event = content.events.Event.default()
+    event.options = [script.triggers.sample_items("custom_effect_tooltip = first"), script.triggers.sample_items("custom_effect_tooltip = second"), []]
+    let context = facts.rules.Occurrence { scopes: [facts.rules.OccurrenceScope { holds: .Country(1), root: 0, from: 0, prev: 0, names: .None }] }
+    let offer = facts.politics.EventOffer { token: "custom.4", hour: 42, viewer: 1, kind: .Normal, scopes: context, ordinals: [1, 2, 9] }
+    let voice = script.effects.Describer.new()
+    let tips = option_hovers(telling, mut voice, event, offer)
+    assert tips.len() == 3 && tips[0] == .Some(map.windows.host.Hover { title: "Shown" }) && tips[1] is .None
+    assert tips[2] is .Some(missing) && missing.line() is .None && missing.missing.len() == 1
+}
+
+test "a report reads the large portrait of the character's role and refuses an unavailable or invalid file" {
+    let frame = record.derive.Frame.empty(42)
+    assert event_portrait(frame, 91, 3) is .Err(_)
+    let portrait = record.tables.domains.presentation.CharacterPortrait { category: 1, size: 1, kind: 0, is_set: 1, identity: b"GFX_army" }
+    let row = record.tables.domains.presentation.CharacterPortraitRow { character: 91, portraits: [
+        portrait.clone(), record.tables.domains.presentation.CharacterPortrait { category: 2, kind: 1, identity: b"../wrong.dds", ..portrait.clone() }
+        record.tables.domains.presentation.CharacterPortrait { category: 4, kind: 1, identity: b"gfx\\agent.dds", ..portrait }
+    ] }
+    frame.put(record.derive.Held.of_rows([row], .Complete, .None)?)
+    assert event_portrait(frame, 91, 0) == .Ok(.Some(.Sprite("GFX_army")))
+    assert event_portrait(frame, 91, 3) == .Ok(.Some(.File("gfx/agent.dds")))
+    assert event_portrait(frame, 91, 2) is .Err(_) && event_portrait(frame, 92, 3) is .Err(_)
+}
+
+test "an operative report reads both names, even with no choices to describe" {
+    let rows = script.triggers.sample_rows()
+    let codename = record.tables.base.NameOperands { kind: 2, order: 0, ordered: 0, programmatic: 0, custom: b"Blue", group: [] }
+    rows.character_operatives = [record.tables.domains.intelligence.CharacterOperativeRow {
+        character: 91, reference: 77, resolved: true, category: 3, owner: 11, skill_level: .None, trait_definitions: []
+        codename: .Value(.Some(codename)), name: .Value(.Some(b"Ann"))
+    }]
+    let world = script.triggers.World.of(rows)
+    let facts = script.triggers.sample_facts()
+    let vocabulary = script.triggers.sample_words()
+    let code = script.triggers.Code.new(.Caller)
+    let given = script.triggers.Given { world, facts, words: vocabulary, battle: .None, code }
+    let names = script.texts.Names.nothing()
+    let products = content.names.key_name_products.KeyNameProducts { names: content.script.key_names.KeyNames.default(), buildings: .None, equipment: content.names.equipment.Database.new() }
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [])?
+    let scripts = script.texts.Content.minimal("english", 10)
+    let texts = script.texts.Texts { given, content: scripts, names, key_names: products.names, localisation, country: 1, viewer: .None }
+    let sources = script.effects.Content.nothing()
+    let operands = script.effects.Operands.nothing()
+    let telling = script.effects.Telling.of(texts, script.effects.Lent { content: sources, operands, products }, "made", 1)
+    let voice = script.effects.Describer.new()
+    let .Some(person) = telling.event_leader(mut voice, 91, true)? else { assert false }
+    assert person.name == .Some(.Ok("Ann")) && person.codename == .Some(.Ok("Blue")) && person.category == 3
+    let .Some(plain) = telling.event_leader(mut voice, 91, false)? else { assert false }
+    assert plain.name is .None && plain.codename is .None && plain.category == 3
+    assert telling.event_leader(mut voice, 92, true)? is .None
 }
 
 test "what a window needs of the recording follows from what it shows" {
@@ -138,6 +255,13 @@ test "a menu can grow in any direction without moving the window it belongs to" 
             let base = settings.details.Area { x: 35.0, y: top, w: 45.0, h: 10.0 }
             let _ = map.windows.host.write_popup(mut g.organisations[0].form, given, true)?
             assert g.fit(base, details, 1.5) == base
+            g.follow_desktop(base, details.viewport())
+            let before = g.state.seen.screen_origin
+            assert before is .Some(_)
+            let moved = settings.details.Area { x: base.x + 4.0, ..base }
+            g.follow_desktop(moved, details.viewport())
+            assert g.state.seen.screen_origin != before
+            g.follow_desktop(base, details.viewport())
             // The sheet extends to the right and down. Only the edge of the screen moves it up.
             let place = base
             for left in [false, true] {
@@ -149,6 +273,8 @@ test "a menu can grow in any direction without moving the window it belongs to" 
                 assert place.x == (if left { 25.0f32 } else { 35.0f32 })
                 assert place.y == (if left { top - 10.0f32 } else { top.min(80.0f32) })
                 assert g.fit(place, details, 1.5) == place
+                g.follow_desktop(place, details.viewport())
+                assert g.state.seen.screen_origin == before
             }
             let _ = map.windows.host.write_popup(mut g.organisations[0].form, given, true)?
             assert g.fit(place, details, 1.5) == base && g.scale == 1.5

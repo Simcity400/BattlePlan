@@ -26,17 +26,19 @@ priv fn table_told(frame: record.derive.Frame, table: record.tables.Table) -> st
     }
     digest(std.text.from_utf8_lossy(words.view_of()))
 }
-/// The kinds of windows with the tables that they read, and whether their scripts can ask all others.
-priv struct Going { name: str, wanted: Vec<record.derive.Wanted>, reach: script.triggers.Reach, own: script.triggers.HourWorld, last: Vec<(record.tables.Table, str)>, changed: std.BTreeSet<str> }
-priv fn Going.new(name: str, reads: [record.derive.Reads], reach: script.triggers.Reach) -> Going { Going { name: name.clone(), wanted: record.derive.gathered(reads), reach, own: script.triggers.HourWorld.nothing(), last: [], changed: std.BTreeSet.new() } }
+/// The windows' direct reads. Their scripts can ask for any other table.
+priv struct Going { name: str, wanted: Vec<record.derive.Wanted>, own: script.triggers.HourWorld, last: Vec<(record.tables.Table, str)>, changed: std.BTreeSet<str> }
+priv fn Going.new(name: str, reads: [record.derive.Reads]) -> Going { Going { name: name.clone(), wanted: record.derive.gathered(reads), own: script.triggers.HourWorld.nothing(), last: [], changed: std.BTreeSet.new() } }
 
 /// `hours`: in this order. Says what is not the same, and which tables were another one at some hour, so that anybody sees what the comparison could have found.
 fn go_on(bench: Bench, hours: Vec<i32>) needs { All } fails { Broken } {
     let teams = map.windows.host.WindowView { sub_view: .Some("{\"menu\":{\"Teams\":{\"sort\":null}}}") }
     let kinds: Vec<Going> = [
-        Going.new("traits", map.windows.organisation.Tab.reads(.Traits), .OwnTables), Going.new("history", map.windows.organisation.Tab.reads(.History), .OwnTables), Going.new("policy", map.windows.organisation.Tab.reads(.Policy), .OwnTables)
-        Going.new("design", map.windows.equipment.reads_of(map.windows.host.WindowView {}) catch { why => fail Broken { why: why.why() } }, .AllTables)
-        Going.new("teams", map.windows.equipment.reads_of(teams) catch { why => fail Broken { why: why.why() } }, .AllTables)
+        Going.new("traits", map.windows.organisation.Tab.reads(.Traits))
+        Going.new("history", map.windows.organisation.Tab.reads(.History))
+        Going.new("policy", map.windows.organisation.Tab.reads(.Policy))
+        Going.new("design", map.windows.equipment.reads_of(map.windows.host.WindowView {}) catch { why => fail Broken { why: why.why() } })
+        Going.new("teams", map.windows.equipment.reads_of(teams) catch { why => fail Broken { why: why.why() } })
     ]
     let faults: u64 = 0
     for hour in hours {
@@ -45,10 +47,9 @@ fn go_on(bench: Bench, hours: Vec<i32>) needs { All } fails { Broken } {
             // Scripts look at everything that they can: every table's rows are made.
             kind.own.expect(script.triggers.TABLES)
             let wanted = kind.wanted.clone()
-            let reach = kind.reach
-            kind.own.bring(bench.on, bench.kept, wanted, reach, at)
+            kind.own.bring(bench.on, bench.kept, wanted, .AllTables, at)
             let alone = kind.own.anew()
-            alone.bring(bench.on, bench.kept, kind.wanted, kind.reach, at)
+            alone.bring(bench.on, bench.kept, kind.wanted, .AllTables, at)
             let now: Vec<(record.tables.Table, str)> = []
             for table in kind.wanted { now.push((table.table, table_told(kind.own.tables.frame, table.table))) }
             for (table, told) in now {

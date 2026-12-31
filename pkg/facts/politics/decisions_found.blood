@@ -194,6 +194,13 @@ pub fn DecisionSweep.strangers(sweep: DecisionSweep) -> Vec<DecisionStranger> { 
 pub fn decisions_before(container: record.file.Container, run: record.file.Run, from: i32, strangers: [DecisionStranger], mut unpacker: record.file.Unpacker) -> Option<(Vec<(u64, u64)>, i32)> needs { record.file.Reading } fails { record.file.Refused } {
     let (anew, unsure): (Vec<(u64, u64)>, i32) = ([], std.i32.MIN)
     if strangers.is_empty() { return .Some((anew, unsure)) }
+    // A row can appear and disappear while the sweep cannot tell who acted. Its key alone
+    // does not prove the sweep opened a decision. Read from the beginning in that case.
+    for table in [facts.kit.TAG_HOLDERS, facts.kit.FEED_EVENTS] {
+        let .Some(directory) = run.directory.table(.Recorded(table.id)) else { return .None }
+        if facts.kit.stand_of(directory.standing_at(run.directory.first)) != .Complete { return .None }
+        if directory.standings.any({ held => held.from <= from && facts.kit.stand_of(held.standing) != .Complete }) { return .None }
+    }
     // Whoever began in this run is not spoken of before.
     let since = from
     for own in strangers { since = std.num.min(since, if own.opened is .Some(hour) && hour >= run.directory.first { hour } else { run.directory.first }) }
@@ -333,6 +340,8 @@ fn DecisionSweep.place_of_word(mut sweep: DecisionSweep, word: Option<str>) -> O
 fn DecisionSweep.new_edges(mut sweep: DecisionSweep, past: facts.sweep.Past) -> (Vec<i32>, Vec<NewEdge>) {
     let table: view facts.kit.TableAt = past.at(facts.kit.FEED_EVENTS)
     let (partial, edges): (Vec<i32>, Vec<NewEdge>) = ([], [])
+    // Steps are applied after the whole hour has been read, so the open list still describes the previous hour.
+    let included: Set<(u64, u64)> = Set.new()
     for row in past.moves(facts.kit.FEED_EVENTS).died { let _ = sweep.seen.remove(table.key(row)) }
     for row in new_rows(past, facts.kit.FEED_EVENTS) {
         if sweep.seen.contains(table.key(row)) { continue }
@@ -346,7 +355,10 @@ fn DecisionSweep.new_edges(mut sweep: DecisionSweep, past: facts.sweep.Past) -> 
         if read < (sweep.first ?? read) { continue }
         let _ = sweep.seen.insert(table.key(row))
         let edge = edge_at(table, row, kind, hour, read)
-        if !sweep.asks_for(edge) { continue }
+        if sweep.asked is .Some(_) && !included.contains(edge.occurrence()) {
+            if !sweep.asks_for(edge) { continue }
+            let _ = included.insert(edge.occurrence())
+        }
         let word: Option<str> = if table.bytes(TOKEN, row) is .Some(bytes) && !bytes.is_empty() { .Some(std.text.from_utf8_lossy(bytes)) } else { .None }
         edges.push(NewEdge { edge: move edge, word })
     }

@@ -255,7 +255,8 @@ priv fn Texts.agency(texts: Texts, mut x: Expander, slot: u32) -> str fails { co
     texts.stored(rows.intelligence_agencies[at].name, "GetAgency: the agency's name")?
 }
 /// The people who could still be called up: those of every state that the country controls, and a rest that it keeps itself.
-priv fn Texts.manpower(texts: Texts, mut x: Expander, slot: u32) -> i32 fails { content.Refused } {
+/// Available manpower of a country by canonical slot, including its controlled states.
+pub fn Texts.manpower(texts: Texts, mut x: Expander, slot: u32) -> i32 fails { content.Refused } {
     texts.look_at(.Countries)
     texts.look_at_moving(.Countries)
     texts.look_at(.States)

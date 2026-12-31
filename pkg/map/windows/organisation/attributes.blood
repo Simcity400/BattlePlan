@@ -1,0 +1,214 @@
+/// Values in the order shown in the organisation's Attributes list.
+namespace map.windows.organisation
+
+@derive(Copy)
+struct AttributeRules {
+    capacity: bool
+    tasks: i32
+    research: i64
+    design: i64
+    change: i32
+    production: i64
+    days: i32
+}
+fn AttributeRules.read(defines: content.defines_values.Defines) -> AttributeRules fails { content.Failure } {
+    let section = "NIndustrialOrganisation"
+    AttributeRules {
+        capacity: defines.boolean(section, "ENABLE_TASK_CAPACITY")?
+        tasks: defines.int32(section, "DEFAULT_INITIAL_TASK_CAPACITY")?
+        research: defines.fixed5(section, "DESIGN_TEAM_RESEARCH_BONUS")?
+        design: defines.fixed5(section, "ASSIGN_DESIGN_TEAM_PP_COST_PER_DAY")?
+        change: defines.int32(section, "DESIGN_TEAM_CHANGE_XP_COST")?
+        production: defines.fixed5(section, "ASSIGN_INDUSTRIAL_MANUFACTURER_PP_COST_PER_DAY")?
+        days: defines.int32(section, "DEFAULT_INITIAL_ATTACH_POLICY_COOLDOWN")?
+    }
+}
+
+@derive(Copy, Eq)
+enum Attribute { Capacity, Research, Design, Change, Production, Gain, Price, Cooldown }
+fn Attribute.key(kind: Attribute) -> u32 {
+    match kind {
+        .Capacity => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_TASK_CAPACITY
+        .Research => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_RESEARCH_BONUS
+        .Design => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_DESIGN_TEAM_ASSIGN_COST
+        .Change => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_DESIGN_TEAM_CHANGE_COST
+        .Production => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_MANUFACTURER_ASSIGN_COST
+        .Gain => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_FUNDS_GAIN
+        .Price => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST
+        .Cooldown => game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COOLDOWN
+    }
+}
+/// The base for this organisation and the default the game compares against.
+priv fn Attribute.bases(kind: Attribute, rules: AttributeRules, row: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> Option<(i64, i64)> {
+    let scale = game.number.SCALE
+    match kind {
+        .Capacity => if rules.capacity { .Some((row.state_task_capacity.to_i64() * scale, rules.tasks.to_i64() * scale)) } else { .None }
+        .Research => .Some((row.state_research_bonus_raw, rules.research))
+        .Design => if rules.design != 0 { .Some((row.state_research_assign_cost_raw, rules.design)) } else { .None }
+        .Change => if rules.change != 0 { .Some((row.state_design_team_change_cost.to_i64() * scale, rules.change.to_i64() * scale)) } else { .None }
+        .Production => if rules.production != 0 { .Some((row.state_production_assign_cost_raw, rules.production)) } else { .None }
+        .Gain => .Some((row.state_funds_gain_factor_raw, scale))
+        .Price => .Some((scale, scale))
+        // The game compares the factor with the default in whole days.
+        .Cooldown => .Some((scale, rules.days.to_i64() * scale))
+    }
+}
+/// Capacity and research are sums. The others apply the sum of the changes
+/// once to the base. XP rounds to the nearest integer, capacity truncates.
+fn Attribute.total(kind: Attribute, base: i64, local: i64, country: i64) -> i64 {
+    let change = local.wrapping_add(country)
+    let scale = game.number.SCALE
+    match kind {
+        .Research => base.wrapping_add(change)
+        .Capacity => std.num.max(0i64, base.wrapping_add(change) / scale) * scale
+        .Change => script.texts.organisations.PolicyCost { local, country }.quote((base / scale).to_i32()).to_i64() * scale
+        _ => adjusted(base, change)
+    }
+}
+
+fn country_part(frame: record.derive.Frame, owner: u32, key: u32) -> i64 fails { content.Refused } {
+    let found: Option<record.tables.domains.economy.DesignCountryModifierRow> = frame.find(record.derive.pair_key(owner, key)) catch { why => fail refused(why.why.clone()) }
+    let .Some(row) = found else { fail refused("Country $owner modifier $key was not recorded at this hour") }
+    row.value ?? fail refused("Country $owner modifier $key could not be read at this hour")
+}
+fn Attribute.country(kind: Attribute, frame: record.derive.Frame, organisation: u64, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow) -> i64 fails { content.Refused } {
+    match kind {
+        .Price | .Cooldown => {
+            let term = if kind == .Price { script.texts.organisations.PolicyTerm.Price } else { script.texts.organisations.PolicyTerm.Cooldown }
+            term.country(roster, organisation) catch { why => fail refused(why.why()) }
+        }
+        _ => country_part(frame, roster.country, kind.key())?
+    }
+}
+struct Amount {
+    kind: Attribute
+    base: i64
+    normal: i64
+    local: Result<i64, str>
+    country: Result<i64, str>
+}
+fn attributes(files: Organisations, sizes: SizeModifiers, own: Reading, details: Details, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, gain: script.texts.organisations.FundsParts, mut amounts: Vec<Amount>) {
+    let .Ok(defaults) = files.attributes else { return }
+    for kind in [Attribute.Capacity, .Research, .Design, .Change, .Production, .Gain, .Price, .Cooldown] {
+        let .Some((base, normal)) = kind.bases(defaults, details.row) else { continue }
+        if kind == .Gain {
+            amounts.push(Amount { kind, base, normal, local: gain.local.clone(), country: gain.country.clone() })
+            continue
+        }
+        let country: Result<i64, str> = match (try kind.country(sizes.frame, own.row.organisation, roster)) {
+            .Ok(value) => .Ok(value)
+            .Err(lost) => .Err(lost.why.clone())
+        }
+        let local: Result<i64, str> = match (try script.texts.organisations.local_modifier(sizes.rules, sizes.offers, sizes.given, roster, own.row, details.row, kind.key())) {
+            .Ok(value) => .Ok(value)
+            .Err(lost) => .Err(lost.why())
+        }
+        amounts.push(Amount { kind, base, normal, local, country })
+    }
+}
+
+/// The absolute values compare against the game's default, whereas the
+/// two contributions use the modifier definition's sign and precision.
+fn attribute_number(kind: Attribute, raw: i64, normal: i64, positive: bool) -> str {
+    let text = match kind {
+        .Research | .Price | .Cooldown => game.values.fixed5.fixed5_percent(raw, 0, true)
+        .Design | .Production => game.values.fixed5.fixed5_to_string(raw, 2)
+        _ => game.values.fixed5.fixed5_to_string(raw, 0)
+    }
+    compared(text, raw, normal, positive)
+}
+fn compared(text: str, raw: i64, normal: i64, positive: bool) -> str {
+    let colour = if raw == normal { "Y" } else if (raw > normal) == positive { "G" } else { "R" }
+    "\u{11}$colour$text\u{11}!"
+}
+priv fn Amount.absolute(amount: Amount, words: Words, mut voice: Voice, raw: i64, positive: bool) -> str {
+    if amount.kind == .Gain {
+        return words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_FUND_GAIN_MODIFIER_VALUE", [("VALUE", .Fixed5(raw.wrapping_sub(game.number.SCALE)))])
+    }
+    let key = if amount.kind is .Design | .Production { "INDUSTRIAL_ORG_PP_COST_KEEP_COLOR" } else { "INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_VALUE" }
+    let number = attribute_number(amount.kind, raw, amount.normal, positive)
+    words.fill(mut voice, key, [("VALUE", .Text(number))])
+}
+/// The game asks about all three experience pools independently. The
+/// organisation's expanded entries and the policy's own keys both count.
+fn change_icons(files: Organisations, own: Reading, details: Details, words: Words) -> str fails { content.Refused } {
+    let .Some(tree) = files.tree(own.token) else { fail refused(files.no_tree(own.token)) }
+    let groups = words.groups()?
+    let members = groups.expand(tree.equipment_types)?
+    if attached_policy(files, details)? is .Some(policy) {
+        for (group, _) in policy.groups {
+            if !content.parser.same_word(group, "same_as_mio") { members.push(group.clone()) }
+        }
+    }
+    experience_icons(words.equipment_flags(members)?)
+}
+/// The equipment behind a group may name either a whole category or a product.
+fn Words.equipment_flags(words: Words, members: [Vec<u8>]) -> u64 fails { content.Refused } {
+    let .Told(telling) = words.effects else { fail refused("The equipment definitions are unavailable") }
+    let database: view content.names.equipment.Database = telling.lent.products.equipment
+    let flags = 0u64
+    for member in members {
+        let category = content.script.equipment_stats.category_mask(telling.texts.given.words, member)? ?? 0
+        if category != 0 { flags |= category }
+        else if database.named(member) is .Some(product) { flags |= database.category(product) }
+        else { fail refused("No recorded equipment category or type '${std.text.from_utf8_lossy(member)}'") }
+    }
+    flags
+}
+fn experience_icons(flags: u64) -> str {
+    let icons = ""
+    if flags & game.values.native.equipment_type.TANK_MASK != 0 { icons.push("\u{13}GFX_army_experience ") }
+    if flags & game.values.native.equipment_type.SHIP_MASK != 0 { icons.push("\u{13}GFX_navy_experience ") }
+    if flags & game.values.native.equipment_type.PLANE_MASK != 0 { icons.push("\u{13}GFX_air_experience ") }
+    icons
+}
+fn Amount.line(amount: Amount, frame: record.derive.Frame, icons: str, words: Words, mut voice: Voice) -> Option<Line> fails { content.Refused } {
+    let kind = amount.kind
+    let total: Option<i64> = .None
+    if amount.local is .Ok(local) && amount.country is .Ok(country) {
+        let value = kind.total(amount.base, local, country)
+        total = .Some(value)
+    }
+    if kind is .Gain | .Price | .Cooldown {
+        if amount.local is .Err(why) { fail refused(why.clone()) }
+        if amount.country is .Err(why) { fail refused(why.clone()) }
+        if total == .Some(game.number.SCALE) { return .None }
+    }
+    let found: Option<record.tables.domains.politics.ModifierDefinitionRow> = row_at(frame, kind.key().to_u64())?
+    let .Some(definition) = found else { fail refused("No recorded modifier definition for ${kind.key()}") }
+    let positive = definition.flags & game.values.modifiers.POSITIVE_IS_GOOD != 0
+    let key = std.text.from_utf8_lossy(content.parser.c_string(definition.name_key))
+    let name = words.get(mut voice, key)
+    let title = "\u{11}Y$name\u{11}!"
+    let lines: Vec<str> = []
+    let missing: Vec<str> = []
+    let description = if kind == .Research { "MODIFIER_MIO_RESEARCH_BONUS_MIO_CONTEXT" } else { key.clone() }
+    let text = ""
+    if total is .Some(raw) {
+        let value = "$icons${amount.absolute(words, mut voice, raw, positive)}"
+        text = words.modifier(mut voice, description, value)
+        lines.push(words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_TOTAL", [("VALUE", .Text(value))]))
+    } else { text = words.get(mut voice, description) }
+    let base = "$icons${amount.absolute(words, mut voice, amount.base, positive)}"
+    add_sources(words, mut voice, definition, base, amount.local, amount.country, mut lines, mut missing)?
+    let later: Option<str> = if kind == .Change { .Some(words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_TOOLTIP_DESIGN_TEAM_CHANGE_COST_DELAYED")) } else { .None }
+    let hover = map.windows.host.Hover { title, body: .Some("\n${std.text.join(lines, "\n")}"), later, missing }
+    .Some(Line { kind: .Modifier, text, hover: .Some(hover) })
+}
+
+fn add_sources(words: Words, mut voice: Voice, definition: record.tables.domains.politics.ModifierDefinitionRow, base: str, local: Result<i64, str>, country: Result<i64, str>, mut lines: Vec<str>, mut missing: Vec<str>) fails { content.Refused } {
+    lines.push(words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_BASE", [("VALUE", .Text(base.clone()))]))
+    for (label, part) in [
+        ("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_FROM_TRAITS", local.clone())
+        ("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIERS_FROM_COUNTRY", country.clone())
+    ] {
+        if part is .Err(why) { missing.push(why.clone()) }
+        let .Ok(raw) = part else { continue }
+        if raw == 0 { continue }
+        let value = script.texts.value_text(definition, raw, 2, false, false, { token, _ =>
+            let .Ok(texts) = words.texts else { fail refused("Modifier text is unavailable") }
+            texts.localised(token)?
+        })?
+        lines.push(words.fill(mut voice, label, [("VALUE", .Text(value))]))
+    }
+}

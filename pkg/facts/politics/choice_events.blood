@@ -17,7 +17,7 @@ pub enum ChoiceSight {
     /// It comes before everything else of the hour, or after it, when only the end of the hour tells it.
     ListBegins, Listed, ListEnds
     CountryEvent, NewsEvent, Option
-    /// A window was built for it. `text`: what it said.
+    /// A window was built for it. `text`: its EventShown subject. `number`: the place of the event token.
     Shown
     /// It waits until hour `number`. It was taken away unanswered.
     Waits, Expired
@@ -57,7 +57,15 @@ pub struct ChoiceEvent {
     /// Whom and what the event is about. A place in `scopes`.
     pub scopes: Option<u32>
 }
+/// The game's word for the event, if the recording names it. A window says it beside its own words.
+fn ChoiceEvent.word(event: ChoiceEvent, found: ChoiceEvents) -> Option<str> {
+    let at: u64 = if event.what == .Shown { (event.number ?? 0).to_u64() } else { event.text?.to_u64() }
+    let word = std.text.from_utf8_lossy(found.texts[at])
+    if word == NO_WORD { .None } else { .Some("$word") }
+}
+priv const NO_WORD: str = "\n"
 /// Something that an event is about. `holds`: 0 a country in `slot`, 1 a state, 2 both, 3 a character, 4 nobody can say, for `why`.
+/// In the last case `object` still names the character, if any, for the portrait in the event window.
 @derive(Eq, record.rows.Value)
 pub struct FoundScope { pub holds: u8, pub slot: u32, pub object: u32, pub why: u32, pub bindings: [u32; 3], pub names: Option<[u32; 3]> }
 @derive(Eq, record.rows.Value)
@@ -127,7 +135,7 @@ pub fn ChoiceEvents.nothing() -> ChoiceEvents { ChoiceEvents { events: [], scope
 
 impl facts.sweep.Lasting for ChoiceEvents {
     fn name() -> str { "event-choices" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 3 }
     fn is_sound(found: ChoiceEvents, first: i32, through: i32) -> bool {
         let (texts, scopes) = (found.texts.len(), found.scopes.len())
         let hours: Vec<i32> = [event.at for event in found.events]
@@ -402,10 +410,15 @@ priv fn ChoiceSweep.meet_known(mut sweep: ChoiceSweep, from: u64, hour: i32) {
     for at in from..sweep.found.events.len() {
         let .Some(instance) = sweep.found.events[at].instance else { continue }
         let (what, key, window) = (sweep.found.events[at].what, (sweep.found.events[at].generation, instance), sweep.found.events[at].window)
-        if what == .Shown || sweep.end.fresh.contains(key) { continue }
+        if sweep.end.fresh.contains(key) { continue }
+        if what == .Shown {
+            // It joins the event that fires in this hour, or one that waits since before the run was taken up. Else a row begins with it, or an answered one gets it, and which of the two isn't known here.
+            if fires_in(sweep.found.events, from, instance) { continue }
+            if sweep.end.known.get_cloned(instance) is .Some(seen) && !seen.is_answered { of_older.push((key.0, sweep.found.events[at].sequence)); continue }
+        }
         let is_above = if highest is .Some(own) { instance > own } else { false }
-        if what != .Option { sweep.end.highest = .Some(std.num.max(instance, sweep.end.highest ?? 0)) }
-        let is_certain = if sweep.end.known.get_cloned(instance) is .Some(seen) {
+        if what is .CountryEvent | .NewsEvent { sweep.end.highest = .Some(std.num.max(instance, sweep.end.highest ?? 0)) }
+        let is_certain = if what == .Shown { false } else if sweep.end.known.get_cloned(instance) is .Some(seen) {
             let is_told = seen.is_answered || what == .Option
             if is_told { sweep.end.rests_on.push(RowNeeded { row: seen.row, seen: seen.hour, generation: key.0, hour }) }
             if !seen.is_answered && what == .Option { of_older.push((key.0, sweep.found.events[at].sequence)) }
@@ -417,6 +430,7 @@ priv fn ChoiceSweep.meet_known(mut sweep: ChoiceSweep, from: u64, hour: i32) {
     }
     if !of_older.is_empty() { sweep.found.events.retain { event => event.at < hour || !of_older.contains((event.generation, event.sequence)) } }
 }
+priv fn fires_in(events: [ChoiceEvent], from: u64, instance: u32) -> bool { events[from..].any({ event => event.what is .CountryEvent | .NewsEvent && event.instance == .Some(instance) }) }
 /// The hour's list of what happened. `is_whole`: nothing was left out of it.
 struct Pack { generation: u64, read: i32, is_whole: bool, entries: Vec<FeedEntry> }
 fn pack_of(tables: facts.kit.Tables) -> Option<Pack> { read_pack(tables, false) }
@@ -545,16 +559,17 @@ priv fn ChoiceSweep.take_events(mut sweep: ChoiceSweep, past: facts.sweep.Past) 
         let .Some(read) = table.small_number(READ_HOUR, row) else { continue }
         let _ = sweep.seen.insert(key)
         let event = ChoiceEvent { read, ..sight(past.hour, hour, .Option, key.high, key.low) }
+        let actor = (slot_in(table, ACTOR_SLOT, row), id_in(table, ACTOR_ID, row))
         if kind == PRESENTED {
-            if table.bytes(PRESENTATION, row) is .Some(bytes) && window_of(bytes) is .Some((instance, token, text)) {
-                let said = sweep.say(text)
-                // The event's word goes before that of the window.
-                let named = sweep.say(token)
-                sweep.found.events.push(ChoiceEvent { what: .Shown, instance: .Some(instance), text: .Some(said), number: .Some(named.to_i64()), ..event })
-            }
+            let .Some(.Some(shown)) = window_in(table, row) else { continue }
+            let receiver = side_of(sweep.holders, actor.0, actor.1)
+            let window = said_in(shown, if receiver.state == NAMED { .Some(receiver.slot) } else { .None }, hour)
+            let named = sweep.say(window.token ?? NO_WORD)
+            let said = sweep.say(window.shown.subject())
+            sweep.found.events.push(ChoiceEvent { what: .Shown, instance: .Some(shown.instance), receiver, text: .Some(said), number: .Some(named.to_i64()), ..event })
             continue
         }
-        let (actor, target) = ((slot_in(table, ACTOR_SLOT, row), id_in(table, ACTOR_ID, row)), (slot_in(table, TARGET_SLOT, row), id_in(table, TARGET_ID, row)))
+        let target = (slot_in(table, TARGET_SLOT, row), id_in(table, TARGET_ID, row))
         let word: Option<u32> = if table.bytes(TOKEN, row) is .Some(bytes) && !bytes.is_empty() { .Some(sweep.say(std.text.from_utf8_lossy(bytes))) } else { .None }
         let instance = instance_in(table, row)
         let scopes = found_scopes(mut sweep.texts, mut sweep.scopes, sweep.holders, table.bytes(SCOPES, row) ?? [])
@@ -569,18 +584,6 @@ priv fn ChoiceSweep.take_events(mut sweep: ChoiceSweep, past: facts.sweep.Past) 
         let window = table.number(WINDOW, row) ?? 0
         sweep.found.events.push(ChoiceEvent { what: if kind == NEWS_EVENT { .NewsEvent } else { .CountryEvent }, receiver, sender, window: if window > 0 && window < 256 { window.to_u8() } else { 0 }, ..own })
     }
-}
-/// Which event a window was built for, the event's word and what the window said, if it said anything.
-priv fn window_of(bytes: [u8]) -> Option<(u32, str, str)> {
-    let at: u64 = 0
-    let read: Result<Option<record.tables.base.EventPresentation>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-    let .Ok(.Some(shown)) = read else { return .None }
-    let .Value(said) = shown.description else { return .None }
-    let .Ok(text) = try std.text.from_utf8_slice(said) else { return .None }
-    let trimmed = "${game.text.trim(text)}"
-    if trimmed.is_empty() { return .None }
-    let token: str = if shown.token is .Value(own) { std.text.from_utf8_lossy(own) } else { "\n" }
-    .Some((shown.instance, token, trimmed))
 }
 
 const CARRIED: [str; 9] = ["a character", "an operation", "an ace", "a unit", "an industrial organisation", "a purchase contract", "a raid", "a project", "a faction"]
@@ -618,7 +621,7 @@ priv fn ScopeBook.place_of(mut found: ScopeBook, move list: Vec<FoundScope>) -> 
 }
 priv fn unproven(mut texts: FeedTexts, scope: record.tables.base.EventFeedScope, why: str) -> FoundScope {
     let place = texts.say(why)
-    FoundScope { holds: 4, slot: 0, object: 0, why: place, bindings: scope.bindings, names: .None }
+    FoundScope { holds: 4, slot: 0, object: (scope.references[0] >> 32).to_u32(), why: place, bindings: scope.bindings, names: .None }
 }
 priv fn scope_of(mut texts: FeedTexts, holders: facts.sweep.Holders, scope: record.tables.base.EventFeedScope) -> FoundScope {
     let carried: Vec<str> = []

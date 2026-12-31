@@ -49,7 +49,8 @@ test "a tag means every country that has it, and with its slot only one" {
     assert is_country("GER#1", "GER", "GER") && is_country("GER#1", "GER", "GER#1") && !is_country("GER#1", "GER", "GER#7") && !is_country("GER#1", "GER", "FRA")
     // One that is gone is meant by its slot too, one that was given another tag by both.
     assert is_country("GER#1@43800000", "GER", "GER#1") && is_country("D01#7", "GER#7", "GER") && is_country("D01#7", "", "D01")
-    assert plain_tag("GER#1", "") == "GER" && plain_tag("GER#1", "GER#1") == "GER"
+    assert plain_tag("GER#1", "") == .Some("GER") && plain_tag("GER#1", "GER#1") == .Some("GER")
+    assert plain_tag("#1", "") is .None
     assert rows_keyed(["GER#1", "GER#7", "FRA#2"], "GER") == [0u64, 1] && rows_keyed(["GER#1", "GER#7", "FRA#2"], "GER#7") == [1u64] && rows_keyed(["GER#1"], "ITA").is_empty()
 }
 test "of several countries with a tag the one that stands is meant, else the one that went last" {

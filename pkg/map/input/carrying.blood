@@ -362,7 +362,7 @@ enum MapAct {
     Window(u64, u64)
     CloseLists
     Question(map.windows.controls.ConfirmationControl)
-    AirOrder { at: [f32; 2], on: map.input.clicks.SecondOn }
+    Secondary { at: [f32; 2], on: map.input.clicks.SecondOn }
     Counter(map.base.Unit)
     Map([f32; 2])
     Box { from_: [f32; 2], to: [f32; 2] }
@@ -399,7 +399,7 @@ fn LiveMap.click_through(mut own: LiveMap, given: map.view.MapGiven, source: map
         if changes[at].button != .Some(.Secondary) { continue }
         let is_open = under[at].holder is .None | .Some(.Counters)
         let on = own.second_on(given, changes[at].at)
-        if own.second.turn(changes[at].is_down, is_open, on) is .Some(where_) { acts.push((at, .AirOrder { at: changes[at].at, on: where_ })) }
+        if own.second.turn(changes[at].is_down, is_open, on) is .Some(where_) { acts.push((at, .Secondary { at: changes[at].at, on: where_ })) }
     }
     if !is_ping && !has_begun {
         for (unit, order) in counters { acts.push((order, .Counter(unit))) }
@@ -424,7 +424,11 @@ fn LiveMap.click_through(mut own: LiveMap, given: map.view.MapGiven, source: map
             .Control { control, is_secondary } => if !(is_closed && control.pane() == .Some(.Modes)) { own.press_control(given, now, control, is_secondary) }
             .Window(slot, at) => own.click_window(slot, at, mods)
             .Question(control) => if !(control is .Window) { own.answer_reports(control) }
-            .AirOrder { at, on } => if on is .Report(id) { own.right_report(given, id) } else { own.order_air(given, at, on, mods) }
+            .Secondary { at, on } => match on {
+                .Report(id) => own.right_report(given, id)
+                .Raid(key) => own.ask_click(.FindRaidUnit(key), mods)
+                _ => own.order_air(given, at, on, mods)
+            }
             .Counter(unit) => own.click_counter(unit, mods)
             .Map(at) => own.click_map(given, source, now, at, mods)
             .Box { from_, to } => own.click_box(given, from_, to, mods)
@@ -649,6 +653,7 @@ fn LiveMap.begin_map_click(mut own: LiveMap, hit: Option<map.input.clicks.MapHit
     true
 }
 fn LiveMap.click_raid(mut own: LiveMap, raid: map.raids.RaidHit, point: [f32; 2], mods: window.input.Mods) {
+    if mods.shift && raid.part is .Icon(.Offer(_)) { return }
     let open: Option<u32> = if own.has_list() { .Some(own.details[0].province) } else { .None }
     match raid.click(open) {
         .Nothing => {}
@@ -675,7 +680,8 @@ fn LiveMap.click_ground(mut own: LiveMap, given: map.view.MapGiven, source: map.
 /// The answer to the click that still waits.
 fn LiveMap.take_click(mut own: LiveMap, move told: map.input.clicks.ClickTold) {
     own.clicked = .None
-    let map.input.clicks.ClickTold { selected, window, mode, observes, diplomat, sounds, order_sounds, asks_first, air_refused, refused, notes } = move told
+    let map.input.clicks.ClickTold { selected, window, look_at, mode, observes, diplomat, sounds, order_sounds, asks_first, air_refused, refused, notes } = move told
+    if look_at is .Some(province) { own.look_at(province) }
     let (units, air, fleets) = (own.selected.chosen.units.version, own.selected.chosen.air.version, own.selected.chosen.fleets.version)
     own.selected = move selected
     // Numbers that go on, whatever the copy counted.

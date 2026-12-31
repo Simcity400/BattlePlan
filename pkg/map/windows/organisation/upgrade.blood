@@ -1,0 +1,136 @@
+/// An upgrade compares the variant with its attached team at this hour.
+/// The new bonuses and price in the hover belong to the open organisation.
+namespace map.windows.organisation
+
+struct Upgrade { enabled: bool = false, hover: map.windows.host.Hover }
+struct Price { key: str, cost: i64, affordable: bool }
+
+fn upgrade_for(given: OrganisationGiven, own: Reading, design: Design, outdated: bool, words: Words, mut voice: Voice) -> Upgrade {
+    let title = words.get(mut voice, "INDUSTRIAL_ORG_UNLOCK_TRAIT_POPUP_UPGRADE_VARIANTS_TOOLTIP_HEADER")
+    let later = words.get(mut voice, "INDUSTRIAL_ORG_UNLOCK_TRAIT_POPUP_UPGRADE_VARIANTS_TOOLTIP_DELAYED")
+    let action = Upgrade { hover: map.windows.host.Hover { title, later: .Some(later) } }
+    if outdated {
+        action.hover.body = .Some("\n${words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_OUTDATED_TOOLTIP")}")
+        return action
+    }
+    let change = upgrade_change(given, own, design, words) catch { lost => {
+        action.hover.missing.push(lost.why.clone())
+        return action
+    } }
+    let .Some(diff) = change else {
+        action.hover.body = .Some("\n${words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_NO_UPGRADE_TOOLTIP")}")
+        return action
+    }
+    let lines: Vec<str> = [words.get(mut voice, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_BONUS_DIFF")]
+    for line in shown_lines(words.bonuses(mut voice, diff), mut action.hover.missing) { lines.push("  $line") }
+    if design.row is .Some(row) {
+        match (try upgrade_price(given, own, row.classifier_flags)) {
+            .Err(lost) => action.hover.missing.push(lost.why.clone())
+            .Ok(.None) => { action.enabled = true }
+            .Ok(.Some(price)) => {
+                action.enabled = price.affordable
+                lines.push("")
+                let xp = words.fill(mut voice, price.key, [("VALUE", .Fixed5(price.cost))])
+                if !price.affordable {
+                    lines.push(words.get(mut voice, "INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_UPGRADE_VARIANTS_TOOLTIP_CANT_AFFORD"))
+                    xp = "\u{11}R$xp\u{11}!"
+                }
+                lines.push(words.fill(mut voice, "INDUSTRIAL_ORG_UNLOCK_TRAIT_POPUP_UPGRADE_VARIANTS_TOOLTIP_COST", [("XPCOST", .Text(xp))]))
+            }
+        }
+    }
+    action.hover.body = .Some("\n${std.text.join(lines, "\n")}")
+    action
+}
+
+priv fn upgrade_price(given: OrganisationGiven, own: Reading, flags: u64) -> Option<Price> fails { content.Refused } {
+    match given.files.attributes {
+        .Err(why) => fail refused(why.clone())
+        .Ok(rules) => if rules.change == 0 { return .None }
+    }
+    let .Some(at) = std.slice.find_index(own.attributes, { part => part.kind == .Change }) else { fail refused("The team's experience cost is unavailable") }
+    let amount: view Amount = own.attributes[at]
+    let local = match amount.local { .Ok(value) => value, .Err(why) => fail refused(why.clone()) }
+    let country = match amount.country { .Ok(value) => value, .Err(why) => fail refused(why.clone()) }
+    let cost = Attribute.Change.total(amount.base, local, country)
+    let links = record.derive.Links.read(given.frame) catch { lost => fail refused(lost.why.clone()) }
+    let owner = script.texts.organisations.owner(given.frame, links, own.row)?
+    let xp: Option<record.tables.domains.politics.CountryExperienceRow> = row_at(given.frame, owner.id.to_u64())?
+    let .Some(row) = xp else { fail refused("Country ${owner.id} has no recorded experience at this hour") }
+    .Some(price_for(flags, cost, row))
+}
+fn price_for(flags: u64, cost: i64, row: record.tables.domains.politics.CountryExperienceRow) -> Price {
+    let (key, raw) = if flags & game.values.native.equipment_type.PLANE_MASK != 0 {
+        ("INDUSTRIAL_ORG_AIR_XP_COST", row.air_raw)
+    } else if flags & game.values.native.equipment_type.SHIP_MASK != 0 {
+        ("INDUSTRIAL_ORG_NAVY_XP_COST", row.navy_raw)
+    } else { ("INDUSTRIAL_ORG_ARMY_XP_COST", row.army_raw) }
+    Price { key, cost, affordable: record.tables.base.q15_to_fixed5(raw) >= cost }
+}
+
+priv fn upgrade_change(given: OrganisationGiven, own: Reading, design: Design, words: Words) -> Option<Vec<content.military.mio_traits.Bonus>> fails { content.Refused } {
+    let .Some(row) = design.row else { fail refused(design.why.clone()) }
+    let .Value(state) = row.design else { fail refused("The team's bonuses on this design were not recorded") }
+    let .Some(key) = design.equipment.text() else { fail refused(design.equipment.missing("design's equipment") ?? "") }
+    let previous: Vec<content.military.mio_traits.Bonus> = []
+    for entry in state.design_team_bonus {
+        let stat = spell(given.frame, entry.index)
+        let .Some(name) = stat.text() else { fail refused(stat.missing("design bonus") ?? "") }
+        previous.push(content.military.mio_traits.Bonus { name: std.text.ascii_lower_str(name), value: entry.value })
+    }
+    let attached = state.design_team == own.row.organisation
+    if !attached && same_bonuses(previous, attached_bonuses(given, words, state.design_team, key)?) { return .None }
+    let offered = match own.awards { .Ok(items) => items, .Err(why) => fail refused(why.clone()) }
+    let next = design_bonuses(given.files, own, words, offered, key)?
+    if attached && same_bonuses(previous, next) { return .None }
+    .Some(difference(move next, previous))
+}
+
+priv fn attached_bonuses(given: OrganisationGiven, words: Words, reference: u64, key: str) -> Vec<content.military.mio_traits.Bonus> fails { content.Refused } {
+    if reference == 0 { return [] }
+    let found: Option<record.tables.domains.economy.DesignOrganisationLivenessRow> = row_at(given.frame, reference)?
+    let .Some(live) = found else { fail refused("It was not recorded whether the design's team $reference is still active") }
+    if !live.live { return [] }
+    let team = Reading.of(given.frame, reference, given.hour) catch { lost => fail refused(lost.why()) }
+    let .Some(details) = team.known() else { fail refused(team.why_unknown()) }
+    let sources = awards_of(given.files, team, details, words)?
+    design_bonuses(given.files, team, words, sources, key)?
+}
+
+priv fn design_bonuses(files: Organisations, own: Reading, words: Words, sources: [Award], key: str) -> Vec<content.military.mio_traits.Bonus> fails { content.Refused } {
+    let .Told(telling) = words.effects else { fail refused("The equipment definitions are unavailable") }
+    let database: view content.names.equipment.Database = telling.lent.products.equipment
+    let vocabulary: view content.script.Vocabulary = telling.texts.given.words
+    let groups = words.groups()?
+    let .Some(tree) = files.tree(own.token) else { fail refused(files.no_tree(own.token)) }
+    let .Some(at) = database.get(key) else { fail refused("There is no equipment '$key' in the recorded mod stack") }
+    let out: Vec<content.military.mio_traits.Bonus> = []
+    // The game applies the initial trait before the policy for an individual design.
+    for policy in [false, true] {
+        for source in sources {
+            if source.policy != policy { continue }
+            let applies = if !policy { database.limited_to(vocabulary, groups, source.limits, at)? }
+                else if source.limits.is_empty() { database.group_admits(vocabulary, groups.expand(tree.equipment_types)?, at) }
+                else { database.selected(vocabulary, groups, source.limits[0], at)? }
+            if !applies { continue }
+            let bonuses = [one.clone() for one in source.bonuses if !content.military.mio_traits.is_production_stat(one.name)]
+            content.military.mio_traits.combine(mut out, bonuses)
+        }
+    }
+    out
+}
+
+fn same_bonuses(previous: [content.military.mio_traits.Bonus], current: [content.military.mio_traits.Bonus]) -> bool {
+    // A variant can retain several entries for a stat. The offered
+    // bonuses have already been summed in design_bonuses.
+    let held: Vec<content.military.mio_traits.Bonus> = []
+    content.military.mio_traits.combine(mut held, previous)
+    current.len() == held.len() && std.slice.all(held, { old => std.slice.any(current, { one => one == old }) })
+}
+/// Keep removed stats at the end, with their old values negated.
+fn difference(move next: Vec<content.military.mio_traits.Bonus>, previous: [content.military.mio_traits.Bonus]) -> Vec<content.military.mio_traits.Bonus> {
+    let removed = [content.military.mio_traits.Bonus { name: old.name.clone(), value: 0i64.wrapping_sub(old.value) } for old in previous]
+    content.military.mio_traits.combine(mut next, removed)
+    next.retain { one => one.value != 0 }
+    next
+}

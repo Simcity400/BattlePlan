@@ -5,3 +5,7 @@ namespace game
 /// Why an answer can't be given. The text is what the user or the recording shows.
 @derive(Eq)
 pub struct Refused { pub why: str }
+
+/// Event declarations that open a report about one person.
+@derive(Copy, Eq)
+pub enum EventReport { Leader, Operative }

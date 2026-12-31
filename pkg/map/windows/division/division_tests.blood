@@ -12,7 +12,7 @@ impl map.windows.equipment.DesignSource for NoPictures {
     }
     fn picture(own: NoPictures, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str> { if own.asked > design.id { .Err("no picture of $equipment") } else { .Ok(.None) } }
     fn pictures(own: NoPictures, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str> { .Err("no pictures of $equipment for $country at ${own.asked}") }
-    fn models(own: NoPictures, country: u32, equipment: str) -> Result<Vec<str>, str> { .Err("no models of $equipment for $country at ${own.asked}") }
+    fn models(own: NoPictures, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<str>, str> { .Err("no models of $equipment for $country at ${own.asked}") }
     fn idea_name(own: NoPictures, ask: map.windows.equipment.IdeaAsk) -> Result<Option<map.windows.equipment.IdeaText>, str> { .Err("no name of ${ask.token} at ${own.asked}") }
 }
 /// Answers as a recording whose game files are not open.
@@ -38,13 +38,14 @@ priv fn one_window(other: map.windows.equipment.EquipmentGiven, layers: content.
     let view_ = map.windows.host.WindowView { unlocked_only: true, is_draft: true, sub_view: .Some("{\"menu\":\"Names\"}") }
     let hour = DivisionHour.nothing()
     if !is_brought(mut hour, layers, view_) { return 1 }
-    let files = DivisionFiles.read(layers)
     let .Ok(scripts) = other.scripts else { return 2 }
-    let given = DivisionGiven { given: other.given, files, designs: other.files, content: other.content, hour, facts: scripts.given.facts }
+    let files = DivisionFiles.read(layers, scripts.key_names)
+    let given = DivisionGiven { given: other.given, files, designs: other.files, content: other.content, hour, scripts }
     let source = NoPictures { asked: 0 }
     let portraits = map.windows.equipment.Portraits.new()
     let window = DivisionWindow.new()
-    let done = try window.show(given, mut source, mut portraits, shown, view_) { country, modifier => if country == 0 { .Err("no country") } else { .Ok(["$modifier +1"]) } }
+    let voice = script.effects.Describer.new()
+    let done = try window.show(given, mut source, mut portraits, shown, view_, mut voice)
     let open: Vec<map.windows.AnyWindow> = [.Division(Box.new(window))]
     let whole: u64 = source.asked + portraits.take_wanted().len()
     for own in open { if done is .Ok(.New) && own.form().composition() is .Some(_) { whole += 1 } }

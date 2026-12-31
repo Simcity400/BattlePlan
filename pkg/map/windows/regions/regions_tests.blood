@@ -572,3 +572,41 @@ test "the region loss grid keeps the two sides and the last day's boundary separ
     let expired = record.derive.air.grids(fights.kept(), 101, false)?
     assert expired.air.is_empty()
 }
+
+test "the population hover has the game's empty lines behind its heading, its laws and its growth" {
+    let own = PeopleText { header: "Fit 1\nRest 2\n", laws: "Law: 1%\n", effective: "\nHalved by\n  Slump: -50%\n", growth: "Growth 3", base: "Base 4\n", ..PeopleText.default() }
+    assert people_text(own) == "Fit 1\nRest 2\n\nLaw: 1%\n\nHalved by\n  Slump: -50%\nGrowth 3\n\nBase 4\n"
+    own.reduction = "Foreign 90%"
+    own.total = "Whole 80%"
+    own.more = [("More 5", "  Decision: 5\n")]
+    own.given = "Given 6\n"
+    assert people_text(own) == "Fit 1\nRest 2\n\nForeign 90%\nWhole 80%\nLaw: 1%\nMore 5\n  Decision: 5\n\nHalved by\n  Slump: -50%\nGrowth 3\nGiven 6\n\nBase 4\n"
+    assert people_text(PeopleText { header: "Fit 1\n", ..PeopleText.default() }) == "Fit 1"
+}
+
+test "scorching a state is barred for each thing it lacks, in the order of the game" {
+    assert scorch_barred_by(true, true, true).is_empty() && scorch_barred_by(true, false, true) == ["SCORCHED_EARTH_STATE_CANT_AFFORD"]
+    assert scorch_barred_by(false, false, false) == ["SCORCHED_EARTH_STATE_DOES_NOT_CONTROL_STATE", "SCORCHED_EARTH_STATE_CANT_AFFORD", "SCORCHED_EARTH_STATE_NO_SUPPLY_BUILDINGS"]
+}
+
+test "the owner's flag is drawn by its key, and a text without one stays" {
+    assert with_flag("Owner: \u{12}GER\u{11}HGermany\u{11}!", "GER", "GER_fascism") == "Owner: \u{1f}GER_fascism\u{11}HGermany\u{11}!"
+    assert with_flag("Owner: GER", "GER", "GER_fascism") == "Owner: GER"
+}
+
+test "a building waits for the technology of the next level behind those that are finished" {
+    let steps: Vec<(str, i32)> = [("first", 1), ("second", 3), ("third", 5), ("other_second", 3)]
+    assert level_limit(steps, 6) { _ => false } == .Some((0i32, Option<str>.Some("first")))
+    assert level_limit(steps, 6) { name => name == "first" } == .Some((1i32, Option<str>.Some("other_second")))
+    assert level_limit(steps, 6) { _ => true } == .Some((5i32, Option<str>.None)) && level_limit(steps, 4) { name => name == "second" } == .Some((3i32, Option<str>.None))
+    assert level_limit([], 6) { _ => true } is .None
+}
+test "a building's hover tells its limit and its construction below the title, and allies below what it is" {
+    let own = BuildingText { title: "Radar 0", limit: "Needs Sets", building: "Under way: 1", about: "Sees far.", allied: "\nAlso for allies.", ..BuildingText.default() }
+    assert own.told() == Told { main: "Radar 0\nNeeds Sets\nUnder way: 1", later: "Sees far.\n\nAlso for allies." }
+    assert BuildingText { title: "2 Works", convert: "Click to convert", about: "Makes goods.", ..BuildingText.default() }.told() == Told { main: "2 Works", later: "Click to convert\nMakes goods." }
+    assert BuildingText { title: "Roads 3", about: "Carry goods.", changes: "Room: +4.50", allied: "\nAlso for allies.", ..BuildingText.default() }.told().later == "Carry goods.\n\nRoom: +4.50\n\nAlso for allies."
+}
+test "of several lines of one building the first in the queue with levels left is told" {
+    assert first_line([(7, 2), (3, 0), (5, 1), (6, 4)]) == 1 && first_line([(3, 0)]) == 0 && first_line([]) == 0
+}

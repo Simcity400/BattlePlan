@@ -45,7 +45,7 @@ struct Editing {
 /// It may not take the designer itself: a build counts what this lends as lent by every parameter, and nobody could reckon with the designer beside it.
 fn Editing.of(given: DivisionGiven, around: Around, recorded: record.tables.base.TemplateLayout, move listed: Result<Vec<Listed>, str>, edit: Edit, view_: map.windows.host.WindowView) -> Editing from { given, around, recorded } needs { facts.kit.Content } {
     let editing = Editing {
-        given, around, recorded, excluded: excluded_now(edit, around.template), limits: limits_of(around, recorded, view_.is_draft)
+        given, around, recorded, excluded: excluded_now(edit, around.template), limits: limits_of(around, recorded)
         listed, is_sure: [false, false, false], rules: cost_rules()
     }
     if editing.content_totals(recorded) is .Some(totals) && around.template.settings is .Ok(settings) {
@@ -60,11 +60,11 @@ fn Editing.of(given: DivisionGiven, around: Around, recorded: record.tables.base
 fn excluded_now(edit: Edit, template: Template) -> Vec<u64> { if edit.excluded is .Some(own) { own.clone() } else { template.excluded.clone() } }
 fn offered(given: DivisionGiven, around: Around, designer: facts.land.Designer, unlocked_only: bool) -> Result<Vec<Listed>, str> {
     let support = designer.support_category()?
-    let legacy = unlocked_only && !around.unlocks.is_empty()
-    let listed = listing(around.units, around.template.locals_of, support, unlocked_only && !legacy, { token => designer.word(given.hour.tables, token) })?
-    if legacy {
+    let roster: Roster = if !unlocked_only { .All } else if around.unlocks.is_empty() { .Recorded } else { .Research }
+    let listed = listing(around.units, around.template.locals_of, support, roster, { token => designer.word(given.hour.tables, token) })?
+    if roster is .Research {
         let .Ok(sheets) = given.content.sheets else { return .Err(NO_RULES) }
-        listed = [own.clone() for own in listed if sheets.subunit(own.key) is .Some(unit) && around.unlocks[0].allows(own, unit.sheet, given.facts)]
+        listed = [own.clone() for own in listed if sheets.subunit(own.key) is .Some(unit) && around.unlocks[0].allows(own, unit.sheet, given.scripts.given.facts)]
     }
     // Without that every unit counts as one that can be equipped.
     if unlocked_only && !around.supply.is_empty() { for own in mut listed { own.fielding = around.supply[0].fielding(own.wants) } }
@@ -83,9 +83,9 @@ priv fn cost_define(name: str) -> Result<i64, str> needs { facts.kit.Content } {
 
 /// A number of rows out of the game's defines. None for one that is no such number.
 priv fn rows_define(name: str) -> Option<u32> needs { facts.kit.Content } { if facts.kit.Content.define(DEFINES, name) is .Ok(own) && own >= 0 { .Some(own.to_u32()) } else { .None } }
-priv fn limits_of(around: Around, recorded: record.tables.base.TemplateLayout, is_draft: bool) -> Limits needs { facts.kit.Content } {
+priv fn limits_of(around: Around, recorded: record.tables.base.TemplateLayout) -> Limits needs { facts.kit.Content } {
     let brigade_rows = open_rows(recorded, rows_define("MIN_DIVISION_BRIGADE_HEIGHT"), rows_define("MAX_DIVISION_BRIGADE_HEIGHT"), around.height)
-    Limits { can_edit: is_draft || !around.template.is_locked(), is_hq: around.template.is_hq(), brigade_rows, regimental: battalions_needed() }
+    Limits { can_edit: around.template.can_modify(), is_hq: around.template.is_hq(), brigade_rows, regimental: battalions_needed() }
 }
 /// How many battalions open each row of regimental support, if all of these are whole numbers.
 priv fn battalions_needed() -> Option<Vec<u32>> needs { facts.kit.Content } {
@@ -135,7 +135,11 @@ impl Know for Editing {
 
 /// The recorded template with the changes, one after the other, each with what follows from it.
 fn Editing.layout(editing: Editing, edit: Edit) -> record.tables.base.TemplateLayout {
-    let layout: record.tables.base.TemplateLayout = editing.recorded.to_owned()
+    editing.applied_to(edit, editing.recorded)
+}
+/// The list may also need the composition of a saved copy of another template.
+fn Editing.applied_to(editing: Editing, edit: Edit, source: record.tables.base.TemplateLayout) -> record.tables.base.TemplateLayout {
+    let layout = if edit.blank { (Edit { blank: true }).plain_layout(source) } else { source.clone() }
     for (slot, unit) in edit.changes {
         if !change_layout(mut layout, slot, unit) { continue }
         if slot.kind == LINE && unit is .Some(_) { even_out(mut layout.regiments, editing.limits.is_hq, { own => editing.group_of(own) }) }

@@ -13,38 +13,70 @@ enum Fielding { Fielded, Lacking, Unknown(str) }
 
 /// A unit that may be offered.
 @derive(Eq)
-struct Listed { unit: Unit, key: str, group: u32, group_key: str, is_support: bool, wants: Vec<u32>, fielding: Fielding }
+struct Listed {
+    unit: Unit, key: str, group: u32, group_key: str, is_support: bool, wants: Vec<u32>, fielding: Fielding
+    /// Only the category list tests the low word of the land types. Once the
+    /// group is open all its eligible battalions appear in their original order.
+    starts_group: bool = true
+}
 
 /// The types of equipment that a country can get: from its designs, its stock, and what others send it every month.
 struct Supply {
     available: Set<u32>
+    designs_gap: Option<str> = .None
     /// What the recorder said of each type that the country has, if it wrote that. It may be a day old (ADR 0902).
     states: Map<u32, u8>
     knows_states: bool
-    /// Else from the daily rows.
-    stock: Vec<record.tables.domains.economy.LogisticsEquipmentRow>
+    /// The available amount in fixed point, where the daily rows settle it.
+    stock: Map<u32, i64>
     stock_gap: Option<str>
     incoming: Set<u32>
     has_unmapped: bool
     incoming_gap: Option<str>
 }
-fn Supply.read(frame: record.derive.Frame, country: u32) -> Supply {
-    let supply = Supply { available: Set.new(), states: Map.new(), knows_states: false, stock: [], stock_gap: .None, incoming: Set.new(), has_unmapped: false, incoming_gap: .None }
+fn Supply.read(frame: record.derive.Frame, country: u32) -> Supply needs { facts.kit.Content } {
+    let supply = Supply { available: Set.new(), states: Map.new(), knows_states: false, stock: Map.new(), stock_gap: .None, incoming: Set.new(), has_unmapped: false, incoming_gap: .None }
     let kinds = try frame.column(.VariantDefinitions, "archetype_token")
     // The first of the country's lists has what it may build.
     let first = country.to_u64() << 2
     let roster: Result<Vec<record.tables.domains.economy.AvailableEquipmentVariantRow>, record.Invalid> = try frame.between(record.file.Key { high: first >> 32, low: first << 32 }, record.file.Key { high: first >> 32, low: first << 32 | std.u32.MAX.to_u64() })
-    if roster is .Ok(rows) && kinds is .Ok(column) { for row in rows { if column.find(row.variant) is .Some(at) { let _ = supply.available.insert(column.number(at).to_u32()) } } }
+    if roster is .Err(refused) { supply.designs_gap = .Some(refused.why.clone()) }
+    else if kinds is .Err(refused) { supply.designs_gap = .Some(refused.why.clone()) }
+    else if roster is .Ok(rows) && kinds is .Ok(column) {
+        for row in rows {
+            if column.find(row.variant) is .Some(at) { let _ = supply.available.insert(column.number(at).to_u32()) }
+            else if supply.designs_gap is .None { supply.designs_gap = .Some(no_design(row.variant)) }
+        }
+    }
     let states: Result<Vec<record.tables.domains.economy.EquipmentAvailabilityRow>, record.Invalid> = try frame.of_first(country)
     if states is .Ok(rows) {
         supply.knows_states = true
         for row in rows { supply.states.insert(row.token, row.state) }
     }
     let stock: Result<Vec<record.tables.domains.economy.LogisticsEquipmentRow>, record.Invalid> = try frame.of_first(country)
-    match move stock { .Ok(rows) => { supply.stock = rows }, .Err(refused) => { supply.stock_gap = .Some(refused.why.clone()) } }
+    let carriers: Option<u64> = match (facts.kit.Content.unit_category_mask("train"), facts.kit.Content.unit_category_mask("convoy")) {
+        (.Ok(.Some(train)), .Ok(.Some(convoy))) => .Some(train | convoy)
+        _ => .None
+    }
+    match stock {
+        .Ok(rows) => for row in rows {
+            if row.available_raw is .Value(.Some(amount)) { supply.stock.insert(row.token, amount); continue }
+            let .Some(mask) = carriers else { continue }
+            let .Some(key) = map.windows.host.word_of(frame, row.token) else { continue }
+            let .Ok(kind) = facts.kit.Content.equipment_logistics(key) else { continue }
+            if available_from_stock(kind, mask, row.stock_raw) is .Some(amount) { supply.stock.insert(row.token, amount) }
+        }
+        .Err(refused) => { supply.stock_gap = .Some(refused.why.clone()) }
+    }
     let sent = try supply.add_incoming(frame, country)
     if sent is .Err(refused) { supply.incoming_gap = .Some(refused.why.clone()) }
     supply
+}
+/// Before the first balance write the amount at hand is missing. For ordinary
+/// equipment the game uses stock clamped at zero. Trucks, trains and convoys
+/// also depend on the supply system.
+fn available_from_stock(kind: facts.rules.EquipmentLogistics, carriers: u64, stock: i64) -> Option<i64> {
+    if kind.supply_truck || kind.category & carriers != 0 { .None } else { .Some(std.num.max(stock, 0)) }
 }
 priv fn Supply.add_incoming(mut supply: Supply, frame: record.derive.Frame, country: u32) fails { record.Invalid } {
     let receivers = frame.column(.LendLeaseAgreements, "receiver")?
@@ -56,7 +88,7 @@ priv fn Supply.add_incoming(mut supply: Supply, frame: record.derive.Frame, coun
         for item in monthly.items { if kinds.find(item.variant) is .Some(at) { let _ = supply.incoming.insert(kinds.number(at).to_u32()) } else { supply.has_unmapped = true } }
     }
 }
-priv fn Supply.is_stocked(supply: Supply, kind: u32) -> Result<bool, str> {
+fn Supply.is_stocked(supply: Supply, kind: u32) -> Result<bool, str> {
     if supply.knows_states {
         let state = supply.states.get_cloned(kind)
         // An omitted kind means zero. For an undecided row the daily pass
@@ -66,14 +98,14 @@ priv fn Supply.is_stocked(supply: Supply, kind: u32) -> Result<bool, str> {
         }
     }
     if supply.stock_gap is .Some(why) { return .Err("$NO_STOCK: $why") }
-    let at = std.slice.find_index(supply.stock, { row => row.token == kind }) ?? supply.stock.len()
-    if at < supply.stock.len() && supply.stock[at].available_raw is .Value(.Some(held)) { .Ok(held > 0) } else { .Err(NO_STOCK) }
+    if supply.stock.get_cloned(kind) is .Some(held) { .Ok(held > 0) } else { .Err(NO_STOCK) }
 }
 priv fn Supply.gets(supply: Supply, kind: u32) -> Result<bool, str> {
     if supply.available.contains(kind) { return .Ok(true) }
     let stocked = supply.is_stocked(kind)
     let sent: Result<bool, str> = if supply.incoming_gap is .Some(why) { .Err("$NO_INCOMING: $why") } else if supply.incoming.contains(kind) { .Ok(true) } else if supply.has_unmapped { .Err(UNMAPPED) } else { .Ok(false) }
     if stocked == .Ok(true) || sent == .Ok(true) { return .Ok(true) }
+    if supply.designs_gap is .Some(why) { return .Err(why.clone()) }
     if stocked is .Err(why) { return .Err(why.clone()) }
     sent
 }
@@ -88,22 +120,26 @@ fn Supply.fielding(supply: Supply, wants: [u32]) -> Fielding {
     if unknown is .Some(why) { .Unknown(why) } else { .Fielded }
 }
 
-/// The units that the choice may offer: the country's own in the order of its list, and without `unlocked_only` the others behind them. `word` spells a
+/// Older recordings use the country's research and templates to filter the full roster.
+enum Roster { Recorded, Research, All }
+
+/// The country's own units in list order, then the others when assembling the full roster. `word` spells a
 /// token.
-fn listing(units: KnownUnits, country: u32, support_category: u64, unlocked_only: bool, word: (u32) -> Result<str, str>) -> Result<Vec<Listed>, str> {
+fn listing(units: KnownUnits, country: u32, support_category: u64, roster: Roster, word: (u32) -> Result<str, str>) -> Result<Vec<Listed>, str> {
+    let recorded = roster is .Recorded
     let own: Vec<(u32, u64)> = []
     if country != record.tables.domains.economy.SubunitDesignRow.GLOBAL {
         for at in units.shared..units.all.len() {
             let known: view KnownUnit = units.all[at]
             if known.listing is .Some(place) { own.push((place.0, at)) }
-            else if !unlocked_only && known.group != 0 { own.push((std.u32.MAX, at)) }
+            else if !recorded && known.group != 0 { own.push((std.u32.MAX, at)) }
         }
     }
-    if unlocked_only && own.is_empty() { return .Err(NO_LIST) }
+    if recorded && own.is_empty() { return .Err(NO_LIST) }
     own.sort()
     let chosen: Vec<u64> = []
-    for (_, at) in own { if !unlocked_only || units.all[at].listing is .Some(place) && place.1 { chosen.push(at) } }
-    if !unlocked_only {
+    for (_, at) in own { if !recorded || units.all[at].listing is .Some(place) && place.1 { chosen.push(at) } }
+    if !recorded {
         let shared: Vec<(u32, u64)> = []
         for at in 0..units.shared {
             let token = units.all[at].unit.token
@@ -119,7 +155,11 @@ fn listing(units: KnownUnits, country: u32, support_category: u64, unlocked_only
         let known: view KnownUnit = units.all[at]
         let key = word(known.unit.token)?
         let group_key: str = if known.group == 0 { "" } else { word(known.group)? }
-        listed.push(Listed { unit: known.unit, key, group: known.group, group_key, is_support: known.types & support_category != 0, wants: known.wants.clone(), fielding: .Fielded })
+        let land = known.types.to_u32() & game.values.native.equipment_type.TANK_MASK.to_u32() != 0
+        listed.push(Listed {
+            unit: known.unit, key, group: known.group, group_key, is_support: known.types & support_category != 0
+            wants: known.wants.clone(), fielding: .Fielded, starts_group: roster is .All || land
+        })
     }
     .Ok(listed)
 }
@@ -172,13 +212,10 @@ fn fits_column<K: Know>(rules: Rules, layout: record.tables.base.TemplateLayout,
     }
     false
 }
-/// The other companies that can't stand beside this one, by their places.
-fn exclusive(listed: [Listed], rules: [Rules], at: u64) -> Vec<u64> { [other for other in 0..listed.len() if other != at && listed[other].is_support && clashes(listed[at].key, rules[at], listed[other].key, rules[other])] }
-
 /// An entry of the choice: take the unit out, open a group, or a unit. The numbers are places in the list.
 @derive(Copy, Eq)
 enum Entry { Remove, Group(u64), Unit(u64) }
-struct Picker { slot: Slot, current: Option<Unit>, entries: Vec<Entry> }
+struct Picker { slot: Slot, current: Option<Unit>, entries: Vec<Entry>, gaps: Vec<str> = [] }
 
 /// What the choice of units for a square offers. `rules` go with `listed`.
 fn picker_of<K: Know>(slot: Slot, group: Option<u32>, layout: record.tables.base.TemplateLayout, listed: [Listed], rules: [Rules], is_hq: bool, know: K) -> Picker {
@@ -199,18 +236,25 @@ fn picker_of<K: Know>(slot: Slot, group: Option<u32>, layout: record.tables.base
         if own.is_support != (slot.kind != LINE) || own.group == 0 || !rules[at].takes(is_hq) || own.fielding is .Lacking { continue }
         if slot.kind == LINE {
             if wanted is .Some(only) && own.group != only { continue }
-            if !groups.contains(own.group) {
-                groups.push(own.group)
-                choices.push(.Group(at))
-            }
         } else {
             let allowed = if slot.kind == SUPPORT { rules[at].divisional } else { rules[at].regimental && fits_column(rules[at], layout, column, know) }
             if !allowed || picker.current is .Some(current) && current.token == own.unit.token { continue }
             if placed.any({ other => clashes(own.key, rules[at], other.0, other.1) }) { continue }
         }
+        if own.fielding is .Unknown(why) {
+            if !picker.gaps.contains(why) { picker.gaps.push(why.clone()) }
+            continue
+        }
+        if slot.kind == LINE && wanted is .None && own.starts_group && !groups.contains(own.group) {
+            groups.push(own.group)
+            choices.push(.Group(at))
+        }
         picker.entries.push(.Unit(at))
     }
-    if choices.len() > 1 {
+    if slot.kind != LINE || wanted is .Some(_) { return picker }
+    if groups.len() == 1 {
+        picker.entries.retain { entry => match entry { .Unit(at) => listed[at].group == groups[0], _ => true } }
+    } else {
         picker.entries.clear()
         if picker.current is .Some(_) { picker.entries.push(.Remove) }
         for entry in choices { picker.entries.push(entry) }

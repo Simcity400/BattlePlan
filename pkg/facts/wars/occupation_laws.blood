@@ -29,9 +29,8 @@ priv const PARTY_GROUP: facts.kit.Field = OCCUPIED_FIELDS[23]
 priv struct LawWord { law: str, why: str }
 priv fn law_word(bytes: [u8]) -> LawWord { if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { LawWord { law: text, why: "" } } else { LawWord { law: "", why: NOT_UTF8 } } }
 priv fn law_unknown(why: str) -> LawWord { LawWord { law: "", why: why.clone() } }
-/// What an occupier has set. `default`: empty for none. `failure`: why the laws for single countries are not known, or nothing. `groups`: by
-/// the slot of the occupied country, its law, which is empty where the occupier chose none.
-priv struct Settings { fallback: LawWord, default: LawWord, failure: str, groups: Map<u32, LawWord> }
+/// An empty recorded key is a choice. Only an absent law leaves the choice to the default.
+priv struct Settings { fallback: LawWord, default: Option<LawWord>, failure: str, groups: Map<u32, Option<LawWord>> }
 
 /// What laws are looked up in. `own`: the row of a state that has a law of its own. `of`: by the occupier's slot its rows of settings, whose
 /// lists are only unpacked for those that occupy something. `governments`: by slot the group of the ruling party.
@@ -59,25 +58,19 @@ priv fn Laws.settings_of(mut laws: Laws, tables: facts.kit.Tables, slot: u32) ->
     .Some(laws.settings.len() - 1)
 }
 priv fn read_settings(tables: facts.kit.Tables, table: facts.kit.TableAt, row: u32) -> Settings {
-    let settings = Settings { fallback: law_unknown("The default occupation law was not recorded"), default: law_unknown(""), failure: "", groups: Map.new() }
-    if table.recorded(FALLBACK_LAW, row) && table.bytes(FALLBACK_LAW, row) is .Some(bytes) {
-        let at: u64 = 0
-        let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-        if read is .Ok(told) { settings.fallback = if told is .Some(law) { law_word(law) } else { law_unknown("The default occupation law could not be read") } }
+    let settings = Settings { fallback: law_unknown("The default occupation law was not recorded"), default: .None, failure: "", groups: Map.new() }
+    if table.nested<Option<Vec<u8>>>(FALLBACK_LAW, row) is .Some(told) {
+        settings.fallback = if told is .Some(law) { law_word(law) } else { law_unknown("The default occupation law could not be read") }
     }
-    if table.number(HAS_DEFAULT, row) == .Some(1) { settings.default = law_word(table.bytes(DEFAULT_LAW, row) ?? []) }
+    if table.number(HAS_DEFAULT, row) == .Some(1) && table.bytes(DEFAULT_LAW, row) is .Some(law) { settings.default = .Some(law_word(law)) }
     settings.failure = "The law set for this occupied country is not recorded"
-    if !table.recorded(GROUP_LAWS, row) { return settings }
-    let .Some(bytes) = table.bytes(GROUP_LAWS, row) else { return settings }
-    let at: u64 = 0
-    let read: Result<Option<Vec<record.tables.domains.politics.OccupationGroupLaw>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-    let .Ok(told) = read else { return settings }
+    let .Some(told) = table.nested<Option<Vec<record.tables.domains.politics.OccupationGroupLaw>>>(GROUP_LAWS, row) else { return settings }
     let .Some(groups) = told else { settings.failure = "The occupation laws for this country could not be read"; return settings }
     settings.failure = ""
     for group in groups {
         let .Some(of) = linked_slot(tables, .Some(group.occupied.to_i64())) else { settings.failure = "The occupation laws name a country that is not known"; continue }
         if settings.groups.contains(of) { settings.failure = "The occupation laws name one country twice, so which applies is not known" }
-        settings.groups.insert(of, if group.law is .Some(law) { law_word(law) } else { law_unknown("") })
+        settings.groups.insert(of, if group.law is .Some(law) { .Some(law_word(law)) } else { .None })
     }
     settings
 }
@@ -97,11 +90,10 @@ fn Laws.put_law_ids(mut laws: Laws, tables: facts.kit.Tables, who: Option<Occupa
     if laws.own.get_cloned(at) is .Some(row) { put_law(law_word(own.bytes(OWN_LAW, row) ?? []), mut answer); return }
     if !failure.is_empty() { put_law(law_unknown(failure), mut answer); return }
     let set: view Settings = laws.settings[place ?? 0]
-    let chosen = set.groups.get_cloned(at.of) ?? law_unknown("")
-    if !chosen.law.is_empty() || !chosen.why.is_empty() { put_law(chosen, mut answer); return }
-    if !set.default.why.is_empty() { put_law(set.default, mut answer); return }
-    if set.default.law.is_empty() { put_law(law_unknown("The occupier set no law for this occupied country and its default law was not recorded"), mut answer); return }
-    let (default, fallback) = (set.default.clone(), set.fallback.clone())
+    if set.groups.get_cloned(at.of) is .Some(.Some(chosen)) { put_law(chosen, mut answer); return }
+    let .Some(default) = set.default else { put_law(law_unknown("The occupier set no law for this occupied country and its default law was not recorded"), mut answer); return }
+    if !default.why.is_empty() { put_law(default, mut answer); return }
+    let fallback = set.fallback.clone()
     answer.ids.push(.Number(ASKS_CONTENT))
     put_word(default, mut answer)
     let government = laws.government_of(tables, at.by)

@@ -2,7 +2,7 @@
 namespace content.image
 
 /// More texels in one direction than a graphics card of the game's level takes.
-priv const DEVICE_LIMIT: u32 = 16384
+pub const DEVICE_LIMIT: u32 = 16384
 
 /// What the game puts where a texture has no texels of its own.
 @derive(Copy, Eq)

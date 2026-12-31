@@ -1,0 +1,15 @@
+/// Half of the separable glow filter shared by the map and the designers.
+/// Index zero is the centre. The other samples are paired on either side.
+namespace map.base
+
+pub fn glow_taps(width: f32, scale: f32) -> [f32; 9] needs { sys.maths.C } {
+    let variance = (2.0f32 * width * width).max(0.01f32)
+    let norm = (variance * std.f32.PI).sqrt()
+    let taps: [f32; 9] = [0.0f32; 9]
+    for at in 0..9 { taps[at] = sys.maths.C.exp(-(at * at).to_f32() / variance) / norm }
+    let beside: f32 = 0.0f32
+    for at in 1..9 { beside += taps[at] }
+    let total = taps[0] + 2.0f32 * beside
+    for at in 0..9 { taps[at] = taps[at] / total * scale }
+    taps
+}

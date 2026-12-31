@@ -22,6 +22,12 @@ priv struct LandShown {
     strides: [u32; 2]
     /// How it moves while country colours stand still and while they pulse.
     moves: [map.base.Moves; 2]
+    /// Whether the hour of the day shows nowhere in it while day and night are switched off (on the game's own land both places that ask for the hour or the sun are times their strength), and whether it rests where nothing pulses: always, and where the fog of war is faded out.
+    ignores_day: bool = false
+    rests: bool = false
+    rests_faded: bool = false
+    /// Whether its program is the game's own as it was checked (`shade.Effect.is_checked`).
+    is_checked: bool = false
     /// The version of the land that `laid` was laid for.
     laid_for: u64 = 0
     /// What of the land it was laid for.
@@ -48,6 +54,7 @@ pub struct GroundView {
     /// Whether the water reads more of register 2 than the light grid holds.
     water_reads_borders: bool = false
     pub hatch: Hatch
+    opened: Opened
     /// Why a pass is left out, in the Rust app's words. The rest is drawn.
     pub refusals: Vec<map.base.Refusal> = []
     /// What a person should hear, in the Rust app's words.
@@ -57,6 +64,9 @@ pub struct GroundView {
     /// What the pass of the sea bed read when it was drawn last, and what it would read now.
     bed_held: Vec<u32> = []
     bed_now: Vec<u32> = []
+    /// The same for the lit land.
+    land_held: Vec<u32> = []
+    land_now: Vec<u32> = []
     /// Whether the water that is drawn covers what lies deep.
     covers: bool = false
     floor: SeaFloor = SeaFloor {}
@@ -72,7 +82,7 @@ pub struct GroundView {
 pub fn GroundView.open(ground: Ground, relief: map.world.Relief, opening: Opening) -> GroundView needs { map.world.Loading } fails { wgpu.CardFault } {
     let quality = opening.quality
     let hatch = Hatch.new(quality.samples)
-    let view_ = GroundView { quality, land: Land.new(ground.map, ground.dry_above), hatch }
+    let view_ = GroundView { quality, land: Land.new(ground.map, ground.dry_above), hatch, opened: Opened { samples: quality.samples } }
     // The driver takes its time for each of the six, so they are made side by side: what follows finds them in `opening.passes`.
     let _ = std.tasks.par_map_dynamic([at for at in 0..LAND_PASSES + 2], 1) { at => warm_one(ground, relief, opening, at) }
     // The land asks whether this water covers its floor. What there is to tell of the two is told as ever: the land's first.
@@ -200,6 +210,7 @@ pub fn GroundView.release(mut view_: GroundView) needs { wgpu.Gpu } {
         shown.laid.release()
     }
     view_.hatch.release()
+    view_.opened.release()
     view_.land.release()
 }
 
@@ -294,7 +305,7 @@ priv fn made_land(relief: map.world.Relief, opening: Making, effect: shade.Effec
     if !tied.pass.has_rows || !tied.pass.has_stream { fail shade.ShaderFault { why: "this terrain program cannot read its patches per instance" } }
     let strides: [u32; 2] = [0, 0]
     for block in tied.pass.blocks { if block.stride is .Some(stride) { strides[(block.binding % 2).to_u64()] = stride } }
-    OpenedLand { shown: LandShown { tied, strides, moves, knows_area }, by_texel }
+    OpenedLand { shown: LandShown { tied, strides, moves, knows_area, ignores_day: which == .Lit && (effect.is_checked(technique) || map.base.ignores_day(compiled)), rests: which == .Lit && map.base.rests(compiled, .Some(15), false), rests_faded: which == .Lit && map.base.rests(compiled, .Some(15), true), is_checked: effect.is_checked(technique) }, by_texel }
 }
 
 /// A pass over the four corners of the sea or the three around the sky.
@@ -523,23 +534,85 @@ pub fn GroundView.sea_bed_stands(mut view_: GroundView, constants: map.base.Cons
             _ => {}
         }
     }
-    for block in view_.sea_bed[0].tied.pass.blocks {
+    put_reads(view_.sea_bed[0], constants, view_.land.copies.len().to_u32(), [], mut view_.bed_now)
+    if view_.bed_now == view_.bed_held { return true }
+    std.mem.swap(mut view_.bed_now, mut view_.bed_held)
+    false
+}
+
+/// The numbers of the picture that a pass reads on each of the first `copies` of the map, but for those at the places in `unseen`.
+priv fn put_reads(shown: LandShown, constants: map.base.Constants, copies: u32, unseen: [u32], mut out: Vec<u32>) {
+    for block in shown.tied.pass.blocks {
         let register = block.binding / 2
         if register == 1 { continue }
-        for copy in 0u32..(if register == 0 { view_.land.copies.len().to_u32() } else { 1 }) {
+        for copy in 0u32..(if register == 0 { copies } else { 1 }) {
             let at = if register == 0 { constants.frame(copy) } else { constants.light_grid }
             for read in block.reads {
                 let offset = read.start / 4 * 4
                 while offset < read.end {
-                    view_.bed_now.push(constants.number(at, offset).to_bits())
+                    if register != 0 || !std.slice.any(unseen, { own => own == offset }) { out.push(constants.number(at, offset).to_bits()) }
                     offset += 4
                 }
             }
         }
     }
-    if view_.bed_now == view_.bed_held { return true }
-    std.mem.swap(mut view_.bed_now, mut view_.bed_held)
+}
+
+/// What the lit land shows besides its squares and the numbers of the picture. Each number goes up when that is another one.
+@derive(Copy)
+pub struct LandSeen {
+    /// `LightTiles.version`, and as `shadows` of `sea_bed_stands`: with the shadows comes the fog of war, which no other picture brings to the lit land.
+    pub lights: u64
+    pub shadows: u64
+    /// Snow and mud: `painted`, and `leaps`. Country colours and stripes are no part of it, and neither is snow that fades over on the game's own land: where they are others tells `Changes`.
+    pub snow: [u64; 2]
+    /// Which pictures and buffers are tied to its passes.
+    pub ties: u64
+    pub pulses: bool
+}
+
+/// Whether the land of the first copy as it was drawn last is still what `draw_land` would draw now, to the last bit, but for country colours, stripes and snow that fades over. Ask it once a picture, behind `bind`, with the numbers as they are there.
+pub fn GroundView.land_stands(mut view_: GroundView, constants: map.base.Constants, seen: LandSeen) -> bool {
+    if view_.lit.is_empty() || seen.pulses || !view_.lit[0].rests && !(view_.lit[0].rests_faded && constants.number(constants.frame(0), map.base.FOG_FADE) == 0.0f32) {
+        view_.land_held.clear()
+        return false
+    }
+    view_.land_now.clear()
+    for number in [view_.land.version, seen.lights, seen.shadows, seen.snow[if view_.lit[0].is_checked { 1u64 } else { 0u64 }], seen.ties] { view_.land_now.push(number.to_u32()) }
+    let hides: u32 = if view_.hides { 1 } else { 0 }
+    view_.land_now.push(hides)
+    let unseen: Vec<u32> = [at for at in map.base.TIMES]
+    if view_.lit[0].is_checked { unseen.push(map.base.SNOW_FADE) }
+    if view_.lit[0].ignores_day && constants.number(constants.frame(0), map.base.DAY_STRENGTH) == 0.0f32 { for at in map.base.DAY { unseen.push(at) } }
+    put_reads(view_.lit[0], constants, 1, unseen, mut view_.land_now)
+    if view_.land_now == view_.land_held { return true }
+    std.mem.swap(mut view_.land_now, mut view_.land_held)
     false
+}
+
+/// Whether the lit land follows snow that fades over province by province: another shader than the game's own may show the fade anywhere.
+pub fn GroundView.follows_snow(view_: GroundView) -> bool { !view_.lit.is_empty() && view_.lit[0].is_checked }
+
+/// Which of the numbers of `land_stands` were others when it last said no: those of `LandSeen` with the squares and what hides by their place, those of the picture by register and byte. For measures.
+pub fn GroundView.land_moved(view_: GroundView, constants: map.base.Constants) -> str {
+    if view_.land_now.len() != view_.land_held.len() { return "all of ${view_.land_held.len()}" }
+    let names: Vec<str> = ["squares", "lamps", "shadows", "snow", "ties", "hides"]
+    let hides_day = view_.lit[0].ignores_day && constants.number(constants.frame(0), map.base.DAY_STRENGTH) == 0.0f32
+    for block in view_.lit[0].tied.pass.blocks {
+        let register = block.binding / 2
+        if register == 1 { continue }
+        for read in block.reads {
+            let offset = read.start / 4 * 4
+            while offset < read.end {
+                let is_unseen = register == 0 && (view_.lit[0].is_checked && offset == map.base.SNOW_FADE || std.slice.any(map.base.TIMES, { own => own == offset }) || hides_day && std.slice.any(map.base.DAY, { own => own == offset }))
+                if !is_unseen { names.push("b$register+$offset") }
+                offset += 4
+            }
+        }
+    }
+    let out = " day ${constants.number(constants.frame(0), map.base.DAY_STRENGTH)}"
+    for at in 0..std.num.min(view_.land_now.len(), names.len()) { if view_.land_now[at] != view_.land_held[at] { out = "$out ${names[at]}" } }
+    out
 }
 
 /// What was prepared last never reached the card: everything is made and drawn again.
@@ -547,6 +620,7 @@ pub fn GroundView.lost(mut view_: GroundView) {
     view_.land.lost()
     view_.hatch.lost()
     view_.bed_held.clear()
+    view_.land_held.clear()
 }
 
 /// Lets go of the pictures that the view is drawn into, when it gets others and before the old ones are released: the card keeps a picture
@@ -559,6 +633,7 @@ pub fn GroundView.untie(mut view_: GroundView) needs { wgpu.Gpu } {
     for shown in mut view_.hidden { shown.tied.untie() }
     for tied in mut view_.water { tied.untie() }
     view_.bed_held.clear()
+    view_.land_held.clear()
 }
 
 /// How many squares of land the last picture draws, for reports.

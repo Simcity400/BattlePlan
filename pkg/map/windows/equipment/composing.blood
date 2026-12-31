@@ -56,13 +56,7 @@ fn composed(words: content.script.Vocabulary, database: content.names.equipment.
     for (name, level) in made.upgrades {
         if database.upgrade_stats(name) is .None { fail refused("Upgrade $name is not in the recorded content") }
         let .Some(design) = database.upgrade_design(name) else { continue }
-        // Of several thresholds that are reached only the highest counts, and of equal ones the last.
-        let reached: Option<u64> = .None
-        for which in 0..design.resource_thresholds.len() {
-            let from = design.resource_thresholds[which].0
-            if from <= level && (if reached is .Some(best) { from >= design.resource_thresholds[best].0 } else { true }) { reached = .Some(which) }
-        }
-        if reached is .Some(which) { pour(mut pool, design.resource_thresholds[which].1)? }
+        upgrade_resources(mut pool, design, level)?
     }
     for name in made.modules {
         let .Some(group) = database.module_stats(name) else { fail refused("Module $name is not in the recorded content") }
@@ -77,11 +71,26 @@ fn composed(words: content.script.Vocabulary, database: content.names.equipment.
     Composed { stats: summed.stats.clone(), missions: summed.missions.clone(), excluded, resources: settled_resources(pool, max_resources) }
 }
 fn certain(amount: Result<i64, str>) -> i64 fails { content.Refused } { match amount { .Ok(own) => own, .Err(why) => fail refused(why) } }
-priv fn pour(mut pool: Vec<(str, i64)>, resources: [(Vec<u8>, Result<i64, str>)]) fails { content.Refused } {
+/// Of several thresholds that are reached only the highest counts, and of equal ones the last.
+fn resource_threshold(design: content.names.equipment.design.UpgradeDesign, level: u8) -> Option<u64> {
+    let reached: Option<u64> = .None
+    for which in 0..design.resource_thresholds.len() {
+        let from = design.resource_thresholds[which].0
+        if from <= level && (if reached is .Some(best) { from >= design.resource_thresholds[best].0 } else { true }) { reached = .Some(which) }
+    }
+    reached
+}
+/// What a level costs in all, not beyond the one before it.
+fn upgrade_resources(mut pool: Vec<(str, i64)>, design: content.names.equipment.design.UpgradeDesign, level: u8) fails { content.Refused } {
+    if resource_threshold(design, level) is .Some(which) { pour(mut pool, design.resource_thresholds[which].1)? }
+}
+fn add_resource(mut pool: Vec<(str, i64)>, key: str, amount: i64) {
+    if pool.find_index({ held => held.0 == key }) is .Some(place) { pool[place].1 = pool[place].1.wrapping_add(amount) }
+    else { pool.push((key.clone(), amount)) }
+}
+fn pour(mut pool: Vec<(str, i64)>, resources: [(Vec<u8>, Result<i64, str>)]) fails { content.Refused } {
     for (name, amount) in resources {
-        let own = certain(amount)?
-        let key = std.text.from_utf8_lossy(name)
-        if pool.find_index({ held => held.0 == key }) is .Some(place) { pool[place].1 = pool[place].1.wrapping_add(own) } else { pool.push((key, own)) }
+        add_resource(mut pool, std.text.from_utf8_lossy(name), certain(amount)?)
     }
 }
 /// The smallest amounts go until no more kinds are left than the game allows; then each is cut to a whole.
@@ -152,6 +161,35 @@ fn Fitting.choices_in(fitting: Fitting, database: content.names.equipment.Databa
     if !forbidden.is_empty() { rule.categories = [own.clone() for own in rule.categories if !std.slice.any(forbidden, { other => content.parser.same_word(own, other) })] }
     rule
 }
+/// The picker lists everything the equipment can ever take in the slot. To its own categories come those that
+/// a module opens which the equipment can carry somewhere, fitted or not. What does not go with the present design stays in the list, crossed out.
+fn slot_choices(database: content.names.equipment.Database, all_slots: [content.names.equipment.ModuleSlot], slot: str, base: content.names.equipment.ModuleSlot) -> content.names.equipment.ModuleSlot {
+    let rule = base.clone()
+    let carried: Vec<Vec<u8>> = [own.clone() for own in base.categories]
+    for own in all_slots { for category in own.categories { if !std.slice.any(carried, { other => content.parser.same_word(other, category) }) { carried.push(category.clone()) } } }
+    let openers = [own.design for own in database.all_module_designs() if !own.design.allowed_module_categories.is_empty()]
+    let is_done = false
+    while !is_done {
+        is_done = true
+        for opener in openers {
+            if !std.slice.any(carried, { own => content.parser.same_word(own, opener.category) }) { continue }
+            for (target, category) in opener.allowed_module_categories {
+                if content.parser.same_word(target, slot) && !is_allowed(rule, category) { rule.categories.push(category.clone()) }
+                if !std.slice.any(carried, { own => content.parser.same_word(own, category) }) {
+                    carried.push(category.clone())
+                    is_done = false
+                }
+            }
+        }
+    }
+    rule
+}
+/// Of the modules that the country has, those of the slot.
+fn known_choices(database: content.names.equipment.Database, rule: content.names.equipment.ModuleSlot, unlocked: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in unlocked { if database.module_design(name) is .Some(design) && is_allowed(rule, design.category) { out.push(name.clone()) } }
+    out
+}
 /// A candidate can itself forbid a module already in a different slot.
 fn Fitting.available(fitting: Fitting, database: content.names.equipment.Database, slot: str, rule: content.names.equipment.ModuleSlot, unlocked: [str]) -> Vec<str> {
     let occupied: Vec<Vec<u8>> = []
@@ -180,18 +218,19 @@ fn listing(database: content.names.equipment.Database, rule: content.names.equip
     for module in offered {
         let .Some(design) = database.module_design(module) else { continue }
         if !is_allowed(rule, design.category) || !seen.insert(module.clone()) { continue }
-        let name = std.text.from_utf8_lossy(design.category)
+        // A module can stand under another category than its own.
+        let name = std.text.from_utf8_lossy(if design.gui_category.is_empty() { design.category } else { design.gui_category })
         if groups.find_index({ own => own.0 == name }) is .Some(at) { groups[at].1.push(module.clone()) } else { groups.push((name, [module.clone()])) }
     }
     for at in 0..groups.len() {
-        // A better module stands beside the one that it was made from.
-        let rooted: Vec<(str, str)> = []
+        // By generation, then by the first of the family: what was made better stands behind all that wasn't.
+        let rooted: Vec<(u64, str, str)> = []
         for own in groups[at].1 {
             let line = ancestors(database, own)
-            rooted.push((if line.is_empty() { own.clone() } else { line[line.len() - 1].clone() }, own.clone()))
+            rooted.push((line.len(), if line.is_empty() { own.clone() } else { line[line.len() - 1].clone() }, own.clone()))
         }
-        rooted.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
-        groups[at].1 = [own.1.clone() for own in rooted]
+        rooted.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 != b.1 { a.1.cmp(b.1) } else { a.2.cmp(b.2) } }
+        groups[at].1 = [own.2.clone() for own in rooted]
     }
     let entries: Vec<Entry> = []
     if !rule.required && is_fitted { entries.push(.Remove) }

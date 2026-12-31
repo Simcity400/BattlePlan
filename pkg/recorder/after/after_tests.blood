@@ -317,7 +317,10 @@ test "an opening replaces only the old feed, refit and licence findings and the 
         let worked = worked_out_of(path)?
         // Even readable bytes of an older version must not answer for the current sweep.
         for table in mut worked.tables {
-            if table.name == "finding.feed" || table.name == "finding.refit-lines" || table.name == "finding.licence-rates" {
+            if table.name == "finding.feed" {
+                assert table.version == 7
+                table.version = 3
+            } else if table.name == "finding.refit-lines" || table.name == "finding.licence-rates" {
                 assert table.version == 3
                 table.version = 2
             }
@@ -326,7 +329,7 @@ test "an opening replaces only the old feed, refit and licence findings and the 
         assert lacks(path)? == (3, 0)
         let missing = worked_out_of(path)?
         assert missing.tables.len() == 3
-        assert missing.tables.any({ table => table.name == "finding.feed" && table.version == 3 })
+        assert missing.tables.any({ table => table.name == "finding.feed" && table.version == 7 })
         assert missing.tables.any({ table => table.name == "finding.refit-lines" && table.version == 3 })
         assert missing.tables.any({ table => table.name == "finding.licence-rates" && table.version == 3 })
         let _ = publish.live.revise(path, missing.added())?

@@ -75,6 +75,7 @@ pub linear struct DetailWindows {
     panes: Vec<PaneAt>
     // Each campaign has its own host, pictures and worker.
     stages: Vec<GameStage>
+    sounds: Vec<PanelSound> = []
     drops_stage: bool
     saving: Vec<(settings.details.DetailId, u64, settings.choices.CustomDesign)>
     unsaid: Vec<str>
@@ -155,6 +156,10 @@ priv fn Held.picture_rect(held: Held) -> draw.marks.Rect {
 /// so a window that borrowed it leaves with it.
 priv fn DetailWindows.let_go(mut windows: DetailWindows, move held: Held) {
     let rect = held.picture_rect()
+    if held.is_game() {
+        held.games[0].sounds.follow([])
+        held.send_sounds(mut windows.sounds)
+    }
     let Held { id: window, battles, games, shown, sheet, sheet_id, is_seen, .. } = move held
     for own in move games {
         let g = own

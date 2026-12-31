@@ -8,9 +8,17 @@ pub fn Engine.render(mut engine: Engine, mut out: Vec<i16>, frames: u64) needs {
     while left > 0 {
         let now = std.num.min(left, BLOCK)
         left -= now
-        if engine.book is .Some(book) { engine.run.block(book, now) } else { engine.run.start_sums(now * 2) }
-        for sum in engine.run.sums { out.push(if sum < -32768 { -32768i16 } else if sum > 32767 { 32767i16 } else { sum.to_i16() }) }
+        engine.sum_block(now)
+        for sum in engine.run.sums { out.push(clip(sum.to_i64())) }
     }
+}
+
+/// All sources for a device share one last clipping step.
+fn Engine.sum_block(mut engine: Engine, frames: u64) needs { sys.maths.C } {
+    if engine.book is .Some(book) { engine.run.block(book, frames) } else { engine.run.start_sums(frames * 2) }
+}
+fn clip(sum: i64) -> i16 {
+    if sum < -32768 { -32768i16 } else if sum > 32767 { 32767i16 } else { sum.to_i16() }
 }
 
 /// Lets the time of so many silent blocks go by without mixing them. Of all compressors only the last one hears silence.

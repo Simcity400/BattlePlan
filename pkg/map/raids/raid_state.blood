@@ -1,6 +1,6 @@
 /// The window of a raid of one's own (the game's `raid_instance_view`): how far it is, what it lacks, and how likely it succeeds.
 ///
-/// The buttons that give orders do nothing in a recording, so they are pale and promise no click.
+/// Order buttons keep the game's hovers during playback.
 namespace map.raids
 
 /// What the game's file itself writes into the window. A box of which nothing is said would show a dash.
@@ -34,7 +34,13 @@ fn RaidSheet.write_state(sheet: RaidSheet, mut out: map.windows.land_combat.host
     out.values.hide("create")
     for button in ["start", "cancel"] { out.values.change(button, { mut own => own.enabled = .Some(false) }) }
     sheet.hover(mut out, ["start"], sheet.start_text(mut pen))
-    sheet.hover(mut out, ["unit_picture"], try sheet.whereabouts(mut pen))
+    if raid.phase != ENDED {
+        let later = sheet.desk.words.say("raid_left_click", []) catch { refusal => {
+            out.refuse("Raid window: unit_picture: ${refusal.why}.")
+            ""
+        } }
+        sheet.hover_with(mut out, ["unit_picture"], try sheet.whereabouts(mut pen), later)
+    }
     sheet.write_choices(mut out)
 }
 priv fn RaidSheet.title_text(sheet: RaidSheet) -> str fails { content.Refused } {
@@ -187,17 +193,16 @@ priv fn RaidSheet.way_text(sheet: RaidSheet, mut pen: RaidPen) -> str fails { co
         ("SPEED", .Fixed5(if by_land == 0 { 0xffff_ffff } else { speed * 100_000 / by_land }))
     ])?
 }
-/// Where the unit is. The game's line about a click goes: nothing answers it here.
+/// Where the unit is. The game gives the click hint separately in the delayed text.
 priv fn RaidSheet.whereabouts(sheet: RaidSheet, mut pen: RaidPen) -> str fails { content.Refused } {
     let (own, raid) = (sheet.own, sheet.raid)
-    if raid.phase == ENDED { return "" }
     let unit = sheet.unit_text()?
     if raid.phase == LAUNCHED {
         let target = own.target_name(mut pen, sheet.scope, .Some(sheet.kind))?
         return own.say("raid_is_moving_towards", [("UNIT", .Text(unit)), ("TARGET", .Text(target))])?
     }
     let start = own.hour.start_of(mut pen.e, raid)?
-    let place = own.hour.unit_province(raid) catch { record.Invalid { why } => fail content.Refused { why } }
+    let place = unit_province(own.hour.frame, raid) catch { record.Invalid { why } => fail content.Refused { why } }
     let source = own.source_text(mut pen, raid)?
     let is_there = place == .Some(start.province)
     let line = own.say(if is_there { "raid_is_waiting_at" } else { "raid_is_on_its_way_to" }, [("UNIT", .Text(unit)), ("SOURCE", .Text(source))])?
@@ -205,14 +210,15 @@ priv fn RaidSheet.whereabouts(sheet: RaidSheet, mut pen: RaidPen) -> str fails {
     let .Some(province) = place else { fail refused("the raid unit's province is not recorded") }
     let km = kilometres_to_start(own.hour.ways.geometry, start.province, province, ruled(own.hour.raids.rules.map_scale)?)?
     let distance = own.say("raid_distance_to_starting_point", [("DISTANCE", .Fixed5(km))])?
-    "$line\n$distance"
+    "$line\n\n$distance"
 }
 /// The game's unit hover measures the direct distance across the map seam, in kilometres.
 fn kilometres_to_start(geometry: content.map.province_geometry.ProvinceGeometry, start: u32, province: u32, scale: i64) -> i64 fails { content.Refused } {
     let .Some(pixels) = geometry.wrapped_distance(start, province) else { fail refused("no distance from province $province to the raid start in $start") }
-    times(pixels, scale)
+    // The raid window multiplies the wrapped map distance by 3 before applying MAP_SCALE_PIXEL_TO_KM.
+    times(times(pixels, 300_000), scale)
 }
-/// Why the raid does not start yet. Nothing for one that could: the game's own line tells of a click.
+/// The launch prompt when ready, or why the raid cannot start yet.
 priv fn RaidSheet.start_text(sheet: RaidSheet, mut pen: RaidPen) -> Result<str, content.Refused> {
     let (own, raid) = (sheet.own, sheet.raid)
     if raid.phase == LAUNCHED || raid.phase == ENDED { return .Ok("") }
@@ -224,7 +230,7 @@ priv fn RaidSheet.start_text(sheet: RaidSheet, mut pen: RaidPen) -> Result<str, 
         add(mut lines, "tooltip_raid_launch_button_preparing", try own.say("tooltip_raid_launch_button_preparing", [("PROGRESS", .Fixed5(progress ?? 0))]))
     } else {
         let allowed = own.reasons_of_raid(mut pen, mut lines, raid, sheet.scope, sheet.kind) catch { refusal => return .Err(refusal) }
-        if raid.phase == PREPARED && allowed { return .Ok("") }
+        if raid.phase == PREPARED && allowed { return try own.plain("tooltip_launch_button_enabled") }
     }
     tip.line(false, 0, "tooltip_launch_button_disabled", worded(try own.plain("tooltip_launch_button_disabled")))
     for at in 0..lines.len() { tip.line(false, if at == 0 { 2 } else { 1 }, lines[at].name, lines[at].text) }
