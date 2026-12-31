@@ -228,6 +228,8 @@ pub fn ControlsView.present(mut own: ControlsView, given: ControlsGiven, now: ma
     let built = (whole(now.extent), given.world.version())
     let is_new = own.built != .Some(built)
     if is_new {
+        // Read the game's choice once. A resize or reload keeps the player's last toggle.
+        if own.built is .None { own.small.slide.is_open = given.world.basis().settings.options.minimap_visible }
         own.built = .Some(built)
         own.bar.forget()
         own.small.forget()

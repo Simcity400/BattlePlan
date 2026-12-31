@@ -5,7 +5,7 @@ namespace content.settings
 priv fn words() -> exe.keywords.KeywordTables {
     let known: Vec<(u32, str)> = []
     let number: u32 = 10
-    for word in "graphics maprenderingoptions size min_gui gui_scale fullscreen borderless adapter multi_sampling texture_quality draw_trees draw_units hide_daynight_cycle show_allied_plans counter_color_mode template_counter master_volume sound_fx_volume dev_master_volume language force_pow2_textures".split(" ") {
+    for word in "graphics maprenderingoptions size min_gui gui_scale fullscreen borderless adapter multi_sampling texture_quality draw_trees draw_units hide_daynight_cycle show_allied_plans counter_color_mode template_counter master_volume sound_fx_volume dev_master_volume language force_pow2_textures minimap_visible".split(" ") {
         known.push((number, word.clone()))
         number += 1
     }
@@ -36,6 +36,14 @@ test "the game's options for the map, and a line for each value that can't be re
     assert unread == ["settings.txt show_allied_plans = \"perhaps\" could not be read: the game keeps the value before it"]
     let (lost, told) = MapOptions.read(keys("template_counter=1 template_counter=x"))
     assert !lost.nato_counters && told == ["settings.txt template_counter = \"x\" could not be read: the game holds an undefined value for it, so the map takes the game's starting value until the option is chosen"]
+}
+
+test "the minimap starts folded unless the game saved it open" {
+    let (fresh, _) = MapOptions.read(keys(""))
+    let (open, unread) = MapOptions.read(keys("minimap_visible=yes minimap_visible=perhaps"))
+    let (folded, _) = MapOptions.read(keys("minimap_visible=yes minimap_visible=no"))
+    assert !fresh.minimap_visible && open.minimap_visible && !folded.minimap_visible
+    assert unread == ["settings.txt minimap_visible = \"perhaps\" could not be read: the game keeps the value before it"]
 }
 
 priv fn desktop(width: u32, height: u32, dpi: u32) -> Result<Desktop, str> { .Ok(Desktop { physical: [width, height], dpi: .Ok(dpi) }) }
