@@ -1414,6 +1414,29 @@ test "Allied Plans hides the previous list until the displayed hour has an answe
     assert card.body.is_empty() && card.wanted.len() == 1
 }
 
+test "a province stops showing its previous local time and controller as soon as playback advances" {
+    let card = CardHeld {}
+    let ask = CardAsk.Of(.Province { province: 3, card: .Location { category: false }, routes: [], units: [], wings: [] })
+    let under = CardUnder { now: .Ask(ask.clone()), rect: [0.0f32; 4], province: .Some(3) }
+    let still = map.windows.land_combat.host.StillStamp {}
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let next = record.file.RunHour { run: 1, hour: 101 }
+    card.asked = [CardAsked { ask: ask.clone(), at, ticket: 1, still }]
+    card.take(1, CardMade { tip: map.base.Tooltip { title: "Noon", body: "France", ..map.base.Tooltip.default() }, held: record.hour.Held.at(at.hour) })
+    card.follow(under, at, still)
+    assert card.title == "Noon" && card.body == "France"
+    card.follow(under, next, still)
+    assert card.title == map.cards.READING && card.body.is_empty() && card.wanted.len() == 1
+    card.asked = [CardAsked { ask: ask.clone(), at: next, ticket: 2, still }]
+    card.follow(under, next, still)
+    assert card.title == map.cards.READING && card.body.is_empty() && card.wanted.is_empty()
+    card.take(2, CardMade { tip: map.base.Tooltip { title: "13:00", body: "Belgium", ..map.base.Tooltip.default() }, held: record.hour.Held.at(next.hour) })
+    card.follow(under, next, still)
+    assert card.title == "13:00" && card.body == "Belgium"
+    card.follow(under, record.file.RunHour { run: 2, hour: next.hour }, still)
+    assert card.title == map.cards.READING && card.body.is_empty() && card.wanted.len() == 1
+}
+
 test "a card stands in the hours that it was read for, and another thing under the pointer has none yet" {
     let card = CardHeld {}
     let at = record.file.RunHour { run: 1, hour: 100 }
@@ -1430,11 +1453,13 @@ test "a card stands in the hours that it was read for, and another thing under t
     card.take(9, CardMade { tip: map.base.Tooltip { title: "Battle", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 90, until: 110 } })
     card.follow(under, at, still)
     assert card.is_whole && card.title == "Battle" && card.wanted.is_empty()
-    // When pictures have come that its text may lack, and in an hour that it does not stand for, it is shown meanwhile and asked for anew.
+    // New art can improve a current card. A later hour can change the battle itself.
     card.follow(under, at, map.windows.land_combat.host.StillStamp { parts: 2, art: 6 })
     assert !card.is_whole && card.title == "Battle" && card.wanted.len() == 1
+    card.follow(under, record.file.RunHour { run: 1, hour: 109 }, still)
+    assert card.is_whole && card.title == "Battle" && card.wanted.is_empty()
     card.follow(under, record.file.RunHour { run: 1, hour: 110 }, still)
-    assert !card.is_whole && card.title == "Battle" && card.wanted.len() == 1
+    assert !card.is_whole && card.title == map.cards.READING && card.body.is_empty() && card.wanted.len() == 1
     card.show_nothing()
     assert card.title.is_empty() && card.rect is .None && card.wanted.is_empty()
 }
