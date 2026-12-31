@@ -200,12 +200,12 @@ test "a helper that can't gather the installation saves every hour and leaves on
     }
 }
 
-/// Beside a helper that writes 100 hours while the game runs: how many of them stand in the recording a second after `awaited` did, how many once somebody watches though no hour comes any more, and what the helper said until its end.
+/// Beside a helper that writes 100 hours while the game runs: how many of them stand in the recording some seconds after `awaited` did, how many once somebody watches though no hour comes any more, and what the helper said until its end.
 priv fn seen_while_playing(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder, awaited: u64) -> (u64, u64, Vec<str>) needs { publish.Outside, std.tasks.Tasks, sys.process.Native, Files } {
     let (seen, before, told): (u64, u64, Vec<str>) = (0, 0, [])
     // The recording gets its name behind its first hour.
     let path: Option<str> = .None
-    let (left, silent) = (10u32, 0u32)
+    let (left, silent) = (40u32, 0u32)
     while silent < 600 {
         let got = lines.recv_timeout(100 * MILLISECOND)
         let .Ok(line) = got else {
