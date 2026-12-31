@@ -225,11 +225,9 @@ test "a map that a changed one has replaced waits for its turn at the digests" {
         let before = std.sys.Fs.exists("$root/cache/content-hashes-v4.bin")?
         let turn = std.sys.Fs.open("$root/cache/content-hashes.lock", .ReadWriteCreate)?
         let is_ours = (try std.sys.Fs.lock(turn, .Exclusive)).is_ok()
-        scope {
-            let writing = fork { files.mounts[0].leave_to_newer() }
+        sys.called.beside({ => files.mounts[0].leave_to_newer() }) { =>
             let _ = try std.tasks.sleep(std.time.millis(30))
             let _ = try std.sys.Fs.lock(turn, .Unlock)
-            writing.join_ok()
         }
         std.sys.Fs.close_quiet(move turn)
         assert is_read && !before && is_ours && std.sys.Fs.exists("$root/cache/content-hashes-v4.bin")?
