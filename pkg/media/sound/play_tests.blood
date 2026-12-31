@@ -670,6 +670,18 @@ priv fn s16_peak_and_rms(bytes: [u8]) -> (f32, f32) needs { sys.maths.C64 } {
     (peak, (sum_sq / count.to_f64()).sqrt().to_f32())
 }
 
+// A whole switch can pass between pictures. The app shows the latest report,
+// but these tests also need the ones that came before it.
+priv fn each_status(mut line: Line, each: (Status) -> ()) {
+    loop {
+        let next = line.news.try_recv()
+        if move next is .Ok(status) {
+            line.status = move status
+            each(line.status)
+        } else { break }
+    }
+}
+
 test "default device switch reports stream invalidated and unplug reports unavailable, with device names and samples" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-switch-status")?
@@ -707,14 +719,15 @@ test "default device switch reports stream invalidated and unplug reports unavai
                         view_id: 1, listener: Listener { position: [0.0, 20.0, 0.0], right: [1.0, 0.0, 0.0], altitude: 20.0 }
                         mix: Mix.usual(), hour: 7, battles: .Some((cues, battles)), chances: .Some(chances), jumped: false, moves: true
                     })
-                    let st = line.status()
-                    let lines: Vec<str> = []
-                    st.lines([], .None, .None, .None, mut lines)
-                    if st.device == .Some(.Ok("Headphones")) { saw_d0 = true }
-                    if lines.contains("Map audio is silent: The audio output was lost (The stream configuration is no longer valid and must be rebuilt.).") { saw_inv = true }
-                    if st.device == .Some(.Ok("Speakers")) { saw_d1 = true }
-                    if lines.contains("Map audio is silent: The audio output was lost (The requested audio device is not available. It may have been disconnected.).") { saw_unavail = true }
-                    if st.device == .Some(.Ok("USB DAC")) && (std.sys.Fs.read(p2) ?? []).len() >= 8192 { saw_d2 = true; break }
+                    each_status(mut line, { st =>
+                        let lines: Vec<str> = []
+                        st.lines([], .None, .None, .None, mut lines)
+                        if st.device == .Some(.Ok("Headphones")) { saw_d0 = true }
+                        if lines.contains("Map audio is silent: The audio output was lost (The stream configuration is no longer valid and must be rebuilt.).") { saw_inv = true }
+                        if st.device == .Some(.Ok("Speakers")) { saw_d1 = true }
+                        if lines.contains("Map audio is silent: The audio output was lost (The requested audio device is not available. It may have been disconnected.).") { saw_unavail = true }
+                    })
+                    if line.status.device == .Some(.Ok("USB DAC")) && (std.sys.Fs.read(p2) ?? []).len() >= 8192 { saw_d2 = true; break }
                     std.sys.Clock.sleep(std.time.millis(10))
                 }
                 line.forget()
@@ -749,12 +762,13 @@ test "a held write loses the device with status, recovers on the next device, an
             for _ in 0..1250u64 {
                 line.event("round", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
                 line.picture(listened(1, .None))
-                let st = line.status()
-                let lines: Vec<str> = []
-                st.lines([], .None, .None, .None, mut lines)
-                if st.device == .Some(.Ok("Held DAC")) { saw_first = true }
-                if lines.contains("Map audio is silent: The audio output was lost (The audio driver does not answer).") { saw_lost = true }
-                if st.device == .Some(.Ok("Backup DAC")) && frames_heard(backup) >= 1024 { recovered = true; break }
+                each_status(mut line, { st =>
+                    let lines: Vec<str> = []
+                    st.lines([], .None, .None, .None, mut lines)
+                    if st.device == .Some(.Ok("Held DAC")) { saw_first = true }
+                    if lines.contains("Map audio is silent: The audio output was lost (The audio driver does not answer).") { saw_lost = true }
+                })
+                if line.status.device == .Some(.Ok("Backup DAC")) && frames_heard(backup) >= 1024 { recovered = true; break }
                 std.sys.Clock.sleep(std.time.millis(16))
             }
             closed_at = std.sys.Clock.now()
