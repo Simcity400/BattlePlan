@@ -293,6 +293,27 @@ test "the last organisation of a share goes and comes back unchanged, and is tol
     }
 }
 
+test "an organisation that stood in the list twice for an hour is whole again when it stands there once" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        defer collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        let (organisations, ground) = (Organisations.new(), game())
+        let list = STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset
+        assert waiting(hour(mut organisations, ground, 8).details) == [(1, 10), (2, 20)]
+        ground.pointers(list, LISTS, [FIRST, SECOND, FIRST])
+        let twice = hour(mut organisations, ground, 9)
+        assert twice.details is .Unavailable(_) && twice.organisations is .Unavailable(_)
+        ground.pointers(list, LISTS, [FIRST, SECOND])
+        let healed = hour(mut organisations, ground, 10)
+        assert healed.details is .Whole(_) && healed.organisations is .Whole(_) && waiting(healed.details) == [(1, 10), (2, 20)]
+        let next = hour(mut organisations, ground, 11)
+        assert next.details == .Same { on: 10 } && next.organisations == .Same { on: 10 }
+        // Told in parts again: one goes, the other stays.
+        ground.pointers(list, LISTS, [SECOND])
+        assert hour(mut organisations, ground, 12).details is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+    }
+}
+
 test "what is told of the organisations day after day is what a unit tells that has kept nothing, whatever happens to them" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])

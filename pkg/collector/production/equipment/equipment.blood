@@ -18,6 +18,9 @@ pub struct Equipment {
     pub withheld: collector.memory.Withheld
     priv shares: Vec<Share>
     priv outcome: Option<engine.memory.Outcome>
+    priv numbers: collector.projection.Numbers
+    /// Whether the hour's list of divisions and the one before it have each number once.
+    priv are_single: bool
     priv divisions: collector.projection.Rows<record.tables.domains.economy.DivisionEquipmentRow>
     priv groups: collector.projection.Rows<record.tables.domains.economy.ArmyUpgradeGroupRow>
     priv requests: collector.projection.Rows<record.tables.domains.economy.ArmyUpgradeRequestRow>
@@ -26,13 +29,14 @@ pub struct Equipment {
 }
 pub fn Equipment.new() -> Equipment {
     Equipment {
-        withheld: collector.memory.Withheld.nothing(), shares: all_shares(), outcome: .None, divisions: collector.projection.Rows.new(), groups: collector.projection.Rows.new(), requests: collector.projection.Rows.new()
+        withheld: collector.memory.Withheld.nothing(), shares: all_shares(), outcome: .None, numbers: collector.projection.Numbers.new(), are_single: false, divisions: collector.projection.Rows.new(), groups: collector.projection.Rows.new(), requests: collector.projection.Rows.new()
         deliveries: collector.projection.Rows.new(), produced: collector.projection.Rows.new()
     }
 }
 pub fn Equipment.each_picture(mut equipment: Equipment, visit: (mut collector.raw.Picture) -> ()) { for share in mut equipment.shares { visit(mut share.picture) } }
 pub fn Equipment.forget(mut equipment: Equipment) {
     equipment.outcome = .None
+    equipment.numbers.forget()
     for share in mut equipment.shares {
         share.picture.forget()
         share.slots.clear()
@@ -169,6 +173,8 @@ pub fn Equipment.read(mut equipment: Equipment, at: collector.projection.At, sou
     let done = collector.production.each_share<Job, Share>(collector.workers.Crews.production_equipment(), move jobs, { move job => read_share(move job) })
     if move done is .Some(parts) {
         equipment.shares = move parts
+        let is_other = equipment.shares.any({ share => share.has_others })
+        equipment.are_single = equipment.numbers.next(if is_other { .Some([source.division for source in sources]) } else { .None }).is_some()
         equipment.outcome = .Some(.Rows(count))
     } else {
         equipment.shares = all_shares()
@@ -185,7 +191,7 @@ priv fn why_not(census: engine.memory.Outcome, sources: u64) -> Option<str> {
 
 /// The gate is open again.
 ///
-/// Each of the five tables goes by itself. As long as the list of the divisions is that of the hour before and the table stands, only the divisions that were read anew can have other rows: theirs are made and compared, and nobody else's. In any other hour it is told out of the
+/// Each of the five tables goes by itself. As long as the list of the divisions is that of the hour before, has each number once (`Numbers`) and the table stands, only the divisions that were read anew can have other rows: theirs are made and compared, and nobody else's. In any other hour it is told out of the
 /// rows of all.
 pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.projection.At) -> EquipmentTables {
     let .Some(read) = std.mem.replace(mut equipment.outcome, .None) else { return EquipmentTables { divisions: .NotRead, groups: .NotRead, requests: .NotRead, deliveries: .NotRead, produced: .NotRead } }
@@ -194,7 +200,7 @@ pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.St
     let went = Found.none(.None)
     for share in equipment.shares { for slot in share.slots { went.goes_with(slot.found) } }
     equipment.withheld.add(went.withheld)
-    let is_known = !equipment.shares.any({ share => share.has_others })
+    let is_known = equipment.are_single && !equipment.shares.any({ share => share.has_others })
     let ways = [
         way(if went.refusal is .Some(why) { .Some(why.clone()) } else { .None }, is_known && equipment.divisions.stands(moments[0])), way(refusal_of(went.upgrades.groups), is_known && equipment.groups.stands(moments[1]))
         way(refusal_of(went.upgrades.requests), is_known && equipment.requests.stands(moments[2])), way(refusal_of(went.upgrades.deliveries), is_known && equipment.deliveries.stands(moments[3]))

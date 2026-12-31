@@ -192,6 +192,24 @@ test "a table that is refused costs the others nothing: they are told by the div
     }
 }
 
+test "a number that stands twice in the list takes nothing away from either, nor when one of the two goes" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (equipment, ground) = (Equipment.new(), game_of_two())
+        let sources = [division(DIVISION, 7), division(OTHER, 7), division(DIVISION, 8)]
+        // One of the two has no equipment, so no key comes twice and the table stands.
+        ground.pool(OTHER + engine.army.Army.EQUIPMENT_POOL.offset, OTHER_LISTS, [])
+        assert hour(mut equipment, ground, sources, .Rows(3), 2).divisions is .Whole(rows) && rows.len() == 2
+        // Only the one without equipment is read anew.
+        ground.half(collector.production.GROUND + 0x4_7000 + engine.parts.ArmyUpgradesRequests.PRIORITY.offset, 1)
+        assert hour(mut equipment, ground, sources, .Rows(3), 3).divisions == .Same { on: 2 }
+        // It goes, and later comes again.
+        assert hour(mut equipment, ground, [sources[0], sources[2]], .Rows(2), 4).divisions == .Same { on: 3 }
+        assert hour(mut equipment, ground, [sources[0], sources[2]], .Rows(2), 5).divisions == .Same { on: 4 }
+        assert hour(mut equipment, ground, sources, .Rows(3), 6).divisions == .Same { on: 5 }
+        assert hour(mut equipment, ground, [sources[1], sources[2]], .Rows(2), 7).divisions is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+    }
+}
+
 test "however divisions come, go and change, the hours together are what a reader sees that meets them for the first time" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let kept = Equipment.new()
