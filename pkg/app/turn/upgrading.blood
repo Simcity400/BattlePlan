@@ -14,7 +14,8 @@ pub fn why_not_upgraded(why: publish.live.NotUpgraded) -> Option<str> {
         .ReadOnly => "File is read-only"
         .InTheWay { path } => "“${game.text.path_name(path)}” is in the way. Move or delete it, then try again."
         .OnlyKept { path } => "Another file took this recording's name. The recording is whole, and is called “${game.text.path_name(path)}” now. Move the other file, then give it its name back."
-        .TriesLeft { path } => "Preparing it was cut off three times. Delete the folders that begin with “${game.text.path_name(path)}”, then try again."
+        .Unlike { new, why: words } => "The new file could not be proved to hold the same: $words. The recording is as it was, and the new file stays as “$new”."
+        .TriesLeft { path } => "Earlier tries have left three files or folders next to this recording, the first is “${game.text.path_name(path)}”. Move or delete them, then try again."
         .Unfinished => "Its last session never ended. Record this campaign once more, then update it."
         .Refused(refused) => refused.text()
         .Failed { why: own } => own.clone()

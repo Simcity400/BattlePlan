@@ -529,7 +529,8 @@ priv fn not_brought_up(why: publish.live.NotUpgraded) -> str {
         .InUse => "another program has it open"
         .InTheWay { path: other } => "$other is in the way of bringing it up to date, and nobody but you may take it away"
         .OnlyKept { path: kept } => "another file took its name while it was brought up to date. The recording is whole, and is called $kept now"
-        .TriesLeft { path: first } => "bringing it up to date was cut off three times. The folders that begin with $first may be deleted, then it goes on"
+        .Unlike { new, why: words } => "the file that was written for it is not proved to hold the same ($words). It is as it was, and the new one is $new"
+        .TriesLeft { path: first } => "earlier tries to bring it up to date have left three files or folders beside it, the first is $first. Move or delete them, then it goes on"
         .Changed => "it changed while it was brought up to date"
         .ReadOnly => "it is read-only, so its hours wait until it may be written"
         .Failed { why: words } => words.clone()

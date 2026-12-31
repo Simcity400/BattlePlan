@@ -184,6 +184,8 @@ pub const ABOUT_STYLES: str = "dev styles"
 pub const ABOUT_SESSION: str = "dev session"
 /// The beginning of one that a recording of November 2026 was written anew and where the old file is; behind it that name.
 pub const ABOUT_ORIGINAL: str = "original of November 2026"
+/// The same of an update's old file that is still there.
+pub const ABOUT_OLD: str = "old file of an update"
 /// The beginning of one about a recording whose scan came to nothing, and its title; behind it the number of its role.
 pub const ABOUT_CHECK: str = "Recording Check Failed"
 /// The beginning of one about a file that was saved, and the end of one about a task.
@@ -218,6 +220,7 @@ fn fact_title(what: str) -> str {
     if what.starts_with(ABOUT_UNCONFIRMED) { return "Save Unconfirmed" }
     if what.starts_with(ABOUT_CHECK) { return ABOUT_CHECK.clone() }
     if what.starts_with(ABOUT_ORIGINAL) { return "Original Recording Kept" }
+    if what.starts_with(ABOUT_OLD) { return "Older File Next To This Recording" }
     if what.ends_with(ABOUT_JOB) { "Task Failed" } else { "Notice" }
 }
 

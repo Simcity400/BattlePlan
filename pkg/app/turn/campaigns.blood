@@ -199,6 +199,7 @@ priv fn App.take_early(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<s
     match move what {
         .Reachable(reached) => a.own.opening[at].reached.push_linear(move reached)
         .Preparing { progress } => a.own.opening[at].preparing = .Some(progress)
+        .OldIsThere { old } => a.post(.Fact("${app.bars.ABOUT_OLD} $old"), "“$old” next to this recording holds the same campaign. An update gives an old file such a name. BattlePlan doesn\u{2019}t delete it: look at it before you decide.", .ByUser)
         .Prepared { kept, left } => {
             let others = if left is .Some(first) { " Folders next to it that begin with “$first” are left from earlier tries and can be deleted too." } else { "" }
             a.post(.Fact("${app.bars.ABOUT_ORIGINAL} $kept"), "This recording from November 2026 was prepared. The original stays next to it as “$kept”. You can delete it when you no longer need it.$others", .ByUser)
@@ -347,7 +348,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             let CampaignStarted { campaign: own, .. } = move come
             Errands.throw_away(.Campaign(move own))
         }
-        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } => {}
+        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } | .OldIsThere { .. } => {}
         .Made(made) => {
             let _ = a.own.held[at].campaign.take(move made)
             a.ask_groups(at)
