@@ -107,7 +107,8 @@ priv fn Unpacker.unpack_into(mut u: Unpacker, codec: Codec, stored: [u8], raw: u
     check_length(length, raw)?
 }
 
-priv fn make_room(mut room: Vec<u8>, raw: u32) fails { Refused } {
+priv fn make_room(mut room: Vec<u8>, raw: u32) needs { codec.zstd.Library } fails { Refused } {
+    if codec.zstd.Library.has_room(raw.to_u64()) == 0 { fail .NoMemory }
     if room.len() < raw.to_u64() {
         room = []   // so that the short one is not held beside the new one
         let .Some(bytes) = Vec.try_zeroed_u8(raw.to_u64()) else { fail .NoMemory }

@@ -923,7 +923,7 @@ fn App.keep_to_room(mut a: App) needs { Drawing } {
     a.said.has_room_ahead = sys.process.memory_fits(if a.said.has_given_rooms { 2 * map.view.ROOM_BESIDE } else { map.view.ROOM_BESIDE })
     if a.said.has_room_ahead { a.said.has_given_rooms = false }
     let is_short = sys.process.memory_is_short()
-    if a.is_windowed { a.hear_of_room(is_short) } else { a.said.is_short = is_short }
+    a.hear_of_room(is_short)
 }
 /// Whether the state of the shown hour and the rooms of the lanes go: windows and cards read their rows by themselves then.
 fn App.gives_rooms_back(a: App) -> bool { !a.said.has_room_ahead && !a.said.has_given_rooms && !a.wants_held_steps() }
@@ -947,7 +947,7 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
     if a.own.held[at].wants_at == .Some(key) { return }
     a.own.held[at].wants_at = .Some(key)
     // Without a window what is asked for once stays.
-    if a.is_windowed { let _ = a.own.held[at].campaign.hold_unshown(!a.said.is_short) }
+    let _ = a.own.held[at].campaign.hold_unshown(!a.said.is_short)
     let shown = a.datasets(a.own.held[at].role)
     a.follow_scripts(at, shown)
     a.follow_compare(at, shown)

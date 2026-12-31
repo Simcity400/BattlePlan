@@ -29,9 +29,8 @@ pub enum Effort {
 /// Why a frame was not made or can't be read.
 pub struct Refused { pub why: str }
 
-/// Nothing needs the C library any more, and nobody has to provide this. The name stays until every branch that still writes it is
-/// joined; then it goes from all signatures at once. The language wants a function in it, so it has one that every C library has.
-pub shareable extern service Library { fn unused(value: i32) -> i32 = "abs" }
+/// Whether there is memory for what is unpacked, for a program that has said that it would rather hear no and ask again (`sys.process.refuse_when_short`). Always, for every other.
+pub shareable extern service Library { fn has_room(bytes: u64) -> i32 = "sys_memory_has_room" }
 
 /// The most that goes into one block of a frame, and how much is packed between two questions whether to go on.
 const BLOCK: u64 = 131_072

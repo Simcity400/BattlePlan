@@ -92,7 +92,10 @@ int32_t sys_memory_fits(uint64_t bytes) {
     }
     return 1;
 }
-enum { NEXT = 64 << 20 };
+enum { NEXT = 96 << 20 };
+static _Atomic int32_t refuses;
+void sys_memory_refuse(void) { refuses = 1; }
+int32_t sys_memory_has_room(uint64_t bytes) { return !refuses || sys_memory_fits(4 * bytes + (64 << 20)); }
 int32_t sys_memory_is_short(void) {
     if (!sys_memory_fits(NEXT)) return 1;
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;

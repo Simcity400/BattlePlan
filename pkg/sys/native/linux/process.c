@@ -116,6 +116,10 @@ int32_t sys_memory_fits(uint64_t bytes) {
     return !read_all("/proc/meminfo", meminfo, sizeof meminfo) || sys_memory_fits_in(meminfo, bytes);
 }
 
+static _Atomic int32_t refuses;
+void sys_memory_refuse(void) { refuses = 1; }
+int32_t sys_memory_has_room(uint64_t bytes) { return !refuses || sys_memory_fits(4 * bytes + (64 << 20)); }
+
 static uint64_t clock_ns(clockid_t clock) {
     struct timespec time;
     return clock_gettime(clock, &time) ? 0 : (uint64_t)time.tv_sec * 1000000000u + (uint64_t)time.tv_nsec;
