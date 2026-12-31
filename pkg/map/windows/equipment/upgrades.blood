@@ -31,7 +31,9 @@ fn limits_of(texts: content.texts.localisation.Localisation, upgrade: content.na
         for line in details { limits.lines.push(line.clone()) }
         if unlocked_only && !met && level <= limits.maximum {
             limits.maximum = if level == 0 { 0 } else { level - 1 }
+            // The mark stands before the first condition, without a space of its own.
             limits.blocked = details
+            if limits.blocked.len() > 0 { limits.blocked[0] = "$prefix${limits.blocked[0]}" }
         }
     }
     limits
@@ -116,7 +118,14 @@ fn Site.tank_hints(site: Site, saving: Saving, upgrade: content.names.equipment.
             label.later = .Some("$maximum\n${std.text.join(limits.lines, "\n")}")
             if level < (upgrade.max_level ?? 0) && level >= limits.maximum && !limits.blocked.is_empty() {
                 up.title = coloured("R", up.title)
-                up.body = .Some("\n${text_or_key(texts, "EQUIPMENT_UPGRADE_NEXT_LEVEL_BLOCKED_BY")}\n${std.text.join(limits.blocked, "\n")}")
+                // What the level would give and the clicks follow all the same, only without a price.
+                let more = limits.blocked.clone()
+                more.push("")
+                more.push(text_or_key(texts, "EQUIPMENT_UPGRADE_NEXT_UPGRADE_GRANTS"))
+                for line in lines { more.push(line.clone()) }
+                more.push("")
+                for line in upgrade_clicks(texts, true) { more.push(line.clone()) }
+                up.body = .Some("\n${text_or_key(texts, "EQUIPMENT_UPGRADE_NEXT_LEVEL_BLOCKED_BY")}\n${std.text.join(more, "\n")}")
             }
         }
         .Err(why) => warnings.push(why.why.clone())
