@@ -164,6 +164,14 @@ pub fn StateTable.set(mut table: StateTable, row: u32, field: u16, cell: Cell) f
 fn StateTable.place_of(table: StateTable, field: u16) -> u64 { table.column_of(.Value(field)) }
 fn StateTable.set_at(mut table: StateTable, row: u32, column: u64, cell: Cell) fails { NotWritten } { table.put(row, column, cell)? }
 
+/// Gives rows that were there before this hour their numbers in one pass (`Column.take_numbers`). `rows` rise. False when they have to be set one by one.
+fn StateTable.take_numbers(mut table: StateTable, hour: i32, column: u64, rows: [u32], cell: u64 -> (record.file.State, i64)) -> bool fails { NotWritten } {
+    let has_changed = false
+    let is_taken = table.columns[column].take_numbers(hour, table.keys.len(), rows, mut has_changed, cell) catch { why => fail .Held(why) }
+    if has_changed { table.note(column) }
+    is_taken
+}
+
 /// Gives all rows of the table their cells of a number column, when none has one yet (`Column.fill_numbers`). False when nothing was done.
 fn StateTable.fill_numbers(mut table: StateTable, column: u64, cell: u64 -> (record.file.State, i64)) -> bool {
     if table.keys.len() == 0 || !table.columns[column].fill_numbers(table.keys.len(), cell) { return false }

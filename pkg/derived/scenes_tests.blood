@@ -396,6 +396,7 @@ test "derived tables in every scene keep their direct cells and refusals when re
 
 test "volunteers and expeditionaries count for the country that they serve" { provide { std.sys.Host, codec.zstd.Library } { play("aid")? } }
 
+test "a building project that stands still in its queue is told what its building and its count bring" { provide { std.sys.Host, codec.zstd.Library } { play("construction_quiet")? } }
 test "a building project is told from its first reading to its end" { provide { std.sys.Host, codec.zstd.Library } { play("construction_projects")? } }
 
 test "spending on building and on repairs is summed by kind and state" { provide { std.sys.Host, codec.zstd.Library } { play("construction_spend")? } }

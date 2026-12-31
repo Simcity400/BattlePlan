@@ -195,6 +195,16 @@ priv fn values_of(cells: record.rows.Cells, texts: [u32]) -> Vec<record.columnar
     values
 }
 
+/// Gives every row of one of the writer's own tables this number in a column: for what all of them have alike, such as the hour of a read.
+pub fn Rows.stamp(mut out: Rows, table: record.tables.Table, column: u64, number: i64) {
+    if out.has_failed() { return }
+    let .Some(at) = out.lent_at(table) else {
+        out.names_another(table)
+        return
+    }
+    out.lent[at].stamp(column, number) catch { record.Invalid { why } => { out.fault = .Some(why) } }
+}
+
 /// Takes a row away, unless the hour also gives it.
 pub fn Rows.delete(mut out: Rows, table: record.tables.Table, key: uint.U128) {
     if out.has_failed() { return }

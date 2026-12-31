@@ -69,6 +69,29 @@ pub struct ConstructionProjects {
     changed: std.BTreeSet<u64>
     tallies: std.BTreeMap<u64, LineTally>
     counted_at: Option<i32>
+    /// What the two queues changed since they were taken in last.
+    building_edits: QueueEdits = QueueEdits.everything()
+    railway_edits: QueueEdits = QueueEdits.everything()
+}
+
+/// The lines of a queue whose rows came, went or changed. The queues are read country by country, some in every hour, so most rows are as they were.
+priv struct QueueEdits { is_all: bool, lines: Set<u64> }
+priv fn QueueEdits.everything() -> QueueEdits { QueueEdits { is_all: true, lines: Set.new() } }
+priv fn QueueEdits.none() -> QueueEdits { QueueEdits { is_all: false, lines: Set.new() } }
+priv fn QueueEdits.follow(mut edits: QueueEdits, hour: derived.kit.Hour, table: record.tables.Table) {
+    if edits.is_all { return }
+    if hour.fresh || hour.changes(table).whole || hour.changes(table).status_changed { edits = QueueEdits.everything() } else { hour.each_edit(table, derived.kit.EVERY_COLUMN, { key => let _ = edits.lines.insert(key.low_u64()) }) }
+}
+/// The rows to look at: those that changed, and those of these lines.
+priv fn QueueEdits.slots(edits: QueueEdits, rows: record.columnar.table.Table, lines: [u64]) -> Vec<u64> {
+    if edits.is_all { return [slot for slot in derived.kit.slots_of(rows)] }
+    let slots: Vec<u64> = []
+    for line in edits.lines.items_view() { slots.push(rows.find(uint.U128.from_u64(line))) }
+    for line in lines { slots.push(rows.find(uint.U128.from_u64(line))) }
+    slots.sort_unstable()
+    slots.dedup()
+    slots.retain { slot => slot != derived.kit.NONE }
+    slots
 }
 
 pub fn ConstructionProjects.new() -> ConstructionProjects {
@@ -190,11 +213,26 @@ priv fn ProjectLine.read(mut line: ProjectLine, factories: i32, move open: OpenP
     line.open = .Some(open)
 }
 
-priv fn ConstructionProjects.open_lines(writer: ConstructionProjects, kind: u8) -> Set<u64> {
-    let open: Set<u64> = Set.new()
-    writer.lines.for_each { id, line => if line.is_open(kind) { let _ = open.insert(id) } }
-    open
+/// The open lines of a queue about which something may be new. For all others a reading adds nothing: their row and their building are as they were, and so is what the recorder counted.
+priv fn ConstructionProjects.stirred(writer: ConstructionProjects, edits: QueueEdits, kind: u8, hour: i32) -> Vec<u64> {
+    let stirred: Vec<u64> = []
+    writer.lines.for_each { id, line => if line.is_open(kind) && (edits.is_all || edits.lines.contains(id) || !writer.is_quiet(id, line, hour)) { stirred.push(id) } }
+    stirred
 }
+priv fn ConstructionProjects.is_quiet(writer: ConstructionProjects, id: u64, line: ProjectLine, hour: i32) -> bool {
+    let .Some(open) = line.open else { return true }
+    if !line.row.built_rises.is_empty() || !line.row.repaired_rises.is_empty() { return false }
+    if line.row.kind == record.tables.derived.ConstructionProjectRow.RAILWAY { return true }
+    let counted = writer.counted(id, hour)
+    if counted != open.counted || writer.buildings.changes.contains(open.first_key()) { return false }
+    counted.is_some() || (line.is_inferred && line.row.left_unbuilt == .NotRecorded)
+}
+priv fn ConstructionProjects.has_open(writer: ConstructionProjects, kind: u8) -> bool {
+    let has_open = false
+    writer.lines.for_each { _, line => if line.is_open(kind) { has_open = true } }
+    has_open
+}
+priv fn ConstructionProjects.is_open(writer: ConstructionProjects, id: u64, kind: u8) -> bool { if writer.lines.get_view(id) is .Some(line) { line.is_open(kind) } else { false } }
 
 priv fn building_key(line: record.tables.domains.economy.BuildingConstructionRow) -> uint.U128 {
     target_key(line.target_flags & game.values.native.province_buildings.PROVINCE_FLAG != 0, line.target_location, line.building_type)
@@ -202,22 +240,25 @@ priv fn building_key(line: record.tables.domains.economy.BuildingConstructionRow
 
 priv fn ConstructionProjects.read_buildings(mut writer: ConstructionProjects, hour: derived.kit.Hour) fails { record.Invalid } {
     let rows = hour.table(.BuildingConstruction)
-    let open = writer.open_lines(record.tables.derived.ConstructionProjectRow.BUILDING)
+    let edits = std.mem.replace(mut writer.building_edits, QueueEdits.none())
+    let stirred = writer.stirred(edits, record.tables.derived.ConstructionProjectRow.BUILDING, hour.hour)
     let sharing: Map<uint.U128, u64> = Map.new()
-    for id in open.items_view() {
-        if writer.lines.get_view(id) is .Some(line) && line.open is .Some(own) { let _ = sharing.put(own.first_key(), (sharing.lookup(own.first_key()) ?? 0) + 1) }
+    if !stirred.is_empty() {
+        writer.lines.for_each { _, line => if line.row.kind == record.tables.derived.ConstructionProjectRow.BUILDING && line.open is .Some(own) { let _ = sharing.put(own.first_key(), (sharing.lookup(own.first_key()) ?? 0) + 1) } }
     }
     let present: std.BTreeMap<u64, record.tables.domains.economy.BuildingConstructionRow> = std.BTreeMap.new()
     let newcomers: Map<uint.U128, i32> = Map.new()
-    for slot in derived.kit.slots_of(rows) {
+    let newcome: Vec<u64> = []
+    for slot in edits.slots(rows, stirred) {
         let line = hour.row<record.tables.domains.economy.BuildingConstructionRow>(rows, slot, derived.kit.EVERY_COLUMN)?
-        if !open.contains(line.id) {
+        if !writer.is_open(line.id, record.tables.derived.ConstructionProjectRow.BUILDING) {
+            newcome.push(line.id)
             let key = building_key(line)
             let _ = newcomers.put(key, std.num.min(newcomers.lookup(key) ?? line.created_hour, line.created_hour))
         }
         present.insert(line.id, line)
     }
-    for id in open.items_view() {
+    for id in stirred {
         let counted = writer.counted(id, hour.hour)
         let .Some(held) = writer.lines.remove(id) else { continue }
         let line = held
@@ -238,8 +279,8 @@ priv fn ConstructionProjects.read_buildings(mut writer: ConstructionProjects, ho
         if now is .Some(shown) { line.read(shown.active_factories, OpenProject { keys: own.keys.clone(), remaining: shown.amount, repair_levels: shown.repair_levels, counted }, hour.hour) } else { writer.depart(mut line, reason, hour.hour) }
         writer.lines.insert(id, move line)
     }
-    for id in present.keys_cloned() {
-        if open.contains(id) { continue }
+    newcome.sort_unstable()
+    for id in newcome {
         let .Some(shown) = present.get_cloned(id) else { continue }
         let key = building_key(shown)
         let row = new_project(id, record.tables.derived.ConstructionProjectRow.BUILDING, hour.hour)
@@ -269,15 +310,16 @@ priv fn ConstructionProjects.read_buildings(mut writer: ConstructionProjects, ho
 
 priv fn ConstructionProjects.read_railways(mut writer: ConstructionProjects, hour: derived.kit.Hour) fails { record.Invalid } {
     let rows = hour.table(.RailwayConstruction)
-    let open = writer.open_lines(record.tables.derived.ConstructionProjectRow.RAILWAY)
+    let edits = std.mem.replace(mut writer.railway_edits, QueueEdits.none())
+    let stirred = writer.stirred(edits, record.tables.derived.ConstructionProjectRow.RAILWAY, hour.hour)
     let present: std.BTreeMap<u64, record.tables.domains.economy.RailwayConstructionRow> = std.BTreeMap.new()
-    let has_new = false
-    for slot in derived.kit.slots_of(rows) {
+    let newcome: Vec<u64> = []
+    for slot in edits.slots(rows, stirred) {
         let line = hour.row<record.tables.domains.economy.RailwayConstructionRow>(rows, slot, derived.kit.EVERY_COLUMN)?
-        if !open.contains(line.id) { has_new = true }
+        if !writer.is_open(line.id, record.tables.derived.ConstructionProjectRow.RAILWAY) { newcome.push(line.id) }
         present.insert(line.id, move line)
     }
-    for id in open.items_view() {
+    for id in stirred {
         let .Some(held) = writer.lines.remove(id) else { continue }
         let line = held
         let .Some(own) = std.mem.replace(mut line.open, .None) else { continue }
@@ -292,10 +334,10 @@ priv fn ConstructionProjects.read_railways(mut writer: ConstructionProjects, hou
         }
         writer.lines.insert(id, move line)
     }
-    if has_new {
+    if !newcome.is_empty() {
+        newcome.sort_unstable()
         let railway = hour.fixed(.RailwayBuildingTemplate)?
-        for id in present.keys_cloned() {
-            if open.contains(id) { continue }
+        for id in newcome {
             let .Some(shown) = present.get_cloned(id) else { continue }
             let keys = [target_key(true, province, railway) for province in shown.route]
             let stops = shown.route.len()
@@ -460,8 +502,17 @@ impl derived.kit.Writer for ConstructionProjects {
         }
         writer.note_levels(hour, (try hour.fixed(.RailwayBuildingTemplate)).ok())
         writer.count_levels(hour)?
-        if hour.was_read(.BuildingConstruction) && hour.is_complete(.BuildingConstruction) { writer.read_buildings(hour)? }
-        if hour.was_read(.RailwayConstruction) && hour.is_complete(.RailwayConstruction) { writer.read_railways(hour)? }
+        writer.building_edits.follow(hour, .BuildingConstruction)
+        writer.railway_edits.follow(hour, .RailwayConstruction)
+        // A queue that was read counts its lines as told, also those that stay as they were.
+        if hour.was_read(.BuildingConstruction) && hour.is_complete(.BuildingConstruction) {
+            if writer.has_open(record.tables.derived.ConstructionProjectRow.BUILDING) { out.name(.ConstructionProjects) }
+            writer.read_buildings(hour)?
+        }
+        if hour.was_read(.RailwayConstruction) && hour.is_complete(.RailwayConstruction) {
+            if writer.has_open(record.tables.derived.ConstructionProjectRow.RAILWAY) { out.name(.ConstructionProjects) }
+            writer.read_railways(hour)?
+        }
         writer.read_outputs(hour)?
         for id in writer.changed.to_vec_cloned() { if writer.lines.get_view(id) is .Some(line) { out.put(.ConstructionProjects, line.row) } }
         writer.changed.clear()
