@@ -119,7 +119,7 @@ priv fn ModelList.gather<S: map.windows.equipment.DesignSource>(mut models: Mode
         }
         kinds.sort_by { a, b => a.0.cmp(b.0) }
         for (_, archetype) in kinds {
-            let designs = designer.equipment_choices(given.hour.tables, around.template.locals_of, archetype)?
+            let designs = designer.figure_designs(given.hour.tables, around.template.locals_of, archetype)?
             for id in designs {
                 if models.excluded.contains(id) { continue }
                 let design = design_of(given, around, sheets, unit.category, id)?
