@@ -202,6 +202,26 @@ test "a country that comes into a battle later is found too, apart from those th
     }
 }
 
+test "Army Casualties dates a retained result to December on opening a January save and after a load" {
+    let january = game.time.month_first_hour(game.time.year_months(1939).0)
+    let ended = january - 1
+    let found: Vec<facts.all.Found> = [run_with(0, retained_land(0, january, ended)), run_with(1, retained_land(1, january + 2, ended))]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, january, .None)
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: january, last: january, ends: true }, seam: facts.kit.Seam { first: january + 2, last: january, handed: january }, shown: january }
+        found[1].battle_join = joined_battles(found, 1, january + 2, .Some(way))
+        let runs = [facts.kit.RunHours { run: 0, first: january, from: january, last: january }, facts.kit.RunHours { run: 1, first: january + 2, from: january + 2, last: january + 2 }]
+        let places: Vec<u64> = [0, 1]
+        let log = facts.all.FoundLog { dataset: .LandBattlesLog, found: found.view_of(), places: places.view_of() }
+        let ask = facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(BATTLES_COUNTRY, [5])), is_unnamed: true, opponents_of: .Some(5) }
+        let expected: Vec<facts.kit.Encounter> = [facts.kit.Encounter { row: 0, opponent: 6, first: ended, last: ended, from_log: true }]
+        let opening = log.page([runs[0]], [], ask, record.file.RunHour { run: 0, hour: january }, .None)
+        assert opening.rows.len() == 1 && opening.rows[0].born == january && opening.encounters == expected
+        let resumed = log.page(runs, [january + 2], ask, record.file.RunHour { run: 1, hour: january + 2 }, .None)
+        assert resumed.rows.len() == 1 && resumed.encounters == expected
+    }
+}
+
 test "Army Casualties remembers the hours a late ally fought even after it left" {
     let battles = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1005, helped: true }, BattleScene { hour: 1008 }], 1010)
     let found: Vec<facts.all.Found> = [run_with(0, battles)]

@@ -120,8 +120,9 @@ pub fn PageRow.named(row: PageRow) -> RowNamed { RowNamed { position: row.positi
 pub struct LogGap { pub first: i32, pub last: i32, pub light: Light, pub loaded: bool }
 
 /// Hours together on opposite sides of one battle, in page order. An open span lasts until the hour shown.
+/// A result retained in the game's log tells of one known hour even in a recording gap.
 @derive(Copy, Eq)
-pub struct Encounter { pub row: u32, pub opponent: u32, pub first: i32, pub last: i32 }
+pub struct Encounter { pub row: u32, pub opponent: u32, pub first: i32, pub last: i32, pub from_log: bool = false }
 
 pub struct Page {
     /// The figures of the shown rows and of those below them. `held` and `version` are those of the whole page.
