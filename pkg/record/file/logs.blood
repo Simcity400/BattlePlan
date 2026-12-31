@@ -197,7 +197,7 @@ pub fn Container.log_rows(container: Container, table: TableDirectory, block: Lo
 }
 /// Those of its rows from the first to the last one that was born in the hours from `since` to `until`.
 pub fn Container.log_rows_born(container: Container, table: TableDirectory, block: LogBlock, since: i32, until: i32, mut unpacker: Unpacker) -> LogRows needs { Reading } fails { Refused } {
-    let rows = if block.section.slot is .Some(slot) { rows_in(container.coding(), slice_pack(container.pack_at(block.section.extent, mut unpacker)?, slot)?, block, since, until)? } else { rows_in(container.coding(), container.section(block.section.extent, mut unpacker)?, block, since, until)? }
+    let rows = if block.section.slot is .Some(slot) { rows_in(container.coding_at(block.section.extent.offset), slice_pack(container.pack_at(block.section.extent, mut unpacker)?, slot)?, block, since, until)? } else { rows_in(container.coding_at(block.section.extent.offset), container.section(block.section.extent, mut unpacker)?, block, since, until)? }
     for i in 0..std.num.min(rows.columns.len(), table.columns.len()) {
         let rewrite = table.columns[i].coding.rewrite()
         if rewrite != .Nothing { rows.columns[i] = rows.columns[i].rewritten(rewrite)? }
@@ -208,7 +208,7 @@ pub fn Container.log_rows_born(container: Container, table: TableDirectory, bloc
 /// One block of later changes to a table's log.
 pub fn Container.log_amendments(container: Container, table: TableDirectory, block: AmendmentBlock, mut unpacker: Unpacker) -> Amendments needs { Reading } fails { Refused } {
     let kinds: Vec<ColumnKind> = [column.kind for column in table.columns]
-    let amendments = Amendments.decode(container.section(block.extent, mut unpacker)?, container.coding(), kinds)?
+    let amendments = Amendments.decode(container.section(block.extent, mut unpacker)?, container.coding_at(block.extent.offset), kinds)?
     if amendments.rows.len() != block.count.to_u64() { fail damaged(AMENDMENTS, "differ from their directory entry") }
     for column in amendments.columns {
         // The one recording of this format has no such change, so nobody could prove the reader right.

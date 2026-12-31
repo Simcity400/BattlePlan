@@ -1,0 +1,75 @@
+namespace record.write.hours
+
+/// A campaign as the release 20261217.5470 left it, with its last run under way: 48 hours.
+priv const OLD: str = "pkg/record/vectors/fifth-campaign.recording"
+/// The run that comes behind it in the tests below, and its first hour.
+priv const NEW_RUN: u32 = 900
+priv const NEW_FIRST: i32 = 70_000
+priv const NEW_HOURS: i32 = 6
+
+/// Goes on in the recording as a recorder of today does, from wherever it stands.
+priv fn go_on_in(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    {
+        let before = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+        defer before.close()
+        if before.is_early() { std.sys.Fs.close_quiet(record.write.take_over(std.sys.Fs.open(path, .ReadWrite) catch { error => fail .File(error) }, before)?) }
+    }
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer container.close()
+    if container.runs.any({ run => run.run == NEW_RUN }) { return }
+    let writer = HourWriter.resume(std.sys.Fs.open(path, .ReadWrite) catch { error => fail .File(error) }, container, record.write.LIVE_RULES, RECORDING, made_recorded())?
+    defer writer.close()
+    writer.begin_run(NEW_RUN, 7, record.file.RunStart { first: NEW_FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+    let store = made_store(NEW_FIRST)
+    for hour in NEW_FIRST..NEW_FIRST + NEW_HOURS {
+        made_hour(mut store, 1, NEW_FIRST, hour) catch { why => fail .Misused { why: why.why.clone() } }
+        writer.hour(mut store, hour)?
+        writer.commit(store, CALLER)?
+    }
+    writer.finish_run(CALLER)?
+}
+/// Whether every run that the release wrote is there with every cell, whatever came behind.
+priv fn holds_the_old(path: str) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
+    let own = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer own.close()
+    let old = record.file.Container.open("old", .Today) catch { why => fail .Held(why) }
+    defer old.close()
+    own.runs.retain { run => run.run != NEW_RUN }
+    let stop = record.write.Stop.new()
+    let same = try record.write.tells_the_same_hours(old, own, stop)
+    same is .Ok(_) && own.damaged_roots == 0
+}
+
+/// Takes the recording over on a disk that may stop at any write, or lose what was not brought to it.
+priv layer TakingOver(old: Vec<u8>): std.sim.CutSweepTarget needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } {
+    fn setup() fails { std.sys.IoError } {
+        for name in ["a", "old"] {
+            let fd = std.sys.Fs.open(name, .ReadWriteCreate)?
+            let done = try {
+                let _ = std.sys.Fs.write_at(fd, 0, old)?
+                std.sys.Fs.sync(fd, .Ordered)?
+            }
+            std.sys.Fs.close_quiet(move fd)
+            done?
+        }
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("."))?
+    }
+    fn run() fails { std.sys.IoError } { go_on_in("a") catch { why => fail io_error(why) } }
+    /// What was in it is there, it can be gone on with, and then it is still there.
+    fn verify() -> bool fails { std.sys.IoError } {
+        let was_there = holds_the_old("a") catch { why => fail io_error(why) }
+        go_on_in("a") catch { why => fail io_error(why) }
+        was_there && (holds_the_old("a") catch { why => fail io_error(why) })
+    }
+}
+
+test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on" {
+    let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        provide { TakingOver(old) } {
+            let swept = std.sim.sim_fs_cut_sweep()?
+            assert swept.baseline() && swept.edges() > 10
+            assert swept.first_bad() == (0u64, false) && swept.passed()
+        }
+    }
+}

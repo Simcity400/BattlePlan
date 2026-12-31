@@ -90,7 +90,7 @@ pub fn log_born(on: record.file.Recording, id: record.file.TableId, run: u32, ho
 }
 priv fn log_of(on: record.file.Recording, id: record.file.TableId, at: record.file.RunHour, wanted: Wanted) -> LogAt needs { record.file.Reading, std.tasks.Tasks } {
     let .Some(run) = on.run(at.run) else { return LogAt.without_rows(.NotInSession) }
-    let .Some(table) = run.directory.table(id) else { return LogAt.without_rows(on.standing_without(id)) }
+    let .Some(table) = run.directory.table(id) else { return LogAt.without_rows(standing_without(run.directory, id)) }
     let (standing, _) = standing_of(run, table, at.hour)
     read_log(on, table, wanted, standing, .None) catch { damage => LogAt.without_rows(.Unreadable(damage)) }
 }

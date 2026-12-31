@@ -29,7 +29,7 @@ pub enum Refused {
 pub fn Refused.text(refused: Refused) -> str {
     match refused {
         .DevelopmentBuild => "This recording was made by a development build of BattlePlan and can't be opened"
-        .OlderFormat { format } => older_format(format)
+        .OlderFormat { .. } => "This recording was made with an older BattlePlan test build that this version can't open"
         .NewerFormat => "This recording was made with a newer BattlePlan than this one; update BattlePlan to open it"
         .NotARecording => "This file is not a BattlePlan recording"
         .NoRevision => "The recording holds no whole revision: it was cut short before its first commit"
@@ -61,13 +61,6 @@ pub fn Refused.named_text(refused: Refused) -> str {
         .UnknownCodec { .. } => "codec not in this build: ${refused.text()}"
         .NoRevision => "no whole revision: ${refused.text()}"
         _ => refused.text()
-    }
-}
-
-priv fn older_format(format: u32) -> str {
-    match format {
-        5 => "This recording was made with an older BattlePlan nightly. The last version that opens it is 0.1.1-nightly.20261217.5470"
-        _ => "This recording was made with an older BattlePlan test build that this version can't open"
     }
 }
 

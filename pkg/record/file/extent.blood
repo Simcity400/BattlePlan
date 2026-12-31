@@ -59,6 +59,11 @@ pub fn SectionRef.read(mut c: Cursor, coding: Coding, what: str, slot_name: str)
     if slot > 65_536 { fail damaged(what, "names a $slot_name slot out of range") }
     SectionRef { extent, slot: if slot == 0 { .None } else { .Some((slot - 1).to_u16()) } }
 }
+/// The same for a block of keys or of a log.
+pub fn SectionRef.of_rows(mut c: Cursor, coding: Coding, what: str) -> SectionRef fails { Refused } {
+    if coding == .Fifth { return SectionRef { extent: Extent.read(mut c)?, slot: .None } }
+    SectionRef.read(mut c, coding, what, "pack")?
+}
 
 @derive(Copy, Eq)
 pub enum SectionKind {

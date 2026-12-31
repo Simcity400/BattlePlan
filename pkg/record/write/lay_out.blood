@@ -325,7 +325,7 @@ priv fn cuts_within(container: record.file.Container, directory: record.file.Run
 fn Laying.over(container: record.file.Container, begun: Begun, manner: Manner) -> Laying {
     let from = std.num.max(begun.from, record.file.HEADER_BYTES)
     let image = Image { begun: Begun { length: container.length, from }, hours: hours_of(container.runs), revision: container.root.revision, parts: [], open: [], finished: [], facts: [], named: [], chains: [], links: [] }
-    Laying { from, ends: manner.ends, groups: manner.groups, regroups: false, shares: SHARES, is_early: container.coding().is_early(), cuts: Cuts.none(), slots: Map.new(), image, works: [], copied: Map.new() }
+    Laying { from, ends: manner.ends, groups: manner.groups, regroups: false, shares: SHARES, is_early: !container.coding_at(from).is_todays(), cuts: Cuts.none(), slots: Map.new(), image, works: [], copied: Map.new() }
 }
 
 fn hours_of(runs: [record.file.RunRef]) -> u64 {

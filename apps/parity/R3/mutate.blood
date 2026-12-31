@@ -24,7 +24,7 @@ pub fn mutate_sections(path: str, seed: u64, rounds: u64) -> std.bytes.Bytes nee
                 mutations.count((try unpacker.unpack(extent.codec, damaged, extent.raw)) is .Ok(_))
             }
             let damaged = mutations.damage(raw)
-            mutations.count((try record.file.read_alone(damaged, container.coding())) is .Ok(_))
+            mutations.count((try record.file.read_alone(damaged, container.coding_at(0))) is .Ok(_))
         }
     }
     for run in container.runs {

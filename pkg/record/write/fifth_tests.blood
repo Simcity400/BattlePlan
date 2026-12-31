@@ -1,0 +1,134 @@
+/// `fifth.recording` holds made-up values, written by the writer of the release 20261217.5470, the only one of format 5. `fifth-told.recording` is what that release's own reader finds in it, written in format 8.
+namespace record.write
+
+priv fn vector(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+
+/// How many epochs lie in a bundle.
+priv fn bundled_in(container: record.file.Container) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let found: u64 = 0
+    for run in container.runs {
+        for table in container.run_directory(run, mut unpacker)?.tables {
+            for column in table.columns {
+                for place in container.every_epoch(column, mut unpacker)? {
+                    let section = place.parts[0].section
+                    if section.slot is .Some(_) && record.file.SectionKind.of(container.section(section.extent, mut unpacker)?)? == .Bundle { found += 1 }
+                }
+            }
+        }
+    }
+    found
+}
+
+test "a recording of format 5 opens with every cell that its own release finds in it, and an upgrade keeps them" {
+    let (fifth, told) = provide { std.sys.Host } { (vector("fifth")?, vector("fifth-told")?) }
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        std.sys.Fs.write("a", fifth)?
+        std.sys.Fs.write("told", told)?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let expected = record.file.Container.open("told", .Today)?
+        defer expected.close()
+        assert container.format == 5 && expected.format == 8 && bundled_in(container)? > 20
+        tells_the_same(expected, container, Stop.new())?
+        assert (try tighten(container, std.sys.Fs.open("c", .ReadWriteCreate)?, Stop.new())) is .Err(.Misused { .. })
+        // No recorder goes on with it: its campaign gets a new file, and this one stays as it is.
+        let resumed = try Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, LIVE_RULES)
+        let refused = match move resumed {
+            .Ok(writer) => {
+                writer.close()
+                false
+            }
+            .Err(why) => why is .Misused { .. }
+        }
+        assert refused && std.sys.Fs.read("a")? == fifth
+        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        let upgraded = record.file.Container.open("b", .Today)?
+        defer upgraded.close()
+        assert upgraded.format == record.file.FORMAT
+        tells_the_same(expected, upgraded, Stop.new())?
+    }
+}
+
+/// The run that a recorder of today adds in the tests below, and its first hour.
+priv const NEW_RUN: u32 = 900
+/// Goes on in the recording as a recorder of today does: takes it over, writes a run with a commit now and then, ends it, and lays out anew what may move.
+/// The first half of it.
+priv fn take_it_over(path: str) needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    let before = record.file.Container.open(path, .Today)?
+    defer before.close()
+    if before.is_early() { std.sys.Fs.close_quiet(take_over(std.sys.Fs.open(path, .ReadWrite)?, before)?) }
+}
+priv fn go_on_in(path: str) needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    take_it_over(path)?
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    if container.runs.any({ run => run.run == NEW_RUN }) { return }
+    let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(NEW_RUN, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(0, made_table(3, true))?
+    write_hours(mut writer, 1_000, 1_060)?
+    writer.finish_run(NEW_RUN, [])?
+    let _ = writer.compact_end(path, .ByTable, std.u64.MAX, writer.facts_end())?
+}
+/// Whether every run that the release wrote is there with every cell, whatever came behind.
+priv fn holds_the_old(path: str) -> bool needs { Writing } fails { NotWritten, record.file.Refused } {
+    let own = record.file.Container.open(path, .Today)?
+    defer own.close()
+    let told = record.file.Container.open("told", .Today)?
+    defer told.close()
+    own.runs.retain { run => run.run != NEW_RUN }
+    let same = try tells_the_same_hours(told, own, Stop.new())
+    same is .Ok(_) && own.damaged_roots == 0
+}
+
+test "a recorder of today goes on in a recording of format 5, and what lies in it stays as it lies" {
+    let (fifth, told) = provide { std.sys.Host } { (vector("fifth")?, vector("fifth-told")?) }
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        std.sys.Fs.write("a", fifth)?
+        std.sys.Fs.write("told", told)?
+        take_it_over("a")?
+        // Until the first commit its own release still opens it.
+        assert record.file.standing("a") == .Some(.Older { format: 5 }) && std.sys.Fs.read("a")?.view_of().starts_with(fifth) && std.sys.Fs.read("a")?.len() < fifth.len() + 1_000
+        assert holds_the_old("a")?
+        go_on_in("a")?
+        let bytes = std.sys.Fs.read("a")?
+        assert record.file.standing("a") == .Some(.UpToDate) && bytes.view_of()[record.file.HEADER_BYTES..fifth.len()] == fifth.view_of()[record.file.HEADER_BYTES..]
+        assert holds_the_old("a")?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        assert container.has_early() && !container.is_early() && container.runs.len() > 1
+        for run in container.runs { assert container.run_directory(run, mut unpacker)?.finished }
+        // An older state of the file is all in the old format, also under the new header.
+        let first = record.file.Container.open_until("a", fifth.len())?
+        defer first.close()
+        assert first.is_early()
+        // What is worked out of a run from before stands behind, and its own tables stay where they are.
+        let texts = record.file.Plane.with_capacity(.Bytes, 1)
+        texts.put_bytes(0, b"told")?
+        let found: Vec<FoundTable> = [FoundTable { run, name: "finding.one", version: 1, keys: [record.file.Key { high: 0, low: 5 }], columns: [texts.clone()], born: .None, worth: 1 } for run in [container.runs[0].run, NEW_RUN]]
+        let added = Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, LIVE_RULES)?
+        let left = try added.add_found(found)
+        let written = try added.commit()
+        added.close()
+        written?
+        assert left?.is_empty() && holds_the_old("a")? && std.sys.Fs.read("a")?.view_of()[record.file.HEADER_BYTES..fifth.len()] == fifth.view_of()[record.file.HEADER_BYTES..]
+        let whole = record.file.Container.open("a", .Today)?
+        defer whole.close()
+        for run in whole.runs {
+            let held = whole.run_directory(run, mut unpacker)?
+            assert held.finished && held.tables.any({ table => finding_name(whole.root.forms, table.table) is .Some(_) }) == (run.run == container.runs[0].run || run.run == NEW_RUN)
+        }
+        // The whole layout still takes in all of it.
+        let _ = treat(whole, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        let anew = record.file.Container.open("b", .Today)?
+        defer anew.close()
+        assert !anew.has_early()
+        tells_the_same(whole, anew, Stop.new())?
+        assert holds_the_old("b")?
+    }
+}

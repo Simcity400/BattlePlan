@@ -5,7 +5,7 @@ namespace record.file
 pub struct Sections {
     priv read: Shelf
     priv kept: Option<view Shelf>
-    priv coding: Coding
+    priv codings: Codings
 }
 
 /// Sections that are held here.
@@ -39,7 +39,7 @@ pub fn Container.sections(container: Container, move wanted: Vec<Extent>, mut un
     let extents = distinct(move wanted)
     let held: Vec<Section> = Vec.with_capacity(extents.len())
     for extent in extents { held.push(container.read_one(extent, mut unpacker)) }
-    Sections { read: Shelf { extents, held }, kept: .None, coding: container.coding() }
+    Sections { read: Shelf { extents, held }, kept: .None, codings: container.codings() }
 }
 
 /// The same with one read of the file for sections that lie near one another: for whoever needs many small ones.
@@ -50,7 +50,7 @@ pub fn Container.sections_near(container: Container, move wanted: Vec<Extent>, m
         if own.last > own.first + 1 { container.read_ahead(own.from, own.until, mut unpacker) }
         for at in own.first..own.last { held.push(container.read_one(extents[at], mut unpacker)) }
     }
-    Sections { read: Shelf { extents, held }, kept: .None, coding: container.coding() }
+    Sections { read: Shelf { extents, held }, kept: .None, codings: container.codings() }
 }
 
 priv fn Container.read_one(container: Container, extent: Extent, mut unpacker: Unpacker) -> Section needs { Reading } {
@@ -79,7 +79,7 @@ pub fn Container.sections_beside(container: Container, kept: Shelf, move wanted:
     let extents = distinct(move wanted)
     extents.retain { extent => !kept.holds(extent) }
     let held = container.read_spread(extents)
-    Sections { read: Shelf { extents, held }, kept: .Some(kept), coding: container.coding() }
+    Sections { read: Shelf { extents, held }, kept: .Some(kept), codings: container.codings() }
 }
 
 /// Some of the sections that are to be read, for one thread.
@@ -254,5 +254,5 @@ pub fn Sections.keys_of_block(sections: Sections, block: KeyBlock) -> Vec<Key> f
 }
 priv fn Sections.keys_onto(sections: Sections, block: KeyBlock, starts: u64, mut keys: Vec<Key>) fails { Refused } {
     let raw = sections.raw(block.section.extent)?
-    read_keys_from(if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw }, sections.coding, starts, mut keys)?
+    read_keys_from(if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw }, sections.codings.at(block.section.extent.offset), starts, mut keys)?
 }

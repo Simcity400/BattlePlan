@@ -41,7 +41,7 @@ priv fn takes_in(container: record.file.Container, column: record.file.ColumnDir
         let (length, before) = (0u64, all.stored)
         for part in place.parts {
             let raw = container.section(part.section.extent, mut unpacker)?
-            let (own, own_length) = own_part(raw, part.section)?
+            let (own, own_length) = own_part(raw, part.section, part.coding)?
             all.stored += own
             length += own_length
         }
@@ -58,9 +58,9 @@ priv fn takes_in(container: record.file.Container, column: record.file.ColumnDir
 }
 
 /// The bytes of the file and the raw ones that are this epoch's, where it shares its section with others.
-priv fn own_part(raw: [u8], section: record.file.SectionRef) -> (u64, u64) fails { record.file.Refused } {
+priv fn own_part(raw: [u8], section: record.file.SectionRef, coding: record.file.Coding) -> (u64, u64) fails { record.file.Refused } {
     let .Some(slot) = section.slot else { return (section.extent.stored.to_u64(), section.extent.raw.to_u64()) }
-    let weights = record.file.slot_weights(raw)?
+    let weights = record.file.slot_weights(raw, coding)?
     let sum: u64 = 1
     for weight in weights { sum += weight }
     let own = if slot.to_u64() < weights.len() { weights[slot.to_u64()] } else { 0 }

@@ -314,7 +314,7 @@ test "a power cut that keeps the later sectors and loses the earlier ones leaves
     }
 }
 
-priv fn io_error(why: record.write.NotWritten) -> std.sys.IoError { if why is .File(error) { error.clone() } else { std.sys.io(.Invalid, why.text()) } }
+fn io_error(why: record.write.NotWritten) -> std.sys.IoError { if why is .File(error) { error.clone() } else { std.sys.io(.Invalid, why.text()) } }
 
 test "a recorder that stops at any write, or whose computer does, goes on as the same file" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {

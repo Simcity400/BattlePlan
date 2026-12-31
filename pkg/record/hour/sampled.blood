@@ -50,14 +50,14 @@ pub struct Sampling {
 
 /// Reads the notes of a run, once for all questions about it. A recording that was made before the recorder kept them has none.
 pub fn record.file.Recording.read_marks(on: record.file.Recording, run: record.file.Run, mut unpacker: record.file.Unpacker) -> Option<ReadMarks> needs { record.file.Reading } fails { record.file.Refused } {
-    let .Some(table) = on.marks_log(run)? else { return on.unmarked() }
+    let .Some(table) = on.marks_log(run)? else { return unmarked(run) }
     let (marks, index): (ReadMarks, Vec<u64>) = (ReadMarks { tables: [] }, [])
     for block in table.log_blocks { marks.read_block_indexed(on, table, block, .None, mut index, mut unpacker)? }
     .Some(marks)
 }
 /// Reads the notes of a run across its log blocks in parallel when there are multiple blocks.
 pub fn record.file.Recording.read_marks_parallel(on: record.file.Recording, run: record.file.Run) -> Option<ReadMarks> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let .Some(table) = on.marks_log(run)? else { return on.unmarked() }
+    let .Some(table) = on.marks_log(run)? else { return unmarked(run) }
     let blocks = table.log_blocks.view_of()
     // Those of one pack are read by one thread, which unpacks it once.
     let jobs: Vec<(u64, u64)> = []
@@ -113,9 +113,8 @@ priv fn record.file.Recording.marks_log(on: record.file.Recording, run: record.f
     .Some(table)
 }
 /// What a run without the log has. Format 1 had no such log; the copies of its campaign in later formats have one without a line, so it reads the same.
-priv fn record.file.Recording.unmarked(on: record.file.Recording) -> Option<ReadMarks> {
-    let is_known = on.container.root.forms.find_index({ form => form.name == READS }) is .Some(_)
-    if !is_known && on.container.coding().is_early() { .Some(ReadMarks { tables: [] }) } else { .None }
+priv fn unmarked(run: record.file.Run) -> Option<ReadMarks> {
+    if run.directory.is_early() { .Some(ReadMarks { tables: [] }) } else { .None }
 }
 /// Takes in a block of the log, of all tables or of `only` this one.
 priv fn ReadMarks.read_block(mut marks: ReadMarks, on: record.file.Recording, table: record.file.TableDirectory, block: record.file.LogBlock, only: Option<u16>, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
@@ -155,7 +154,7 @@ pub fn LastReads.nothing() -> LastReads { LastReads {} }
 /// `floor`: see `sampling`. Damage in a block that decides nothing here isn't met.
 pub fn LastReads.last_read(mut own: LastReads, on: record.file.Recording, run: record.file.Run, id: record.file.TableId, hour: i32, floor: i32) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(directory) = run.directory.table(id) else { return .None }
-    let .Some(log) = on.marks_log(run)? else { return sampling(directory, on.unmarked(), hour, floor).last }
+    let .Some(log) = on.marks_log(run)? else { return sampling(directory, unmarked(run), hour, floor).last }
     let .Recorded(number) = id else { return sampling(directory, .Some(ReadMarks { tables: [] }), hour, floor).last }
     let blocks = log.log_blocks.view_of()
     let top = blocks.partition_point({ block => block.first <= hour })

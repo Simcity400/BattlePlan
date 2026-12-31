@@ -22,6 +22,9 @@ pub linear struct Writer {
     facts_end: u64
     /// Whether the file's first bytes name an older format.
     is_older: bool
+    /// The format that it began in, and up to where it is in that one, when it is one that nobody writes on (`take_over`).
+    began: u32
+    until: Option<u64>
 }
 
 /// Begins a recording in an empty file that is open for reading and writing.
@@ -32,15 +35,18 @@ pub fn Writer.create(move fd: std.os.Fd, rules: CloseRules) -> Writer needs { Wr
         fail .Misused { why: "a new recording is written to an empty file" }
     }
     let begun = try {
-        file.append(encode_header())?
+        file.append(encode_header(record.file.FORMAT))?
         file.sync()?
     }
     if begun is .Err(why) {
         file.close()
         fail why
     }
+    Writer.empty(move file, rules)
+}
+fn Writer.empty(move file: Output, rules: CloseRules) -> Writer needs { Writing } {
     Writer {
-        file: move file, presses: Presses.new(), rules, newest: record.file.RevisionPlace { number: 0, length: 0, digest: (0, 0) }, facts: [], forms: [], named: [], finished: [], finished_list: .None, is_list_old: false, runs: [], is_older: false, facts_end: 0
+        file: move file, presses: Presses.new(), rules, newest: record.file.RevisionPlace { number: 0, length: 0, digest: (0, 0) }, facts: [], forms: [], named: [], finished: [], finished_list: .None, is_list_old: false, runs: [], is_older: false, began: record.file.FORMAT, until: .None, facts_end: 0
     }
 }
 
@@ -55,6 +61,9 @@ pub fn Writer.set_date(writer: Writer, date: std.time.Timestamp) needs { Writing
 
 /// How long the file is.
 pub fn Writer.len(writer: Writer) -> u64 { writer.file.len() }
+
+/// In which coding a directory at this place is that was written before (`take_over`).
+fn Writer.coding_at(writer: Writer, offset: u64) -> record.file.Coding { record.file.Codings.of(writer.began, .Today, writer.until).at(offset) }
 
 /// How often the recording was committed.
 pub fn Writer.revision(writer: Writer) -> u64 { writer.newest.number }
@@ -107,6 +116,9 @@ pub fn Writer.put_named(mut writer: Writer, name: str, body: [u8]) needs { Writi
     let extent = writer.or_shut(move done)?
     writer.name(name, extent)
 }
+
+/// The next commit no longer names the section.
+pub fn Writer.drop_named(mut writer: Writer, name: str) { writer.named.retain { held => held.name != name } }
 
 fn Writer.name(mut writer: Writer, name: str, extent: record.file.Extent) {
     if writer.named.find_index({ held => held.name == name }) is .Some(at) { writer.named[at].extent = extent } else { writer.named.push(record.file.NamedExtent { name: name.clone(), extent }) }
@@ -518,7 +530,7 @@ priv const SECTOR: u64 = 512
 /// footer, and whoever opens a file without adding to it leaves it as it is.
 fn Writer.tell_format(mut writer: Writer) needs { std.sys.Fs } fails { NotWritten } {
     if !writer.is_older { return }
-    writer.file.write_at(0, encode_header())?
+    writer.file.write_at(0, encode_header(writer.began))?
     writer.is_older = false
 }
 
@@ -530,7 +542,7 @@ fn Writer.publish(mut writer: Writer, move open: Vec<record.file.RunRef>) needs 
         writer.finished_list = .Some(writer.put(.Live, raw)?)
         writer.is_list_old = false
     }
-    let root = encode_root(record.file.Root { revision: writer.newest.number + 1, facts: writer.facts.clone(), forms: writer.forms.clone(), finished: writer.finished_list, open, named: writer.named.clone() })
+    let root = encode_root(record.file.Root { revision: writer.newest.number + 1, facts: writer.facts.clone(), forms: writer.forms.clone(), finished: writer.finished_list, open, named: writer.named.clone(), until: writer.until })
     let over = (writer.file.len() + root.len()) % SECTOR
     if over > SECTOR - record.file.FOOTER_BYTES { writer.file.append(Vec.zeroed_u8(SECTOR - over))? }
     let at = writer.file.len()

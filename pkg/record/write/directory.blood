@@ -27,31 +27,33 @@ fn push_link(mut out: std.bytes.Bytes, extent: record.file.Extent) {
     out.push_u64_le(extent.check)
 }
 
-priv fn push_section(mut out: std.bytes.Bytes, section: record.file.SectionRef) {
+/// `coding`: that of the directory. An earlier one says less of a section (`record.file.SectionRef.read`).
+priv fn push_section(mut out: std.bytes.Bytes, section: record.file.SectionRef, coding: record.file.Coding, is_of_rows: bool = false) {
     push_extent(mut out, section.extent)
+    if coding.is_early() || (is_of_rows && coding == .Fifth) { return }
     record.codec.push_varint_u64(mut out, if section.slot is .Some(slot) { slot.to_u64() + 1 } else { 0 })
 }
 
-priv fn push_epoch_part(mut out: std.bytes.Bytes, first: i32, part: record.file.EpochPart) {
+priv fn push_epoch_part(mut out: std.bytes.Bytes, first: i32, part: record.file.EpochPart, coding: record.file.Coding = .Compact) {
     push_span(mut out, first, part.after)
     push_span(mut out, part.after, part.through)
     record.codec.push_varint_u64(mut out, part.changes.to_u64())
-    push_section(mut out, part.section)
+    push_section(mut out, part.section, coding)
 }
 
-fn push_epoch_entry(mut out: std.bytes.Bytes, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) {
+fn push_epoch_entry(mut out: std.bytes.Bytes, entry: record.file.EpochEntry, parts: [record.file.EpochPart], coding: record.file.Coding = .Compact) {
     push_hour(mut out, entry.first)
     push_span(mut out, entry.first, entry.last)
     out.push_byte(entry.standing())
     record.codec.push_varint_u64(mut out, entry.keys.to_u64())
     record.codec.push_varint_u64(mut out, entry.changes.to_u64())
     record.codec.push_varint_u64(mut out, parts.len())
-    for part in parts { push_epoch_part(mut out, entry.first, part) }
+    for part in parts { push_epoch_part(mut out, entry.first, part, coding) }
 }
 
-priv fn push_epochs(mut out: std.bytes.Bytes, epochs: record.file.EpochList) {
+priv fn push_epochs(mut out: std.bytes.Bytes, epochs: record.file.EpochList, coding: record.file.Coding = .Compact) {
     record.codec.push_varint_u64(mut out, epochs.entries.len())
-    for entry in epochs.entries { push_epoch_entry(mut out, entry, epochs.parts_of(entry)) }
+    for entry in epochs.entries { push_epoch_entry(mut out, entry, epochs.parts_of(entry), coding) }
 }
 
 pub fn encode_year_page(epochs: record.file.EpochList) -> Vec<u8> {
@@ -60,18 +62,18 @@ pub fn encode_year_page(epochs: record.file.EpochList) -> Vec<u8> {
     out.into_vec()
 }
 
-priv fn push_key_block(mut out: std.bytes.Bytes, block: record.file.KeyBlock) {
+priv fn push_key_block(mut out: std.bytes.Bytes, block: record.file.KeyBlock, coding: record.file.Coding = .Compact) {
     record.codec.push_varint_u64(mut out, block.first.to_u64())
     record.codec.push_varint_u64(mut out, block.count.to_u64())
-    push_section(mut out, block.section)
+    push_section(mut out, block.section, coding, true)
 }
 
-priv fn push_log_block(mut out: std.bytes.Bytes, block: record.file.LogBlock) {
+priv fn push_log_block(mut out: std.bytes.Bytes, block: record.file.LogBlock, coding: record.file.Coding = .Compact) {
     record.codec.push_varint_u64(mut out, block.first_row)
     record.codec.push_varint_u64(mut out, block.rows.to_u64())
     push_hour(mut out, block.first)
     push_hour(mut out, block.last)
-    push_section(mut out, block.section)
+    push_section(mut out, block.section, coding, true)
 }
 
 priv fn push_amendment_block(mut out: std.bytes.Bytes, block: record.file.AmendmentBlock) {
@@ -172,7 +174,7 @@ priv fn push_run_start(mut out: std.bytes.Bytes, start: record.file.RunStart) {
     if start.loaded is .Some(hour) { push_hour(mut out, hour) }
 }
 
-pub fn encode_run_directory(directory: record.file.RunDirectory) -> Vec<u8> {
+pub fn encode_run_directory(directory: record.file.RunDirectory, coding: record.file.Coding = .Compact) -> Vec<u8> {
     let out = section(.RunDirectory)
     record.codec.push_varint_u64(mut out, directory.run.to_u64())
     push_run_start(mut out, directory.start)
@@ -185,15 +187,15 @@ pub fn encode_run_directory(directory: record.file.RunDirectory) -> Vec<u8> {
         push_declaration(mut out, table)
         record.codec.push_varint_u64(mut out, table.keys.to_u64())
         record.codec.push_varint_u64(mut out, table.key_blocks.len())
-        for block in table.key_blocks { push_key_block(mut out, block) }
+        for block in table.key_blocks { push_key_block(mut out, block, coding) }
         push_standings(mut out, table.standings)
         for column in table.columns {
             record.codec.push_varint_u64(mut out, column.years.len())
             for year in column.years { push_optional_extent(mut out, year) }
-            push_epochs(mut out, column.recent)
+            push_epochs(mut out, column.recent, coding)
         }
         record.codec.push_varint_u64(mut out, table.log_blocks.len())
-        for block in table.log_blocks { push_log_block(mut out, block) }
+        for block in table.log_blocks { push_log_block(mut out, block, coding) }
         record.codec.push_varint_u64(mut out, table.amendments.len())
         for block in table.amendments { push_amendment_block(mut out, block) }
     }
@@ -346,7 +348,13 @@ pub fn encode_root(root: record.file.Root) -> Vec<u8> {
         push_blob(mut out, held.name)
         push_extent(mut out, held.extent)
     }
-    push_no_extensions(mut out)
+    if root.until is .Some(until) {
+        record.codec.push_varint_u64(mut out, 1)
+        out.push_byte(record.file.UNTIL)
+        let body = std.bytes.Bytes.new()
+        record.codec.push_varint_u64(mut body, until)
+        push_blob(mut out, body.view_of())
+    } else { push_no_extensions(mut out) }
     out.into_vec()
 }
 
@@ -360,9 +368,10 @@ fn encode_footer(root_at: u64, root: [u8]) -> Vec<u8> {
     out.into_vec()
 }
 
-fn encode_header() -> Vec<u8> {
+/// `began`: the format in which its first part is (`record.file.format_word`).
+fn encode_header(began: u32) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(record.file.HEADER_BYTES)
     out.push_bytes(record.file.MAGIC)
-    out.push_u32_le(record.file.FORMAT)
+    out.push_u32_le(record.file.format_word(began))
     out.into_vec()
 }

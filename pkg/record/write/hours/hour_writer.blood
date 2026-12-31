@@ -42,6 +42,8 @@ pub linear struct HourWriter {
     going: Option<Going>
     /// What tables that another build worked out would need to go on.
     forms: Vec<u8>
+    /// What the last recorder noted of a run that was under way when the recording was taken over (`record.write.take_over`).
+    left: Vec<u8>
     retiring: Option<Retiring>
     committed_hour: i32
     committed_length: u64
@@ -55,7 +57,7 @@ pub linear struct HourWriter {
 pub fn HourWriter.create(move fd: std.os.Fd, rules: record.write.CloseRules, cadence: Cadence, move recorded: Vec<Recorded>) -> HourWriter needs { record.write.Writing } fails { record.write.NotWritten } {
     let file = record.write.Writer.create(move fd, rules)?
     let length = file.len()
-    HourWriter { file: move file, recorded, cadence, going: .None, forms: [], retiring: .None, committed_hour: 0, committed_length: length, found: [], saved: .None }
+    HourWriter { file: move file, recorded, cadence, going: .None, forms: [], left: [], retiring: .None, committed_hour: 0, committed_length: length, found: [], saved: .None }
 }
 
 pub fn HourWriter.close(move writer: HourWriter) needs { record.write.Writing } {
@@ -80,9 +82,10 @@ pub fn HourWriter.resume(move fd: std.os.Fd, container: record.file.Container, r
     let file = record.write.Writer.resume(move fd, container, rules)?
     let length = file.len()
     let ResumeEntry { tables, forms, caller, .. } = entry
+    let left = if at.is_none() { tables.clone() } else { [] }
     let going: Option<Going> = if at is .Some(open) { .Some(Going { at: open, tables: .None, extras: tables }) } else { .None }
     let committed_hour: i32 = if at is .Some(open) { open.next - 1 } else { 0 }
-    HourWriter { file: move file, recorded, cadence, going, forms, retiring: .None, committed_hour, committed_length: length, found: caller, saved: saved_place(told, container.revision()) }
+    HourWriter { file: move file, recorded, cadence, going, forms, left, retiring: .None, committed_hour, committed_length: length, found: caller, saved: saved_place(told, container.revision()) }
 }
 
 /// The revision that a state means which was committed as `newest`.
@@ -156,6 +159,15 @@ pub fn HourWriter.rebuild(mut writer: HourWriter, container: record.file.Contain
     hours.take_up(mut store, mut writer.file.runs[at], apart)?
     writer.going = .Some(Going { at: open, tables: .Some(hours), extras: [] })
     .GoesOn
+}
+
+/// The same for a run that ended when the recording was taken over, though its session has more hours of it. They go into a run of their own. False when nothing is there from which the store could be filled.
+pub fn HourWriter.rebuild_ended(mut writer: HourWriter, container: record.file.Container, run: u32, mut store: record.columnar.store.Store, pin: |mut record.columnar.store.Store| -> ()) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
+    let .Some(at) = container.runs.find_index({ held => held.run == run }) else { return false }
+    if writer.left.is_empty() { return false }
+    let extras = StoreExtras.decode(writer.left) catch { why => fail .Held(why) }
+    let _ = rebuild_store(container, container.runs[at], mut store, writer.recorded, extras, pin)?
+    true
 }
 
 /// Finds the rows of the store in the run again.

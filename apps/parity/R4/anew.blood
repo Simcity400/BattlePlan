@@ -197,7 +197,7 @@ priv fn whole_pack(raw: [u8], job: Job) -> bool fails { record.file.Refused } {
     for i in 0..job.uses.len() {
         if job.uses[i].slot.to_u64() != i { return false }
     }
-    record.file.slot_weights(raw)?.len() == job.uses.len()
+    record.file.slot_weights(raw, .Compact)?.len() == job.uses.len()
 }
 
 /// The root and the list of finished runs.
@@ -212,7 +212,7 @@ priv fn write_root(container: record.file.Container, mut unpacker: record.file.U
 
 /// The directory of a run, its year pages, words, keys and logs.
 priv fn write_run(container: record.file.Container, listed: record.file.RunRef, directory: record.file.RunDirectory, mut unpacker: record.file.Unpacker, mut tally: Tally) needs { record.file.Reading } fails { record.file.Refused } {
-    let coding = container.coding()
+    let coding = container.coding_at(0)
     if listed.directory is .Some(extent) {
         let raw = container.section(extent, mut unpacker)?
         tally.note("run directories", "run ${listed.run}", raw, record.write.encode_run_directory(record.file.RunDirectory.decode(raw, coding)?))
