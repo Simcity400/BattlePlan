@@ -483,6 +483,8 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             let made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), files), files.scripts, ask)
             let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
             if files.takes_both && move made.lacked() is .Some(more) {
+                // The steps told below are those of the second writing alone.
+                if files.marks is .Some(own) { own.at({ => "map window, before its pictures: ${bench.took()}" }) }
                 bench.bring_pictures(given, files, move more, mut brought)
                 // Once more with them, before anybody has seen it: a round between the two costs a picture.
                 if brought.len_linear() != 0 { made = bench.windows.read(window_given(seen, rosters, for_windows(given, bench.layouts), MapFiles { coming: .Some(brought[0]), ..files }), files.scripts, ask) }
