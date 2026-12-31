@@ -149,6 +149,37 @@ test "who has a node with an end of its own in a province, also beyond the map" 
     assert room.ends_in(70000, 2) && !room.ends_in(70000, 1)
 }
 
+test "one withheld hub or inventory leaves the other rows readable but cannot vouch for a train plan" {
+    let tables: [record.tables.Table; 7] = [.SupplyNodes, .TrainInventory, .VariantDefinitions, .RailEdges, .RailCooldowns, .ProvinceSupply, .NavalBases]
+    let reads = [record.derive.Reads { table, columns: "" } for table in tables]
+    let hub = record.tables.domains.land.SupplyNodeRow {
+        country: 7, index: 0, province: 3, kind: 0, flag: 0, available: 0, consumed: 0, parent: -1, route_from: 0, route_to: 0, break_after: 0, path: []
+    }
+    let inventory = record.tables.domains.land.TrainInventoryRow {
+        country: 7, node_count: 1, allocations: [], controller_access: record.tables.domains.land.SparseBytes { len: 0, runs: [] }
+        allocated_trucks: .Value(.None), required_trucks_raw: .Value(.None), required_trains: .Value(.None)
+    }
+    let frame = record.derive.Frame.without_rows(107, reads)
+    let full = map.hour.FrameHour.of(frame, reads)?
+    assert TrainTables.of(full.look())?.are_whole
+    for table in [record.tables.Table.SupplyNodes, record.tables.Table.TrainInventory] {
+        let cut: record.derive.Stand = .Truncated { missing: 1 }
+        if table == .SupplyNodes {
+            frame.put(record.derive.Held.of_rows([hub.clone()], cut, .None)?)
+            assert (try frame.complete<record.tables.domains.land.SupplyNodeRow>()) is .Err(why) && why.why.contains("is truncated")
+        } else {
+            frame.put(record.derive.Held.of_rows([inventory.clone()], cut, .None)?)
+            // The state railway card asks for this country's access.
+            assert (try frame.find_by<record.tables.domains.land.TrainInventoryRow>(7)) is .Err(why) && why.why.contains("is truncated")
+        }
+        let shown = map.hour.FrameHour.of(frame, reads)?
+        let hour = shown.look()
+        assert hour.seen(table)? == .Truncated { missing: 1 } && hour.known(table)?.count == 1
+        assert (try hour.whole(table)).is_err() && !TrainTables.of(hour)?.are_whole
+        frame.put(record.derive.Held.without(table, .Complete))
+    }
+}
+
 test "trains pass where whoever holds the land lets them, and find a railway from both ends" {
     let tables = TrainTables {
         are_whole: true, looks_are_whole: true, tokens_are_whole: true, no_reserved: .None, no_provinces: .None, countries: .None, looks: .None, tokens: .None

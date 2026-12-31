@@ -26,6 +26,9 @@ struct Equipment {
     priv is_pending: bool
     priv end: engine.memory.Outcome
     priv keys: collector.projection.Keys
+    priv numbers: collector.projection.Numbers
+    /// Whether each wing of this hour's list and of the one before it has a number of its own. Else the table is told whole.
+    priv are_single: bool
     /// Wings that were taken over in the last hour, and wings that were read.
     reuse: collector.air.Reuse
 }
@@ -42,7 +45,7 @@ struct Aircraft { rows: Vec<record.tables.domains.air.WingEquipmentRow>, counts:
 
 priv const NOT_READ: str = "air wing equipment not read"
 fn Equipment.new() -> Equipment {
-    Equipment { wings: [], rows: [], live: 0, since: 0, look: 0, changed: [], is_pending: false, end: .Unavailable(NOT_READ), keys: collector.projection.Keys.new(), reuse: collector.air.Reuse { kept: 0, read: 0 } }
+    Equipment { wings: [], rows: [], live: 0, since: 0, look: 0, changed: [], is_pending: false, end: .Unavailable(NOT_READ), keys: collector.projection.Keys.new(), numbers: collector.projection.Numbers.new(), are_single: false, reuse: collector.air.Reuse { kept: 0, read: 0 } }
 }
 /// Keeps no rows, so that the next hour reads all.
 priv fn Equipment.drop(mut equipment: Equipment, why: str) {
@@ -78,7 +81,9 @@ fn Equipment.begin(mut equipment: Equipment, list: [(u64, u64)], is_same_list: b
     let pool = collector.observe.changes.wings.pool_of(0)
     for key in touched { let _ = named.insert(key.wrapping_sub(pool)) }
     let wanted: Vec<Wanted> = []
-    if !is_same_list || equipment.wings.len() != list.len() { equipment.follow(list) }
+    let is_other = !is_same_list || equipment.wings.len() != list.len()
+    if is_other { equipment.follow(list) }
+    equipment.are_single = equipment.numbers.next(if is_other { .Some([one.1 for one in list]) } else { .None }).is_some()
     if is_vouched && named.is_empty() && is_same_list {
         equipment.reuse = collector.air.Reuse { kept: list.len(), read: 0 }
         return wanted
@@ -251,7 +256,7 @@ priv fn rows_of(id: u64) -> collector.projection.Range {
 
 fn Equipment.tell(mut equipment: Equipment, moment: collector.projection.Moment, is_forced: bool) -> collector.projection.Told<record.tables.domains.air.WingEquipmentRow> {
     if equipment.end is .Unavailable(why) { return equipment.keys.missed(.WingEquipment, moment, is_forced, why) }
-    if !equipment.keys.stands(moment) {
+    if !equipment.are_single || !equipment.keys.stands(moment) {
         let rows = equipment.all_rows()
         let count = rows.len()
         return equipment.keys.tell_whole(moment, .Rows(count), move rows)

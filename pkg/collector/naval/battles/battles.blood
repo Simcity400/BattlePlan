@@ -64,7 +64,7 @@ struct KeptContext {
 }
 /// One member present in this hour's battles, in walk order.
 @derive(Copy)
-priv struct ActiveMember { pointer: u64, changed: bool, context_gen: u64 }
+priv struct ActiveMember { pointer: u64, changed: bool, only_runs: bool, context_gen: u64 }
 
 priv const COMBAT_LIST: u64 = 0
 priv const ITS_MEMBER: u64 = 1
@@ -375,7 +375,7 @@ priv fn Battles.read_member_slot(mut battles: Battles, game: u64, slot: engine.s
     let seen = battles.picture.piece(key) { mut log =>
         let local = engine.ship.DetailBuffers.new()
         let found = provide { engine.memory.Memory.Noting() } {
-            let res = try engine.ship.NavalCombatDetails.read_member_base(slot.pointer, slot.group, slot.combat, slot.side, mut local)
+            let res = try engine.ship.NavalCombatDetails.read_member_base(slot.pointer, slot.group, slot.combat, slot.side, false, mut local)
             log.add(collector.raw.Noted.taken())
             res
         }
@@ -405,6 +405,9 @@ priv fn Battles.read_member_slot(mut battles: Battles, game: u64, slot: engine.s
     mut_member.row.group_index = slot.group_index
     mut_member.row.member_index = slot.member_index
     let (live_ship_ptr, live_ship_side) = (mut_member.live_ship_ptr, mut_member.live_ship_side)
+    let old_target = mut_member.row.last_target
+    let tick_changed = mut_member.row.read_tick(slot.pointer, live_ship_ptr)?
+    let target_changed = mut_member.row.last_target != old_target
     let context_gen: u64 = 0
     let context_changed = false
     if live_ship_ptr != 0 {
@@ -416,7 +419,8 @@ priv fn Battles.read_member_slot(mut battles: Battles, game: u64, slot: engine.s
     }
     mut_member.last_context_gen = context_gen
     let _ = battles.kept_members.insert(key, move mut_member)
-    battles.active.push(ActiveMember { pointer: slot.pointer, changed: base_changed || slot_changed || context_changed, context_gen })
+    let other = base_changed || slot_changed || context_changed || target_changed
+    battles.active.push(ActiveMember { pointer: slot.pointer, changed: other || tick_changed, only_runs: !other, context_gen })
 }
 
 priv fn Battles.read_member_context(mut battles: Battles, game: u64, member_ptr: u64, ship: u64, side: u64) -> (u64, bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -616,8 +620,15 @@ pub fn Battles.tell(mut battles: Battles, at: collector.projection.At, stretch: 
         if battles.is_kept {
             let ptrs: Vec<u64> = [one.pointer for one in battles.active]
             let same_order = !ptrs.is_empty() && ptrs == battles.told_members
-            if same_order { held.ships.expects(.Some([one.changed for one in battles.active])) }
-            let told = held.ships.tell_cells(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.active
+            if same_order {
+                held.ships.expects(.Some([one.changed for one in battles.active]))
+                held.ships.only_runs([one.only_runs for one in battles.active])
+            }
+            let told = held.ships.tell_running(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.active, SHIP_TICKS
+                { one, mut running =>
+                    let .Some(member) = battles.kept_members.get_view(one.pointer | ITS_MEMBER) else { assert false }
+                    ship_ticks(member.row, mut running)
+                }
                 { one, mut lists =>
                     let .Some(member) = battles.kept_members.get_view(one.pointer | ITS_MEMBER) else { assert false }
                     (member.row.member.key(), note_ship_kept(member, one.context_gen, mut lists))
@@ -633,7 +644,8 @@ pub fn Battles.tell(mut battles: Battles, at: collector.projection.At, stretch: 
             told
         } else {
             battles.told_members.clear()
-            held.ships.tell_cells(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.ships
+            held.ships.tell_running(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.ships, SHIP_TICKS
+                { one, mut running => ship_ticks(one, mut running) }
                 { one, mut lists => (one.member.key(), note_ship(one, battles.buffers, mut lists)) }
                 { before, now, is_same => same_of_ship(before, now, is_same) }
                 { one, _note, left_out => ship_row(one, battles.buffers, left_out) })

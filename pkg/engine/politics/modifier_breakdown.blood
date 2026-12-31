@@ -161,54 +161,81 @@ priv fn key_nodes(root: u64, key: u32, every_name: bool) -> Vec<game.values.modi
 /// The trees of several keys in one walk, as `printed_nodes` gives them. A key whose value cannot be read costs only its
 /// own tree.
 pub fn ModifierBreakdown.printed_keys(root: u64, keys: [u32]) -> Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let trees: Vec<Vec<game.values.modifier_breakdown.Node>> = []
-    let failures: Vec<Option<engine.memory.Refused>> = []
-    let values: Vec<i64> = []
-    for _ in keys {
-        trees.push([])
-        failures.push(.None)
-        values.push(0)
-    }
-    if !keys.is_empty() { print_keys(root, keys, mut trees, mut failures, mut values)? }
-    let output: Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>> = []
-    for i in 0..keys.len() { output.push(if failures[i] is .Some(refusal) { .Err(refusal.clone()) } else { .Ok(std.mem.take(mut trees[i])) }) }
-    output
+    if keys.is_empty() { return [] }
+    let walked = ModifierBreakdown.walk(root, sorted_keys(keys), engine.world.DefinitionMemo.try_with_capacity(keys.len()))?
+    [walked.tree(key) for key in keys]
 }
-priv fn print_keys(root: u64, keys: [u32], mut trees: Vec<Vec<game.values.modifier_breakdown.Node>>, mut failures: Vec<Option<engine.memory.Refused>>, mut values: Vec<i64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let definitions = engine.world.DefinitionMemo.try_with_capacity(keys.len())
+/// The same keys rising and each once, as `walk` wants them.
+pub fn sorted_keys(keys: [u32]) -> Vec<u32> {
+    let sorted = keys.to_vec()
+    sorted.sort()
+    sorted.dedup()
+    sorted
+}
+
+/// What a walk over a tree has found for its keys: only what comes to something. Most keys of most trees come to nothing anywhere, and nobody lays out a tree for these.
+pub struct WalkedTree {
+    /// The nodes in their order, each with the number of its children.
+    priv children: Vec<u32>
+    priv found: Vec<FoundValue>
+    /// The names of the sources with a value, by their nodes, rising.
+    priv names: Vec<(u32, Vec<u8>)>
+    /// The first reason for each key that couldn't be read somewhere.
+    priv failures: Vec<(u32, engine.memory.Refused)>
+}
+@derive(Copy)
+priv struct FoundValue { node: u32, key: u32, value: i64 }
+
+/// `keys` rise. `definitions` may serve many walks of one pass.
+pub fn ModifierBreakdown.walk(root: u64, keys: [u32], definitions: engine.world.DefinitionMemo) -> WalkedTree needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let walked = WalkedTree { children: [], found: [], names: [], failures: [] }
+    let entries: Vec<u8> = []
     let way: Vec<TreePlace> = []
     let address = root
     loop {
         let children = tree_children(address, way, BREAKDOWN_WORDS)?
-        let is_named = false
-        for i in 0..keys.len() {
-            values[i] = 0
-            if failures[i].is_some() { continue }
-            match (try engine.world.ModifierAccumulator.requested_effective_memo(address, keys[i], definitions)) {
-                .Ok(value) => { values[i] = value }
-                .Err(refusal) => { failures[i] = .Some(refusal.clone()) }
-            }
-            if children.count == 0 && values[i] != 0 { is_named = true }
-        }
-        let name: Result<Vec<u8>, engine.memory.Refused> = if is_named { try node_name(address) } else { .Ok([]) }
-        for i in 0..keys.len() {
-            if failures[i].is_some() { continue }
-            let own: Vec<u8> = []
-            if children.count == 0 && values[i] != 0 {
-                match name {
-                    .Ok(name) => { own = name.clone() }
-                    .Err(refusal) => {
-                        failures[i] = .Some(refusal.clone())
-                        continue
-                    }
+        let node = walked.children.len().to_u32()
+        let first = walked.found.len()
+        walked.children.push(children.count)
+        engine.world.ModifierAccumulator.requested_effective_many_with_census_memo(address, [], keys, [], mut entries, definitions) { key, found =>
+            if !walked.has_failed(key) {
+                match found {
+                    .Ok(value) => walked.found.push(FoundValue { node, key, value })
+                    .Err(refusal) => walked.failures.push((key, refusal.clone()))
                 }
             }
-            trees[i].push(game.values.modifier_breakdown.Node { children: children.count, value: values[i], name: move own })
+        }
+        // Only a source with a value has a name, and one that can't be read costs the keys that have a value there.
+        if children.count == 0 && walked.found.len() > first {
+            match (try node_name(address)) {
+                .Ok(name) => walked.names.push((node, move name))
+                .Err(refusal) => for i in first..walked.found.len() { walked.failures.push((walked.found[i].key, refusal.clone())) }
+            }
         }
         way.push(TreePlace { address, children, next: 0 })
-        let .Some(next) = next_node(mut way, BREAKDOWN_WORDS)? else { return }
+        let .Some(next) = next_node(mut way, BREAKDOWN_WORDS)? else { return walked }
         address = next
     }
+}
+priv fn WalkedTree.has_failed(walked: WalkedTree, key: u32) -> bool { walked.failures.any({ one => one.0 == key }) }
+/// The tree of a key, with every node.
+pub fn WalkedTree.tree(walked: WalkedTree, key: u32) -> Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused> {
+    for (failed, refusal) in walked.failures { if failed == key { return .Err(refusal.clone()) } }
+    let nodes: Vec<game.values.modifier_breakdown.Node> = [game.values.modifier_breakdown.Node { children, value: 0, name: [] } for children in walked.children]
+    let name: u64 = 0
+    for one in walked.found {
+        if one.key != key { continue }
+        let at = one.node.to_u64()
+        nodes[at].value = one.value
+        if nodes[at].children != 0 { continue }
+        while name < walked.names.len() && walked.names[name].0 < one.node { name += 1 }
+        if name < walked.names.len() && walked.names[name].0 == one.node { nodes[at].name = walked.names[name].1.clone() }
+    }
+    .Ok(nodes)
+}
+/// The tree of a key that comes to something in any node, and else an empty one.
+pub fn WalkedTree.contributing(walked: WalkedTree, key: u32) -> Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused> {
+    if walked.found.any({ one => one.key == key }) || walked.has_failed(key) { walked.tree(key) } else { .Ok([]) }
 }
 
 /// What moves a balance of power: the names of its sources, and their trees for each day and each week.

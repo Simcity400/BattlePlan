@@ -182,6 +182,32 @@ priv fn details_of(made: MadeGame) -> Told {
     Told { capture: move capture, rows: move rows, ships: move ships, lists: move lists }
 }
 
+test "details: each hourly member value can change alone, and a bad target refuses the tick" {
+    let made = detailed()
+    let member = FIGHTERS[0]
+    let ship = 0xb000u64
+    let kept = details_of(made).ships[0].clone()
+    for step in 0u64..5 {
+        match step {
+            0 => made.put_i32(member + engine.army.FexMember.ARRIVAL_HOURS.offset, -7)
+            1 => made.put_i64(member + engine.army.FexMember.ESCAPE_PROGRESS.offset, -81)
+            2 => made.put_i64(ship + Ship.ORGANISATION.original, 93)
+            3 => kept.last_target = engine.equipment.LastTargetInfoRow { present: 1 }
+            _ => made.put_u8(member + MEMBER_LAST_TARGET + 0x10, 1)
+        }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            if step == 4 {
+                assert is_refused(try kept.read_tick(member, ship), "last-target identity mismatch")
+            } else {
+                assert kept.read_tick(member, ship)?
+                assert !kept.read_tick(member, ship)?
+                assert !kept.read_tick(member, 0)?
+            }
+        }
+    }
+    assert kept.arrival_hours == -7 && kept.escape_progress == -81 && kept.organisation == 93 && kept.last_target.present == 0
+}
+
 test "details: a custom sea that cannot be read says so and leaves the battle" {
     let made = detailed()
     let area: u64 = 0xb000

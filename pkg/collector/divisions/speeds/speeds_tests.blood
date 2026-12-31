@@ -263,3 +263,20 @@ test "what a state says of the railway is asked again in the hour after one in w
         assert pieces == [2, 2, 2, 2, 2, 2]
     }
 }
+
+test "whoever wasn't met lately may have been met, and nobody is left out who never was" {
+    let lately = Lately.new()
+    let (met, all): (Set<(u64, u64)>, Set<(u64, u64)>) = (Set.new(), Set.new())
+    let (seed, spared): (u64, u64) = (9, 0)
+    for _ in 0..20_000 {
+        seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+        // Few countries, and regions that lie as unevenly as the objects of the game: some of one country fall on the same place.
+        let (one, other) = ((seed >> 40) % 60, 0x7f00_0000 + ((seed >> 50) % 90 * ((seed >> 50) % 90) * 977 % 100_003) * 64)
+        all.insert((one, other))
+        if lately.is_new(one, other) { met.insert((one, other)) } else {
+            assert met.contains((one, other))
+            spared += 1
+        }
+    }
+    assert met.len() == all.len() && all.len() > 5000 && spared > 500
+}

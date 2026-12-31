@@ -107,9 +107,17 @@ test "a province that the game holds for none is counted, one that lies about it
     let wrong = supply_of(made, 0, 1, .None)
     assert wrong.report.outcome == .Unavailable("supply parent province identity mismatch") && wrong.rows.len() == 0 && wrong.paths.len() == 0
     assert wrong.report.refusal == .Some(ProvinceObservation { country: 4, index: 1, province: 3, role: .Parent, check: .IdentityMismatch })
+}
+
+test "an invalid route omits its hub but keeps the other hub and the vertex behind the broken way" {
     let far = hubs(9)
     far.put_u32(WAY_AT + 4, 12)
-    assert supply_of(far, 0, 1, .None).report.outcome == .Unavailable("supply route province outside census")
+    let found = supply_of(far, 0, 1, .None)
+    assert found.report.outcome == .Partial { rows: 2, unread: 1 } && found.paths.is_empty()
+    assert found.rows[0].province == 9 && found.rows[1].province == 3 && found.rows[1].parent == 9
+    assert found.report.missing.len() == 1
+    let bad = found.report.missing[0]
+    assert bad.country == 4 && bad.index == 1 && bad.province == 5 && bad.why == "supply route province outside census"
 }
 
 test "a province is looked up once in a session" {

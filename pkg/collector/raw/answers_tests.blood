@@ -1,0 +1,73 @@
+namespace collector.raw
+
+priv fn below(mut seed: u64, most: u64) -> u64 {
+    seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+    (seed >> 33) % most
+}
+priv const HERE: u64 = 0x10000
+/// Sixteen numbers. The answer of a question adds the one at its place to the one to which that leads.
+priv fn image(words: [u64]) -> engine.memory.Image {
+    let bytes: Vec<u8> = []
+    for word in words { bytes.push_u64_le(word) }
+    engine.memory.Image.at(HERE, move bytes)
+}
+priv fn read(place: u64, scale: u64) -> Option<u64> needs { engine.memory.Memory } {
+    let first = engine.memory.read<u64>(HERE + place * 8)?
+    .Some((first + engine.memory.read<u64>(HERE + first * 8)?) * scale)
+}
+
+/// Hours in which numbers change, questions are asked or not, some lead out of the memory, and what they go by besides becomes another one and one that was. Each answer is what the game would say now, and most are not asked of it.
+test "an answer that is kept is the one that the game would give now" {
+    let seed: u64 = 3
+    let answers: Answers<(u32, u64), Option<u64>> = Answers.new("Made")
+    let words: Vec<u64> = [i * 5 % 16 for i in 0u64..16]
+    let (scale, asked, read_anew): (u64, u64, u64) = (1, 0, 0)
+    for hour in 0u64..400 {
+        if below(mut seed, 3) == 0 { words[below(mut seed, 16)] = below(mut seed, 18) }
+        if below(mut seed, 25) == 0 { scale = 1 + below(mut seed, 3) }
+        if hour % 90 == 89 { answers.forget() }
+        provide { engine.memory.Memory.Recorded(image(words)) } {
+            answers.picture.compare_by_reading()
+            for place in 0u32..12 {
+                if below(mut seed, 6) == 0 { continue }
+                let question = (place, scale)
+                let before = read_anew
+                let answer = answers.ask(question, { mut log =>
+                    read_anew += 1
+                    provide { engine.memory.Memory.Noting() } {
+                        let found = read(place.to_u64(), scale)
+                        log.add(Noted.taken())
+                        found
+                    }
+                })
+                assert answer == read(place.to_u64(), scale) && read_anew <= before + 1
+                asked += 1
+                // Twice in an hour is once.
+                assert answers.ask(question, { mut _log => .None }) == answer
+            }
+            answers.end()
+        }
+        answers.picture.settled()
+        assert answers.keys.len() == answers.said.len() && answers.keys.len() == answers.picture.len()
+    }
+    assert asked > 3500 && read_anew * 2 < asked
+}
+
+/// A closure reads the memory that is there where it is written, so it is easily noted beside it.
+test "an answer that has noted nothing is asked again in every hour" {
+    let answers: Answers<u32, Option<u64>> = Answers.new("Made")
+    let read_anew: u64 = 0
+    for hour in 0u64..5 {
+        provide { engine.memory.Memory.Recorded(image([hour])) } {
+            answers.picture.compare_by_reading()
+            let answer = answers.ask(1, { mut _log =>
+                read_anew += 1
+                engine.memory.read<u64>(HERE)
+            })
+            assert answer == .Some(hour)
+            answers.end()
+        }
+        answers.picture.settled()
+    }
+    assert read_anew == 5
+}
