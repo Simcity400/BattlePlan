@@ -54,7 +54,7 @@ pub fn Fuel.read(mut fuel: Fuel, at: collector.projection.At, events: [collector
     fuel.events.clear()
     for event in events { if event.is_of(HEARS) { fuel.events.push(event) } }
     fuel.about = hour
-    times.timed(.CountryFuel) { mut _inner =>
+    times.working(.CountryFuel) { mut _inner =>
         if fuel.grounds.look(at.game) || at.is_forced {
             fuel.stocks.forget()
             fuel.demand.forget()

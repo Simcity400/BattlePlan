@@ -74,9 +74,9 @@ pub fn States.asks_heard(mut states: States, look: u32) needs { collector.timing
 pub fn States.read(mut states: States, at: collector.projection.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     states.hour = at.hour
     let withheld = std.mem.replace(mut states.withheld, collector.memory.Withheld.nothing())
-    times.timed(STATES) { mut _inner => withheld.reading(STATES, { => states.census.read(at, states.maps) }) }
+    times.working(STATES) { mut _inner => withheld.reading(STATES, { => states.census.read(at, states.maps) }) }
     times.timed(FLAGS) { mut _inner => states.read_marks(at.game, mut withheld) }
-    let is_whole = times.timed(RESISTANCE) { mut _inner => withheld.reading(RESISTANCE, { => states.occupations.read(at, states.census.sources, states.census.listed) }) }
+    let is_whole = times.working(RESISTANCE) { mut _inner => withheld.reading(RESISTANCE, { => states.occupations.read(at, states.census.sources, states.census.listed) }) }
     states.withheld = move withheld
     is_whole
 }

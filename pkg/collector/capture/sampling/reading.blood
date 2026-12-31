@@ -89,7 +89,7 @@ fn MarchWork.read(mut work: MarchWork, sight: Sight, mut took: Took) needs { Beh
 priv fn read_marches(mut work: MarchWork, at: collector.projection.At, sees_buildings: bool, is_full: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let _ = collector.divisions.CENSUS.look { census =>
         times.timed(.ProvinceUnitOrder) { mut _t => work.provinces.read(at, census) }
-        if is_full { times.timed(.DivisionTransportSpeeds) { mut _t => read_speeds(mut work.speeds, at, census, sees_buildings) } } else { times.timed(.DivisionModelInputs) { mut _t => work.models.read(at, census) } }
+        if is_full { times.working(.DivisionTransportSpeeds) { mut _t => read_speeds(mut work.speeds, at, census, sees_buildings) } } else { times.timed(.DivisionModelInputs) { mut _t => work.models.read(at, census) } }
     }
 }
 priv fn read_speeds(mut speeds: collector.divisions.speeds.Speeds, at: collector.projection.At, census: collector.divisions.Census, sees_buildings: bool) needs { collector.core.Reading } {
@@ -101,7 +101,7 @@ priv fn read_viewers(mut air: collector.air.Air, at: collector.projection.At, mu
 /// It takes the census itself, for its helpers need it too.
 fn read_panels(mut panels: collector.divisions.panels.Panels, sight: Sight, mut took: Took) needs { Behind } {
     let (at, is_full) = (sight.when.at, sight.is_full)
-    took.reading(.Army) { mut times => times.timed(.DivisionPanelStats) { mut _t => read_all_panels(mut panels, at, is_full) } }
+    took.reading(.Army) { mut times => times.working(.DivisionPanelStats) { mut _t => read_all_panels(mut panels, at, is_full) } }
 }
 priv fn read_all_panels(mut panels: collector.divisions.panels.Panels, at: collector.projection.At, is_full: bool) needs { collector.core.Reading, collector.workers.Crews } {
     panels.read(at, collector.divisions.panels.Variants { terrain: collector.production.designs.FIGURES, lifetimes: collector.production.designs.LIVES }, is_full)
@@ -111,15 +111,16 @@ priv fn read_all_panels(mut panels: collector.divisions.panels.Panels, at: colle
 fn GoodsWork.read(mut work: GoodsWork, sight: Sight, mut took: Took) needs { Behind } {
     let (when, at) = (sight.when, sight.when.at)
     took.reading(.Army) { mut times => read_divisions(mut work.divisions, when.at, mut times) }
-    took.reading(.Production) { mut times => times.timed(.DivisionEquipment) { mut _t => read_equipment(mut work.equipment, work.divisions, at) } }
+    took.reading(.Production) { mut times => times.working(.DivisionEquipment) { mut _t => read_equipment(mut work.equipment, work.divisions, at) } }
     took.reading(.World) { mut times => read_icons(mut work.icons, work.divisions, when.at, mut times) }
     took.reading(.Production) { mut times => times.timed(.VariantDefinitions) { mut _t => work.designs.read(when.at, sight.events, sight.standing.no_design_changes.clone()) } }
-    if sight.is_full { took.reading(.Production) { mut times => times.timed(.DesignObserverContext) { mut _t => read_factories(mut work, when) } } }
+    if sight.is_full { took.reading(.Production) { mut times => read_factories(mut work, when, mut times) } }
 }
-priv fn read_factories(mut work: GoodsWork, when: When) needs { collector.core.Reading, collector.workers.Crews } {
-    work.industry.read(when.at)
-    work.organisations.read(when.at, collector.intel.variables.STORES, collector.intel.flags.MANAGERS)
-    work.modifiers.read(when.at)
+/// Each has a clock of its own: at midnight one of them is dear, and one name for all three didn't say which.
+priv fn read_factories(mut work: GoodsWork, when: When, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    times.working(.ProductionLines) { mut _t => work.industry.read(when.at) }
+    times.working(.IndustrialOrganisations) { mut _t => work.organisations.read(when.at, collector.intel.variables.STORES, collector.intel.flags.MANAGERS) }
+    times.working(.CountryProductionModifiers) { mut _t => work.modifiers.read(when.at) }
 }
 priv fn read_equipment(mut equipment: collector.production.equipment.Equipment, divisions: collector.divisions.Divisions, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     equipment.read(at, divisions.sources(), divisions.outcome())

@@ -26,6 +26,10 @@ void slots_wait(uint32_t at, uint64_t seen) { WaitOnAddress((volatile void *)&sl
 void slots_wake(uint32_t at) { WakeByAddressAll((void *)&slots[at]); }
 uint64_t slots_local_load(uint32_t at) { return locals[at]; }
 void slots_local_store(uint32_t at, uint64_t value) { locals[at] = value; }
+uint64_t slots_thread_cycles(void) {
+    ULONG64 cycles = 0;
+    return QueryThreadCycleTime(GetCurrentThread(), &cycles) ? cycles : 0;
+}
 static void (*_Atomic turns_away)(void);
 void slots_turn_away(void (*how)(void)) { atomic_store(&turns_away, how); }
 static void (*_Atomic when_it_pauses)(void), (*_Atomic when_it_waits)(void), (*_Atomic when_it_waited)(void);
