@@ -46,8 +46,9 @@ priv fn Said.keep_group(mut said: Said, move group: Group) {
 }
 
 /// Keeps all three from hour to hour. An owner is known in its picture by the two numbers, a group by its template, orders by their army.
-struct Asker { priv owners: collector.raw.Picture, priv groups: collector.raw.Picture, priv orders: collector.raw.Picture, supplies: Lying, climates: Lying, priv rails: collector.divisions.Rails, said: Said, priv climate: Vec<engine.army.ClimateReader> }
-fn Asker.new() -> Asker { Asker { owners: collector.raw.Picture.new("DivisionStatus"), groups: collector.raw.Picture.new("DivisionStatus"), orders: collector.raw.Picture.new("DivisionStatus"), supplies: Lying.new(), climates: Lying.new(), rails: collector.divisions.Rails.new("DivisionStatus"), said: Said.nothing(), climate: [] } }
+/// `owner_names`, `group_names` and `armies` are those that the last hour asked for, in the order in which the divisions have them, and `asked` the armies of all of them once with the army groups above.
+struct Asker { priv owners: collector.raw.Picture, priv groups: collector.raw.Picture, priv orders: collector.raw.Picture, supplies: Lying, climates: Lying, priv rails: collector.divisions.Rails, said: Said, priv climate: Vec<engine.army.ClimateReader>, priv owner_names: Vec<u64>, priv group_names: Vec<u64>, priv armies: Vec<u64>, priv asked: Vec<u64> }
+fn Asker.new() -> Asker { Asker { owners: collector.raw.Picture.new("DivisionStatus"), groups: collector.raw.Picture.new("DivisionStatus"), orders: collector.raw.Picture.new("DivisionStatus"), supplies: Lying.new(), climates: Lying.new(), rails: collector.divisions.Rails.new("DivisionStatus"), said: Said.nothing(), climate: [], owner_names: [], group_names: [], armies: [], asked: [] } }
 fn Asker.each_picture(mut asker: Asker, visit: (mut collector.raw.Picture) -> ()) {
     visit(mut asker.owners)
     visit(mut asker.groups)
@@ -60,6 +61,8 @@ fn Asker.forget(mut asker: Asker) {
     asker.owners.forget()
     asker.groups.forget()
     asker.orders.forget()
+    asker.armies = []
+    asker.asked = []
     asker.supplies.forget()
     asker.climates.forget()
     asker.climate = []
@@ -80,87 +83,114 @@ fn Asker.ask(mut asker: Asker, parts: [Part], game: u64) needs { collector.core.
     }
     asker.rails.begins(game)
     asker.said.railway = asker.rails.memo.clone()
-    let seen_owners: Set<u64> = Set.new()
-    let seen_groups: Set<u64> = Set.new()
-    for part in parts {
-        for one in part.rest.owners {
-            let name = pair_of(one.roster, one.lent)
-            if !seen_owners.insert(name) { continue }
-            let read: Vec<Owner> = []
-            let _ = asker.owners.piece(name) { mut log =>
-                provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                    let now = Owner { roster: one.roster, lent: one.lent, country: .None, link: .None, threshold: .None }
-                    if (try engine.country.CountryReader.new(game)) is .Ok(countries) { now = owner_now(countries, one.roster, one.lent, engine.army.StatusPlan.attrition_thresholds(countries, [payer(one.roster, one.lent)])[0]) }
-                    read.push(now)
-                    log.add(collector.raw.Noted.taken())
-                }
-            }
-            if !read.is_empty() { asker.said.owners.insert(name, read[0]) }
+    let owners: Vec<Owner> = []
+    let names = names_of(parts, { part, mut to => for one in part.rest.owners { to.push(pair_of(one.roster, one.lent)) } })
+    let others = asked_again(mut asker.owners, names, mut asker.owner_names, { name, mut log =>
+        provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+            let (roster, lent) = ((name >> 32).to_u32(), name.to_u32())
+            let now = Owner { roster, lent, country: .None, link: .None, threshold: .None }
+            if (try engine.country.CountryReader.new(game)) is .Ok(countries) { now = owner_now(countries, roster, lent, engine.army.StatusPlan.attrition_thresholds(countries, [payer(roster, lent)])[0]) }
+            owners.push(now)
+            log.add(collector.raw.Noted.taken())
         }
-        for one in part.rest.groups {
-            if !seen_groups.insert(one.template) { continue }
-            let read: Vec<Group> = []
-            let _ = asker.groups.piece(one.template) { mut log =>
-                provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                    let (keys, bytes): (engine.army.GroupKeys, Vec<u8>) = (engine.army.GroupKeys.new(), [])
-                    read.push(group_now(one.template, mut keys, mut bytes))
-                    log.add(collector.raw.Noted.taken())
-                }
-            }
-            for group in move read { asker.said.keep_group(move group) }
-        }
-    }
+    })
+    for one in owners { asker.said.owners.insert(pair_of(one.roster, one.lent), one) }
     // Whom nobody goes by any more loses his piece, and is read again when somebody does.
-    for name in asker.owners.gone() { let _ = asker.said.owners.remove(name) }
+    for name in others { let _ = asker.said.owners.remove(name) }
+    let groups: Vec<Group> = []
+    let templates = names_of(parts, { part, mut to => for one in part.rest.groups { to.push(one.template) } })
+    let _ = asked_again(mut asker.groups, templates, mut asker.group_names, { template, mut log =>
+        provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+            let (keys, bytes): (engine.army.GroupKeys, Vec<u8>) = (engine.army.GroupKeys.new(), [])
+            groups.push(group_now(template, mut keys, mut bytes))
+            log.add(collector.raw.Noted.taken())
+        }
+    })
+    for group in move groups { asker.said.keep_group(move group) }
     if asker.said.groups.len() > asker.groups.len() * 2 + 64 { asker.forget_groups() }
+}
+priv fn names_of(parts: [Part], each: (Part, mut Vec<u64>) -> ()) -> Vec<u64> {
+    let names: Vec<u64> = []
+    for part in parts { each(part, mut names) }
+    names
+}
+/// Asks a picture for the pieces of these names, each once, and answers those that nobody asks for any more. `last`: the names of the hour before. When they are the same ones, only those that differ are looked for.
+priv fn asked_again(mut picture: collector.raw.Picture, names: Vec<u64>, mut last: Vec<u64>, walk: (u64, mut collector.raw.Log) -> ()) -> Vec<u64> needs { engine.memory.Memory } {
+    let are_same = !names.is_empty() && names == last
+    last = names.clone()
+    if are_same && picture.again(walk).is_some() { return [] }
+    let seen: Set<u64> = Set.new()
+    for name in names { if seen.insert(name) { let _ = picture.piece(name, { mut log => walk(name, mut log) }) } }
+    picture.gone()
 }
 /// What the parts have asked of the railway and nobody knew. Still behind the closed gate.
 fn Asker.keep_rails(mut asker: Asker, mut parts: [Part], game: u64) needs { engine.memory.Game } {
     let (fresh, met): (Vec<engine.army.RailAsked>, Set<engine.army.RailAsked>) = ([], Set.new())
-    for part in mut parts { asker.rails.memo.learns_places(part.railway.railway()) }
+    for part in mut parts { asker.rails.memo.learns_places(part.railway.take_places()) }
     for part in mut parts { for one in part.railway.take_fresh() { if met.insert(one) { fresh.push(one) } } }
     asker.rails.keeps(game, fresh)
 }
 /// Asks for the orders of every army that one of these divisions is in, and of the army groups above. Behind the pass. The game touches orders far more often than another division gets one: so nobody listens for that, and what they are read from is compared.
 fn Asker.ask_orders(mut asker: Asker, seeds: [engine.army.DivisionSeed]) needs { collector.core.Reading } {
     if asker.orders.is_begun() && asker.orders.len() == 0 { asker.said.orders.clear() }
-    let (asked, met): (Vec<u64>, Set<u64>) = ([], Set.new())
+    let armies: Vec<u64> = []
     let last: u64 = 0
-    for seed in seeds {
-        let army = seed.orders_group ?? 0
+    for i in 0..seeds.len() {
+        let army = seeds[i].orders_group ?? 0
         // Neighbours are mostly in the same army.
-        if army == 0 || army == last { continue }
+        if army != 0 && army != last { armies.push(army) }
         last = army
-        if met.insert(army) { asked.push(army) }
     }
     asker.said.other_orders.clear()
+    let read: Vec<(u64, engine.army.GroupOrders)> = []
+    // The same armies as in the hour before: only of those whose orders are others the group above may be another one.
+    let are_same = asker.orders.is_begun() && !armies.is_empty() && armies == asker.armies && asker.orders.again({ army, mut log => read_orders(army, mut log, mut read) }).is_some()
+    asker.armies = move armies
+    if are_same && read.is_empty() { return }
+    let met: Set<u64> = Set.new()
+    if are_same { for (army, _) in read { let _ = met.insert(army) } } else {
+        asker.asked = []
+        for army in asker.armies { if met.insert(army) { asker.asked.push(army) } }
+    }
+    asker.keep_orders(mut read)
     let next: u64 = 0
-    while next < asked.len() {
-        let army = asked[next]
+    while next < asker.asked.len() {
+        let army = asker.asked[next]
         next += 1
-        let read: Vec<engine.army.GroupOrders> = []
-        // A test shows its first look to no pass, and then all are read.
-        if !asker.orders.is_begun() { read.push(engine.army.GroupOrders.read(army)) } else { let _ = asker.orders.piece(army) { mut log =>
-            provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
-                read.push(engine.army.GroupOrders.read(army))
-                log.add(collector.raw.Noted.taken())
-            }
-            if read[read.len() - 1].is_torn() { log.fail_tables(1) }
-        } }
-        for one in move read {
-            let _ = asker.said.orders.insert(army, move one)
-            let _ = asker.said.other_orders.insert(army)
-        }
+        if !are_same { asker.read_orders_of(army) }
         let above: u64 = if asker.said.orders.get_view(army) is .Some(known) { known.above() } else { 0 }
-        if above != 0 && met.insert(above) { asked.push(above) }
+        if above == 0 || are_same && asker.said.orders.contains(above) || !met.insert(above) { continue }
+        asker.asked.push(above)
+        if are_same { asker.read_orders_of(above) }
     }
     if !asker.said.other_orders.is_empty() {
-        for army in asked {
+        for army in asker.asked {
             let above: u64 = if asker.said.orders.get_view(army) is .Some(known) { known.above() } else { 0 }
             if above != 0 && asker.said.other_orders.contains(above) { let _ = asker.said.other_orders.insert(army) }
         }
     }
-    if asker.orders.is_begun() { for army in asker.orders.gone() { let _ = asker.said.orders.remove(army) } }
+    if asker.orders.is_begun() && !are_same { for army in asker.orders.gone() { let _ = asker.said.orders.remove(army) } }
+}
+priv fn Asker.read_orders_of(mut asker: Asker, army: u64) needs { engine.memory.Game } {
+    let read: Vec<(u64, engine.army.GroupOrders)> = []
+    // A test shows its first look to no pass, and then all are read.
+    if !asker.orders.is_begun() { read.push((army, engine.army.GroupOrders.read(army))) } else { let _ = asker.orders.piece(army) { mut log => read_orders(army, mut log, mut read) } }
+    asker.keep_orders(mut read)
+}
+priv fn Asker.keep_orders(mut asker: Asker, mut read: Vec<(u64, engine.army.GroupOrders)>) {
+    let all = std.mem.take(mut read)
+    for one in move all {
+        let (army, orders) = move one
+        let _ = asker.said.orders.insert(army, move orders)
+        let _ = asker.said.other_orders.insert(army)
+    }
+}
+priv fn read_orders(army: u64, mut log: collector.raw.Log, mut read: Vec<(u64, engine.army.GroupOrders)>) needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+        read.push((army, engine.army.GroupOrders.read(army)))
+        log.add(collector.raw.Noted.taken())
+    }
+    if read[read.len() - 1].1.is_torn() { log.fail_tables(1) }
 }
 /// Behind the pass: of whom the supply is another one than in the hour before, and of whom what he is used to. Nobody tells of either: the last digits of a supply move now and then for one division in twenty, and the climate in winter for most. So all of it is compared, and of
 /// those that differ the bytes are copied. What they say is worked out once the game goes on (`Panels.works_out`).
