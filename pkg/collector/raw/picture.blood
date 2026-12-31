@@ -203,7 +203,10 @@ pub fn Picture.vouched(name: str) -> Picture {
 /// Within so many hours each piece of a vouched picture is compared, whether anybody was heard or not.
 pub const SLOWLY: u64 = 240
 /// Behind the closed gate and before the pass: those of whom the hooks have told since they were asked last. `.None`: they can't say, and all are compared. A key that nobody has is nothing.
-pub fn Picture.asks_heard(mut picture: Picture, move heard: Option<Vec<u64>>) {
+pub fn Picture.asks_heard(mut picture: Picture, move heard: Option<Vec<u64>>) { picture.asks_besides(heard, (picture.known.len() + SLOWLY - 1) / SLOWLY) }
+/// The same, and in this hour all others are held against the hooks' word at once: for a unit that wants the proof every day.
+pub fn Picture.proves_heard(mut picture: Picture, move heard: Option<Vec<u64>>) { picture.asks_besides(heard, picture.known.len()) }
+priv fn Picture.asks_besides(mut picture: Picture, move heard: Option<Vec<u64>>, others: u64) {
     assert picture.is_vouched && !picture.is_lent
     picture.unasked.clear()
     picture.next = .None
@@ -213,7 +216,7 @@ pub fn Picture.asks_heard(mut picture: Picture, move heard: Option<Vec<u64>>) {
     if picture.torn != 0 { for known in picture.known { if known.met != 0 && known.is_short { next.push(known.key) } } }
     let asked: Set<u64> = Set.new()
     for key in next { asked.insert(key) }
-    for _ in 0..(picture.known.len() + SLOWLY - 1) / SLOWLY {
+    for _ in 0..others {
         if picture.slowly >= picture.known.len() { picture.slowly = 0 }
         let known = picture.known[picture.slowly]
         picture.slowly += 1
@@ -529,11 +532,11 @@ pub fn Picture.again(mut picture: Picture, walk: (u64, mut Log) -> ()) -> Option
     }
     .Some(move others)
 }
-/// Whether the pass has compared all of it and has found every piece as it was. No in the hours of a comparison that walks everything besides, and no when something of it couldn't be read, or when a piece may be missing.
+/// Whether the pass has compared all of it, or all that the hooks have told of, and has found every piece as it was. No in the hours of a comparison that walks everything besides, and no when something of it couldn't be read, or when a piece may be missing.
 pub fn Picture.is_quiet(picture: Picture) -> bool {
-    if !picture.is_begun || picture.is_lent || !picture.asks_all || picture.doubles || picture.has_dropped || picture.is_forgotten || picture.torn != 0 { return false }
+    if !picture.is_begun || picture.is_lent || !(picture.asks_all || picture.is_vouched) || picture.doubles || picture.has_dropped || picture.is_forgotten || picture.torn != 0 { return false }
     if picture.places.is_empty() || picture.seen.len() != picture.known.len() { return false }
-    for at in 0..picture.seen.len() { if picture.seen[at] != SAME && picture.known[at].met != 0 { return false } }
+    for at in 0..picture.seen.len() { if picture.seen[at] != SAME && picture.known[at].met != 0 && (picture.asks_all || picture.seen[at] != NOT_ASKED) { return false } }
     true
 }
 /// For `Wakes`, behind the pass: nothing was compared, so no piece can be called the same.

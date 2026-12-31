@@ -29,7 +29,7 @@ fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mu
     let clock = std.time.Timer.start()
     if at.is_forced { parts.each_picture() { _, mut picture => picture.forget() } }
     parts.world.states.asks_heard(at.look)
-    collector.production.asks_heard(mut parts.production, at.look)
+    collector.production.asks_heard(mut parts.production, at)
     let pass = std.mem.replace(mut parts.pass, collector.raw.Pass.new())
     costs.note_list(parts.upkeep_ns, pass.facts())
     parts.upkeep_ns = 0

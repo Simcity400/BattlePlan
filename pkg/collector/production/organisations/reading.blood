@@ -12,7 +12,7 @@ struct Seat { country: engine.memory.Country, status: u64, members: Vec<u64> }
 fn all_shares() -> Vec<Share> { Vec.from_fn(collector.production.SHARES) { i => Share.new(i, "IndustrialOrganisations") } }
 priv fn Share.new(number: u64, name: str) -> Share {
     Share {
-        number, picture: collector.raw.Picture.new(name), countries: [], withheld: collector.memory.Withheld.nothing(), has_others: true, has_other_members: true, seats: [], world: 0, count: 0
+        number, picture: collector.raw.Picture.vouched(name), countries: [], withheld: collector.memory.Withheld.nothing(), has_others: true, has_other_members: true, seats: [], world: 0, count: 0
         is_cut_short: true, may_rest: false, is_still: false
     }
 }
@@ -152,6 +152,16 @@ priv fn Share.rests(mut share: Share, job: Job) -> bool {
 }
 /// Its key in the picture: who has which slot. No organisation lies there, and neither bit of the policies is in it.
 priv const SEATS: u64 = 1 << 61
+/// What of the picture isn't an organisation. No hook tells of these, so they are compared in every hour.
+fn Share.unheard_of(share: Share) -> Vec<u64> {
+    let keys: Vec<u64> = [SEATS]
+    for country in share.countries {
+        if country.id == 0 { continue }
+        keys.push(POLICIES_OF | country.status)
+        keys.push(MODIFIERS_OF | country.pointer)
+    }
+    keys
+}
 /// Up to the first slot that can't be read.
 priv fn Share.read_seats(mut share: Share, job: Job) needs { engine.memory.Game } {
     if share.world != job.world || share.count != job.count { share.picture.walk_again(SEATS) }

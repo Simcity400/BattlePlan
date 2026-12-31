@@ -42,6 +42,7 @@ priv fn game() -> collector.production.Ground {
 priv const VARIABLES: collector.timing.Watch = collector.observe.changes.world_inputs.WORLD_TENSION
 priv const FLAGS: collector.timing.Watch = collector.observe.changes.world_inputs.PROVINCE_NAMES
 priv const ROSTERS: collector.timing.Watch = collector.observe.changes.world_inputs.ORGANISATION_ROSTERS
+priv const STATES: collector.timing.Watch = collector.observe.changes.organisations.ORGANISATION_STATES
 priv const POLICIES: collector.timing.Watch = collector.observe.changes.world_inputs.ORGANISATION_POLICIES
 
 priv fn hour(mut organisations: Organisations, ground: collector.production.Ground, hour: i32) -> OrganisationTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } { hour_of(mut organisations, ground.image(), hour) }
@@ -57,6 +58,12 @@ priv fn hour_of(mut organisations: Organisations, image: engine.memory.Image, ho
         tables
     }
 }
+/// The same behind the hooks: only those are compared of whom one has told.
+priv fn heard_hour(mut organisations: Organisations, ground: collector.production.Ground, hour_: i32) -> OrganisationTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
+    organisations.asks_heard(collector.projection.At { look: collector.timing.Marking.look(), ..collector.production.at(hour_) })
+    hour(mut organisations, ground, hour_)
+}
+
 /// The waiting traits that a day told, by organisation.
 priv fn waiting(told: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationDetailsRow>) -> Vec<(u64, u32)> {
     match told {
@@ -501,5 +508,37 @@ test "an all-ones organisation pointer refuses the tables until the list is read
         assert restored.organisations is .Whole(_)
         assert waiting(restored.details) == [(1u64, 10u32), (2, 20)]
         collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+    }
+}
+
+/// Of whom an hour told other details.
+priv fn others(told: OrganisationTables) -> Vec<u64> { match told.details { .Changed { rows, .. } => [row.organisation >> 32 for row in rows], _ => [] } }
+test "behind the hooks an organisation is compared when one has told of it, by its address or its reference, and all of them at midnight" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES, STATES])
+        defer collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES, STATES])
+        let (organisations, ground) = (Organisations.new(), game())
+        let _ = heard_hour(mut organisations, ground, 8)
+        assert heard_hour(mut organisations, ground, 9).details == .Same { on: 8 } && rests(organisations)
+        ground.half(FIRST + POINTS, 7)
+        STATES.touch_also(FIRST)
+        assert others(heard_hour(mut organisations, ground, 10)) == [1u64] && !rests(organisations)
+        ground.half(SECOND + POINTS, 8)
+        STATES.touch_also(2u64 << 32 | 79)
+        assert others(heard_hour(mut organisations, ground, 11)) == [2u64]
+        assert heard_hour(mut organisations, ground, 12).details == .Same { on: 11 } && rests(organisations)
+        let few = organisations.shares[1].picture.cost().compared
+
+        // An effect that names nobody: all are compared.
+        ground.half(SECOND + POINTS, 9)
+        STATES.touch_every()
+        assert others(heard_hour(mut organisations, ground, 13)) == [2u64] && organisations.shares[1].picture.cost().compared > few
+        // Whoever isn't heard waits for midnight, and from then on his share is compared in every hour.
+        for hour_ in 14i32..24 { let _ = heard_hour(mut organisations, ground, hour_) }
+        assert organisations.shares[1].picture.unheard().is_empty()
+        ground.half(FIRST + POINTS, 3)
+        assert others(heard_hour(mut organisations, ground, 24)) == [1u64] && organisations.shares[1].picture.unheard() == [FIRST]
+        ground.half(SECOND + POINTS, 4)
+        assert others(heard_hour(mut organisations, ground, 25)) == [2u64]
     }
 }

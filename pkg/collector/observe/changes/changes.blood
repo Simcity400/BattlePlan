@@ -40,7 +40,7 @@ pub fn number_in(address: u64, offset: u64) -> Option<u32> needs { engine.memory
 
 /// All watches of this package, with the room for what a busy hour touches. Each grows by itself, but the hour that finds no room has its table read whole. The most that the recorded day touched in one hour,
 /// at midnight: 32,600 of the occupation, 5,191 of the doctrines, 1,846 crews, 1,568 of the divisions' experience, 889 pools of equipment; no other more than 760.
-priv fn watches() -> [(collector.timing.Watch, u64); 72] { [
+priv fn watches() -> [(collector.timing.Watch, u64); 73] { [
     (collector.observe.changes.advisor_pools.ADVISOR_POOLS, 1024)
     (collector.observe.changes.air_bases.AIR_BASES, 4096)
     (collector.observe.changes.characters.CHARACTERS, 1024)
@@ -79,6 +79,7 @@ priv fn watches() -> [(collector.timing.Watch, u64); 72] { [
     (collector.observe.changes.occupation.OCCUPATION, 32768)
     (collector.observe.changes.orders.ORDER_GROUPS, 1024)
     (collector.observe.changes.orders.ORDER_MEMBERS, 1024)
+    (collector.observe.changes.organisations.ORGANISATION_STATES, 4096)
     (collector.observe.changes.political_status.STRUCTURE, 1024)
     (collector.observe.changes.political_status.POPULARITIES, 1024)
     (collector.observe.changes.raids.RAID_STATES, 4096)

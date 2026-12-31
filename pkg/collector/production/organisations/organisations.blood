@@ -1,7 +1,7 @@
 /// The military industrial organisations: `IndustrialOrganisations`, `IndustrialOrganisationHistory`, `IndustrialOrganisationDetails` and `IndustrialOrganisationPolicies`.
 /// Rust: `industrial_organisations.rs` of `collector-production-daily`.
 ///
-/// There are 3,000 organisations in 1936 and 15,000 in 1942. The pass compares each by address every hour.
+/// There are 3,000 organisations in 1936 and 15,000 in 1942. The pass compares those that a hook has named (`changes.organisations`), and all of them at midnight.
 /// The walk copies (copying.blood). The readers of `pkg/engine` go over a changed copy once the gate is open.
 ///
 /// **Who vouches for what isn't in the piece.** For the traits, queues and policies of an organisation `world_inputs.ORGANISATION_ROSTERS`, for the names and scores of a country's policies `world_inputs.ORGANISATION_POLICIES`, for its variables and flags the two watches that `read` is given. What one of
@@ -32,6 +32,10 @@ pub struct Organisations {
     priv since: u32
     /// In which share each organisation is. `.None`: they have changed since that was noted, or one stands in two places.
     priv homes: Option<Map<u64, u32>>
+    /// Where the organisation of a reference lies, as of the same moment as `homes`.
+    priv references: Map<u64, u64>
+    /// The look at which the hooks were asked for the pass last.
+    priv heard_at: u32
     priv organisations: collector.projection.Keys
     priv history: collector.projection.Keys
     priv details: collector.projection.Keys
@@ -39,11 +43,40 @@ pub struct Organisations {
 }
 pub fn Organisations.new() -> Organisations {
     Organisations {
-        withheld: collector.memory.Withheld.nothing(), shares: all_shares(), went: .None, numbers: collector.projection.Numbers.new(), gone: .None, since: 0, homes: .None, organisations: collector.projection.Keys.new(), history: collector.projection.Keys.new(), details: collector.projection.Keys.new()
+        withheld: collector.memory.Withheld.nothing(), shares: all_shares(), went: .None, numbers: collector.projection.Numbers.new(), gone: .None, since: 0, homes: .None, references: Map.new(), heard_at: 0, organisations: collector.projection.Keys.new(), history: collector.projection.Keys.new(), details: collector.projection.Keys.new()
         policies: collector.projection.Held.new()
     }
 }
 pub fn Organisations.each_picture(mut organisations: Organisations, visit: (mut collector.raw.Picture) -> ()) { for share in mut organisations.shares { visit(mut share.picture) } }
+/// Behind the closed gate and before the pass: the organisations that the hooks have told of since the last hour. While nobody can say where each of them is, all are compared.
+///
+/// **At midnight all of them are compared.** One that differs though nobody has told of it is recorded then, stands in the log, and from then on its share is compared in every hour.
+pub fn Organisations.asks_heard(mut organisations: Organisations, at: collector.projection.At) needs { collector.timing.Marking } {
+    let heard = organisations.heard()
+    for i in 0..organisations.shares.len() {
+        let own: Option<Vec<u64>> = if heard is .Some(all) { .Some(all[i].clone()) } else { .None }
+        if at.hour % 24 == 0 { organisations.shares[i].picture.proves_heard(move own) } else { organisations.shares[i].picture.asks_heard(move own) }
+    }
+    organisations.heard_at = at.look
+}
+priv fn Organisations.heard(organisations: Organisations) -> Option<Vec<Vec<u64>>> needs { collector.timing.Marking } {
+    let .Some(homes) = organisations.homes else { return .None }
+    if organisations.heard_at == 0 || organisations.since == 0 { return .None }
+    let named: Vec<u64> = []
+    for watch in [collector.observe.changes.organisations.ORGANISATION_STATES, collector.observe.changes.world_inputs.ORGANISATION_ROSTERS] { if !watch.touched(organisations.heard_at, mut named) { return .None } }
+    let all: Vec<Vec<u64>> = Vec.with_capacity(organisations.shares.len())
+    for share in organisations.shares { all.push(share.unheard_of()) }
+    for name in named {
+        let pointer = organisations.references.lookup(name) ?? name
+        if homes.lookup(pointer) is .Some(share) { all[share.to_u64()].push(pointer) }
+    }
+    // One that two of them name.
+    for i in 0..all.len() {
+        all[i].sort()
+        all[i].dedup()
+    }
+    .Some(move all)
+}
 pub fn Organisations.forget(mut organisations: Organisations) {
     organisations.went = .None
     organisations.since = 0
@@ -113,7 +146,8 @@ priv fn Organisations.named_since(organisations: Organisations, since: u32, vari
 priv fn Organisations.finds_homes(mut organisations: Organisations) {
     if organisations.homes.is_some() || organisations.since == 0 { return }
     let homes: Map<u64, u32> = Map.new()
-    for i in 0..organisations.shares.len() { for country in organisations.shares[i].countries { for member in country.members { if homes.lookup(member.pointer).is_some() { return }; let _ = homes.insert(member.pointer, i.to_u32()) } } }
+    organisations.references.clear()
+    for i in 0..organisations.shares.len() { for country in organisations.shares[i].countries { for member in country.members { if homes.lookup(member.pointer).is_some() { return }; let _ = homes.insert(member.pointer, i.to_u32()); let _ = organisations.references.insert(member.reference, member.pointer) } } }
     organisations.homes = .Some(move homes)
 }
 

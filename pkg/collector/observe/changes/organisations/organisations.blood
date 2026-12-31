@@ -1,0 +1,46 @@
+/// Whoever writes to an industrial organisation: its state, its name, what it works on and the table of its designs. The traits, queues and allowed policies are told of in `world_inputs.ORGANISATION_ROSTERS`, its variables and flags by their own watches.
+///
+/// **That these are all of them** was looked for in two ways in the code of 1.20.1, and each function here is the same in the reference build. From the class: whoever holds an organisation, down and up the calls, and what he writes to it or hands on of it. And without the class: whatever the game's look-up
+/// of a reference answers and somebody writes to at one of our places. A write through a reckoned address neither of them sees, so the organisations are all compared once a day (`Organisations.asks_heard`).
+///
+/// It is a family of its own: where one of these functions isn't recognised, the organisations are compared in every hour, and nothing else is blind.
+namespace collector.observe.changes.organisations
+
+/// An organisation, by its address or by its reference.
+pub const ORGANISATION_STATES: collector.timing.Watch = collector.timing.Watch.of(.OrganisationStates)
+
+pub fn organisation_funds_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn organisation_size_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn organisation_policy_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn organisation_from_template_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn organisation_unlocks_queued_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn organisation_history_units_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn organisation_history_design_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn organisation_adds_technology_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn organisation_loses_technology_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn organisation_adds_line_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[0]); true }
+pub fn console_adds_capacity_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { ORGANISATION_STATES.touch_also(call.arguments[1]); true }
+// The effect finds its organisation on its own way, and hardly any runs in a year.
+pub fn effect_adds_capacity_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_sets_capacity_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_adds_design_cost_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_adds_design_change_cost_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_adds_line_cost_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_adds_research_bonus_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_adds_funds_gain_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_adds_size_requirement_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_sets_design_cost_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_sets_design_change_cost_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_sets_line_cost_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_sets_research_bonus_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_sets_funds_gain_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_sets_size_requirement_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_names_organisation_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn effect_gives_organisation_icon_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+pub fn country_rebuilds_tasks_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { let _ = call; ORGANISATION_STATES.touch_every(); true }
+/// The line leaves the organisation whose reference it has, and `organisation_adds_line` tells of the one that gets it.
+pub fn line_changes_organisation_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } {
+    let .Some(former) = call.taken(0) else { ORGANISATION_STATES.touch_every(); return true }
+    if former != 0 { ORGANISATION_STATES.touch_also(former) }
+    true
+}

@@ -45,7 +45,7 @@ priv fn purpose_of(family: collector.timing.Family) -> Purpose {
         .AdvisorChanges | .PortraitChanges | .ShipModelChanges | .LocalSubunitChanges | .TemplateChanges | .HqManpower | .ProvinceUnitChanges | .BuildingChanges | .BuildingDamageStep | .PartyChanges | .PartyLeaderChanges => .Nothing
         .FlagChanges | .VariableChanges | .MissionChanges | .AdvisorPoolChanges | .AirBaseCarryChanges | .ProvinceCombatChanges | .CountryInputChanges | .ArmyStatChanges | .DivisionPanelChanges | .FleetRegionChanges => .Nothing
         .NavalTreeChanges | .UnitLeaderChanges | .OccupationChanges | .OrdersGroupChanges | .OrderMembershipChanges | .PoliticalStatusChanges | .RaidChanges | .RailChanges | .OpinionChanges | .RosterChanges | .CensusChanges => .Nothing
-        .TerritoryChanges | .ScriptedControllers | .ScriptedVictoryPoints | .WargoalChanges | .WingChanges | .WorldInputChanges | .AirRecordChanges | .RelationChanges | .HistoryChanges | .LogisticsBalance | .PlayerCommands => .Nothing
+        .TerritoryChanges | .ScriptedControllers | .ScriptedVictoryPoints | .WargoalChanges | .WingChanges | .WorldInputChanges | .OrganisationChanges | .AirRecordChanges | .RelationChanges | .HistoryChanges | .LogisticsBalance | .PlayerCommands => .Nothing
         .WorldLifetime | .Batches | .Hours => .Nothing
     }
 }

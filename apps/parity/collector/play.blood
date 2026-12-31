@@ -240,8 +240,9 @@ fn Plan.play(mut plan: Plan, number: u64, mut threads: Threads, mut blind: Blind
         blind.look(number, plan.lines[line].name)
     }
 }
-/// Behind the gate, before anybody looks: the notes whose callbacks read the game then.
+/// Behind the gate, before anybody looks: the notes whose callbacks read the game then. The recorded days are older than the hooks on what writes to an organisation, so nobody vouches for any.
 fn Plan.play_notes(mut plan: Plan) needs { Hooked, Ground } fails { Failure } {
+    collector.observe.changes.organisations.ORGANISATION_STATES.touch_every()
     for i in 0..plan.waiting.len() {
         let call = plan.waiting[i].0
         let line = plan.calls[call].line
