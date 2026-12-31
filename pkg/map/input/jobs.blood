@@ -326,6 +326,9 @@ fn MapDone.with(ticket: u64, move told: JobTold) -> MapDone {
     done
 }
 
+/// Whether it is the rows of a window and nothing else: a turn that waits for a clicked one takes these between the two halves of its picture, where nothing may come that the first half was drawn with.
+pub fn MapDone.brings_rows(done: MapDone) -> bool { !done.is_for_still && done.rows is .Some(own) && own.what is .Window(_) && done.models.is_empty() && done.passes.is_empty() && done.targets.is_empty() }
+
 /// What a lane keeps from job to job, so that nothing is read twice: M18's room of cards, M19's of windows. For one recording; a new one behind `Campaign.change_to` only where its runs are others.
 pub struct MapBench {
     cards: map.cards.CardRoom
@@ -499,6 +502,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             }
             if made.timed_out || map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)).and_pictures(move brought) }
             made.ask.is_unseen = false
+            made.made_ns = std.perf.now_ns()
             if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
             MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
         }

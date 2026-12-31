@@ -76,6 +76,8 @@ pub linear struct LiveMap {
     /// The window for which this turn has asked rows because somebody has clicked, and how long its picture may wait for them.
     rows_for: Option<u64> = .None
     rows_wait: map.view.SoughtWait = map.view.SoughtWait {}
+    /// How long the last ones of each kind of window took (`kind_of`): one that needs longer than a picture is not waited for.
+    rows_took: [map.view.SoughtWait; 8] = [map.view.SoughtWait {}; 8]
     /// Jobs that are under way, by their tickets.
     under_way: Vec<UnderWay> = []
     at_pointer: AtPointer = AtPointer {}
