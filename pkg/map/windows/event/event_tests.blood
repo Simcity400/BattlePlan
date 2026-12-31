@@ -157,14 +157,15 @@ test "a short event keeps the space the mod reserved for the description" {
 }
 
 /// Only the leader file has an empty bottom that the game grows with the choices.
-fn report_window(name: str, bottom: i32, words: str) -> str {
+fn report_window(name: str, bottom: i32, words: str) -> str { portrait_window(name, bottom, words, "") }
+fn portrait_window(name: str, bottom: i32, words: str, portrait: str) -> str {
     "containerWindowType = { name = $name size = { width = 100 height = 120 } clipping = no
         containerWindowType = { name = top_Window size = { width = 100 height = 20 }
             iconType = { name = agency_insignia spriteType = GFX_plain }
         }
         containerWindowType = { name = midsection position = { x = 0 y = 20 } size = { width = 100 height = 80 }
             containerWindowType = { name = leader_picture_container size = { width = 30 height = 30 }
-                buttonType = { name = leader quadTextureSprite = GFX_button }
+                buttonType = { name = leader quadTextureSprite = GFX_button $portrait }
             }
             containerWindowType = { name = leader_details_container size = { width = 20 height = 10 } }
             $words
@@ -216,6 +217,20 @@ test "the last leader option is painted over the foot it overlaps" {
         let .Some(button) = last.exact else { assert false }
         let .Some(end) = window.form.rect(END) else { assert false }
         assert last.picture.at == 2 && button.corners[0][1] < end[1] && button.corners[2][1] > end[1]
+    }
+}
+
+test "a leader's portrait lights up under the pointer unless its file lets the pointer through" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        for (portrait, is_lit) in [("", true), ("alwaystransparent = yes", false)] {
+            let bench = map.windows.host.Bench.of("${portrait_window(LEADER_WINDOW, 0, WORDS, portrait)} ${made_windows("")}")?
+            let art = map.windows.host.art_of(bench.art)
+            let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+            let window = EventWindow.new()
+            let _ = window.show(given, Shown { kind: .Leader, description: .Err("missing"), ..made_event() }, map.windows.host.WindowView {})?
+            let .Some(own) = window.form.composition() else { assert false }
+            assert std.slice.any(own.lights, { path => path.ends_with(".leader") }) == is_lit
+        }
     }
 }
 
