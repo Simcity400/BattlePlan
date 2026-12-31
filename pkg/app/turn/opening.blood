@@ -656,6 +656,7 @@ priv fn keep_with(
                 if keeping.waits_for_drive(orders, stops) { break }
                 continue
             }
+            opened.share_with(inbox.shelf)
             held.push_linear(HeldFiles { own: campaign.content.Content.nothing(opened), telling: campaign.content.Telling.new(), files: move opened })
         }
         let since = keeping.heard
@@ -839,6 +840,7 @@ priv fn keep_round(given: LaneGiven, records: record.session.RecordedCampaign, m
     loop {
         while orders.try_recv() is .Ok(order) { keeping.hear(order) }
         if keeping.is_left { return .Over }
+        files.sweep()
         // Changes that came before these files were opened are in `given.since`, as those that they were opened for.
         if keeping.heard != given.since { return .Changed }
         if keeping.needs_compare && !compare_sent {
