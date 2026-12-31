@@ -420,7 +420,7 @@ priv fn Answering.file_asked(own: Answering, asked: Asked) -> Option<Hit> needs 
         _ => .None
     }
 }
-/// Whether a picture of this path comes from the same file in both, as it is shown: what one has made of it is what the other would make. No where one of them has none, or nobody can say.
+/// Whether a picture of this path comes from the same file in both, as it is shown: what one has made of it is what the other would make. No where one of them has none, where it was written since one of them was mounted, or where nobody can say.
 pub fn Layers.has_same_file(own: Layers, other: Layers, path: str) -> bool needs { content.Reading } {
     let (.Some(here), .Some(there)) = (own.state_of_file(path), other.state_of_file(path)) else { return false }
     here.is_same(there)
@@ -430,7 +430,13 @@ priv fn Layers.state_of_file(layers: Layers, path: str) -> Option<State> needs {
     let asked = Asked { sees: shown.sees, draws: shown.is_drawing, question: .File(sanitize(std.bytes.of_str(path))?) }
     let answering = layers.answering()
     let hit = answering.file_asked(asked)?
-    .Some(answering.state_of(layers.mount, hit, layers.live_stamps([asked])[0]))
+    let live = layers.live_stamps([asked])[0]
+    let layer: view Layer = layers.mount.layers[hit.layer]
+    if hit.fact is .None && layer.source is .Folder(_) {
+        let known = layer.inventory.member(hit.member?).stamp
+        if known is .None || !(live is .Told(now) && now == known) { return .None }
+    }
+    .Some(answering.state_of(layers.mount, hit, live))
 }
 /// Names the file by its bytes where their digest is known, and by its size and dates where it is installed.
 priv fn Answering.state_of(own: Answering, mount: Mount, hit: Hit, live: Live) -> State needs { content.Reading } {

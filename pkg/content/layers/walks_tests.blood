@@ -102,3 +102,26 @@ test "multiple kept pieces on one mount share live stamp checks and notice later
         assert a3 != a1 && a3 == b3 && m3.made() == ["p-a", "p-b"]
     }
 }
+
+test "two stacks have the same file only where neither has another one above it, and not when it was written since" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-same-file")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game"
+        for name in ["both", "above", "later"] { put("$game/map/terrain/$name.dds", "the game's $name")? }
+        put("$root/plain/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")?
+        put("$root/modded/dlc_load.json", "{\"enabled_mods\":[\"mod/paint.mod\"],\"disabled_dlcs\":[]}")?
+        put("$root/modded/mod/paint.mod", "name=\"Paint\"\npath=\"$root/paint\"\n")?
+        put("$root/paint/map/terrain/above.dds", "the mod's own")?
+        let (plain, _) = gather(GatherOptions { game_dir: game.clone(), user_dir: "$root/plain", cache_dir: "", dlc_order: .None })?
+        let (modded, _) = gather(GatherOptions { game_dir: game.clone(), user_dir: "$root/modded", cache_dir: "", dlc_order: .None })?
+        put("$game/map/terrain/later.dds", "written behind both of them")?
+        let same = [plain.layers().has_same_file(modded.layers(), "map/terrain/$name.dds") for name in ["both", "above", "later", "nobody"]]
+        let back = [modded.layers().has_same_file(plain.layers(), "map/terrain/$name.dds") for name in ["both", "above", "later", "nobody"]]
+        let _ = plain.close()
+        let _ = modded.close()
+        assert same == [true, false, false, false] && back == same
+    }
+}
