@@ -66,6 +66,64 @@ test "a loss in a division is visible in the same hour" {
     }
 }
 
+test "another amount is only copied while the game waits, and what leads somewhere else is read again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (equipment, sources, ground) = (Equipment.new(), five_hundred(), game_of_two())
+        for at in [2i32, 3] { let _ = hour(mut equipment, ground, sources, .Rows(500), at) }
+        // What it has, asks for, waits for and is given.
+        for (place, amount) in [(OTHER_LISTS + 8, 4i64), (OTHER_LISTS + 0x108, 31), (OTHER_LISTS + 0x110, 32), (OTHER_LISTS + 0x308, 9), (collector.production.GROUND + 0x4_8000 + engine.parts.UpgradeDelivery.TOTAL_PROGRESS.offset, 6)] { ground.amount(place, amount) }
+        let told = hour(mut equipment, ground, sources, .Rows(500), 4)
+        assert walked(equipment) == 0 && [share.picture.cost().copied for share in equipment.shares].any({ count => count != 0 })
+        assert told.divisions is .Changed { rows, .. } && rows.len() == 6 && rows[0].amount_raw == 4
+        assert told.requests is .Changed { rows, .. } && rows.len() == 6 && rows[0].request_raw == 31 && rows[0].total_raw == 32
+        assert told.produced is .Changed { rows, .. } && rows.len() == 6 && rows[0].amount_raw == 9
+        assert told.deliveries is .Changed { rows, .. } && rows.len() == 6 && rows[0].total_progress_raw == 6
+        ground.pool(OTHER + engine.army.Army.EQUIPMENT_POOL.offset, OTHER_LISTS, [(DESIGN, 4i64), (DESIGN, 3i64)])
+        let more = hour(mut equipment, ground, sources, .Rows(500), 5)
+        assert walked(equipment) == 6 && more.divisions is .Changed { rows, .. } && rows.len() == 6 && rows[0].ordinal == 1
+    }
+}
+
+test "another design in the same place, and a delivery that gets under way, are told in the same hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (newer, handle) = (DESIGN + 0x800, 0xa_0000_0046u64)
+        for place in 0u64..4 {
+            let (equipment, sources, ground) = (Equipment.new(), five_hundred(), game_of_two())
+            ground.design(newer, handle)
+            // The other division's delivery waits.
+            let delivery = collector.production.GROUND + 0x4_8000
+            ground.half(delivery + engine.parts.UpgradeDelivery.STATUS.offset, 2)
+            for at in [2i32, 3] { let _ = hour(mut equipment, ground, sources, .Rows(500), at) }
+            if place == 3 {
+                ground.half(delivery + engine.parts.UpgradeDelivery.STATUS.offset, engine.parts.UpgradeDelivery.PROGRESS_AVAILABLE_STATUS)
+                ground.amount(delivery + engine.parts.UpgradeDelivery.PROGRESS.offset, 17)
+            } else { ground.word(OTHER_LISTS + [0u64, 0x100, 0x300][place], newer) }
+            let told = hour(mut equipment, ground, sources, .Rows(500), 4)
+            assert walked(equipment) == 6
+            match place {
+                0 => assert told.divisions is .Changed { rows, .. } && rows.len() == 6 && rows[0].variant_handle == handle
+                1 => assert told.requests is .Changed { rows, .. } && rows.len() == 6 && rows[0].equipment == handle
+                2 => assert told.produced is .Changed { rows, .. } && rows.len() == 6 && rows[0].equipment == handle
+                _ => assert told.deliveries is .Changed { rows, .. } && rows.len() == 6 && rows[0].progress_raw == .Some(17)
+            }
+        }
+    }
+}
+
+test "an amount that was copied in an hour that nobody told comes with the next one" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (equipment, sources, ground) = (Equipment.new(), five_hundred(), game_of_two())
+        for at in [2i32, 3] { let _ = hour(mut equipment, ground, sources, .Rows(500), at) }
+        ground.amount(OTHER_LISTS + 8, 4)
+        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
+            equipment.each_picture() { mut picture => picture.compare_by_reading() }
+            equipment.read(collector.production.at(4), sources, .Rows(500))
+            equipment.each_picture() { mut picture => picture.settled() }
+        }
+        assert hour(mut equipment, ground, sources, .Rows(500), 5).divisions is .Changed { rows, .. } && rows.len() == 6 && rows[0].amount_raw == 4
+    }
+}
+
 test "all divisions are told, however they were shared, and unchanged pools stand" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let equipment = Equipment.new()
