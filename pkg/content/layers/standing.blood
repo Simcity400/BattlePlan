@@ -201,7 +201,10 @@ fn Mount.looked_at(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } {
     let all = std.bytes.Bytes.new()
     for layer in mount.layers {
         let path = layer.path()
-        for word in [layer.id, path, layer.withheld ?? "", layer.art_unmounted ?? ""] { push_seen(mut all, word) }
+        push_seen(mut all, layer.id)
+        push_seen(mut all, path)
+        push_seen(mut all, layer.withheld.clone() ?? "")
+        push_seen(mut all, layer.art_unmounted.clone() ?? "")
         if layer.inventory.stamp is .Some(archive) { push_stamp_in(mut all, archive) }
         for folder in layer.inventory.folders {
             push_seen(mut all, folder.path)
@@ -217,7 +220,8 @@ fn Mount.looked_at(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } {
             push_stamp_in(mut all, stamp)
         }
     }
-    for why in [mount.names_withheld ?? "", mount.names_of_today ?? ""] { push_seen(mut all, why) }
+    push_seen(mut all, mount.names_withheld.clone() ?? "")
+    push_seen(mut all, mount.names_of_today.clone() ?? "")
     .Some(std.hash.blake3(all))
 }
 priv fn push_seen(mut all: std.bytes.Bytes, word: str) {
