@@ -21,7 +21,7 @@ pkg/campaign/content/content.blood Files.open_beside: Files.no_pack keeps the re
 pkg/map/view/held.blood Held.read_past_telling: checks Container.answered before sharing a partial result and at the end, when HeldNews reports any unread step
 
 # An answer about one hour or one question. It says itself that it could not be read (Standing.Unreadable, TableRefused.Unread, Answer.unread), and nobody keeps it for longer than that hour.
-pkg/record/hour/read.blood plan plan_near plans_near read read_again read_jobs read_near read_needs read_plans read_whole: Standing.Unreadable of the planes, which holds for this hour alone
+pkg/record/hour/read.blood plan plan_near plans_near read read_again read_from read_jobs read_near read_needs read_plans read_whole: Standing.Unreadable of the planes, which holds for this hour alone
 pkg/record/hour/walk.blood Walk.go: UNTOLD for a column that can't be read, which is read whole then and says why
 pkg/record/hour/rows.blood rows rows_with: TableRefused.Unread, held for no hour
 pkg/record/hour/steps.blood begun step_jobs steps steps_by: Standing.Unreadable of the first hour, or of the hour where the steps end
@@ -200,7 +200,7 @@ pkg/facts/sweep/sweep.blood narrowed: a page that wasn't read refuses its hours,
 pkg/facts/sweep/sweep.blood look_past: a failed preview skips no rows. hear_stretch still reads the column and passes its refusal on
 pkg/script/triggers/carried.blood HourWorld.bring HourWorld.note_resistance: the table of the world says that it isn't there, for this hour alone
 pkg/record/derive/frame/carried.blood Carried.bring Carried.put_planes: Stand.Unavailable of the table with the words, for this hour alone
-pkg/record/hour/following.blood Following.planes_at Following.tables_at: Standing.Unreadable of the planes, and keys with their refusal, for this hour alone
+pkg/record/hour/following.blood Following.tables_at: Standing.Unreadable of the planes, and keys with their refusal, for this hour alone
 pkg/record/hour/read.blood keys_together: a result for each table, with its refusal
 pkg/record/hour/rows.blood rows_following: TableRefused.Unread, held for no hour
 pkg/record/file/epoch_place.blood Container.hold_last_epochs: a page that wasn't read has its refusal, in the run of one sweep alone
