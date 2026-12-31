@@ -47,6 +47,8 @@ pub struct StandIn {
     pub is_paced: bool = true
     /// It goes away after so many frames, if not 0.
     pub leaves_after: u64 = 0
+    /// A switch meant to interrupt playback must also wait for a nonzero sample.
+    pub wait_for_sound: bool = false
     /// Which loss reason a made device reports when `leaves_after` is reached.
     pub lost_kind: Lost = Lost.Unavailable
     /// Why it can't be opened.
@@ -416,6 +418,9 @@ priv fn Card.write(mut card: Card, samples: [f32]) -> Result<u64, str> needs { N
         card.since = std.sys.Clock.now()
         card.begun = card.frames
     }
+    if card.made.wait_for_sound && std.slice.any(samples, { sample => sample != 0.0f32 }) {
+        card.made.wait_for_sound = false
+    }
     card.frames += frames
     .Ok(frames)
 }
@@ -434,7 +439,7 @@ priv fn Card.waiting(mut card: Card) -> u64 needs { Native, std.sys.Fs, std.sys.
 priv fn Card.lost_kind(mut card: Card) -> u32 needs { Native, std.sys.Fs, std.sys.Clock } {
     if card.at != 0 { return Native.lost_kind(card.at) }
     if card.has_hung { card.hear("lost", .None) }
-    if card.made.leaves_after > 0 && card.frames >= card.made.leaves_after {
+    if card.made.leaves_after > 0 && card.frames >= card.made.leaves_after && !card.made.wait_for_sound {
         if card.made.lost_kind == .Invalidated { 2u32 } else { 1u32 }
     } else {
         0u32
