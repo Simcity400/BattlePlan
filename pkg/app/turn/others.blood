@@ -163,7 +163,7 @@ priv fn read_with_own(due: OtherAsk, with_: RoundGiven, signs: MapSigns, stops: 
             let ground = [map.world.GroundBeside { relief: own.clone(), basis: with_.basis } for own in signs.ground.with({ mut held => held.clone() })]
             let given = map.world.LoadGiven { ground: ground.get_view(0), ..with_.load }
             if first_parts(mut still[0], hours.heights, given, stops, inbox) is .Some(why) {
-                let is_passing = still[0].base.basis.mount.unanswered_since(0) is .Some(_)
+                let is_passing = still[0].base.basis.mount.may_answer_later()
                 for one in move still { one.close(shaders) }
                 hours.close()
                 return .Not { key: due.key.clone(), why, revision: if is_passing { due.state() } else { .None } }
@@ -644,7 +644,7 @@ priv fn App.take_own_part(mut a: App, mut others: Vec<OtherHours>, move one: (Ot
             let mount: view content.layers.Mount = others[at].still[0].base.basis.mount
             if mount.has_changed() { others[at].still[0].is_outdated.store(true, .Release) } else {
                 a.own.maps.note_other(key, .Refused(why))
-                if mount.unanswered_since(0) is .Some(_) { a.own.maps.ask_later(a.clock.now) }
+                if mount.may_answer_later() { a.own.maps.ask_later(a.clock.now) }
             }
         }
         wgpu.CardFault { why, lost } => if lost { a.card_is_lost(why) } else { a.own.maps.note_other(key, .Refused(why)) }
@@ -704,7 +704,10 @@ fn Maps.other_wait(maps: Maps, now: f64) -> Option<f64> {
 fn let_go_hours(mut hours: StillHours) -> map.view.HeldBefore { hours.held.let_go(hours.hand.recording) }
 fn Maps.note_other(mut maps: Maps, key: OtherKey, state: OtherState) {
     let (edition, tries) = (0u64, 0u32)
-    for own in maps.others { if own.key == key { (edition, tries) = (own.edition, own.tries) } }
+    for own in maps.others { if own.key == key {
+        edition = own.edition
+        tries = own.tries
+    } }
     maps.others.retain({ own => own.key != key })
     maps.others.push(OtherSeen { key: key.clone(), state: state.clone(), edition, tries: if state == .There { 0 } else { tries } })
 }

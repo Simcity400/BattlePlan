@@ -651,13 +651,15 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
             return Edition { interface: move edits }
         }
         memory.learn(mount)
+        let is_passing = mount.may_answer_later()
         match move read_basis(move mount, load, shaders, ahead, stop) {
             .Basis(basis) => {
                 let out = Vec.new_linear<StillBase>()
                 out.push_linear(StillBase { key, basis: move basis, ask: load, words })
                 return Edition { base: move out }
             }
-            .Failed(failure) => fail failure
+            // What a layer withholds is wrong in itself, unless the layer is only not to be read just now.
+            .Failed(failure) => fail if is_passing && !(failure.cause is .Stopped) { content.Failure { cause: .System, why: failure.why.clone() } } else { failure }
             .Changed(why) => if attempt >= TRIES { fail content.Failure.invalid(why) }
         }
     }
