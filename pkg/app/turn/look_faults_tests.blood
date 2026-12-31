@@ -127,7 +127,7 @@ priv fn lf_case_e632(mut own: App, works: std.sync.Channel<Work>, orders: std.sy
     if own.state.campaigns().shown().is_some() {
         let signs = MapSigns.new(own.own.maps.load)
         own.own.maps.begun = own.own.maps.load
-        own.own.maps.loaded_of = .Some(settings.campaigns.RecordingId { text: "earlier-recording" })
+        own.own.maps.loaded_of = .Some(settings.map.Showing { recording: settings.campaigns.RecordingId { text: "earlier-recording" }, path: settings.paths.Path.of("earlier.battleplan"), ..settings.map.Showing.starting(.None) })
         let _ = own.act(.Campaign(LF_ROLE, .Close))
         if lf_open(mut own, "r2.battleplan", works, orders, making) is .Some((token2, line2)) {
             lf_finish_open(mut own, token2, line2)

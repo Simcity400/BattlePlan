@@ -9,14 +9,20 @@ priv fn counted_beside(mut own: Vec<u64>, heard: std.sync.Channel<u64>, work: ()
         working.join_ok()
     }
 }
+priv fn file_of(id: str, path: str, revision: str) -> settings.campaigns.Recording {
+    settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: id.clone() }, origin: path.clone(), revision: revision.clone(), path: settings.paths.Path.of(path), name: id.clone(), branches: [], notices: [], map_levels: .Unread }
+}
+priv fn shown_by_map(file: settings.campaigns.Recording) -> settings.map.Showing {
+    settings.map.Showing { recording: file.id.clone(), path: file.path.clone(), revision: file.revision.clone(), ..settings.map.Showing.starting(.None) }
+}
 test "rewinding a report from another page affects only the recording and history shown" {
     let maps = Maps.new()
-    let one = settings.campaigns.RecordingId { text: "one" }
-    let two = settings.campaigns.RecordingId { text: "two" }
-    for (recording, branch) in [(one.clone(), 1u64), (one.clone(), 2u64), (two, 1u64)] {
+    // The third file goes on with the campaign of the first one.
+    let (one, two, goes_on) = (file_of("one", "one", "v1"), file_of("two", "two", "v1"), file_of("one", "one-2", "v7"))
+    for (file, branch) in [(one.clone(), 1u64), (one.clone(), 2u64), (two, 1u64), (goes_on.clone(), 1u64)] {
         let cleared = map.counters.naval.Dismissals.new()
         cleared.dismiss(1, .Result(42), 100)
-        maps.reports.push(ReportHistory { recording: recording.clone(), branch, cleared })
+        maps.reports.push(ReportHistory { file: shown_by_map(file), branch, cleared })
     }
     maps.rewind_reports(one, 1, 90)
     maps.rewind_reports(one, 1, 90)
@@ -25,7 +31,27 @@ test "rewinding a report from another page affects only the recording and histor
     let left: Vec<bool> = []
     for history in mut maps.reports { left.push(history.cleared.rewind(98)) }
     provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { maps.close() }
-    assert left == [true, false, true]
+    assert left == [true, false, true, true]
+}
+test "a film takes no hours from the map while another file of its campaign is shown, and goes on in its own once that has grown" {
+    let maps = Maps.new()
+    let (own, goes_on) = (file_of("one", "one", "v1"), file_of("one", "one-2", "v7"))
+    maps.loaded_of = .Some(shown_by_map(goes_on))
+    let takes_others = maps.has_hours_of(goes_on, shown_by_map(own))
+    maps.loaded_of = .Some(shown_by_map(own))
+    let takes_own = maps.has_hours_of(file_of("one", "one", "v2"), shown_by_map(own))
+    provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { maps.close() }
+    assert !takes_others && takes_own
+}
+test "a dismissed report stays dismissed in its file when that grows and is moved, and is shown in another file of the campaign" {
+    let maps = Maps.new()
+    maps.reports.push(ReportHistory { file: shown_by_map(file_of("one", "one", "v1")), branch: 1 })
+    for state in [("one", "v2"), ("moved", "v2"), ("moved", "v3")] { maps.rewind_reports(file_of("one", state.0, state.1), 1, 100) }
+    let kept = maps.reports[0].file.clone()
+    maps.rewind_reports(file_of("one", "one-2", "v7"), 1, 50)
+    let hour = maps.reports[0].playhead
+    provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { maps.close() }
+    assert kept.path.text == "moved" && kept.revision == "v3" && hour == .Some(100) && !kept.is_same_file(shown_by_map(file_of("one", "one-2", "v7")))
 }
 
 test "whoever takes turns beside a task keeps what it changes meanwhile, and hears the task" {
