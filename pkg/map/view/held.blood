@@ -676,6 +676,11 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
             // Whoever has gone elsewhere meanwhile finds nothing on the way there: the plan begins where he is.
             let is_on_the_way = asked.run == held.first_run && (asked.hour.to_i64() - held.first_hour.to_i64()).abs() <= map.hour.HOURS_BESIDE[map.hour.HOURS_BESIDE.len() - 1].to_i64()
             if is_on_the_way && held.ahead < map.hour.HOURS_BESIDE.len() {
+                // Once begun, reading ahead must finish or the next step reads the same epochs again.
+                if held.is_of_rest.load(.Acquire) && held.is_missed.load(.Acquire) {
+                    news.was_left = true
+                    return news
+                }
                 let ahead = held.history.look_ahead_if(on, asked, held.direction, map.hour.HOURS_BESIDE[held.ahead], fits)
                 if ahead.is_put_off {
                     news.is_put_off = true

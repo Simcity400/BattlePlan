@@ -2499,6 +2499,21 @@ test "whoever waits ends the plan of a rest also when he comes between its order
         let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 })
         held.defer_holding()
         held.fill_at_rest(.Some(1_260))
+        // Somebody asks for the map while room is being checked, before the first read.
+        held.orders()
+        let around = held.read_if(on, .Ahead) { _ =>
+            held.hurry()
+            true
+        }
+        assert around.was_left && !around.is_put_off && held.take(around) is .Some(_)
+        assert held.next() == .Some(.Ahead) && held.ahead == 0
+        // A play still needs the same hours, even with the hand waiting.
+        held.resume_holding()
+        held.orders()
+        let playing = held.read_if(on, .Ahead) { _ => true }
+        assert !playing.was_left && held.take(playing) is .Some(_) && held.ahead == 1
+        held.defer_holding()
+        held.orders()
         while held.next() is .Some(.Ahead) { let _ = held.take(held.read_if(on, .Ahead) { _ => true }) }
         assert held.next() == .Some(.Runs)
         // He waited before: that is done with. Then he comes again, and nobody has begun yet.
