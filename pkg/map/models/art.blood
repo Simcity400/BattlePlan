@@ -96,6 +96,15 @@ pub fn Art.take_pictures(mut art: Art, other: Art) {
     for at in 0..other.pictures.len() { if other.pictures[at] is .Some(own) { art.pictures[at] = .Some(own) } }
     for at in 0..other.refused.len() { let _ = art.refused.insert(other.refused.keys_view()[at], other.refused.values_view()[at].clone()) }
 }
+/// The pictures of this art that come from the file, each once.
+pub fn Art.from_file(art: Art, library: Library, path: str, mut out: Vec<map.base.FromFile>) {
+    for at in 0..std.num.min(art.pictures.len(), library.counts().pictures.to_u64()) {
+        let .Some(picture) = art.pictures[at] else { continue }
+        let source: view PictureSource = library.picture_at(at.to_u32())
+        if source.path.is_empty() || !map.base.is_read_from(source.path, path) || out.any({ own => own.picture.texture == picture.texture }) { continue }
+        out.push(map.base.FromFile { picture, space: source.space, is_recorded: source.is_recorded })
+    }
+}
 /// By picture whether it is there, or cannot be had.
 pub fn Art.known_pictures(art: Art) -> Vec<bool> { [art.knows_picture(at.to_u32()) for at in 0..art.pictures.len()] }
 /// Whether the vertices of this art are those of the other one.

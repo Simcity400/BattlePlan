@@ -438,7 +438,7 @@ priv fn Mount.write_waiting(mount: Mount, clear_made: bool) -> Vec<str> needs { 
         std.mem.replace(mut held.waiting, [])
     }
     mount.rest()
-    if waiting.is_empty() || (try mount.admit_for_keeping()) is .Err(_) || mount.is_unsound() { return [] }
+    if waiting.is_empty() || mount.has_taken_over() || (try mount.admit_for_keeping()) is .Err(_) || mount.is_unsound() { return [] }
     if mount.recording is .Some(own) { waiting = as_installed(mount, own, move waiting) }
     if waiting.is_empty() { return [] }
     let folder = mount.pieces.held.with { mut held => held.folder.clone() }

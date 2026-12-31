@@ -234,6 +234,10 @@ pub fn LiveMap.give_up_scripts(mut own: LiveMap) -> Vec<script.triggers.World> {
 
 /// The state begins with nothing when it takes a map that is there already, one that comes back or one that was loaded for a film: the modes and the chosen plane are told once more. For
 /// `settings.map.MapEffect.Create`.
+/// The pictures of a file that only this map has on the card.
+pub fn LiveMap.from_file(own: LiveMap, parts: map.world.Parts, path: str, mut out: Vec<map.base.FromFile>) { for view_ in own.view_ { view_.from_file(parts, path, mut out) } }
+/// Pictures of the map's files have been put into the textures that show them.
+pub fn LiveMap.is_repainted(mut own: LiveMap) { for at in 0..own.view_.len() { own.view_[at].forget_land() } }
 pub fn LiveMap.tell_again(mut own: LiveMap) {
     own.choices.has_told_modes = false
     own.plane_told = []

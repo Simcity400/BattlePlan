@@ -69,6 +69,8 @@ struct FilmListsOf { placement: settings.pages.Placement, changes: u64, naming: 
 fn StillRead.put(move read: StillRead, mut base: Vec<StillBase>, mut hours: Vec<StillHours>) -> Option<str> needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     match move read {
         .Not { why, .. } => .Some(why)
+        // Only a map that is followed takes anything over.
+        .TakenOver => .None
         .Of(own) => {
             let StillFresh { base: fresh, hours: own_hours, interface, whole, .. } = move own
             for one in move whole { one.discard() }
