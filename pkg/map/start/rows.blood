@@ -198,7 +198,7 @@ pub fn open(basis: map.world.Basis, hour: i32, rules: Result<Vec<exe.auxiliary.R
     let rows = Rows {}
     let shown = if replacement is .Some(next) { next.layers_as_found() } else { layers }
     let palette = shown.followed("starting-colours", { stack => try overrides(stack) })?
-    let starts = layers.recorded_only().kept_after("starting-countries", "5-$hour", ["names", "rules"], { stack => try simulator.loadout.history.countries_at(stack, basis.names, rules, hour) })?
+    let starts = layers.recorded_only().kept_after("starting-countries", "6-$hour-${basis.names.tag()}", ["rules"], { stack => try simulator.loadout.history.countries_at(stack, basis.names, rules, hour) })?
     steps.done("history of the countries")
     rows.read_countries(shown, starts, basis.rules, palette)?
     rows.read_subjects(starts, hour)?

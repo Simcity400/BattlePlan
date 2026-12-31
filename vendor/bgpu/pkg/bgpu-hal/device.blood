@@ -544,6 +544,12 @@ pub fn Device.get_internal_counters(d: Device) -> bgpu_types.HalCounters {
     }
 }
 
+/// Whether there is memory for [[Device.return_memory]].
+pub fn Device.has_leaving(d: Device) -> bool { d.backend is .Vulkan && d.vulkan[0].has_leaving() }
+
+/// Gives all memory back that nothing is bound to any more. To be called without the device's lock.
+pub fn Device.return_memory(d: Device) needs { Gpu } { if d.backend is .Vulkan { d.vulkan[0].return_memory() } }
+
 /// What memory is taken and by what. `.None` if the back end does not say.
 pub fn Device.generate_allocator_report(d: Device) -> Option<bgpu_types.AllocatorReport> {
     match d.backend {

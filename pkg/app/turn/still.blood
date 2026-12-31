@@ -61,7 +61,114 @@ fn StillBase.close(move base: StillBase, shaders: shade.Store) {
 }
 /// What a load finds of the map before.
 @derive(Copy)
-struct StillHad { base: view StillBase, editing: bool = false }
+struct StillHad { base: view StillBase, editing: bool = false, stage: Option<view Stage> = .None }
+/// What the parts of a changed map are made with while the one before is still drawn: the new one takes its place only when it is whole. `refused`: the parts that the one before lacks too. `flags`: those that it shows.
+struct Stage { hand: view wgpu.Card, passes: view shade.Passes, format: wgpu.TextureFormat, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, inbox: view Inbox, view_: Option<LiveAsk>, windows: Vec<map.reads.combat.Selection> }
+/// The new map as it takes the place of the one before: its parts, and one live map that has been laid out and drawn where nobody saw it. None: the live map is opened behind the exchange, as at a first load.
+linear struct Finished { parts: map.world.Parts, live: Vec<LiveThere> }
+fn Finished.discard(move own: Finished) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
+    let Finished { parts, live } = move own
+    for there in move live { there.close() }
+    parts.release()
+}
+/// Opens the live map on these parts and does all that its hour lacks, windows that stand open included. It takes as long as it takes: the map before is drawn meanwhile.
+priv fn Stage.finish(stage: Stage, basis: map.world.Basis, words: StillWords, load: map.world.LoadAsk, move arrived: Vec<map.world.Arrival>, mut hours: StillHours, shaders: shade.Store, stop: content.layers.Stop) -> Finished needs { StillReading } {
+    let begun = stage.inbox.marks.begin()
+    let card = stage.hand.again()
+    let parts = map.world.Parts.nothing()
+    for one in move arrived {
+        // One that the card did not take is asked for again behind the exchange.
+        parts.arrive(mut card, move one) catch {
+            content.Failure { .. } => {}
+            wgpu.CardFault { .. } => {}
+        }
+    }
+    let live = Vec.new_linear<LiveThere>()
+    if stage.view_ is .Some(own) && !parts.relief.is_empty() {
+        let ask = own.clone()
+        ask.opening = hours.place
+        ask.capture = hours.capture
+        ask.partial = hours.partial.clone()
+        let first = std.mem.replace(mut hours.first, [])
+        let (state, events) = (record.hour.StateShelf.new(map.input.state_wishes()), content.events.LazyEvents.new())
+        let given = map.world.LoadGiven { basis, card: stage.hand, shaders, ask: load, stop: .Some(stop), marks: .Some(stage.inbox.marks) }
+        let opened = with_over(ask, card, opened_live(ask, card, map.view.MapGiven { world: parts.world(basis), passes: stage.passes, shaders, facts: .None, state: .Some(state) }, source_of(hours), move first, stage.inbox.marks))
+        match move opened {
+            .Not(_) => {}
+            .Open(there) => {
+                let whole = move there
+                for one in stage.windows { whole.live.open_window(one) }
+                let cursors: Result<view exe.cursors.CursorTable, view str> = if words.cursors.is_empty() { .Err(words.no_cursors) } else { .Ok(words.cursors[0]) }
+                let folding: Result<view exe.folding.Table, view str> = if words.folding.is_empty() { .Err(words.no_folding) } else { .Ok(words.folding[0]) }
+                let nothing = record.hour.Kept.nothing()
+                let files = map.input.MapFiles {
+                    source: source_of(hours), kept: nothing, load: given, passes: stage.passes, rules: words.rules, scripts: .Err(SCRIPTS_COMING), events, program: words.program.get_view(0), cursors, folding, stop
+                    marks: .Some(stage.inbox.marks), state: .Some(state)
+                }
+                let (bench, ring) = (map.input.MapBench.new(), wgpu.Ring.new())
+                let wants = wants_of(ask.options, ask.shown, ask.camera, ask.scale, ask.scale_note, ask.choices, false, 0.0)
+                let settled = try whole.live.settle(mut parts, files, ask.now, wants, mut bench, mut card, mut ring)
+                ring.close()
+                if settled is .Ok(_) { live.push_linear(move whole) } else { whole.close() }
+            }
+        }
+        state.close()
+        events.close()
+    }
+    card.close()
+    stage.inbox.marks.end(begun, { => "live map settled beside the one that is shown" })
+    Finished { parts, live: move live }
+}
+/// Reads and sends what the picture at this camera needs. The answer is why the map can't be shown with these files. Nothing comes and nothing is refused where only the card has no room for two maps: then the old one goes first, as with any other load.
+priv fn Stage.read(stage: Stage, before: map.world.Basis, basis: map.world.Basis, load: map.world.LoadAsk, ask: StillAsk, shaders: shade.Store, stop: content.layers.Stop, to: std.sync.Channel<map.world.Arrival>) -> Option<str> needs { StillReading } {
+    let begun = stage.inbox.marks.begin()
+    stage.passes.renew()
+    let height: f32 = if ask.kept.place is .Some(place) { place.height } else { basis.camera.campaign_height() }
+    let shown = map.world.needed(basis, load.opening.options, map.layers.run.Heights { height, target: .None }, true)
+    let first = map.world.before_picture(shown)
+    let order: Vec<Vec<map.world.Step>> = [first.clone(), [step for step in shown if !first.contains(step)]]
+    let ahead = map.world.ViewAhead { passes: stage.passes, quality: quality_of(ask.shown.graphics), format: stage.format, flags: stage.flags.clone() }
+    let by_card = std.sync.Channel.unbounded<str>()
+    let given = map.world.LoadGiven { basis, card: stage.hand, shaders, ask: load, stop: .Some(stop), ahead: .Some(ahead), marks: .Some(stage.inbox.marks), refused_by_card: .Some(by_card) }
+    let (raw, sent) = (std.sync.Channel.unbounded<map.world.Arrival>(), std.sync.Channel.unbounded<map.world.Arrival>())
+    let hands = std.sync.Channel.unbounded<wgpu.Card>()
+    match move hands.send(stage.hand.again()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    let fault: Option<str> = provide { map.world.PartReader.Own } {
+        sys.called.beside({ => pass_arrivals(raw, hands, sent, stage.inbox) }) { =>
+            let _ = try map.world.read_in_order(given, order, raw, .None, false)
+            let own = given.new_shader_fault(before, shown)
+            raw.close()
+            own
+        }
+    }
+    hands.close_drain { move left => left.close() }
+    raw.close_drain { move left => left.discard() }
+    let has_room = by_card.len() == 0
+    let card_whys: Vec<str> = []
+    while by_card.try_recv() is .Ok(why) { card_whys.push(why) }
+    by_card.release()
+    let whole = Vec.new_linear<map.world.Arrival>()
+    while move sent.try_recv() is .Ok(one) {
+        if one.is_untaken() { has_room = false }
+        if fault.is_none() && one.refusal() is .Some(why) && !card_whys.contains(why) && !stage.refused.contains(one.step) { fault = .Some(why) }
+        whole.push_linear(move one)
+    }
+    sent.close_drain { move left => left.discard() }
+    if fault.is_none() { fault = basis.mount.new_refusal(before.mount) }
+    for one in move whole {
+        if fault.is_some() || !has_room || one.refusal().is_some() { one.discard() } else { match move to.send(move one) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() } }
+    }
+    stage.inbox.marks.end(begun, { => "parts read beside the map" })
+    if !has_room { stage.inbox.marks.at({ => "no room on the card for two maps" }) }
+    fault
+}
+priv fn staged(move from_: std.sync.Channel<map.world.Arrival>) -> Vec<map.world.Arrival> needs { wgpu.Gpu } {
+    let out = Vec.new_linear<map.world.Arrival>()
+    while move from_.try_recv() is .Ok(one) { out.push_linear(move one) }
+    from_.close_drain { move left => left.discard() }
+    out
+}
+priv fn discard_parts(move parts: Vec<map.world.Arrival>) needs { wgpu.Gpu } { for one in move parts { one.discard() } }
 /// The hours of one recording for the map. `hand`: a file of its own, so nothing that reads here is waited for by the app, and its state is that of `held` also while the app has gone on to another
 /// one. `first`: the hour that was read first, until a map has taken it; one or none. `flags`: by country the names of those that it shows.
 /// Keep the opening place through resizes. The first read and the first passes use the fitted height.
@@ -145,14 +252,17 @@ linear struct StillFresh {
     hours: StillHours
     start: Option<settings.app.StartFiles> = .None
     flags: Map<str, campaign.art.Image> = Map.new()
+    /// What `Stage` has made of `base`: one or none.
+    whole: Vec<Finished> = Vec.new_linear()
 }
 /// What came of a load. The list lies in a struct of its own: one that stands in a case itself is copied whole when it is taken out by another task than the one that made it, over 130 MB here.
 linear enum StillRead { Not { why: str, is_stopped: bool }, Of(StillFresh) }
-fn StillRead.discard(move read: StillRead, shaders: shade.Store) needs { std.sys.Fs } {
+fn StillRead.discard(move read: StillRead, shaders: shade.Store) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
     match move read {
         .Not { .. } => {}
         .Of(fresh) => {
-            let StillFresh { base, hours, interface, .. } = move fresh
+            let StillFresh { base, hours, interface, whole, .. } = move fresh
+            for own in move whole { own.discard() }
             for edit in move interface { edit.close() }
             for one in move base { one.close(shaders) }
             hours.close()
@@ -161,7 +271,7 @@ fn StillRead.discard(move read: StillRead, shaders: shade.Store) needs { std.sys
 }
 
 /// What reading takes from outside.
-bundle StillReading = { record.file.Reading, map.world.Loading, std.tasks.Tasks, sys.maths.C64 }
+bundle StillReading = { record.file.Reading, map.world.Loading, std.tasks.Tasks, sys.maths.C64, map.input.MapTurning, map.input.MapWorking, Lettering }
 
 /// Steps 1 and 2. Beside the turns; what it can't do it says. `had`: the still map that is there. `walks`: shared with the campaign's keeper, who mounts the same files at the same time.
 fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops: Stops, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>) -> StillRead needs { StillReading } {
@@ -204,22 +314,63 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
                 for one in move fresh { one.close(shaders) }
                 return .Not { why: "", is_stopped: true }
             }
+            let arrived = std.sync.Channel.unbounded<map.world.Arrival>()
+            let fault: Option<str> = if had is .Some(own) && own.stage is .Some(stage) && !fresh.is_empty() { stage.read(own.base.basis, basis, fresh[0].ask, ask, shaders, stops.files, arrived) } else { .None }
+            let parts = staged(move arrived)
+            if fault is .Some(why) {
+                discard_parts(move parts)
+                hand.close()
+                for edit in move interface { edit.close() }
+                for one in move fresh { one.close(shaders) }
+                return .Not { why, is_stopped: stops.files.requested() }
+            }
             let hours = first_hours(ask, move hand, basis, early)
+            let whole = Vec.new_linear<Finished>()
+            if had is .Some(own) && own.stage is .Some(stage) && !fresh.is_empty() && !parts.is_empty() {
+                whole.push_linear(stage.finish(basis, fresh[0].words, fresh[0].ask, move parts, mut hours, shaders, stops.files))
+            } else { discard_parts(move parts) }
             if marks is .Some(own) { own.tell(before_hour, std.perf.now_ns(), 0, { => "still map: the first hour" }) }
             // What the map holds of the first hour it would hold for good.
             if (try hours.hand.recording.container.answered(since)) is .Err(why) {
                 hours.close()
+                for own in move whole { own.discard() }
                 for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
                 return .Not { why: why.text(), is_stopped: false }
             }
-            .Of(StillFresh { base: move fresh, interface: move interface, hours: move hours })
+            .Of(StillFresh { base: move fresh, interface: move interface, hours: move hours, whole: move whole })
         }
     }
 }
-/// The starting map mounts the chosen folders as complete mods. Both the
-/// terrain and the one hour come from the same mount and bookmark.
+/// The starting map. A file that somebody saves while it is read is no fault: all of it is read once more, as often as that happens, for whoever works on a mod saves when he likes.
 priv fn read_start(request: StillAsk, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> StillFresh needs { StillReading } fails { content.Failure } {
+    loop {
+        if ahead is .Some(own) { own.forget() }
+        match move start_once(request, had, shaders, ahead, stop, marks) {
+            .Fresh(fresh) => return move fresh
+            .Failed(failure) => fail failure
+            .Changed(why) => if marks is .Some(own) { own.at({ => "starting map: read once more, $why" }) }
+        }
+        let_files_settle(stop)?
+    }
+}
+priv linear enum StartRead { Fresh(StillFresh), Failed(content.Failure), Changed(str) }
+priv fn start_once(request: StillAsk, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> StartRead needs { StillReading } {
+    let fresh = start_of(request, had, shaders, ahead, stop, marks) catch {
+        content.Failure { cause, why } => return .Failed(content.Failure { cause, why })
+        map.world.Changed { why } => return .Changed(why)
+    }
+    .Fresh(move fresh)
+}
+/// Whoever saves several files is mostly not through with the first one.
+priv fn let_files_settle(stop: content.layers.Stop) needs { std.tasks.Tasks } fails { content.Failure } {
+    for _ in 0u32..5 {
+        if stop.requested() { fail content.Failure { cause: .Stopped, why: "stopped" } }
+        let _ = try std.tasks.sleep(std.time.millis(10))
+    }
+}
+/// Mounts the chosen folders as complete mods. Both the terrain and the one hour come from the same mount and bookmark.
+priv fn start_of(request: StillAsk, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> StillFresh needs { StillReading } fails { content.Failure, map.world.Changed } {
     let begun = std.perf.now_ns()
     map_folders_ok(request.places)?
     let ask = request.clone()
@@ -242,7 +393,9 @@ priv fn read_start(request: StillAsk, had: Option<StillHad>, shaders: shade.Stor
     }
     if !ask.places.cache_dir.is_empty() { mount.keep_in(campaign.content.kept_in(ask.places.cache_dir), ask.places.program) }
     let hours = simulator.lab.bookmark_hours(mount.layers_as_found()) catch { failure => {
+        let changed = map.world.changed_under(mount, failure)
         let _ = mount.close()
+        if changed is .Some(why) { fail map.world.Changed { why } }
         fail failure
     } }
     if !hours.contains(ask.hour) { ask.hour = hours[0] }
@@ -254,7 +407,9 @@ priv fn read_start(request: StillAsk, had: Option<StillHad>, shaders: shade.Stor
     let key = still_key(ask, found.vanilla_hash, .None)
     if previous.is_some() && had is .Some(old) && old.base.key.same_request(key) && old.base.ask.start == load.start && old.base.basis.language == load.language {
         let revised = start_revision(old.base.basis, mount, ask, load, words, stop, marks) catch { failure => {
+            let changed = map.world.changed_under(mount, failure)
             let _ = mount.close()
+            if changed is .Some(why) { fail map.world.Changed { why } }
             fail failure
         } }
         if move revised is .Some((files, first, choices)) {
@@ -272,27 +427,54 @@ priv fn read_start(request: StillAsk, had: Option<StillHad>, shaders: shade.Stor
     let basis = match move read_basis(move mount, load, shaders, ahead, stop) {
         .Basis(own) => move own
         .Failed(failure) => fail failure
-        .Changed(why) => fail content.Failure.invalid(why)
+        .Changed(why) => fail map.world.Changed { why }
     }
     let ready = std.perf.now_ns()
     if marks is .Some(own) {
         own.tell(mounted, ready, 0, { => "starting map: basis" })
         for cost in basis.costs { own.tell(cost.begun, cost.ended, cost.cycles, { => "basis: ${cost.what}" }) }
     }
-    let (recording, offered) = map.start.open(basis, ask.hour, words.rules, .None, .None, marks) catch { failure => {
+    // Neither the parts nor the history of the start needs the other.
+    let arrived = std.sync.Channel.unbounded<map.world.Arrival>()
+    let (fault, begins): (Option<str>, Result<(record.file.Recording, Vec<map.start.Choice>), content.Failure>) = map.world.beside({ =>
+        if had is .Some(old) && old.stage is .Some(stage) { stage.read(old.base.basis, basis, load, ask, shaders, stop, arrived) } else { .None }
+    }, { => try map.start.open(basis, ask.hour, words.rules, .None, .None, marks) })
+    let parts = staged(move arrived)
+    let opened = match move begins {
+        .Ok(own) => move own
+        .Err(failure) => {
+            discard_parts(move parts)
+            let changed = map.world.changed_under(basis.mount, failure)
+            basis.release_effects(shaders)
+            basis.close()
+            if changed is .Some(why) { fail map.world.Changed { why } }
+            fail failure.clone()
+        }
+    }
+    let (recording, offered) = move opened
+    if fault is .Some(why) {
+        discard_parts(move parts)
+        recording.close()
+        let failure = content.Failure.content(why)
+        let changed = map.world.changed_under(basis.mount, failure)
         basis.release_effects(shaders)
         basis.close()
+        if changed is .Some(under) { fail map.world.Changed { why: under } }
         fail failure
-    } }
+    }
     let prepared = std.perf.now_ns()
     if marks is .Some(own) { own.tell(ready, prepared, 0, { => "starting map: history" }) }
     let hand = campaign.open.Hand { recording: move recording }
     let StartChoices { countries, flags } = start_choices(basis.layers(), basis.rules, offered)
     let first = first_hours(ask, move hand, basis, [])
     if marks is .Some(own) { own.tell(prepared, std.perf.now_ns(), 0, { => "starting map: flags and first hour" }) }
+    let whole = Vec.new_linear<Finished>()
+    if had is .Some(old) && old.stage is .Some(stage) && !parts.is_empty() {
+        whole.push_linear(stage.finish(basis, words, load, move parts, mut first, shaders, stop))
+    } else { discard_parts(move parts) }
     let base = Vec.new_linear<StillBase>()
     base.push_linear(StillBase { key, basis: move basis, ask: load, words })
-    StillFresh { base: move base, hours: move first, flags, start: .Some(settings.app.StartFiles { hours, hour: ask.hour, countries }) }
+    StillFresh { base: move base, hours: move first, whole: move whole, flags, start: .Some(settings.app.StartFiles { hours, hour: ask.hour, countries }) }
 }
 
 /// The countries to choose from, and their flags by handle.
@@ -318,6 +500,7 @@ priv fn start_choices(layers: content.layers.Layers, rules: content.defines_valu
 /// Changes to the hour or interface keep the landscape. Keep its card
 /// resources and only publish a complete hour.
 priv fn start_revision(basis: map.world.Basis, mount: content.layers.Mount, ask: StillAsk, load: map.world.LoadAsk, words: StillWords, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> Option<(map.world.InterfaceRevision, StillHours, Option<StartChoices>)> needs { StillReading } fails { content.Failure } {
+    basis.check_saved(mount)?
     let changed = mount.edits_since(basis.mount)?
     let .Some(paths) = changed else { return .None }
     let files = map.world.InterfaceRevision {}
@@ -330,7 +513,7 @@ priv fn start_revision(basis: map.world.Basis, mount: content.layers.Mount, ask:
         let .Some(own) = move revision else { return .None }
         files = own
     }
-    for name in ["rules", "names", "ways", "regions", "states", "land", "provinces"] { mount.retain_queries(basis.mount, name) }
+    for name in ["rules", "names", "ways", "regions", "states", "land", "land-rules", "provinces"] { mount.retain_queries(basis.mount, name) }
     let texts: Option<view content.texts.localisation.Localisation> = if files.texts is .Some(now) { .Some(now) } else { .None }
     let (recording, offered) = map.start.open(basis, ask.hour, words.rules, .Some(mount), texts, marks)?
     let hand = campaign.open.Hand { recording: move recording }
@@ -385,12 +568,7 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
     let attempt: u32 = 0
     loop {
         if stop.requested() { fail content.Failure { cause: .Stopped, why: "stopped" } }
-        if attempt > 0 {
-            for _ in 0u32..5 {
-                if stop.requested() { fail content.Failure { cause: .Stopped, why: "stopped" } }
-                let _ = try std.tasks.sleep(std.time.millis(10))
-            }
-        }
+        if attempt > 0 { let_files_settle(stop)? }
         attempt = attempt.saturating_add(1)
         if ahead is .Some(own) { own.forget() }
         let unpacker = on.container.unpacker()
@@ -426,7 +604,7 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
         }
         let load = load_ask(ask, identity.language, identity.game_version)
         let change: Result<Option<map.world.InterfaceRevision>, content.Failure> = if had is .Some(own) && own.editing && own.base.key.same_request(key) {
-            try own.base.basis.revised_interface(mount, load, stop)
+            try recorded_revision(own.base.basis, mount, load, stop)
         } else { .Ok(.None) }
         if change is .Err(failure) {
             let _ = mount.close()
@@ -448,6 +626,10 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
             .Changed(why) => if attempt >= TRIES { fail content.Failure.invalid(why) }
         }
     }
+}
+priv fn recorded_revision(basis: map.world.Basis, mount: content.layers.Mount, load: map.world.LoadAsk, stop: content.layers.Stop) -> Option<map.world.InterfaceRevision> needs { content.Reading } fails { content.Failure } {
+    basis.check_saved(mount)?
+    basis.revised_interface(mount, load, stop)?
 }
 priv fn one_pack(move held: Vec<content.layers.Pack>) -> Option<content.layers.Pack> {
     if held.is_empty() { return no_pack(move held) }

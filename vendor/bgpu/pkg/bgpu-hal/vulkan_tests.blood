@@ -75,6 +75,31 @@ test "block sizes follow the hints, in steps of 4 MB" {
     }
 }
 
+/// A piece of `block` in a list of its own.
+priv fn bound(mut a: Allocator, block: u32, size: u64) -> u32 {
+    let piece = a.types[0].blocks[block.to_u64()].list.take(size, 256, .NonLinear, 1, "piece") ?? {
+        assert false
+        return 0
+    }
+    a.allocations.insert(Allocation { memory: a.types[0].blocks[block.to_u64()].memory, size, ty: 0, block, chunk: piece.chunk })
+}
+
+test "memory leaves the books with its last piece, and waits there for whoever gives it to the driver" {
+    let shared = [Block { memory: bgpu_vk.DeviceMemory { raw: at + 1 }, size: 4 * MB, is_personal: at == 2, list: FreeList.new(4 * MB) } for at in 0u64..3]
+    let a = Allocator { types: [MemoryType { properties: bgpu_vk.MemoryPropertyFlags.DEVICE_LOCAL, heap_size: 64 * MB, blocks: shared, shared_blocks: 2 }], granularity: 1, addressable: false, sizes: provide { std.Log.Null } { AllocationSizes.from_memory_hints(.Performance) }, allocations: bgpu_hal.Slab.new<Allocation>() }
+    let (one, two, other, own) = (bound(mut a, 0, 1 * MB), bound(mut a, 0, 1 * MB), bound(mut a, 1, 1 * MB), bound(mut a, 2, 4 * MB))
+    a.release(one)
+    assert a.leaving.is_empty()
+    a.release(two)
+    a.release(own)
+    assert [x.memory.raw for x in a.leaving] == [1u64, 3]
+    assert a.types[0].blocks[0].memory.raw == 0 && a.types[0].blocks[2].memory.raw == 0
+    // Given back twice it counts once, and the last block that is shared stays for what comes next.
+    a.release(own)
+    a.release(other)
+    assert a.leaving.len() == 2 && a.types[0].blocks[1].memory.raw == 2
+}
+
 test "semaphores of both kinds go together" {
     let l = SemaphoreList {}
     let stage = bgpu_vk.PipelineStageFlags.TOP_OF_PIPE

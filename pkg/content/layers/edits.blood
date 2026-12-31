@@ -116,3 +116,45 @@ pub fn Mount.retain_game_stamps(mount: Mount, before: Mount) {
         }
     }
 }
+
+/// Artwork of a mod that could be read before an edit and can't be now. Whoever draws it goes on with the recording's or leaves it out.
+pub fn Mount.new_refusal(now: Mount, before: Mount) -> Option<str> {
+    let (own, old) = (now.notes.so_far(), before.notes.so_far())
+    let out: Option<str> = .None
+    own.fallbacks.for_each { line => if out.is_none() && !old.fallbacks.contains(line) { out = .Some(line.clone()) } }
+    own.refused.for_each { line => if out.is_none() && !old.refused.contains(line) { out = .Some("Cannot read $line.") } }
+    out
+}
+
+/// The folders whose text files are scripts. Those of `map` are mostly lists of numbers.
+priv const SCRIPTS: [str; 4] = ["common/", "history/", "events/", "map/strategicregions/"]
+/// The game reads past a wrong bracket, and what stands behind it is gone without a word. Whoever has just saved the file hears where it is. A bracket too many at the very end, or one that is missing there, loses nothing: many mods have such files.
+pub fn Mount.check_saved(now: Mount, before: Mount) needs { content.Reading } fails { content.Failure } {
+    let paths = now.edits_since(before)? ?? []
+    for path in before.edited_reads() { if !std.slice.any(paths, { own => std.text.eq_ignore_ascii_case(own, path) }) { paths.push(path.clone()) } }
+    now.layers().for_load().presentation().check_edited(paths)?
+}
+/// The same for these files.
+fn Layers.check_edited(layers: Layers, paths: [str]) needs { content.Reading } fails { content.Failure } {
+    for path in paths {
+        let lower = std.text.ascii_lower_str(path)
+        let is_script = lower.ends_with(".gui") || lower.ends_with(".gfx") || lower.ends_with(".asset") || lower.ends_with(".txt") && std.slice.any(SCRIPTS, { root => lower.starts_with(root) })
+        if !is_script || !layers.has(path)? { continue }
+        let bytes = layers.read_uncovered(path)?
+        let read = try content.parser.parse_file(path, bytes)
+        if read is .Err(failure) && (try content.parser.parse_unclosed(without_last_brackets(bytes))) is .Err(_) { fail failure.clone() }
+    }
+}
+/// Without the closing brackets, the empty space and the lines of comments at its end.
+priv fn without_last_brackets(bytes: [u8]) -> [u8] from { bytes } {
+    let end = bytes.len()
+    loop {
+        while end > 0 && bytes[end - 1] is ' ' | '\t' | '\r' | '\n' | '}' { end -= 1 }
+        let line = end
+        while line > 0 && bytes[line - 1] != '\n' { line -= 1 }
+        let first = line
+        while first < end && bytes[first] is ' ' | '\t' | '}' { first += 1 }
+        if first == end || bytes[first] != '#' { return bytes[..end] }
+        end = line
+    }
+}

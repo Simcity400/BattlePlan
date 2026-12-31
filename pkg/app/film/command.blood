@@ -139,7 +139,7 @@ fn while_wanted(asker: app.agent.Asker, stops: app.turn.Stops, work: () -> ()) n
 }
 
 /// What reading takes before the first picture. All of it may be lent to a task, which drawing may not.
-bundle LoadingAlone = { app.turn.Outside, map.world.Loading, map.world.PartReader, record.file.Reading, std.tasks.Tasks, wgpu.Gpu }
+bundle LoadingAlone = { app.turn.Outside, map.world.Loading, map.world.PartReader, record.file.Reading, std.tasks.Tasks, wgpu.Gpu, app.turn.Lettering }
 /// What a command has read. `files`: the game's, mounted once for all that is read from them but the map, which has the user's visual mods over them; none or one, for a recording may name no game.
 /// `stills`: one for a film that shows the map.
 priv linear struct Opened { ready: Ready, held: app.turn.Held, files: Vec<campaign.content.Files>, card: wgpu.Card, stills: Vec<StillAlone> }

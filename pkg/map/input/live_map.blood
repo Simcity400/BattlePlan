@@ -512,4 +512,10 @@ pub fn LiveMap.bytes(own: LiveMap) -> (u64, u64) { (own.view_[0].bytes(), 0) }
 /// A text that somebody wants on the clipboard: the list of limitations. Taken once.
 pub fn LiveMap.take_copy(mut own: LiveMap) -> Option<str> { std.mem.replace(mut own.copied, .None) }
 /// Shows the list of limitations open or closed (Rust: `diagnostics_open`).
+/// What the windows of states, units and battles show that stand open, the lowest first: for a map that takes the place of this one.
+pub fn LiveMap.open_windows(own: LiveMap) -> Vec<map.reads.combat.Selection> {
+    let out: Vec<map.reads.combat.Selection> = []
+    for slot in [MAIN_WINDOW, AIR_WINDOW] { if own.over[0].windows[slot].is_open() && own.over[0].windows[slot].selection is .Some(one) { out.push(one) } }
+    out
+}
 pub fn LiveMap.open_limits(mut own: LiveMap, is_open: bool) { own.limits.is_open = is_open }

@@ -168,6 +168,8 @@ pub fn LiveMap.is_whole_at(own: LiveMap, hour: i32) -> bool {
     if view_.is_away() || !(view_.shape == shape || own.is_refused(.Shape)) { return false }
     own.hour_refused is .Some(_) || view_.slot.shown is .Some(shown) && shown.hour == hour && !view_.slot.is_behind
 }
+/// Whether models that this hour shows are still being read: drawn now, the map would stand without them for some pictures.
+pub fn LiveMap.lacks_models(own: LiveMap) -> bool { !own.is_refused(.Models) && (own.view_[0].asks() is .Some(_) || std.slice.any(own.under_way, { held => held.asked == .Models })) }
 /// The parts that have arrived and that the view has no passes for. What the card refused is said in words, and nobody waits for it.
 fn LiveMap.without_passes(own: LiveMap, world: map.world.World, shape: map.view.ViewShape) -> Vec<map.world.Step> { if own.is_refused(.Passes) { [] } else { own.view_[0].lacks(world, shape) } }
 /// Whether the hour is drawn with all that the Rust app waits for before it shows its map (`complete_first_picture`): the parts of `first` with their passes, and targets to draw into. All others
