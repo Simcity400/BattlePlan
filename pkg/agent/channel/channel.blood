@@ -82,11 +82,22 @@ priv fn remaining_ms(deadline: u64) -> u32 needs { std.sys.Clock } fails { ReadE
     if now >= deadline { fail .TimedOut }
     std.num.clamp((deadline - now - 1) / 1_000_000 + 1, 1, 0x7fff_ffff).to_u32()
 }
+/// A native wait can expire before the clock reaches the frame's deadline.
+/// Wait again for only the time left, keeping any bytes already received.
+priv fn Stream.read_before(mut stream: Stream, most: u64, check_stopped: bool, stop_event: Option<u64>, evict_event: Option<u64>, deadline: u64) -> Vec<u8> needs { System, std.sys.Net, std.sys.Clock } fails { ReadEnd } {
+    loop {
+        let ms = remaining_ms(deadline)?
+        match (try stream.read_part(most, check_stopped, stop_event, evict_event, .Some(ms))) {
+            .Ok(bytes) => return bytes
+            .Err(.TimedOut) => continue
+            .Err(how) => fail how
+        }
+    }
+}
 priv fn Stream.read_until_deadline(mut stream: Stream, mut into: Vec<u8>, length: u64, check_stopped: bool, stop_event: Option<u64>, evict_event: Option<u64>, deadline: u64) needs { System, std.sys.Net, std.sys.Clock } fails { ReadEnd } {
     let left = length
     while left > 0 {
-        let ms = remaining_ms(deadline)?
-        let came = stream.read_part(left, check_stopped, stop_event, evict_event, .Some(ms))?
+        let came = stream.read_before(left, check_stopped, stop_event, evict_event, deadline)?
         into.append_copy(came)
         left -= came.len()
     }
@@ -169,12 +180,13 @@ pub fn read_frame_within(mut stream: Stream, within: u64) -> Option<std.json.Val
     read_frame_deadline(mut stream, true, deadline) catch { how => fail broken_of(how) }
 }
 /// Waits for the first chunk (1..=4 bytes) of a frame while idle, watching both `stream`'s stopper and `evict`.
-fn read_frame_start(mut stream: Stream, idle_within: Option<u64>, evict: Option<view Stopper>) -> Vec<u8> needs { System, std.sys.Net } fails { ReadEnd } {
+fn read_frame_start(mut stream: Stream, idle_within: Option<u64>, evict: Option<view Stopper>) -> Vec<u8> needs { System, std.sys.Net, std.sys.Clock } fails { ReadEnd } {
     let evict_event: Option<u64> = if evict is .Some(evict) { .Some(evict.event()) } else { .None }
-    let first_ms: Option<u32> = if idle_within is .Some(within) {
-        .Some(if within == 0 { 0 } else { std.num.clamp((within - 1) / 1_000_000 + 1, 1, 0x7fff_ffff).to_u32() })
-    } else { .None }
-    stream.read_part(4, true, stream.event(), evict_event, first_ms)?
+    match idle_within {
+        .None => stream.read_part(4, true, stream.event(), evict_event, .None)?
+        .Some(0) => stream.read_part(4, true, stream.event(), evict_event, .Some(0))?
+        .Some(within) => stream.read_before(4, true, stream.event(), evict_event, std.sys.Clock.now().saturating_add(within))?
+    }
 }
 /// The first read may have yielded only part of the length. Header and body
 /// share a deadline, including the time spent claiming a place at the host.
