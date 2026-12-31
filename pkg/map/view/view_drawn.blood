@@ -225,7 +225,7 @@ priv fn ColourNews.tell(mut news: ColourNews, parts: map.world.Parts, mut passes
 }
 
 /// Works out and writes what the ground is drawn with. Whether commands that were finished ahead no longer fit.
-priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, painting: map.modes.Painting, hour: HourShown, stripes: map.modes.Stripes, rail_alpha: f32, mut news: ColourNews, mut passes: PassSet, mut constants: map.base.Constants, mut writes: map.base.Writes, card: wgpu.Card, mut laps: sys.marks.Laps) -> bool needs { ViewWork } fails { wgpu.CardFault } {
+priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, painting: map.modes.Painting, hour: HourShown, stripes: map.modes.Stripes, rail_alpha: f32, scene: [u32; 2], mut news: ColourNews, mut passes: PassSet, mut constants: map.base.Constants, mut writes: map.base.Writes, card: wgpu.Card, mut laps: sys.marks.Laps) -> bool needs { ViewWork } fails { wgpu.CardFault } {
     let graphics = now.shows.graphics
     let changed = false
     let seen = map.ground.Seen { camera: sight.camera, size: sight.size, copies: sight.copies, shadows: now.shadows }
@@ -240,7 +240,7 @@ priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, painting:
     news.tell(given.world.parts, mut passes)
     laps.lap(.Colours)
     if !given.world.parts.ground.is_empty() {
-        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief: given.world.parts.relief[0], heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient, has_water: graphics.water, plays_fast: now.plays_fast }
+        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief: given.world.parts.relief[0], heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient, has_water: graphics.water, plays_fast: now.plays_fast, scene }
         for own in mut passes.ground {
             if own.prepare(ground, card, mut constants, mut writes)? { changed = true }
             if passes.snow.is_empty() || given.world.parts.snow.is_empty() { continue }
@@ -305,7 +305,8 @@ priv fn View.prepare_ground(mut view_: View, seen: SeenHour, given: MapGiven, ca
     let mode = view_.own.asked[0].mode.clone()
     let painting = painting_of(seen.slot, view_.hour, mode, now.shows.has_gradient)
     if view_.passes.hand_colours() { view_.drop_ahead() }
-    let changed = prepare_ground(given, now, seen.sight[0], painting, view_.hour, view_.hour.laid(mode), now.rail_alpha, mut view_.colour_news, mut view_.passes, mut view_.constants, mut view_.writes, card, mut view_.laps)?
+    let scene = view_.targets[0].picture(.Scene).size
+    let changed = prepare_ground(given, now, seen.sight[0], painting, view_.hour, view_.hour.laid(mode), now.rail_alpha, [scene.width, scene.height], mut view_.colour_news, mut view_.passes, mut view_.constants, mut view_.writes, card, mut view_.laps)?
     if changed { view_.drop_ahead() }
 }
 
@@ -358,7 +359,10 @@ priv fn View.find_land(mut view_: View, sight: Sight, now: PictureNow, parts: ma
     key.colour_pieces = view_.passes.ground[0].colour_pieces()
     if !is_moving { key.lies_over = view_.passes.ground[0].lies_over().to_bits() }
     if key.land == .Drawn {
-        if is_moving && view_.passes.ground[0].has_colours() { key.land = .LookedUp }
+        if is_moving && view_.passes.ground[0].has_colours() { key.land = .LookedUp } else if view_.passes.ground[0].has_rested().0 {
+            key.land = .Rested
+            key.shades_rest = view_.passes.ground[0].has_rested().1
+        }
         return
     }
     // A card without room for it draws the land as ever.
@@ -388,7 +392,7 @@ priv fn View.find_land(mut view_: View, sight: Sight, now: PictureNow, parts: ma
 pub fn View.pause_colours(mut view_: View, pauses: bool) { for own in mut view_.passes.ground { own.pause_colours(pauses) } }
 /// How the land of the last picture was drawn, and what lies there of its colours. For measures.
 pub fn View.colours_told(view_: View) -> str {
-    let land = match view_.key.ground.land { .Drawn => "drawn", .Renewed => "renewed", .Kept => "kept", .Mended => "mended", .LookedUp => "looked up" }
+    let land = match view_.key.ground.land { .Drawn => "drawn", .Renewed => "renewed", .Kept => "kept", .Mended => "mended", .LookedUp => "looked up", .Rested => "rested" }
     if view_.passes.ground.is_empty() { land.clone() } else { "$land: ${view_.passes.ground[0].colours_told()}" }
 }
 /// Writes the first half of a far picture down and sends it.

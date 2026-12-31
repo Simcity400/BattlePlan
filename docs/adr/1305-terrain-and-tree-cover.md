@@ -62,9 +62,13 @@ No picture may cost more than one that draws the land as ever. While the camera 
 
 The layer is the largest picture a view has: 120 MB of the card at 1920 by 1080, 202 at 2560 by 1440 and 440 at 3840 by 2160. It is made only once a camera has moved above the fog, and goes when nobody could use it for 300 pictures. A card without room for it, or that allows no picture so large, draws the land as ever.
 
+**Near the ground, where fog and shadow lie on the land, a camera that stands keeps the land without them.** The fog of war drifts in every picture, a pause too, so land there was shaded whole although neither the camera nor the ground had moved. What fog and shadow don't touch is now kept by the picture's pixels: the ground in full light, and what the sun gives to it, of which a shadow takes its part away. Each picture puts the two together, and the rest of the game's own shader, with the fog of war and the night, runs over that as it stands in the file.
+
+The two layers have the shader's full precision, 32 bits a number. In halves every pixel was rounded twice, and one in two million came out two steps of 255 off. In full precision a few in two million are one step off, and in one of 344 pictures a single one was more. They take 66 MB of the card at 1920 by 1080, are made once nothing has changed for eight pictures, and go when nobody could use them for 300. Several samples a pixel, the detailed shaders, any other shader file and a card without room draw the land as ever.
+
 These were tried and not taken:
 
-- **Two layers, with what the sun adds apart, so that shadow and fog can lie on them near the ground.** It saves as much there, but at rest the fog drifts in every picture, so those colours would have to stay, and one pixel in two million is then off by two steps of 255.
+- **Two layers by place, with what the sun adds apart, so that shadow and fog can lie on them while the camera moves near the ground.** It saves as much there, but the layers have to be fine enough neither to flicker nor to soften, and two of them would take some 250 MB. Open.
 - **Two layers coloured for two heights, blended while the camera zooms.** The fill of a border is a front that runs through the province with the height. Halfway between two heights a factor of two apart it was up to 80 of 255 off.
 - **Earth and slope alone, with borders, snow and mud added for every pixel.** The game's sums for those cost more than the lookup saves.
 
