@@ -48,7 +48,7 @@ pub fn LandPartHit.authored(hit: LandPartHit, interface: map.gui.files.Interface
 ///
 /// ```
 /// let counters = stacks.hits.counters()
-/// for at in 0..counters.len() { if counters[at].unit.contains(point) { found = .Some(at) } }          // the last one lies on top
+/// for at in 0..counters.len() { if stacks.hits.contains(at, point) { found = .Some(at) } }          // the last one lies on top
 /// ```
 pub struct LandHits {
     /// Behind the first `count` lie counters of earlier pictures, whose rooms are used again.
@@ -66,10 +66,22 @@ pub fn LandHits.nothing() -> LandHits { LandHits { held: [], count: 0, parts: []
 
 /// Which parts a counter has. `lead` is its first unit, `version` another number whenever they are others, `corner` the whole pixel where its window begins, `plate` where that takes the pointer, from the beginning of the window.
 @derive(Copy)
-struct PartRun { lead: map.base.Unit, version: u64, corner: [f32; 2], plate: Option<[f32; 4]>, first: u32, count: u32 }
+struct PartRun {
+    lead: map.base.Unit, version: u64, corner: [f32; 2], plate: Option<[f32; 4]>, first: u32, count: u32
+    /// Left, top, right and bottom from the corner. Skip the individual parts of distant counters.
+    bounds: [f32; 4] = [0.0f32; 4]
+}
 
 /// In the order of drawing: of two that lie equally high the later one counts.
 pub fn LandHits.counters(hits: LandHits) -> [LandHit] from { hits } { hits.held[0..hits.count] }
+/// A counter and the parts that stand outside its window.
+pub fn LandHits.contains(hits: LandHits, counter: u64, point: [f32; 2]) -> bool {
+    if hits.held[counter].unit.contains(point) { return true }
+    let run = hits.runs[counter]
+    if point[0] < run.corner[0] + run.bounds[0] || point[0] > run.corner[0] + run.bounds[2] { return false }
+    if point[1] < run.corner[1] + run.bounds[1] || point[1] > run.corner[1] + run.bounds[3] { return false }
+    hits.part_at(counter.to_u32(), point) is .Some(_)
+}
 /// The part of a counter under a point, the one that was added last. Its rectangle is that of the picture.
 pub fn LandHits.part_at(hits: LandHits, counter: u32, point: [f32; 2]) -> Option<LandPartHit> {
     let run = hits.runs[counter.to_u64()]
@@ -131,5 +143,8 @@ fn LandHits.add_member(mut hits: LandHits, unit: u64) { hits.held[hits.count - 1
 /// A part of the counter that was added last, from its corner.
 fn LandHits.add_part(mut hits: LandHits, control: LandControl, rect: [f32; 4], spot: map.gui.files.Spot) {
     hits.parts.push(LandPartHit { control, rect, spot })
-    hits.runs[hits.runs.len() - 1].count += 1
+    let at = hits.runs.len() - 1
+    let before = hits.runs[at].bounds
+    hits.runs[at].bounds = [before[0].min(rect[0]), before[1].min(rect[1]), before[2].max(rect[0] + rect[2]), before[3].max(rect[1] + rect[3])]
+    hits.runs[at].count += 1
 }

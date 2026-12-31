@@ -43,11 +43,9 @@ priv fn sites_cleared(call: collector.core.Call) -> bool needs { collector.core.
 priv fn resources_changed(call: collector.core.Call) -> bool needs { collector.core.Noted } { collector.observe.changes.touch_row(RESOURCE_COUNTRIES, collector.observe.changes.number_of(call.taken(0))); true }
 
 /// Once a day the game sets the room of every air base for every country, some ten thousand times, and nearly always to what it was. What it was lies too deep for a note: behind the country's
-/// place in the game's list. So each call counts as a change. At midnight, when it goes over all bases, it leaves this hook out, and the bases and the sites of all countries are read again (`set_country_pool_capacity_daily`).
-pub fn set_country_pool_capacity_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } {
-    collector.observe.changes.air_bases.touch_known(call.taken(1))
-    site_changed(call)
-}
+/// place in the game's list. So each call counts as a change. At midnight, when it goes over all bases, it leaves this hook out, and the sites of all countries are read again (`set_country_pool_capacity_daily`).
+/// This is for `RaidAirSites`, which has the room of each site and hears of it here alone. The bases themselves compare it with their fuel in every hour (`air/bases`), so they aren't told.
+pub fn set_country_pool_capacity_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { site_changed(call) }
 
 pub fn refresh_resource_modifier_gates_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { state_changed(call.taken(0), true); collector.observe.changes.occupation.state_changed(call.arguments[0]); true }
 pub fn add_building_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { any_state_changed(call.taken(0)) }

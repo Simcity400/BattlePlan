@@ -115,8 +115,8 @@ pub struct ResourceWords {
 pub const RESOURCE_WORD_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .LexicalTokens, columns: "literal" }]
 const RESOURCE_WORD_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(RESOURCE_WORD_READS)
 
-/// Needs `RESOURCE_WORD_READS`. The frame is one of the run.
-pub fn ResourceWords.read(frame: record.derive.Frame, run: u32, types: content.names.buildings.Buildings) -> ResourceWords fails { record.Invalid } {
+/// Needs `RESOURCE_WORD_READS`. The frame is one of the run. `doubted`: the buildings that may give something else in the campaign, also those that no file has today.
+pub fn ResourceWords.read(frame: record.derive.Frame, run: u32, types: content.names.buildings.Buildings, doubted: content.layers.reach.Catalogue) -> ResourceWords fails { record.Invalid } {
     frame.check_reads(RESOURCE_WORD_NEEDS)?
     // There are some seventy thousand words. Only those that a building asks for are looked at closely.
     let wanted: Map<Vec<u8>, Option<Result<u32, str>>> = Map.new()
@@ -124,6 +124,9 @@ pub fn ResourceWords.read(frame: record.derive.Frame, run: u32, types: content.n
         wanted.insert(content.parser.lower(std.bytes.of_str(name)), .None)
         if types.types.get_view(name) is .Some(building) { for own in building.local_resources { wanted.insert(content.parser.lower(own.0), .None) } }
     }
+    if (try doubted.miss()) is .Err(refused) { fail record.Invalid { why: refused.why.clone() } }
+    let others = doubted.keys()
+    for own in others { let name = content.parser.lower(std.bytes.of_str(own.0)); if !wanted.contains(name) { wanted.insert(name, .None) } }
     let may_be: Vec<bool> = Vec.filled(SHAPES, false)
     wanted.for_each { name, _ => may_be[shape(name)] = true }
     frame.each_text(.LexicalTokens, "literal") { key, literal =>
@@ -141,7 +144,14 @@ pub fn ResourceWords.read(frame: record.derive.Frame, run: u32, types: content.n
             .Err(why) => fail record.Invalid { why: why.clone() }
         }
     }
-    ResourceWords { run, grants }
+    let told: Result<std.BTreeMap<u32, Result<Vec<(u32, i64)>, str>>, record.Invalid> = match move grants {
+        .Ok(lists) => {
+            for (name, why) in others { if wanted.get_cloned(content.parser.lower(std.bytes.of_str(name))) is .Some(.Some(.Ok(token))) { lists.insert(token, .Err("what $name gives is withheld: $why")) } }
+            .Ok(lists)
+        }
+        .Err(refused) => .Err(refused)
+    }
+    ResourceWords { run, grants: told }
 }
 
 /// A number out of a word's length and its first and last letter, whatever their size: most words are told apart by it.

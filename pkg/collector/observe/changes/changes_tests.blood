@@ -110,7 +110,7 @@ test "the notes take their words from where the game's objects have them" {
         ([.AddBuildingResourceModifier, .ClearCountryResources], [(0, engine.parts.CountryResources.OWNER.offset, 4)])
         ([.ConstructStrategicAir, .TransferAirBase], [(1, 0, 4)])
         ([.AppendAirSite, .AppendMissileSite, .RefreshAirBaseAccess, .WithdrawAirSite, .WithdrawMissileSite, .ClearAirSites, .ClearMissileSites, .DestroyStrategicAir], [(0, engine.world.StrategicAir.COUNTRY.offset, 4)])
-        ([.SetCountryPoolCapacity], [(2, 0, 4), (0, engine.parts.AirBase.HANDLE.offset, 8)])
+        ([.SetCountryPoolCapacity], [(2, 0, 4)])
         ([.AddProvinceStrategicLocation], [(0, engine.world.Province.STATE.offset, 8), (collector.core.WORD, engine.world.State.ID.offset, 4)])
         ([.RecomputeOpinion], [(0, engine.country.RelationStatus.OPINION.offset, 4)])
         ([.AirRelation, .AttacheRelation, .BoostPartyRelation, .SubjectRelation, .DockingRelation, .EmbargoRelation, .EquipmentPurchaseRelation, .GuaranteeRelation, .ImproveRelation, .LendLeaseRelation, .LicenceRelation, .MarketAccessRelation, .MilitaryAccessRelation, .BlockadeRelation, .NonAggressionRelation], [(0, engine.country.RelationStatus.DIPLOMACY_STATUS.offset, 8)])

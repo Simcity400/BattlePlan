@@ -161,13 +161,19 @@ fn has_supply_buildings(desk: map.windows.land_combat.host.Desk, state: u32) -> 
     map.cards.told(try desk.frame.check_complete(.ProvinceBuildings))?
     let types: view content.names.buildings.Buildings = buildings_of(desk.world)?
     let .Some(own) = desk.world.basis().states.get(state) else { fail map.cards.refused("state $state has no provinces in the content") }
+    // One that is surely a hub settles it. Else a building that may be one leaves it open.
+    let open: Option<content.Refused> = .None
     for id in own.provinces {
         for row in located(desk.frame, .ProvinceBuildings, id)? {
             if row.level <= 0 { continue }
             let name = std.text.ascii_lower_str(map.cards.token_word(desk.frame, row.building_type)?)
-            if name == RAILWAY || (types.types.get_view(name) is .Some(kind) && kind.supply_node) { return true }
+            if name == RAILWAY { return true }
+            if (try desk.world.basis().building_rules.key(name)) is .Err(refusal) { open = .Some(refusal); continue }
+            let .Some(kind) = types.types.get_view(name) else { open = .Some(map.cards.refused("building type $name has no declaration")); continue }
+            if kind.supply_node { return true }
         }
     }
+    if open is .Some(refusal) { fail refusal.clone() }
     false
 }
 priv fn standing_in(frame: record.derive.Frame, table: record.tables.Table, location: u32) -> Standing fails { content.Refused } {
@@ -205,6 +211,7 @@ fn state_energy(desk: map.windows.land_combat.host.Desk, state: record.tables.do
         // Of two rows with one name the later counts.
         if place + 1 < order.len() && standing.names[order[place + 1]] == standing.names[at] { continue }
         let (name, row) = (standing.names[at].clone(), standing.rows[at])
+        desk.world.basis().building_rules.key(name)?
         let .Some(kind) = kind_of(types, name) else { fail map.cards.refused("building type $name has no declaration") }
         if kind.infrastructure { infrastructure = row.healthy_level.to_i64() }
         if !row.active { continue }
@@ -291,6 +298,18 @@ priv fn Yard.kind(yard: Yard, name: str) -> view content.names.buildings.Buildin
     if yard.types.repeated_types.contains(name) { fail map.cards.refused("building type $name is declared more than once with differing fields") }
     let .Some(kind) = yard.types.types.get_view(name) else { fail map.cards.refused("building type $name has no declaration") }
     kind
+}
+
+/// Why nobody knows whether a kind that has no row here belongs here: another file says today what it is. The level of one that has a row is the recording's all the same.
+priv fn Yard.is_unplaced(yard: Yard, name: str, row: Option<record.tables.domains.economy.BuildingRow>) -> Option<str> {
+    if row is .Some(_) { return .None }
+    if (try yard.facts.desk.world.basis().building_rules.key(name)) is .Err(refusal) { .Some(refusal.why) } else { .None }
+}
+/// Says which buildings stand here that no file describes any more.
+priv fn Yard.tell_undescribed(yard: Yard, mut out: map.windows.land_combat.host.Bindings, standing: Standing) {
+    for at in 0..standing.names.len() {
+        if standing.rows[at].level > 0 && kind_of(yard.types, standing.names[at]) is .None { out.refuse("state view building ${standing.names[at]}: it stands here at level ${standing.rows[at].level}, and no file describes it today") }
+    }
 }
 
 priv fn Facts.yard(facts: Facts) -> Yard from { facts } fails { content.Refused } {
@@ -441,8 +460,13 @@ priv fn Yard.state_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindin
             continue
         }
         if kind.shares_slots || yard.is_hidden(kind)? { continue }
+        if yard.is_unplaced(kind.name, standing.of(kind.name)) is .Some(why) {
+            out.refuse("state view building ${kind.name}: $why")
+            continue
+        }
         rows.push(yard.building_row(mut out, kind, standing.of(kind.name)))
     }
+    yard.tell_undescribed(mut out, standing)
     if track is .Some(icon) { rows.push(yard.railway_row(mut out, icon, damage)) }
     rows
 }
@@ -513,6 +537,7 @@ priv struct SlotSight { sees: bool, enabled: bool, sees_status: view Result<bool
 priv fn Yard.bind_shared(yard: Yard, mut out: map.windows.land_combat.host.Bindings, state: Result<Standing, content.Refused>) fails { content.Refused } {
     let standing = read_of(state)?
     let facts = yard.facts
+    for at in 0..standing.names.len() { if standing.rows[at].level > 0 { yard.vouch_slots(standing.names[at])? } }
     let most = map.cards.lent(part_of(facts.desk.world)?.shared_slots)?.to_owned()
     let unlocked = shared_slots(building_inputs(facts.desk, facts.state.id)?, facts.state.owner, most)?
     let shared: Vec<view content.names.buildings.BuildingType> = []
@@ -520,6 +545,7 @@ priv fn Yard.bind_shared(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     let converting: Vec<i16> = []
     let ends: Vec<[i32; 4]> = []
     let queues = queue_entries(facts.state.slot_queues)?
+    if queues is .Some(own) { for queue in own.entries { if queue.occupied != 0 || queue.converting != 0 { yard.vouch_slots(map.cards.token_word(facts.frame(), queue.building_type)?)? } } }
     for name in yard.types.declaration_order {
         let kind = yard.kind(name)?
         if kind.provincial() || !kind.shares_slots || yard.is_hidden(kind)? { continue }
@@ -609,12 +635,18 @@ fn slot_levels(row: Option<record.tables.domains.economy.BuildingRow>, queues: [
     }
     held ?? (building.level, 0)
 }
+/// Whether it takes slots the kind itself says: with one in doubt that stands here or is being built nobody can count the free ones.
+priv fn Yard.vouch_slots(yard: Yard, name: str) fails { content.Refused } {
+    yard.facts.desk.world.basis().building_rules.key(name)?
+    if kind_of(yard.types, name) is .None { fail map.cards.refused("building type $name has no declaration") }
+}
 /// Older recordings can still show the slots when there is no applicable queue.
 priv fn Yard.check_queue(yard: Yard, shared: [view content.names.buildings.BuildingType]) fails { content.Refused } {
     let frame = yard.facts.frame()
     for row in map.cards.told(try frame.complete<record.tables.domains.economy.BuildingConstructionRow>())? {
         if row.target_state != yard.facts.state.id { continue }
         let name = map.cards.token_word(frame, row.building_type)?
+        yard.vouch_slots(name)?
         for kind in shared { if std.text.eq_ignore_ascii_case(kind.name, name) { fail map.cards.refused("construction of $name is queued in the state, and the levels its lines add to the slots are not recorded") } }
     }
 }
@@ -696,6 +728,10 @@ priv fn Yard.province_rows(yard: Yard, mut out: map.windows.land_combat.host.Bin
         let kind = yard.kind(name)?
         if !kind.provincial() || std.text.eq_ignore_ascii_case(kind.name, RAILWAY) || yard.is_hidden(kind)? { continue }
         let row = standing.of(kind.name)
+        if yard.is_unplaced(kind.name, row) is .Some(why) {
+            out.refuse("state view province building ${kind.name}: $why")
+            continue
+        }
         let (level, _) = levels_of(row)
         let .Some(shown) = province_site(kind, level, terrain) else {
             out.refuse("state view province building ${kind.name}: whether province ${facts.province.id} is coastal is unknown")
@@ -799,6 +835,7 @@ priv fn Yard.show_modifiers(yard: Yard, mut out: map.windows.land_combat.host.Bi
 }
 priv fn Yard.kind_of_row(yard: Yard, row: record.tables.domains.economy.BuildingRow) -> view content.names.buildings.BuildingType from { yard } fails { content.Refused } {
     let name = map.cards.token_word(yard.facts.frame(), row.building_type)?
+    yard.facts.desk.world.basis().building_rules.key(name)?
     let found = yard.types.by_token(name) catch { content.Failure { why, .. } => fail map.cards.refused(why) }
     let .Some(kind) = found else { fail map.cards.refused("building type $name has no declaration") }
     kind

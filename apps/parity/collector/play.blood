@@ -260,7 +260,6 @@ priv fn Plan.passes(mut plan: Plan, site: u64, caller: u64) -> bool needs { coll
     if here == OPINION_ROUND { plan.has_round = true }
     if here == POOL_ROUND {
         collector.observe.changes.raids.AIR_SITES.touch_every()
-        collector.observe.changes.air_bases.AIR_BASES.touch_every()
     }
     here == OPINION_ROUND || here == POOL_ROUND
 }

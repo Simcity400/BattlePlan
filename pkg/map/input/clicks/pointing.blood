@@ -123,7 +123,7 @@ priv fn MapHits.look_at_raids(hits: MapHits, mut top: Topmost, point: [f32; 2]) 
 /// Counters, and their parts that stand out of them.
 priv fn MapHits.look_at_units(hits: MapHits, mut top: Topmost, point: [f32; 2]) {
     let stacks = hits.land.counters()
-    for at in 0..stacks.len() { hits.look(mut top, .Columns, stacks[at].unit.layer, 5, at, point, .Stack(at.to_u32())) { own => stacks[at].unit.contains(own) } }
+    for at in 0..stacks.len() { hits.look(mut top, .Columns, stacks[at].unit.layer, 5, at, point, .Stack(at.to_u32())) { own => hits.land.contains(at, own) } }
     let sea: view map.counters.naval.SeaHits = hits.sea
     for at in 0..sea.flotillas.len() {
         let pass: u8 = if sea.flotillas[at].unit.port { 1 } else { 5 }

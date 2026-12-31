@@ -363,7 +363,7 @@ pkg/map/view/coming.blood Coming.ready View.awaits_options: the layers get Stand
 pkg/map/view/held.blood look_at: Held.read_past checks the file and the step is tried again
 pkg/map/view/hour_slot.blood HourSlot.build_waiting HourSlot.turn HourSlot.turn_later: the layers get Standing.Unreadable for the affected hour only
 pkg/map/view/beside.blood HourSlot.turn_led: hands on to HourSlot.turn and HourSlot.turn_later, where the layers get Standing.Unreadable for the affected hour only
-pkg/map/view/next_hour.blood HourSlot.turn_on HourSlot.goal_for HourSlot.look_near HourSlot.take_near HourSlot.take_next: the layers get Standing.Unreadable for the affected hour only
+pkg/map/view/next_hour.blood HourSlot.turn_on: the layers get Standing.Unreadable for the affected hour only
 pkg/map/view/next_hour.blood comes_to: false keeps the previous picture when the requested hour could not be read
 pkg/map/view/passed_hours.blood show: the layers get Standing.Unreadable for the affected hour only
 pkg/map/view/view.blood View.go View.move_figures View.take_beside View.turn_slot: the layers get Standing.Unreadable for the affected hour only

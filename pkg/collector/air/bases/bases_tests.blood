@@ -15,11 +15,14 @@ priv fn field_of(listed: [u64], fuel: [i64; 2]) -> collector.sorties.Made {
     made.object(MANAGER, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
     made.longs(MANAGER + engine.parts.StrategicAirManager.STATE_AIR_BASES.offset, LISTS, listed)
     for (i, base) in [(0u64, FIRST), (1, SECOND)] {
+        made.i64(tank_of(base) + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, ROOM)
         made.i64(tank_of(base) + engine.parts.CountryAirContainer.FUEL_DEMAND_RAW.offset, 1_000)
         made.i64(tank_of(base) + engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset, fuel[i])
     }
     made
 }
+/// How much room each country has at its base.
+priv const ROOM: i64 = 5
 priv fn tank_of(base: u64) -> u64 { TANKS + (base - FIRST) / 0x100 }
 
 /// What a thread has read of a base: one country with two wings.
@@ -29,7 +32,7 @@ priv fn base_at(place: Place, capacity: i32, no_row: Option<str>) -> Base {
     own.row = base_row(own.source, .None)
     own.no_row = no_row.clone()
     own.no_registrations = .None
-    own.registrations = [registration_row(engine.air.RegistrationRow { base: own.id(), slot: 1, capacity_raw: 5, wings_start: 0, wings_len: 2 }, [70, 71], .None)]
+    own.registrations = [registration_row(engine.air.RegistrationRow { base: own.id(), slot: 1, capacity_raw: ROOM, wings_start: 0, wings_len: 2 }, [70, 71], .None)]
     own.containers = [tank_of(place.pointer)]
     // Country 1 is at the first base and country 2 at the second.
     own.countries = [if place.pointer == FIRST { 1 } else { 2 }]
@@ -41,14 +44,16 @@ priv const UNSOUND: i32 = 77
 priv struct Hour { wanted: Vec<u64>, told: Told }
 priv bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
 /// An hour in which the threads find this capacity, or this fault, at every base that they are asked for.
-priv fn hour(mut bases: Bases, number: i32, made: collector.sorties.Made, capacity: i32, no_row: Option<str>) -> Hour needs { Playing } {
+priv fn hour(mut bases: Bases, number: i32, made: collector.sorties.Made, capacity: i32, no_row: Option<str>) -> Hour needs { Playing } { hour_with(mut bases, number, made, { place => base_at(place, capacity, no_row) }) }
+/// The same, where `found` says what the threads find at a base.
+priv fn hour_with(mut bases: Bases, number: i32, made: collector.sorties.Made, found: (Place) -> Base) -> Hour needs { Playing } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
         let at = collector.sorties.hour_of(number)
         at.look = collector.timing.Marking.look()
         let withheld = collector.memory.Withheld.nothing()
         bases.picture.compare_by_reading()
         let wanted = bases.begin(at)
-        let read: Vec<Read> = [Read { bases: [base_at(place, capacity, no_row) for place in wanted], withheld: collector.memory.Withheld.nothing() }]
+        let read: Vec<Read> = [Read { bases: [found(place) for place in wanted], withheld: collector.memory.Withheld.nothing() }]
         bases.finish(at, wanted, mut read, mut withheld)
         let told = bases.tell(at, collector.sorties.since(5))
         bases.settled()
@@ -83,6 +88,64 @@ test "a base is read when it is new or was touched, and in every hour the fuel o
         seen = hour(mut bases, 9, field_of([0, FIRST], [10, 21]), 3, .None)
         assert seen.wanted.is_empty() && seen.told.bases == .Changed { on: 8, rows: [], gone: [uint.U128.from_u64(SECOND / 16)], kept: [] }
         assert seen.told.registrations is .Changed { gone, .. } && gone == [uint.U128.from_u64(SECOND / 16).shl(32).bit_or(uint.U128.ONE)]
+        collector.observe.changes.end([watch])
+    }
+}
+test "how much room a country has at a base is told in the hour in which the game sets it, and no hook tells of it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.air_bases.AIR_BASES
+        let _ = collector.observe.changes.begin([watch])
+        let bases = Bases.new()
+        let _ = hour(mut bases, 5, field_of([FIRST, SECOND], [10, 20]), 3, .None)
+        // The day's setting, to what it was.
+        let seen = hour(mut bases, 6, field_of([FIRST, SECOND], [10, 20]), 3, .None)
+        assert seen.wanted.is_empty() && seen.told.registrations == .Same { on: 5 }
+        // And to something else, for one of the two.
+        let smaller = field_of([FIRST, SECOND], [10, 20])
+        smaller.i64(tank_of(SECOND) + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, 2)
+        seen = hour(mut bases, 7, smaller, 3, .None)
+        assert seen.wanted.is_empty() && seen.told.bases == .Same { on: 6 } && seen.told.registrations is .Changed { gone, .. } && gone.is_empty()
+        let rows = collector.sorties.rows_of(seen.told.registrations)
+        assert rows.len() == 1 && rows[0].base == SECOND / 16 && rows[0].capacity_raw == 2 && rows[0].wings == [70, 71] && rows[0].fuel_allocated_raw == .Value(.Some(20))
+        assert hour(mut bases, 8, smaller, 3, .None).told.registrations == .Same { on: 7 }
+        // To nothing, and back.
+        for (number, room) in [(9i32, 0i64), (10, ROOM)] {
+            let other = field_of([FIRST, SECOND], [10, 20])
+            other.i64(tank_of(SECOND) + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, room)
+            let next = hour(mut bases, number, other, 3, .None)
+            assert next.wanted.is_empty() && [(row.base, row.capacity_raw) for row in collector.sorties.rows_of(next.told.registrations)] == [(SECOND / 16, room)]
+        }
+        // The first base goes to the country of the second in the very hour in which the room there is another one.
+        watch.touch_also(FIRST / 16)
+        let given = field_of([FIRST, SECOND], [10, 20])
+        given.i64(tank_of(FIRST) + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, 9)
+        let handed = hour_with(mut bases, 11, given) { place =>
+            let own = base_at(place, 3, .None)
+            own.registrations[0].slot = 2
+            own.countries = [2]
+            own
+        }
+        assert handed.wanted == [FIRST] && handed.told.registrations is .Changed { gone, .. } && gone == [uint.U128.from_u64(FIRST / 16).shl(32).bit_or(uint.U128.ONE)]
+        assert [(row.base, row.slot, row.capacity_raw) for row in collector.sorties.rows_of(handed.told.registrations)] == [(FIRST / 16, 2, 9)]
+        collector.observe.changes.end([watch])
+    }
+}
+test "a base where nobody can read how much room there is refuses its registrations, and is read again in the next hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.air_bases.AIR_BASES
+        let _ = collector.observe.changes.begin([watch])
+        let bases = Bases.new()
+        // Nothing of the game is known where its planes are.
+        let far = SECOND + 0x10_0000
+        let seen = hour(mut bases, 5, field_of([FIRST, far], [10, 20]), 3, .None)
+        assert seen.told.bases is .Whole(_) && collector.sorties.why_of(seen.told.registrations) == "air base container capacity unreadable"
+        let healed = field_of([FIRST, far], [10, 20])
+        healed.i64(tank_of(far) + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, ROOM)
+        healed.i64(tank_of(far) + engine.parts.CountryAirContainer.FUEL_DEMAND_RAW.offset, 1_000)
+        healed.i64(tank_of(far) + engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset, 30)
+        seen = hour(mut bases, 6, healed, 3, .None)
+        assert seen.wanted == [far] && seen.told.bases == .Same { on: 5 } && seen.told.registrations is .Whole(rows) && rows.len() == 2
+        assert hour(mut bases, 7, healed, 3, .None).wanted.is_empty()
         collector.observe.changes.end([watch])
     }
 }

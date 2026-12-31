@@ -159,10 +159,16 @@ test "words count by their letters, and two of one spelling refuse whoever asks 
     let frame = record.derive.Frame.empty(7)
     // `Stool` looks like `Steel` until it is read whole.
     frame.put(record.derive.Held.of_rows([word(3, "mine"), word(4, "STEEL"), word(5, "Stool"), word(6, "harbour")], .Complete, .None)?)
-    let words = ResourceWords.read(frame, 1, types)?
+    let words = ResourceWords.read(frame, 1, types, content.layers.reach.Catalogue.default())?
     assert record.derive.kept(words.grants)?.get_cloned(3) == .Some(.Ok([(4, 200_000)])) && record.derive.kept(words.grants)?.len() == 1
+    // One that may give something else in the campaign, and one that no file has today: what they give is not known, and not nothing.
+    let changed: Map<str, str> = Map.new()
+    changed.insert("mine", "changed")
+    changed.insert("harbour", "changed")
+    let doubted = record.derive.kept(ResourceWords.read(frame, 1, types, content.layers.reach.Catalogue.of(.None, changed))?.grants)?
+    assert doubted.get_cloned(3) is .Some(.Err(_)) && doubted.get_cloned(6) is .Some(.Err(_)) && doubted.len() == 2
     frame.put(record.derive.Held.of_rows([word(3, "mine"), word(4, "STEEL"), word(8, "steel")], .Complete, .None)?)
-    assert ResourceWords.read(frame, 1, types)?.grants is .Err(refused) && refused.why == "steel folds to several tokens"
+    assert ResourceWords.read(frame, 1, types, content.layers.reach.Catalogue.default())?.grants is .Err(refused) && refused.why == "steel folds to several tokens"
 }
 
 test "words that were kept from another run are refused" {
@@ -217,7 +223,7 @@ priv fn state_amount_fixture() -> (record.derive.Frame, ResourceContent, Resourc
     frame.put(record.derive.Held.of_rows_in(.StateBuildings, [state_building_row(5, 200, 2)?], .Complete, .None)?)
     frame.put(record.derive.Held.of_rows([record.tables.domains.economy.CountryBuildingResourceRow { country: 10, ordinal: 1, entry: 0, building: 200, count: 1, resource: 100, amount: 50_000 }], .Complete, .None)?)
     frame.put(record.derive.Held.of_rows([record.tables.domains.politics.SliceReadRow { table: record.tables.Table.StateResourceInputs.id().to_u32(), owner: 5, sample_hour: 7 }], .Complete, .None)?)
-    let words = ResourceWords.read(frame, 1, types)?
+    let words = ResourceWords.read(frame, 1, types, content.layers.reach.Catalogue.default())?
     (frame, content_, words)
 }
 
