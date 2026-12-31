@@ -189,6 +189,44 @@ test "a moment keeps its name when the whole feed takes the place of its end, al
     }
 }
 
+test "a page of one country's moments is counted anew whenever the whole feed, a part of it or another part answers" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        let (through, never) = (FIRST + HOURS - 1, record.write.Stop.new())
+        // In the parts only the first hours have any, so their rows are fewer and stand elsewhere.
+        for (path, quiet) in [("whole", 30), ("part", HOURS - 60), ("other", HOURS - 120)] { write_wars_in(path, [(FIRST, through, quiet)])? }
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("whole", .Today, mut unpacker)?
+        defer on.close()
+        let line = record.hour.Line { id: 7, branch: record.hour.Branch { id: 7, tip: 0 }, joins: [], gaps: [], live: false, stretches: [record.hour.Stretch { run: 0, first: FIRST, last: through, read_from: FIRST, began: FIRST }] }
+        let kept = record.hour.Kept.nothing()
+        let sources: Vec<Vec<Found>> = [[find(on, on.runs[0], [.FeedMoments], never, mut unpacker)?.found.clone()]]
+        for (number, path) in [(1u64, "part"), (2u64, "other")] {
+            let few = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer few.close()
+            let own = Found.nothing(0)
+            own.parts.push(PartHeld { number, ..PartHeld.new(Dataset.FeedMoments.findings(), 7, .Slots([1]), [find(few, few.runs[0], [.FeedMoments], never, mut unpacker)?.found.clone()], [], [(Dataset.FeedMoments, 0, 0)], []) })
+            sources.push([own])
+        }
+        let asked = moments_asked(40)
+        asked.pages[0].ask.filter = .Some(facts.kit.Filter.of_countries(7, [1]))
+        let (kept_on, totals): (Answers, Vec<u64>) = (Answers.nothing(), [0, 0, 0])
+        let hour = through
+        for source in [0u64, 1, 0, 2, 1, 2, 0] {
+            hour -= 1
+            let found: [Found] = sources[source].view_of()
+            let anew = Answers.nothing()
+            pages(on, kept, found, line, [], asked.pages, hour, mut kept_on)?
+            pages(on, kept, found, line, [], asked.pages, hour, mut anew)?
+            assert anew.pages[0].page.rows.len() == 40 && kept_on.pages[0].page.shows_the_same(anew.pages[0].page)
+            let rows: Vec<u32> = [row.to_u32() for row in 0..anew.pages[0].page.answer.keys.len()]
+            assert page_names(on, kept, found, mut kept_on, 0, rows)?.texts == page_names(on, kept, found, mut anew, 0, rows)?.texts
+            totals[source] = anew.pages[0].page.total
+        }
+        assert totals[1] < totals[2] && totals[2] < totals[0]
+    }
+}
+
 test "the feed names its rows only where words are looked for or sorted by" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         write_wars("r")?
