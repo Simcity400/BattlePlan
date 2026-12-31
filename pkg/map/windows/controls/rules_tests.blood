@@ -317,6 +317,29 @@ test "the nearest to the beginning comes first" {
     assert (try found_in(names, towns, "\u{e9}", .Err("lost"))) is .Err(_)
     assert place_of("abcabd", "abd") == .Some(3) && place_of("ab", "abc") is .None && place_of("ab", "") == .Some(0)
 }
+test "search and Home use only the capital and results of the displayed run, hour and viewer" {
+    let box = FindBox.new()
+    box.toggle(1.0)
+    box.field.insert("ger", 1.0)
+    for hour in 10i32..20 {
+        let at = record.file.RunHour { run: 1, hour }
+        let capital = hour.to_u32()
+        box.take_index(SearchIndex {
+            at, viewer: 3, held: record.hour.Held.at(hour), entries: [entry("Germany", "GER", .Country(.Some(capital)))], capital: .Some(capital), letters: letters(), refused: std.BTreeMap.new(), error: .None
+        })
+        box.search()
+        box.follow_hour(.Some((at, 3)))
+        assert box.results.len() == 1 && box.results[0].target == .Country(.Some(capital))
+        box.press(.Home)
+        assert box.pending == .Some(.State(capital))
+        box.pending = .None
+        let next = if hour == 10 { (at, 4u32) } else if hour == 11 { (record.file.RunHour { run: 2, ..at }, 3u32) } else { (record.file.RunHour { hour: hour + 1, ..at }, 3u32) }
+        box.follow_hour(.Some(next))
+        box.press(.Home)
+        box.press(.Result(0))
+        assert box.is_open && box.results.is_empty() && box.pending is .None && box.field.text == "ger"
+    }
+}
 test "a click on a result sends the camera and closes the search" {
     let at = record.file.RunHour { run: 1, hour: 10 }
     let index = SearchIndex {

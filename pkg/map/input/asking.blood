@@ -62,6 +62,8 @@ fn LiveMap.show_input(mut own: LiveMap, shown: Option<Shown>) {
         own.figures = FiguresUnder {}
         for window in mut own.over[0].windows { window.resized() }
     }
+    let names: Option<(record.file.RunHour, u32)> = if goes_on && shown is .Some(now) && now.viewer is .Some(viewer) { .Some((now.at, viewer)) } else { .None }
+    own.over[0].controls.follow_names(names)
     own.shown = shown
     if own.clicked is .Some(held) && held.place is .Some(_) && own.question() is .Some(now) { own.clicked = .Some(HeldClick { ask: held.ask.clone(), place: held.place, question: now }) }
 }
@@ -343,6 +345,14 @@ pub fn LiveMap.window_again(mut own: LiveMap, given: map.view.MapGiven, source: 
     if !awaited { return .None }
     own.ask_for_window(given, source, ask)
 }
+/// A late ordinary read cannot replace a newer index or give Home an old capital.
+fn LiveMap.offer_names(mut own: LiveMap, move index: map.windows.controls.SearchIndex) {
+    let .Some(shown) = own.shown else { return }
+    let .Some(viewer) = shown.viewer else { return }
+    if index.hours().covers(shown.at, viewer) && own.over[0].controls.wants_names(shown.at, viewer) {
+        own.over[0].controls.offer_names(move index)
+    }
+}
 fn LiveMap.ask_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
     if own.card.wanted.is_empty() || own.is_asked(.Card) { return .None }
     let found = own.seen(source)
@@ -574,7 +584,7 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
             let slot = window_of(made.ask.selection)
             own.over[0].windows[slot].offer(move made)
         } else { own.designs = made.designs.clone() }
-        .Names(index) => own.over[0].controls.offer_names(move index)
+        .Names(index) => own.offer_names(move index)
         // Somebody wanted the lane: it is written another time.
         .Ahead(is_whole) => if !is_whole { own.ahead_with = .None }
         .NextHour(next) => for one in move next { own.view_[0].next.receive(move one) }

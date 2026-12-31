@@ -223,8 +223,18 @@ fn FindBox.key(mut own: FindBox, chord: KeyChord) -> bool {
 fn FindBox.wants(own: FindBox, at: record.file.RunHour, viewer: u32) -> bool {
     if !own.is_open { return false }
     if own.index.is_empty() { return true }
-    let held: view SearchIndex = own.index[0]
-    held.viewer != viewer || held.at.run != at.run || !held.held.holds(at.hour)
+    !own.index[0].hours().covers(at, viewer)
+}
+/// The query and focus stay put. Nothing can send Home or a result to an old destination.
+fn FindBox.follow_hour(mut own: FindBox, now: Option<(record.file.RunHour, u32)>) {
+    if own.index.is_empty() { return }
+    if now is .Some(shown) && own.index[0].hours().covers(shown.0, shown.1) { return }
+    own.index.clear()
+    own.towns.clear()
+    own.town_state = .None
+    own.searched = .None
+    own.refused = std.BTreeMap.new()
+    if !own.results.is_empty() { own.take_results([]) }
 }
 fn FindBox.take_index(mut own: FindBox, move index: SearchIndex) {
     own.index = [move index]
@@ -233,15 +243,15 @@ fn FindBox.take_index(mut own: FindBox, move index: SearchIndex) {
     own.stamp = own.stamp + 1
 }
 /// Brings the towns to the hour on the screen.
-priv fn FindBox.follow_towns(mut own: FindBox, given: ControlsGiven) {
+priv fn FindBox.follow_towns(mut own: FindBox, world: map.world.World, towns: SearchTowns) {
     if own.index.is_empty() { return }
-    let state = match given.towns { .Laid(labels) => TownState.Laid(labels.version), .Loading => TownState.Loading, .NotDrawn => TownState.NotDrawn }
+    let state = match towns { .Laid(labels) => TownState.Laid(labels.version), .Loading => TownState.Loading, .NotDrawn => TownState.NotDrawn }
     if own.town_state == .Some(state) { return }
     own.town_state = .Some(state)
     own.stamp = own.stamp + 1
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    match given.towns {
-        .Laid(labels) => own.towns = town_entries(given.world, labels, own.index[0].letters, mut refused)
+    match towns {
+        .Laid(labels) => own.towns = town_entries(world, labels, own.index[0].letters, mut refused)
         .Loading => {
             own.towns = []
             refused.insert(TOWNS_LOADING.clone(), 1)
@@ -283,7 +293,7 @@ fn FindBox.search(mut own: FindBox) {
 }
 
 /// Lays it out and answers the pointer. `is_mine` says of a point whether no list of modes lies over it. True when something has to be painted anew.
-fn FindBox.present(mut own: FindBox, given: ControlsGiven, now: map.windows.land_combat.host.WindowPicture, is_mine: ([f32; 2]) -> bool, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+fn FindBox.present(mut own: FindBox, world: map.world.World, towns: SearchTowns, now: map.windows.land_combat.host.WindowPicture, is_mine: ([f32; 2]) -> bool, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
     if !own.is_open {
         let was_there = !own.placed.is_empty()
         own.placed = []
@@ -291,7 +301,7 @@ fn FindBox.present(mut own: FindBox, given: ControlsGiven, now: map.windows.land
         own.results_rect = .None
         return was_there
     }
-    own.follow_towns(given)
+    own.follow_towns(world, towns)
     own.search()
     let view_ = whole(now.extent)
     if own.board.is_empty() {
@@ -311,7 +321,7 @@ fn FindBox.present(mut own: FindBox, given: ControlsGiven, now: map.windows.land
     let place: Option<[i32; 2]> = .None
     if input is .Some(pointer) && pointer.place is .Some(at) { place = .Some(pixel(at.at)) }
     let is_moved = own.drag(place, view_)
-    own.write(given.world.basis().texts, now.time)
+    own.write(world.basis().texts, now.time)
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let is_fresh = own.board[0].show(now, input, mut own.values, own.rows, mut walk, mut refused) || is_moved || own.placed.is_empty() || own.is_due
     own.is_due = false
