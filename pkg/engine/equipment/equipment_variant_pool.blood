@@ -120,18 +120,21 @@ priv fn division_items(division: DivisionSource) -> engine.memory.List needs { e
     EquipmentVariantPool.entries(need(plus(division.pointer, engine.army.Army.EQUIPMENT_POOL.offset), "division equipment pool address overflow")?)?
 }
 
-priv const ENTRY_SHAPE: engine.memory.Shape<EquipmentEntry> = engine.memory.Shape.new([EquipmentEntry.VARIANT.part(), EquipmentEntry.AMOUNT.part()])
+priv const ENTRY_VARIANT: engine.memory.Shape<EquipmentEntry> = engine.memory.Shape.new([EquipmentEntry.VARIANT.part()])
+priv const ENTRY_AMOUNT: engine.memory.Shape<EquipmentEntry> = engine.memory.Shape.new([EquipmentEntry.AMOUNT.part()])
 
-/// The entries and then the heads of their designs are copied 64 at a time.
+/// The entries and then the heads of their designs are copied 64 at a time. How much there is of each leads nowhere.
 priv fn push_division(division: DivisionSource, items: engine.memory.List, mut output: Vec<DivisionRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let first: u32 = 0
     while first < items.count {
         let count = std.num.min(items.count - first, 64)
-        let entries = engine.memory.gather([items.element(first + i, EquipmentEntry.STRIDE) ?? 0 for i in 0..count], ENTRY_SHAPE)
+        let places: Vec<u64> = [items.element(first + i, EquipmentEntry.STRIDE) ?? 0 for i in 0..count]
+        let entries = engine.memory.gather(places.clone(), ENTRY_VARIANT)
+        let amounts = engine.memory.numbers { => engine.memory.gather(places.clone(), ENTRY_AMOUNT) }
         let heads = engine.memory.gather([entries.get(i, EquipmentEntry.VARIANT) ?? 0 for i in 0..count.to_u64()], VARIANT_HEAD)
         for i in 0..count.to_u64() {
             if entries.object(i).address == 0 { return refuse("division equipment entry address overflow")? }
-            let amount_raw = need(entries.get(i, EquipmentEntry.AMOUNT), "equipment entry unreadable")?
+            let amount_raw = need(amounts.get(i, EquipmentEntry.AMOUNT), "equipment entry unreadable")?
             let expected = need(exe.sites.at(EquipmentVariantIdentity.VTABLE_RVA), "variant module address overflow")?
             let head: [u8; 16] = [0; 16]
             sys.bytes.copy(mut head, need(heads.bytes(i, 0, 16), "variant identity unreadable")?)

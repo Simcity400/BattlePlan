@@ -98,10 +98,14 @@ priv fn read_group(source: engine.equipment.DivisionSource) -> (u64, ArmyUpgrade
 priv fn push_requests(at: u64, source: engine.equipment.DivisionSource, mut rows: Vec<ArmyUpgradeRequestRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let list = need(object<engine.parts.ArmyUpgradesRequests>(at).list(engine.parts.ArmyUpgradesRequests.REQUESTS_DATA, REQUEST_STRIDE), "army upgrade request vector unreadable or invalid")?
     for ordinal in 0..list.count {
-        let entry: [u8; 24] = [0; 24]
-        if !engine.memory.read_bytes(list.data + ordinal.to_u64() * REQUEST_STRIDE, mut entry) { return refused("army upgrade request unreadable")? }
-        let equipment = engine.equipment.EquipmentVariantIdentity.identity(std.bytes.load_u64_le(entry, 0))?
-        rows.push(ArmyUpgradeRequestRow { country: source.country, army: source.division, ordinal, equipment, request_raw: std.bytes.load_i64_le(entry, 8), total_raw: std.bytes.load_i64_le(entry, 16) })
+        let at = list.data + ordinal.to_u64() * REQUEST_STRIDE
+        let amounts: [u8; 16] = [0; 16]
+        let has_amounts = engine.memory.numbers { => engine.memory.read_bytes(at + 8, mut amounts) }
+        let design = engine.memory.read<u64>(at)
+        let .Some(pointer) = design else { return refused("army upgrade request unreadable")? }
+        if !has_amounts { return refused("army upgrade request unreadable")? }
+        let equipment = engine.equipment.EquipmentVariantIdentity.identity(pointer)?
+        rows.push(ArmyUpgradeRequestRow { country: source.country, army: source.division, ordinal, equipment, request_raw: std.bytes.load_i64_le(amounts, 0), total_raw: std.bytes.load_i64_le(amounts, 8) })
     }
 }
 
@@ -142,9 +146,9 @@ priv fn read_delivery(delivery: u64, source: engine.equipment.DivisionSource, or
     let status = need(engine.memory.read<u32>(delivery.wrapping_add(engine.parts.UpgradeDelivery.STATUS.offset)), "army upgrade delivery status unreadable")?
     let progress_raw: Option<i64> = .None
     if status == engine.parts.UpgradeDelivery.PROGRESS_AVAILABLE_STATUS {
-        progress_raw = .Some(need(engine.memory.read<i64>(delivery.wrapping_add(engine.parts.UpgradeDelivery.PROGRESS.offset)), "army upgrade delivery progress unreadable")?)
+        progress_raw = .Some(need(engine.memory.numbers({ => engine.memory.read<i64>(delivery.wrapping_add(engine.parts.UpgradeDelivery.PROGRESS.offset)) }), "army upgrade delivery progress unreadable")?)
     }
-    let total_progress_raw = need(engine.memory.read<i64>(delivery.wrapping_add(engine.parts.UpgradeDelivery.TOTAL_PROGRESS.offset)), "army upgrade delivery total progress unreadable")?
+    let total_progress_raw = need(engine.memory.numbers({ => engine.memory.read<i64>(delivery.wrapping_add(engine.parts.UpgradeDelivery.TOTAL_PROGRESS.offset)) }), "army upgrade delivery total progress unreadable")?
     let allow_zero_entries = produced_pool(delivery).expect(engine.equipment.EquipmentVariantPool.ALLOW_ZERO, "army upgrade produced allow-zero flag unreadable")?
     UpgradeDeliveryRow { country: source.country, army: source.division, ordinal, status, progress_raw, total_progress_raw, allow_zero_entries }
 }
@@ -152,9 +156,12 @@ priv fn read_delivery(delivery: u64, source: engine.equipment.DivisionSource, or
 priv fn push_produced(delivery: u64, source: engine.equipment.DivisionSource, delivery_ordinal: u32, mut rows: Vec<ProducedRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let list = need(produced_pool(delivery).list(engine.equipment.EquipmentVariantPool.ITEMS, engine.equipment.EquipmentEntry.STRIDE), "army upgrade produced vector unreadable or invalid")?
     for ordinal in 0..list.count {
-        let entry: [u8; 16] = [0; 16]
-        if !engine.memory.read_bytes(list.data + ordinal.to_u64() * engine.equipment.EquipmentEntry.STRIDE, mut entry) { return refused("army upgrade produced entry unreadable")? }
-        let equipment = engine.equipment.EquipmentVariantIdentity.identity(std.bytes.load_u64_le(entry, engine.equipment.EquipmentEntry.VARIANT.offset))?
-        rows.push(ProducedRow { country: source.country, army: source.division, delivery_ordinal, ordinal, equipment, amount_raw: std.bytes.load_i64_le(entry, engine.equipment.EquipmentEntry.AMOUNT.offset) })
+        let at = list.data + ordinal.to_u64() * engine.equipment.EquipmentEntry.STRIDE
+        let amount = engine.memory.numbers { => engine.memory.read<i64>(at + engine.equipment.EquipmentEntry.AMOUNT.offset) }
+        let design = engine.memory.read<u64>(at + engine.equipment.EquipmentEntry.VARIANT.offset)
+        let .Some(pointer) = design else { return refused("army upgrade produced entry unreadable")? }
+        let .Some(amount_raw) = amount else { return refused("army upgrade produced entry unreadable")? }
+        let equipment = engine.equipment.EquipmentVariantIdentity.identity(pointer)?
+        rows.push(ProducedRow { country: source.country, army: source.division, delivery_ordinal, ordinal, equipment, amount_raw })
     }
 }

@@ -180,6 +180,8 @@ pub struct Picture {
     priv is_forgotten: bool
     /// Of a picture whose pieces hang together (`follow`): the key it began with, and whom each piece leads to.
     priv root: Option<u64>
+    /// Whoever hears that a piece is `.Fresh` lets his readers run over its copy (`Picture.copied`).
+    priv is_copied: bool
     priv leads: Map<u64, Vec<u64>>
     /// Places to which nothing leads any more in this hour (`gives_up`).
     priv leaving: Vec<u64>
@@ -200,7 +202,7 @@ pub struct Picture {
 /// `name`: the tables that it is for, as the recording calls them. A refusal says it.
 pub fn Picture.new(name: str) -> Picture {
     Picture {
-        name: name.clone(), places: Map.new(), kept: Store.new(), fresh: Store.new(), idle: 0, list: 0, blocks: [], left: [], is_told: false, in_turns: false, is_beside: false, is_vouched: false, is_doubtful: false, slowly: 0, unasked: [], unheard: [], has_come: false, known: [], rooms: [], free: [], next_place: 0, anew: [], dead: 0, lines: 0, torn: 0, hour: 0, is_begun: false, is_lent: false, met: 0, has_all: false, root: .None, leads: Map.new(), leaving: [], failed: Map.new(), whole: WholeIndex.none(), indexed: .Nothing, asks_all: true, is_forgotten: false, has_dropped: false, asked: [], next: .None
+        name: name.clone(), places: Map.new(), kept: Store.new(), fresh: Store.new(), idle: 0, list: 0, blocks: [], left: [], is_told: false, in_turns: false, is_beside: false, is_vouched: false, is_doubtful: false, slowly: 0, unasked: [], unheard: [], has_come: false, known: [], rooms: [], free: [], next_place: 0, anew: [], dead: 0, lines: 0, torn: 0, hour: 0, is_begun: false, is_lent: false, met: 0, has_all: false, root: .None, is_copied: false, leads: Map.new(), leaving: [], failed: Map.new(), whole: WholeIndex.none(), indexed: .Nothing, asks_all: true, is_forgotten: false, has_dropped: false, asked: [], next: .None
         seen: [], cost: PictureCost {}, doubles: false, unlike: [], log: Log.new()
     }
 }
@@ -259,6 +261,12 @@ pub fn Picture.unheard(picture: Picture) -> [u64] from { picture } { picture.unh
 /// The same for a unit that has a rule of its own for what it needn't compare, and has found one that broke it.
 pub fn Picture.breaks_rule(mut picture: Picture, key: u64) { picture.unheard.push(key) }
 
+/// For pieces that stand each for itself and whose readers run over the copy once the gate is open: one in which only numbers are others (`engine.memory.numbers`) is `.Fresh` and not walked.
+pub fn Picture.copied(name: str) -> Picture {
+    let picture = Picture.new(name)
+    picture.is_copied = true
+    picture
+}
 /// For what is due once a day: see the head of this file.
 pub fn Picture.beside(name: str) -> Picture {
     let picture = Picture.new(name)
@@ -804,8 +812,8 @@ priv fn Picture.keep(mut picture: Picture, at: u64) {
     let new = Piece { first: picture.fresh.spans.len().to_u32(), count: picture.log.reads.to_u32(), bytes: picture.fresh.bytes.len().to_u32(), length: picture.log.used.to_u32() }
     let _ = picture.log.end_walk()
     let (has_nothing, has_noted) = (false, false)
-    // Who makes something of what he reads while he walks has to walk for a number too: only `follow` knows that all of that comes later.
-    if picture.root.is_none() { for i in 0..picture.log.looks.len() { if picture.log.looks[i] == NUMBER { picture.log.looks[i] = NOTED } } }
+    // Who makes something of what he reads while he walks has to walk for a number too: only `follow` and `Picture.copied` know that all of that comes later.
+    if picture.root.is_none() && !picture.is_copied { for i in 0..picture.log.looks.len() { if picture.log.looks[i] == NUMBER { picture.log.looks[i] = NOTED } } }
     for look in picture.log.looks {
         if look == NOTHING_THERE { has_nothing = true }
         if look == NOTED || look == NUMBER { has_noted = true }
