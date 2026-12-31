@@ -107,9 +107,9 @@ fn AheadKind.any(kind: AheadKind, world: map.world.World, seen: JobSeen, on: rec
 /// A province with a state that the country which looks controls.
 priv fn own_province(world: map.world.World, seen: JobSeen, on: record.file.Recording, kept: record.hour.Kept) -> Option<u32> needs { record.file.Reading, std.tasks.Tasks } {
     let (frame, _) = record.derive.read_frame(on, kept, [record.derive.Reads { table: .Provinces, columns: "state controller" }, record.derive.Links.READS], seen.moment.at)
-    let links = record.derive.Links.read(frame) catch { _ => return .None }
-    let states = frame.column(.Provinces, "state") catch { _ => return .None }
-    let holders = frame.column(.Provinces, "controller") catch { _ => return .None }
+    let links = record.derive.Links.read(frame) catch { record.Invalid { .. } => return .None }
+    let states = frame.column(.Provinces, "state") catch { record.Invalid { .. } => return .None }
+    let holders = frame.column(.Provinces, "controller") catch { record.Invalid { .. } => return .None }
     for row in 0..std.num.min(states.len(), holders.len()) {
         let province = states.keys()[row].low.to_u32()
         if states.number(row) != 0 && links.slot(holders.number(row).to_u32()) == .Some(seen.viewer.ours) && world.basis().provinces.definitions.get_view(province) is .Some(known) && known.kind == .Land { return .Some(province) }
