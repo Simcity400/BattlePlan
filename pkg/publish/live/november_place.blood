@@ -4,18 +4,6 @@ namespace publish.live
 
 /// The new file, a tenth more, its journal and what is packed again meanwhile, in hundredths of the old one. Finished, a large one is 132 and one of three days 235.
 priv const NOVEMBER_ROOM: u64 = 400
-/// What the old file is called from then on, behind the recording's name. It isn't listed.
-const KEPT: str = ".november-2026"
-/// The folder in which the new file is made, behind the recording's name. A try that was cut off leaves it, and the next one takes the next number; its old file has the same number. So nobody takes what one try has left for that of another.
-const UNDER_WAY: str = ".november-2026-unfinished"
-/// So many may lie beside a recording. Then its owner has to take them away.
-const TRIES: u32 = 3
-priv fn numbered(name: str, number: u32) -> str { if number == 1 { name.clone() } else { "$name ($number)" } }
-/// The new file in the folder. It has no recording's name: the library and the recorder look into folders too.
-const NEW: str = "recording"
-/// The same right before the names change, which the last step uses up: where it stands and the old file has its second name, just this try was cut off in between.
-const GOES_IN: str = "recording-goes-in"
-
 fn november_upgraded(path: str, told: record.write.Progress, stop: record.write.Stop, is_stopped: () -> bool) -> Upgraded needs { publish.Outside } fails { NotUpgraded } {
     // Held to the end, so no recorder adds an hour that would stay behind in the old file.
     let fd = sys.opened.write_alone(path, .Existing) catch { why => fail not_claimed(.Unopened(why)) }
@@ -32,21 +20,21 @@ priv fn november_claimed(claim: Claim, path: str, told: record.write.Progress, s
     let (folder, needed) = (game.text.parent_path(path) ?? "", source.searched * NOVEMBER_ROOM / 100)
     if sys.files.free_space(if folder.is_empty() { "." } else { folder }) is .Some(free) && free < needed { fail .NoRoom { needed, free } }
     told.begin(source.searched)
-    let number = begun_folder(path)?
-    let (home, kept) = (numbered("$path$UNDER_WAY", number), numbered("$path$KEPT", number))
+    let number = begun_folder(path, OF_NOVEMBER)?
+    let (home, kept) = (numbered("$path${OF_NOVEMBER.under_way}", number), numbered("$path${OF_NOVEMBER.kept}", number))
     let (work, making) = (sys.files.join(home, never_used()?), Making.nothing())
     let written = try november_written(mut source, root, home, work, told, stop, mut making)
     let done: Result<record.file.RevisionPlace, NotUpgraded> = match move written {
         .Ok((new, date)) => {
             let revision = new.revision()
-            let placed = try give_names(claim, source, root, new, date, home, path, kept, { => stop.is_asked() || is_stopped() })
+            let placed = try give_names(claim, .November(source, root), new, date, home, path, kept, { => stop.is_asked() || is_stopped() })
             new.close()
             making.take_away(.None)
             if placed is .Err(why) { .Err(why.clone()) } else { .Ok(revision) }
         }
         .Err(why) => {
             // While it is being written it has nothing that the recording hasn't, which is under its name as it was read. Once it is finished it stays.
-            if making.is_written { making.take_away(.None) } else if claim.is_at(path) && is_as_read(claim, source, root) { making.take_away(.Some(sys.files.join(work, NEW))) }
+            if making.is_written { making.take_away(.None) } else if claim.is_at(path) && Old.November(source, root).is_as_read(claim) { making.take_away(.Some(sys.files.join(work, NEW))) }
             .Err(why)
         }
     }
@@ -54,29 +42,8 @@ priv fn november_claimed(claim: Claim, path: str, told: record.write.Progress, s
     // Only empty folders: behind a name that ends so no system takes a file away.
     for own in [work, home] { let _ = try std.sys.Fs.remove("$own/") }
     let revision = (move done)?
-    Upgraded { before: source.searched, after: revision.length, left_out: 0, most: most_of(revision.length), revision, kept: .Some(kept), left: if number == 1 { .None } else { .Some(numbered("$path$UNDER_WAY", 1)) } }
+    Upgraded { before: source.searched, after: revision.length, left_out: 0, most: most_of(revision.length), revision, kept: .Some(kept), left: if number == 1 { .None } else { .Some("$path${OF_NOVEMBER.under_way}") } }
 }
-/// Makes the folder for this try and gives its number. Only a folder is one of ours.
-priv fn begun_folder(path: str) -> u32 needs { std.sys.Fs } fails { NotUpgraded } {
-    for number in 1..TRIES + 1 {
-        let (home, kept) = (numbered("$path$UNDER_WAY", number), numbered("$path$KEPT", number))
-        if is_free(home) && !is_free(kept) { fail .InTheWay { path: kept } }
-        let made = try std.sys.Fs.create_dir(home)
-        let .Err(error) = made else { return number }
-        if !(error.kind is .Exists) { fail of_file(error) }
-        if !((try std.sys.Fs.lstat(home)) is .Ok(own) && own.kind is .Dir) { fail .InTheWay { path: home } }
-    }
-    fail .TriesLeft { path: "$path$UNDER_WAY" }
-}
-/// A name that nothing ever had: 32 digits drawn for this try.
-priv fn never_used() -> str fails { NotUpgraded } {
-    let drawn = provide { std.sys.Random.Live } { try std.sys.Random.bytes(16) }
-    let .Ok(bytes) = drawn else { fail .Failed { why: "the system gives no random numbers" } }
-    "${std.text.fmt_hex_u64(std.bytes.load_u64_le(bytes, 0), 16)}${std.text.fmt_hex_u64(std.bytes.load_u64_le(bytes, 8), 16)}"
-}
-/// Also taken when nobody can say it now.
-priv fn is_free(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Err(error) && error.kind is .NotFound }
-
 /// The new file, compared and on the disk, in the hand by which it was compared, and when it was written last.
 priv fn november_written(mut source: record.november.Source, root: record.november.Root, home: str, work: str, told: record.write.Progress, stop: record.write.Stop, mut making: Making) -> (record.file.Container, std.time.Timestamp) needs { publish.Outside } fails { NotUpgraded } {
     let (pace, installed) = (record.session.Pace.new(), content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" })
@@ -91,7 +58,7 @@ priv fn november_written(mut source: record.november.Source, root: record.novemb
     if done is .Err(why) { fail of_writer(why) }
     // Out of the folder where everything goes when a try ends.
     let made = sys.files.join(home, NEW)
-    rename_free(sys.files.join(work, NEW), made)?
+    let _ = rename_free(sys.files.join(work, NEW), made)?
     making.is_written = true
     let again = making.again()
     let .Some(hand) = move again else { fail .Changed }
@@ -110,62 +77,6 @@ priv fn november_written(mut source: record.november.Source, root: record.novemb
     if (try november_is_the_same(mut source, root, new, WHOLE_EVERY, told, stop)) is .Err(why) { fail of_writer(why) }
     (move new, written.modified)
 }
-/// Both names, one after the other. Each step fails when its name is there already, and when another file had the old name in that very moment it gets it back. Where the old file can't have its name again, `OnlyKept` says how it is called now.
-priv fn give_names(claim: Claim, source: record.november.Source, root: record.november.Root, new: record.file.Container, written: std.time.Timestamp, home: str, path: str, kept: str, is_stopped: () -> bool) needs { publish.Outside } fails { NotUpgraded } {
-    let (made, goes_in) = (sys.files.join(home, NEW), sys.files.join(home, GOES_IN))
-    // A scanner or a backup may forbid it for a moment, most likely of a file that was just written.
-    for _ in 0..PATIENCE {
-        if can_be_renamed(made) && can_be_renamed(path) { break }
-        std.sys.Clock.sleep(std.time.millis(100))
-    }
-    let lock = names_of(path)?
-    let done = try exchange(claim, source, root, new, written, made, goes_in, path, kept, is_stopped)
-    lock.release()
-    if done is .Err(why) {
-        // While the old file has its second name the sign stays.
-        if !(why is .OnlyKept { .. }) { let _ = try sys.places.rename_new(goes_in, made) }
-        fail why.clone()
-    }
-}
-priv fn exchange(claim: Claim, source: record.november.Source, root: record.november.Root, new: record.file.Container, written: std.time.Timestamp, made: str, goes_in: str, path: str, kept: str, is_stopped: () -> bool) needs { publish.Outside } fails { NotUpgraded } {
-    if is_stopped() { fail .Stopped }
-    rename_free(made, goes_in)?
-    if !sys.opened.is_at(new.file(), goes_in) || !is_as_written(new, written) || !claim.is_at(path) || !is_as_read(claim, source, root) { fail .Changed }
-    rename_free(path, kept)?
-    let given: Result<(), NotUpgraded> = if claim.is_at(kept) && is_as_read(claim, source, root) { try rename_free(goes_in, path) } else { .Err(.Changed) }
-    if given is .Err(why) {
-        if (try sys.places.rename_new(kept, path)).is_err() { fail .OnlyKept { path: kept.clone() } }
-        fail why.clone()
-    }
-    // What has the name now is somebody else's, and stays there.
-    if !sys.opened.is_at(new.file(), path) { fail .OnlyKept { path: kept.clone() } }
-}
-/// Whether what `claim` holds is still in the state that was read, with nothing behind it.
-priv fn is_as_read(claim: Claim, source: record.november.Source, root: record.november.Root) -> bool needs { publish.Outside } {
-    let again = sys.opened.read_again(claim.fd)
-    if move again is .Some(hand) { source.is_newest_of(root, move hand) } else { false }
-}
-priv fn is_as_written(new: record.file.Container, written: std.time.Timestamp) -> bool needs { std.sys.Fs } { (new.is_newest_of(new.file()) ?? false) && (try std.sys.Fs.stat_fd(new.file())) is .Ok(now) && now.modified == written }
-priv fn rename_free(from: str, to: str) needs { publish.Outside } fails { NotUpgraded } {
-    let _ = sys.places.rename_new(from, to) catch { refused => if refused.is_taken() { fail .InTheWay { path: to.clone() } } else { fail of_system(refused.code) } }
-}
-
-/// Gives each recording of this folder its name back that was cut off between its two names: the old file has its second one, and the new one still stands in the folder of the same try right before the last step. It stays there. Nobody would find the
-/// recording otherwise. One that may have no name even now: somebody is at it, or its folder can't be read.
-pub fn give_back_names(folder: str) -> Option<str> needs { std.sys.Fs, sys.opened.Native, sys.places.Native } {
-    let nameless: Option<str> = .None
-    for entry in std.sys.Fs.list(folder) ?? [] {
-        let .Some((own, number)) = try_of(entry.name) else { continue }
-        let path = sys.files.join(folder, own)
-        let kept = numbered("$path$KEPT", number)
-        if !record.settings.is_recording(path) || !is_free(path) || is_free(kept) { continue }
-        let sign = try std.sys.Fs.lstat(sys.files.join(sys.files.join(folder, entry.name), GOES_IN))
-        if sign is .Ok(own) && !(own.kind is .File) || sign is .Err(error) && error.kind is .NotFound { continue }
-        // Where nobody can say whether it stands there, nobody can say either whether the recording was cut off.
-        if sign is .Err(_) || sys.opened.has_writer(kept) || (try sys.places.rename_new(kept, path)).is_err() { nameless = .Some(kept) }
-    }
-    nameless
-}
 /// The originals of this campaign that lie in the folder, by what is in them and not only by their names: whose recording they stood beside may be gone by now, and another campaign's may have been put there.
 pub fn originals_in(folder: str, campaign: str) -> Vec<str> needs { record.file.Reading, sys.files.Native } {
     let found: Vec<str> = []
@@ -180,7 +91,7 @@ pub fn originals_in(folder: str, campaign: str) -> Vec<str> needs { record.file.
 /// Whether the old file of a recording is called so, whichever number it has.
 priv fn is_original(name: str) -> bool {
     for number in 1..100u32 {
-        let end = numbered(KEPT, number)
+        let end = numbered(OF_NOVEMBER.kept, number)
         if name.ends_with(end) { return record.settings.is_recording(name[..name.len() - end.len()]) }
     }
     false
@@ -198,23 +109,13 @@ pub fn bring_originals(folder: str, campaign: str, to: str) -> Option<str> needs
 }
 priv fn brought(kept: str, to: str) -> str needs { sys.places.Native } {
     for number in 1..100u32 {
-        let name = numbered("$to$KEPT", number)
+        let name = numbered("$to${OF_NOVEMBER.kept}", number)
         match (try sys.places.rename_new(kept, name)) {
             .Ok(_) => return name
             .Err(refused) => if !refused.is_taken() { return kept.clone() }
         }
     }
     kept.clone()
-}
-/// Whether this is the name of a folder in which a recording of November is written anew.
-pub fn is_under_way(name: str) -> bool { try_of(name).is_some() }
-/// The recording's name and the number of the try.
-priv fn try_of(name: str) -> Option<(str, u32)> {
-    for number in 1..TRIES + 1 {
-        let end = numbered(UNDER_WAY, number)
-        if name.ends_with(end) { return .Some((name[..name.len() - end.len()].clone(), number)) }
-    }
-    .None
 }
 
 priv fn of_writer(why: Failed) -> NotUpgraded {

@@ -39,7 +39,7 @@ fn StillBase.install(mut base: StillBase, move edit: InterfaceEdit, mut parts: m
 }
 
 /// The running map when its files have changed, with the parts that it lacks, the flags that it shows, how its live map is opened and which windows stand open in it.
-struct RevisionAsk { ask: StillAsk, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, view_: Option<LiveAsk>, windows: Vec<map.reads.combat.Selection> }
+struct RevisionAsk { ask: StillAsk, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, view_: Option<LiveAsk>, windows: Vec<map.input.OpenWindow> }
 
 /// How the follower asks the task that draws to put saved pictures into the map that is there, and hears whether they are in it. Both are lent to one follower.
 struct PictureDoor { asks: view std.sync.Channel<Vec<map.world.SavedPicture>>, answers: view std.sync.Channel<bool> }
