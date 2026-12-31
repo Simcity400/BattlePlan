@@ -54,6 +54,24 @@ test "only what was named is looked at, one look at a time" {
     let _ = library.step(.Refresh)?
     assert (try library.take(last.found_nothing([]))) is .Err(.Stale) && library.kind() == "reading"
 }
+test "which years lie in other files is not known before it was looked for, and an only file has them all" {
+    let library = Library.new()
+    let (one, two) = (entry("a", "C:/r/one.battleplan"), entry("a", "C:/r/two.battleplan"))
+    let job = job_of(library.set_folder(path("C:/r"))?)
+    assert library.years_before(one.path) is .None
+    let _ = library.take(job.listed([one.clone(), two.clone(), entry("b", "C:/r/alone.battleplan")], []))?
+    // Two name one campaign, and nobody has said yet how they belong together. A file elsewhere may still be told of.
+    assert library.years_before(two.path) is .None && library.years_before(path("C:/r/alone.battleplan")) == .Some(Years {}) && library.years_before(path("C:/elsewhere.battleplan")) is .None
+    let before = Before { path: one.path.clone(), branch: 3, run: 2, first: 0, hour: 59 }
+    let part = Part { first: 60, last: 90, opens: (60, 90), of: .Some(two.path.clone()), changed: [], before: .Some(before.clone()), rule: PART_RULE }
+    let look = look_of(library.take(.Read { folder: job.folder.clone(), read: [LateRead { entry: Entry { part: .Some(part.clone()), ..two.clone() }, stamp: .None }] })?)
+    let _ = library.take(look.found([one.clone(), Entry { part: .Some(part), ..two.clone() }], []))?
+    assert library.years_before(two.path) == .Some(Years { files: [before], is_unclear: true }) && library.years_before(one.path) is .None
+    // Nobody could say anything of the other one, so nobody waits for it any more, and it doesn't pass for a first part.
+    let edition = library.edition()
+    let _ = library.take(.Parted { folder: job.folder })?
+    assert library.years_before(one.path) == .Some(Years { is_unclear: true }) && library.years_before(path("C:/elsewhere.battleplan")) == .Some(Years {}) && library.edition() == edition + 1
+}
 test "a file that answers late is taken when it does" {
     let library = Library.new()
     let job = job_of(library.set_folder(path("C:/r"))?)

@@ -54,6 +54,13 @@ pub fn ProducedTypeTotals.handed_on(before: ProducedTypeTotals, tables: facts.ki
     }
     ProducedTypeTotals { made: before.made.handed_on(keys, counts, over, !values.complete()), words }
 }
+/// The same for a recording that goes on from this one, and how many stayed behind.
+pub fn ProducedTypeTotals.over_save(before: ProducedTypeTotals, numbers: facts.kit.Numbers) -> (ProducedTypeTotals, u64) {
+    let (made, left) = before.made.renumbered({ key => if numbers.country(key.0) is .Some(country) && numbers.word(key.1) is .Some(token) { .Some((country, token)) } else { .None } })
+    let words: Map<u32, str> = Map.new()
+    before.words.for_each { token, word => if numbers.word(token) is .Some(there) { words.insert(there, word.clone()) } }
+    (ProducedTypeTotals { made, words }, left)
+}
 /// The country and the type of a row, or nothing for the rows that are about none: a country's sums, and the one that tells the hour.
 fn typed_key(key: record.file.Key) -> Option<(u32, u32)> {
     let (country, token) = ((key.low >> 32).to_u32(), key.low.to_u32())

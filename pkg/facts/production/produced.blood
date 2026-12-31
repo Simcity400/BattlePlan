@@ -139,6 +139,18 @@ pub fn ProducedTotals.handed_on(before: ProducedTotals, tables: facts.kit.Tables
     add_builders(mut builders, next)
     ProducedTotals { made: before.made.handed_on(keys, counts, over, !values.complete()), builders }
 }
+/// The same for a recording that goes on from this one. A design keeps its number, for that stands in the save, and a type is known by its word. `names`: the types that were named in the run that begins there. Beside it, how many stayed behind.
+pub fn ProducedTotals.over_save(before: ProducedTotals, numbers: facts.kit.Numbers, names: Option<view TypeNamesFound>) -> (ProducedTotals, u64) needs { facts.kit.Content } {
+    let (made, left) = before.made.renumbered({ key => if numbers.country(key.0) is .Some(country) && part_there(numbers, key.1) is .Some(part) { .Some((country, part)) } else { .None } })
+    let builders = before.builders.clone()
+    add_builders(mut builders, names)
+    // A type that is made only before the save is named nowhere behind it, and yet belongs to the sums of factories or dockyards.
+    let only_before = TypeNamesFound.nothing()
+    for key in made.keys() { if numbers.spelled.get_cloned(key.1) is .Some(word) && !builders.contains(word) { only_before.names.push(FoundTypeName { hour: 0, token: key.1, word: std.bytes.of_str(word).to_vec() }) } }
+    add_builders(mut builders, .Some(only_before))
+    (ProducedTotals { made, builders }, left)
+}
+priv fn part_there(numbers: facts.kit.Numbers, part: u32) -> Option<u32> { if part == record.tables.derived.ProducedValueRow.WHOLE || is_design_part(part) { .Some(part) } else { numbers.word(part) } }
 /// A count that does not fit counts as not known.
 priv fn push_count(made: Produced, mut counts: Vec<i64>) {
     let units: Option<i64> = if made.unknown == 0 { (try made.units.to_i64()).ok() } else { .None }

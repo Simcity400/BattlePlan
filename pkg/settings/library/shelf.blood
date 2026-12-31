@@ -4,12 +4,13 @@ namespace settings.library
 /// `among`: how many files named this campaign when that was found out. With one more or one less it may be another answer.
 /// What a file covers of its campaign, in which stretches somebody recorded it (`hours`), where the history begins and ends that it opens with, and the file that stands for all parts of it: the one that was recorded last. None where it stands alone.
 @derive(Eq, game.json.Serde)
-pub struct Part { pub first: i32, pub last: i32, pub opens: (i32, i32), pub of: Option<settings.paths.Path>, pub changed: Vec<str>, @game.json.Serde(default: true) pub among: u32 = 0, @game.json.Serde(default: true) pub hours: Vec<(i32, i32)> = [], @game.json.Serde(default: true) pub before: Option<Before> = .None, @game.json.Serde(default: true) pub gaps: Vec<(i32, i32)> = [], @game.json.Serde(default: true) pub rule: u32 = 0 }
+/// `is_unclear`: something came before it, and nobody can say what.
+pub struct Part { pub first: i32, pub last: i32, pub opens: (i32, i32), pub of: Option<settings.paths.Path>, pub changed: Vec<str>, @game.json.Serde(default: true) pub among: u32 = 0, @game.json.Serde(default: true) pub hours: Vec<(i32, i32)> = [], @game.json.Serde(default: true) pub before: Option<Before> = .None, @game.json.Serde(default: true) pub gaps: Vec<(i32, i32)> = [], @game.json.Serde(default: true) pub rule: u32 = 0, @game.json.Serde(default: true) pub is_unclear: bool = false }
 /// The hour of another file that a part goes on from, the history there that leads to it, by the number that the file gives it, where that begins, and what nobody recorded of it. `campaign.open.parts_among` says when nobody knows it.
 @derive(Eq, game.json.Serde)
-pub struct Before { pub path: settings.paths.Path, pub branch: u64, pub hour: i32, pub first: i32, pub gaps: Vec<(i32, i32)> = [] }
+pub struct Before { pub path: settings.paths.Path, pub branch: u64, @game.json.Serde(default: true) pub run: u32 = 0, pub hour: i32, pub first: i32, pub gaps: Vec<(i32, i32)> = [] }
 /// The rule by which parts are found (`Part.rule`). Another number here has every answer that was kept looked for anew.
-pub const PART_RULE: u32 = 1
+pub const PART_RULE: u32 = 2
 /// A recording in the folder. `part`: known only of files that name the same campaign as another one. `id` is empty until the head of the file has been read, `unread` says why it can't be.
 @derive(Eq, game.json.Serde)
 pub struct Entry { pub id: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub name: str, @game.json.Serde(default: true) pub unread: Option<str>, @game.json.Serde(default: true) pub format: Format = .UpToDate, @game.json.Serde(default: true) pub part: Option<Part> = .None }
@@ -100,6 +101,9 @@ pub fn Shelf.entries(shelf: Shelf) -> [Entry] from { shelf } { shelf.entries }
 pub fn Shelf.unread(shelf: Shelf) -> [Entry] from { shelf } { shelf.unread }
 /// What the list calls an entry: its name, with its folder where another one has the same name.
 pub fn Shelf.label(shelf: Shelf, at: u64) -> view str from { shelf } { if shelf.labels[at].is_empty() { shelf.entries[at].name } else { shelf.labels[at] } }
+pub fn Shelf.entry_of(shelf: Shelf, path: settings.paths.Path) -> Option<Entry> { if shelf.place(path) is .Some(at) { .Some(shelf.entries[at].clone()) } else { .None } }
+/// Whether another file names the same campaign.
+fn Shelf.has_another_of(shelf: Shelf, entry: Entry) -> bool { shelf.entries.any({ own => own.id == entry.id && own.path != entry.path }) }
 /// The other parts of a campaign, by their first hours: all files that the same one stands for, but this. Empty for a file that stands alone.
 pub fn Shelf.other_parts(shelf: Shelf, at: u64) -> Vec<u64> {
     let .Some(own) = shelf.entries[at].part else { return [] }

@@ -61,6 +61,7 @@ pub fn Campaign.go_along(mut campaign: Campaign, mut companion: Campaign) {
     // Which they are goes along with what was read of them (`LineFacts.played`), or everything that goes by them is awaited for ever.
     companion.orders = campaign.orders.clone()
     companion.wants = campaign.wants.clone()
+    companion.years = campaign.years
     companion.state = campaign.state
     companion.recorded = campaign.recorded
     companion.renewed = campaign.renewed

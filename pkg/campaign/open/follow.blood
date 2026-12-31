@@ -9,6 +9,8 @@ namespace campaign.open
 /// What another task has to know of an open campaign: the file, its state, and what of it is there already. It borrows nothing.
 pub struct Known {
     pub path: str
+    before: YearsBefore = YearsBefore {}
+    years: YearsKnown = .Untold
     pub revision: record.file.RevisionPlace
     pub session_facts: Option<(u32, record.file.Extent)>
     pages: record.file.PagesLink
@@ -30,7 +32,7 @@ pub struct Known {
 /// In a frame: some microseconds. Ask again after `take` and `change_to`.
 pub fn Campaign.known(own: Campaign) -> Known {
     Known {
-        path: own.recording.container.path.clone(), revision: own.recording.container.revision(), pages: own.pages.link, damaged_roots: own.recording.container.damaged_roots
+        path: own.recording.container.path.clone(), before: own.before.clone(), years: own.years, revision: own.recording.container.revision(), pages: own.pages.link, damaged_roots: own.recording.container.damaged_roots
         session_facts: campaign.content.session_facts(own.recording)
         campaign: own.campaign_id(), joins: own.joins.clone(), runs: seen_runs(own.recording), swept: own.swept.clone()
         lines: [line.id for line in own.lines], made: [dataset for dataset in own.wants.every() if own.is_ready(dataset)]
@@ -168,6 +170,8 @@ pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign n
         campaign.coming.push(Coming { from: known.revision, made: known.made.clone(), swept, columns: move promised, tenures: known.has_tenures && same.ends, same, orders })
     }
     campaign.renewed = known.renewed
+    campaign.before = known.before.clone()
+    campaign.years = known.years
     campaign.wants.lacking = known.wants.lacking.clone()
     campaign.wants.line = known.wants.line
     campaign.wants.around = known.wants.around
@@ -196,6 +200,11 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
         campaign.forget_all()
         campaign.forget_temperatures()
         campaign.enter_state()
+    }
+    // The list may have found the years before only while the newer save was opened.
+    if campaign.before != old.before || campaign.years != old.years {
+        if old.years == .Told { let _ = campaign.goes_on_from(.Some(old.before)) }
+        if old.years == .Awaited { let _ = campaign.goes_on_from(.None) }
     }
     // Runs only come to a recording, so what could be chosen before can be chosen still. If not, its own joins stay.
     if campaign.joins != old.joins { let _ = try campaign.choose_joins(old.joins) }
@@ -389,6 +398,8 @@ pub fn Campaign.apart(campaign: Campaign, line: Option<u64>, move hand: Hand) ->
     own.wants.line = campaign.wants.line
     own.renewed = campaign.renewed
     own.renewals = campaign.renewals.clone()
+    own.before = campaign.before.clone()
+    own.years = campaign.years
     own.wants.lacking = campaign.wants.lacking.clone()
     own.enter_state()
     if line is .Some(id) && own.lines.find_index({ held => held.id == id }) is .Some(place) { own.show_line(place) }

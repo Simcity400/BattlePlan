@@ -18,6 +18,25 @@ pub fn Shelf.course(shelf: Shelf, path: settings.paths.Path, first: i32, last: i
     links.reverse()
     links
 }
+/// What lies before the history that a file opens with, in other files: the latest first. `is_unclear`: before the last of them, or before the file itself, lies something that nobody can place.
+@derive(Eq)
+pub struct Years { pub files: Vec<Before> = [], pub is_unclear: bool = false }
+fn Shelf.years_before(shelf: Shelf, path: settings.paths.Path) -> Years {
+    let out = Years {}
+    let (own, first): (settings.paths.Path, Option<i32>) = (path.clone(), .None)
+    loop {
+        let .Some(at) = shelf.place(own) else { return out }
+        let .Some(part) = shelf.entries[at].part.clone() else { out.is_unclear = true; return out }
+        let .Some(before) = shelf.part_before(own, first ?? part.first) else {
+            out.is_unclear = part.is_unclear || part.before.is_some()
+            return out
+        }
+        own = before.path.clone()
+        first = .Some(before.first)
+        out.files.push(before)
+    }
+    out
+}
 /// The line of the whole campaign as somebody sees it who looks at this history of a file, and which of its links that is. `toward`: the file that the line ended with which he comes from. Two can go on from
 /// one save, and only he knows which of them he means; else it is the campaign's newest. Where neither goes on from this very history it ends here. Another history than the main one that nothing goes on
 /// from stands alone: somebody chose it by hand.
@@ -56,10 +75,13 @@ pub fn course_gaps(links: [Link], own: u64) -> Vec<game.time.Extent> {
     gaps
 }
 /// Always an earlier one, so whoever asks on and on comes to an end.
-priv fn Shelf.before(shelf: Shelf, path: settings.paths.Path, first: i32) -> Option<Link> {
+priv fn Shelf.part_before(shelf: Shelf, path: settings.paths.Path, first: i32) -> Option<Before> {
     let part = shelf.entries[shelf.place(path)?].part?
     let own = part.before?
-    if part.first != first || own.first >= first || own.hour < own.first || shelf.place(own.path) is .None { return .None }
+    if part.first != first || own.first >= first || own.hour < own.first || shelf.place(own.path) is .None { .None } else { .Some(own.clone()) }
+}
+priv fn Shelf.before(shelf: Shelf, path: settings.paths.Path, first: i32) -> Option<Link> {
+    let own = shelf.part_before(path, first)?
     .Some(Link { path: own.path.clone(), branch: .Some(own.branch), first: own.first, last: own.hour, gaps: own.gaps.clone() })
 }
 /// Which link has the hour: the last one that has begun by then. An hour that nobody recorded belongs to the file before it.

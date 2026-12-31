@@ -12,7 +12,7 @@ fn Entries.place(entries: Entries, line: u64, stretch: u64, dataset: facts.all.D
 
 /// What the work at the joins goes by. It borrows only, so it can be done beside the task that draws. `found`: by the places of the runs in
 /// the recording. `loads`: what is known already of the hours of loads. `hours`: where those lie at which a run is left, for all who work out something at the same joins now, and `together` what all of them look at there.
-struct Ground { on: view record.file.Recording, kept: view record.hour.Kept, lines: view Vec<record.hour.Line>, found: view Vec<facts.all.Found>, loads: Vec<LoadTold> = [], hours: Option<view record.hour.HoursShelf> = .None, together: Vec<record.hour.Wish> = [], load_together: Vec<record.hour.Wish> = [], which: facts.kit.Which = .All }
+struct Ground { on: view record.file.Recording, kept: view record.hour.Kept, lines: view Vec<record.hour.Line>, found: view Vec<facts.all.Found>, loads: Vec<LoadTold> = [], hours: Option<view record.hour.HoursShelf> = .None, together: Vec<record.hour.Wish> = [], load_together: Vec<record.hour.Wish> = [], which: facts.kit.Which = .All, before: Option<view BeforeSave> = .None }
 priv fn wishes_of_fields(fields: [facts.kit.Field]) -> Vec<record.hour.Wish> {
     [record.hour.Wish { table: .Recorded(table.table), fields: [record.file.Field.Value(field.column) for field in table.fields], rows: .All } for table in facts.kit.wanted(fields)]
 }
@@ -466,7 +466,17 @@ fn Ground.entry_made(ground: Ground, entries: Entries, line: u64, stretch: u64, 
     let held: view record.hour.Line = ground.lines[line]
     let run = held.stretches[stretch].run
     let own = own_from(dataset.carry(), held.stretches[stretch])
-    if stretch == 0 { return ground.begins(dataset, run, own, false)? }
+    if stretch == 0 {
+        // A file that goes on from another one begins with what that had counted.
+        let years: facts.all.YearsLacking = .Nothing
+        if ground.before is .Some(held) && held.run == run && dataset.goes_over_save() {
+            if held.entry(dataset, ground.found.view_of()) is .Some(entry) { return entry }
+            years = held.lacking
+        }
+        let begun = ground.begins(dataset, run, own, false)?
+        begun.years = years
+        return begun
+    }
     let .Some(parent) = ground.on.run(held.stretches[stretch - 1].run) else { return ground.begins(dataset, run, own, true)? }
     let over = match passage(dataset.carry(), held, stretch, parent.directory, ground.is_unbroken(held, stretch, dataset)?) {
         .Anew { lost } => return ground.begins(dataset, run, own, lost)?
@@ -476,7 +486,7 @@ fn Ground.entry_made(ground: Ground, entries: Entries, line: u64, stretch: u64, 
     if entries.of[before].lost { return ground.begins(dataset, run, own, true)? }
     let brought = ground.handed_on(dataset, over, run, parent.directory, entries.of[before].brought, mut leaving)?
     match move brought {
-        .Some(more) => facts.all.Entry { brought: move more, lost: false }
+        .Some(more) => facts.all.Entry { brought: move more, lost: false, years: entries.of[before].years }
         .None => ground.begins(dataset, run, own, true)?
     }
 }
