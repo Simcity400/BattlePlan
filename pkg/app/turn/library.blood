@@ -73,16 +73,23 @@ priv fn take_all(folder: str, entries: [std.sys.DirEntry], mut folders: Vec<str>
         match (try seen_by_system(path)) { .Ok(looked) => take(path, looked, mut folders, mut found), .Err(refused) => found.push(unlisted(path, refused)) }
     }
 }
-priv fn walk(move folders: Vec<str>, mut found: Vec<FoundFile>, stop: record.write.Stop) needs { std.sys.Fs, sys.files.Native } {
+/// What lies in a folder. A recording of November 2026 that was cut off between its two names has its own again first: nobody would find it otherwise.
+priv fn listed(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, sys.opened.Native, sys.places.Native } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(folder)?
+    if !entries.any({ entry => publish.live.is_under_way(entry.name) }) { return entries }
+    let _ = publish.live.give_back_names(folder)
+    std.sys.Fs.list(folder)?
+}
+priv fn walk(move folders: Vec<str>, mut found: Vec<FoundFile>, stop: record.write.Stop) needs { std.sys.Fs, sys.files.Native, sys.opened.Native, sys.places.Native } {
     while (try folders.pop()) is .Ok(folder) {
         if stop.is_asked() { return }
-        match (try std.sys.Fs.list(folder)) { .Ok(entries) => take_all(folder, entries, mut folders, mut found), .Err(refused) => found.push(unlisted(folder, refused)) }
+        match (try listed(folder)) { .Ok(entries) => take_all(folder, entries, mut folders, mut found), .Err(refused) => found.push(unlisted(folder, refused)) }
     }
 }
-/// Every recording in the folder and below it. No file is opened. Fails when the folder itself can't be listed.
-priv fn walked(folder: str, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native } fails { std.sys.IoError } {
+/// Every recording in the folder and below it. No recording is opened. Fails when the folder itself can't be listed.
+priv fn walked(folder: str, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native, sys.opened.Native, sys.places.Native } fails { std.sys.IoError } {
     let (folders, found): (Vec<str>, Vec<FoundFile>) = ([], [])
-    let entries = std.sys.Fs.list(folder)?
+    let entries = listed(folder)?
     take_all(folder, entries, mut folders, mut found)
     walk(move folders, mut found, stop)
     found
@@ -319,7 +326,7 @@ priv fn is_touched(moved: std.BTreeMap<settings.paths.Path, Option<settings.libr
         at = above
     }
 }
-priv fn named_by(look: settings.library.LookAt, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native } {
+priv fn named_by(look: settings.library.LookAt, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native, sys.opened.Native, sys.places.Native } {
     let folder = look.folder.text.clone()
     let root: Option<str> = (try sys.files.canonical(folder)).ok()
     let (folders, found): (Vec<str>, Vec<FoundFile>) = ([], [])

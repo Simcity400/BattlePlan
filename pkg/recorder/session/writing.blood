@@ -205,6 +205,8 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
 /// Takes hours over and commits them until the recorder has an order. Many may wait, and a session that was stopped at once gets its first hour only now.
 priv fn Writing.go_ahead(writing: Writing, mut live: publish.session.Live, mut held: Vec<Taken>, mut texts: Option<content.texts.localisation.Localisation>, identity: Option<record.identity.Identity>, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) needs { Helping } {
     let saves = writing.saves()
+    // The order may come at any moment.
+    let lent = publish.live.Lent { renews: .Later, ..lent }
     live.work_ahead(writing.places, saves, lent, { => !inbox.has_order() })
     let stretch = COMMITS_AHEAD
     while !inbox.has_order() {
@@ -480,7 +482,7 @@ fn write_session(order: WriteOrder, move taken: Vec<Taken>, missing: Missing, in
     provide { std.tasks.Tasks = std.rt.OffPoolTasks } { scope {
         let works = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { beside.work(inbox.pace) } }
         let finds = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } { recorder.after.find_beside(finder, inbox.pace) } }
-        let lent = publish.live.Lent { pace: inbox.pace, beside: .Some(beside), installed, finder: .Some(finder), foreseen: .Some(foreseen) }
+        let lent = publish.live.Lent { pace: inbox.pace, beside: .Some(beside), installed, finder: .Some(finder), foreseen: .Some(foreseen), renews: .Now { stop: .Some(inbox.renewing) } }
         provide { std.tasks.Tasks = std.tasks.PoolTasks } { run_session(order, move taken, missing, inbox, ahead, lent, foreseen, exit) }
         beside.end()
         finder.end()
@@ -514,6 +516,7 @@ priv fn run_session(order: WriteOrder, move taken: Vec<Taken>, missing: Missing,
         } }
         provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             let texts = writing.run(mut live, move taken, identity, inbox, lent, exit)
+            inbox.renews_again()
             // By the end the installation may be whole again.
             if is_missing && missing.order is .Some(again) && identity is .Some(own) {
                 match move (try take_content(again, inbox.quit)) {

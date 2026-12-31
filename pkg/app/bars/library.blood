@@ -283,7 +283,7 @@ fn loaded_row(at: u64, role: settings.campaigns.Role, given: Given) -> Option<Li
     let is_opening = slot.state() is .Opening { .. }
     let is_failed = slot.state() is .Failed { .. }
     let is_gone = if slot.state() is .Failed { gone, .. } { gone } else { false }
-    let title = if is_opening && upgrade is .None { "$file · opening…" } else { campaign_name(state, slot) }
+    let title = if is_opening && upgrade is .Some(i) && given.upgrades[i].is_preparing { "$file · preparing…" } else if is_opening && upgrade is .None { "$file · opening…" } else { campaign_name(state, slot) }
     let is_current = state.campaigns().shown_role() == .Some(role)
 
     // Until it is open its entry in the list knows what it is.

@@ -59,6 +59,7 @@ pub fn unsaved_bytes(places: Places, campaign: str) -> Option<u64> needs { publi
 
 /// Saves what waits of a campaign and gives the recording its place and name. Nothing when there is none.
 pub fn save_waiting(recordings: str, campaign: str, naming: Naming) -> Option<SavedAs> needs { publish.Outside } fails { publish.Failed } {
+    bring_up(recordings, campaign)?
     let lock = names_lock(recordings)?
     let done = try save_waiting_locked(recordings, campaign, naming)
     lock.release()
@@ -104,6 +105,7 @@ pub fn waiting_name(recordings: str, campaign: str, naming: Naming) -> Option<Wa
 
 /// Takes away what waits of a campaign: the hours after the last save, or the whole recording when nothing was saved.
 pub fn discard_waiting(recordings: str, campaign: str) needs { publish.Outside } fails { publish.Failed } {
+    bring_up(recordings, campaign)?
     let lock = names_lock(recordings)?
     let done = try discard_waiting_locked(recordings, campaign)
     lock.release()

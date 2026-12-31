@@ -46,8 +46,10 @@ linear struct Campaign {
     is_early: bool = false
     /// That step gave the file a provisional name based on the hours written so far.
     named_early: bool = false
-    /// The last try to open it found that hours of the session before still come first.
+    /// The last try to open it found that something comes first: hours of the session before, or a recording that is brought up to date only when nobody waits.
     awaits: bool = false
+    /// How many nanoseconds it took to find out that its recording can't be brought up to date now.
+    renewed_in_vain: u64 = 0
 }
 
 fn Campaign.new(name: str) -> Campaign {
@@ -472,6 +474,7 @@ fn Campaign.open(mut campaign: Campaign, places: Places, capture: u32, way: Way,
             fail failure(places.campaign(campaign.name), "the last hours of session $before are still being added to the recording and come first; journal retained")
         }
     }
+    campaign.renew(places, lent)?
     if way.has_names { return campaign.open_named(places, capture, way, lent)? }
     let lock = names_lock(places.recordings)?
     let done = try campaign.open_named(places, capture, way, lent)
@@ -481,6 +484,67 @@ fn Campaign.open(mut campaign: Campaign, places: Places, capture: u32, way: Way,
 
 fn names_lock(recordings: str) -> sys.places.Lock needs { publish.Outside } fails { publish.Failed } { record.settings.wait_for_names(recordings) catch { why => fail failure(recordings, why.why) } }
 
+/// Writes a recording of November anew, so that the campaign goes on in it and its earlier years don't stay behind in a file of their own. Every later one goes on as it lies (`publish.live.LiveWriter.take_up`). Only a damaged one is left
+/// to whoever opens it: the campaign goes on in a new file then. Whatever else hinders it may pass, and the hours wait in the journal.
+priv fn Campaign.renew(mut campaign: Campaign, places: Places, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
+    campaign.renewed_in_vain = 0
+    let folder = places.campaign(campaign.name)
+    let noted = read_writing(folder)?
+    if noted is .Some(writing) && writing.is_discarding { return }
+    let .Some(path) = recording_for(campaign.own_place(), places.recordings, campaign.name)? else { return }
+    let stands = record.file.standing_or_why(path) catch { refused => fail failure(path, "${refused.text()}; journal retained") }
+    if stands != .Some(.November) { return }
+    let asked: Option<view record.write.Stop> = match lent.renews {
+        .Now { stop } => stop
+        .Later => {
+            campaign.awaits = true
+            fail failure(path, "it is of an older BattlePlan and is brought up to date before new hours go into it, once nobody waits; journal retained")
+        }
+    }
+    say("Campaign ${campaign.name}: $path is of an older BattlePlan and is brought up to date before new hours go into it")
+    let began = std.sys.Clock.now()
+    let (own, told) = (record.write.Stop.new(), record.write.Progress.new())
+    let done = try publish.live.upgrade(path, told, asked ?? own, { => false })
+    let took = std.sys.Clock.now().saturating_sub(began)
+    match done {
+        .Ok(own) => {
+            say("Campaign ${campaign.name}: brought up to date within ${took / 1_000_000} ms, ${own.before} bytes became ${own.after}")
+            return
+        }
+        .Err(why) => {
+            if why is .Refused(refused) { if refused.is_damage() { return } }
+            campaign.renewed_in_vain = took
+            fail failure(path, "${not_brought_up(why)}; journal retained")
+        }
+    }
+}
+/// Why a recording of November could not be written anew.
+priv fn not_brought_up(why: publish.live.NotUpgraded) -> str {
+    match why {
+        .Refused(refused) => refused.text()
+        // Nobody else ends its last session, so this never comes for a recorder.
+        .Unfinished => "its last session never ended"
+        // The recorder's panel knows a full disk by these words.
+        .NoRoom { needed, free } => "not enough space on the disk to bring it up to date: that takes ${needed / 1_000_000 + 1} MB for a while, and ${free / 1_000_000} MB are free"
+        .InUse => "another program has it open"
+        .InTheWay { path: other } => "$other is in the way of bringing it up to date, and nobody but you may take it away"
+        .OnlyKept { path: kept } => "another file took its name while it was brought up to date. The recording is whole, and is called $kept now"
+        .TriesLeft { path: first } => "bringing it up to date was cut off three times. The folders that begin with $first may be deleted, then it goes on"
+        .Changed => "it changed while it was brought up to date"
+        .ReadOnly => "it is read-only, so its hours wait until it may be written"
+        .Failed { why: words } => words.clone()
+        .Stopped => "bringing it up to date was stopped"
+    }
+}
+/// For whoever saves or discards what waits: a recording of November is written anew first, as before new hours. Before the names are locked, for that needs them itself.
+fn bring_up(recordings: str, campaign: str) needs { publish.Outside } fails { publish.Failed } {
+    let .Some(path) = locate(recordings, campaign)? else { return }
+    let stands = record.file.standing_or_why(path) catch { refused => fail failure(path, "${refused.text()}; nothing was saved or discarded") }
+    if stands != .Some(.November) { return }
+    let (told, never) = (record.write.Progress.new(), record.write.Stop.new())
+    let done = try publish.live.upgrade(path, told, never, { => false })
+    if done is .Err(why) { fail failure(path, "${not_brought_up(why)}; nothing was saved or discarded") }
+}
 priv fn Campaign.open_named(mut campaign: Campaign, places: Places, capture: u32, way: Way, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
     let folder = places.campaign(campaign.name)
     let own = campaign.own_place()

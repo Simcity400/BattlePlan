@@ -4,7 +4,7 @@ namespace app.turn
 
 /// An opening whose campaign isn't there yet. `reached`: none until its task has said how to reach it. `early`: what the keeper has read before the maker was done. `is_follow`: it takes the
 /// place of the campaign of this role that is open, whose keeper goes on.
-linear struct Underway { role: settings.campaigns.Role, token: settings.machine.Token, reached: Vec<Reached>, early: Vec<Piece>, is_follow: bool }
+linear struct Underway { role: settings.campaigns.Role, token: settings.machine.Token, reached: Vec<Reached>, early: Vec<Piece>, is_follow: bool, preparing: Option<f32> = .None }
 /// Nobody wants it any more. Its tasks hear of it at once and are not waited for.
 fn Underway.give_up(move under: Underway) needs { std.sys.Fs, wgpu.Gpu } {
     let Underway { reached, early, .. } = move under
@@ -198,6 +198,11 @@ priv fn App.take_early(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<s
     let (role, token) = (a.own.opening[at].role, a.own.opening[at].token)
     match move what {
         .Reachable(reached) => a.own.opening[at].reached.push_linear(move reached)
+        .Preparing { progress } => a.own.opening[at].preparing = .Some(progress)
+        .Prepared { kept, left } => {
+            let others = if left is .Some(first) { " Folders next to it that begin with “$first” are left from earlier tries and can be deleted too." } else { "" }
+            a.post(.Fact("${app.bars.ABOUT_ORIGINAL} $kept"), "This recording from November 2026 was prepared. The original stays next to it as “$kept”. You can delete it when you no longer need it.$others", .ByUser)
+        }
         .Started(come) => {
             let CampaignStarted { campaign: own, about, line, begun, .. } = move come
             a.has_started(at, move own, about, line, move begun, mut queue)
@@ -218,7 +223,7 @@ priv fn App.take_early(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<s
 }
 /// The campaign is there: the state goes on to `Opened`, and what the keeper has read meanwhile follows. When nobody waits for it any more it is closed beside the frames.
 priv fn App.has_started(mut a: App, at: u64, move own: campaign.open.Campaign, about: Box<settings.campaigns.Recording>, line: Option<u64>, move begun: Vec<Begun>, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
-    let Underway { role, token, reached, early, is_follow } = move (a.own.opening.swap_remove(at) catch { std.NotFound {} => return Errands.throw_away(.Campaign(move own)) })
+    let Underway { role, token, reached, early, is_follow, .. } = move (a.own.opening.swap_remove(at) catch { std.NotFound {} => return Errands.throw_away(.Campaign(move own)) })
     // What the state asks for then may need the campaign in its place, as in the Rust app: the simulator its mods, the header its countries. So it is done behind that.
     let came = try a.state.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: about.view().to_owned() })))
     let is_open = came.is_ok() && a.state.campaigns().slot(role) is .Some(slot) && slot.open_now() is .Some(_)
@@ -232,7 +237,7 @@ priv fn App.has_started(mut a: App, at: u64, move own: campaign.open.Campaign, a
 }
 /// The campaign lies among the open ones from now on, with what the keeper has read already. `line`: the history whose countries he begins with. `begun`: for the keeper of the one that is open, when this is a newer state of it; one or none.
 priv fn App.put_in_place(mut a: App, move under: Underway, move own: campaign.open.Campaign, line: Option<u64>, move begun: Vec<Begun>, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
-    let Underway { role, token, reached, early, is_follow } = move under
+    let Underway { role, token, reached, early, is_follow, .. } = move under
     a.clock.is_due = true
     a.counted.opened += 1
     let before = a.place_of(role)
@@ -342,7 +347,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             let CampaignStarted { campaign: own, .. } = move come
             Errands.throw_away(.Campaign(move own))
         }
-        .NotStarted { .. } => {}
+        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } => {}
         .Made(made) => {
             let _ = a.own.held[at].campaign.take(move made)
             a.ask_groups(at)

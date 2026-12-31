@@ -11,12 +11,14 @@ struct Inbox {
     lines: std.sync.Channel<str>
     rest: std.sync.Atomic<bool>
     stop: record.write.Stop
+    /// Ends the bringing up to date of a recording (`publish.live.Renewing`): asked with `stop`, and also with `Rest`, for the game can't let go of the collector before the answer to it.
+    renewing: record.write.Stop
     quit: content.layers.Stop
     came: std.sync.Semaphore
     /// Of the one session that a helper writes. It is here because whoever reads the orders has to say that the game has ended: the writer hears of an order only between two hours, and may be in the middle of a commit.
     pace: record.session.Pace
 }
-fn Inbox.new() -> Inbox needs { std.sys.Clock } { Inbox { lines: std.sync.Channel.unbounded<str>(), rest: std.sync.Atomic.new(false), stop: record.write.Stop.new(), quit: content.layers.Stop.new(), came: std.sync.Semaphore.new(0), pace: record.session.Pace.new() } }
+fn Inbox.new() -> Inbox needs { std.sys.Clock } { Inbox { lines: std.sync.Channel.unbounded<str>(), rest: std.sync.Atomic.new(false), stop: record.write.Stop.new(), renewing: record.write.Stop.new(), quit: content.layers.Stop.new(), came: std.sync.Semaphore.new(0), pace: record.session.Pace.new() } }
 fn Inbox.close(move inbox: Inbox) {
     let Inbox { lines, pace, .. } = move inbox
     lines.release()
@@ -56,14 +58,23 @@ fn Inbox.hear(inbox: Inbox, mut came: std.bytes.Bytes) needs { std.sys.Clock, sy
             continue
         }
         if word == promote || word == rest { inbox.pace.promote() }
-        if word == rest { inbox.rest.store(true, .Release) }
+        if word == rest {
+            inbox.rest.store(true, .Release)
+            inbox.renewing.ask()
+        }
         let _ = inbox.lines.send(move line)
         inbox.came.release(1)
     }
 }
 priv fn Inbox.break_off(inbox: Inbox) {
     inbox.stop.ask()
+    inbox.renewing.ask()
     inbox.quit.request()
+}
+/// For what comes behind `Rest`.
+fn Inbox.renews_again(inbox: Inbox) {
+    inbox.renewing.again()
+    if inbox.stop.is_asked() { inbox.renewing.ask() }
 }
 fn Inbox.has_news(inbox: Inbox) -> bool { inbox.lines.len() > 0 || inbox.is_rest_asked() }
 /// Whether an order waits, or none will come any more.
@@ -191,7 +202,7 @@ priv fn serve_orders(inbox: Inbox, ahead: Ahead, tells: (TellAsk) -> ()) needs {
             }
             .Save(asked) => tell(match (try stacks.save(asked, exit)) { .Ok(saved) => News.Saved(saved.clone()), .Err(refused) => .Failed(refused.why.clone()) })
             .Discard(asked) => tell(match (try discard_recording(asked.root, asked.recordings, asked.campaign)) { .Ok(_) => News.Done, .Err(refused) => .Failed(refused.why.clone()) })
-            .End(asked) => tell(match (try end_session(asked, exit)) { .Ok(ended) => News.Ended(ended.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+            .End(asked) => tell(match (try end_session(asked, exit, .Now { stop: .Some(inbox.stop) })) { .Ok(ended) => News.Ended(ended.clone()), .Err(refused) => .Failed(refused.why.clone()) })
             .Names(asked) => {
                 stacks.keep(asked.waiting, asked.installation)
                 tell(.Named([stacks.predict(one, asked, exit) for one in asked.waiting]))

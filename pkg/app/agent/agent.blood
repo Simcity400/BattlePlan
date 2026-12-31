@@ -331,8 +331,10 @@ priv fn recording_upgrade(request: agent.request.Request, asker: Asker) -> std.j
         .Newer { .. } => fail agent.Failure.failed("recording.newerFormat", record.file.Refused.NewerFormat.text())
         .TooOld { format: own } => fail agent.Failure.failed("recording.olderFormat", record.file.Refused.OlderFormat { format: own }.text())
         .Older { format: own } => own
+        .November => 0
     }
-    if !publish.live.can_upgrade(format) { fail agent.Failure.refused("recording.notUpgradable", "This recording opens as it is, but its format can't be upgraded.") }
+    let is_november = format == 0
+    if !is_november && !publish.live.can_upgrade(format) { fail agent.Failure.refused("recording.notUpgradable", "This recording opens as it is, but its format can't be upgraded.") }
     let (done, ms) = provide { publish.Outside } {
         app.turn.upgrade_telling(path, { => asker.is_cancelled() }, { bytes, of, _ms => asker.progress(game.json.object([("done", game.json.of_u64(bytes)), ("of", game.json.of_u64(of)), ("what", game.json.of_text("bytes"))])) })
     }

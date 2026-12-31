@@ -1,0 +1,86 @@
+/// Goes through a run of a recording of November 2026, one hour after the other.
+namespace record.november
+
+/// All tables as they stand at one hour, and what that hour changed.
+pub struct World {
+    pub run: Run
+    /// The next hour, counted from the run's first.
+    next: u32
+    block: Option<Block>
+    pub replays: Vec<Replay>
+    /// The texts that came with this hour, each with its number.
+    pub texts: Vec<(u32, Vec<u8>)>
+    /// Of each table whose rows were numbered anew before this hour, the old slot of each new one.
+    pub renumbered: Vec<(u64, Vec<u32>)>
+}
+
+/// How a table stands at an hour.
+@derive(Copy)
+pub struct Standing { pub status: record.columnar.section.Status, pub is_read: bool, pub sampled: Option<i32> }
+
+/// `kinds`: of every table that the recording knows, the kinds of its columns.
+pub fn World.begin(move run: Run, kinds: [Vec<record.rows.Kind>], logs: [bool]) -> World {
+    let replays: Vec<Replay> = []
+    for table in 0..kinds.len() { replays.push(Replay.new(kinds[table], logs[table])) }
+    World { run: move run, next: 0, block: .None, replays: move replays, texts: [], renumbered: [] }
+}
+
+/// Goes on to the next hour. False behind the last one.
+pub fn World.go_on(mut world: World, mut source: Source) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    if world.next >= world.run.hours { return false }
+    let hour = world.next % BLOCK_HOURS
+    world.texts.clear()
+    world.renumbered.clear()
+    if hour == 0 {
+        if std.mem.replace(mut world.block, .None) is .Some(before) {
+            for table in 0..world.replays.len() { if before.entries[table].is_packed { world.renumbered.push((table, world.replays[table].pack()?)) } }
+        }
+        let block = source.block(world.run, (world.next / BLOCK_HOURS).to_u64())?
+        if block.entries.len() != world.replays.len() { fail bad("a block has ${block.entries.len()} tables and not ${world.replays.len()}") }
+        world.texts = source.texts(block.head)?
+        for table in 0..world.replays.len() {
+            world.replays[table].begin_block()
+            if block.entries[table].is_log != world.replays[table].is_log && !block.entries[table].parts.is_empty() { fail bad("table $table is a log in one place and none in another") }
+            if world.next == 0 && !world.replays[table].is_log && block.entries[table].first is .Some(first) { world.replays[table].begin(mut source, first)? }
+        }
+        world.block = .Some(move block)
+    }
+    let .Some(block) = std.mem.replace(mut world.block, .None) else { fail bad("an hour has no block") }
+    let done = try world.replay_hour(mut source, block, hour)
+    world.block = .Some(move block)
+    done?
+    world.next += 1
+    true
+}
+
+priv fn World.replay_hour(mut world: World, mut source: Source, block: Block, hour: u32) needs { record.file.Reading } fails { record.file.Refused } {
+    for table in 0..world.replays.len() {
+        world.replays[table].hour(mut source, block.entries[table], hour, block.head.hours)?
+        if !world.replays[table].names.is_empty() { world.texts.append_move(std.mem.take(mut world.replays[table].names)) }
+    }
+}
+
+/// The hour that the tables stand at.
+pub fn World.hour(world: World) -> i32 { world.run.first_hour + world.next.to_i32() - 1 }
+
+/// Whether it is the first of its run: then all rows are new, and `changes` says nothing of them.
+pub fn World.is_first(world: World) -> bool { world.next == 1 }
+
+pub fn World.standing(world: World, table: u64) -> Standing {
+    let held = Standing { status: .NotRecorded, is_read: false, sampled: .None }
+    let .Some(block) = world.block else { return held }
+    let hour = (world.next - 1) % BLOCK_HOURS
+    for run in block.entries[table].statuses {
+        if run.from > hour { break }
+        held = Standing { status: run.status, is_read: run.is_read, sampled: sampled_at(run.sample, world.hour()) }
+    }
+    held
+}
+
+priv fn sampled_at(code: u64, hour: i32) -> Option<i32> {
+    match code {
+        0 => .None
+        1 => .Some(hour)
+        _ => .Some(record.file.unzig(code - 2).to_i32())
+    }
+}

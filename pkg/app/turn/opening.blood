@@ -130,6 +130,10 @@ pub linear struct CampaignStarted { pub campaign: campaign.open.Campaign, pub ab
 pub linear enum PieceOf {
     /// The first of all.
     Reachable(Reached)
+    /// The file is written anew before it can be opened, and how far that is from 0 to 1.
+    Preparing { progress: f32 }
+    /// The same is done, and the old file is called so now.
+    Prepared { kept: str, left: Option<str> }
     Started(CampaignStarted)
     NotStarted { why: str, is_gone: bool }
     Made(campaign.open.Made)
@@ -188,7 +192,7 @@ fn PieceOf.discard(move what: PieceOf) needs { std.sys.Fs, wgpu.Gpu } {
         .Window { done, .. } => done.discard()
         .PanelSounds(_) => {}
         .ModChecked(_) => {}
-        .NotStarted { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
+        .NotStarted { .. } | .Preparing { .. } | .Prepared { .. } | .Made(_) | .CouldNot(_) | .CheckedParts { .. } | .Texts(_) | .Drew { .. } | .Searched { .. } | .SearchedInPart { .. } | .MadeInPart(_) | .OtherFiles { .. } | .Compared(_) | .NoContent(_) | .Names { .. } | .Groups { .. } | .Listed { .. } | .FilmNames { .. } | .Pictures(_) | .FilmPictures { .. } | .Settled => {}
     }
 }
 
@@ -314,6 +318,9 @@ priv fn make_campaign(ask: OpeningAsk, stops: Stops, findings: campaign.open.Ses
             .Err(refused) => return ask.say_now(.NotStarted { why: refused.why.clone(), is_gone: false }, inbox)
         }
     }
+    if ask.follows is .None && record.file.standing(ask.opening.path) == .Some(.November) {
+        if prepare(ask, stops, inbox) is .Some(why) { return ask.say_now(.NotStarted { why, is_gone: false }, inbox) }
+    }
     let started = match ask.follows {
         .Some(known) => try campaign.open.Campaign.start_again(known, stops.recording)
         .None => try start_first(ask.opening, stops.recording)
@@ -333,6 +340,18 @@ priv fn make_campaign(ask: OpeningAsk, stops: Stops, findings: campaign.open.Ses
             make_started(ask, move own, stops, findings, begun, work, inbox)
         }
         .Err(why) => ask.say_now(.NotStarted { why: why.text(), is_gone: why.is_gone() }, inbox)
+    }
+}
+/// Writes a recording of November 2026 anew, or says why not: then the file is as it was.
+priv fn prepare(ask: OpeningAsk, stops: Stops, inbox: Inbox) -> Option<str> needs { Outside } {
+    ask.say_now(.Preparing { progress: 0.0 }, inbox)
+    let (done, _) = provide { publish.Outside } { upgrade_now(ask.opening.path, { => stops.recording.is_asked() }, { bytes, of, _ms => if of > 0 { ask.say_now(.Preparing { progress: (bytes.to_f64() / of.to_f64()).clamp(0.0, 1.0).to_f32() }, inbox) } }) }
+    match done {
+        .Ok(own) => {
+            if own.kept is .Some(kept) { ask.say_now(.Prepared { kept: game.text.path_name(kept), left: if own.left is .Some(first) { .Some(game.text.path_name(first)) } else { .None } }, inbox) }
+            .None
+        }
+        .Err(why) => .Some(why_not_upgraded(why) ?? "Preparing this recording was stopped. The file is as it was.")
     }
 }
 /// The recorder may lay the file anew while it is opened. Then it is opened as what it is by now.

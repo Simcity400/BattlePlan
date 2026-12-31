@@ -174,7 +174,7 @@ priv fn settle_campaigns(mut live: publish.session.Live, places: publish.session
                 continue
             }
             let .Some(load) = live.next_undecided(places, campaign, lent) else {
-                // Its journal is read once the hours of the session before are in.
+                // Its journal is read once what comes first is done.
                 if live.awaits(campaign) && !open.contains(campaign) { open.push(campaign.clone()) }
                 done.push(campaign.clone())
                 continue
@@ -281,6 +281,7 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     }
     // What still has to be discarded behind the end is brought into the recording whole, or the rest would come back.
     let may_wait = !choices.any({ choice => choice.discard })
+    let lent = publish.live.Lent { renews: if may_wait { .Later } else { lent.renews }, ..lent }
 
     let wish = discard_target(order.ending, order.read_at_stop)
     let is_discarding = wish.is_some()
@@ -469,7 +470,7 @@ priv fn end_before(root: str, places: publish.session.Places, installation: Inst
             let is_busy = is_being_added(session)
             if !is_busy {
                 if !is_folder(session) || !is_unfinished(previous_end(session)?) { break }
-                match end_session_before(EndOrder { root: root.clone(), session: session.clone(), settings: naming.settings.clone(), installation: installation.clone(), process_exited: !plays_on, collector_loaded: .Some(false), restart: .None }, naming.exit)? {
+                match end_session_before(EndOrder { root: root.clone(), session: session.clone(), settings: naming.settings.clone(), installation: installation.clone(), process_exited: !plays_on, collector_loaded: .Some(false), restart: .None }, naming.exit, .Now { stop: .Some(inbox.renewing) })? {
                     .Settled => break
                     .Told(words) => {
                         for own in words { told.push(own.clone()) }

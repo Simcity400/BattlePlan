@@ -1,0 +1,246 @@
+/// Writes a recording of November 2026 anew (`record.november`). Its hours are told as a collector tells them, in a journal beside the new file, and the recorder's own writer takes them over: so sessions, histories, joins and
+/// whatever is worked out from the hours are made by the code that makes them for every recording.
+namespace publish.live
+
+/// The runs of one session that follow one another.
+priv struct OldCapture { session: u64, runs: u64 }
+
+priv fn captures_of(runs: [record.november.Run], records: record.records.CampaignRecords) -> Vec<OldCapture> fails { Failed } {
+    let captures: Vec<OldCapture> = []
+    for at in 0..runs.len() {
+        let .Some(start) = records.branches.find_index({ held => held.id == runs[at].branch }) else { fail wrong("branch ${runs[at].branch} has hours and no start") }
+        let session = records.branches[start].session
+        if !captures.is_empty() && captures[captures.len() - 1].session == session { captures[captures.len() - 1].runs += 1 } else { captures.push(OldCapture { session, runs: 1 }) }
+    }
+    captures
+}
+
+/// What a session told beside its hours, in the order in which it was told.
+priv struct ToldBeside { starts: Vec<record.records.BranchStart>, controls: Vec<record.records.Control>, gaps: Vec<record.records.Gap>, next_start: u64, next: u64 }
+
+fn encoded(told: record.spool.SpoolRecord) -> Vec<u8> needs { codec.zstd.Library } fails { Failed } { told.encode() catch { record.Invalid { why } => fail .Wrong { why } } }
+
+/// The starts up to that of the branch, which come before its first hour.
+priv fn ToldBeside.up_to(mut beside: ToldBeside, branch: Option<u64>) -> Vec<Vec<u8>> needs { codec.zstd.Library } fails { Failed } {
+    let told: Vec<Vec<u8>> = []
+    let until = beside.starts.len()
+    if branch is .Some(own) {
+        let .Some(at) = beside.starts.find_index({ held => held.id == own }) else { return told }
+        until = at + 1
+    }
+    while beside.next_start < until {
+        told.push(encoded(.BranchStart(beside.starts[beside.next_start]))?)
+        beside.next_start += 1
+    }
+    told
+}
+
+/// What was told before this hour, and by which tick of the clock the hour was read.
+priv fn ToldBeside.before(mut beside: ToldBeside, hour: i32) -> (Vec<Vec<u8>>, Option<record.journal.Witness>) needs { codec.zstd.Library } fails { Failed } {
+    let told: Vec<Vec<u8>> = []
+    let at = beside.next
+    while at < beside.controls.len() {
+        if beside.controls[at] is .ClockWitness { hour: seen, .. } && seen == hour { break }
+        at += 1
+    }
+    // An hour without a tick: what is left may belong to a later one.
+    if at == beside.controls.len() { return (move told, .None) }
+    for own in beside.next..at { told.push(encoded(.Control(beside.controls[own].clone()))?) }
+    beside.next = at + 1
+    let witness: Option<record.journal.Witness> = if beside.controls[at] is .ClockWitness { qpc, load_signal, .. } { .Some(record.journal.Witness { qpc, load_signal }) } else { .None }
+    (move told, witness)
+}
+
+/// So many hours go over at once. Their journal is gone again once a commit has them.
+priv const HOURS_AT_ONCE: u32 = 24
+
+/// Writes the recording anew into the file `to`, which isn't there yet. `folder`: an empty one for the journal, on the same disk. How many hours it has.
+fn write_november(mut source: record.november.Source, root: record.november.Root, to: str, folder: str, told: record.write.Progress, stop: record.write.Stop, lent: Lent, mut making: Making) -> u64 needs { publish.Outside } fails { Failed } {
+    let layout = record.november.layout_of(root) catch { why => fail .Recording(.Held(why)) }
+    let runs = source.runs(root) catch { why => fail .Recording(.Held(why)) }
+    let records = told_beside(mut source, root)?
+    let pack = source.facts(root) catch { why => fail .Recording(.Held(why)) }
+    let captures = captures_of(runs, records)?
+    let all: u64 = 0
+    for run in runs { all += run.hours.to_u64() }
+    let hours: u64 = 0
+    let of_captures: Vec<Vec<record.november.Run>> = [[]]
+    for run in move runs {
+        if of_captures[of_captures.len() - 1].len() == captures[of_captures.len() - 1].runs { of_captures.push([]) }
+        of_captures[of_captures.len() - 1].push(move run)
+    }
+    let saved = source.saved_hours(root) catch { why => fail .Recording(.Held(why)) }
+    let number: u64 = 0
+    for own in move of_captures {
+        if own.is_empty() { break }
+        hours += write_capture(mut source, root, layout, records, captures[number].session, number.to_u32(), move own, Going { to: to.clone(), folder: folder.clone(), facts: pack.clone(), told, stop, lent, all, before: hours, saved }, mut making)?
+        number += 1
+    }
+    hours
+}
+
+priv struct Going { to: str, folder: str, facts: Option<Vec<u8>>, told: view record.write.Progress, stop: view record.write.Stop, lent: Lent, all: u64, before: u64, saved: Option<u64> }
+/// Whether the game was saved with just so many hours of this session behind the others. While every hour is saved each commit is.
+priv fn Going.saves(going: Going, hours: u64) -> bool { going.saved is .Some(saved) && (saved == going.all || saved == going.before + hours) }
+
+priv fn write_capture(mut source: record.november.Source, root: record.november.Root, layout: record.november.Layout, records: record.records.CampaignRecords, of_session: u64, number: u32, move runs: Vec<record.november.Run>, going: Going, mut making: Making) -> u64 needs { publish.Outside } fails { Failed } {
+    let .Some(place) = records.sessions.find_index({ held => held.id == of_session }) else { fail wrong("session ${of_session} has hours, and nothing says what it was") }
+    let session: view record.records.Session = records.sessions[place]
+    let content = std.bytes.Bytes.new()
+    record.records.put_identity(mut content, session.identity) catch { record.Invalid { why } => fail .Wrong { why } }
+    let kinds: Vec<Vec<record.rows.Kind>> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        kinds.push([column.kind for column in table.columns()])
+    }
+    let mode = if session.capture_mode == .Full { 0u8 } else { 1u8 }
+    let identity = record.columnar.section.CaptureIdentity { schema: record.columnar.section.schema_digest(kinds), campaign: root.campaign.clone(), content: content.view_of().to_vec(), capture_mode: mode }
+    let head = std.bytes.Bytes.new()
+    identity.put(mut head)
+    let started = std.bytes.Bytes.new()
+    session.put(mut started) catch { record.Invalid { why } => fail .Wrong { why } }
+    let capture = record.journal.Capture {
+        campaign: root.campaign.clone(), content: content.view_of().to_vec(), capture_mode: mode, sessions: [started.view_of().to_vec()], run_sessions: [], stop: .None, format: record.spool.ROW_FORMAT, journaled: 0, controls: []
+    }
+    // By this the recorder knows the session again, should its folder still be there.
+    let cursor = records.cursors.find_index({ held => held.session == of_session })
+    let told_as = if cursor is .Some(at) { records.cursors[at].source.clone() } else { "november-${of_session}" }
+    let stop: Option<record.journal.JournalStop> = .None
+    if cursor is .Some(at) {
+        for held in records.stops { if held.spool == told_as && held.capture == records.cursors[at].capture { stop = .Some(record.journal.JournalStop { branch: held.branch, last_hour: held.last_hour, reason: held.reason.clone() }) } }
+    }
+    let writing = record.journal.JournalWriter.create(going.folder, number, head, capture) catch { why => fail .Journal(why) }
+    let opening = Opening { path: going.to.clone(), source: told_as, capture: number, kept: .Through(.None), is_over: true, rhythm: CATCHING_UP }
+    let opened = try LiveWriter.open(opening, going.lent)
+    let writer = match move opened {
+        .Ok(own) => own
+        .Err(why) => {
+            writing.close()
+            fail why
+        }
+    }
+    // What was damaged or put in order in the old file is still to be known.
+    let noted: Result<(), Failed> = if number == 0 { try note_all(mut writer, records.notes) } else { .Ok(()) }
+    if noted is .Err(why) {
+        writing.close()
+        writer.close()
+        fail why
+    }
+    let journal = record.journal.Journal.open(going.folder, number, false)
+    let beside = ToldBeside {
+        starts: [held for held in records.branches if held.session == of_session], controls: [held.clone() for held in records.controls if held.session() == of_session], gaps: [], next_start: 0, next: 0
+    }
+    for gap in records.gaps { if beside.starts.any({ start => start.id == gap.branch }) { beside.gaps.push(gap.clone()) } }
+    let runs_hours: u64 = 0
+    for run in runs { runs_hours += run.hours.to_u64() }
+    let done = try tell_capture(mut source, layout, mut writing, mut writer, mut journal, mut beside, move runs, going, mut making)
+    making.hold(writing, going.folder)
+    making.hold_new(writer.wrote)
+    if done is .Err(_) { writing.close() } else {
+        let ended = try writing.finish(stop)
+        let rest: Result<(), Failed> = if ended is .Err(why) { .Err(.Journal(why.clone())) } else { try take_rest(mut writer, mut journal, going, runs_hours) }
+        if rest is .Err(why) { done = .Err(why.clone()) }
+    }
+    journal.close()
+    writer.close()
+    done?
+}
+
+priv fn note_all(mut writer: LiveWriter, notes: [record.records.RecoveryNote]) fails { Failed } { for note in notes { writer.note(note)? } }
+
+/// Has the recorder's writer take over what the journal has.
+priv fn take_over(mut writer: LiveWriter, mut journal: record.journal.Journal, going: Going, hours: u64) -> Progress needs { publish.Outside } fails { Failed } {
+    let heard = Heard.nothing()
+    let orders = Orders { admits: .Everything, saves: going.saves(hours), facts: .Nowhere, is_packing_facts: false, is_placed: true, is_over: true, rhythm: CATCHING_UP }
+    if going.facts is .Some(pack) && !writer.carries_facts() { orders.facts = .Held(pack.clone()) }
+    writer.advance(mut journal, orders, mut heard, going.lent, { _ => going.stop.is_asked() })?
+}
+
+priv fn take_rest(mut writer: LiveWriter, mut journal: record.journal.Journal, going: Going, hours: u64) needs { publish.Outside } fails { Failed } {
+    match take_over(mut writer, mut journal, going, hours)? {
+        .Finished => ()
+        .Paused => fail .Recording(.Stopped)
+        _ => fail wrong("the hours of a session were not taken over to their end")
+    }
+}
+
+priv fn tell_capture(mut source: record.november.Source, layout: record.november.Layout, mut writing: record.journal.JournalWriter, mut writer: LiveWriter, mut journal: record.journal.Journal, mut beside: ToldBeside, move runs: Vec<record.november.Run>, going: Going, mut making: Making) -> u64 needs { publish.Outside } fails { Failed } {
+    let own = [table_at(table) for table in derived.writers().tables()]
+    let hours: u64 = 0
+    for run in move runs {
+        let (branch, why, first) = (run.branch, run.why, run.first_hour)
+        let begun = beside.up_to(.Some(branch))?
+        writing.controls(begun) catch { why => fail .Journal(why) }
+        next_segment(mut writing, going.folder, mut making)?
+        writing.run(branch, why, first) catch { why => fail .Journal(why) }
+        let world = record.november.World.begin(move run, layout.kinds, layout.logs)
+        let teller = record.november.Teller.new(layout, own)
+        let since: u32 = 0
+        while world.go_on(mut source) catch { why => fail .Recording(.Held(why)) } {
+            if going.stop.is_asked() { fail .Recording(.Stopped) }
+            let (told, witness) = beside.before(world.hour())?
+            writing.controls(told) catch { why => fail .Journal(why) }
+            let hour = teller.hour(world) catch { why => fail .Recording(.Held(why)) }
+            writing.hour(witness, hour.manifest, hour.sections) catch { why => fail .Journal(why) }
+            hours += 1
+            since += 1
+            // The first one alone: it holds every table whole.
+            // What the game was saved with ends in a commit of its own.
+            let is_save = going.saved is .Some(saved) && saved == going.before + hours
+            if since == HOURS_AT_ONCE || hours == 1 || is_save {
+                // Half of the way: then comes the comparison.
+                going.told.add(going.told.of() * since.to_u64() / std.num.max(going.all, 1) / 2)
+                since = 0
+                next_segment(mut writing, going.folder, mut making)?
+                if take_over(mut writer, mut journal, going, hours)? == .Paused { fail .Recording(.Stopped) }
+            }
+        }
+    }
+    let left = beside.up_to(.None)?
+    for at in beside.next..beside.controls.len() { left.push(encoded(.Control(beside.controls[at].clone()))?) }
+    for gap in beside.gaps { left.push(encoded(.Gap(gap.clone()))?) }
+    writing.controls(left) catch { why => fail .Journal(why) }
+    hours
+}
+
+/// The segments are only read once and then gone, so none is brought to the disk.
+priv fn next_segment(mut writing: record.journal.JournalWriter, folder: str, mut making: Making) needs { publish.Outside } fails { Failed } {
+    let path = sys.files.join(folder, writing.name().text())
+    let ended = writing.next_segment() catch { why => fail .Journal(why) }
+    if move ended is .Some(file) { making.keep(Made { file: move file, path }) }
+}
+
+/// `is_written`: the new file has all hours, and its writer has let go of it. What this very run has made in its folder and nobody has taken away since, each by a hand on it: whatever else gets one of those names is not ours.
+linear struct Making { pieces: Vec<Made>, new: Option<std.os.Fd>, is_written: bool }
+priv linear struct Made { file: std.os.Fd, path: str }
+fn Making.nothing() -> Making { Making { pieces: [], new: .None, is_written: false } }
+priv fn Making.keep(mut making: Making, move piece: Made) needs { std.sys.Fs } {
+    // Those that a commit has are gone.
+    let at: u64 = 0
+    while at < making.pieces.len() {
+        if sys.opened.is_at(making.pieces[at].file, making.pieces[at].path) { at += 1; continue }
+        if move (try making.pieces.swap_remove(at)) is .Ok(gone) { let Made { file, .. } = move gone; std.sys.Fs.close_quiet(move file) }
+    }
+    making.pieces.push_linear(move piece)
+}
+/// The segment that is written now.
+priv fn Making.hold(mut making: Making, writing: record.journal.JournalWriter, folder: str) needs { publish.Outside } {
+    let again = sys.opened.read_again(writing.file())
+    if move again is .Some(file) { making.keep(Made { file: move file, path: sys.files.join(folder, writing.name().text()) }) }
+}
+priv fn Making.hold_new(mut making: Making, wrote: Wrote) needs { publish.Outside } {
+    if making.new.is_some() { return }
+    if std.mem.replace(mut making.new, wrote.again()) is .Some(before) { std.sys.Fs.close_quiet(move before) }
+}
+/// Takes its pieces away, and the new file at `new` where one is named.
+fn Making.take_away(mut making: Making, new: Option<str>) needs { publish.Outside } {
+    for piece in making.pieces { remove_own(piece.file, piece.path) }
+    if new is .Some(path) && making.new is .Some(file) { remove_own(file, path) }
+}
+/// One more hand on the new file.
+fn Making.again(making: Making) -> Option<std.os.Fd> needs { publish.Outside } { if making.new is .Some(file) { sys.opened.read_again(file) } else { .None } }
+fn Making.close(move making: Making) needs { std.sys.Fs } {
+    let Making { pieces, new, .. } = move making
+    for piece in move pieces { let Made { file, .. } = move piece; std.sys.Fs.close_quiet(move file) }
+    if move new is .Some(file) { std.sys.Fs.close_quiet(move file) }
+}

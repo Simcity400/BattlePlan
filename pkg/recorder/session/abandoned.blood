@@ -232,26 +232,26 @@ fn tell_recovery(words: [str]) needs { Owner } {
 
 /// The same by the helper of the session behind it, whose hours come next. It may take minutes while somebody records again and stops, so it holds what a helper holds that adds hours, and not the lock that
 /// every Stop waits for.
-fn end_session_before(order: EndOrder, exit: record.settings.Exit) -> EndNews needs { Helping } fails { publish.Failed } {
+fn end_session_before(order: EndOrder, exit: record.settings.Exit, renews: publish.live.Renewing) -> EndNews needs { Helping } fails { publish.Failed } {
     let configured = configured(order.session)?
     let places = publish.session.Places { session: order.session.clone(), recordings: configured.recordings()? }
     prepare_destination(places.recordings, .Some(order.session.clone()))?
     let .Some(lock) = move try_alone(path_in(order.session, ADDING_LOCK))? else { return .Busy }
-    let done = try end_held(order, places, configured.start, exit)
+    let done = try end_held(order, places, configured.start, exit, renews)
     lock.release()
     // Its files go with the next pass over all sessions.
     done?.news
 }
 
 /// Brings the hours of an abandoned session into recordings, where they wait to be saved, and writes its record.
-fn end_session(order: EndOrder, exit: record.settings.Exit) -> EndNews needs { Helping } fails { publish.Failed } {
+fn end_session(order: EndOrder, exit: record.settings.Exit, renews: publish.live.Renewing = .Now { stop: .None }) -> EndNews needs { Helping } fails { publish.Failed } {
     let configured = configured(order.session)?
     let places = publish.session.Places { session: order.session.clone(), recordings: configured.recordings()? }
     prepare_destination(places.recordings, .Some(order.session.clone()))?
     if is_being_added(order.session) { return .Busy }
     let taken = try_alone(path_in(places.recordings, "finalize.lock"))?
     let .Some(lock) = move taken else { return .Busy }
-    let done = try end_held(order, places, configured.start, exit)
+    let done = try end_held(order, places, configured.start, exit, renews)
     lock.release()
     let ended = done?
     if ended.removes { discard_session(order.session)? }
@@ -260,13 +260,13 @@ fn end_session(order: EndOrder, exit: record.settings.Exit) -> EndNews needs { H
 /// `removes`: the session holds nothing, so its files go.
 priv struct HeldEnd { news: EndNews, removes: bool }
 
-priv fn end_held(order: EndOrder, places: publish.session.Places, start: record.records.Session, exit: record.settings.Exit) -> HeldEnd needs { Helping } fails { publish.Failed } {
+priv fn end_held(order: EndOrder, places: publish.session.Places, start: record.records.Session, exit: record.settings.Exit, renews: publish.live.Renewing) -> HeldEnd needs { Helping } fails { publish.Failed } {
     let completion = completion_lock(places.session)?
-    let ended = try end_locked(order, places, start, exit)
+    let ended = try end_locked(order, places, start, exit, renews)
     completion.release()
     ended?
 }
-priv fn end_locked(order: EndOrder, places: publish.session.Places, start: record.records.Session, exit: record.settings.Exit) -> HeldEnd needs { Helping } fails { publish.Failed } {
+priv fn end_locked(order: EndOrder, places: publish.session.Places, start: record.records.Session, exit: record.settings.Exit, renews: publish.live.Renewing) -> HeldEnd needs { Helping } fails { publish.Failed } {
     let before = previous_end(places.session)?
     let is_settled = is_object(before) && !is_unfinished(before)
     if is_settled && !holds_kept(places.session, before) { return HeldEnd { news: .Settled, removes: false } }
@@ -278,7 +278,7 @@ priv fn end_locked(order: EndOrder, places: publish.session.Places, start: recor
     pace.promote()
     let installed = order.installation.own_options()
     let live = publish.session.Live.new()
-    let written = try end_hours(order, places, before, terminal, mut live, publish.live.Lent { pace, beside: .None, installed }, exit)
+    let written = try end_hours(order, places, before, terminal, mut live, publish.live.Lent { pace, beside: .None, installed, renews }, exit)
     live.close()
     pace.close()
     written?
