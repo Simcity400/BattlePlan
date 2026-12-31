@@ -112,6 +112,8 @@ fn Kept.between(before: [u8], next: [u8]) -> Kept {
     let front = std.bytes.common_prefix_len(before, next)
     let most = std.num.min(before.len(), next.len()) - front
     let back: u64 = 0
+    // Eight bytes at a time as long as they are the same.
+    while back + 8 <= most && std.bytes.load_u64_le(before, before.len() - 8 - back) == std.bytes.load_u64_le(next, next.len() - 8 - back) { back += 8 }
     while back < most && before[before.len() - 1 - back] == next[next.len() - 1 - back] { back += 1 }
     Kept { front, back }
 }

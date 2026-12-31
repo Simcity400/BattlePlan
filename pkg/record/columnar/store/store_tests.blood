@@ -190,6 +190,9 @@ priv fn Journal.next(mut journal: Journal, mut intake: Intake, mut store: Store,
         cells.push_number((turn % 2).to_i64())
         batch.push(uint.U128.from_u64(row), cells)?
     }
+    journal.tell(mut intake, mut store, batch)?
+}
+priv fn Journal.tell(mut journal: Journal, mut intake: Intake, mut store: Store, batch: record.columnar.writer.Batch) needs { codec.zstd.Library } fails { record.Invalid } {
     let known = journal.texts.len()
     let prepared = journal.writer.prepare(mut journal.texts, .Complete, batch)?
     let appends = [journal.texts.at(id) for id in known..journal.texts.len()]
@@ -203,6 +206,115 @@ priv fn Journal.next(mut journal: Journal, mut intake: Intake, mut store: Store,
     store.end_hour()?
     journal.writer.commit(.Some(prepared), .Complete, true, .AsRead, journal.hour)?
     journal.hour += 1
+}
+
+/// Every kind, so that numbers of each width come at once and lists one by one.
+priv const EVERY_KIND: [record.rows.Kind; 14] = [.U8, .I8, .U16, .I16, .U32, .I32, .U64, .I64, .OptionalI32, .OptionalU32, .OptionalU64, .Bool, .Bytes, .U32List]
+/// A row whose cells stay for some hours and then go a small or a long way, also past the ends of their width.
+priv fn many_cells(row: u64, hour: u64) -> record.rows.Cells {
+    let cells = record.rows.Cells.new()
+    for column in 0..EVERY_KIND.len() {
+        let seed = row * 131 + column * 17 + (hour + row + column) / (1 + (row + column) % 5) * 7
+        let wide = std.hash.crc32(std.bytes.of_str("$seed")).to_u64()
+        let number: u64 = if seed % 3 == 0 { wide % 5 } else if seed % 3 == 1 { std.u64.MAX - wide % 5 } else { wide * 4_294_967_291 }
+        match EVERY_KIND[column] {
+            .U8 => cells.push_number((number & 0xff).to_i64())
+            .I8 => cells.push_number(number.to_i8().to_i64())
+            .U16 => cells.push_number((number & 0xffff).to_i64())
+            .I16 => cells.push_number(number.to_i16().to_i64())
+            .U32 => cells.push_number((number & 0xffff_ffff).to_i64())
+            .I32 => cells.push_number(number.to_i32().to_i64())
+            .OptionalI32 => cells.push_optional(if hour % 3 == 1 && seed % 7 == 0 { .None } else { .Some(number.to_i32().to_i64()) })
+            .OptionalU32 => cells.push_optional(.Some((number & 0xffff_ffff).to_i64()))
+            .OptionalU64 => cells.push_optional(if seed % 5 == 0 { .None } else { .Some(number.to_i64()) })
+            .Bool => cells.push_number((number & 1).to_i64())
+            .Bytes => cells.push_bytes(std.bytes.of_str("text ${wide % 9}"))
+            .U32List => cells.push_bytes(ITEMS[..wide % 5 * 4])
+            _ => if seed % 11 == 0 { cells.push(.Unrecorded, 0) } else { cells.push_number(number.to_i64()) }
+        }
+    }
+    cells
+}
+/// Whether two hours give a row the same cell.
+priv fn is_same_cell(one: record.rows.Cells, other: record.rows.Cells, column: u64) -> bool {
+    one.states[column] == other.states[column] && if EVERY_KIND[column] is .Bytes | .U32List { one.bytes(column) == other.bytes(column) } else { one.states[column] != .Value || one.numbers[column] == other.numbers[column] }
+}
+
+test "a journal's cells reach the store whether they come at once or one by one, and the hour names each that changed" {
+    provide { codec.zstd.Library } {
+        for keeps_previous in [false, true] {
+            let shapes = [TableShape { name: "a", columns: [column.name() for column in EVERY_KIND], kinds: EVERY_KIND.to_vec(), is_log: false, keeps_last: false, freezes: true }]
+            let store = Store.new(shapes)
+            if keeps_previous { store.keep_previous(0) }
+            store.begin_run(0)
+            let intake = Intake.new(1, [])
+            let journal = Journal { writer: record.columnar.writer.TableWriter.new(EVERY_KIND), texts: record.columnar.texts.Texts.new(), hour: 0 }
+            let before: Vec<u64> = []
+            for hour in 0..60u64 {
+                let rows = [row for row in 0..150u64 if (row * 13 + hour / 3) % 9 != 0]
+                let batch = record.columnar.writer.Batch.new(EVERY_KIND, false)
+                for row in rows { batch.push(uint.U128.from_u64(row), many_cells(row, hour))? }
+                journal.tell(mut intake, mut store, batch)?
+                assert store.rows(0).rows() == rows.len()
+                let named: u64 = 0
+                for row in rows {
+                    let slot = store.rows(0).find(uint.U128.from_u64(row))
+                    let cells = many_cells(row, hour)
+                    for column in 0..EVERY_KIND.len() {
+                        let good = match store.rows(0).value(slot, column) {
+                            .Unrecorded => cells.states[column] == .Unrecorded
+                            .Missing => cells.states[column] == .Missing
+                            .Number(number) => cells.states[column] == .Value && cells.numbers[column] == number
+                            .Text(id) => (store.strings.get(id) ?? b"") == cells.bytes(column)
+                            .List(bytes) => bytes == cells.bytes(column)
+                        }
+                        assert good
+                        if hour == 0 || !before.contains(row) || is_same_cell(many_cells(row, hour - 1), cells, column) { continue }
+                        named += 1
+                        assert record.columnar.section.place_in(store.tables[0].changes.written(column), slot.to_u32()) != NONE
+                    }
+                }
+                for column in 0..EVERY_KIND.len() {
+                    let written = store.tables[0].changes.written(column)
+                    for i in 1..written.len() { assert written[i - 1] < written[i] }
+                }
+                assert hour == 0 || named > 0
+                before = rows
+            }
+        }
+    }
+}
+
+test "all cells that a writer changes land, in whatever order it names its rows" {
+    provide { codec.zstd.Library } {
+        for keeps_previous in [false, true] {
+            let shapes = [shape("a", false, false)]
+            let store = Store.new(shapes)
+            store.begin_run(10)
+            for turn in 0..9u64 {
+                if turn == 0 { store.begin_hour(10, [b"x", b"y"])? } else { store.begin_hour(10 + turn.to_i32(), [])? }
+                let lent = store.lend(0)?
+                for i in 0..40u64 {
+                    let row = i * 27 % 40
+                    if row % 8 != turn % 8 { let _ = lent.set(uint.U128.from_u64(row), cells_of(row, turn + row % 3, ITEMS))? }
+                }
+                store.take_back(mut lent)
+                store.land(lent)?
+                store.end_hour()?
+                if turn == 0 && keeps_previous { store.keep_previous(0) }
+                for row in 0..40u64 {
+                    if row % 8 == turn % 8 { continue }
+                    let slot = store.rows(0).find(uint.U128.from_u64(row))
+                    let cells = cells_of(row, turn + row % 3, ITEMS)
+                    for column in 0..cells.len() { assert record.columnar.table.Value.same(store.rows(0).value(slot, column), cells[column]) }
+                }
+                for column in store.tables[0].changes.columns {
+                    let written = store.tables[0].changes.written(column.to_u64())
+                    for i in 1..written.len() { assert written[i - 1] < written[i] }
+                }
+            }
+        }
+    }
 }
 
 test "a log takes new rows and forgets old ones, and a changed row makes it unavailable, also after a restart" {

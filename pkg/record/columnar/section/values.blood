@@ -71,6 +71,35 @@ fn each_value(bytes: [u8], mut at: u64, kind: record.rows.Kind, count: u64, mut 
     }
 }
 
+/// Whether every cell of this kind is one number, or the number of a text.
+priv fn is_plain(kind: record.rows.Kind) -> bool { kind is .U8 | .I8 | .U16 | .I16 | .U32 | .I32 | .U64 | .I64 | .Bytes }
+
+/// Whether `count` cells of an optional kind begin at `at` and none of them is missing. Then `at` stands behind the bits that say so, where their numbers begin.
+priv fn are_all_there(bytes: [u8], mut at: u64, kind: record.rows.Kind, count: u64) -> bool {
+    if !record.columnar.table.is_optional(kind) { return false }
+    let words = words_for(count)
+    // As `each_optional` reads them, padding and all. What is wrong with them it has to say.
+    let behind = at
+    let read = try record.columnar.leaf.take_words(bytes, mut behind, words)
+    let .Ok(present) = read else { return false }
+    for i in 0..words {
+        let all = if i + 1 == words && count % 64 != 0 { (1u64 << (count % 64)) - 1 } else { std.u64.MAX }
+        if std.bytes.load_u64_le(present, 8 * i) != all { return false }
+    }
+    at = behind
+    true
+}
+
+/// Reads `count` cells of such a kind, of truths, or of an optional kind behind their bits.
+priv fn read_plain(bytes: [u8], mut at: u64, kind: record.rows.Kind, count: u64, mut numbers: Vec<i64>) fails { record.Invalid } {
+    if !(kind is .U8 | .I8 | .Bool) { return take_numbers(bytes, mut at, kind, count, mut numbers)? }
+    let stored = record.columnar.leaf.take(bytes, mut at, count)?
+    if kind == .Bool { for byte in stored { if byte > 1 { fail record.Invalid { why: "Bool column value $byte" } } } }
+    numbers.clear()
+    numbers.reserve(count)
+    for byte in stored { numbers.push(if kind == .I8 { byte.to_i8().to_i64() } else { byte.to_i64() }) }
+}
+
 priv fn take_numbers(bytes: [u8], mut at: u64, kind: record.rows.Kind, count: u64, mut numbers: Vec<i64>) fails { record.Invalid } {
     numbers.clear()
     numbers.reserve(std.num.min(count, bytes.len() - at))
