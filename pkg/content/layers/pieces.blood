@@ -108,6 +108,8 @@ fn Pieces.close(move pieces: Pieces) {
     walked.close()
 }
 
+/// Where readers keep what they make, or nothing where nobody keeps anything.
+pub fn Mount.kept_folder(mount: Mount) -> str { mount.pieces.held.with { mut held => held.folder.clone() } }
 /// From now on readers may keep in `folder` what they make of this mount. `program` is the app's own version: what another one kept is made anew. Whoever has
 /// several readers begins with `Mount.find_words` beside them: the first that asks for the words of the installed game's program waits for these.
 pub fn Mount.keep_in(mount: Mount, folder: str, program: str) {

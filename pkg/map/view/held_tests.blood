@@ -593,6 +593,36 @@ test "what a silent drive left out of the hours before is asked again, and nothi
     }
 }
 
+test "what looking at an hour has worked out is owed to the app's own file, and a rest works out nothing beyond that hour" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        for is_finished in [false, true] {
+            if is_finished { writer.finish_run(3, [])? }
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            let at = record.file.RunHour { run: 3, hour: 1_010 }
+            let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at, read_from: 1_000 })
+            // As the app has it while time stands.
+            held.defer_holding()
+            let ask = PastAsk { countries: [], at: .Some(at), moves: .Rests, speed: 1_440.0 }
+            // What a silent drive told is nothing to keep.
+            let silent = provide { SilentDrive } { held.read_past(on, ask, 0) }
+            assert held.take(silent) is .Some(_) && held.unkept.is_empty()
+            assert held.take(held.read_past(on, ask, std.u64.MAX)) is .Some(_) && held.past.marks.knows(at)
+            assert !held.lacks_past(on, ask) && !held.past.marks.knows(record.file.RunHour { hour: 1_009, ..at }) && !held.past.marks.knows(record.file.RunHour { hour: 1_011, ..at })
+            // A run that is still being recorded changes with every save.
+            assert held.unkept == (if is_finished { [3u32] } else { [] })
+        }
+    }
+}
+
 test "what an hour lacks is told as soon as it is found, before the hours themselves know it, and pictures go by it" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
