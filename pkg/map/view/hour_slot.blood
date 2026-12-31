@@ -37,7 +37,7 @@ pub struct HourSlot {
     /// Whether that is because its eras lie packed, and since when pictures have waited for it: 0 when none does.
     is_held_back: bool = false
     held_since: u64 = 0
-    /// Whether this picture reads its missing near-only columns from the file because it lies outside the near window (`History.is_far`).
+    /// Whether this picture reads missing columns from the file, outside the near window or to keep the hour whole across a change of memory.
     is_alone: bool = false
     alone_at: u64 = 0
     alone_took: u64 = 0
@@ -166,8 +166,8 @@ pub struct HourAsk {
 /// `.Beside` for the rest, or `.Every` for both. With the same hour and the same ask it finds that out and does nothing, 2 us; behind
 /// `Held.take` it reads the hour again. Outside of the line it fails and shows what it showed; in a gap every layer is refused by name.
 ///
-/// With `HourAsk.later` it never reads the file while the recording is still being read: it goes to the hour once the memory has all of it that the layers which are there need, and until then `shown` names
-/// the hour before, of which the whole picture is. A layer that nobody has seen yet holds no hour up, nor does what the view was asked for only now (`awaits_own`).
+/// With `HourAsk.later` it goes to an hour once the memory has all of it that the layers which are there need, and until then `shown` names
+/// the hour before, of which the whole picture is. What the file supplies in the meantime is decided in `go_later`. A layer that nobody has seen yet holds no hour up, nor does what the view was asked for only now (`awaits_own`).
 ///
 /// Limits in a drag: 0.15 ms to read the far columns, 0.65 with those near the ground; the far layers with colours and lines 0.50, all layers near
 /// the ground 6 ms of thread time on 4 cores. No memory once the lists have grown.
@@ -255,9 +255,13 @@ priv fn HourSlot.go_whole(mut slot: HourSlot, source: Source, asked: map.hour.Mo
 /// `hand`: where the playhead is. While time plays the picture may go to an hour just before (`goal_for`).
 fn HourSlot.go_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment, hand: map.hour.Moment, ask: HourAsk, part: map.layers.run.Part) -> Option<map.hour.Moment> needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
     let history: view map.hour.History = source.held.history
-    let _ = slot.pair.shown.follow(history)
+    let changed = slot.pair.shown.follow(history)
     let awaits = slot.is_held_back || slot.awaits(source.held, slot.every, ask, asked.at.hour)
-    if part != .Beside { slot.is_alone = awaits && slot.goes_alone(source.held, asked) }
+    if part != .Beside {
+        // A step can also unset the columns of the hour we kept. Read back only what the new memory lacks, once for this change, before lending that hour again.
+        let keeps = changed && slot.pair.shown.moment() == .Some(asked)
+        slot.is_alone = awaits && (keeps || slot.goes_alone(source.held, asked))
+    }
     if slot.is_alone { awaits = false }
     let shown: Option<map.hour.Moment> = .Some(asked)
     if awaits { shown = slot.go_whole(source, asked, part) } else {
