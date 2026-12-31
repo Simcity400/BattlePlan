@@ -372,7 +372,14 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
             layer.source = .Folder(nowhere.clone())
             layer.inventory = empty_inventory()
             layer.art_unmounted = .Some(reason.clone())
-            if install_backed { layer.unproven = .Some(reason.clone()) }
+            if install_backed {
+                layer.unproven = .Some(reason.clone())
+                if one.role == .Mod && kept is .Some(held) && one.at is .Some(at) && held.layers[at].folder_digests is .Some(own) {
+                    let folders: Set<Vec<u8>> = Set.new()
+                    for (path, _) in own { let _ = folders.insert(content.parser.lower(path)) }
+                    layer.had_folders = .Some(folders)
+                }
+            }
         }
         if !install_backed {
             let own: Vec<Carried> = if kept is .Some(held) && one.at is .Some(at) { carried_files(held, at) } else { [] }
@@ -455,12 +462,16 @@ priv fn unmatched_names(mut layers: Vec<Layer>, changed: [ChangedLayer], name_ca
         if is_other && layer.differs() {
             let prior = layer.read_prior(name_caches, language)
             layer.prior = prior
+            if layer.role == .Mod && layer.art_unmounted is .Some(_) && layer.had_folders is .None {
+                let folders = layer.find_folders(name_caches)
+                layer.had_folders = folders
+            }
         }
     }
     for one in changed {
         // The program has its own warning. Its tables come from the recording.
         if one.kind == "Game" && one.id == "hoi4.exe" { continue }
-        if layers.all({ layer => !one.is_of(layer) || !layer.differs() || layer.prior is .Some(_) }) { known.push(one.text()) } else { unseen.push(one.text()) }
+        if layers.all({ layer => !one.is_of(layer) || !layer.differs() || layer.prior is .Some(_) || layer.is_gone_known() }) { known.push(one.text()) } else { unseen.push(one.text()) }
     }
     for layer in layers {
         if layer.unproven is .Some(why) { known.push("${layer.name()} cannot be compared with the recording's: $why") }

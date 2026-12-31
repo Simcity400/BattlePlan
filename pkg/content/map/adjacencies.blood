@@ -85,7 +85,7 @@ pub fn read_authored(layers: content.layers.Layers, files: content.script.terrai
     let path = files.file("adjacencies") catch { content.Failure { .. } => return [] }
     layers.read(path) catch { failure => {
         if failure.cause != .NotFound { fail failure }
-        let listed = layers.effective_paths() catch { content.Failure { .. } => fail failure }
+        let listed = layers.effective_below("map/", "") catch { content.Failure { .. } => fail failure }
         for at in 0..listed.len() { if content.parser.same_word(listed[at].0.view_of(), path) { fail failure } }
         []
     } }

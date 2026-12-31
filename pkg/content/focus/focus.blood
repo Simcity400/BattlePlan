@@ -375,9 +375,9 @@ priv fn by_layer(a_layer: u64, a_path: [u8], b_layer: u64, b_path: [u8]) -> Orde
 priv fn database_paths(layers: content.layers.Layers, database: Database) -> Vec<(u64, Vec<u8>)> fails { content.Failure } {
     let folder = if database == .National { "common/national_focus/" } else { "common/continuous_focus/" }
     let paths: Vec<(u64, Vec<u8>)> = []
-    for found in layers.effective_paths()? {
+    for found in layers.effective_below(folder, ".txt")? {
         let path: [u8] = found.0
-        if path.len() >= folder.len() && content.parser.same_word(path[..folder.len()], folder) && std.bytes.ends_with(path, b".txt") { paths.push((found.1, path.to_vec())) }
+        if std.bytes.ends_with(path, b".txt") { paths.push((found.1, path.to_vec())) }
     }
     paths.sort_by { a, b => by_layer(a.0, a.1, b.0, b.1) }
     paths

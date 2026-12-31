@@ -149,6 +149,8 @@ priv fn layer_digest(layer: Layer) -> [u8; 32] {
     }
     push_told(mut hash, layer.unproven)
     push_told(mut hash, layer.art_unmounted)
+    // With an index more is known of the same layer.
+    if layer.is_gone_known() { hash.update(layer.gone_digest()) }
     for path in layer.replace_paths { push_field(mut hash, path) }
     if layer.inventory.stamp is .Some(stamp) { push_stamp(mut hash, stamp) }
     hash.update(if layer.hashed && layer.inventory.digested is .Some(own) { own } else { layer.inventory.dated })
@@ -190,7 +192,7 @@ priv fn find_hit(layers: Layers, path: [u8], sure: bool) -> Option<Hit> needs { 
         } else {
             if fact && layer.facts == .Installed {
                 if layer.withheld is .Some(why) { fail withheld_at(layer, path, why) }
-                if layer.art_unmounted is .Some(why) { fail content.Failure.invalid("game files of ${layer.id} at ${display(path)} are not installed: $why") }
+                if layer.art_unmounted is .Some(why) && !layer.lets_through(lower, layers.draws()) { fail content.Failure.invalid("game files of ${layer.id} at ${display(path)} are not installed: $why") }
             }
             found = find_in(layers.mount, layer, index, path, lower, sure, layers.settled)?
         }
