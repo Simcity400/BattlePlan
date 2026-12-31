@@ -213,6 +213,11 @@ fn MapStill.leave_step(still: MapStill) {
     if still.source is .Some(own) { own.held.leave() }
     if still.others is .Some(all) { for one in all[..] { one.source.held.leave() } }
 }
+/// The same for the round itself, which wants to end for what has come: whatever step is under way gets on by a part first.
+fn MapStill.end_step_soon(still: MapStill) {
+    if still.source is .Some(own) { own.held.end_soon() }
+    if still.others is .Some(all) { for one in all[..] { one.source.held.end_soon() } }
+}
 /// The same for a step of a rest (`map.view.Held.gives_way`).
 fn MapStill.let_step_give_way(still: MapStill) {
     if still.source is .Some(own) { own.held.gives_way() }
