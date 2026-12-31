@@ -1,5 +1,5 @@
-/// The card under the pointer. During continuous playback the last answer can
-/// stay with its own date while the map reads the one for the displayed hour.
+/// The card under the pointer. Only continuous playback can keep an earlier
+/// answer while the map reads the one for the displayed hour.
 namespace map.input
 
 /// A card, or what to ask for one. `rect` is what the pointer has to stay on for the card to stay, `province` the province that the card is of.
@@ -78,9 +78,7 @@ fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour
             held.is_whole = current && !is_before(held.made[0].still, still)
             if earlier || (current && (held.is_whole || !(ask is .Of(.AlliedPlans)))) {
                 let tip = held.made[0].made.tip.clone()
-                let hour = held.made[0].at.hour
                 held.show(tip)
-                if in_play { held.date_answer(hour) }
             } else {
                 // Empty text would leave expired figures visible through the tooltip's hide delay.
                 let title = if same_ask || under.province is .Some(_) { "${map.cards.READING}" } else { "" }
@@ -98,15 +96,6 @@ fn CardHeld.show(mut held: CardHeld, tip: map.base.Tooltip) {
     held.title = map.base.without_last_lines(tip.title)
     held.body = map.base.without_last_lines(tip.body)
     held.refused = tip.refused.clone()
-}
-/// Allied Plans supplies its own title and shows only the body of the answer.
-priv fn CardHeld.date_answer(mut held: CardHeld, hour: i32) {
-    let stamp = value.date.format_date_time(hour)
-    if !held.title.is_empty() {
-        held.title = "As of $stamp\n${held.title}"
-    } else if !held.body.is_empty() {
-        held.body = "As of $stamp\n${held.body}"
-    }
 }
 /// An answer. Only the one that was asked for last is of use.
 fn CardHeld.take(mut held: CardHeld, ticket: u64, move made: CardMade) {

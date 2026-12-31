@@ -1403,7 +1403,7 @@ test "Allied Plans hides the previous list until the displayed hour has an answe
     card.follow(under, at, still)
     assert card.is_whole && card.body == "France"
     card.follow(under, next, still, .Some(0))
-    assert card.body == "As of Hour 100\nFrance" && card.awaits()
+    assert card.body == "France" && card.awaits()
     card.follow(under, next, still)
     assert card.body.is_empty() && card.wanted.len() == 1 && card.awaits()
     card.asked = [CardAsked { ask: .Of(.AlliedPlans), at: next, ticket: 2, still }]
@@ -1416,7 +1416,7 @@ test "Allied Plans hides the previous list until the displayed hour has an answe
     assert card.body.is_empty() && card.wanted.len() == 1
 }
 
-test "while the map plays, a card two hours behind always names the hour of its answer" {
+test "while the map plays, a card two hours behind keeps the last answer of this play" {
     let card = CardHeld {}
     let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }
     let still = map.windows.land_combat.host.StillStamp {}
@@ -1428,7 +1428,7 @@ test "while the map plays, a card two hours behind always names the hour of its 
         card.asked = [CardAsked { ask: .LandBattle(7), at: answered, ticket, still, seek: 3 }]
         card.take(ticket, CardMade { tip: map.base.Tooltip { title: "Battle", body: "Losses $step", ..map.base.Tooltip.default() }, held: record.hour.Held.at(answered.hour) })
         card.follow(under, now, still, .Some(3))
-        assert card.title == "As of ${value.date.format_date_time(answered.hour)}\nBattle" && card.body == "Losses $step"
+        assert card.title == "Battle" && card.body == "Losses $step"
         assert card.awaits() && card.wanted.len() == 1
     }
     let paused = record.file.RunHour { run: 1, hour: first + 11 }
@@ -1446,7 +1446,7 @@ test "while the map plays, a card two hours behind always names the hour of its 
     assert card.is_whole && card.title == "Battle" && card.body == "Losses 11"
 }
 
-test "the date line stays in place as a playing card falls behind and catches up" {
+test "a card keeps the game text as it falls behind and catches up" {
     let card = CardHeld {}
     let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }
     let still = map.windows.land_combat.host.StillStamp {}
@@ -1458,9 +1458,8 @@ test "the date line stays in place as a playing card falls behind and catches up
             card.take(ticket, CardMade { tip: map.base.Tooltip { title: "Battle", ..map.base.Tooltip.default() }, held: record.hour.Held.at(now.hour) })
         }
         card.follow(under, now, still, .Some(3))
-        let hour = now.hour - step % 2
-        assert card.title == "As of Hour $hour\nBattle"
-        assert card.is_whole == (hour == now.hour)
+        assert card.title == "Battle" && card.body.is_empty()
+        assert card.is_whole == (step % 2 == 0)
     }
 }
 
