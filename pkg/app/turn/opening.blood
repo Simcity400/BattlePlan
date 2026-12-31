@@ -631,7 +631,7 @@ fn Keeping.open(mut keeping: Keeping, ask: OpeningAsk, known: campaign.open.Know
                 // Everything that nobody could be told is asked once more.
                 if keeping.has_refused { ask.say_of_files(.OtherFiles { than_recorded: false }, inbox) }
                 keeping.has_refused = false
-                out.push_linear(move own)
+                out.push_linear((move own).asking_again())
                 return move out
             }
             .Err(why) => {

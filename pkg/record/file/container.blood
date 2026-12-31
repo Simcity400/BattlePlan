@@ -61,6 +61,8 @@ pub struct Container {
     pub runs: Vec<RunRef>
     /// The end of the revision, for whoever reads it while its recorder writes on (`hold_tail`).
     priv tail: Ahead = Ahead.nothing()
+    /// Whoever reads through it asks again, so a part that there is no memory for is refused (`Refused.NoMemory`) before the system refuses it and the program ends. Never for a reader that writes what it has read.
+    pub asks_again: bool = false
     /// Which questions stayed open (`Container.answered`).
     unanswered: Shared<std.sync.Mutex<Unanswered>>
     /// Where the epochs of all finished years lie, one or none (`Recording.hold_epochs`).
@@ -284,7 +286,11 @@ pub fn Container.continues(container: Container, previous: RevisionPlace, same_c
     settled.revision > previous.number
 }
 
-pub fn Container.unpacker(container: Container) -> Unpacker needs { codec.zstd.Library } { Unpacker.open() }
+pub fn Container.unpacker(container: Container) -> Unpacker needs { codec.zstd.Library } {
+    let own = Unpacker.open()
+    own.refuses = container.asks_again
+    own
+}
 
 /// How the parts of a file are written that belong to no column: up to `until` as in the format that it began in, and behind it as today. A table of a run lies before this place with everything that it
 /// names, or behind it: nobody writes a part of an earlier one.

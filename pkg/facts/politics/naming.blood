@@ -100,14 +100,37 @@ priv fn caption(key: str, fired: Option<Fired>) -> Caption needs { facts.kit.Con
     }
 }
 
-/// What an event is called. Where nobody can say it, as with one of several titles that a condition chooses, its key stands there: a row without a name could not be told from any other.
+priv const CHOSEN_WITHIN: str = "What chooses these words changed in the hour of the event, and the recording doesn't say whether before it or behind it"
+/// The words that an event's conditions choose at its hour, or why nobody can say which. The game asks in the middle of an hour and the recording has its end, which the event itself may have changed: so the hour before has to say the same.
+priv fn chosen_words(token: str, fired: Option<Fired>, is_title: bool, why: str) -> Result<str, str> needs { facts.kit.Content } {
+    let .Some(own) = fired else { return .Err(why.clone()) }
+    let (before, after) = (facts.kit.Content.event_text_key(own.about, own.hour - 1, token, is_title), facts.kit.Content.event_text_key(own.about, own.hour, token, is_title))
+    match before {
+        .Err(_) => before
+        .Ok(first) => if after is .Ok(last) && first != last { .Err(CHOSEN_WITHIN) } else { after }
+    }
+}
+/// Every title that an event may have had, once each.
+priv fn titles_said(keys: [str]) -> Vec<str> needs { facts.kit.Content } {
+    let all: Vec<str> = []
+    for key in keys {
+        let said = match facts.kit.Content.text(key) { .Text(text) => text.clone(), .Failed(_) => facts.kit.Content.elided(key) ?? "", .Absent => if game.values.localisation.literal_name(key) { key.clone() } else { "" } }
+        let own = "${game.text.trim(said)}"
+        if !own.is_empty() && !all.contains(own) { all.push(own) }
+    }
+    all
+}
+/// What an event is called. Where conditions choose its title and nobody can say which one held, all of them stand there. Where it has no words at all it is its key: a row without a name could not be told from any other.
 fn event_title(token: str, fired: Option<Fired>) -> (Caption, Option<value.Art>, Option<game.EventReport>) needs { facts.kit.Content } {
     match facts.kit.Content.event(token) {
         .Ok(.Some(event)) => {
             let title = match event.title_key {
                 .Ok(.Some(key)) => caption(key, fired)
                 .Ok(.None) => caption(token, fired)
-                .Err(why) => caption_gap(token, why)
+                .Err(why) => match chosen_words(token, fired, true, why) {
+                    .Ok(key) => caption(key, fired)
+                    .Err(unsure) => if facts.rules.is_not_yet(unsure) { Caption { row: facts.rules.untold(unsure) } } else { let said = titles_said(event.title_keys); if said.is_empty() { caption_gap(token, unsure) } else { caption_gap(std.text.join(said, " or "), unsure) } }
+                }
             }
             let short = words_or(title.row, "Event")
             let art: Option<value.Art> = match event.picture {
@@ -141,7 +164,7 @@ fn event_description(token: str, fired: Option<Fired>, window: ShownWindow) -> C
         .Ok(.Some(event)) => match event.description_key {
             .Ok(.Some(key)) => caption(key, fired)
             .Ok(.None) => Caption { row: value.not_applicable(value.Reason.of(NO_EVENT_DESCRIPTION)) }
-            .Err(why) => Caption { row: if window is .NotShown { value.not_applicable(value.Reason.of(NOT_WRITTEN)) } else { text_missing(why) } }
+            .Err(why) => if window is .NotShown { Caption { row: value.not_applicable(value.Reason.of(NOT_WRITTEN)) } } else { match chosen_words(token, fired, false, why) { .Ok(key) => caption(key, fired), .Err(unsure) => Caption { row: text_missing(unsure) } } }
         }
         .Ok(.None) => Caption { row: text_missing(NOT_AN_EVENT) }
         .Err(why) => Caption { row: text_missing(why) }

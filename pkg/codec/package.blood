@@ -3,7 +3,7 @@ Package {
     name: "codec"
     caps: []
     test_caps: [.Fs, .Scheduler]
-    // For the empty `codec.zstd.Library` alone, and gone with it.
-    ffi: Ffi { symbols: ["abs"] }
+    // For `codec.zstd.Library` alone.
+    ffi: Ffi { symbols: ["sys_memory_has_room"] }
     deps: [Dep { name: "sys", allow_ffi: true }]
 }

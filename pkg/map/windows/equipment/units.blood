@@ -72,21 +72,31 @@ fn UnitAsk.deltas(ask: UnitAsk, mut warnings: Vec<str>) -> Vec<(u32, Vec<(u64, i
     out
 }
 
-/// Which of the country's kinds of units takes the design. None: the recording can't tell; inside, none of them does.
+/// Which of the country's kinds of units takes the design. None: nobody can tell (`why_open`); inside, none of them does.
 priv fn Site.unit_of(site: Site, ask: UnitAsk) -> Option<Option<u64>> {
     let .Ok(rows) = site.hour.units else { return .None }
-    let categories = [site.category_of(token) for token in ask.modules]
+    let categories: Vec<Result<Option<str>, content.Refused>> = [try site.category_of(token) for token in ask.modules]
     unit_for(rows, ask.archetype, ask.categories, { token =>
         let spelled = site.word(token)
-        let count: i32 = 0
-        for at in 0..ask.modules.len() { if ask.modules[at] == token || spelled is .Some(name) && categories[at] is .Some(own) && own == name { count += 1 } }
-        count
+        let (surely, at_most): (i32, i32) = (0, 0)
+        for at in 0..ask.modules.len() {
+            let is_it = ask.modules[at] == token || spelled is .Some(name) && categories[at] is .Ok(.Some(own)) && own == name
+            if is_it { surely += 1 }
+            if is_it || categories[at] is .Err(_) { at_most += 1 }
+        }
+        (surely, at_most)
     })
 }
-priv fn Site.category_of(site: Site, token: u32) -> Option<str> {
-    let name = site.word(token)?
-    let design = site.database.module_design(name)?
+/// The category that a module had in the campaign.
+priv fn Site.category_of(site: Site, token: u32) -> Option<str> fails { content.Refused } {
+    let .Some(name) = site.word(token) else { fail refused("Cannot check the definition of module $token without its recorded spelling") }
+    site.given.files.withheld.key(name)?
+    let .Some(design) = site.database.module_design(name) else { return .None }
     .Some(std.text.from_utf8_lossy(design.category))
+}
+priv fn Site.why_open(site: Site, ask: UnitAsk) -> str {
+    for token in ask.modules { if (try site.category_of(token)) is .Err(why) { return "the sub-unit the design fits, which one of its modules may decide (${why.why})" } }
+    "the sub-unit the design fits, which the recorded sub-units cannot decide at this hour"
 }
 /// Without a unit the design's values stand as they are.
 priv const NOBODY: Unit = Unit { stats: [], is_support: false, fuel_factor: 100_000 }
@@ -96,7 +106,7 @@ priv fn Site.unit_at(site: Site, at: Option<u64>) -> Unit {
 }
 priv fn unit_from(design: record.tables.domains.economy.SubunitDesign, support: u64) -> Unit { Unit { stats: design.stats.clone(), is_support: design.types & support != 0, fuel_factor: design.fuel_factor } }
 
-/// What the designer shows of a design inside its unit. `values` by stat.
+/// What the designer shows of a design inside its unit. `values` by stat. None: nobody knows the unit, and then not its values either, for those of the design alone are others.
 struct Figures { max_strength: Option<i64>, supply: Option<i64>, values: Vec<Option<i64>> }
 fn Site.figures(site: Site, kind: Kind, ask: UnitAsk, mut warnings: Vec<str>) -> Option<Figures> {
     if !kind.is_modular() { return .None }
@@ -105,12 +115,17 @@ fn Site.figures(site: Site, kind: Kind, ask: UnitAsk, mut warnings: Vec<str>) ->
     let values = ask.values(stat_count(site.words()))
     for index in 0..values.len() { if values[index] is .Some(own) { values[index] = .Some(designer_stat(unit, index, own)) } }
     if kind == .Ship {
-        let scale = site.ship_scale() catch { why => { warnings.push(why.why.clone()); return .None } }
-        for index in 0..values.len() { if values[index] is .Some(own) { values[index] = .Some(scale.shown(index, own)) } }
+        match (try site.ship_scale()) {
+            .Ok(scale) => for index in 0..values.len() { if values[index] is .Some(own) { values[index] = .Some(scale.shown(index, own)) } }
+            .Err(why) => {
+                warnings.push(why.why.clone())
+                for index in [SUPPLY_CONSUMPTION, CARRIER_SIZE, SUBMARINE_CARRIER_SIZE] { values[index] = .None }
+            }
+        }
         return .Some(Figures { max_strength: .None, supply: .None, values })
     }
     if kind == .Plane { return .Some(Figures { max_strength: .None, supply: site.wing_supply(found, mut warnings), values }) }
-    if !ask.has_state || ask.cache.is_empty() { return .None }
+    if !ask.has_state || ask.cache.is_empty() { return .Some(Figures { max_strength: .None, supply: .None, values }) }
     .Some(Figures { max_strength: .Some(designer_stat(unit, MAX_STRENGTH, ask.value(MAX_STRENGTH))), supply: .Some(designer_stat(unit, SUPPLY_CONSUMPTION, ask.value(SUPPLY_CONSUMPTION))), values })
 }
 /// What a whole wing of the planes uses.
@@ -152,7 +167,7 @@ struct UnitBonuses { trickleback: Result<i64, str>, bonuses: Result<Vec<UnitBonu
 
 /// None: no unit takes the design, so there is nothing to add. `kept` has the bonuses of the units that were asked for already.
 fn Site.unit_part(site: Site, mut kept_: Vec<(u32, UnitBonuses)>, ask: UnitAsk) -> Option<Result<UnitPart, str>> {
-    let .Some(found) = site.unit_of(ask) else { return .Some(.Err("the sub-unit the design fits, which the recorded sub-units cannot decide at this hour")) }
+    let .Some(found) = site.unit_of(ask) else { return .Some(.Err(site.why_open(ask))) }
     let place = found?
     let .Ok(rows) = site.hour.units else { return .None }
     let token = rows[place].token

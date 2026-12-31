@@ -669,6 +669,7 @@ priv fn App.go_rounds(
         loop {
             let between = around.inbox.marks.begin()
             a.settle_still(with_, mut parts, mut hours, mut benches, mut left, mut notes, mut asked, mut others, signs)
+            hours.hand.recording.container.asks_again = !a.makes_films()
             if a.wants_load(signs.load) && !a.exits { a.settle_others(with_, hours.held, mut others, mut left, signs) }
             around.inbox.marks.end(between, { => "between rounds: what has come" })
             between = around.inbox.marks.begin()
@@ -985,9 +986,9 @@ fn App.newer_ask(a: App, hours: StillHours) -> Option<NewerAsk> {
 }
 /// A growing recording can get another save even while the viewer is paused.
 /// Only playback, a drag or an export asks for other hours.
-fn App.wants_held_steps(a: App) -> bool {
-    a.is_hour_moving() || a.own.maps.is_for_films || !a.own.films.runs.is_empty()
-}
+fn App.wants_held_steps(a: App) -> bool { a.is_hour_moving() || a.makes_films() }
+/// A film writes what it reads.
+priv fn App.makes_films(a: App) -> bool { a.own.maps.is_for_films || !a.own.films.runs.is_empty() }
 /// Up to which hour the memory is filled while time stands: what the speed that is set plays in `PLAYED_FROM_REST`. None while somebody waits for something, and until nobody has touched anything for `RESTS_LONG`. Not for a recording under way: the
 /// game needs the computer.
 fn App.fills_to(a: App, line: record.hour.Line) -> Option<i32> {
@@ -1370,6 +1371,8 @@ priv fn App.has_news_for_still(a: App, still: MapStill, signs: MapSigns) -> bool
     if !a.own.maps.watches_mods && (signs.has_changed() || (still.lent is .Some(lent) && lent.given.world.basis().mount.has_changed())) && a.own.maps.may_begin_anew() { return true }
     if signs.arrivals.len() != 0 || signs.news.len() != 0 || signs.newer.len() != 0 || signs.for_still.len() != 0 { return true }
     let .Some(lent) = still.lent else { return false }
+    // A film begins or ends: the next round reads by the other rule (`Container.asks_again`).
+    if still.source is .Some(source) && source.on.container.asks_again == a.makes_films() { return true }
     if a.own.maps.has_finding && a.can_tell_finding(lent.given.world.basis().mount) { return true }
     let edition: u64 = if a.map_content() is .Some(held) { held.edition } else { 0 }
     if still.source is .Some(source) && a.place_of_map() is .Some(at) {

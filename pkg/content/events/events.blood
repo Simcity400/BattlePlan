@@ -55,14 +55,30 @@ priv fn Event.common_key(event: Event, candidates: [content.parser.Item], field:
 pub fn Event.sole_description_key(event: Event) -> Option<[u8]> from { event } fails { content.Refused } { event.common_key(event.descriptions, "description")? }
 pub fn Event.sole_title_key(event: Event) -> Option<[u8]> from { event } fails { content.Refused } { event.common_key(event.titles, "title")? }
 
+/// The text keys of the titles that the game chooses from, each once.
+pub fn Event.title_choices(event: Event) -> Vec<str> {
+    let all: Vec<str> = []
+    for item in event.titles { let key = content.script.native.lossy(title_key(item)); if !key.is_empty() && !all.contains(key) { all.push(key) } }
+    all
+}
+
 /// The title that the game shows, if no chance decides. `matches` says whether conditions hold, or why nobody knows.
 pub fn Event.deterministic_title_key(event: Event, matches: ([content.parser.Item]) -> Result<bool, str>) -> TitleKey fails { content.Refused } {
-    if event.titles.len() == 0 { return TitleKey { key: .None, unsettled: .None } }
-    if event.titles.len() == 1 { return TitleKey { key: owned(event.sole_title_key()?), unsettled: .None } }
-    let common = try event.sole_title_key()
+    let own = event.deterministic_key(event.titles, "title", matches)?
+    // Where no conditions hold the game takes the first.
+    if own.key is .None && own.unsettled is .None && event.titles.len() > 1 { let first = title_key(event.titles[0]); if first.len() > 0 { own.key = .Some(first.to_vec()) } }
+    own
+}
+/// The same for the title or the description. No description where no conditions hold.
+pub fn Event.deterministic_words_key(event: Event, is_title: bool, matches: ([content.parser.Item]) -> Result<bool, str>) -> TitleKey fails { content.Refused } {
+    if is_title { event.deterministic_title_key(matches)? } else { event.deterministic_key(event.descriptions, "description", matches)? }
+}
+priv fn Event.deterministic_key(event: Event, candidates: [content.parser.Item], field: str, matches: ([content.parser.Item]) -> Result<bool, str>) -> TitleKey fails { content.Refused } {
+    let common = try event.common_key(candidates, field)
+    if candidates.len() < 2 { return TitleKey { key: owned(common?), unsettled: .None } }
     let chosen: Option<Vec<u8>> = .None
     let several = false
-    for item in event.titles {
+    for item in candidates {
         match matches(conditions_of(item)) {
             .Ok(holds) => {
                 if holds {
@@ -76,9 +92,8 @@ pub fn Event.deterministic_title_key(event: Event, matches: ([content.parser.Ite
             }
         }
     }
-    if several { fail content.Refused { why: "${event.source} event ${content.script.native.lossy(event.id)} has different eligible title keys; title selection needs an unrecorded high-resolution seed" } }
-    let key = chosen ?? title_key(event.titles[0]).to_vec()
-    TitleKey { key: if key.len() == 0 { .None } else { .Some(key) }, unsettled: .None }
+    if several { fail content.Refused { why: "${event.source} event ${content.script.native.lossy(event.id)} has different eligible $field keys; $field selection needs an unrecorded high-resolution seed" } }
+    TitleKey { key: if chosen is .Some(key) && key.len() > 0 { .Some(key) } else { .None }, unsettled: .None }
 }
 priv fn owned(key: Option<[u8]>) -> Option<Vec<u8>> { if key is .Some(key) { .Some(key.to_vec()) } else { .None } }
 /// Every condition in the item's `trigger` blocks.

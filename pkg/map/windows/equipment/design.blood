@@ -165,19 +165,8 @@ priv fn line_above(database: content.names.equipment.Database, at: u64) -> Vec<u
     }
     out
 }
-/// A saved design has its own values, but recreating them consults the equipment it inherits
-/// from. A module's category also decides which sub-unit takes even an unedited design.
+/// A saved design has its own values, but recreating them consults the equipment it inherits from.
 fn Site.equipment_for(site: Site, at: u64) fails { content.Refused } { site.database.holds_by(site.given.files.withheld, site.database.equipment[at].name)? }
-priv fn Site.recorded_inputs(site: Site, ask: UnitAsk) fails { content.Refused } {
-    let proof: view content.layers.reach.Catalogue = site.given.files.withheld
-    if proof.is_clear() { return }
-    proof.key(site.hour.key)?
-    site.equipment_for(site.hour.at)?
-    for token in ask.modules {
-        let .Some(name) = site.word(token) else { fail refused("Cannot check the definition of module $token without its recorded spelling") }
-        proof.key(name)?
-    }
-}
 priv fn upgrades_of(database: content.names.equipment.Database, at: u64) -> Vec<str> {
     for own in line_above(database, at) { if !database.equipment[own].upgrades.is_empty() { return [std.text.from_utf8_lossy(name) for name in database.equipment[own].upgrades] } }
     []
@@ -228,12 +217,9 @@ fn Site.recorded(site: Site, mut kept_: Kept) -> Design {
         unit = match (hour.modules, hour.units) {
             (.Err(why), _) => .Some(.Err("the sub-unit the design fits, whose modules are missing at this hour ($why)"))
             (_, .Err(why)) => .Some(.Err("the sub-unit the design fits, from sub-units missing at this hour ($why)"))
-            _ => match (try site.recorded_inputs(ask)) {
-                .Err(why) => { warnings.push(why.why.clone()); .Some(.Err(why.why.clone())) }
-                .Ok(_) => {
-                    figures = site.figures(hour.kind, ask, mut warnings)
-                    site.unit_part(mut kept_.units, ask)
-                }
+            _ => {
+                figures = site.figures(hour.kind, ask, mut warnings)
+                site.unit_part(mut kept_.units, ask)
             }
         }
     }

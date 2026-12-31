@@ -83,6 +83,29 @@ test "an unreadable event is told by its word, with the reason" {
     }
 }
 
+/// A game whose event has two titles and two descriptions. `chosen`: what its conditions say at the hour 9, `before`: and at the one before.
+layer TwoTitles(chosen: Result<str, str>, before: Result<str, str>): facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked { match key { "made.war" => .Text("The Winter War"), "made.peace" => .Text("A Peace"), _ => .Absent } }
+    fn event(_token: str) -> Result<Option<facts.rules.Event>, str> { .Ok(.Some(facts.rules.Event { title_key: .Err("several"), description_key: .Err("several"), picture: .Ok(.None), option_keys: [], hidden: false, title_keys: ["made.war", "made.peace", "made.nameless"] })) }
+    fn event_text_key(_about: facts.rules.Occurrence, hour: i32, _token: str, _is_title: bool) -> Result<str, str> { if hour == 9 { chosen.clone() } else { before.clone() } }
+}
+test "an event with several titles has the one that held, else all of them, and never its inner name" {
+    let fired = fired_by(.Some(1), 9)
+    provide { TwoTitles(.Ok("made.peace"), .Ok("made.peace")) } {
+        assert event_title("made.1", fired).0.row == facts.shared.plain_text("A Peace") && event_description("made.1", fired, .Unseen).row == facts.shared.plain_text("A Peace")
+        assert event_title("made.1", .None).0.row == text_in_part("The Winter War or A Peace", "several")
+    }
+    // The event itself may have changed what chooses its words.
+    provide { TwoTitles(.Ok("made.peace"), .Ok("made.war")) } {
+        assert event_title("made.1", fired).0.row == text_in_part("The Winter War or A Peace", CHOSEN_WITHIN) && event_description("made.1", fired, .Unseen).row == text_missing(CHOSEN_WITHIN)
+    }
+    for (chosen, before) in [(Result<str, str>.Err("nobody recorded it"), Result<str, str>.Ok("made.peace")), (.Ok("made.peace"), .Err("nobody recorded it"))] { provide { TwoTitles(chosen, before) } {
+        assert event_title("made.1", fired).0.row == text_in_part("The Winter War or A Peace", "nobody recorded it") && event_description("made.1", fired, .Unseen).row == text_missing("nobody recorded it")
+        assert event_description("made.1", fired, .NotShown).row == value.not_applicable(value.Reason.of(NOT_WRITTEN))
+    } }
+    provide { TwoTitles(.Err(facts.rules.NOT_YET), .Ok("made.war")) } { assert event_title("made.1", fired).0.row is .Absent { gap: .Pending, .. } }
+}
+
 test "unknown country appearance and an absent advisor have reasons beside their words" {
     provide { facts.kit.Plain(.Ok(12)) } {
         let country = CountryLook { tag: "GER", slot: 1, known: .Err("missing appearance") }
