@@ -1,0 +1,49 @@
+/// A saved picture goes into the very textures that show it, and the map that is there goes on.
+///
+/// That is right only if nothing else was made of the file. Nobody keeps a list of who does: the mount has counted how often the file was read (`content.layers.Mount.times_read`), and each of
+/// these readings has to stand on the card. One more, and somebody has made something else of it: then the map is read anew.
+namespace map.world
+
+/// A picture of the mods as it is now. `path`: in small letters. `times`: how often it was read since the map was opened.
+pub struct SavedPicture { pub path: str, pub image: content.image.Texture, pub times: u32 }
+/// The map that is there has taken the change in, and nothing of it was read anew.
+pub struct TakenOver {}
+
+/// All or none of them. `find` adds where a picture lies on the card, of a file by its path. The answer is why not: one of them shows somewhere else too, or has another shape, and no texel was written.
+pub fn repaint(saved: [SavedPicture], card: wgpu.Card, find: (str, mut Vec<map.base.FromFile>) -> ()) -> Option<str> needs { wgpu.Gpu } {
+    let writes: Vec<(u64, map.base.FromFile)> = []
+    for at in 0..saved.len() {
+        let found: Vec<map.base.FromFile> = []
+        find(saved[at].path, mut found)
+        // One that nobody has read is shown by nobody, and whoever wants it later reads what it is now.
+        if found.len() != saved[at].times.to_u64() { return .Some("${saved[at].path} was read ${saved[at].times} times and lies on the card ${found.len()} times") }
+        if !found.all({ own => own.takes(saved[at].image) }) { return .Some("${saved[at].path} has another shape") }
+        for own in found { writes.push((at, own)) }
+    }
+    let uploads = map.base.Uploads.new(card)
+    for (at, own) in writes {
+        if (try uploads.again(card, own, saved[at].image)) is .Err(fault) {
+            uploads.discard()
+            return .Some(fault.told())
+        }
+    }
+    match (try uploads.close()) { .Ok(_) => .None, .Err(fault) => .Some(fault.told()) }
+}
+/// The saved pictures as `repaint` wants them. None: something else than a picture changed, or one is new, gone or rested on, so that the map has to be read anew.
+pub fn Basis.saved_pictures(basis: Basis, mount: content.layers.Mount) -> Option<Vec<SavedPicture>> needs { content.Reading } fails { content.Failure } {
+    let edited = mount.edits_since(basis.mount)?
+    let .Some(paths) = edited else { return .None }
+    let layers = mount.layers().for_load()
+    // With visual mods over a recording a file has two answers.
+    if layers.without_overlays().is_some() || !paths.all({ path => content.layers.is_picture(std.bytes.of_str(path)) && basis.mount.holds_as(mount, path) && !basis.mount.rests_on(path) }) { return .None }
+    let art = layers.presentation()
+    let out: Vec<SavedPicture> = []
+    for path in paths {
+        let picture = content.layers.textures.texture(art, std.bytes.of_str(path), basis.decode, .None)?
+        match picture {
+            .Ok(own) => out.push(SavedPicture { path: path.clone(), image: own.image.clone(), times: basis.mount.times_read(path) })
+            .Err(_) => return .None
+        }
+    }
+    .Some(out)
+}

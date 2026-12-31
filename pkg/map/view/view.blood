@@ -301,7 +301,7 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn
     view_.hand = asked.hand
     view_.is_held = view_.before is .Some((clocks, _)) && asked.clocks.ambient == clocks.ambient && asked.clocks.gliding > clocks.gliding
     let wish = AskedHour { line: source.line.id, seek: asked.seek, hour: asked.hour, pace: asked.pace }
-    if view_.stands(given, source, asked) {
+    if view_.stands_for(given, source, asked) {
         // A jump to where the map stands already.
         view_.sought.last = .Some(wish)
         return .Same
@@ -489,8 +489,16 @@ fn View.waits_with(view_: View, slot: HourSlot) -> bool { view_.sought.outlasts 
 pub fn View.lacks_any(view_: View) -> bool { view_.lacks_with(view_.slot) }
 priv fn View.lacks_with(view_: View, slot: HourSlot) -> bool { !view_.coming.is_empty() || view_.sought.outlasts && view_.sought.hour is .Some(_) || slot.waits() || view_.is_served_ahead && view_.next.texts.owes() || view_.passes.lines.fills() }
 
+/// A picture that the ground is drawn with is another one, so neither the land that is kept while the camera stands nor the colours that are kept while it moves are those of the next picture.
+/// And there is a next one, also of a map on which nothing moves: whoever changes a picture looks at just that.
+pub fn View.forget_land(mut view_: View) {
+    view_.is_due_anew = true
+    view_.land_rest = LandRest {}
+    for at in 0..view_.passes.ground.len() { view_.passes.ground[at].lose_colours() }
+    for coming in 0..view_.next_passes.len() { for at in 0..view_.next_passes[coming].ground.len() { view_.next_passes[coming].ground[at].lose_colours() } }
+}
 /// Whether the picture that is there is the one that is asked for: nothing is another one, and nothing would have moved by now.
-priv fn View.stands(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool {
+fn View.stands_for(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool {
     if view_.waits() || !view_.is_drawn || view_.shown is .None || !view_.is_asked_alike(given, source, turn) || !view_.hour.is_for(turn.marked) { return false }
     let asked: view ViewAsked = view_.asked[0]
     if asked.hour != turn.hour || asked.fraction != turn.fraction || asked.camera != turn.camera || asked.person != turn.person || asked.flown != turn.flown { return false }
@@ -529,7 +537,7 @@ priv fn past_of(source: Source, hour: i32) -> [u64; 3] {
     [past.marks.stands(moment.at), past.straits.stands(moment.at), past.raids.stands(moment.at)]
 }
 
-priv fn View.note_asked(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn) {
+fn View.note_asked(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn) {
     if !view_.is_asked_alike(given, source, turn) {
         view_.is_due_anew = false
         view_.asked = [ViewAsked {

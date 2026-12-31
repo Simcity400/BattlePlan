@@ -83,6 +83,15 @@ pub fn Relief.unread() -> Relief { Relief { pictures: [], own_heights: [], refle
 pub fn Relief.is_unread(relief: Relief) -> bool { relief.pictures.is_empty() }
 pub fn Relief.picture(relief: Relief, paint: Paint) -> map.base.CardPicture { relief.pictures[std.arena.Ordinal.index(paint)] }
 
+/// The pictures of the ground that come from the file. What is worked out of a file before it lies there is none of them.
+pub fn Relief.from_file(relief: Relief, quality: u8, path: str, mut out: Vec<map.base.FromFile>) {
+    for at in 0..relief.pictures.len() {
+        let paint: Paint = std.arena.Ordinal.of(at)
+        if paint.source().1.is_empty() || !map.base.is_read_from(paint.path(quality), path) { continue }
+        out.push(map.base.FromFile { picture: relief.pictures[at], space: paint.source().2, is_recorded: false })
+    }
+}
+
 /// Whether the shaders of the ground sample the height of each pixel of the map.
 pub fn Relief.samples_map(relief: Relief) -> bool { !relief.pictures.is_empty() && relief.own_heights.is_empty() }
 
