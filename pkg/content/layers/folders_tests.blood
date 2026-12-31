@@ -71,3 +71,83 @@ test "a recorded mod can be located by name and version with an unrelated launch
         assert mount.layers().read("gfx/flags/HERE.tga")? == std.bytes.of_str("found")
     }
 }
+
+test "a saved script says the line of a wrong bracket, and artwork that a save has broken is named" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let room = std.r#test.TempDir.with_prefix("edited-mod")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let root = room.path().replace("\\", "/")
+        installation(root)?
+        put("$root/mods/A/descriptor.mod", "name=\"Mist\"\n")?
+        put("$root/mods/A/history/states/made.txt", "state = {\n id = 1\n}\n")?
+        put("$root/mods/A/map/railways.txt", "1 2 { 3\n")?
+        let folder = choose_mod_folder("$root/mods/A")?
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", mod_folders: [folder.clone()] }
+        let selected = [content.layers.visual.Choice { id: folder.id(), name: folder.name.clone() }]
+        let (stop, memory) = (Stop.new(), Memory.new())
+        let (before, _) = gather_start(options, selected, stop, mut memory)?
+        defer { let _ = before.close() }
+        let paths = ["history/states/made.txt", "map/railways.txt", "history/states/gone.txt"]
+        assert (try before.layers().check_edited(paths)) is .Ok(_)
+        put("$root/mods/A/history/states/made.txt", "state = {\n id = 1 }\n}\n owner = X\n")?
+        let (now, _) = gather_start(options, selected, stop, mut memory, .Some(before))?
+        defer { let _ = now.close() }
+        assert now.edits_since(before)? == .Some(["history/states/made.txt"])
+        let checked = try now.layers().check_edited(paths)
+        assert checked is .Err(failure) && failure.why.starts_with("history/states/made.txt:3: ")
+        // The game loses nothing by a last bracket too many, or by one that is missing at the end.
+        for text in ["state = {\n id = 1\n}\n}\n", "state = {\n id = 1\n}\n}\n# the end }\n\n", "state = {\n id = 1\n", "state = {\n id = 1 }\n # said }\n } }"] {
+            put("$root/mods/A/history/states/made.txt", text)?
+            let (lenient, _) = gather_start(options, selected, stop, mut memory)?
+            let passed = try lenient.layers().check_edited(paths)
+            let _ = lenient.close()
+            assert passed is .Ok(_)
+        }
+        // No list of the mount has the folder of the sounds.
+        put("$root/mods/A/history/states/made.txt", "state = {\n id = 1\n}\n")?
+        put("$root/mods/A/sound/own.asset", "sound = { }\n")?
+        let (heard, _) = gather_start(options, selected, stop, mut memory)?
+        defer { let _ = heard.close() }
+        let _ = heard.layers().read_uncovered("sound/own.asset")?
+        put("$root/mods/A/sound/own.asset", "sound = { }\n\n}\nsound = { }\n")?
+        let (louder, _) = gather_start(options, selected, stop, mut memory, .Some(heard))?
+        defer { let _ = louder.close() }
+        assert heard.edited_reads() == ["sound/own.asset"]
+        let torn = try louder.check_saved(heard)
+        assert torn is .Err(failure) && failure.why.starts_with("sound/own.asset:3: ")
+        before.layers().note_overlay_refusal("flag A (old)")
+        now.layers().note_overlay_refusal("flag A (old)")
+        assert now.new_refusal(before) is .None
+        now.layers().note_overlay_refusal("flag B (torn)")
+        assert now.new_refusal(before) == .Some("flag B (torn)")
+    }
+}
+
+test "what is kept gives way to a newer save, and is written when the files stay after all" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let room = std.r#test.TempDir.with_prefix("keeping-mod")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let root = room.path().replace("\\", "/")
+        installation(root)?
+        put("$root/mods/A/descriptor.mod", "name=\"Mist\"\n")?
+        put("$root/mods/A/history/states/made.txt", "a = b\n")?
+        let folder = choose_mod_folder("$root/mods/A")?
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", mod_folders: [folder.clone()] }
+        let (stop, memory) = (Stop.new(), Memory.new())
+        let (mount, _) = gather_start(options, [content.layers.visual.Choice { id: folder.id(), name: folder.name.clone() }], stop, mut memory)?
+        defer { let _ = mount.close() }
+        mount.words = content.script.Vocabulary.none()
+        let pieces = "$root/pieces"
+        mount.keep_in(pieces, "1")
+        let _ = mount.layers().kept("made", "1", { stack => match (try stack.read("history/states/made.txt")) { .Ok(bytes) => .Ok(bytes.len()), .Err(failure) => .Err(failure) } })?
+        // A leftover of another run shows whether the folder was gone through at all.
+        let left = "nameless-0123456789abcdef.tmp"
+        put("$pieces/$left", "x")?
+        mount.let_go_of_keeping(true)
+        assert mount.keep_made().is_empty() && [one.name.clone() for one in std.sys.Fs.list(pieces) ?? []] == [left.clone()]
+        mount.let_go_of_keeping(false)
+        assert mount.keep_made().is_empty()
+        let kept = [one.name.clone() for one in std.sys.Fs.list(pieces) ?? []]
+        assert kept.len() == 1 && kept[0] != left
+    }
+}

@@ -467,6 +467,16 @@ pub fn Card.wait(card: Card, sent: Sent) needs { Gpu } fails { CardFault } {
     card.check()?
 }
 
+/// Waits until the card has finished all that anybody has sent so far. The driver gets no memory back, as with `Card.settle`.
+pub fn Card.finish_sent(mut card: Card) needs { Gpu } {
+    if card.is_paper() || card.is_unsent { return }
+    let nothing: [CCommandBuffer] = []
+    // A card that is lost has nothing to wait for.
+    if (try card.submit(nothing)) is .Ok(sent) { let _ = try card.wait(sent) }
+}
+/// Waits until the card has finished all that was sent, and gives the driver back the memory of what was released before. That takes it some milliseconds for each large picture: not for the task that draws. Nobody else waits meanwhile.
+pub fn Card.settle(card: Card) needs { Gpu } { if !card.is_paper() && !card.is_unsent { let _ = Calls.poll(card.device, 1, .None) } }
+
 /// Puts `bytes` into a buffer before the next work that is sent, by whichever hand. Each call makes a buffer of its own; frames use a `Ring`.
 pub fn Card.write(card: Card, buffer: Buffer, at: u64, bytes: [u8]) needs { Gpu } fails { CardFault } {
     Calls.write_buffer(card.queue, buffer, at, bytes)

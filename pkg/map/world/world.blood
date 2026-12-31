@@ -70,6 +70,37 @@ pub struct InterfaceRevision {
     pub rebuild_sprites: bool = false
 }
 
+/// Whether the saved files can be read at all. Models and most pictures are read when something shows them, and would then be left out without a word.
+pub fn Basis.check_saved(basis: Basis, mount: content.layers.Mount) needs { content.Reading } fails { content.Failure } {
+    mount.check_saved(basis.mount)?
+    let art = mount.layers().for_load().presentation()
+    let edited = mount.edits_since(basis.mount)?
+    let .Some(all) = edited else { return }
+    let paths: Vec<str> = []
+    for path in all { if is_drawn(path) { paths.push(path.clone()) } }
+    let decode = basis.decode
+    let checked = std.tasks.par_map_dynamic(paths, 1) { path => try check_drawn(art, path, decode) }
+    for one in checked { if one is .Err(failure) { fail failure.clone() } }
+}
+priv fn is_drawn(path: str) -> bool {
+    let lower = std.text.ascii_lower_str(path)
+    (lower.starts_with("gfx/") || lower.starts_with("map/")) && (lower.ends_with(".dds") || lower.ends_with(".tga") || lower.ends_with(".png") || lower.ends_with(".mesh"))
+}
+priv fn check_drawn(art: content.layers.Layers, path: str, decode: content.image.Decode) needs { content.Reading } fails { content.Failure } {
+    if !art.has(path)? { return }
+    if std.text.ascii_lower_str(path).ends_with(".mesh") {
+        let bytes = art.read_uncovered(path)?
+        let shape = try content.map.mesh.read(bytes)
+        if shape is .Err(failure) { fail content.Failure.content("$path: ${failure.why}") }
+        return
+    }
+    let picture = content.layers.textures.texture(art, path, decode, .None)?
+    match picture {
+        .Ok(_) => {}
+        .Err(none) => fail content.Failure.content("$path: ${none.why()}")
+    }
+}
+
 /// Only a change to files used by the interface can keep the same terrain.
 pub fn Basis.revised_interface(basis: Basis, mount: content.layers.Mount, ask: LoadAsk, stop: content.layers.Stop) -> Option<InterfaceRevision> needs { content.Reading } fails { content.Failure } {
     let changed = mount.edits_since(basis.mount)?
@@ -96,7 +127,6 @@ pub fn Basis.revised_interface(basis: Basis, mount: content.layers.Mount, ask: L
         let layout = path.ends_with(".gui") && basis.mount.used_file("windows", path)
         let registry = path.ends_with(".gfx") && basis.mount.used_file("sprites", path)
         if layout || registry {
-            if art.has(path)? { let _ = content.parser.parse_file(path, art.read(path)?)? }
             windows = windows || layout
             sprites = sprites || registry
             continue

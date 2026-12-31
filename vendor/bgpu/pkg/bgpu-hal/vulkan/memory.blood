@@ -93,8 +93,18 @@ struct MemoryType { properties: bgpu_vk.MemoryPropertyFlags, heap_size: u64, blo
     is_dedicated: bool = false
 }
 
+/// Memory of the driver that nothing is bound to any more. Giving it back takes the driver some milliseconds, so that is done where nobody
+/// waits for a lock: see [[Device.return_memory]].
+@derive(Copy) struct Leaving { memory: bgpu_vk.DeviceMemory, is_mapped: bool }
+
+fn Leaving.free(x: Leaving, c: Context) needs { bgpu_hal.Gpu } {
+    if x.is_mapped { c.raw.unmap_memory(x.memory) }
+    c.raw.free_memory(x.memory)
+}
+
 struct Allocator {
     types: Vec<MemoryType>
+    leaving: Vec<Leaving> = []
     granularity: u64
     addressable: bool
     sizes: AllocationSizes
@@ -148,10 +158,7 @@ priv fn Block.new(c: Context, size: u64, ty: u32, is_host: bool, addressable: bo
     Block { memory, size, mapped, is_personal, list: FreeList.new(size) }
 }
 
-priv fn Block.destroy(b: Block, c: Context) needs { bgpu_hal.Gpu } {
-    if !b.mapped.is_null() { c.raw.unmap_memory(b.memory) }
-    c.raw.free_memory(b.memory)
-}
+priv fn Block.leaving(b: Block) -> Leaving { Leaving { memory: b.memory, is_mapped: !b.mapped.is_null() } }
 
 priv fn Block.allocation(b: Block, properties: bgpu_vk.MemoryPropertyFlags, ty: u32, at: u64, r: Request, piece: Piece) -> Allocation {
     Allocation {
@@ -210,7 +217,16 @@ priv fn Allocator.find_type(a: Allocator, bits: u32, wanted: bgpu_vk.MemoryPrope
 
 priv fn Allocator.allocate_in(mut a: Allocator, c: Context, ty: u32, r: Request, name: str) -> Allocation needs { bgpu_hal.Gpu } fails { AllocationError } {
     if r.size > a.types[ty.to_u64()].heap_size { fail AllocationError.OutOfMemory }
-    a.types[ty.to_u64()].allocate(c, ty, r, a.granularity, a.addressable, a.sizes, name)?
+    let first = try { a.types[ty.to_u64()].allocate(c, ty, r, a.granularity, a.addressable, a.sizes, name)? }
+    if first is .Err(e) && e == AllocationError.OutOfMemory && !a.leaving.is_empty() {
+        a.free_leaving(c)
+        return a.types[ty.to_u64()].allocate(c, ty, r, a.granularity, a.addressable, a.sizes, name)?
+    }
+    (move first)?
+}
+
+priv fn Allocator.free_leaving(mut a: Allocator, c: Context) needs { bgpu_hal.Gpu } {
+    for x in std.mem.take(mut a.leaving) { x.free(c) }
 }
 
 /// Finds memory, and gives the number the allocation goes by.
@@ -235,10 +251,10 @@ fn Allocator.adopt(mut a: Allocator, memory: bgpu_vk.DeviceMemory, offset: u64, 
 
 fn Allocator.get(a: Allocator, at: u32) -> Allocation { a.allocations.items[at.to_u64() - 1] ?? Allocation {} }
 
-fn Allocator.release(mut a: Allocator, c: Context, at: u32) needs { bgpu_hal.Gpu } {
+fn Allocator.release(mut a: Allocator, at: u32) {
     let .Some(x) = a.allocations.remove(at) else { return }
     if x.is_dedicated {
-        c.raw.free_memory(x.memory)
+        a.leaving.push(Leaving { memory: x.memory, is_mapped: false })
         return
     }
     let b = x.block.to_u64()
@@ -248,13 +264,14 @@ fn Allocator.release(mut a: Allocator, c: Context, at: u32) needs { bgpu_hal.Gpu
     // The last block that is shared stays for what comes next.
     if !a.types[ty].blocks[b].list.is_empty() || (!is_personal && a.types[ty].shared_blocks <= 1) { return }
     if !is_personal { a.types[ty].shared_blocks -= 1 }
-    a.types[ty].blocks[b].destroy(c)
+    a.leaving.push(a.types[ty].blocks[b].leaving())
     a.types[ty].blocks[b] = Block { memory: bgpu_vk.DeviceMemory {}, size: 0, is_personal: false, list: FreeList.new(0) }
 }
 
 /// Frees every block. Nothing that is bound to them may be used again.
 fn Allocator.destroy(a: Allocator, c: Context) needs { bgpu_hal.Gpu } {
-    for t in a.types { for b in t.blocks { if b.memory.raw != 0 { b.destroy(c) } } }
+    for t in a.types { for b in t.blocks { if b.memory.raw != 0 { b.leaving().free(c) } } }
+    for x in a.leaving { x.free(c) }
 }
 
 /// Adds how many buffers and images have memory of it, and how much.

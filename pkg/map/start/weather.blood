@@ -89,12 +89,16 @@ priv fn Ground.display(ground: Ground, id: u32, snow_max: i64, visual_min: i64) 
     row
 }
 
-priv fn grounds(basis: map.world.Basis, states: [record.tables.domains.world.StateRow], provinces: [record.tables.domains.world.ProvinceRow], data: game.weather.temperature.Content) -> Vec<Ground> fails { content.Failure } {
-    let effect = (basis.rules.number("NBuildings", "INFRASTRUCTURE_MUD_EFFECT")? * 100000.0).to_i64()
+priv fn mud_effect(rules: content.defines_values.Defines) -> i64 fails { content.Failure } { (rules.number("NBuildings", "INFRASTRUCTURE_MUD_EFFECT")? * 100000.0).to_i64() }
+/// By state how much its infrastructure changes the mud.
+priv fn mud_modifiers(effect: i64, states: [record.tables.domains.world.StateRow]) -> Map<u32, i64> {
     let modifiers = Map.new<u32, i64>()
     for state in states {
         if state.infrastructure is .Value(.Some(infra)) { modifiers.insert(state.id, times(effect, fraction(infra.level.to_i64(), infra.maximum.to_i64()))) }
     }
+    modifiers
+}
+priv fn grounds(modifiers: Map<u32, i64>, provinces: [record.tables.domains.world.ProvinceRow], data: game.weather.temperature.Content) -> Vec<Ground> fails { content.Failure } {
     let all = Vec.filled(data.provinces.len(), Ground.default())
     for province in provinces {
         let at = province.id.to_u64()
@@ -121,8 +125,18 @@ priv fn sky_for(area: content.map.regions.StrategicRegion, data: game.weather.te
 
 fn Rows.weather_at(mut rows: Rows, basis: map.world.Basis, hour: i32) needs { content.Reading } fails { content.Failure } {
     let layers = basis.layers().recorded_only()
-    let (ground, snow_max, visual_min) = layers.kept_after("starting-weather", "2-$hour", ["ways", "regions", "states", "land", "provinces"], { stack =>
-        try surface(stack, basis, rows.states, rows.provinces, hour)
+    // Of the states only this counts here, so an owner, a building or a unit that is changed leaves the weather.
+    let effect = mud_effect(basis.rules)?
+    let modifiers = mud_modifiers(effect, rows.states)
+    let asked = std.hash.Blake3.new()
+    for province in rows.provinces {
+        let one = std.bytes.Bytes.new()
+        one.push_u32_le(province.id)
+        one.push_u64_le((modifiers.get_cloned(province.state) ?? 0).to_u64())
+        asked.update(one.view_of())
+    }
+    let (ground, snow_max, visual_min) = layers.kept_after("starting-weather", "3-$hour-${content.kept.tag(asked.finish())}", ["ways", "regions", "land-rules", "provinces"], { stack =>
+        try surface(stack, basis, modifiers, rows.provinces, hour)
     })?
     for province in rows.provinces {
         if province.id.to_u64() >= ground.len() { fail content.Failure.content("Missing weather data for province ${province.id}.") }
@@ -130,12 +144,12 @@ fn Rows.weather_at(mut rows: Rows, basis: map.world.Basis, hour: i32) needs { co
     }
 }
 
-priv fn surface(layers: content.layers.Layers, basis: map.world.Basis, states: [record.tables.domains.world.StateRow], provinces: [record.tables.domains.world.ProvinceRow], hour: i32) -> (Vec<Ground>, i64, i64) needs { content.Reading } fails { content.Failure } {
+priv fn surface(layers: content.layers.Layers, basis: map.world.Basis, modifiers: Map<u32, i64>, provinces: [record.tables.domains.world.ProvinceRow], hour: i32) -> (Vec<Ground>, i64, i64) needs { content.Reading } fails { content.Failure } {
     let rules = content.weather.surface_rules(layers, basis.terrain)?
     let paths = basis.paths()?
     let data = content.weather.temperature.read_with(layers, paths.graph, paths.geometry)?
     let plan = record.tables.domains.weather.temperature.Plan.new(data)
-    let ground = grounds(basis, states, provinces, data)?
+    let ground = grounds(modifiers, provinces, data)?
     let skies: Vec<Sky> = []
     let ids = basis.regions.keys_cloned()
     for id in ids {

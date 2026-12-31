@@ -87,11 +87,37 @@ fn Rest.read(layers: content.layers.Layers, names: content.script.key_names.KeyN
     let files = country_files(layers)?
     let triggers = content.names.scripted_triggers.read(layers, names)?
     equipment.complete()?
-    let (ideas, _, _) = content.politics.ideas.read(layers, names, rules, [])?
-    let doctrines = Doctrines.read(layers)?
-    let people = People.read(layers, names, dlc, triggers)?
-    let dynamics = content.politics.dynamic_modifiers.read(layers, names)?
+    let all: [RestPart; 4] = [RestPart.Ideas, .Doctrines, .People, .Dynamics]
+    let read = std.tasks.par_map_dynamic(all, 1) { part => try part.read(layers, names, rules, dlc, triggers) }
+    let found = RestRead {}
+    // In this order, so that of several failures the same one is told each time.
+    for one in move read {
+        let RestRead { ideas, doctrines, people, dynamics } = (move one)?
+        for own in move ideas { found.ideas.push(own) }
+        for own in move doctrines { found.doctrines.push(own) }
+        for own in move people { found.people.push(own) }
+        for own in move dynamics { found.dynamics.push(own) }
+    }
+    let (.Some(ideas), .Some(doctrines), .Some(people), .Some(dynamics)) = (found.ideas.try_pop(), found.doctrines.try_pop(), found.people.try_pop(), found.dynamics.try_pop()) else { fail content.Failure.invalid("a part of the history was not read") }
     Rest { ideas, dynamics, triggers, dlc: dlc.clone(), files, people, doctrines }
+}
+/// Readers that need nothing of each other.
+@derive(Copy)
+priv enum RestPart { Ideas, Doctrines, People, Dynamics }
+/// One of the lists has something.
+priv struct RestRead { ideas: Vec<content.politics.ideas.IdeaContent> = [], doctrines: Vec<Doctrines> = [], people: Vec<People> = [], dynamics: Vec<content.politics.dynamic_modifiers.Database> = [] }
+priv fn RestPart.read(part: RestPart, layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, dlc: std.BTreeSet<str>, triggers: content.script.scripted_trigger_grammar.ScriptedTriggers) -> RestRead needs { content.Reading } fails { content.Failure } {
+    let out = RestRead {}
+    match part {
+        .Ideas => {
+            let (ideas, _, _) = content.politics.ideas.read(layers, names, rules, [])?
+            out.ideas.push(ideas)
+        }
+        .Doctrines => out.doctrines.push(Doctrines.read(layers)?)
+        .People => out.people.push(People.read(layers, names, dlc, triggers)?)
+        .Dynamics => out.dynamics.push(content.politics.dynamic_modifiers.read(layers, names)?)
+    }
+    out
 }
 
 const COUNTRIES: str = "history/countries/"

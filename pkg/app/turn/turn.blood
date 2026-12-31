@@ -749,6 +749,7 @@ pub fn App.after(mut a: App, inbox: Inbox, still: MapStill) needs { Drawing } {
     a.tell_keepers_to_wait()
     if a.gives_back() {
         let _ = std.mem.trim_heap()
+        if !a.own.screen.is_empty() { Errands.throw_away(.Rested(a.own.screen[0].card.again())) }
         Errands.throw_away(.Freed)
     }
     if !a.own.is_card_lent && !a.own.screen.is_empty() {

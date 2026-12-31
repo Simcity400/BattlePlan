@@ -56,7 +56,7 @@ test "what belongs into the still map ends the round without a turn in between" 
 }
 
 test "the still map goes on to the next recording without waiting for what the one before has thrown away" {
-    provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory } {
+    provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
         let sprites = map.gui.sprites.Sprites.bare()?
         let still = StillKept.new()
         still.notes.push("the former recording's portrait could not be read")
@@ -359,7 +359,7 @@ priv fn as_parts(mount: content.layers.Mount) -> Result<(), map.world.Changed> n
     match (try mount.admit()) { .Ok(_) => .Ok(()), .Err(failure) => .Err(map.world.Changed { why: failure.why.clone() }) }
 }
 /// How the parts of one map were read: `shown`, and `others` where requested on demand, each with whether it failed, and `changed` from where the files are known to have changed.
-priv fn read_in_turn_of(mount: content.layers.Mount, is_let: bool) -> str needs { content.Reading, std.sys.Fs, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+priv fn read_in_turn_of(mount: content.layers.Mount, is_let: bool) -> str needs { content.Reading, std.sys.Fs, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz, sys.process.Native } {
     let (signs, inbox, told) = (MapSigns.new(1), Inbox.new(), std.sync.Channel.unbounded<str>())
     if is_let { signs.ask_more([map.world.Step.Trees]) }
     signs.more_parts.close()
@@ -382,7 +382,7 @@ priv fn read_in_turn_of(mount: content.layers.Mount, is_let: bool) -> str needs 
     std.text.join(words, ", ")
 }
 test "a file that can't be read among the shown parts keeps no other part away, nor do files that changed where the map takes them as they stand" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz, sys.process.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-map-order")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
@@ -431,7 +431,7 @@ test "a file change detected by a part reader marks signs changed before parts e
 }
 
 test "read_in_turn persists basis pieces after shown parts and on-demand pieces after each batch" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz, sys.process.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-keep-parts")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")

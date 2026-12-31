@@ -66,11 +66,12 @@ struct CatalogueOf { recording: settings.campaigns.RecordingId, revision: str, a
 struct FilmListsOf { placement: settings.pages.Placement, changes: u64, naming: u64, edition: u64 }
 
 /// What a load has read, for whoever may not take it apart (`app.film`, for a command): it goes into the two lists. Why there is nothing, or nothing to say.
-fn StillRead.put(move read: StillRead, mut base: Vec<StillBase>, mut hours: Vec<StillHours>) -> Option<str> {
+fn StillRead.put(move read: StillRead, mut base: Vec<StillBase>, mut hours: Vec<StillHours>) -> Option<str> needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     match move read {
         .Not { why, .. } => .Some(why)
         .Of(own) => {
-            let StillFresh { base: fresh, hours: own_hours, interface, .. } = move own
+            let StillFresh { base: fresh, hours: own_hours, interface, whole, .. } = move own
+            for one in move whole { one.discard() }
             for edit in move interface { edit.close() }
             for one in move fresh { base.push_linear(move one) }
             hours.push_linear(move own_hours)
