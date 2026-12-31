@@ -336,6 +336,9 @@ test "Save reports shortages at a strict boundary, savings without stock, and po
     saving.impact.policy(texts, "FOREIGN", .None, .Some(false))
     saving.impact.policy(texts, "NEW", .Some(false), .Some(true))
     saving.impact.gaps.push("unread")
+    let headed = Impact { lines: ["less 8"] }
+    headed.changed_header(content.texts.localisation.Localisation.from_pairs("english", [("ALLOWED_EQUIPMENT_CHANGED_FOR_TYPE", "\nChanged:\n")])?)
+    assert body_of(headed.lines) == .Some("less 8\n\nChanged:")
     let hover = saving.hover(texts, "Now", .None)
     assert saving.allowed() && hover.line() == .Some("Now") && hover.later == .Some("new") && hover.missing == ["unread"]
     let preview = Edit.read(.Some(preview_of("{}", .Save)))?
