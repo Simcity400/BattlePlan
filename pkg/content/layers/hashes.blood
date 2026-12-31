@@ -36,8 +36,8 @@ struct Known { stamp: FileStamp, one_name: bool, digest: [u8; 32] }
 /// What a program remembers from one mount to the next: the digests that could not be saved because another program was saving
 /// just then, and the files whose stamps it does not believe. It keeps one of these and hands it to every mount.
 /// `compares_now`: a comparison that was put off found something that changes what may be read.
-pub struct Memory { priv path: str, priv rows: Map<str, Known>, priv doubted: Set<str>, priv compares_now: bool = false }
-pub fn Memory.new() -> Memory { Memory { path: "", rows: Map.new(), doubted: Set.new() } }
+pub struct Memory { priv path: str, priv rows: Map<str, Known>, priv doubted: Set<str>, priv compares_now: bool = false, priv from_copies: Set<str> }
+pub fn Memory.new() -> Memory { Memory { path: "", rows: Map.new(), doubted: Set.new(), from_copies: Set.new() } }
 /// Takes over which files were read otherwise than their stamps said. Call it before the mount is closed and made anew: while
 /// another program holds a file open for writing, Windows may show the old stamp for new bytes.
 pub fn Memory.learn(mut memory: Memory, mount: Mount) {
@@ -183,7 +183,7 @@ fn HashBook.knows_most(mut book: HashBook, layers: [Layer]) -> bool needs { std.
 /// What a mount has to be told of what was read for it ahead of its turn.
 fn read_so_far(move book: HashBook) -> Memory {
     let HashBook { path, fresh, doubted, .. } = move book
-    Memory { path, rows: fresh, doubted }
+    Memory { path, rows: fresh, doubted, from_copies: Set.new() }
 }
 fn HashBook.doubts(book: HashBook, key: str) -> bool {
     if book.doubted.len() == 0 { return false }
