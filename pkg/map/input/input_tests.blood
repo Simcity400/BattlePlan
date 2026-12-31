@@ -2990,24 +2990,26 @@ test "the air window and a state or battle stay up together and close separately
         }
     }
 }
-test "a changed map has the windows that stand open when it takes the place of the shown one" {
+test "a changed map has the windows that stand open when it takes the place of the shown one, and where they stand" {
     provide { wgpu.Calls, wgpu.Memory } {
-        let live = without_card()
+        let (shown, live) = (without_card(), without_card())
+        picture(mut shown, 1, 100)
         picture(mut live, 1, 100)
-        live.open_window(.State(4))
-        live.open_window(.AirRegion(3))
-        // The state was closed while the map was made.
-        let air: Vec<map.reads.combat.Selection> = [.AirRegion(3)]
-        let state: Vec<map.reads.combat.Selection> = [.State(5)]
-        live.take_windows(air)
-        let closed = live.open_windows()
-        // The region was closed, and another state opened.
-        live.take_windows(state)
-        let other = live.open_windows()
-        live.take_windows(state)
-        let same = live.open_windows()
+        shown.open_window(.State(4))
+        shown.open_window(.AirRegion(3))
+        live.take_windows(shown.open_windows())
+        let both = [one.selection for one in live.open_windows()]
+        // Meanwhile the region was closed, another state opened by a click and pulled aside.
+        shown.over[0].windows[AIR_WINDOW].close()
+        shown.over[0].open_window(.State(5), .Some([300.0, 200.0]))
+        shown.over[0].windows[MAIN_WINDOW].offset = [40.0, -12.0]
+        live.take_windows(shown.open_windows())
+        let other = [one.selection for one in live.open_windows()]
+        let window: view map.windows.land_combat.host.CombatWindow = live.over[0].windows[MAIN_WINDOW]
+        let stands = window.opener == .Some([300.0f32, 200.0]) && window.offset == [40.0f32, -12.0]
+        close_test_map(move shown)
         close_test_map(move live)
-        assert closed == air && other == state && same == state
+        assert both == [map.reads.combat.Selection.State(4), .AirRegion(3)] && other == [map.reads.combat.Selection.State(5)] && stands
     }
 }
 test "two map windows receive their own rows even in reverse order and a change of country ends the air view" {
