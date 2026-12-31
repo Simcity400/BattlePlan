@@ -21,5 +21,5 @@ fn Naval.wants(mut wanted: map.hour.Wanted) { map.modes.Dominance.wants(mut want
 pub fn Naval.build(mut out: Naval, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     let fills = given.world.fills()?
     let viewer = try given.viewer()
-    if viewer is .Ok(held) { out.dominance.read(given.hour, held, fills.seas)? } else { out.dominance = map.modes.Dominance.nothing() }
+    if given.is_unproven() { out.dominance.hold_back(fills.seas, map.modes.NOT_PROVEN) } else if viewer is .Ok(held) { out.dominance.read(given.hour, held, fills.seas)? } else { out.dominance = map.modes.Dominance.nothing() }
 }

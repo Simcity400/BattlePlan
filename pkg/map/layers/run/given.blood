@@ -311,6 +311,11 @@ pub fn LayerGiven.selected(given: LayerGiven) -> Option<u32> {
     given.used.asks(.Selected)
     given.options.selected
 }
+/// Whether a rule of the files may be another than the campaign's, for whoever would show by it what the campaign had.
+pub fn LayerGiven.is_unproven(given: LayerGiven) -> bool {
+    given.used.asks(.Unproven)
+    given.options.is_unproven
+}
 
 /// What one picture gives all layers alike.
 pub struct Scene {
