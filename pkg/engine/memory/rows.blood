@@ -48,6 +48,14 @@ fn Shape.place<Of>(shape: Shape<Of>, offset: u64, width: u64) -> Option<u64> {
     if place == 0 || place & 0xffff < width { .None } else { .Some(place >> 16) }
 }
 
+/// Where each row of this shape keeps these bytes of the object, for whoever takes a whole row apart by himself. The shape keeps them side by side.
+@inline
+pub fn Shape.at<Of>(shape: Shape<Of>, from: u64, length: u64) -> u64 {
+    let place = shape.place(from, length)
+    assert place.is_some()
+    place ?? 0
+}
+
 /// The fields to copy from a class that Postern 1.20.2 changed, for that build and for those before it. Make it a `const`
 /// and gather with `now()`; a row answers for the fields that `Moved.now` gives.
 pub struct MovedShape<Of> { priv original: Shape<Of>, priv postern: Shape<Of> }
@@ -203,6 +211,14 @@ pub fn GatherRoom.gather<Of>(mut room: GatherRoom, objects: [u64], shape: Shape<
     GatheredRows { shape, objects, bytes: room.bytes.view_of()[..needed], whole: room.whole.view_of(), all_whole: false }
 }
 
+/// The eight bytes at each of these addresses, for whoever follows many pointers at once.
+pub fn GatherRoom.words(mut room: GatherRoom, addresses: [u64]) -> GatheredRows<Word> from { room, addresses } needs { Memory } { room.gather(addresses, WORD) }
+pub struct Word {}
+priv const WORD: Shape<Word> = Shape.new([Part { from: 0, length: 8 }])
+/// What was copied from the address at this place. `.None` when it can't be read.
+@inline
+pub fn GatheredRows.word(words: GatheredRows<Word>, i: u64) -> Option<u64> { if words.all_whole || words.whole[i] { .Some(std.bytes.load_u64_le(words.bytes, i * 8)) } else { .None } }
+
 /// The same for `count` objects `stride` bytes apart.
 pub fn GatherRoom.gather_table<Of>(mut room: GatherRoom, first: u64, stride: u64, count: u64, shape: Shape<Of>) -> GatheredRows<Of> from { room, shape } needs { Memory } {
     room.objects.clear()
@@ -232,6 +248,8 @@ pub fn GatheredRows.len<Of>(rows: GatheredRows<Of>) -> u64 { rows.objects.len() 
 pub fn GatheredRows.object<Of>(rows: GatheredRows<Of>, row: u64) -> Object<Of> { Object { address: rows.objects[row] } }
 pub fn GatheredRows.is_whole<Of>(rows: GatheredRows<Of>, row: u64) -> bool { row < rows.objects.len() && (rows.all_whole || rows.whole[row]) }
 
+/// All that was copied of one object. Of use only when the row is whole.
+pub fn GatheredRows.row<Of>(rows: GatheredRows<Of>, row: u64) -> [u8] from { rows } { rows.bytes[row * rows.shape.stride..(row + 1) * rows.shape.stride] }
 @inline
 pub fn GatheredRows.get<Of, T: Raw>(rows: GatheredRows<Of>, row: u64, field: Field<Of, T>) -> Option<T> {
     if !rows.is_whole(row) { return .None }

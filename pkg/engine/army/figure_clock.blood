@@ -1,3 +1,7 @@
+/// What the game draws of all divisions at once. Each look at one of them leads over five or six places that lie far apart, so the places of all are fetched
+/// together, one after the other: the lists of the provinces, then who stands in them, then his figure.
+///
+/// **The game goes on drawing while the gate is shut.** So all that led to a figure is read once more behind it, and whoever finds another thing there is looked at again by himself, in one go (`figure_clock`).
 /// The game chooses one representative per slot and creates the model for it.
 /// A division's own motion offset is separate from this model's clock.
 namespace engine.army
@@ -13,6 +17,12 @@ priv const CLIP_TIME: u64 = 0x68
 priv const STATE_AGE: u64 = 0x70
 priv const STATES: u64 = 0x138
 priv const STATE_STRIDE: u64 = 0x278
+priv fn representative_at(node: u64, index: u64) -> u64 { node.wrapping_add(REPRESENTATIVE + index * SLOT_STRIDE) }
+priv fn entity_at(node: u64, index: u64) -> u64 { node.wrapping_add(FIGURES + index * 8) }
+
+priv struct Entity {}
+/// What it plays: its definition, its state and both clocks.
+priv const PLAYING: engine.memory.Shape<Entity> = engine.memory.Shape.new([engine.memory.Part { from: DEFINITION, length: 56 }])
 
 @derive(Copy, Eq)
 pub struct FigureClock { pub name: u32, pub variation: u32, pub age: u64, pub position: u64 }
@@ -30,14 +40,197 @@ priv fn variation_of(definition: u64, state: u64, name: u64) -> Option<u32> need
     .Some((index - first).to_u32())
 }
 
-/// The animation setter sets position to the chosen offset and age to zero;
-/// frame updates advance age by frame seconds, even when position wraps.
-/// Require a stable state and clock pair across the lookup.
-priv fn playing(entity: u64) -> Option<FigureClock> needs { engine.memory.Memory } {
-    if entity == 0 { return .None }
-    let at = entity.wrapping_add(DEFINITION)
-    let bytes: [u8; 56] = [0; 56]
-    if !engine.memory.read_bytes(at, mut bytes) { return .None }
+/// A division on the map. Nothing of it is another one unless the census says so.
+@derive(Copy, Eq)
+pub struct Stander {
+    priv division: u64
+    /// What the game turns, 0 for one whose angle nobody can tell from it.
+    priv entity: u64
+    /// Where it may have a figure, 0 for one that is nowhere, or is no division on land.
+    priv province: u32
+}
+pub fn DivisionSeed.stander(seed: DivisionSeed, province: u32) -> Stander { Stander { division: seed.pointer, entity: seed.turning_entity() ?? 0, province: if seed.class == .Some(0) { province } else { 0 } } }
+
+/// Which way each division faces, and the clock of its figure, by the places of the standers. It keeps its room from hour to hour: a new list of this size is new memory from the system each time.
+pub struct Poses {
+    priv turns: Vec<Option<u32>>
+    priv clocks: Vec<Option<FigureClock>>
+    priv room: engine.memory.GatherRoom
+    priv again: engine.memory.GatherRoom
+    /// The first stander in each province and the next behind each stander, as places counted from 1. Between two looks the first are all 0.
+    priv first: Vec<u32>
+    priv next: Vec<u32>
+    /// In how many places each stander was found.
+    priv found: Vec<u8>
+    priv nodes: Vec<Node>
+    priv figures: Vec<Figure>
+    /// Where a step looks, and for whom.
+    priv places: Vec<u64>
+    priv whom: Vec<(u32, u32)>
+}
+/// The list of figures of a province with a division. In one that `is_spoilt` somebody can't be read.
+priv struct Node { province: u32, is_spoilt: bool, slot: u64, at: u64, mask: u64 }
+/// Somebody in such a list, and who of the standers it is.
+priv struct Figure { stander: u64, node: u64, index: u64, entity: u64, clock: Option<FigureClock> }
+
+pub fn Poses.new() -> Poses { Poses { turns: [], clocks: [], room: engine.memory.GatherRoom.new(), again: engine.memory.GatherRoom.new(), first: [], next: [], found: [], nodes: [], figures: [], places: [], whom: [] } }
+pub fn Poses.turn(poses: Poses, stander: u64) -> Option<u32> { poses.turns[stander] }
+pub fn Poses.clock(poses: Poses, stander: u64) -> Option<FigureClock> { poses.clocks[stander] }
+
+/// Behind the closed gate. `graphics`: `engine.projects.province_graphics`, without which no figure has a clock.
+///
+/// **Cost:** 20 bytes for each division that stands still. For each province with a division a pointer and a mask, for each of its figures who it is, and for that one 56 bytes, twice.
+pub fn Poses.read(mut poses: Poses, standers: [Stander], graphics: Option<engine.memory.List>) needs { engine.memory.Memory } {
+    all_are(mut poses.turns, standers.len(), .None)
+    all_are(mut poses.clocks, standers.len(), .None)
+    poses.read_turns(standers)
+    if graphics is .Some(list) { poses.read_clocks(standers, list) }
+}
+/// So many of the same, in the room that is there.
+priv fn all_are<T: std.Clone>(mut list: Vec<T>, count: u64, value: T) {
+    list.clear()
+    list.reserve(count)
+    for _ in 0..count { list.push(value.clone()) }
+}
+priv fn Poses.read_turns(mut poses: Poses, standers: [Stander]) needs { engine.memory.Memory } {
+    poses.whom.clear()
+    poses.places.clear()
+    for i in 0..standers.len() {
+        if standers[i].entity == 0 { continue }
+        poses.whom.push((i.to_u32(), 0))
+        poses.places.push(standers[i].entity)
+    }
+    let rows = poses.room.gather(poses.places, ENTITY)
+    for k in 0..poses.whom.len() {
+        let who = poses.whom[k].0.to_u64()
+        if rows.is_whole(k) { poses.turns[who] = turn_of(rows.row(k), standers[who].division) }
+    }
+}
+
+priv fn Poses.read_clocks(mut poses: Poses, standers: [Stander], graphics: engine.memory.List) needs { engine.memory.Memory } {
+    poses.find_nodes(standers, graphics)
+    poses.find_figures(standers)
+    poses.play(standers)
+    for figure in poses.figures {
+        // Something was another thing when it was looked at once more.
+        poses.clocks[figure.stander] = if figure.entity == 0 { standers[figure.stander].figure_clock(graphics) } else { figure.clock }
+    }
+    for node in poses.nodes { poses.first[node.province.to_u64()] = 0 }
+}
+/// The provinces with a division, and their lists of figures. Every division hangs on the one where it stands.
+priv fn Poses.find_nodes(mut poses: Poses, standers: [Stander], graphics: engine.memory.List) needs { engine.memory.Memory } {
+    if poses.first.len() < graphics.count.to_u64() { poses.first = Vec.filled(graphics.count.to_u64(), 0u32) }
+    all_are(mut poses.next, standers.len(), 0u32)
+    poses.nodes.clear()
+    poses.places.clear()
+    for i in 0..standers.len() {
+        let province = standers[i].province
+        if province == 0 { continue }
+        let .Some(slot) = graphics.element(province, 8) else { continue }
+        let first = poses.first[province.to_u64()]
+        if first == 0 {
+            poses.nodes.push(Node { province, is_spoilt: false, slot, at: 0, mask: 0 })
+            poses.places.push(slot)
+        }
+        poses.next[i] = first
+        poses.first[province.to_u64()] = i.to_u32() + 1
+    }
+    let lists = poses.room.words(poses.places)
+    for k in 0..poses.nodes.len() { poses.nodes[k].at = lists.word(k) ?? 0 }
+    poses.places.clear()
+    poses.whom.clear()
+    for k in 0..poses.nodes.len() {
+        if poses.nodes[k].at == 0 { continue }
+        poses.whom.push((k.to_u32(), 0))
+        poses.places.push(poses.nodes[k].at.wrapping_add(OCCUPIED))
+    }
+    let masks = poses.room.words(poses.places)
+    for k in 0..poses.whom.len() {
+        let mask = masks.word(k) ?? 0
+        poses.nodes[poses.whom[k].0.to_u64()].mask = if mask >> SLOT_COUNT != 0 { 0 } else { mask }
+    }
+}
+/// The standers that have a figure of their own. Who can't be read costs all in his province their clocks, and one with two figures has none.
+priv fn Poses.find_figures(mut poses: Poses, standers: [Stander]) needs { engine.memory.Memory } {
+    poses.places.clear()
+    poses.whom.clear()
+    for k in 0..poses.nodes.len() {
+        let active = poses.nodes[k].mask
+        while active != 0 {
+            let index = active.trailing_zeros()
+            active &= active - 1
+            poses.whom.push((k.to_u32(), index.to_u32()))
+            poses.places.push(representative_at(poses.nodes[k].at, index))
+        }
+    }
+    let units = poses.room.words(poses.places)
+    poses.figures.clear()
+    all_are(mut poses.found, standers.len(), 0u8)
+    for s in 0..poses.whom.len() {
+        let (node, index) = (poses.whom[s].0.to_u64(), poses.whom[s].1.to_u64())
+        let .Some(unit) = units.word(s) else {
+            poses.nodes[node].is_spoilt = true
+            continue
+        }
+        let at = poses.first[poses.nodes[node].province.to_u64()].to_u64()
+        while at != 0 {
+            if standers[at - 1].division == unit {
+                poses.found[at - 1] += 1
+                poses.figures.push(Figure { stander: at - 1, node, index, entity: 0, clock: .None })
+            }
+            at = poses.next[at - 1].to_u64()
+        }
+    }
+    let figures = std.mem.take(mut poses.figures)
+    figures.retain({ figure => !poses.nodes[figure.node].is_spoilt && poses.found[figure.stander] == 1 })
+    poses.figures = move figures
+    poses.places.clear()
+    for figure in poses.figures { poses.places.push(entity_at(poses.nodes[figure.node].at, figure.index)) }
+    let entities = poses.room.words(poses.places)
+    for k in 0..poses.figures.len() { poses.figures[k].entity = entities.word(k) ?? 0 }
+    poses.figures.retain({ figure => figure.entity != 0 })
+}
+/// The clocks of these figures. One for whom something was another thing when it was looked at once more has no entity afterwards.
+priv fn Poses.play(mut poses: Poses, standers: [Stander]) needs { engine.memory.Memory } {
+    // Many of them play the same: what a state is called stands in the game's files.
+    let states = States { known: Map.new() }
+    poses.places.clear()
+    for figure in poses.figures { poses.places.push(figure.entity) }
+    let now = poses.room.gather(poses.places, PLAYING)
+    for k in 0..poses.figures.len() { if now.is_whole(k) { poses.figures[k].clock = states.clock_of(now.row(k)) } }
+    let then = poses.again.gather(poses.places, PLAYING)
+    for k in 0..poses.figures.len() { if poses.figures[k].clock.is_some() && !(then.is_whole(k) && then.row(k).eq(now.row(k))) { poses.figures[k].entity = 0 } }
+    // Without a clock there is nothing to be sure of.
+    poses.figures.retain({ figure => figure.clock.is_some() })
+    poses.places.clear()
+    for figure in poses.figures {
+        let node: view Node = poses.nodes[figure.node]
+        for at in [entity_at(node.at, figure.index), representative_at(node.at, figure.index), node.at.wrapping_add(OCCUPIED), node.slot] { poses.places.push(at) }
+    }
+    let way = poses.room.words(poses.places)
+    for k in 0..poses.figures.len() {
+        let figure: view Figure = poses.figures[k]
+        let node: view Node = poses.nodes[figure.node]
+        if way.word(k * 4) != .Some(figure.entity) || way.word(k * 4 + 1) != .Some(standers[figure.stander].division) || way.word(k * 4 + 2) != .Some(node.mask) || way.word(k * 4 + 3) != .Some(node.at) { poses.figures[k].entity = 0 }
+    }
+}
+/// The name of each state that a figure plays and which of its alternatives it is, by its address, as of one look.
+priv struct States { known: Map<u64, (u64, Option<(u32, u32)>)> }
+priv fn States.clock_of(mut states: States, bytes: [u8]) -> Option<FigureClock> needs { engine.memory.Memory } {
+    let playing = playing_of(bytes)?
+    let said: Option<(u32, u32)> = .None
+    if states.known.lookup(playing.state) is .Some(known) && known.0 == playing.definition { said = known.1 } else {
+        said = called(playing.definition, playing.state)
+        states.known.insert(playing.state, (playing.definition, said))
+    }
+    let (name, variation) = said?
+    .Some(FigureClock { name, variation, age: playing.age, position: playing.position })
+}
+
+/// What a figure plays, from its 56 bytes. `.None` when it plays nothing, or its clock is none.
+@derive(Copy)
+priv struct Playing { definition: u64, state: u64, age: u64, position: u64 }
+priv fn playing_of(bytes: [u8]) -> Option<Playing> {
     let definition = std.bytes.load_u64_le(bytes, 0)
     let state = std.bytes.load_u64_le(bytes, CURRENT_STATE - DEFINITION)
     if definition == 0 || state == 0 { return .None }
@@ -47,19 +240,35 @@ priv fn playing(entity: u64) -> Option<FigureClock> needs { engine.memory.Memory
         let seconds = std.f64.from_bits(bits)
         if !seconds.is_finite() || seconds < 0.0 || !seconds.to_f32().is_finite() { return .None }
     }
+    .Some(Playing { definition, state, age, position })
+}
+/// The name of a state and its place among the alternatives of that name.
+priv fn called(definition: u64, state: u64) -> Option<(u32, u32)> needs { engine.memory.Memory } {
     let name = engine.memory.read<u64>(state)?
     if name > std.u32.MAX.to_u64() { return .None }
-    let variation = variation_of(definition, state, name)?
-    let again: [u8; 56] = [0; 56]
-    if !engine.memory.read_bytes(at, mut again) || again != bytes { return .None }
-    .Some(FigureClock { name: name.to_u32(), variation, age, position })
+    .Some((name.to_u32(), variation_of(definition, state, name)?))
 }
 
-/// A province may have no graphics or may be between pictures. A cached
+/// The animation setter sets position to the chosen offset and age to zero;
+/// frame updates advance age by frame seconds, even when position wraps.
+/// Require a stable state and clock pair across the lookup.
+priv fn playing(entity: u64) -> Option<FigureClock> needs { engine.memory.Memory } {
+    if entity == 0 { return .None }
+    let at = entity.wrapping_add(DEFINITION)
+    let bytes: [u8; 56] = [0; 56]
+    if !engine.memory.read_bytes(at, mut bytes) { return .None }
+    let now = playing_of(bytes)?
+    let (name, variation) = called(now.definition, now.state)?
+    let again: [u8; 56] = [0; 56]
+    if !engine.memory.read_bytes(at, mut again) || again != bytes { return .None }
+    .Some(FigureClock { name, variation, age: now.age, position: now.position })
+}
+
+/// One alone, in one go. A province may have no graphics or may be between pictures. A cached
 /// representative whose model has been removed cannot supply a clock.
-pub fn DivisionSeed.figure_clock(seed: DivisionSeed, graphics: engine.memory.List, province: u32) -> Option<FigureClock> needs { engine.memory.Memory } {
-    if province == 0 || seed.class != .Some(0) { return .None }
-    let slot = graphics.element(province, 8)?
+fn Stander.figure_clock(stander: Stander, graphics: engine.memory.List) -> Option<FigureClock> needs { engine.memory.Memory } {
+    if stander.province == 0 { return .None }
+    let slot = graphics.element(stander.province, 8)?
     let node = engine.memory.read<u64>(slot)?
     if node == 0 { return .None }
     let mask = engine.memory.read<u64>(node.wrapping_add(OCCUPIED))?
@@ -69,13 +278,13 @@ pub fn DivisionSeed.figure_clock(seed: DivisionSeed, graphics: engine.memory.Lis
     while active != 0 {
         let index = active.trailing_zeros()
         active &= active - 1
-        let unit_at = node.wrapping_add(REPRESENTATIVE + index * SLOT_STRIDE)
-        if engine.memory.read<u64>(unit_at)? != seed.pointer { continue }
+        let unit_at = representative_at(node, index)
+        if engine.memory.read<u64>(unit_at)? != stander.division { continue }
         if found.is_some() { return .None }
-        let entity_at = node.wrapping_add(FIGURES + index * 8)
-        let entity = engine.memory.read<u64>(entity_at)?
+        let model_at = entity_at(node, index)
+        let entity = engine.memory.read<u64>(model_at)?
         found = .Some(playing(entity)?)
-        if engine.memory.read<u64>(entity_at)? != entity || engine.memory.read<u64>(unit_at)? != seed.pointer { return .None }
+        if engine.memory.read<u64>(model_at)? != entity || engine.memory.read<u64>(unit_at)? != stander.division { return .None }
     }
     if found.is_some() && (engine.memory.read<u64>(node.wrapping_add(OCCUPIED))? != mask || engine.memory.read<u64>(slot)? != node) { return .None }
     found

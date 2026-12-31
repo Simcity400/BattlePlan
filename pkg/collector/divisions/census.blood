@@ -90,6 +90,9 @@ pub struct CensusReader {
     priv rosters: Rosters
     priv seeds: Vec<engine.army.DivisionSeed>
     priv places: Map<u64, u32>
+    /// The addresses of the divisions, in the order of the lists.
+    priv pointers: Vec<u64>
+    priv room: engine.memory.GatherRoom
     priv looked: u32
     priv world: u64
 }
@@ -99,7 +102,7 @@ priv fn Rosters.nothing() -> Rosters { Rosters { countries: [], viewers: [], div
 
 pub fn CensusReader.new() -> CensusReader {
     CensusReader {
-        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("Divisions"), commanders: collector.raw.Picture.new("DivisionStatus"), rosters: Rosters.nothing(), seeds: [], places: Map.new(), looked: 0, world: 0
+        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("Divisions"), commanders: collector.raw.Picture.new("DivisionStatus"), rosters: Rosters.nothing(), seeds: [], places: Map.new(), pointers: [], room: engine.memory.GatherRoom.new(), looked: 0, world: 0
     }
 }
 fn CensusReader.each_picture(mut reader: CensusReader, visit: (mut collector.raw.Picture) -> ()) {
@@ -167,7 +170,7 @@ priv fn CensusReader.look(mut reader: CensusReader, at: collector.projection.At)
         }
         changes = reader.look_at_all(before != 0)
     }
-    engine.army.DivisionSeed.capture_running(mut reader.seeds)
+    engine.army.DivisionSeed.capture_running(mut reader.seeds, reader.pointers, mut reader.room)
     let has_other_leaders = look_at_commanders(mut reader.commanders, mut reader.seeds) != .Same
     reader.looked = at.look
     let count = reader.seeds.len()
@@ -240,6 +243,7 @@ priv fn CensusReader.take_over(mut reader: CensusReader, move rosters: Rosters) 
         reader.seeds.push(move seed)
     }
     if has_twice { reader.places = Map.new() }
+    reader.pointers = [pointer for (pointer, _) in rosters.divisions]
     reader.rosters = move rosters
 }
 /// Looks at each division, and answers what of them is another: nothing when one stands in the lists twice. Without `is_known` nobody has kept one from the hour before.
@@ -297,16 +301,16 @@ priv fn changes_of(picture: collector.raw.Picture, division: u64) -> u32 {
     for part in engine.army.DivisionSeed.STILL.parts() {
         let end = at + part.length
         if next == OWNERS {
-            if now[end - 8..end] != before[end - 8..end] { changes |= TARGET }
+            if !now[end - 8..end].eq(before[end - 8..end]) { changes |= TARGET }
             end -= 8
         }
-        if now[at..end] != before[at..end] { changes |= 1u32 << next.to_u32() }
+        if !now[at..end].eq(before[at..end]) { changes |= 1u32 << next.to_u32() }
         at += part.length
         next += 1
     }
     let (from, old_from) = (at, at)
     for list in 0..ends.len() {
-        if now[from..ends[list]] != before[old_from..old_ends[list]] { changes |= 1u32 << list.to_u32() }
+        if !now[from..ends[list]].eq(before[old_from..old_ends[list]]) { changes |= 1u32 << list.to_u32() }
         from = ends[list]
         old_from = old_ends[list]
     }
@@ -374,8 +378,7 @@ priv fn take_division(picture: collector.raw.Picture, mut seed: engine.army.Divi
         seed.location_id = alone[0].location_id
     } else if (try picture.bytes(seed.pointer)) is .Ok(bytes) {
         let stride = engine.army.DivisionSeed.STILL.stride()
-        let row = bytes[..stride].to_vec()
-        provide { engine.memory.Memory.Row(row) } { engine.army.DivisionSeed.capture_still(mut seed) }
+        seed.take_still(bytes[..stride])
         let moves = if way_in(std.bytes.load_u64_le(bytes, 16), std.bytes.load_u64_le(bytes, 24)) is .Some(steps) { steps.count != 0 } else { false }
         let has_place = (seed.location ?? 0) != 0
         seed.route_head = if moves { .Some(.Some(std.bytes.load_u32_le(bytes, if has_place { stride + 4 } else { stride }))) } else { .None }
@@ -384,17 +387,6 @@ priv fn take_division(picture: collector.raw.Picture, mut seed: engine.army.Divi
     seed.division = seed.handle ?? 0
     army != seed.orders_group || class != seed.class
 }
-/// One row that a walk has copied, for the reader that gathers it.
-priv layer engine.memory.Memory.Row(row: view Vec<u8>): engine.memory.Memory {
-    fn word(_address: u64, _width: u64) -> Option<u64> { .None }
-    fn copy(_address: u64, mut _to: [u8]) -> bool { false }
-    fn rows(objects: [u64], _parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
-        assert objects.len() == 1 && stride == row.len()
-        sys.bytes.copy(mut to[..stride], row.view_of())
-        1
-    }
-}
-
 /// Whose commander leads each division. All at once, for an army and a leader answer many of them.
 priv fn look_at_commanders(mut picture: collector.raw.Picture, mut seeds: Vec<engine.army.DivisionSeed>) -> collector.raw.Seen needs { collector.core.Reading } {
     picture.piece(COMMANDERS) { mut log =>

@@ -12,7 +12,7 @@ pub struct Divisions {
     pub withheld: collector.memory.Withheld
     priv picture: collector.raw.Picture
     priv answers: Answers
-    /// The rows of the last look, and how it went. When it was refused, those before the division that was wrong.
+    /// The rows of the last look, and how it went. When it was refused, those before the division that was wrong, for the counts say why by them; what runs on is an hour old in them then.
     priv rows: Vec<record.tables.domains.land.DivisionRow>
     priv outcome: engine.memory.Outcome
     priv sources: Vec<engine.equipment.DivisionSource>
@@ -20,6 +20,10 @@ pub struct Divisions {
     priv viewers: Vec<u32>
     /// What each row was made of.
     priv shown: Vec<Shown>
+    /// What runs on in every hour, by the places of the rows, as it was copied: the strength and the organisation, and what the map shows. It comes into the rows once the gate is open.
+    priv vital: Vec<[i64; 2]>
+    priv standers: Vec<engine.army.Stander>
+    priv poses: engine.army.Poses
     /// The numbers of the provinces by their addresses, and the world that they are of.
     priv provinces: Map<u64, u32>
     priv world: u64
@@ -41,7 +45,7 @@ pub struct DivisionsTold {
 }
 pub fn Divisions.new() -> Divisions {
     Divisions {
-        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("Divisions"), answers: Answers.nothing(), rows: [], outcome: .Unavailable(NOT_CAPTURED), sources: [], viewers: [], shown: [], provinces: Map.new(), world: 0, countries: [], links: 0, looked: 0, marks: [], are_counts_told: false, told: collector.projection.Rows.new()
+        withheld: collector.memory.Withheld.nothing(), picture: collector.raw.Picture.new("Divisions"), answers: Answers.nothing(), rows: [], outcome: .Unavailable(NOT_CAPTURED), sources: [], viewers: [], shown: [], vital: [], standers: [], poses: engine.army.Poses.new(), provinces: Map.new(), world: 0, countries: [], links: 0, looked: 0, marks: [], are_counts_told: false, told: collector.projection.Rows.new()
         counts_told: collector.projection.Rows.new()
     }
 }
@@ -51,8 +55,7 @@ priv const NOT_COUNTED: str = "division coverage census incomplete"
 /// Behind the closed gate. The first division that can't be what the lists say refuses the table, as in Rust.
 ///
 /// **Cost:** a byte for each province, template, army, country and list of theatres that any division names, and each division's strength and organisation.
-/// The hourly visual pass reads 84 bytes per eligible standing division and a graphics pointer and slot mask per placed land division.
-/// Each active slot costs one comparison. A match also reads two copies of the 56-byte state, its definition and the preceding alternatives.
+/// What the map shows of them is copied for all together (`engine.army.Poses.read`). Nothing is compared here with what was told: that is for `tell`.
 pub fn Divisions.read(mut divisions: Divisions, at: collector.projection.At, census: Census) needs { collector.core.Reading } {
     let before = divisions.looked
     // A look that fails leaves nothing that the next one could go on from.
@@ -85,8 +88,9 @@ pub fn Divisions.read(mut divisions: Divisions, at: collector.projection.At, cen
 pub fn Divisions.sources(divisions: Divisions) -> [engine.equipment.DivisionSource] from { divisions } { divisions.sources.view_of() }
 pub fn Divisions.outcome(divisions: Divisions) -> engine.memory.Outcome { divisions.outcome.clone() }
 
-/// Once the game goes on. **Cost:** the rows that may be others are compared with those that were told last. The divisions are counted when one of them has another owner, or got an army or lost it.
+/// Once the game goes on. What was copied comes into the rows. **Cost:** the rows that may be others are compared with those that were told last. The divisions are counted when one of them has another owner, or got an army or lost it.
 pub fn Divisions.tell(mut divisions: Divisions, at: collector.projection.At, stretch: collector.projection.Stretch) -> DivisionsTold {
+    if divisions.outcome is .Rows(_) { divisions.take_running() }
     let marks = std.mem.take(mut divisions.marks)
     let told = divisions.told.tell_marked(stretch.at(.Divisions, at.hour), divisions.outcome, divisions.rows, marks)
     if !(divisions.outcome is .Unavailable(_)) { divisions.marks = Vec.filled(divisions.rows.len(), false) }
@@ -171,18 +175,26 @@ priv const SPARE: u64 = 1024
 priv fn Divisions.look(mut divisions: Divisions, game: u64, census: Census, holds: bool, others: [u32]) needs { collector.core.Reading } fails { engine.memory.Refused } {
     divisions.read_rows(game, census, holds, others)?
     // A turn can advance with no change at all to the division or its route.
-    let graphics = (try engine.projects.province_graphics()).ok()
-    for i in 0..census.seeds.len() {
-        let seed: view engine.army.DivisionSeed = census.seeds[i]
-        let (turn, before) = (divisions.rows[i].standing_turn, divisions.rows[i].figure_clock)
-        divisions.rows[i].standing_turn = .Value(seed.standing_turn())
-        let clock: Option<record.tables.domains.land.FigureClock> = .None
-        if graphics is .Some(list) && seed.figure_clock(list, divisions.rows[i].province) is .Some(now) {
-            clock = .Some(record.tables.domains.land.FigureClock { name: now.name, variation: now.variation, age: now.age, position: now.position })
-        }
-        divisions.rows[i].figure_clock = .Value(clock)
-        if divisions.rows[i].standing_turn != turn || divisions.rows[i].figure_clock != before { divisions.marks_row(i) }
+    divisions.poses.read(divisions.standers, (try engine.projects.province_graphics()).ok())
+}
+/// The gate is open: what runs on comes into the rows. An hour that nobody told is stepped over, for each row is compared with what it last said.
+priv fn Divisions.take_running(mut divisions: Divisions) {
+    for i in 0..divisions.rows.len() {
+        let (hit_points, organisation) = (divisions.vital[i][0], divisions.vital[i][1])
+        let standing_turn: record.rows.Recorded<Option<u32>> = .Value(divisions.poses.turn(i))
+        let figure_clock: record.rows.Recorded<Option<record.tables.domains.land.FigureClock>> = .Value(clock_of(divisions.poses.clock(i)))
+        let row: view record.tables.domains.land.DivisionRow = divisions.rows[i]
+        if hit_points == row.hit_points && organisation == row.organisation && standing_turn == row.standing_turn && figure_clock == row.figure_clock { continue }
+        divisions.marks_row(i)
+        divisions.rows[i].hit_points = hit_points
+        divisions.rows[i].organisation = organisation
+        divisions.rows[i].standing_turn = standing_turn
+        divisions.rows[i].figure_clock = figure_clock
     }
+}
+priv fn clock_of(clock: Option<engine.army.FigureClock>) -> Option<record.tables.domains.land.FigureClock> {
+    let now = clock?
+    .Some(record.tables.domains.land.FigureClock { name: now.name, variation: now.variation, age: now.age, position: now.position })
 }
 priv fn Divisions.read_rows(mut divisions: Divisions, game: u64, census: Census, holds: bool, others: [u32]) needs { collector.core.Reading } fails { engine.memory.Refused } {
     if census.outcome is .Unavailable(why) {
@@ -216,14 +228,12 @@ priv fn Divisions.read_rows(mut divisions: Divisions, game: u64, census: Census,
 
     divisions.rows = move rows
     if stands {
-        for at in others { divisions.renew(at.to_u64(), census.seeds[at.to_u64()], game, lists)? }
-        for i in 0..census.seeds.len() {
-            let hit_points = known(census.seeds[i].strength, "division hit points unreadable")?
-            let organisation = known(census.seeds[i].organisation, "division organisation unreadable")?
-            if hit_points != divisions.rows[i].hit_points || organisation != divisions.rows[i].organisation { divisions.marks_row(i) }
-            divisions.rows[i].hit_points = hit_points
-            divisions.rows[i].organisation = organisation
+        for at in others {
+            let i = at.to_u64()
+            divisions.renew(i, census.seeds[i], game, lists)?
+            divisions.standers[i] = census.seeds[i].stander(divisions.rows[i].province)
         }
+        divisions.copy_vital(census.seeds)?
         return
     }
     divisions.marks = []
@@ -241,6 +251,19 @@ priv fn Divisions.read_rows(mut divisions: Divisions, game: u64, census: Census,
         divisions.sources.push(move source)
     }
     divisions.answers.most = divisions.answers.said.len()
+    divisions.standers = [census.seeds[i].stander(divisions.rows[i].province) for i in 0..census.seeds.len()]
+    divisions.copy_vital(census.seeds)?
+}
+priv fn Divisions.copy_vital(mut divisions: Divisions, seeds: [engine.army.DivisionSeed]) fails { engine.memory.Refused } {
+    divisions.vital.clear()
+    divisions.vital.reserve(seeds.len())
+    for i in 0..seeds.len() {
+        let (.Some(hit_points), .Some(organisation)) = (seeds[i].strength, seeds[i].organisation) else {
+            divisions.rows.truncate(i)
+            fail engine.memory.Refused { why: if seeds[i].strength.is_none() { "division hit points unreadable" } else { "division organisation unreadable" } }
+        }
+        divisions.vital.push([hit_points, organisation])
+    }
 }
 /// The row at this place may say something else than when it was told last. Marks stay until they are told, also over an hour that nobody told.
 priv fn Divisions.marks_row(mut divisions: Divisions, i: u64) { if i < divisions.marks.len() { divisions.marks[i] = true } }

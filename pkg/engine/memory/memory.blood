@@ -101,9 +101,12 @@ pub layer Memory.Live: Memory needs { sys.memory.Guarded, Batched } {
     }
     fn rows(objects: [u64], parts: [Part], stride: u64, mut to: [u8]) -> u64 {
         assert to.len() >= objects.len() * stride
+        // How far an object reaches is the same for each, so each is looked at once and not part by part.
+        let reach: u64 = 0
+        for part in parts { reach = std.num.max(reach, part.from + part.length) }
         let readable = objects.len()
         for i in 0..objects.len() {
-            if !are_readable(objects[i], parts) {
+            if !is_readable_range(objects[i], reach) {
                 readable = i
                 break
             }
@@ -114,7 +117,3 @@ pub layer Memory.Live: Memory needs { sys.memory.Guarded, Batched } {
     fn spans(spans: [Copied], mut to: [u8]) -> u64 { Batched.copy_spans(spans, mut to) }
 }
 
-priv fn are_readable(object: u64, parts: [Part]) -> bool {
-    for part in parts { if object == 0 || !is_readable_range(object.wrapping_add(part.from), part.length) { return false } }
-    true
-}

@@ -1,0 +1,175 @@
+/// All figures at once say what each says alone, whatever lies in the memory, and also when the game draws meanwhile.
+namespace engine.army
+
+priv const MAP: u64 = 0x1000
+priv const NODES: u64 = 0x2000
+priv const UNITS: u64 = 0x1_0000
+priv const TURNED: u64 = 0x1_2000
+priv const MODELS: u64 = 0x1_4000
+priv const KIND: u64 = 0x1_6000
+priv const PLAYED: u64 = 0x1_7000
+priv const PROVINCES: u64 = 6
+priv const STANDERS: u64 = 16
+
+priv struct Dice { seed: u64 }
+priv fn Dice.below(mut dice: Dice, most: u64) -> u64 {
+    dice.seed = dice.seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+    (dice.seed >> 33) % most
+}
+
+/// Sixteen divisions in six provinces, some without a list of figures. Most have one figure, a few two or none.
+priv fn drawn(mut dice: Dice) -> (Scene, Vec<Stander>) {
+    let scene = Scene.new(MAP, 0x1_8000)
+    scene.list(MAP, MAP + 0x100, PROVINCES.to_u32())
+    for province in 1..PROVINCES { if dice.below(8) != 0 { scene.u64(MAP + 0x100 + province * 8, NODES + province * 0x1000) } }
+    scene.list(KIND + 0x138, PLAYED, 4)
+    for (at, name) in [(0u64, 58u64), (1, 61), (2, 61), (3, 61)] { scene.u64(PLAYED + at * 0x278, name) }
+    let standers: Vec<Stander> = []
+    for i in 0..STANDERS {
+        let province = dice.below(PROVINCES)
+        let unit = UNITS + i * 0x10
+        let (turned, figure) = (TURNED + i * 0x100, MODELS + i * 0x100)
+        standers.push(Stander { division: unit, entity: if dice.below(4) == 0 { 0 } else { turned }, province: province.to_u32() })
+        scene.u64(turned, if dice.below(8) == 0 { 77 } else { unit })
+        scene.u32(turned + 0x14, if dice.below(8) == 0 { 1 } else { 0 })
+        scene.u32(turned + 0x3c, [0x3f80_0000u32, 0xbf00_0000, 0x7fc0_0000][dice.below(3)])
+        scene.u32(turned + 0x50, if dice.below(8) == 0 { 5 } else { std.u32.MAX })
+        plays(mut scene, mut dice, figure)
+        let node = NODES + province * 0x1000
+        for _ in 0..[1u64, 1, 1, 1, 0, 2][dice.below(6)] {
+            let index = dice.below(38)
+            let mask_at = node + 0xd30
+            scene.u64(mask_at, std.bytes.load_u64_le(scene.bytes, mask_at - MAP) | 1 << index)
+            scene.u64(node + 0x20 + index * 0x50, unit)
+            scene.u64(node + 0xc00 + index * 8, if dice.below(12) == 0 { 0 } else { figure })
+        }
+        // More figures than there is room for: no such list.
+        if dice.below(30) == 0 { scene.u64(node + 0xd30, 1 << 38) }
+    }
+    (move scene, move standers)
+}
+priv fn plays(mut scene: Scene, mut dice: Dice, figure: u64) {
+    scene.u64(figure + 0x40, if dice.below(12) == 0 { 0 } else { KIND })
+    scene.u64(figure + 0x48, [PLAYED, PLAYED + 0x278, PLAYED + 2 * 0x278, PLAYED + 3 * 0x278, PLAYED + 8, PLAYED + 4 * 0x278][dice.below(6)])
+    scene.u64(figure + 0x68, std.f64.to_bits(dice.below(100).to_f64()))
+    scene.u64(figure + 0x70, if dice.below(12) == 0 { 0x7ff8_0000_0000_0000 } else { std.f64.to_bits(dice.below(1000).to_f64()) })
+}
+/// Anywhere that a look at the figures leads.
+priv fn hole(mut dice: Dice) -> u64 {
+    let node = NODES + dice.below(PROVINCES) * 0x1000
+    let which = dice.below(STANDERS) * 0x100
+    [MAP + 0x100 + dice.below(PROVINCES) * 8, node + 0xd30, node + 0x20 + dice.below(38) * 0x50, node + 0xc00 + dice.below(38) * 8, TURNED + which + 0x3c, MODELS + which + 0x48, PLAYED + 0x278, KIND + 0x138][dice.below(8)]
+}
+priv fn alone(standers: [Stander], graphics: engine.memory.List) -> Vec<Option<FigureClock>> needs { engine.memory.Memory } { [stander.figure_clock(graphics) for stander in standers] }
+priv fn turned(stander: Stander) -> Option<u32> needs { engine.memory.Memory } {
+    if stander.entity == 0 || engine.memory.read<u64>(stander.entity)? != stander.division || engine.memory.read<u32>(stander.entity + 0x14)? != 0 || engine.memory.read<u32>(stander.entity + 0x50)? != std.u32.MAX { return .None }
+    let bits = engine.memory.read<u32>(stander.entity + 0x3c)?
+    if bits == 0x7fc0_0000 { .None } else { .Some(bits) }
+}
+
+test "all figures at once have the clocks and the angles that each has alone" {
+    let dice = Dice { seed: 11 }
+    let poses = Poses.new()
+    let (clocks, turns): (u64, u64) = (0, 0)
+    for _ in 0..400 {
+        let (scene, standers) = drawn(mut dice)
+        let holes: Vec<u64> = if dice.below(3) == 0 { [hole(mut dice), hole(mut dice)] } else { [] }
+        provide { engine.memory.Memory.Recorded(scene.torn(holes)) } {
+            let graphics = engine.memory.List.read(MAP, 8)
+            poses.read(standers, graphics)
+            let each = alone(standers, graphics ?? engine.memory.List {})
+            for i in 0..standers.len() {
+                assert poses.clock(i) == each[i] && poses.turn(i) == turned(standers[i])
+                if poses.clock(i).is_some() { clocks += 1 }
+                if poses.turn(i).is_some() { turns += 1 }
+            }
+            // Without the map no figure has a clock, and the angles stay.
+            poses.read(standers, .None)
+            for i in 0..standers.len() { assert poses.clock(i).is_none() && poses.turn(i) == turned(standers[i]) }
+        }
+    }
+    assert clocks > 500 && turns > 500
+}
+
+/// The game draws a picture in the middle of the read number `at`: of it the first 32 bytes are as in `now`, and all behind them as in `then`.
+priv layer Drawing(now: view engine.memory.Image, then: view engine.memory.Image, at: u64, reads: view std.cell.Cell<u64>): engine.memory.Memory {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        reads.set(reads.get() + 1)
+        if reads.get() > at { provide { engine.memory.Memory.Recorded(then) } { engine.memory.Memory.word(address, width) } } else { provide { engine.memory.Memory.Recorded(now) } { engine.memory.Memory.word(address, width) } }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let length = to.len()
+        let parts = [engine.memory.Part { from: 0, length }]
+        reads.set(reads.get() + 1)
+        let is_whole = if reads.get() > at { provide { engine.memory.Memory.Recorded(then) } { engine.memory.Memory.rows([address], parts, length, mut to) == 1 } } else { provide { engine.memory.Memory.Recorded(now) } { engine.memory.Memory.rows([address], parts, length, mut to) == 1 } }
+        if reads.get() == at && to.len() > 32 && is_whole {
+            let behind = Vec.zeroed_u8(to.len())
+            is_whole = provide { engine.memory.Memory.Recorded(then) } { engine.memory.Memory.rows([address], parts, to.len(), mut behind) == 1 }
+            sys.bytes.copy(mut to[32..], behind.view_of()[32..])
+        }
+        is_whole
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let from = i * stride
+            reads.set(reads.get() + 1)
+            let is_whole = if reads.get() > at { provide { engine.memory.Memory.Recorded(then) } { engine.memory.Memory.rows([objects[i]], parts, stride, mut to[from..from + stride]) == 1 } } else { provide { engine.memory.Memory.Recorded(now) } { engine.memory.Memory.rows([objects[i]], parts, stride, mut to[from..from + stride]) == 1 } }
+            if reads.get() == at && stride > 32 && is_whole {
+                let behind = Vec.zeroed_u8(stride)
+                is_whole = provide { engine.memory.Memory.Recorded(then) } { engine.memory.Memory.rows([objects[i]], parts, stride, mut behind) == 1 }
+                sys.bytes.copy(mut to[from + 32..from + stride], behind.view_of()[32..])
+            }
+            if !is_whole { return i }
+        }
+        objects.len()
+    }
+}
+
+test "a picture that is drawn in the middle of the look mixes no clock" {
+    let dice = Dice { seed: 5 }
+    let poses = Poses.new()
+    let (fresh, old): (u64, u64) = (0, 0)
+    for _ in 0..12 {
+        let (scene, standers) = drawn(mut dice)
+        let later = scene.clone()
+        // Every figure goes on, and two divisions of a province change their figures.
+        for i in 0..STANDERS { plays(mut later, mut dice, MODELS + i * 0x100) }
+        let node = NODES + 0x1000
+        for (a, b) in [(node + 0xc00, node + 0xc08), (node + 0xc10, node + 0xc18)] {
+            let (first, second) = (std.bytes.load_u64_le(scene.bytes, a - MAP), std.bytes.load_u64_le(scene.bytes, b - MAP))
+            later.u64(a, second)
+            later.u64(b, first)
+        }
+        let (now, then) = (scene.image(), later.image())
+        let graphics = engine.memory.List { data: MAP + 0x100, count: PROVINCES.to_u32() }
+        let before = provide { engine.memory.Memory.Recorded(now.clone()) } { alone(standers, graphics) }
+        let behind = provide { engine.memory.Memory.Recorded(then.clone()) } { alone(standers, graphics) }
+        for at in 0u64..160 {
+            let reads: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+            provide { Drawing(now, then, at, reads) } { poses.read(standers, .Some(graphics)) }
+            for i in 0..standers.len() {
+                let clock = poses.clock(i)
+                assert clock == before[i] || clock == behind[i]
+                if clock.is_some() && clock == behind[i] { fresh += 1 }
+                if clock.is_some() && clock == before[i] { old += 1 }
+            }
+        }
+    }
+    assert fresh > 500 && old > 500
+}
+
+test "the game turns a land division that stands idle and nobody else" {
+    let idle = DivisionSeed { map_entity: .Some(TURNED), class: .Some(0), naval_transfer_membership: .Some(0), combat: .Some([0; 16]), ordinary_route: .Some([0; 16]), movement_target: .Some(0), ..DivisionSeed.of(UNITS, 1) }
+    let some: [u8; 16] = [0; 16]
+    some[12] = 1
+    assert idle.stander(3) == Stander { division: UNITS, entity: TURNED, province: 3 }
+    for other in [
+        DivisionSeed { class: .Some(0), ..DivisionSeed.of(UNITS, 1) }
+        DivisionSeed { naval_transfer_membership: .Some(1), ..idle.clone() }
+        DivisionSeed { combat: .Some(some), ..idle.clone() }
+        DivisionSeed { ordinary_route: .Some(some), ..idle.clone() }
+    ] { assert other.stander(3) == Stander { division: UNITS, entity: 0, province: 3 } }
+    // One whose way ends where it goes to in battle still stands, and a ship is on no list of figures.
+    assert DivisionSeed { ordinary_route: .Some(some), movement_target: .Some(P1), ..idle.clone() }.stander(3).entity == TURNED
+    assert DivisionSeed { class: .Some(1), ..idle }.stander(3) == Stander { division: UNITS, entity: 0, province: 0 }
+}

@@ -9,15 +9,22 @@ priv const ENTITY_TURN: u64 = 0x3c
 priv const ENTITY_TARGET: u64 = 0x50
 priv const ENTITY_PATH_COUNT: u64 = 0x14
 
-pub fn DivisionSeed.standing_turn(seed: DivisionSeed) -> Option<u32> needs { engine.memory.Memory } {
+/// What to ask for its angle, when it is a land division that stands idle.
+fn DivisionSeed.turning_entity(seed: DivisionSeed) -> Option<u64> {
     let entity = seed.map_entity?
     if entity == 0 || seed.class != .Some(0) || seed.naval_transfer_membership != .Some(0) { return .None }
     if std.bytes.load_u32_le(seed.combat?, 12) != 0 { return .None }
     if std.bytes.load_u32_le(seed.ordinary_route?, 12) != 0 && seed.movement_target == .Some(0) { return .None }
-    let bytes: [u8; 84] = [0; 84]
-    if !engine.memory.read_bytes(entity, mut bytes) || std.bytes.load_u64_le(bytes, 0) != seed.pointer { return .None }
-    if std.bytes.load_u32_le(bytes, ENTITY_PATH_COUNT) != 0 || std.bytes.load_u32_le(bytes, ENTITY_TARGET) != std.u32.MAX { return .None }
-    let bits = std.bytes.load_u32_le(bytes, ENTITY_TURN)
+    .Some(entity)
+}
+priv struct Turning {}
+priv const UNIT: engine.memory.Field<Turning, u64> = engine.memory.Field { offset: 0 }
+/// A row is the unit, the count of its path, the angle and the target, one behind the other.
+const ENTITY: engine.memory.Shape<Turning> = engine.memory.Shape.new([UNIT.part(), span(ENTITY_PATH_COUNT, 4), span(ENTITY_TURN, 4), span(ENTITY_TARGET, 4)])
+/// The angle of this division from a row of `ENTITY`.
+fn turn_of(row: [u8], division: u64) -> Option<u32> {
+    if std.bytes.load_u64_le(row, 0) != division || std.bytes.load_u32_le(row, 8) != 0 || std.bytes.load_u32_le(row, 16) != std.u32.MAX { return .None }
+    let bits = std.bytes.load_u32_le(row, 12)
     if std.f32.from_bits(bits).is_finite() { .Some(bits) } else { .None }
 }
 
@@ -114,7 +121,8 @@ pub fn DivisionSeed.capture(mut seeds: [DivisionSeed]) needs { engine.memory.Gam
         for i in 0..some { read_still(rows, i, mut seeds[first + i]) }
         first += some
     }
-    DivisionSeed.capture_running(mut seeds)
+    let all: Vec<u64> = [seed.pointer for seed in seeds]
+    DivisionSeed.capture_running(mut seeds, all, mut room)
 }
 /// The same for what stands still alone.
 pub fn DivisionSeed.capture_still(mut seed: DivisionSeed) needs { engine.memory.Game } {
@@ -122,23 +130,106 @@ pub fn DivisionSeed.capture_still(mut seed: DivisionSeed) needs { engine.memory.
     let rows = room.gather([seed.pointer], DivisionSeed.STILL)
     read_still(rows, 0, mut seed)
 }
-/// The same for what runs on alone.
-pub fn DivisionSeed.capture_running(mut seeds: [DivisionSeed]) needs { engine.memory.Game } {
-    let rows = engine.memory.gather([seed.pointer for seed in seeds], DivisionSeed.RUNNING)
-    let (strength, organisation, movement_numerator, counter_attrition, entrenchment) = (rows.placed(Army.STRENGTH), rows.placed(Army.ORGANISATION), rows.placed(Army.MOVEMENT_NUMERATOR), rows.placed(Army.COUNTER_ATTRITION), rows.placed(Army.ENTRENCHMENT))
-    let (counter_supply_status, supply_grace_remaining, fuel, air_supply, experience) = (rows.placed(Army.COUNTER_SUPPLY_STATUS), rows.placed(Army.REMAINING_SUPPLY_GRACE), rows.placed(Army.FUEL), rows.placed(Army.AIR_SUPPLY), rows.placed(Army.EXPERIENCE))
-    for i in 0..seeds.len() {
-        seeds[i].strength = rows.at(i, strength)
-        seeds[i].organisation = rows.at(i, organisation)
-        seeds[i].movement_numerator = rows.at(i, movement_numerator)
-        seeds[i].counter_attrition = rows.at(i, counter_attrition)
-        seeds[i].entrenchment = rows.at(i, entrenchment)
-        seeds[i].counter_supply_status = rows.at(i, counter_supply_status)
-        seeds[i].supply_grace_remaining = rows.at(i, supply_grace_remaining)
-        seeds[i].fuel = rows.at(i, fuel)
-        seeds[i].air_supply = rows.at(i, air_supply)
-        seeds[i].experience = rows.at(i, experience)
-    }
+/// The same from a row of `DivisionSeed.STILL` that somebody has copied, so all of it was read.
+pub fn DivisionSeed.take_still(mut seed: DivisionSeed, row: [u8]) {
+    seed.primary_vtable = u64_in(row, Army.VTABLE_FIELD.offset)
+    seed.secondary_vtable = u64_in(row, Army.SECONDARY_BASE.offset)
+    seed.handle = u64_in(row, Unit.HANDLE.offset)
+    seed.roster_owner = u32_in(row, Unit.ROSTER_OWNER.offset)
+    seed.logical_owner = u32_in(row, Unit.LOGICAL_OWNER.offset)
+    seed.expeditionary_owner = u32_in(row, Unit.EXPEDITIONARY_OWNER.offset)
+    seed.location = u64_in(row, Unit.LOCATION.offset)
+    seed.standard_template = u64_in(row, Army.STANDARD_TEMPLATE.offset)
+    seed.orders_group = u64_in(row, Army.ORDERS_GROUP.offset)
+    seed.class = u32_in(row, Unit.CLASS.offset)
+    seed.stat_block = u64_in(row, Unit.STAT_BLOCK.offset)
+    seed.ordinary_route = .Some(header_in(row, Unit.ORDINARY_ROUTE_DATA.offset))
+    seed.alternate_route = .Some(header_in(row, Unit.ALTERNATE_ROUTE_DATA.offset))
+    seed.combat = .Some(header_in(row, Unit.COMBAT_REFERENCE_DATA.offset))
+    seed.movement_target = u64_in(row, Unit.MOVEMENT_TARGET.offset)
+    seed.movement_source = u64_in(row, Army.MOVEMENT_SOURCE.offset)
+    seed.naval_transfer_membership = u64_in(row, Army.NAVAL_TRANSFER_MEMBERSHIP.offset)
+    seed.retreat = u8_in(row, Army.RETREAT.offset)
+    seed.strategic_redeployment = u8_in(row, Unit.STRATEGIC_REDEPLOYMENT.offset)
+    seed.entrenchment_cap = i64_in(row, Army.ENTRENCHMENT_CAP.offset)
+    seed.invalid_orders = u8_in(row, Army.INVALID_ORDERS.offset)
+    seed.strength_factor = i64_in(row, Army.STRENGTH_FACTOR.offset)
+    seed.model_number = i32_in(row, Army.RETAINED_VISUAL_VARIANT.offset)
+    let climate: [u8; 64] = [0; 64]
+    sys.bytes.copy(mut climate, bytes_in(row, Army.ACCLIMATIZATION.offset, 64))
+    seed.acclimatization = .Some(climate)
+    seed.map_entity = u64_in(row, Unit.MAP_ENTITY.offset)
+    seed.exiled = u8_in(row, Unit.EXILED.offset)
+    seed.name_member = u64_in(row, ArmyCombatInputs.NAME_GROUP_MEMBER.offset)
+    seed.supply_grace_maximum = i64_in(row, Army.MAXIMUM_SUPPLY_GRACE.offset)
+    let men: [u8; 24] = [0; 24]
+    sys.bytes.copy(mut men, bytes_in(row, Army.MANPOWER_VALUES, 24))
+    seed.manpower_values = .Some(men)
+    seed.movement_priority = i32_in(row, Unit.MOVEMENT_PRIORITY.offset)
+    seed.withdrawal = u8_in(row, Unit.WITHDRAWAL.offset)
+    seed.alternate_template = u64_in(row, Army.FAKE_INTEL_TEMPLATE.offset)
+    seed.separate_counter = u8_in(row, Army.SEPARATE_COUNTER.offset)
+    seed.noncore_supply_bypass = u8_in(row, Army.NONCORE_SUPPLY_BYPASS.offset)
+    seed.out_of_supply_days = i32_in(row, Army.OUT_OF_SUPPLY_DAYS.offset)
+    seed.theatre = u64_in(row, Unit.THEATRE.offset)
+    seed.queued_actions = i32_in(row, Unit.QUEUED_ACTION_COUNT.offset)
+}
+/// What such a row has of the bytes from this place of the division on.
+@inline
+priv fn bytes_in(row: [u8], from: u64, length: u64) -> [u8] from { row } {
+    let at = DivisionSeed.STILL.at(from, length)
+    row[at..at + length]
+}
+@inline priv fn u64_in(row: [u8], from: u64) -> Option<u64> { .Some(std.bytes.load_u64_le(row, DivisionSeed.STILL.at(from, 8))) }
+@inline priv fn i64_in(row: [u8], from: u64) -> Option<i64> { .Some(std.bytes.load_i64_le(row, DivisionSeed.STILL.at(from, 8))) }
+@inline priv fn u32_in(row: [u8], from: u64) -> Option<u32> { .Some(std.bytes.load_u32_le(row, DivisionSeed.STILL.at(from, 4))) }
+@inline priv fn i32_in(row: [u8], from: u64) -> Option<i32> { .Some(std.bytes.load_i32_le(row, DivisionSeed.STILL.at(from, 4))) }
+@inline priv fn u8_in(row: [u8], from: u64) -> Option<u8> { .Some(row[DivisionSeed.STILL.at(from, 1)]) }
+priv fn header_in(row: [u8], from: u64) -> [u8; 16] {
+    let header: [u8; 16] = [0; 16]
+    sys.bytes.copy(mut header, bytes_in(row, from, 16))
+    header
+}
+/// The same for what runs on alone. `pointers` are the addresses of these seeds, and `room` is kept from hour to hour.
+pub fn DivisionSeed.capture_running(mut seeds: [DivisionSeed], pointers: [u64], mut room: engine.memory.GatherRoom) needs { engine.memory.Game } {
+    let rows = room.gather(pointers, DivisionSeed.RUNNING)
+    for i in 0..seeds.len() { if rows.is_whole(i) { take_running(rows.row(i), mut seeds[i]) } else { read_running(rows, i, mut seeds[i]) } }
+}
+priv const SUPPLY_AT: u64 = DivisionSeed.RUNNING.at(Army.COUNTER_SUPPLY_STATUS.offset, 8)
+priv const AIR_SUPPLY_AT: u64 = DivisionSeed.RUNNING.at(Army.AIR_SUPPLY.offset, 8)
+priv const NUMERATOR_AT: u64 = DivisionSeed.RUNNING.at(Army.MOVEMENT_NUMERATOR.offset, 8)
+priv const STRENGTH_AT: u64 = DivisionSeed.RUNNING.at(Army.STRENGTH.offset, 8)
+priv const ORGANISATION_AT: u64 = DivisionSeed.RUNNING.at(Army.ORGANISATION.offset, 8)
+priv const EXPERIENCE_AT: u64 = DivisionSeed.RUNNING.at(Army.EXPERIENCE.offset, 8)
+priv const ATTRITION_AT: u64 = DivisionSeed.RUNNING.at(Army.COUNTER_ATTRITION.offset, 8)
+priv const ENTRENCHMENT_AT: u64 = DivisionSeed.RUNNING.at(Army.ENTRENCHMENT.offset, 8)
+priv const GRACE_AT: u64 = DivisionSeed.RUNNING.at(Army.REMAINING_SUPPLY_GRACE.offset, 8)
+priv const FUEL_AT: u64 = DivisionSeed.RUNNING.at(Army.FUEL.offset, 8)
+/// From a whole row.
+priv fn take_running(row: [u8], mut seed: DivisionSeed) {
+    seed.strength = .Some(std.bytes.load_i64_le(row, STRENGTH_AT))
+    seed.organisation = .Some(std.bytes.load_i64_le(row, ORGANISATION_AT))
+    seed.movement_numerator = .Some(std.bytes.load_i64_le(row, NUMERATOR_AT))
+    seed.counter_attrition = .Some(std.bytes.load_i64_le(row, ATTRITION_AT))
+    seed.entrenchment = .Some(std.bytes.load_i64_le(row, ENTRENCHMENT_AT))
+    seed.counter_supply_status = .Some(std.bytes.load_i64_le(row, SUPPLY_AT))
+    seed.supply_grace_remaining = .Some(std.bytes.load_i64_le(row, GRACE_AT))
+    seed.fuel = .Some(std.bytes.load_i64_le(row, FUEL_AT))
+    seed.air_supply = .Some(std.bytes.load_i64_le(row, AIR_SUPPLY_AT))
+    seed.experience = .Some(std.bytes.load_i64_le(row, EXPERIENCE_AT))
+}
+/// Each field by itself, for something of the division can't be read.
+priv fn read_running(rows: engine.memory.GatheredRows<Army>, row: u64, mut seed: DivisionSeed) needs { engine.memory.Game } {
+    seed.strength = rows.read(row, Army.STRENGTH)
+    seed.organisation = rows.read(row, Army.ORGANISATION)
+    seed.movement_numerator = rows.read(row, Army.MOVEMENT_NUMERATOR)
+    seed.counter_attrition = rows.read(row, Army.COUNTER_ATTRITION)
+    seed.entrenchment = rows.read(row, Army.ENTRENCHMENT)
+    seed.counter_supply_status = rows.read(row, Army.COUNTER_SUPPLY_STATUS)
+    seed.supply_grace_remaining = rows.read(row, Army.REMAINING_SUPPLY_GRACE)
+    seed.fuel = rows.read(row, Army.FUEL)
+    seed.air_supply = rows.read(row, Army.AIR_SUPPLY)
+    seed.experience = rows.read(row, Army.EXPERIENCE)
 }
 priv fn read_still(rows: engine.memory.GatheredRows<Army>, row: u64, mut seed: DivisionSeed) needs { engine.memory.Game } {
     seed.primary_vtable = rows.read(row, Army.VTABLE_FIELD)

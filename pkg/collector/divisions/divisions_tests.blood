@@ -182,10 +182,35 @@ priv fn Dice.below(mut dice: Dice, most: u64) -> u64 {
     dice.seed = dice.seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
     (dice.seed >> 33) % most
 }
+/// What the map shows in this game: an entity for each division, and for two provinces the lists of their figures with one figure each.
+priv const ENTITIES: u64 = FREE + 0x8000
+priv const DRAWN: u64 = FREE + 0x3000
+priv const FIGURE: u64 = FREE + 0x5000
+priv fn draws(mut world: World) {
+    let (idler, delegate, map_at) = (FREE + 0x800, FREE + 0x1000, FREE + 0x2000)
+    let states = FREE + 0x7000
+    world.global(engine.parts.InGameIdler.SINGLETON_A_RVA, [idler])
+    world.table(idler, engine.parts.InGameIdler.VTABLE_RVA)
+    world.u64(idler + engine.parts.InGameIdler.MAP_DELEGATE.offset, delegate)
+    world.u64(delegate + engine.parts.InGameIdler.GRAPHICAL_MAP.offset, map_at)
+    world.pointers(map_at + 0x68, map_at + 0x400, [0, DRAWN, DRAWN + 0x1000])
+    for node in [DRAWN, DRAWN + 0x1000] {
+        world.u64(node + 0xd30, 1)
+        world.u64(node + 0xc00, FIGURE)
+    }
+    world.u64(FIGURE + 0x40, FREE + 0x6000)
+    world.u64(FIGURE + 0x48, states)
+    world.list(FREE + 0x6000 + 0x138, states, 1)
+    world.u64(states, 58)
+    for division in [A1, A2, A3] {
+        world.u64(ENTITIES + division - A1, division)
+        world.u32(ENTITIES + division - A1 + 0x50, std.u32.MAX)
+    }
+}
 /// Something happens in the made-up game.
 priv fn happens(mut world: World, mut dice: Dice) {
     let division = [A1, A2, A3][dice.below(3)]
-    match dice.below(15) {
+    match dice.below(19) {
         0 => world.i64(division + engine.army.Army.REMAINING_SUPPLY_GRACE.offset, dice.below(1000).to_i64())
         1 => world.i64(division + engine.army.Army.ORGANISATION.offset, dice.below(1000).to_i64())
         2 => world.i64(division + engine.army.Army.MOVEMENT_NUMERATOR.offset, dice.below(1000).to_i64())
@@ -201,6 +226,11 @@ priv fn happens(mut world: World, mut dice: Dice) {
         9 => world.u8(G1 + engine.army.OrdersGroup.TRAINING.offset, dice.below(2).to_u8())
         10 => world.u64(G1 + engine.army.OrdersGroup.HANDLE.offset, reference([57u32, 58][dice.below(2)], game.values.native.orders_group.REFERENCE_TYPE))
         11 => world.u32(FREE, dice.below(3).to_u32())
+        // What the map shows: another entity, another angle, another figure, and a picture later.
+        14 => world.u64(division + engine.army.Unit.MAP_ENTITY.offset, [0u64, ENTITIES + division - A1][dice.below(2)])
+        15 => world.u32(ENTITIES + division - A1 + 0x3c, [0x3f80_0000u32, 0xbf00_0000][dice.below(2)])
+        16 => world.u64(DRAWN + dice.below(2) * 0x1000 + 0x20, [A1, A2, A3][dice.below(3)])
+        17 => world.u64(FIGURE + 0x70, std.f64.to_bits(dice.below(1000).to_f64()))
         12 => world.i64(division + engine.army.Army.STRENGTH.offset, dice.below(1000).to_i64())
         13 => world.u64(A2 + engine.army.Unit.HANDLE.offset, reference([8u32, 77][dice.below(2)], 51))
         _ => world.u8(division + engine.army.Unit.WITHDRAWAL.offset, dice.below(2).to_u8())
@@ -227,7 +257,9 @@ priv fn follows<R: record.rows.Row + std.Eq + std.Clone>(mut has: Vec<R>, told: 
 test "what is kept of the divisions says in every hour what a reader finds who sees them for the first time" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let world = small_world()
+        draws(mut world)
         let dice = Dice { seed: 7 }
+        let (turned, played): (u64, u64) = (0, 0)
         let (census, divisions) = (CensusReader.new(), Divisions.new())
         let before: Vec<engine.army.DivisionSeed> = []
         let (quiet, told_quiet, counts_quiet): (u64, u64, u64) = (0, 0, 0)
@@ -236,13 +268,18 @@ test "what is kept of the divisions says in every hour what a reader finds who s
         for hour in 10i32..310 {
             for _ in 0..dice.below(4) { happens(mut world, mut dice) }
             // Now and then a place can't be read, or the frame of an hour is lost.
-            let holes: Vec<u64> = if dice.below(12) == 0 { [[A2 + engine.army.Army.FUEL.offset, A1 + engine.army.Unit.HANDLE.offset, FIRST_ROSTER, G1 + engine.army.OrdersGroup.LEADER.offset, T1 + engine.equipment.ReferencedDivisionTemplate.REVEAL_SKIP.offset, FREE][dice.below(6)]] } else { [] }
+            let holes: Vec<u64> = if dice.below(12) == 0 { [[A2 + engine.army.Army.FUEL.offset, A1 + engine.army.Army.ORGANISATION.offset, A1 + engine.army.Unit.HANDLE.offset, FIRST_ROSTER, G1 + engine.army.OrdersGroup.LEADER.offset, T1 + engine.equipment.ReferencedDivisionTemplate.REVEAL_SKIP.offset, FREE][dice.below(7)]] } else { [] }
             let is_lost = dice.below(15) == 0
             let (kept, told) = compared(mut census, mut divisions, world, holes, hour, is_lost)
             let (new, whole, own) = afresh(world, holes, hour)
             assert kept.seeds == new.seeds && kept.outcome == new.outcome && kept.viewers == new.viewers && kept.viewers_outcome == new.viewers_outcome && kept.countries == new.countries
             assert divisions.outcome() == own.outcome()
-            assert divisions.rows == own.rows
+            // Of a table that is refused nobody has a row, but the counts go by whom they were of.
+            assert if divisions.outcome() is .Rows(_) { divisions.rows == own.rows } else { [row.id for row in divisions.rows] == [row.id for row in own.rows] }
+            for row in own.rows {
+                if row.standing_turn is .Value(.Some(_)) { turned += 1 }
+                if row.figure_clock is .Value(.Some(_)) { played += 1 }
+            }
             assert divisions.sources() == own.sources()
             // The counts follow from these and the rows.
             assert divisions.countries == own.countries && (divisions.rows.is_empty() || divisions.links == own.links)
@@ -257,6 +294,8 @@ test "what is kept of the divisions says in every hour what a reader finds who s
             if kept.others is .Some(others) {
                 assert before.len() == kept.seeds.len()
                 for i in 0..kept.seeds.len() { if !others.contains(i.to_u32()) { assert stands_still(before[i]) == stands_still(kept.seeds[i]) } }
+                // The first list of a piece is its way.
+                for i in 0..kept.changes.len() { if kept.changes[i] & 1 == 0 { assert before[i].route_head == kept.seeds[i].route_head && before[i].location_id == kept.seeds[i].location_id } }
                 if others.is_empty() { quiet += 1 }
             }
             if told.divisions is .Same { .. } { told_quiet += 1 }
@@ -265,7 +304,7 @@ test "what is kept of the divisions says in every hour what a reader finds who s
             if dice.below(20) != 0 { census.takes_back(move kept) }
         }
         // Most hours don't look at every division.
-        assert quiet > 20 && told_quiet > 20 && counts_quiet > 20
+        assert quiet > 20 && told_quiet > 20 && counts_quiet > 20 && turned > 20 && played > 20
     }
 }
 

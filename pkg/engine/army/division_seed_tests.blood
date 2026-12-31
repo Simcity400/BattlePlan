@@ -19,3 +19,27 @@ test "a seed holds the days without supply, the bypass, the fuel and the theatre
         assert DivisionSeed { fuel: .Some(1_234_567), ..short[0].clone() } == seed
     }
 }
+
+test "a row taken apart by its places says what each field says by itself" {
+    let scene = Scene.new(0x1000, 0x800)
+    let number: u64 = 9
+    for at in 0u64..0x100 {
+        number = number.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+        scene.u64(0x1000 + at * 8, number ^ number >> 29)
+    }
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let (each, whole) = (DivisionSeed.of(0x1000, 1), DivisionSeed.of(0x1000, 1))
+        each.capture_still()
+        let rows = engine.memory.gather([0x1000u64], DivisionSeed.STILL)
+        whole.take_still(rows.row(0))
+        assert whole == each && whole.queued_actions.is_some()
+        let running: Vec<DivisionSeed> = [DivisionSeed.of(0x1000, 1)]
+        let room = engine.memory.GatherRoom.new()
+        DivisionSeed.capture_running(mut running, [0x1000u64], mut room)
+        let army = engine.memory.Object<Army> { address: 0x1000 }
+        assert running[0] == DivisionSeed {
+            strength: army.read(Army.STRENGTH), organisation: army.read(Army.ORGANISATION), movement_numerator: army.read(Army.MOVEMENT_NUMERATOR), counter_attrition: army.read(Army.COUNTER_ATTRITION), entrenchment: army.read(Army.ENTRENCHMENT)
+            counter_supply_status: army.read(Army.COUNTER_SUPPLY_STATUS), supply_grace_remaining: army.read(Army.REMAINING_SUPPLY_GRACE), fuel: army.read(Army.FUEL), air_supply: army.read(Army.AIR_SUPPLY), experience: army.read(Army.EXPERIENCE), ..DivisionSeed.of(0x1000, 1)
+        }
+    }
+}
