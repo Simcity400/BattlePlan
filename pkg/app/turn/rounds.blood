@@ -1424,7 +1424,8 @@ priv fn App.leaves_lent(mut a: App, still: MapStill, signs: MapSigns) -> bool {
     let has_left_hour = sample is .Some(at) && !at.playing && !a.own.maps.live.is_empty() && a.own.maps.live[0].works_for_left_hour()
     if !a.own.maps.is_ending && !has_left_hour && !a.has_news_for_still(still, signs) { return false }
     if signs.is_reading() {
-        still.leave_step()
+        // Nobody waits here but the round: the step gets on first.
+        still.end_step_soon()
         return false
     }
     let begins = !a.own.maps.is_ending
