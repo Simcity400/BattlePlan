@@ -1371,6 +1371,8 @@ priv fn App.has_news_for_still(a: App, still: MapStill, signs: MapSigns) -> bool
     if !a.own.maps.watches_mods && (signs.has_changed() || (still.lent is .Some(lent) && lent.given.world.basis().mount.has_changed())) && a.own.maps.may_begin_anew() { return true }
     if signs.arrivals.len() != 0 || signs.news.len() != 0 || signs.newer.len() != 0 || signs.for_still.len() != 0 { return true }
     let .Some(lent) = still.lent else { return false }
+    // A film begins or ends: the next round reads by the other rule (`Container.asks_again`).
+    if still.source is .Some(source) && source.on.container.asks_again == a.makes_films() { return true }
     if a.own.maps.has_finding && a.can_tell_finding(lent.given.world.basis().mount) { return true }
     let edition: u64 = if a.map_content() is .Some(held) { held.edition } else { 0 }
     if still.source is .Some(source) && a.place_of_map() is .Some(at) {

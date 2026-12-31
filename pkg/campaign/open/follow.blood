@@ -349,7 +349,7 @@ priv fn opened_at(known: Known, stop: record.write.Stop) -> record.file.Recordin
     recording.hold_epochs_of(known.pages)
     recording
 }
-/// The same for whoever asks again when a part can't be read now: with too little memory it is refused, and the app stays. A film, the first reading of a map and the search for damage take what they hear as the last word, so they never say this.
+/// The same for whoever asks again when a part can't be read now: with too little memory it is refused, and the app stays. A film, the first reading of a map, the maker of the pages and the search for damage take what they hear as the last word, so they never say this.
 pub fn Hand.asking_again(move hand: Hand) -> Hand {
     let Hand { recording } = move hand
     recording.container.asks_again = true

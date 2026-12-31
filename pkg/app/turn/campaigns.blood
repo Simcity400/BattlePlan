@@ -946,7 +946,6 @@ priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
     let key = draw.marks.Stamp.of((windows, ((a.state.pages().edition(), a.waits_for_map(), exporting), a.state.page() is .Analytics, (a.state.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }).number, a.state.pages().shown().text.clone()))).bits
     if a.own.held[at].wants_at == .Some(key) { return }
     a.own.held[at].wants_at = .Some(key)
-    // Without a window what is asked for once stays.
     let _ = a.own.held[at].campaign.hold_unshown(!a.said.is_short)
     let shown = a.datasets(a.own.held[at].role)
     a.follow_scripts(at, shown)
