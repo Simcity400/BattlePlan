@@ -114,7 +114,9 @@ fn LiveMap.wants_ticket(own: LiveMap, ticket: u64) -> bool { std.slice.any(own.u
 fn MapLane.job(lane: MapLane, ticket: u64, move what: JobWhat) -> MapJob { MapJob { lane, ticket, what: move what } }
 fn LiveMap.input_job(mut own: LiveMap, asked: AskedFor, question: Question, move what: JobWhat) -> MapJob {
     let ticket = own.ticket_for(asked, .Some(question))
-    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests && own.ahead_at != .Some(question.shown.at), opens: asked is .Window(slot) && own.over[0].windows[slot].is_awaited(), what: move what }
+    // The card and the window of a battle on land each read large tables whole. While they do, one decoded hour for both is less.
+    let is_land_battle = what is .Card { ask, .. } && ask is .LandBattle(_) || what is .Window { ask, .. } && ask.selection is .Land(_)
+    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests && (is_land_battle || own.ahead_at != .Some(question.shown.at)), opens: asked is .Window(slot) && own.over[0].windows[slot].is_awaited(), what: move what }
 }
 
 /// Who looks at the hour on the screen. None while the layers don't say so.
