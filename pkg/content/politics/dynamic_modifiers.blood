@@ -6,6 +6,7 @@ pub struct Database {
     pub notes: Vec<str>
     priv refused: std.BTreeMap<str, str>
     priv gap: Option<str>
+    priv known: content.layers.Proof
 }
 
 @derive(Eq, content.kept.Keep)
@@ -40,6 +41,7 @@ pub fn Dynamic.check_description(dynamic: Dynamic, recorded: ([u8]) -> Result<bo
 }
 pub fn Database.find(database: Database, name: str) -> Option<view Dynamic> from { database } fails { content.Refused } {
     let own = std.text.from_utf8_lossy(content.parser.c_string(name))
+    database.known.holds(own)?
     if database.refused.get_cloned(own) is .Some(reason) { fail content.Refused { why: reason } }
     if database.definitions.get_view(own) is .Some(found) { return .Some(found) }
     if database.gap is .Some(reason) { fail content.Refused { why: "dynamic modifier $own: $reason" } }
@@ -169,7 +171,7 @@ priv fn scripted_keys(input: [u8]) -> std.BTreeMap<str, Vec<str>> {
 priv fn is_own_field(word: str) -> bool { word is "icon" | "attacker_modifier" | "enable" | "remove_trigger" | "custom_modifier_tooltip" | "hidden_modifier" | "added_modifier" | "name" | "data" }
 
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
-    let database = Database { definitions: std.BTreeMap.new(), notes: [], refused: std.BTreeMap.new(), gap: .None }
+    let database = Database { definitions: std.BTreeMap.new(), notes: [], refused: std.BTreeMap.new(), gap: .None, known: layers.proof_of(["common/dynamic_modifiers"]) }
     for path in layers.directory_files("common/dynamic_modifiers", ".txt")? {
         let shown = content.politics.shown(path)
         let bytes = layers.read(path)?

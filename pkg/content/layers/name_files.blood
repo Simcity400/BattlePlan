@@ -29,7 +29,7 @@ priv const NAMING: [str; 59] = [
     "common/intelligence_agency_upgrades/", "common/map_modes/", "common/military_industrial_organization/", "common/modifiers/", "common/names/", "common/national_focus/", "common/occupation_laws/", "common/operation_phases/"
     "common/operation_tokens/", "common/operations/", "common/opinion_modifiers/", "common/raids/", "common/resistance_compliance_modifiers/", "common/scientist_traits/", "common/script_constants/", "common/scripted_effects/", "common/scripted_localisation/", "common/special_projects/", "common/state_category/", "common/technologies/"
     "common/technology_sharing/", "common/unit_leader/", "common/unit_medals/", "common/units/", "common/wargoals/", "events/", "history/states/", "map/adjacency_rules.txt", "map/strategicregions/"
-    "common/buildings/", "common/ideologies/", "common/on_actions/", "common/resources/", "common/scripted_triggers/", "common/technology_tags/", "common/terrain/", "common/unit_tags/", "common/weather/", "map/definition.csv", "map/seasons.txt", "map/weatherpositions.txt"
+    "common/buildings/", "common/ideologies/", "common/on_actions/", "common/resources/", "common/scripted_triggers/", "common/technology_tags/", "common/terrain/", "common/unit_tags/", "common/weather.txt", "map/definition.csv", "map/seasons.txt", "map/weatherpositions.txt"
     "map/default.map", "map/adjacencies.csv", "map/provinces.bmp"
 ]
 /// Unlike the named provinces, the raster and crossings describe the graph as a whole. Its
@@ -68,12 +68,15 @@ struct NameSources {
 priv const NAMES_AT_ONCE: u64 = 4 << 20
 priv const FILES_AT_ONCE: u64 = 512
 
+/// The form of the indexes that are made today. Older ones are read as long as campaigns have them.
+const NAMES_FORM: u8 = 7
+priv const WEATHER: str = "common/weather.txt"
 priv fn name_index(folder: str, hash: [u8; 32], kind: NameKind, language: str) -> (str, [u8; 32]) {
-    index_path(folder, hash, kind, language, false)
+    index_path(folder, hash, kind, language, NAMES_FORM)
 }
-priv fn index_path(folder: str, hash: [u8; 32], kind: NameKind, language: str, old: bool) -> (str, [u8; 32]) {
+priv fn index_path(folder: str, hash: [u8; 32], kind: NameKind, language: str, form: u8) -> (str, [u8; 32]) {
     let key = std.hash.Blake3.new()
-    key.update(if kind == .Folders { "installed folders 1" } else if old { "installed name sources 4" } else { "installed name sources 6" })
+    key.update(if kind == .Folders { "installed folders 1" } else { "installed name sources $form" })
     key.update(hash)
     key.update(if kind == .Texts { language } else { "" })
     let digest = key.finish()
@@ -81,12 +84,12 @@ priv fn index_path(folder: str, hash: [u8; 32], kind: NameKind, language: str, o
 }
 /// From the folder of whoever asks, or from the recorder's, which saw the files while the campaign was played.
 fn index_of(name_caches: [str], hash: [u8; 32], kind: NameKind, language: str) -> Option<NameBook> needs { std.sys.Fs } {
-    for old in [false, true] {
+    for form in [NAMES_FORM, 6u8, 4u8] {
         for folder in name_caches {
             if folder.is_empty() { continue }
-            let (path, key) = index_path(folder, hash, kind, language, old)
-            if !old || kind == .Folders {
-                if NameBook.open(path, key) is .Some(book) { return .Some(book) }
+            let (path, key) = index_path(folder, hash, kind, language, form)
+            if form != 4 || kind == .Folders {
+                if NameBook.open(path, key) is .Some(book) { return .Some(NameBook { form, ..book }) }
                 continue
             }
             let .Some(bytes) = content.kept.read(path, key) else { continue }
@@ -94,7 +97,7 @@ fn index_of(name_caches: [str], hash: [u8; 32], kind: NameKind, language: str) -
             if move taken is .Ok(previous) {
                 let files: Vec<BookedFile> = []
                 for file in move previous { files.push(BookedFile { path: file.path, digest: half_of(file.digest), names: .Here(Definitions { keys: file.keys, marks: [] }) }) }
-                return .Some(NameBook { files, is_old: true })
+                return .Some(NameBook { files, form })
             }
         }
     }
@@ -133,7 +136,7 @@ fn Layer.gone_digest(layer: Layer) -> [u8; 32] {
     let hash = std.hash.Blake3.new()
     if layer.had_folders is .Some(folders) { push_paths(mut hash, folders) } else { hash.update(b"-") }
     if layer.prior is .Some(own) {
-        hash.update(if own.is_old { b"4" } else { b"6" })
+        hash.update([own.form])
         push_paths(mut hash, own.named)
     }
     hash.finish()
@@ -151,7 +154,7 @@ fn Layer.had(layer: Layer, lower: [u8]) -> Had {
     for kind in [NameKind.Scripts, NameKind.Texts] {
         if !covered_lower(lower) || !folders_of(kind).any({ folder => std.bytes.starts_with(lower, folder) }) || !is_candidate(kind, lower, own.language) { continue }
         if own.named.contains(lower.to_vec()) { return .Yes }
-        return if own.is_old && is_graph(lower) { .Unknown } else { .No }
+        return if own.form == 4 && is_graph(lower) || own.form < 7 && lower == std.bytes.of_str(WEATHER) { .Unknown } else { .No }
     }
     .Unknown
 }
@@ -159,10 +162,7 @@ fn Layer.had(layer: Layer, lower: [u8]) -> Had {
 priv fn is_graph(lower: [u8]) -> bool { lower == b"map/definition.csv" || lower == b"map/default.map" || topology_file(lower) }
 /// What lies here the map reads without asking which names are in doubt. Of a mod that is gone and had files of its own there nothing of it is told, or a figure
 /// of today would stand for the campaign's. A folder leaves this list once all of its readers ask.
-priv const UNASKED: [str; 14] = [
-    "common/buildings/", "common/dynamic_modifiers/", "common/ideologies/", "common/map_modes/", "common/on_actions/", "common/operation_phases/", "common/operations/"
-    "common/resistance_compliance_modifiers/", "common/resources/", "common/units/", "common/weather/", "map/adjacency_rules.txt", "map/seasons.txt", "map/weatherpositions.txt"
-]
+priv const UNASKED: [str; 5] = ["common/buildings/", "common/ideologies/", "common/on_actions/", "common/resources/", "common/units/"]
 /// Files that may be read from beneath although the mod had some of its own, as those of a mod that was only updated: what it said otherwise is known by name, or
 /// all names there are in doubt (`Layers.name_doubts`), and of the game's settings each one is compared with the campaign's (`Layers.compare_defines`).
 priv fn is_compared(lower: [u8]) -> bool { std.bytes.starts_with(lower, RULES) || !is_graph(lower) && indexed_script(lower) && NAMING.any({ folder => std.bytes.starts_with(lower, folder) }) && !UNASKED.any({ folder => std.bytes.starts_with(lower, folder) }) }
@@ -243,13 +243,13 @@ fn Layer.differs(layer: Layer) -> bool { !layer.is_only_looks && layer.facts == 
 /// lists for this mount so a second open cannot change the comparison after
 /// its result has been announced. Unchanged files need no definition bodies.
 /// Of a mod that is gone also `named`, the folded paths of both.
-/// `is_old`: by an index of form 4. `language` in small letters.
-struct PriorNames { scripts: Vec<PriorFile>, texts: Vec<PriorFile>, named: Set<Vec<u8>> = Set.new(), is_old: bool = false, language: str = "" }
+/// `form`: that of the index of its scripts. `language` in small letters.
+struct PriorNames { scripts: Vec<PriorFile>, texts: Vec<PriorFile>, named: Set<Vec<u8>> = Set.new(), form: u8 = NAMES_FORM, language: str = "" }
 struct PriorFile { path: Vec<u8>, digest: (u64, u64), changed: Option<Definitions>, comparable: bool }
 fn Layer.read_prior(layer: Layer, name_caches: [str], language: str) -> Option<PriorNames> needs { std.sys.Fs } {
     let .Some(original) = layer.recorded else { return .None }
     let (of_texts, of_scripts) = (index_of(name_caches, original.hash, .Texts, language)?, index_of(name_caches, original.hash, .Scripts, language)?)
-    let out = PriorNames { scripts: [], texts: [], is_old: of_scripts.is_old, language: std.text.ascii_lower_str(language) }
+    let out = PriorNames { scripts: [], texts: [], form: of_scripts.form, language: std.text.ascii_lower_str(language) }
     if layer.role == .Mod && layer.art_unmounted is .Some(_) {
         folded_paths(of_texts, mut out.named)
         folded_paths(of_scripts, mut out.named)
@@ -401,6 +401,8 @@ fn Layers.name_sources(layers: Layers, kind: NameKind) -> NameSources needs { co
                 }
                 files.push(file)
             }
+            // Such an index lacks the weather and doesn't say so: neither that it was another one nor that there was one which is gone today.
+            if kind == .Scripts && prior.form < 7 && layer.had(std.bytes.of_str(WEATHER)) != .No && why is .Some(reason) { out.unseen.push((std.bytes.of_str(WEATHER).to_vec(), reason.clone())) }
         } else {
             // Nobody saw a layer that merely differs as it was: its names of today are told.
             let withheld: Option<str> = if differs && doubt is .None { .None } else { why.clone() }

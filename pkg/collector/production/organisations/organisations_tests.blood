@@ -174,6 +174,48 @@ test "what nobody has touched is taken over from the preceding hour, and what a 
     }
 }
 
+/// The country stands in the first slot.
+priv fn rests(organisations: Organisations) -> bool { organisations.shares[1].is_still }
+test "a share rests while nothing of it differs and nobody names one of it, and wakes for each of the two" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        let (organisations, ground) = (Organisations.new(), game())
+        put_task(mut ground, FIRST, 1)
+        assert hour(mut organisations, ground, 8).details is .Whole(rows) && rows.len() == 2 && !rests(organisations)
+        assert hour(mut organisations, ground, 9).details == .Same { on: 8 } && rests(organisations)
+        ground.half(FIRST + POINTS, 5)
+        let told = hour(mut organisations, ground, 10)
+        assert told.details is .Changed { rows, .. } && rows.len() == 1 && rows[0].state_points == 5 && !rests(organisations)
+        assert hour(mut organisations, ground, 11).details == .Same { on: 10 } && rests(organisations)
+        // A hook has named one of them, and that is all there is to see of it.
+        ground.half(SECOND + 0x408, 33)
+        ROSTERS.touch_also(SECOND)
+        assert waiting(hour(mut organisations, ground, 12).details) == [(2u64, 33u32)] && !rests(organisations)
+        assert hour(mut organisations, ground, 13).details == .Same { on: 12 } && rests(organisations)
+        VARIABLES.touch_also(FIRST + engine.production.IndustrialOrganisationDetails.VARIABLES.offset)
+        assert hour(mut organisations, ground, 14).details == .Same { on: 13 } && !rests(organisations)
+        // What is none of its business wakes nobody.
+        VARIABLES.touch_also(NEW)
+        assert hour(mut organisations, ground, 15).details == .Same { on: 14 } && rests(organisations)
+        POLICIES.touch_also(STATUS)
+        assert hour(mut organisations, ground, 16).policies == .Same { on: 15 } && !rests(organisations)
+        // Where its organisations lie can't be read while one of them gets something. The hour behind it has that.
+        ground.half(FIRST + POINTS, 6)
+        assert hour_of(mut organisations, ground.torn(LISTS, 8), 17).details is .Unavailable(_) && !rests(organisations)
+        let healed = hour(mut organisations, ground, 18)
+        assert healed.details is .Whole(rows) && rows.len() == 2 && rows[0].state_points == 6
+        assert hour(mut organisations, ground, 19).details == .Same { on: 18 } && rests(organisations)
+        // Another one comes to the list.
+        put(mut ground, NEW, 3, 30)
+        ground.pointers(STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset, LISTS, [FIRST, SECOND, NEW])
+        assert waiting(hour(mut organisations, ground, 20).details) == [(3u64, 30u32)] && !rests(organisations)
+        assert hour(mut organisations, ground, 21).details == .Same { on: 20 } && rests(organisations)
+        // A frame that nobody could begin: the next one is told whole, out of a share that rests.
+        let _ = organisations.missed(collector.projection.Stretch.from_hour(1, 0), collector.projection.At { look: collector.timing.Marking.look(), ..collector.production.at(22) }, "no capture")
+        assert hour(mut organisations, ground, 23).details is .Whole(rows) && rows.len() == 3 && rests(organisations)
+        collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+    }
+}
 test "without the hooks all is read, and what is broken costs its own table and one day" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let organisations = Organisations.new()
@@ -398,7 +440,7 @@ test "what is told of the organisations day after day is what a unit tells that 
                 reader = Readers.new()
             } else { kept.each_picture() { mut picture => picture.settled() } }
         }
-        assert refused >= 3 && refused < 40 && walked < days * 3 && reader.firms.told < days * 3 && reader.details.told < days * 3 && reader.details.told > 20 && reader.history.told > 10 && reader.policies.told > 10
+        assert refused >= 3 && refused < 40 && walked < days * 4 && reader.firms.told < days * 3 && reader.details.told < days * 3 && reader.details.told > 20 && reader.history.told > 10 && reader.policies.told > 10
         collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
     }
 }

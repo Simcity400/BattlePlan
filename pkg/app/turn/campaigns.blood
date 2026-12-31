@@ -988,9 +988,9 @@ priv fn App.has_missed(mut a: App, at: u64, why: str) needs { Drawing } {
     a.post(about_following(role), still_showing(path, why), .BySender)
 }
 priv fn still_showing(path: str, why: str) -> str { "BattlePlan is still showing the last readable save of $path. $why" }
-/// A move already checks the file, and an opening will bring another revision. Neither needs a timer while it runs.
+/// A move already checks the file, and an opening will bring another revision. Neither needs a timer while it runs. Nor does a campaign that is away (`follow_campaigns`): a look that is due and can't begin would call for turn after turn.
 priv fn App.can_look(a: App, held: Held) -> bool {
-    if held.is_looked_at { return false }
+    if held.is_looked_at || held.is_away() { return false }
     a.state.campaigns().slot(held.role) is .Some(slot) && slot.open_now() is .Some(open) && open.following.is_none() && open.moving.is_none()
 }
 /// Any open live recording needs the recorder to publish between pauses, including during a comparison.

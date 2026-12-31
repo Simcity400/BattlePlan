@@ -295,7 +295,7 @@ priv fn App.newer_other(a: App, own: OtherHours, lets_go: bool) -> Option<NewerA
 /// Reads it, on the task that reads the steps of the shown campaign too.
 fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, inbox: Inbox) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
     let HoursDue { whose, step } = move due
-    let what = match step { .Newer(_) => "hours of another campaign: a newer save", .Hold(_) => "hours of another campaign: a step", .Past(_) => "hours of another campaign: what the hours before tell" }
+    let what = match step { .Newer(_) => "hours of another campaign: a newer save", .Hold(_) => "hours of another campaign: a step", .Unpack(_) => "hours of another campaign: nothing", .Past(_) => "hours of another campaign: what the hours before tell" }
     let from = inbox.marks.begin()
     defer inbox.marks.end(from, { => what.clone() })
     for own in others {
@@ -303,6 +303,8 @@ fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, in
         match move step {
             .Newer(ask) => match move signs.other_newer.send((own.key.to_owned(), read_newer(ask, own.source.held) { bytes => sys.process.memory_fits(bytes) })) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => close_newer(move item) }
             .Hold(hold) => { let _ = signs.other_news.send((own.key.to_owned(), own.source.held.read_if(own.source.on, hold) { bytes => !sys.process.memory_is_short() && sys.process.memory_carries(bytes.saturating_add(ROOM_WITH_OTHERS)) })) }
+            // Nobody clicks into the map of a widget as into the one that fills the window: `App.unpacks_at` asks for the shown campaign alone.
+            .Unpack(_) => {}
             .Past(past) => {
                 let told = std.sync.Channel.unbounded<map.view.HeldPast>()
                 let news = own.source.held.read_past_telling(own.source.on, past.ask(own.lent.given, own.source.line), std.perf.now_ns() + PIECE_OF_PAST, past.moves == .Rests, told)

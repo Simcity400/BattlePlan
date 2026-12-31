@@ -192,7 +192,7 @@ pub fn read_again(on: record.file.Recording, kept: Kept, wishes: [Wish], at: rec
 }
 
 /// Whether the planes answer the wish in some hour of the run, for the same rows.
-priv fn Planes.is_of(planes: Planes, wish: Wish, run: u32) -> bool {
+fn Planes.is_of(planes: Planes, wish: Wish, run: u32) -> bool {
     if planes.at.run != run || planes.table != wish.table || !planes.same_rows || planes.fields != wish.fields { return false }
     match wish.rows {
         .All => planes.listed is .None

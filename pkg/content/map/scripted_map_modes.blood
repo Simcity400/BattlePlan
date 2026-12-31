@@ -28,10 +28,13 @@ pub enum GameLayer {
     Ideology
 }
 
-@derive(Eq, Default)
+@derive(Default)
 pub struct MapModes {
     pub modes: Vec<MapMode>
     pub refused: Vec<(Vec<u8>, str)>
+    pub known: content.layers.Proof = content.layers.Proof.default()
+    /// Why the number that a recording has for a mode may be another one's today.
+    pub moved: Option<str> = .None
 }
 
 @derive(Eq)
@@ -147,7 +150,7 @@ pub fn parse_into(file: [u8], input: [u8], mut modes: MapModes) fails { content.
     }
 }
 pub fn read(layers: content.layers.Layers) -> MapModes needs { content.Reading } fails { content.Failure } {
-    let modes = MapModes { modes: [], refused: [] }
+    let modes = MapModes { modes: [], refused: [], known: layers.proof_of(["common/map_modes"]), moved: layers.name_doubts().moved(["common/map_modes"]) }
     for file in content.layers.script_files(layers, "common/map_modes/", ".txt")? {
         let bytes = layers.read(file)?
         parse_into(file, bytes, mut modes) catch { content.Failure { why, .. } => modes.refuse(file, "unreadable file: $why") }

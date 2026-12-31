@@ -212,7 +212,7 @@ fn LiveMap.ask_ahead(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
     own.ahead_with = .Some(still)
     if own.ahead.len() == AHEAD_KINDS.len() { own.ahead_from = .Some(question.shown.at) }
     let ticket = own.ticket(.Ahead)
-    .Some(MapLane.Telling.job(ticket, .Ahead { kind: own.ahead[0], at: question.shown.at, seen }))
+    .Some(MapJob { peeks: true, ..MapLane.Telling.job(ticket, .Ahead { kind: own.ahead[0], at: question.shown.at, seen }) })
 }
 /// While time plays, the hour that the next picture shows (`map.view.NextHour`). It has a lane of its own, so it waits for nothing and nothing for it. Where the file has left a question of one open the map goes its way without
 /// until it is asked again: each picture builds what it has time for.

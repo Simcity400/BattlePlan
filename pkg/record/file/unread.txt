@@ -371,7 +371,7 @@ pkg/map/view/view_drawn.blood View.begin View.bind_ground View.bind_over View.dr
 pkg/campaign/open/searching.blood Searcher.hold: a column that wasn't read is left out, and whoever asks for it reads the file
 pkg/campaign/open/together.blood parts_among: no answer for a file that could not be read, nor for one that would have to be compared with it
 pkg/map/view/turn.blood MapGiven.look: the state of the hour says which tables it has; whoever asks for another reads the file
-pkg/record/hour/state.blood Kept.go_to Kept.go_to_seeded Kept.of_hour StateShelf.look StateShelf.look_seeded made_from_seeded: a table that wasn't read has no values there (Planes.standing), and whoever asks for it reads the file
+pkg/record/hour/state.blood Kept.go_to Kept.go_to_seeded Kept.of_hour StateShelf.look StateShelf.look_seeded StateShelf.unpack made_from_seeded: a table that wasn't read has no values there (Planes.standing), and whoever asks for it reads the file
 pkg/record/hour/hours_shelf.blood HoursShelf.look: delegates to StateShelf.look; an unread table has no values there and callers check Container.answered behind it
 pkg/app/agent/operator.blood check_header: returns agent.Failure via app.data.open_failure
 pkg/facts/all/steps.blood rows_read like_read: read_steps propagates Superseded and draws any unavailable steps from the underlying rows
