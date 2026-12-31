@@ -55,6 +55,8 @@ struct MapSigns {
     /// Answers that belong into the still map: they wait for the end of the round.
     for_still: std.sync.Channel<map.input.MapDone>
     news: std.sync.Channel<map.view.HeldNews>
+    /// What a step was at when somebody ended it, for the next one. One, or none.
+    begun: std.sync.Channel<map.hour.FollowBegun>
     newer: std.sync.Channel<NewerHours>
     /// The hour that was read with the load, for the task that opens the live map, and what came of that.
     first: std.sync.Channel<map.view.FirstHour>
@@ -79,7 +81,7 @@ struct MapSigns {
 fn MapSigns.new(load: u64) -> MapSigns {
     MapSigns {
         load, stops: Stops.new(), is_read: Atomic.new(false), are_parts_over: Atomic.new(false), have_files_changed: Atomic.new(false), are_sounds_over: Atomic.new(false), are_kernels_over: Atomic.new(false), is_kept: Atomic.new(false), is_reading_hours: Atomic.new(false), arrivals: std.sync.Channel.unbounded<map.world.Arrival>()
-        done: std.sync.Channel.unbounded<map.input.MapDone>(), for_still: std.sync.Channel.unbounded<map.input.MapDone>(), news: std.sync.Channel.unbounded<map.view.HeldNews>(), newer: std.sync.Channel.unbounded<NewerHours>(), first: std.sync.Channel.unbounded<map.view.FirstHour>(), opened: std.sync.Channel.unbounded<LiveOpened>(), sounds: std.sync.Channel.unbounded<media.sound.Files>(), ahead: map.world.Ahead.new(), kernels: std.sync.Channel.unbounded<map.modes.Kernel>()
+        done: std.sync.Channel.unbounded<map.input.MapDone>(), for_still: std.sync.Channel.unbounded<map.input.MapDone>(), news: std.sync.Channel.unbounded<map.view.HeldNews>(), begun: std.sync.Channel.unbounded<map.hour.FollowBegun>(), newer: std.sync.Channel.unbounded<NewerHours>(), first: std.sync.Channel.unbounded<map.view.FirstHour>(), opened: std.sync.Channel.unbounded<LiveOpened>(), sounds: std.sync.Channel.unbounded<media.sound.Files>(), ahead: map.world.Ahead.new(), kernels: std.sync.Channel.unbounded<map.modes.Kernel>()
         more_parts: std.sync.Channel.unbounded<Vec<map.world.Step>>()
         other_asks: std.sync.Channel.unbounded<OtherAsk>(), other_read: std.sync.Channel.unbounded<OtherRead>(), other_news: std.sync.Channel.unbounded<(OtherKey, map.view.HeldNews)>(), other_newer: std.sync.Channel.unbounded<(OtherKey, NewerHours)>(), are_others_over: Atomic.new(false), other_stops: Stops.new()
         has_revision: Atomic.new(false), reload_errors: std.sync.Channel.unbounded<Option<str>>()
@@ -87,7 +89,7 @@ fn MapSigns.new(load: u64) -> MapSigns {
     }
 }
 fn MapSigns.close(move signs: MapSigns) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
-    let MapSigns { arrivals, done, for_still, news, newer, first, opened, sounds, kernels, ahead, more_parts, reload_errors, revision_asks, other_asks, other_read, other_news, other_newer, .. } = move signs
+    let MapSigns { arrivals, done, for_still, news, begun, newer, first, opened, sounds, kernels, ahead, more_parts, reload_errors, revision_asks, other_asks, other_read, other_news, other_newer, .. } = move signs
     other_asks.release()
     other_read.close_drain { move one => one.close() }
     other_news.release()
@@ -105,6 +107,7 @@ fn MapSigns.close(move signs: MapSigns) needs { std.sys.Fs, wgpu.Gpu, glyph.shap
     done.close_drain { move one => one.discard() }
     for_still.close_drain { move one => one.discard() }
     news.release()
+    begun.release()
 }
 
 /// What turns are taken for beside a load. A name and no address: the compiler can't take the address of an `Atomic` out of an `Option`.
@@ -860,7 +863,12 @@ priv fn read_step(move due: HoursStep, given: map.view.MapGiven, source: map.vie
     defer inbox.marks.end(from, { => what.clone() })
     match due {
         .Newer(ask) => match move signs.newer.send(read_newer(ask, source.held) { bytes => sys.process.memory_fits(bytes) }) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
-        .Hold(own) => { let _ = signs.news.send(source.held.read(source.on, own, leaves)) }
+        .Hold(own) => {
+            let begun = if move signs.begun.try_recv() is .Ok(last) { last } else { map.hour.FollowBegun.nothing() }
+            let news = source.held.read_on(source.on, own, leaves, mut begun)
+            if !begun.is_nothing() { let _ = signs.begun.send(begun) }
+            let _ = signs.news.send(news)
+        }
         .Unpack(at) => if given.state is .Some(shelf) {
             let end = std.perf.now_ns() + PIECE_OF_UNPACKING
             let came = shelf.unpack(source.on, at) { => !signs.unpacking.is_asked() && std.perf.now_ns() < end }
@@ -1038,15 +1046,18 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     a.own.maps.was_passing = is_passing
     let wants_steps = a.wants_held_steps()
     if wants_steps {
-        if source.held.is_holding_deferred() { source.held.resume_holding() }
+        if source.held.is_holding_deferred() {
+            source.held.gives_way()
+            source.held.resume_holding()
+        }
     } else if !source.held.is_holding_deferred() {
         source.held.defer_holding()
     }
     a.note_rest()
     let fills = a.fills_to(source.line)
     source.held.fill_at_rest(fills)
-    // The pictures of a moving view come first, as an answer does.
-    if a.own.maps.moved_at >= a.clock.now || a.gives_hours_back() { source.held.gives_way() }
+    // The pictures of a moving view come first, as an answer does, and so does the hour to which somebody has gone.
+    if a.own.maps.moved_at.max(a.own.maps.rests_from) >= a.clock.now || a.gives_hours_back() { source.held.gives_way() }
     if wants_steps || fills is .Some(_) { a.own.maps.holds_for_play = true }
     if a.own.maps.is_ending || (a.own.maps.is_parked && !a.own.maps.is_for_films) || signs.is_reading() || signs.news.len() != 0 || signs.newer.len() != 0 || !a.has_picture_to_keep() || !(still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())) { return }
     if a.is_play_beginning() { return }
@@ -1158,7 +1169,9 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
     if a.gives_hours_back() {
         a.own.maps.holds_for_play = false
         a.own.maps.gave_back_at = a.own.maps.rests_at
-        Errands.throw_away(.Hours(let_go_hours(mut hours)))
+        let gone = let_go_hours(mut hours)
+        while signs.begun.try_recv() is .Ok(own) { gone.begun.push(own) }
+        Errands.throw_away(.Hours(gone))
         a.clock.is_due = true
     }
     while move signs.newer.try_recv() is .Ok(one) { a.take_newer(mut hours, move one) }

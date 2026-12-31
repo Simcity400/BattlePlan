@@ -16,7 +16,7 @@ priv struct Drag {
 
 priv const PICTURE_NS: u64 = 16_000_000
 
-priv fn Drag.show_while(mut drag: Drag, done: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>, on: record.file.Recording, history: map.hour.History, mut pair: map.hour.Pair, chosen: map.hour.Chosen) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
+priv fn Drag.show_while(mut drag: Drag, done: std.sync.Atomic<bool>, stop: record.write.Stop, on: record.file.Recording, history: map.hour.History, mut pair: map.hour.Pair, chosen: map.hour.Chosen) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } {
     while !done.load(.Acquire) && drag.seen.len() < drag.pictures {
         let now = std.perf.now_ns()
         if now < drag.next_at {
@@ -30,7 +30,7 @@ priv fn Drag.show_while(mut drag: Drag, done: std.sync.Atomic<bool>, stop: std.s
         std.mem.swap(mut pair.spare, mut pair.shown)
         let took = std.perf.now_ns() - now
         let is_held = pair.shown.came_from_memory(chosen)
-        if !is_held { stop.store(true, .Release) }
+        if !is_held { stop.ask() }
         drag.seen.push((now - drag.opened_at, took, is_held))
         drag.next_at = std.num.max(drag.next_at + PICTURE_NS, now + took)
     }
@@ -65,7 +65,7 @@ fn drag(path: str, columns: str, share: u64, hours_a_picture: i32, pictures: u64
     let (is_followed, filled_at, spent): (bool, u64, u64) = (false, 0, 0)
     let ahead: u64 = 0
     while filled_at == 0 {
-        let (done, stop) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+        let (done, stop) = (std.sync.Atomic.new(false), record.write.Stop.new())
         let (asked, direction) = (drag.moment.at, drag.direction)
         let (read, _) = map.world.beside(
             { =>
@@ -79,7 +79,6 @@ fn drag(path: str, columns: str, share: u64, hours_a_picture: i32, pictures: u64
             }
         )
         let _ = std.sync.Atomic.into_inner(move done)
-        let _ = std.sync.Atomic.into_inner(move stop)
         match move read {
             .Ahead(more) => {
                 let _ = history.take_ahead(more)
@@ -103,10 +102,9 @@ fn drag(path: str, columns: str, share: u64, hours_a_picture: i32, pictures: u64
             spent = sys.process.process_ns() - c2
         }
     }
-    let (never, no_stop) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+    let (never, no_stop) = (std.sync.Atomic.new(false), record.write.Stop.new())
     drag.show_while(never, no_stop, on, history, mut pair, chosen)
     let _ = std.sync.Atomic.into_inner(move never)
-    let _ = std.sync.Atomic.into_inner(move no_stop)
     let mem = sys.process.memory()
     out.push_str("filled at ${filled_at / 1_000_000} ms with ${spent / 1_000_000} ms of all threads; history ${history.memory() / 1_048_576} MB, rss ${mem.private_working_set / 1_048_576} MB; ${history.unheld.len()} unheld\n")
     let parts: Vec<str> = []

@@ -67,7 +67,8 @@ fn in_two_parts(on: record.file.Recording, wanted: map.hour.Wanted, every: map.h
     let plan = history.plan_fill(on, [map.hour.Need { wanted: wanted.clone(), share: map.hour.NEAR_SHARE }], first_hour(on.runs[0]), 1)
     // Without it the rest is left to the file, and whoever compares is told so.
     let _ = history.begin_fill(mut plan)
-    let (go_on, stop, pieces) = (std.sync.Atomic.new(false), std.sync.Atomic.new(true), 0u64)
+    let (go_on, stop, pieces) = (record.write.Stop.new(), record.write.Stop.new(), 0u64)
+    stop.ask()
     while !plan.is_done() {
         // The asked hour goes from run to run, back and forth, and every third piece is stopped at once.
         let piece = if pieces % 3 == 2 { plan.next_piece(history, on, stop) } else { plan.next_piece(history, on, go_on) }
@@ -75,7 +76,6 @@ fn in_two_parts(on: record.file.Recording, wanted: map.hour.Wanted, every: map.h
         pieces += 1
         plan.turn_to(first_hour(on.runs[pieces % runs]), if pieces % 2 == 0 { 1 } else { -1 })
     }
-    let _ = (std.sync.Atomic.into_inner(move go_on), std.sync.Atomic.into_inner(move stop))
     history
 }
 

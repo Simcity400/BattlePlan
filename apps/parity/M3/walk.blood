@@ -156,7 +156,8 @@ priv fn check_filling(on: record.file.Recording, history: map.hour.History, want
         // Two views in turn, so that each hour is held to the one before it.
         let (views, now): (Vec<map.hour.HourColumns>, u64) = ([shown, map.hour.HourColumns.of(known, wanted)], 0)
         let differs: Vec<map.hour.Differs> = []
-        let stop = std.sync.Atomic.new(true)
+        let stop = record.write.Stop.new()
+        stop.ask()
         for piece in 0..4i32 {
             for later in [piece, 9 + piece, -1] {
                 let hour = middle + later
@@ -178,7 +179,6 @@ priv fn check_filling(on: record.file.Recording, history: map.hour.History, want
             let read = plan.next_piece(known, on, stop)
             if !known.take_piece(mut plan, read) { fail Failed { message: "a piece does not fit run ${run.directory.run}" } }
         }
-        let _ = std.sync.Atomic.into_inner(move stop)
     }
 }
 
