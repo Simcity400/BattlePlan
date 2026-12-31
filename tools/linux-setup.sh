@@ -10,7 +10,7 @@ Prepares a fresh Ubuntu 24.04 to build, test and pack the Linux side of BattlePl
 --lay FOLDER: the files of the packages in FOLDER, which a CI runner of the same image fetched before.
 --pack: what building needs, and the tools that pack the .deb and the AppImage (tools/release_pack_*.py).
 With no option: what testing needs, and the libraries and fonts the windowed app loads.
-Then follow README's steps for a Python environment and the pinned compiler archive."
+Then follow docs/adr/1462-pinned-compiler.md for a Python environment and the pinned compiler archive."
 
 BUILD=(
   ca-certificates git python3 python3-venv llvm build-essential cmake ninja-build patch pkg-config

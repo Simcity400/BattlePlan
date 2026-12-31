@@ -76,7 +76,7 @@ pkg/record/session/ours.blood is_ours: no, and the recording is left as it is
 pkg/record/write/treat.blood laid_out_by left_out mark_of valid_mark: no mark, and the pass looks at the recording once more
 pkg/record/write/tighten.blood identity is_tight packed_from: not packed, and the pass looks at the recording once more
 pkg/record/write/missing.blood missing: no remembered omissions, so the pass checks the findings again
-pkg/record/write/pack.blood packed_to is_packed: no mark, so the pass checks the recording again
+pkg/record/write/pack.blood packed_to packed_runs_of is_packed: no mark, so the pass checks the recording again
 pkg/record/write/pack.blood is_left_by_packing: the pass leaves a recording with unexplained trailing bytes alone
 pkg/recorder/after/find_beside.blood do_job find_beside gone_on looks_from: a failed read drops the running result or returns no looks so the next pass reads the recording again
 pkg/recorder/after/rules.blood facts_of has_looks wants_rules: the pass leaves the recording and comes back to it after the next game
@@ -294,7 +294,7 @@ pkg/app/turn/films.blood App.film_phase: posts export progress to the window
 pkg/app/turn/brand.blood App.put_brand: delegates to the respective jobs, whose replies hold the refusals
 pkg/app/turn/campaigns.blood App.begin_opening App.change_content App.do_campaign App.drop_unwanted App.follow_campaigns App.follow_line App.follow_wants App.give_up_opening App.has_been_told App.has_content_again App.has_looked App.has_missed App.has_started App.look_at_file App.order_art App.page_role_is_new App.put_in_place App.reapply_told App.release App.retry_countries App.take_content App.take_early App.take_late App.take_piece: delegates to the respective jobs, whose replies hold the refusals
 pkg/app/turn/campaigns.blood App.keep_to_room: samples process memory and releases retained answers without reading the recording
-pkg/app/turn/laying_beside.blood lay_one_by_one lay_widget lay_widgets make_pages: play_pages returns the answer for each widget, and LayDone carries missing values back to the recording that asked
+pkg/app/turn/laying_beside.blood lay_widget lay_widgets make_pages: play_pages returns the answer for each widget, and LayDone carries missing values back to the recording that asked
 pkg/app/turn/laying_beside.blood App.has_laid App.renew_kit App.send_lays: layout uses the widget's existing answer, and has_laid passes LayDone.unheld to join_unheld for the matching recording
 pkg/app/turn/laying_beside.blood App.click_widget App.hear_late: the deferred event goes through hear_widget or do_asked and its answer reports the refusal
 pkg/app/turn/closing.blood App.close App.finish App.follow_going App.go_away App.judge_going Closing.follow Closing.hear Closing.why_open: delegates to the respective jobs, whose replies hold the refusals
