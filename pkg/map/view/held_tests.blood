@@ -2347,3 +2347,58 @@ test "one hour goes from view to view: each finds all of its columns in it as th
         assert grew > 0 && cells > 0
     }
 }
+
+test "while time stands the memory is filled for the hours that are asked for, and nobody waits for the others" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 })
+        held.defer_holding()
+        assert held.next() is .None
+        held.fill_at_rest(.Some(1_260))
+        let steps: u64 = 0
+        while held.next() is .Some(step) {
+            let _ = held.take(held.read_if(on, step) { _ => true })
+            steps += 1
+            assert steps < 5_000
+        }
+        // All that these hours need is there, and nobody waits for the rest.
+        assert steps > 0 && held.history.lacks(held.all).is_empty() && !held.awaits_columns()
+        held.fill_at_rest(.None)
+        assert held.next() is .None
+        // Another hand asks for more, and a play for all of it.
+        held.resume_holding()
+        while held.next() is .Some(step) { let _ = held.take(held.read_if(on, step) { _ => true }) }
+        assert held.has_campaign()
+    }
+}
+
+test "while time stands no step is due for hours that lie farther from the hand than anything is held" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    for around in [20i64, 60, 400, 8_760] { for until in [1_210i32, 1_260, 1_500, 30_000] {
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            let (held, _) = Held.at_first(on, shown_options("default"), at_height(100.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 })
+            held.holds_around = .Some(around)
+            held.defer_holding()
+            held.fill_at_rest(.Some(until))
+            let steps: u64 = 0
+            while held.next() is .Some(step) {
+                let _ = held.take(held.read_if(on, step) { _ => true })
+                steps += 1
+                assert steps < 2_000
+            }
+            assert steps > 0 && held.next() is .None
+        }
+    } }
+}

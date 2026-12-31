@@ -116,6 +116,9 @@ linear struct Maps {
     /// Where the map's own camera stood in the last picture (x, z, height), and when the view moved last, whoever led it: the map's camera, a plane, somebody who flies freely or walks, or a glide between them.
     stood: Option<[f32; 3]> = .None
     moved_at: f64 = -1000.0
+    /// The hour at which time stands, and since when.
+    rests_at: Option<i32> = .None
+    rests_from: f64 = -1000.0
     /// When it last left a place from which the map had been seen (`Maps.follow_camera`).
     led_at: f64 = NOBODY_LED
     /// The campaign is ahead of the hours that the map holds, which shows its last picture until they are there. `newer_from`: a newer state is not read before that, because the last try came to nothing.

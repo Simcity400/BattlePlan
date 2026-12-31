@@ -57,13 +57,15 @@ struct PlanAsked {
     weight: i64
 }
 
-/// Plans the chapters of some runs. What a table weighs says `every`: it is read by its columns.
-fn plans_of(on: record.file.Recording, every: Wanted, asked: [PlanAsked]) -> Vec<RunPlan> needs { record.file.Reading, std.tasks.Tasks } {
+/// Plans the chapters of some runs. What a table weighs says `every`: it is read by its columns. None at all once it `leaves`.
+fn plans_of(on: record.file.Recording, every: Wanted, asked: [PlanAsked], leaves: () -> bool) -> Vec<RunPlan> needs { record.file.Reading, std.tasks.Tasks } {
     let wanted: Vec<AliveEpoch> = []
     let whole: Vec<Vec<bool>> = []
     for at in 0..asked.len() { whole.push(name_alive(on, on.runs[asked[at].run], every, asked[at], at.to_u32(), mut wanted)) }
     let found: Vec<Vec<Vec<Life>>> = [[[] for _ in every.tables] for _ in asked]
-    for one in move lives_in(on, wanted) {
+    let read = lives_in(on, wanted, leaves)
+    if leaves() { return [] }
+    for one in move read {
         let (at, lives) = move one
         let epoch: view AliveEpoch = wanted[at.to_u64()]
         match move lives {
@@ -120,24 +122,24 @@ priv fn name_alive(on: record.file.Recording, run: record.file.Run, every: Wante
 }
 
 /// When the rows are there in the hours of each epoch.
-priv fn lives_in(on: record.file.Recording, wanted: Vec<AliveEpoch>) -> Vec<(u32, Result<Vec<Life>, record.file.Refused>)> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn lives_in(on: record.file.Recording, wanted: Vec<AliveEpoch>, leaves: () -> bool) -> Vec<(u32, Result<Vec<Life>, record.file.Refused>)> needs { record.file.Reading, std.tasks.Tasks } {
     let places: Vec<record.file.EpochPlace> = [one.place.clone() for one in wanted]
     let jobs = record.file.by_section(places)
     let next = std.sync.Atomic.new(0u64)
-    let made = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), std.num.max(jobs.len(), 1))) { _worker => some_lives(on.container, wanted, jobs, next) }
+    let made = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), std.num.max(jobs.len(), 1))) { _worker => some_lives(on.container, wanted, jobs, next, leaves) }
     let _ = std.sync.Atomic.into_inner(move next)
     let out: Vec<(u32, Result<Vec<Life>, record.file.Refused>)> = []
     for own in move made { out.append_move(own) }
     out
 }
 
-priv fn some_lives(container: record.file.Container, wanted: Vec<AliveEpoch>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>) -> Vec<(u32, Result<Vec<Life>, record.file.Refused>)> needs { record.file.Reading } {
+priv fn some_lives(container: record.file.Container, wanted: Vec<AliveEpoch>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>, leaves: () -> bool) -> Vec<(u32, Result<Vec<Life>, record.file.Refused>)> needs { record.file.Reading } {
     let walker = container.walker()
     defer walker.close()
     let out: Vec<(u32, Result<Vec<Life>, record.file.Refused>)> = []
     loop {
         let job = next.fetch_add(1, .Relaxed)
-        if job >= jobs.len() { return out }
+        if job >= jobs.len() || leaves() { return out }
         for at in jobs[job] {
             let one: view AliveEpoch = wanted[at.to_u64()]
             let walked = try walker.walk(container, one.place, record.file.Chunks.for_rows(one.rows))

@@ -46,6 +46,10 @@ pub struct Held {
     holds_all: std.sync.Atomic<bool>
     /// While the map is still, read only the hour on screen.
     is_deferred: std.sync.Atomic<bool>
+    /// `Held.fill_at_rest`: up to which hour, or `NO_HOUR`.
+    rests_until: std.sync.Atomic<i64>
+    /// Whether the step at hand is one of a rest, for hours that nobody has asked for yet.
+    is_of_rest: std.sync.Atomic<bool>
     /// Views say here, also while a step is read, which hour they were asked for (the run in the upper half), and from where their camera looks. What is read next begins with what is seen there: whether another
     /// hour, another height or another mode was asked for, it is this one rule.
     asked_hour: std.sync.Atomic<u64>
@@ -205,6 +209,8 @@ pub struct HeldNews {
     is_filled: bool = false
     /// Whether the step paused for memory, possibly after some waves had been read.
     pub is_put_off: bool = false
+    /// Whether it was broken off, for somebody waited for something else while time stood: it is to be done again.
+    pub was_left: bool = false
     /// Why what was read says nothing about the recording: its drive did not answer everything, or the file is written anew.
     unread: Option<str> = .None
     rewritten: bool = false
@@ -295,7 +301,7 @@ priv fn Held.begun(move history: map.hour.History, at: record.file.RunHour, came
     Held {
         history: move history, near: map.hour.Near.nothing(), past: HeldPast.new(), far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
         left: [.Ahead, .Runs, .Columns], first_run: at.run, first_hour: at.hour, asked_hour: std.sync.Atomic.new(packed(at)), asked_heights: std.sync.Atomic.new(packed_heights(camera)), is_missed: std.sync.Atomic.new(false), lacks_hour: std.sync.Atomic.new(false)
-        told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false)
+        told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false), rests_until: std.sync.Atomic.new(NO_HOUR), is_of_rest: std.sync.Atomic.new(false)
         shown_hour: std.sync.Atomic.new(packed(at)), stride: std.sync.Atomic.new(0u64), moved_at: std.sync.Atomic.new(0u64), begun_at: std.sync.Atomic.new(0u64)
         works_from: std.sync.Atomic.new(0u64), works_to: std.sync.Atomic.new(ANY_HOUR), is_left: std.sync.Atomic.new(false), creeps: std.sync.Atomic.new(false), goes_back: std.sync.Atomic.new(false)
     }
@@ -337,6 +343,26 @@ pub fn Held.hold_all(held: Held) {
 pub fn Held.defer_holding(held: Held) { held.is_deferred.store(true, .Release) }
 /// Resumes whole-campaign column prefill and lookahead while time is actively moving (playing or scrubbing), or for a film or live recording.
 pub fn Held.resume_holding(held: Held) { held.is_deferred.store(false, .Release) }
+/// While it is deferred: the memory is filled all the same for the hours up to this one, for whoever plays on from where time stands. None: no step begins now. One that is under way goes on, for the hand may be on its way to Play; who waits for something ends it himself (`hurry`).
+pub fn Held.fill_at_rest(held: Held, until: Option<i32>) { held.rests_until.store(if until is .Some(hour) { hour.to_i64() } else { NO_HOUR }, .Release) }
+/// Ends the step at hand if it is one of a rest: a view that moves needs the computer.
+pub fn Held.gives_way(held: Held) { if held.is_of_rest.load(.Acquire) && held.is_holding_deferred() { held.hurry() } }
+priv const NO_HOUR: i64 = std.i64.MIN
+priv fn Held.next_at_rest(held: Held) -> Option<HoldStep> {
+    let until = held.rests_until.load(.Acquire)
+    if until == NO_HOUR || held.is_put_off { return .None }
+    let near = held.near_now()
+    if held.plans.any({ plan => plan.is_due_at_rest(near.asked, near.around, until.to_i32()) }) { return .Some(.Columns) }
+    if held.left.is_empty() { return .None }
+    // What comes before the columns, and then a plan for those that have none. What no plan can bring nobody asks for again.
+    if held.plans.is_empty() && held.left[0] != .Columns { return .Some(held.left[0]) }
+    if held.lacks_plan && held.left.contains(.Columns) { .Some(.Columns) } else { .None }
+}
+/// Whether the next piece may come from this plan: while time stands only when the hours need it that the rest is to have. One that is finished goes with the step in which none is left.
+priv fn Held.takes_from(held: Held, plan: map.hour.FillPlan, near: map.hour.PieceNear) -> bool {
+    let until = held.rests_until.load(.Acquire)
+    if held.is_holding_deferred() && until != NO_HOUR { !plan.is_done() && plan.is_due_at_rest(near.asked, near.around, until.to_i32()) } else { plan.wants(near.asked, near.around) }
+}
 /// Whether whole-campaign column prefill is currently deferred.
 pub fn Held.is_holding_deferred(held: Held) -> bool { held.is_deferred.load(.Acquire) }
 priv fn Held.near_now(held: Held) -> map.hour.PieceNear {
@@ -481,7 +507,7 @@ priv fn Held.way_now(held: Held, asked: record.file.RunHour) -> i32 { if asked.h
 
 /// The next step that is missing. None: every hour comes out of memory, and what is near lies open there.
 pub fn Held.next(held: Held) -> Option<HoldStep> {
-    if held.is_holding_deferred() { return .None }
+    if held.is_holding_deferred() { return held.next_at_rest() }
     // While a plan is under way nobody else may change the history. A save waits for it, and its hours with it. One that rests goes on when the hand comes near the end of what it has.
     let next: Option<HoldStep> = if held.has_piece_due() { .Some(.Columns) } else if held.left.is_empty() { .None } else { .Some(held.left[0]) }
     // An hour that nobody has read keeps the picture waiting, whatever lies open.
@@ -559,6 +585,8 @@ pub fn Held.let_go(mut held: Held, on: record.file.Recording) -> HeldBefore {
 ///
 /// The step waits for memory before it begins and between waves. `take` keeps completed waves across a memory pause and discards a step from a silent drive.
 pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    held.is_of_rest.store(held.is_holding_deferred(), .Release)
+    defer held.is_of_rest.store(false, .Release)
     let news = held.read_if(on, step) { bytes => sys.process.memory_fits(bytes) }
     if news.is_put_off { let _ = try std.tasks.sleep(std.time.Duration { ns: PUT_OFF_NS }) }
     if news.unread is .Some(_) { let _ = try std.tasks.sleep(std.time.Duration { ns: SILENT_NS }) }
@@ -649,7 +677,18 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
             }
         }
         .Runs => {
-            let followed = held.history.follow_if(on, fits)
+            // Whoever waits while time stands ends it (`hurry`), and then it has ended, whatever comes: a play that begins at that moment does it again, and in one go.
+            let has_left = std.sync.Atomic.new(false)
+            if held.is_holding_deferred() { held.is_missed.store(false, .Release) }
+            let followed = held.history.follow_if(on, fits, { =>
+                if held.is_holding_deferred() && held.is_missed.load(.Acquire) { has_left.store(true, .Release) }
+                has_left.load(.Acquire)
+            })
+            let _ = std.sync.Atomic.into_inner(move has_left)
+            if followed.was_left {
+                news.was_left = true
+                return news
+            }
             if followed.is_put_off {
                 news.is_put_off = true
                 return news
@@ -687,7 +726,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
                 }
             }
             let near = held.near_now()
-            if held.plans.all({ plan => !plan.wants(near.asked, near.around) }) {
+            if held.plans.all({ plan => !held.takes_from(plan, near) }) {
                 // What the history gave up on the way answers from here.
                 let unheld = held.unheld_columns()
                 if !unheld.tables.is_empty() { news.near.push(near_of(on, unheld)) }
@@ -697,7 +736,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
             let (next, soonest): (Option<u64>, u64) = (.None, std.u64.MAX)
             for at in 0..held.plans.len() {
                 let own_near = map.hour.PieceNear { around: held.plans[at].around_for(near.around), ..near }
-                if !held.plans[at].wants(own_near.asked, own_near.around) { continue }
+                if !held.takes_from(held.plans[at], own_near) { continue }
                 let comes = if held.plans.len() > 1 { held.plans[at].comes_near(held.history, first, own_near) } else { 0 }
                 if next is .None || comes < soonest {
                     soonest = comes
@@ -1012,13 +1051,13 @@ priv fn Held.unheld_columns(held: Held) -> map.hour.Wanted {
 /// Takes in what was read: under 0.1 ms, no file and no copy. None when it no longer fits, because something else was taken in meanwhile: then
 /// read the step again, which `next` still names. Behind it every view shows its hour anew by itself.
 pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
-    let HeldNews { step, opened, followed, ahead, plans, pieces, is_filled, is_put_off, unread, rewritten, near, played_from, marks, straits, raids, refused } = move news
+    let HeldNews { step, opened, followed, ahead, plans, pieces, is_filled, is_put_off, was_left, unread, rewritten, near, played_from, marks, straits, raids, refused } = move news
     held.is_put_off = is_put_off
     held.unread = unread.clone()
     held.rewritten = rewritten
     held.taken += 1
     held.begun_at.store(0, .Release)
-    if unread is .Some(_) { return .Some(HeldBefore { before: [] }) }
+    if unread is .Some(_) || was_left { return .Some(HeldBefore { before: [] }) }
     if is_put_off {
         let gone = HeldBefore { before: [] }
         for own in move opened { gone.eras.append_move(held.history.take_open(own, .Some(unpacked(held.shown_hour.load(.Acquire))))) }
