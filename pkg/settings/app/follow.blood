@@ -95,6 +95,7 @@ priv fn App.follow_shown(mut app: App, before: Option<settings.details.Shown>, m
         cut_back = app.playback.extent() is .Some(previous) && hours.last < previous.last && own.position >= hours.last.to_f64() && (own.position < previous.last.to_f64() || app.playback is .Scrubbing(_))
         if (try app.playback.step(.Extend { branch, extent: hours })).is_ok() {
             if cut_back && app.playback.sample() is .Some(next) { app.looked_back = .Some((next.generation, next.hour())) }
+            if resumed is .Some(hour) { let _ = try app.playback.step(.Seek(hour)) }
             return
         }
     }

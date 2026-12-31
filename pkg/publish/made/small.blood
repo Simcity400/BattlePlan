@@ -29,6 +29,8 @@ pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: 
     /// The country of all but the first player, if not his. And the number in the first one's name, from which the others' go on.
     pub others_in: Option<u32> = .None
     pub named_from: u32 = 0
+    /// So many countries a mod has put before all others: their numbers and slots are higher by that, and their tags are the same.
+    pub shifted: u32 = 0
 }
 
 /// The first hour reads both. LexicalTokens is read once more against its rule, 30 hours later, and PreferredTactics is left out on its second day.
@@ -65,7 +67,7 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     for id in 0..stretch.players {
         let player: record.tables.domains.world.PlayerRow = record.rows.blank_row(uint.U128.from_u32(id))?
         player.name = std.bytes.of_str("player ${stretch.named_from + id}")
-        if stretch.country is .Some(country) && !stretch.looks_on { player.country = if id == 0 { country } else { stretch.others_in ?? country } }
+        if stretch.country is .Some(country) && !stretch.looks_on { player.country = stretch.shifted + (if id == 0 { country } else { stretch.others_in ?? country }) }
         players.push(player)
     }
     let provinces: Vec<record.tables.domains.world.ProvinceRow> = []
@@ -83,9 +85,14 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     for table in [record.tables.Table.Clock, record.tables.Table.Campaign, record.tables.Table.Players, record.tables.Table.Provinces] { given.metrics.table_ns[place_of(table)] = 5 }
     if stretch.country is .Some(country) {
         let player: record.tables.domains.presentation.LocalPlayerRow = record.rows.blank_row(uint.U128.ZERO)?
-        if stretch.looks_on { player.observer_country = country } else { player.country = country }
-        let link: record.tables.domains.world.CountryLinkRow = record.rows.blank_row(uint.U128.from_u32(country))?
-        link.canonical_slot = country
+        let number = country + stretch.shifted
+        if stretch.looks_on { player.observer_country = number } else { player.country = number }
+        let link: record.tables.domains.world.CountryLinkRow = record.rows.blank_row(uint.U128.from_u32(number))?
+        link.canonical_slot = number
+        let own: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u32(number))?
+        own.canonical_slot = number
+        own.tag = std.bytes.of_str("C$country")
+        given.tables[place_of(.Countries)] = .Whole(.Countries([own]))
         given.tables[place_of(.LocalPlayer)] = .Whole(.LocalPlayer([player]))
         given.tables[place_of(.CountryLinks)] = .Whole(.CountryLinks([link]))
     }

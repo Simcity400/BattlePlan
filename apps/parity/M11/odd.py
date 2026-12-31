@@ -95,8 +95,8 @@ def main():
                 of_block[path.suffix, block].add((key, text[start:end]))
     seen = {key: sorted(values) for key, values in seen.items()}
     of_block = {key: sorted(values) for key, values in of_block.items()}
-    mod = out / "files"
     out = own_folder.emptied(sys.argv[3], __file__)
+    mod = out / "files"
     changes = 0
     for path, text in texts.items():
         edits = []

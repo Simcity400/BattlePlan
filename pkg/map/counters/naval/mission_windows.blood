@@ -580,9 +580,11 @@ priv fn grid_count(told: Result<map.gui.files.Span, str>, offer: AreaOffer) -> u
 fn MissionWindows.draw(mut windows: MissionWindows, ask: NavyAsk, mut navy: NavyKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
     if windows.is_undecided { return }
     let .Some(all) = ask.made.naval_missions else { return }
-    for at in 0..windows.view_.drawn.len() {
-        let own = windows.view_.drawn[at]
-        windows.draw_area(own, at.to_u32(), all, ask, mut navy, tick, mut batch, mut canvas)
+    let offers: [AreaOffer] = windows.offers.view_of()
+    windows.view_.far_to_near({ area => if offer_of(offers, area) is .Some(offer) && offer.place is .Some(middle) { ask.now.depth(middle.place) } else { 0.0f32 } })
+    for next in 0..windows.view_.drawn.len() {
+        let own = windows.view_.ranked_at(next)
+        windows.draw_area(own, next.to_u32(), all, ask, mut navy, tick, mut batch, mut canvas)
     }
     batch.at_anchor(.None)
 }

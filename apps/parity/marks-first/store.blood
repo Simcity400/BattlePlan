@@ -7,7 +7,8 @@ fn store(bench: Bench, known: Known) needs { All } fails { Broken } {
     let last = if bench.args.len() > 7 { std.num.min(stretch.last, first.saturating_add(number_of(bench.args[7]).to_i32() - 1)) } else { stretch.last }
     let moves = known.moves()?
     let rules_of_raids = known.world.raids() catch { map.hour.Withheld { why } => fail Broken { why } }
-    let countries = every_country(bench, last)
+    // As in the app, where one country is asked, or as the recorder does it.
+    let countries = if bench.args.contains("mine") { player_at(bench) } else { every_country(bench, last) }
     say("hours $first to $last of run $run, ${countries.len()} countries")
     let begun = std.perf.now_ns()
     let straits = map.reads.moves.StraitVerdicts.of(moves, countries)
@@ -34,6 +35,32 @@ fn store(bench: Bench, known: Known) needs { All } fails { Broken } {
     let again = map.raids.RaidMemory.of_bytes(kept, run, first, last, rules_of_raids) catch { refused => fail Broken { why: refused.text() } }
     let (tracks, differs) = raids.compared(again)
     say("raids read back: $tracks tracks, ${differs ?? "none differs"}")
+    // An hour that is worked out by itself goes on from no other: the walk has to say the same there.
+    let (alone, off): (u64, u64) = (0, 0)
+    // Every other one is an hour at which something else is said, for of those there are few.
+    let turns = raids.turns(run)
+    for i in 0..200i32 {
+        let hour = if i % 2 == 0 || turns.is_empty() { first + ((i.to_i64() * 7_919) % (last.to_i64() - first.to_i64() + 1)).to_i32() } else { turns[(i.to_u64() * 7_919) % turns.len()] }
+        let one = map.raids.RaidMemory.nothing()
+        one.follow(map.raids.RaidGap { run, first: hour, last: hour }, on, record.hour.Kept.nothing(), known.world, known.facts, { => true }) catch { map.hour.Withheld { why } => fail Broken { why } }
+        alone += 1
+        if raids.compared_at(one, record.file.RunHour { run, hour }) is .Some(what) {
+            off += 1
+            if off < 4 { say("hour $hour by itself: $what") }
+        }
+    }
+    say("raids by themselves: $alone hours, $off differ")
+    // In pieces, as the app does it: each begins anew at another hour, and what it reads first is something else.
+    for hours in [96i32, 480] {
+        let own = map.raids.RaidMemory.nothing()
+        let from = first
+        while from <= last {
+            own.follow(map.raids.RaidGap { run, first: from, last: std.num.min(last, from + hours - 1) }, on, record.hour.Kept.nothing(), known.world, known.facts, { => true }) catch { map.hour.Withheld { why } => fail Broken { why } }
+            from += hours
+        }
+        let (_, other) = raids.compared(own)
+        say("raids in pieces of $hours: ${other ?? "none differs"}")
+    }
     if last != stretch.last { return }
     // The same side by side over pieces of the run: it has to say what the walk says.
     let digest: [u8; 32] = [1u8; 32]

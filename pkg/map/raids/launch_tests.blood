@@ -83,3 +83,15 @@ test "rows are in hand for the hours in which nothing of them changes" {
     assert sources.has(.NavalBases, 10) && sources.has(.NavalBases, 19) && !sources.has(.NavalBases, 20)
     assert !sources.has(.RaidPathDistances, 10) && sources.has(.RaidPathDistances, 30) && !sources.has(.Ships, 30)
 }
+test "a table of which more columns are wanted is read again, also where none of the cells that counted has changed" {
+    // The first unit under way asks for the continent of each state, by which it gets its model.
+    let sources = Sources { list: [] }
+    sources.reads(.States, "controller")
+    let at = sources.list.len() - 1
+    sources.list[at].held = record.hour.Held { from: 10, until: 20 }
+    sources.list[at].does = true
+    sources.reads(.States, "controller")
+    assert sources.list[at].does && sources.has(.States, 15)
+    sources.reads(.States, "continent")
+    assert !sources.list[at].does && !sources.has(.States, 15)
+}

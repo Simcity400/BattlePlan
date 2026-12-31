@@ -5,7 +5,7 @@ const GERMANY: u32 = 7
 const ITALY: u32 = 9
 /// What one file holds: starts of the game, each with its number, the hour it begins at, and how many hours it plays. `faster_from`: from this hour on more happened in the game than in
 /// the others', so its counters stand higher.
-priv struct Filed { name: str, starts: Vec<(u64, i32, i32)>, name_of_campaign: str = publish.made.CAMPAIGN, country: Option<u32> = .Some(GERMANY), units: Option<i32> = .Some(0), mod_version: u8 = 1, faster_from: Option<i32> = .None, players: u32 = 1, looks_on: bool = false, others_in: Option<u32> = .None, named_from: u32 = 0 }
+priv struct Filed { name: str, starts: Vec<(u64, i32, i32)>, name_of_campaign: str = publish.made.CAMPAIGN, country: Option<u32> = .Some(GERMANY), units: Option<i32> = .Some(0), mod_version: u8 = 1, faster_from: Option<i32> = .None, players: u32 = 1, looks_on: bool = false, others_in: Option<u32> = .None, named_from: u32 = 0, shifted: u32 = 0 }
 
 priv fn session_of(id: u64, mod_version: u8) -> record.records.Session {
     let own = publish.made.a_session(id)
@@ -20,7 +20,7 @@ priv fn told_of(folder: str, files: [Filed]) -> str needs { publish.Outside } fa
         let path = game.text.join_path(folder, "${file.name}.battleplan")
         for at in 0..file.starts.len() {
             let (id, begins, count) = file.starts[at]
-            let stretch = publish.made.Stretch { branch: at + 1, first: publish.made.FIRST + begins, count, load: if begins == 0 { 0 } else { id.to_i64() }, players: file.players, looks_on: file.looks_on, others_in: file.others_in, named_from: file.named_from, country: file.country, units: file.units }
+            let stretch = publish.made.Stretch { branch: at + 1, first: publish.made.FIRST + begins, count, load: if begins == 0 { 0 } else { id.to_i64() }, players: file.players, looks_on: file.looks_on, others_in: file.others_in, named_from: file.named_from, shifted: file.shifted, country: file.country, units: file.units }
             let played: Vec<publish.made.Stretch> = [stretch]
             if file.faster_from is .Some(hour) {
                 played = [publish.made.Stretch { count: hour - begins, ..stretch }, publish.made.Stretch { first: publish.made.FIRST + hour, count: begins + count - hour, goes_on: true, units: .Some(9_000), began: .Some(stretch.first), ..stretch }]
@@ -150,6 +150,15 @@ test "two people who swapped their countries are not taken for one player, and o
         check_files([before.clone(), after.clone()], "a in b, b in b")?
         check_files([before.clone(), Filed { named_from: 1, ..after.clone() }], "a, b")?
         check_files([before, Filed { named_from: 5, ..after }], "a in b, b in b")?
+    }
+}
+test "a mod that puts a country before the player's leaves him who he is, and makes nobody else of another one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], mod_version: 2, shifted: 1 }], "a in b, b in b")?
+        // Somebody else, whose country has the number now that the first one's had.
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], mod_version: 2, country: .Some(GERMANY - 1), shifted: 1 }], "a, b")?
+        // With the same content the number says it: two countries can have one tag.
+        check_files([first_years(), Filed { name: "b", starts: [(200, 59, 20)], shifted: 1 }], "a, b")?
     }
 }
 test "a file says which hours nobody recorded" {

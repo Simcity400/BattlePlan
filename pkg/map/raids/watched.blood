@@ -1,0 +1,102 @@
+/// At which hours of a run the cells change that raids hang on. Most tables that a raid looks at change nearly every hour somewhere, and nearly never in the row that it looks at.
+namespace map.raids
+
+/// Which cells of a table count. None: those of all rows.
+@derive(Copy, Eq, Hash)
+struct Looked { table: record.tables.Table, mask: u64, key: Option<record.file.Key> }
+/// The hours behind the first one of the walk at which one of the cells changes, rising. None: the changes don't tell it, so the table is asked for its own hours.
+priv struct Counted { looked: Looked, hours: Option<Vec<i32>> }
+/// `first` and `last`: the hours of the walk.
+struct Watched { run: u32, first: i32, last: i32, priv counted: Vec<Counted>, priv places: Map<Looked, u64>, priv keys: Vec<(record.tables.Table, Vec<record.file.Key>)> }
+
+fn Watched.of(run: u32, first: i32, last: i32) -> Watched { Watched { run, first, last, counted: [], places: Map.new(), keys: [] } }
+
+/// The columns of a raid's row by which it looks otherwise: how long it has been prepared goes up each hour, and only its card shows that and the risk.
+priv const RAID_COLUMNS: str = "parent_slot ordinal phase outcome source.kind source.kind_present source.province source.ship_reference_type source.ship_reference_id source.country source.building_type source.building_location source.building_country show_for unit air_wing travelled end_hour completion_country completion_recorded"
+fn columns_of(table: record.tables.Table, columns: str) -> u64 { record.derive.mask_of(record.derive.Reads { table, columns: columns.clone() }) }
+fn in_raids() -> Looked { Looked { table: .Raids, mask: columns_of(.Raids, RAID_COLUMNS), key: .None } }
+
+/// Makes sure that the changes of all of these are known, and tells their places.
+fn Watched.know(mut own: Watched, on: record.file.Recording, kept: record.hour.Kept, looked: [Looked]) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks } {
+    let fresh: Vec<Looked> = []
+    for one in looked { if own.places.get_cloned(one) is .None && !fresh.contains(one) { fresh.push(one) } }
+    // One read for the rows of each table.
+    let done: u64 = 0
+    while done < fresh.len() {
+        let (table, mask, is_all) = (fresh[done].table, fresh[done].mask, fresh[done].key is .None)
+        let group = [one for one in fresh if one.table == table && one.mask == mask && (one.key is .None) == is_all]
+        if own.places.get_cloned(fresh[done]) is .None { own.read(on, kept, table, mask, group, is_all) }
+        done += 1
+    }
+    [own.places.get_cloned(one) ?? 0 for one in looked]
+}
+priv fn Watched.add(mut own: Watched, looked: Looked, move hours: Option<Vec<i32>>) {
+    own.places.insert(looked, own.counted.len())
+    own.counted.push(Counted { looked, hours: move hours })
+}
+priv fn Watched.read(mut own: Watched, on: record.file.Recording, kept: record.hour.Kept, table: record.tables.Table, mask: u64, group: [Looked], is_all: bool) needs { record.file.Reading, std.tasks.Tasks } {
+    let wish = record.derive.Wanted { table, mask }.wish()
+    // For each row that is read its place in `group`.
+    let places: Vec<(u32, u64)> = []
+    if !is_all {
+        let at = own.keys.find_index({ held => held.0 == table }) ?? own.keys.len()
+        if at == own.keys.len() {
+            let keys: Vec<record.file.Key> = []
+            if on.run(own.run) is .Some(run) && run.directory.table(.Recorded(table.id())) is .Some(directory) {
+                let .Ok(read) = move (try on.keys_of(kept, directory)) else {
+                    for one in group { own.add(one, .None) }
+                    return
+                }
+                keys = read
+            }
+            own.keys.push((table, move keys))
+        }
+        for row in 0..own.keys[at].1.len() { if group.find_index({ one => one.key == .Some(own.keys[at].1[row]) }) is .Some(place) { places.push((row.to_u32(), place)) } }
+        wish.rows = .Rows([one.0 for one in places])
+    }
+    let hours: Vec<Vec<i32>> = [[] for _ in group]
+    let is_told = true
+    // Also without a row of its own: how the table stands counts for whoever looked for one.
+    {
+        let read = record.hour.steps(on, kept, [wish], own.run, own.first, own.last)
+        let steps: view record.hour.Steps = read[0]
+        is_told = steps.start.standing.has_values()
+        for standing in steps.standings { if standing.from > own.first { for list in mut hours { list.push(standing.from) } } }
+        for step in steps.alive.steps { hours[if is_all { 0 } else { places[step.place.to_u64()].1 }].push(step.hour) }
+        if steps.read is .Some(seen) { for step in seen.steps { hours[if is_all { 0 } else { places[step.place.to_u64()].1 }].push(step.hour) } }
+        for column in 0..steps.columns.len() {
+            for step in steps.columns[column].steps {
+                let place = if is_all { 0u64 } else { places[step.place.to_u64()].1 }
+                hours[place].push(step.hour)
+                // A war goes on until the hour that its row names.
+                if table == .WarRelations { hours[place].push(step.number.to_i32()) }
+            }
+            if table == .WarRelations && column < steps.start.columns.len() { for number in steps.start.columns[column].numbers { hours[0].push(number.to_i32()) } }
+        }
+    }
+    let next: u64 = 0
+    for list in move hours {
+        let all = [hour for hour in list if hour > own.first]
+        all.sort()
+        all.dedup()
+        own.add(group[next], if is_told { .Some(move all) } else { .None })
+        next += 1
+    }
+}
+/// The first hour behind `now` at which one of the cells at this place changes. None: nobody can tell.
+fn Watched.next(own: Watched, place: u64, now: i32) -> Option<i32> {
+    let .Some(hours) = own.counted[place].hours else { return .None }
+    let at = hours.view_of().partition_point({ hour => hour <= now })
+    .Some(if at < hours.len() { hours[at] } else { std.i32.MAX })
+}
+/// Until when a table stands as far as the cells at these places go. None: it isn't among them, or nobody can tell, so all of it counts.
+fn Watched.until(own: Watched, places: [u64], table: record.tables.Table, now: i32) -> Option<i32> {
+    let until: Option<i32> = .None
+    for place in places {
+        if own.counted[place].looked.table != table { continue }
+        until = .Some(std.num.min(until ?? std.i32.MAX, own.next(place, now)?))
+    }
+    until
+}
+/// Whether none of these cells of the table changes behind the one hour up to the other. False when not all are known, and for a table that isn't among them.
+fn Watched.stands(own: Watched, places: [u64], table: record.tables.Table, since: i32, now: i32) -> bool { if own.until(places, table, since) is .Some(until) { now < until } else { false } }

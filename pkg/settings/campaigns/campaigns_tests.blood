@@ -67,7 +67,7 @@ test "an edit says whether it changed anything" {
     let red = Rgb { r: 9, g: 0, b: 0 }
     let edits: Vec<NoteEdit> = [
         pin("C:/a", true), .Faction(id.clone(), "f", Faction { colour: .Some(red), name: .None }), .CountryColour(id.clone(), "GER", .Some([1, 2, 3])), .Join(id.clone(), "s", .Some("p")), .Aircraft(id.clone(), .Some("x")),
-        .Branch(id.clone(), .Some(2)), .Place(id.clone(), .Some(Place { hour: 4, header: .None })), .Last(.Some(Last { path: settings.paths.Path.of("C:/a"), recording: id.clone(), location: .Map })), .Shared("f", .Some(red)), called("Mine"),
+        .Branch(id.clone(), "o", 2), .Place(id.clone(), .Some(Place { hour: 4, header: .None })), .Last(.Some(Last { path: settings.paths.Path.of("C:/a"), recording: id.clone(), location: .Map })), .Shared("f", .Some(red)), called("Mine"),
     ]
     let notes = CampaignNotes.new()
     for edit in edits { assert notes.edit(edit) && !notes.edit(edit) }
