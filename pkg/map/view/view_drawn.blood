@@ -856,7 +856,9 @@ fn keys_ahead(key: ListKey, first: Option<ListKey>) -> Vec<ListKey> {
     out
 }
 priv fn grounds_ahead(ground: GroundKey) -> Vec<GroundKey> {
-    let still = GroundKey { lights_up: false, sea_bed: ground.looks_at_bed && ground.receives, cast: if ground.blurs { .Keep } else { .Nothing }, land: if ground.land == .Drawn { .Drawn } else { .Kept }, land_pieces: 0, ..ground }
+    // Only these three say that the two pictures of kept land are there: a view that was just opened, or got another size, has none before.
+    let land: LandStep = match ground.land { .Renewed | .Kept | .Mended => .Kept, .Rested => .Rested, .Drawn | .LookedUp => .Drawn }
+    let still = GroundKey { lights_up: false, sea_bed: ground.looks_at_bed && ground.receives, cast: if ground.blurs { .Keep } else { .Nothing }, land, land_pieces: 0, colour_pieces: 0, shades_rest: false, lies_over: 0, ..ground }
     let stepped = GroundKey { sea_bed: ground.looks_at_bed, cast: if ground.blurs { .Draw } else { .Nothing }, ..still }
     if stepped == still { [still] } else { [still, stepped] }
 }
