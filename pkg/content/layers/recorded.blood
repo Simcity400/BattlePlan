@@ -286,6 +286,8 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let dlc_at: u64 = 0
     // Where each layer lies is found one after the other; what a first opening then has to look through goes side by side.
     let places: Vec<Result<(LayerSource, Option<str>), content.Refused>> = []
+    // Of those, the mods that are gone and read from our own copy.
+    let from_kept: Vec<(u64, FileStamp)> = []
     for at in 0..wanted.len() {
         let one: view Wanted = wanted[at]
         let is_absent = identity.loaded.absent.names(new_layer(one.role, one.id.clone(), .Folder(nowhere.clone())))
@@ -308,7 +310,18 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
                 .Err(refused) => places.push(.Err(refused.clone()))
             }
         } else {
-            places.push(try installed_source(one, game_dir, descriptors, mods, claimed, mut seen, mut shelf, stop))
+            let found = try installed_source(one, game_dir, descriptors, mods, claimed, mut seen, mut shelf, stop)
+            if one.role == .Mod && install_backed && found is .Err(_) {
+                match (try kept_mod_of([options.cache_dir.clone(), options.recorder_dir.clone()], one.recorded.hash)) {
+                    .Ok(.Some(copy)) => {
+                        found = .Ok((.Archive(copy.path), .None))
+                        from_kept.push((places.len(), copy.stamp))
+                    }
+                    .Ok(.None) => ()
+                    .Err(refused) => found = .Err(refused)
+                }
+            }
+            places.push(found)
         }
     }
     if stop is .Some(asked) { asked.check()? }
@@ -321,6 +334,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let unshown: Vec<str> = []
     let absent: Vec<str> = []
     let missing_dlc: Vec<MissingDlc> = []
+    let own_copies: Vec<str> = []
     let turn: u64 = 0
     for one in wanted {
         let place: view Result<(LayerSource, Option<str>), content.Refused> = places[turn]
@@ -333,6 +347,8 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
         layer.withheld = one.withheld.clone()
         layer.pack_at = one.at
         layer.recorded = .Some(one.recorded.clone())
+        let looked_at = from_kept.find_index({ own => own.0 == turn - 1 })
+        layer.is_kept = looked_at is .Some(_)
         if identity.loaded.absent.names(layer) {
             absent.push("${told_name(one, identity)} was not loaded by the game, so its files are left out, as the game left them out")
             continue
@@ -348,6 +364,8 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
                     if failure.cause == .Stopped { fail failure.clone() }
                     problem = .Some(failure.why.clone())
                     is_gone = failure.cause == .NotFound
+                } else if looked_at is .Some(at) && layer.inventory.stamp != .Some(from_kept[at].1) {
+                    problem = .Some("its kept copy changed while it was looked at")
                 } else if install_backed && one.role == .Vanilla && layer.inventory.covers == 0 {
                     problem = .Some("the game folder contains no game data")
                 } else {
@@ -362,6 +380,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
                 is_gone = refused.why == NOT_INSTALLED
             }
         }
+        if layer.is_kept && problem is .None { own_copies.push(told_name(one, identity)) }
         // One that the recording itself knows to hold more than looks goes on being asked for its facts.
         if problem is .Some(reason) && one.role == .Dlc && game_dir != "" && !(kept is .Some(held) && one.at is .Some(at) && carried_files(held, at).any({ own => !is_look(content.parser.lower(own.path)) })) {
             missing_dlc.push(MissingDlc { id: one.id.clone(), name: one.dlc_name.clone(), why: if is_gone { .None } else { .Some(reason.clone()) } })
@@ -392,6 +411,8 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let gone = [own.name.clone() ?? own.id.clone() for own in missing_dlc if own.why is .None]
     if !gone.is_empty() { lines.push("Not installed here: ${std.text.join(gone, ", ")}. What only they have is shown as the game shows it without them.") }
     for own in missing_dlc { if own.why is .Some(reason) { lines.push("${own.name.clone() ?? own.id.clone()} can't be read just now ($reason). What only it has is shown as the game shows it without it.") } }
+
+    if !own_copies.is_empty() { lines.push("Not installed here: ${std.text.join(own_copies, ", ")}. The map, names and definitions come from the copy that was kept while it was installed, and its pictures are missing.") }
 
     let changed: Vec<ChangedLayer> = []
     let uncompared = false
@@ -602,6 +623,11 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
         let descriptor = layers[index].read_descriptor(mut seen)
         let digested = try digest_layer(mut layers[index], mut book, mut seen, stop)
         going_on(stop)?
+        // It was the recording's when it was packed and is what was packed (`kept_mod_of`), and lacks the pictures that the digest counts.
+        if layers[index].is_kept && digested is .Ok(_) {
+            layers[index].installed_hash = if layers[index].recorded is .Some(own) { .Some(own.hash) } else { .None }
+            continue
+        }
         match digested {
             .Ok(digest) => match layers[index].role {
                 .Vanilla => home = .Some(index)
@@ -718,7 +744,7 @@ priv fn Mount.check_matching(mount: Mount, stop: Stop, changed: (Layer) -> bool)
     let checks: Vec<ModCheck> = []
     let .Some(own) = mount.recording else { return checks }
     for layer in mount.layers {
-        if layer.role != .Mod || layer.facts != .Installed || layer.art_unmounted is .Some(_) || !changed(layer) { continue }
+        if layer.role != .Mod || layer.facts != .Installed || layer.is_kept || layer.art_unmounted is .Some(_) || !changed(layer) { continue }
         let path = layer.path()
         for one in own.identity.mods {
             if !same_mod_id(one.id, layer.id) { continue }

@@ -147,6 +147,8 @@ struct Asked {
     diagnostics_shown: bool = false
     diagnostics_visit: u64 = 0
     cache: Option<CacheMeasure> = .None
+    are_kept_mods_asked: bool = false
+    kept_mods: Option<content.layers.KeptMods> = .None
 }
 
 /// Before anybody has looked the map is as the game is made.

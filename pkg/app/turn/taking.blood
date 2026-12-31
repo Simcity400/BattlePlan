@@ -84,6 +84,7 @@ priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEve
             a.asked.encoders_of = .Some(backend)
             a.asked.encoders = [found]
         }
+        .KeptMods(found) => a.asked.kept_mods = .Some(found)
         .CacheSize { visit, result } => if visit == a.asked.diagnostics_visit {
             a.asked.cache = .Some(match result {
                 .Ok((bytes, unreadable)) => .Measured { bytes, unreadable, visit }

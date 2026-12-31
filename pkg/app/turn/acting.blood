@@ -323,6 +323,7 @@ fn App.grant(mut a: App, move wish: app.bars.Wish) needs { Drawing } {
         }
         .PickEncoder => a.pick(window.dialog.Pick { what: .File, title: app.pages.FFMPEG_PATH }, .Encoder)
         .DetectFolders => Errands.send(.Detect)
+        .ClearKeptMods => Errands.send(.KeptMods { places: a.resolving(), clears: true })
         .ForgetImage(name) => a.forget_image(name)
         .RefreshMods => a.ask_mods()
         .PickMod(pick) => a.pick(window.dialog.Pick { what: .Folder, title: if pick.replacing.is_none() && pick.recorded.is_none() { "Add Folder" } else { "Choose Folder" } }, .Mod(pick.clone()))
