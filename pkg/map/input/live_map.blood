@@ -29,6 +29,8 @@ pub linear struct LiveMap {
     last_shown: Option<Shown> = .None
     click: u64 = 0
     clicked: Option<HeldClick> = .None
+    /// The seas wait for the files to be compared, and a mod is reason enough to do it before anybody points at something.
+    wants_proof: bool = false
     details: Vec<map.raids.RaidDetails> = []
     needs_raid_list: bool = false
     card: CardHeld = CardHeld {}

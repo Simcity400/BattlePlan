@@ -187,9 +187,9 @@ pub fn SnowShown.take(mut shown: SnowShown, hour: SnowHour, jumps: bool) {
     shown.unknown_due = true
 }
 
-/// The snow of the hour is still to come. The land lies bare until then, and what comes isn't the next weather: it shows at once.
-pub fn SnowShown.lacks(mut shown: SnowShown) {
-    if shown.is_bare { return }
+/// The snow of the hour is still to come. While time goes on (`goes_on`) what is shown stays. Else the land lies bare until then, and what comes isn't the next weather: it shows at once.
+pub fn SnowShown.lacks(mut shown: SnowShown, goes_on: bool) {
+    if shown.is_bare || goes_on && !shown.is_empty { return }
     shown.take(SnowHour {}, true)
     shown.is_bare = true
 }

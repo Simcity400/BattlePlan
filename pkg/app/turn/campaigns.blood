@@ -796,7 +796,7 @@ priv fn App.follow_scripts(mut a: App, at: u64, shown: [facts.all.Dataset]) {
     a.own.held[at].has_asked_scripts = true
     a.own.held[at].ask(.NeedsScripts)
 }
-/// Tells the keeper once that installed-file comparison is needed: for any dashboard page, detail window, simulator, film, map tooltip/window or map diagnostics. Opening on the map alone never hashes game files.
+/// Tells the keeper once that installed-file comparison is needed: for any dashboard page, detail window, simulator, film, map tooltip/window, map diagnostics, or a mod on the map. Opening on the map alone never hashes the files of a campaign without mods.
 fn App.follow_compare(mut a: App, at: u64, shown: [facts.all.Dataset], for_report: bool = false) {
     if a.own.held[at].has_asked_compare || a.own.held[at].reached.is_empty() { return }
     let is_shown_campaign = a.state.campaigns().shown_role() == .Some(a.own.held[at].role)

@@ -50,6 +50,12 @@ test "a sea whose numbers cannot be read is withheld, and land is not" {
     let why = "NavalSupremacy acquisition provenance is unrecorded"
     assert dominance.refused == ["region 20 (REGION_20): $why", "region 30 (REGION_30): $why"]
     assert dominance.warning() == .Some("Naval dominance FX withheld for 2 strategic regions: region 20 (REGION_20): $why; region 30 (REGION_30): $why")
+    // Where the files' own rules are unknown one line stands for all of them, and nothing is coloured.
+    let unknown = made_seas(.Ok(60_000))
+    unknown.are_unknown = true
+    dominance.read(hour, viewer, unknown)?
+    assert dominance.refused.is_empty() && dominance.warning() is .Some(line) && line.starts_with("The seas show no holder: a mod or the game has changed since the recording")
+    assert dominance.attributes.len() == 3 && dominance.attributes.all({ own => own.control == 0 && own.contested == 0 })
     let seas = made_seas(.Ok(60_000))
     seas.rules[1].name = ""
     dominance.read(hour, viewer, seas)?

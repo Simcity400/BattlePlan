@@ -326,6 +326,7 @@ priv fn LayerGiven.ask(given: LayerGiven, choice: Choice) {
         .Overlay => { let _ = given.overlay() }
         .PlayerCounters => { let _ = given.player_counters() }
         .Selected => { let _ = given.selected() }
+        .Unproven => { let _ = given.is_unproven() }
     }
 }
 
@@ -646,9 +647,9 @@ test "another option builds the layers that asked for it, and no others" {
         defer on.close()
         on.hold_epochs()
         // A layer for each part of the options, one that asks for none, and one that asks for two.
-        let asking = [Layer.Viewer, .Snow, .Rails, .Strikes, .Weather, .Sounds, .Names, .ResourceIcons, .OccupationMarks]
+        let asking = [Layer.Viewer, .Snow, .Rails, .Strikes, .Weather, .Sounds, .Names, .ResourceIcons, .OccupationMarks, .Naval]
         let (alone, both) = (Layer.Radar, Layer.Convoys)
-        let every: Vec<(Layer, map.hour.Wanted)> = [(layer, named([])) for layer in [asking[0], alone, .Weather, .Snow, .Sounds, .Strikes, both, .ResourceIcons, .OccupationMarks, .Rails, .Names]]
+        let every: Vec<(Layer, map.hour.Wanted)> = [(layer, named([])) for layer in [asking[0], alone, .Weather, .Snow, .Sounds, .Strikes, both, .ResourceIcons, .OccupationMarks, .Rails, .Names, .Naval]]
         let bench = Bench.new(on, set_of(every))
         let made = Pretended.new()
         for at in 0..asking.len() { made.choices.push((asking[at], std.arena.Ordinal.of(at))) }
@@ -669,6 +670,7 @@ test "another option builds the layers that asked for it, and no others" {
                     .Overlay => { bench.options.overlay.labels = !bench.options.overlay.labels }
                     .PlayerCounters => { bench.options.player_counters = !bench.options.player_counters }
                     .Selected => { bench.options.selected = .Some(17) }
+                    .Unproven => { bench.options.is_unproven = !bench.options.is_unproven }
                 }
             } else { bench.options.report = !bench.options.report }
             for _ in 0..2 { let _ = bench.turn(on, 1_200, mut made) }

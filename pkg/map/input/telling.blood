@@ -232,9 +232,9 @@ fn add_selection_steps(selection: map.reads.combat.Selection, mut steps: Vec<map
     }
     add_steps(wanted, mut steps)
 }
-/// Whether tooltips, map windows or map diagnostics need the installed files compared with the recording.
+/// Whether tooltips, map windows, map diagnostics or the seas of a campaign with a mod need the installed files compared with the recording.
 pub fn LiveMap.wants_compare(own: LiveMap) -> bool {
-    own.ear.at is .Some(_) || !own.card.wanted.is_empty() || !own.card.asked.is_empty() || own.clicked is .Some(_) || own.over[0].any_open() || own.limits.is_wanted
+    own.ear.at is .Some(_) || !own.card.wanted.is_empty() || !own.card.asked.is_empty() || own.clicked is .Some(_) || own.over[0].any_open() || own.limits.is_wanted || own.wants_proof
 }
 /// A part that could not be read has come as well.
 fn has_come(parts: map.world.Parts, first: [map.world.Step], without_passes: [map.world.Step]) -> bool { parts.awaits(first).is_empty() && !std.slice.any(without_passes, { step => std.slice.any(first, { own => own == step }) }) }
