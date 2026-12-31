@@ -863,6 +863,75 @@ fastest:
                 with contextlib.redirect_stderr(io.StringIO()) as why:
                     self.assertEqual(blood.wide_instructions(dll), expected, why.getvalue())
 
+    @unittest.skipUnless(all(blood.llvm(tool) for tool in ("clang", "lld-link", "llvm-objdump")), "link a Windows DLL")
+    def test_a_switch_table_that_reads_like_a_call_past_the_door_passes_and_a_true_call_does_not(self):
+        source = """
+.data
+choice: .long -1
+.text
+select:
+    callq probe
+    movl %eax, choice(%rip)
+    retq
+probe:
+    cpuid
+    xgetbv
+    cpuid
+    retq
+.p2align 8
+.seh_proc switch
+switch:
+.seh_endprologue
+    .fill 0xfd0, 1, 0x90
+    .byte 0x48, 0x81, 0xf8, 2, 0, 0, 0
+    ja last
+    leaq table(%rip), %rcx
+    movzwl (%rcx,%rax,2), %eax
+    subq %rax, %rcx
+    jmpq *%rcx
+last:
+    retq
+.p2align 4, 0xcc
+table:
+    .fill 6, 1, 0
+.seh_endproc
+.p2align 4, 0xcc
+behind:
+    .fill 8, 1, 0x90
+    retq
+.section wide,"xr"
+.globl door
+door:
+    cmpl $1, choice(%rip)
+    je faster
+    jg fastest
+    jmp behind
+faster:
+    vzeroupper
+    retq
+fastest:
+    vpxorq %zmm0, %zmm0, %zmm0
+    retq
+"""
+        asm, obj, dll = (self.folder / f"switch.{ext}" for ext in ("s", "obj", "dll"))
+        table = 0xff0
+        for name, code, places, expected in (("a table", source, [table], []), ("a table without a bound", source.replace("ja last", "jb last"), [table], [table]),
+                                             ("a table that is added", source.replace("subq %rax", "addq %rax"), [table], [table]),
+                                             ("a call before it", source, [table, 0x100], [0x100]), ("a call right behind it", source, [table, table + 16], [table + 16])):
+            with self.subTest(name):
+                self.write(asm, code)
+                subprocess.run([blood.llvm("clang"), "--target=x86_64-pc-windows-msvc", "-c", asm, "-o", obj], check=True)
+                subprocess.run([blood.llvm("lld-link"), "/dll", "/noentry", f"/out:{dll}", "/export:door", obj], check=True)
+                data = bytearray(dll.read_bytes())
+                [(text, body)], [(switch, _)], _ = blood.switch_tables.windows(data)
+                past, start = blood.wide_section(dll)[0] + 1, data.index(body) + switch - text
+                for place in places:
+                    call = b"\xe8" + (past - switch - place - 5).to_bytes(4, "little") + b"\x01"
+                    at = start + place
+                    data[at:at + 6] = call if place == table else call[:5] + b"\x90"
+                dll.write_bytes(data)
+                self.assertEqual([int(line.partition(":")[0], 16) - switch for line in blood.wide_code(dll)], expected)
+
     def test_only_the_whole_of_core_keep_wide_may_need_avx(self):
         keeps = [*(f"{number:x}:      \tvextractf128\t$0x1, %ymm{number}, {32 + 16 * number:#x}(%rsp)" for number in range(16)), "10:      \tvzeroupper",
                  *(f"{number:x}:      \tvinsertf128\t$0x1, {32 + 16 * number:#x}(%rsp), %ymm{number}, %ymm{number}" for number in range(16))]

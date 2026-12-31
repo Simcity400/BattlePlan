@@ -441,12 +441,12 @@ def wide_code(program, allowed=()):
                     previous.append(line)
     if listing.returncode:
         raise Refused(f"llvm-objdump could not read {program}")
-    wide = switch_tables.instructions(program, wide)
-    wrong = without(allowed, wide)
+    suspects = switch_tables.instructions(program, wide + others)
+    wrong = without(allowed, [line for line in suspects if WIDE.search(line.encode())])
     if end:
         choices = {word for target, word in stores if any(before < target <= read for before, read in probes)}
         wrong.extend(behind_the_door(start, end, inside, choices))
-        wrong.extend(from_outside(start, end, wide + others, Path(program).read_bytes()))
+        wrong.extend(from_outside(start, end, suspects, Path(program).read_bytes()))
         wrong.extend(wide_exports(program, start, end))
     return wrong
 
