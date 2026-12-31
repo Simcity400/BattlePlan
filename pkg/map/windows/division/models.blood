@@ -108,9 +108,17 @@ priv fn ModelList.gather<S: map.windows.equipment.DesignSource>(mut models: Mode
         let types = needed(given.hour, designer, around.template.locals_of, [group])?
         if types.is_empty() { continue }
         let nations: Vec<Nation> = []
+        // The game goes through all designs of the country once, sorted first by where the files define their kind (140c29b30).
+        let kinds: Vec<(u64, u32)> = []
         for kind in types {
             if kind.amount_raw <= 0 { continue }
-            let designs = designer.equipment_choices(given.hour.tables, around.template.locals_of, kind.archetype)?
+            let .Some(word) = map.windows.host.word_of(given.hour.now.tables.frame, kind.archetype) else { return .Err("Unknown equipment token ${kind.archetype}") }
+            let model = sheets.equipment_model(word) catch { content.Failure { why, .. } => return .Err(why) }
+            kinds.push((model.archetype_ordinal, kind.archetype))
+        }
+        kinds.sort_by { a, b => a.0.cmp(b.0) }
+        for (_, archetype) in kinds {
+            let designs = designer.equipment_choices(given.hour.tables, around.template.locals_of, archetype)?
             for id in designs {
                 if models.excluded.contains(id) { continue }
                 let design = design_of(given, around, sheets, unit.category, id)?
