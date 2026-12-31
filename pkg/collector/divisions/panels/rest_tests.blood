@@ -190,7 +190,7 @@ priv fn Beside.reads(mut beside: Beside, world: collector.divisions.World) -> bo
     fresh.works_out(beside.hour)
     beside.reader.each_picture() { mut picture => picture.settled() }
     beside.panels.each_picture() { mut picture => picture.settled() }
-    beside.panels.parts.len() == 1 && fresh.parts.len() == 1 && beside.panels.parts[0].says_as(fresh.parts[0]) && beside.tells_all()
+    beside.panels.parts.len() == 1 && fresh.parts.len() == 1 && beside.panels.parts[0].says_as(fresh.parts[0]) && beside.panels.shares_as(fresh) && beside.tells_all()
 }
 /// Tells the hour, and then once more with every row asked for: nothing may come of that. A row that was another one and wasn't asked for would come an hour late.
 priv fn Beside.tells_all(mut beside: Beside) -> bool {

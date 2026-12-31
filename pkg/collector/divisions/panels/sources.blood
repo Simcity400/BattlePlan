@@ -88,25 +88,29 @@ priv fn Uses.listed(uses: Uses) -> Vec<Asked> {
 }
 priv fn Design.asked(design: Design) -> Asked { Asked { kind: DESIGN, owner: design.handle, at: design.pointer, list: 0 } }
 
-/// What a job asks for in the name of its divisions, and what each of them goes by. Each list rises, and says whether it is another one than in the hour before.
-struct Wishes { asks: Vec<Asks>, priv uses: Uses, priv held: Uses, common: Vec<Asked>, is_common_new: bool, designs: Vec<Asked>, are_designs_new: bool }
-fn Wishes.new() -> Wishes { Wishes { asks: [], uses: Uses { all: Map.new() }, held: Uses { all: Map.new() }, common: [], is_common_new: true, designs: [], are_designs_new: true } }
+/// What a job asks for in the name of its divisions, and what each of them goes by. `changed`: what somebody goes by since this hour, by kind and owner, or nobody any more, or what is another object. `is_anew`: nobody can say, for all was counted from the beginning.
+struct Wishes { asks: Vec<Asks>, priv uses: Uses, priv held: Uses, changed: Vec<(u8, u64)>, is_anew: bool }
+fn Wishes.new() -> Wishes { Wishes { asks: [], uses: Uses { all: Map.new() }, held: Uses { all: Map.new() }, changed: [], is_anew: true } }
+/// All that its divisions share with others but the designs, and these. Each once, rising.
+fn Wishes.common(wishes: Wishes) -> Vec<Asked> { wishes.uses.listed() }
+fn Wishes.designs(wishes: Wishes) -> Vec<Asked> { wishes.held.listed() }
+/// What its divisions go by under this name, if any does.
+priv fn Wishes.named(wishes: Wishes, name: (u8, u64)) -> Option<Asked> {
+    let known = if name.0 == DESIGN { wishes.held.all.lookup(name) } else { wishes.uses.all.lookup(name) }
+    if known is .Some((one, _)) { .Some(one) } else { .None }
+}
 
-/// A division goes by something else than before. Answers whether the list of all is another one now: how many go by each says so, without a look at the others.
-priv fn Wishes.go_by(mut wishes: Wishes, place: u64, asks: Asks) -> bool {
+/// A division goes by something else than before. How many go by each says whether anything is new for all, without a look at the others.
+priv fn Wishes.go_by(mut wishes: Wishes, place: u64, asks: Asks) {
     let old = wishes.asks[place]
     wishes.asks[place] = asks
-    let is_new = false
-    for one in asks.all[..asks.count] { if wishes.uses.takes(one) { is_new = true } }
-    for one in old.all[..old.count] { if wishes.uses.leaves(one) { is_new = true } }
-    is_new
+    for one in asks.all[..asks.count] { if wishes.uses.takes(one) { wishes.changed.push((one.kind, one.owner)) } }
+    for one in old.all[..old.count] { if wishes.uses.leaves(one) { wishes.changed.push((one.kind, one.owner)) } }
 }
 /// The same of the designs in its pool. Divisions get more and fewer of what others have as well in every hour of a war, and all of them together have the same designs as before.
-priv fn Wishes.holds(mut wishes: Wishes, now: [Design], before: [Design]) -> bool {
-    let is_new = false
-    for one in now { if wishes.held.takes(one.asked()) { is_new = true } }
-    for one in before { if wishes.held.leaves(one.asked()) { is_new = true } }
-    is_new
+priv fn Wishes.holds(mut wishes: Wishes, now: [Design], before: [Design]) {
+    for one in now { if wishes.held.takes(one.asked()) { wishes.changed.push((DESIGN, one.handle)) } }
+    for one in before { if wishes.held.leaves(one.asked()) { wishes.changed.push((DESIGN, one.handle)) } }
 }
 
 /// Reads what is the divisions' own at the places `who`, and notes what they share with others. `is_moved`: the job has other divisions than before.
@@ -119,7 +123,8 @@ fn read_sources(mut kept: [Kept], seeds: [engine.army.DivisionSeed], who: [u64],
     let owners: Map<u32, Result<engine.memory.Country, engine.memory.Refused>> = Map.new()
     // With other divisions, or when nobody knows what each went by, all are counted anew.
     let is_anew = is_moved || wishes.asks.len() != seeds.len()
-    let (has_new_pool, is_common_new) = (is_anew, is_anew)
+    wishes.is_anew = is_anew
+    wishes.changed.clear()
     if is_anew {
         wishes.asks = Vec.filled(seeds.len(), NO_ASKS)
         wishes.uses = Uses { all: Map.new() }
@@ -128,7 +133,7 @@ fn read_sources(mut kept: [Kept], seeds: [engine.army.DivisionSeed], who: [u64],
         let asks = NO_ASKS
         let chosen = try select(seeds[i], countries, mut owners, mut asks)
         let stands = try stand(seeds[i], hour.at.game, mut grounds, mut asks)
-        if wishes.asks[i] != asks && wishes.go_by(i, asks) { is_common_new = true }
+        if wishes.asks[i] != asks { wishes.go_by(i, asks) }
         let refusal: Option<str> = .None
         if chosen is .Err(refused) { refusal = .Some(refused.why.clone()) } else if stands is .Err(refused) { refusal = .Some(refused.why.clone()) }
         kept[i].source.selection = chosen.ok()
@@ -136,16 +141,12 @@ fn read_sources(mut kept: [Kept], seeds: [engine.army.DivisionSeed], who: [u64],
             kept[i].source.refusal = move refusal
             kept[i].source.refusal_at = hour.at.look
         }
-        if kept[i].source.read_pool(seeds[i], hour, heard) is .Some(before) && !is_anew && wishes.holds(kept[i].source.designs, before) { has_new_pool = true }
+        if kept[i].source.read_pool(seeds[i], hour, heard) is .Some(before) && !is_anew { wishes.holds(kept[i].source.designs, before) }
     }
-    wishes.is_common_new = is_common_new
-    if is_common_new { wishes.common = wishes.uses.listed() }
     if is_anew {
         wishes.held = Uses { all: Map.new() }
-        for one in kept { let _ = wishes.holds(one.source.designs, []) }
+        for one in kept { wishes.holds(one.source.designs, []) }
     }
-    wishes.are_designs_new = has_new_pool
-    if has_new_pool { wishes.designs = wishes.held.listed() }
 }
 /// Whose modifiers a division goes by: those of the country it fights for, and of its commander.
 priv fn select(seed: engine.army.DivisionSeed, countries: engine.country.CountryReader, mut owners: Map<u32, Result<engine.memory.Country, engine.memory.Refused>>, mut asking: Asks) -> [u64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -271,8 +272,38 @@ priv fn Common.keep(mut common: Common, move content: Content, look: u32) {
     common.at = look
 }
 
+/// Brings into line what the divisions go by, of which only these names are said to be others: an object that somebody goes by now, or that nobody does.
+fn Commons.follow(mut commons: Commons, parts: [Part], mut gone: Vec<collector.projection.Range>) {
+    let names: Vec<(u8, u64)> = []
+    for part in parts { names.append_copy(part.wishes.changed) }
+    names.sort_unstable()
+    names.dedup()
+    for name in names {
+        let now: Option<Asked> = .None
+        for part in parts { if now.is_none() { now = part.wishes.named(name) } }
+        if name.0 == DESIGN { goes_by(mut commons.designs, name, now, mut gone) } else { goes_by(mut commons.common, name, now, mut gone) }
+    }
+}
+/// As `align` would have it.
+priv fn goes_by(mut held: Vec<Common>, name: (u8, u64), now: Option<Asked>, mut gone: Vec<collector.projection.Range>) {
+    let (at, end): (u64, u64) = (0, held.len())
+    while at < end {
+        let middle = (at + end) / 2
+        let one = held[middle].asked
+        if one.kind < name.0 || one.kind == name.0 && one.owner < name.1 { at = middle + 1 } else { end = middle }
+    }
+    let is_there = at < held.len() && held[at].asked.kind == name.0 && held[at].asked.owner == name.1
+    let .Some(asked) = now else {
+        if is_there {
+            gone.push(owner_range(name.0, name.1))
+            let _ = try held.remove(at)
+        }
+        return
+    }
+    if !is_there { let _ = try held.insert(at, Common { asked, content: .None, at: 0 }) } else if held[at].asked != asked { held[at] = Common { asked, content: .None, at: 0 } }
+}
 /// Puts lists that rise together to one that rises, each thing once and as the first list has it.
-priv fn merged(lists: [[Asked]]) -> Vec<Asked> {
+priv fn merged(lists: [Vec<Asked>]) -> Vec<Asked> {
     let all: Vec<Asked> = []
     let next: Vec<u64> = Vec.filled(lists.len(), 0u64)
     loop {
@@ -289,7 +320,7 @@ priv fn merged(lists: [[Asked]]) -> Vec<Asked> {
     all
 }
 /// Brings a list into line with what the divisions go by now. Each of `lists` rises. What nobody goes by any more is gone with its rows.
-fn align(mut held: Vec<Common>, lists: [[Asked]], mut gone: Vec<collector.projection.Range>) {
+fn align(mut held: Vec<Common>, lists: [Vec<Asked>], mut gone: Vec<collector.projection.Range>) {
     let wanted = merged(lists)
     let old = std.mem.take(mut held)
     held.reserve(wanted.len())

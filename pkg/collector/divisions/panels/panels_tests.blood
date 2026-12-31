@@ -474,10 +474,15 @@ priv fn at_once(mut panels: Panels, mut speeds: collector.divisions.speeds.Speed
     panels.read_alone(at, census, BLIND, true)
 }
 
+/// Whether the lists of what is shared, brought into line by what changed, are those that somebody makes who counts all.
+fn Panels.shares_as(panels: Panels, other: Panels) -> bool {
+    let (mine, theirs): (view Commons, view Commons) = (panels.commons, other.commons)
+    [one.asked for one in mine.common] == [one.asked for one in theirs.common] && [one.asked for one in mine.designs] == [one.asked for one in theirs.designs]
+}
 /// Whether two parts of the same divisions say the same of each, wherever its lists lie. The supply is left out: it is a sample of once a day and of a new division.
 fn Part.is_alike(part: Part, other: Part) -> bool {
     if part.kept.len() != other.kept.len() || part.status.len() != other.status.len() || part.movement.len() != other.movement.len() || part.land.len() != other.land.len() { return false }
-    if part.wishes.common != other.wishes.common || part.wishes.designs != other.wishes.designs { return false }
+    if part.wishes.common() != other.wishes.common() || part.wishes.designs() != other.wishes.designs() { return false }
     if part.movement.is_empty() { return true }
     for i in 0..part.kept.len() {
         let (mine, theirs) = (part.before(i), other.before(i))
@@ -514,7 +519,7 @@ test "what is kept of ways, men and states is what a reader finds who sees them 
                 reader.takes_back(move census)
             }
             assert (panels.refusals.movement is .Some(_)) == (fresh.refusals.movement is .Some(_)) && panels.parts.len() == 1 && fresh.parts.len() == 1
-            assert panels.parts[0].is_alike(fresh.parts[0])
+            assert panels.parts[0].is_alike(fresh.parts[0]) && panels.shares_as(fresh)
             if panels.parts[0].movement.len() == 1 && !panels.parts[0].movement[0].paths.is_empty() { walked += 1 }
             assert panels.wrong().0.is_empty()
             assert speeds.is_alike(fresh_speeds)

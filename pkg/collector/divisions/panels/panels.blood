@@ -340,14 +340,11 @@ priv fn Panels.join(mut panels: Panels, hour: Hour) needs { collector.core.Readi
 /// Brings the lists of what is shared into line with what the parts ask for, and looks which modifiers count.
 priv fn Panels.lay_commons(mut panels: Panels) needs { collector.core.Reading } {
     let commons = std.mem.replace(mut panels.commons, Commons.new())
-    if commons.is_fresh || panels.parts.any({ part => part.wishes.is_common_new }) {
-        let wanted: Vec<[Asked]> = [part.wishes.common.view_of() for part in panels.parts]
-        align(mut commons.common, wanted, mut panels.gone_commons)
-    }
-    if commons.is_fresh || panels.parts.any({ part => part.wishes.are_designs_new }) {
-        let wanted: Vec<[Asked]> = [part.wishes.designs.view_of() for part in panels.parts]
-        align(mut commons.designs, wanted, mut panels.gone_commons)
-    }
+    if commons.is_fresh || panels.parts.any({ part => part.wishes.is_anew }) {
+        let (common, designs): (Vec<Vec<Asked>>, Vec<Vec<Asked>>) = ([part.wishes.common() for part in panels.parts], [part.wishes.designs() for part in panels.parts])
+        align(mut commons.common, common, mut panels.gone_commons)
+        align(mut commons.designs, designs, mut panels.gone_commons)
+    } else { commons.follow(panels.parts, mut panels.gone_commons) }
     commons.is_fresh = false
     panels.withheld.reading(.DivisionStatus, { => commons.refresh_filter() })
     panels.commons = move commons
