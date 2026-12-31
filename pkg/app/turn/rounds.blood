@@ -98,7 +98,7 @@ fn MapSigns.new(load: u64) -> MapSigns {
 }
 fn MapSigns.lend_ground(signs: MapSigns, parts: map.world.Parts) { signs.ground.with { mut held => held = parts.relief.clone() } }
 fn MapSigns.close(move signs: MapSigns) needs { std.sys.Fs, wgpu.Gpu, glyph.shape.HarfBuzz } {
-    let MapSigns { arrivals, done, rows, for_still, news, begun, newer, first, opened, sounds, kernels, ahead, more_parts, reload_errors, revision_asks, picture_asks, picture_answers, other_asks, other_read, other_news, other_newer, other_parts, .. } = move signs
+    let MapSigns { arrivals, done, rows, for_still, news, begun, newer, first, opened, sounds, kernels, ahead, more_parts, ground, reload_errors, revision_asks, picture_asks, picture_answers, other_asks, other_read, other_news, other_newer, other_parts, .. } = move signs
     other_asks.release()
     // The rounds have closed what came before they ended, with the shaders that a still map holds.
     other_read.close_drain { move one => one.close_bare() }
@@ -110,6 +110,7 @@ fn MapSigns.close(move signs: MapSigns) needs { std.sys.Fs, wgpu.Gpu, glyph.shap
     picture_answers.release()
     reload_errors.release()
     more_parts.release()
+    let _ = Mutex.into_inner(move ground)
     kernels.close_drain { move one => one.release() }
     ahead.close()
     sounds.close_drain { move one => one.close() }
