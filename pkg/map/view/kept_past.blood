@@ -1,0 +1,145 @@
+/// What the hours before tell of an old recording, kept by the app in a folder of its own. A new recording holds it itself (`told_of_run`, the marks among its findings). In one that nobody has upgraded it is worked out for the hours that somebody looks
+/// at or plays through, and only for those; what was worked out so is written once the map rests, and the next opening has it. The recording is never touched.
+///
+/// A file for each run. Its name and its key say of which recording it is, in which state that is, what the files of the game and the mods are, and by which rules it was worked out: whatever another one of these made is not found. It holds stretches of
+/// hours, for people look here and there.
+namespace map.view
+
+/// Goes up when the bytes are written in another way. What the rules tell has versions of its own (`TOLD_VERSION`, `record.derive.engaged.FOUND_VERSION`).
+priv const FORM: str = "past of a run, 1"
+priv const FOLDER: str = "past"
+/// All files together. A run of three years takes some 200 KB.
+const MOST_KEPT: u64 = 64 << 20
+priv const WHAT_IS_KEPT: str = "what the app kept of the hours before"
+
+/// Where the past of a run is kept.
+struct PastPlace { folder: str, name: str, key: [u8; 32] }
+fn PastPlace.path(place: PastPlace) -> str { sys.files.join(place.folder, place.name) }
+/// None: nobody keeps anything, nobody knows yet what the files are, or the run still goes on.
+fn PastPlace.of(on: record.file.Recording, run: record.file.RunDirectory, world: map.world.World) -> Option<PastPlace> {
+    if !run.finished || !world.has_basis() { return .None }
+    let layers = world.basis().layers()
+    let above = layers.mount.kept_folder()
+    if above.is_empty() { return .None }
+    let files = layers.state_digest()?
+    let key = std.hash.Blake3.new()
+    let numbers = std.bytes.Bytes.new()
+    for number in [TOLD_VERSION, record.derive.engaged.FOUND_VERSION.to_u64(), on.container.digest.0, on.container.digest.1, run.run.to_u64()] { record.codec.push_varint_u64(mut numbers, number) }
+    for hour in [run.first, run.through] { record.codec.push_zigzag(mut numbers, hour.to_i64()) }
+    key.update(FORM)
+    key.update(numbers.into_vec())
+    key.update(files)
+    let own = key.finish()
+    .Some(PastPlace { folder: sys.files.join(above, FOLDER), name: "past-${content.kept.tag(own)}.bin", key: own })
+}
+
+/// What is known of a run by now. `has_raids`: they are told by the campaign's own rules (`Raids.draws_by_own_rules`).
+fn HeldPast.kept(past: HeldPast, run: u32, has_raids: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for part in [if has_raids { past.raids.kept(run) } else { [] }, past.straits.kept(run), past.marks.kept(run)] {
+        // One that begins within another says nothing new, and a file with both would be refused.
+        let (whole, end): (Vec<u64>, i64) = ([], std.i64.MIN)
+        for at in 0..part.len() {
+            if part[at].0.to_i64() <= end { continue }
+            whole.push(at)
+            end = part[at].1.to_i64()
+        }
+        record.codec.push_varint_u64(mut out, whole.len())
+        for at in whole {
+            record.codec.push_zigzag(mut out, part[at].0.to_i64())
+            record.codec.push_zigzag(mut out, part[at].1.to_i64())
+            record.codec.push_varint_u64(mut out, part[at].2.len())
+            out.push_bytes(part[at].2.view_of())
+        }
+    }
+    let body = out.into_vec()
+    let file = content.kept.begin(body.len())
+    file.push_bytes(body)
+    file
+}
+/// What a file held.
+struct KeptPast { raids: map.raids.RaidMemory, straits: Vec<map.reads.moves.StraitVerdicts>, marks: Vec<map.reads.MarksNews> }
+/// Whatever doesn't fit together is refused, and all of it with that. `raids_in` makes raids of their bytes, for the hours of a stretch.
+fn kept_in(body: [u8], run: record.file.RunDirectory, raids_in: ([u8], i32, i32) -> Result<map.raids.RaidMemory, record.file.Refused>) -> KeptPast fails { record.file.Refused } {
+    let c = record.file.Cursor.over(body)
+    let found = KeptPast { raids: map.raids.RaidMemory.nothing(), straits: [], marks: [] }
+    for part in 0..3u64 {
+        let before = run.first.to_i64() - 1
+        for _ in 0..c.count()? {
+            let (first, last) = (c.zigzag()?, c.zigzag()?)
+            if first <= before || last < first || last > run.through.to_i64() { fail record.file.damaged(WHAT_IS_KEPT, "has hours that are not of the run") }
+            before = last
+            let bytes = c.blob()?
+            let (from_, to) = (first.to_i32(), last.to_i32())
+            match part {
+                0 => found.raids.take_in((move raids_in(bytes, from_, to))?, map.raids.RaidMemory.nothing())
+                1 => found.straits.push(map.reads.moves.StraitVerdicts.of_bytes(bytes, run.run, from_, to)?)
+                _ => found.marks.push(map.reads.MarksNews.of(record.derive.engaged.RunMarks.of_hours(bytes, run.run, from_, to)?))
+            }
+        }
+    }
+    c.finish(WHAT_IS_KEPT)?
+    found
+}
+
+/// Puts the file in the place of an earlier one, and lets go of the oldest ones when all together are too many. Whether it is there: a full or a locked drive is no fault that anybody has to hear of.
+fn PastPlace.write(place: PastPlace, move file: Vec<u8>) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.make_dir_all(place.folder)) is .Err(_) { return false }
+    if (try content.kept.write(place.path(), place.key, move file)) is .Err(_) { return false }
+    place.make_room(MOST_KEPT)
+    true
+}
+/// The file that was just written stays in any case.
+fn PastPlace.make_room(place: PastPlace, most: u64) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(place.folder) catch { std.sys.IoError { .. } => return }
+    let (all, sum): (Vec<(i64, u64, str)>, u64) = ([], 0)
+    for entry in entries {
+        if !(entry.name.starts_with("past-") && entry.name.ends_with(".bin")) { continue }
+        let path = sys.files.join(place.folder, entry.name)
+        let .Ok(stat) = (try std.sys.Fs.stat(path)) else { continue }
+        sum += stat.len
+        if entry.name != place.name { all.push((stat.modified.ns, stat.len, path)) }
+    }
+    all.sort()
+    for (_, length, path) in all {
+        if sum <= most { return }
+        content.kept.retire(path)
+        sum -= length
+    }
+}
+
+/// A run of which more is known than its file holds, if it can be written now. Asked with every turn of a rest: mostly there is none, and that is a look at an empty list.
+pub fn Held.owes_keeping(held: Held, on: record.file.Recording, world: map.world.World) -> Option<u32> {
+    for number in held.unkept { if on.run(number) is .Some(run) && PastPlace.of(on, run.directory, world) is .Some(_) { return .Some(number) } }
+    .None
+}
+/// Writes all that is known of the run of `ask.at`. Where that fails nobody tries again before there is more.
+fn Held.keep_past(held: Held, on: record.file.Recording, ask: PastAsk, move news: HeldNews) -> HeldNews needs { std.sys.Fs } {
+    let (.Some(at), .Some(world)) = (ask.at, ask.world) else { return news }
+    let .Some(run) = on.run(at.run) else { return news }
+    let .Some(place) = PastPlace.of(on, run.directory, world) else { return news }
+    let _ = place.write(held.past.kept(at.run, draws_by_own_rules(world)))
+    news.kept = .Some(at.run)
+    news
+}
+priv fn draws_by_own_rules(world: map.world.World) -> bool { if (try world.raids()) is .Ok(raids) { raids.draws_by_own_rules() } else { false } }
+
+/// Looks once for each run, here for this one, for the app's own file, before anything is worked out for it. Whether there was one: then `news` has what it held.
+fn Held.load_past(held: Held, on: record.file.Recording, ask: PastAsk, number: u32, mut news: HeldNews) -> bool needs { record.file.Reading } {
+    if held.tried_runs.contains(number) || news.tried.contains(number) || !ask.has_raids() || !ask.has_moves() { return false }
+    let (.Some(run), .Some(world)) = (on.run(number), ask.world) else { return false }
+    let (.Ok(raids), .Ok(rules)) = (try world.raids(), try world.unit_rules()) else { return false }
+    let .Ok(moves) = (try rules.moves()) else { return false }
+    let .Some(place) = PastPlace.of(on, run.directory, world) else { return false }
+    news.tried.push(number)
+    let .Some(file) = content.kept.read(place.path(), place.key) else { return false }
+    let .Ok(found) = (try kept_in(file[content.kept.HEAD..], run.directory, { bytes, first, last => try map.raids.RaidMemory.of_bytes(bytes, number, first, last, raids) })) else { return false }
+    // Reading a file says nothing about how long a piece takes.
+    news.played_from = 0
+    // Some hours may have been worked out before the file could be looked for: they stay, are still to be written, and the file adds those that it alone has.
+    if held.past.raids.has_run(number) || held.past.straits.has_run(number) || held.past.marks.has_run(number) { news.works = .Some(number) }
+    if raids.draws_by_own_rules() { news.raids.push(held.past.raids.adding(found.raids)) }
+    if map.reads.moves.StraitVerdicts.beside(found.straits) is .Some(own) && own.fits(moves) && own.covers(ask.countries) { news.straits.push(held.past.straits.adding(own, ask.countries)) }
+    for own in move found.marks { if !held.past.marks.meets(own) { news.marks.push(own) } }
+    true
+}
