@@ -128,7 +128,7 @@ fn LiveMap.is_revealing(own: LiveMap) -> bool {
 /// once it is gone.
 fn LiveMap.has_all(mut own: LiveMap, world: map.world.World, first: [map.world.Step], has_scripts: bool = false) -> bool {
     let parts: view map.world.Parts = world.parts
-    let has_pictures = if parts.sprites.is_empty() { parts.awaits([map.world.Step.Sprites]).is_empty() } else { !parts.sprites[0].is_waiting() }
+    let has_pictures = has_pictures(parts)
     if !own.is_shown_whole && has_pictures && own.has_first(world, first) {
         own.is_shown_whole = true
         own.revealed = .Some(own.seconds)
@@ -168,6 +168,9 @@ pub fn LiveMap.is_whole_at(own: LiveMap, hour: i32) -> bool {
     if view_.is_away() || !(view_.shape == shape || own.is_refused(.Shape)) { return false }
     own.hour_refused is .Some(_) || view_.slot.shown is .Some(shown) && shown.hour == hour && !view_.slot.is_behind
 }
+/// Whether it would lie under its loading cover if it were drawn now: its first picture still lacks a part.
+pub fn LiveMap.is_covered(own: LiveMap, world: map.world.World) -> bool { !own.is_shown_whole && !(world.has_basis() && has_pictures(world.parts) && own.has_first(world, own.first_steps(world.basis()))) }
+priv fn has_pictures(parts: map.world.Parts) -> bool { if parts.sprites.is_empty() { parts.awaits([map.world.Step.Sprites]).is_empty() } else { !parts.sprites[0].is_waiting() } }
 /// Whether models that this hour shows are still being read: drawn now, the map would stand without them for some pictures.
 pub fn LiveMap.lacks_models(own: LiveMap) -> bool { !own.is_refused(.Models) && (own.view_[0].asks() is .Some(_) || std.slice.any(own.under_way, { held => held.asked == .Models })) }
 /// The parts that have arrived and that the view has no passes for. What the card refused is said in words, and nobody waits for it.
