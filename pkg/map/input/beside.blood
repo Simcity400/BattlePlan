@@ -24,7 +24,7 @@ pub fn LiveMap.led_by(own: LiveMap) -> Option<(map.layers.run.MapOptions, map.la
 pub fn LiveMap.asks_along(mut own: LiveMap, seat: u64, given: map.view.MapGiven, source: map.view.Source, mut job: MapJob) {
     if job.what is .NextHour(_) {
         job.along(mut own.view_[0], seat, given, source)
-        own.include_card(seat, given, mut job)
+        own.include_input(seat, given, mut job)
     }
 }
 priv fn MapJob.along(mut job: MapJob, mut view_: map.view.View, seat: u64, given: map.view.MapGiven, source: map.view.Source) {

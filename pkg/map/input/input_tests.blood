@@ -1460,6 +1460,84 @@ test "a late answer never supplies a different hour while the next one is on its
     }
 }
 
+test "a delayed pick keeps a soldier under the pointer through three changes of hour" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        picture(mut live, 1, 99)
+        let point = [25.0f32, 30.0f32]
+        let met = map.input.clicks.FiguresMet { figures: [(3, 1)] }
+        let before = live.view_[0].camera
+        live.figures = FiguresUnder { at: point, met: met.clone(), hour: .Some(99) }
+        for hour in 100i32..103i32 {
+            picture(mut live, 1, hour)
+            live.keep_figures_at(point, before, true)
+            assert live.figures.met == met
+            live.figures = FiguresUnder { at: point, met: met.clone(), hour: .Some(hour) }
+            assert live.figures.met == met
+        }
+        live.keep_figures_at([26.0f32, 30.0f32], before, true)
+        assert live.figures.met.figures.is_empty()
+        live.figures = FiguresUnder { at: point, met: met.clone() }
+        live.keep_figures_at(point, before, false)
+        assert live.figures.met.figures.is_empty()
+        live.figures = FiguresUnder { at: point, met }
+        live.view_[0].camera.center[0] += 1.0f32
+        live.keep_figures_at(point, before, true)
+        assert live.figures.met.figures.is_empty()
+        close_test_map(move live)
+    }
+}
+test "the first picture across a border uses that neighbour's own order arrow" {
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let ask = PointerAsk { met: map.input.clicks.FiguresMet {}, under: .Some(3), is_strategic: false, recorded: .Some(1), first: .Some(.Division(9)), shift: false }
+    let told = PointerTold { ask: ask.clone(), at: .Ground(.AttackMove), nearby: [(4, .FriendlyMove)], refused: [] }
+    let held = PointerHeld { made: [(move told, at)], under: [ask.clone()] }
+    assert held.current(at) == .Some(.Ground(.AttackMove))
+    held.under = [PointerAsk { under: .Some(4), ..ask.clone() }]
+    assert held.current(at) == .Some(.Ground(.FriendlyMove))
+    assert held.current(record.file.RunHour { run: 1, hour: 101 }) is .None
+    held.under[0].shift = true
+    assert held.current(at) is .None
+    held.under = [PointerAsk { under: .Some(4), met: map.input.clicks.FiguresMet { figures: [(4, 2)] }, ..ask }]
+    assert held.current(at) is .None
+}
+
+test "an order pointer belongs to its exact hour and destination even with an old answer in flight" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        picture(mut live, 1, 99)
+        let ask = PointerAsk { met: map.input.clicks.FiguresMet {}, under: .Some(3), is_strategic: false, recorded: .Some(1), first: .None, shift: false }
+        live.follow_pointer(.Some(ask.clone()), [])
+        live.march.key = .Some(7)
+        for hour in 100i32..110i32 {
+            picture(mut live, 1, hour)
+            let at = record.file.RunHour { run: 0, hour }
+            let pointed: map.input.clicks.PointedAt = if hour % 2 == 0 { .Ground(.FriendlyMove) } else { .Ground(.AttackMove) }
+            let ready = map.view.HourPointer { key: 7, at, pointed, refused: [] }
+            live.march.asked = [(ask.clone(), record.file.RunHour { run: 0, hour: hour - 1 })]
+            live.follow_pointer(.Some(ask.clone()), [move ready])
+            live.take_pointer(PointerTold { ask: ask.clone(), at: .Ground(.NoMove), refused: [] })
+            assert live.pointed_at() == pointed
+        }
+        let next = record.file.RunHour { run: 0, hour: 110 }
+        picture(mut live, 1, 110)
+        let ready = map.view.HourPointer { key: 7, at: next, pointed: .Ground(.AttackMove), refused: [] }
+        live.follow_pointer(.Some(ask.clone()), [map.view.HourPointer { key: 6, ..ready.clone() }])
+        assert live.pointed_at() == .Ground(.Normal)
+        live.follow_pointer(.Some(ask.clone()), [map.view.HourPointer { at: record.file.RunHour { run: 1, hour: 110 }, ..ready.clone() }])
+        assert live.pointed_at() == .Ground(.Normal)
+        live.follow_pointer(.Some(ask.clone()), [ready.clone()])
+        assert live.pointed_at() == .Ground(.AttackMove)
+        let moved = PointerAsk { met: map.input.clicks.FiguresMet { figures: [(3, 1)] }, ..ask.clone() }
+        live.follow_pointer(.Some(move moved), [ready.clone()])
+        assert live.pointed_at() == .Ground(.Normal) && live.march.key is .None
+        let other = PointerAsk { under: .Some(4), ..ask }
+        live.follow_pointer(.Some(move other), [move ready])
+        assert live.pointed_at() == .Ground(.Normal) && live.march.key is .None
+        close_test_map(move live)
+    }
+}
+
 test "a stationary pointer takes the card of every displayed hour even behind the clock" {
     let card = CardHeld {}
     let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }

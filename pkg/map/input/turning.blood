@@ -255,6 +255,7 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     if own.still != still {
         // Whether units may march to where the pointer is hangs on the scripts.
         if own.still.has_scripts != still.has_scripts {
+            own.march.key = .None
             own.march.made.clear()
             own.march.asked.clear()
         }
@@ -282,6 +283,7 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     own.ear.forget()
 
     let clocks = own.clocks(now)
+    let before = own.view_[0].camera
     let under = own.pointed(given, source, now)
     own.choices.options.needs_vision = own.needs_input_vision(under, now)
     own.limits.counter = under.counter
@@ -331,6 +333,24 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     if gone != .Same && is_behind_jump(own.view_[0]) { own.has_jumped = true }
     own.observe(source)
     own.follow_looker()
+    if under.is_ground && own.ear.at is .Some(at) {
+        let pixels = [at[0] * now.scale, at[1] * now.scale]
+        // The first pick already used this pointer. Only a camera step can change its province.
+        if before != own.view_[0].camera {
+            under.province = if own.view_[0].pick(given.world, pixels) is .Some(ground) { ground.province } else { .None }
+            own.limits.province = under.province
+        }
+        let order = own.wants_order()
+        // An order must see where the figures stand in this very picture.
+        // For a hover, leave their movement beside the drawing and pick on the next turn.
+        let can_hover = own.choices.options.graphics.tooltips && !own.eye.is_choosing() && own.shown is .Some(_) && !own.over[0].painters.is_empty()
+        let visible = own.shows_figures(given.world)
+        own.keep_figures_at(pixels, before, visible)
+        if visible && (order || can_hover && !picture_changed && before == own.view_[0].camera) {
+            if order { own.view_[0].catch_up(given, source) }
+            own.meet_figures(given, source, pixels)
+        }
+    } else { own.figures = FiguresUnder {} }
     own.want_pointer(under)
     own.note_reads()
     own.look_for_names(given.world)
@@ -374,6 +394,7 @@ fn LiveMap.follow_looker(mut own: LiveMap) {
     own.card.look_as(who)
     if own.march.who == .Some(who) { return }
     own.march.who = .Some(who)
+    own.march.key = .None
     own.march.made.clear()
     own.march.asked.clear()
 }
@@ -560,6 +581,11 @@ fn LiveMap.needs_input_vision(own: LiveMap, under: Pointed, now: MapNow) -> bool
     under.is_ground && (!own.selected.chosen.units.units().is_empty() || !own.selected.chosen.fleets.fleets.is_empty())
 }
 
+/// As in UnitsShown.advance, shrinking figures are no longer targets.
+fn LiveMap.shows_figures(own: LiveMap, world: map.world.World) -> bool {
+    !world.parts.figures.is_empty() && own.view_[0].camera.height < world.basis().limits.units && own.shown_options().mode.shows().land_models
+}
+
 /// Whether the user is actively panning the map with the middle mouse button.
 fn is_panning(pulled: Option<[f32; 2]>, middle_down: bool) -> bool { pulled is .Some(_) || middle_down }
 /// Whether the pointer may pick and hover map elements on this turn.
@@ -579,7 +605,6 @@ fn LiveMap.pointed(mut own: LiveMap, given: map.view.MapGiven, source: map.view.
     out.hit = hit
     let .Some(found) = hit else {
         out.is_ground = own.has_interface(now)
-        if out.is_ground { own.meet_figures(given, source, [at[0] * now.scale, at[1] * now.scale]) }
         return out
     }
     let canvas: view map.counters.naval.SeaHits = own.over[0].counters.canvas.hits
@@ -701,7 +726,7 @@ fn LiveMap.look_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map
     if !buttons.is_empty() && std.slice.any(own.over[0].controls.placed(), { part => part.control is .Toggle(.AlliedPlans) && part.rect == buttons[0].rect }) {
         found = .Some(CardUnder { now: .Ask(.Of(.AlliedPlans)), rect: buttons[0].rect })
     }
-    let ready = std.mem.replace(mut own.view_[0].slot.prepared_card, [])
+    let ready = std.mem.replace(mut own.view_[0].slot.prepared.cards, [])
     if found is .Some(card) && own.shown is .Some(shown) {
         own.card.take_prepared(card, shown.at, move ready)
         own.card.follow(card, shown.at, own.still)

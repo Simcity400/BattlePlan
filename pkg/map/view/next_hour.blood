@@ -32,6 +32,10 @@ pub struct Plays { pub speed: f64, pub position: f64, pub is_held: bool = false,
 /// On expiry only the budget, in nanoseconds, travels with the hour.
 pub struct HourCard { pub key: u64, pub at: record.file.RunHour, pub answer: Result<map.cards.Card, u64> }
 
+/// What a seat asked to know from the incoming layers. Each list has one answer or none.
+pub struct HourAnswers { pub cards: Vec<HourCard> = [], pub pointers: Vec<HourPointer> = [] }
+pub struct HourPointer { pub key: u64, pub at: record.file.RunHour, pub pointed: map.input.clicks.PointedAt, pub nearby: Vec<(u32, map.units.MapCursor)> = [], pub refused: Vec<str> }
+
 /// An hour with all of its layers. Borrows nothing.
 pub struct NextHour {
     slot: HourSlot
@@ -233,11 +237,11 @@ fn NextLane.leaves(mut lane: NextLane) {
 pub fn NextHour.is_awaited(next: NextHour) -> bool { next.is_sought }
 /// Works it out, on a task beside the pictures. All threads help.
 pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs { SlotWork } {
-    next.work_with_card(source, given, { _, _, _ => [] })
+    next.work_with_input(source, given, { _, _, _ => HourAnswers {} })
 }
 /// The leading map has number zero here. For a led map the same read must
 /// happen before the layers borrowed from another view are returned.
-pub fn NextHour.work_with_card(mut next: NextHour, source: Source, given: MapGiven, read: (u64, HourSlot, u64) -> Vec<HourCard>) needs { SlotWork } {
+pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGiven, read: (u64, HourSlot, u64) -> HourAnswers) needs { SlotWork } {
     next.texts.clear()
     next.gone.clear()
     next.make_room(source)
@@ -258,7 +262,7 @@ pub fn NextHour.work_with_card(mut next: NextHour, source: Source, given: MapGiv
     next.has_threads = std.tasks.Tasks.width() > 4
     if next.is_made {
         next.slot.build_ahead(source, ask, next.is_awaited())
-        next.slot.prepared_card = read(0, next.slot, std.perf.now_ns().saturating_sub(started))
+        next.slot.prepared = read(0, next.slot, std.perf.now_ns().saturating_sub(started))
         next.work_beside(source, given, campaign, read)
         next.is_read = next.is_read || next.is_read_beside
     }
@@ -763,7 +767,7 @@ priv fn HourSlot.take_next(mut slot: HourSlot, mut lane: NextLane, source: Sourc
     let next = (try lane.taken.pop()).ok()
     let .Some(own) = move next else { return }
     slot.pair.take_ahead(mut own.slot.pair)
-    slot.prepared_card = std.mem.replace(mut own.slot.prepared_card, [])
+    slot.prepared = std.mem.replace(mut own.slot.prepared, HourAnswers {})
     if own.ground.holds(seen.ground) { slot.ground = .Some(own.ground) }
     let ask = HourAsk { ground: slot.ground_for(seen), ..seen }
     let had_waited = slot.layers.take_over(mut own.slot.layers, scene_of(slot.pair, source, ask, true))

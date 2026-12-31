@@ -1,12 +1,14 @@
-/// A tooltip that travels with the layers of a playing map.
+/// Answers that travel with the layers of a playing map.
 namespace map.input
 
 @derive(Copy)
 struct HoverRead { key: u64, seek: u64, still: map.windows.land_combat.host.StillStamp, lacks_parts: bool, exceeded: Option<(record.file.RunHour, u64)> = .None }
-struct CardAhead {
+struct CardAhead { key: u64, ask: CardAsk }
+struct PointerAhead { key: u64, ask: PointerAsk }
+struct InputAhead {
     seat: u64
-    key: u64
-    ask: CardAsk
+    cards: Vec<CardAhead> = []
+    pointers: Vec<PointerAhead> = []
     extent: [i32; 2]
     style: map.cards.CardStyle
     pictures: map.windows.land_combat.host.DesignPictures
@@ -21,10 +23,25 @@ fn CardAsk.travels(ask: CardAsk) -> bool {
 
 /// A different target, click, viewer or jump ends the hover. The map gives
 /// out the key, so resetting a card on resize cannot reuse an old one.
-fn LiveMap.include_card(mut own: LiveMap, seat: u64, given: map.view.MapGiven, mut job: MapJob) {
-    if own.card.under.is_empty() || !own.card.under[0].travels() || own.is_refused(.Card) { return }
+fn LiveMap.include_input(mut own: LiveMap, seat: u64, given: map.view.MapGiven, mut job: MapJob) {
     let .Some(shown) = own.shown else { return }
     let .Some(extent) = own.window_size else { return }
+    let card = !own.card.under.is_empty() && own.card.under[0].travels() && !own.is_refused(.Card)
+    let pointer = !own.march.under.is_empty() && !own.is_refused(.Pointer)
+    if !card && !pointer { return }
+    let input = InputAhead { seat, extent, style: own.choices.card_style(), pictures: own.pictures.clone() }
+    if card { own.include_card(shown, given, mut input) }
+    if pointer {
+        if own.march.key is .None {
+            own.next_ticket += 1
+            own.march.key = .Some(own.next_ticket)
+        }
+        if own.march.key is .Some(key) { input.pointers.push(PointerAhead { key, ask: own.march.under[0].clone() }) }
+    }
+    if !input.cards.is_empty() || !input.pointers.is_empty() { job.ahead.push(move input) }
+}
+
+fn LiveMap.include_card(mut own: LiveMap, shown: Shown, given: map.view.MapGiven, mut input: InputAhead) {
     let still = map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_))
     if !(own.card.foreseen is .Some(was) && was.seek == shown.seek && !is_before(was.still, still)) {
         own.next_ticket += 1
@@ -32,30 +49,37 @@ fn LiveMap.include_card(mut own: LiveMap, seat: u64, given: map.view.MapGiven, m
         own.card.foreseen = .Some(HoverRead { key: own.next_ticket, seek: shown.seek, still, lacks_parts })
     }
     if own.card.foreseen is .Some(read) && read.exceeded is .None {
-        job.cards.push(CardAhead { seat, key: read.key, ask: own.card.under[0].clone(), extent, style: own.choices.card_style(), pictures: own.pictures.clone() })
+        input.cards.push(CardAhead { key: read.key, ask: own.card.under[0].clone() })
     }
 }
 
 /// Read while each view still has the layers that tell who can see what.
-fn prepare_hour(mut next: map.view.NextHour, cards: [CardAhead], mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) needs { MapWorking } {
-    if cards.is_empty() { return next.work(files.source, given) }
+fn prepare_hour(mut next: map.view.NextHour, ahead: [InputAhead], mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) needs { MapWorking } {
+    if ahead.is_empty() { return next.work(files.source, given) }
     let hour_ns = next.hour_ns
-    next.work_with_card(files.source, given) { seat, slot, layer_ns =>
+    next.work_with_input(files.source, given) { seat, slot, layer_ns =>
         let budget = std.num.min(layer_ns, hour_ns)
-        let ready: Vec<map.view.HourCard> = []
-        for card in cards {
-            if card.seat != seat { continue }
+        let ready = map.view.HourAnswers {}
+        for input in ahead {
+            if input.seat != seat { continue }
             let way = map.base.GiveWay.new(.Some(std.perf.now_ns().saturating_add(budget)))
-            let .Some(seen) = JobSeen.of(slot, files.source, card.extent, card.style, card.pictures) else { continue }
+            let .Some(seen) = JobSeen.of(slot, files.source, input.extent, input.style, input.pictures) else { continue }
             let at = seen.moment.at
             given.look(files.source.on, at, false) { kept =>
-                // The ordinary lane can finish an expensive card. A short read never supplies text.
-                let answer: Result<map.cards.Card, u64> = .Err(budget)
-                if !way.is_asked() {
-                    let CardMade { tip, held, .. } = bench.read_card(card.ask, seen, given, MapFiles { kept, card_deadline: .Some(way), ..files })
-                    if !way.is_asked() { answer = .Ok(map.cards.Card { tip: move tip, held }) }
+                let here = MapFiles { kept, ..files }
+                for card in input.cards {
+                    // The ordinary lane can finish an expensive card. A short read never supplies text.
+                    let answer: Result<map.cards.Card, u64> = .Err(budget)
+                    if !way.is_asked() {
+                        let CardMade { tip, held, .. } = bench.read_card(card.ask, seen, given, MapFiles { kept, card_deadline: .Some(way), ..files })
+                        if !way.is_asked() { answer = .Ok(map.cards.Card { tip: move tip, held }) }
+                    }
+                    ready.cards.push(map.view.HourCard { key: card.key, at, answer: move answer })
                 }
-                ready.push(map.view.HourCard { key: card.key, at, answer: move answer })
+                for pointer in input.pointers {
+                    let PointerTold { at: pointed, nearby, refused, .. } = bench.read_pointer(pointer.ask.clone(), seen, given, here)
+                    ready.pointers.push(map.view.HourPointer { key: pointer.key, at, pointed, nearby: move nearby, refused: move refused })
+                }
             }
         }
         move ready
