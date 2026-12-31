@@ -14,6 +14,7 @@ fn LiveMap.forget_questions(mut own: LiveMap) {
     own.refusals.retain({ held => !held.asked.is_input() })
     own.clicked = .None
     own.card.asked.clear()
+    own.card.foreseen = .None
     own.march.asked.clear()
 }
 fn LiveMap.new_click(mut own: LiveMap) {
@@ -123,6 +124,12 @@ fn LiveMap.seen(own: LiveMap, source: map.view.Source) -> Option<JobSeen> {
     // A country or a fog that was chosen since the layers were made is not in them, and what is read with them would pass for an answer to the new choice.
     let with: view Option<map.layers.run.MapOptions> = slot.layers.options
     if with is .Some(options) && (options.country != own.choices.options.country || options.fog != own.choices.options.fog) { return .None }
+    let extent = own.window_size ?? map.gui.sprites.extent_of(own.view_[0].shape.size, own.ui_scale)
+    JobSeen.of(slot, source, extent, own.choices.card_style(), own.pictures)
+}
+/// Use the same viewer, visibility and engagements for a card prepared ahead
+/// as for one requested directly from the displayed layers.
+fn JobSeen.of(slot: map.view.HourSlot, source: map.view.Source, extent: [i32; 2], style: map.cards.CardStyle, pictures: map.windows.land_combat.host.DesignPictures) -> Option<JobSeen> {
     let hour = slot.hour(source.held.history)
     // For a few pictures a layer may show what it has of an hour before, or be still to come: until it is of this hour nobody knows what is seen at it.
     for needed in [map.layers.run.Layer.Viewer, .Vision, .Engagements] { if slot.layers.slot(needed) is .Some(layer) && !layer.refused && !layer.stands_at(hour) { return .None } }
@@ -130,8 +137,7 @@ fn LiveMap.seen(own: LiveMap, source: map.view.Source) -> Option<JobSeen> {
     let (.Some(viewer), .Some(vision)) = (made.viewer, made.vision) else { return .None }
     let moment = slot.pair.shown.moment()?
     let engagements = if made.engagements is .Some(told) { told.to_owned() } else { map.reads.Engagements.nothing() }
-    let extent = own.window_size ?? map.gui.sprites.extent_of(own.view_[0].shape.size, own.ui_scale)
-    .Some(JobSeen { extent, line: source.line.to_owned(), moment, viewer: viewer.to_owned(), vision: vision.to_ask(), engagements, style: own.choices.card_style(), pictures: own.pictures.clone() })
+    .Some(JobSeen { extent, line: source.line.to_owned(), moment, viewer: viewer.to_owned(), vision: vision.to_ask(), engagements, style, pictures: pictures.clone() })
 }
 
 /// A click on a stationary map may use the state of the hour again. A hand that goes slowly stays on an hour for some pictures and only passes it all the
@@ -193,7 +199,9 @@ fn LiveMap.ask_for_hour(mut own: LiveMap, given: map.view.MapGiven, source: map.
     if !own.view_[0].is_served_ahead { return .None }
     let .Some(next) = own.view_[0].asks_next(given, source, own.hours_under_way()) else { return .None }
     let ticket = own.ticket(.NextHour)
-    .Some(MapLane.Hours.job(ticket, .NextHour([move next])))
+    let job = MapLane.Hours.job(ticket, .NextHour([move next]))
+    own.include_card(0, given, mut job)
+    .Some(move job)
 }
 /// Until the first whole picture nobody works beside it, and none may wait for somebody who does.
 fn LiveMap.is_served_ahead(own: LiveMap) -> bool { own.is_shown_whole && !(own.at is .Film(_)) && !own.is_refused(.NextHour) }
@@ -318,7 +326,7 @@ fn LiveMap.ask_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map.
         let at = seen.moment.at
         let job = own.input_job(.Card, question, .Card { ask: ask.clone(), seen: move seen })
         let lacks_parts = !given.world.is_compared() || !given.world.parts.awaits(ask.steps()).is_empty()
-        own.card.asked = [CardAsked { ask, at, ticket: job.ticket, seek: question.shown.seek, still: map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_)), lacks_parts }]
+        own.card.asked = [CardAsked { ask, at, ticket: job.ticket, still: map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_)), lacks_parts }]
         return .Some(move job)
     }
     .None

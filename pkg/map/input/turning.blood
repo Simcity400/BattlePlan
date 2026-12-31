@@ -325,6 +325,7 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     own.laps.join(mut own.view_[0].laps)
     own.hour_refused = why
     let shown = Shown.of(own.view_[0].slot, source, now.sample.generation)
+    let picture_changed = own.shown != shown
     own.show_input(shown)
     // Told once, however long the picture then stands: whoever hears the map lets everything end with it.
     if gone != .Same && is_behind_jump(own.view_[0]) { own.has_jumped = true }
@@ -334,7 +335,7 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     own.note_reads()
     own.look_for_names(given.world)
     own.laps.lap(.Told)
-    own.look_for_card(given, source, now, extent, under)
+    own.look_for_card(given, source, now, extent, under, picture_changed)
     own.laps.lap(.Card)
     let is_restless = own.is_restless
     own.is_restless = false
@@ -675,13 +676,13 @@ fn LiveMap.note_reads(mut own: LiveMap) {
 }
 
 /// Looks for the card of what lies under the pointer, and lets the tooltip come and go.
-fn LiveMap.look_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, extent: [i32; 2], under: Pointed) needs { sys.maths.C } {
+fn LiveMap.look_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, extent: [i32; 2], under: Pointed, picture_changed: bool) needs { sys.maths.C } {
     let basis = given.world.basis()
     let defines = map.gui.sprites.TooltipDefines.read(basis.drawing_rules()) catch { _ => return }
-    let moment = map.hour.Moment.of(source.line, now.sample.hour()) catch { _ => return }
+    // The hand can run ahead of the hour the map chose for this picture.
     let has_tips = own.choices.options.graphics.tooltips
     let point: Option<[f32; 2]> = if own.can_point(now) && own.has_interface(now) { if own.ear.at is .Some(at) { .Some(own.to_interface(at)) } else { .None } } else { .None }
-    let has_card = has_tips && under.point is .Some(_) && !own.eye.is_choosing() && own.has_interface(now) && !own.over[0].painters.is_empty()
+    let has_card = has_tips && own.shown is .Some(_) && under.point is .Some(_) && !own.eye.is_choosing() && own.has_interface(now) && !own.over[0].painters.is_empty()
     let found: Option<CardUnder> = .None
     if has_card && !given.world.parts.sprites.is_empty() {
         let lines: Vec<map.units.TradeLine> = if under.is_ground { own.lines_under(basis.size().x(), now) } else { [] }
@@ -700,8 +701,11 @@ fn LiveMap.look_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map
     if !buttons.is_empty() && std.slice.any(own.over[0].controls.placed(), { part => part.control is .Toggle(.AlliedPlans) && part.rect == buttons[0].rect }) {
         found = .Some(CardUnder { now: .Ask(.Of(.AlliedPlans)), rect: buttons[0].rect })
     }
-    let playing: Option<u64> = if now.sample.playing && !now.is_scrubbing { .Some(now.sample.generation) } else { .None }
-    if found is .Some(card) { own.card.follow(card, moment.at, own.still, playing) } else { own.card.show_nothing() }
+    let ready = std.mem.replace(mut own.view_[0].slot.prepared_card, [])
+    if found is .Some(card) && own.shown is .Some(shown) {
+        own.card.take_prepared(card, shown.at, move ready)
+        own.card.follow(card, shown.at, own.still)
+    } else { own.card.show_nothing() }
     let hover: Option<map.windows.land_combat.host.MapHover> = .None
     if !buttons.is_empty() {
         let later: Option<view str> = if own.card.rect is .Some(_) { .Some(own.card.body) } else { words_of(buttons[0].later) }
@@ -714,10 +718,10 @@ fn LiveMap.look_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map
     let slot = if point is .Some(at) { own.over[0].window_at(at) ?? MAIN_WINDOW } else { MAIN_WINDOW }
     let last = own.over[0].tip_source
     if last != slot {
-        let _ = own.over[0].windows[last].point(defines, .None, .None, nanoseconds)
+        let _ = own.over[0].windows[last].point(defines, .None, .None, nanoseconds, true)
         own.over[0].tip_source = slot
     }
-    let is_shown = own.over[0].windows[slot].point(defines, point, hover, nanoseconds) && has_tips
+    let is_shown = own.over[0].windows[slot].point(defines, point, hover, nanoseconds, picture_changed || own.card.awaits()) && has_tips
     own.limits.tip = if is_shown { .Some(own.over[0].windows[slot].tip_text().to_owned()) } else { .None }
     own.limits.tip_due = own.over[0].windows[slot].next_tip_change(defines, nanoseconds)
     own.limits.tip_changed = own.limits.tip != was
