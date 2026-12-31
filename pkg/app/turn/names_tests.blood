@@ -1487,14 +1487,21 @@ test "live recording: a campaign that was finished when it was opened is looked 
             // Its file is away: what is open of it stays, and nobody hears of it.
             let queue: Vec<settings.app.AppEvent> = []
             own.has_looked(of, .Away { why: "the drive is gone" }, mut queue)
-            let is_quiet = queue.is_empty() && own.own.held[0].missed == 0 && own.next_look() is .Some(_) && own.state.notices().about(about_following(ROLE)) is .None
-            let _ = sent(works)
-            let _ = try std.sys.Fs.write(FILE, file.slice(0, 1_470))
-            own.has_looked(of, campaign.open.look(own.own.held[0].campaign.known()), mut queue)
-            own.drain(move queue)
+            // At rest three looks that bring nothing draw no picture, and the one that brings a save does.
+            let inbox = Inbox.new()
+            let pictures: Vec<bool> = []
+            for news in [campaign.open.News.Nothing, .Away { why: "the drive is gone" }, .Nothing, .Saved] {
+                own.clock.is_due = false
+                inbox.put(.Looked { of, news })
+                let _ = own.take_in(inbox, MapStill.none())
+                pictures.push(own.clock.is_due)
+            }
+            inbox.close()
+            let is_quiet = queue.is_empty() && own.own.held[0].missed == 0 && own.state.notices().about(about_following(ROLE)) is .None
             let goes_on = sent(works) is .Some(ask) && ask.follows is .Some(_)
             own.close()
             assert is_early && is_asked && is_quiet && goes_on
+            assert pictures == [false, false, false, true]
         } }
         host.close()
         works.release()
