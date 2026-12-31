@@ -1,7 +1,7 @@
 /// What the output and the efficiency of a country's production lines are worked out from: `CountryProductionModifiers`, with the sources of each modifier as a tree. What each line has of its own is with the lines (industry/lines.blood).
 /// Rust: `production_modifiers.rs` of `collector-production-daily`.
 ///
-/// Read each hour with the lines. A tree is a piece by the address of its root, and the game changes it only where `leaders.MODIFIER_TREES` hears of the country: only those are compared, and one after the other besides
+/// Read each hour with the lines. A tree is a piece by the address of its root, and the game changes it only where `leaders.MODIFIER_TREES` or `world_inputs.DYNAMIC_MODIFIERS` hears of the country: only those are compared, and one after the other besides
 /// (`collector.raw.Picture.vouched`). A change of power alone needs no walk of the tree. The walk copies (tree.blood); the reader of `pkg/engine` goes over the copy once the gate is open, and only for a
 /// country that is told. The game makes some ninety trees anew each day without a change in any: such a one is walked and not told.
 ///
@@ -35,7 +35,7 @@ pub fn Modifiers.asks_heard(mut modifiers: Modifiers, look: u32) needs { collect
 priv fn Modifiers.heard(modifiers: Modifiers) -> Option<Vec<u64>> needs { collector.timing.Marking } {
     let countries: Vec<u64> = []
     if modifiers.heard_at == 0 || modifiers.shares.any({ share => share.slots.any({ slot => slot.gone.is_some() }) }) { return .None }
-    if !collector.observe.changes.leaders.MODIFIER_TREES.touched(modifiers.heard_at, mut countries) { return .None }
+    for watch in [collector.observe.changes.leaders.MODIFIER_TREES, collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS] { if !watch.touched(modifiers.heard_at, mut countries) { return .None } }
     .Some([country.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset) for country in countries])
 }
 pub fn Modifiers.forget(mut modifiers: Modifiers) {
