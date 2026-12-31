@@ -115,7 +115,9 @@ fn LiveMap.wants_ticket(own: LiveMap, ticket: u64) -> bool { std.slice.any(own.u
 fn MapLane.job(lane: MapLane, ticket: u64, move what: JobWhat) -> MapJob { MapJob { lane, ticket, what: move what } }
 fn LiveMap.input_job(mut own: LiveMap, asked: AskedFor, question: Question, move what: JobWhat) -> MapJob {
     let ticket = own.ticket_for(asked, .Some(question))
-    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests, opens: asked is .Window(slot) && own.over[0].windows[slot].is_awaited(), what: move what }
+    // The card and the window of a battle on land each read large tables whole. While they do, one decoded hour for both is less.
+    let is_land_battle = what is .Card { ask, .. } && ask is .LandBattle(_) || what is .Window { ask, .. } && ask.selection is .Land(_)
+    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests && (is_land_battle || own.ahead_at != .Some(question.shown.at)), opens: asked is .Window(slot) && own.over[0].windows[slot].is_awaited(), what: move what }
 }
 
 /// Who looks at the hour on the screen. None while the layers don't say so.
@@ -189,7 +191,28 @@ fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view
         let ticket = own.ticket(.Cursors)
         return .Some(MapLane.Making.job(ticket, .Cursors))
     }
-    .None
+    if question is .Some(ask) { own.ask_ahead(given, source, ask) } else { .None }
+}
+/// One window of each kind that nobody sees, once behind an opening: the first of a campaign reads definitions, temperatures and pictures that all others have then, and nobody is to wait for that one. Only while the hour stands and nobody waits for
+/// anything; whatever a hand asks for ends it (`MapQueue.put`). It is written on the lane and in the room of the windows that somebody opens.
+fn LiveMap.ask_ahead(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
+    if own.ahead.is_empty() || own.at is .Film(_) || !own.rests || !own.is_shown_whole || own.is_asked(.Ahead) { return .None }
+    if own.awaits_window || own.awaits_click(true) || own.over[0].any_open() || own.lacks_pictures(given) { return .None }
+    if !given.world.is_compared() || !given.world.parts.awaits(steps_of_a_hand()).is_empty() { return .None }
+    let .Some(seen) = own.seen(source) else { return .None }
+    let still = map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_))
+    // Written again as long as pictures come for it. What no file gives is not waited for.
+    if own.ahead_with == .Some(still) {
+        let _ = try own.ahead.remove(0)
+        own.ahead_with = .None
+        if own.ahead.is_empty() && own.ahead_from == .Some(question.shown.at) { own.ahead_at = own.ahead_from }
+        own.is_restless = true
+        return .None
+    }
+    own.ahead_with = .Some(still)
+    if own.ahead.len() == AHEAD_KINDS.len() { own.ahead_from = .Some(question.shown.at) }
+    let ticket = own.ticket(.Ahead)
+    .Some(MapLane.Telling.job(ticket, .Ahead { kind: own.ahead[0], at: question.shown.at, seen }))
 }
 /// While time plays, the hour that the next picture shows (`map.view.NextHour`). It has a lane of its own, so it waits for nothing and nothing for it. Where the file has left a question of one open the map goes its way without
 /// until it is asked again: each picture builds what it has time for.
@@ -549,6 +572,8 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
             own.over[0].windows[slot].offer(move made)
         } else { own.designs = made.designs.clone() }
         .Names(index) => own.over[0].controls.offer_names(move index)
+        // Somebody wanted the lane: it is written another time.
+        .Ahead(is_whole) => if !is_whole { own.ahead_with = .None }
         .NextHour(next) => for one in move next { own.view_[0].next.receive(move one) }
         .Scripts(read) => own.view_[0].receive_scripts(move read)
         .Cursors(cursors) => {
