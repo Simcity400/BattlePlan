@@ -262,9 +262,10 @@ priv fn WindowRoom.know_tactics(mut room: WindowRoom, world: map.world.World) {
     room.known.tactic_words = own.tactics.words_in(room.rows.frame)
     room.known.has_tactic_words = true
 }
-/// Reads the medals, unless they were read with these modifiers: which names in them are modifiers only the recording tells.
-priv fn WindowRoom.read_medals(mut room: WindowRoom, world: map.world.World) needs { content.Reading } {
-    if room.known.has_medals { return }
+/// Read the medals at the first division that wears one. Only the recording
+/// tells which names in them are modifiers.
+priv fn WindowRoom.read_medals(mut room: WindowRoom, world: map.world.World, division: u64) needs { content.Reading } {
+    if room.known.has_medals || !map.windows.land_combat.uses_medals(room.rows.frame, division) { return }
     let basis = world.basis()
     let definitions: view map.windows.land_combat.texts.Definitions = room.known.definitions
     let read = try content.military.unit_medals.Medals.load(basis.layers(), basis.names.names, { name =>
@@ -655,28 +656,27 @@ priv fn ScriptRoom.texts(own: ScriptRoom, is_wanted: bool, given: WindowGiven, s
 /// room.card(given, scripts, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) })
 /// ```
 pub fn WindowRoom.card(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, reads: [record.derive.Reads], write: Desk -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, scripts, .None, reads, false, false, { desk, mut _ => write(desk) })
+    room.written(given, scripts, .None, reads, false, .None, { desk, mut _ => write(desk) })
 }
 /// The card over the marker of a battle on land (Rust: `land_marker_tooltips::build`). A border war adds what its countries win and lose.
 pub fn WindowRoom.land_card(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, battle: u64, nato: bool) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, scripts, .Some(battle), map.windows.land_combat.card_reads(), nato, false, { desk, mut speech => map.windows.land_combat.marker_card(desk, mut speech, battle) })
+    room.written(given, scripts, .Some(battle), map.windows.land_combat.card_reads(), nato, .None, { desk, mut speech => map.windows.land_combat.marker_card(desk, mut speech, battle) })
 }
 /// What the card of a division gets below M18's text: its numbers, its history, its experience and the template that it changes to (Rust: `division_panel`).
 pub fn WindowRoom.division_card(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, division: u64) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, scripts, .None, map.windows.land_combat.division_reads(), false, true, { desk, mut speech => map.windows.land_combat.division_panel(desk, mut speech, division) })
+    room.written(given, scripts, .None, map.windows.land_combat.division_reads(), false, .Some(division), { desk, mut speech => map.windows.land_combat.division_panel(desk, mut speech, division) })
 }
 /// A card stands for its own hour: battles and divisions tell how long something takes. The scripts' world is read when somebody asks for it: few cards tell what a script does.
 ///
 /// `battle`: a battle on land, whose card is written from the rows that it asks for, and only where one of them can't be had from whole tables, which say why. Of a battle at sea or a division that cost more: their texts are written again for each row that
 /// is missing, five to nine times.
-priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, battle: Option<u64>, reads: [record.derive.Reads], nato: bool, wants_medals: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, battle: Option<u64>, reads: [record.derive.Reads], nato: bool, division: Option<u64>, write: (Desk, mut Speech) -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let asked: Vec<record.derive.Reads> = []
     join(mut asked, DESK_READS)
     join(mut asked, reads)
     // Modifiers, flags and commanders are made of whole tables, which hardly ever change.
     let _ = room.fill(given, DESK_READS)
     if !given.gives_way() { room.know(given, true) }
-    if wants_medals && !given.gives_way() { room.read_medals(given.world) }
     let held = record.hour.Held.at(given.moment.at.hour)
     room.fell = .None
     if battle is .Some(id) && !room.only_whole {
@@ -689,7 +689,8 @@ priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, scripts: Re
     let _ = room.fill(given, asked)
     // Attrition and the breakdown share the same definitions. Read them after all
     // columns are in, as the panel did. A refusal can name the hour, so retry it.
-    if wants_medals && !given.gives_way() {
+    if division is .Some(id) && !given.gives_way() {
+        room.read_medals(given.world, id)
         room.known_in = room.known_in.and(room.rows.span_of(MODIFIER_TABLES))
         if room.known.registry is .Err(_) || !room.known_in.holds(given.moment.at.hour) || !room.rows.frame.is_complete(.SimulationFeatures) {
             room.known.registry = (try record.derive.modifiers.Registry.read(room.rows.frame)).map_err({ move invalid => invalid.why })
