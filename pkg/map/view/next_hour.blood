@@ -73,6 +73,10 @@ pub struct NextHour {
     asked_with: Option<HeldNow> = .None
     /// Whether somebody has gone there. What a play foresaw is no answer to that: it lies ahead of the play and not where the hand is.
     is_sought: bool = false
+    /// Whether it makes no hour: it only reads what every hour of its session needs, notes and rows, for whoever lets go there. The ground alone never comes to most of these, and the figures would take twice as long.
+    opens: bool = false
+    /// Whether only the ground of its hour is made, with the names on it (`HourAsk.grounds`).
+    is_ground: bool = false
     /// Whether it is the hour that is shown, for more of the map than that has.
     is_near: bool = false
     /// Whether it follows no hour that was seen: raids of another one are none of it.
@@ -116,6 +120,11 @@ pub struct NextLane {
     away: u64 = 0
     /// How many of those that are under way somebody has gone to. One at most.
     sought: u64
+    /// The session that was opened last under a hand that pulls (`NextHour.opens`).
+    opened: Option<u32> = .None
+    /// The hour on which a hand stands that pulls the time line, and since when, in nanoseconds.
+    hand: Option<i32> = .None
+    hand_since: u64 = 0
     /// How long, in seconds, a picture stands, and how long it takes from asking until the hour is there.
     beat: f64
     beats: [f64; 7] = [0.0; 7]
@@ -260,13 +269,18 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     next.is_given_up = false
     if next.gives_up(source) { return }
     let campaign = asked_around(next.nothing, given, next.code)
-    let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world, own: .Some(next.own), campaign, raid_offers: .Some(next.offers), is_served: !source.held.is_holding_deferred(), jumps: next.jumps, fills: next.fills }
+    let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world, own: .Some(next.own), campaign, raid_offers: .Some(next.offers), is_served: !source.held.is_holding_deferred(), jumps: next.jumps, grounds: next.is_ground, fills: next.fills }
     // Once the memory has the run nobody needs it any more.
     if source.held.history.run_reaching(next.at.at) is .Some(_) { next.known = .None }
     if next.known is .Some(known) { next.slot.pair.is_told(known) }
     let started = std.perf.now_ns()
     next.is_made = next.slot.go_ahead(source, next.at, ask, limits_in(given.world, source.held), next.without, next.lacks_own, next.is_awaited())
     if next.slot.pair.tells(source.held.history, next.known) is .Some(known) { next.known = .Some(known) }
+    if next.opens {
+        next.is_made = false
+        next.made_ns = std.perf.now_ns()
+        return
+    }
     next.is_read = next.slot.was_read
     next.has_threads = std.tasks.Tasks.width() > 4
     if next.is_made && next.gives_up(source) { return }
@@ -292,7 +306,7 @@ fn NextHour.make_room(mut next: NextHour, source: Source) {
 /// Between two parts of the work. True: somebody waits for a click, or it was for a play that has stopped at another hour. Then there is no hour, and what it has read is there for the next one.
 priv fn NextHour.gives_up(mut next: NextHour, source: Source) -> bool {
     let is_passed = next.fills && !next.is_start && !next.is_texts && source.held.stands_elsewhere(next.at.at)
-    if next.is_awaited() || !is_passed && !map.base.gives_way(source.way) { return false }
+    if next.is_awaited() || next.opens || !is_passed && !map.base.gives_way(source.way) { return false }
     next.is_given_up = true
     next.is_made = false
     next.made_ns = std.perf.now_ns()
@@ -321,14 +335,15 @@ fn HourSlot.go_ahead(mut slot: HourSlot, source: Source, at: map.hour.Moment, as
     }
     // Of the hour that it has gone to this takes whatever is there, and behind a jump reads what is missing straight from the file.
     // Also under a hand that goes on: only an hour that is read to its end is one that the map can show, and the next one is asked for where the hand is by then.
-    let is_held = slot.pair.go_held(source.on, source.held.history, at, slot.every, is_awaited)
+    let every = if ask.grounds { slot.with_names() } else { slot.every.clone() }
+    let is_held = slot.pair.go_held(source.on, source.held.history, at, every, is_awaited)
     if !is_held && !ask.jumps {
-        if !fill_ahead(mut slot.pair, source, at, ask, slot.every) { return false }
+        if !fill_ahead(mut slot.pair, source, at, ask, every) { return false }
         slot.was_read = true
     }
-    if (!awaits || ask.jumps) && (!is_held || !slot.pair.shown.has(slot.every)) { if !comes_to(mut slot.pair, source, at, slot.every) { return false } }
+    if (!awaits || ask.jumps) && (!is_held || !slot.pair.shown.has(every)) { if !comes_to(mut slot.pair, source, at, every) { return false } }
     // A layer without its columns is not built, and none that needs it.
-    slot.layers.note_lacks(if awaits && !ask.jumps { .Some(slot.pair.shown) } else { .None })
+    slot.layers.note_lacks(if awaits && !ask.jumps || ask.grounds { .Some(slot.pair.shown) } else { .None })
     true
 }
 /// An hour of a play that the memory lacks is read from the file, as behind a jump: the map would stand until whoever fills the memory has come by, seconds behind a jump into hours that nobody was near. Also where that has not begun:
@@ -370,6 +385,7 @@ pub fn NextLane.asks(mut lane: NextLane, slot: HourSlot, source: Source, ask: Ho
     next.is_made = false
     next.is_near = false
     next.is_sought = false
+    next.opens = false
     lane.give(mut next, passes)
     .Some(next)
 }
@@ -400,7 +416,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     if away == 0 { lane.is_near_away = false }
     let ground = lane.ground_to_make(slot, ask)
     let near = NearFor { at: before, line: source.line.id, ground, choices: slot.choices, waiting: slot.layers.waiting_bits(), world: ask.world.version(), recording: source.held.history.stamp }
-    let is_near = false
+    let (is_near, opens) = (false, false)
     // The hours of a play and of a hand are the leading view's to ask for. What this one needs of them besides comes along.
     if ask.is_led && !rests { return .None }
     if rests {
@@ -419,7 +435,11 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
             if lane.come.len() >= ABREAST { lane.lay_back() }
             wanted = (try map.hour.Moment.of(source.line, std.num.min(plays.position.floor().to_i32(), source.line.through()))).ok()
         }
-        if wanted is .None && !lane.wants_near(slot, near, ask, away) { return .None }
+        if wanted is .None {
+            let moves = lane.hand_moves(slot.has_ground_alone(), plays, std.perf.now_ns())
+            opens = moves && lane.wants_open(source.held.history, before)
+            if !opens && (moves || !lane.wants_near(slot, near, ask, away)) { return .None }
+        }
         is_near = wanted is .None
         at = wanted ?? before
     }
@@ -431,7 +451,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.is_near = is_near
     if is_near {
         lane.is_near_away = true
-        lane.near_for = .Some(near)
+        if !opens { lane.near_for = .Some(near) }
     }
     if next.own.version != own.version { next.own = own.to_owned() }
     if ask.raid_offers is .Some(offers) && next.offers.version != offers.version { next.offers = offers.to_owned() }
@@ -439,7 +459,9 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.lacks_own = slot.awaits_own()
     next.is_made = false
     next.is_sought = !is_near && ask.plays is .Some(plays) && plays.is_sought
-    next.jumps = ask.jumps
+    next.jumps = ask.jumps || is_near && slot.has_ground_alone()
+    next.is_ground = next.is_sought && ask.jumps && ask.grounds
+    next.opens = opens
     next.fills = !is_near && !next.is_sought
     next.is_start = rests && !is_near
     next.start_speed = thousandths(ask.sets ?? 0.0)
@@ -516,6 +538,29 @@ fn NextLane.wants_near(lane: NextLane, slot: HourSlot, near: NearFor, ask: HourA
     let (.Some(coming), .Some(ground)) = (ask.coming, slot.ground) else { return false }
     !coming.is_met_by(ground) && slot.layers.look_at_ground()
 }
+/// The picture has come to the ground of an hour. Its figures are asked for anew, also where they were there before: the hand went to that hour, away without resting, and back.
+fn NextLane.shows_ground(mut lane: NextLane) { lane.near_for = .None }
+/// Whether the session of this hour is still to be opened. Once for each that the hand enters, and never where the memory has it.
+fn NextLane.wants_open(mut lane: NextLane, history: map.hour.History, at: map.hour.Moment) -> bool {
+    if lane.is_near_away || lane.opened == .Some(at.at.run) || history.run_reaching(at.at) is .Some(_) { return false }
+    lane.opened = .Some(at.at.run)
+    true
+}
+/// So long, in nanoseconds, a hand has to stand on an hour until the figures of that hour come.
+priv const HAND_RESTS: u64 = 100_000_000
+/// Whether a hand that pulls the time line is still on its way, so that the map shows the ground alone. Asked with each picture: the hand rests from the picture on in which it is on the same hour as before.
+fn NextLane.hand_moves(mut lane: NextLane, is_ground: bool, plays: Plays, now: u64) -> bool {
+    if !plays.is_sought {
+        lane.hand = .None
+        return false
+    }
+    let hour = plays.position.floor().to_i32()
+    if lane.hand != .Some(hour) {
+        lane.hand = .Some(hour)
+        lane.hand_since = now
+    }
+    is_ground && now.saturating_sub(lane.hand_since) < HAND_RESTS
+}
 /// Which hour is to be begun behind a picture that shows `shown`. `moment_of`: as the history has it.
 fn NextLane.wants(mut lane: NextLane, shown: map.hour.Moment, plays: Plays, away: u64, moment_of: i32 -> Option<map.hour.Moment>) -> Option<map.hour.Moment> {
     if away == 0 { lane.sought = 0 }
@@ -582,7 +627,7 @@ fn NextHour.fits(next: NextHour, rooms: u64) -> bool { next.base == rooms && nex
 /// A step may have changed the runs or lanes since this hour was made. Then following the history would forget the columns the file gave it, even when its layers still match.
 /// Check before offering the hour to the clock, and again before exchanging either a playing hour or the same hour made for more of the map.
 fn NextHour.serves_picture(next: NextHour, slot: HourSlot, history: map.hour.History, world: map.world.World, options: map.layers.run.MapOptions) -> bool {
-    next.fits(slot.rooms) && next.options == options && next.slot.layers.are_made_with(history, world) && next.slot.pair.shown.has_all(history, slot.every)
+    next.fits(slot.rooms) && next.options == options && next.slot.layers.are_made_with(history, world) && next.slot.pair.shown.has_all(history, if next.is_ground { slot.with_names() } else { slot.every.clone() })
 }
 
 /// It is worked out. The next picture that is due for it shows it. One that has taken far longer than those before says little of the next: whoever asked for an hour that lies so far ahead would only wait for the hand to
@@ -595,7 +640,9 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         lane.idle.push(move next)
         return
     }
-    if next.known is .Some(_) { lane.known = std.mem.replace(mut next.known, .None) }
+    // Of one session the one that knows more tables stays: hours of the ground alone know few, and may come behind the one that has opened it.
+    let is_less = if lane.known is .Some(held) { if next.known is .Some(own) { held.tells_more_than(own) } else { false } } else { false }
+    if next.known is .Some(_) && !is_less { lane.known = std.mem.replace(mut next.known, .None) }
     if next.is_given_up { lane.gives_back(next) }
     if next.is_near {
         lane.is_near_away = false
@@ -681,7 +728,7 @@ fn HourSlot.goal_for(mut slot: HourSlot, mut lane: NextLane, source: Source, ask
     // One that was begun for another country or mode, before a part of the still map came, or before the camera came near what is seen now is no hour of this picture: it waits for the next one.
     let come = std.mem.replace(mut lane.come, [])
     for own in move come {
-        if own.serves_picture(slot, source.held.history, ask.world, ask.options) && !slot.layers.shows_more_than(own.slot.layers) && own.serves_all(lane.followers) { lane.come.push(own) } else { lane.idle.push(own) }
+        if own.serves_picture(slot, source.held.history, ask.world, ask.options) && (own.is_ground || !slot.layers.shows_more_than(own.slot.layers)) && own.serves_all(lane.followers) { lane.come.push(own) } else { lane.idle.push(own) }
     }
     match lane.goal(if shown.line == source.line.id || plays.is_sought { .Some(before) } else { .None }, source.line.id, slot.rooms, asked, plays) {
         .Asked => asked
@@ -701,7 +748,7 @@ fn HourSlot.goal_for(mut slot: HourSlot, mut lane: NextLane, source: Source, ask
 fn NextLane.helps(lane: NextLane, slot: HourSlot, ask: HourAsk, limits: map.layers.run.Limits) -> bool {
     if !ask.is_aided || !ask.later || !slot.layers.waits() { return false }
     let missing = slot.layers.pictures_missing()
-    missing < MOST_MISSING && (missing == 0 || lane.is_near_away || !lane.near.is_empty() || ask.plays is .Some(_) && !lane.lacks) && !slot.layers.are_missed(ask.options, ask.camera, limits)
+    slot.has_ground_alone() || missing < MOST_MISSING && (missing == 0 || lane.is_near_away || !lane.near.is_empty() || ask.plays is .Some(_) && !lane.lacks) && !slot.layers.are_missed(ask.options, ask.camera, limits)
 }
 /// In pictures and not in time: on a screen with more beats a second nothing comes later for it than on a slow one.
 priv const MOST_MISSING: u32 = 12
@@ -721,7 +768,9 @@ fn HourSlot.look_near(mut slot: HourSlot, mut lane: NextLane, source: Source, at
 /// Puts the shown hour into its place that somebody has made for more of the map. `at`: the hour of this picture. What was made for another one is left.
 priv fn HourSlot.take_near(mut slot: HourSlot, mut lane: NextLane, source: Source, at: map.hour.Moment, ask: HourAsk) {
     if lane.near.is_empty() { return }
-    let is_here = slot.pair.shown.moment() == .Some(at)
+    // The hand has gone on meanwhile: figures that come for one picture and go again would flicker.
+    let is_here = slot.pair.shown.moment() == .Some(at) && !(ask.plays is .Some(plays) && lane.hand_moves(slot.has_ground_alone(), plays, std.perf.now_ns()))
+    if !is_here { lane.near_for = .None }
     for own in move std.mem.replace(mut lane.taken, []) { lane.idle.push(own) }
     for own in move std.mem.replace(mut lane.near, []) {
         let is_of_use = is_here && own.at == at && own.line == source.line.id && own.serves_picture(slot, source.held.history, ask.world, ask.options)
@@ -806,6 +855,11 @@ priv fn HourSlot.take_next(mut slot: HourSlot, mut lane: NextLane, source: Sourc
     for layer in had_waited { slot.adds_waited(layer) }
     // Whoever looks now sees nothing of what the one before saw.
     if slot.shown is .Some(last) && slot.viewer() != last.viewer { slot.is_at_once = true }
+    slot.is_ground = own.is_ground
+    if own.is_ground {
+        slot.layers.wait_for_lacking()
+        lane.shows_ground()
+    }
     lane.led_out = std.mem.replace(mut own.led, [])
     lane.idle.push(move own)
 }

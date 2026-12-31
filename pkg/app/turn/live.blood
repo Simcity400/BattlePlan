@@ -1019,7 +1019,7 @@ fn App.fetch_sought(mut a: App, still: MapStill, given: map.view.MapGiven, sourc
     if !a.own.maps.live.is_empty() { a.own.maps.live[0].ends_wait() }
 }
 priv fn App.wait_for_sought(mut a: App, still: MapStill, queue: map.input.MapQueue, signs: MapSigns, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) needs { Drawing } {
-    let is_begun = a.asks_sought(queue, given, source, now)
+    let is_begun = a.asks_sought(still, queue, signs, given, source, now)
     if a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }
     let (pays, beat) = (a.own.maps.live[0].pays_to_wait(a.clock.begun, now, is_begun), if a.is_paced() { a.clock.pace.period } else { 0 })
     while a.own.maps.live[0].awaits_sought() {
@@ -1031,16 +1031,19 @@ priv fn App.wait_for_sought(mut a: App, still: MapStill, queue: map.input.MapQue
         a.take_for_its_map(still, given, move done)
         if a.own.maps.live.is_empty() || a.own.screen.is_empty() { return }
         if !is_begun && !a.own.maps.live[0].awaits_sought() {
-            is_begun = a.asks_sought(queue, given, source, now)
+            is_begun = a.asks_sought(still, queue, signs, given, source, now)
             pays = a.own.maps.live[0].pays_to_wait(a.clock.begun, now, is_begun)
         }
     }
 }
-priv fn App.asks_sought(mut a: App, queue: map.input.MapQueue, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) -> bool {
+priv fn App.asks_sought(mut a: App, still: MapStill, queue: map.input.MapQueue, signs: MapSigns, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow) -> bool {
     let wanted = a.own.maps.live[0].sought_job(given, source, now)
     let .Some(own) = move wanted else { return false }
     let job = own
     a.own.maps.asks_along(given, source, mut job)
+    // The figures of the hour that is left would hold this one up.
+    signs.click.ask(true)
+    if a.state.playback() is .Scrubbing(_) && signs.is_reading() { still.leave_step() }
     queue.put(move job)
     true
 }
